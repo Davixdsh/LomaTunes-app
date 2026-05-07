@@ -1,7 +1,19 @@
 const { Client, GatewayIntentBits, REST, Routes } = require('discord.js');
 const { joinVoiceChannel } = require('@discordjs/voice');
+const http = require('http');
 
-const TOKEN = 'MTUwMTgyOTMxMzQ1NDkzNjA5NA.G0s9P4.SnVXKSnDnq_PelxoBdjnN5OOrVVaf3tcWg9poE';
+// 1. MINI-SERVIDOR PARA ENGANAR O RENDER
+// Isso impede que o Render desligue o bot achando que ele travou
+const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('O bot esta online!');
+});
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => console.log(`🌐 Servidor web rodando na porta ${PORT}`));
+
+// 2. CÓDIGO DO BOT
+// No Render, vamos esconder o Token por segurança usando Váriaveis de Ambiente
+const TOKEN = process.env.TOKEN; 
 
 const client = new Client({
     intents:[
@@ -39,7 +51,7 @@ client.on('interactionCreate', async interaction => {
         const voiceChannel = member.voice.channel;
 
         if (!voiceChannel) {
-            return interaction.reply({ content: '❌ Você precisa estar em um canal de voz para eu poder entrar!', ephemeral: true });
+            return interaction.reply({ content: '❌ Você precisa estar em um canal de voz para eu entrar!', ephemeral: true });
         }
 
         try {
@@ -56,4 +68,8 @@ client.on('interactionCreate', async interaction => {
     }
 });
 
-client.login(TOKEN);
+if (!TOKEN) {
+    console.error('❌ Faltou configurar o TOKEN nas variáveis de ambiente!');
+} else {
+    client.login(TOKEN);
+}
