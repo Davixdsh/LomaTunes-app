@@ -1,7 +1,7 @@
 {
-  "name": "criador-de-playlist",
+  "name": "Play-de-musica",
   "version": "1.0.0",
-  "description": "Bot de voz com memoria no Firebase",
+  "description": "Bot de musica com memoria no Firebase",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
@@ -10,6 +10,8 @@
     "@discordjs/voice": "^0.17.0",
     "discord.js": "^14.14.1",
     "firebase": "^10.11.0",
-    "libsodium-wrappers": "^0.7.13"
+    "libsodium-wrappers": "^0.7.13",
+    "play-dl": "^1.9.7",
+    "ffmpeg-static": "^5.2.0"
   }
 }
