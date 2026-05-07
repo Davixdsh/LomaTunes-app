@@ -53,18 +53,18 @@ const commands =[
         name: 'criarplaylist',
         description: 'Salva músicas na sua memória para tocar depois.',
         options:[
-            { name: 'musica1', description: 'Nome ou link', type: 3, required: true },
-            { name: 'musica2', description: 'Nome ou link', type: 3, required: false },
-            { name: 'musica3', description: 'Nome ou link', type: 3, required: false },
-            { name: 'musica4', description: 'Nome ou link', type: 3, required: false },
-            { name: 'musica5', description: 'Nome ou link', type: 3, required: false }
+            { name: 'musica1', description: 'Nome da música (evite links do YouTube)', type: 3, required: true },
+            { name: 'musica2', description: 'Nome da música', type: 3, required: false },
+            { name: 'musica3', description: 'Nome da música', type: 3, required: false },
+            { name: 'musica4', description: 'Nome da música', type: 3, required: false },
+            { name: 'musica5', description: 'Nome da música', type: 3, required: false }
         ]
     },
     { name: 'reproplaylist', description: 'O bot toca as músicas da sua playlist salva.' }
 ];
 
 // =========================================================
-// FUNÇÃO QUE TOCA A MÚSICA (SISTEMA DE FILA)
+// FUNÇÃO QUE TOCA A MÚSICA (SISTEMA DE FILA) - AGORA COM SOUNDCLOUD
 // =========================================================
 async function playNext(guildId, textChannel) {
     const serverQueue = serverQueues.get(guildId);
@@ -79,22 +79,29 @@ async function playNext(guildId, textChannel) {
     const songName = serverQueue.queue.shift(); // Pega a primeira música da fila
 
     try {
-        const searchResults = await playdl.search(songName, { limit: 1 });
+        // O "PULO DO GATO": Força a pesquisa a ser no SoundCloud para fugir do bloqueio do YouTube
+        const searchResults = await playdl.search(songName, { 
+            limit: 1, 
+            source: { soundcloud: 'tracks' } 
+        });
+
         if (!searchResults || searchResults.length === 0) {
-            textChannel.send(`❌ Não achei no YouTube: **${songName}**`);
+            textChannel.send(`❌ Não achei a música: **${songName}**`);
             return playNext(guildId, textChannel); 
         }
 
         const video = searchResults[0];
+        
+        // Extrai o áudio usando a URL do SoundCloud
         const stream = await playdl.stream(video.url);
         const resource = createAudioResource(stream.stream, { inputType: stream.type });
 
         serverQueue.player.play(resource);
-        textChannel.send(`▶️ Tocando agora: **${video.title}**`);
+        textChannel.send(`▶️ Tocando agora: **${video.name || video.title}**`);
 
     } catch (error) {
         console.error(error);
-        textChannel.send(`❌ Ocorreu um erro ao tentar tocar: **${songName}**`);
+        textChannel.send(`❌ Erro ao tentar tocar **${songName}**. O bloqueio pode ter ocorrido.`);
         playNext(guildId, textChannel); 
     }
 }
@@ -104,6 +111,20 @@ async function playNext(guildId, textChannel) {
 // =========================================================
 client.once('ready', async () => {
     console.log(`✅ Bot online e logado como ${client.user.tag}`);
+    
+    // Configura uma chave do SoundCloud automaticamente para evitar qualquer bloqueio
+    try {
+        const clientID = await playdl.getFreeClientID();
+        await playdl.setToken({
+            soundcloud: {
+                client_id: clientID
+            }
+        });
+        console.log('✅ Anti-bloqueio do SoundCloud configurado com sucesso!');
+    } catch (err) {
+        console.error('Aviso: Não foi possível configurar a chave do SoundCloud.', err);
+    }
+
     const rest = new REST({ version: '10' }).setToken(TOKEN);
     try {
         await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
@@ -161,7 +182,7 @@ client.on('interactionCreate', async interaction => {
         ].filter(musica => musica !== null);
 
         await setDoc(doc(db, 'playlists', interaction.user.id), { musicas: listaMusicas });
-        await interaction.reply({ content: `✅ Playlist salva com **${listaMusicas.length}** música(s)!`, ephemeral: true });
+        await interaction.reply({ content: `✅ Playlist salva com **${listaMusicas.length}** música(s)! Use nomes de músicas em vez de links do YouTube.`, ephemeral: true });
     }
 
     // ----- COMANDO PULAR -----
@@ -197,7 +218,6 @@ client.on('interactionCreate', async interaction => {
                     behaviors: { noSubscriber: NoSubscriberBehavior.Play }
                 });
 
-                // ESTA É A PARTE QUE TINHA SIDO CORTADA!
                 serverQueue = {
                     player: player,
                     queue: [...musicas], // Adiciona as músicas na fila
@@ -205,9 +225,9 @@ client.on('interactionCreate', async interaction => {
                 };
 
                 serverQueues.set(interaction.guild.id, serverQueue);
-                connection.subscribe(player); // Conecta o player de áudio na call de voz
+                connection.subscribe(player);
 
-                // Evento para quando a música acabar, tocar a próxima da fila automaticamente
+                // Quando a música acabar, toca a próxima
                 player.on(AudioPlayerStatus.Idle, () => {
                     playNext(interaction.guild.id, interaction.channel);
                 });
@@ -216,7 +236,7 @@ client.on('interactionCreate', async interaction => {
                 playNext(interaction.guild.id, interaction.channel); // Toca a primeira
 
             } else {
-                // Se o bot já estiver tocando algo e você usar o comando de novo, ele só adiciona na fila
+                // Adiciona à fila se já estiver tocando
                 serverQueue.queue.push(...musicas);
                 await interaction.editReply(`➕ Adicionei **${musicas.length}** músicas na fila existente!`);
                 
