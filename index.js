@@ -4,6 +4,13 @@ const http = require('http');
 const playdl = require('play-dl');
 
 // =========================================================
+// CORREÇÃO DO FFMPEG PARA O RENDER
+// Isso obriga o sistema a reconhecer o conversor de áudio
+// =========================================================
+const ffmpegPath = require('ffmpeg-static');
+process.env.FFMPEG_PATH = ffmpegPath;
+
+// =========================================================
 // MÓDULOS DO FIREBASE
 // =========================================================
 const { initializeApp } = require('firebase/app');
@@ -64,7 +71,7 @@ const commands =[
 ];
 
 // =========================================================
-// FUNÇÃO QUE TOCA A MÚSICA (SISTEMA DE FILA) - AGORA COM SOUNDCLOUD
+// FUNÇÃO QUE TOCA A MÚSICA (SISTEMA DE FILA)
 // =========================================================
 async function playNext(guildId, textChannel) {
     const serverQueue = serverQueues.get(guildId);
@@ -79,7 +86,9 @@ async function playNext(guildId, textChannel) {
     const songName = serverQueue.queue.shift(); // Pega a primeira música da fila
 
     try {
-        // O "PULO DO GATO": Força a pesquisa a ser no SoundCloud para fugir do bloqueio do YouTube
+        textChannel.send(`⏳ Procurando por: **${songName}**...`);
+
+        // Pesquisa no SoundCloud
         const searchResults = await playdl.search(songName, { 
             limit: 1, 
             source: { soundcloud: 'tracks' } 
@@ -100,8 +109,11 @@ async function playNext(guildId, textChannel) {
         textChannel.send(`▶️ Tocando agora: **${video.name || video.title}**`);
 
     } catch (error) {
-        console.error(error);
-        textChannel.send(`❌ Erro ao tentar tocar **${songName}**. O bloqueio pode ter ocorrido.`);
+        console.error("ERRO COMPLETO:", error);
+        
+        // AGORA O BOT VAI MOSTRAR NO CHAT EXATAMENTE O QUE DEU ERRADO!
+        textChannel.send(`❌ Ocorreu um erro técnico ao tocar **${songName}**.\n\`Motivo: ${error.message}\``);
+        
         playNext(guildId, textChannel); 
     }
 }
@@ -112,17 +124,19 @@ async function playNext(guildId, textChannel) {
 client.once('ready', async () => {
     console.log(`✅ Bot online e logado como ${client.user.tag}`);
     
-    // Configura uma chave do SoundCloud automaticamente para evitar qualquer bloqueio
+    // Configura a chave do SoundCloud
     try {
         const clientID = await playdl.getFreeClientID();
-        await playdl.setToken({
-            soundcloud: {
-                client_id: clientID
-            }
-        });
-        console.log('✅ Anti-bloqueio do SoundCloud configurado com sucesso!');
+        if (clientID) {
+            await playdl.setToken({
+                soundcloud: { client_id: clientID }
+            });
+            console.log('✅ Chave de acesso do SoundCloud configurada!');
+        } else {
+            console.log('⚠️ Aviso: Chave do SoundCloud não retornou nada.');
+        }
     } catch (err) {
-        console.error('Aviso: Não foi possível configurar a chave do SoundCloud.', err);
+        console.error('❌ Erro ao obter chave do SoundCloud:', err.message);
     }
 
     const rest = new REST({ version: '10' }).setToken(TOKEN);
@@ -182,7 +196,7 @@ client.on('interactionCreate', async interaction => {
         ].filter(musica => musica !== null);
 
         await setDoc(doc(db, 'playlists', interaction.user.id), { musicas: listaMusicas });
-        await interaction.reply({ content: `✅ Playlist salva com **${listaMusicas.length}** música(s)! Use nomes de músicas em vez de links do YouTube.`, ephemeral: true });
+        await interaction.reply({ content: `✅ Playlist salva com **${listaMusicas.length}** música(s)!`, ephemeral: true });
     }
 
     // ----- COMANDO PULAR -----
@@ -229,6 +243,12 @@ client.on('interactionCreate', async interaction => {
 
                 // Quando a música acabar, toca a próxima
                 player.on(AudioPlayerStatus.Idle, () => {
+                    playNext(interaction.guild.id, interaction.channel);
+                });
+
+                // Caso o player de áudio sofra um erro interno
+                player.on('error', error => {
+                    console.error('Erro no Player de Áudio:', error.message);
                     playNext(interaction.guild.id, interaction.channel);
                 });
 
