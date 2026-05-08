@@ -60,18 +60,18 @@ const commands =[
         name: 'criarplaylist',
         description: 'Salva músicas na sua memória para tocar depois.',
         options:[
-            { name: 'musica1', description: 'Nome da música (evite links do YouTube)', type: 3, required: true },
-            { name: 'musica2', description: 'Nome da música', type: 3, required: false },
-            { name: 'musica3', description: 'Nome da música', type: 3, required: false },
-            { name: 'musica4', description: 'Nome da música', type: 3, required: false },
-            { name: 'musica5', description: 'Nome da música', type: 3, required: false }
+            { name: 'musica1', description: 'Nome da música ou link do YouTube', type: 3, required: true },
+            { name: 'musica2', description: 'Nome da música ou link do YouTube', type: 3, required: false },
+            { name: 'musica3', description: 'Nome da música ou link do YouTube', type: 3, required: false },
+            { name: 'musica4', description: 'Nome da música ou link do YouTube', type: 3, required: false },
+            { name: 'musica5', description: 'Nome da música ou link do YouTube', type: 3, required: false }
         ]
     },
     { name: 'reproplaylist', description: 'O bot toca as músicas da sua playlist salva.' }
 ];
 
 // =========================================================
-// FUNÇÃO QUE TOCA A MÚSICA (SISTEMA DE FILA)
+// FUNÇÃO QUE TOCA A MÚSICA (SISTEMA DE FILA) - VIA YOUTUBE
 // =========================================================
 async function playNext(guildId, textChannel) {
     const serverQueue = serverQueues.get(guildId);
@@ -86,33 +86,30 @@ async function playNext(guildId, textChannel) {
     const songName = serverQueue.queue.shift(); // Pega a primeira música da fila
 
     try {
-        textChannel.send(`⏳ Procurando por: **${songName}**...`);
+        textChannel.send(`⏳ Procurando no YouTube por: **${songName}**...`);
 
-        // Pesquisa no SoundCloud
-        const searchResults = await playdl.search(songName, { 
-            limit: 1, 
-            source: { soundcloud: 'tracks' } 
-        });
+        // Pesquisa no YouTube (Padrão do play-dl)
+        const searchResults = await playdl.search(songName, { limit: 1 });
 
         if (!searchResults || searchResults.length === 0) {
-            textChannel.send(`❌ Não achei a música: **${songName}**`);
+            textChannel.send(`❌ Não achei nenhum vídeo para: **${songName}**`);
             return playNext(guildId, textChannel); 
         }
 
         const video = searchResults[0];
         
-        // Extrai o áudio usando a URL do SoundCloud
+        // Extrai o áudio usando a URL do YouTube
         const stream = await playdl.stream(video.url);
         const resource = createAudioResource(stream.stream, { inputType: stream.type });
 
         serverQueue.player.play(resource);
-        textChannel.send(`▶️ Tocando agora: **${video.name || video.title}**`);
+        textChannel.send(`▶️ Tocando agora: **${video.title}**\n🔗 ${video.url}`);
 
     } catch (error) {
         console.error("ERRO COMPLETO:", error);
         
-        // AGORA O BOT VAI MOSTRAR NO CHAT EXATAMENTE O QUE DEU ERRADO!
-        textChannel.send(`❌ Ocorreu um erro técnico ao tocar **${songName}**.\n\`Motivo: ${error.message}\``);
+        // Exibe o erro no chat para sabermos se o YouTube bloqueou
+        textChannel.send(`❌ Ocorreu um erro técnico ao tentar tocar o vídeo do YouTube: **${songName}**.\n\`Motivo: ${error.message}\``);
         
         playNext(guildId, textChannel); 
     }
@@ -123,21 +120,6 @@ async function playNext(guildId, textChannel) {
 // =========================================================
 client.once('ready', async () => {
     console.log(`✅ Bot online e logado como ${client.user.tag}`);
-    
-    // Configura a chave do SoundCloud
-    try {
-        const clientID = await playdl.getFreeClientID();
-        if (clientID) {
-            await playdl.setToken({
-                soundcloud: { client_id: clientID }
-            });
-            console.log('✅ Chave de acesso do SoundCloud configurada!');
-        } else {
-            console.log('⚠️ Aviso: Chave do SoundCloud não retornou nada.');
-        }
-    } catch (err) {
-        console.error('❌ Erro ao obter chave do SoundCloud:', err.message);
-    }
 
     const rest = new REST({ version: '10' }).setToken(TOKEN);
     try {
@@ -215,7 +197,7 @@ client.on('interactionCreate', async interaction => {
         const connection = getVoiceConnection(interaction.guild.id);
         if (!connection) return interaction.reply({ content: '❌ Peça para eu `/entrar` primeiro!', ephemeral: true });
 
-        await interaction.reply('🔍 Buscando e preparando suas músicas...');
+        await interaction.reply('🔍 Buscando e preparando suas músicas do YouTube...');
 
         try {
             const playlistDoc = await getDoc(doc(db, 'playlists', interaction.user.id));
@@ -252,7 +234,7 @@ client.on('interactionCreate', async interaction => {
                     playNext(interaction.guild.id, interaction.channel);
                 });
 
-                await interaction.editReply(`▶️ Adicionei **${musicas.length}** músicas na fila e vou começar a tocar!`);
+                await interaction.editReply(`▶️ Adicionei **${musicas.length}** músicas na fila e vou começar a tocar do YouTube!`);
                 playNext(interaction.guild.id, interaction.channel); // Toca a primeira
 
             } else {
@@ -261,22 +243,4 @@ client.on('interactionCreate', async interaction => {
                 await interaction.editReply(`➕ Adicionei **${musicas.length}** músicas na fila existente!`);
                 
                 if (!serverQueue.playing) {
-                    playNext(interaction.guild.id, interaction.channel);
-                }
-            }
-
-        } catch (error) {
-            console.error(error);
-            await interaction.editReply('❌ Ocorreu um erro ao buscar sua playlist no banco de dados.');
-        }
-    }
-});
-
-// =========================================================
-// LIGAR O BOT
-// =========================================================
-if (!TOKEN) {
-    console.error('❌ Faltou configurar o TOKEN nas variáveis de ambiente!');
-} else {
-    client.login(TOKEN);
-}
+                    playNext(interaction.guild.id, interaction.chann
