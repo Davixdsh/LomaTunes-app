@@ -757,122 +757,123 @@ client.on(
                 );
             }
 
-            // ==================
-            // TOCAR
-            // ==================
-            if (
-                command === 'tocar'
-            ) {
+// ==================
+// TOCAR
+// ==================
+if (
+    command === 'tocar'
+) {
 
-                const music =
-                    interaction.options.getString(
-                        'nome'
-                    );
+    const music =
+        interaction.options.getString(
+            'nome'
+        );
 
-                const conn =
-                    getVoiceConnection(
-                        guildId
-                    );
+    const conn =
+        getVoiceConnection(
+            guildId
+        );
 
-                if (!conn) {
+    if (!conn) {
 
-                    return safeReply(
-                        interaction,
-                        {
-                            content:
-                                '❌ Use /entrar primeiro!',
-                            flags: 64
-                        }
-                    );
-                }
-
-                await interaction.deferReply();
-
-                try {
-
-                    let sq =
-                        serverQueues.get(
-                            guildId
-                        );
-
-                    if (!sq) {
-
-                        const player =
-                            createAudioPlayer({
-                                behaviors: {
-                                    noSubscriber:
-                                    NoSubscriberBehavior.Play
-                                }
-                            });
-
-                        sq = {
-                            player,
-                            queue: [],
-                            playing: false
-                        };
-
-                        serverQueues.set(
-                            guildId,
-                            sq
-                        );
-
-                        conn.subscribe(
-                            player
-                        );
-
-                        player.on(
-                            AudioPlayerStatus.Idle,
-                            () =>
-                            playNext(
-                                guildId,
-                                interaction.channel
-                            )
-                        );
-
-                        player.on(
-                            'error',
-                            err => {
-
-                                console.log(
-                                    'PLAYER ERROR:',
-                                    err
-                                );
-
-                                playNext(
-                                    guildId,
-                                    interaction.channel
-                                );
-                            }
-                        );
-                    }
-
-                    sq.queue.push(
-                        music
-                    );
-
-                    await interaction.editReply(
-                        `✅ Música adicionada: ${music}`
-                    );
-
-                    if (!sq.playing) {
-
-                        playNext(
-                            guildId,
-                            interaction.channel
-                        );
-                    }
-
-                } catch (err) {
-
-                    console.log(err);
-
-                    interaction.followUp({
-                        content:
-                            '❌ Erro ao adicionar música.',
-                        flags: 64
-                    });
-                }
+        return safeReply(
+            interaction,
+            {
+                content:
+                    '❌ Use /entrar primeiro!',
+                flags: 64
             }
+        );
+    }
+
+    await interaction.deferReply();
+
+    try {
+
+        let sq =
+            serverQueues.get(
+                guildId
+            );
+
+        if (!sq) {
+
+            const player =
+                createAudioPlayer({
+                    behaviors: {
+                        noSubscriber:
+                        NoSubscriberBehavior.Play
+                    }
+                });
+
+            sq = {
+                player,
+                queue: [],
+                playing: false
+            };
+
+            serverQueues.set(
+                guildId,
+                sq
+            );
+
+            conn.subscribe(
+                player
+            );
+
+            player.on(
+                AudioPlayerStatus.Idle,
+                () =>
+                playNext(
+                    guildId,
+                    interaction.channel
+                )
+            );
+
+            player.on(
+                'error',
+                err => {
+
+                    console.log(
+                        'PLAYER ERROR:',
+                        err
+                    );
+
+                    playNext(
+                        guildId,
+                        interaction.channel
+                    );
+                }
+            );
+        }
+
+        sq.queue.push(
+            music
+        );
+
+        await interaction.editReply(
+            `✅ Música adicionada: ${music}`
+        );
+
+        if (!sq.playing) {
+
+            playNext(
+                guildId,
+                interaction.channel
+            );
+        }
+
+    } catch (err) {
+
+        console.log(
+            'TOCAR ERROR:',
+            err
+        );
+
+        return interaction.editReply(
+            '❌ Erro ao adicionar música.'
+        );
+    }
+}
 
             // ==================
             // CRIAR CONTA
