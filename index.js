@@ -3,14 +3,14 @@ const { joinVoiceChannel, getVoiceConnection, createAudioPlayer, createAudioReso
 const http = require('http');
 const playdl = require('play-dl');
 
-// FFMPEG PARA O RENDER
+// FFMPEG
 const ffmpegPath = require('ffmpeg-static');
 process.env.FFMPEG_PATH = ffmpegPath;
 
-// MÓDULOS DO FIREBASE
+// FIREBASE
 const { initializeApp } = require('firebase/app');
 const { getFirestore, doc, setDoc, deleteDoc, getDocs, getDoc, collection } = require('firebase/firestore');
-const { getAuth, createUserWithEmailAndPassword } = require('firebase/auth');
+const { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword } = require('firebase/auth');
 
 const firebaseConfig = {
   apiKey: process.env.FIREBASE_API_KEY,
@@ -25,59 +25,55 @@ const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 const auth = getAuth(app); 
 
-// SERVIDOR WEB
-const server = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end('O bot de musica, contas e playlists esta online!');
-});
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`🌐 Servidor web rodando na porta ${PORT}`));
+// SERVIDOR RENDER
+http.createServer((req, res) => { res.writeHead(200); res.end('Bot Online!'); }).listen(process.env.PORT || 3000);
 
 const TOKEN = process.env.TOKEN; 
 const serverQueues = new Map();
+const client = new Client({ intents:[ GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessages ] });
 
-const client = new Client({
-    intents:[ GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMessages ]
-});
-
-// LISTA DE COMANDOS ATUALIZADA
 const commands =[
     { name: 'entrar', description: 'Faz o bot entrar na call.' },
     { name: 'sair', description: 'Faz o bot sair da call e limpar a fila.' },
     { name: 'pular', description: 'Pula para a próxima música da fila.' },
-    { name: 'criarconta', description: 'Cria uma conta com e-mail e senha no banco de dados.' },
-    { name: 'importplaylist', description: 'Importa uma playlist usando link (YT, Spotify, Deezer, etc).' },
+    { name: 'criarconta', description: 'Cria uma nova conta no banco de dados.' },
+    { name: 'logar', description: 'Entrar na sua conta para usar playlists.' },
+    { name: 'logout', description: 'Sair da sua conta atual.' },
+    { name: 'importplaylist', description: 'Importa uma playlist usando link (Requer Login).' },
     {
         name: 'criarplaylist',
-        description: 'Salva músicas na sua memória para tocar depois.',
+        description: 'Salva músicas na memória (Requer Login).',
         options:[
             { name: 'musica1', description: 'Nome ou link', type: 3, required: true },
             { name: 'musica2', description: 'Nome ou link', type: 3, required: false },
             { name: 'musica3', description: 'Nome ou link', type: 3, required: false }
         ]
     },
-    { name: 'reproplaylist', description: 'O bot toca as músicas da sua playlist salva.' }
+    { name: 'reproplaylist', description: 'Toca as músicas da sua playlist salva (Requer Login).' }
 ];
 
-// FUNÇÃO PARA TOCAR MÚSICA
+// FUNÇÃO: VERIFICA SE ESTÁ LOGADO
+async function checkLogin(userId) {
+    const docRef = await getDoc(doc(db, 'sessoes', userId));
+    return docRef.exists();
+}
+
+// FUNÇÃO: TOCAR MÚSICA
 async function playNext(guildId, textChannel) {
     const serverQueue = serverQueues.get(guildId);
     if (!serverQueue || serverQueue.queue.length === 0) {
         if (serverQueue) serverQueue.playing = false;
-        textChannel.send('⏹️ A playlist acabou!');
-        return;
+        return textChannel.send('⏹️ A playlist acabou!');
     }
     serverQueue.playing = true;
     const songName = serverQueue.queue.shift();
 
     try {
-        textChannel.send(`⏳ Procurando por: **${songName}**...`);
         const searchResults = await playdl.search(songName, { limit: 1 });
         if (!searchResults || searchResults.length === 0) {
             textChannel.send(`❌ Não achei: **${songName}**`);
             return playNext(guildId, textChannel); 
         }
-
         const video = searchResults[0];
         const stream = await playdl.stream(video.url);
         const resource = createAudioResource(stream.stream, { inputType: stream.type });
@@ -85,18 +81,17 @@ async function playNext(guildId, textChannel) {
         serverQueue.player.play(resource);
         textChannel.send(`▶️ Tocando agora: **${video.title}**`);
     } catch (error) {
-        console.error(error);
-        textChannel.send(`❌ Erro ao tentar tocar **${songName}**.\n\`Motivo: ${error.message}\``);
+        textChannel.send(`❌ Erro ao tocar **${songName}**.\n\`Motivo: ${error.message}\``);
         playNext(guildId, textChannel); 
     }
 }
 
-// LIGAR O BOT E RECONECTAR CALLS
 client.once('ready', async () => {
-    console.log(`✅ Bot online! ${client.user.tag}`);
+    console.log(`✅ Bot online como ${client.user.tag}`);
     const rest = new REST({ version: '10' }).setToken(TOKEN);
     try { await rest.put(Routes.applicationCommands(client.user.id), { body: commands }); } catch (e) {}
 
+    // Reconectar calls
     try {
         const snapshot = await getDocs(collection(db, 'voiceChannels'));
         snapshot.forEach((document) => {
@@ -110,7 +105,6 @@ client.once('ready', async () => {
     } catch (e) {}
 });
 
-// GERENCIADOR DE INTERAÇÕES
 client.on('interactionCreate', async interaction => {
     
     // ==========================================
@@ -134,12 +128,6 @@ client.on('interactionCreate', async interaction => {
             await interaction.reply('👋 Saí da call e limpei a fila de músicas!');
         }
 
-        if (interaction.commandName === 'criarplaylist') {
-            const listaMusicas =[ interaction.options.getString('musica1'), interaction.options.getString('musica2'), interaction.options.getString('musica3') ].filter(m => m !== null);
-            await setDoc(doc(db, 'playlists', interaction.user.id), { musicas: listaMusicas });
-            await interaction.reply({ content: `✅ Playlist salva com **${listaMusicas.length}** música(s)!`, ephemeral: true });
-        }
-
         if (interaction.commandName === 'pular') {
             const serverQueue = serverQueues.get(interaction.guild.id);
             if (!serverQueue || !serverQueue.playing) return interaction.reply({ content: '❌ Não tem música tocando!', ephemeral: true });
@@ -147,13 +135,56 @@ client.on('interactionCreate', async interaction => {
             await interaction.reply('⏭️ Pulando para a próxima música...');
         }
 
+        // --- SISTEMA DE CONTAS ---
+        if (interaction.commandName === 'criarconta') {
+            const botao = new ButtonBuilder().setCustomId('btn_criar_conta').setLabel('Formulário de Cadastro').setStyle(ButtonStyle.Success);
+            await interaction.reply({ content: 'Clique abaixo para criar sua conta:', components: [new ActionRowBuilder().addComponents(botao)], ephemeral: true });
+        }
+
+        if (interaction.commandName === 'logar') {
+            const botao = new ButtonBuilder().setCustomId('btn_logar').setLabel('Fazer Login').setStyle(ButtonStyle.Primary);
+            await interaction.reply({ content: 'Clique abaixo para entrar na sua conta:', components:[new ActionRowBuilder().addComponents(botao)], ephemeral: true });
+        }
+
+        if (interaction.commandName === 'logout') {
+            await deleteDoc(doc(db, 'sessoes', interaction.user.id));
+            await interaction.reply({ content: '👋 Você saiu da sua conta com sucesso!', ephemeral: true });
+        }
+
+        // --- COMANDOS PROTEGIDOS POR LOGIN ---
+        if (interaction.commandName === 'criarplaylist') {
+            if (!(await checkLogin(interaction.user.id))) return interaction.reply({ content: '❌ Você precisa usar `/logar` primeiro!', ephemeral: true });
+            
+            const listaMusicas =[ interaction.options.getString('musica1'), interaction.options.getString('musica2'), interaction.options.getString('musica3') ].filter(m => m !== null);
+            await setDoc(doc(db, 'playlists', interaction.user.id), { musicas: listaMusicas }, { merge: true });
+            await interaction.reply({ content: `✅ Músicas salvas na sua playlist!`, ephemeral: true });
+        }
+
+        if (interaction.commandName === 'importplaylist') {
+            if (!(await checkLogin(interaction.user.id))) return interaction.reply({ content: '❌ Faça `/logar` primeiro para importar playlists!', ephemeral: true });
+
+            const btnYT = new ButtonBuilder().setCustomId('btn_import_youtube').setLabel('YouTube').setEmoji('🔴').setStyle(ButtonStyle.Danger); 
+            const btnSpot = new ButtonBuilder().setCustomId('btn_import_spotify').setLabel('Spotify').setEmoji('🟢').setStyle(ButtonStyle.Success);
+            const btnDeez = new ButtonBuilder().setCustomId('btn_import_deezer').setLabel('Deezer').setEmoji('🟣').setStyle(ButtonStyle.Primary); 
+            const btnSC = new ButtonBuilder().setCustomId('btn_import_soundcloud').setLabel('SoundCloud').setEmoji('⚪').setStyle(ButtonStyle.Secondary); 
+
+            await interaction.reply({
+                content: '🎧 **De onde importar a Playlist?**\n*Escolha a plataforma clicando nos botões:*',
+                components:[new ActionRowBuilder().addComponents(btnYT, btnSpot, btnDeez, btnSC)],
+                ephemeral: true
+            });
+        }
+
         if (interaction.commandName === 'reproplaylist') {
+            if (!(await checkLogin(interaction.user.id))) return interaction.reply({ content: '❌ Use `/logar` primeiro!', ephemeral: true });
+            
             const connection = getVoiceConnection(interaction.guild.id);
             if (!connection) return interaction.reply({ content: '❌ Peça para eu `/entrar` primeiro!', ephemeral: true });
+            
             await interaction.reply('🔍 Buscando suas músicas...');
             try {
                 const playlistDoc = await getDoc(doc(db, 'playlists', interaction.user.id));
-                if (!playlistDoc.exists()) return interaction.editReply('❌ Você não tem playlist.');
+                if (!playlistDoc.exists()) return interaction.editReply('❌ Você não tem nenhuma playlist.');
                 const musicas = playlistDoc.data().musicas;
 
                 let serverQueue = serverQueues.get(interaction.guild.id);
@@ -166,7 +197,7 @@ client.on('interactionCreate', async interaction => {
                     player.on(AudioPlayerStatus.Idle, () => playNext(interaction.guild.id, interaction.channel));
                     player.on('error', e => playNext(interaction.guild.id, interaction.channel));
 
-                    await interaction.editReply(`▶️ Começando a tocar **${musicas.length}** músicas/links!`);
+                    await interaction.editReply(`▶️ Tocando agora **${musicas.length}** músicas da sua playlist!`);
                     playNext(interaction.guild.id, interaction.channel);
                 } else {
                     serverQueue.queue.push(...musicas);
@@ -175,103 +206,92 @@ client.on('interactionCreate', async interaction => {
                 }
             } catch (error) { await interaction.editReply('❌ Erro ao buscar playlist.'); }
         }
-
-        // --- COMANDO: /CRIARCONTA ---
-        if (interaction.commandName === 'criarconta') {
-            const botao = new ButtonBuilder().setCustomId('btn_abrir_formulario').setLabel('Confirmar / Abrir Formulário').setStyle(ButtonStyle.Success);
-            const linha = new ActionRowBuilder().addComponents(botao);
-            await interaction.reply({ content: 'Clique no botão verde abaixo para inserir seu E-mail e Senha.', components: [linha], ephemeral: true });
-        }
-
-        // --- NOVO COMANDO: /IMPORTPLAYLIST ---
-        if (interaction.commandName === 'importplaylist') {
-            // Criando os 4 botões com as cores mais próximas e emojis para identificar
-            const btnYT = new ButtonBuilder().setCustomId('btn_import_youtube').setLabel('YouTube').setEmoji('🔴').setStyle(ButtonStyle.Danger); // Vermelho
-            const btnSpot = new ButtonBuilder().setCustomId('btn_import_spotify').setLabel('Spotify').setEmoji('🟢').setStyle(ButtonStyle.Success); // Verde
-            const btnDeez = new ButtonBuilder().setCustomId('btn_import_deezer').setLabel('Deezer').setEmoji('🟣').setStyle(ButtonStyle.Primary); // Blurple (Roxo do Discord)
-            const btnSC = new ButtonBuilder().setCustomId('btn_import_soundcloud').setLabel('SoundCloud').setEmoji('🟠').setStyle(ButtonStyle.Secondary); // Cinza
-
-            const linhaBotoes = new ActionRowBuilder().addComponents(btnYT, btnSpot, btnDeez, btnSC);
-
-            await interaction.reply({
-                content: '🎧 **De onde importar a Playlist?**\n*Escolha a plataforma clicando em um dos botões abaixo:*',
-                components: [linhaBotoes],
-                ephemeral: true
-            });
-        }
     }
 
     // ==========================================
-    // 2. SE O USUÁRIO CLICAR NOS BOTÕES
+    // 2. BOTÕES
     // ==========================================
     if (interaction.isButton()) {
         
-        // Botão do formulário de criar conta
-        if (interaction.customId === 'btn_abrir_formulario') {
-            const modal = new ModalBuilder().setCustomId('modal_criar_conta').setTitle('Criar sua Conta');
-            const inputEmail = new TextInputBuilder().setCustomId('campo_email').setLabel('Qual é o seu e-mail?').setStyle(TextInputStyle.Short).setRequired(true);
-            const inputSenha = new TextInputBuilder().setCustomId('campo_senha').setLabel('Qual será a sua senha?').setStyle(TextInputStyle.Short).setRequired(true);
-            modal.addComponents(new ActionRowBuilder().addComponents(inputEmail), new ActionRowBuilder().addComponents(inputSenha));
+        // Criar Conta
+        if (interaction.customId === 'btn_criar_conta') {
+            const modal = new ModalBuilder().setCustomId('modal_criar_conta').setTitle('Criar Conta');
+            modal.addComponents(
+                new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('email').setLabel('E-mail').setStyle(TextInputStyle.Short).setRequired(true)),
+                new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('senha').setLabel('Senha').setStyle(TextInputStyle.Short).setRequired(true))
+            );
             await interaction.showModal(modal);
         }
 
-        // Botoes do ImportPlaylist (verifica se o ID começa com "btn_import_")
-        if (interaction.customId.startsWith('btn_import_')) {
-            const plataforma = interaction.customId.split('_')[2]; // Extrai se é youtube, spotify, etc.
-            
-            // Cria a "Caixinha"
-            const modalImport = new ModalBuilder()
-                .setCustomId(`modal_salvar_playlist_${plataforma}`)
-                .setTitle(`Importar Playlist do ${plataforma.toUpperCase()}`);
+        // Fazer Login
+        if (interaction.customId === 'btn_logar') {
+            const modal = new ModalBuilder().setCustomId('modal_logar').setTitle('Fazer Login');
+            modal.addComponents(
+                new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('email').setLabel('E-mail').setStyle(TextInputStyle.Short).setRequired(true)),
+                new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('senha').setLabel('Senha').setStyle(TextInputStyle.Short).setRequired(true))
+            );
+            await interaction.showModal(modal);
+        }
 
+        // Importar Playlist
+        if (interaction.customId.startsWith('btn_import_')) {
+            const plataforma = interaction.customId.split('_')[2]; 
+            const modalImport = new ModalBuilder().setCustomId(`modal_salvar_${plataforma}`).setTitle(`Importar do ${plataforma.toUpperCase()}`);
+            
             const inputLink = new TextInputBuilder()
-                .setCustomId('campo_link_playlist')
+                .setCustomId('link_playlist')
                 .setLabel('Insira o link da playlist')
-                .setPlaceholder('Lembre-se: deve estar pública ou não listada!') // O aviso fica de fundo na caixinha
-                .setStyle(TextInputStyle.Short) // Campo de uma linha só
+                .setPlaceholder('Lembre-se: a playlist deve estar PÚBLICA!')
+                .setStyle(TextInputStyle.Short)
                 .setRequired(true);
 
             modalImport.addComponents(new ActionRowBuilder().addComponents(inputLink));
-
-            // Mostra a caixinha
             await interaction.showModal(modalImport);
         }
     }
 
     // ==========================================
-    // 3. SE O USUÁRIO ENVIAR AS CAIXINHAS (MODALS)
+    // 3. CAIXINHAS (MODALS)
     // ==========================================
     if (interaction.isModalSubmit()) {
         
-        // Modais do Criar Conta
+        // Criar Conta
         if (interaction.customId === 'modal_criar_conta') {
-            const emailDigitado = interaction.fields.getTextInputValue('campo_email');
-            const senhaDigitada = interaction.fields.getTextInputValue('campo_senha');
-            await interaction.reply({ content: '⏳ Enviando seus dados para o Firebase...', ephemeral: true });
-
+            const email = interaction.fields.getTextInputValue('email');
+            const senha = interaction.fields.getTextInputValue('senha');
+            await interaction.reply({ content: '⏳ Criando conta...', ephemeral: true });
             try {
-                const contaCriada = await createUserWithEmailAndPassword(auth, emailDigitado, senhaDigitada);
-                await interaction.editReply(`✅ Conta criada com SUCESSO!\nSeu e-mail **${contaCriada.user.email}** foi salvo.`);
+                await createUserWithEmailAndPassword(auth, email, senha);
+                await interaction.editReply(`✅ Conta **${email}** criada com sucesso! Use /logar para entrar.`);
             } catch (error) {
-                let msgErro = '❌ Ocorreu um erro ao criar a conta.';
-                if (error.code === 'auth/email-already-in-use') msgErro = '❌ Este e-mail já está em uso!';
-                if (error.code === 'auth/weak-password') msgErro = '❌ Sua senha é muito fraca (mínimo 6 caracteres).';
-                await interaction.editReply(`${msgErro}\n\`Erro: ${error.message}\``);
+                await interaction.editReply(`❌ Erro ao criar conta. E-mail já usado ou senha muito curta (min. 6).`);
             }
         }
 
-        // Modais do Import Playlist
-        if (interaction.customId.startsWith('modal_salvar_playlist_')) {
-            const plataforma = interaction.customId.split('_')[3];
-            const linkDigitado = interaction.fields.getTextInputValue('campo_link_playlist');
+        // Fazer Login
+        if (interaction.customId === 'modal_logar') {
+            const email = interaction.fields.getTextInputValue('email');
+            const senha = interaction.fields.getTextInputValue('senha');
+            await interaction.reply({ content: '⏳ Validando...', ephemeral: true });
+            try {
+                // Checa no Firebase
+                await signInWithEmailAndPassword(auth, email, senha);
+                // Salva a "Sessão" no banco de dados
+                await setDoc(doc(db, 'sessoes', interaction.user.id), { email: email, logado: true });
+                await interaction.editReply(`✅ Logado com sucesso como **${email}**! Agora você pode usar playlists.`);
+            } catch (error) {
+                await interaction.editReply(`❌ Erro! E-mail ou senha incorretos.`);
+            }
+        }
 
-            await interaction.reply({ content: `⏳ Salvando seu link do **${plataforma.toUpperCase()}** no banco de dados...`, ephemeral: true });
+        // Salvar Playlist Importada (A CORREÇÃO!)
+        if (interaction.customId.startsWith('modal_salvar_')) {
+            const linkDigitado = interaction.fields.getTextInputValue('link_playlist');
+            await interaction.reply({ content: `⏳ Adicionando link ao banco de dados...`, ephemeral: true });
 
             try {
-                // Lê a playlist atual do banco (se existir) para não apagar o que a pessoa já tem
                 const docRef = doc(db, 'playlists', interaction.user.id);
                 const playlistDoc = await getDoc(docRef);
                 
-                let arrayMusicas =[];
-                if (playlistDoc.exists()) {
-                    arrayMusicas = playlistDoc.data().musicas ||
+                // Resgata o array antigo (se a pessoa já tiver músicas) ou cria um vazio
+                let arrayMusicas =
