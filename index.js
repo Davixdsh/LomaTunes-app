@@ -7,8 +7,6 @@ const {
     REST,
     Routes,
     ActionRowBuilder,
-    ButtonBuilder,
-    ButtonStyle,
     ModalBuilder,
     TextInputBuilder,
     TextInputStyle
@@ -20,10 +18,16 @@ const {
     createAudioPlayer,
     createAudioResource,
     AudioPlayerStatus,
-    NoSubscriberBehavior
+    NoSubscriberBehavior,
+    VoiceConnectionStatus,
+    entersState,
+    StreamType
 } = require('@discordjs/voice');
 
 const http = require('http');
+
+process.env.FFMPEG_PATH =
+    require('ffmpeg-static');
 
 const playdl =
     require('play-dl').default
@@ -415,6 +419,10 @@ async function playNext(
             )
         ) {
 
+            console.log(
+                '🔄 Convertendo para YouTube'
+            );
+
             const ytSearch =
                 await playdl.search(
                     result.title,
@@ -445,6 +453,11 @@ async function playNext(
             finalUrl =
                 ytSearch[0].url;
         }
+
+        console.log(
+            '🎵 URL:',
+            finalUrl
+        );
 
         if (
             !ytdl.validateURL(
@@ -500,11 +513,23 @@ async function playNext(
 
         const resource =
             createAudioResource(
-                audioStream
+                audioStream,
+                {
+                    inputType:
+                        StreamType.Arbitrary
+                }
             );
+
+        console.log(
+            '▶️ INICIANDO PLAYER'
+        );
 
         queueData.player.play(
             resource
+        );
+
+        console.log(
+            '✅ PLAYER PLAY EXECUTADO'
         );
 
         channel.send(
@@ -577,9 +602,6 @@ client.on(
     'interactionCreate',
     async interaction => {
 
-        // ======================
-        // SLASH COMMANDS
-        // ======================
         if (
             interaction.isChatInputCommand()
         ) {
@@ -616,12 +638,44 @@ client.on(
                     );
                 }
 
-                joinVoiceChannel({
-                    channelId: vc.id,
-                    guildId: vc.guild.id,
-                    adapterCreator:
-                        vc.guild.voiceAdapterCreator
-                });
+                const connection =
+                    joinVoiceChannel({
+                        channelId: vc.id,
+                        guildId: vc.guild.id,
+                        adapterCreator:
+                            vc.guild.voiceAdapterCreator
+                    });
+
+                try {
+
+                    await entersState(
+                        connection,
+                        VoiceConnectionStatus.Ready,
+                        30000
+                    );
+
+                    console.log(
+                        '✅ VOICE READY'
+                    );
+
+                } catch (err) {
+
+                    console.log(
+                        'VOICE ERROR:',
+                        err
+                    );
+
+                    connection.destroy();
+
+                    return safeReply(
+                        interaction,
+                        {
+                            content:
+                                '❌ Erro ao conectar na call.',
+                            flags: 64
+                        }
+                    );
+                }
 
                 return safeReply(
                     interaction,
@@ -631,6 +685,8 @@ client.on(
                     }
                 );
             }
+
+            // RESTANTE DO CÓDIGO CONTINUA IGUAL
 
             // ==================
             // SAIR
