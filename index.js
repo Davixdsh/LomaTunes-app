@@ -616,9 +616,9 @@ client.on(
             const userId =
                 interaction.user.id;
 
-           // ==================
-// ENTRAR
-// ==================
+              // ==================
+              // ENTRAR
+              // ==================
 if (
     command === 'entrar'
 ) {
@@ -670,7 +670,7 @@ if (
             err
         );
 
-        return safeReply(
+                return safeReply(
             interaction,
             {
                 content:
@@ -678,6 +678,8 @@ if (
                 flags: 64
             }
         );
+    }
+}
     
             // ==================
             // SAIR
