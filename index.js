@@ -616,79 +616,69 @@ client.on(
             const userId =
                 interaction.user.id;
 
-            // ==================
-            // ENTRAR
-            // ==================
-            if (
-                command === 'entrar'
-            ) {
+           // ==================
+// ENTRAR
+// ==================
+if (
+    command === 'entrar'
+) {
 
-                const vc =
-                    interaction.member
-                    .voice.channel;
+    const vc =
+        interaction.member
+        .voice.channel;
 
-                if (!vc) {
+    if (!vc) {
 
-                    return safeReply(
-                        interaction,
-                        {
-                            content:
-                                '❌ Entre em uma call!',
-                            flags: 64
-                        }
-                    );
-                }
-
-                const connection =
-                    joinVoiceChannel({
-                        channelId: vc.id,
-                        guildId: vc.guild.id,
-                        adapterCreator:
-                            vc.guild.voiceAdapterCreator
-                    });
-
-                try {
-
-                    await entersState(
-                        connection,
-                        VoiceConnectionStatus.Ready,
-                        30000
-                    );
-
-                    console.log(
-                        '✅ VOICE READY'
-                    );
-
-                } catch (err) {
-
-                    console.log(
-                        'VOICE ERROR:',
-                        err
-                    );
-
-                    connection.destroy();
-
-                    return safeReply(
-                        interaction,
-                        {
-                            content:
-                                '❌ Erro ao conectar na call.',
-                            flags: 64
-                        }
-                    );
-                }
-
-                return safeReply(
-                    interaction,
-                    {
-                        content:
-                            '🎤 Entrei na call!'
-                    }
-                );
+        return safeReply(
+            interaction,
+            {
+                content:
+                    '❌ Entre em uma call!',
+                flags: 64
             }
+        );
+    }
 
-            // RESTANTE DO CÓDIGO CONTINUA IGUAL
+    try {
 
+        joinVoiceChannel({
+
+            channelId:
+                vc.id,
+
+            guildId:
+                vc.guild.id,
+
+            adapterCreator:
+                vc.guild.voiceAdapterCreator,
+
+            selfDeaf: false
+        });
+
+        return safeReply(
+            interaction,
+            {
+                content:
+                    '🎤 Entrei na call!'
+            }
+        );
+
+    } catch (err) {
+
+        console.log(
+            'VOICE ERROR:',
+            err
+        );
+
+        return safeReply(
+            interaction,
+            {
+                content:
+                    '❌ Erro ao entrar na call.',
+                flags: 64
+            }
+        );
+    
             // ==================
             // SAIR
             // ==================
