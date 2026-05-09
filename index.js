@@ -237,22 +237,23 @@ async function safeReply(
 
     try {
 
-        if (
-            interaction.replied
-            ||
-            interaction.deferred
-        ) {
+        if (interaction.deferred) {
+
+            return await interaction.editReply(
+                data
+            );
+        }
+
+        if (interaction.replied) {
 
             return await interaction.followUp(
                 data
             );
-
-        } else {
-
-            return await interaction.reply(
-                data
-            );
         }
+
+        return await interaction.reply(
+            data
+        );
 
     } catch (err) {
 
