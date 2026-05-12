@@ -121,7 +121,9 @@ const manager =
                     process.env.LAVALINK_HOST,
 
                 port:
-                    2333,
+                    Number(
+                        process.env.LAVALINK_PORT
+                    ),
 
                 password:
                     process.env.LAVALINK_PASSWORD,
