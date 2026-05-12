@@ -1,3 +1,5 @@
+require('dotenv').config();
+
 // ==========================
 // IMPORTS
 // ==========================
@@ -12,7 +14,6 @@ const {
     TextInputStyle
 } = require('discord.js');
 
-// Substituído erela.js por magmastream
 const {
     Manager
 } = require('magmastream');
@@ -22,23 +23,9 @@ const http = require('http');
 // ==========================
 // FIREBASE
 // ==========================
-const {
-    initializeApp
-} = require('firebase/app');
-
-const {
-    getFirestore,
-    doc,
-    setDoc,
-    deleteDoc,
-    getDoc
-} = require('firebase/firestore');
-
-const {
-    getAuth,
-    createUserWithEmailAndPassword,
-    signInWithEmailAndPassword
-} = require('firebase/auth');
+const { initializeApp } = require('firebase/app');
+const { getFirestore, doc, setDoc, deleteDoc, getDoc } = require('firebase/firestore');
+const { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword } = require('firebase/auth');
 
 // ==========================
 // FIREBASE CONFIG
@@ -66,7 +53,7 @@ if (!TOKEN) {
 }
 
 // ==========================
-// WEB SERVER
+// WEB SERVER (Para manter on no Replit/Render)
 // ==========================
 http.createServer((req, res) => {
     res.writeHead(200);
@@ -95,7 +82,6 @@ const manager = new Manager({
             secure: false
         }
     ],
-    // Adicionado para fazer buscas automáticas no YouTube Music (evita bloqueios do YT normal)
     defaultSearchPlatform: 'ytmsearch',
 
     send(id, payload) {
@@ -114,22 +100,18 @@ manager.on('nodeError', (node, error) => {
     console.log('❌ Lavalink erro:', error);
 });
 
+// EVENTO ADICIONADO: Faz o bot sair da call quando a fila de músicas acabar
+manager.on('queueEnd', player => {
+    player.destroy();
+});
+
 // ==========================
 // COMMANDS
 // ==========================
 const commands =[
-    {
-        name: 'entrar',
-        description: 'Entrar na call'
-    },
-    {
-        name: 'sair',
-        description: 'Sair da call'
-    },
-    {
-        name: 'pular',
-        description: 'Pular música'
-    },
+    { name: 'entrar', description: 'Entrar na call' },
+    { name: 'sair', description: 'Sair da call' },
+    { name: 'pular', description: 'Pular música' },
     {
         name: 'tocar',
         description: 'Tocar música',
@@ -142,46 +124,19 @@ const commands =[
             }
         ]
     },
-    {
-        name: 'criarconta',
-        description: 'Criar conta'
-    },
-    {
-        name: 'logar',
-        description: 'Fazer login'
-    },
-    {
-        name: 'logout',
-        description: 'Sair da conta'
-    },
+    { name: 'criarconta', description: 'Criar conta' },
+    { name: 'logar', description: 'Fazer login' },
+    { name: 'logout', description: 'Sair da conta' },
     {
         name: 'criarplaylist',
         description: 'Salvar playlist',
         options:[
-            {
-                name: 'm1',
-                description: 'Música 1',
-                type: 3,
-                required: true
-            },
-            {
-                name: 'm2',
-                description: 'Música 2',
-                type: 3,
-                required: false
-            },
-            {
-                name: 'm3',
-                description: 'Música 3',
-                type: 3,
-                required: false
-            }
+            { name: 'm1', description: 'Música 1', type: 3, required: true },
+            { name: 'm2', description: 'Música 2', type: 3, required: false },
+            { name: 'm3', description: 'Música 3', type: 3, required: false }
         ]
     },
-    {
-        name: 'reproplaylist',
-        description: 'Reproduzir playlist salva'
-    }
+    { name: 'reproplaylist', description: 'Reproduzir playlist salva' }
 ];
 
 // ==========================
@@ -245,7 +200,6 @@ client.on('interactionCreate', async interaction => {
     // SLASH COMMANDS
     // ======================
     if (interaction.isChatInputCommand()) {
-
         const command = interaction.commandName;
         const guildId = interaction.guild.id;
         const userId = interaction.user.id;
@@ -259,7 +213,7 @@ client.on('interactionCreate', async interaction => {
             if (!vc) {
                 return safeReply(interaction, {
                     content: '❌ Entre em uma call!',
-                    flags: 64
+                    ephemeral: true // SUBSTITUÍDO: flags: 64 mudado para ephemeral: true
                 });
             }
 
@@ -301,7 +255,7 @@ client.on('interactionCreate', async interaction => {
             if (!player) {
                 return safeReply(interaction, {
                     content: '❌ Nada tocando!',
-                    flags: 64
+                    ephemeral: true
                 });
             }
 
@@ -412,7 +366,7 @@ client.on('interactionCreate', async interaction => {
 
             return safeReply(interaction, {
                 content: '✅ Logout realizado!',
-                flags: 64
+                ephemeral: true
             });
         }
 
@@ -423,7 +377,7 @@ client.on('interactionCreate', async interaction => {
             if (!(await checkLogin(userId))) {
                 return safeReply(interaction, {
                     content: '❌ Faça login primeiro!',
-                    flags: 64
+                    ephemeral: true
                 });
             }
 
@@ -437,7 +391,7 @@ client.on('interactionCreate', async interaction => {
 
             return safeReply(interaction, {
                 content: '✅ Playlist salva!',
-                flags: 64
+                ephemeral: true
             });
         }
 
@@ -448,7 +402,7 @@ client.on('interactionCreate', async interaction => {
             if (!(await checkLogin(userId))) {
                 return safeReply(interaction, {
                     content: '❌ Faça login primeiro!',
-                    flags: 64
+                    ephemeral: true
                 });
             }
 
@@ -457,19 +411,23 @@ client.on('interactionCreate', async interaction => {
             if (!playlistDoc.exists()) {
                 return safeReply(interaction, {
                     content: '❌ Playlist vazia!',
-                    flags: 64
+                    ephemeral: true
                 });
             }
 
-            const musics = playlistDoc.data().musicas ||[];
             const player = manager.players.get(guildId);
 
             if (!player) {
                 return safeReply(interaction, {
                     content: '❌ Use /entrar primeiro!',
-                    flags: 64
+                    ephemeral: true
                 });
             }
+
+            // CORREÇÃO APLICADA: Ganha mais de 3 segundos de timeout para buscar as músicas no Lavalink
+            await interaction.deferReply();
+
+            const musics = playlistDoc.data().musicas ||[];
 
             for (const music of musics) {
                 const res = await manager.search(music, interaction.user);
@@ -504,12 +462,12 @@ client.on('interactionCreate', async interaction => {
                 await createUserWithEmailAndPassword(auth, email, senha);
                 return safeReply(interaction, {
                     content: '✅ Conta criada!',
-                    flags: 64
+                    ephemeral: true
                 });
             } catch (err) {
                 return safeReply(interaction, {
                     content: `❌ ${err.message}`,
-                    flags: 64
+                    ephemeral: true
                 });
             }
         }
@@ -524,12 +482,12 @@ client.on('interactionCreate', async interaction => {
 
                 return safeReply(interaction, {
                     content: '✅ Login realizado!',
-                    flags: 64
+                    ephemeral: true
                 });
             } catch (err) {
                 return safeReply(interaction, {
                     content: `❌ ${err.message}`,
-                    flags: 64
+                    ephemeral: true
                 });
             }
         }
