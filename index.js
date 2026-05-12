@@ -74,7 +74,7 @@ const client = new Client({
 // LAVALINK (MAGMASTREAM)
 // ==========================
 const manager = new Manager({
-    nodes:[
+    nodes: [
         {
             host: process.env.LAVALINK_HOST,
             port: Number(process.env.LAVALINK_PORT),
@@ -83,6 +83,9 @@ const manager = new Manager({
         }
     ],
     defaultSearchPlatform: 'ytmsearch',
+    
+    // Configuração obrigatória adicionada aqui
+    playNextOnEnd: true, 
 
     send(id, payload) {
         const guild = client.guilds.cache.get(id);
@@ -90,14 +93,6 @@ const manager = new Manager({
             guild.shard.send(payload);
         }
     }
-});
-
-manager.on('nodeConnect', node => {
-    console.log('✅ Lavalink conectado');
-});
-
-manager.on('nodeError', (node, error) => {
-    console.log('❌ Lavalink erro:', error);
 });
 
 // EVENTO ADICIONADO: Faz o bot sair da call quando a fila de músicas acabar
