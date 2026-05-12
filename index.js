@@ -128,7 +128,7 @@ const manager =
                 password:
                     process.env.LAVALINK_PASSWORD,
 
-                secure: true
+                secure: false
             }
         ],
 
