@@ -13,35 +13,17 @@ const {
 } = require('discord.js');
 
 const {
-    joinVoiceChannel,
-    getVoiceConnection,
-    createAudioPlayer,
-    createAudioResource,
-    AudioPlayerStatus,
-    NoSubscriberBehavior,
-    VoiceConnectionStatus,
-    entersState,
-    StreamType
-} = require('@discordjs/voice');
+    Manager
+} = require('erela.js');
 
 const http = require('http');
-
-process.env.FFMPEG_PATH =
-    require('ffmpeg-static');
-
-const playdl =
-    require('play-dl').default
-    ||
-    require('play-dl');
-
-const ytdl =
-    require('@distube/ytdl-core');
 
 // ==========================
 // FIREBASE
 // ==========================
-const { initializeApp } =
-    require('firebase/app');
+const {
+    initializeApp
+} = require('firebase/app');
 
 const {
     getFirestore,
@@ -116,16 +98,6 @@ http.createServer((req, res) => {
 }).listen(process.env.PORT || 3000);
 
 // ==========================
-// PLAYDL
-// ==========================
-playdl.setToken({
-    youtube: {
-        cookie:
-            process.env.YOUTUBE_COOKIE || ''
-    }
-});
-
-// ==========================
 // CLIENT
 // ==========================
 const client =
@@ -138,10 +110,37 @@ const client =
     });
 
 // ==========================
-// QUEUES
+// LAVALINK
 // ==========================
-const serverQueues =
-    new Map();
+const manager =
+    new Manager({
+
+        nodes: [
+            {
+                host:
+                    process.env.LAVALINK_HOST,
+
+                port:
+                    2333,
+
+                password:
+                    process.env.LAVALINK_PASSWORD,
+
+                secure: true
+            }
+        ],
+
+        send(id, payload) {
+
+            const guild =
+                client.guilds.cache.get(id);
+
+            if (guild) {
+
+                guild.shard.send(payload);
+            }
+        }
+    });
 
 // ==========================
 // COMMANDS
@@ -166,6 +165,7 @@ const commands = [
     {
         name: 'tocar',
         description: 'Tocar música',
+
         options: [
             {
                 name: 'nome',
@@ -194,6 +194,7 @@ const commands = [
     {
         name: 'criarplaylist',
         description: 'Salvar playlist',
+
         options: [
             {
                 name: 'm1',
@@ -219,11 +220,6 @@ const commands = [
     {
         name: 'reproplaylist',
         description: 'Reproduzir playlist salva'
-    },
-
-    {
-        name: 'importplaylist',
-        description: 'Importar playlist'
     }
 ];
 
@@ -237,14 +233,18 @@ async function safeReply(
 
     try {
 
-        if (interaction.deferred) {
+        if (
+            interaction.deferred
+        ) {
 
             return await interaction.editReply(
                 data
             );
         }
 
-        if (interaction.replied) {
+        if (
+            interaction.replied
+        ) {
 
             return await interaction.followUp(
                 data
@@ -282,280 +282,6 @@ async function checkLogin(uid) {
 }
 
 // ==========================
-// SEARCH MUSIC
-// ==========================
-async function searchMusic(query) {
-
-    const sources = [
-
-        {
-            name: 'YouTube',
-            source: {
-                youtube: 'video'
-            }
-        },
-
-        {
-            name: 'Spotify',
-            source: {
-                spotify: 'track'
-            }
-        },
-
-        {
-            name: 'Deezer',
-            source: {
-                deezer: 'track'
-            }
-        },
-
-        {
-            name: 'SoundCloud',
-            source: {
-                soundcloud: 'tracks'
-            }
-        }
-    ];
-
-    for (const src of sources) {
-
-        try {
-
-            console.log(
-                `🔍 Buscando em ${src.name}`
-            );
-
-            const result =
-                await playdl.search(
-                    query,
-                    {
-                        limit: 1,
-                        source: src.source
-                    }
-                );
-
-            if (
-                result
-                &&
-                result.length
-            ) {
-
-                console.log(
-                    `✅ Encontrado em ${src.name}`
-                );
-
-                return result[0];
-            }
-
-        } catch (err) {
-
-            console.log(
-                `❌ ${src.name}:`,
-                err.message
-            );
-        }
-    }
-
-    return null;
-}
-
-// ==========================
-// PLAY NEXT
-// ==========================
-async function playNext(
-    guildId,
-    channel
-) {
-
-    const queueData =
-        serverQueues.get(guildId);
-
-    if (
-        !queueData
-        ||
-        queueData.queue.length === 0
-    ) {
-
-        if (queueData) {
-            queueData.playing = false;
-        }
-
-        return channel.send(
-            '⏹️ Fila finalizada!'
-        );
-    }
-
-    queueData.playing = true;
-
-    const music =
-        queueData.queue.shift();
-
-    try {
-
-        const result =
-            await searchMusic(music);
-
-        if (!result) {
-
-            channel.send(
-                `❌ Não achei: ${music}`
-            );
-
-            return playNext(
-                guildId,
-                channel
-            );
-        }
-
-        let finalUrl =
-            result.url;
-
-        if (
-            !finalUrl.includes(
-                'youtube.com'
-            )
-            &&
-            !finalUrl.includes(
-                'youtu.be'
-            )
-        ) {
-
-            console.log(
-                '🔄 Convertendo para YouTube'
-            );
-
-            const ytSearch =
-                await playdl.search(
-                    result.title,
-                    {
-                        limit: 1,
-                        source: {
-                            youtube: 'video'
-                        }
-                    }
-                );
-
-            if (
-                !ytSearch
-                ||
-                !ytSearch.length
-            ) {
-
-                channel.send(
-                    '❌ Não consegui converter.'
-                );
-
-                return playNext(
-                    guildId,
-                    channel
-                );
-            }
-
-            finalUrl =
-                ytSearch[0].url;
-        }
-
-        console.log(
-            '🎵 URL:',
-            finalUrl
-        );
-
-        if (
-            !ytdl.validateURL(
-                finalUrl
-            )
-        ) {
-
-            channel.send(
-                '❌ URL inválida.'
-            );
-
-            return playNext(
-                guildId,
-                channel
-            );
-        }
-
-        let audioStream;
-
-        try {
-
-            audioStream =
-                ytdl(
-                    finalUrl,
-                    {
-                        filter:
-                            'audioonly',
-
-                        quality:
-                            'highestaudio',
-
-                        highWaterMark:
-                            1 << 25
-                    }
-                );
-
-        } catch (err) {
-
-            console.log(
-                'YTDL ERROR:',
-                err
-            );
-
-            channel.send(
-                '❌ Erro ao gerar áudio.'
-            );
-
-            return playNext(
-                guildId,
-                channel
-            );
-        }
-
-        const resource =
-            createAudioResource(
-                audioStream,
-                {
-                    inputType:
-                        StreamType.Arbitrary
-                }
-            );
-
-        console.log(
-            '▶️ INICIANDO PLAYER'
-        );
-
-        queueData.player.play(
-            resource
-        );
-
-        console.log(
-            '✅ PLAYER PLAY EXECUTADO'
-        );
-
-        channel.send(
-            `▶️ Tocando: **${result.title}**`
-        );
-
-    } catch (err) {
-
-        console.log(
-            'PLAY ERROR:',
-            err
-        );
-
-        channel.send(
-            '❌ Erro ao tocar.'
-        );
-
-        playNext(
-            guildId,
-            channel
-        );
-    }
-}
-
-// ==========================
 // READY
 // ==========================
 client.once(
@@ -564,6 +290,10 @@ client.once(
 
         console.log(
             `✅ ${client.user.tag}`
+        );
+
+        manager.init(
+            client.user.id
         );
 
         try {
@@ -597,12 +327,24 @@ client.once(
 );
 
 // ==========================
+// RAW
+// ==========================
+client.on(
+    'raw',
+    d =>
+        manager.updateVoiceState(d)
+);
+
+// ==========================
 // INTERACTIONS
 // ==========================
 client.on(
     'interactionCreate',
     async interaction => {
 
+        // ======================
+        // SLASH COMMANDS
+        // ======================
         if (
             interaction.isChatInputCommand()
         ) {
@@ -616,71 +358,55 @@ client.on(
             const userId =
                 interaction.user.id;
 
-          // ==================
-// ENTRAR
-// ==================
-if (
-    command === 'entrar'
-) {
+            // ==================
+            // ENTRAR
+            // ==================
+            if (
+                command === 'entrar'
+            ) {
 
-    const vc =
-        interaction.member
-        .voice.channel;
+                const vc =
+                    interaction.member
+                    .voice.channel;
 
-    if (!vc) {
+                if (!vc) {
 
-        return safeReply(
-            interaction,
-            {
-                content:
-                    '❌ Entre em uma call!',
-                flags: 64
+                    return safeReply(
+                        interaction,
+                        {
+                            content:
+                                '❌ Entre em uma call!',
+                            flags: 64
+                        }
+                    );
+                }
+
+                const player =
+                    manager.create({
+
+                        guild:
+                            interaction.guild.id,
+
+                        voiceChannel:
+                            vc.id,
+
+                        textChannel:
+                            interaction.channel.id,
+
+                        selfDeafen: true
+                    });
+
+                player.connect();
+
+                return safeReply(
+                    interaction,
+                    {
+                        content:
+                            '🎤 Entrei na call!'
+                    }
+                );
             }
-        );
-    }
 
-    try {
-
-        joinVoiceChannel({
-
-            channelId:
-                vc.id,
-
-            guildId:
-                vc.guild.id,
-
-            adapterCreator:
-                vc.guild.voiceAdapterCreator,
-
-            selfDeaf: false
-        });
-
-        return safeReply(
-            interaction,
-            {
-                content:
-                    '🎤 Entrei na call!'
-            }
-        );
-
-    } catch (err) {
-
-        console.log(
-            'VOICE ERROR:',
-            err
-        );
-
-        return safeReply(
-            interaction,
-            {
-                content:
-                    '❌ Erro ao entrar na call.',
-                flags: 64
-            }
-        );
-    }
-}
-    
             // ==================
             // SAIR
             // ==================
@@ -688,18 +414,15 @@ if (
                 command === 'sair'
             ) {
 
-                const conn =
-                    getVoiceConnection(
+                const player =
+                    manager.players.get(
                         guildId
                     );
 
-                if (conn) {
-                    conn.destroy();
-                }
+                if (player) {
 
-                serverQueues.delete(
-                    guildId
-                );
+                    player.destroy();
+                }
 
                 return safeReply(
                     interaction,
@@ -717,16 +440,12 @@ if (
                 command === 'pular'
             ) {
 
-                const sq =
-                    serverQueues.get(
+                const player =
+                    manager.players.get(
                         guildId
                     );
 
-                if (
-                    !sq
-                    ||
-                    !sq.playing
-                ) {
+                if (!player) {
 
                     return safeReply(
                         interaction,
@@ -738,134 +457,92 @@ if (
                     );
                 }
 
-                sq.player.stop();
+                player.stop();
 
                 return safeReply(
                     interaction,
                     {
                         content:
-                            '⏭️ Pulando...'
+                            '⏭️ Música pulada!'
                     }
                 );
             }
 
-// ==================
-// TOCAR
-// ==================
-if (
-    command === 'tocar'
-) {
+            // ==================
+            // TOCAR
+            // ==================
+            if (
+                command === 'tocar'
+            ) {
 
-    const music =
-        interaction.options.getString(
-            'nome'
-        );
+                const query =
+                    interaction.options.getString(
+                        'nome'
+                    );
 
-    const conn =
-        getVoiceConnection(
-            guildId
-        );
+                await interaction.deferReply();
 
-    if (!conn) {
+                try {
 
-        return safeReply(
-            interaction,
-            {
-                content:
-                    '❌ Use /entrar primeiro!',
-                flags: 64
-            }
-        );
-    }
+                    const player =
+                        manager.players.get(
+                            guildId
+                        );
 
-    await interaction.deferReply();
+                    if (!player) {
 
-    try {
-
-        let sq =
-            serverQueues.get(
-                guildId
-            );
-
-        if (!sq) {
-
-            const player =
-                createAudioPlayer({
-                    behaviors: {
-                        noSubscriber:
-                        NoSubscriberBehavior.Play
+                        return interaction.editReply(
+                            '❌ Use /entrar primeiro!'
+                        );
                     }
-                });
 
-            sq = {
-                player,
-                queue: [],
-                playing: false
-            };
+                    const res =
+                        await manager.search(
+                            query,
+                            interaction.user
+                        );
 
-            serverQueues.set(
-                guildId,
-                sq
-            );
+                    if (
+                        !res.tracks.length
+                    ) {
 
-            conn.subscribe(
-                player
-            );
+                        return interaction.editReply(
+                            '❌ Música não encontrada.'
+                        );
+                    }
 
-            player.on(
-                AudioPlayerStatus.Idle,
-                () =>
-                playNext(
-                    guildId,
-                    interaction.channel
-                )
-            );
+                    const track =
+                        res.tracks[0];
 
-            player.on(
-                'error',
-                err => {
+                    player.queue.add(
+                        track
+                    );
+
+                    await interaction.editReply(
+                        `✅ Música adicionada: ${track.title}`
+                    );
+
+                    if (
+                        !player.playing
+                        &&
+                        !player.paused
+                    ) {
+
+                        player.play();
+                    }
+
+                } catch (err) {
 
                     console.log(
-                        'PLAYER ERROR:',
+                        'TOCAR ERROR:',
                         err
                     );
 
-                    playNext(
-                        guildId,
-                        interaction.channel
+                    return interaction.editReply(
+                        '❌ Erro ao tocar.'
                     );
                 }
-            );
-        }
-
-        sq.queue.push(
-            music
-        );
-
-        await interaction.editReply(
-            `✅ Música adicionada: ${music}`
-        );
-
-        if (!sq.playing) {
-
-            playNext(
-                guildId,
-                interaction.channel
-            );
-        }
-
-    } catch (err) {
-
-        console.log(
-            'TOCAR ERROR:',
-            err
-        );
-
-        return interaction.editReply(
-            '❌ Erro ao adicionar música.'
-        );
-    }
-}
+            }
 
             // ==================
             // CRIAR CONTA
@@ -1117,63 +794,48 @@ if (
                     playlistDoc.data()
                     .musicas || [];
 
-                let sq =
-                    serverQueues.get(
+                const player =
+                    manager.players.get(
                         guildId
                     );
 
-                if (!sq) {
+                if (!player) {
 
-                    const player =
-                        createAudioPlayer({
-                            behaviors: {
-                                noSubscriber:
-                                NoSubscriberBehavior.Play
-                            }
-                        });
-
-                    sq = {
-                        player,
-                        queue: [],
-                        playing: false
-                    };
-
-                    serverQueues.set(
-                        guildId,
-                        sq
-                    );
-
-                    const conn =
-                        getVoiceConnection(
-                            guildId
-                        );
-
-                    if (conn) {
-                        conn.subscribe(
-                            player
-                        );
-                    }
-
-                    player.on(
-                        AudioPlayerStatus.Idle,
-                        () =>
-                        playNext(
-                            guildId,
-                            interaction.channel
-                        )
+                    return safeReply(
+                        interaction,
+                        {
+                            content:
+                                '❌ Use /entrar primeiro!',
+                            flags: 64
+                        }
                     );
                 }
 
-                sq.queue.push(
-                    ...musics
-                );
+                for (const music of musics) {
 
-                if (!sq.playing) {
+                    const res =
+                        await manager.search(
+                            music,
+                            interaction.user
+                        );
 
-                    playNext(
-                        guildId,
-                        interaction.channel
-                    );
+                    if (
+                        res.tracks.length
+                    ) {
+
+                        player.queue.add(
+                            res.tracks[0]
+                        );
+                    }
+                }
+
+                if (
+                    !player.playing
+                    &&
+                    !player.paused
+                ) {
+
+                    player.play();
                 }
 
                 return safeReply(
@@ -1330,6 +992,7 @@ client.on(
         );
     }
 );
+
 
 // ==========================
 // LOGIN
