@@ -144,6 +144,26 @@ const manager =
         }
     });
 
+manager.on(
+    'nodeConnect',
+    node => {
+
+        console.log(
+            '✅ Lavalink conectado'
+        );
+    }
+);
+
+manager.on(
+    'nodeError',
+    (node, error) => {
+
+        console.log(
+            '❌ Lavalink erro:',
+            error
+        );
+    }
+);
 // ==========================
 // COMMANDS
 // ==========================
