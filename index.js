@@ -14,10 +14,7 @@ const {
     TextInputStyle
 } = require('discord.js');
 
-const {
-    Manager
-} = require('magmastream');
-
+const { Manager } = require('magmastream');
 const http = require('http');
 
 // ==========================
@@ -53,7 +50,7 @@ if (!TOKEN) {
 }
 
 // ==========================
-// WEB SERVER (Para manter on no Replit/Render)
+// WEB SERVER (Para manter on)
 // ==========================
 http.createServer((req, res) => {
     res.writeHead(200);
@@ -64,7 +61,7 @@ http.createServer((req, res) => {
 // CLIENT
 // ==========================
 const client = new Client({
-    intents:[
+    intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildVoiceStates
     ]
@@ -83,9 +80,7 @@ const manager = new Manager({
         }
     ],
     defaultSearchPlatform: 'ytmsearch',
-    
-    // Configuração obrigatória adicionada aqui
-    playNextOnEnd: true, 
+    playNextOnEnd: true, // Garante que a próxima música toque sozinha (Evita o erro anterior)
 
     send(id, payload) {
         const guild = client.guilds.cache.get(id);
@@ -95,8 +90,16 @@ const manager = new Manager({
     }
 });
 
-// EVENTO ADICIONADO: Faz o bot sair da call quando a fila de músicas acabar
+manager.on('nodeConnect', node => {
+    console.log('✅ Lavalink conectado');
+});
+
+manager.on('nodeError', (node, error) => {
+    console.log('❌ Lavalink erro:', error);
+});
+
 manager.on('queueEnd', player => {
+    // A fila acabou! O bot destrói o player e sai da call sozinho.
     player.destroy();
 });
 
@@ -110,7 +113,7 @@ const commands =[
     {
         name: 'tocar',
         description: 'Tocar música',
-        options:[
+        options: [
             {
                 name: 'nome',
                 description: 'Nome da música',
@@ -125,7 +128,7 @@ const commands =[
     {
         name: 'criarplaylist',
         description: 'Salvar playlist',
-        options:[
+        options: [
             { name: 'm1', description: 'Música 1', type: 3, required: true },
             { name: 'm2', description: 'Música 2', type: 3, required: false },
             { name: 'm3', description: 'Música 3', type: 3, required: false }
@@ -208,14 +211,15 @@ client.on('interactionCreate', async interaction => {
             if (!vc) {
                 return safeReply(interaction, {
                     content: '❌ Entre em uma call!',
-                    ephemeral: true // SUBSTITUÍDO: flags: 64 mudado para ephemeral: true
+                    ephemeral: true
                 });
             }
 
+            // CORREÇÃO: Nomes atualizados para o padrão magmastream
             const player = manager.create({
-                guild: interaction.guild.id,
-                voiceChannel: vc.id,
-                textChannel: interaction.channel.id,
+                guildId: interaction.guild.id,
+                voiceId: vc.id,
+                textId: interaction.channel.id,
                 selfDeafen: true
             });
 
@@ -376,7 +380,7 @@ client.on('interactionCreate', async interaction => {
                 });
             }
 
-            const musics =[
+            const musics = [
                 interaction.options.getString('m1'),
                 interaction.options.getString('m2'),
                 interaction.options.getString('m3')
@@ -419,7 +423,6 @@ client.on('interactionCreate', async interaction => {
                 });
             }
 
-            // CORREÇÃO APLICADA: Ganha mais de 3 segundos de timeout para buscar as músicas no Lavalink
             await interaction.deferReply();
 
             const musics = playlistDoc.data().musicas ||[];
