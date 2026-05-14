@@ -94,17 +94,24 @@ const client = new Client({
 // ==========================
 // LAVALINK (MAGMASTREAM)
 // ==========================
+
+// Criamos um mapa (Map) para guardar os cronômetros de cada servidor
+const leaveTimeouts = new Map();
+
 const manager = new Manager({
     nodes: [
         {
             host: process.env.LAVALINK_HOST,
             port: Number(process.env.LAVALINK_PORT),
             password: process.env.LAVALINK_PASSWORD,
-            secure: process.env.LAVALINK_SECURE === 'true' // <- ALTERAÇÃO FEITA AQUI
+            secure: process.env.LAVALINK_SECURE === 'true',
+            // Adicionado para corrigir o erro "No available nodes":
+            retryAmount: 100, // Tenta conectar 100 vezes (dá tempo do Lavalink ligar)
+            retryDelay: 10000 // Espera 10 segundos entre cada tentativa
         }
     ],
     defaultSearchPlatform: 'ytmsearch',
-    playNextOnEnd: true, // Garante que a próxima música toque sozinha (Evita o erro anterior)
+    playNextOnEnd: true, 
 
     send(id, payload) {
         const guild = client.guilds.cache.get(id);
@@ -119,12 +126,37 @@ manager.on('nodeConnect', node => {
 });
 
 manager.on('nodeError', (node, error) => {
-    console.log('❌ Lavalink erro:', error);
+    console.log('❌ Lavalink erro:', error.message);
 });
 
+// Evento: Quando uma música começa a tocar
+manager.on('trackStart', (player, track) => {
+    // Se havia um cronômetro para o bot sair desse servidor, nós cancelamos ele!
+    const timeout = leaveTimeouts.get(player.guildId);
+    if (timeout) {
+        clearTimeout(timeout);
+        leaveTimeouts.delete(player.guildId);
+        console.log(`⏱️ Cronômetro cancelado no servidor ${player.guildId}. Nova música tocando!`);
+    }
+});
+
+// Evento: Quando a fila de músicas termina
 manager.on('queueEnd', player => {
-    // A fila acabou! O bot destrói o player e sai da call sozinho.
-    player.destroy();
+    console.log(`⏳ Fila acabou no servidor ${player.guildId}. O bot sairá em 3 minutos se nada tocar...`);
+    
+    // Inicia o cronômetro de 3 minutos (3 * 60 * 1000 milissegundos)
+    const timeout = setTimeout(() => {
+        // Verifica se o player ainda existe antes de destruir
+        const currentPlayer = manager.players.get(player.guildId);
+        if (currentPlayer) {
+            currentPlayer.destroy();
+            console.log(`👋 Eu sai da Call ${player.guildId}, por inatividade.`);
+        }
+        leaveTimeouts.delete(player.guildId);
+    }, 3 * 60 * 1000); 
+
+    // Guarda o cronômetro no nosso mapa para podermos cancelar depois se necessário
+    leaveTimeouts.set(player.guildId, timeout);
 });
 
 // ==========================
