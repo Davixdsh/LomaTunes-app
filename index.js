@@ -121,14 +121,27 @@ const manager = new Manager({
     }
 });
 
+// Mensagens para os logs
 manager.on('nodeConnect', node => {
-    console.log('✅ Lavalink conectado');
+    console.log(`✅ Lavalink CONECTADO COM SUCESSO via WebSocket! (${node.options.host})`);
 });
 
 manager.on('nodeError', (node, error) => {
-    console.log('❌ Lavalink erro:', error.message);
+    console.log(`❌ Erro no Lavalink (${node.options.host}):`, error.message);
 });
 
+// EVENTOS NOVOS PARA MONITORAMENTO DE QUEDAS:
+manager.on('nodeDisconnect', (node, event) => {
+    console.log(`⚠️ Lavalink desconectado! Código: ${event.code}, Motivo: ${event.reason}`);
+});
+
+manager.on('nodeReconnect', node => {
+    console.log(`🔄 Lavalink tentando reconectar ao WebSocket...`);
+});
+
+manager.on('nodeClosed', node => {
+    console.log(`🚪 Conexão com o Lavalink foi fechada.`);
+});
 // Evento: Quando uma música começa a tocar
 manager.on('trackStart', (player, track) => {
     // Se havia um cronômetro para o bot sair desse servidor, nós cancelamos ele!
