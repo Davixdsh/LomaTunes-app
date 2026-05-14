@@ -49,17 +49,37 @@ if (!TOKEN) {
     process.exit(1);
 }
 
-// ==========================
-// WEB SERVER (Para manter on)
-// ==========================
+
 // ==========================
 // WEB SERVER & AUTO-PING (Para manter tudo online)
 // ==========================
-http.createServer((req, res) => {
-    res.writeHead(200);
-    res.end('BOT ONLINE');
-}).listen(process.env.PORT || 3000);
+const express = require('express');
+const path = require('path');
 
+const app = express();
+
+const PORT = process.env.PORT || 3000;
+
+// libera a pasta public
+app.use(express.static(path.join(__dirname, 'public')));
+
+// rota da API do painel
+app.get('/api/status', (req, res) => {
+    res.json({
+        status: client?.isReady() ? 'ONLINE' : 'OFFLINE',
+        ram: `${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`,
+        calls: manager.players.size,
+        pingLavalink: manager.nodes.first()
+            ? `${manager.nodes.first().ping || 0}ms`
+            : 'Offline',
+        comandos: commands.length,
+        erros: 0
+    });
+});
+
+app.listen(PORT, () => {
+    console.log(`🌐 Painel iniciado na porta ${PORT}`);
+});
 // Faz o bot pingar o Lavalink a cada 5 minutos enviando a senha!
 setInterval(() => {
     // Montamos o link (Garante que se for seguro, usa https)
