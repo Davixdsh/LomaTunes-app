@@ -52,10 +52,34 @@ if (!TOKEN) {
 // ==========================
 // WEB SERVER (Para manter on)
 // ==========================
+// ==========================
+// WEB SERVER & AUTO-PING (Para manter tudo online)
+// ==========================
 http.createServer((req, res) => {
     res.writeHead(200);
-    res.end('ONLINE');
+    res.end('BOT ONLINE');
 }).listen(process.env.PORT || 3000);
+
+// Faz o bot pingar o Lavalink a cada 5 minutos enviando a senha!
+setInterval(() => {
+    // Montamos o link (Garante que se for seguro, usa https)
+    const protocolo = process.env.LAVALINK_SECURE === 'true' ? 'https' : 'http';
+    const porta = process.env.LAVALINK_PORT;
+    const host = process.env.LAVALINK_HOST;
+    
+    const lavalinkUrl = `${protocolo}://${host}:${porta}/v4/info`;
+
+    fetch(lavalinkUrl, {
+        headers: {
+            'Authorization': process.env.LAVALINK_PASSWORD
+        }
+    }).then(res => {
+        if (res.ok) console.log('🟢 [AUTO-PING] Lavalink mantido acordado!');
+    }).catch(err => {
+        console.log('🔴 [AUTO-PING] Erro ao pingar Lavalink:', err.message);
+    });
+
+}, 5 * 60 * 1000); // 5 minutos em milissegundos
 
 // ==========================
 // CLIENT
