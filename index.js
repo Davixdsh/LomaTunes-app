@@ -119,7 +119,7 @@ app.get('/api/status', (req, res) => {
     res.json({
         status: client?.isReady() ? 'ONLINE' : 'OFFLINE',
 
-        ram: ${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB,
+        ram: `${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`,
 
         calls: manager.players.size,
 
