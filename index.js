@@ -1,4 +1,3 @@
-```js
 require('dotenv').config();
 
 // ==========================
@@ -576,4 +575,3 @@ client.on('error', err => {
 // LOGIN
 // ==========================
 client.login(TOKEN);
-`
