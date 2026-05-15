@@ -81,24 +81,32 @@ const leaveTimeouts = new Map();
 const manager = new Manager({
     nodes: [
         {
+            identifier: 'main',
+
             host: process.env.LAVALINK_HOST,
+
             port: Number(process.env.LAVALINK_PORT),
+
             password: process.env.LAVALINK_PASSWORD,
+
             secure: process.env.LAVALINK_SECURE === 'true',
 
-            retryAmount: 100,
+            retryAmount: 999999,
+
             retryDelay: 10000
         }
     ],
 
     defaultSearchPlatform: 'ytmsearch',
-    playNextOnEnd: true,
 
     send(id, payload) {
-        const guild = client.guilds.cache.get(id);
+
+        const guild =
+            client.guilds.cache.get(id);
 
         if (guild) {
-            guild.shard?.send(payload);
+
+            guild.shard.send(payload);
         }
     }
 });
@@ -114,20 +122,28 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/api/status', (req, res) => {
 
-    const node = [...manager.nodes.values()][0];
+    const node =
+        [...manager.nodes.values()][0];
 
     res.json({
-        status: client?.isReady() ? 'ONLINE' : 'OFFLINE',
+        status:
+            client?.isReady()
+                ? 'ONLINE'
+                : 'OFFLINE',
 
-        ram: `${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`,
+        ram:
+            `${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`,
 
-        calls: manager.players.size,
+        calls:
+            manager.players.size,
 
-        pingLavalink: node
-            ? `${node.ping || 0}ms`
-            : 'Offline',
+        pingLavalink:
+            node
+                ? `${node.ping || 0}ms`
+                : 'Offline',
 
-        comandos: commands.length,
+        comandos:
+            commands.length,
 
         erros: 0
     });
@@ -147,23 +163,34 @@ setInterval(() => {
             ? 'https'
             : 'http';
 
-    const porta = process.env.LAVALINK_PORT;
-    const host = process.env.LAVALINK_HOST;
+    const porta =
+        process.env.LAVALINK_PORT;
+
+    const host =
+        process.env.LAVALINK_HOST;
 
     const lavalinkUrl =
         `${protocolo}://${host}:${porta}/v4/info`;
 
     fetch(lavalinkUrl, {
         headers: {
-            Authorization: process.env.LAVALINK_PASSWORD
+            Authorization:
+                process.env.LAVALINK_PASSWORD
         }
     })
+
         .then(res => {
+
             if (res.ok) {
-                console.log('🟢 [AUTO-PING] Lavalink acordado!');
+
+                console.log(
+                    '🟢 [AUTO-PING] Lavalink acordado!'
+                );
             }
         })
+
         .catch(err => {
+
             console.log(
                 '🔴 [AUTO-PING] Erro:',
                 err.message
@@ -176,33 +203,50 @@ setInterval(() => {
 // EVENTOS LAVALINK
 // ==========================
 manager.on('nodeConnect', node => {
+
     console.log(
-        `✅ Lavalink conectado (${node.options.host})`
+        `✅ Lavalink conectado: ${node.options.host}`
     );
 });
 
-manager.on('nodeError', (node, error) => {
+manager.on('nodeReady', node => {
+
     console.log(
-        `❌ Erro Lavalink (${node.options.host}):`,
-        error.message
+        `🚀 Lavalink pronto: ${node.options.host}`
+    );
+});
+
+manager.on('nodeReconnect', node => {
+
+    console.log(
+        `🔄 Reconectando Lavalink: ${node.options.host}`
     );
 });
 
 manager.on('nodeDisconnect', (node, event) => {
+
     console.log(
-        `⚠️ Lavalink desconectado: ${event.code} | ${event.reason}`
+        `⚠️ Lavalink desconectado: ${event.code}`
     );
 });
 
-manager.on('nodeReconnect', () => {
-    console.log('🔄 Reconectando Lavalink...');
+manager.on('nodeClosed', node => {
+
+    console.log(
+        `🚪 Lavalink fechado: ${node.options.host}`
+    );
 });
 
-manager.on('nodeClosed', () => {
-    console.log('🚪 Conexão Lavalink fechada.');
+manager.on('nodeError', (node, error) => {
+
+    console.log(
+        `❌ Erro Lavalink:`,
+        error.message
+    );
 });
 
 manager.on('debug', msg => {
+
     console.log('[DEBUG]', msg);
 });
 
@@ -356,7 +400,10 @@ async function safeReply(interaction, data) {
 
     } catch (err) {
 
-        console.log('SAFE REPLY ERROR:', err);
+        console.log(
+            'SAFE REPLY ERROR:',
+            err
+        );
     }
 }
 
@@ -378,11 +425,21 @@ client.once('ready', async () => {
 
     console.log(`✅ ${client.user.tag}`);
 
-    setTimeout(() => {
+    try {
 
-        manager.init(client.user.id);
+        await manager.init(client.user.id);
 
-    }, 15000);
+        console.log(
+            '✅ Magmastream iniciado!'
+        );
+
+    } catch (err) {
+
+        console.log(
+            '❌ Erro ao iniciar Magmastream:',
+            err
+        );
+    }
 
     try {
 
@@ -391,184 +448,295 @@ client.once('ready', async () => {
                 .setToken(TOKEN);
 
         await rest.put(
-            Routes.applicationCommands(client.user.id),
+            Routes.applicationCommands(
+                client.user.id
+            ),
             { body: commands }
         );
 
-        console.log('✅ Comandos registrados');
+        console.log(
+            '✅ Comandos registrados'
+        );
 
     } catch (err) {
 
-        console.log('REGISTER ERROR:', err);
+        console.log(
+            'REGISTER ERROR:',
+            err
+        );
     }
 });
 
 // ==========================
 // RAW
 // ==========================
-client.on('raw', d => manager.updateVoiceState(d));
+client.on(
+    'raw',
+    d => manager.updateVoiceState(d)
+);
 
 // ==========================
 // INTERACTIONS
 // ==========================
-client.on('interactionCreate', async interaction => {
+client.on(
+    'interactionCreate',
+    async interaction => {
 
-    if (interaction.isChatInputCommand()) {
+        if (
+            interaction.isChatInputCommand()
+        ) {
 
-        const command = interaction.commandName;
+            const command =
+                interaction.commandName;
 
-        const guildId = interaction.guild.id;
+            const guildId =
+                interaction.guild.id;
 
-        const userId = interaction.user.id;
+            const userId =
+                interaction.user.id;
 
-        // ==================
-        // ENTRAR
-        // ==================
-        if (command === 'entrar') {
+            // ==================
+            // ENTRAR
+            // ==================
+            if (command === 'entrar') {
 
-            const vc =
-                interaction.member.voice.channel;
+                const vc =
+                    interaction.member.voice.channel;
 
-            if (!vc) {
+                if (!vc) {
 
-                return safeReply(interaction, {
-                    content: '❌ Entre em uma call!',
-                    ephemeral: true
-                });
+                    return safeReply(
+                        interaction,
+                        {
+                            content:
+                                '❌ Entre em uma call!',
+                            ephemeral: true
+                        }
+                    );
+                }
+
+                const node =
+                    [...manager.nodes.values()]
+                        .find(
+                            n => n.connected
+                        );
+
+                if (!node) {
+
+                    return safeReply(
+                        interaction,
+                        {
+                            content:
+                                '❌ Lavalink offline no momento.',
+                            ephemeral: true
+                        }
+                    );
+                }
+
+                try {
+
+                    const player =
+                        manager.create({
+                            guildId:
+                                interaction.guild.id,
+
+                            voiceId:
+                                vc.id,
+
+                            textId:
+                                interaction.channel.id,
+
+                            selfDeafen: true
+                        });
+
+                    player.connect();
+
+                    return safeReply(
+                        interaction,
+                        {
+                            content:
+                                '🎤 Entrei na call!'
+                        }
+                    );
+
+                } catch (err) {
+
+                    console.log(
+                        'PLAYER ERROR:',
+                        err
+                    );
+
+                    return safeReply(
+                        interaction,
+                        {
+                            content:
+                                '❌ Erro ao conectar no Lavalink.',
+                            ephemeral: true
+                        }
+                    );
+                }
             }
 
-            const player = manager.create({
-                guildId: interaction.guild.id,
-                voiceId: vc.id,
-                textId: interaction.channel.id,
-                selfDeafen: true
-            });
+            // ==================
+            // SAIR
+            // ==================
+            if (command === 'sair') {
 
-            player.connect();
+                const player =
+                    manager.players.get(guildId);
 
-            return safeReply(interaction, {
-                content: '🎤 Entrei na call!'
-            });
-        }
+                if (player) {
+                    player.destroy();
+                }
 
-        // ==================
-        // SAIR
-        // ==================
-        if (command === 'sair') {
-
-            const player =
-                manager.players.get(guildId);
-
-            if (player) {
-                player.destroy();
+                return safeReply(
+                    interaction,
+                    {
+                        content:
+                            '👋 Saí da call!'
+                    }
+                );
             }
 
-            return safeReply(interaction, {
-                content: '👋 Saí da call!'
-            });
-        }
-
-        // ==================
-        // PULAR
-        // ==================
-        if (command === 'pular') {
-
-            const player =
-                manager.players.get(guildId);
-
-            if (!player) {
-
-                return safeReply(interaction, {
-                    content: '❌ Nada tocando!',
-                    ephemeral: true
-                });
-            }
-
-            player.stop();
-
-            return safeReply(interaction, {
-                content: '⏭️ Música pulada!'
-            });
-        }
-
-        // ==================
-        // TOCAR
-        // ==================
-        if (command === 'tocar') {
-
-            const query =
-                interaction.options.getString('nome');
-
-            await interaction.deferReply();
-
-            try {
+            // ==================
+            // PULAR
+            // ==================
+            if (command === 'pular') {
 
                 const player =
                     manager.players.get(guildId);
 
                 if (!player) {
-                    return interaction.editReply(
-                        '❌ Use /entrar primeiro!'
+
+                    return safeReply(
+                        interaction,
+                        {
+                            content:
+                                '❌ Nada tocando!',
+                            ephemeral: true
+                        }
                     );
                 }
 
-                const res =
-                    await manager.search(
-                        query,
-                        interaction.user
-                    );
+                player.stop();
 
-                if (!res.tracks.length) {
-                    return interaction.editReply(
-                        '❌ Música não encontrada.'
-                    );
-                }
-
-                const track = res.tracks[0];
-
-                player.queue.add(track);
-
-                await interaction.editReply(
-                    `✅ Música adicionada: ${track.title}`
+                return safeReply(
+                    interaction,
+                    {
+                        content:
+                            '⏭️ Música pulada!'
+                    }
                 );
+            }
 
-                if (!player.playing && !player.paused) {
+            // ==================
+            // TOCAR
+            // ==================
+            if (command === 'tocar') {
 
-                    try {
-                        player.play();
-                    } catch (e) {
-                        console.log(
-                            'PLAY ERROR:',
-                            e
+                const query =
+                    interaction.options.getString('nome');
+
+                await interaction.deferReply();
+
+                try {
+
+                    const player =
+                        manager.players.get(guildId);
+
+                    if (!player) {
+
+                        return interaction.editReply(
+                            '❌ Use /entrar primeiro!'
                         );
                     }
+
+                    const res =
+                        await manager.search(
+                            query,
+                            interaction.user
+                        );
+
+                    if (
+                        !res.tracks.length
+                    ) {
+
+                        return interaction.editReply(
+                            '❌ Música não encontrada.'
+                        );
+                    }
+
+                    const track =
+                        res.tracks[0];
+
+                    player.queue.add(track);
+
+                    await interaction.editReply(
+                        `✅ Música adicionada: ${track.title}`
+                    );
+
+                    if (
+                        !player.playing &&
+                        !player.paused
+                    ) {
+
+                        try {
+
+                            player.play();
+
+                        } catch (e) {
+
+                            console.log(
+                                'PLAY ERROR:',
+                                e
+                            );
+                        }
+                    }
+
+                } catch (err) {
+
+                    console.log(
+                        'TOCAR ERROR:',
+                        err
+                    );
+
+                    return interaction.editReply(
+                        '❌ Erro ao tocar.'
+                    );
                 }
-
-            } catch (err) {
-
-                console.log('TOCAR ERROR:', err);
-
-                return interaction.editReply(
-                    '❌ Erro ao tocar.'
-                );
             }
         }
     }
-});
+);
 
 // ==========================
 // ANTI CRASH
 // ==========================
-process.on('unhandledRejection', err => {
-    console.log('UNHANDLED:', err);
-});
+process.on(
+    'unhandledRejection',
+    err => {
+        console.log(
+            'UNHANDLED:',
+            err
+        );
+    }
+);
 
-process.on('uncaughtException', err => {
-    console.log('UNCAUGHT:', err);
-});
+process.on(
+    'uncaughtException',
+    err => {
+        console.log(
+            'UNCAUGHT:',
+            err
+        );
+    }
+);
 
 client.on('error', err => {
-    console.log('CLIENT ERROR:', err);
+    console.log(
+        'CLIENT ERROR:',
+        err
+    );
 });
 
 // ==========================
