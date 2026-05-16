@@ -371,15 +371,19 @@ async function safeReply(interaction, data) {
 // ==========================
 // READY
 // ==========================
-client.once('ready', async () => {
+client.once('clientReady', async () => {
 
     console.log(`✅ ${client.user.tag}`);
 
+    // Aguarda o bot ficar totalmente pronto
+    await new Promise(resolve =>
+        setTimeout(resolve, 5000)
+    );
+
     try {
 
-        setTimeout(() => {
-    manager.init(client.user.id);
-}, 15000);
+        // CORREÇÃO DO USER-ID UNDEFINED
+        await manager.init(client.user.id);
 
         console.log(
             '✅ Magmastream iniciado!'
