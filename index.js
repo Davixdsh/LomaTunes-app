@@ -202,6 +202,15 @@ setInterval(async () => {
 // ==========================
 // EVENTOS LAVALINK
 // ==========================
+
+manager.on('nodeError', (node, error) => {
+    console.log('ERRO COMPLETO:', error);
+});
+
+manager.on('debug', msg => {
+    console.log('[DEBUG]', msg);
+});
+
 manager.on('nodeConnect', node => {
 
     console.log(
@@ -368,7 +377,9 @@ client.once('ready', async () => {
 
     try {
 
-        await manager.init(client.user.id);
+        setTimeout(() => {
+    manager.init(client.user.id);
+}, 15000);
 
         console.log(
             '✅ Magmastream iniciado!'
