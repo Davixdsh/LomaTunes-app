@@ -79,6 +79,7 @@ const client = new Client({
 const leaveTimeouts = new Map();
 
 const manager = new Manager({
+
     nodes: [
         {
             identifier: 'main',
@@ -99,13 +100,15 @@ const manager = new Manager({
 
     defaultSearchPlatform: 'ytmsearch',
 
+    // CORREÇÃO IMPORTANTE
+    playNextOnEnd: true,
+
     send(id, payload) {
 
         const guild =
             client.guilds.cache.get(id);
 
-        if (guild) {
-
+        if (guild?.shard) {
             guild.shard.send(payload);
         }
     }
@@ -126,8 +129,9 @@ app.get('/api/status', (req, res) => {
         [...manager.nodes.values()][0];
 
     res.json({
+
         status:
-            client?.isReady()
+            client.isReady()
                 ? 'ONLINE'
                 : 'OFFLINE',
 
@@ -138,7 +142,7 @@ app.get('/api/status', (req, res) => {
             manager.players.size,
 
         pingLavalink:
-            node
+            node?.connected
                 ? `${node.ping || 0}ms`
                 : 'Offline',
 
@@ -150,52 +154,48 @@ app.get('/api/status', (req, res) => {
 });
 
 app.listen(PORT, () => {
-    console.log(`🌐 Painel iniciado na porta ${PORT}`);
+
+    console.log(
+        `🌐 Painel iniciado na porta ${PORT}`
+    );
 });
 
 // ==========================
 // AUTO PING LAVALINK
 // ==========================
-setInterval(() => {
+setInterval(async () => {
 
-    const protocolo =
-        process.env.LAVALINK_SECURE === 'true'
-            ? 'https'
-            : 'http';
+    try {
 
-    const porta =
-        process.env.LAVALINK_PORT;
+        const protocolo =
+            process.env.LAVALINK_SECURE === 'true'
+                ? 'https'
+                : 'http';
 
-    const host =
-        process.env.LAVALINK_HOST;
+        const lavalinkUrl =
+            `${protocolo}://${process.env.LAVALINK_HOST}:${process.env.LAVALINK_PORT}/v4/info`;
 
-    const lavalinkUrl =
-        `${protocolo}://${host}:${porta}/v4/info`;
-
-    fetch(lavalinkUrl, {
-        headers: {
-            Authorization:
-                process.env.LAVALINK_PASSWORD
-        }
-    })
-
-        .then(res => {
-
-            if (res.ok) {
-
-                console.log(
-                    '🟢 [AUTO-PING] Lavalink acordado!'
-                );
+        const response = await fetch(lavalinkUrl, {
+            headers: {
+                Authorization:
+                    process.env.LAVALINK_PASSWORD
             }
-        })
+        });
 
-        .catch(err => {
+        if (response.ok) {
 
             console.log(
-                '🔴 [AUTO-PING] Erro:',
-                err.message
+                '🟢 [AUTO-PING] Lavalink acordado!'
             );
-        });
+        }
+
+    } catch (err) {
+
+        console.log(
+            '🔴 [AUTO-PING] Erro:',
+            err.message
+        );
+    }
 
 }, 5 * 60 * 1000);
 
@@ -330,54 +330,6 @@ const commands = [
                 required: true
             }
         ]
-    },
-
-    {
-        name: 'criarconta',
-        description: 'Criar conta'
-    },
-
-    {
-        name: 'logar',
-        description: 'Fazer login'
-    },
-
-    {
-        name: 'logout',
-        description: 'Sair da conta'
-    },
-
-    {
-        name: 'criarplaylist',
-        description: 'Salvar playlist',
-
-        options: [
-            {
-                name: 'm1',
-                description: 'Música 1',
-                type: 3,
-                required: true
-            },
-
-            {
-                name: 'm2',
-                description: 'Música 2',
-                type: 3,
-                required: false
-            },
-
-            {
-                name: 'm3',
-                description: 'Música 3',
-                type: 3,
-                required: false
-            }
-        ]
-    },
-
-    {
-        name: 'reproplaylist',
-        description: 'Reproduzir playlist salva'
     }
 ];
 
@@ -405,17 +357,6 @@ async function safeReply(interaction, data) {
             err
         );
     }
-}
-
-// ==========================
-// LOGIN CHECK
-// ==========================
-async function checkLogin(uid) {
-
-    const d =
-        await getDoc(doc(db, 'sessoes', uid));
-
-    return d.exists();
 }
 
 // ==========================
@@ -482,228 +423,157 @@ client.on(
     'interactionCreate',
     async interaction => {
 
-        if (
-            interaction.isChatInputCommand()
-        ) {
+        if (!interaction.isChatInputCommand()) return;
 
-            const command =
-                interaction.commandName;
+        const command =
+            interaction.commandName;
 
-            const guildId =
-                interaction.guild.id;
+        const guildId =
+            interaction.guild.id;
 
-            const userId =
-                interaction.user.id;
+        // ==================
+        // ENTRAR
+        // ==================
+        if (command === 'entrar') {
 
-            // ==================
-            // ENTRAR
-            // ==================
-            if (command === 'entrar') {
+            const vc =
+                interaction.member.voice.channel;
 
-                const vc =
-                    interaction.member.voice.channel;
-
-                if (!vc) {
-
-                    return safeReply(
-                        interaction,
-                        {
-                            content:
-                                '❌ Entre em uma call!',
-                            ephemeral: true
-                        }
-                    );
-                }
-
-                const node =
-                    [...manager.nodes.values()]
-                        .find(
-                            n => n.connected
-                        );
-
-                if (!node) {
-
-                    return safeReply(
-                        interaction,
-                        {
-                            content:
-                                '❌ Lavalink offline no momento.',
-                            ephemeral: true
-                        }
-                    );
-                }
-
-                try {
-
-                    const player =
-                        manager.create({
-                            guildId:
-                                interaction.guild.id,
-
-                            voiceId:
-                                vc.id,
-
-                            textId:
-                                interaction.channel.id,
-
-                            selfDeafen: true
-                        });
-
-                    player.connect();
-
-                    return safeReply(
-                        interaction,
-                        {
-                            content:
-                                '🎤 Entrei na call!'
-                        }
-                    );
-
-                } catch (err) {
-
-                    console.log(
-                        'PLAYER ERROR:',
-                        err
-                    );
-
-                    return safeReply(
-                        interaction,
-                        {
-                            content:
-                                '❌ Erro ao conectar no Lavalink.',
-                            ephemeral: true
-                        }
-                    );
-                }
-            }
-
-            // ==================
-            // SAIR
-            // ==================
-            if (command === 'sair') {
-
-                const player =
-                    manager.players.get(guildId);
-
-                if (player) {
-                    player.destroy();
-                }
+            if (!vc) {
 
                 return safeReply(
                     interaction,
                     {
                         content:
-                            '👋 Saí da call!'
+                            '❌ Entre em uma call!',
+                        ephemeral: true
                     }
                 );
             }
 
-            // ==================
-            // PULAR
-            // ==================
-            if (command === 'pular') {
+            const node =
+                [...manager.nodes.values()]
+                    .find(n => n.connected);
+
+            if (!node) {
+
+                return safeReply(
+                    interaction,
+                    {
+                        content:
+                            '❌ Lavalink offline no momento.',
+                        ephemeral: true
+                    }
+                );
+            }
+
+            try {
+
+                const player =
+                    manager.create({
+
+                        guildId:
+                            interaction.guild.id,
+
+                        voiceId:
+                            vc.id,
+
+                        textId:
+                            interaction.channel.id,
+
+                        selfDeafen: true
+                    });
+
+                player.connect();
+
+                return safeReply(
+                    interaction,
+                    {
+                        content:
+                            '🎤 Entrei na call!'
+                    }
+                );
+
+            } catch (err) {
+
+                console.log(
+                    'PLAYER ERROR:',
+                    err
+                );
+
+                return safeReply(
+                    interaction,
+                    {
+                        content:
+                            '❌ Erro ao conectar no Lavalink.',
+                        ephemeral: true
+                    }
+                );
+            }
+        }
+
+        // ==================
+        // TOCAR
+        // ==================
+        if (command === 'tocar') {
+
+            const query =
+                interaction.options.getString('nome');
+
+            await interaction.deferReply();
+
+            try {
 
                 const player =
                     manager.players.get(guildId);
 
                 if (!player) {
 
-                    return safeReply(
-                        interaction,
-                        {
-                            content:
-                                '❌ Nada tocando!',
-                            ephemeral: true
-                        }
+                    return interaction.editReply(
+                        '❌ Use /entrar primeiro!'
                     );
                 }
 
-                player.stop();
-
-                return safeReply(
-                    interaction,
-                    {
-                        content:
-                            '⏭️ Música pulada!'
-                    }
-                );
-            }
-
-            // ==================
-            // TOCAR
-            // ==================
-            if (command === 'tocar') {
-
-                const query =
-                    interaction.options.getString('nome');
-
-                await interaction.deferReply();
-
-                try {
-
-                    const player =
-                        manager.players.get(guildId);
-
-                    if (!player) {
-
-                        return interaction.editReply(
-                            '❌ Use /entrar primeiro!'
-                        );
-                    }
-
-                    const res =
-                        await manager.search(
-                            query,
-                            interaction.user
-                        );
-
-                    if (
-                        !res.tracks.length
-                    ) {
-
-                        return interaction.editReply(
-                            '❌ Música não encontrada.'
-                        );
-                    }
-
-                    const track =
-                        res.tracks[0];
-
-                    player.queue.add(track);
-
-                    await interaction.editReply(
-                        `✅ Música adicionada: ${track.title}`
+                const res =
+                    await manager.search(
+                        query,
+                        interaction.user
                     );
 
-                    if (
-                        !player.playing &&
-                        !player.paused
-                    ) {
-
-                        try {
-
-                            player.play();
-
-                        } catch (e) {
-
-                            console.log(
-                                'PLAY ERROR:',
-                                e
-                            );
-                        }
-                    }
-
-                } catch (err) {
-
-                    console.log(
-                        'TOCAR ERROR:',
-                        err
-                    );
+                if (!res?.tracks?.length) {
 
                     return interaction.editReply(
-                        '❌ Erro ao tocar.'
+                        '❌ Música não encontrada.'
                     );
                 }
+
+                const track =
+                    res.tracks[0];
+
+                player.queue.add(track);
+
+                await interaction.editReply(
+                    `✅ Música adicionada: ${track.title}`
+                );
+
+                if (
+                    !player.playing &&
+                    !player.paused
+                ) {
+
+                    await player.play();
+                }
+
+            } catch (err) {
+
+                console.log(
+                    'TOCAR ERROR:',
+                    err
+                );
+
+                return interaction.editReply(
+                    '❌ Erro ao tocar.'
+                );
             }
         }
     }
@@ -733,6 +603,7 @@ process.on(
 );
 
 client.on('error', err => {
+
     console.log(
         'CLIENT ERROR:',
         err
