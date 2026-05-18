@@ -371,23 +371,34 @@ async function safeReply(interaction, data) {
 // ==========================
 // READY
 // ==========================
-client.once('clientReady', async () => {
+client.on('clientReady', async () => {
 
     console.log(`✅ ${client.user.tag}`);
 
-    // Aguarda o bot ficar totalmente pronto
-    await new Promise(resolve =>
-        setTimeout(resolve, 5000)
-    );
-
     try {
 
-        // CORREÇÃO DO USER-ID UNDEFINED
-        await manager.init(client.user.id);
-
-        console.log(
-            '✅ Magmastream iniciado!'
+        // Espera o Discord estabilizar totalmente
+        await new Promise(resolve =>
+            setTimeout(resolve, 10000)
         );
+
+        // Inicializa Magmastream
+        manager.init(client.user.id);
+
+        console.log('✅ Magmastream iniciado!');
+
+        // Espera conectar no Lavalink
+        setTimeout(() => {
+
+            const node =
+                [...manager.nodes.values()][0];
+
+            console.log(
+                '📡 Lavalink conectado?',
+                node?.connected
+            );
+
+        }, 5000);
 
     } catch (err) {
 
@@ -422,7 +433,6 @@ client.once('clientReady', async () => {
         );
     }
 });
-
 // ==========================
 // RAW
 // ==========================
