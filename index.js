@@ -371,7 +371,7 @@ async function safeReply(interaction, data) {
 // ==========================
 // READY
 // ==========================
-client.on('clientReady', async () => {
+client.once('ready', async () => {
 
     console.log(`✅ ${client.user.tag}`);
 
@@ -383,9 +383,18 @@ client.on('clientReady', async () => {
         );
 
         // Inicializa Magmastream
-        manager.init(client.user.id);
+if (!client.user?.id) {
 
-        console.log('✅ Magmastream iniciado!');
+    console.log(
+        '❌ Client user não encontrado'
+    );
+
+    return;
+}
+
+await manager.init(client.user.id);
+
+console.log('✅ Magmastream iniciado!');
 
         // Espera conectar no Lavalink
         setTimeout(() => {
