@@ -98,7 +98,7 @@ const manager = new Manager({
         }
     ],
 
-    defaultSearchPlatform: 'ytmsearch',
+    defaultSearchPlatform: 'ytsearch',
 
     // CORREÇÃO IMPORTANTE
     playNextOnEnd: true,
