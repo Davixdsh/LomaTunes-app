@@ -12,7 +12,9 @@ const {
     ModalBuilder,
     TextInputBuilder,
     TextInputStyle,
-    MessageFlags
+    MessageFlags,
+    ButtonBuilder, // Movido para o topo
+    ButtonStyle    // Movido para o topo
 } = require('discord.js');
 
 const { Manager } = require('magmastream');
@@ -100,8 +102,6 @@ const manager = new Manager({
             host: process.env.LAVALINK_HOST,
             port: Number(process.env.LAVALINK_PORT),
             password: process.env.LAVALINK_PASSWORD,
-            
-            // Variáveis atualizadas
             useSSL: process.env.LAVALINK_SECURE === 'true',
             maxRetryAttempts: 999999,
             retryDelayMs: 10000
@@ -109,13 +109,10 @@ const manager = new Manager({
     ],
 
     defaultSearchPlatform: 'ytsearch',
-    
-    // 👇 ADICIONE ESTA LINHA DE VOLTA AQUI 👇
     playNextOnEnd: true,
 
     send(id, payload) {
         const guild = client.guilds.cache.get(id);
-
         if (guild?.shard) {
             guild.shard.send(payload);
         }
@@ -132,73 +129,36 @@ client.on('raw', d => {
 // ==========================
 // EVENTOS LAVALINK
 // ==========================
-manager.on('nodeConnect', node => {
-    console.log(`✅ Lavalink conectado: ${node.options.host}`);
-});
-
-manager.on('nodeReady', node => {
-    console.log(`🚀 Lavalink pronto: ${node.options.host}`);
-});
-
-manager.on('nodeReconnect', node => {
-    console.log(`🔄 Reconectando Lavalink: ${node.options.host}`);
-});
-
-manager.on('nodeDisconnect', (node, event) => {
-    console.log(`⚠️ Lavalink desconectado: ${event.code}`);
-});
-
-manager.on('nodeClosed', node => {
-    console.log(`🚪 Lavalink fechado: ${node.options.host}`);
-});
-
-manager.on('nodeError', (node, error) => {
-    console.log(`❌ Erro Lavalink:`, error.message);
-});
-
-manager.on('debug', msg => {
-    console.log('[DEBUG]', msg);
-});
+manager.on('nodeConnect', node => console.log(`✅ Lavalink conectado: ${node.options.host}`));
+manager.on('nodeReady', node => console.log(`🚀 Lavalink pronto: ${node.options.host}`));
+manager.on('nodeReconnect', node => console.log(`🔄 Reconectando Lavalink: ${node.options.host}`));
+manager.on('nodeDisconnect', (node, event) => console.log(`⚠️ Lavalink desconectado: ${event.code}`));
+manager.on('nodeClosed', node => console.log(`🚪 Lavalink fechado: ${node.options.host}`));
+manager.on('nodeError', (node, error) => console.log(`❌ Erro Lavalink:`, error.message));
+manager.on('debug', msg => console.log('[DEBUG]', msg));
 
 // ==========================
-// TRACK START
+// TRACK START E QUEUE END
 // ==========================
 manager.on('trackStart', player => {
-
     const timeout = leaveTimeouts.get(player.guildId);
-
     if (timeout) {
         clearTimeout(timeout);
-
         leaveTimeouts.delete(player.guildId);
-
         console.log(`⏱️ Timer cancelado ${player.guildId}`);
     }
 });
 
-// ==========================
-// QUEUE END
-// ==========================
 manager.on('queueEnd', player => {
-
     console.log(`⏳ Fila acabou ${player.guildId}`);
-
     const timeout = setTimeout(() => {
-
-        const currentPlayer =
-            manager.players.get(player.guildId);
-
+        const currentPlayer = manager.players.get(player.guildId);
         if (currentPlayer) {
-
             currentPlayer.destroy();
-
             console.log(`👋 Saí da call ${player.guildId}`);
         }
-
         leaveTimeouts.delete(player.guildId);
-
     }, 3 * 60 * 1000);
-
     leaveTimeouts.set(player.guildId, timeout);
 });
 
@@ -206,48 +166,23 @@ manager.on('queueEnd', player => {
 // FUNÇÕES AUXILIARES
 // ==========================
 async function checkLogin(userId) {
-
     try {
-
-        const docRef =
-            doc(db, 'sessoes', userId);
-
-        const docSnap =
-            await getDoc(docRef);
-
+        const docRef = doc(db, 'sessoes', userId);
+        const docSnap = await getDoc(docRef);
         return docSnap.exists();
-
     } catch (err) {
-
-        console.error(
-            'Erro ao verificar login:',
-            err
-        );
-
+        console.error('Erro ao verificar login:', err);
         return false;
     }
 }
 
 async function safeReply(interaction, data) {
-
     try {
-
-        if (interaction.deferred) {
-            return await interaction.editReply(data);
-        }
-
-        if (interaction.replied) {
-            return await interaction.followUp(data);
-        }
-
+        if (interaction.deferred) return await interaction.editReply(data);
+        if (interaction.replied) return await interaction.followUp(data);
         return await interaction.reply(data);
-
     } catch (err) {
-
-        console.log(
-            'SAFE REPLY ERROR:',
-            err
-        );
+        console.log('SAFE REPLY ERROR:', err);
     }
 }
 
@@ -256,126 +191,58 @@ async function safeReply(interaction, data) {
 // ==========================
 const commands = [
     { name: 'entrar', description: 'Entrar na call' },
-
     { name: 'sair', description: 'Sair da call' },
-
     { name: 'pular', description: 'Pular música' },
-
     {
         name: 'tocar',
         description: 'Tocar música',
-        options: [
-            {
-                name: 'nome',
-                description: 'Nome da música',
-                type: 3,
-                required: true
-            }
-        ]
+        options: [{ name: 'nome', description: 'Nome da música', type: 3, required: true }]
     },
-
     { name: 'criarconta', description: 'Criar conta' },
-
     { name: 'logar', description: 'Fazer login' },
-
     { name: 'logout', description: 'Sair da conta' },
-
     {
         name: 'criarplaylist',
         description: 'Salvar playlist',
         options: [
-            {
-                name: 'm1',
-                description: 'Música 1',
-                type: 3,
-                required: true
-            },
-            {
-                name: 'm2',
-                description: 'Música 2',
-                type: 3,
-                required: false
-            },
-            {
-                name: 'm3',
-                description: 'Música 3',
-                type: 3,
-                required: false
-            }
+            { name: 'm1', description: 'Música 1', type: 3, required: true },
+            { name: 'm2', description: 'Música 2', type: 3, required: false },
+            { name: 'm3', description: 'Música 3', type: 3, required: false }
         ]
     },
-
-    {
-        name: 'reproplaylist',
-        description: 'Reproduzir playlist salva'
-    }
+    { name: 'reproplaylist', description: 'Reproduzir playlist salva' }
 ];
 
 // ==========================
 // READY
 // ==========================
 client.once('ready', async () => {
-
     console.log(`✅ ${client.user.tag}`);
 
     try {
-
-        await new Promise(resolve =>
-            setTimeout(resolve, 10000)
-        );
-
+        await new Promise(resolve => setTimeout(resolve, 10000));
         if (!client.user?.id) {
-
-            console.log(
-                '❌ Client user não encontrado'
-            );
-
+            console.log('❌ Client user não encontrado');
             return;
         }
 
         await manager.init(client.user.id);
-
         console.log('✅ Magmastream iniciado!');
 
         setTimeout(() => {
-
-            const node =
-                [...manager.nodes.values()][0];
-
-            console.log(
-                '📡 Lavalink conectado?',
-                node?.connected
-            );
-
+            const node = [...manager.nodes.values()][0];
+            console.log('📡 Lavalink conectado?', node?.connected);
         }, 5000);
-
     } catch (err) {
-
-        console.log(
-            '❌ Erro ao iniciar Magmastream:',
-            err
-        );
+        console.log('❌ Erro ao iniciar Magmastream:', err);
     }
 
     try {
-
-        const rest =
-            new REST({ version: '10' })
-                .setToken(TOKEN);
-
-        await rest.put(
-            Routes.applicationCommands(client.user.id),
-            { body: commands }
-        );
-
+        const rest = new REST({ version: '10' }).setToken(TOKEN);
+        await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
         console.log('✅ Comandos registrados');
-
     } catch (err) {
-
-        console.log(
-            'REGISTER ERROR:',
-            err
-        );
+        console.log('REGISTER ERROR:', err);
     }
 });
 
@@ -384,40 +251,24 @@ client.once('ready', async () => {
 // ==========================
 client.on('interactionCreate', async interaction => {
 
+    const userId = interaction.user.id;
+    const guildId = interaction.guild?.id;
+
     // ==================
     // MODAIS
     // ==================
     if (interaction.isModalSubmit()) {
+        const email = interaction.fields.getTextInputValue('email');
+        const senha = interaction.fields.getTextInputValue('senha');
 
-        const email =
-            interaction.fields.getTextInputValue('email');
-
-        const senha =
-            interaction.fields.getTextInputValue('senha');
-
-        const userId =
-            interaction.user.id;
-
-        // ==================
-        // CRIAR CONTA
-        // ==================
         if (interaction.customId === 'modal_criar') {
-
             try {
-
-                await createUserWithEmailAndPassword(
-                    auth,
-                    email,
-                    senha
-                );
-
+                await createUserWithEmailAndPassword(auth, email, senha);
                 return safeReply(interaction, {
                     content: '✅ Conta criada com sucesso! Use /logar para entrar.',
                     flags: MessageFlags.Ephemeral
                 });
-
             } catch (err) {
-
                 return safeReply(interaction, {
                     content: `❌ Erro ao criar conta: ${err.message}`,
                     flags: MessageFlags.Ephemeral
@@ -425,38 +276,77 @@ client.on('interactionCreate', async interaction => {
             }
         }
 
-        // ==================
-        // LOGIN
-        // ==================
         if (interaction.customId === 'modal_login') {
-
             try {
-
-                await signInWithEmailAndPassword(
-                    auth,
-                    email,
-                    senha
-                );
-
-                await setDoc(
-                    doc(db, 'sessoes', userId),
-                    { loggedIn: true }
-                );
-
+                await signInWithEmailAndPassword(auth, email, senha);
+                await setDoc(doc(db, 'sessoes', userId), { loggedIn: true });
                 return safeReply(interaction, {
                     content: '✅ Login efetuado com sucesso!',
                     flags: MessageFlags.Ephemeral
                 });
-
             } catch (err) {
-
                 return safeReply(interaction, {
                     content: `❌ Erro no login: ${err.message}`,
                     flags: MessageFlags.Ephemeral
                 });
             }
         }
+        return;
+    }
 
+    // ==================
+    // BOTÕES DO PLAYER
+    // ==================
+    if (interaction.isButton()) {
+        const player = manager.players.get(guildId);
+        
+        if (!player) {
+            return safeReply(interaction, {
+                content: '❌ Nenhuma música tocando agora.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const id = interaction.customId;
+
+        // Responder ao Discord para não dar erro de "Interação falhou"
+        await interaction.deferUpdate();
+
+        if (id === 'pause_resume') {
+            player.pause(!player.paused);
+            return interaction.followUp({ content: player.paused ? '⏸️ Música pausada.' : '▶️ Música retomada.', flags: MessageFlags.Ephemeral });
+        }
+        
+        if (id === 'skip') {
+            player.stop();
+            return interaction.followUp({ content: '⏭️ Música pulada.', flags: MessageFlags.Ephemeral });
+        }
+        
+        if (id === 'previous') {
+            // Se houver música anterior no histórico, volta. Se não, apenas reinicia a atual.
+            if (player.queue.previous) {
+                player.queue.unshift(player.queue.previous);
+                player.stop();
+                return interaction.followUp({ content: '⏮️ Tocando a anterior.', flags: MessageFlags.Ephemeral });
+            } else {
+                player.seek(0);
+                return interaction.followUp({ content: '⏮️ Música reiniciada.', flags: MessageFlags.Ephemeral });
+            }
+        }
+        
+        if (id === 'backward') {
+            const newPosition = Math.max(0, player.position - 10000); // Volta 10 segundos
+            player.seek(newPosition);
+            return interaction.followUp({ content: '⏪ Voltou 10 segundos.', flags: MessageFlags.Ephemeral });
+        }
+        
+        if (id === 'forward') {
+            const duration = player.queue.current.length || player.queue.current.duration;
+            const newPosition = Math.min(duration, player.position + 10000); // Avança 10 segundos
+            player.seek(newPosition);
+            return interaction.followUp({ content: '⏩ Avançou 10 segundos.', flags: MessageFlags.Ephemeral });
+        }
+        
         return;
     }
 
@@ -464,236 +354,118 @@ client.on('interactionCreate', async interaction => {
 
     const command = interaction.commandName;
 
-    const guildId = interaction.guild?.id;
+    // ==================
+    // ENTRAR
+    // ==================
+    if (command === 'entrar') {
+        const vc = interaction.member.voice.channel;
+        if (!vc) {
+            return safeReply(interaction, {
+                content: '❌ Entre em uma call!',
+                flags: MessageFlags.Ephemeral
+            });
+        }
 
-    const userId = interaction.user.id;
+        try {
+            const player = manager.create({
+                guildId: interaction.guild.id,
+                voiceChannelId: vc.id,
+                textChannelId: interaction.channel.id,
+                selfDeafen: true
+            });
+
+            player.connect();
+            return safeReply(interaction, { content: '🎤 Entrei na call!' });
+        } catch (error) {
+            console.log('PLAYER ERROR:', error);
+            return safeReply(interaction, {
+                content: '❌ Ocorreu um erro ao entrar na call.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+    }
 
     // ==================
-// TOCAR
-// ==================
-if (command === 'tocar') {
+    // TOCAR (Versão Única e com Botões)
+    // ==================
+    if (command === 'tocar') {
+        const query = interaction.options.getString('nome');
+        await interaction.deferReply();
 
-    const query =
-        interaction.options.getString('nome');
+        try {
+            const player = manager.players.get(guildId);
+            if (!player) {
+                return interaction.editReply('❌ Use /entrar primeiro!');
+            }
 
-    await interaction.deferReply();
+            const res = await manager.search(query, interaction.user);
 
-    try {
+            if (!res?.tracks?.length) {
+                return interaction.editReply('❌ Música não encontrada.');
+            }
 
-        const player =
-            manager.players.get(guildId);
+            const track = res.tracks[0];
+            player.queue.add(track);
 
-        if (!player) {
+            if (!player.playing && !player.paused) {
+                player.play();
+            }
 
-            return interaction.editReply(
-                '❌ Use /entrar primeiro!'
+            // Botões do Player
+            const row = new ActionRowBuilder().addComponents(
+                new ButtonBuilder().setCustomId('previous').setEmoji('⏮️').setStyle(ButtonStyle.Secondary),
+                new ButtonBuilder().setCustomId('backward').setEmoji('⏪').setStyle(ButtonStyle.Secondary),
+                new ButtonBuilder().setCustomId('pause_resume').setEmoji('⏯️').setStyle(ButtonStyle.Primary),
+                new ButtonBuilder().setCustomId('forward').setEmoji('⏩').setStyle(ButtonStyle.Secondary),
+                new ButtonBuilder().setCustomId('skip').setEmoji('⏭️').setStyle(ButtonStyle.Danger)
             );
+
+            return interaction.editReply({
+                content: `🎵 Tocando agora:\n**${track.title}**`,
+                components: [row]
+            });
+        } catch (err) {
+            console.log('TOCAR ERROR:', err);
+            return interaction.editReply('❌ Erro ao tocar.');
         }
-
-        const res =
-            await manager.search(
-                query,
-                interaction.user
-            );
-
-        if (!res?.tracks?.length) {
-
-            return interaction.editReply(
-                '❌ Música não encontrada.'
-            );
-        }
-
-        const track =
-            res.tracks[0];
-
-        player.queue.add(track);
-
-        if (!player.playing && !player.paused) {
-            player.play();
-        }
-
-        const {
-            ActionRowBuilder,
-            ButtonBuilder,
-            ButtonStyle
-        } = require('discord.js');
-
-        const row =
-            new ActionRowBuilder()
-                .addComponents(
-
-                    new ButtonBuilder()
-                        .setCustomId('previous')
-                        .setEmoji('⏮️')
-                        .setStyle(ButtonStyle.Secondary),
-
-                    new ButtonBuilder()
-                        .setCustomId('backward')
-                        .setEmoji('⏪')
-                        .setStyle(ButtonStyle.Secondary),
-
-                    new ButtonBuilder()
-                        .setCustomId('pause_resume')
-                        .setEmoji('⏯️')
-                        .setStyle(ButtonStyle.Primary),
-
-                    new ButtonBuilder()
-                        .setCustomId('forward')
-                        .setEmoji('⏩')
-                        .setStyle(ButtonStyle.Secondary),
-
-                    new ButtonBuilder()
-                        .setCustomId('skip')
-                        .setEmoji('⏭️')
-                        .setStyle(ButtonStyle.Danger)
-                );
-
-        return interaction.editReply({
-            content: `🎵 Tocando agora:\n**${track.title}**`,
-            components: [row]
-        });
-
-    } catch (err) {
-
-        console.log(
-            'TOCAR ERROR:',
-            err
-        );
-
-        return interaction.editReply(
-            '❌ Erro ao tocar.'
-        );
     }
-}
 
     // ==================
     // SAIR
     // ==================
     if (command === 'sair') {
-
-        const player =
-            manager.players.get(guildId);
-
+        const player = manager.players.get(guildId);
         if (player) {
             player.destroy();
         }
-
-        return safeReply(interaction, {
-            content: '👋 Saí da call!'
-        });
+        return safeReply(interaction, { content: '👋 Saí da call!' });
     }
 
     // ==================
     // PULAR
     // ==================
     if (command === 'pular') {
-
-        const player =
-            manager.players.get(guildId);
-
+        const player = manager.players.get(guildId);
         if (!player) {
-
-            return safeReply(interaction, {
-                content: '❌ Nada tocando!',
-                flags: MessageFlags.Ephemeral
-            });
+            return safeReply(interaction, { content: '❌ Nada tocando!', flags: MessageFlags.Ephemeral });
         }
-
         player.stop();
-
-        return safeReply(interaction, {
-            content: '⏭️ Música pulada!'
-        });
-    }
-
-    // ==================
-    // TOCAR
-    // ==================
-    if (command === 'tocar') {
-
-        const query =
-            interaction.options.getString('nome');
-
-        await interaction.deferReply();
-
-        try {
-
-            const player =
-                manager.players.get(guildId);
-
-            if (!player) {
-                return interaction.editReply(
-                    '❌ Use /entrar primeiro!'
-                );
-            }
-
-            const res =
-                await manager.search(
-                    query,
-                    interaction.user
-                );
-
-            if (!res?.tracks?.length) {
-
-                return interaction.editReply(
-                    '❌ Música não encontrada.'
-                );
-            }
-
-            const track =
-                res.tracks[0];
-
-            player.queue.add(track);
-
-            await interaction.editReply(
-                `✅ Música adicionada: ${track.title}`
-            );
-
-            if (!player.playing && !player.paused) {
-                player.play();
-            }
-
-        } catch (err) {
-
-            console.log(
-                'TOCAR ERROR:',
-                err
-            );
-
-            return interaction.editReply(
-                '❌ Erro ao tocar.'
-            );
-        }
+        return safeReply(interaction, { content: '⏭️ Música pulada!' });
     }
 
     // ==================
     // CRIAR CONTA
     // ==================
     if (command === 'criarconta') {
-
-        const modal =
-            new ModalBuilder()
-                .setCustomId('modal_criar')
-                .setTitle('Criar Conta');
-
+        const modal = new ModalBuilder().setCustomId('modal_criar').setTitle('Criar Conta');
         modal.addComponents(
             new ActionRowBuilder().addComponents(
-                new TextInputBuilder()
-                    .setCustomId('email')
-                    .setLabel('Email')
-                    .setStyle(TextInputStyle.Short)
-                    .setRequired(true)
+                new TextInputBuilder().setCustomId('email').setLabel('Email').setStyle(TextInputStyle.Short).setRequired(true)
             ),
-
             new ActionRowBuilder().addComponents(
-                new TextInputBuilder()
-                    .setCustomId('senha')
-                    .setLabel('Senha')
-                    .setStyle(TextInputStyle.Short)
-                    .setRequired(true)
+                new TextInputBuilder().setCustomId('senha').setLabel('Senha').setStyle(TextInputStyle.Short).setRequired(true)
             )
         );
-
         return interaction.showModal(modal);
     }
 
@@ -701,30 +473,15 @@ if (command === 'tocar') {
     // LOGAR
     // ==================
     if (command === 'logar') {
-
-        const modal =
-            new ModalBuilder()
-                .setCustomId('modal_login')
-                .setTitle('Login');
-
+        const modal = new ModalBuilder().setCustomId('modal_login').setTitle('Login');
         modal.addComponents(
             new ActionRowBuilder().addComponents(
-                new TextInputBuilder()
-                    .setCustomId('email')
-                    .setLabel('Email')
-                    .setStyle(TextInputStyle.Short)
-                    .setRequired(true)
+                new TextInputBuilder().setCustomId('email').setLabel('Email').setStyle(TextInputStyle.Short).setRequired(true)
             ),
-
             new ActionRowBuilder().addComponents(
-                new TextInputBuilder()
-                    .setCustomId('senha')
-                    .setLabel('Senha')
-                    .setStyle(TextInputStyle.Short)
-                    .setRequired(true)
+                new TextInputBuilder().setCustomId('senha').setLabel('Senha').setStyle(TextInputStyle.Short).setRequired(true)
             )
         );
-
         return interaction.showModal(modal);
     }
 
@@ -732,28 +489,16 @@ if (command === 'tocar') {
     // LOGOUT
     // ==================
     if (command === 'logout') {
-
-        await deleteDoc(
-            doc(db, 'sessoes', userId)
-        );
-
-        return safeReply(interaction, {
-            content: '✅ Logout realizado!',
-            flags: MessageFlags.Ephemeral
-        });
+        await deleteDoc(doc(db, 'sessoes', userId));
+        return safeReply(interaction, { content: '✅ Logout realizado!', flags: MessageFlags.Ephemeral });
     }
 
     // ==================
     // CRIAR PLAYLIST
     // ==================
     if (command === 'criarplaylist') {
-
         if (!(await checkLogin(userId))) {
-
-            return safeReply(interaction, {
-                content: '❌ Faça login primeiro!',
-                flags: MessageFlags.Ephemeral
-            });
+            return safeReply(interaction, { content: '❌ Faça login primeiro!', flags: MessageFlags.Ephemeral });
         }
 
         const musics = [
@@ -762,67 +507,36 @@ if (command === 'tocar') {
             interaction.options.getString('m3')
         ].filter(Boolean);
 
-        await setDoc(
-            doc(db, 'playlists', userId),
-            { musicas: musics }
-        );
+        await setDoc(doc(db, 'playlists', userId), { musicas: musics });
 
-        return safeReply(interaction, {
-            content: '✅ Playlist salva!',
-            flags: MessageFlags.Ephemeral
-        });
+        return safeReply(interaction, { content: '✅ Playlist salva!', flags: MessageFlags.Ephemeral });
     }
 
     // ==================
     // REPRO PLAYLIST
     // ==================
     if (command === 'reproplaylist') {
-
         if (!(await checkLogin(userId))) {
-
-            return safeReply(interaction, {
-                content: '❌ Faça login primeiro!',
-                flags: MessageFlags.Ephemeral
-            });
+            return safeReply(interaction, { content: '❌ Faça login primeiro!', flags: MessageFlags.Ephemeral });
         }
 
-        const playlistDoc =
-            await getDoc(
-                doc(db, 'playlists', userId)
-            );
+        const playlistDoc = await getDoc(doc(db, 'playlists', userId));
 
         if (!playlistDoc.exists()) {
-
-            return safeReply(interaction, {
-                content: '❌ Playlist vazia!',
-                flags: MessageFlags.Ephemeral
-            });
+            return safeReply(interaction, { content: '❌ Playlist vazia!', flags: MessageFlags.Ephemeral });
         }
 
-        const player =
-            manager.players.get(guildId);
-
+        const player = manager.players.get(guildId);
         if (!player) {
-
-            return safeReply(interaction, {
-                content: '❌ Use /entrar primeiro!',
-                flags: MessageFlags.Ephemeral
-            });
+            return safeReply(interaction, { content: '❌ Use /entrar primeiro!', flags: MessageFlags.Ephemeral });
         }
 
         await interaction.deferReply();
 
-        const musics =
-            playlistDoc.data().musicas || [];
+        const musics = playlistDoc.data().musicas || [];
 
         for (const music of musics) {
-
-            const res =
-                await manager.search(
-                    music,
-                    interaction.user
-                );
-
+            const res = await manager.search(music, interaction.user);
             if (res?.tracks?.length) {
                 player.queue.add(res.tracks[0]);
             }
@@ -832,26 +546,16 @@ if (command === 'tocar') {
             player.play();
         }
 
-        return safeReply(interaction, {
-            content: '▶️ Playlist iniciada!'
-        });
+        return safeReply(interaction, { content: '▶️ Playlist iniciada!' });
     }
 });
 
 // ==========================
 // ANTI CRASH
 // ==========================
-process.on('unhandledRejection', err => {
-    console.log('UNHANDLED:', err);
-});
-
-process.on('uncaughtException', err => {
-    console.log('UNCAUGHT:', err);
-});
-
-client.on('error', err => {
-    console.log('CLIENT ERROR:', err);
-});
+process.on('unhandledRejection', err => console.log('UNHANDLED:', err));
+process.on('uncaughtException', err => console.log('UNCAUGHT:', err));
+client.on('error', err => console.log('CLIENT ERROR:', err));
 
 // ==========================
 // LOGIN
