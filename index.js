@@ -469,54 +469,102 @@ client.on('interactionCreate', async interaction => {
     const userId = interaction.user.id;
 
     // ==================
-    // ENTRAR
-    // ==================
-    if (command === 'entrar') {
+// TOCAR
+// ==================
+if (command === 'tocar') {
 
-        const vc =
-            interaction.member.voice.channel;
+    const query =
+        interaction.options.getString('nome');
 
-        if (!vc) {
+    await interaction.deferReply();
 
-            return safeReply(interaction, {
-                content: '❌ Entre em uma call!',
-                flags: MessageFlags.Ephemeral
-            });
+    try {
+
+        const player =
+            manager.players.get(guildId);
+
+        if (!player) {
+
+            return interaction.editReply(
+                '❌ Use /entrar primeiro!'
+            );
         }
 
-        try {
-
-            const player =
-                manager.create({
-
-                    guildId: interaction.guild.id,
-
-                    // CORREÇÃO OBRIGATÓRIA AQUI:
-                    voiceChannelId: vc.id,
-                    textChannelId: interaction.channel.id,
-
-                    selfDeafen: true
-                });
-
-            player.connect();
-
-            return safeReply(interaction, {
-                content: '🎤 Entrei na call!'
-            });
-
-        } catch (error) {
-
-            console.log(
-                'PLAYER ERROR:',
-                error
+        const res =
+            await manager.search(
+                query,
+                interaction.user
             );
 
-            return safeReply(interaction, {
-                content: '❌ Ocorreu um erro ao entrar na call.',
-                flags: MessageFlags.Ephemeral
-            });
+        if (!res?.tracks?.length) {
+
+            return interaction.editReply(
+                '❌ Música não encontrada.'
+            );
         }
+
+        const track =
+            res.tracks[0];
+
+        player.queue.add(track);
+
+        if (!player.playing && !player.paused) {
+            player.play();
+        }
+
+        const {
+            ActionRowBuilder,
+            ButtonBuilder,
+            ButtonStyle
+        } = require('discord.js');
+
+        const row =
+            new ActionRowBuilder()
+                .addComponents(
+
+                    new ButtonBuilder()
+                        .setCustomId('previous')
+                        .setEmoji('⏮️')
+                        .setStyle(ButtonStyle.Secondary),
+
+                    new ButtonBuilder()
+                        .setCustomId('backward')
+                        .setEmoji('⏪')
+                        .setStyle(ButtonStyle.Secondary),
+
+                    new ButtonBuilder()
+                        .setCustomId('pause_resume')
+                        .setEmoji('⏯️')
+                        .setStyle(ButtonStyle.Primary),
+
+                    new ButtonBuilder()
+                        .setCustomId('forward')
+                        .setEmoji('⏩')
+                        .setStyle(ButtonStyle.Secondary),
+
+                    new ButtonBuilder()
+                        .setCustomId('skip')
+                        .setEmoji('⏭️')
+                        .setStyle(ButtonStyle.Danger)
+                );
+
+        return interaction.editReply({
+            content: `🎵 Tocando agora:\n**${track.title}**`,
+            components: [row]
+        });
+
+    } catch (err) {
+
+        console.log(
+            'TOCAR ERROR:',
+            err
+        );
+
+        return interaction.editReply(
+            '❌ Erro ao tocar.'
+        );
     }
+}
 
     // ==================
     // SAIR
