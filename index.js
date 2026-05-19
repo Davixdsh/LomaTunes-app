@@ -100,9 +100,11 @@ const manager = new Manager({
             host: process.env.LAVALINK_HOST,
             port: Number(process.env.LAVALINK_PORT),
             password: process.env.LAVALINK_PASSWORD,
-            secure: process.env.LAVALINK_SECURE === 'true',
-            retryAmount: 999999,
-            retryDelay: 10000
+            
+            // CORREÇÃO OBRIGATÓRIA AQUI:
+            useSSL: process.env.LAVALINK_SECURE === 'true',
+            maxRetryAttempts: 999999,
+            retryDelayMs: 10000
         }
     ],
 
@@ -486,8 +488,8 @@ client.on('interactionCreate', async interaction => {
 
                     guildId: interaction.guild.id,
 
+                    // CORREÇÃO OBRIGATÓRIA AQUI:
                     voiceChannelId: vc.id,
-
                     textChannelId: interaction.channel.id,
 
                     selfDeafen: true
