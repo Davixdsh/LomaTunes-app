@@ -101,7 +101,7 @@ const manager = new Manager({
             port: Number(process.env.LAVALINK_PORT),
             password: process.env.LAVALINK_PASSWORD,
             
-            // CORREÇÃO OBRIGATÓRIA AQUI:
+            // Variáveis atualizadas
             useSSL: process.env.LAVALINK_SECURE === 'true',
             maxRetryAttempts: 999999,
             retryDelayMs: 10000
@@ -109,6 +109,9 @@ const manager = new Manager({
     ],
 
     defaultSearchPlatform: 'ytsearch',
+    
+    // 👇 ADICIONE ESTA LINHA DE VOLTA AQUI 👇
+    playNextOnEnd: true,
 
     send(id, payload) {
         const guild = client.guilds.cache.get(id);
