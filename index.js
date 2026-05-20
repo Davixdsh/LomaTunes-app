@@ -13,8 +13,8 @@ const {
     TextInputBuilder,
     TextInputStyle,
     MessageFlags,
-    ButtonBuilder, // Movido para o topo
-    ButtonStyle    // Movido para o topo
+    ButtonBuilder,
+    ButtonStyle
 } = require('discord.js');
 
 const { Manager } = require('magmastream');
@@ -86,7 +86,8 @@ if (!TOKEN) {
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildVoiceStates
+        GatewayIntentBits.GuildVoiceStates,
+        GatewayIntentBits.GuildMembers  // ✅ FIX #1: adicionado para cache de membros em voz
     ]
 });
 
@@ -102,14 +103,14 @@ const manager = new Manager({
             host: process.env.LAVALINK_HOST,
             port: Number(process.env.LAVALINK_PORT),
             password: process.env.LAVALINK_PASSWORD,
-            useSSL: process.env.LAVALINK_SECURE === 'true',
-            maxRetryAttempts: 999999,
-            retryDelayMs: 10000
+            secure: process.env.LAVALINK_SECURE === 'true', // ✅ FIX #2: 'secure' em vez de 'useSSL' (API correta do magmastream)
+            retryAmount: 999999,                            // ✅ FIX #3: 'retryAmount' em vez de 'maxRetryAttempts'
+            retryDelay: 10000                               // ✅ FIX #4: 'retryDelay' em vez de 'retryDelayMs'
         }
     ],
 
     defaultSearchPlatform: 'ytsearch',
-    playNextOnEnd: true,
+    autoPlay: true, // ✅ FIX #5: 'autoPlay' substitui o depreciado 'playNextOnEnd'
 
     send(id, payload) {
         const guild = client.guilds.cache.get(id);
@@ -120,10 +121,12 @@ const manager = new Manager({
 });
 
 // ==========================
-// RAW
+// RAW — ✅ FIX #6: filtra apenas os pacotes de voz necessários
 // ==========================
 client.on('raw', d => {
-    manager.updateVoiceState(d);
+    if (['VOICE_STATE_UPDATE', 'VOICE_SERVER_UPDATE'].includes(d.t)) {
+        manager.updateVoiceState(d);
+    }
 });
 
 // ==========================
@@ -132,15 +135,14 @@ client.on('raw', d => {
 manager.on('nodeConnect', node => console.log(`✅ Lavalink conectado: ${node.options.host}`));
 manager.on('nodeReady', node => console.log(`🚀 Lavalink pronto: ${node.options.host}`));
 manager.on('nodeReconnect', node => console.log(`🔄 Reconectando Lavalink: ${node.options.host}`));
-manager.on('nodeDisconnect', (node, event) => console.log(`⚠️ Lavalink desconectado: ${event.code}`));
+manager.on('nodeDisconnect', (node, event) => console.log(`⚠️ Lavalink desconectado: ${event?.code}`));
 manager.on('nodeClosed', node => console.log(`🚪 Lavalink fechado: ${node.options.host}`));
 manager.on('nodeError', (node, error) => console.log(`❌ Erro Lavalink:`, error.message));
-manager.on('debug', msg => console.log('[DEBUG]', msg));
 
 // ==========================
 // TRACK START E QUEUE END
 // ==========================
-manager.on('trackStart', player => {
+manager.on('trackStart', (player) => {
     const timeout = leaveTimeouts.get(player.guildId);
     if (timeout) {
         clearTimeout(timeout);
@@ -214,25 +216,14 @@ const commands = [
 ];
 
 // ==========================
-// READY
+// READY — ✅ FIX #7: manager.init() direto, sem setTimeout
 // ==========================
 client.once('ready', async () => {
     console.log(`✅ ${client.user.tag}`);
 
     try {
-        await new Promise(resolve => setTimeout(resolve, 10000));
-        if (!client.user?.id) {
-            console.log('❌ Client user não encontrado');
-            return;
-        }
-
-        await manager.init(client.user.id);
+        await manager.init(client.user.id); // ✅ sem delay fixo
         console.log('✅ Magmastream iniciado!');
-
-        setTimeout(() => {
-            const node = [...manager.nodes.values()][0];
-            console.log('📡 Lavalink conectado?', node?.connected);
-        }, 5000);
     } catch (err) {
         console.log('❌ Erro ao iniciar Magmastream:', err);
     }
@@ -299,7 +290,7 @@ client.on('interactionCreate', async interaction => {
     // ==================
     if (interaction.isButton()) {
         const player = manager.players.get(guildId);
-        
+
         if (!player) {
             return safeReply(interaction, {
                 content: '❌ Nenhuma música tocando agora.',
@@ -308,24 +299,26 @@ client.on('interactionCreate', async interaction => {
         }
 
         const id = interaction.customId;
-
-        // Responder ao Discord para não dar erro de "Interação falhou"
         await interaction.deferUpdate();
 
         if (id === 'pause_resume') {
             player.pause(!player.paused);
-            return interaction.followUp({ content: player.paused ? '⏸️ Música pausada.' : '▶️ Música retomada.', flags: MessageFlags.Ephemeral });
+            return interaction.followUp({
+                content: player.paused ? '⏸️ Música pausada.' : '▶️ Música retomada.',
+                flags: MessageFlags.Ephemeral
+            });
         }
-        
+
         if (id === 'skip') {
             player.stop();
             return interaction.followUp({ content: '⏭️ Música pulada.', flags: MessageFlags.Ephemeral });
         }
-        
+
         if (id === 'previous') {
-            // Se houver música anterior no histórico, volta. Se não, apenas reinicia a atual.
-            if (player.queue.previous) {
-                player.queue.unshift(player.queue.previous);
+            // ✅ FIX #8: verificação segura de música anterior
+            const prev = player.queue.previous;
+            if (prev) {
+                player.queue.unshift(prev);
                 player.stop();
                 return interaction.followUp({ content: '⏮️ Tocando a anterior.', flags: MessageFlags.Ephemeral });
             } else {
@@ -333,20 +326,21 @@ client.on('interactionCreate', async interaction => {
                 return interaction.followUp({ content: '⏮️ Música reiniciada.', flags: MessageFlags.Ephemeral });
             }
         }
-        
+
         if (id === 'backward') {
-            const newPosition = Math.max(0, player.position - 10000); // Volta 10 segundos
+            const newPosition = Math.max(0, player.position - 10000);
             player.seek(newPosition);
             return interaction.followUp({ content: '⏪ Voltou 10 segundos.', flags: MessageFlags.Ephemeral });
         }
-        
+
         if (id === 'forward') {
-            const duration = player.queue.current.length || player.queue.current.duration;
-            const newPosition = Math.min(duration, player.position + 10000); // Avança 10 segundos
+            // ✅ FIX #9: usa apenas .duration (propriedade correta do magmastream)
+            const duration = player.queue.current?.duration ?? 0;
+            const newPosition = Math.min(duration, player.position + 10000);
             player.seek(newPosition);
             return interaction.followUp({ content: '⏩ Avançou 10 segundos.', flags: MessageFlags.Ephemeral });
         }
-        
+
         return;
     }
 
@@ -367,6 +361,14 @@ client.on('interactionCreate', async interaction => {
         }
 
         try {
+            const existing = manager.players.get(interaction.guild.id);
+            if (existing) {
+                return safeReply(interaction, {
+                    content: '⚠️ Já estou em uma call!',
+                    flags: MessageFlags.Ephemeral
+                });
+            }
+
             const player = manager.create({
                 guildId: interaction.guild.id,
                 voiceChannelId: vc.id,
@@ -386,7 +388,7 @@ client.on('interactionCreate', async interaction => {
     }
 
     // ==================
-    // TOCAR (Versão Única e com Botões)
+    // TOCAR
     // ==================
     if (command === 'tocar') {
         const query = interaction.options.getString('nome');
@@ -411,7 +413,6 @@ client.on('interactionCreate', async interaction => {
                 player.play();
             }
 
-            // Botões do Player
             const row = new ActionRowBuilder().addComponents(
                 new ButtonBuilder().setCustomId('previous').setEmoji('⏮️').setStyle(ButtonStyle.Secondary),
                 new ButtonBuilder().setCustomId('backward').setEmoji('⏪').setStyle(ButtonStyle.Secondary),
@@ -421,7 +422,7 @@ client.on('interactionCreate', async interaction => {
             );
 
             return interaction.editReply({
-                content: `🎵 Tocando agora:\n**${track.title}**`,
+                content: `🎵 Adicionado à fila:\n**${track.title}**`,
                 components: [row]
             });
         } catch (err) {
@@ -508,7 +509,6 @@ client.on('interactionCreate', async interaction => {
         ].filter(Boolean);
 
         await setDoc(doc(db, 'playlists', userId), { musicas: musics });
-
         return safeReply(interaction, { content: '✅ Playlist salva!', flags: MessageFlags.Ephemeral });
     }
 
