@@ -26,7 +26,6 @@ const path = require('path');
 // WEB SERVER
 // ==========================
 const app = express();
-
 const PORT = process.env.PORT || 3000;
 
 app.use(express.static(path.join(__dirname, 'public')));
@@ -87,12 +86,12 @@ const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildVoiceStates,
-        GatewayIntentBits.GuildMembers  // ✅ FIX #1: adicionado para cache de membros em voz
+        GatewayIntentBits.GuildMembers
     ]
 });
 
 // ==========================
-// LAVALINK (MAGMASTREAM)
+// LAVALINK (MAGMASTREAM 2.10.0)
 // ==========================
 const leaveTimeouts = new Map();
 
@@ -103,14 +102,14 @@ const manager = new Manager({
             host: process.env.LAVALINK_HOST,
             port: Number(process.env.LAVALINK_PORT),
             password: process.env.LAVALINK_PASSWORD,
-            secure: process.env.LAVALINK_SECURE === 'true', // ✅ FIX #2: 'secure' em vez de 'useSSL' (API correta do magmastream)
-            retryAmount: 999999,                            // ✅ FIX #3: 'retryAmount' em vez de 'maxRetryAttempts'
-            retryDelay: 10000                               // ✅ FIX #4: 'retryDelay' em vez de 'retryDelayMs'
+            useSSL: process.env.LAVALINK_SECURE === 'true',  // correto na 2.10.0
+            maxRetryAttempts: 999999,                         // correto na 2.10.0
+            retryDelayMs: 10000                               // correto na 2.10.0
         }
     ],
 
     defaultSearchPlatform: 'ytsearch',
-    autoPlay: true, // ✅ FIX #5: 'autoPlay' substitui o depreciado 'playNextOnEnd'
+    playNextOnEnd: true,  // obrigatório ser booleano explícito na 2.10.0
 
     send(id, payload) {
         const guild = client.guilds.cache.get(id);
@@ -121,7 +120,7 @@ const manager = new Manager({
 });
 
 // ==========================
-// RAW — ✅ FIX #6: filtra apenas os pacotes de voz necessários
+// RAW — apenas pacotes de voz necessários ao Lavalink
 // ==========================
 client.on('raw', d => {
     if (['VOICE_STATE_UPDATE', 'VOICE_SERVER_UPDATE'].includes(d.t)) {
@@ -216,13 +215,13 @@ const commands = [
 ];
 
 // ==========================
-// READY — ✅ FIX #7: manager.init() direto, sem setTimeout
+// READY — manager.init() direto, sem setTimeout
 // ==========================
 client.once('ready', async () => {
     console.log(`✅ ${client.user.tag}`);
 
     try {
-        await manager.init(client.user.id); // ✅ sem delay fixo
+        await manager.init(client.user.id);
         console.log('✅ Magmastream iniciado!');
     } catch (err) {
         console.log('❌ Erro ao iniciar Magmastream:', err);
@@ -315,10 +314,10 @@ client.on('interactionCreate', async interaction => {
         }
 
         if (id === 'previous') {
-            // ✅ FIX #8: verificação segura de música anterior
+            // Na 2.10.0 o MemoryQueue é síncrono — sem await
             const prev = player.queue.previous;
             if (prev) {
-                player.queue.unshift(prev);
+                player.queue.unshift(prev); // síncrono na 2.10.0
                 player.stop();
                 return interaction.followUp({ content: '⏮️ Tocando a anterior.', flags: MessageFlags.Ephemeral });
             } else {
@@ -334,7 +333,7 @@ client.on('interactionCreate', async interaction => {
         }
 
         if (id === 'forward') {
-            // ✅ FIX #9: usa apenas .duration (propriedade correta do magmastream)
+            // .duration é a propriedade correta da Track no magmastream
             const duration = player.queue.current?.duration ?? 0;
             const newPosition = Math.min(duration, player.position + 10000);
             player.seek(newPosition);
@@ -373,7 +372,8 @@ client.on('interactionCreate', async interaction => {
                 guildId: interaction.guild.id,
                 voiceChannelId: vc.id,
                 textChannelId: interaction.channel.id,
-                selfDeafen: true
+                selfDeafen: true,
+                pauseOnDisconnect: true // novo na 2.10.0: pausa ao invés de parar se desconectado
             });
 
             player.connect();
@@ -407,7 +407,7 @@ client.on('interactionCreate', async interaction => {
             }
 
             const track = res.tracks[0];
-            player.queue.add(track);
+            player.queue.add(track); // síncrono na 2.10.0
 
             if (!player.playing && !player.paused) {
                 player.play();
@@ -538,7 +538,7 @@ client.on('interactionCreate', async interaction => {
         for (const music of musics) {
             const res = await manager.search(music, interaction.user);
             if (res?.tracks?.length) {
-                player.queue.add(res.tracks[0]);
+                player.queue.add(res.tracks[0]); // síncrono na 2.10.0
             }
         }
 
