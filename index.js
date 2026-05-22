@@ -621,15 +621,22 @@ client.on('error', (err) => {
 client.login(TOKEN);
 
 
-const { REST, Routes } = require('discord.js');
+// ==========================
+// APAGANDO O COMANDO DOS 
+// INSIRIDOS DA PAYSYNC
+// ==========================
 
 const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
 
 (async () => {
-  await rest.put(
-    Routes.applicationCommands('ID_DO_BOT'),
-    { body: [] }
-  );
+    try {
+        await rest.put(
+            Routes.applicationCommands('1501829313454936094'),
+            { body: [] }
+        );
 
-  console.log('Comandos removidos');
+        console.log('APAGUEI OS COMANDOS DOS INSIRIDOS INSIRIDOS DA PAYSYNC');
+    } catch (error) {
+        console.error(error);
+    }
 })();
