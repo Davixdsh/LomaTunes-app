@@ -242,15 +242,84 @@ async function checkLogin(userId) {
   }
 }
 
+function removeReplyOnlyOptions(data) {
+  if (typeof data === 'string') return data;
+  if (!data || typeof data !== 'object') return data;
+
+  // editReply não deve receber flags/ephemeral.
+  const { flags, ephemeral, ...rest } = data;
+  return rest;
+}
+
 async function safeReply(interaction, data) {
   try {
-    if (interaction.deferred) return await interaction.editReply(data);
-    if (interaction.replied) return await interaction.followUp(data);
+    if (!interaction?.isRepliable?.()) return;
+
+    if (interaction.deferred) {
+      return await interaction.editReply(removeReplyOnlyOptions(data));
+    }
+
+    if (interaction.replied) {
+      return await interaction.followUp(data);
+    }
+
     return await interaction.reply(data);
   } catch (err) {
+    // 10062 = interação expirou; normalmente aconteceu porque passou de 3s antes do deferReply.
+    // 40060 = interação já foi respondida; pode acontecer com clique duplo, redeploy ou duas instâncias do bot.
+    if (err?.code === 10062) {
+      console.log('SAFE REPLY IGNORADO: interação expirada (10062).');
+      return;
+    }
+
+    if (err?.code === 40060) {
+      try {
+        return await interaction.followUp(data);
+      } catch (followErr) {
+        if (followErr?.code !== 10062) {
+          errosRegistrados++;
+          console.log('SAFE REPLY FOLLOWUP ERROR:', followErr);
+        }
+        return;
+      }
+    }
+
     errosRegistrados++;
     console.log('SAFE REPLY ERROR:', err);
   }
+}
+
+async function searchTrackWithFallback(query, requester) {
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) return null;
+
+  const isUrl = /^https?:\/\//i.test(cleanQuery);
+  const sources = isUrl
+    ? [undefined]
+    : [
+        SearchPlatform.YouTube,
+        SearchPlatform.YouTubeMusic,
+        SearchPlatform.SoundCloud,
+      ];
+
+  for (const source of sources) {
+    try {
+      const res = await manager.search(
+        source ? { query: cleanQuery, source } : cleanQuery,
+        requester
+      );
+
+      if (res?.tracks?.length) {
+        return { track: res.tracks[0], source: source || 'url' };
+      }
+
+      console.log(`⚠️ Sem resultado em ${source || 'url'} para: ${cleanQuery}`);
+    } catch (err) {
+      console.log(`⚠️ Falha buscando em ${source || 'url'} por "${cleanQuery}": ${err?.message || err}`);
+    }
+  }
+
+  return null;
 }
 
 // ==========================
@@ -470,10 +539,12 @@ client.on('interactionCreate', async (interaction) => {
         const player = manager.players.get(guildId);
         if (!player) return interaction.editReply('❌ Use /entrar primeiro!');
 
-        const res = await manager.search(query, interaction.user);
-        if (!res?.tracks?.length) return interaction.editReply('❌ Música não encontrada.');
+        const found = await searchTrackWithFallback(query, interaction.user);
+        if (!found?.track) {
+          return interaction.editReply('❌ Música não encontrada no YouTube/YouTube Music/SoundCloud.');
+        }
 
-        const track = res.tracks[0];
+        const track = found.track;
         player.queue.add(track);
 
         const current = await player.queue.getCurrent();
@@ -567,8 +638,10 @@ client.on('interactionCreate', async (interaction) => {
     // CRIAR PLAYLIST
     // ==================
     if (command === 'criarplaylist') {
+      await interaction.deferReply({ ephemeral: true });
+
       if (!(await checkLogin(userId))) {
-        return safeReply(interaction, { content: '❌ Faça login primeiro!', flags: MessageFlags.Ephemeral });
+        return safeReply(interaction, { content: '❌ Faça login primeiro!' });
       }
 
       const musics = [
@@ -578,39 +651,41 @@ client.on('interactionCreate', async (interaction) => {
       ].filter(Boolean);
 
       await setDoc(doc(db, 'playlists', userId), { musicas: musics });
-      return safeReply(interaction, { content: '✅ Playlist salva!', flags: MessageFlags.Ephemeral });
+      return safeReply(interaction, { content: '✅ Playlist salva!' });
     }
 
     // ==================
     // REPRO PLAYLIST
     // ==================
     if (command === 'reproplaylist') {
+      // Precisa deferir imediatamente; Firestore + buscas podem passar de 3 segundos.
+      await interaction.deferReply();
+
       if (!(await checkLogin(userId))) {
-        return safeReply(interaction, { content: '❌ Faça login primeiro!', flags: MessageFlags.Ephemeral });
+        return safeReply(interaction, { content: '❌ Faça login primeiro!' });
       }
 
       const playlistDoc = await getDoc(doc(db, 'playlists', userId));
       if (!playlistDoc.exists()) {
-        return safeReply(interaction, { content: '❌ Playlist vazia!', flags: MessageFlags.Ephemeral });
+        return safeReply(interaction, { content: '❌ Playlist vazia!' });
       }
 
       const player = manager.players.get(guildId);
       if (!player) {
-        return safeReply(interaction, { content: '❌ Use /entrar primeiro!', flags: MessageFlags.Ephemeral });
+        return safeReply(interaction, { content: '❌ Use /entrar primeiro!' });
       }
-
-      await interaction.deferReply();
       const musics = playlistDoc.data().musicas || [];
 
       let adicionadas = 0;
 
       for (const music of musics) {
-        const res = await manager.search(music, interaction.user);
-        if (res?.tracks?.length) {
-          player.queue.add(res.tracks[0]);
+        const found = await searchTrackWithFallback(music, interaction.user);
+        if (found?.track) {
+          player.queue.add(found.track);
           adicionadas++;
+          console.log(`✅ Música encontrada (${found.source}): ${found.track.title}`);
         } else {
-          console.log(`⚠️ Música da playlist não encontrada: ${music}`);
+          console.log(`⚠️ Música da playlist não encontrada em nenhuma fonte: ${music}`);
         }
       }
 
