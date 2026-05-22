@@ -341,11 +341,11 @@ async function searchTrackWithFallback(query, requester) {
   const sources = isUrl
     ? [undefined]
     : [
-        // YouTube no seu Lavalink está falhando no cipher/base.js.
-        // Por isso tentamos SoundCloud primeiro para o bot voltar a tocar.
-        SearchPlatform.SoundCloud,
+        // Com o youtube-plugin carregado corretamente no Lavalink,
+        // YouTube Music deve ser a melhor fonte para música.
         SearchPlatform.YouTubeMusic,
         SearchPlatform.YouTube,
+        SearchPlatform.SoundCloud,
       ];
 
   for (const source of sources) {
@@ -531,6 +531,7 @@ client.on('interactionCreate', async (interaction) => {
     comandosLidos++;
 
     const command = interaction.commandName;
+
     // ==================
     // ENTRAR
     // ==================
