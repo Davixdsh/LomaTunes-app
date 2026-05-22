@@ -4,23 +4,29 @@ require('dotenv').config();
 // IMPORTS
 // ==========================
 const {
-    Client,
-    GatewayIntentBits,
-    REST,
-    Routes,
-    ActionRowBuilder,
-    ModalBuilder,
-    TextInputBuilder,
-    TextInputStyle,
-    MessageFlags,
-    ButtonBuilder,
-    ButtonStyle
+  Client,
+  GatewayIntentBits,
+  REST,
+  Routes,
+  ActionRowBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  MessageFlags,
+  ButtonBuilder,
+  ButtonStyle,
 } = require('discord.js');
-
-const { Manager } = require('magmastream');
-
+const { Manager, SearchPlatform } = require('magmastream');
 const express = require('express');
 const path = require('path');
+
+// ==========================
+// MÉTRICAS DO PAINEL
+// ==========================
+let comandosLidos = 0;
+let errosRegistrados = 0;
+let ultimoErroLavalink = null;
+let statusLavalink = 'INICIANDO';
 
 // ==========================
 // WEB SERVER
@@ -28,45 +34,42 @@ const path = require('path');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.static(path.join(__dirname, 'public')));
+app.get('/api/status', (req, res) => {
+  const node = manager?.nodes?.get('main') || manager?.nodes?.first?.();
+  const lavalinkOnline = Boolean(node?.connected);
 
-app.get('/', (req, res) => {
-    res.send('BOT ONLINE');
+  res.json({
+    status: client?.isReady?.() ? 'BOT ONLINE' : 'BOT OFFLINE',
+    lavalink: lavalinkOnline ? 'ONLINE' : 'OFFLINE',
+    ram: `${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`,
+    calls: manager?.players?.size || 0,
+    pingLavalink: lavalinkOnline ? `ONLINE${node?.stats?.uptime ? ` • uptime ${Math.floor(node.stats.uptime / 1000)}s` : ''}` : `OFFLINE${ultimoErroLavalink ? ` • ${ultimoErroLavalink}` : ''}`,
+    comandos: comandosLidos,
+    erros: errosRegistrados,
+    nodeStatus: statusLavalink,
+  });
 });
 
+app.use(express.static(path.join(__dirname, 'public')));
+app.get('/', (req, res) => res.send('BOT ONLINE'));
 app.listen(PORT, () => {
-    console.log(`🌐 Painel iniciado na porta ${PORT}`);
+  console.log(`🌐 Painel iniciado na porta ${PORT}`);
 });
 
 // ==========================
 // FIREBASE
 // ==========================
 const { initializeApp } = require('firebase/app');
+const { getFirestore, doc, setDoc, deleteDoc, getDoc } = require('firebase/firestore');
+const { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword } = require('firebase/auth');
 
-const {
-    getFirestore,
-    doc,
-    setDoc,
-    deleteDoc,
-    getDoc
-} = require('firebase/firestore');
-
-const {
-    getAuth,
-    createUserWithEmailAndPassword,
-    signInWithEmailAndPassword
-} = require('firebase/auth');
-
-// ==========================
-// FIREBASE CONFIG
-// ==========================
 const firebaseApp = initializeApp({
-    apiKey: process.env.FIREBASE_API_KEY,
-    authDomain: process.env.FIREBASE_AUTH_DOMAIN,
-    projectId: process.env.FIREBASE_PROJECT_ID,
-    storageBucket: process.env.FIREBASE_STORAGE_BUCKET,
-    messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID,
-    appId: process.env.FIREBASE_APP_ID
+  apiKey: process.env.FIREBASE_API_KEY,
+  authDomain: process.env.FIREBASE_AUTH_DOMAIN,
+  projectId: process.env.FIREBASE_PROJECT_ID,
+  storageBucket: process.env.FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID,
+  appId: process.env.FIREBASE_APP_ID,
 });
 
 const db = getFirestore(firebaseApp);
@@ -76,171 +79,221 @@ const auth = getAuth(firebaseApp);
 // TOKEN E CLIENT
 // ==========================
 const TOKEN = process.env.TOKEN;
-
 if (!TOKEN) {
-    console.log('❌ TOKEN NÃO ENCONTRADA');
-    process.exit(1);
+  console.log('❌ TOKEN NÃO ENCONTRADA');
+  process.exit(1);
 }
 
 const client = new Client({
-    intents: [
-        GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildVoiceStates,
-        GatewayIntentBits.GuildMembers
-    ]
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildMembers,
+  ],
 });
 
 // ==========================
-// LAVALINK (MAGMASTREAM 2.10.0)
+// LAVALINK / MAGMASTREAM 2.10.0
 // ==========================
+function limparHost(rawHost = '') {
+  return rawHost
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/^wss?:\/\//i, '')
+    .replace(/\/.*$/g, '')
+    .replace(/:\d+$/g, '');
+}
+
+const rawLavalinkHost = process.env.LAVALINK_HOST || '';
+const LAVALINK_HOST = limparHost(rawLavalinkHost);
+const LAVALINK_SECURE = process.env.LAVALINK_SECURE
+  ? process.env.LAVALINK_SECURE === 'true'
+  : /^https:\/\//i.test(rawLavalinkHost) || /^wss:\/\//i.test(rawLavalinkHost);
+const LAVALINK_PORT = LAVALINK_SECURE ? 443 : Number(process.env.LAVALINK_PORT || 2333);
+const LAVALINK_PASSWORD = process.env.LAVALINK_PASSWORD;
+
+if (!LAVALINK_HOST || !LAVALINK_PASSWORD || Number.isNaN(LAVALINK_PORT)) {
+  console.log('❌ Configuração do Lavalink inválida. Confira LAVALINK_HOST, LAVALINK_PORT, LAVALINK_PASSWORD e LAVALINK_SECURE.');
+  process.exit(1);
+}
+
 const leaveTimeouts = new Map();
 
 const manager = new Manager({
-    nodes: [
-        {
-            identifier: 'main',
-            host: process.env.LAVALINK_HOST,
-            port: Number(process.env.LAVALINK_PORT),
-            password: process.env.LAVALINK_PASSWORD,
-            useSSL: process.env.LAVALINK_SECURE === 'true',  // correto na 2.10.0
-            maxRetryAttempts: 999999,                         // correto na 2.10.0
-            retryDelayMs: 10000                               // correto na 2.10.0
-        }
-    ],
+  nodes: [
+    {
+      identifier: 'main',
+      host: LAVALINK_HOST,
+      port: LAVALINK_PORT,
+      password: LAVALINK_PASSWORD,
+      useSSL: LAVALINK_SECURE,
+      maxRetryAttempts: 999999,
+      retryDelayMs: 10000,
+    },
+  ],
+  defaultSearchPlatform: SearchPlatform.YouTube,
+  playNextOnEnd: true,
 
-    defaultSearchPlatform: 'ytsearch',
-    playNextOnEnd: true,  // obrigatório ser booleano explícito na 2.10.0
-
-    send(id, payload) {
-        const guild = client.guilds.cache.get(id);
-        if (guild?.shard) {
-            guild.shard.send(payload);
-        }
-    }
+  // Magmastream 2.10 envia UM packet; não é mais (guildId, payload).
+  send(packet) {
+    const guildId = packet?.d?.guild_id;
+    const guild = client.guilds.cache.get(guildId);
+    if (guild) guild.shard.send(packet);
+  },
 });
 
 // ==========================
-// RAW — apenas pacotes de voz necessários ao Lavalink
+// RAW — pacotes de voz necessários ao Lavalink
 // ==========================
-client.on('raw', d => {
-    if (['VOICE_STATE_UPDATE', 'VOICE_SERVER_UPDATE'].includes(d.t)) {
-        manager.updateVoiceState(d);
-    }
+client.on('raw', (d) => {
+  if (['VOICE_STATE_UPDATE', 'VOICE_SERVER_UPDATE'].includes(d.t)) {
+    manager.updateVoiceState(d);
+  }
 });
 
 // ==========================
 // EVENTOS LAVALINK
 // ==========================
-manager.on('nodeConnect', node => console.log(`✅ Lavalink conectado: ${node.options.host}`));
-manager.on('nodeReady', node => console.log(`🚀 Lavalink pronto: ${node.options.host}`));
-manager.on('nodeReconnect', node => console.log(`🔄 Reconectando Lavalink: ${node.options.host}`));
-manager.on('nodeDisconnect', (node, event) => console.log(`⚠️ Lavalink desconectado: ${event?.code}`));
-manager.on('nodeClosed', node => console.log(`🚪 Lavalink fechado: ${node.options.host}`));
-manager.on('nodeError', (node, error) => console.log(`❌ Erro Lavalink:`, error.message));
+manager.on('nodeConnect', (node) => {
+  statusLavalink = 'ONLINE';
+  ultimoErroLavalink = null;
+  console.log(`✅ Lavalink conectado: ${node.options.host}`);
+});
+manager.on('nodeReady', (node) => {
+  statusLavalink = 'PRONTO';
+  ultimoErroLavalink = null;
+  console.log(`🚀 Lavalink pronto: ${node.options.host}`);
+});
+manager.on('nodeReconnect', (node) => {
+  statusLavalink = 'RECONECTANDO';
+  console.log(`🔄 Reconectando Lavalink: ${node.options.host}`);
+});
+manager.on('nodeDisconnect', (node, event) => {
+  statusLavalink = 'DESCONECTADO';
+  ultimoErroLavalink = event?.reason || event?.code || 'desconectado';
+  console.log(`⚠️ Lavalink desconectado: ${event?.code || 'sem código'}`);
+});
+manager.on('nodeClosed', (node) => {
+  statusLavalink = 'FECHADO';
+  console.log(`🚪 Lavalink fechado: ${node.options.host}`);
+});
+manager.on('nodeError', (node, error) => {
+  errosRegistrados++;
+  statusLavalink = 'ERRO';
+  ultimoErroLavalink = error?.message || String(error);
+  console.log('❌ Erro Lavalink:', ultimoErroLavalink);
+});
 
 // ==========================
 // TRACK START E QUEUE END
 // ==========================
 manager.on('trackStart', (player) => {
-    const timeout = leaveTimeouts.get(player.guildId);
-    if (timeout) {
-        clearTimeout(timeout);
-        leaveTimeouts.delete(player.guildId);
-        console.log(`⏱️ Timer cancelado ${player.guildId}`);
-    }
+  const timeout = leaveTimeouts.get(player.guildId);
+  if (timeout) {
+    clearTimeout(timeout);
+    leaveTimeouts.delete(player.guildId);
+    console.log(`⏱️ Timer cancelado ${player.guildId}`);
+  }
 });
 
-manager.on('queueEnd', player => {
-    console.log(`⏳ Fila acabou ${player.guildId}`);
-    const timeout = setTimeout(() => {
-        const currentPlayer = manager.players.get(player.guildId);
-        if (currentPlayer) {
-            currentPlayer.destroy();
-            console.log(`👋 Saí da call ${player.guildId}`);
-        }
-        leaveTimeouts.delete(player.guildId);
-    }, 3 * 60 * 1000);
-    leaveTimeouts.set(player.guildId, timeout);
+manager.on('queueEnd', (player) => {
+  console.log(`⏳ Fila acabou ${player.guildId}`);
+  const timeout = setTimeout(() => {
+    const currentPlayer = manager.players.get(player.guildId);
+    if (currentPlayer) {
+      currentPlayer.destroy();
+      console.log(`👋 Saí da call ${player.guildId}`);
+    }
+    leaveTimeouts.delete(player.guildId);
+  }, 3 * 60 * 1000);
+
+  leaveTimeouts.set(player.guildId, timeout);
 });
 
 // ==========================
 // FUNÇÕES AUXILIARES
 // ==========================
 async function checkLogin(userId) {
-    try {
-        const docRef = doc(db, 'sessoes', userId);
-        const docSnap = await getDoc(docRef);
-        return docSnap.exists();
-    } catch (err) {
-        console.error('Erro ao verificar login:', err);
-        return false;
-    }
+  try {
+    const docRef = doc(db, 'sessoes', userId);
+    const docSnap = await getDoc(docRef);
+    return docSnap.exists();
+  } catch (err) {
+    console.error('Erro ao verificar login:', err);
+    errosRegistrados++;
+    return false;
+  }
 }
 
 async function safeReply(interaction, data) {
-    try {
-        if (interaction.deferred) return await interaction.editReply(data);
-        if (interaction.replied) return await interaction.followUp(data);
-        return await interaction.reply(data);
-    } catch (err) {
-        console.log('SAFE REPLY ERROR:', err);
-    }
+  try {
+    if (interaction.deferred) return await interaction.editReply(data);
+    if (interaction.replied) return await interaction.followUp(data);
+    return await interaction.reply(data);
+  } catch (err) {
+    errosRegistrados++;
+    console.log('SAFE REPLY ERROR:', err);
+  }
 }
 
 // ==========================
 // COMMANDS
 // ==========================
 const commands = [
-    { name: 'entrar', description: 'Entrar na call' },
-    { name: 'sair', description: 'Sair da call' },
-    { name: 'pular', description: 'Pular música' },
-    {
-        name: 'tocar',
-        description: 'Tocar música',
-        options: [{ name: 'nome', description: 'Nome da música', type: 3, required: true }]
-    },
-    { name: 'criarconta', description: 'Criar conta' },
-    { name: 'logar', description: 'Fazer login' },
-    { name: 'logout', description: 'Sair da conta' },
-    {
-        name: 'criarplaylist',
-        description: 'Salvar playlist',
-        options: [
-            { name: 'm1', description: 'Música 1', type: 3, required: true },
-            { name: 'm2', description: 'Música 2', type: 3, required: false },
-            { name: 'm3', description: 'Música 3', type: 3, required: false }
-        ]
-    },
-    { name: 'reproplaylist', description: 'Reproduzir playlist salva' }
+  { name: 'entrar', description: 'Entrar na call' },
+  { name: 'sair', description: 'Sair da call' },
+  { name: 'pular', description: 'Pular música' },
+  {
+    name: 'tocar',
+    description: 'Tocar música',
+    options: [{ name: 'nome', description: 'Nome da música', type: 3, required: true }],
+  },
+  { name: 'criarconta', description: 'Criar conta' },
+  { name: 'logar', description: 'Fazer login' },
+  { name: 'logout', description: 'Sair da conta' },
+  {
+    name: 'criarplaylist',
+    description: 'Salvar playlist',
+    options: [
+      { name: 'm1', description: 'Música 1', type: 3, required: true },
+      { name: 'm2', description: 'Música 2', type: 3, required: false },
+      { name: 'm3', description: 'Música 3', type: 3, required: false },
+    ],
+  },
+  { name: 'reproplaylist', description: 'Reproduzir playlist salva' },
 ];
 
 // ==========================
-// READY — manager.init() direto, sem setTimeout
+// READY
 // ==========================
 client.once('ready', async () => {
-    console.log(`✅ ${client.user.tag}`);
+  console.log(`✅ ${client.user.tag}`);
 
-    try {
-        await manager.init(client.user.id);
-        console.log('✅ Magmastream iniciado!');
-    } catch (err) {
-        console.log('❌ Erro ao iniciar Magmastream:', err);
-    }
+  try {
+    // Magmastream 2.10.0 espera objeto: { clientId }
+    await manager.init({ clientId: client.user.id });
+    console.log('✅ Magmastream iniciado!');
+    console.log(`🔌 Tentando Lavalink em ${LAVALINK_SECURE ? 'wss' : 'ws'}://${LAVALINK_HOST}:${LAVALINK_PORT}/v4/websocket`);
+  } catch (err) {
+    errosRegistrados++;
+    console.log('❌ Erro ao iniciar Magmastream:', err);
+  }
 
-    try {
-        const rest = new REST({ version: '10' }).setToken(TOKEN);
-        await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
-        console.log('✅ Comandos registrados');
-    } catch (err) {
-        console.log('REGISTER ERROR:', err);
-    }
+  try {
+    const rest = new REST({ version: '10' }).setToken(TOKEN);
+    await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
+    console.log('✅ Comandos registrados');
+  } catch (err) {
+    errosRegistrados++;
+    console.log('REGISTER ERROR:', err);
+  }
 });
 
 // ==========================
 // INTERACTIONS
 // ==========================
-client.on('interactionCreate', async interaction => {
-
+client.on('interactionCreate', async (interaction) => {
+  try {
     const userId = interaction.user.id;
     const guildId = interaction.guild?.id;
 
@@ -248,102 +301,102 @@ client.on('interactionCreate', async interaction => {
     // MODAIS
     // ==================
     if (interaction.isModalSubmit()) {
-        const email = interaction.fields.getTextInputValue('email');
-        const senha = interaction.fields.getTextInputValue('senha');
+      const email = interaction.fields.getTextInputValue('email');
+      const senha = interaction.fields.getTextInputValue('senha');
 
-        if (interaction.customId === 'modal_criar') {
-            try {
-                await createUserWithEmailAndPassword(auth, email, senha);
-                return safeReply(interaction, {
-                    content: '✅ Conta criada com sucesso! Use /logar para entrar.',
-                    flags: MessageFlags.Ephemeral
-                });
-            } catch (err) {
-                return safeReply(interaction, {
-                    content: `❌ Erro ao criar conta: ${err.message}`,
-                    flags: MessageFlags.Ephemeral
-                });
-            }
+      if (interaction.customId === 'modal_criar') {
+        try {
+          await createUserWithEmailAndPassword(auth, email, senha);
+          return safeReply(interaction, {
+            content: '✅ Conta criada com sucesso! Use /logar para entrar.',
+            flags: MessageFlags.Ephemeral,
+          });
+        } catch (err) {
+          errosRegistrados++;
+          return safeReply(interaction, {
+            content: `❌ Erro ao criar conta: ${err.message}`,
+            flags: MessageFlags.Ephemeral,
+          });
         }
+      }
 
-        if (interaction.customId === 'modal_login') {
-            try {
-                await signInWithEmailAndPassword(auth, email, senha);
-                await setDoc(doc(db, 'sessoes', userId), { loggedIn: true });
-                return safeReply(interaction, {
-                    content: '✅ Login efetuado com sucesso!',
-                    flags: MessageFlags.Ephemeral
-                });
-            } catch (err) {
-                return safeReply(interaction, {
-                    content: `❌ Erro no login: ${err.message}`,
-                    flags: MessageFlags.Ephemeral
-                });
-            }
+      if (interaction.customId === 'modal_login') {
+        try {
+          await signInWithEmailAndPassword(auth, email, senha);
+          await setDoc(doc(db, 'sessoes', userId), { loggedIn: true });
+          return safeReply(interaction, {
+            content: '✅ Login efetuado com sucesso!',
+            flags: MessageFlags.Ephemeral,
+          });
+        } catch (err) {
+          errosRegistrados++;
+          return safeReply(interaction, {
+            content: `❌ Erro no login: ${err.message}`,
+            flags: MessageFlags.Ephemeral,
+          });
         }
-        return;
+      }
+
+      return;
     }
 
     // ==================
     // BOTÕES DO PLAYER
     // ==================
     if (interaction.isButton()) {
-        const player = manager.players.get(guildId);
+      const player = manager.players.get(guildId);
+      if (!player) {
+        return safeReply(interaction, {
+          content: '❌ Nenhuma música tocando agora.',
+          flags: MessageFlags.Ephemeral,
+        });
+      }
 
-        if (!player) {
-            return safeReply(interaction, {
-                content: '❌ Nenhuma música tocando agora.',
-                flags: MessageFlags.Ephemeral
-            });
+      await interaction.deferUpdate();
+      const id = interaction.customId;
+
+      if (id === 'pause_resume') {
+        await player.pause(!player.paused);
+        return interaction.followUp({
+          content: player.paused ? '⏸️ Música pausada.' : '▶️ Música retomada.',
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+
+      if (id === 'skip') {
+        await player.stop();
+        return interaction.followUp({ content: '⏭️ Música pulada.', flags: MessageFlags.Ephemeral });
+      }
+
+      if (id === 'previous') {
+        const prev = player.queue.previous;
+        if (prev) {
+          player.queue.unshift(prev);
+          await player.stop();
+          return interaction.followUp({ content: '⏮️ Tocando a anterior.', flags: MessageFlags.Ephemeral });
         }
+        await player.seek(0);
+        return interaction.followUp({ content: '⏮️ Música reiniciada.', flags: MessageFlags.Ephemeral });
+      }
 
-        const id = interaction.customId;
-        await interaction.deferUpdate();
+      if (id === 'backward') {
+        const newPosition = Math.max(0, player.position - 10000);
+        await player.seek(newPosition);
+        return interaction.followUp({ content: '⏪ Voltou 10 segundos.', flags: MessageFlags.Ephemeral });
+      }
 
-        if (id === 'pause_resume') {
-            player.pause(!player.paused);
-            return interaction.followUp({
-                content: player.paused ? '⏸️ Música pausada.' : '▶️ Música retomada.',
-                flags: MessageFlags.Ephemeral
-            });
-        }
+      if (id === 'forward') {
+        const duration = player.queue.current?.duration ?? 0;
+        const newPosition = Math.min(duration, player.position + 10000);
+        await player.seek(newPosition);
+        return interaction.followUp({ content: '⏩ Avançou 10 segundos.', flags: MessageFlags.Ephemeral });
+      }
 
-        if (id === 'skip') {
-            player.stop();
-            return interaction.followUp({ content: '⏭️ Música pulada.', flags: MessageFlags.Ephemeral });
-        }
-
-        if (id === 'previous') {
-            // Na 2.10.0 o MemoryQueue é síncrono — sem await
-            const prev = player.queue.previous;
-            if (prev) {
-                player.queue.unshift(prev); // síncrono na 2.10.0
-                player.stop();
-                return interaction.followUp({ content: '⏮️ Tocando a anterior.', flags: MessageFlags.Ephemeral });
-            } else {
-                player.seek(0);
-                return interaction.followUp({ content: '⏮️ Música reiniciada.', flags: MessageFlags.Ephemeral });
-            }
-        }
-
-        if (id === 'backward') {
-            const newPosition = Math.max(0, player.position - 10000);
-            player.seek(newPosition);
-            return interaction.followUp({ content: '⏪ Voltou 10 segundos.', flags: MessageFlags.Ephemeral });
-        }
-
-        if (id === 'forward') {
-            // .duration é a propriedade correta da Track no magmastream
-            const duration = player.queue.current?.duration ?? 0;
-            const newPosition = Math.min(duration, player.position + 10000);
-            player.seek(newPosition);
-            return interaction.followUp({ content: '⏩ Avançou 10 segundos.', flags: MessageFlags.Ephemeral });
-        }
-
-        return;
+      return;
     }
 
     if (!interaction.isChatInputCommand()) return;
+    comandosLidos++;
 
     const command = interaction.commandName;
 
@@ -351,211 +404,216 @@ client.on('interactionCreate', async interaction => {
     // ENTRAR
     // ==================
     if (command === 'entrar') {
-        const vc = interaction.member.voice.channel;
-        if (!vc) {
-            return safeReply(interaction, {
-                content: '❌ Entre em uma call!',
-                flags: MessageFlags.Ephemeral
-            });
+      const vc = interaction.member.voice.channel;
+      if (!vc) {
+        return safeReply(interaction, {
+          content: '❌ Entre em uma call!',
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+
+      try {
+        const existing = manager.players.get(interaction.guild.id);
+        if (existing) {
+          return safeReply(interaction, {
+            content: '⚠️ Já estou em uma call!',
+            flags: MessageFlags.Ephemeral,
+          });
         }
 
-        try {
-            const existing = manager.players.get(interaction.guild.id);
-            if (existing) {
-                return safeReply(interaction, {
-                    content: '⚠️ Já estou em uma call!',
-                    flags: MessageFlags.Ephemeral
-                });
-            }
+        const player = manager.create({
+          guildId: interaction.guild.id,
+          voiceChannelId: vc.id,
+          textChannelId: interaction.channel.id,
+          selfDeafen: true,
+          pauseOnDisconnect: true,
+        });
 
-            const player = manager.create({
-                guildId: interaction.guild.id,
-                voiceChannelId: vc.id,
-                textChannelId: interaction.channel.id,
-                selfDeafen: true,
-                pauseOnDisconnect: true // novo na 2.10.0: pausa ao invés de parar se desconectado
-            });
-
-            player.connect();
-            return safeReply(interaction, { content: '🎤 Entrei na call!' });
-        } catch (error) {
-            console.log('PLAYER ERROR:', error);
-            return safeReply(interaction, {
-                content: '❌ Ocorreu um erro ao entrar na call.',
-                flags: MessageFlags.Ephemeral
-            });
-        }
+        player.connect();
+        return safeReply(interaction, { content: '🎤 Entrei na call!' });
+      } catch (error) {
+        errosRegistrados++;
+        console.log('PLAYER ERROR:', error);
+        return safeReply(interaction, {
+          content: '❌ Ocorreu um erro ao entrar na call.',
+          flags: MessageFlags.Ephemeral,
+        });
+      }
     }
 
     // ==================
     // TOCAR
     // ==================
     if (command === 'tocar') {
-        const query = interaction.options.getString('nome');
-        await interaction.deferReply();
+      const query = interaction.options.getString('nome');
+      await interaction.deferReply();
 
-        try {
-            const player = manager.players.get(guildId);
-            if (!player) {
-                return interaction.editReply('❌ Use /entrar primeiro!');
-            }
+      try {
+        const player = manager.players.get(guildId);
+        if (!player) return interaction.editReply('❌ Use /entrar primeiro!');
 
-            const res = await manager.search(query, interaction.user);
+        const res = await manager.search(query, interaction.user);
+        if (!res?.tracks?.length) return interaction.editReply('❌ Música não encontrada.');
 
-            if (!res?.tracks?.length) {
-                return interaction.editReply('❌ Música não encontrada.');
-            }
+        const track = res.tracks[0];
+        player.queue.add(track);
 
-            const track = res.tracks[0];
-            player.queue.add(track); // síncrono na 2.10.0
-
-            if (!player.playing && !player.paused) {
-                player.play();
-            }
-
-            const row = new ActionRowBuilder().addComponents(
-                new ButtonBuilder().setCustomId('previous').setEmoji('⏮️').setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('backward').setEmoji('⏪').setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('pause_resume').setEmoji('⏯️').setStyle(ButtonStyle.Primary),
-                new ButtonBuilder().setCustomId('forward').setEmoji('⏩').setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('skip').setEmoji('⏭️').setStyle(ButtonStyle.Danger)
-            );
-
-            return interaction.editReply({
-                content: `🎵 Adicionado à fila:\n**${track.title}**`,
-                components: [row]
-            });
-        } catch (err) {
-            console.log('TOCAR ERROR:', err);
-            return interaction.editReply('❌ Erro ao tocar.');
+        if (!player.playing && !player.paused) {
+          await player.play();
         }
+
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('previous').setEmoji('⏮️').setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId('backward').setEmoji('⏪').setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId('pause_resume').setEmoji('⏯️').setStyle(ButtonStyle.Primary),
+          new ButtonBuilder().setCustomId('forward').setEmoji('⏩').setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId('skip').setEmoji('⏭️').setStyle(ButtonStyle.Danger)
+        );
+
+        return interaction.editReply({
+          content: `🎵 Adicionado à fila:\n**${track.title}**`,
+          components: [row],
+        });
+      } catch (err) {
+        errosRegistrados++;
+        console.log('TOCAR ERROR:', err);
+        return interaction.editReply('❌ Erro ao tocar. Veja o console do bot.');
+      }
     }
 
     // ==================
     // SAIR
     // ==================
     if (command === 'sair') {
-        const player = manager.players.get(guildId);
-        if (player) {
-            player.destroy();
-        }
-        return safeReply(interaction, { content: '👋 Saí da call!' });
+      const player = manager.players.get(guildId);
+      if (player) await player.destroy();
+      return safeReply(interaction, { content: '👋 Saí da call!' });
     }
 
     // ==================
     // PULAR
     // ==================
     if (command === 'pular') {
-        const player = manager.players.get(guildId);
-        if (!player) {
-            return safeReply(interaction, { content: '❌ Nada tocando!', flags: MessageFlags.Ephemeral });
-        }
-        player.stop();
-        return safeReply(interaction, { content: '⏭️ Música pulada!' });
+      const player = manager.players.get(guildId);
+      if (!player) return safeReply(interaction, { content: '❌ Nada tocando!', flags: MessageFlags.Ephemeral });
+      await player.stop();
+      return safeReply(interaction, { content: '⏭️ Música pulada!' });
     }
 
     // ==================
     // CRIAR CONTA
     // ==================
     if (command === 'criarconta') {
-        const modal = new ModalBuilder().setCustomId('modal_criar').setTitle('Criar Conta');
-        modal.addComponents(
-            new ActionRowBuilder().addComponents(
-                new TextInputBuilder().setCustomId('email').setLabel('Email').setStyle(TextInputStyle.Short).setRequired(true)
-            ),
-            new ActionRowBuilder().addComponents(
-                new TextInputBuilder().setCustomId('senha').setLabel('Senha').setStyle(TextInputStyle.Short).setRequired(true)
-            )
-        );
-        return interaction.showModal(modal);
+      const modal = new ModalBuilder().setCustomId('modal_criar').setTitle('Criar Conta');
+      modal.addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('email').setLabel('Email').setStyle(TextInputStyle.Short).setRequired(true)
+        ),
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('senha').setLabel('Senha').setStyle(TextInputStyle.Short).setRequired(true)
+        )
+      );
+      return interaction.showModal(modal);
     }
 
     // ==================
     // LOGAR
     // ==================
     if (command === 'logar') {
-        const modal = new ModalBuilder().setCustomId('modal_login').setTitle('Login');
-        modal.addComponents(
-            new ActionRowBuilder().addComponents(
-                new TextInputBuilder().setCustomId('email').setLabel('Email').setStyle(TextInputStyle.Short).setRequired(true)
-            ),
-            new ActionRowBuilder().addComponents(
-                new TextInputBuilder().setCustomId('senha').setLabel('Senha').setStyle(TextInputStyle.Short).setRequired(true)
-            )
-        );
-        return interaction.showModal(modal);
+      const modal = new ModalBuilder().setCustomId('modal_login').setTitle('Login');
+      modal.addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('email').setLabel('Email').setStyle(TextInputStyle.Short).setRequired(true)
+        ),
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('senha').setLabel('Senha').setStyle(TextInputStyle.Short).setRequired(true)
+        )
+      );
+      return interaction.showModal(modal);
     }
 
     // ==================
     // LOGOUT
     // ==================
     if (command === 'logout') {
-        await deleteDoc(doc(db, 'sessoes', userId));
-        return safeReply(interaction, { content: '✅ Logout realizado!', flags: MessageFlags.Ephemeral });
+      await deleteDoc(doc(db, 'sessoes', userId));
+      return safeReply(interaction, { content: '✅ Logout realizado!', flags: MessageFlags.Ephemeral });
     }
 
     // ==================
     // CRIAR PLAYLIST
     // ==================
     if (command === 'criarplaylist') {
-        if (!(await checkLogin(userId))) {
-            return safeReply(interaction, { content: '❌ Faça login primeiro!', flags: MessageFlags.Ephemeral });
-        }
+      if (!(await checkLogin(userId))) {
+        return safeReply(interaction, { content: '❌ Faça login primeiro!', flags: MessageFlags.Ephemeral });
+      }
 
-        const musics = [
-            interaction.options.getString('m1'),
-            interaction.options.getString('m2'),
-            interaction.options.getString('m3')
-        ].filter(Boolean);
+      const musics = [
+        interaction.options.getString('m1'),
+        interaction.options.getString('m2'),
+        interaction.options.getString('m3'),
+      ].filter(Boolean);
 
-        await setDoc(doc(db, 'playlists', userId), { musicas: musics });
-        return safeReply(interaction, { content: '✅ Playlist salva!', flags: MessageFlags.Ephemeral });
+      await setDoc(doc(db, 'playlists', userId), { musicas: musics });
+      return safeReply(interaction, { content: '✅ Playlist salva!', flags: MessageFlags.Ephemeral });
     }
 
     // ==================
     // REPRO PLAYLIST
     // ==================
     if (command === 'reproplaylist') {
-        if (!(await checkLogin(userId))) {
-            return safeReply(interaction, { content: '❌ Faça login primeiro!', flags: MessageFlags.Ephemeral });
-        }
+      if (!(await checkLogin(userId))) {
+        return safeReply(interaction, { content: '❌ Faça login primeiro!', flags: MessageFlags.Ephemeral });
+      }
 
-        const playlistDoc = await getDoc(doc(db, 'playlists', userId));
+      const playlistDoc = await getDoc(doc(db, 'playlists', userId));
+      if (!playlistDoc.exists()) {
+        return safeReply(interaction, { content: '❌ Playlist vazia!', flags: MessageFlags.Ephemeral });
+      }
 
-        if (!playlistDoc.exists()) {
-            return safeReply(interaction, { content: '❌ Playlist vazia!', flags: MessageFlags.Ephemeral });
-        }
+      const player = manager.players.get(guildId);
+      if (!player) {
+        return safeReply(interaction, { content: '❌ Use /entrar primeiro!', flags: MessageFlags.Ephemeral });
+      }
 
-        const player = manager.players.get(guildId);
-        if (!player) {
-            return safeReply(interaction, { content: '❌ Use /entrar primeiro!', flags: MessageFlags.Ephemeral });
-        }
+      await interaction.deferReply();
+      const musics = playlistDoc.data().musicas || [];
 
-        await interaction.deferReply();
+      for (const music of musics) {
+        const res = await manager.search(music, interaction.user);
+        if (res?.tracks?.length) player.queue.add(res.tracks[0]);
+      }
 
-        const musics = playlistDoc.data().musicas || [];
+      if (!player.playing && !player.paused) {
+        await player.play();
+      }
 
-        for (const music of musics) {
-            const res = await manager.search(music, interaction.user);
-            if (res?.tracks?.length) {
-                player.queue.add(res.tracks[0]); // síncrono na 2.10.0
-            }
-        }
-
-        if (!player.playing && !player.paused) {
-            player.play();
-        }
-
-        return safeReply(interaction, { content: '▶️ Playlist iniciada!' });
+      return safeReply(interaction, { content: '▶️ Playlist iniciada!' });
     }
+  } catch (err) {
+    errosRegistrados++;
+    console.log('INTERACTION ERROR:', err);
+    if (interaction.isRepliable()) {
+      return safeReply(interaction, { content: '❌ Ocorreu um erro inesperado.', flags: MessageFlags.Ephemeral });
+    }
+  }
 });
 
 // ==========================
 // ANTI CRASH
 // ==========================
-process.on('unhandledRejection', err => console.log('UNHANDLED:', err));
-process.on('uncaughtException', err => console.log('UNCAUGHT:', err));
-client.on('error', err => console.log('CLIENT ERROR:', err));
+process.on('unhandledRejection', (err) => {
+  errosRegistrados++;
+  console.log('UNHANDLED:', err);
+});
+process.on('uncaughtException', (err) => {
+  errosRegistrados++;
+  console.log('UNCAUGHT:', err);
+});
+client.on('error', (err) => {
+  errosRegistrados++;
+  console.log('CLIENT ERROR:', err);
+});
 
 // ==========================
 // LOGIN
