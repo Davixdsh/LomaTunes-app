@@ -630,13 +630,20 @@ const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
 
 (async () => {
     try {
+
         await rest.put(
-            Routes.applicationCommands('1501829313454936094'),
+            Routes.applicationGuildCommands(
+                '1501829313454936094',
+                '1501830305969999945'
+            ),
             { body: [] }
         );
 
-        console.log('APAGUEI OS COMANDOS DOS INSIRIDOS INSIRIDOS DA PAYSYNC');
+        console.log('Comandos do servidor removidos');
+
     } catch (error) {
         console.error(error);
     }
 })();
+
+           
