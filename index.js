@@ -16,7 +16,24 @@ const {
   ButtonBuilder,
   ButtonStyle,
 } = require('discord.js');
-const { Manager, SearchPlatform } = require('magmastream');
+const { Manager, SearchPlatform, Player } = require('magmastream');
+
+
+// ==========================
+// PATCH MAGMASTREAM 2.10.0
+// ==========================
+// Em algumas instalações do magmastream@2.10.0, o Player chama
+// setVolume(options.volume) durante a criação; se vier undefined, ele lança:
+// "Volume must be a number". Este patch força volume padrão 100.
+const originalSetVolume = Player.prototype.setVolume;
+
+Player.prototype.setVolume = function patchedSetVolume(volume) {
+  const finalVolume = Number.isFinite(Number(volume)) ? Number(volume) : 100;
+  return originalSetVolume.call(this, finalVolume);
+};
+
+console.log('✅ Patch de volume Magmastream aplicado');
+
 const express = require('express');
 const path = require('path');
 
@@ -426,6 +443,7 @@ client.on('interactionCreate', async (interaction) => {
           voiceChannelId: vc.id,
           textChannelId: interaction.channel.id,
           selfDeafen: true,
+          volume: 100,
           pauseOnDisconnect: true,
         });
 
@@ -458,8 +476,13 @@ client.on('interactionCreate', async (interaction) => {
         const track = res.tracks[0];
         player.queue.add(track);
 
+        const current = await player.queue.getCurrent();
+        if (!current) {
+          return interaction.editReply('❌ A música não entrou na fila.');
+        }
+
         if (!player.playing && !player.paused) {
-          await player.play();
+          await player.play(current);
         }
 
         const row = new ActionRowBuilder().addComponents(
@@ -579,16 +602,29 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.deferReply();
       const musics = playlistDoc.data().musicas || [];
 
+      let adicionadas = 0;
+
       for (const music of musics) {
         const res = await manager.search(music, interaction.user);
-        if (res?.tracks?.length) player.queue.add(res.tracks[0]);
+        if (res?.tracks?.length) {
+          player.queue.add(res.tracks[0]);
+          adicionadas++;
+        } else {
+          console.log(`⚠️ Música da playlist não encontrada: ${music}`);
+        }
+      }
+
+      const current = await player.queue.getCurrent();
+
+      if (!adicionadas || !current) {
+        return safeReply(interaction, { content: '❌ Nenhuma música da playlist foi encontrada.' });
       }
 
       if (!player.playing && !player.paused) {
-        await player.play();
+        await player.play(current);
       }
 
-      return safeReply(interaction, { content: '▶️ Playlist iniciada!' });
+      return safeReply(interaction, { content: `▶️ Playlist iniciada! Músicas adicionadas: ${adicionadas}` });
     }
   } catch (err) {
     errosRegistrados++;
