@@ -204,7 +204,9 @@ manager.on('nodeError', (node, error) => {
 // ==========================
 // TRACK START E QUEUE END
 // ==========================
-manager.on('trackStart', (player) => {
+manager.on('trackStart', (player, track) => {
+  console.log(`🎶 TrackStart: ${track?.title || 'sem título'} | guild=${player.guildId}`);
+
   const timeout = leaveTimeouts.get(player.guildId);
   if (timeout) {
     clearTimeout(timeout);
@@ -213,8 +215,29 @@ manager.on('trackStart', (player) => {
   }
 });
 
-manager.on('queueEnd', (player) => {
-  console.log(`⏳ Fila acabou ${player.guildId}`);
+manager.on('trackEnd', (player, track, payload) => {
+  console.log(`⏹️ TrackEnd: ${track?.title || 'sem título'} | reason=${payload?.reason || 'sem motivo'} | guild=${player.guildId}`);
+});
+
+manager.on('trackError', (player, track, payload) => {
+  errosRegistrados++;
+  console.log(`❌ TrackError: ${track?.title || 'sem título'} | guild=${player.guildId}`);
+  console.log('TRACK ERROR PAYLOAD:', JSON.stringify(payload, null, 2));
+});
+
+manager.on('trackStuck', (player, track, payload) => {
+  errosRegistrados++;
+  console.log(`⚠️ TrackStuck: ${track?.title || 'sem título'} | guild=${player.guildId}`);
+  console.log('TRACK STUCK PAYLOAD:', JSON.stringify(payload, null, 2));
+});
+
+manager.on('socketClosed', (player, payload) => {
+  errosRegistrados++;
+  console.log(`🔌 SocketClosed voice: guild=${player?.guildId} | code=${payload?.code} | reason=${payload?.reason}`);
+});
+
+manager.on('queueEnd', (player, track, payload) => {
+  console.log(`⏳ QueueEnd: guild=${player.guildId} | last=${track?.title || 'sem título'} | reason=${payload?.reason || 'sem motivo'}`);
   const timeout = setTimeout(() => {
     const currentPlayer = manager.players.get(player.guildId);
     if (currentPlayer) {
@@ -286,6 +309,27 @@ async function safeReply(interaction, data) {
 
     errosRegistrados++;
     console.log('SAFE REPLY ERROR:', err);
+  }
+}
+
+async function safeDefer(interaction, options = {}) {
+  if (interaction.deferred || interaction.replied) return true;
+
+  try {
+    await interaction.deferReply(options);
+    return true;
+  } catch (err) {
+    if (err?.code === 10062) {
+      console.log('⚠️ DEFER IGNORADO: interação expirada (10062).');
+      return false;
+    }
+
+    if (err?.code === 40060) {
+      console.log('⚠️ DEFER IGNORADO: interação já reconhecida (40060). Verifique se há duas instâncias do bot online.');
+      return false;
+    }
+
+    throw err;
   }
 }
 
@@ -533,7 +577,7 @@ client.on('interactionCreate', async (interaction) => {
     // ==================
     if (command === 'tocar') {
       const query = interaction.options.getString('nome');
-      await interaction.deferReply();
+      if (!(await safeDefer(interaction))) return;
 
       try {
         const player = manager.players.get(guildId);
@@ -638,7 +682,7 @@ client.on('interactionCreate', async (interaction) => {
     // CRIAR PLAYLIST
     // ==================
     if (command === 'criarplaylist') {
-      await interaction.deferReply({ ephemeral: true });
+      if (!(await safeDefer(interaction, { ephemeral: true }))) return;
 
       if (!(await checkLogin(userId))) {
         return safeReply(interaction, { content: '❌ Faça login primeiro!' });
@@ -659,7 +703,7 @@ client.on('interactionCreate', async (interaction) => {
     // ==================
     if (command === 'reproplaylist') {
       // Precisa deferir imediatamente; Firestore + buscas podem passar de 3 segundos.
-      await interaction.deferReply();
+      if (!(await safeDefer(interaction))) return;
 
       if (!(await checkLogin(userId))) {
         return safeReply(interaction, { content: '❌ Faça login primeiro!' });
