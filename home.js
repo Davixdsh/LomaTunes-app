@@ -3,7 +3,7 @@
 // ==========================
 const API_BASE = window.location.origin.includes('localhost')
   ? window.location.origin
-  : 'https://SEU-BACKEND-AQUI.com';
+  : 'lavalink-do-bot-discord.shardweb.app';
 
 // ==========================
 // USER ID
