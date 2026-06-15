@@ -31,7 +31,7 @@ let isPlaying = false;
 // Exemplos: 'https://loma-api.seudominio.com' ou 'http://123.45.67.89:3000'
 const API_BASE = window.location.origin.includes('localhost')
   ? window.location.origin
-  : 'https://SEU-BACKEND-AQUI.com';
+  : 'lavalink-do-bot-discord.shardweb.app';
 
 // Verificar status do backend + Lavalink
 async function checkHealth() {
