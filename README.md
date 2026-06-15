@@ -1,58 +1,54 @@
-# LomaTunes Web
+# LomaTunes Web — Frontend
 
-Player de música web com backend Node.js + Lavalink.
+Interface web do LomaTunes com página inicial e player.
 
 ## Arquivos
 
 | Arquivo | Função |
 |---------|--------|
-| `index.html` | Interface do player |
-| `style.css` | Estilos e tema escuro |
-| `app.js` | Lógica do frontend (busca, fila, controles) |
-| `index.js` | Backend Node.js (Express, magmastream, proxy de streams) |
-| `package.json` | Dependências |
+| `index.html` | **Página inicial** — saudação, "Most Played", "Meu Mix" |
+| `player-music.html` | **Player** — busca, fila, controles de áudio |
+| `home.js` | Lógica da página inicial (Firebase, saudação, cards) |
+| `player.js` | Lógica do player (busca, fila, stream, report de plays) |
+| `style.css` | Estilos compartilhados (tema escuro) |
+| `vercel.json` | Configuração da Vercel |
 
-## Instalar
+## Páginas
+
+### `/` (index.html)
+- Saudação horária (Boa madrugada / Bom dia / Boa tarde / Boa noite)
+- **Suas mais tocadas** — músicas com mais de 3 plays (do Firebase)
+- **Meu Mix** — artistas aleatórios que você já ouviu
+- Busca rápida que redireciona para o Player
+
+### `/player-music.html` (player-music.html)
+- Busca completa com resultados do YouTube
+- Player com play, pause, próxima, anterior, fila, volume
+- Reporta plays automaticamente para o Firebase
+
+## Configurar o backend
+
+Edite `home.js` e `player.js`, altere a linha:
+
+```javascript
+const API_BASE = 'https://SEU-BACKEND-AQUI.com';
+```
+
+Coloque o URL do seu backend (Railway, VPS, etc.).
+
+## Deploy na Vercel
 
 ```bash
-npm install
+git init
+git add .
+git commit -m "LomaTunes frontend"
+git branch -M main
+git remote add origin https://github.com/SEU_USER/loma-tunes-web.git
+git push -u origin main
 ```
 
-## Configurar
+Acesse https://vercel.com/new e importe o repositório. **Framework Preset:** `Other`.
 
-Crie `.env`:
+## Observação
 
-```env
-LAVALINK_HOST=localhost
-LAVALINK_PORT=2333
-LAVALINK_PASSWORD=senha123
-LAVALINK_SECURE=false
-PORT=3000
-```
-
-Se o Lavalink estiver em **servidor remoto**:
-
-```env
-LAVALINK_HOST=123.45.67.89
-LAVALINK_PORT=2333
-LAVALINK_PASSWORD=SUA_SENHA_FORTE
-LAVALINK_SECURE=false
-PORT=3000
-```
-
-## Rodar
-
-```bash
-npm start
-```
-
-Acesse: `http://localhost:3000`
-
-## Endpoints da API
-
-| Rota | Descrição |
-|------|-----------|
-| `GET /api/health` | Status do sistema |
-| `GET /api/search?q=...` | Buscar música no YouTube |
-| `GET /api/stream?url=...` | Proxy de stream de áudio |
-| `GET /api/track?encoded=...` | Info de track decodificada |
+Cada usuário recebe um ID único salvo no `localStorage`. O backend usa esse ID para salvar estatísticas no Firebase (`users/{userId}/Most played songs`).

@@ -3,8 +3,42 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>LomaTunes — Player Web</title>
+<title>LomaTunes</title>
 <link rel="stylesheet" href="style.css">
+<style>
+  .home-container { max-width: 900px; margin: 0 auto; padding: 24px; padding-bottom: 100px; }
+  .greeting { font-size: 1.8rem; font-weight: 700; margin-bottom: 24px; color: var(--text-100); }
+  .greeting span { color: var(--accent); }
+  .section { margin-bottom: 40px; }
+  .section-title { font-size: 1.1rem; font-weight: 600; color: var(--text-400); margin-bottom: 16px; display: flex; align-items: center; gap: 8px; text-transform: uppercase; letter-spacing: 0.5px; }
+  .most-played-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 16px; }
+  .song-card { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; overflow: hidden; cursor: pointer; transition: transform .15s, border-color .15s; }
+  .song-card:hover { transform: translateY(-2px); border-color: rgba(255,107,107,0.25); }
+  .song-card-img { width: 100%; aspect-ratio: 1; background: var(--bg-700); display: flex; align-items: center; justify-content: center; font-size: 2rem; color: var(--text-600); overflow: hidden; }
+  .song-card-img img { width: 100%; height: 100%; object-fit: cover; }
+  .song-card-info { padding: 10px; }
+  .song-card-title { font-size: 0.8rem; color: var(--text-200); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .song-card-count { font-size: 0.7rem; color: var(--text-600); margin-top: 4px; }
+  .mix-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
+  .mix-card { display: flex; align-items: center; gap: 12px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 12px; cursor: pointer; transition: border-color .15s; }
+  .mix-card:hover { border-color: rgba(255,107,107,0.25); }
+  .mix-img { width: 56px; height: 56px; border-radius: 8px; background: var(--bg-700); flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 1.2rem; color: var(--text-600); overflow: hidden; }
+  .mix-img img { width: 100%; height: 100%; object-fit: cover; }
+  .mix-info { flex: 1; min-width: 0; }
+  .mix-artist { font-size: 0.9rem; color: var(--text-200); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mix-count { font-size: 0.75rem; color: var(--text-600); margin-top: 2px; }
+  .nav-bar { display: flex; gap: 8px; margin-bottom: 24px; }
+  .nav-btn { background: var(--bg-700); border: 1px solid rgba(255,255,255,0.06); color: var(--text-400); padding: 8px 16px; border-radius: 8px; text-decoration: none; font-size: 0.85rem; transition: all .15s; }
+  .nav-btn:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .nav-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .loading-dots { display: flex; gap: 4px; justify-content: center; padding: 20px; }
+  .loading-dots span { width: 8px; height: 8px; background: var(--text-600); border-radius: 50%; animation: bounce 1.4s infinite ease-in-out both; }
+  .loading-dots span:nth-child(1) { animation-delay: -0.32s; }
+  .loading-dots span:nth-child(2) { animation-delay: -0.16s; }
+  @keyframes bounce { 0%, 80%, 100% { transform: scale(0); } 40% { transform: scale(1); } }
+  .empty-text { text-align: center; color: var(--text-600); font-size: 0.85rem; padding: 20px; }
+  @media (max-width: 640px) { .greeting { font-size: 1.4rem; } .most-played-grid { grid-template-columns: repeat(2, 1fr); } .mix-grid { grid-template-columns: 1fr; } }
+</style>
 </head>
 <body>
 
@@ -14,83 +48,45 @@
       <div class="brand-icon">♪</div>
       <span>LomaTunes</span>
     </div>
-    <div style="display:flex;align-items:center;gap:10px">
-      <div class="status" id="status">
-        <div class="status-dot" id="statusDot"></div>
-        <span id="statusText">Lavalink...</span>
-      </div>
-      <button class="menu-btn" onclick="toggleSidebar()">☰</button>
-    </div>
   </header>
 
-  <div class="overlay" id="overlay" onclick="toggleSidebar()"></div>
+  <div class="home-container" id="homeContainer">
+    <div class="greeting" id="greeting">Carregando...</div>
 
-  <div class="main">
-    <aside class="sidebar" id="sidebar">
-      <div class="search-area">
-        <div class="search-box">
-          <input type="text" id="searchInput" placeholder="Buscar música no YouTube..." onkeydown="if(event.key==='Enter')search()">
-          <button id="searchBtn" onclick="search()">Buscar</button>
-        </div>
-      </div>
-      <div class="results" id="results">
-        <div class="empty">
-          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="M9 12l2 2 4-4"/></svg>
-          <h3>Busque uma música</h3>
-          <p>Digite no campo acima e clique em Buscar</p>
-        </div>
-      </div>
-    </aside>
+    <div class="nav-bar">
+      <a href="index.html" class="nav-btn active">Início</a>
+      <a href="player-music.html" class="nav-btn">Player</a>
+    </div>
 
-    <section class="content" id="content">
-      <div class="empty" id="emptyState">
-        <svg width="80" height="80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"><circle cx="12" cy="12" r="10"/><path d="M9 12l2 2 4-4"/></svg>
-        <h3>Bem-vindo ao LomaTunes</h3>
-        <p>Busque uma música na barra lateral para começar</p>
+    <div class="search-area" style="margin-bottom:24px">
+      <div class="search-box">
+        <input type="text" id="searchInput" placeholder="Buscar música no YouTube..." onkeydown="if(event.key==='Enter')window.location.href='player-music.html?q='+encodeURIComponent(this.value)">
+        <button onclick="const q=document.getElementById('searchInput').value; if(q) window.location.href='player-music.html?q='+encodeURIComponent(q)">Buscar</button>
       </div>
-      <div class="now-playing" id="nowPlaying">
-        <div class="np-cover" id="npCover"><div class="np-cover-placeholder">♪</div></div>
-        <div>
-          <div class="np-title" id="npTitle">—</div>
-          <div class="np-author" id="npAuthor">Selecione uma música</div>
-          <div class="np-source" id="npSource"></div>
-        </div>
-        <div class="queue-area" id="queueArea" style="display:none">
-          <div class="queue-title">Fila</div>
-          <div class="queue-list" id="queueList"></div>
-        </div>
-      </div>
-    </section>
-  </div>
-</div>
+    </div>
 
-<div class="player-bar">
-  <div class="progress-row">
-    <span class="time" id="curTime">0:00</span>
-    <input type="range" id="progress" value="0" min="0" max="100" step="0.1" oninput="seek(this.value)">
-    <span class="time" id="durTime">0:00</span>
-  </div>
-  <div class="controls">
-    <button class="ctrl-btn" onclick="prev()" title="Anterior">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="4" width="2" height="16"/></svg>
-    </button>
-    <button class="ctrl-btn play" id="playBtn" onclick="togglePlay()" title="Play/Pause">
-      <svg id="playIcon" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-      <svg id="pauseIcon" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
-    </button>
-    <button class="ctrl-btn" onclick="next()" title="Próxima">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><rect x="17" y="4" width="2" height="16"/></svg>
-    </button>
-    <div class="volume-area">
-      <button class="ctrl-btn" onclick="toggleMute()" id="muteBtn" title="Mudo">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-      </button>
-      <input type="range" id="volume" min="0" max="1" step="0.05" value="1" oninput="setVolume(this.value)">
+    <div class="section">
+      <div class="section-title">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color:var(--accent)"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        Suas mais tocadas
+      </div>
+      <div id="mostPlayedContainer">
+        <div class="loading-dots"><span></span><span></span><span></span></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color:var(--accent)"><polygon points="21 12 9 18 9 6 21 12"/></svg>
+        Meu Mix
+      </div>
+      <div id="mixContainer">
+        <div class="loading-dots"><span></span><span></span><span></span></div>
+      </div>
     </div>
   </div>
 </div>
 
-<audio id="audio" preload="none"></audio>
-<script src="app.js"></script>
+<script src="home.js"></script>
 </body>
 </html>
