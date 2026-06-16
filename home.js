@@ -3,7 +3,7 @@
 // ==========================
 const API_BASE = window.location.origin.includes('localhost')
   ? window.location.origin
-  : 'lavalink-do-bot-discord.shardweb.app';
+  : 'https://lavalink-do-bot-discord-crbo.onrender.com';
 
 // ==========================
 // USER ID
