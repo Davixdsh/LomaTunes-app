@@ -24,7 +24,7 @@ let queue = [];
 let currentIndex = -1;
 let isPlaying = false;
 
-  // URL do backend LomaTunes (onde o server.js está rodando)
+// URL do backend LomaTunes (onde o server.js está rodando)
 // Se o backend estiver no mesmo servidor, deixe '' (vazio = mesma origem)
 // Se estiver em outro lugar, coloque o URL completo: 'https://meu-backend.com'
 // ⚠️ CONFIGURE AQUI: URL do backend LomaTunes (VPS/Server)
@@ -32,6 +32,8 @@ let isPlaying = false;
 const API_BASE = window.location.origin.includes('localhost')
   ? window.location.origin
   : 'https://lavalink-do-bot-discord-crbo.onrender.com';
+
+
 
 // Verificar status do backend + Lavalink
 async function checkHealth() {
@@ -67,6 +69,11 @@ async function search() {
     const res = await fetch(API_BASE + '/api/search?q=' + encodeURIComponent(q));
     const data = await res.json();
     searchResults = data.tracks || [];
+    if (data.source === 'error' || data.lavalinkError) {
+      results.innerHTML = '<div class="empty"><h3>YouTube indisponível</h3><p>' + escapeHtml(data.lavalinkError || 'Não foi possível buscar no momento. O YouTube pode estar bloqueando requisições. Tente novamente em alguns minutos.') + '</p></div>';
+      searchBtn.disabled = false;
+      return;
+    }
     renderResults();
   } catch (err) {
     results.innerHTML = '<div class="empty"><h3>Erro na busca</h3><p>' + escapeHtml(err.message) + '</p></div>';
@@ -295,3 +302,4 @@ if (autoQuery) {
   searchInput.value = autoQuery;
   search();
 }
+
