@@ -24,16 +24,9 @@ let queue = [];
 let currentIndex = -1;
 let isPlaying = false;
 
-// URL do backend LomaTunes (onde o server.js está rodando)
-// Se o backend estiver no mesmo servidor, deixe '' (vazio = mesma origem)
-// Se estiver em outro lugar, coloque o URL completo: 'https://meu-backend.com'
-// ⚠️ CONFIGURE AQUI: URL do backend LomaTunes (VPS/Server)
-// Exemplos: 'https://loma-api.seudominio.com' ou 'http://123.45.67.89:3000'
 const API_BASE = window.location.origin.includes('localhost')
   ? window.location.origin
   : 'https://lavalink-do-bot-discord-crbo.onrender.com';
-
-
 
 // Verificar status do backend + Lavalink
 async function checkHealth() {
@@ -146,7 +139,6 @@ function loadAndPlay() {
   playAudio();
   renderQueue();
 
-  // Reportar play para o backend (Firebase)
   reportPlay(track);
 }
 
@@ -293,13 +285,10 @@ audio.addEventListener('loadedmetadata', () => {
 
 audio.addEventListener('ended', () => next());
 
-// ==========================
-// BUSCA AUTOMÁTICA POR URL
-// ==========================
+// Busca automática por URL
 const urlParams = new URLSearchParams(window.location.search);
 const autoQuery = urlParams.get('q');
 if (autoQuery) {
   searchInput.value = autoQuery;
   search();
 }
-

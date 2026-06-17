@@ -513,6 +513,34 @@ input[type=range]::-webkit-slider-thumb {
   display: block;
 }
 
+/* Botões gerais */
+.btn {
+  background: var(--bg-700);
+  border: 1px solid rgba(255,255,255,0.06);
+  color: var(--text-400);
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.85rem;
+  transition: all .15s;
+}
+.btn:hover {
+  background: var(--bg-600);
+  color: var(--text-100);
+}
+.btn.accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.btn.accent:hover {
+  background: var(--accent-hover);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 @media (max-width: 768px) {
   .sidebar {
     position: absolute;
