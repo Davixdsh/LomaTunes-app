@@ -5,6 +5,7 @@ const API_BASE = window.location.origin.includes('localhost')
   ? window.location.origin
   : 'https://lavalink-do-bot-discord-crbo.onrender.com';
 
+
 // ==========================
 // USER ID
 // ==========================
