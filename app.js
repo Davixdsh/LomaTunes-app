@@ -24,10 +24,10 @@ let queue = [];
 let currentIndex = -1;
 let isPlaying = false;
 
-  // URL do backend LomaTunes (onde o server.js está rodando)
-// Se o backend estiver no mesmo servidor, deixe '' (vazio = mesma origem)
-// Se estiver em outro lugar, coloque o URL completo: 'https://meu-backend.com'
-const API_BASE = window.location.origin; // ou 'https://seu-backend.com'
+const API_BASE = window.location.origin.includes('localhost')
+  ? window.location.origin
+  : 'https://lavalink-do-bot-discord-crbo.onrender.com';
+
 
 // Verificar status do backend + Lavalink
 async function checkHealth() {
