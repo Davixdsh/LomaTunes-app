@@ -26,22 +26,25 @@ let isPlaying = false;
 
 const API_BASE = window.location.origin.includes('localhost')
   ? window.location.origin
-  : 'https://lavalink-do-bot-discord-crbo.onrender.com';
+  : 'https://lavalink-do-bot-discord-q8a0.onrender.com';
 
 // Verificar status do backend + Lavalink
 async function checkHealth() {
   try {
     const res = await fetch(API_BASE + '/api/health');
     const data = await res.json();
-    if (data.lavalink === 'ready') {
+    if (data.lavalink === 'ONLINE') {
       statusDot.className = 'status-dot online';
       statusText.textContent = 'Lavalink online';
-    } else if (data.lavalink === 'connecting') {
+    } else if (data.lavalink === 'RECONECTANDO' || data.lavalinkStatus === 'RECONECTANDO') {
       statusDot.className = 'status-dot';
       statusText.textContent = 'Conectando...';
+    } else if (data.lavalink === 'OFFLINE' || data.lavalinkStatus === 'DESCONECTADO') {
+      statusDot.className = 'status-dot offline';
+      statusText.textContent = 'Lavalink offline - Tente novamente';
     } else {
       statusDot.className = 'status-dot offline';
-      statusText.textContent = 'Lavalink offline';
+      statusText.textContent = `Lavalink: ${data.lavalinkStatus || 'desconectado'}`;
     }
   } catch {
     statusDot.className = 'status-dot offline';
@@ -62,8 +65,8 @@ async function search() {
     const res = await fetch(API_BASE + '/api/search?q=' + encodeURIComponent(q));
     const data = await res.json();
     searchResults = data.tracks || [];
-    if (data.source === 'error' || data.lavalinkError) {
-      results.innerHTML = '<div class="empty"><h3>YouTube indisponível</h3><p>' + escapeHtml(data.lavalinkError || 'Não foi possível buscar no momento. O YouTube pode estar bloqueando requisições. Tente novamente em alguns minutos.') + '</p></div>';
+    if (data.source === 'error' || data.source === 'LOAD_FAILED' || data.lavalinkError) {
+      results.innerHTML = '<div class="empty"><h3>YouTube indisponível</h3><p>' + escapeHtml(data.lavalinkError || 'Não foi possível buscar no momento. O YouTube pode estar bloqueando requisições...') + '</p></div>';
       searchBtn.disabled = false;
       return;
     }
