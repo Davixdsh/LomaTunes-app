@@ -1,9 +1,24 @@
 // ==========================
 // CONFIGURAÇÃO
 // ==========================
-const API_BASE = window.location.origin.includes('localhost')
-  ? window.location.origin
-  : 'https://lavalink-do-bot-discord-q8a0.onrender.com';
+const LAVALINK_URL = 'https://lavalink-do-bot-discord-q8a0.onrender.com';
+const PASSWORD = 'senha123';
+
+async function testarBusca() {
+  const res = await fetch(
+    `${LAVALINK_URL}/v4/loadtracks?identifier=${encodeURIComponent('ytsearch:STRAY KIDS')}`,
+    {
+      headers: {
+        Authorization: PASSWORD
+      }
+    }
+  );
+
+  const data = await res.json();
+  console.log(data);
+}
+
+testarBusca();
 
 // ==========================
 // USER ID
