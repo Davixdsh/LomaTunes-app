@@ -2,35 +2,9 @@
 // CONFIGURAÇÃO
 // ==========================
 const API_BASE = window.location.origin.includes('localhost')
-  ? window.location.origin
-  : 'https://lavalink-do-bot-discord-q8a0.onrender.com';
-const LAVALINK_URL = 'https://lavalink-do-bot-discord-q8a0.onrender.com';
-const PASSWORD = 'senha123';
+  ? 'http://localhost:3000'
+  : 'https://lavalink-do-bot-discord-crbo.onrender.com';
 
-async function testarBusca() {
-  try {
-    const res = await fetch(
-      `${LAVALINK_URL}/v4/loadtracks?identifier=${encodeURIComponent('ytsearch:STRAY KIDS')}`,
-      {
-        headers: {
-          Authorization: PASSWORD
-        }
-      }
-    );
-
-    const data = await res.json();
-
-    console.log('STATUS:', res.status);
-    console.log('RESULTADO:', data);
-
-    alert(JSON.stringify(data, null, 2));
-  } catch (err) {
-    console.error(err);
-    alert(err.message);
-  }
-}
-
-testarBusca();
 // ==========================
 // USER ID
 // ==========================
@@ -45,6 +19,7 @@ function getUserId() {
 
 const userId = getUserId();
 
+
 // ==========================
 // SAUDAÇÃO HORÁRIA
 // ==========================
@@ -56,7 +31,7 @@ function updateGreeting() {
 
   let greeting = '';
   if (timeVal >= 0 && timeVal < 5.5) {
-    greeting = 'Boa madrugada';
+    greeting = 'Boa madrugada???';
   } else if (timeVal >= 5.5 && timeVal < 12) {
     greeting = 'Bom dia';
   } else if (timeVal >= 12 && timeVal < 17.5) {
