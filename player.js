@@ -25,8 +25,8 @@ let currentIndex = -1;
 let isPlaying = false;
 
 const API_BASE = window.location.origin.includes('localhost')
-  ? window.location.origin
-  : 'https://lavalink-do-bot-discord-q8a0.onrender.com';
+  ? 'http://localhost:3000'
+  : 'https://lavalink-do-bot-discord-crbo.onrender.com';
 
 // Verificar status do backend + Lavalink
 async function checkHealth() {
