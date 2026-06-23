@@ -17,7 +17,7 @@
     <div style="display:flex;align-items:center;gap:10px">
       <div class="status" id="status">
         <div class="status-dot" id="statusDot"></div>
-        <span id="statusText">Lavalink...</span>
+        <span id="statusText">Conectando...</span>
       </div>
       <button class="menu-btn" onclick="toggleSidebar()">☰</button>
     </div>
@@ -48,8 +48,17 @@
         <h3>Bem-vindo ao LomaTunes</h3>
         <p>Busque uma música na barra lateral para começar</p>
       </div>
+      
       <div class="now-playing" id="nowPlaying">
-        <div class="np-cover" id="npCover"><div class="np-cover-placeholder">♪</div></div>
+        <!-- ÁREA DO PLAYER: Capa da música OU player de vídeo -->
+        <div class="np-cover" id="npCover">
+          <div id="coverImage" style="width: 100%; height: 100%;">
+            <div class="np-cover-placeholder">♪</div>
+          </div>
+          <!-- A tag de vídeo assume o lugar do antigo <audio>, mas com o mesmo ID para manter compatibilidade com o JS -->
+          <video id="audio" playsinline style="display:none; width: 100%; height: 100%; object-fit: cover; background: #000; border-radius: 16px;"></video>
+        </div>
+
         <div>
           <div class="np-title" id="npTitle">—</div>
           <div class="np-author" id="npAuthor">Selecione uma música</div>
@@ -81,7 +90,14 @@
     <button class="ctrl-btn" onclick="next()" title="Próxima">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><rect x="17" y="4" width="2" height="16"/></svg>
     </button>
+    
     <div class="volume-area">
+      <!-- SELECTOR DE ÁUDIO OU VÍDEO -->
+      <select id="mediaType" onchange="loadAndPlay()" style="background: var(--bg-700); color: var(--text-200); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 4px; font-size: 0.8rem; margin-right: 10px; cursor: pointer; outline: none;">
+        <option value="audio">🎵 Áudio</option>
+        <option value="video">🎬 Vídeo</option>
+      </select>
+
       <button class="ctrl-btn" onclick="toggleMute()" id="muteBtn" title="Mudo">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
       </button>
@@ -90,7 +106,6 @@
   </div>
 </div>
 
-<audio id="audio" preload="none"></audio>
 <script src="player.js"></script>
 </body>
 </html>
