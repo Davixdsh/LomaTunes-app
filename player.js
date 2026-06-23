@@ -1,4 +1,4 @@
-const audio = document.getElementById('audio');
+const audio = document.getElementById('audio'); // Agora aponta para a tag <video>
 const results = document.getElementById('results');
 const searchBtn = document.getElementById('searchBtn');
 const searchInput = document.getElementById('searchInput');
@@ -11,7 +11,6 @@ const durTimeEl = document.getElementById('durTime');
 const npTitle = document.getElementById('npTitle');
 const npAuthor = document.getElementById('npAuthor');
 const npSource = document.getElementById('npSource');
-const npCover = document.getElementById('npCover');
 const emptyState = document.getElementById('emptyState');
 const nowPlaying = document.getElementById('nowPlaying');
 const queueArea = document.getElementById('queueArea');
@@ -24,34 +23,34 @@ let queue = [];
 let currentIndex = -1;
 let isPlaying = false;
 
+// URL DO SEU NOVO BACKEND PRINCIPAL (A PONTE)
 const API_BASE = window.location.origin.includes('localhost')
   ? 'http://localhost:3000'
   : 'https://lavalink-do-bot-discord-crbo.onrender.com';
 
-// Verificar status do backend + Lavalink
+// Verificar status do novo backend
 async function checkHealth() {
   try {
     const res = await fetch(API_BASE + '/api/health');
     const data = await res.json();
-    if (data.lavalink === 'ONLINE') {
-      statusDot.className = 'status-dot online';
-      statusText.textContent = 'Lavalink online';
-    } else if (data.lavalink === 'RECONECTANDO' || data.lavalinkStatus === 'RECONECTANDO') {
-      statusDot.className = 'status-dot';
-      statusText.textContent = 'Conectando...';
-    } else if (data.lavalink === 'OFFLINE' || data.lavalinkStatus === 'DESCONECTADO') {
-      statusDot.className = 'status-dot offline';
-      statusText.textContent = 'Lavalink offline - Tente novamente';
+    if (data.status === 'API_ONLINE_YTDLP') {
+      if (data.ytdlp_server !== 'NÃO CONFIGURADO') {
+        statusDot.className = 'status-dot online';
+        statusText.textContent = 'Servidor Online';
+      } else {
+        statusDot.className = 'status-dot offline';
+        statusText.textContent = 'Erro no Servidor Alvo';
+      }
     } else {
       statusDot.className = 'status-dot offline';
-      statusText.textContent = `Lavalink: ${data.lavalinkStatus || 'desconectado'}`;
+      statusText.textContent = 'Backend Offline';
     }
   } catch {
     statusDot.className = 'status-dot offline';
-    statusText.textContent = 'Backend offline';
+    statusText.textContent = 'Backend Inacessível';
   }
 }
-setInterval(checkHealth, 5000);
+setInterval(checkHealth, 10000);
 checkHealth();
 
 async function search() {
@@ -65,11 +64,6 @@ async function search() {
     const res = await fetch(API_BASE + '/api/search?q=' + encodeURIComponent(q));
     const data = await res.json();
     searchResults = data.tracks || [];
-    if (data.source === 'error' || data.source === 'LOAD_FAILED' || data.lavalinkError) {
-      results.innerHTML = '<div class="empty"><h3>YouTube indisponível</h3><p>' + escapeHtml(data.lavalinkError || 'Não foi possível buscar no momento. O YouTube pode estar bloqueando requisições...') + '</p></div>';
-      searchBtn.disabled = false;
-      return;
-    }
     renderResults();
   } catch (err) {
     results.innerHTML = '<div class="empty"><h3>Erro na busca</h3><p>' + escapeHtml(err.message) + '</p></div>';
@@ -127,17 +121,33 @@ function loadAndPlay() {
   if (currentIndex < 0 || currentIndex >= queue.length) return;
   const track = queue[currentIndex];
 
+  const mediaTypeSelect = document.getElementById('mediaType');
+  const type = mediaTypeSelect ? mediaTypeSelect.value : 'audio';
+
   emptyState.style.display = 'none';
   nowPlaying.classList.add('show');
 
   npTitle.textContent = track.title;
   npAuthor.textContent = track.author;
   npSource.textContent = track.sourceName || 'youtube';
-  npCover.innerHTML = track.artworkUrl
-    ? `<img src="${escapeHtml(track.artworkUrl)}" alt="">`
-    : '<div class="np-cover-placeholder">♪</div>';
 
-  audio.src = API_BASE + '/api/stream?url=' + encodeURIComponent(track.uri);
+  const coverImage = document.getElementById('coverImage');
+  const videoPlayer = document.getElementById('audio');
+
+  // Lógica de alternar entre Capa de Áudio e Video
+  if (type === 'video') {
+    coverImage.style.display = 'none';
+    videoPlayer.style.display = 'block';
+  } else {
+    coverImage.style.display = 'block';
+    videoPlayer.style.display = 'none';
+    coverImage.innerHTML = track.artworkUrl
+      ? `<img src="${escapeHtml(track.artworkUrl)}" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:16px;">`
+      : '<div class="np-cover-placeholder">♪</div>';
+  }
+
+  // Passa URL e TIPO para o backend
+  audio.src = API_BASE + '/api/stream?url=' + encodeURIComponent(track.uri) + '&type=' + type;
   audio.load();
   playAudio();
   renderQueue();
@@ -202,7 +212,9 @@ function removeFromQueue(idx) {
     npTitle.textContent = '—';
     npAuthor.textContent = 'Selecione uma música';
     npSource.textContent = '';
-    npCover.innerHTML = '<div class="np-cover-placeholder">♪</div>';
+    document.getElementById('coverImage').innerHTML = '<div class="np-cover-placeholder">♪</div>';
+    document.getElementById('audio').style.display = 'none';
+    document.getElementById('coverImage').style.display = 'block';
   } else {
     loadAndPlay();
   }
