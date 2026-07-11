@@ -1,0 +1,21 @@
+{
+  "name": "ytdlp-stream-server",
+  "version": "1.0.0",
+  "description": "API yt-dlp sem cookies (Render + Codespace)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [
+    "yt-dlp",
+    "api",
+    "stream",
+    "youtube"
+  ],
+  "author": "Davixdsh",
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2"
+  }
+}
