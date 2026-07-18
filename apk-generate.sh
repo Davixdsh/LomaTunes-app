@@ -214,17 +214,103 @@ echo "$APK_FILE"
 # ==========================================================
 
 
-echo "📧 Enviando APK por e-mail via SMTP do Gmail..."
+echo ""
 
-# Configurações SMTP do Gmail
-GMAIL_SMTP="smtp://smtp.gmail.com:587"
-GMAIL_USUARIO="$EMAIL_REMETENTE"
-GMAIL_SENHA="$GMAIL_APP_PASSWORD"
+echo "☁️ Enviando APK para o Google Drive..."
 
-# Codifica o APK em Base64
-APK_BASE64=$(base64 -w 0 "$APK_FILE")
+# Verifica se o APK existe
+if [ ! -f "$APK_FILE" ]; then
+    echo ""
+    echo "❌ APK não encontrado:"
+    echo "$APK_FILE"
+    exit 1
+fi
 
-# Cria o e-mail MIME temporário
+# Verifica se o jq está instalado
+if ! command -v jq &> /dev/null; then
+    echo ""
+    echo "❌ O programa 'jq' não está instalado."
+    echo "Instale com:"
+    echo "sudo apt-get install jq"
+    exit 1
+fi
+
+# Faz upload do APK para o Google Drive
+UPLOAD_RESPONSE=$(curl -sS \
+    -X POST \
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name" \
+    -H "Authorization: Bearer $GOOGLE_ACCESS_TOKEN" \
+    -F "metadata={\"name\":\"LomaTunes-v$NEW_VERSION.apk\",\"mimeType\":\"application/vnd.android.package-archive\"};type=application/json;charset=UTF-8" \
+    -F "file=@$APK_FILE;type=application/vnd.android.package-archive"
+)
+
+echo ""
+
+echo "Resposta do Google Drive:"
+echo "$UPLOAD_RESPONSE"
+
+# Obtém o ID do arquivo
+FILE_ID=$(echo "$UPLOAD_RESPONSE" | jq -r '.id')
+
+if [ "$FILE_ID" = "null" ] || [ -z "$FILE_ID" ]; then
+    echo ""
+    echo "❌ Erro ao enviar o APK para o Google Drive."
+    exit 1
+fi
+
+echo ""
+echo "✅ APK enviado para o Google Drive."
+echo "🆔 ID do arquivo: $FILE_ID"
+
+# Torna o arquivo acessível para qualquer pessoa com o link
+echo ""
+echo "🔓 Configurando acesso público ao arquivo..."
+
+PERMISSION_RESPONSE=$(curl -sS \
+    -X POST \
+    "https://www.googleapis.com/drive/v3/files/$FILE_ID/permissions" \
+    -H "Authorization: Bearer $GOOGLE_ACCESS_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{
+        "type": "anyone",
+        "role": "reader"
+    }'
+)
+
+echo ""
+
+echo "Resposta da permissão:"
+echo "$PERMISSION_RESPONSE"
+
+# Verifica se a permissão foi criada
+PERMISSION_ERROR=$(echo "$PERMISSION_RESPONSE" | jq -r '.error.code // empty')
+
+if [ -n "$PERMISSION_ERROR" ]; then
+    echo ""
+    echo "❌ Erro ao configurar o acesso público ao APK."
+    exit 1
+fi
+
+# Cria o link do Google Drive
+APK_LINK="https://drive.google.com/file/d/$FILE_ID/view"
+
+echo ""
+echo "=========================================="
+echo "✅ APK ENVIADO PARA O GOOGLE DRIVE!"
+echo "=========================================="
+echo ""
+echo "📦 Arquivo: LomaTunes-v$NEW_VERSION.apk"
+echo "🔗 Link: $APK_LINK"
+
+
+# ==================================================
+# ENVIO DO LINK POR E-MAIL USANDO GMAIL SMTP
+# ==================================================
+
+echo ""
+
+echo "📧 Enviando link do APK por e-mail..."
+
 EMAIL_TEMP=$(mktemp)
 
 cat > "$EMAIL_TEMP" <<EOF
@@ -232,33 +318,40 @@ From: $EMAIL_REMETENTE
 To: $EMAIL_DESTINO
 Subject: LomaTunes v$NEW_VERSION - Novo APK
 MIME-Version: 1.0
-Content-Type: multipart/mixed; boundary="BOUNDARY"
-
---BOUNDARY
 Content-Type: text/html; charset="UTF-8"
 
 <h2>Nova versão do LomaTunes disponível!</h2>
+
 <p><strong>Versão:</strong> $NEW_VERSION</p>
+
 <p><strong>Version Code:</strong> $NEW_VERSION_CODE</p>
-<p>O APK está anexado a este e-mail.</p>
 
---BOUNDARY
-Content-Type: application/vnd.android.package-archive
-Content-Disposition: attachment; filename="LomaTunes-v$NEW_VERSION.apk"
-Content-Transfer-Encoding: base64
+<p>Uma nova versão do aplicativo LomaTunes foi gerada com sucesso.</p>
 
-$APK_BASE64
+<p>O APK está disponível para download através do Google Drive:</p>
 
---BOUNDARY--
+<p>
+<a href="$APK_LINK">
+📥 Baixar LomaTunes v$NEW_VERSION
+</a>
+</p>
+
+<p><strong>Link do APK:</strong></p>
+
+<p>$APK_LINK</p>
+
+<p>Atenciosamente,<br>
+LomaTunes</p>
 EOF
 
-# Envia usando SMTP do Gmail
+
+# Envia o e-mail através do SMTP do Gmail
 EMAIL_RESPONSE=$(curl --silent --show-error \
-    --url "$GMAIL_SMTP" \
+    --url "smtp://smtp.gmail.com:587" \
     --ssl-reqd \
-    --mail-from "$GMAIL_REMETENTE" \
+    --mail-from "$EMAIL_REMETENTE" \
     --mail-rcpt "$EMAIL_DESTINO" \
-    --user "$GMAIL_USUARIO:$GMAIL_APP_PASSWORD" \
+    --user "$EMAIL_REMETENTE:$GMAIL_APP_PASSWORD" \
     --upload-file "$EMAIL_TEMP" 2>&1)
 
 # Remove o arquivo temporário
@@ -269,6 +362,8 @@ echo ""
 echo "Resposta do servidor SMTP:"
 echo "$EMAIL_RESPONSE"
 
+
+# Verifica se o envio foi bem-sucedido
 if [ $? -eq 0 ]; then
 
     echo ""
@@ -285,13 +380,21 @@ if [ $? -eq 0 ]; then
 
     echo "📱 APK: $APK_FILE"
 
-    echo "📧 Enviado para: $EMAIL_DESTINO"
+    echo "☁️ Google Drive: $APK_LINK"
+
+    echo "📧 Link enviado para: $EMAIL_DESTINO"
 
 else
 
     echo ""
 
-    echo "❌ O APK foi gerado, mas houve erro ao enviar o e-mail."
+    echo "❌ O APK foi enviado para o Google Drive, mas houve erro ao enviar o e-mail."
+
+    echo ""
+
+    echo "🔗 Você ainda pode acessar o APK através deste link:"
+
+    echo "$APK_LINK"
 
     exit 1
 
