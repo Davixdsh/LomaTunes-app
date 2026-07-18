@@ -1,0 +1,332 @@
+/**
+ * Home Screen - LomaTunes Mobile
+ * 
+ * Tela principal do aplicativo.
+ * Exibe saudação horária, músicas mais tocadas e "Meu Mix".
+ * 
+ * Funcionalidades:
+ * - Saudação personalizada (Bom dia/Boa tarde/Boa noite)
+ * - Lista de "Most Played" (músicas com 3+ plays)
+ * - Lista de "Meu Mix" (artistas aleatórios)
+ * - Busca rápida
+ * - Suporte a navegação por foco (controle remoto Bluetooth)
+ */
+
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  View,
+  Text,
+  Image,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  RefreshControl,
+  ActivityIndicator,
+  FlatList,
+} from 'react-native';
+
+import MusicCard from '../components/MusicCard';
+import Focusable from '../components/Focusable';
+import { getCurrentUser } from '../services/userService';
+import { getMostPlayed, getMyMix } from '../services/musicService';
+
+// Saudação baseada no horário
+function getGreeting() {
+  const hour = new Date().getHours();
+  
+  if (hour >= 0 && hour < 5.5) {
+    return 'Boa madrugada';
+  } else if (hour >= 5.5 && hour < 12) {
+    return 'Bom dia';
+  } else if (hour >= 12 && hour < 17.5) {
+    return 'Boa tarde';
+  } else {
+    return 'Boa noite';
+  }
+}
+
+export default function HomeScreen({ navigation }) {
+  const [user, setUser] = useState(null);
+  const [mostPlayed, setMostPlayed] = useState([]);
+  const [myMix, setMyMix] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState(null);
+
+  // Carregar dados do usuário e músicas
+  const loadData = useCallback(async () => {
+    try {
+      setError(null);
+      
+      // Obter usuário
+      const currentUser = await getCurrentUser();
+      setUser(currentUser);
+
+      // Carregar dados em paralelo
+      const [mostPlayedResult, myMixResult] = await Promise.all([
+        getMostPlayed(currentUser.uid),
+        getMyMix(currentUser.uid),
+      ]);
+
+      setMostPlayed(mostPlayedResult.tracks);
+      setMyMix(myMixResult.artists);
+    } catch (err) {
+      console.error('Erro ao carregar dados:', err);
+      setError(err.message);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  // Pull-to-refresh
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    loadData();
+  }, [loadData]);
+
+  // Navegar para o player com uma música
+  const playTrack = useCallback((track) => {
+    navigation.navigate('Player', {
+      track: {
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        artworkUrl: track.artworkUrl,
+        uri: track.uri || `https://www.youtube.com/watch?v=${track.id}`,
+      },
+    });
+  }, [navigation]);
+
+  // Navegar para busca de artista
+  const searchArtist = useCallback((artist) => {
+    navigation.navigate('Player', {
+      searchQuery: artist.artist,
+    });
+  }, [navigation]);
+
+  if (loading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#1DB954" />
+        <Text style={styles.loadingText}>Carregando...</Text>
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.contentContainer}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+      }
+    >
+      {/* Saudação */}
+      <View style={styles.greetingSection}>
+        <Text style={styles.greeting}>
+          {getGreeting()}<Text style={styles.dot}>.</Text>
+        </Text>
+        <Text style={styles.subtitle}>Descubra sua música.</Text>
+      </View>
+
+      {/* Erro */}
+      {error && (
+        <View style={styles.errorContainer}>
+          <Text style={styles.errorText}>{error}</Text>
+          <Focusable id="home-retry" group="home" order={0} onPress={loadData}>
+            <TouchableOpacity onPress={loadData} style={styles.retryButton}>
+              <Text style={styles.retryText}>Tentar novamente</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </View>
+      )}
+
+      {/* Most Played */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Suas Mais Tocadas</Text>
+        {mostPlayed.length > 0 ? (
+          <FlatList
+            data={mostPlayed}
+            keyExtractor={(item) => item.id}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.horizontalList}
+            renderItem={({ item, index }) => (
+              <Focusable
+                id={`most-played-${index}`}
+                group="home"
+                order={10 + index}
+                onPress={() => playTrack(item)}
+              >
+                <MusicCard
+                  track={item}
+                  onPress={() => playTrack(item)}
+                  variant="compact"
+                />
+              </Focusable>
+            )}
+          />
+        ) : (
+          <Text style={styles.emptyText}>
+            Toque algumas músicas para ver suas mais tocadas aqui.
+          </Text>
+        )}
+      </View>
+
+      {/* Meu Mix */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Meu Mix</Text>
+        {myMix.length > 0 ? (
+          <FlatList
+            data={myMix}
+            keyExtractor={(item) => item.artist}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.horizontalList}
+            renderItem={({ item, index }) => (
+              <Focusable
+                id={`my-mix-${index}`}
+                group="home"
+                order={20 + index}
+                onPress={() => searchArtist(item)}
+              >
+                <TouchableOpacity
+                  style={styles.mixCard}
+                  onPress={() => searchArtist(item)}
+                >
+                  <View style={styles.mixImage}>
+                    {item.artworkUrl ? (
+                      <Image
+                        source={{ uri: item.artworkUrl }}
+                        style={styles.mixImage}
+                      />
+                    ) : (
+                      <Text style={styles.mixPlaceholder}>♪</Text>
+                    )}
+                  </View>
+                  <Text style={styles.mixArtist} numberOfLines={1}>
+                    {item.artist}
+                  </Text>
+                  <Text style={styles.mixInfo}>
+                    {item.trackCount} música(s) · {item.totalPlays} plays
+                  </Text>
+                </TouchableOpacity>
+              </Focusable>
+            )}
+          />
+        ) : (
+          <Text style={styles.emptyText}>
+            Toque músicas de vários artistas para criar seu Mix.
+          </Text>
+        )}
+      </View>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#121212',
+  },
+  contentContainer: {
+    padding: 20,
+    paddingBottom: 100,
+  },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#121212',
+  },
+  loadingText: {
+    color: '#fff',
+    marginTop: 10,
+    fontSize: 16,
+  },
+  greetingSection: {
+    marginBottom: 30,
+  },
+  greeting: {
+    fontSize: 32,
+    fontWeight: 'bold',
+    color: '#fff',
+  },
+  dot: {
+    color: '#1DB954',
+  },
+  subtitle: {
+    fontSize: 18,
+    color: '#b3b3b3',
+    marginTop: 5,
+  },
+  section: {
+    marginBottom: 30,
+  },
+  sectionTitle: {
+    fontSize: 22,
+    fontWeight: 'bold',
+    color: '#fff',
+    marginBottom: 15,
+  },
+  horizontalList: {
+    paddingRight: 20,
+  },
+  emptyText: {
+    color: '#b3b3b3',
+    fontSize: 14,
+    fontStyle: 'italic',
+  },
+  mixCard: {
+    width: 150,
+    marginRight: 15,
+  },
+  mixImage: {
+    width: 150,
+    height: 150,
+    borderRadius: 8,
+    backgroundColor: '#282828',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  mixPlaceholder: {
+    fontSize: 40,
+    color: '#b3b3b3',
+  },
+  mixArtist: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+    marginTop: 8,
+  },
+  mixInfo: {
+    color: '#b3b3b3',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  errorContainer: {
+    backgroundColor: '#3d1f1f',
+    padding: 15,
+    borderRadius: 8,
+    marginBottom: 20,
+  },
+  errorText: {
+    color: '#ff6b6b',
+    marginBottom: 10,
+  },
+  retryButton: {
+    backgroundColor: '#1DB954',
+    padding: 10,
+    borderRadius: 5,
+    alignItems: 'center',
+  },
+  retryText: {
+    color: '#fff',
+    fontWeight: '600',
+  },
+});

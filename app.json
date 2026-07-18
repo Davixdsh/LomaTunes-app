@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "LomaTunes",
+    "slug": "lomatunes-mobile",
+    "version": "1.0.0",
+    "android": {
+      "package": "com.lomatunes.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#121212"
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84"
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "com.lomatunes.app"
+    }
+  }
+}

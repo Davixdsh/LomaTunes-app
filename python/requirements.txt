@@ -1,0 +1,22 @@
+# LomaTunes Python Dependencies
+# Estas dependências são usadas via Chaquopy no Android
+
+# yt-dlp - Extração de informações e URLs de mídia
+yt-dlp>=2024.1.0
+
+# Nota: yt-dlp já inclui dependências necessárias:
+# - requests
+# - brotli
+# - mutagen
+# - pycryptodome
+# - websockets
+# - xattr
+# - urllib3
+
+# Para processamento de áudio/vídeo (opcional)
+# FFmpeg é necessário apenas para conversão de formato
+# e deve ser fornecido pelo sistema Android ou compilado separadamente
+
+# Para testes locais (fora do Android)
+# pytest>=7.0.0
+# pytest-cov>=4.0.0

@@ -1,0 +1,225 @@
+/**
+ * UserService - LomaTunes Mobile
+ * 
+ * Gerencia autenticação e identificação de usuários.
+ * Cada usuário recebe um ID único salvo no AsyncStorage (substituto do localStorage mobile).
+ * 
+ * Funcionalidades:
+ * - Gerar/recuperar ID de usuário único
+ * - Login/Registro via Firebase Auth
+ * - Gerenciamento de sessão
+ */
+
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { 
+  getAuth,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  onAuthStateChanged
+} from 'firebase/auth';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { getDb } from '../config/firebase';
+
+// Chave de armazenamento local
+const USER_ID_KEY = '@loma_user_id';
+const USER_DATA_KEY = '@loma_user_data';
+
+/**
+ * Gera um ID único para o usuário (quando não está logado).
+ * Formato: usr_xxxxxxxx
+ */
+function generateAnonymousId() {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let id = 'usr_';
+  for (let i = 0; i < 12; i++) {
+    id += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return id;
+}
+
+/**
+ * Obtém ou cria o ID do usuário.
+ * Prioriza: Firebase Auth > AsyncStorage > Novo ID
+ */
+export async function getUserId() {
+  try {
+    // 1. Verificar se há usuário logado no Firebase
+    const auth = getAuth();
+    if (auth.currentUser) {
+      return auth.currentUser.uid;
+    }
+
+    // 2. Verificar AsyncStorage
+    const storedId = await AsyncStorage.getItem(USER_ID_KEY);
+    if (storedId) {
+      return storedId;
+    }
+
+    // 3. Gerar novo ID anônimo
+    const newId = generateAnonymousId();
+    await AsyncStorage.setItem(USER_ID_KEY, newId);
+    return newId;
+  } catch (error) {
+    console.error('Erro ao obter userId:', error);
+    return generateAnonymousId();
+  }
+}
+
+/**
+ * Registra um novo usuário com email e senha.
+ */
+export async function registerUser(email, password, displayName = '') {
+  try {
+    const auth = getAuth();
+    const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+    const user = userCredential.user;
+
+    // Salvar dados extras no Firestore
+    const db = getDb();
+    await setDoc(doc(db, 'users', user.uid), {
+      email: user.email,
+      displayName: displayName || email.split('@')[0],
+      createdAt: new Date().toISOString(),
+      photoURL: null,
+    });
+
+    // Salvar ID localmente
+    await AsyncStorage.setItem(USER_ID_KEY, user.uid);
+
+    return { 
+      success: true, 
+      user: {
+        uid: user.uid,
+        email: user.email,
+        displayName: displayName || email.split('@')[0],
+      }
+    };
+  } catch (error) {
+    console.error('Erro no registro:', error.message);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Faz login com email e senha.
+ */
+export async function loginUser(email, password) {
+  try {
+    const auth = getAuth();
+    const userCredential = await signInWithEmailAndPassword(auth, email, password);
+    const user = userCredential.user;
+
+    // Salvar ID localmente
+    await AsyncStorage.setItem(USER_ID_KEY, user.uid);
+
+    // Buscar dados do usuário no Firestore
+    const db = getDb();
+    const userDoc = await getDoc(doc(db, 'users', user.uid));
+    const userData = userDoc.exists() ? userDoc.data() : {};
+
+    return {
+      success: true,
+      user: {
+        uid: user.uid,
+        email: user.email,
+        displayName: userData.displayName || user.email.split('@')[0],
+        photoURL: userData.photoURL || null,
+      }
+    };
+  } catch (error) {
+    console.error('Erro no login:', error.message);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Faz logout do usuário.
+ */
+export async function logoutUser() {
+  try {
+    const auth = getAuth();
+    await firebaseSignOut(auth);
+    // Não remove o ID anônimo, apenas limma dados sensíveis
+    await AsyncStorage.removeItem(USER_DATA_KEY);
+    return { success: true };
+  } catch (error) {
+    console.error('Erro no logout:', error.message);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Obtém os dados do usuário atual.
+ */
+export async function getCurrentUser() {
+  try {
+    const auth = getAuth();
+    
+    if (auth.currentUser) {
+      const db = getDb();
+      const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      const userData = userDoc.exists() ? userDoc.data() : {};
+      
+      return {
+        uid: auth.currentUser.uid,
+        email: auth.currentUser.email,
+        displayName: userData.displayName || auth.currentUser.email?.split('@')[0] || 'Usuário',
+        photoURL: userData.photoURL || null,
+        isAnonymous: false,
+      };
+    }
+
+    // Usuário anônimo
+    const anonymousId = await getUserId();
+    return {
+      uid: anonymousId,
+      email: null,
+      displayName: 'Usuário Anônimo',
+      photoURL: null,
+      isAnonymous: true,
+    };
+  } catch (error) {
+    console.error('Erro ao obter usuário:', error);
+    const anonymousId = await getUserId();
+    return {
+      uid: anonymousId,
+      email: null,
+      displayName: 'Usuário',
+      photoURL: null,
+      isAnonymous: true,
+    };
+  }
+}
+
+/**
+ * Escuta mudanças no estado de autenticação.
+ * Retorna uma função para cancelar a escuta.
+ */
+export function onAuthChange(callback) {
+  const auth = getAuth();
+  return onAuthStateChanged(auth, async (user) => {
+    if (user) {
+      const userData = await getCurrentUser();
+      callback(userData);
+    } else {
+      const anonymousId = await getUserId();
+      callback({
+        uid: anonymousId,
+        email: null,
+        displayName: 'Usuário Anônimo',
+        photoURL: null,
+        isAnonymous: true,
+      });
+    }
+  });
+}
+
+export default {
+  getUserId,
+  registerUser,
+  loginUser,
+  logoutUser,
+  getCurrentUser,
+  onAuthChange,
+};

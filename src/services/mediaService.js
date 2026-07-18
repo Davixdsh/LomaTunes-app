@@ -1,0 +1,497 @@
+/**
+ * MediaService - LomaTunes Mobile
+ * 
+ * Serviço de mídia e streaming com suporte a:
+ * 1. yt-dlp local via módulo nativo Android (preferido)
+ * 2. Servidor remoto como fallback
+ * 
+ * Funcionalidades:
+ * - Streaming de áudio/vídeo
+ * - Downloads com progresso
+ * - Gerenciamento de arquivo local
+ * - Controles de reprodução
+ */
+
+import { Audio } from 'expo-av';
+import * as YtDlpBridge from '../native/YtDlpBridge';
+
+// URL base do servidor backend (fallback)
+const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
+
+// Estado global do player
+let currentSound = null;
+let playbackStatus = {
+  isLoaded: false,
+  isPlaying: false,
+  position: 0,
+  duration: 0,
+  rate: 1.0,
+  shouldCorrectPitch: true,
+  volume: 1.0,
+  isMuted: false,
+};
+
+// Callbacks de status
+let statusCallbacks = [];
+
+// Flag para usar modo local
+const useLocalYtDlp = YtDlpBridge.isAvailable();
+
+/**
+ * Verifica se o yt-dlp local está disponível
+ */
+export function isLocalYtDlpAvailable() {
+  return useLocalYtDlp;
+}
+
+/**
+ * Configura o modo de áudio para funcionar em background
+ */
+export async function setupAudioMode() {
+  try {
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: false,
+      staysActiveInBackground: true,
+      playsInSilentModeIOS: true,
+      shouldDuckAndroid: true,
+      playThroughEarpieceAndroid: false,
+    });
+    console.log('✅ Modo de áudio configurado');
+  } catch (error) {
+    console.error('❌ Erro ao configurar modo de áudio:', error);
+  }
+}
+
+/**
+ * Obtém a URL de stream de uma música/video
+ * 
+ * Estratégia:
+ * 1. Tenta obter stream local via yt-dlp
+ * 2. Usa servidor remoto como fallback
+ * 
+ * @param {string} mediaUrl - URL original do YouTube
+ * @param {string} type - Tipo: 'audio' ou 'video'
+ * @returns {Promise<object>} URL do stream
+ */
+export async function getStreamUrl(mediaUrl, type = 'audio') {
+  console.log(`🎧 Obtendo stream: ${type} → ${mediaUrl}`);
+
+  // Tentar stream local primeiro
+  if (useLocalYtDlp) {
+    try {
+      const formats = type === 'audio'
+        ? await YtDlpBridge.getAudioFormats(mediaUrl)
+        : await YtDlpBridge.getVideoFormats(mediaUrl);
+
+      if (formats.success && formats.formats && formats.formats.length > 0) {
+        // Usar o melhor formato disponível
+        const bestFormat = formats.formats[0];
+        console.log('✅ Stream URL obtida (local)');
+        return {
+          success: true,
+          url: bestFormat.url || mediaUrl,
+          format: bestFormat,
+          source: 'local-ytdlp',
+        };
+      }
+    } catch (error) {
+      console.warn('⚠️ Erro no stream local:', error.message);
+    }
+  }
+
+  // Fallback para servidor remoto
+  try {
+    const streamResponse = await fetch(
+      `${SERVER_URL}/api/stream?url=${encodeURIComponent(mediaUrl)}&type=${type}`
+    );
+
+    if (!streamResponse.ok) {
+      throw new Error(`Erro ao obter stream: ${streamResponse.status}`);
+    }
+
+    const data = await streamResponse.json();
+
+    if (!data.url) {
+      throw new Error('Servidor não retornou URL de stream');
+    }
+
+    console.log('✅ Stream URL obtida (remota)');
+    return {
+      success: true,
+      url: data.url,
+      urls: data.urls || [data.url],
+      source: 'remote-server',
+    };
+  } catch (error) {
+    console.error('❌ Erro ao obter stream:', error.message);
+    return {
+      success: false,
+      error: error.message,
+    };
+  }
+}
+
+/**
+ * Reproduz uma música (áudio)
+ * 
+ * @param {object} track - Dados da música
+ * @param {string} track.uri - URL do YouTube
+ * @param {string} track.title - Título
+ * @param {string} track.artist - Artista
+ * @param {string} track.artworkUrl - URL da capa
+ * @param {function} onStatusChange - Callback de mudança de status
+ */
+export async function playAudio(track, onStatusChange = null) {
+  try {
+    // Parar reprodução atual
+    await stopAudio();
+
+    // Configurar modo de áudio
+    await setupAudioMode();
+
+    // Obter URL de stream
+    const streamResult = await getStreamUrl(track.uri, 'audio');
+    
+    if (!streamResult.success) {
+      throw new Error(streamResult.error || 'Falha ao obter stream');
+    }
+
+    // Carregar e reproduzir áudio
+    const { sound } = await Audio.Sound.createAsync(
+      { uri: streamResult.url },
+      { 
+        shouldPlay: true,
+        rate: playbackStatus.rate,
+        shouldCorrectPitch: playbackStatus.shouldCorrectPitch,
+        volume: playbackStatus.volume,
+      },
+      (status) => {
+        playbackStatus = {
+          ...playbackStatus,
+          isLoaded: status.isLoaded,
+          isPlaying: status.isPlaying,
+          position: status.positionMillis || 0,
+          duration: status.durationMillis || 0,
+          didJustFinish: status.didJustFinish,
+        };
+
+        // Notificar callbacks
+        statusCallbacks.forEach(cb => cb(playbackStatus));
+
+        // Chamar callback específico
+        if (onStatusChange) {
+          onStatusChange(playbackStatus);
+        }
+
+        // Auto-play próxima quando terminar
+        if (status.didJustFinish) {
+          console.log('🎵 Reprodução finalizada');
+        }
+      }
+    );
+
+    currentSound = sound;
+    console.log('▶️ Reproduzindo áudio:', track.title);
+    
+    return { success: true, sound, source: streamResult.source };
+  } catch (error) {
+    console.error('❌ Erro ao reproduzir áudio:', error.message);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Inicia um download de áudio/vídeo
+ * 
+ * @param {string} url - URL do YouTube
+ * @param {string} formatId - ID do formato (opcional)
+ * @param {string} type - Tipo: 'audio' ou 'video'
+ * @returns {Promise<object>} ID do download
+ */
+export async function startDownload(url, formatId = '', type = 'audio') {
+  if (!useLocalYtDlp) {
+    return {
+      success: false,
+      error: 'Download local não disponível. Use Expo Prebuild.',
+    };
+  }
+
+  try {
+    const result = await YtDlpBridge.download(url, formatId, type);
+    
+    if (result.success) {
+      console.log('📥 Download iniciado:', result.downloadId);
+      return {
+        success: true,
+        downloadId: result.downloadId,
+        outputPath: result.outputPath,
+      };
+    }
+    
+    return { success: false, error: result.error };
+  } catch (error) {
+    console.error('❌ Erro ao iniciar download:', error.message);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Cancela um download em andamento
+ * 
+ * @param {string} downloadId - ID do download
+ * @returns {Promise<object>} Resultado do cancelamento
+ */
+export async function cancelDownload(downloadId) {
+  if (!useLocalYtDlp) {
+    return { success: false, error: 'Módulo local não disponível' };
+  }
+
+  try {
+    const result = await YtDlpBridge.cancelDownload(downloadId);
+    console.log('⚠️ Download cancelado:', downloadId);
+    return { success: true, cancelled: result.cancelled };
+  } catch (error) {
+    console.error('❌ Erro ao cancelar download:', error.message);
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Retorna o progresso de um download
+ * 
+ * @param {string} downloadId - ID do download
+ * @returns {Promise<object>} Informações de progresso
+ */
+export async function getDownloadProgress(downloadId) {
+  if (!useLocalYtDlp) {
+    return { success: false, error: 'Módulo local não disponível' };
+  }
+
+  try {
+    return await YtDlpBridge.getProgress(downloadId);
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Retorna o caminho de downloads do app
+ * 
+ * @returns {Promise<string>} Caminho do diretório
+ */
+export async function getDownloadPath() {
+  if (!useLocalYtDlp) {
+    return null;
+  }
+
+  try {
+    return await YtDlpBridge.getDownloadPath();
+  } catch (error) {
+    console.error('❌ Erro ao obter caminho:', error.message);
+    return null;
+  }
+}
+
+/**
+ * Escuta eventos de download
+ * 
+ * @param {string} eventType - Tipo de evento
+ * @param {function} callback - Callback para o evento
+ * @returns {function} Função para cancelar a escuta
+ */
+export function onDownloadEvent(eventType, callback) {
+  if (!useLocalYtDlp) {
+    return () => {};
+  }
+  return YtDlpBridge.onDownloadEvent(eventType, callback);
+}
+
+/**
+ * Escuta progresso de downloads
+ */
+export function onDownloadProgress(callback) {
+  return onDownloadEvent('downloadProgress', callback);
+}
+
+/**
+ * Escuta conclusão de downloads
+ */
+export function onDownloadComplete(callback) {
+  return onDownloadEvent('downloadComplete', callback);
+}
+
+/**
+ * Escuta erros de downloads
+ */
+export function onDownloadError(callback) {
+  return onDownloadEvent('downloadError', callback);
+}
+
+/**
+ * Pausa a reprodução atual
+ */
+export async function pauseAudio() {
+  try {
+    if (currentSound) {
+      await currentSound.pauseAsync();
+      playbackStatus.isPlaying = false;
+      statusCallbacks.forEach(cb => cb(playbackStatus));
+      console.log('⏸️ Áudio pausado');
+    }
+  } catch (error) {
+    console.error('❌ Erro ao pausar:', error);
+  }
+}
+
+/**
+ * Continua a reprodução
+ */
+export async function resumeAudio() {
+  try {
+    if (currentSound) {
+      await currentSound.playAsync();
+      playbackStatus.isPlaying = true;
+      statusCallbacks.forEach(cb => cb(playbackStatus));
+      console.log('▶️ Áudio retomado');
+    }
+  } catch (error) {
+    console.error('❌ Erro ao retomar:', error);
+  }
+}
+
+/**
+ * Para a reprodução atual e descarrega
+ */
+export async function stopAudio() {
+  try {
+    if (currentSound) {
+      await currentSound.stopAsync();
+      await currentSound.unloadAsync();
+      currentSound = null;
+      playbackStatus = {
+        ...playbackStatus,
+        isLoaded: false,
+        isPlaying: false,
+        position: 0,
+      };
+      statusCallbacks.forEach(cb => cb(playbackStatus));
+      console.log('⏹️ Áudio parado');
+    }
+  } catch (error) {
+    console.error('❌ Erro ao parar:', error);
+  }
+}
+
+/**
+ * Busca para uma posição específica (em milissegundos)
+ */
+export async function seekTo(positionMs) {
+  try {
+    if (currentSound) {
+      await currentSound.setPositionAsync(positionMs);
+      playbackStatus.position = positionMs;
+      statusCallbacks.forEach(cb => cb(playbackStatus));
+      console.log('⏭️ Buscando para:', positionMs);
+    }
+  } catch (error) {
+    console.error('❌ Erro ao buscar:', error);
+  }
+}
+
+/**
+ * Define o volume (0.0 a 1.0)
+ */
+export async function setVolume(volume) {
+  try {
+    if (currentSound) {
+      const clampedVolume = Math.max(0, Math.min(1, volume));
+      await currentSound.setVolumeAsync(clampedVolume);
+      playbackStatus.volume = clampedVolume;
+      statusCallbacks.forEach(cb => cb(playbackStatus));
+    }
+  } catch (error) {
+    console.error('❌ Erro ao definir volume:', error);
+  }
+}
+
+/**
+ * Ativa/desativa mute
+ */
+export async function toggleMute() {
+  try {
+    if (currentSound) {
+      const newMuted = !playbackStatus.isMuted;
+      await currentSound.setIsMutedAsync(newMuted);
+      playbackStatus.isMuted = newMuted;
+      statusCallbacks.forEach(cb => cb(playbackStatus));
+    }
+  } catch (error) {
+    console.error('❌ Erro ao toggle mute:', error);
+  }
+}
+
+/**
+ * Define a velocidade de reprodução
+ */
+export async function setPlaybackRate(rate) {
+  try {
+    if (currentSound) {
+      await currentSound.setRateAsync(rate, playbackStatus.shouldCorrectPitch);
+      playbackStatus.rate = rate;
+      statusCallbacks.forEach(cb => cb(playbackStatus));
+    }
+  } catch (error) {
+    console.error('❌ Erro ao definir velocidade:', error);
+  }
+}
+
+/**
+ * Registra um callback para mudanças de status
+ */
+export function onPlaybackStatusChange(callback) {
+  statusCallbacks.push(callback);
+  
+  // Retorna função para cancelar
+  return () => {
+    statusCallbacks = statusCallbacks.filter(cb => cb !== callback);
+  };
+}
+
+/**
+ * Obtém o status atual da reprodução
+ */
+export function getPlaybackStatus() {
+  return { ...playbackStatus };
+}
+
+/**
+ * Obtém a instância atual do som
+ */
+export function getCurrentSound() {
+  return currentSound;
+}
+
+export default {
+  isLocalYtDlpAvailable,
+  setupAudioMode,
+  getStreamUrl,
+  playAudio,
+  startDownload,
+  cancelDownload,
+  getDownloadProgress,
+  getDownloadPath,
+  onDownloadEvent,
+  onDownloadProgress,
+  onDownloadComplete,
+  onDownloadError,
+  pauseAudio,
+  resumeAudio,
+  stopAudio,
+  seekTo,
+  setVolume,
+  toggleMute,
+  setPlaybackRate,
+  onPlaybackStatusChange,
+  getPlaybackStatus,
+  getCurrentSound,
+};
