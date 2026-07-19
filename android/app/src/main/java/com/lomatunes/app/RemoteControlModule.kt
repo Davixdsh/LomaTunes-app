@@ -2,6 +2,7 @@ package com.lomatunes.app
 
 import android.os.Bundle
 import android.view.KeyEvent
+import com.lomatunes.app.BuildConfig
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -100,16 +101,16 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
         lastKeyCode = keyCode
         lastKeyEventTime = currentTime
 
-// Criar mapa de dados do evento
-val params = Arguments.createMap().apply {
-    putInt("keyCode", keyCode)
-    putString("key", normalizedKey)
-    putString(
-        "action",
-        if (action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"
-    )
-    putDouble("timestamp", currentTime.toDouble())
-}
+        // Criar mapa de dados do evento
+        val params = Arguments.createMap().apply {
+            putInt("keyCode", keyCode)
+            putString("key", normalizedKey)
+            putString(
+                "action",
+                if (action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"
+            )
+            putDouble("timestamp", currentTime.toDouble())
+        }
 
         // Enviar evento para JavaScript
         val eventName = if (action == KeyEvent.ACTION_DOWN) {
@@ -128,26 +129,50 @@ val params = Arguments.createMap().apply {
      */
     private fun normalizeKeyCode(keyCode: Int): String? {
         return when (keyCode) {
+            // D-pad / Navegação
             KEYCODE_DPAD_UP -> "UP"
             KEYCODE_DPAD_DOWN -> "DOWN"
             KEYCODE_DPAD_LEFT -> "LEFT"
             KEYCODE_DPAD_RIGHT -> "RIGHT"
-            KEYCODE_DPAD_CENTER, KEYCODE_ENTER -> "OK"
+            KEYCODE_DPAD_CENTER -> "OK"
+            KEYCODE_ENTER -> "OK"
+            
+            // Botão Voltar
             KEYCODE_BACK -> "BACK"
+            
+            // Controles de Mídia
             KEYCODE_MEDIA_PLAY_PAUSE, KEYCODE_TV_MEDIA -> "PLAY_PAUSE"
+            KEYCODE_MEDIA_PLAY -> "PLAY"
+            KEYCODE_MEDIA_PAUSE -> "PAUSE"
             KEYCODE_MEDIA_NEXT -> "NEXT"
             KEYCODE_MEDIA_PREVIOUS -> "PREVIOUS"
             KEYCODE_MEDIA_STOP -> "STOP"
-            KEYCODE_MEDIA_PLAY -> "PLAY"
-            KEYCODE_MEDIA_PAUSE -> "PAUSE"
+            
+            // Volume
             KEYCODE_VOLUME_UP -> "VOLUME_UP"
             KEYCODE_VOLUME_DOWN -> "VOLUME_DOWN"
+            
+            // Extras do Controle
             KEYCODE_MENU -> "MENU"
             KEYCODE_GUIDE -> "GUIDE"
             KEYCODE_INFO -> "INFO"
-            // Dígitos 0-9
+            
+            // Teclas numéricas
             in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> "KEY_${keyCode - KeyEvent.KEYCODE_0}"
-            else -> null // Ignorar códigos desconhecidos
+            
+            // Outros códigos comuns de controles remotos
+            171 -> "MENU" // KEYCODE_TV_NETWORK on some remotes
+            173 -> "BACK" // KEYCODE_BACK on some remotes
+            176 -> "PLAY_PAUSE" // KEYCODE_TV_POWER on some remotes
+            187 -> null // KEYCODE_APP_SWITCH - ignorar
+            
+            else -> {
+                // Log para desenvolvimento - identificar códigos desconhecidos
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.d("RemoteControl", "Key code desconhecido: $keyCode")
+                }
+                null // Ignorar códigos não mapeados
+            }
         }
     }
 

@@ -42,6 +42,7 @@ export default function Focusable({
   // Referência para medir o layout
   const viewRef = useRef(null);
   const animatedScale = useRef(new Animated.Value(1)).current;
+  const [isFocused, setIsFocused] = useState(false);
   // Ref para manter onPress atualizado (resolve stale closure)
   const onPressRef = useRef(onPress);
   const onFocusRef = useRef(onFocusCallback);
@@ -94,9 +95,11 @@ export default function Focusable({
         if (onPressRef.current) onPressRef.current();
       },
       onFocus: () => {
+        setIsFocused(true);
         if (onFocusRef.current) onFocusRef.current();
       },
       onBlur: () => {
+        setIsFocused(false);
         if (onBlurRef.current) onBlurRef.current();
       },
     });
@@ -149,6 +152,8 @@ export default function Focusable({
         },
       ]}
       onLayout={handleLayout}
+      accessibilityRole="button"
+      accessibilityState={{ focused: isFocused }}
     >
       {children}
       {/* Indicador de foco: borda brilhante */}
@@ -176,19 +181,19 @@ const styles = StyleSheet.create({
   },
   focusIndicator: {
     position: 'absolute',
-    top: -3,
-    left: -3,
-    right: -3,
-    bottom: -3,
-    borderRadius: 11,
+    top: -4,
+    left: -4,
+    right: -4,
+    bottom: -4,
+    borderRadius: 12,
     borderWidth: 3,
     borderColor: '#1DB954',
-    // Brilho/glow effect
+    // Brilho/glow effect - mais visível
     shadowColor: '#1DB954',
     shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.6,
-    shadowRadius: 8,
-    elevation: 8,
+    shadowOpacity: 0.8,
+    shadowRadius: 12,
+    elevation: 12,
     pointerEvents: 'none',
   },
 });

@@ -67,17 +67,25 @@ export default function RemoteControlProvider({
   }, []);
 
   const handleBack = useCallback(() => {
-    // Tentar voltar no FocusManager primeiro
+    // 1. Tentar voltar no FocusManager primeiro (navegação entre elementos)
     const wentBack = FocusManager.goBack();
     if (wentBack) return;
 
-    // Tentar navegação do React Navigation
+    // 2. Tentar navegação do React Navigation
     if (navigationRef.current && navigationRef.current.canGoBack()) {
+      // Verificar se há modais ou menus abertos
+      const currentRoute = navigationRef.current.getCurrentRoute();
+      
+      // Se estiver no Player, voltar para a tela anterior
+      if (currentRoute?.name === 'Player') {
+        navigationRef.current.goBack();
+        return;
+      }
+      
+      // Para outras telas, tentar voltar normalmente
       navigationRef.current.goBack();
-    } else {
-      // Fallback: usar BackHandler do Android
-      BackHandler.exitApp();
     }
+    // 3. Não fazer nada se não puder voltar (evitar fechar app inesperadamente)
   }, []);
 
   // Handlers de teclas de mídia (lê do global.__playerControls)
@@ -107,8 +115,8 @@ export default function RemoteControlProvider({
     // Habilitar FocusManager
     FocusManager.setEnabled(true);
 
-    // Inicializar RemoteControlManager
-    RemoteControlManager.init();
+    // Re-inicializar RemoteControlManager para garantir listeners limpos
+    RemoteControlManager.reinit();
 
     // Registrar listeners de teclas
     const unsubscribers = [
@@ -125,7 +133,7 @@ export default function RemoteControlProvider({
 
     return () => {
       unsubscribers.forEach(unsub => unsub());
-      FocusManager.blurAll();
+      // Não limpar FocusManager aqui para manter estado entre renderizações
     };
   }, [
     handleUp, handleDown, handleLeft, handleRight,

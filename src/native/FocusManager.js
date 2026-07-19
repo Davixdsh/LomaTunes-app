@@ -284,20 +284,27 @@ class FocusManagerClass {
       const dx = candidateCenterX - currentCenterX;
       const dy = candidateCenterY - currentCenterY;
 
+      // Margem mínima para considerar que o candidato está na direção correta
+      const minThreshold = 5;
+
       // Verificar se o candidato está na direção correta
       let isValidDirection = false;
       switch (direction) {
         case 'UP':
-          isValidDirection = dy < -10;
+          // O candidato deve estar acima (dy negativo)
+          isValidDirection = dy < -minThreshold && Math.abs(dx) < Math.abs(dy) * 3;
           break;
         case 'DOWN':
-          isValidDirection = dy > 10;
+          // O candidato deve estar abaixo (dy positivo)
+          isValidDirection = dy > minThreshold && Math.abs(dx) < Math.abs(dy) * 3;
           break;
         case 'LEFT':
-          isValidDirection = dx < -10;
+          // O candidato deve estar à esquerda (dx negativo)
+          isValidDirection = dx < -minThreshold && Math.abs(dy) < Math.abs(dx) * 3;
           break;
         case 'RIGHT':
-          isValidDirection = dx > 10;
+          // O candidato deve estar à direita (dx positivo)
+          isValidDirection = dx > minThreshold && Math.abs(dy) < Math.abs(dx) * 3;
           break;
       }
 
@@ -309,14 +316,25 @@ class FocusManagerClass {
 
       switch (direction) {
         case 'UP':
+          // Preferir candidatos mais acima e alinhados horizontalmente
+          score = Math.abs(dx) * 1.5 + Math.abs(dy);
+          break;
         case 'DOWN':
-          score = Math.abs(dx) * 2 + Math.abs(dy);
+          // Preferir candidatos mais abaixo e alinhados horizontalmente
+          score = Math.abs(dx) * 1.5 + Math.abs(dy);
           break;
         case 'LEFT':
+          // Preferir candidatos mais à esquerda e alinhados verticalmente
+          score = Math.abs(dy) * 1.5 + Math.abs(dx);
+          break;
         case 'RIGHT':
-          score = Math.abs(dy) * 2 + Math.abs(dx);
+          // Preferir candidatos mais à direita e alinhados verticalmente
+          score = Math.abs(dy) * 1.5 + Math.abs(dx);
           break;
       }
+
+      // Bônus para candidatos mais próximos
+      score += distance * 0.1;
 
       if (score < bestScore) {
         bestScore = score;
@@ -374,11 +392,14 @@ class FocusManagerClass {
    * @returns {boolean} True se voltou para um elemento anterior
    */
   goBack() {
-    if (this._focusHistory.length === 0) return false;
-
-    const previousId = this._focusHistory.pop();
-    if (previousId && this._registeredElements.has(previousId)) {
-      return this.focus(previousId);
+    // Tentar voltar no histórico de focos (com limite de segurança)
+    let maxAttempts = 20;
+    while (this._focusHistory.length > 0 && maxAttempts > 0) {
+      maxAttempts--;
+      const previousId = this._focusHistory.pop();
+      if (previousId && this._registeredElements.has(previousId)) {
+        return this.focus(previousId);
+      }
     }
 
     return false;

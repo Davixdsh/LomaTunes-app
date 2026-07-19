@@ -1,18 +1,18 @@
 [
   {
-    "id": "64c0e582-a8d4-40f3-bbe1-3e58706ac109",
+    "id": "5693f62f-082d-4ea1-9d3a-4617d65f3f7b",
     "status": "FINISHED",
     "platform": "ANDROID",
     "artifacts": {
-      "buildUrl": "https://expo.dev/artifacts/eas/IHB2ziI73l59RJ66Fa4VJEPxHsJU2aXe2DUSYFD9cbE.apk",
-      "applicationArchiveUrl": "https://expo.dev/artifacts/eas/IHB2ziI73l59RJ66Fa4VJEPxHsJU2aXe2DUSYFD9cbE.apk"
+      "buildUrl": "https://expo.dev/artifacts/eas/PhbU_nG3x4h2FBcZi4AoZF7V5gqg4QN-PwaqfWvmqV4.apk",
+      "applicationArchiveUrl": "https://expo.dev/artifacts/eas/PhbU_nG3x4h2FBcZi4AoZF7V5gqg4QN-PwaqfWvmqV4.apk"
     },
     "initiatingActor": {
       "id": "933ff548-68c2-443a-b3d8-6daa2aa39fe9",
       "displayName": "davixdsh"
     },
     "logFiles": [
-      "https://storage.googleapis.com/eas-workflows-production/logs/bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84/64c0e582-a8d4-40f3-bbe1-3e58706ac109/2026-07-18T13%3A35%3A51Z-b6910bf8-e51a-45f1-aa5a-ed6a68b1654b.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=www-production%40exponentjs.iam.gserviceaccount.com%2F20260718%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20260718T133828Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=ad928cea6ff7f39e4b4d69b1e2e44d76f2aefb26bb584fc8bfd89ade7c99c489539351d8b37eb678f6fea6a052bb9b2192a18e8f08d038386ad3b9c27bf5e9a0cb0c182823a02f9a120807d38e297891a85dbeaf71c9b9431f1375c3dc794e7860d90afa2a61abdf85b19bd504a861e331a08f226d05ead149ce45624ff879af815880d3d26131a32494d401f4cd34dc0f542eb6f4bb81ec9da51331ec70876b644fde8572bda79ec480624084ea8d2665f3391c9b40a2fe69653bdbba9b216d2a73244df7001cfd38d674ce4c0d3e0df4d6d5e6904840458498b0a250a7e903cfebf5e624e9bba6f35aa25c6ac43ab9b1fceb47d8d9e99a4c93f78dfbf70bd1"
+      "https://storage.googleapis.com/eas-workflows-production/logs/bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84/5693f62f-082d-4ea1-9d3a-4617d65f3f7b/2026-07-19T13%3A17%3A00Z-c38d8a87-8667-4e67-b798-c7c993f85664.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=www-production%40exponentjs.iam.gserviceaccount.com%2F20260719%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20260719T131809Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=ad70401f50e6b362918d8d252dd5e50ad96116784bdbae0a2dc188d893dd9f9a08598e9fb81de62c8814049927addc125ac692cf69edd8e46fe0a4706ea9894c360c03d3510fe9bf6770afd8fec76533135787044854a4a81276d25084a7296e7dc7b07a2184251761918f6521bf5bbf2e02c0bdc5abce6d39e35a1a8a1742e06bed457f8ed7846b8145cb4e98c2cd9924205eaa5a3986d8f361d5862098d24b93897629297ceede7690d3a2542fd713d199f69c4b7aee571a94cfdf810033c1580a43ad0a87dc0be628b8855e214e1132431e35913337674ad8cd170e1c2dd1b3db6e73111dbdc8fe05862412b547c5d1d05ff7636e3f940992e8a27575bcac"
     ],
     "project": {
       "id": "bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84",
@@ -28,18 +28,18 @@
     "sdkVersion": "51.0.0",
     "appVersion": "1.0.0",
     "appBuildVersion": "1",
-    "gitCommitHash": "d93382cad7a377e498ed97e5fa58bd93e904893c",
-    "gitCommitMessage": "Change APK sending from email to Google Drive\n\nRefactor APK upload process to Google Drive and email notification.",
+    "gitCommitHash": "d4f3c5a4fc74da155ca4099241e7a7860d15e30f",
+    "gitCommitMessage": "Enhance Google OAuth setup script with validations\n\nAdded checks for required dependencies and improved error messages. Updated comments and enhanced user feedback in the OAuth setup script.",
     "priority": "NORMAL",
-    "createdAt": "2026-07-18T13:35:46.180Z",
-    "updatedAt": "2026-07-18T13:43:39.535Z",
-    "completedAt": "2026-07-18T13:43:39.349Z",
-    "expirationDate": "2026-08-01T13:35:46.218Z",
+    "createdAt": "2026-07-19T13:16:58.109Z",
+    "updatedAt": "2026-07-19T13:24:46.049Z",
+    "completedAt": "2026-07-19T13:24:45.869Z",
+    "expirationDate": "2026-08-02T13:16:58.143Z",
     "isForIosSimulator": false,
     "metrics": {
-      "buildWaitTime": 3013,
-      "buildQueueTime": 6601,
-      "buildDuration": 463555
+      "buildWaitTime": 1081,
+      "buildQueueTime": 5612,
+      "buildDuration": 461067
     }
   }
 ]

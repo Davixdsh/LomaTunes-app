@@ -56,6 +56,9 @@ class RemoteControlManagerClass {
   init() {
     if (this._isInitialized) return;
 
+    // Limpar subscriptions anteriores se existirem (prevenir duplicatas)
+    this._cleanupSubscriptions();
+
     // Registrar listener nativo (Android Bluetooth Remote)
     if (nativeEmitter) {
       this._nativeSubscription = nativeEmitter.addListener(
@@ -97,6 +100,20 @@ class RemoteControlManagerClass {
   }
 
   /**
+   * Limpa subscriptions nativas para evitar duplicatas.
+   */
+  _cleanupSubscriptions() {
+    if (this._nativeSubscription) {
+      this._nativeSubscription.remove();
+      this._nativeSubscription = null;
+    }
+    if (this._nativeSubscriptionUp) {
+      this._nativeSubscriptionUp.remove();
+      this._nativeSubscriptionUp = null;
+    }
+  }
+
+  /**
    * Configura o fallback via HardwareKeyboard API do React Native.
    * Alguns controles Bluetooth enviam eventos de teclado.
    */
@@ -115,14 +132,56 @@ class RemoteControlManagerClass {
   _handleKey(key, keyCode, action = 'DOWN') {
     if (!this._isEnabled) return;
 
-    // Ignorar eventos repetidos indesejados
-    // (já tratado no módulo nativo com debounce, mas reforçamos aqui)
+    // Normalizar a chave para garantir consistência
+    const normalizedKey = this._normalizeKey(key);
+    if (!normalizedKey) return; // Chave não reconhecida
 
-    // Emitir evento específico da tecla
-    this._emit(key, { key, keyCode, action });
+    // Ignorar eventos repetidos indesejados (reforço do debounce nativo)
+    const now = Date.now();
+    if (action === 'DOWN' && this._lastKey === normalizedKey && 
+        now - this._lastKeyTime < 50) {
+      return; // Ignorar eventos muito rápidos da mesma tecla
+    }
+    
+    if (action === 'DOWN') {
+      this._lastKey = normalizedKey;
+      this._lastKeyTime = now;
+    }
+
+    // Emitir evento específico da tecla (UP, DOWN, OK, etc.)
+    this._emit(normalizedKey, { key: normalizedKey, keyCode, action });
 
     // Emitir evento genérico com todos os dados
-    this._emit('raw', { key, keyCode, action });
+    this._emit('raw', { key: normalizedKey, keyCode, action });
+  }
+
+  /**
+   * Normaliza nomes de teclas para formato padrão.
+   * @param {string} key - Nome da tecla do evento nativo
+   * @returns {string|null} - Nome normalizado ou null se não reconhecido
+   */
+  _normalizeKey(key) {
+    if (!key) return null;
+    
+    // Mapeamento de variações para nomes padrão
+    const keyMap = {
+      'UP': 'UP', 'DPAD_UP': 'UP', 'KEY_UP': 'UP',
+      'DOWN': 'DOWN', 'DPAD_DOWN': 'DOWN', 'KEY_DOWN': 'DOWN',
+      'LEFT': 'LEFT', 'DPAD_LEFT': 'LEFT', 'KEY_LEFT': 'LEFT',
+      'RIGHT': 'RIGHT', 'DPAD_RIGHT': 'RIGHT', 'KEY_RIGHT': 'RIGHT',
+      'OK': 'OK', 'CENTER': 'OK', 'DPAD_CENTER': 'OK', 'ENTER': 'OK', 'SELECT': 'OK',
+      'BACK': 'BACK', 'BACKSPACE': 'BACK', 'RETURN': 'BACK',
+      'PLAY_PAUSE': 'PLAY_PAUSE', 'PLAY': 'PLAY', 'PAUSE': 'PAUSE',
+      'MEDIA_PLAY_PAUSE': 'PLAY_PAUSE', 'MEDIA_PLAY': 'PLAY', 'MEDIA_PAUSE': 'PAUSE',
+      'NEXT': 'NEXT', 'MEDIA_NEXT': 'NEXT', 'FORWARD': 'NEXT',
+      'PREVIOUS': 'PREVIOUS', 'MEDIA_PREVIOUS': 'PREVIOUS', 'REWIND': 'PREVIOUS',
+      'STOP': 'STOP', 'MEDIA_STOP': 'STOP',
+      'VOLUME_UP': 'VOLUME_UP', 'VOL_UP': 'VOLUME_UP',
+      'VOLUME_DOWN': 'VOLUME_DOWN', 'VOL_DOWN': 'VOLUME_DOWN',
+      'MENU': 'MENU', 'GUIDE': 'GUIDE', 'INFO': 'INFO', 'SETTINGS': 'MENU',
+    };
+    
+    return keyMap[key.toUpperCase()] || null;
   }
 
   // ==================== SISTEMA DE EVENTOS ====================
@@ -238,16 +297,19 @@ class RemoteControlManagerClass {
    * Chamar ao desmontar componentes principais.
    */
   destroy() {
-    if (this._nativeSubscription) {
-      this._nativeSubscription.remove();
-      this._nativeSubscription = null;
-    }
-    if (this._nativeSubscriptionUp) {
-      this._nativeSubscriptionUp.remove();
-      this._nativeSubscriptionUp = null;
-    }
+    this._cleanupSubscriptions();
     this._listeners = {};
     this._isInitialized = false;
+    this._lastKey = null;
+    this._lastKeyTime = 0;
+  }
+
+  /**
+   * Re-inicializa o manager (útil após navegação entre telas).
+   */
+  reinit() {
+    this.destroy();
+    this.init();
   }
 }
 
