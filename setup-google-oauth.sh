@@ -2,19 +2,17 @@
 
 # ==========================================================
 # LomaTunes - Google OAuth Setup
-# Mini servidor OAuth
 #
 # Fluxo:
 #
-# Google
-#   ↓
-# /callback?code=...
-#   ↓
-# Salva o código
-#   ↓
-# http://localhost:8080
-#   ↓
-# Mostra o código OAuth
+# 1. Inicia mini servidor
+# 2. Acessa http://localhost:8080
+# 3. Copia o link do Google
+# 4. Abre o link no navegador
+# 5. Faz login e autoriza
+# 6. Google retorna para a raiz com ?code=
+# 7. Servidor captura o código
+# 8. Gera e salva o Refresh Token
 # ==========================================================
 
 set -e
@@ -24,13 +22,15 @@ echo "     LomaTunes Google OAuth Setup"
 echo "=========================================="
 
 # ==========================================================
-# CARREGA O .ENV
+# CARREGA .ENV
 # ==========================================================
 
 if [ -f ".env" ]; then
+
     set -a
     source .env
     set +a
+
 fi
 
 # ==========================================================
@@ -39,7 +39,7 @@ fi
 
 PORT=8080
 
-REDIRECT_URI="http://localhost:$PORT/callback"
+REDIRECT_URI="http://localhost:8080/"
 
 TOKEN_FILE=".google-token.json"
 
@@ -47,7 +47,7 @@ CODE_FILE="/tmp/lomatunes-oauth-code.txt"
 
 SERVER_FILE="/tmp/lomatunes-oauth-server.py"
 
-# Limpa código anterior
+# Remove código antigo
 rm -f "$CODE_FILE"
 
 # ==========================================================
@@ -79,15 +79,13 @@ for COMMAND in curl jq python3; do
 done
 
 # ==========================================================
-# VERIFICA CREDENCIAIS
+# VERIFICA VARIÁVEIS
 # ==========================================================
 
 if [ -z "$GOOGLE_CLIENT_ID" ]; then
 
     echo ""
-    echo "❌ GOOGLE_CLIENT_ID não configurado."
-    echo ""
-
+    echo "❌ GOOGLE_CLIENT_ID não configurado no .env"
     exit 1
 
 fi
@@ -95,12 +93,16 @@ fi
 if [ -z "$GOOGLE_CLIENT_SECRET" ]; then
 
     echo ""
-    echo "❌ GOOGLE_CLIENT_SECRET não configurado."
-    echo ""
-
+    echo "❌ GOOGLE_CLIENT_SECRET não configurado no .env"
     exit 1
 
 fi
+
+# ==========================================================
+# GERA LINK DE AUTORIZAÇÃO DO GOOGLE
+# ==========================================================
+
+AUTH_URL="https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${REDIRECT_URI}&response_type=code&scope=https://www.googleapis.com/auth/drive&access_type=offline&prompt=consent"
 
 # ==========================================================
 # CRIA MINI SERVIDOR PYTHON
@@ -113,31 +115,40 @@ import urllib.parse
 import sys
 import os
 import html
-import threading
 
 # ==========================================================
-# ARGUMENTOS
+# CONFIGURAÇÕES
 # ==========================================================
 
 PORT = int(sys.argv[1])
 
 CODE_FILE = sys.argv[2]
 
+AUTH_URL = sys.argv[3]
+
 # ==========================================================
-# SERVIDOR
+# HANDLER
 # ==========================================================
 
-class OAuthHandler(http.server.BaseHTTPRequestHandler):
+class OAuthHandler(
+    http.server.BaseHTTPRequestHandler
+):
 
     # ======================================================
     # ENVIA HTML
     # ======================================================
 
-    def send_html(self, status_code, content):
+    def send_html(
+        self,
+        status_code,
+        content
+    ):
 
         body = content.encode("utf-8")
 
-        self.send_response(status_code)
+        self.send_response(
+            status_code
+        )
 
         self.send_header(
             "Content-Type",
@@ -176,7 +187,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.flush()
 
     # ======================================================
-    # GET
+    # RECEBE REQUEST
     # ======================================================
 
     def do_GET(self):
@@ -185,129 +196,102 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             self.path
         )
 
-        path = parsed_url.path
-
         query = urllib.parse.parse_qs(
             parsed_url.query
         )
 
         # ==================================================
-        # CALLBACK DO GOOGLE
+        # GOOGLE RETORNOU ERRO
         # ==================================================
 
-        if path == "/callback":
+        if "error" in query:
 
-            # ----------------------------------------------
-            # GOOGLE RETORNOU ERRO
-            # ----------------------------------------------
+            error = query["error"][0]
 
-            if "error" in query:
+            with open(
+                CODE_FILE,
+                "w"
+            ) as file:
 
-                error = query["error"][0]
-
-                with open(CODE_FILE, "w") as file:
-
-                    file.write(
-                        "ERROR:" + error
-                    )
-
-                self.send_html(
-                    400,
-                    f"""
-                    <!DOCTYPE html>
-
-                    <html>
-
-                    <head>
-
-                        <meta charset="UTF-8">
-
-                        <title>LomaTunes OAuth</title>
-
-                    </head>
-
-                    <body>
-
-                        <h1>❌ Erro na autorização</h1>
-
-                        <p>{html.escape(error)}</p>
-
-                    </body>
-
-                    </html>
-                    """
+                file.write(
+                    "ERROR:" + error
                 )
-
-                return
-
-            # ----------------------------------------------
-            # GOOGLE RETORNOU O CODE
-            # ----------------------------------------------
-
-            if "code" in query:
-
-                code = query["code"][0]
-
-                # Salva o código
-                with open(CODE_FILE, "w") as file:
-
-                    file.write(code)
-
-                self.send_html(
-                    200,
-                    """
-                    <!DOCTYPE html>
-
-                    <html>
-
-                    <head>
-
-                        <meta charset="UTF-8">
-
-                        <title>LomaTunes OAuth</title>
-
-                    </head>
-
-                    <body>
-
-                        <h1>✅ Código recebido!</h1>
-
-                        <p>
-                            O código OAuth foi recebido com sucesso.
-                        </p>
-
-                        <p>
-                            Agora você pode acessar a raiz do servidor:
-                        </p>
-
-                        <p>
-                            <strong>
-                                http://localhost:8080
-                            </strong>
-                        </p>
-
-                    </body>
-
-                    </html>
-                    """
-                )
-
-                return
-
-            # ----------------------------------------------
-            # CALLBACK SEM CODE
-            # ----------------------------------------------
 
             self.send_html(
                 400,
+                f"""
+                <!DOCTYPE html>
+
+                <html>
+
+                <head>
+
+                    <meta charset="UTF-8">
+
+                    <title>Erro OAuth</title>
+
+                </head>
+
+                <body>
+
+                    <h1>❌ Erro na autorização</h1>
+
+                    <p>
+                        {html.escape(error)}
+                    </p>
+
+                </body>
+
+                </html>
+                """
+            )
+
+            return
+
+        # ==================================================
+        # GOOGLE RETORNOU O CÓDIGO
+        # ==================================================
+
+        if "code" in query:
+
+            code = query["code"][0]
+
+            # Salva o código
+            with open(
+                CODE_FILE,
+                "w"
+            ) as file:
+
+                file.write(
+                    code
+                )
+
+            self.send_html(
+                200,
                 """
                 <!DOCTYPE html>
 
                 <html>
 
+                <head>
+
+                    <meta charset="UTF-8">
+
+                    <title>OAuth concluído</title>
+
+                </head>
+
                 <body>
 
-                    <h1>❌ Código OAuth não encontrado</h1>
+                    <h1>✅ Autorização concluída!</h1>
+
+                    <p>
+                        O código foi recebido pelo servidor.
+                    </p>
+
+                    <p>
+                        Você pode fechar esta janela.
+                    </p>
 
                 </body>
 
@@ -321,229 +305,116 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         # RAIZ DO SERVIDOR
         # ==================================================
 
-        if path == "/":
-
-            # ----------------------------------------------
-            # VERIFICA SE O CÓDIGO EXISTE
-            # ----------------------------------------------
-
-            if os.path.exists(CODE_FILE):
-
-                with open(
-                    CODE_FILE,
-                    "r"
-                ) as file:
-
-                    code = file.read().strip()
-
-                # ------------------------------------------
-                # ERRO
-                # ------------------------------------------
-
-                if code.startswith("ERROR:"):
-
-                    error = code.replace(
-                        "ERROR:",
-                        "",
-                        1
-                    )
-
-                    self.send_html(
-                        400,
-                        f"""
-                        <!DOCTYPE html>
-
-                        <html>
-
-                        <head>
-
-                            <meta charset="UTF-8">
-
-                            <title>Erro OAuth</title>
-
-                        </head>
-
-                        <body>
-
-                            <h1>❌ Erro OAuth</h1>
-
-                            <p>
-                                {html.escape(error)}
-                            </p>
-
-                        </body>
-
-                        </html>
-                        """
-                    )
-
-                    return
-
-                # ------------------------------------------
-                # MOSTRA O CÓDIGO
-                # ------------------------------------------
-
-                safe_code = html.escape(code)
-
-                self.send_html(
-                    200,
-                    f"""
-                    <!DOCTYPE html>
-
-                    <html>
-
-                    <head>
-
-                        <meta charset="UTF-8">
-
-                        <meta name="viewport"
-                              content="width=device-width,
-                                       initial-scale=1.0">
-
-                        <title>Código OAuth</title>
-
-                        <style>
-
-                            body {{
-
-                                font-family: Arial,
-                                             sans-serif;
-
-                                padding: 30px;
-
-                                text-align: center;
-
-                            }}
-
-                            textarea {{
-
-                                width: 90%;
-
-                                max-width: 800px;
-
-                                height: 160px;
-
-                                font-size: 18px;
-
-                                padding: 15px;
-
-                                word-break: break-all;
-
-                            }}
-
-                            button {{
-
-                                margin-top: 20px;
-
-                                padding: 12px 25px;
-
-                                font-size: 18px;
-
-                                cursor: pointer;
-
-                            }}
-
-                        </style>
-
-                    </head>
-
-                    <body>
-
-                        <h1>🔐 Código OAuth</h1>
-
-                        <textarea
-                            id="oauthCode"
-                            readonly
-                        >{safe_code}</textarea>
-
-                        <br>
-
-                        <button
-                            onclick="copyCode()"
-                        >
-                            📋 Copiar código
-                        </button>
-
-                        <script>
-
-                            function copyCode() {{
-
-                                const code =
-                                    document
-                                    .getElementById(
-                                        "oauthCode"
-                                    )
-                                    .value;
-
-                                navigator
-                                    .clipboard
-                                    .writeText(code);
-
-                                alert(
-                                    "Código copiado!"
-                                );
-
-                            }}
-
-                        </script>
-
-                    </body>
-
-                    </html>
-                    """
-                )
-
-                return
-
-            # ----------------------------------------------
-            # AINDA NÃO EXISTE CÓDIGO
-            # ----------------------------------------------
-
-            self.send_html(
-                200,
-                """
-                <!DOCTYPE html>
-
-                <html>
-
-                <head>
-
-                    <meta charset="UTF-8">
-
-                    <title>LomaTunes OAuth</title>
-
-                </head>
-
-                <body>
-
-                    <h1>⏳ Aguardando código OAuth...</h1>
-
-                    <p>
-                        Autorize o aplicativo no Google.
-                    </p>
-
-                </body>
-
-                </html>
-                """
-            )
-
-            return
-
-        # ==================================================
-        # 404
-        # ==================================================
+        link_html = html.escape(
+            AUTH_URL,
+            quote=True
+        )
 
         self.send_html(
-            404,
-            """
+            200,
+            f"""
             <!DOCTYPE html>
 
             <html>
 
+            <head>
+
+                <meta charset="UTF-8">
+
+                <meta name="viewport"
+                      content="width=device-width,
+                               initial-scale=1.0">
+
+                <title>LomaTunes OAuth</title>
+
+                <style>
+
+                    body {{
+
+                        font-family: Arial,
+                                     sans-serif;
+
+                        padding: 30px;
+
+                        text-align: center;
+
+                    }}
+
+                    textarea {{
+
+                        width: 95%;
+
+                        max-width: 900px;
+
+                        height: 180px;
+
+                        font-size: 14px;
+
+                        padding: 15px;
+
+                        word-break: break-all;
+
+                    }}
+
+                    button {{
+
+                        margin-top: 20px;
+
+                        padding: 12px 25px;
+
+                        font-size: 18px;
+
+                        cursor: pointer;
+
+                    }}
+
+                </style>
+
+            </head>
+
             <body>
 
-                <h1>❌ Página não encontrada</h1>
+                <h1>🔐 Login do Google</h1>
+
+                <p>
+                    Copie o link abaixo e abra no navegador:
+                </p>
+
+                <textarea
+                    id="authUrl"
+                    readonly
+                >{link_html}</textarea>
+
+                <br>
+
+                <button
+                    onclick="copyLink()"
+                >
+                    📋 Copiar link
+                </button>
+
+                <script>
+
+                    function copyLink() {{
+
+                        const link =
+                            document
+                            .getElementById(
+                                "authUrl"
+                            )
+                            .value;
+
+                        navigator
+                            .clipboard
+                            .writeText(link);
+
+                        alert(
+                            "Link copiado!"
+                        );
+
+                    }}
+
+                </script>
 
             </body>
 
@@ -577,7 +448,7 @@ server = http.server.HTTPServer(
 )
 
 print(
-    f"Servidor OAuth rodando na porta {PORT}"
+    f"Servidor rodando na porta {PORT}"
 )
 
 server.serve_forever()
@@ -585,13 +456,7 @@ server.serve_forever()
 PYTHON
 
 # ==========================================================
-# GERA URL DE AUTORIZAÇÃO
-# ==========================================================
-
-AUTH_URL="https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${REDIRECT_URI}&response_type=code&scope=https://www.googleapis.com/auth/drive&access_type=offline&prompt=consent"
-
-# ==========================================================
-# INICIA O MINI SERVIDOR
+# INICIA SERVIDOR
 # ==========================================================
 
 echo ""
@@ -600,9 +465,14 @@ echo "🚀 Iniciando mini servidor OAuth..."
 python3 \
     "$SERVER_FILE" \
     "$PORT" \
-    "$CODE_FILE" &
+    "$CODE_FILE" \
+    "$AUTH_URL" &
 
 SERVER_PID=$!
+
+# ==========================================================
+# AGUARDA SERVIDOR
+# ==========================================================
 
 sleep 2
 
@@ -612,50 +482,34 @@ sleep 2
 
 echo ""
 echo "=========================================="
-echo "🌐 SERVIDOR OAuth ATIVO"
+echo "🌐 MINI SERVIDOR ATIVO"
 echo "=========================================="
 
 echo ""
-echo "📍 Raiz:"
-echo "http://localhost:$PORT"
-
-echo ""
-echo "📍 Callback:"
-echo "$REDIRECT_URI"
-
-echo ""
-echo "=========================================="
-
-echo ""
-echo "🔐 Abra esta URL para autorizar:"
+echo "Abra no navegador:"
 echo ""
 
-echo "$AUTH_URL"
+echo "http://localhost:8080/"
 
 echo ""
 echo "=========================================="
 
-# ==========================================================
-# TENTA ABRIR NAVEGADOR AUTOMATICAMENTE
-# ==========================================================
+echo ""
+echo "Depois:"
+echo ""
 
-if command -v xdg-open >/dev/null 2>&1; then
-
-    xdg-open "$AUTH_URL" >/dev/null 2>&1 &
-
-elif command -v open >/dev/null 2>&1; then
-
-    open "$AUTH_URL" >/dev/null 2>&1 &
-
-fi
-
-# ==========================================================
-# AGUARDA O CALLBACK
-# ==========================================================
+echo "1. Acesse a raiz"
+echo "2. Copie o link do Google"
+echo "3. Abra o link no navegador"
+echo "4. Faça login"
+echo "5. Autorize o Google Drive"
 
 echo ""
-echo "⏳ Aguardando autorização do Google..."
-echo ""
+echo "⏳ Aguardando autorização..."
+
+# ==========================================================
+# AGUARDA O CÓDIGO
+# ==========================================================
 
 while true; do
 
@@ -676,7 +530,7 @@ while true; do
 done
 
 # ==========================================================
-# LÊ O CÓDIGO
+# LÊ CÓDIGO
 # ==========================================================
 
 AUTHORIZATION_CODE=$(cat "$CODE_FILE")
@@ -700,7 +554,7 @@ if [[ "$AUTHORIZATION_CODE" == ERROR:* ]]; then
 fi
 
 # ==========================================================
-# MOSTRA CÓDIGO NO TERMINAL
+# MOSTRA CÓDIGO
 # ==========================================================
 
 echo ""
@@ -715,7 +569,7 @@ echo ""
 echo "=========================================="
 
 # ==========================================================
-# TROCA O CODE PELOS TOKENS
+# TROCA O CÓDIGO POR TOKEN
 # ==========================================================
 
 echo ""
@@ -743,7 +597,7 @@ ERROR_MESSAGE=$(echo "$TOKEN_RESPONSE" | jq -r \
 if [ -n "$ERROR_MESSAGE" ]; then
 
     echo ""
-    echo "❌ Erro ao trocar o código por token:"
+    echo "❌ Erro ao obter tokens:"
     echo ""
 
     echo "$ERROR_MESSAGE"
@@ -809,13 +663,7 @@ echo "📁 Refresh Token salvo em:"
 echo "$TOKEN_FILE"
 
 echo ""
-echo "🔒 Permissão do arquivo:"
-echo "chmod 600"
-
-echo ""
-echo "Agora você pode executar:"
-echo ""
-
-echo "./build-and-send.sh"
+echo "Agora seu build poderá obter automaticamente"
+echo "um novo Access Token usando o Refresh Token."
 
 echo ""
