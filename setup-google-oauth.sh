@@ -10,10 +10,6 @@ PORT=8080
 
 CODE_FILE="/tmp/lomatunes-oauth-code.txt"
 
-AUTH_URL_FILE="/tmp/lomatunes-oauth-url.txt"
-
-SERVER_FILE="/tmp/lomatunes-oauth-server.py"
-
 TOKEN_FILE=".google-token.json"
 
 # ==========================================================
@@ -21,9 +17,11 @@ TOKEN_FILE=".google-token.json"
 # ==========================================================
 
 if [ -f ".env" ]; then
+
     set -a
     source .env
     set +a
+
 fi
 
 # ==========================================================
@@ -31,21 +29,26 @@ fi
 # ==========================================================
 
 if [ -z "$GOOGLE_CLIENT_ID" ]; then
+
     echo "❌ GOOGLE_CLIENT_ID não configurado."
+
     exit 1
+
 fi
 
 if [ -z "$GOOGLE_CLIENT_SECRET" ]; then
+
     echo "❌ GOOGLE_CLIENT_SECRET não configurado."
+
     exit 1
+
 fi
 
 # ==========================================================
-# LIMPA ARQUIVOS TEMPORÁRIOS
+# LIMPA CÓDIGO ANTIGO
 # ==========================================================
 
 rm -f "$CODE_FILE"
-rm -f "$AUTH_URL_FILE"
 
 # ==========================================================
 # REDIRECT URI
@@ -59,33 +62,44 @@ REDIRECT_URI="http://localhost:$PORT/"
 
 AUTH_URL="https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${REDIRECT_URI}&response_type=code&scope=https://www.googleapis.com/auth/drive&access_type=offline&prompt=consent"
 
-printf '%s' "$AUTH_URL" > "$AUTH_URL_FILE"
-
 # ==========================================================
-# CRIA SERVIDOR PYTHON
+# INICIA O SERVIDOR
 # ==========================================================
 
-cat > "$SERVER_FILE" <<'PYTHON'
+echo ""
+echo "🚀 Iniciando servidor na porta $PORT..."
 
+python3 - "$PORT" "$CODE_FILE" "$AUTH_URL" <<'PYTHON' &
+
+import sys
 import http.server
 import urllib.parse
-import os
 import html
 
-PORT = 8080
+PORT = int(sys.argv[1])
 
-CODE_FILE = "/tmp/lomatunes-oauth-code.txt"
+CODE_FILE = sys.argv[2]
 
-AUTH_URL_FILE = "/tmp/lomatunes-oauth-url.txt"
+AUTH_URL = sys.argv[3]
 
 
-class OAuthHandler(http.server.BaseHTTPRequestHandler):
+class OAuthHandler(
+    http.server.BaseHTTPRequestHandler
+):
 
-    def send_html(self, content, status=200):
+    def send_html(
+        self,
+        content,
+        status=200
+    ):
 
-        body = content.encode("utf-8")
+        body = content.encode(
+            "utf-8"
+        )
 
-        self.send_response(status)
+        self.send_response(
+            status
+        )
 
         self.send_header(
             "Content-Type",
@@ -99,19 +113,23 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
 
         self.send_header(
             "Cache-Control",
-            "no-cache, no-store, must-revalidate"
+            "no-cache"
         )
 
         self.end_headers()
 
-        self.wfile.write(body)
+        self.wfile.write(
+            body
+        )
 
     def do_GET(self):
 
-        parsed = urllib.parse.urlparse(self.path)
+        parsed_url = urllib.parse.urlparse(
+            self.path
+        )
 
         query = urllib.parse.parse_qs(
-            parsed.query
+            parsed_url.query
         )
 
         # ==================================================
@@ -127,7 +145,9 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 "w"
             ) as file:
 
-                file.write(code)
+                file.write(
+                    code
+                )
 
             self.send_html(
                 """
@@ -139,7 +159,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
 
                     <meta charset="UTF-8">
 
-                    <title>OAuth concluído</title>
+                    <title>OAuth</title>
 
                 </head>
 
@@ -148,11 +168,11 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                     <h1>✅ Login concluído!</h1>
 
                     <p>
-                        O código foi recebido com sucesso.
+                        O código foi recebido.
                     </p>
 
                     <p>
-                        Você pode fechar esta janela.
+                        Você pode fechar esta página.
                     </p>
 
                 </body>
@@ -181,37 +201,15 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 )
 
             self.send_html(
-                f"""
-                <h1>❌ Erro na autorização</h1>
-
-                <p>
-                    {html.escape(error)}
-                </p>
-                """,
+                "<h1>❌ Erro OAuth</h1>"
+                + html.escape(error),
                 400
             )
 
             return
 
         # ==================================================
-        # LÊ LINK DO GOOGLE
-        # ==================================================
-
-        try:
-
-            with open(
-                AUTH_URL_FILE,
-                "r"
-            ) as file:
-
-                auth_url = file.read()
-
-        except Exception:
-
-            auth_url = "Link não disponível"
-
-        # ==================================================
-        # MOSTRA LINK NA RAIZ
+        # RAIZ MOSTRA LINK
         # ==================================================
 
         self.send_html(
@@ -262,17 +260,19 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 <h1>🔐 Login do Google</h1>
 
                 <p>
-                    Copie o link abaixo e abra no navegador:
+                    Copie o link abaixo:
                 </p>
 
                 <textarea
-                    id="authUrl"
+                    id="link"
                     readonly
-                >{html.escape(auth_url)}</textarea>
+                >{html.escape(AUTH_URL)}</textarea>
 
                 <br>
 
-                <button onclick="copyLink()">
+                <button
+                    onclick="copyLink()"
+                >
                     📋 Copiar link
                 </button>
 
@@ -283,12 +283,15 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                         const link =
                             document
                             .getElementById(
-                                "authUrl"
+                                "link"
                             )
                             .value;
 
-                        navigator.clipboard
-                            .writeText(link);
+                        navigator
+                            .clipboard
+                            .writeText(
+                                link
+                            );
 
                         alert(
                             "Link copiado!"
@@ -304,18 +307,25 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             """
         )
 
-    def log_message(self, format, *args):
+    def log_message(
+        self,
+        format,
+        *args
+    ):
 
         return
 
 
 server = http.server.HTTPServer(
-    ("0.0.0.0", PORT),
+    (
+        "0.0.0.0",
+        PORT
+    ),
     OAuthHandler
 )
 
 print(
-    "Servidor iniciado na porta 8080",
+    f"Servidor iniciado na porta {PORT}",
     flush=True
 )
 
@@ -323,22 +333,13 @@ server.serve_forever()
 
 PYTHON
 
-# ==========================================================
-# INICIA SERVIDOR
-# ==========================================================
-
-echo ""
-echo "🚀 Iniciando servidor na porta $PORT..."
-
-python3 "$SERVER_FILE" &
-
 SERVER_PID=$!
 
-sleep 2
+# ==========================================================
+# AGUARDA SERVIDOR
+# ==========================================================
 
-# ==========================================================
-# VERIFICA SE O SERVIDOR ESTÁ RODANDO
-# ==========================================================
+sleep 2
 
 if ! kill -0 "$SERVER_PID" 2>/dev/null; then
 
@@ -346,10 +347,7 @@ if ! kill -0 "$SERVER_PID" 2>/dev/null; then
     echo "❌ O servidor não conseguiu iniciar."
 
     echo ""
-    echo "Execute manualmente para ver o erro:"
-    echo ""
-
-    echo "python3 $SERVER_FILE"
+    echo "O erro real foi causado pelo Python."
 
     exit 1
 
@@ -365,7 +363,7 @@ echo "✅ SERVIDOR INICIADO"
 echo "=========================================="
 
 echo ""
-echo "🌐 Abra:"
+echo "🌐 Abra no navegador:"
 echo ""
 
 echo "http://localhost:$PORT/"
@@ -377,7 +375,7 @@ echo ""
 echo "⏳ Aguardando autorização..."
 
 # ==========================================================
-# AGUARDA O CÓDIGO
+# AGUARDA CÓDIGO
 # ==========================================================
 
 while true; do
@@ -405,7 +403,7 @@ done
 if [[ "$CODE" == ERROR:* ]]; then
 
     echo ""
-    echo "❌ Erro:"
+    echo "❌ Erro OAuth:"
     echo "${CODE#ERROR:}"
 
     kill "$SERVER_PID" 2>/dev/null || true
@@ -415,7 +413,7 @@ if [[ "$CODE" == ERROR:* ]]; then
 fi
 
 # ==========================================================
-# TROCA O CÓDIGO PELOS TOKENS
+# TROCA CODE POR TOKEN
 # ==========================================================
 
 echo ""
@@ -466,7 +464,6 @@ if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
     echo "❌ Refresh Token não recebido."
 
     echo ""
-    echo "Resposta do Google:"
     echo "$TOKEN_RESPONSE"
 
     kill "$SERVER_PID" 2>/dev/null || true
@@ -492,10 +489,6 @@ chmod 600 "$TOKEN_FILE"
 # ==========================================================
 
 kill "$SERVER_PID" 2>/dev/null || true
-
-# ==========================================================
-# FINAL
-# ==========================================================
 
 echo ""
 echo "=========================================="
