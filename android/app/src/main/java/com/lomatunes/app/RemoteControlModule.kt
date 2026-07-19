@@ -179,16 +179,14 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
     /**
      * Envia um evento para JavaScript.
      */
-    private fun sendEvent(eventName: String, params: WritableMap) {
-        try {
-            reactApplicationContext
-                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-                .emit(eventName, params)
-        } catch (e: Exception) {
-            // Silenciar erros quando o bridge não está disponível
-        }
-    }
-
+   
+private fun sendEvent(eventName: String, params: WritableMap) {
+    try {
+        reactApplicationContext
+            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit("remoteKeyPressed", params) // Nome fixo para o JS ouvir
+    } catch (e: Exception) { }
+}
     /**
      * Método exposto ao JavaScript para verificar se o módulo está ativo.
      */
