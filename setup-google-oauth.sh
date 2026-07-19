@@ -207,50 +207,24 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         with open(CALLBACK_FILE, "w") as file:
             file.write(code)
 
-        # ==================================================
-        # PÁGINA DE SUCESSO
-        # ==================================================
+        html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="UTF-8">
+            <title>LomaTunes</title>
+        </head>
+        <body>
+            <h1>✅ Autorização concluída!</h1>
+            <p>Você pode fechar esta janela.</p>
+        </body>
+        </html>
+        """
 
-        self.send_html(
-            200,
-            """
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta charset="UTF-8">
-                <title>LomaTunes - Autorização concluída</title>
-                <style>
-                    body {
-                        font-family: Arial, sans-serif;
-                        text-align: center;
-                        padding-top: 80px;
-                    }
-
-                    h1 {
-                        font-size: 32px;
-                    }
-
-                    p {
-                        font-size: 18px;
-                    }
-                </style>
-            </head>
-            <body>
-
-                <h1>✅ Autorização concluída!</h1>
-
-                <p>
-                    O LomaTunes foi autorizado com sucesso.
-                </p>
-
-                <p>
-                    Você pode fechar esta janela.
-                </p>
-
-            </body>
-            </html>
-            """
-        )
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(html.encode("utf-8"))
 
         # Encerra o servidor após responder
         threading.Thread(
