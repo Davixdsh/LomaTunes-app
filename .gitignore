@@ -32,7 +32,7 @@ android/captures/
 *.ap_
 *.jks
 *.keystore
-
+.google-token.json
 # ==================== iOS (if applicable) ====================
 ios/
 *.xcworkspace
