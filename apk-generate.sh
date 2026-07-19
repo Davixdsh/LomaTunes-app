@@ -5,7 +5,11 @@
 # Expo/EAS + Google Drive + Gmail SMTP
 # ==========================================================
 
-set -e
+if [ -f ".env" ]; then
+    set -a
+    source .env
+    set +a
+fi
 
 echo "=========================================="
 echo "       LomaTunes APK Builder"
@@ -28,10 +32,21 @@ fi
 APP_JSON="app.json"
 APK_DIR="builds"
 
+<<<<<<< HEAD
+=======
+# E-mail que receberá o APK
+EMAIL_DESTINO="${EMAIL_DESTINO}"
+
+# Remetente configurado no Resend
+EMAIL_REMETENTE="${EMAIL_REMETENTE}"
+
+
+>>>>>>> 2119c06 (apk)
 # ==========================================================
 # VERIFICAÇÃO DAS VARIÁVEIS
 # ==========================================================
 
+<<<<<<< HEAD
 REQUIRED_VARS=(
     "EMAIL_DESTINO"
     "EMAIL_REMETENTE"
@@ -40,6 +55,8 @@ REQUIRED_VARS=(
     "GOOGLE_CLIENT_SECRET"
     "GOOGLE_REFRESH_TOKEN"
 )
+=======
+>>>>>>> 2119c06 (apk)
 
 for VAR_NAME in "${REQUIRED_VARS[@]}"; do
     if [ -z "${!VAR_NAME}" ]; then

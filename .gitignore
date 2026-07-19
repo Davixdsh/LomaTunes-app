@@ -29,8 +29,6 @@ android/*.iml
 android/captures/
 
 # Build artifacts
-*.apk
-*.aab
 *.ap_
 *.jks
 *.keystore

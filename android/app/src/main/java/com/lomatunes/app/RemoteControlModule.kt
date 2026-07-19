@@ -100,13 +100,16 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
         lastKeyCode = keyCode
         lastKeyEventTime = currentTime
 
-        // Criar mapa de dados do evento
-        val params = Arguments.createMap().apply {
-            putInt("keyCode", keyCode)
-            putString("key", normalizedKey)
-            putString("action", if (action == KeyEvent.ACTION_DOWN) "DOWN" else "UP")
-            putLong("timestamp", currentTime)
-        }
+// Criar mapa de dados do evento
+val params = Arguments.createMap().apply {
+    putInt("keyCode", keyCode)
+    putString("key", normalizedKey)
+    putString(
+        "action",
+        if (action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"
+    )
+    putDouble("timestamp", currentTime.toDouble())
+}
 
         // Enviar evento para JavaScript
         val eventName = if (action == KeyEvent.ACTION_DOWN) {

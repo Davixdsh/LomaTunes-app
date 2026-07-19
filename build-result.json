@@ -1,0 +1,45 @@
+[
+  {
+    "id": "64c0e582-a8d4-40f3-bbe1-3e58706ac109",
+    "status": "FINISHED",
+    "platform": "ANDROID",
+    "artifacts": {
+      "buildUrl": "https://expo.dev/artifacts/eas/IHB2ziI73l59RJ66Fa4VJEPxHsJU2aXe2DUSYFD9cbE.apk",
+      "applicationArchiveUrl": "https://expo.dev/artifacts/eas/IHB2ziI73l59RJ66Fa4VJEPxHsJU2aXe2DUSYFD9cbE.apk"
+    },
+    "initiatingActor": {
+      "id": "933ff548-68c2-443a-b3d8-6daa2aa39fe9",
+      "displayName": "davixdsh"
+    },
+    "logFiles": [
+      "https://storage.googleapis.com/eas-workflows-production/logs/bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84/64c0e582-a8d4-40f3-bbe1-3e58706ac109/2026-07-18T13%3A35%3A51Z-b6910bf8-e51a-45f1-aa5a-ed6a68b1654b.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=www-production%40exponentjs.iam.gserviceaccount.com%2F20260718%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20260718T133828Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=ad928cea6ff7f39e4b4d69b1e2e44d76f2aefb26bb584fc8bfd89ade7c99c489539351d8b37eb678f6fea6a052bb9b2192a18e8f08d038386ad3b9c27bf5e9a0cb0c182823a02f9a120807d38e297891a85dbeaf71c9b9431f1375c3dc794e7860d90afa2a61abdf85b19bd504a861e331a08f226d05ead149ce45624ff879af815880d3d26131a32494d401f4cd34dc0f542eb6f4bb81ec9da51331ec70876b644fde8572bda79ec480624084ea8d2665f3391c9b40a2fe69653bdbba9b216d2a73244df7001cfd38d674ce4c0d3e0df4d6d5e6904840458498b0a250a7e903cfebf5e624e9bba6f35aa25c6ac43ab9b1fceb47d8d9e99a4c93f78dfbf70bd1"
+    ],
+    "project": {
+      "id": "bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84",
+      "name": "lomatunes-mobile",
+      "slug": "lomatunes-mobile",
+      "ownerAccount": {
+        "id": "c96e0935-2840-4984-af8a-096342ea705c",
+        "name": "davixdsh"
+      }
+    },
+    "distribution": "INTERNAL",
+    "buildProfile": "preview",
+    "sdkVersion": "51.0.0",
+    "appVersion": "1.0.0",
+    "appBuildVersion": "1",
+    "gitCommitHash": "d93382cad7a377e498ed97e5fa58bd93e904893c",
+    "gitCommitMessage": "Change APK sending from email to Google Drive\n\nRefactor APK upload process to Google Drive and email notification.",
+    "priority": "NORMAL",
+    "createdAt": "2026-07-18T13:35:46.180Z",
+    "updatedAt": "2026-07-18T13:43:39.535Z",
+    "completedAt": "2026-07-18T13:43:39.349Z",
+    "expirationDate": "2026-08-01T13:35:46.218Z",
+    "isForIosSimulator": false,
+    "metrics": {
+      "buildWaitTime": 3013,
+      "buildQueueTime": 6601,
+      "buildDuration": 463555
+    }
+  }
+]

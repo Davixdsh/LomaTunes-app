@@ -24,19 +24,19 @@ import { NavigationContainer, useNavigationContainerRef } from '@react-navigatio
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
-import { initializeFirebase } from './config/firebase';
-import { onAuthChange, getUserId } from './services/userService';
+import { initializeFirebase } from './src/config/firebase';
+import { onAuthChange, getUserId } from './src/services/userService';
 
 // Screens
-import AuthScreen from './screens/AuthScreen';
-import HomeScreen from './screens/Home';
-import SearchScreen from './screens/Search';
-import PlayerScreen from './screens/Player';
-import LibraryScreen from './screens/Library';
-import ProfileScreen from './screens/Profile';
+import AuthScreen from './src/screens/AuthScreen';
+import HomeScreen from './src/screens/Home';
+import SearchScreen from './src/screens/Search';
+import PlayerScreen from './src/screens/Player';
+import LibraryScreen from './src/screens/Library';
+import ProfileScreen from './src/screens/Profile';
 
 // Remote Control
-import RemoteControlProvider from './components/RemoteControlProvider';
+import RemoteControlProvider from './src/components/RemoteControlProvider';
 
 // Navigators
 const Tab = createBottomTabNavigator();
