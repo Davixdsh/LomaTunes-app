@@ -24,7 +24,7 @@
  * - children: ReactNode - Conteúdo do elemento
  */
 
-import React, { useRef, useEffect, useCallback } from 'react';
+import React, { useRef, useEffect, useCallback, useState } from 'react';
 import { View, Animated, StyleSheet } from 'react-native';
 import FocusManager, { FOCUS_EVENTS } from '../native/FocusManager';
 
