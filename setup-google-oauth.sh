@@ -2,25 +2,19 @@
 
 # ==========================================================
 # LomaTunes - Google OAuth Setup
-#
-# Fluxo:
-#
-# 1. Inicia mini servidor
-# 2. Acessa http://localhost:8080
-# 3. Copia o link do Google
-# 4. Abre o link no navegador
-# 5. Faz login e autoriza
-# 6. Google retorna para a raiz com ?code=
-# 7. Servidor captura o código
-# 8. Gera e salva o Refresh Token
 # ==========================================================
-
 
 set -e
 
 PORT=8080
+
 CODE_FILE="/tmp/lomatunes-oauth-code.txt"
+
+AUTH_URL_FILE="/tmp/lomatunes-oauth-url.txt"
+
 SERVER_FILE="/tmp/lomatunes-oauth-server.py"
+
+TOKEN_FILE=".google-token.json"
 
 # ==========================================================
 # CARREGA .ENV
@@ -47,16 +41,17 @@ if [ -z "$GOOGLE_CLIENT_SECRET" ]; then
 fi
 
 # ==========================================================
+# LIMPA ARQUIVOS TEMPORÁRIOS
+# ==========================================================
+
+rm -f "$CODE_FILE"
+rm -f "$AUTH_URL_FILE"
+
+# ==========================================================
 # REDIRECT URI
 # ==========================================================
 
 REDIRECT_URI="http://localhost:$PORT/"
-
-# ==========================================================
-# LIMPA CÓDIGO ANTERIOR
-# ==========================================================
-
-rm -f "$CODE_FILE"
 
 # ==========================================================
 # GERA LINK DO GOOGLE
@@ -64,19 +59,25 @@ rm -f "$CODE_FILE"
 
 AUTH_URL="https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${REDIRECT_URI}&response_type=code&scope=https://www.googleapis.com/auth/drive&access_type=offline&prompt=consent"
 
+printf '%s' "$AUTH_URL" > "$AUTH_URL_FILE"
+
 # ==========================================================
 # CRIA SERVIDOR PYTHON
 # ==========================================================
 
-cat > "$SERVER_FILE" <<PYTHON
+cat > "$SERVER_FILE" <<'PYTHON'
+
 import http.server
 import urllib.parse
 import os
 import html
 
-PORT = $PORT
-CODE_FILE = "$CODE_FILE"
-AUTH_URL = """$AUTH_URL"""
+PORT = 8080
+
+CODE_FILE = "/tmp/lomatunes-oauth-code.txt"
+
+AUTH_URL_FILE = "/tmp/lomatunes-oauth-url.txt"
+
 
 class OAuthHandler(http.server.BaseHTTPRequestHandler):
 
@@ -121,41 +122,71 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
 
             code = query["code"][0]
 
-            with open(CODE_FILE, "w") as file:
+            with open(
+                CODE_FILE,
+                "w"
+            ) as file:
+
                 file.write(code)
 
-            self.send_html("""
+            self.send_html(
+                """
                 <!DOCTYPE html>
+
                 <html>
+
                 <head>
+
                     <meta charset="UTF-8">
-                    <title>LomaTunes OAuth</title>
+
+                    <title>OAuth concluído</title>
+
                 </head>
+
                 <body>
+
                     <h1>✅ Login concluído!</h1>
-                    <p>O código foi recebido.</p>
-                    <p>Você pode fechar esta janela.</p>
+
+                    <p>
+                        O código foi recebido com sucesso.
+                    </p>
+
+                    <p>
+                        Você pode fechar esta janela.
+                    </p>
+
                 </body>
+
                 </html>
-            """)
+                """
+            )
 
             return
 
         # ==================================================
-        # ERRO DO GOOGLE
+        # GOOGLE RETORNOU ERRO
         # ==================================================
 
         if "error" in query:
 
             error = query["error"][0]
 
-            with open(CODE_FILE, "w") as file:
-                file.write("ERROR:" + error)
+            with open(
+                CODE_FILE,
+                "w"
+            ) as file:
+
+                file.write(
+                    "ERROR:" + error
+                )
 
             self.send_html(
                 f"""
-                <h1>❌ Erro no Google</h1>
-                <p>{html.escape(error)}</p>
+                <h1>❌ Erro na autorização</h1>
+
+                <p>
+                    {html.escape(error)}
+                </p>
                 """,
                 400
             )
@@ -163,7 +194,24 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             return
 
         # ==================================================
-        # RAIZ
+        # LÊ LINK DO GOOGLE
+        # ==================================================
+
+        try:
+
+            with open(
+                AUTH_URL_FILE,
+                "r"
+            ) as file:
+
+                auth_url = file.read()
+
+        except Exception:
+
+            auth_url = "Link não disponível"
+
+        # ==================================================
+        # MOSTRA LINK NA RAIZ
         # ==================================================
 
         self.send_html(
@@ -194,8 +242,8 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                         width: 95%;
                         max-width: 900px;
                         height: 180px;
-                        font-size: 14px;
                         padding: 15px;
+                        font-size: 14px;
                         word-break: break-all;
                     }}
 
@@ -220,7 +268,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 <textarea
                     id="authUrl"
                     readonly
-                >{html.escape(AUTH_URL)}</textarea>
+                >{html.escape(auth_url)}</textarea>
 
                 <br>
 
@@ -242,7 +290,9 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                         navigator.clipboard
                             .writeText(link);
 
-                        alert("Link copiado!");
+                        alert(
+                            "Link copiado!"
+                        );
 
                     }}
 
@@ -255,6 +305,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         )
 
     def log_message(self, format, *args):
+
         return
 
 
@@ -263,13 +314,17 @@ server = http.server.HTTPServer(
     OAuthHandler
 )
 
-print("Servidor iniciado na porta", PORT)
+print(
+    "Servidor iniciado na porta 8080",
+    flush=True
+)
 
 server.serve_forever()
+
 PYTHON
 
 # ==========================================================
-# INICIA O SERVIDOR
+# INICIA SERVIDOR
 # ==========================================================
 
 echo ""
@@ -279,34 +334,50 @@ python3 "$SERVER_FILE" &
 
 SERVER_PID=$!
 
-# ==========================================================
-# VERIFICA SE O PROCESSO CONTINUA RODANDO
-# ==========================================================
-
 sleep 2
+
+# ==========================================================
+# VERIFICA SE O SERVIDOR ESTÁ RODANDO
+# ==========================================================
 
 if ! kill -0 "$SERVER_PID" 2>/dev/null; then
 
     echo ""
     echo "❌ O servidor não conseguiu iniciar."
+
+    echo ""
+    echo "Execute manualmente para ver o erro:"
+    echo ""
+
+    echo "python3 $SERVER_FILE"
+
     exit 1
 
 fi
 
+# ==========================================================
+# SERVIDOR INICIADO
+# ==========================================================
+
 echo ""
-echo "✅ Servidor iniciado com sucesso!"
+echo "=========================================="
+echo "✅ SERVIDOR INICIADO"
+echo "=========================================="
+
 echo ""
-echo "🌐 Acesse:"
-echo ""
-echo "http://localhost:$PORT/"
+echo "🌐 Abra:"
 echo ""
 
-echo "📋 Copie o link do Google exibido na página."
+echo "http://localhost:$PORT/"
+
 echo ""
-echo "⏳ Aguardando login..."
+echo "Copie o link do Google exibido na página."
+echo ""
+
+echo "⏳ Aguardando autorização..."
 
 # ==========================================================
-# AGUARDA CÓDIGO
+# AGUARDA O CÓDIGO
 # ==========================================================
 
 while true; do
@@ -316,7 +387,9 @@ while true; do
         CODE=$(cat "$CODE_FILE")
 
         if [ -n "$CODE" ]; then
+
             break
+
         fi
 
     fi
@@ -342,7 +415,7 @@ if [[ "$CODE" == ERROR:* ]]; then
 fi
 
 # ==========================================================
-# TROCA CODE POR TOKENS
+# TROCA O CÓDIGO PELOS TOKENS
 # ==========================================================
 
 echo ""
@@ -360,7 +433,7 @@ TOKEN_RESPONSE=$(curl -sS \
 )
 
 # ==========================================================
-# VERIFICA RESPOSTA
+# VERIFICA ERRO
 # ==========================================================
 
 ERROR_MESSAGE=$(echo "$TOKEN_RESPONSE" | jq -r \
@@ -391,7 +464,9 @@ if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
 
     echo ""
     echo "❌ Refresh Token não recebido."
+
     echo ""
+    echo "Resposta do Google:"
     echo "$TOKEN_RESPONSE"
 
     kill "$SERVER_PID" 2>/dev/null || true
@@ -404,24 +479,29 @@ fi
 # SALVA TOKEN
 # ==========================================================
 
-cat > .google-token.json <<EOF
+cat > "$TOKEN_FILE" <<EOF
 {
     "refresh_token": "$GOOGLE_REFRESH_TOKEN"
 }
 EOF
 
-chmod 600 .google-token.json
+chmod 600 "$TOKEN_FILE"
 
 # ==========================================================
-# FINALIZA
+# FINALIZA SERVIDOR
 # ==========================================================
 
 kill "$SERVER_PID" 2>/dev/null || true
+
+# ==========================================================
+# FINAL
+# ==========================================================
 
 echo ""
 echo "=========================================="
 echo "✅ GOOGLE OAUTH CONFIGURADO!"
 echo "=========================================="
+
 echo ""
-echo "📁 Token salvo em:"
-echo ".google-token.json"
+echo "📁 Refresh Token salvo em:"
+echo "$TOKEN_FILE"
