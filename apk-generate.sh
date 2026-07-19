@@ -5,15 +5,7 @@
 # Expo/EAS + Google Drive + Gmail SMTP
 # ==========================================================
 
-if [ -f ".env" ]; then
-    set -a
-    source .env
-    set +a
-fi
-
-echo "=========================================="
-echo "       LomaTunes APK Builder"
-echo "=========================================="
+set -e
 
 # ==========================================================
 # CARREGA VARIÁVEIS DO .ENV
@@ -25,38 +17,29 @@ if [ -f ".env" ]; then
     set +a
 fi
 
+echo "=========================================="
+echo "       LomaTunes APK Builder"
+echo "=========================================="
+
 # ==========================================================
 # CONFIGURAÇÕES
 # ==========================================================
 
 APP_JSON="app.json"
 APK_DIR="builds"
+TOKEN_FILE=".google-token.json"
 
-<<<<<<< HEAD
-=======
-# E-mail que receberá o APK
-EMAIL_DESTINO="${EMAIL_DESTINO}"
-
-# Remetente configurado no Resend
-EMAIL_REMETENTE="${EMAIL_REMETENTE}"
-
-
->>>>>>> 2119c06 (apk)
 # ==========================================================
-# VERIFICAÇÃO DAS VARIÁVEIS
+# VARIÁVEIS OBRIGATÓRIAS
 # ==========================================================
 
-<<<<<<< HEAD
 REQUIRED_VARS=(
     "EMAIL_DESTINO"
     "EMAIL_REMETENTE"
     "GMAIL_APP_PASSWORD"
     "GOOGLE_CLIENT_ID"
     "GOOGLE_CLIENT_SECRET"
-    "GOOGLE_REFRESH_TOKEN"
 )
-=======
->>>>>>> 2119c06 (apk)
 
 for VAR_NAME in "${REQUIRED_VARS[@]}"; do
     if [ -z "${!VAR_NAME}" ]; then
@@ -69,35 +52,43 @@ for VAR_NAME in "${REQUIRED_VARS[@]}"; do
 done
 
 # ==========================================================
-# VERIFICAÇÃO DAS DEPENDÊNCIAS
+# VERIFICA TOKEN GOOGLE
 # ==========================================================
 
-if ! command -v eas >/dev/null 2>&1; then
+if [ ! -f "$TOKEN_FILE" ]; then
     echo ""
-    echo "❌ EAS CLI não encontrado."
+    echo "❌ Token do Google não encontrado."
     echo ""
-    echo "Instale com:"
-    echo "npm install -g eas-cli"
+    echo "Execute primeiro:"
+    echo "./setup-google-oauth.sh"
     exit 1
 fi
 
-if ! command -v jq >/dev/null 2>&1; then
-    echo ""
-    echo "❌ jq não está instalado."
-    echo ""
-    echo "Instale com:"
-    echo "sudo apt update && sudo apt install jq -y"
-    exit 1
-fi
+GOOGLE_REFRESH_TOKEN=$(jq -r '.refresh_token // empty' "$TOKEN_FILE")
 
-if ! command -v curl >/dev/null 2>&1; then
+if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
     echo ""
-    echo "❌ curl não está instalado."
+    echo "❌ Refresh Token inválido ou ausente."
+    echo ""
+    echo "Execute novamente:"
+    echo "./setup-google-oauth.sh"
     exit 1
 fi
 
 # ==========================================================
-# VERIFICAÇÃO DO APP.JSON
+# VERIFICA DEPENDÊNCIAS
+# ==========================================================
+
+for COMMAND in eas jq curl npx; do
+    if ! command -v "$COMMAND" >/dev/null 2>&1; then
+        echo ""
+        echo "❌ $COMMAND não encontrado."
+        exit 1
+    fi
+done
+
+# ==========================================================
+# VERIFICA APP.JSON
 # ==========================================================
 
 if [ ! -f "$APP_JSON" ]; then
@@ -120,7 +111,7 @@ fi
 echo "Versão atual: $CURRENT_VERSION"
 
 # ==========================================================
-# ATUALIZAÇÃO DA VERSÃO
+# ATUALIZA VERSÃO
 # ==========================================================
 
 IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
@@ -140,7 +131,7 @@ jq --arg version "$NEW_VERSION" \
 mv app.json.tmp "$APP_JSON"
 
 # ==========================================================
-# ATUALIZAÇÃO DO VERSION CODE ANDROID
+# ATUALIZA VERSION CODE ANDROID
 # ==========================================================
 
 CURRENT_VERSION_CODE=$(jq -r '.expo.android.versionCode // 0' "$APP_JSON")
@@ -158,7 +149,7 @@ jq --argjson versionCode "$NEW_VERSION_CODE" \
 mv app.json.tmp "$APP_JSON"
 
 # ==========================================================
-# VALIDAÇÃO DO EXPO
+# VALIDA EXPO
 # ==========================================================
 
 echo ""
@@ -175,7 +166,7 @@ echo "✅ Configuração válida."
 mkdir -p "$APK_DIR"
 
 # ==========================================================
-# INICIA O BUILD
+# INICIA BUILD
 # ==========================================================
 
 echo ""
@@ -195,7 +186,7 @@ BUILD_OUTPUT=$(eas build \
 echo "$BUILD_OUTPUT" > build-result.json
 
 # ==========================================================
-# OBTÉM O ID DA BUILD
+# OBTÉM ID DA BUILD
 # ==========================================================
 
 BUILD_ID=$(echo "$BUILD_OUTPUT" | jq -r '.[0].id // .id // empty')
@@ -211,7 +202,7 @@ echo "✅ Build concluída!"
 echo "Build ID: $BUILD_ID"
 
 # ==========================================================
-# OBTÉM A URL DO APK
+# OBTÉM URL DO APK
 # ==========================================================
 
 APK_URL=$(echo "$BUILD_OUTPUT" | jq -r '.[0].artifacts.buildUrl // .artifacts.buildUrl // empty')
@@ -223,7 +214,7 @@ if [ -z "$APK_URL" ]; then
 fi
 
 # ==========================================================
-# BAIXA O APK
+# BAIXA APK
 # ==========================================================
 
 echo ""
@@ -248,7 +239,7 @@ echo "$APK_FILE"
 # ==========================================================
 
 echo ""
-echo "🔐 Obtendo token de acesso do Google..."
+echo "🔐 Obtendo novo Access Token do Google..."
 
 TOKEN_RESPONSE=$(curl -sS \
     -X POST \
@@ -270,10 +261,10 @@ if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
     exit 1
 fi
 
-echo "✅ Token de acesso obtido."
+echo "✅ Novo Access Token obtido."
 
 # ==========================================================
-# ENVIA APK PARA O GOOGLE DRIVE
+# ENVIA APK PARA GOOGLE DRIVE
 # ==========================================================
 
 echo ""
@@ -303,7 +294,7 @@ echo "✅ APK enviado para o Google Drive."
 echo "🆔 ID do arquivo: $FILE_ID"
 
 # ==========================================================
-# TORNA O ARQUIVO PÚBLICO
+# TORNA ARQUIVO PÚBLICO
 # ==========================================================
 
 echo ""
