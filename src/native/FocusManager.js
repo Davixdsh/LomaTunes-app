@@ -71,6 +71,7 @@ class FocusManagerClass {
       onPress: options.onPress || null,
       onFocus: options.onFocus || null,
       onBlur: options.onBlur || null,
+      viewRef: options.viewRef || null,
       layout: null,
       animatedValue: new Animated.Value(0),
     });

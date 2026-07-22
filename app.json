@@ -2,14 +2,15 @@
   "expo": {
     "name": "LomaTunes",
     "slug": "lomatunes-mobile",
-    "version": "1.0.7",
+    "icon": "./assets/icon.png",
+    "version": "1.0.10",
     "android": {
       "package": "com.lomatunes.app",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#121212"
       },
-      "versionCode": 9
+      "versionCode": 12
     },
     "extra": {
       "eas": {

@@ -90,7 +90,7 @@ export default function Focusable({
     FocusManager.register(id, {
       group,
       order,
-      viewRef: viewRef.current, // Referência para re-medir
+      viewRef: viewRef.current,
       onPress: () => {
         if (onPressRef.current) onPressRef.current();
       },
@@ -119,24 +119,6 @@ export default function Focusable({
       FocusManager.unregister(id);
     };
   }, [id, focusable, group, order]);
-
-  /**
-   * Atualizar viewRef no FocusManager quando muda
-   */
-  useEffect(() => {
-    const element = FocusManager._registeredElements?.get(id);
-    if (element) {
-      element.viewRef = viewRef.current;
-    }
-  });
-
-  /**
-   * Re-medir layout quando o componente atualiza (após 200ms)
-   */
-  useEffect(() => {
-    const timer = setTimeout(measureLayout, 200);
-    return () => clearTimeout(timer);
-  });
 
   if (!focusable) {
     return <View ref={viewRef}>{children}</View>;

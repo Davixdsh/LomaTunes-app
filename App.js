@@ -15,7 +15,6 @@ import React, { useEffect, useState } from 'react';
 import {
   StatusBar,
   StyleSheet,
-  Text,
   View,
   ActivityIndicator,
 } from 'react-native';
@@ -23,9 +22,10 @@ import {
 import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { initializeFirebase } from './src/config/firebase';
-import { onAuthChange, getUserId } from './src/services/userService';
+import { onAuthChange } from './src/services/userService';
 
 // Screens
 import AuthScreen from './src/screens/AuthScreen';
@@ -37,81 +37,38 @@ import ProfileScreen from './src/screens/Profile';
 
 // Remote Control
 import RemoteControlProvider from './src/components/RemoteControlProvider';
+import TopTabBar from './src/components/TopTabBar';
 
 // Navigators
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 
-// Tab Navigator principal
+// Tab Navigator principal com barra superior
 function MainTabs() {
   return (
     <Tab.Navigator
+      tabBar={(props) => <TopTabBar {...props} />}
       screenOptions={{
         headerShown: false,
-        tabBarStyle: styles.tabBar,
-        tabBarActiveTintColor: '#1DB954',
-        tabBarInactiveTintColor: '#727272',
-        tabBarLabelStyle: styles.tabBarLabel,
       }}
     >
       <Tab.Screen
         name="Home"
         component={HomeScreen}
-        options={{
-          tabBarLabel: 'Início',
-          tabBarIcon: ({ color, size }) => (
-            <TabIcon name="home" color={color} size={size} />
-          ),
-        }}
       />
       <Tab.Screen
         name="Search"
         component={SearchScreen}
-        options={{
-          tabBarLabel: 'Buscar',
-          tabBarIcon: ({ color, size }) => (
-            <TabIcon name="search" color={color} size={size} />
-          ),
-        }}
       />
       <Tab.Screen
         name="Library"
         component={LibraryScreen}
-        options={{
-          tabBarLabel: 'Biblioteca',
-          tabBarIcon: ({ color, size }) => (
-            <TabIcon name="library" color={color} size={size} />
-          ),
-        }}
       />
       <Tab.Screen
         name="Profile"
         component={ProfileScreen}
-        options={{
-          tabBarLabel: 'Perfil',
-          tabBarIcon: ({ color, size }) => (
-            <TabIcon name="profile" color={color} size={size} />
-          ),
-        }}
       />
     </Tab.Navigator>
-  );
-}
-
-// Tab Icon simples (emoji)
-function TabIcon({ name, color, size }) {
-  const icons = {
-    home: '🏠',
-    search: '🔍',
-    library: '📚',
-    profile: '👤',
-    player: '🎵',
-  };
-
-  return (
-    <View style={{ width: size, height: size, justifyContent: 'center', alignItems: 'center' }}>
-      <Text style={{ fontSize: size * 0.6, color }}>{icons[name] || '●'}</Text>
-    </View>
   );
 }
 
@@ -192,7 +149,11 @@ export default function App() {
     );
   }
 
-  return <AppNavigator isLoggedIn={!!user} />;
+  return (
+    <SafeAreaProvider>
+      <AppNavigator isLoggedIn={!!user} />
+    </SafeAreaProvider>
+  );
 }
 
 // Tema escuro para o React Navigation
@@ -214,15 +175,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: '#121212',
-  },
-  tabBar: {
-    backgroundColor: '#282828',
-    borderTopColor: '#3d3d3d',
-    height: 80,
-    paddingBottom: 20,
-  },
-  tabBarLabel: {
-    fontSize: 12,
-    fontWeight: '600',
   },
 });

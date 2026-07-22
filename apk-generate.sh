@@ -25,7 +25,8 @@ echo "=========================================="
 # CONFIGURAÇÕES
 # ==========================================================
 
-APP_JSON="app.json"
+APP_JSON="./app.json"
+VERSION_GRADLE="./android/app/build.gradle"
 APK_DIR="builds"
 TOKEN_FILE=".google-token.json"
 
@@ -88,12 +89,18 @@ for COMMAND in eas jq curl npx; do
 done
 
 # ==========================================================
-# VERIFICA APP.JSON
+# VERIFICA BUILD GRADLE
 # ==========================================================
 
 if [ ! -f "$APP_JSON" ]; then
     echo ""
     echo "❌ app.json não encontrado."
+    exit 1
+fi
+
+if [ ! -f "$VERSION_GRADLE" ]; then
+    echo ""
+    echo "❌ build.gradle não encontrado."
     exit 1
 fi
 
@@ -104,7 +111,7 @@ CURRENT_VERSION=$(jq -r '.expo.version // empty' "$APP_JSON")
 
 if [ -z "$CURRENT_VERSION" ]; then
     echo ""
-    echo "❌ A versão não foi encontrada no app.json."
+    echo "❌ A versão não foi encontrada em app.json."
     exit 1
 fi
 
@@ -124,11 +131,15 @@ echo ""
 echo "🔄 Atualizando versão:"
 echo "$CURRENT_VERSION → $NEW_VERSION"
 
+# Atualiza versão em app.json
 jq --arg version "$NEW_VERSION" \
    '.expo.version = $version' \
    "$APP_JSON" > app.json.tmp
 
 mv app.json.tmp "$APP_JSON"
+
+# Atualiza versionName em build.gradle
+sed -i 's/versionName ".*"/versionName "'$NEW_VERSION'"/' "$VERSION_GRADLE"
 
 # ==========================================================
 # ATUALIZA VERSION CODE ANDROID
@@ -142,11 +153,15 @@ echo ""
 echo "📱 Atualizando Android versionCode:"
 echo "$CURRENT_VERSION_CODE → $NEW_VERSION_CODE"
 
+# Atualiza versionCode em app.json
 jq --argjson versionCode "$NEW_VERSION_CODE" \
    '.expo.android.versionCode = $versionCode' \
    "$APP_JSON" > app.json.tmp
 
 mv app.json.tmp "$APP_JSON"
+
+# Atualiza versionCode em build.gradle
+sed -i 's/versionCode [0-9]*/versionCode '$NEW_VERSION_CODE'/' "$VERSION_GRADLE"
 
 # ==========================================================
 # VALIDA EXPO

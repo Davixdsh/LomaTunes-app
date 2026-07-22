@@ -11,7 +11,7 @@
  * - Suporte a navegação por foco (controle remoto Bluetooth)
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -28,15 +28,14 @@ import { searchTracks } from '../services/searchService';
 import { playAudio } from '../services/mediaService';
 import Focusable from '../components/Focusable';
 
-// Debounce timer
-let searchTimeout = null;
-
 export default function SearchScreen({ navigation }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
+  // Debounce timer - usar ref para evitar memory leak
+  const searchTimeoutRef = useRef(null);
 
   /**
    * Realiza a busca com debounce
@@ -78,11 +77,11 @@ export default function SearchScreen({ navigation }) {
     setQuery(text);
 
     // Debounce de 500ms
-    if (searchTimeout) {
-      clearTimeout(searchTimeout);
+    if (searchTimeoutRef.current) {
+      clearTimeout(searchTimeoutRef.current);
     }
 
-    searchTimeout = setTimeout(() => {
+    searchTimeoutRef.current = setTimeout(() => {
       handleSearch(text);
     }, 500);
   };
@@ -107,7 +106,7 @@ export default function SearchScreen({ navigation }) {
   const renderTrackItem = ({ item, index }) => (
     <Focusable
       id={`search-result-${index}`}
-      group="search"
+
       order={index}
       onPress={() => handlePlayTrack(item)}
     >
@@ -164,7 +163,7 @@ export default function SearchScreen({ navigation }) {
         <View style={styles.emptyContainer}>
           <Text style={styles.errorEmoji}>⚠️</Text>
           <Text style={styles.errorText}>{error}</Text>
-          <Focusable id="search-retry" group="search" order={0} onPress={() => handleSearch(query)}>
+          <Focusable id="search-retry" order={0} onPress={() => handleSearch(query)}>
             <TouchableOpacity
               style={styles.retryButton}
               onPress={() => handleSearch(query)}
@@ -198,8 +197,8 @@ export default function SearchScreen({ navigation }) {
   // Cleanup do timeout
   useEffect(() => {
     return () => {
-      if (searchTimeout) {
-        clearTimeout(searchTimeout);
+      if (searchTimeoutRef.current) {
+        clearTimeout(searchTimeoutRef.current);
       }
     };
   }, []);
@@ -213,7 +212,7 @@ export default function SearchScreen({ navigation }) {
 
       {/* Campo de busca */}
       <View style={styles.searchContainer}>
-        <Focusable id="search-input" group="search" order={-1}>
+        <Focusable id="search-input" order={-1}>
           <View style={styles.searchInputContainer}>
             <Text style={styles.searchIcon}>🔍</Text>
             <TextInput
@@ -262,9 +261,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
   },
   header: {
-    paddingTop: 60,
     paddingHorizontal: 20,
-    paddingBottom: 15,
+    paddingBottom: 8,
     backgroundColor: '#121212',
   },
   headerTitle: {

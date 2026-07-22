@@ -57,41 +57,69 @@ export default function PlayerScreen({ route, navigation }) {
   
   // Modo de reprodução
   const [mediaType, setMediaType] = useState('audio'); // 'audio' ou 'video'
+  const mediaTypeRef = useRef('audio');
 
   // Referência para o userId
   const userIdRef = useRef(null);
+  // Refs para evitar stale closures nos controles do player
+  // Permitidos pelos callbacks expostos ao RemoteControlProvider
+  const soundRef = useRef(null);
+  const isPlayingRef = useRef(false);
+  const queueRef = useRef([]);
+  const queueIndexRef = useRef(0);
+  const positionRef = useRef(0);
+  const isLoadingRef = useRef(false);
+
+  // Manter refs sincronizadas com o estado (consolidado em um único effect)
+  useEffect(() => {
+    soundRef.current = sound;
+    isPlayingRef.current = isPlaying;
+    queueRef.current = queue;
+    queueIndexRef.current = queueIndex;
+    positionRef.current = position;
+    mediaTypeRef.current = mediaType;
+  }, [sound, isPlaying, queue, queueIndex, position, mediaType]);
 
   // ==================== CONTROLES DO PLAYER ====================
   // Esses callbacks são passados ao RemoteControlProvider via App.js
+  // Usamos refs para evitar stale closures quando chamados de fora do ciclo de renderização
 
   const togglePlayPause = useCallback(async () => {
-    if (isPlaying) {
-      if (sound) await sound.pauseAsync();
+    const currentSound = soundRef.current;
+    const playing = isPlayingRef.current;
+    if (playing) {
+      if (currentSound) await currentSound.pauseAsync();
     } else {
-      if (sound) await sound.playAsync();
+      if (currentSound) await currentSound.playAsync();
     }
-  }, [isPlaying, sound]);
+  }, []);
 
   const next = useCallback(async () => {
-    if (queueIndex < queue.length - 1) {
-      const nextIndex = queueIndex + 1;
+    const idx = queueIndexRef.current;
+    const q = queueRef.current;
+    if (idx < q.length - 1) {
+      const nextIndex = idx + 1;
       setQueueIndex(nextIndex);
-      await loadAndPlay(queue[nextIndex]);
+      await loadAndPlay(q[nextIndex]);
     }
-  }, [queueIndex, queue]);
+  }, []);
 
   const previous = useCallback(async () => {
+    const pos = positionRef.current;
+    const currentSound = soundRef.current;
+    const idx = queueIndexRef.current;
+    const q = queueRef.current;
     // Se já passou de 3 segundos, volta para o início
-    if (position > 3000) {
-      if (sound) {
-        await sound.setPositionAsync(0);
+    if (pos > 3000) {
+      if (currentSound) {
+        await currentSound.setPositionAsync(0);
       }
-    } else if (queueIndex > 0) {
-      const prevIndex = queueIndex - 1;
+    } else if (idx > 0) {
+      const prevIndex = idx - 1;
       setQueueIndex(prevIndex);
-      await loadAndPlay(queue[prevIndex]);
+      await loadAndPlay(q[prevIndex]);
     }
-  }, [position, sound, queueIndex, queue]);
+  }, []);
 
   // Expor controles globalmente para o RemoteControlProvider
   useEffect(() => {
@@ -145,18 +173,27 @@ export default function PlayerScreen({ route, navigation }) {
   };
 
   // Carregar e reproduzir música
+  // Nota: loadAndPlay NÃO está em useCallback deliberadamente — os callbacks
+  // next/previous usam refs para acessar os valores atuais e chamam loadAndPlay
+  // diretamente. Isso funciona porque loadAndPlay é recriado a cada render
+  // e captura o estado mais recente.
   const loadAndPlay = async (track) => {
+    // Guard contra chamadas concorrentes
+    if (isLoadingRef.current) return;
+    isLoadingRef.current = true;
+    
     try {
       setIsLoading(true);
       setError(null);
 
       // Descarregar som anterior
-      if (sound) {
-        await sound.unloadAsync();
+      const prevSound = soundRef.current;
+      if (prevSound) {
+        await prevSound.unloadAsync();
       }
 
-      // Obter URL de stream
-      const streamResult = await getStreamUrl(track.uri, mediaType);
+      // Obter URL de stream (usar ref para mediaType para evitar stale closure)
+      const streamResult = await getStreamUrl(track.uri, mediaTypeRef.current);
       
       if (!streamResult.success) {
         throw new Error(streamResult.error || 'Falha ao obter stream');
@@ -182,11 +219,14 @@ export default function PlayerScreen({ route, navigation }) {
       setError(err.message);
     } finally {
       setIsLoading(false);
+      isLoadingRef.current = false;
     }
   };
 
   // Callback de atualização de status
-  const onPlaybackStatusUpdate = (status) => {
+  // Wrapping em useCallback com deps vazias para estabilidade de referência.
+  // Usa refs para ler valores mutáveis, evitando stale closures.
+  const onPlaybackStatusUpdate = useCallback((status) => {
     if (status.isLoaded) {
       setPosition(status.positionMillis || 0);
       setDuration(status.durationMillis || 0);
@@ -196,7 +236,7 @@ export default function PlayerScreen({ route, navigation }) {
         next();
       }
     }
-  };
+  }, [next]);
 
   // Controles
   const play = async () => {
@@ -256,7 +296,7 @@ export default function PlayerScreen({ route, navigation }) {
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
         {/* Capa da música */}
-        <Focusable id="player-artwork" group="player" order={0}>
+        <Focusable id="player-artwork" order={0}>
           <View style={styles.artworkContainer}>
             {currentTrack?.artworkUrl ? (
               <Image
@@ -285,7 +325,7 @@ export default function PlayerScreen({ route, navigation }) {
         </View>
 
         {/* Controles */}
-        <Focusable id="player-controls" group="player" order={1}>
+        <Focusable id="player-controls" order={1}>
           <PlayerControls
             isPlaying={isPlaying}
             onPlayPause={togglePlayPause}
@@ -298,7 +338,7 @@ export default function PlayerScreen({ route, navigation }) {
         {/* Barra de progresso */}
         <View style={styles.progressContainer}>
           <Text style={styles.time}>{formatTime(position)}</Text>
-          <Focusable id="player-progress" group="player" order={2}>
+          <Focusable id="player-progress" order={2}>
             <View style={styles.progressBar}>
               <View
                 style={[styles.progressFill, { width: `${progressPercent}%` }]}
@@ -311,7 +351,7 @@ export default function PlayerScreen({ route, navigation }) {
         {/* Controles de volume e tipo */}
         <View style={styles.bottomControls}>
           {/* Seletor de tipo */}
-          <Focusable id="player-type-audio" group="player" order={3} onPress={() => setMediaType('audio')}>
+          <Focusable id="player-type-audio" order={3} onPress={() => setMediaType('audio')}>
             <TouchableOpacity
               style={[
                 styles.typeButton,
@@ -330,7 +370,7 @@ export default function PlayerScreen({ route, navigation }) {
             </TouchableOpacity>
           </Focusable>
           
-          <Focusable id="player-type-video" group="player" order={4} onPress={() => setMediaType('video')}>
+          <Focusable id="player-type-video" order={4} onPress={() => setMediaType('video')}>
             <TouchableOpacity
               style={[
                 styles.typeButton,
@@ -350,7 +390,7 @@ export default function PlayerScreen({ route, navigation }) {
           </Focusable>
 
           {/* Botão de mute */}
-          <Focusable id="player-mute" group="player" order={5} onPress={toggleMute}>
+          <Focusable id="player-mute" order={5} onPress={toggleMute}>
             <TouchableOpacity onPress={toggleMute} style={styles.muteButton}>
               <Text style={styles.muteButtonText}>🔊</Text>
             </TouchableOpacity>
@@ -365,7 +405,7 @@ export default function PlayerScreen({ route, navigation }) {
               <Focusable
                 key={track.id || index}
                 id={`queue-item-${index}`}
-                group="player"
+
                 order={10 + index}
                 onPress={() => {
                   setQueueIndex(index);
@@ -418,7 +458,7 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 20,
-    paddingBottom: 100,
+    paddingBottom: 30,
     alignItems: 'center',
   },
   loadingContainer: {

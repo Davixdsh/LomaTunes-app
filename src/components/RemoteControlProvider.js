@@ -110,6 +110,16 @@ export default function RemoteControlProvider({
     }
   }, [getPlayerControls]);
 
+  // Handler de tecla STOP (para o player e volta ao início)
+  const handleStop = useCallback(() => {
+    const controls = getPlayerControls();
+    if (controls.togglePlayPause) {
+      controls.togglePlayPause();
+    }
+    // Nota: Para implementar parada completa (pausar + voltar ao início),
+    // seria necessário adicionar um callback 'stop' no Player.js
+  }, [getPlayerControls]);
+
   // Inicializar e registrar listeners
   useEffect(() => {
     // Habilitar FocusManager
@@ -129,6 +139,7 @@ export default function RemoteControlProvider({
       RemoteControlManager.on('PLAY_PAUSE', handlePlayPause),
       RemoteControlManager.on('NEXT', handleNext),
       RemoteControlManager.on('PREVIOUS', handlePrevious),
+      RemoteControlManager.on('STOP', handleStop),
     ];
 
     return () => {
@@ -138,6 +149,7 @@ export default function RemoteControlProvider({
   }, [
     handleUp, handleDown, handleLeft, handleRight,
     handleOk, handleBack, handlePlayPause, handleNext, handlePrevious,
+    handleStop,
   ]);
 
   // Este componente não renderiza nada visualmente

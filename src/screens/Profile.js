@@ -163,13 +163,13 @@ export default function ProfileScreen({ navigation }) {
       {/* Botões de Ação */}
       <View style={styles.actions}>
         {user?.isAnonymous ? (
-          <Focusable id="profile-login" group="profile" order={0} onPress={() => setShowLoginModal(true)}>
+          <Focusable id="profile-login" order={0} onPress={() => setShowLoginModal(true)}>
             <TouchableOpacity style={styles.loginButton} onPress={() => setShowLoginModal(true)}>
               <Text style={styles.loginButtonText}>Fazer Login</Text>
             </TouchableOpacity>
           </Focusable>
         ) : (
-          <Focusable id="profile-logout" group="profile" order={0} onPress={handleLogout}>
+          <Focusable id="profile-logout" order={0} onPress={handleLogout}>
             <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
               <Text style={styles.logoutButtonText}>Sair da Conta</Text>
             </TouchableOpacity>
@@ -205,7 +205,7 @@ export default function ProfileScreen({ navigation }) {
               secureTextEntry
             />
             <View style={styles.modalButtons}>
-              <Focusable id="profile-modal-cancel" group="profile-modal" order={0} onPress={() => {
+              <Focusable id="profile-modal-cancel" order={0} onPress={() => {
                 setShowLoginModal(false);
                 setLoginEmail('');
                 setLoginPassword('');
@@ -223,7 +223,7 @@ export default function ProfileScreen({ navigation }) {
                   <Text style={styles.modalCancelText}>Cancelar</Text>
                 </TouchableOpacity>
               </Focusable>
-              <Focusable id="profile-modal-confirm" group="profile-modal" order={1} onPress={handleQuickLogin}>
+              <Focusable id="profile-modal-confirm" order={1} onPress={handleQuickLogin}>
                 <TouchableOpacity style={styles.modalConfirmButton} onPress={handleQuickLogin}>
                   <Text style={styles.modalConfirmText}>Entrar</Text>
                 </TouchableOpacity>
@@ -237,7 +237,7 @@ export default function ProfileScreen({ navigation }) {
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.0{'\n'}
+          Versão 1.0.10{'\n'}
           Seu ID: {user?.uid || 'N/A'}
         </Text>
       </View>
@@ -252,7 +252,7 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 20,
-    paddingBottom: 100,
+    paddingBottom: 30,
     alignItems: 'center',
   },
   loadingContainer: {

@@ -106,7 +106,7 @@ export default function LibraryScreen({ navigation }) {
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Playlists</Text>
-          <Focusable id="library-new-playlist" group="library" order={0} onPress={() => setShowCreateInput(!showCreateInput)}>
+          <Focusable id="library-new-playlist" order={0} onPress={() => setShowCreateInput(!showCreateInput)}>
             <TouchableOpacity
               onPress={() => setShowCreateInput(!showCreateInput)}
             >
@@ -126,7 +126,7 @@ export default function LibraryScreen({ navigation }) {
               onChangeText={setNewPlaylistName}
               onSubmitEditing={handleCreatePlaylist}
             />
-            <Focusable id="library-create-btn" group="library" order={1} onPress={handleCreatePlaylist}>
+            <Focusable id="library-create-btn" order={1} onPress={handleCreatePlaylist}>
               <TouchableOpacity
                 style={styles.createButton}
                 onPress={handleCreatePlaylist}
@@ -143,7 +143,7 @@ export default function LibraryScreen({ navigation }) {
             <Focusable
               key={playlist.id}
               id={`library-playlist-${index}`}
-              group="library"
+
               order={10 + index}
               onPress={() => {
                 // TODO: Navegar para detalhes da playlist
@@ -177,7 +177,7 @@ export default function LibraryScreen({ navigation }) {
             renderItem={({ item, index }) => (
               <Focusable
                 id={`history-${index}`}
-                group="library"
+
                 order={50 + index}
                 onPress={() => playTrack(item)}
               >
@@ -214,7 +214,7 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 20,
-    paddingBottom: 100,
+    paddingBottom: 30,
   },
   loadingContainer: {
     flex: 1,

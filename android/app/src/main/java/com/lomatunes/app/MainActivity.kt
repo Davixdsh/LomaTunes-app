@@ -49,23 +49,30 @@ class MainActivity : ReactActivity() {
    * KeyEvent (Android) → RemoteControlModule → JS (RemoteControlManager)
    */
 
-  // No arquivo MainActivity.kt
-override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+  /**
+   * Intercepta KeyEvents do sistema e encaminha para o RemoteControlModule.
+   * Isso permite que controles remotos Bluetooth sejam capturados.
+   *
+   * Fluxo:
+   * KeyEvent (Android) → RemoteControlModule → JS (RemoteControlManager)
+   */
+  override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+    if (event == null) return super.onKeyDown(keyCode, event)
     val remoteControlModule = RemoteControlModule.instance
-    // Passamos o evento. Se o módulo retornar true, significa que ele processou a tecla.
-    if (remoteControlModule?.handleKeyEvent(event!!) == true) {
-        return true
+    if (remoteControlModule != null && remoteControlModule.handleKeyEvent(event)) {
+      return true
     }
     return super.onKeyDown(keyCode, event)
-}
+  }
 
-override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+  override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+    if (event == null) return super.onKeyUp(keyCode, event)
     val remoteControlModule = RemoteControlModule.instance
-    if (remoteControlModule?.handleKeyEvent(event!!) == true) {
-        return true
+    if (remoteControlModule != null && remoteControlModule.handleKeyEvent(event)) {
+      return true
     }
     return super.onKeyUp(keyCode, event)
-}
+  }
 
   /**
    * Align the back button behavior with Android S

@@ -1,18 +1,18 @@
 [
   {
-    "id": "5693f62f-082d-4ea1-9d3a-4617d65f3f7b",
+    "id": "bc77f214-2f02-4a22-9243-39d1572e9bf3",
     "status": "FINISHED",
     "platform": "ANDROID",
     "artifacts": {
-      "buildUrl": "https://expo.dev/artifacts/eas/PhbU_nG3x4h2FBcZi4AoZF7V5gqg4QN-PwaqfWvmqV4.apk",
-      "applicationArchiveUrl": "https://expo.dev/artifacts/eas/PhbU_nG3x4h2FBcZi4AoZF7V5gqg4QN-PwaqfWvmqV4.apk"
+      "buildUrl": "https://expo.dev/artifacts/eas/9bZVveWbzpbe27bDNCGsOioMd-WDCS1VAPeqJtBp3wg.apk",
+      "applicationArchiveUrl": "https://expo.dev/artifacts/eas/9bZVveWbzpbe27bDNCGsOioMd-WDCS1VAPeqJtBp3wg.apk"
     },
     "initiatingActor": {
       "id": "933ff548-68c2-443a-b3d8-6daa2aa39fe9",
       "displayName": "davixdsh"
     },
     "logFiles": [
-      "https://storage.googleapis.com/eas-workflows-production/logs/bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84/5693f62f-082d-4ea1-9d3a-4617d65f3f7b/2026-07-19T13%3A17%3A00Z-c38d8a87-8667-4e67-b798-c7c993f85664.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=www-production%40exponentjs.iam.gserviceaccount.com%2F20260719%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20260719T131809Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=ad70401f50e6b362918d8d252dd5e50ad96116784bdbae0a2dc188d893dd9f9a08598e9fb81de62c8814049927addc125ac692cf69edd8e46fe0a4706ea9894c360c03d3510fe9bf6770afd8fec76533135787044854a4a81276d25084a7296e7dc7b07a2184251761918f6521bf5bbf2e02c0bdc5abce6d39e35a1a8a1742e06bed457f8ed7846b8145cb4e98c2cd9924205eaa5a3986d8f361d5862098d24b93897629297ceede7690d3a2542fd713d199f69c4b7aee571a94cfdf810033c1580a43ad0a87dc0be628b8855e214e1132431e35913337674ad8cd170e1c2dd1b3db6e73111dbdc8fe05862412b547c5d1d05ff7636e3f940992e8a27575bcac"
+      "https://storage.googleapis.com/eas-workflows-production/logs/bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84/bc77f214-2f02-4a22-9243-39d1572e9bf3/2026-07-19T16%3A28%3A59Z-a3b9b333-b813-4a39-9c59-3e7b11ae6469.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=www-production%40exponentjs.iam.gserviceaccount.com%2F20260719%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20260719T163238Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=5bcfe102457347f0057976285c0c00232e9975acb54caeed268ef28f4aa98ef94f62fd74c56062c203f73db570b0219889eac9126ecd4b345fbde234e9262f26912771d7cdeba85f06c5dbf8858dd5fb9fca70413421d92bfa80cddaf9fdc4b5207435877b23ec5fa8fd2d5ec20151ad9b0fb9214c0d25b79f218b50acc33e693f0969b3bcc8a56364802d2485362b1d8e367e77262592cdb59899736952e039e47ed8a58f53a8cc3b675ccea72d68e645b3768c01e07ea413022eebaff803baf91d31216023bc66b02e4db9b48a98bd1b1b4ba8d1c463b62ecd1c12b8b30adb297b31d170b4ef52e56826147434f48750eb3c884d7b87354598b2a6d8e6ed8c"
     ],
     "project": {
       "id": "bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84",
@@ -26,20 +26,20 @@
     "distribution": "INTERNAL",
     "buildProfile": "preview",
     "sdkVersion": "51.0.0",
-    "appVersion": "1.0.0",
+    "appVersion": "1.0.10",
     "appBuildVersion": "1",
-    "gitCommitHash": "d4f3c5a4fc74da155ca4099241e7a7860d15e30f",
-    "gitCommitMessage": "Enhance Google OAuth setup script with validations\n\nAdded checks for required dependencies and improved error messages. Updated comments and enhanced user feedback in the OAuth setup script.",
+    "gitCommitHash": "16fd713c436f82e27f9a46c32aa936dd0bf0d773",
+    "gitCommitMessage": "Update sendEvent to emit 'remoteKeyPressed' event\n\nRefactor sendEvent method to use a fixed event name.",
     "priority": "NORMAL",
-    "createdAt": "2026-07-19T13:16:58.109Z",
-    "updatedAt": "2026-07-19T13:24:46.049Z",
-    "completedAt": "2026-07-19T13:24:45.869Z",
-    "expirationDate": "2026-08-02T13:16:58.143Z",
+    "createdAt": "2026-07-19T16:28:55.693Z",
+    "updatedAt": "2026-07-19T16:37:18.691Z",
+    "completedAt": "2026-07-19T16:37:18.516Z",
+    "expirationDate": "2026-08-02T16:28:55.732Z",
     "isForIosSimulator": false,
     "metrics": {
-      "buildWaitTime": 1081,
-      "buildQueueTime": 5612,
-      "buildDuration": 461067
+      "buildWaitTime": 3634,
+      "buildQueueTime": 5385,
+      "buildDuration": 493804
     }
   }
 ]
