@@ -17,10 +17,10 @@ import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const { DownloadModule } = NativeModules;
-const eventEmitter = new NativeEventEmitter(DownloadModule);
 
-// Verificar se o módulo nativo está disponível
-const isNativeAvailable = Platform.OS === 'android' && DownloadModule;
+// Verificar se o módulo nativo está disponível (DownloadModule pode não existir)
+const isNativeAvailable = Platform.OS === 'android' && DownloadModule != null;
+const eventEmitter = isNativeAvailable ? new NativeEventEmitter(DownloadModule) : null;
 
 // Storage key para downloads
 const DOWNLOADS_STORAGE_KEY = '@lomatunes_downloads';
@@ -57,7 +57,7 @@ export async function downloadAudio(url, options = {}) {
   }
 
   try {
-    console.log('📥 Iniciando download de áudio:', url);
+    // Iniciando download de áudio
     const result = await DownloadModule.downloadAudio(url, formatId);
     
     if (result && result.downloadId) {
@@ -85,7 +85,7 @@ export async function downloadAudio(url, options = {}) {
     
     return { success: false, error: 'Falha ao iniciar download' };
   } catch (error) {
-    console.error('❌ Erro ao iniciar download de áudio:', error.message);
+    console.error('[DownloadService] Erro ao iniciar download de áudio:', error.message);
     return { success: false, error: error.message };
   }
 }
@@ -114,7 +114,7 @@ export async function downloadVideo(url, options = {}) {
   }
 
   try {
-    console.log('📥 Iniciando download de vídeo:', url);
+    // Iniciando download de vídeo
     const result = await DownloadModule.downloadVideo(url, formatId);
     
     if (result && result.downloadId) {
@@ -142,7 +142,7 @@ export async function downloadVideo(url, options = {}) {
     
     return { success: false, error: 'Falha ao iniciar download' };
   } catch (error) {
-    console.error('❌ Erro ao iniciar download de vídeo:', error.message);
+    console.error('[DownloadService] Erro ao iniciar download de vídeo:', error.message);
     return { success: false, error: error.message };
   }
 }
@@ -160,14 +160,14 @@ export async function cancelDownload(downloadId) {
 
   try {
     const result = await DownloadModule.cancelDownload(downloadId);
-    console.log('⚠️ Download cancelado:', downloadId);
+    // Download cancelado
     
     // Atualizar informações do download
     await updateDownloadInfo(downloadId, { status: 'cancelled' });
     
     return { success: true, cancelled: result.cancelled };
   } catch (error) {
-    console.error('❌ Erro ao cancelar download:', error.message);
+    console.error('[DownloadService] Erro ao cancelar download:', error.message);
     return { success: false, error: error.message };
   }
 }
@@ -220,7 +220,7 @@ export async function getDownloadPath() {
   try {
     return await DownloadModule.getDownloadPath();
   } catch (error) {
-    console.error('❌ Erro ao obter caminho:', error.message);
+    console.error('[DownloadService] Erro ao obter caminho:', error.message);
     return null;
   }
 }
@@ -234,7 +234,7 @@ async function saveDownloadInfo(downloadInfo) {
     downloads[downloadInfo.downloadId] = downloadInfo;
     await AsyncStorage.setItem(DOWNLOADS_STORAGE_KEY, JSON.stringify(downloads));
   } catch (error) {
-    console.error('❌ Erro ao salvar info do download:', error);
+    console.error('[DownloadService] Erro ao salvar info do download:', error);
   }
 }
 
@@ -249,7 +249,7 @@ async function updateDownloadInfo(downloadId, updates) {
       await AsyncStorage.setItem(DOWNLOADS_STORAGE_KEY, JSON.stringify(downloads));
     }
   } catch (error) {
-    console.error('❌ Erro ao atualizar info do download:', error);
+    console.error('[DownloadService] Erro ao atualizar info do download:', error);
   }
 }
 
@@ -261,7 +261,7 @@ async function getStoredDownloads() {
     const data = await AsyncStorage.getItem(DOWNLOADS_STORAGE_KEY);
     return data ? JSON.parse(data) : {};
   } catch (error) {
-    console.error('❌ Erro ao ler downloads:', error);
+    console.error('[DownloadService] Erro ao ler downloads:', error);
     return {};
   }
 }
@@ -290,7 +290,7 @@ export async function getDownloadHistory() {
 export async function clearDownloadHistory() {
   try {
     await AsyncStorage.removeItem(DOWNLOADS_STORAGE_KEY);
-    console.log('🗑️ Histórico de downloads limpo');
+    // Histórico de downloads limpo
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message };
@@ -305,7 +305,7 @@ export async function clearDownloadHistory() {
  * @returns {function} Função para cancelar a escuta
  */
 export function onDownloadEvent(eventType, callback) {
-  if (!isNativeAvailable) {
+  if (!isNativeAvailable || !eventEmitter) {
     return () => {};
   }
   const subscription = eventEmitter.addListener(eventType, callback);

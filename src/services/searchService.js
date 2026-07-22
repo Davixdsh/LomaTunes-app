@@ -149,6 +149,8 @@ async function searchRemote(query, maxResults) {
  * @param {number} options.maxResults - Máximo de resultados (padrão: 15)
  * @param {boolean} options.useCache - Usar cache (padrão: true)
  * @param {boolean} options.forceLocal - Forçar busca local (padrão: false)
+ *   forceLocal=true: Tenta busca local, retorna erro se falhar
+ *   forceLocal=false (padrão): Tenta local primeiro, fallback para remoto
  * @returns {Promise<object>} Resultado da busca
  */
 export async function searchTracks(query, options = {}) {

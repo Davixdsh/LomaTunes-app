@@ -27,6 +27,7 @@ echo "=========================================="
 
 APP_JSON="./app.json"
 VERSION_GRADLE="./android/app/build.gradle"
+PROFILE_JS="./src/screens/Profile.js"
 APK_DIR="builds"
 TOKEN_FILE=".google-token.json"
 
@@ -140,6 +141,9 @@ mv app.json.tmp "$APP_JSON"
 
 # Atualiza versionName em build.gradle
 sed -i 's/versionName ".*"/versionName "'$NEW_VERSION'"/' "$VERSION_GRADLE"
+
+# Atualiza versão exibida no Profile.js
+sed -i 's/Versão [0-9][0-9.]* /Versão '$NEW_VERSION' /' "$PROFILE_JS"
 
 # ==========================================================
 # ATUALIZA VERSION CODE ANDROID

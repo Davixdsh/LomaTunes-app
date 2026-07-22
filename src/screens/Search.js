@@ -92,8 +92,8 @@ export default function SearchScreen({ navigation }) {
   const handlePlayTrack = async (track) => {
     try {
       await playAudio(track);
-      // Navegar para tela do player se necessário
-      // navigation.navigate('Player', { track });
+      // Navegar para tela do player
+      navigation.navigate('Player', { track });
     } catch (err) {
       console.error('Erro ao reproduzir:', err);
       setError('Falha ao reproduzir música');
@@ -106,7 +106,7 @@ export default function SearchScreen({ navigation }) {
   const renderTrackItem = ({ item, index }) => (
     <Focusable
       id={`search-result-${index}`}
-
+      group="search"
       order={index}
       onPress={() => handlePlayTrack(item)}
     >
@@ -163,7 +163,7 @@ export default function SearchScreen({ navigation }) {
         <View style={styles.emptyContainer}>
           <Text style={styles.errorEmoji}>⚠️</Text>
           <Text style={styles.errorText}>{error}</Text>
-          <Focusable id="search-retry" order={0} onPress={() => handleSearch(query)}>
+          <Focusable id="search-retry" group="search" order={0} onPress={() => handleSearch(query)}>
             <TouchableOpacity
               style={styles.retryButton}
               onPress={() => handleSearch(query)}
@@ -212,7 +212,7 @@ export default function SearchScreen({ navigation }) {
 
       {/* Campo de busca */}
       <View style={styles.searchContainer}>
-        <Focusable id="search-input" order={-1}>
+        <Focusable id="search-input" group="search" order={-1}>
           <View style={styles.searchInputContainer}>
             <Text style={styles.searchIcon}>🔍</Text>
             <TextInput

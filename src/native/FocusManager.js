@@ -427,7 +427,8 @@ class FocusManagerClass {
     const candidates = [];
     this._registeredElements.forEach((element) => {
       // Filtrar por grupo exato
-      if (element.group === group) {
+      const elementGroup = element.group || 'default';
+      if (elementGroup === group) {
         candidates.push(element);
       }
     });
@@ -522,6 +523,7 @@ class FocusManagerClass {
     this._currentFocusId = null;
     this._focusHistory = [];
     this._listeners = {};
+    this._lastMoveTime = 0;
   }
 }
 

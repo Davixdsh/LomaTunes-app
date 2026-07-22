@@ -118,10 +118,10 @@ class RemoteControlManagerClass {
    * Alguns controles Bluetooth enviam eventos de teclado.
    */
   _setupHardwareKeyboardFallback() {
-    // A API Keyboard do React Native não captura KeyEvents de DPAD diretamente,
-    // mas alguns controles Bluetooth são reconhecidos como teclados e enviam
-    // eventos que podem ser capturados via pressKey ou similar.
-    // O módulo nativo é o método principal; este é apenas um fallback adicional.
+    // Nota: A API Keyboard do React Native não captura KeyEvents de DPAD diretamente.
+    // O módulo nativo (RemoteControlModule.kt) é o método principal para capturar
+    // eventos de controles remotos Bluetooth. Este fallback é mantido para compatibilidade
+    // futura caso seja necessário suportar controles que enviam eventos de teclado.
   }
 
   // ==================== HANDLER PRINCIPAL ====================

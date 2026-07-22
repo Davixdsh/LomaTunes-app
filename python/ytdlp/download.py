@@ -30,12 +30,12 @@ def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
         download_id: ID único do download
         context: Contexto do React Native para enviar eventos
     """
-    if d['status'] == 'downloading':
+    if d.get('status') == 'downloading':
         # Calcular progresso
         total = d.get('total_bytes') or d.get('total_bytes_estimate', 0)
         downloaded = d.get('downloaded_bytes', 0)
         
-        if total > 0:
+        if total and total > 0:
             progress = (downloaded / total) * 100
         else:
             progress = 0
@@ -46,21 +46,27 @@ def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
                 active_downloads[download_id]['progress'] = progress
                 active_downloads[download_id]['status'] = 'downloading'
         
-        # Enviar evento de progresso para JavaScript
-        try:
-            params = {
-                'downloadId': download_id,
-                'progress': progress,
-                'status': 'downloading',
-                'filename': d.get('filename', ''),
-                'speed': d.get('speed', 0),
-                'eta': d.get('eta', 0),
-            }
-            context.getJSModule('RCTDeviceEventEmitter').emit('downloadProgress', params)
-        except Exception as e:
-            print(f"Erro ao enviar progresso: {e}")
+        # Enviar evento de progresso (via callback ou log)
+        # Nota: O módulo Python é server-side. Para integrar com React Native,
+        # use um endpoint HTTP ou WebSocket em vez de RCTDeviceEventEmitter.
+        if context and hasattr(context, 'emit'):
+            try:
+                params = {
+                    'downloadId': download_id,
+                    'progress': progress,
+                    'status': 'downloading',
+                    'filename': d.get('filename', ''),
+                    'speed': d.get('speed', 0),
+                    'eta': d.get('eta', 0),
+                }
+                context.emit('downloadProgress', params)
+            except Exception as e:
+                print(f"Erro ao enviar progresso: {e}")
+        else:
+            # Log para debug quando context não está disponível
+            print(f"[Download {download_id}] Progresso: {progress:.1f}%")
     
-    elif d['status'] == 'finished':
+    elif d.get('status') == 'finished':
         # Download concluído
         filename = d.get('filename', '')
         
@@ -71,18 +77,21 @@ def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
                 active_downloads[download_id]['filename'] = filename
         
         # Enviar evento de conclusão
-        try:
-            params = {
-                'downloadId': download_id,
-                'filePath': filename,
-                'status': 'completed',
-                'progress': 100,
-            }
-            context.getJSModule('RCTDeviceEventEmitter').emit('downloadComplete', params)
-        except Exception as e:
-            print(f"Erro ao enviar conclusão: {e}")
+        if context and hasattr(context, 'emit'):
+            try:
+                params = {
+                    'downloadId': download_id,
+                    'filePath': filename,
+                    'status': 'completed',
+                    'progress': 100,
+                }
+                context.emit('downloadComplete', params)
+            except Exception as e:
+                print(f"Erro ao enviar conclusão: {e}")
+        else:
+            print(f"[Download {download_id}] Concluído: {filename}")
     
-    elif d['status'] == 'error':
+    elif d.get('status') == 'error':
         # Erro no download
         error_msg = str(d.get('error', 'Erro desconhecido'))
         
@@ -92,15 +101,18 @@ def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
                 active_downloads[download_id]['error'] = error_msg
         
         # Enviar evento de erro
-        try:
-            params = {
-                'downloadId': download_id,
-                'error': error_msg,
-                'status': 'error',
-            }
-            context.getJSModule('RCTDeviceEventEmitter').emit('downloadError', params)
-        except Exception as e:
-            print(f"Erro ao enviar erro: {e}")
+        if context and hasattr(context, 'emit'):
+            try:
+                params = {
+                    'downloadId': download_id,
+                    'error': error_msg,
+                    'status': 'error',
+                }
+                context.emit('downloadError', params)
+            except Exception as e:
+                print(f"Erro ao enviar erro: {e}")
+        else:
+            print(f"[Download {download_id}] Erro: {error_msg}")
 
 
 def start_download(

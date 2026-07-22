@@ -13,14 +13,21 @@ import { getFirestore } from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
 
 // Configuração do Firebase - substitua com suas credenciais
+// IMPORTANTE: As variáveis EXPO_PUBLIC_* devem estar definidas no .env
 const firebaseConfig = {
-  apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY || 'YOUR_API_KEY',
-  authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || 'your-project.firebaseapp.com',
-  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID || 'your-project-id',
-  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET || 'your-project.appspot.com',
-  messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || '000000000000',
-  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID || '1:000000000000:web:0000000000000000',
+  apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY,
+  authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN,
+  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID,
+  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
+  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID,
 };
+
+// Validar configuração
+const requiredKeys = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'appId'];
+const missingKeys = requiredKeys.filter(key => !firebaseConfig[key] || firebaseConfig[key].startsWith('YOUR_'));
+if (missingKeys.length > 0 && __DEV__) {
+  console.warn(`[Firebase] Variáveis de ambiente não configuradas: ${missingKeys.join(', ')}. Configure o arquivo .env`);
 
 // Inicializa o app Firebase (singleton)
 let firebaseApp = null;
@@ -37,10 +44,10 @@ export function initializeFirebase() {
       firebaseApp = initializeApp(firebaseConfig);
       db = getFirestore(firebaseApp);
       auth = getAuth(firebaseApp);
-      console.log('✅ Firebase inicializado com sucesso');
+      // Firebase inicializado com sucesso
     }
   } catch (error) {
-    console.error('❌ Erro ao inicializar Firebase:', error.message);
+    console.error('[Firebase] Erro ao inicializar:', error.message);
   }
   
   return { app: firebaseApp, db, auth };

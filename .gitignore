@@ -101,6 +101,7 @@ python/*.egg-info/
 # ==================== Build Outputs ====================
 *.jsbundle
 *.map
+build-result.json
 
 # ==================== Testing ====================
 coverage/

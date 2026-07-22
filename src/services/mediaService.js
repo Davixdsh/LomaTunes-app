@@ -56,9 +56,9 @@ export async function setupAudioMode() {
       shouldDuckAndroid: true,
       playThroughEarpieceAndroid: false,
     });
-    console.log('✅ Modo de áudio configurado');
+    // Modo de áudio configurado com sucesso
   } catch (error) {
-    console.error('❌ Erro ao configurar modo de áudio:', error);
+    console.error('[MediaService] Erro ao configurar modo de áudio:', error);
   }
 }
 
@@ -74,7 +74,7 @@ export async function setupAudioMode() {
  * @returns {Promise<object>} URL do stream
  */
 export async function getStreamUrl(mediaUrl, type = 'audio') {
-  console.log(`🎧 Obtendo stream: ${type} → ${mediaUrl}`);
+  // Obtendo stream
 
   // Tentar stream local primeiro
   if (useLocalYtDlp) {
@@ -86,7 +86,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio') {
       if (formats.success && formats.formats && formats.formats.length > 0) {
         // Usar o melhor formato disponível
         const bestFormat = formats.formats[0];
-        console.log('✅ Stream URL obtida (local)');
+        // Stream URL obtida (local)
         return {
           success: true,
           url: bestFormat.url || mediaUrl,
@@ -95,7 +95,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio') {
         };
       }
     } catch (error) {
-      console.warn('⚠️ Erro no stream local:', error.message);
+      // Erro no stream local, tentando remoto
     }
   }
 
@@ -115,7 +115,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio') {
       throw new Error('Servidor não retornou URL de stream');
     }
 
-    console.log('✅ Stream URL obtida (remota)');
+    // Stream URL obtida (remota)
     return {
       success: true,
       url: data.url,
@@ -123,7 +123,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio') {
       source: 'remote-server',
     };
   } catch (error) {
-    console.error('❌ Erro ao obter stream:', error.message);
+    console.error('[MediaService] Erro ao obter stream:', error.message);
     return {
       success: false,
       error: error.message,
@@ -185,17 +185,17 @@ export async function playAudio(track, onStatusChange = null) {
 
         // Auto-play próxima quando terminar
         if (status.didJustFinish) {
-          console.log('🎵 Reprodução finalizada');
+          // Reprodução finalizada
         }
       }
     );
 
     currentSound = sound;
-    console.log('▶️ Reproduzindo áudio:', track.title);
+    // Reproduzindo áudio
     
     return { success: true, sound, source: streamResult.source };
   } catch (error) {
-    console.error('❌ Erro ao reproduzir áudio:', error.message);
+    console.error('[MediaService] Erro ao reproduzir áudio:', error.message);
     return { success: false, error: error.message };
   }
 }
@@ -220,7 +220,7 @@ export async function startDownload(url, formatId = '', type = 'audio') {
     const result = await YtDlpBridge.download(url, formatId, type);
     
     if (result.success) {
-      console.log('📥 Download iniciado:', result.downloadId);
+      // Download iniciado
       return {
         success: true,
         downloadId: result.downloadId,
@@ -230,7 +230,7 @@ export async function startDownload(url, formatId = '', type = 'audio') {
     
     return { success: false, error: result.error };
   } catch (error) {
-    console.error('❌ Erro ao iniciar download:', error.message);
+    console.error('[MediaService] Erro ao iniciar download:', error.message);
     return { success: false, error: error.message };
   }
 }
@@ -248,10 +248,10 @@ export async function cancelDownload(downloadId) {
 
   try {
     const result = await YtDlpBridge.cancelDownload(downloadId);
-    console.log('⚠️ Download cancelado:', downloadId);
+    // Download cancelado
     return { success: true, cancelled: result.cancelled };
   } catch (error) {
-    console.error('❌ Erro ao cancelar download:', error.message);
+    console.error('[MediaService] Erro ao cancelar download:', error.message);
     return { success: false, error: error.message };
   }
 }
@@ -287,7 +287,7 @@ export async function getDownloadPath() {
   try {
     return await YtDlpBridge.getDownloadPath();
   } catch (error) {
-    console.error('❌ Erro ao obter caminho:', error.message);
+    console.error('[MediaService] Erro ao obter caminho:', error.message);
     return null;
   }
 }
@@ -336,10 +336,10 @@ export async function pauseAudio() {
       await currentSound.pauseAsync();
       playbackStatus.isPlaying = false;
       statusCallbacks.forEach(cb => cb(playbackStatus));
-      console.log('⏸️ Áudio pausado');
+      // Áudio pausado
     }
   } catch (error) {
-    console.error('❌ Erro ao pausar:', error);
+    console.error('[MediaService] Erro ao pausar:', error);
   }
 }
 
@@ -352,10 +352,10 @@ export async function resumeAudio() {
       await currentSound.playAsync();
       playbackStatus.isPlaying = true;
       statusCallbacks.forEach(cb => cb(playbackStatus));
-      console.log('▶️ Áudio retomado');
+      // Áudio retomado
     }
   } catch (error) {
-    console.error('❌ Erro ao retomar:', error);
+    console.error('[MediaService] Erro ao retomar:', error);
   }
 }
 
@@ -375,10 +375,10 @@ export async function stopAudio() {
         position: 0,
       };
       statusCallbacks.forEach(cb => cb(playbackStatus));
-      console.log('⏹️ Áudio parado');
+      // Áudio parado
     }
   } catch (error) {
-    console.error('❌ Erro ao parar:', error);
+    console.error('[MediaService] Erro ao parar:', error);
   }
 }
 
@@ -391,10 +391,10 @@ export async function seekTo(positionMs) {
       await currentSound.setPositionAsync(positionMs);
       playbackStatus.position = positionMs;
       statusCallbacks.forEach(cb => cb(playbackStatus));
-      console.log('⏭️ Buscando para:', positionMs);
+      // Buscando para posição
     }
   } catch (error) {
-    console.error('❌ Erro ao buscar:', error);
+    console.error('[MediaService] Erro ao buscar posição:', error);
   }
 }
 
@@ -426,7 +426,7 @@ export async function toggleMute() {
       statusCallbacks.forEach(cb => cb(playbackStatus));
     }
   } catch (error) {
-    console.error('❌ Erro ao toggle mute:', error);
+    console.error('[MediaService] Erro ao toggle mute:', error);
   }
 }
 
@@ -441,7 +441,7 @@ export async function setPlaybackRate(rate) {
       statusCallbacks.forEach(cb => cb(playbackStatus));
     }
   } catch (error) {
-    console.error('❌ Erro ao definir velocidade:', error);
+    console.error('[MediaService] Erro ao definir velocidade:', error);
   }
 }
 

@@ -109,6 +109,11 @@ export async function getMostPlayed(userId, maxResults = 20) {
   try {
     const db = getDb();
     const colRef = collection(db, 'users', userId, 'Most played songs');
+    // Nota: Esta query requer um índice composto no Firestore:
+    // Coleção: users/{uid}/Most played songs
+    // Campo 1: count (Ascending)
+    // Campo 2: count (Descending)
+    // Crie o índice no Firebase Console > Firestore > Índices
     const q = query(
       colRef,
       where('count', '>=', 3),

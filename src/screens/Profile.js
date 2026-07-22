@@ -163,13 +163,13 @@ export default function ProfileScreen({ navigation }) {
       {/* Botões de Ação */}
       <View style={styles.actions}>
         {user?.isAnonymous ? (
-          <Focusable id="profile-login" order={0} onPress={() => setShowLoginModal(true)}>
+          <Focusable id="profile-login" group="profile" order={0} onPress={() => setShowLoginModal(true)}>
             <TouchableOpacity style={styles.loginButton} onPress={() => setShowLoginModal(true)}>
               <Text style={styles.loginButtonText}>Fazer Login</Text>
             </TouchableOpacity>
           </Focusable>
         ) : (
-          <Focusable id="profile-logout" order={0} onPress={handleLogout}>
+          <Focusable id="profile-logout" group="profile" order={0} onPress={handleLogout}>
             <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
               <Text style={styles.logoutButtonText}>Sair da Conta</Text>
             </TouchableOpacity>
@@ -205,7 +205,7 @@ export default function ProfileScreen({ navigation }) {
               secureTextEntry
             />
             <View style={styles.modalButtons}>
-              <Focusable id="profile-modal-cancel" order={0} onPress={() => {
+              <Focusable id="profile-modal-cancel" group="profile" order={0} onPress={() => {
                 setShowLoginModal(false);
                 setLoginEmail('');
                 setLoginPassword('');
@@ -223,7 +223,7 @@ export default function ProfileScreen({ navigation }) {
                   <Text style={styles.modalCancelText}>Cancelar</Text>
                 </TouchableOpacity>
               </Focusable>
-              <Focusable id="profile-modal-confirm" order={1} onPress={handleQuickLogin}>
+              <Focusable id="profile-modal-confirm" group="profile" order={1} onPress={handleQuickLogin}>
                 <TouchableOpacity style={styles.modalConfirmButton} onPress={handleQuickLogin}>
                   <Text style={styles.modalConfirmText}>Entrar</Text>
                 </TouchableOpacity>

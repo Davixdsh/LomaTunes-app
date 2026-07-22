@@ -238,31 +238,11 @@ export default function PlayerScreen({ route, navigation }) {
     }
   }, [next]);
 
-  // Controles
-  const play = async () => {
-    if (sound) {
-      await sound.playAsync();
-    }
-  };
-
-  const pause = async () => {
-    if (sound) {
-      await sound.pauseAsync();
-    }
-  };
-
-  const seek = async (value) => {
-    if (sound && duration) {
-      const positionMs = (value / 100) * duration;
-      await sound.setPositionAsync(positionMs);
-    }
-  };
-
-  const setVolume = async (value) => {
-    if (sound) {
-      await sound.setVolumeAsync(value);
-    }
-  };
+  // Funções utilitárias para uso futuro (seek interativo, volume, etc.)
+  // const play = async () => { if (sound) await sound.playAsync(); };
+  // const pause = async () => { if (sound) await sound.pauseAsync(); };
+  // const seek = async (value) => { if (sound && duration) { await sound.setPositionAsync((value / 100) * duration); } };
+  // const setVolume = async (value) => { if (sound) await sound.setVolumeAsync(value); };
 
   const toggleMute = async () => {
     if (sound) {
@@ -296,7 +276,7 @@ export default function PlayerScreen({ route, navigation }) {
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
         {/* Capa da música */}
-        <Focusable id="player-artwork" order={0}>
+        <Focusable id="player-artwork" group="player" order={0}>
           <View style={styles.artworkContainer}>
             {currentTrack?.artworkUrl ? (
               <Image
@@ -325,7 +305,7 @@ export default function PlayerScreen({ route, navigation }) {
         </View>
 
         {/* Controles */}
-        <Focusable id="player-controls" order={1}>
+        <Focusable id="player-controls" group="player" order={1}>
           <PlayerControls
             isPlaying={isPlaying}
             onPlayPause={togglePlayPause}
@@ -338,7 +318,7 @@ export default function PlayerScreen({ route, navigation }) {
         {/* Barra de progresso */}
         <View style={styles.progressContainer}>
           <Text style={styles.time}>{formatTime(position)}</Text>
-          <Focusable id="player-progress" order={2}>
+          <Focusable id="player-progress" group="player" order={2}>
             <View style={styles.progressBar}>
               <View
                 style={[styles.progressFill, { width: `${progressPercent}%` }]}
@@ -351,7 +331,7 @@ export default function PlayerScreen({ route, navigation }) {
         {/* Controles de volume e tipo */}
         <View style={styles.bottomControls}>
           {/* Seletor de tipo */}
-          <Focusable id="player-type-audio" order={3} onPress={() => setMediaType('audio')}>
+          <Focusable id="player-type-audio" group="player" order={3} onPress={() => setMediaType('audio')}>
             <TouchableOpacity
               style={[
                 styles.typeButton,
@@ -370,7 +350,7 @@ export default function PlayerScreen({ route, navigation }) {
             </TouchableOpacity>
           </Focusable>
           
-          <Focusable id="player-type-video" order={4} onPress={() => setMediaType('video')}>
+          <Focusable id="player-type-video" group="player" order={4} onPress={() => setMediaType('video')}>
             <TouchableOpacity
               style={[
                 styles.typeButton,
@@ -390,7 +370,7 @@ export default function PlayerScreen({ route, navigation }) {
           </Focusable>
 
           {/* Botão de mute */}
-          <Focusable id="player-mute" order={5} onPress={toggleMute}>
+          <Focusable id="player-mute" group="player" order={5} onPress={toggleMute}>
             <TouchableOpacity onPress={toggleMute} style={styles.muteButton}>
               <Text style={styles.muteButtonText}>🔊</Text>
             </TouchableOpacity>
@@ -405,7 +385,7 @@ export default function PlayerScreen({ route, navigation }) {
               <Focusable
                 key={track.id || index}
                 id={`queue-item-${index}`}
-
+                group="player"
                 order={10 + index}
                 onPress={() => {
                   setQueueIndex(index);

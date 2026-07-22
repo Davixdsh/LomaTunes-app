@@ -111,10 +111,10 @@ export default function RemoteControlProvider({
   }, [getPlayerControls]);
 
   // Handler de tecla STOP (para o player e volta ao início)
-  const handleStop = useCallback(() => {
+  const handleStop = useCallback(async () => {
     const controls = getPlayerControls();
     if (controls.togglePlayPause) {
-      controls.togglePlayPause();
+      await controls.togglePlayPause();
     }
     // Nota: Para implementar parada completa (pausar + voltar ao início),
     // seria necessário adicionar um callback 'stop' no Player.js

@@ -138,7 +138,7 @@ export default function HomeScreen({ navigation }) {
       {error && (
         <View style={styles.errorContainer}>
           <Text style={styles.errorText}>{error}</Text>
-          <Focusable id="home-retry" order={0} onPress={loadData}>
+          <Focusable id="home-retry" group="home" order={0} onPress={loadData}>
             <TouchableOpacity onPress={loadData} style={styles.retryButton}>
               <Text style={styles.retryText}>Tentar novamente</Text>
             </TouchableOpacity>
@@ -159,7 +159,7 @@ export default function HomeScreen({ navigation }) {
             renderItem={({ item, index }) => (
               <Focusable
                 id={`most-played-${index}`}
-
+                group="home"
                 order={10 + index}
                 onPress={() => playTrack(item)}
               >
@@ -191,7 +191,7 @@ export default function HomeScreen({ navigation }) {
             renderItem={({ item, index }) => (
               <Focusable
                 id={`my-mix-${index}`}
-
+                group="home"
                 order={20 + index}
                 onPress={() => searchArtist(item)}
               >
