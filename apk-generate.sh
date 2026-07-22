@@ -143,7 +143,7 @@ mv app.json.tmp "$APP_JSON"
 sed -i 's/versionName ".*"/versionName "'$NEW_VERSION'"/' "$VERSION_GRADLE"
 
 # Atualiza versão exibida no Profile.js
-sed -i 's/Versão [0-9][0-9.]* /Versão '$NEW_VERSION' /' "$PROFILE_JS"
+sed -i -E "s/Versão [0-9]+\.[0-9]+\.[0-9]+/Versão $NEW_VERSION/" "$PROFILE_JS"
 
 # ==========================================================
 # ATUALIZA VERSION CODE ANDROID
