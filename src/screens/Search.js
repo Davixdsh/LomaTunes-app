@@ -25,7 +25,6 @@ import {
 } from 'react-native';
 
 import { searchTracks } from '../services/searchService';
-import { playAudio } from '../services/mediaService';
 import Focusable from '../components/Focusable';
 
 export default function SearchScreen({ navigation }) {
@@ -89,15 +88,9 @@ export default function SearchScreen({ navigation }) {
   /**
    * Reproduz uma música
    */
-  const handlePlayTrack = async (track) => {
-    try {
-      await playAudio(track);
-      // Navegar para tela do player
-      navigation.navigate('Player', { track });
-    } catch (err) {
-      console.error('Erro ao reproduzir:', err);
-      setError('Falha ao reproduzir música');
-    }
+  const handlePlayTrack = (track) => {
+    // Navegar para Player que gerencia o áudio (evita duplicação com mediaService)
+    navigation.navigate('Player', { track });
   };
 
   /**

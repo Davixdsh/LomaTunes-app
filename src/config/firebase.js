@@ -38,7 +38,7 @@ const missingKeys = requiredKeys.filter(
     firebaseConfig[key].startsWith('YOUR_')
 );
 
-if (missingKeys.length > 0 && __DEV__) {
+if (missingKeys.length > 0 && typeof __DEV__ !== 'undefined' && __DEV__) {
   console.warn(
     `[Firebase] Variáveis de ambiente não configuradas: ${missingKeys.join(
       ', '

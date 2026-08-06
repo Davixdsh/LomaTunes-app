@@ -15,7 +15,7 @@ import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 
 const { StreamModule } = NativeModules;
-const eventEmitter = new NativeEventEmitter(StreamModule);
+const eventEmitter = StreamModule ? new NativeEventEmitter(StreamModule) : null;
 
 // Verificar se o módulo nativo está disponível
 const isNativeAvailable = Platform.OS === 'android' && StreamModule;

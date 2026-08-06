@@ -210,16 +210,19 @@ def start_download(
                 active_downloads[download_id]['status'] = 'error'
                 active_downloads[download_id]['error'] = error_msg
         
-        # Enviar evento de erro
-        try:
-            params = {
-                'downloadId': download_id,
-                'error': error_msg,
-                'status': 'error',
-            }
-            context.getJSModule('RCTDeviceEventEmitter').emit('downloadError', params)
-        except Exception as emit_error:
-            print(f"Erro ao enviar evento: {emit_error}")
+        # Enviar evento de erro (usando API correta de contexto)
+        if context and hasattr(context, 'emit'):
+            try:
+                params = {
+                    'downloadId': download_id,
+                    'error': error_msg,
+                    'status': 'error',
+                }
+                context.emit('downloadError', params)
+            except Exception as emit_error:
+                print(f"Erro ao enviar evento: {emit_error}")
+        else:
+            print(f"[Download {download_id}] Erro: {error_msg}")
     
     except Exception as e:
         error_msg = f"Erro inesperado: {str(e)}"
@@ -230,15 +233,19 @@ def start_download(
                 active_downloads[download_id]['status'] = 'error'
                 active_downloads[download_id]['error'] = error_msg
         
-        try:
-            params = {
-                'downloadId': download_id,
-                'error': error_msg,
-                'status': 'error',
-            }
-            context.getJSModule('RCTDeviceEventEmitter').emit('downloadError', params)
-        except Exception as emit_error:
-            print(f"Erro ao enviar evento: {emit_error}")
+        # Enviar evento de erro (usando API correta de contexto)
+        if context and hasattr(context, 'emit'):
+            try:
+                params = {
+                    'downloadId': download_id,
+                    'error': error_msg,
+                    'status': 'error',
+                }
+                context.emit('downloadError', params)
+            except Exception as emit_error:
+                print(f"Erro ao enviar evento: {emit_error}")
+        else:
+            print(f"[Download {download_id}] Erro: {error_msg}")
 
 
 def cancel_download(download_id: str) -> bool:

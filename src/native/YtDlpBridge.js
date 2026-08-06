@@ -29,10 +29,10 @@ const {
   PythonBridge 
 } = NativeModules;
 
-// Criar event emitters para cada módulo
-const searchEmitter = new NativeEventEmitter(SearchModule);
-const streamEmitter = new NativeEventEmitter(StreamModule);
-const downloadEmitter = new NativeEventEmitter(DownloadModule);
+// Criar event emitters para cada módulo apenas se disponíveis
+const searchEmitter = SearchModule ? new NativeEventEmitter(SearchModule) : null;
+const streamEmitter = StreamModule ? new NativeEventEmitter(StreamModule) : null;
+const downloadEmitter = DownloadModule ? new NativeEventEmitter(DownloadModule) : null;
 
 // Verificar se os módulos nativos estão disponíveis
 const isNativeAvailable = Platform.OS === 'android' && SearchModule && StreamModule && DownloadModule;

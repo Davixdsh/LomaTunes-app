@@ -1,20 +1,21 @@
 {
   "expo": {
     "name": "LomaTunes",
-    "slug": "lomatunes-mobile",
+    "slug": "lomatunes",
     "icon": "./assets/icon.png",
-    "version": "1.0.10",
+    "version": "1.0.12",
     "android": {
       "package": "com.lomatunes.app",
-      "versionCode": 12
+      "versionCode": 14
     },
     "extra": {
       "eas": {
-        "projectId": "bb5dbc7d-8d6c-4825-bf1f-4ac8757c7b84"
+        "projectId": "0dc416c1-382b-4266-8571-6039bd154f28"
       }
     },
     "ios": {
       "bundleIdentifier": "com.lomatunes.app"
-    }
+    },
+    "owner": "davixdsh-lomatunes"
   }
 }

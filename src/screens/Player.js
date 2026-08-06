@@ -142,10 +142,14 @@ export default function PlayerScreen({ route, navigation }) {
     setupAudioMode();
     loadUserId();
     
-    // Se tem searchQuery, buscar músicas
     if (searchQuery) {
+      // Buscar músicas e tocar a primeira
       performSearch(searchQuery);
+    } else if (initialTrack) {
+      // Tocar faixa recebida via navegação
+      loadAndPlay(initialTrack);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Carregar userId

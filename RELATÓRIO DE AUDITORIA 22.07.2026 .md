@@ -1,8 +1,8 @@
 # 🔍 Relatório de Auditoria Completa — LomaTunes Mobile
 
-**Data:** 22 de Julho de 2026  
+**Data:** 22 de Julho de 2026 (atualizado 06 de Agosto de 2026)  
 **Auditor:** Buffy (AI Assistant) Em conjunto com Davixdsh.      
-**Versão do Projeto:** 1.0.10  
+**Versão do Projeto:** 1.0.12  
 **Branch:** main
 
 ---
@@ -23,10 +23,10 @@
 
 O **LomaTunes** é um aplicativo mobile de streaming de música construído com **React Native + Expo**, com backend em **Firebase (Firestore + Auth)** e suporte a controles remotos **Bluetooth D-pad**. O app busca músicas via **yt-dlp** (local ou remoto) e reproduz áudio/vídeo via **expo-av**.
 
-**Status geral:** ✅ Todos os problemas críticos e moderados foram corrigidos.
+**Status geral:** ✅ Todos os problemas críticos e moderados foram corrigidos. Nova auditoria em 06/08/2026 encontrou e corrigiu mais 1 bug crítico.
 
-**Total de problemas encontrados:** 32  
-**Críticos:** 4 ✅ | **Moderados:** 14 ✅ | **Baixa Prioridade:** 14 (alguns melhorados)
+**Total de problemas encontrados:** 33  
+**Críticos:** 5 ✅ | **Moderados:** 14 ✅ | **Baixa Prioridade:** 14 (alguns melhorados)
 
 ---
 
@@ -114,6 +114,12 @@ O **LomaTunes** é um aplicativo mobile de streaming de música construído com 
 ## 3. Problemas Encontrados e Status
 
 ### 🔴 Críticos
+
+#### 3.0 ✅ Corrigido (06/08/2026) — `src/screens/Search.js` + `src/screens/Player.js` — Duplicação de áudio no fluxo Search → Player
+- **Problema:** `Search.js` chamava `mediaService.playAudio(track)` criando um `Audio.Sound` no `mediaService`, depois navegava para `Player` que criava OUTRO `Audio.Sound` via `loadAndPlay`. Resultado: dois sons tocando simultaneamente e vazamento de memória (o som do `mediaService` nunca era liberado).
+- **Gravidade:** 🔴 Crítico — Bug audível pelo usuário, vazamento de recursos.
+- **Correção:** Removida a chamada `playAudio()` do `Search.js`. Adicionado `loadAndPlay(initialTrack)` no `useEffect` do `Player.js` para tocar automaticamente a faixa recebida via navegação. Agora apenas o `Player.js` gerencia o áudio, eliminando a duplicação.
+- **Status:** ✅ Corrigido
 
 #### 3.1 ✅ Corrigido — `app.json` — Ícone adaptive-icon referenciado mas deletado
 - **Problema:** O `app.json` referencia `./assets/adaptive-icon.png` mas o arquivo foi deletado.
@@ -448,13 +454,13 @@ Callback envoltto em `useCallback` com dependência `[next]`.
 
 | Métrica | Antes | Depois |
 |---------|-------|--------|
-| Problemas críticos | 4 | 0 ✅ |
+| Problemas críticos | 5 | 0 ✅ |
 | Problemas moderados | 14 | 0 ✅ |
 | Problemas baixa prioridade | 14 | 4 (melhorados/documentados) |
-| console.log removidos | ~50+ | ~15 (erros essenciais mantidos) |
+| console.log removidos | ~50+ | ~20 (erros essenciais mantidos) |
 | TODOs restantes | 2 | 1 (melhorado com placeholder) |
 | Arquivos modificados | — | 16 |
 
 ---
 
-*Relatório atualizado em 22/07/2026 — Todas as correções aplicadas e verificadas.*
+*Relatório atualizado em 06/08/2026 — Correção adicional de duplicação de áudio aplicada. Versão 1.0.12.*
