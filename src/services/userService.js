@@ -12,14 +12,13 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { 
-  getAuth,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
   onAuthStateChanged
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { getDb } from '../config/firebase';
+import { getDb, getFirebaseAuth } from '../config/firebase';
 
 // Chave de armazenamento local
 const USER_ID_KEY = '@loma_user_id';
@@ -45,7 +44,7 @@ function generateAnonymousId() {
 export async function getUserId() {
   try {
     // 1. Verificar se há usuário logado no Firebase
-    const auth = getAuth();
+    const auth = getFirebaseAuth();
     if (auth.currentUser) {
       return auth.currentUser.uid;
     }
@@ -61,8 +60,19 @@ export async function getUserId() {
     await AsyncStorage.setItem(USER_ID_KEY, newId);
     return newId;
   } catch (error) {
-    console.error('Erro ao obter userId:', error);
-    return generateAnonymousId();
+    // O Firebase pode estar indisponível no modo visitante. Ainda assim, o ID
+    // precisa ser persistido para não mudar a cada chamada.
+    try {
+      const storedId = await AsyncStorage.getItem(USER_ID_KEY);
+      if (storedId) return storedId;
+
+      const newId = generateAnonymousId();
+      await AsyncStorage.setItem(USER_ID_KEY, newId);
+      return newId;
+    } catch (storageError) {
+      console.error('Erro ao obter userId:', storageError);
+      return generateAnonymousId();
+    }
   }
 }
 
@@ -71,7 +81,7 @@ export async function getUserId() {
  */
 export async function registerUser(email, password, displayName = '') {
   try {
-    const auth = getAuth();
+    const auth = getFirebaseAuth();
     const userCredential = await createUserWithEmailAndPassword(auth, email, password);
     const user = userCredential.user;
 
@@ -106,7 +116,7 @@ export async function registerUser(email, password, displayName = '') {
  */
 export async function loginUser(email, password) {
   try {
-    const auth = getAuth();
+    const auth = getFirebaseAuth();
     const userCredential = await signInWithEmailAndPassword(auth, email, password);
     const user = userCredential.user;
 
@@ -138,7 +148,7 @@ export async function loginUser(email, password) {
  */
 export async function logoutUser() {
   try {
-    const auth = getAuth();
+    const auth = getFirebaseAuth();
     await firebaseSignOut(auth);
     // Não remove o ID anônimo, apenas limma dados sensíveis
     await AsyncStorage.removeItem(USER_DATA_KEY);
@@ -154,7 +164,7 @@ export async function logoutUser() {
  */
 export async function getCurrentUser() {
   try {
-    const auth = getAuth();
+    const auth = getFirebaseAuth();
     
     if (auth.currentUser) {
       const db = getDb();
@@ -197,7 +207,24 @@ export async function getCurrentUser() {
  * Retorna uma função para cancelar a escuta.
  */
 export function onAuthChange(callback) {
-  const auth = getAuth();
+  let auth;
+
+  try {
+    auth = getFirebaseAuth();
+  } catch (error) {
+    // Firebase é opcional para o modo visitante. Quando não há configuração,
+    // sinalizar o usuário anônimo e continuar o boot sem lançar no JS.
+    console.warn('[Auth] Firebase indisponível; usando modo visitante.');
+    getUserId().then((anonymousId) => {
+      callback({
+        uid: anonymousId,
+        email: null,
+        displayName: 'Usuário Anônimo',
+        isAnonymous: true,
+      });
+    });
+    return () => {};
+  }
   return onAuthStateChanged(auth, async (user) => {
     if (user) {
       const userData = await getCurrentUser();

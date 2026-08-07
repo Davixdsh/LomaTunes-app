@@ -8,7 +8,7 @@
  * A segurança real está nas Firebase Security Rules configuradas no Console.
  */
 
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
 
@@ -56,15 +56,30 @@ let auth = null;
  * Chame uma vez no início do app.
  */
 export function initializeFirebase() {
-  try {
-    if (!firebaseApp) {
-      firebaseApp = initializeApp(firebaseConfig);
-      db = getFirestore(firebaseApp);
-      auth = getAuth(firebaseApp);
+  // Não tente inicializar o SDK com uma configuração incompleta. Isso deixa o
+  // app sem o [DEFAULT] app e faz getAuth() falhar durante o boot.
+  if (missingKeys.length > 0) {
+    console.error(
+      `[Firebase] Inicialização ignorada: configuração incompleta (${missingKeys.join(', ')}).`
+    );
+    return { app: null, db: null, auth: null };
+  }
 
-      // Firebase inicializado com sucesso
-    }
+  if (firebaseApp && db && auth) {
+    return { app: firebaseApp, db, auth };
+  }
+
+  try {
+    // Reutilizar o app padrão evita múltiplas instâncias em reloads do bundle.
+    firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    db = getFirestore(firebaseApp);
+    auth = getAuth(firebaseApp);
   } catch (error) {
+    // Não manter estado parcialmente inicializado: os consumidores poderão
+    // entrar no modo visitante em vez de derrubar a aplicação.
+    firebaseApp = null;
+    db = null;
+    auth = null;
     console.error('[Firebase] Erro ao inicializar:', error.message);
   }
 
