@@ -281,6 +281,13 @@ EOF
     echo "$TOKEN_FILE"
 }
 
+REQUIRED_VARS=(
+    "EMAIL_DESTINO"
+    "EMAIL_REMETENTE"
+    "GMAIL_APP_PASSWORD"
+    "GOOGLE_CLIENT_ID"
+    "GOOGLE_CLIENT_SECRET"
+)
 
 # ==========================================================
 # VERIFICA SE JÁ EXISTE TOKEN
