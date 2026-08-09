@@ -1,16 +1,97 @@
 #!/bin/bash
 
 # ==========================================================
-# GOOGLE OAUTH + ENVIO PARA GOOGLE DRIVE
+# LomaTunes - Google OAuth + Google Drive + Gmail
 # ==========================================================
 
+set -e
+
+# ==========================================================
+# CARREGA VARIÁVEIS DO .ENV
+# ==========================================================
+
+if [ -f ".env" ]; then
+    set -a
+    source ".env"
+    set +a
+else
+    echo ""
+    echo "❌ Arquivo .env não encontrado."
+    exit 1
+fi
+
 echo ""
-echo "🔐 Verificando autenticação do Google..."
+echo "=========================================="
+echo "     LomaTunes - Google Drive Upload"
+echo "=========================================="
+
+# ==========================================================
+# CONFIGURAÇÕES
+# ==========================================================
 
 TOKEN_FILE=".google-token.json"
 CODE_FILE="/tmp/lomatunes-oauth-code.txt"
+
 OAUTH_PORT=8080
 REDIRECT_URI="http://localhost:$OAUTH_PORT/"
+
+# ==========================================================
+# VERIFICA VARIÁVEIS OBRIGATÓRIAS
+# ==========================================================
+
+REQUIRED_VARS=(
+    "EMAIL_DESTINO"
+    "EMAIL_REMETENTE"
+    "GMAIL_APP_PASSWORD"
+    "GOOGLE_CLIENT_ID"
+    "GOOGLE_CLIENT_SECRET"
+)
+
+for VAR_NAME in "${REQUIRED_VARS[@]}"; do
+
+    if [ -z "${!VAR_NAME}" ]; then
+
+        echo ""
+        echo "❌ ERRO: $VAR_NAME não está configurada."
+        echo ""
+        echo "Verifique o arquivo .env."
+        exit 1
+
+    fi
+
+done
+
+echo "✅ Variáveis do .env carregadas."
+
+# ==========================================================
+# MOSTRA INFORMAÇÕES SEGURAS DO CLIENT ID
+# ==========================================================
+
+CLIENT_ID_LENGTH=${#GOOGLE_CLIENT_ID}
+CLIENT_SECRET_LENGTH=${#GOOGLE_CLIENT_SECRET}
+
+echo ""
+echo "🔐 Configuração OAuth:"
+echo "Client ID encontrado: SIM"
+echo "Tamanho Client ID: $CLIENT_ID_LENGTH"
+echo "Client Secret encontrado: SIM"
+echo "Tamanho Client Secret: $CLIENT_SECRET_LENGTH"
+
+# ==========================================================
+# VERIFICA DEPENDÊNCIAS
+# ==========================================================
+
+for COMMAND in jq curl python3; do
+
+    if ! command -v "$COMMAND" >/dev/null 2>&1; then
+
+        echo ""
+        echo "❌ $COMMAND não encontrado."
+        exit 1
+
+    fi
+
+done
 
 # ==========================================================
 # FUNÇÃO PARA GERAR NOVO TOKEN
@@ -19,17 +100,26 @@ REDIRECT_URI="http://localhost:$OAUTH_PORT/"
 generate_google_token() {
 
     echo ""
-    echo "🔐 É necessário autorizar o Google Drive."
-    echo ""
+    echo "=========================================="
+    echo "🔐 NOVA AUTORIZAÇÃO DO GOOGLE"
+    echo "=========================================="
 
     rm -f "$CODE_FILE"
 
+    # ------------------------------------------------------
+    # MONTA URL DE AUTORIZAÇÃO
+    # ------------------------------------------------------
+
     AUTH_URL="https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${REDIRECT_URI}&response_type=code&scope=https://www.googleapis.com/auth/drive&access_type=offline&prompt=consent"
 
-    echo "🌐 Abra no navegador:"
     echo ""
+    echo "🌐 Servidor OAuth:"
     echo "http://localhost:$OAUTH_PORT/"
     echo ""
+
+    # ------------------------------------------------------
+    # INICIA SERVIDOR LOCAL
+    # ------------------------------------------------------
 
     python3 - "$OAUTH_PORT" "$CODE_FILE" "$AUTH_URL" <<'PYTHON' &
 
@@ -41,6 +131,7 @@ import html
 PORT = int(sys.argv[1])
 CODE_FILE = sys.argv[2]
 AUTH_URL = sys.argv[3]
+
 
 class OAuthHandler(http.server.BaseHTTPRequestHandler):
 
@@ -72,6 +163,10 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             parsed.query
         )
 
+        # --------------------------------------------------
+        # AUTORIZAÇÃO CONCLUÍDA
+        # --------------------------------------------------
+
         if "code" in query:
 
             code = query["code"][0]
@@ -90,14 +185,23 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                     <title>LomaTunes OAuth</title>
                 </head>
 
-                <body>
+                <body style="font-family:Arial;padding:30px">
+
                     <h1>✅ Autorização concluída!</h1>
-                    <p>Você pode fechar esta janela.</p>
+
+                    <p>
+                        Você pode fechar esta janela.
+                    </p>
+
                 </body>
                 </html>
             """)
 
             return
+
+        # --------------------------------------------------
+        # ERRO
+        # --------------------------------------------------
 
         if "error" in query:
 
@@ -114,13 +218,26 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
 
             self.send_html(
                 f"""
-                <h1>❌ Erro OAuth</h1>
-                <p>{html.escape(error)}</p>
+                <html>
+                <body style="font-family:Arial;padding:30px">
+
+                    <h1>❌ Erro OAuth</h1>
+
+                    <p>
+                        {html.escape(error)}
+                    </p>
+
+                </body>
+                </html>
                 """,
                 400
             )
 
             return
+
+        # --------------------------------------------------
+        # PÁGINA INICIAL
+        # --------------------------------------------------
 
         self.send_html(
             f"""
@@ -136,23 +253,26 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 <h1>🔐 Login do Google</h1>
 
                 <p>
-                    Copie o link abaixo e abra no navegador:
+                    Clique no link abaixo para autorizar:
+                </p>
+
+                <p>
+                    <a
+                        href="{html.escape(AUTH_URL)}"
+                        target="_blank"
+                    >
+                        🔐 Autorizar Google Drive
+                    </a>
+                </p>
+
+                <p>
+                    Se o link não abrir, copie:
                 </p>
 
                 <textarea
                     style="width:95%;height:180px"
                     readonly
                 >{html.escape(AUTH_URL)}</textarea>
-
-                <br><br>
-
-                <button
-                    onclick="navigator.clipboard.writeText(
-                        document.querySelector('textarea').value
-                    )"
-                >
-                    📋 Copiar link
-                </button>
 
             </body>
 
@@ -182,16 +302,32 @@ PYTHON
 
     sleep 2
 
+    # ------------------------------------------------------
+    # MOSTRA LINK
+    # ------------------------------------------------------
+
     echo ""
-    echo "🌐 Acesse:"
+    echo "=========================================="
+    echo "🌐 AUTORIZAÇÃO"
+    echo "=========================================="
+
+    echo ""
+    echo "Abra no navegador:"
     echo ""
     echo "http://localhost:$OAUTH_PORT/"
     echo ""
-    echo "📋 Copie o link mostrado na página."
-    echo "🔑 Faça login e autorize o Google Drive."
+
+    echo "Ou use diretamente:"
     echo ""
+    echo "$AUTH_URL"
+    echo ""
+
     echo "⏳ Aguardando autorização..."
     echo ""
+
+    # ------------------------------------------------------
+    # AGUARDA CÓDIGO
+    # ------------------------------------------------------
 
     while true; do
 
@@ -209,7 +345,15 @@ PYTHON
 
     done
 
+    # ------------------------------------------------------
+    # FINALIZA SERVIDOR
+    # ------------------------------------------------------
+
     kill "$OAUTH_PID" 2>/dev/null || true
+
+    # ------------------------------------------------------
+    # VERIFICA ERRO
+    # ------------------------------------------------------
 
     if [[ "$CODE" == ERROR:* ]]; then
 
@@ -223,6 +367,10 @@ PYTHON
 
     echo ""
     echo "✅ Código OAuth recebido."
+
+    # ======================================================
+    # TROCA CODE POR REFRESH TOKEN
+    # ======================================================
 
     echo ""
     echo "🔐 Gerando Refresh Token..."
@@ -238,6 +386,10 @@ PYTHON
         --data-urlencode "grant_type=authorization_code"
     )
 
+    # ------------------------------------------------------
+    # VERIFICA RESPOSTA
+    # ------------------------------------------------------
+
     TOKEN_ERROR=$(echo "$TOKEN_RESPONSE" | jq -r \
         '.error_description // .error // empty'
     )
@@ -245,12 +397,17 @@ PYTHON
     if [ -n "$TOKEN_ERROR" ]; then
 
         echo ""
-        echo "❌ Erro ao gerar token:"
-        echo "$TOKEN_ERROR"
+        echo "❌ Erro ao gerar Refresh Token:"
+        echo ""
+        echo "$TOKEN_RESPONSE"
 
         exit 1
 
     fi
+
+    # ------------------------------------------------------
+    # EXTRAI REFRESH TOKEN
+    # ------------------------------------------------------
 
     GOOGLE_REFRESH_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
         '.refresh_token // empty'
@@ -259,14 +416,19 @@ PYTHON
     if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
 
         echo ""
-        echo "❌ O Google não retornou um Refresh Token."
+        echo "❌ Google não retornou um Refresh Token."
 
         echo ""
+        echo "Resposta:"
         echo "$TOKEN_RESPONSE"
 
         exit 1
 
     fi
+
+    # ------------------------------------------------------
+    # SALVA TOKEN
+    # ------------------------------------------------------
 
     cat > "$TOKEN_FILE" <<EOF
 {
@@ -277,20 +439,12 @@ EOF
     chmod 600 "$TOKEN_FILE"
 
     echo ""
-    echo "✅ Novo Refresh Token salvo em:"
-    echo "$TOKEN_FILE"
+    echo "✅ Novo Refresh Token gerado."
+    echo "📁 Salvo em: $TOKEN_FILE"
 }
 
-REQUIRED_VARS=(
-    "EMAIL_DESTINO"
-    "EMAIL_REMETENTE"
-    "GMAIL_APP_PASSWORD"
-    "GOOGLE_CLIENT_ID"
-    "GOOGLE_CLIENT_SECRET"
-)
-
 # ==========================================================
-# VERIFICA SE JÁ EXISTE TOKEN
+# VERIFICA TOKEN EXISTENTE
 # ==========================================================
 
 if [ -f "$TOKEN_FILE" ]; then
@@ -305,7 +459,6 @@ else
     GOOGLE_REFRESH_TOKEN=""
 
 fi
-
 
 # ==========================================================
 # SE NÃO EXISTIR TOKEN, GERA
@@ -324,7 +477,6 @@ if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
     )
 
 fi
-
 
 # ==========================================================
 # OBTÉM ACCESS TOKEN
@@ -347,9 +499,8 @@ GOOGLE_ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
     '.access_token // empty'
 )
 
-
 # ==========================================================
-# SE TOKEN FOI REVOGADO, GERA OUTRO
+# SE REFRESH TOKEN ESTIVER INVÁLIDO
 # ==========================================================
 
 if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
@@ -359,11 +510,11 @@ if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
     )
 
     echo ""
-    echo "⚠️ O Refresh Token atual não está válido."
+    echo "⚠️ Não foi possível usar o Refresh Token."
     echo "Erro: $TOKEN_ERROR"
 
     echo ""
-    echo "🔄 Gerando novo token..."
+    echo "🔄 Será necessário autorizar novamente."
 
     generate_google_token
 
@@ -371,6 +522,10 @@ if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
         '.refresh_token // empty' \
         "$TOKEN_FILE"
     )
+
+    # ------------------------------------------------------
+    # NOVO ACCESS TOKEN
+    # ------------------------------------------------------
 
     echo ""
     echo "🔐 Obtendo novo Access Token..."
@@ -390,7 +545,6 @@ if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
     )
 
 fi
-
 
 # ==========================================================
 # VERIFICA ACCESS TOKEN
@@ -412,6 +566,32 @@ fi
 echo ""
 echo "✅ Google autenticado com sucesso."
 
+# ==========================================================
+# VERIFICA APK
+# ==========================================================
+
+if [ -z "$APK_FILE" ]; then
+
+    echo ""
+    echo "❌ APK_FILE não foi definido."
+
+    echo ""
+    echo "Defina antes de executar este script:"
+    echo 'APK_FILE="builds/LomaTunes-v1.0.0.apk"'
+
+    exit 1
+
+fi
+
+if [ ! -f "$APK_FILE" ]; then
+
+    echo ""
+    echo "❌ APK não encontrado:"
+    echo "$APK_FILE"
+
+    exit 1
+
+fi
 
 # ==========================================================
 # ENVIA APK PARA GOOGLE DRIVE
@@ -424,13 +604,17 @@ UPLOAD_RESPONSE=$(curl -sS \
     -X POST \
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name" \
     -H "Authorization: Bearer $GOOGLE_ACCESS_TOKEN" \
-    -F "metadata={\"name\":\"LomaTunes-v$NEW_VERSION.apk\",\"mimeType\":\"application/vnd.android.package-archive\"};type=application/json;charset=UTF-8" \
+    -F "metadata={\"name\":\"LomaTunes-v${NEW_VERSION}.apk\",\"mimeType\":\"application/vnd.android.package-archive\"};type=application/json;charset=UTF-8" \
     -F "file=@$APK_FILE;type=application/vnd.android.package-archive"
 )
 
 echo ""
 echo "Resposta do Google Drive:"
 echo "$UPLOAD_RESPONSE"
+
+# ==========================================================
+# OBTÉM ID
+# ==========================================================
 
 FILE_ID=$(echo "$UPLOAD_RESPONSE" | jq -r \
     '.id // empty'
@@ -451,7 +635,7 @@ echo "✅ APK ENVIADO PARA O GOOGLE DRIVE!"
 echo "=========================================="
 
 echo ""
-echo "📦 Arquivo: LomaTunes-v$NEW_VERSION.apk"
+echo "📦 Arquivo: LomaTunes-v${NEW_VERSION}.apk"
 echo "🆔 ID: $FILE_ID"
 
 # ==========================================================
@@ -472,6 +656,10 @@ PERMISSION_RESPONSE=$(curl -sS \
     }'
 )
 
+echo ""
+echo "Resposta da permissão:"
+echo "$PERMISSION_RESPONSE"
+
 PERMISSION_ERROR=$(echo "$PERMISSION_RESPONSE" | jq -r \
     '.error.message // empty'
 )
@@ -486,15 +674,18 @@ if [ -n "$PERMISSION_ERROR" ]; then
 
 fi
 
+# ==========================================================
+# CRIA LINK
+# ==========================================================
+
 APK_LINK="https://drive.google.com/file/d/$FILE_ID/view"
 
 echo ""
-echo "🔗 Link:"
+echo "🔗 Link do APK:"
 echo "$APK_LINK"
 
-
 # ==========================================================
-# ENVIO DO LINK PELO GMAIL SMTP
+# ENVIA LINK POR GMAIL
 # ==========================================================
 
 echo ""
@@ -534,16 +725,20 @@ LomaTunes</p>
 EOF
 
 # ==========================================================
-# ENVIA E-MAIL PELO SMTP DO GMAIL
+# ENVIA E-MAIL
 # ==========================================================
 
-if EMAIL_RESPONSE=$(curl --silent --show-error --fail \
+if EMAIL_RESPONSE=$(curl \
+    --silent \
+    --show-error \
+    --fail \
     --url "smtp://smtp.gmail.com:587" \
     --ssl-reqd \
     --mail-from "$EMAIL_REMETENTE" \
     --mail-rcpt "$EMAIL_DESTINO" \
     --user "$EMAIL_REMETENTE:$GMAIL_APP_PASSWORD" \
-    --upload-file "$EMAIL_TEMP" 2>&1); then
+    --upload-file "$EMAIL_TEMP" 2>&1
+); then
 
     rm -f "$EMAIL_TEMP"
 
@@ -555,11 +750,11 @@ if EMAIL_RESPONSE=$(curl --silent --show-error --fail \
     echo "=========================================="
     echo "✅ PROCESSO CONCLUÍDO COM SUCESSO!"
     echo "=========================================="
+
     echo ""
-    echo "📦 Versão: $NEW_VERSION"
-    echo "📱 APK: $APK_FILE"
+    echo "📦 APK: $APK_FILE"
     echo "☁️ Google Drive: $APK_LINK"
-    echo "📧 Link enviado para: $EMAIL_DESTINO"
+    echo "📧 Enviado para: $EMAIL_DESTINO"
 
 else
 
@@ -567,7 +762,7 @@ else
 
     echo ""
     echo "❌ O APK foi enviado para o Google Drive,"
-    echo "mas houve erro ao enviar o e-mail."
+    echo "mas ocorreu um erro ao enviar o e-mail."
 
     echo ""
     echo "🔗 Link do APK:"
@@ -576,4 +771,3 @@ else
     exit 1
 
 fi
-I’m 
