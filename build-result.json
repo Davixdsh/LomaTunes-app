@@ -1,18 +1,18 @@
 [
   {
-    "id": "f716d336-6225-41f4-bfc4-2e52ca4dfef0",
+    "id": "233cebde-3696-45f3-b525-d5f11c81937e",
     "status": "FINISHED",
     "platform": "ANDROID",
     "artifacts": {
-      "buildUrl": "https://expo.dev/artifacts/eas/Ck8WmX6cVOb-51dfdBqOk987JoC-V8Qzi1z-ixNCMx0.apk",
-      "applicationArchiveUrl": "https://expo.dev/artifacts/eas/Ck8WmX6cVOb-51dfdBqOk987JoC-V8Qzi1z-ixNCMx0.apk"
+      "buildUrl": "https://expo.dev/artifacts/eas/Q19ejrJE55kI9kG2N7h5xR823cd0wBMUQoU1FaDbBig.apk",
+      "applicationArchiveUrl": "https://expo.dev/artifacts/eas/Q19ejrJE55kI9kG2N7h5xR823cd0wBMUQoU1FaDbBig.apk"
     },
     "initiatingActor": {
       "id": "933ff548-68c2-443a-b3d8-6daa2aa39fe9",
       "displayName": "davixdsh"
     },
     "logFiles": [
-      "https://storage.googleapis.com/eas-workflows-production/logs/0dc416c1-382b-4266-8571-6039bd154f28/f716d336-6225-41f4-bfc4-2e52ca4dfef0/2026-08-06T03%3A43%3A50Z-70b4d9a1-f6bd-4663-b377-ae88caf7f769.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=www-production%40exponentjs.iam.gserviceaccount.com%2F20260806%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20260806T034609Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=99bfcde064bcca0706a5b91c2f1bbfbd5fc96a94ced66e26f4025574d0054b2e69821562f0a14eee0a5761760d533d3b66a58f01e7db4a5fea1c623ddb3945100721f9e991a937ff2400c3ff781a4092743a9677ca76a6f0d06fcad5c5931761b9642618faeb53f70c6877a6b5a392281477a2e274dd463c7ac5c98f04d9e4ae8cd7020f13181af3d0ee6488d6e5ce08cf58fc484e5734d30190ec3ba6d711b0b862cee950d13755a5915a1ac6dce114156051b972c0ac818082922a90391d63e0dffba968d05cb5f6fd0cdc810beca550b0132939befdb10cd2bf06ad21c18c3e6fabaf11d9a5017a19d42651ddfbbc53ce22f52db8be157e731fa20d6bec96"
+      "https://storage.googleapis.com/eas-workflows-production/logs/0dc416c1-382b-4266-8571-6039bd154f28/233cebde-3696-45f3-b525-d5f11c81937e/2026-08-08T04%3A29%3A37Z-a759884d-e05c-49c9-8021-56465b0f8270.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=www-production%40exponentjs.iam.gserviceaccount.com%2F20260808%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20260808T043258Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=9b269b27589ed49cd650eccf324bf5257a70ef7103521b2a547c7ec26bb1a2e4c2cb2cbaf03522e5766b9633ded3bd93c8fac707b9389d0ad4250627d75d47ded73d56c29aa43c2f0c624077b182a5a99d165efd8f9112ce4a267fc701f92378235884b4fd0f9fc4ce30836fa0b703396659de245205f4e13f55c0b8deea9ec60828c215d9a8c2303c8c8bbea9002438883f373629d1d984db7bd78bf51f9d90a705fd29c6d54ac5e9453a8f1970cc13e759c5b44a20e97624f725a26dcbddb6bc53faa8296efd69d4d8e4948a2cf504cfe03c93c07cfaea36718f39e58358b1445d389279d6d9c751c41151bc2a688593abe60f05d92247262eb3727d667be2"
     ],
     "project": {
       "id": "0dc416c1-382b-4266-8571-6039bd154f28",
@@ -26,20 +26,20 @@
     "distribution": "INTERNAL",
     "buildProfile": "preview",
     "sdkVersion": "51.0.0",
-    "appVersion": "1.0.13",
+    "appVersion": "1.0.14",
     "appBuildVersion": "14",
-    "gitCommitHash": "5a544d16522634fe6d074045920881630557668a",
+    "gitCommitHash": "280e68034fd8f858b155a006d9f331fe08b6d5ef",
     "gitCommitMessage": "oi",
     "priority": "NORMAL_PLUS",
-    "createdAt": "2026-08-06T03:43:47.006Z",
-    "updatedAt": "2026-08-06T03:51:45.933Z",
-    "completedAt": "2026-08-06T03:51:45.641Z",
-    "expirationDate": "2026-08-20T03:43:47.031Z",
+    "createdAt": "2026-08-08T04:29:35.831Z",
+    "updatedAt": "2026-08-08T04:37:29.953Z",
+    "completedAt": "2026-08-08T04:37:29.793Z",
+    "expirationDate": "2026-08-22T04:29:35.863Z",
     "isForIosSimulator": false,
     "metrics": {
-      "buildWaitTime": 3730,
-      "buildQueueTime": 4598,
-      "buildDuration": 470307
+      "buildWaitTime": 1276,
+      "buildQueueTime": 4481,
+      "buildDuration": 468205
     }
   }
 ]
