@@ -114,7 +114,7 @@ generate_google_token() {
 
     echo ""
     echo "🌐 Servidor OAuth:"
-    echo "http://localhost:$OAUTH_PORT/"
+    echo "$https://cuddly-space-spork-g4w9vg6vg6j4hw955-8$OAUTH_PORT.app.github.dev/"
     echo ""
 
     # ------------------------------------------------------
