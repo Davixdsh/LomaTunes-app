@@ -13,8 +13,9 @@
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
 
-// URL base do servidor backend (fallback)
+// URL base do servidor backend (busca/health).
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
+const YTDLP_SERVER_URL = process.env.EXPO_PUBLIC_YTDLP_API_URL || 'https://servidor-ytdpl-do-lomatunes.onrender.com';
 
 // Cache simples em memória (TTL: 10 minutos)
 const cache = new Map();
@@ -254,18 +255,20 @@ export async function getVideoInfo(url) {
     }
   }
 
-  // Fallback para servidor remoto
+  // Fallback de informações usa o mesmo endpoint POST funcional do yt-dlp,
+  // nunca o proxy /api/stream que responde 500.
   try {
-    const response = await fetch(
-      `${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=info`
-    );
-
-    if (!response.ok) {
-      throw new Error(`Erro: ${response.status}`);
-    }
-
-    const data = await response.json();
-    return { success: true, info: data, source: 'remote-server' };
+    const response = await fetch(`${YTDLP_SERVER_URL}/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ url, type: 'audio', quality: 'high' }),
+    });
+    const text = await response.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { data = null; }
+    if (!response.ok) throw new Error(`Erro: ${response.status}${data?.error ? `: ${data.error}` : ''}`);
+    if (!data?.url) throw new Error('Servidor não retornou URL de stream');
+    return { success: true, info: data, source: 'remote-ytdlp-server' };
   } catch (error) {
     return { success: false, error: error.message };
   }

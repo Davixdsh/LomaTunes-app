@@ -1,48 +1,15 @@
 /**
- * PlayerControls Component - LomaTunes Mobile
- * 
- * Componente de controles de reprodução de música.
- * 
- * Funcionalidades:
- * - Play/Pause
- * - Próxima música
- * - Música anterior
- * - Indicador de carregamento
- * 
- * Props:
- * - isPlaying: boolean - Se está reproduzindo
- * - onPlayPause: () => void - Função play/pause
- * - onNext: () => void - Próxima música
- * - onPrevious: () => void - Música anterior
- * - isLoading: boolean - Se está carregando
- * - disabled: boolean - Se os controles estão desabilitados
+ * Controles de reprodução com três alvos independentes para D-pad.
  */
 
 import React from 'react';
-import {
-  View,
-  Text,
-  TouchableOpacity,
-  StyleSheet,
-  ActivityIndicator,
-} from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
+import Focusable from './Focusable';
 
-// Ícones usando Unicode emoji (funciona em todas as plataformas)
-const PlayIcon = () => (
-  <Text style={styles.iconText}>▶</Text>
-);
-
-const PauseIcon = () => (
-  <Text style={styles.iconText}>⏸</Text>
-);
-
-const NextIcon = () => (
-  <Text style={styles.iconText}>⏭</Text>
-);
-
-const PreviousIcon = () => (
-  <Text style={styles.iconText}>⏮</Text>
-);
+const PlayIcon = () => <Text style={styles.iconText}>▶</Text>;
+const PauseIcon = () => <Text style={styles.iconText}>⏸</Text>;
+const NextIcon = () => <Text style={styles.iconText}>⏭</Text>;
+const PreviousIcon = () => <Text style={styles.iconText}>⏮</Text>;
 
 export default function PlayerControls({
   isPlaying = false,
@@ -51,53 +18,47 @@ export default function PlayerControls({
   onPrevious,
   isLoading = false,
   disabled = false,
+  group = 'player',
 }) {
-  const handlePress = (action) => {
-    if (!disabled && !isLoading) {
-      action?.();
-    }
+  const canPress = !disabled && !isLoading;
+  const press = action => {
+    if (canPress) action?.();
   };
 
   return (
     <View style={styles.container}>
-      {/* Botão Anterior */}
-      <TouchableOpacity
-        style={[styles.button, disabled && styles.buttonDisabled]}
-        onPress={() => handlePress(onPrevious)}
-        disabled={disabled || isLoading}
-        activeOpacity={0.7}
-      >
-        <PreviousIcon />
-      </TouchableOpacity>
+      <Focusable id="player-previous" group={group} order={0} onPress={() => press(onPrevious)}>
+        <TouchableOpacity
+          style={[styles.button, disabled && styles.buttonDisabled]}
+          onPress={() => press(onPrevious)}
+          disabled={!canPress}
+          activeOpacity={0.7}
+        >
+          <PreviousIcon />
+        </TouchableOpacity>
+      </Focusable>
 
-      {/* Botão Play/Pause Principal */}
-      <TouchableOpacity
-        style={[
-          styles.playButton,
-          disabled && styles.playButtonDisabled,
-        ]}
-        onPress={() => handlePress(onPlayPause)}
-        disabled={disabled || isLoading}
-        activeOpacity={0.7}
-      >
-        {isLoading ? (
-          <ActivityIndicator size="large" color="#fff" />
-        ) : isPlaying ? (
-          <PauseIcon />
-        ) : (
-          <PlayIcon />
-        )}
-      </TouchableOpacity>
+      <Focusable id="player-play-pause" group={group} order={1} onPress={() => press(onPlayPause)}>
+        <TouchableOpacity
+          style={[styles.playButton, disabled && styles.playButtonDisabled]}
+          onPress={() => press(onPlayPause)}
+          disabled={!canPress}
+          activeOpacity={0.7}
+        >
+          {isLoading ? <ActivityIndicator size="large" color="#fff" /> : isPlaying ? <PauseIcon /> : <PlayIcon />}
+        </TouchableOpacity>
+      </Focusable>
 
-      {/* Botão Próximo */}
-      <TouchableOpacity
-        style={[styles.button, disabled && styles.buttonDisabled]}
-        onPress={() => handlePress(onNext)}
-        disabled={disabled || isLoading}
-        activeOpacity={0.7}
-      >
-        <NextIcon />
-      </TouchableOpacity>
+      <Focusable id="player-next" group={group} order={2} onPress={() => press(onNext)}>
+        <TouchableOpacity
+          style={[styles.button, disabled && styles.buttonDisabled]}
+          onPress={() => press(onNext)}
+          disabled={!canPress}
+          activeOpacity={0.7}
+        >
+          <NextIcon />
+        </TouchableOpacity>
+      </Focusable>
     </View>
   );
 }
@@ -111,27 +72,20 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   button: {
-    width: 48,
-    height: 48,
+    width: 56,
+    height: 56,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  buttonDisabled: {
-    opacity: 0.4,
-  },
+  buttonDisabled: { opacity: 0.4 },
   playButton: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+    width: 76,
+    height: 76,
+    borderRadius: 38,
     backgroundColor: '#1DB954',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  playButtonDisabled: {
-    backgroundColor: '#1a7a3a',
-  },
-  iconText: {
-    fontSize: 28,
-    color: '#fff',
-  },
+  playButtonDisabled: { backgroundColor: '#1a7a3a' },
+  iconText: { fontSize: 28, color: '#fff' },
 });

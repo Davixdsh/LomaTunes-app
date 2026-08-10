@@ -1,31 +1,10 @@
 /**
- * Focusable.js - Componente wrapper para elementos focáveis
- *
- * Envolva qualquer elemento interativo com <Focusable> para torná-lo
- * navegável via controle remoto Bluetooth.
- *
- * Funcionalidades:
- * - Indicador visual de foco (borda brilhante)
- * - Animação de entrada/saída de foco
- * - Suporte a onPress via OK/Enter do controle remoto
- * - Medição automática de layout para navegação D-pad
- * - Registro/desregistro automático no FocusManager
- * - Atualização dinâmica de callbacks (resolve stale closure)
- *
- * Props:
- * - id: string (required) - Identificador único do elemento
- * - onPress: function - Callback ao pressionar OK/Enter
- * - onFocus: function - Callback ao receber foco
- * - onBlur: function - Callback ao perder foco
- * - group: string - Grupo de foco
- * - order: number - Ordem de tabulação (menor = primeiro)
- * - focusable: boolean - Se o elemento pode receber foco (padrão: true)
- * - focusStyle: object - Estilo customizado quando focado
- * - children: ReactNode - Conteúdo do elemento
+ * Focusable - wrapper comum para qualquer ação controlada por D-pad.
+ * O foco visual é uma camada independente: não muda o layout do filho.
  */
 
 import React, { useRef, useEffect, useCallback, useState } from 'react';
-import { View, Animated, StyleSheet } from 'react-native';
+import { View, StyleSheet } from 'react-native';
 import FocusManager, { FOCUS_EVENTS } from '../native/FocusManager';
 
 export default function Focusable({
@@ -39,121 +18,72 @@ export default function Focusable({
   focusStyle,
   children,
 }) {
-  // Referência para medir o layout
   const viewRef = useRef(null);
-  const animatedScale = useRef(new Animated.Value(1)).current;
   const [isFocused, setIsFocused] = useState(false);
-  // Ref para manter onPress atualizado (resolve stale closure)
   const onPressRef = useRef(onPress);
   const onFocusRef = useRef(onFocusCallback);
   const onBlurRef = useRef(onBlurCallback);
 
-  // Manter refs atualizadas a cada render
-  useEffect(() => {
-    onPressRef.current = onPress;
-  }, [onPress]);
+  useEffect(() => { onPressRef.current = onPress; }, [onPress]);
+  useEffect(() => { onFocusRef.current = onFocusCallback; }, [onFocusCallback]);
+  useEffect(() => { onBlurRef.current = onBlurCallback; }, [onBlurCallback]);
 
-  useEffect(() => {
-    onFocusRef.current = onFocusCallback;
-  }, [onFocusCallback]);
-
-  useEffect(() => {
-    onBlurRef.current = onBlurCallback;
-  }, [onBlurCallback]);
-
-  /**
-   * Mede o layout do elemento e atualiza o FocusManager.
-   */
   const measureLayout = useCallback(() => {
-    if (viewRef.current) {
-      viewRef.current.measure((x, y, width, height, pageX, pageY) => {
-        FocusManager.updateLayout(id, {
-          x, y, width, height, pageX, pageY,
-        });
-      });
-    }
+    viewRef.current?.measure?.((x, y, width, height, pageX, pageY) => {
+      FocusManager.updateLayout(id, { x, y, width, height, pageX, pageY });
+    });
   }, [id]);
 
-  /**
-   * Handler de onLayout - mais confiável que setTimeout
-   */
-  const handleLayout = useCallback(() => {
-    measureLayout();
-  }, [measureLayout]);
-
-  /**
-   * Registra o elemento no FocusManager ao montar.
-   */
   useEffect(() => {
-    if (!focusable) return;
+    if (!focusable || !id) return undefined;
 
     FocusManager.register(id, {
       group,
       order,
       viewRef: viewRef.current,
-      onPress: () => {
-        if (onPressRef.current) onPressRef.current();
-      },
+      onPress: () => onPressRef.current?.(),
       onFocus: () => {
         setIsFocused(true);
-        if (onFocusRef.current) onFocusRef.current();
+        onFocusRef.current?.();
       },
       onBlur: () => {
         setIsFocused(false);
-        if (onBlurRef.current) onBlurRef.current();
+        onBlurRef.current?.();
       },
     });
 
-    // Medir layout via onLayout já deve ter acontecido, mas medir novamente
-    // como fallback
-    const timer = setTimeout(measureLayout, 150);
-
-    // Re-medir quando o foco muda
-    const unsubscribe = FocusManager.on(FOCUS_EVENTS.FOCUS_CHANGE, () => {
-      setTimeout(measureLayout, 50);
-    });
-
+    const timer = setTimeout(measureLayout, 0);
+    const unsubscribe = FocusManager.on(FOCUS_EVENTS.FOCUS_CHANGE, measureLayout);
     return () => {
       clearTimeout(timer);
       unsubscribe();
       FocusManager.unregister(id);
     };
-  }, [id, focusable, group, order]);
+  }, [id, focusable, group, order, measureLayout]);
 
-  if (!focusable) {
-    return <View ref={viewRef}>{children}</View>;
-  }
+  if (!focusable) return <View ref={viewRef}>{children}</View>;
 
   return (
-    <Animated.View
+    <View
       ref={viewRef}
-      style={[
-        styles.container,
-        {
-          transform: [{ scale: animatedScale }],
-        },
-      ]}
-      onLayout={handleLayout}
+      collapsable={false}
+      onLayout={measureLayout}
+      focusable
+      importantForAccessibility="yes"
+      hasTVPreferredFocus={false}
       accessibilityRole="button"
       accessibilityState={{ focused: isFocused }}
+      style={styles.container}
     >
       {children}
-      {/* Indicador de foco: borda brilhante */}
-      <Animated.View
-        style={[
-          styles.focusIndicator,
-          focusStyle,
-          {
-            opacity: animatedScale.interpolate({
-              inputRange: [1, 1.03],
-              outputRange: [0, 1],
-              extrapolate: 'clamp',
-            }),
-          },
-        ]}
-        pointerEvents="none"
-      />
-    </Animated.View>
+      {isFocused && (
+        <View
+          pointerEvents="none"
+          style={[styles.focusIndicator, focusStyle]}
+          accessible={false}
+        />
+      )}
+    </View>
   );
 }
 
@@ -163,19 +93,17 @@ const styles = StyleSheet.create({
   },
   focusIndicator: {
     position: 'absolute',
-    top: -4,
-    left: -4,
-    right: -4,
-    bottom: -4,
-    borderRadius: 12,
+    top: -7,
+    left: -7,
+    right: -7,
+    bottom: -7,
+    borderRadius: 999,
     borderWidth: 3,
-    borderColor: '#1DB954',
-    // Brilho/glow effect - mais visível
-    shadowColor: '#1DB954',
+    borderColor: '#FFFFFF',
+    shadowColor: '#FFFFFF',
     shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.8,
-    shadowRadius: 12,
-    elevation: 12,
-    pointerEvents: 'none',
+    shadowOpacity: 0.75,
+    shadowRadius: 8,
+    elevation: 8,
   },
 });

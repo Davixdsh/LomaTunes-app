@@ -20,8 +20,9 @@ const eventEmitter = StreamModule ? new NativeEventEmitter(StreamModule) : null;
 // Verificar se o módulo nativo está disponível
 const isNativeAvailable = Platform.OS === 'android' && StreamModule;
 
-// URL base do servidor backend (fallback)
-const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
+// URL base do serviço dedicado de yt-dlp (POST /stream). O gateway antigo
+// (/api/stream) responde 500 e não é mais usado por nenhum fluxo do app.
+const YTDLP_SERVER_URL = process.env.EXPO_PUBLIC_YTDLP_API_URL || 'https://servidor-ytdpl-do-lomatunes.onrender.com';
 
 // Cache de URLs de stream (TTL: 5 minutos)
 const streamCache = new Map();
@@ -98,17 +99,18 @@ export async function getAudioStream(url, options = {}) {
     }
   }
 
-  // Fallback para servidor remoto
+  // Fallback para o endpoint POST funcional do serviço yt-dlp.
   try {
-    const response = await fetch(
-      `${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=audio&quality=${quality}`
-    );
+    const response = await fetch(`${YTDLP_SERVER_URL}/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ url, type: 'audio', quality }),
+    });
 
-    if (!response.ok) {
-      throw new Error(`Erro ao obter stream: ${response.status}`);
-    }
-
-    const data = await response.json();
+    const responseText = await response.text();
+    let data;
+    try { data = JSON.parse(responseText); } catch (_) { data = null; }
+    if (!response.ok) throw new Error(`Erro ao obter stream: ${response.status}${data?.error ? `: ${data.error}` : ''}`);
 
     if (!data.url) {
       throw new Error('Servidor não retornou URL de stream');
@@ -199,17 +201,18 @@ export async function getVideoStream(url, options = {}) {
     }
   }
 
-  // Fallback para servidor remoto
+  // Fallback para o endpoint POST funcional do serviço yt-dlp.
   try {
-    const response = await fetch(
-      `${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=video&quality=${quality}`
-    );
+    const response = await fetch(`${YTDLP_SERVER_URL}/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ url, type: 'video', quality }),
+    });
 
-    if (!response.ok) {
-      throw new Error(`Erro ao obter stream: ${response.status}`);
-    }
-
-    const data = await response.json();
+    const responseText = await response.text();
+    let data;
+    try { data = JSON.parse(responseText); } catch (_) { data = null; }
+    if (!response.ok) throw new Error(`Erro ao obter stream: ${response.status}${data?.error ? `: ${data.error}` : ''}`);
 
     if (!data.url) {
       throw new Error('Servidor não retornou URL de stream');
@@ -276,25 +279,28 @@ export async function getStreamInfo(url) {
     }
   }
 
-  // Fallback para servidor remoto
+  // O gateway /api/stream retorna 500. Obter uma URL válida pelo endpoint
+  // POST /stream; informações detalhadas ficam limitadas ao que o endpoint
+  // realmente fornece, em vez de mascarar o erro.
   try {
-    const response = await fetch(
-      `${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=info`
-    );
-
-    if (!response.ok) {
-      throw new Error(`Erro: ${response.status}`);
-    }
-
-    const data = await response.json();
+    const response = await fetch(`${YTDLP_SERVER_URL}/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ url, type: 'audio', quality: 'high' }),
+    });
+    const text = await response.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { data = null; }
+    if (!response.ok) throw new Error(`Erro: ${response.status}${data?.error ? `: ${data.error}` : ''}`);
+    if (!data?.url) throw new Error('Servidor não retornou URL de stream');
     return {
       success: true,
       title: data.title || '',
       duration: data.duration || 0,
       thumbnail: data.thumbnail || '',
-      audioFormats: data.audio_formats || [],
-      videoFormats: data.video_formats || [],
-      source: 'remote-server',
+      audioFormats: [{ url: data.url, ext: data.ext || 'mp3', format: data.format || '' }],
+      videoFormats: [],
+      source: 'remote-ytdlp-server',
     };
   } catch (error) {
     return { success: false, error: error.message };

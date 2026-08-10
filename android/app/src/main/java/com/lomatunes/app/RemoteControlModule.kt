@@ -55,8 +55,9 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
         const val EVENT_KEY_PRESSED = "remoteKeyPressed"
         const val EVENT_KEY_RELEASED = "remoteKeyReleased"
 
-        // Debounce: minimum interval between identical key events (ms)
-        private const val DEBOUNCE_MS = 100L
+        // Only suppress Android's repeated DOWN for the same physical key.
+        // A real long press is forwarded with repeatCount so JS can repeat it.
+        private const val DUPLICATE_DOWN_MS = 45L
 
         @Volatile
         var instance: RemoteControlModule? = null
@@ -65,6 +66,7 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
 
     private var lastKeyEventTime = 0L
     private var lastKeyCode = 0
+    private var lastAction = KeyEvent.ACTION_UP
 
     override fun getName(): String = MODULE_NAME
 
@@ -96,16 +98,21 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
         // Normalizar a chave
         val normalizedKey = normalizeKeyCode(keyCode) ?: return false
 
-        // Debounce: ignorar eventos repetidos muito rápidos
+        // A second DOWN inside this small window is the duplicate produced by
+        // the Activity/remote path, not a user hold. Keep consuming it without
+        // emitting another JS event. Android's real repeatCount remains usable.
         if (action == KeyEvent.ACTION_DOWN &&
             keyCode == lastKeyCode &&
-            currentTime - lastKeyEventTime < DEBOUNCE_MS
+            lastAction == KeyEvent.ACTION_DOWN &&
+            event.repeatCount == 0 &&
+            currentTime - lastKeyEventTime < DUPLICATE_DOWN_MS
         ) {
-            return true // Consome o evento sem processar
+            return true
         }
 
         lastKeyCode = keyCode
         lastKeyEventTime = currentTime
+        lastAction = action
 
         // Criar mapa de dados do evento
         val params = Arguments.createMap().apply {
@@ -116,6 +123,8 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
                 if (action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"
             )
             putDouble("timestamp", currentTime.toDouble())
+            putInt("repeatCount", event.repeatCount)
+            putBoolean("isLongPress", event.isLongPress)
         }
 
         // Enviar evento para JavaScript
@@ -163,8 +172,9 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
             KEYCODE_GUIDE -> "GUIDE"
             KEYCODE_INFO -> "INFO"
             
-            // Teclas numéricas
-            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> "KEY_${keyCode - KeyEvent.KEYCODE_0}"
+            // Teclas numéricas: NÃO interceptar. Retornar null faz o evento
+            // propagar para o TextInput, permitindo digitar números na busca
+            // e no login com teclado físico/remoto (antes eram engolidos).
             
             // Outros códigos comuns de controles remotos
             171 -> "MENU" // KEYCODE_TV_NETWORK on some remotes

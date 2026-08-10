@@ -71,6 +71,7 @@ export default function TopTabBar({ state, descriptors, navigation }) {
             <Focusable
               key={route.key}
               id={`tab-${route.name}`}
+              group="default"
               order={tabOrder}
               onPress={onPress}
             >
@@ -118,8 +119,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-around',
     alignItems: 'center',
-    height: 64,
-    paddingHorizontal: 8,
+    minHeight: 72,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
   },
   tab: {
     flexDirection: 'column',
@@ -128,7 +130,8 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 10,
-    minWidth: 70,
+    minWidth: 78,
+    minHeight: 58,
     position: 'relative',
   },
   tabIcon: {

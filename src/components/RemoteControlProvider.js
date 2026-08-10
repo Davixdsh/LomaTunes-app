@@ -14,7 +14,6 @@
  */
 
 import React, { useEffect, useRef, useCallback } from 'react';
-import { BackHandler } from 'react-native';
 import RemoteControlManager from '../native/RemoteControlManager';
 import FocusManager from '../native/FocusManager';
 
@@ -46,27 +45,31 @@ export default function RemoteControlProvider({
   }, []);
 
   // Handlers de teclas de navegação
-  const handleUp = useCallback(() => {
-    FocusManager.moveFocus('UP');
+  const isActionable = (event, allowRepeat = false) =>
+    event?.action === 'DOWN' || (allowRepeat && event?.action === 'REPEAT');
+
+  const handleUp = useCallback((event) => {
+    if (isActionable(event, true)) FocusManager.moveFocus('UP');
   }, []);
 
-  const handleDown = useCallback(() => {
-    FocusManager.moveFocus('DOWN');
+  const handleDown = useCallback((event) => {
+    if (isActionable(event, true)) FocusManager.moveFocus('DOWN');
   }, []);
 
-  const handleLeft = useCallback(() => {
-    FocusManager.moveFocus('LEFT');
+  const handleLeft = useCallback((event) => {
+    if (isActionable(event, true)) FocusManager.moveFocus('LEFT');
   }, []);
 
-  const handleRight = useCallback(() => {
-    FocusManager.moveFocus('RIGHT');
+  const handleRight = useCallback((event) => {
+    if (isActionable(event, true)) FocusManager.moveFocus('RIGHT');
   }, []);
 
-  const handleOk = useCallback(() => {
-    FocusManager.selectFocused();
+  const handleOk = useCallback((event) => {
+    if (isActionable(event)) FocusManager.selectFocused();
   }, []);
 
-  const handleBack = useCallback(() => {
+  const handleBack = useCallback((event) => {
+    if (!isActionable(event)) return;
     // 1. Tentar voltar no FocusManager primeiro (navegação entre elementos)
     const wentBack = FocusManager.goBack();
     if (wentBack) return;
@@ -89,21 +92,24 @@ export default function RemoteControlProvider({
   }, []);
 
   // Handlers de teclas de mídia (lê do global.__playerControls)
-  const handlePlayPause = useCallback(() => {
+  const handlePlayPause = useCallback((event) => {
+    if (!isActionable(event)) return;
     const controls = getPlayerControls();
     if (controls.togglePlayPause) {
       controls.togglePlayPause();
     }
   }, [getPlayerControls]);
 
-  const handleNext = useCallback(() => {
+  const handleNext = useCallback((event) => {
+    if (!isActionable(event)) return;
     const controls = getPlayerControls();
     if (controls.next) {
       controls.next();
     }
   }, [getPlayerControls]);
 
-  const handlePrevious = useCallback(() => {
+  const handlePrevious = useCallback((event) => {
+    if (!isActionable(event)) return;
     const controls = getPlayerControls();
     if (controls.previous) {
       controls.previous();
@@ -111,7 +117,8 @@ export default function RemoteControlProvider({
   }, [getPlayerControls]);
 
   // Handler de tecla STOP (para o player e volta ao início)
-  const handleStop = useCallback(async () => {
+  const handleStop = useCallback(async (event) => {
+    if (!isActionable(event)) return;
     const controls = getPlayerControls();
     if (controls.togglePlayPause) {
       await controls.togglePlayPause();
@@ -126,7 +133,9 @@ export default function RemoteControlProvider({
     FocusManager.setEnabled(true);
 
     // Re-inicializar RemoteControlManager para garantir listeners limpos
-    RemoteControlManager.reinit();
+    // Initialize once; reinitializing here used to create a second native
+    // subscription during navigation transitions.
+    RemoteControlManager.init();
 
     // Registrar listeners de teclas
     const unsubscribers = [
@@ -144,7 +153,8 @@ export default function RemoteControlProvider({
 
     return () => {
       unsubscribers.forEach(unsub => unsub());
-      // Não limpar FocusManager aqui para manter estado entre renderizações
+      // Keep the singleton native subscription alive. Only screen callbacks
+      // are removed, so navigation cannot duplicate key dispatch.
     };
   }, [
     handleUp, handleDown, handleLeft, handleRight,

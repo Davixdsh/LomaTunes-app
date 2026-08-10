@@ -215,14 +215,9 @@ export function onAuthChange(callback) {
     // Firebase é opcional para o modo visitante. Quando não há configuração,
     // sinalizar o usuário anônimo e continuar o boot sem lançar no JS.
     console.warn('[Auth] Firebase indisponível; usando modo visitante.');
-    getUserId().then((anonymousId) => {
-      callback({
-        uid: anonymousId,
-        email: null,
-        displayName: 'Usuário Anônimo',
-        isAnonymous: true,
-      });
-    });
+    // No Firebase configuration means authentication cannot be completed.
+    // Keep the app on AuthScreen and expose the exact configuration error there.
+    callback(null);
     return () => {};
   }
   return onAuthStateChanged(auth, async (user) => {
@@ -230,14 +225,9 @@ export function onAuthChange(callback) {
       const userData = await getCurrentUser();
       callback(userData);
     } else {
-      const anonymousId = await getUserId();
-      callback({
-        uid: anonymousId,
-        email: null,
-        displayName: 'Usuário Anônimo',
-        photoURL: null,
-        isAnonymous: true,
-      });
+      // A signed-out user must remain signed out so the app can show AuthScreen.
+      // Guest mode is an explicit action, not an implicit auth state.
+      callback(null);
     }
   });
 }

@@ -29,13 +29,10 @@ import { Audio } from 'expo-av';
 
 import PlayerControls from '../components/PlayerControls';
 import Focusable from '../components/Focusable';
-import RemoteControlManager from '../native/RemoteControlManager';
 import { getUserId } from '../services/userService';
 import { reportPlay } from '../services/musicService';
 import { getStreamUrl, setupAudioMode } from '../services/mediaService';
-import { searchTracks } from '../services/searchService';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import { searchTracks } from '../services/searchService';  const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 export default function PlayerScreen({ route, navigation }) {
   // Dados recebidos via navegação
@@ -242,6 +239,12 @@ export default function PlayerScreen({ route, navigation }) {
     }
   }, [next]);
 
+  useEffect(() => () => {
+    const activeSound = soundRef.current;
+    if (activeSound) activeSound.unloadAsync().catch(() => {});
+    if (global.__playerControls) delete global.__playerControls;
+  }, []);
+
   // Funções utilitárias para uso futuro (seek interativo, volume, etc.)
   // const play = async () => { if (sound) await sound.playAsync(); };
   // const pause = async () => { if (sound) await sound.pauseAsync(); };
@@ -309,15 +312,14 @@ export default function PlayerScreen({ route, navigation }) {
         </View>
 
         {/* Controles */}
-        <Focusable id="player-controls" group="player" order={1}>
-          <PlayerControls
-            isPlaying={isPlaying}
-            onPlayPause={togglePlayPause}
-            onNext={next}
-            onPrevious={previous}
-            isLoading={isLoading}
-          />
-        </Focusable>
+        <PlayerControls
+          isPlaying={isPlaying}
+          onPlayPause={togglePlayPause}
+          onNext={next}
+          onPrevious={previous}
+          isLoading={isLoading}
+          group="player"
+        />
 
         {/* Barra de progresso */}
         <View style={styles.progressContainer}>
@@ -441,9 +443,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
   },
   content: {
-    padding: 20,
+    paddingHorizontal: 24,
+    paddingTop: 20,
     paddingBottom: 30,
     alignItems: 'center',
+    width: '100%',
   },
   loadingContainer: {
     flex: 1,
@@ -457,8 +461,8 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   artworkContainer: {
-    width: SCREEN_WIDTH - 80,
-    height: SCREEN_WIDTH - 80,
+    width: Math.min(SCREEN_WIDTH * 0.62, 420),
+    aspectRatio: 1,
     borderRadius: 16,
     overflow: 'hidden',
     marginBottom: 30,
@@ -527,6 +531,7 @@ const styles = StyleSheet.create({
   },
   bottomControls: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 30,

@@ -235,7 +235,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
   },
   contentContainer: {
-    padding: 20,
+    paddingHorizontal: 24,
+    paddingTop: 20,
     paddingBottom: 30,
   },
   loadingContainer: {
@@ -283,12 +284,12 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
   },
   mixCard: {
-    width: 150,
-    marginRight: 15,
+    width: 160,
+    marginRight: 16,
   },
   mixImage: {
-    width: 150,
-    height: 150,
+    width: 160,
+    height: 160,
     borderRadius: 8,
     backgroundColor: '#282828',
     justifyContent: 'center',

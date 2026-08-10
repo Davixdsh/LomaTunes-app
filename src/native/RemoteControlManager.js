@@ -23,7 +23,14 @@
  * - MENU, GUIDE, INFO: Extras do controle
  */
 
-import { NativeModules, NativeEventEmitter, Platform, Keyboard } from 'react-native';
+import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
+
+const ACTION_DOWN = 'DOWN';
+const ACTION_UP = 'UP';
+const REPEAT_ACTION = 'REPEAT';
+const NAVIGATION_KEYS = new Set(['UP', 'DOWN', 'LEFT', 'RIGHT']);
+const MEDIA_KEYS = new Set(['PLAY_PAUSE', 'PLAY', 'PAUSE', 'NEXT', 'PREVIOUS', 'STOP']);
+const INITIAL_REPEAT_DELAY_MS = 350;
 
 const { RemoteControlModule } = NativeModules;
 
@@ -43,8 +50,11 @@ class RemoteControlManagerClass {
     this._isEnabled = true;
     this._debug = false;
     this._nativeSubscription = null;
-    this._hardwareKeyboardSubscription = null;
+    this._nativeSubscriptionUp = null;
     this._isInitialized = false;
+    this._pressedKeys = new Set();
+    this._repeatTimers = new Map();
+    this._lastDispatchedDown = new Map();
   }
 
   // ==================== INICIALIZAÇÃO ====================
@@ -67,7 +77,7 @@ class RemoteControlManagerClass {
           if (this._debug) {
             console.log('[RemoteControl] Native key:', event.key, 'code:', event.keyCode);
           }
-          this._handleKey(event.key, event.keyCode, 'DOWN');
+          this._handleKey(event.key, event.keyCode, ACTION_DOWN, event);
         }
       );
 
@@ -77,7 +87,7 @@ class RemoteControlManagerClass {
           if (this._debug) {
             console.log('[RemoteControl] Native key up:', event.key);
           }
-          this._handleKey(event.key, event.keyCode, 'UP');
+          this._handleKey(event.key, event.keyCode, ACTION_UP, event);
         }
       );
 
@@ -129,30 +139,62 @@ class RemoteControlManagerClass {
   /**
    * Processa um evento de tecla normalizado e emite para listeners.
    */
-  _handleKey(key, keyCode, action = 'DOWN') {
+  _handleKey(key, keyCode, action = ACTION_DOWN, nativeEvent = {}) {
     if (!this._isEnabled) return;
-
-    // Normalizar a chave para garantir consistência
     const normalizedKey = this._normalizeKey(key);
-    if (!normalizedKey) return; // Chave não reconhecida
+    if (!normalizedKey) return;
 
-    // Ignorar eventos repetidos indesejados (reforço do debounce nativo)
+    const repeatCount = Number(nativeEvent.repeatCount || 0);
+    const isRepeat = Boolean(nativeEvent.isLongPress) || repeatCount > 0;
+
+    if (action === ACTION_UP) {
+      this._pressedKeys.delete(normalizedKey);
+      this._clearRepeat(normalizedKey);
+      this._emit(normalizedKey, { key: normalizedKey, keyCode, action });
+      this._emit('raw', { key: normalizedKey, keyCode, action });
+      return;
+    }
+
+    // Android may deliver the same physical DOWN through more than one path.
+    // One initial DOWN is dispatched; explicit repeats are delivered only after
+    // the native repeat signal/timer, never as an immediate second movement.
+    if (this._pressedKeys.has(normalizedKey) || isRepeat) {
+      if (NAVIGATION_KEYS.has(normalizedKey) && isRepeat) {
+        this._dispatch(normalizedKey, keyCode, REPEAT_ACTION);
+      }
+      return;
+    }
+
+    this._pressedKeys.add(normalizedKey);
+    this._dispatch(normalizedKey, keyCode, ACTION_DOWN);
+
+    if (NAVIGATION_KEYS.has(normalizedKey) || MEDIA_KEYS.has(normalizedKey)) {
+      this._scheduleRepeat(normalizedKey, keyCode);
+    }
+  }
+
+  _dispatch(normalizedKey, keyCode, action) {
     const now = Date.now();
-    if (action === 'DOWN' && this._lastKey === normalizedKey && 
-        now - this._lastKeyTime < 50) {
-      return; // Ignorar eventos muito rápidos da mesma tecla
-    }
-    
-    if (action === 'DOWN') {
-      this._lastKey = normalizedKey;
-      this._lastKeyTime = now;
-    }
+    const previous = this._lastDispatchedDown.get(normalizedKey) || 0;
+    if (action === ACTION_DOWN && now - previous < 45) return;
+    if (action === ACTION_DOWN) this._lastDispatchedDown.set(normalizedKey, now);
+    const event = { key: normalizedKey, keyCode, action };
+    this._emit(normalizedKey, event);
+    this._emit('raw', event);
+  }
 
-    // Emitir evento específico da tecla (UP, DOWN, OK, etc.)
-    this._emit(normalizedKey, { key: normalizedKey, keyCode, action });
+  _scheduleRepeat(key, keyCode) {
+    this._clearRepeat(key);
+    this._repeatTimers.set(key, setTimeout(() => {
+      if (this._pressedKeys.has(key)) this._dispatch(key, keyCode, REPEAT_ACTION);
+      this._repeatTimers.delete(key);
+    }, INITIAL_REPEAT_DELAY_MS));
+  }
 
-    // Emitir evento genérico com todos os dados
-    this._emit('raw', { key: normalizedKey, keyCode, action });
+  _clearRepeat(key) {
+    const timer = this._repeatTimers.get(key);
+    if (timer) clearTimeout(timer);
+    this._repeatTimers.delete(key);
   }
 
   /**
@@ -298,10 +340,12 @@ class RemoteControlManagerClass {
    */
   destroy() {
     this._cleanupSubscriptions();
+    this._repeatTimers.forEach(timer => clearTimeout(timer));
+    this._repeatTimers.clear();
+    this._pressedKeys.clear();
+    this._lastDispatchedDown.clear();
     this._listeners = {};
     this._isInitialized = false;
-    this._lastKey = null;
-    this._lastKeyTime = 0;
   }
 
   /**

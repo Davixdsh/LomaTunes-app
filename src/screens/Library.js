@@ -40,6 +40,7 @@ export default function LibraryScreen({ navigation }) {
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
   const [userId, setUserId] = useState(null);
+  const createInputRef = React.useRef(null);
 
   // Carregar dados
   const loadData = useCallback(async () => {
@@ -118,7 +119,9 @@ export default function LibraryScreen({ navigation }) {
         {/* Input de criação */}
         {showCreateInput && (
           <View style={styles.createInputContainer}>
+            <Focusable id="library-playlist-input" group="library" order={1} onPress={() => createInputRef.current?.focus()}>
             <TextInput
+              ref={createInputRef}
               style={styles.createInput}
               placeholder="Nome da playlist"
               placeholderTextColor="#727272"
@@ -126,6 +129,7 @@ export default function LibraryScreen({ navigation }) {
               onChangeText={setNewPlaylistName}
               onSubmitEditing={handleCreatePlaylist}
             />
+            </Focusable>
             <Focusable id="library-create-btn" group="library" order={1} onPress={handleCreatePlaylist}>
               <TouchableOpacity
                 style={styles.createButton}
@@ -211,7 +215,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
   },
   content: {
-    padding: 20,
+    paddingHorizontal: 24,
+    paddingTop: 20,
     paddingBottom: 30,
   },
   loadingContainer: {
@@ -241,6 +246,7 @@ const styles = StyleSheet.create({
   },
   createInputContainer: {
     flexDirection: 'row',
+    alignItems: 'stretch',
     marginBottom: 15,
     gap: 10,
   },

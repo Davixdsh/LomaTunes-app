@@ -15,8 +15,10 @@
 import { Audio } from 'expo-av';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 
-// URL base do servidor backend (fallback)
-const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
+// The API gateway has the search route under /api but its stream proxy is
+// currently broken (stream.body.pipe is not a function). The dedicated yt-dlp
+// service exposes POST /stream and is the reliable fallback for this client.
+const YTDLP_SERVER_URL = process.env.EXPO_PUBLIC_YTDLP_API_URL || 'https://servidor-ytdpl-do-lomatunes.onrender.com';
 
 // Estado global do player
 let currentSound = null;
@@ -79,18 +81,15 @@ export async function getStreamUrl(mediaUrl, type = 'audio') {
   // Tentar stream local primeiro
   if (useLocalYtDlp) {
     try {
-      const formats = type === 'audio'
-        ? await YtDlpBridge.getAudioFormats(mediaUrl)
-        : await YtDlpBridge.getVideoFormats(mediaUrl);
+      const localResult = type === 'audio'
+        ? await YtDlpBridge.getAudioStream(mediaUrl, 'high')
+        : await YtDlpBridge.getVideoStream(mediaUrl, '720p');
 
-      if (formats.success && formats.formats && formats.formats.length > 0) {
-        // Usar o melhor formato disponível
-        const bestFormat = formats.formats[0];
-        // Stream URL obtida (local)
+      if (localResult.success && localResult.url) {
         return {
           success: true,
-          url: bestFormat.url || mediaUrl,
-          format: bestFormat,
+          url: localResult.url,
+          format: localResult.format,
           source: 'local-ytdlp',
         };
       }
@@ -99,35 +98,41 @@ export async function getStreamUrl(mediaUrl, type = 'audio') {
     }
   }
 
-  // Fallback para servidor remoto
+  // Fallback remoto: POST /stream retorna JSON com a URL direta. Não usamos
+  // mais o proxy /api/stream, que responde 500 por tentar pipe em um Web Stream.
   try {
-    const streamResponse = await fetch(
-      `${SERVER_URL}/api/stream?url=${encodeURIComponent(mediaUrl)}&type=${type}`
-    );
+    const streamResponse = await fetch(`${YTDLP_SERVER_URL}/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ url: mediaUrl, type }),
+    });
+
+    const responseText = await streamResponse.text();
+    let data;
+    try {
+      data = JSON.parse(responseText);
+    } catch (_) {
+      data = null;
+    }
 
     if (!streamResponse.ok) {
-      throw new Error(`Erro ao obter stream: ${streamResponse.status}`);
+      throw new Error(`Servidor de stream retornou HTTP ${streamResponse.status}${data?.error ? `: ${data.error}` : ''}`);
+    }
+    if (!data?.url || typeof data.url !== 'string') {
+      throw new Error('Servidor de stream não retornou uma URL válida');
     }
 
-    const data = await streamResponse.json();
-
-    if (!data.url) {
-      throw new Error('Servidor não retornou URL de stream');
-    }
-
-    // Stream URL obtida (remota)
     return {
       success: true,
       url: data.url,
       urls: data.urls || [data.url],
-      source: 'remote-server',
+      source: 'remote-ytdlp-server',
+      format: data.format,
+      ext: data.ext,
     };
   } catch (error) {
     console.error('[MediaService] Erro ao obter stream:', error.message);
-    return {
-      success: false,
-      error: error.message,
-    };
+    return { success: false, error: error.message };
   }
 }
 

@@ -12,7 +12,7 @@
  * - Suporte a navegação por foco (controle remoto Bluetooth)
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -47,6 +47,8 @@ export default function ProfileScreen({ navigation }) {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [error, setError] = useState('');
+  const loginEmailRef = useRef(null);
+  const loginPasswordRef = useRef(null);
 
   // Carregar dados do usuário
   const loadUserData = useCallback(async () => {
@@ -187,7 +189,9 @@ export default function ProfileScreen({ navigation }) {
                 <Text style={styles.errorText}>{error}</Text>
               </View>
             ) : null}
+            <Focusable id="profile-modal-email" group="profile" order={-1} onPress={() => loginEmailRef.current?.focus()}>
             <TextInput
+              ref={loginEmailRef}
               style={styles.modalInput}
               placeholder="Email"
               placeholderTextColor="#727272"
@@ -196,7 +200,10 @@ export default function ProfileScreen({ navigation }) {
               keyboardType="email-address"
               autoCapitalize="none"
             />
+            </Focusable>
+            <Focusable id="profile-modal-password" group="profile" order={0} onPress={() => loginPasswordRef.current?.focus()}>
             <TextInput
+              ref={loginPasswordRef}
               style={styles.modalInput}
               placeholder="Senha"
               placeholderTextColor="#727272"
@@ -204,6 +211,7 @@ export default function ProfileScreen({ navigation }) {
               onChangeText={setLoginPassword}
               secureTextEntry
             />
+            </Focusable>
             <View style={styles.modalButtons}>
               <Focusable id="profile-modal-cancel" group="profile" order={0} onPress={() => {
                 setShowLoginModal(false);
@@ -251,9 +259,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
   },
   content: {
-    padding: 20,
+    paddingHorizontal: 24,
+    paddingTop: 20,
     paddingBottom: 30,
     alignItems: 'center',
+    width: '100%',
   },
   loadingContainer: {
     flex: 1,
@@ -297,6 +307,7 @@ const styles = StyleSheet.create({
   },
   statsContainer: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-around',
     width: '100%',
     backgroundColor: '#282828',

@@ -38,6 +38,7 @@ import ProfileScreen from './src/screens/Profile';
 // Remote Control
 import RemoteControlProvider from './src/components/RemoteControlProvider';
 import TopTabBar from './src/components/TopTabBar';
+import FocusManager from './src/native/FocusManager';
 
 // Navigators
 const Tab = createBottomTabNavigator();
@@ -73,13 +74,19 @@ function MainTabs() {
 }
 
 // Stack Navigator principal com integração do RemoteControlProvider
-function AppNavigator({ isLoggedIn }) {
+function AppNavigator({ isLoggedIn, onGuest }) {
   const navigationRef = useNavigationContainerRef();
   const [currentRoute, setCurrentRoute] = useState(null);
 
   // Detectar tela atual para o RemoteControlProvider
   React.useEffect(() => {
     if (!isLoggedIn) return;
+
+    // Capturar a rota atual de forma síncrona: o evento 'state' da transição
+    // de Auth -> Main já foi emitido antes de este listener ser anexado, então
+    // sem isto o FocusManager não mudaria de grupo após o login/visitante.
+    const initialRoute = navigationRef.getCurrentRoute?.();
+    if (initialRoute?.name) setCurrentRoute(initialRoute.name);
 
     const unsubscribe = navigationRef.addListener('state', () => {
       const route = navigationRef.getCurrentRoute();
@@ -89,21 +96,33 @@ function AppNavigator({ isLoggedIn }) {
     return unsubscribe;
   }, [navigationRef, isLoggedIn]);
 
+  useEffect(() => {
+    const groupByRoute = {
+      Home: 'home', Search: 'search', Library: 'library', Profile: 'profile',
+      Player: 'player', Main: 'home', Auth: 'auth',
+    };
+    if (currentRoute && groupByRoute[currentRoute]) {
+      FocusManager.setGroup(groupByRoute[currentRoute]);
+    }
+  }, [currentRoute]);
+
   return (
     <NavigationContainer ref={navigationRef} theme={darkTheme}>
       <StatusBar barStyle="light-content" backgroundColor="#121212" />
 
-      {/* RemoteControlProvider: conecta teclas físicas com navegação e player */}
-      {isLoggedIn && (
-        <RemoteControlProvider
-          navigation={navigationRef}
-          isPlayerScreen={currentRoute === 'Player'}
-        />
-      )}
+      {/* RemoteControlProvider: conecta teclas físicas com navegação e player.
+          Fica montado também na tela de Auth para que os campos e botões de
+          login/registro sejam navegáveis pelo D-pad (grupo de foco 'auth'). */}
+      <RemoteControlProvider
+        navigation={navigationRef}
+        isPlayerScreen={currentRoute === 'Player'}
+      />
 
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         {!isLoggedIn ? (
-          <Stack.Screen name="Auth" component={AuthScreen} />
+          <Stack.Screen name="Auth">
+            {props => <AuthScreen {...props} onGuest={onGuest} />}
+          </Stack.Screen>
         ) : (
           <>
             <Stack.Screen name="Main" component={MainTabs} />
@@ -125,14 +144,17 @@ function AppNavigator({ isLoggedIn }) {
 export default function App() {
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState(null);
+  const [guestMode, setGuestMode] = useState(false);
 
   useEffect(() => {
     // Inicializar Firebase
     initializeFirebase();
 
-    // Escutar mudanças de autenticação
+    // Escutar mudanças de autenticação. A ausência de um Firebase configurado
+    // não cria um usuário falso; o visitante é uma escolha explícita.
     const unsubscribe = onAuthChange((userData) => {
       setUser(userData);
+      setGuestMode(false);
       setLoading(false);
     });
 
@@ -151,7 +173,10 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <AppNavigator isLoggedIn={!!user} />
+      <AppNavigator
+      isLoggedIn={!!user || guestMode}
+      onGuest={() => setGuestMode(true)}
+    />
     </SafeAreaProvider>
   );
 }

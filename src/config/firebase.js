@@ -10,7 +10,8 @@
 
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
-import { getAuth } from 'firebase/auth';
+import { getAuth, getReactNativePersistence, initializeAuth } from 'firebase/auth';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Configuração do Firebase - substitua com suas credenciais
 // IMPORTANTE: As variáveis EXPO_PUBLIC_* devem estar definidas no .env
@@ -73,7 +74,17 @@ export function initializeFirebase() {
     // Reutilizar o app padrão evita múltiplas instâncias em reloads do bundle.
     firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
     db = getFirestore(firebaseApp);
-    auth = getAuth(firebaseApp);
+
+    // getAuth() uses an in-memory persistence in React Native. Explicitly
+    // configure AsyncStorage so a successful login survives app restarts.
+    try {
+      auth = initializeAuth(firebaseApp, {
+        persistence: getReactNativePersistence(AsyncStorage),
+      });
+    } catch (authError) {
+      // Fast refresh can leave the default Auth instance registered already.
+      auth = getAuth(firebaseApp);
+    }
   } catch (error) {
     // Não manter estado parcialmente inicializado: os consumidores poderão
     // entrar no modo visitante em vez de derrubar a aplicação.
