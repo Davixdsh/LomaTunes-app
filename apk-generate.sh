@@ -2,7 +2,7 @@
 
 # ==========================================================
 # LomaTunes - Build automático e envio do APK
-# Expo/EAS + Google Drive + Gmail SMTP
+# Gradle local + Google Drive + Gmail SMTP
 # ==========================================================
 
 set -e
@@ -81,7 +81,7 @@ fi
 # VERIFICA DEPENDÊNCIAS
 # ==========================================================
 
-for COMMAND in eas jq curl npx; do
+for COMMAND in java jq curl npx; do
     if ! command -v "$COMMAND" >/dev/null 2>&1; then
         echo ""
         echo "❌ $COMMAND não encontrado."
@@ -185,72 +185,222 @@ echo "✅ Configuração válida."
 mkdir -p "$APK_DIR"
 
 # ==========================================================
-# INICIA BUILD
+# INICIA BUILD (LOCAL - GRADLE)
 # ==========================================================
 
 echo ""
-echo "🏗️ Iniciando compilação do APK..."
+echo "🏗️ Iniciando compilação local do APK (Gradle)..."
 echo ""
 echo "Versão: $NEW_VERSION"
 echo "Version Code: $NEW_VERSION_CODE"
 echo ""
 
-BUILD_OUTPUT=$(eas build \
-    --platform android \
-    --profile preview \
-    --non-interactive \
-    --wait \
-    --json)
-
-echo "$BUILD_OUTPUT" > build-result.json
-
 # ==========================================================
-# OBTÉM ID DA BUILD
+# FUNÇÕES AUXILIARES - PRÉ-REQUISITOS DO BUILD LOCAL
 # ==========================================================
 
-BUILD_ID=$(echo "$BUILD_OUTPUT" | jq -r '.[0].id // .id // empty')
+# Encontra um JDK 17-21 (compatível com Gradle 8.8 / AGP 8.2.1)
+find_compatible_java() {
+    local v
 
-if [ -z "$BUILD_ID" ]; then
+    # 1) JAVA_HOME já definido e compatível
+    if [ -n "$JAVA_HOME" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+        v=$("$JAVA_HOME/bin/java" -version 2>&1 | head -1 | sed -E 's/.*version "([0-9]+).*/\1/')
+        if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -ge 17 ] && [ "$v" -le 21 ]; then
+            echo "✅ JDK $v encontrado em JAVA_HOME ($JAVA_HOME)."
+            return 0
+        fi
+    fi
+
+    # 2) java disponível no PATH
+    if command -v java >/dev/null 2>&1; then
+        v=$(java -version 2>&1 | head -1 | sed -E 's/.*version "([0-9]+).*/\1/')
+        if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -ge 17 ] && [ "$v" -le 21 ]; then
+            JAVA_HOME=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")
+            echo "✅ JDK $v encontrado no PATH ($JAVA_HOME)."
+            return 0
+        fi
+        echo "⚠️  java atual é a versão $v; procurando JDK 17-21 em outros locais..."
+    fi
+
+    # 3) Diretórios comuns (sdkman, /usr/lib/jvm, etc.)
+    for base in /usr/local/sdkman/candidates/java /usr/lib/jvm /home/codespace/java /opt/java; do
+        for d in "$base"/*; do
+            [ -x "$d/bin/java" ] || continue
+            v=$("$d/bin/java" -version 2>&1 | head -1 | sed -E 's/.*version "([0-9]+).*/\1/')
+            if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -ge 17 ] && [ "$v" -le 21 ]; then
+                JAVA_HOME="$d"
+                echo "✅ JDK $v encontrado em $JAVA_HOME."
+                return 0
+            fi
+        done
+    done
+
     echo ""
-    echo "❌ Não foi possível obter o ID da build."
+    echo "❌ JDK 17-21 não encontrado."
+    echo "   Instale um JDK 17 ou 21 e defina JAVA_HOME, ou rode: sdk install java 21.0.10-ms"
+    return 1
+}
+
+# Garante Python 3.10 no PATH (exigido pelo Chaquopy para o build)
+ensure_python_310() {
+    local found="" dest=".build/python310" arch url
+
+    # Python 3.10 já disponível no PATH?
+    if command -v python3.10 >/dev/null 2>&1; then
+        found=$(python3.10 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || found=""
+    elif command -v python3 >/dev/null 2>&1; then
+        found=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || found=""
+    fi
+
+    if [ "$found" = "3.10" ]; then
+        echo "✅ Python 3.10 encontrado no PATH."
+        return 0
+    fi
+
+    # Seleciona o runtime portátil (python-build-standalone) conforme a arquitetura
+    arch=$(uname -m)
+    case "$arch" in
+        x86_64)
+            url='https://github.com/astral-sh/python-build-standalone/releases/download/20241016/cpython-3.10.15%2B20241016-x86_64-unknown-linux-gnu-install_only.tar.gz'
+            ;;
+        aarch64|arm64)
+            url='https://github.com/astral-sh/python-build-standalone/releases/download/20241016/cpython-3.10.15%2B20241016-aarch64-unknown-linux-gnu-install_only.tar.gz'
+            ;;
+        *)
+            echo ""
+            echo "❌ Arquitetura não suportada para o Python 3.10 portátil: $arch"
+            echo "   Instale o Python 3.10 no PATH ou ajuste o script."
+            return 1
+            ;;
+    esac
+
+    # Baixa runtime portátil (sem instalar no SO)
+    echo "⚠️  Python 3.10 não encontrado (atual: ${found:-nenhum})."
+    echo "    Baixando runtime portátil para $dest ..."
+
+    if [ ! -x "$dest/bin/python3.10" ]; then
+        mkdir -p .build
+        curl -fL -o .build/py310.tar.gz "$url" || {
+            echo ""
+            echo "❌ Falha ao baixar o Python 3.10 portátil."
+            return 1
+        }
+        mkdir -p "$dest"
+        tar -xzf .build/py310.tar.gz -C "$dest" --strip-components=1
+        rm -f .build/py310.tar.gz
+    fi
+
+    if [ ! -x "$dest/bin/python3.10" ]; then
+        echo ""
+        echo "❌ Python 3.10 portátil não configurado corretamente."
+        return 1
+    fi
+
+    export PATH="$PWD/$dest/bin:$PATH"
+    echo "✅ Python 3.10 portátil pronto ($PWD/$dest)."
+    python3.10 --version || {
+        echo "❌ Falha ao executar o Python 3.10 portátil."
+        return 1
+    }
+}
+
+# Garante Android SDK (ANDROID_HOME ou android/local.properties)
+ensure_android_sdk() {
+    local d
+
+    if [ -z "$ANDROID_HOME" ]; then
+        for d in "$HOME/android-sdk" "$HOME/Android/Sdk" /usr/local/lib/android/sdk /opt/android-sdk /usr/local/android-sdk; do
+            if [ -d "$d" ]; then
+                ANDROID_HOME="$d"
+                break
+            fi
+        done
+    fi
+
+    if [ -n "$ANDROID_HOME" ]; then
+        export ANDROID_HOME
+        export ANDROID_SDK_ROOT="$ANDROID_HOME"
+        if [ ! -f "android/local.properties" ]; then
+            if [ ! -d "$ANDROID_HOME/platforms" ]; then
+                echo ""
+                echo "❌ ANDROID_HOME ($ANDROID_HOME) não parece ser um SDK Android válido (sem a pasta platforms/)."
+                return 1
+            fi
+            echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+            echo "✅ local.properties criado apontando para $ANDROID_HOME"
+        fi
+        echo "✅ Android SDK: $ANDROID_HOME"
+        return 0
+    fi
+
+    if [ -f "android/local.properties" ]; then
+        echo "✅ Android SDK configurado via android/local.properties"
+        return 0
+    fi
+
+    echo ""
+    echo "❌ Android SDK não encontrado."
+    echo "   Configure ANDROID_HOME ou crie android/local.properties com:"
+    echo "   sdk.dir=/caminho/para/o/android-sdk"
+    return 1
+}
+
+# ==========================================================
+# PRÉ-REQUISITOS
+# ==========================================================
+
+if ! find_compatible_java; then
+    exit 1
+fi
+export JAVA_HOME
+export PATH="$JAVA_HOME/bin:$PATH"
+
+if ! ensure_python_310; then
     exit 1
 fi
 
-echo ""
-echo "✅ Build concluída!"
-echo "Build ID: $BUILD_ID"
-
-# ==========================================================
-# OBTÉM URL DO APK
-# ==========================================================
-
-APK_URL=$(echo "$BUILD_OUTPUT" | jq -r '.[0].artifacts.buildUrl // .artifacts.buildUrl // empty')
-
-if [ -z "$APK_URL" ]; then
-    echo ""
-    echo "❌ Não foi possível obter a URL do APK."
+if ! ensure_android_sdk; then
     exit 1
 fi
 
 # ==========================================================
-# BAIXA APK
+# EXECUTA BUILD GRADLE LOCAL
 # ==========================================================
 
 echo ""
-echo "📥 Baixando APK..."
+echo "🚧 Parando daemons antigos do Gradle (para garantir o ambiente correto)..."
+(cd android && ./gradlew --stop >/dev/null 2>&1 || true)
+
+echo ""
+echo "🚧 Rodando: ./gradlew :app:assembleRelease"
+(cd android && ./gradlew :app:assembleRelease) || {
+    echo ""
+    echo "❌ O build local falhou."
+    exit 1
+}
+
+echo ""
+echo "✅ Build concluída com sucesso!"
+
+# ==========================================================
+# COPIA APK GERADO
+# ==========================================================
+
+LOCAL_APK="android/app/build/outputs/apk/release/app-release.apk"
+
+if [ ! -f "$LOCAL_APK" ]; then
+    echo ""
+    echo "❌ APK não encontrado em: $LOCAL_APK"
+    exit 1
+fi
 
 APK_FILE="$APK_DIR/LomaTunes-v$NEW_VERSION.apk"
 
-curl -fL "$APK_URL" -o "$APK_FILE"
-
-if [ ! -f "$APK_FILE" ]; then
-    echo ""
-    echo "❌ Falha ao baixar o APK."
-    exit 1
-fi
+cp "$LOCAL_APK" "$APK_FILE"
 
 echo ""
-echo "✅ APK baixado:"
+echo "✅ APK gerado:"
 echo "$APK_FILE"
 
 

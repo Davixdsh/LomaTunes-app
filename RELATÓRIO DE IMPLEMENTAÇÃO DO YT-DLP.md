@@ -15,7 +15,7 @@
 - **Java:** o ambiente desta sessão possui OpenJDK `25.0.2`. Esse JDK não é compatível com a cadeia atual Gradle/Groovy: a avaliação falhou com `Unsupported class file major version 69`. O build deve ser executado com JDK 17 (ou outro JDK suportado pelo AGP 8.2.1).
 - **Android SDK:** `compileSdk 34`, `targetSdk 34`, Build Tools `34.0.0`, NDK `26.1.10909125`. O SDK instalado não pôde ser confirmado neste ambiente porque `ANDROID_HOME`/`ANDROID_SDK_ROOT` não estão definidos.
 - **minSdk:** era 23 e foi elevado para 24, requisito do Chaquopy 17.0.
-- **Arquitetura:** antes, React Native declarava `armeabi-v7a,arm64-v8a,x86,x86_64`. Para Python 3.12, Chaquopy suporta apenas ABIs 64-bit; a configuração local agora usa `arm64-v8a` e `x86_64`. ARM64 é a arquitetura principal de dispositivos Android e Android TV atuais.
+- **Arquitetura:** antes, React Native declarava `armeabi-v7a,arm64-v8a,x86,x86_64`. A configuração final usa somente `arm64-v8a` e `x86_64` (64-bit), alvo dos dispositivos atuais e Android TV; ARM64 é a arquitetura principal.
 - **Player:** `expo-av` `~14.0.0`, usando `Audio.Sound.createAsync` com URL de mídia.
 
 ## 2. Como o sistema funcionava
@@ -41,7 +41,7 @@ A documentação oficial do Chaquopy 17.0 foi consultada:
 - Chaquopy 17.0 suporta AGP entre 7.3 e 9.2.
 - Requer `minSdk` 24.
 - Disponibiliza Python 3.10–3.14.
-- Python 3.12 suporta `arm64-v8a` e `x86_64`.
+- A versão final adotada foi **Python 3.10** (Python do build EAS SDK 51 / Ubuntu 22.04, oficialmente suportado pelo Chaquopy 17.0.0), que também suporta `arm64-v8a` e `x86_64`.
 - Gradle 8.8 é compatível com o AGP 8.2.1 do projeto.
 - O código Python pode ser apontado para um diretório externo com `chaquopy.sourceSets`.
 - Referências: [Chaquopy Android](https://chaquo.com/chaquopy/doc/current/android.html), [versões](https://chaquo.com/chaquopy/doc/current/versions.html), [Java API](https://chaquo.com/chaquopy/doc/current/java.html).
@@ -82,7 +82,7 @@ expo-av / ExoPlayer
 
 - `android/build.gradle` — declarou Chaquopy 17.0.0 e alterou o default de minSdk para 24.
 - `android/settings.gradle` — garantiu os repositórios de plugin necessários.
-- `android/app/build.gradle` — aplicou Chaquopy, configurou Python 3.12, instalou apenas yt-dlp, apontou para `../../python` e restringiu ABIs para `arm64-v8a`/`x86_64`.
+- `android/app/build.gradle` — aplicou Chaquopy, configurou Python 3.10, instalou apenas yt-dlp, apontou para `../../python` e restringiu ABIs para `arm64-v8a`/`x86_64`.
 - `android/app/src/main/java/com/lomatunes/app/YtDlpModule.kt` — ponte RN/Chaquopy assíncrona, operações locais e cancelamento.
 - `android/app/src/main/java/com/lomatunes/app/LomaTunesPackage.kt` — registrou `YtDlpModule` mantendo o módulo de controle remoto.
 - `src/native/YtDlpBridge.js` — substituiu referências a módulos que não existiam pela API do módulo real e normalizou erros/resultado de pesquisa.
@@ -121,7 +121,7 @@ A UI existente já exibe o texto retornado em `Player.js` e `Search.js`; a funç
 - Auditoria estática dos arquivos Expo, React Native, Gradle, Kotlin, Python, serviços, ponte e player.
 - Verificação das versões declaradas e do catálogo do React Native.
 - Consulta da documentação oficial do Chaquopy 17.0.
-- Verificação da disponibilidade do Python local: Python 3.12.1 presente.
+- Verificação da disponibilidade do Python local: Python 3.12.1 presente no ambiente de desenvolvimento; no build EAS (Ubuntu 22.04) o `python3` é 3.10.12, versão adotada na configuração final.
 - Verificação de que `yt-dlp` não está instalado no host; isso é esperado, pois será instalado pelo Chaquopy durante o build.
 - Tentativa de avaliação Gradle: falhou antes da configuração por Java 25 (`Unsupported class file major version 69`).
 
