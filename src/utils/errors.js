@@ -71,6 +71,34 @@ export function translateFirebaseError(firebaseError) {
  * @param {object} errors - Objeto com erros de validação
  * @returns {string} Primeiro erro encontrado formatado
  */
+export function translateYtDlpError(error) {
+  if (!error) return 'Não foi possível obter a mídia.';
+  const code = typeof error === 'object' ? error.code : '';
+  const message = typeof error === 'object' ? error.error : String(error);
+
+  switch (code) {
+    case 'INVALID_URL':
+    case 'INVALID_QUERY':
+      return 'A URL ou busca informada é inválida.';
+    case 'VIDEO_UNAVAILABLE':
+      return 'Este vídeo está indisponível, privado ou foi removido.';
+    case 'FORMAT_NOT_FOUND':
+      return 'Nenhum formato compatível foi encontrado para este dispositivo.';
+    case 'NETWORK_ERROR':
+      return 'Não foi possível conectar à fonte do vídeo.';
+    case 'TIMEOUT':
+      return 'A fonte demorou demais para responder. Tente novamente.';
+    case 'AUTH_REQUIRED':
+      return 'Este conteúdo exige autenticação. O app não usa contas ou cookies pessoais.';
+    case 'PROVIDER_BLOCKED':
+      return 'A fonte solicitou verificação. Este conteúdo não pode ser processado sem autenticação.';
+    case 'NATIVE_MODULE_UNAVAILABLE':
+      return 'O processamento local não está disponível nesta versão do app.';
+    default:
+      return message || 'Não foi possível obter a mídia.';
+  }
+}
+
 export function formatValidationErrors(errors) {
   if (!errors || typeof errors !== 'object') return '';
   
@@ -80,5 +108,6 @@ export function formatValidationErrors(errors) {
 
 export default {
   translateFirebaseError,
+  translateYtDlpError,
   formatValidationErrors,
 };

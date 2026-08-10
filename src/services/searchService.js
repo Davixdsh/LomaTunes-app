@@ -182,9 +182,14 @@ export async function searchTracks(query, options = {}) {
     result = await searchLocal(trimmedQuery, maxResults);
     
     if (!result) {
-      // Fallback para busca remota
-      console.log('⚠️ Busca local falhou, tentando remota...');
-      result = await searchRemote(trimmedQuery, maxResults);
+      // Em uma build Android com Chaquopy, não depender de um backend externo.
+      return {
+        tracks: [],
+        count: 0,
+        query: trimmedQuery,
+        error: 'Busca local indisponível. Verifique a conexão e tente novamente.',
+        source: 'local-ytdlp',
+      };
     }
   } else if (forceLocal) {
     // Forçar busca local

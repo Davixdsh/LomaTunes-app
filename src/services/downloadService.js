@@ -13,14 +13,12 @@
  * - Gerenciamento de arquivos locais
  */
 
-import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
+import * as YtDlpBridge from '../native/YtDlpBridge';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const { DownloadModule } = NativeModules;
-
-// Verificar se o módulo nativo está disponível (DownloadModule pode não existir)
-const isNativeAvailable = Platform.OS === 'android' && DownloadModule != null;
-const eventEmitter = isNativeAvailable ? new NativeEventEmitter(DownloadModule) : null;
+// O bridge atual mantém a API de download por compatibilidade e informa quando
+// o recurso não está disponível. O objetivo desta integração é streaming local.
+const isNativeAvailable = YtDlpBridge.isAvailable();
 
 // Storage key para downloads
 const DOWNLOADS_STORAGE_KEY = '@lomatunes_downloads';
@@ -48,7 +46,8 @@ export async function downloadAudio(url, options = {}) {
   if (!isNativeAvailable) {
     return {
       success: false,
-      error: 'Download local não disponível. Use Expo Prebuild.',
+      code: 'DOWNLOAD_UNAVAILABLE',
+      error: 'Download local ainda não está habilitado; streaming local está disponível.',
     };
   }
 
@@ -58,7 +57,7 @@ export async function downloadAudio(url, options = {}) {
 
   try {
     // Iniciando download de áudio
-    const result = await DownloadModule.downloadAudio(url, formatId);
+    const result = await YtDlpBridge.downloadAudio(url, formatId);
     
     if (result && result.downloadId) {
       console.log('✅ Download iniciado:', result.downloadId);
@@ -105,7 +104,8 @@ export async function downloadVideo(url, options = {}) {
   if (!isNativeAvailable) {
     return {
       success: false,
-      error: 'Download local não disponível. Use Expo Prebuild.',
+      code: 'DOWNLOAD_UNAVAILABLE',
+      error: 'Download local ainda não está habilitado; streaming local está disponível.',
     };
   }
 
@@ -115,7 +115,7 @@ export async function downloadVideo(url, options = {}) {
 
   try {
     // Iniciando download de vídeo
-    const result = await DownloadModule.downloadVideo(url, formatId);
+    const result = await YtDlpBridge.downloadVideo(url, formatId);
     
     if (result && result.downloadId) {
       console.log('✅ Download iniciado:', result.downloadId);
@@ -159,7 +159,7 @@ export async function cancelDownload(downloadId) {
   }
 
   try {
-    const result = await DownloadModule.cancelDownload(downloadId);
+    const result = await YtDlpBridge.cancelDownload(downloadId);
     // Download cancelado
     
     // Atualizar informações do download
@@ -184,7 +184,7 @@ export async function getDownloadProgress(downloadId) {
   }
 
   try {
-    return await DownloadModule.getProgress(downloadId);
+    return await YtDlpBridge.getProgress(downloadId);
   } catch (error) {
     return { success: false, error: error.message };
   }
@@ -201,7 +201,7 @@ export async function getActiveDownloads() {
   }
 
   try {
-    return await DownloadModule.getActiveDownloads();
+    return await YtDlpBridge.getActiveDownloads();
   } catch (error) {
     return { success: false, error: error.message, downloads: [] };
   }
@@ -218,7 +218,7 @@ export async function getDownloadPath() {
   }
 
   try {
-    return await DownloadModule.getDownloadPath();
+    return await YtDlpBridge.getDownloadPath();
   } catch (error) {
     console.error('[DownloadService] Erro ao obter caminho:', error.message);
     return null;
@@ -305,11 +305,10 @@ export async function clearDownloadHistory() {
  * @returns {function} Função para cancelar a escuta
  */
 export function onDownloadEvent(eventType, callback) {
-  if (!isNativeAvailable || !eventEmitter) {
+  if (!isNativeAvailable) {
     return () => {};
   }
-  const subscription = eventEmitter.addListener(eventType, callback);
-  return () => subscription.remove();
+  return YtDlpBridge.onDownloadEvent(eventType, callback);
 }
 
 /**

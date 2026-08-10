@@ -1,0 +1,201 @@
+package com.lomatunes.app
+
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.WritableArray
+import com.facebook.react.bridge.WritableMap
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Single native boundary for local yt-dlp operations.
+ * Python calls always run on a dedicated worker so extraction never blocks JS/UI.
+ */
+class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+    private data class RequestState(val promise: Promise, val completed: AtomicBoolean = AtomicBoolean(false))
+
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val requestLock = Any()
+    @Volatile private var currentRequest: Future<*>? = null
+    @Volatile private var currentState: RequestState? = null
+
+    override fun getName(): String = "YtDlpModule"
+
+    override fun invalidate() {
+        synchronized(requestLock) { cancelCurrentRequestInternal("Módulo nativo encerrado.") }
+        executor.shutdownNow()
+        super.invalidate()
+    }
+
+    @ReactMethod
+    fun isInitialized(promise: Promise) {
+        runPython(promise) { py ->
+            val sys = py.getModule("sys")
+            Arguments.createMap().apply {
+                putBoolean("initialized", true)
+                putString("version", sys.get("version").toString())
+            }
+        }
+    }
+
+    @ReactMethod
+    fun search(query: String, maxResults: Int, promise: Promise) {
+        request("search", mapOf("query" to query, "maxResults" to maxResults), promise)
+    }
+
+    @ReactMethod
+    fun extractInfo(url: String, promise: Promise) = request("info", mapOf("url" to url), promise)
+
+    @ReactMethod
+    fun getAudioFormats(url: String, promise: Promise) = request("audio_formats", mapOf("url" to url), promise)
+
+    @ReactMethod
+    fun getVideoFormats(url: String, promise: Promise) = request("video_formats", mapOf("url" to url), promise)
+
+    @ReactMethod
+    fun getStreamUrl(url: String, formatId: String, type: String, promise: Promise) = request(
+        "stream_url", mapOf("url" to url, "formatId" to formatId, "type" to type), promise
+    )
+
+    @ReactMethod
+    fun getAudioStream(url: String, quality: String, promise: Promise) = request(
+        "audio_stream", mapOf("url" to url, "quality" to quality), promise
+    )
+
+    @ReactMethod
+    fun getVideoStream(url: String, quality: String, promise: Promise) = request(
+        "video_stream", mapOf("url" to url, "quality" to quality), promise
+    )
+
+    @ReactMethod
+    fun getStreamInfo(url: String, promise: Promise) = request("stream_info", mapOf("url" to url), promise)
+
+    @ReactMethod
+    fun cancelCurrentRequest(promise: Promise) {
+        val cancelled = synchronized(requestLock) {
+            cancelCurrentRequestInternal("Operação cancelada.")
+        }
+        promise.resolve(Arguments.createMap().apply { putBoolean("cancelled", cancelled) })
+    }
+
+    @ReactMethod
+    fun addListener(eventName: String) = Unit
+
+    @ReactMethod
+    fun removeListeners(count: Int) = Unit
+
+    private fun request(action: String, values: Map<String, Any?>, promise: Promise) {
+        val payload = JSONObject()
+        values.forEach { (key, value) -> payload.put(key, value ?: JSONObject.NULL) }
+        runPython(promise) { py ->
+            val result = py.getModule("ytdlp.main")
+                .callAttr("request_json", action, payload.toString()).toString()
+            jsonToWritable(JSONTokener(result).nextValue())
+        }
+    }
+
+    private fun runPython(promise: Promise, work: (Python) -> Any?) {
+        synchronized(requestLock) {
+            cancelCurrentRequestInternal("Operação substituída por uma nova requisição.")
+            val state = RequestState(promise)
+            currentState = state
+            currentRequest = executor.submit {
+                try {
+                    synchronized(Python::class.java) {
+                        if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+                    }
+                    complete(state, work(Python.getInstance()))
+                } catch (error: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    complete(state, errorMap("CANCELLED", "Operação cancelada."))
+                } catch (error: Exception) {
+                    complete(state, errorMap("PYTHON_ERROR", error.message ?: "Erro ao executar Python."))
+                } finally {
+                    synchronized(requestLock) {
+                        if (currentState === state) {
+                            currentState = null
+                            currentRequest = null
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun complete(state: RequestState, result: Any?) {
+        if (state.completed.compareAndSet(false, true)) state.promise.resolve(result)
+    }
+
+    private fun cancelCurrentRequestInternal(message: String): Boolean {
+        val state = currentState ?: return false
+        val future = currentRequest
+        val cancelled = future?.cancel(true) == true || !state.completed.get()
+        complete(state, errorMap("CANCELLED", message))
+        currentState = null
+        currentRequest = null
+        return cancelled
+    }
+
+    private fun errorMap(code: String, message: String): WritableMap = Arguments.createMap().apply {
+        putBoolean("success", false)
+        putString("code", code)
+        putString("error", message)
+    }
+
+    private fun jsonToWritable(value: Any?): Any? = when (value) {
+        is JSONObject -> jsonObjectToWritable(value)
+        is JSONArray -> jsonArrayToWritable(value)
+        JSONObject.NULL -> null
+        else -> value
+    }
+
+    private fun jsonObjectToWritable(value: JSONObject): WritableMap = Arguments.createMap().apply {
+        val keys = value.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            putValue(key, jsonToWritable(value.opt(key)))
+        }
+    }
+
+    private fun jsonArrayToWritable(value: JSONArray): WritableArray = Arguments.createArray().apply {
+        for (index in 0 until value.length()) pushValue(jsonToWritable(value.opt(index)))
+    }
+
+    private fun WritableMap.putValue(key: String, value: Any?) {
+        when (value) {
+            null -> putNull(key)
+            is Boolean -> putBoolean(key, value)
+            is Int -> putInt(key, value)
+            is Long -> putDouble(key, value.toDouble())
+            is Double -> putDouble(key, value)
+            is Float -> putDouble(key, value.toDouble())
+            is WritableMap -> putMap(key, value)
+            is WritableArray -> putArray(key, value)
+            else -> putString(key, value.toString())
+        }
+    }
+
+    private fun WritableArray.pushValue(value: Any?) {
+        when (value) {
+            null -> pushNull()
+            is Boolean -> pushBoolean(value)
+            is Int -> pushInt(value)
+            is Long -> pushDouble(value.toDouble())
+            is Double -> pushDouble(value)
+            is Float -> pushDouble(value.toDouble())
+            is WritableMap -> pushMap(value)
+            is WritableArray -> pushArray(value)
+            else -> pushString(value.toString())
+        }
+    }
+}

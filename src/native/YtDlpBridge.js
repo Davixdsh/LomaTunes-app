@@ -1,511 +1,169 @@
 /**
- * YtDlpBridge.js - Ponte JavaScript para módulos nativos yt-dlp Android
- * 
- * Este módulo fornece uma API JavaScript amigável para se comunicar
- * com os módulos nativos Android que executam yt-dlp via Chaquopy.
- * 
- * API Interna:
- * - search(query, maxResults): Busca músicas
- * - getVideoInfo(url): Extrai informações de um vídeo
- * - getAudioStream(url, quality): Obtém URL de stream de áudio
- * - getVideoStream(url, quality): Obtém URL de stream de vídeo
- * - downloadAudio(url, options): Baixa áudio
- * - downloadVideo(url, options): Baixa vídeo
- * - cancelDownload(id): Cancela um download
- * - getProgress(id): Retorna progresso
- * - getDownloadPath(): Retorna caminho de downloads
- * 
- * IMPORTANTE: Este módulo só funciona em Android com Expo Prebuild.
- * Para uso no Expo Go, use as versões remotas dos serviços.
+ * JavaScript bridge for the local Android Chaquopy/yt-dlp module.
+ * The module is available in an Expo development/release build with the native
+ * Android project; it is intentionally unavailable in Expo Go.
  */
 
-import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 
-const { 
-  YtDlpModule, 
-  SearchModule, 
-  StreamModule, 
-  DownloadModule,
-  PythonBridge 
-} = NativeModules;
+const { YtDlpModule } = NativeModules;
+const isNativeAvailable = Platform.OS === 'android' && YtDlpModule != null;
 
-// Criar event emitters para cada módulo apenas se disponíveis
-const searchEmitter = SearchModule ? new NativeEventEmitter(SearchModule) : null;
-const streamEmitter = StreamModule ? new NativeEventEmitter(StreamModule) : null;
-const downloadEmitter = DownloadModule ? new NativeEventEmitter(DownloadModule) : null;
-
-// Verificar se os módulos nativos estão disponíveis
-const isNativeAvailable = Platform.OS === 'android' && SearchModule && StreamModule && DownloadModule;
-
-/**
- * Verifica se o módulo nativo está disponível
- * @returns {boolean} True se os módulos nativos estão disponíveis
- */
 export function isAvailable() {
   return isNativeAvailable;
 }
 
-/**
- * Verifica status do Python/Chaquopy
- * @returns {Promise<object>} Status do Python
- */
+function unavailable() {
+  return {
+    success: false,
+    code: 'NATIVE_MODULE_UNAVAILABLE',
+    error: 'Processamento local indisponível neste build. Use uma build Android com Chaquopy.',
+  };
+}
+
+function normalizeError(error) {
+  if (!error) return { code: 'YTDLP_ERROR', error: 'Erro desconhecido ao executar yt-dlp.' };
+  const code = error.code || 'YTDLP_ERROR';
+  const message = error.error || error.message || String(error);
+  return { code, error: message };
+}
+
+async function call(method, ...args) {
+  if (!isNativeAvailable) return unavailable();
+  try {
+    return await YtDlpModule[method](...args);
+  } catch (error) {
+    const normalized = normalizeError(error);
+    console.error(`[YtDlpBridge/${method}]`, normalized.code, normalized.error);
+    return { success: false, ...normalized };
+  }
+}
+
 export async function getPythonStatus() {
-  if (!PythonBridge) {
-    return { initialized: false, version: 'N/A' };
-  }
-
-  try {
-    return await PythonBridge.isInitialized();
-  } catch (error) {
-    return { initialized: false, version: 'N/A', error: error.message };
-  }
+  return call('isInitialized');
 }
 
-// ==================== SEARCH API ====================
-
-/**
- * Busca músicas no YouTube usando yt-dlp local
- * 
- * @param {string} query - Termo de busca
- * @param {number} maxResults - Máximo de resultados (padrão: 15)
- * @returns {Promise<object>} Resultado da busca
- */
 export async function search(query, maxResults = 15) {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos yt-dlp nativos não disponíveis. Use Expo Prebuild.');
-  }
-
-  try {
-    console.log('🔍 Buscando localmente:', query);
-    const result = await SearchModule.search(query, maxResults);
-    
-    return {
-      success: true,
-      tracks: result.results || [],
-      count: result.count || 0,
-      query: result.query || query,
-      source: 'local-ytdlp',
-    };
-  } catch (error) {
-    console.error('❌ Erro na busca local:', error.message);
-    return {
-      success: false,
-      tracks: [],
-      count: 0,
-      query,
-      error: error.message,
-    };
-  }
+  const result = await call('search', query, maxResults);
+  const rawTracks = result.tracks || result.results || [];
+  const tracks = rawTracks.map((track) => ({
+    ...track,
+    id: track.id || track.video_id,
+    uri: track.uri || track.url || track.webpage_url,
+    artworkUrl: track.artworkUrl || track.thumbnail || null,
+    duration: track.duration || 0,
+    sourceName: track.sourceName || 'youtube',
+  }));
+  return {
+    ...result,
+    tracks,
+    count: result.count || tracks.length,
+    query: result.query || query,
+    source: 'local-ytdlp',
+  };
 }
 
-/**
- * Extrai informações detalhadas de um vídeo
- * 
- * @param {string} url - URL do vídeo
- * @returns {Promise<object>} Informações do vídeo
- */
-export async function getVideoInfo(url) {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos yt-dlp nativos não disponíveis.');
-  }
-
-  try {
-    console.log('ℹ️ Extraindo informações:', url);
-    const info = await SearchModule.extractInfo(url);
-    return { success: true, info };
-  } catch (error) {
-    console.error('❌ Erro ao extrair info:', error.message);
-    return { success: false, error: error.message };
-  }
+export async function extractInfo(url) {
+  const result = await call('extractInfo', url);
+  return result.success ? { success: true, info: result.info || {} } : result;
 }
 
-/**
- * Lista formatos de áudio disponíveis
- * 
- * @param {string} url - URL do vídeo
- * @returns {Promise<object>} Lista de formatos
- */
+// Backwards-compatible alias used by older service callers.
+export const getVideoInfo = extractInfo;
+
 export async function getAudioFormats(url) {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos yt-dlp nativos não disponíveis.');
-  }
-
-  try {
-    const result = await SearchModule.getAudioFormats(url);
-    return {
-      success: true,
-      formats: result.formats || [],
-      count: result.count || 0,
-    };
-  } catch (error) {
-    console.error('❌ Erro ao obter formatos de áudio:', error.message);
-    return { success: false, formats: [], error: error.message };
-  }
+  const result = await call('getAudioFormats', url);
+  return result.success ? result : { ...result, formats: [] };
 }
 
-/**
- * Lista formatos de vídeo disponíveis
- * 
- * @param {string} url - URL do vídeo
- * @returns {Promise<object>} Lista de formatos
- */
 export async function getVideoFormats(url) {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos yt-dlp nativos não disponíveis.');
-  }
-
-  try {
-    const result = await SearchModule.getVideoFormats(url);
-    return {
-      success: true,
-      formats: result.formats || [],
-      count: result.count || 0,
-    };
-  } catch (error) {
-    console.error('❌ Erro ao obter formatos de vídeo:', error.message);
-    return { success: false, formats: [], error: error.message };
-  }
+  const result = await call('getVideoFormats', url);
+  return result.success ? result : { ...result, formats: [] };
 }
 
-/**
- * Obtém URL de stream direta
- * 
- * @param {string} url - URL do vídeo
- * @param {string} formatId - ID do formato (opcional)
- * @returns {Promise<object>} URL do stream
- */
-export async function getStreamUrl(url, formatId = '') {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos yt-dlp nativos não disponíveis.');
-  }
-
-  try {
-    const result = await SearchModule.getStreamUrl(url, formatId);
-    return {
-      success: result.success,
-      url: result.url || '',
-    };
-  } catch (error) {
-    console.error('❌ Erro ao obter URL de stream:', error.message);
-    return { success: false, error: error.message };
-  }
+export async function getStreamUrl(url, formatId = '', type = 'audio') {
+  return call('getStreamUrl', url, formatId, type);
 }
 
-// ==================== STREAM API ====================
-
-/**
- * Obtém URL de stream de áudio
- * 
- * @param {string} url - URL do vídeo
- * @param {string} quality - Qualidade: 'low', 'medium', 'high', 'best' (padrão: 'high')
- * @returns {Promise<object>} URL do stream
- */
 export async function getAudioStream(url, quality = 'high') {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos de streaming nativos não disponíveis.');
-  }
-
-  try {
-    console.log('🎧 Obtendo stream de áudio:', quality);
-    const result = await StreamModule.getAudioStream(url, quality);
-    return {
-      success: result.success,
-      url: result.url || '',
-      title: result.title || '',
-      duration: result.duration || 0,
-      format: result.format || '',
-      ext: result.ext || 'mp3',
-      abr: result.abr || 0,
-    };
-  } catch (error) {
-    console.error('❌ Erro ao obter stream de áudio:', error.message);
-    return { success: false, error: error.message };
-  }
+  return call('getAudioStream', url, quality);
 }
 
-/**
- * Obtém URL de stream de vídeo
- * 
- * @param {string} url - URL do vídeo
- * @param {string} quality - Qualidade: '360p', '480p', '720p', '1080p', 'best' (padrão: '720p')
- * @returns {Promise<object>} URL do stream
- */
 export async function getVideoStream(url, quality = '720p') {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos de streaming nativos não disponíveis.');
-  }
-
-  try {
-    console.log('🎬 Obtendo stream de vídeo:', quality);
-    const result = await StreamModule.getVideoStream(url, quality);
-    return {
-      success: result.success,
-      url: result.url || '',
-      title: result.title || '',
-      duration: result.duration || 0,
-      format: result.format || '',
-      ext: result.ext || 'mp4',
-      height: result.height || 0,
-      width: result.width || 0,
-      vcodec: result.vcodec || '',
-      fps: result.fps || 0,
-    };
-  } catch (error) {
-    console.error('❌ Erro ao obter stream de vídeo:', error.message);
-    return { success: false, error: error.message };
-  }
+  return call('getVideoStream', url, quality);
 }
 
-/**
- * Obtém informações sobre formatos de stream disponíveis
- * 
- * @param {string} url - URL do vídeo
- * @returns {Promise<object>} Informações dos formatos
- */
 export async function getStreamInfo(url) {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos de streaming nativos não disponíveis.');
-  }
-
-  try {
-    const result = await StreamModule.getStreamInfo(url);
-    return {
-      success: result.success,
-      title: result.title || '',
-      duration: result.duration || 0,
-      thumbnail: result.thumbnail || '',
-      audioFormats: result.audio_formats || [],
-      videoFormats: result.video_formats || [],
-      audioCount: result.audio_count || 0,
-      videoCount: result.video_count || 0,
-    };
-  } catch (error) {
-    console.error('❌ Erro ao obter informações de stream:', error.message);
-    return { success: false, error: error.message };
-  }
+  const result = await call('getStreamInfo', url);
+  return result.success ? {
+    ...result,
+    audioFormats: result.audio_formats || [],
+    videoFormats: result.video_formats || [],
+  } : result;
 }
 
-// ==================== DOWNLOAD API ====================
-
-/**
- * Baixa áudio de um vídeo
- * 
- * @param {string} url - URL do vídeo
- * @param {object} options - Opções adicionais
- * @param {string} options.formatId - ID do formato (opcional)
- * @param {string} options.filename - Nome do arquivo (opcional)
- * @returns {Promise<object>} ID do download
- */
-export async function downloadAudio(url, options = {}) {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos de download nativos não disponíveis.');
-  }
-
-  const { formatId = '' } = options;
-
-  try {
-    console.log('📥 Iniciando download de áudio:', url);
-    const result = await DownloadModule.downloadAudio(url, formatId);
-    return {
-      success: true,
-      downloadId: result.downloadId,
-      outputPath: result.outputPath,
-      status: result.status || 'starting',
-    };
-  } catch (error) {
-    console.error('❌ Erro ao iniciar download de áudio:', error.message);
-    return { success: false, error: error.message };
-  }
+export async function cancelCurrentRequest() {
+  return call('cancelCurrentRequest');
 }
 
-/**
- * Baixa vídeo
- * 
- * @param {string} url - URL do vídeo
- * @param {object} options - Opções adicionais
- * @param {string} options.formatId - ID do formato (opcional)
- * @param {string} options.filename - Nome do arquivo (opcional)
- * @returns {Promise<object>} ID do download
- */
-export async function downloadVideo(url, options = {}) {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos de download nativos não disponíveis.');
-  }
-
-  const { formatId = '' } = options;
-
-  try {
-    console.log('📥 Iniciando download de vídeo:', url);
-    const result = await DownloadModule.downloadVideo(url, formatId);
-    return {
-      success: true,
-      downloadId: result.downloadId,
-      outputPath: result.outputPath,
-      status: result.status || 'starting',
-    };
-  } catch (error) {
-    console.error('❌ Erro ao iniciar download de vídeo:', error.message);
-    return { success: false, error: error.message };
-  }
+// Downloads remain exposed for compatibility, but are not advertised as local
+// streaming. The old DownloadModule was never registered in this project.
+export async function downloadAudio() {
+  return { success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Download local ainda não está habilitado; streaming local está disponível.' };
 }
 
-/**
- * Cancela um download em andamento
- * 
- * @param {string} downloadId - ID do download
- * @returns {Promise<object>} Resultado do cancelamento
- */
-export async function cancelDownload(downloadId) {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos de download nativos não disponíveis.');
-  }
-
-  try {
-    const result = await DownloadModule.cancelDownload(downloadId);
-    console.log('⚠️ Download cancelado:', downloadId);
-    return { success: true, cancelled: result.cancelled };
-  } catch (error) {
-    console.error('❌ Erro ao cancelar download:', error.message);
-    return { success: false, error: error.message };
-  }
+export async function download(url, formatId = '', type = 'audio') {
+  return type === 'video' ? downloadVideo(url, { formatId }) : downloadAudio(url, { formatId });
 }
 
-/**
- * Retorna o progresso de um download
- * 
- * @param {string} downloadId - ID do download
- * @returns {Promise<object>} Informações de progresso
- */
-export async function getProgress(downloadId) {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos de download nativos não disponíveis.');
-  }
-
-  try {
-    const result = await DownloadModule.getProgress(downloadId);
-    return {
-      success: true,
-      downloadId: result.downloadId,
-      progress: result.progress || 0,
-      status: result.status || 'unknown',
-      filename: result.filename || '',
-    };
-  } catch (error) {
-    console.error('❌ Erro ao obter progresso:', error.message);
-    return { success: false, error: error.message };
-  }
+export async function downloadVideo() {
+  return { success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Download local ainda não está habilitado; streaming local está disponível.' };
 }
 
-/**
- * Retorna lista de downloads ativos
- * 
- * @returns {Promise<object>} Lista de downloads
- */
+export async function cancelDownload() {
+  return cancelCurrentRequest();
+}
+
+export async function getProgress() {
+  return { success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Progresso de download não disponível.' };
+}
+
 export async function getActiveDownloads() {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos de download nativos não disponíveis.');
-  }
-
-  try {
-    return await DownloadModule.getActiveDownloads();
-  } catch (error) {
-    return { success: false, error: error.message, downloads: [] };
-  }
+  return { success: true, downloads: [] };
 }
 
-/**
- * Retorna o caminho de downloads do app
- * 
- * @returns {Promise<string>} Caminho do diretório de downloads
- */
 export async function getDownloadPath() {
-  if (!isNativeAvailable) {
-    throw new Error('Módulos de download nativos não disponíveis.');
-  }
-
-  try {
-    return await DownloadModule.getDownloadPath();
-  } catch (error) {
-    console.error('❌ Erro ao obter caminho:', error.message);
-    throw error;
-  }
+  return null;
 }
 
-// ==================== EVENT LISTENERS ====================
-
-/**
- * Escuta eventos de download (progresso, conclusão, erro)
- * 
- * @param {string} eventType - Tipo: 'downloadProgress', 'downloadComplete', 'downloadError'
- * @param {function} callback - Callback para o evento
- * @returns {function} Função para cancelar a escuta
- */
-export function onDownloadEvent(eventType, callback) {
-  if (!isNativeAvailable) {
-    return () => {};
-  }
-  const subscription = downloadEmitter.addListener(eventType, callback);
-  return () => subscription.remove();
+export function onDownloadEvent() {
+  return () => {};
 }
 
-/**
- * Escuta progresso de downloads
- * 
- * @param {function} callback - Callback(progress: {downloadId, progress, status, filename})
- * @returns {function} Função para cancelar a escuta
- */
-export function onProgress(callback) {
-  return onDownloadEvent('downloadProgress', callback);
-}
-
-/**
- * Escuta conclusão de downloads
- * 
- * @param {function} callback - Callback(complete: {downloadId, filePath, status})
- * @returns {function} Função para cancelar a escuta
- */
-export function onComplete(callback) {
-  return onDownloadEvent('downloadComplete', callback);
-}
-
-/**
- * Escuta erros de downloads
- * 
- * @param {function} callback - Callback(error: {downloadId, error, status})
- * @returns {function} Função para cancelar a escuta
- */
-export function onError(callback) {
-  return onDownloadEvent('downloadError', callback);
-}
-
-// ==================== DEFAULT EXPORT ====================
+export const onProgress = onDownloadEvent;
+export const onComplete = onDownloadEvent;
+export const onError = onDownloadEvent;
 
 export default {
-  // Status
   isAvailable,
   getPythonStatus,
-  
-  // Search API
   search,
+  extractInfo,
   getVideoInfo,
   getAudioFormats,
   getVideoFormats,
   getStreamUrl,
-  
-  // Stream API
   getAudioStream,
   getVideoStream,
   getStreamInfo,
-  
-  // Download API
+  cancelCurrentRequest,
   downloadAudio,
   downloadVideo,
+  download,
   cancelDownload,
   getProgress,
   getActiveDownloads,
   getDownloadPath,
-  
-  // Events
   onDownloadEvent,
   onProgress,
   onComplete,

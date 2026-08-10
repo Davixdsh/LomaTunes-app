@@ -37,6 +37,13 @@ let statusCallbacks = [];
 // Flag para usar modo local
 const useLocalYtDlp = YtDlpBridge.isAvailable();
 
+function normalizeHeaders(headers) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  return Object.fromEntries(
+    Object.entries(headers).map(([key, value]) => [key, String(value)])
+  );
+}
+
 /**
  * Verifica se o yt-dlp local está disponível
  */
@@ -76,46 +83,46 @@ export async function setupAudioMode() {
 export async function getStreamUrl(mediaUrl, type = 'audio') {
   // Obtendo stream
 
-  // Tentar stream local primeiro
   if (useLocalYtDlp) {
     try {
-      const formats = type === 'audio'
-        ? await YtDlpBridge.getAudioFormats(mediaUrl)
-        : await YtDlpBridge.getVideoFormats(mediaUrl);
+      const result = type === 'audio'
+        ? await YtDlpBridge.getAudioStream(mediaUrl, 'high')
+        : await YtDlpBridge.getVideoStream(mediaUrl, '720p');
 
-      if (formats.success && formats.formats && formats.formats.length > 0) {
-        // Usar o melhor formato disponível
-        const bestFormat = formats.formats[0];
-        // Stream URL obtida (local)
+      if (result?.success && result.url) {
         return {
           success: true,
-          url: bestFormat.url || mediaUrl,
-          format: bestFormat,
+          url: result.url,
+          headers: normalizeHeaders(result.http_headers),
+          format: result,
           source: 'local-ytdlp',
         };
       }
+
+      return {
+        success: false,
+        code: result?.code || 'STREAM_ERROR',
+        error: result?.error || 'Formato de stream não encontrado.',
+      };
     } catch (error) {
-      // Erro no stream local, tentando remoto
+      console.error('[MediaService] Erro local ao obter stream:', error.message);
+      return { success: false, code: 'STREAM_ERROR', error: error.message };
     }
   }
 
-  // Fallback para servidor remoto
+  // Compatibilidade para Expo Go/ambientes sem módulo nativo.
   try {
     const streamResponse = await fetch(
       `${SERVER_URL}/api/stream?url=${encodeURIComponent(mediaUrl)}&type=${type}`
     );
 
     if (!streamResponse.ok) {
-      throw new Error(`Erro ao obter stream: ${streamResponse.status}`);
+      throw new Error(`Erro ao obter stream remoto: ${streamResponse.status}`);
     }
 
     const data = await streamResponse.json();
+    if (!data.url) throw new Error('Servidor não retornou URL de stream');
 
-    if (!data.url) {
-      throw new Error('Servidor não retornou URL de stream');
-    }
-
-    // Stream URL obtida (remota)
     return {
       success: true,
       url: data.url,
@@ -124,10 +131,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio') {
     };
   } catch (error) {
     console.error('[MediaService] Erro ao obter stream:', error.message);
-    return {
-      success: false,
-      error: error.message,
-    };
+    return { success: false, code: 'REMOTE_STREAM_ERROR', error: error.message };
   }
 }
 
@@ -158,7 +162,10 @@ export async function playAudio(track, onStatusChange = null) {
 
     // Carregar e reproduzir áudio
     const { sound } = await Audio.Sound.createAsync(
-      { uri: streamResult.url },
+      {
+        uri: streamResult.url,
+        ...(streamResult.headers ? { headers: normalizeHeaders(streamResult.headers) } : {}),
+      },
       { 
         shouldPlay: true,
         rate: playbackStatus.rate,

@@ -1,226 +1,136 @@
-"""
-stream.py - Módulo de streaming usando yt-dlp
+"""Direct stream extraction without ffmpeg merging.
 
-Este módulo fornece funções para obter URLs de stream diretas
-para reprodução de áudio/vídeo sem precisar baixar o arquivo completo.
-
-Uso:
-    import stream
-    audio_stream = stream.get_audio_stream_url(url, "high")
-    video_stream = stream.get_video_stream_url(url, "720p")
+Audio uses a single m4a stream where available. Video uses a progressive MP4
+containing both audio and video; DASH video-only formats are intentionally not
+selected because expo-av cannot mux them and the APK does not bundle ffmpeg.
 """
+
+from typing import Any, Dict, Optional
 
 import yt_dlp
-from typing import Optional, Dict, Any
+
+
+_ERROR_MARKERS = {
+    "Sign in": "AUTH_REQUIRED",
+    "login": "AUTH_REQUIRED",
+    "Private video": "VIDEO_UNAVAILABLE",
+    "Video unavailable": "VIDEO_UNAVAILABLE",
+    "not available": "VIDEO_UNAVAILABLE",
+    "captcha": "PROVIDER_BLOCKED",
+    "bot": "PROVIDER_BLOCKED",
+    "timed out": "TIMEOUT",
+    "HTTP Error": "NETWORK_ERROR",
+    "Unsupported URL": "INVALID_URL",
+}
+
+
+def _error(message: str) -> Dict[str, Any]:
+    code = "YTDLP_ERROR"
+    for marker, marker_code in _ERROR_MARKERS.items():
+        if marker.lower() in message.lower():
+            code = marker_code
+            break
+    return {"success": False, "code": code, "error": message, "url": ""}
+
+
+def _base_opts(format_spec: str) -> Dict[str, Any]:
+    return {
+        "format": format_spec,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "retries": 2,
+        "fragment_retries": 2,
+        "noplaylist": True,
+        "skip_download": True,
+    }
 
 
 def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
-    """
-    Obtém URL de stream de áudio.
-    
-    Args:
-        url: URL do vídeo
-        quality: Qualidade desejada ('low', 'medium', 'high', 'best')
-    
-    Returns:
-        Dicionário com URL do stream e informações
-    """
-    # Mapear qualidade para formato
     quality_map = {
-        'low': 'worstaudio/worst',
-        'medium': 'bestaudio[abr<=128]/bestaudio',
-        'high': 'bestaudio[abr<=256]/bestaudio',
-        'best': 'bestaudio/best',
+        "low": "worstaudio[ext=m4a]/worstaudio",
+        "medium": "bestaudio[ext=m4a][abr<=128]/bestaudio[abr<=128]/bestaudio",
+        "high": "bestaudio[ext=m4a][abr<=256]/bestaudio[abr<=256]/bestaudio",
+        "best": "bestaudio[ext=m4a]/bestaudio",
     }
-    
-    format_spec = quality_map.get(quality, quality_map['high'])
-    
-    ydl_opts = {
-        'format': format_spec,
-        'quiet': True,
-        'no_warnings': True,
-        'socket_timeout': 30,
-        'extract_flat': False,
-    }
-    
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            
-            if info is None:
-                return {
-                    'success': False,
-                    'error': 'Não foi possível obter informações do vídeo',
-                    'url': '',
-                }
-            
-            stream_url = info.get('url')
-            
-            # Se não tem URL direta, tentar obter do melhor formato
-            if not stream_url and 'formats' in info:
-                for fmt in info['formats']:
-                    if fmt.get('vcodec') == 'none':  # Apenas áudio
-                        stream_url = fmt.get('url')
-                        if stream_url:
-                            break
-            
-            return {
-                'success': True,
-                'url': stream_url or '',
-                'title': info.get('title', ''),
-                'duration': info.get('duration', 0),
-                'format': info.get('format', ''),
-                'ext': info.get('ext', 'mp3'),
-                'abr': info.get('abr', 0),
-                'acodec': info.get('acodec', ''),
-            }
-    
-    except Exception as e:
-        return {
-            'success': False,
-            'error': str(e),
-            'url': '',
-        }
+    return _extract(url, quality_map.get(quality, quality_map["high"]), "audio")
 
 
 def get_video_stream_url(url: str, quality: str = "720p") -> Dict[str, Any]:
-    """
-    Obtém URL de stream de vídeo.
-    
-    Args:
-        url: URL do vídeo
-        quality: Qualidade desejada ('360p', '480p', '720p', '1080p', 'best')
-    
-    Returns:
-        Dicionário com URL do stream e informações
-    """
-    # Mapear qualidade para formato
-    quality_map = {
-        '360p': 'bestvideo[height<=360]+bestaudio/best[height<=360]',
-        '480p': 'bestvideo[height<=480]+bestaudio/best[height<=480]',
-        '720p': 'bestvideo[height<=720]+bestaudio/best[height<=720]',
-        '1080p': 'bestvideo[height<=1080]+bestaudio/best[height<=1080]',
-        'best': 'bestvideo+bestaudio/best',
-    }
-    
-    format_spec = quality_map.get(quality, quality_map['720p'])
-    
-    ydl_opts = {
-        'format': format_spec,
-        'quiet': True,
-        'no_warnings': True,
-        'socket_timeout': 30,
-        'merge_output_format': 'mp4',
-        'extract_flat': False,
-    }
-    
+    height = {"360p": 360, "480p": 480, "720p": 720, "1080p": 1080}.get(quality)
+    selector = "best[ext=mp4][vcodec!=none][acodec!=none]"
+    if height:
+        selector = f"best[ext=mp4][height<={height}][vcodec!=none][acodec!=none]/" + selector
+    return _extract(url, selector, "video")
+
+
+def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = "audio") -> Dict[str, Any]:
+    if format_id:
+        return _extract(url, format_id, media_type)
+    return get_audio_stream_url(url) if media_type == "audio" else get_video_stream_url(url)
+
+
+def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
+    if not url.startswith(("https://", "http://")):
+        return _error("Unsupported URL")
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with yt_dlp.YoutubeDL(_base_opts(format_spec)) as ydl:
             info = ydl.extract_info(url, download=False)
-            
-            if info is None:
-                return {
-                    'success': False,
-                    'error': 'Não foi possível obter informações do vídeo',
-                    'url': '',
-                }
-            
-            stream_url = info.get('url')
-            
-            # Se não tem URL direta, tentar obter do melhor formato
-            if not stream_url and 'formats' in info:
-                # Buscar o melhor formato com vídeo
-                for fmt in reversed(info['formats']):
-                    if fmt.get('vcodec') != 'none':
-                        stream_url = fmt.get('url')
-                        if stream_url:
-                            break
-            
-            return {
-                'success': True,
-                'url': stream_url or '',
-                'title': info.get('title', ''),
-                'duration': info.get('duration', 0),
-                'format': info.get('format', ''),
-                'ext': info.get('ext', 'mp4'),
-                'height': info.get('height', 0),
-                'width': info.get('width', 0),
-                'vcodec': info.get('vcodec', ''),
-                'fps': info.get('fps', 0),
+            if not info:
+                return _error("Não foi possível obter informações do vídeo")
+            stream_url = info.get("url")
+            if not stream_url:
+                return _error("Formato de stream não encontrado")
+            result = {
+                "success": True,
+                "url": stream_url,
+                "title": info.get("title", ""),
+                "duration": info.get("duration", 0),
+                "format": info.get("format", ""),
+                "format_id": info.get("format_id", ""),
+                "ext": info.get("ext", "m4a" if media_type == "audio" else "mp4"),
+                "protocol": info.get("protocol", "https"),
+                "http_headers": info.get("http_headers", {}),
+                "type": media_type,
             }
-    
-    except Exception as e:
-        return {
-            'success': False,
-            'error': str(e),
-            'url': '',
-        }
+            for key in ("abr", "acodec", "height", "width", "vcodec", "fps"):
+                if key in info:
+                    result[key] = info[key]
+            return result
+    except Exception as exc:
+        return _error(str(exc))
 
 
 def get_stream_info(url: str) -> Dict[str, Any]:
-    """
-    Obtém informações sobre os formatos de stream disponíveis.
-    
-    Args:
-        url: URL do vídeo
-    
-    Returns:
-        Dicionário com informações de todos os formatos
-    """
-    ydl_opts = {
-        'quiet': True,
-        'no_warnings': True,
-        'socket_timeout': 30,
-    }
-    
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 30, "noplaylist": True}) as ydl:
             info = ydl.extract_info(url, download=False)
-            
-            if info is None:
-                return {
-                    'success': False,
-                    'error': 'Não foi possível obter informações do vídeo',
-                }
-            
+            if not info:
+                return _error("Não foi possível obter informações do vídeo")
             audio_formats = []
             video_formats = []
-            
-            for fmt in info.get('formats', []):
-                format_info = {
-                    'format_id': fmt.get('format_id', ''),
-                    'ext': fmt.get('ext', ''),
-                    'filesize': fmt.get('filesize', 0),
-                    'url': fmt.get('url', ''),
+            for fmt in info.get("formats", []):
+                item = {
+                    "format_id": fmt.get("format_id", ""),
+                    "ext": fmt.get("ext", ""),
+                    "url": fmt.get("url", ""),
+                    "filesize": fmt.get("filesize", 0),
                 }
-                
-                # Formatos de áudio
-                if fmt.get('vcodec') == 'none':
-                    format_info['acodec'] = fmt.get('acodec', '')
-                    format_info['abr'] = fmt.get('abr', 0)
-                    audio_formats.append(format_info)
-                
-                # Formatos de vídeo
-                elif fmt.get('vcodec') != 'none':
-                    format_info['vcodec'] = fmt.get('vcodec', '')
-                    format_info['height'] = fmt.get('height', 0)
-                    format_info['width'] = fmt.get('width', 0)
-                    format_info['fps'] = fmt.get('fps', 0)
-                    video_formats.append(format_info)
-            
+                if fmt.get("vcodec") == "none":
+                    item.update({"acodec": fmt.get("acodec", ""), "abr": fmt.get("abr", 0)})
+                    audio_formats.append(item)
+                elif fmt.get("acodec") != "none":
+                    item.update({"vcodec": fmt.get("vcodec", ""), "height": fmt.get("height", 0), "width": fmt.get("width", 0), "fps": fmt.get("fps", 0)})
+                    video_formats.append(item)
             return {
-                'success': True,
-                'title': info.get('title', ''),
-                'duration': info.get('duration', 0),
-                'thumbnail': info.get('thumbnail', ''),
-                'audio_formats': audio_formats,
-                'video_formats': video_formats,
-                'audio_count': len(audio_formats),
-                'video_count': len(video_formats),
+                "success": True,
+                "title": info.get("title", ""),
+                "duration": info.get("duration", 0),
+                "thumbnail": info.get("thumbnail", ""),
+                "audio_formats": audio_formats,
+                "video_formats": video_formats,
+                "audio_count": len(audio_formats),
+                "video_count": len(video_formats),
             }
-    
-    except Exception as e:
-        return {
-            'success': False,
-            'error': str(e),
-        }
+    except Exception as exc:
+        return _error(str(exc))

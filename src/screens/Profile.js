@@ -237,7 +237,7 @@ export default function ProfileScreen({ navigation }) {
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.14{'\n'}
+          Versão 1.0.15{'\n'}
           Seu ID: {user?.uid || 'N/A'}
         </Text>
       </View>

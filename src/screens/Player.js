@@ -25,7 +25,7 @@ import {
   ActivityIndicator,
   Dimensions,
 } from 'react-native';
-import { Audio } from 'expo-av';
+import { Audio, Video } from 'expo-av';
 
 import PlayerControls from '../components/PlayerControls';
 import Focusable from '../components/Focusable';
@@ -34,6 +34,7 @@ import { getUserId } from '../services/userService';
 import { reportPlay } from '../services/musicService';
 import { getStreamUrl, setupAudioMode } from '../services/mediaService';
 import { searchTracks } from '../services/searchService';
+import * as YtDlpBridge from '../native/YtDlpBridge';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -44,6 +45,8 @@ export default function PlayerScreen({ route, navigation }) {
 
   // Estado do player
   const [sound, setSound] = useState(null);
+  const [videoSource, setVideoSource] = useState(null);
+  const videoRef = useRef(null);
   const [currentTrack, setCurrentTrack] = useState(initialTrack);
   const [queue, setQueue] = useState(initialTrack ? [initialTrack] : []);
   const [queueIndex, setQueueIndex] = useState(0);
@@ -69,6 +72,7 @@ export default function PlayerScreen({ route, navigation }) {
   const queueIndexRef = useRef(0);
   const positionRef = useRef(0);
   const isLoadingRef = useRef(false);
+  const loadGenerationRef = useRef(0);
 
   // Manter refs sincronizadas com o estado (consolidado em um único effect)
   useEffect(() => {
@@ -86,11 +90,14 @@ export default function PlayerScreen({ route, navigation }) {
 
   const togglePlayPause = useCallback(async () => {
     const currentSound = soundRef.current;
+    const currentVideo = videoRef.current;
     const playing = isPlayingRef.current;
     if (playing) {
       if (currentSound) await currentSound.pauseAsync();
+      else if (currentVideo) await currentVideo.pauseAsync();
     } else {
       if (currentSound) await currentSound.playAsync();
+      else if (currentVideo) await currentVideo.playAsync();
     }
   }, []);
 
@@ -113,6 +120,8 @@ export default function PlayerScreen({ route, navigation }) {
     if (pos > 3000) {
       if (currentSound) {
         await currentSound.setPositionAsync(0);
+      } else if (videoRef.current) {
+        await videoRef.current.setPositionAsync(0);
       }
     } else if (idx > 0) {
       const prevIndex = idx - 1;
@@ -181,9 +190,13 @@ export default function PlayerScreen({ route, navigation }) {
   // next/previous usam refs para acessar os valores atuais e chamam loadAndPlay
   // diretamente. Isso funciona porque loadAndPlay é recriado a cada render
   // e captura o estado mais recente.
-  const loadAndPlay = async (track) => {
-    // Guard contra chamadas concorrentes
-    if (isLoadingRef.current) return;
+  const loadAndPlay = async (track, requestedMediaType = mediaTypeRef.current) => {
+    // Cancela a extração anterior quando o usuário troca de faixa/tipo.
+    if (isLoadingRef.current) {
+      await YtDlpBridge.cancelCurrentRequest();
+      isLoadingRef.current = false;
+    }
+    const generation = ++loadGenerationRef.current;
     isLoadingRef.current = true;
     
     try {
@@ -194,23 +207,33 @@ export default function PlayerScreen({ route, navigation }) {
       const prevSound = soundRef.current;
       if (prevSound) {
         await prevSound.unloadAsync();
+        soundRef.current = null;
+      }
+      if (videoRef.current) {
+        await videoRef.current.unloadAsync();
+        videoRef.current = null;
       }
 
-      // Obter URL de stream (usar ref para mediaType para evitar stale closure)
-      const streamResult = await getStreamUrl(track.uri, mediaTypeRef.current);
+      // Obter URL de stream; vídeo usa uma fonte progressiva com áudio integrado.
+      const streamResult = await getStreamUrl(track.uri, requestedMediaType);
       
       if (!streamResult.success) {
         throw new Error(streamResult.error || 'Falha ao obter stream');
       }
+      if (generation !== loadGenerationRef.current) return;
 
-      // Configurar e reproduzir áudio
-      const { sound: newSound } = await Audio.Sound.createAsync(
-        { uri: streamResult.url },
-        { shouldPlay: true },
-        onPlaybackStatusUpdate
-      );
-
-      setSound(newSound);
+      if (requestedMediaType === 'video') {
+        setSound(null);
+        setVideoSource({ uri: streamResult.url, headers: streamResult.headers });
+      } else {
+        const { sound: newSound } = await Audio.Sound.createAsync(
+          { uri: streamResult.url, headers: streamResult.headers },
+          { shouldPlay: true },
+          onPlaybackStatusUpdate
+        );
+        setSound(newSound);
+        setVideoSource(null);
+      }
       setCurrentTrack(track);
       setIsPlaying(true);
 
@@ -219,11 +242,15 @@ export default function PlayerScreen({ route, navigation }) {
         reportPlay(userIdRef.current, track);
       }
     } catch (err) {
-      console.error('Erro ao reproduzir:', err);
-      setError(err.message);
+      if (generation === loadGenerationRef.current) {
+        console.error('Erro ao reproduzir:', err);
+        setError(err.message);
+      }
     } finally {
-      setIsLoading(false);
-      isLoadingRef.current = false;
+      if (generation === loadGenerationRef.current) {
+        setIsLoading(false);
+        isLoadingRef.current = false;
+      }
     }
   };
 
@@ -239,6 +266,8 @@ export default function PlayerScreen({ route, navigation }) {
       if (status.didJustFinish) {
         next();
       }
+    } else if (status.error) {
+      setError(`Erro do player: ${status.error}`);
     }
   }, [next]);
 
@@ -247,6 +276,16 @@ export default function PlayerScreen({ route, navigation }) {
   // const pause = async () => { if (sound) await sound.pauseAsync(); };
   // const seek = async (value) => { if (sound && duration) { await sound.setPositionAsync((value / 100) * duration); } };
   // const setVolume = async (value) => { if (sound) await sound.setVolumeAsync(value); };
+
+  const handleMediaTypeChange = async (nextType) => {
+    if (nextType === mediaType) return;
+    if (isLoadingRef.current) {
+      await YtDlpBridge.cancelCurrentRequest();
+      isLoadingRef.current = false;
+    }
+    setMediaType(nextType);
+    if (currentTrack) await loadAndPlay(currentTrack, nextType);
+  };
 
   const toggleMute = async () => {
     if (sound) {
@@ -282,7 +321,17 @@ export default function PlayerScreen({ route, navigation }) {
         {/* Capa da música */}
         <Focusable id="player-artwork" group="player" order={0}>
           <View style={styles.artworkContainer}>
-            {currentTrack?.artworkUrl ? (
+            {mediaType === 'video' && videoSource ? (
+              <Video
+                ref={videoRef}
+                source={videoSource}
+                style={styles.artwork}
+                shouldPlay
+                useNativeControls
+                resizeMode="contain"
+                onPlaybackStatusUpdate={onPlaybackStatusUpdate}
+              />
+            ) : currentTrack?.artworkUrl ? (
               <Image
                 source={{ uri: currentTrack.artworkUrl }}
                 style={styles.artwork}
@@ -335,13 +384,13 @@ export default function PlayerScreen({ route, navigation }) {
         {/* Controles de volume e tipo */}
         <View style={styles.bottomControls}>
           {/* Seletor de tipo */}
-          <Focusable id="player-type-audio" group="player" order={3} onPress={() => setMediaType('audio')}>
+          <Focusable id="player-type-audio" group="player" order={3} onPress={() => handleMediaTypeChange('audio')}>
             <TouchableOpacity
               style={[
                 styles.typeButton,
                 mediaType === 'audio' && styles.typeButtonActive,
               ]}
-              onPress={() => setMediaType('audio')}
+              onPress={() => handleMediaTypeChange('audio')}
             >
               <Text
                 style={[
@@ -354,13 +403,13 @@ export default function PlayerScreen({ route, navigation }) {
             </TouchableOpacity>
           </Focusable>
           
-          <Focusable id="player-type-video" group="player" order={4} onPress={() => setMediaType('video')}>
+          <Focusable id="player-type-video" group="player" order={4} onPress={() => handleMediaTypeChange('video')}>
             <TouchableOpacity
               style={[
                 styles.typeButton,
                 mediaType === 'video' && styles.typeButtonActive,
               ]}
-              onPress={() => setMediaType('video')}
+              onPress={() => handleMediaTypeChange('video')}
             >
               <Text
                 style={[

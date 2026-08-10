@@ -13,7 +13,8 @@ class LomaTunesPackage : ReactPackage {
 
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
         return listOf(
-            RemoteControlModule(reactContext)
+            RemoteControlModule(reactContext),
+            YtDlpModule(reactContext)
         )
     }
 
