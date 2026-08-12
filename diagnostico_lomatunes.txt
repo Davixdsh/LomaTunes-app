@@ -1,6 +1,128 @@
-]633;E;echo "===== APK BADGING =====";ae7d1b31-49f1-4b94-a02c-75e364ec1cfe]633;C===== APK BADGING =====
-asset W 08-12 03:06:29 51864 51864] Asset path  is neither a directory nor file (type=1).
-ERROR: dump failed because assets could not be loaded
+===== APK =====
+Arquivo: /workspaces/LomaTunes-app/builds/LomaTunes-v1.0.17.apk
+
+===== APK BADGING =====
+package: name='com.lomatunes.app' versionCode='19' versionName='1.0.17' platformBuildVersionName='14' platformBuildVersionCode='34' compileSdkVersion='34' compileSdkVersionCodename='14'
+sdkVersion:'24'
+targetSdkVersion:'34'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.MODIFY_AUDIO_SETTINGS'
+uses-permission: name='android.permission.READ_EXTERNAL_STORAGE'
+uses-permission: name='android.permission.RECORD_AUDIO'
+uses-permission: name='android.permission.SYSTEM_ALERT_WINDOW'
+uses-permission: name='android.permission.VIBRATE'
+uses-permission: name='android.permission.WRITE_EXTERNAL_STORAGE'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='com.lomatunes.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+application-label:'LomaTunes'
+application-label-af:'LomaTunes'
+application-label-am:'LomaTunes'
+application-label-ar:'LomaTunes'
+application-label-as:'LomaTunes'
+application-label-az:'LomaTunes'
+application-label-be:'LomaTunes'
+application-label-bg:'LomaTunes'
+application-label-bn:'LomaTunes'
+application-label-bs:'LomaTunes'
+application-label-ca:'LomaTunes'
+application-label-cs:'LomaTunes'
+application-label-da:'LomaTunes'
+application-label-de:'LomaTunes'
+application-label-el:'LomaTunes'
+application-label-en-AU:'LomaTunes'
+application-label-en-CA:'LomaTunes'
+application-label-en-GB:'LomaTunes'
+application-label-en-IN:'LomaTunes'
+application-label-en-XC:'LomaTunes'
+application-label-es:'LomaTunes'
+application-label-es-419:'LomaTunes'
+application-label-es-ES:'LomaTunes'
+application-label-es-US:'LomaTunes'
+application-label-et:'LomaTunes'
+application-label-eu:'LomaTunes'
+application-label-fa:'LomaTunes'
+application-label-fi:'LomaTunes'
+application-label-fr:'LomaTunes'
+application-label-fr-CA:'LomaTunes'
+application-label-gl:'LomaTunes'
+application-label-gu:'LomaTunes'
+application-label-hi:'LomaTunes'
+application-label-hr:'LomaTunes'
+application-label-hu:'LomaTunes'
+application-label-hy:'LomaTunes'
+application-label-in:'LomaTunes'
+application-label-is:'LomaTunes'
+application-label-it:'LomaTunes'
+application-label-iw:'LomaTunes'
+application-label-ja:'LomaTunes'
+application-label-ka:'LomaTunes'
+application-label-kk:'LomaTunes'
+application-label-km:'LomaTunes'
+application-label-kn:'LomaTunes'
+application-label-ko:'LomaTunes'
+application-label-ky:'LomaTunes'
+application-label-lo:'LomaTunes'
+application-label-lt:'LomaTunes'
+application-label-lv:'LomaTunes'
+application-label-mk:'LomaTunes'
+application-label-ml:'LomaTunes'
+application-label-mn:'LomaTunes'
+application-label-mr:'LomaTunes'
+application-label-ms:'LomaTunes'
+application-label-my:'LomaTunes'
+application-label-nb:'LomaTunes'
+application-label-ne:'LomaTunes'
+application-label-nl:'LomaTunes'
+application-label-or:'LomaTunes'
+application-label-pa:'LomaTunes'
+application-label-pl:'LomaTunes'
+application-label-pt:'LomaTunes'
+application-label-pt-BR:'LomaTunes'
+application-label-pt-PT:'LomaTunes'
+application-label-ro:'LomaTunes'
+application-label-ru:'LomaTunes'
+application-label-si:'LomaTunes'
+application-label-sk:'LomaTunes'
+application-label-sl:'LomaTunes'
+application-label-sq:'LomaTunes'
+application-label-sr:'LomaTunes'
+application-label-sr-Latn:'LomaTunes'
+application-label-sv:'LomaTunes'
+application-label-sw:'LomaTunes'
+application-label-ta:'LomaTunes'
+application-label-te:'LomaTunes'
+application-label-th:'LomaTunes'
+application-label-tl:'LomaTunes'
+application-label-tr:'LomaTunes'
+application-label-uk:'LomaTunes'
+application-label-ur:'LomaTunes'
+application-label-uz:'LomaTunes'
+application-label-vi:'LomaTunes'
+application-label-zh-CN:'LomaTunes'
+application-label-zh-HK:'LomaTunes'
+application-label-zh-TW:'LomaTunes'
+application-label-zu:'LomaTunes'
+application-icon-120:'res/9w.png'
+application-icon-160:'res/9w.png'
+application-icon-240:'res/yn.png'
+application-icon-320:'res/FS.png'
+application-icon-480:'res/RJ.png'
+application-icon-640:'res/o-.png'
+application-icon-65534:'res/9w.png'
+application: label='LomaTunes' icon='res/9w.png'
+launchable-activity: name='com.lomatunes.app.MainActivity'  label='' icon=''
+feature-group: label=''
+  uses-feature: name='android.hardware.faketouch'
+  uses-implied-feature: name='android.hardware.faketouch' reason='default feature for all apps'
+  uses-feature: name='android.hardware.microphone'
+  uses-implied-feature: name='android.hardware.microphone' reason='requested android.permission.RECORD_AUDIO permission'
+main
+other-activities
+supports-screens: 'small' 'normal' 'large' 'xlarge'
+supports-any-density: 'true'
+locales: '--_--' 'af' 'am' 'ar' 'as' 'az' 'be' 'bg' 'bn' 'bs' 'ca' 'cs' 'da' 'de' 'el' 'en-AU' 'en-CA' 'en-GB' 'en-IN' 'en-XC' 'es' 'es-419' 'es-ES' 'es-US' 'et' 'eu' 'fa' 'fi' 'fr' 'fr-CA' 'gl' 'gu' 'hi' 'hr' 'hu' 'hy' 'in' 'is' 'it' 'iw' 'ja' 'ka' 'kk' 'km' 'kn' 'ko' 'ky' 'lo' 'lt' 'lv' 'mk' 'ml' 'mn' 'mr' 'ms' 'my' 'nb' 'ne' 'nl' 'or' 'pa' 'pl' 'pt' 'pt-BR' 'pt-PT' 'ro' 'ru' 'si' 'sk' 'sl' 'sq' 'sr' 'sr-Latn' 'sv' 'sw' 'ta' 'te' 'th' 'tl' 'tr' 'uk' 'ur' 'uz' 'vi' 'zh-CN' 'zh-HK' 'zh-TW' 'zu'
+densities: '120' '160' '240' '320' '480' '640' '65534'
+native-code: 'arm64-v8a' 'x86_64'
 
 ===== APK SIGNATURE =====
 WARNING: A restricted method in java.lang.System has been called
@@ -8,40 +130,306 @@ WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLi
 WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
 WARNING: Restricted methods will be blocked in a future release unless native access is enabled
 
-Exception in thread "main" java.io.FileNotFoundException:  (No such file or directory)
-	at java.base/java.io.RandomAccessFile.open0(Native Method)
-	at java.base/java.io.RandomAccessFile.open(RandomAccessFile.java:338)
-	at java.base/java.io.RandomAccessFile.<init>(RandomAccessFile.java:257)
-	at java.base/java.io.RandomAccessFile.<init>(RandomAccessFile.java:211)
-	at com.android.apksig.ApkVerifier.verify(ApkVerifier.java:158)
-	at com.android.apksigner.ApkSignerTool.verify(ApkSignerTool.java:587)
-	at com.android.apksigner.ApkSignerTool.main(ApkSignerTool.java:95)
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
 
 ===== APK SUMMARY =====
-
-ERROR: Provider "jar" not found
+com.lomatunes.app	19	1.0.17
 
 ===== NATIVE LIBRARIES =====
-unzip:  cannot find or open , .zip or .ZIP.
+  1330832  1981-01-01 01:01   lib/arm64-v8a/libc++_shared.so
+   154688  1981-01-01 01:01   lib/arm64-v8a/libchaquopy_java.so
+     3784  1981-01-01 01:01   lib/arm64-v8a/libcrypto_chaquopy.so
+  3721048  1981-01-01 01:01   lib/arm64-v8a/libcrypto_python.so
+    96520  1981-01-01 01:01   lib/arm64-v8a/libexpo-av.so
+  1038440  1981-01-01 01:01   lib/arm64-v8a/libexpo-modules-core.so
+  2218840  1981-01-01 01:01   lib/arm64-v8a/libfabricjni.so
+   185352  1981-01-01 01:01   lib/arm64-v8a/libfbjni.so
+   697888  1981-01-01 01:01   lib/arm64-v8a/libfolly_runtime.so
+   274856  1981-01-01 01:01   lib/arm64-v8a/libgifimage.so
+   143376  1981-01-01 01:01   lib/arm64-v8a/libglog.so
+  2113800  1981-01-01 01:01   lib/arm64-v8a/libhermes.so
+   232120  1981-01-01 01:01   lib/arm64-v8a/libhermes_executor.so
+    93704  1981-01-01 01:01   lib/arm64-v8a/libhermesinstancejni.so
+     8544  1981-01-01 01:01   lib/arm64-v8a/libimagepipeline.so
+   121072  1981-01-01 01:01   lib/arm64-v8a/libjscinstance.so
+   101760  1981-01-01 01:01   lib/arm64-v8a/libjsi.so
+    35784  1981-01-01 01:01   lib/arm64-v8a/libjsijniprofiler.so
+   323152  1981-01-01 01:01   lib/arm64-v8a/libjsinspector.so
+    76576  1981-01-01 01:01   lib/arm64-v8a/libmapbufferjni.so
+    23624  1981-01-01 01:01   lib/arm64-v8a/libnative-filters.so
+   475392  1981-01-01 01:01   lib/arm64-v8a/libnative-imagetranscoder.so
+  3484592  1981-01-01 01:01   lib/arm64-v8a/libpython3.10.so
+  1122392  1981-01-01 01:01   lib/arm64-v8a/libreact_codegen_rncore.so
+     5856  1981-01-01 01:01   lib/arm64-v8a/libreact_cxxreactpackage.so
+     4320  1981-01-01 01:01   lib/arm64-v8a/libreact_debug.so
+   119096  1981-01-01 01:01   lib/arm64-v8a/libreact_devsupportjni.so
+    54152  1981-01-01 01:01   lib/arm64-v8a/libreact_featureflags.so
+    60296  1981-01-01 01:01   lib/arm64-v8a/libreact_featureflagsjni.so
+   300760  1981-01-01 01:01   lib/arm64-v8a/libreact_nativemodule_core.so
+   182200  1981-01-01 01:01   lib/arm64-v8a/libreact_newarchdefaults.so
+   126624  1981-01-01 01:01   lib/arm64-v8a/libreact_render_componentregistry.so
+   179536  1981-01-01 01:01   lib/arm64-v8a/libreact_render_core.so
+     3768  1981-01-01 01:01   lib/arm64-v8a/libreact_render_debug.so
+    42304  1981-01-01 01:01   lib/arm64-v8a/libreact_render_graphics.so
+    48112  1981-01-01 01:01   lib/arm64-v8a/libreact_render_imagemanager.so
+    50872  1981-01-01 01:01   lib/arm64-v8a/libreact_render_mapbuffer.so
+    38360  1981-01-01 01:01   lib/arm64-v8a/libreact_utils.so
+    47616  1981-01-01 01:01   lib/arm64-v8a/libreactnativeblob.so
+   907040  1981-01-01 01:01   lib/arm64-v8a/libreactnativejni.so
+     5840  1981-01-01 01:01   lib/arm64-v8a/libreactperfloggerjni.so
+   532168  1981-01-01 01:01   lib/arm64-v8a/librninstance.so
+    64016  1981-01-01 01:01   lib/arm64-v8a/librnscreens.so
+   160552  1981-01-01 01:01   lib/arm64-v8a/librrc_image.so
+    90616  1981-01-01 01:01   lib/arm64-v8a/librrc_legacyviewmanagerinterop.so
+   378488  1981-01-01 01:01   lib/arm64-v8a/librrc_view.so
+     4048  1981-01-01 01:01   lib/arm64-v8a/libruntimeexecutor.so
+     3784  1981-01-01 01:01   lib/arm64-v8a/libsqlite3_chaquopy.so
+   886520  1981-01-01 01:01   lib/arm64-v8a/libsqlite3_python.so
+     3768  1981-01-01 01:01   lib/arm64-v8a/libssl_chaquopy.so
+   623736  1981-01-01 01:01   lib/arm64-v8a/libssl_python.so
+   610424  1981-01-01 01:01   lib/arm64-v8a/libstatic-webp.so
+   143536  1981-01-01 01:01   lib/arm64-v8a/libturbomodulejsijni.so
+   125504  1981-01-01 01:01   lib/arm64-v8a/libuimanagerjni.so
+   190856  1981-01-01 01:01   lib/arm64-v8a/libyoga.so
+  1275840  1981-01-01 01:01   lib/x86_64/libc++_shared.so
+   154264  1981-01-01 01:01   lib/x86_64/libchaquopy_java.so
+     3520  1981-01-01 01:01   lib/x86_64/libcrypto_chaquopy.so
+  3793840  1981-01-01 01:01   lib/x86_64/libcrypto_python.so
+    90776  1981-01-01 01:01   lib/x86_64/libexpo-av.so
+  1012024  1981-01-01 01:01   lib/x86_64/libexpo-modules-core.so
+  2294672  1981-01-01 01:01   lib/x86_64/libfabricjni.so
+   180552  1981-01-01 01:01   lib/x86_64/libfbjni.so
+   711824  1981-01-01 01:01   lib/x86_64/libfolly_runtime.so
+   278688  1981-01-01 01:01   lib/x86_64/libgifimage.so
+   144792  1981-01-01 01:01   lib/x86_64/libglog.so
+  2131672  1981-01-01 01:01   lib/x86_64/libhermes.so
+   226200  1981-01-01 01:01   lib/x86_64/libhermes_executor.so
+    89592  1981-01-01 01:01   lib/x86_64/libhermesinstancejni.so
+     8440  1981-01-01 01:01   lib/x86_64/libimagepipeline.so
+   119512  1981-01-01 01:01   lib/x86_64/libjscinstance.so
+    99664  1981-01-01 01:01   lib/x86_64/libjsi.so
+    35240  1981-01-01 01:01   lib/x86_64/libjsijniprofiler.so
+   323880  1981-01-01 01:01   lib/x86_64/libjsinspector.so
+    75696  1981-01-01 01:01   lib/x86_64/libmapbufferjni.so
+    29064  1981-01-01 01:01   lib/x86_64/libnative-filters.so
+   621000  1981-01-01 01:01   lib/x86_64/libnative-imagetranscoder.so
+  3390272  1981-01-01 01:01   lib/x86_64/libpython3.10.so
+  1114328  1981-01-01 01:01   lib/x86_64/libreact_codegen_rncore.so
+     5920  1981-01-01 01:01   lib/x86_64/libreact_cxxreactpackage.so
+     4368  1981-01-01 01:01   lib/x86_64/libreact_debug.so
+   114632  1981-01-01 01:01   lib/x86_64/libreact_devsupportjni.so
+    52904  1981-01-01 01:01   lib/x86_64/libreact_featureflags.so
+    59064  1981-01-01 01:01   lib/x86_64/libreact_featureflagsjni.so
+   301632  1981-01-01 01:01   lib/x86_64/libreact_nativemodule_core.so
+   178608  1981-01-01 01:01   lib/x86_64/libreact_newarchdefaults.so
+   124832  1981-01-01 01:01   lib/x86_64/libreact_render_componentregistry.so
+   178128  1981-01-01 01:01   lib/x86_64/libreact_render_core.so
+     3816  1981-01-01 01:01   lib/x86_64/libreact_render_debug.so
+    42472  1981-01-01 01:01   lib/x86_64/libreact_render_graphics.so
+    45040  1981-01-01 01:01   lib/x86_64/libreact_render_imagemanager.so
+    51448  1981-01-01 01:01   lib/x86_64/libreact_render_mapbuffer.so
+    35480  1981-01-01 01:01   lib/x86_64/libreact_utils.so
+    44496  1981-01-01 01:01   lib/x86_64/libreactnativeblob.so
+   895648  1981-01-01 01:01   lib/x86_64/libreactnativejni.so
+     5920  1981-01-01 01:01   lib/x86_64/libreactperfloggerjni.so
+   532664  1981-01-01 01:01   lib/x86_64/librninstance.so
+    60968  1981-01-01 01:01   lib/x86_64/librnscreens.so
+   159240  1981-01-01 01:01   lib/x86_64/librrc_image.so
+    87496  1981-01-01 01:01   lib/x86_64/librrc_legacyviewmanagerinterop.so
+   383584  1981-01-01 01:01   lib/x86_64/librrc_view.so
+     3848  1981-01-01 01:01   lib/x86_64/libruntimeexecutor.so
+     3520  1981-01-01 01:01   lib/x86_64/libsqlite3_chaquopy.so
+   873744  1981-01-01 01:01   lib/x86_64/libsqlite3_python.so
+     3504  1981-01-01 01:01   lib/x86_64/libssl_chaquopy.so
+   654728  1981-01-01 01:01   lib/x86_64/libssl_python.so
+   809584  1981-01-01 01:01   lib/x86_64/libstatic-webp.so
+   141616  1981-01-01 01:01   lib/x86_64/libturbomodulejsijni.so
+   121104  1981-01-01 01:01   lib/x86_64/libuimanagerjni.so
+   203200  1981-01-01 01:01   lib/x86_64/libyoga.so
 
 ===== MANIFEST =====
-asset W 08-12 03:06:30 51950 51950] Asset path  is neither a directory nor file (type=1).
-ERROR: dump failed because assets could not be loaded
+N: android=http://schemas.android.com/apk/res/android
+  E: manifest (line=2)
+    A: android:versionCode(0x0101021b)=(type 0x10)0x13
+    A: android:versionName(0x0101021c)="1.0.17" (Raw: "1.0.17")
+    A: android:compileSdkVersion(0x01010572)=(type 0x10)0x22
+    A: android:compileSdkVersionCodename(0x01010573)="14" (Raw: "14")
+    A: package="com.lomatunes.app" (Raw: "com.lomatunes.app")
+    A: platformBuildVersionCode=(type 0x10)0x22
+    A: platformBuildVersionName=(type 0x10)0xe
+    E: uses-sdk (line=7)
+      A: android:minSdkVersion(0x0101020c)=(type 0x10)0x18
+      A: android:targetSdkVersion(0x01010270)=(type 0x10)0x22
+    E: uses-permission (line=11)
+      A: android:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")
+    E: uses-permission (line=12)
+      A: android:name(0x01010003)="android.permission.MODIFY_AUDIO_SETTINGS" (Raw: "android.permission.MODIFY_AUDIO_SETTINGS")
+    E: uses-permission (line=13)
+      A: android:name(0x01010003)="android.permission.READ_EXTERNAL_STORAGE" (Raw: "android.permission.READ_EXTERNAL_STORAGE")
+    E: uses-permission (line=14)
+      A: android:name(0x01010003)="android.permission.RECORD_AUDIO" (Raw: "android.permission.RECORD_AUDIO")
+    E: uses-permission (line=15)
+      A: android:name(0x01010003)="android.permission.SYSTEM_ALERT_WINDOW" (Raw: "android.permission.SYSTEM_ALERT_WINDOW")
+    E: uses-permission (line=16)
+      A: android:name(0x01010003)="android.permission.VIBRATE" (Raw: "android.permission.VIBRATE")
+    E: uses-permission (line=17)
+      A: android:name(0x01010003)="android.permission.WRITE_EXTERNAL_STORAGE" (Raw: "android.permission.WRITE_EXTERNAL_STORAGE")
+    E: queries (line=19)
+      E: intent (line=20)
+        E: action (line=21)
+          A: android:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")
+        E: category (line=23)
+          A: android:name(0x01010003)="android.intent.category.BROWSABLE" (Raw: "android.intent.category.BROWSABLE")
+        E: data (line=25)
+          A: android:scheme(0x01010027)="https" (Raw: "https")
+      E: intent (line=28)
+        E: action (line=29)
+          A: android:name(0x01010003)="android.intent.action.OPEN_DOCUMENT_TREE" (Raw: "android.intent.action.OPEN_DOCUMENT_TREE")
+    E: uses-permission (line=33)
+      A: android:name(0x01010003)="android.permission.ACCESS_NETWORK_STATE" (Raw: "android.permission.ACCESS_NETWORK_STATE")
+    E: permission (line=35)
+      A: android:name(0x01010003)="com.lomatunes.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" (Raw: "com.lomatunes.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+      A: android:protectionLevel(0x01010009)=(type 0x11)0x2
+    E: uses-permission (line=39)
+      A: android:name(0x01010003)="com.lomatunes.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" (Raw: "com.lomatunes.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+    E: application (line=41)
+      A: android:theme(0x01010000)=@0x7f11000a
+      A: android:label(0x01010001)=@0x7f10001d
+      A: android:icon(0x01010002)=@0x7f0e0000
+      A: android:name(0x01010003)="com.lomatunes.app.MainApplication" (Raw: "com.lomatunes.app.MainApplication")
+      A: android:allowBackup(0x01010280)=(type 0x12)0xffffffff
+      A: android:extractNativeLibs(0x010104ea)=(type 0x12)0x0
+      A: android:roundIcon(0x0101052c)=@0x7f0e0001
+      A: android:appComponentFactory(0x0101057a)="androidx.core.app.CoreComponentFactory" (Raw: "androidx.core.app.CoreComponentFactory")
+      E: meta-data (line=50)
+        A: android:name(0x01010003)="expo.modules.updates.ENABLED" (Raw: "expo.modules.updates.ENABLED")
+        A: android:value(0x01010024)=(type 0x12)0x0
+      E: meta-data (line=53)
+        A: android:name(0x01010003)="expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH" (Raw: "expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH")
+        A: android:value(0x01010024)="ALWAYS" (Raw: "ALWAYS")
+      E: meta-data (line=56)
+        A: android:name(0x01010003)="expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS" (Raw: "expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS")
+        A: android:value(0x01010024)=(type 0x10)0x0
+      E: activity (line=60)
+        A: android:theme(0x01010000)=@0x7f110228
+        A: android:name(0x01010003)="com.lomatunes.app.MainActivity" (Raw: "com.lomatunes.app.MainActivity")
+        A: android:exported(0x01010010)=(type 0x12)0xffffffff
+        A: android:launchMode(0x0101001d)=(type 0x10)0x2
+        A: android:configChanges(0x0101001f)=(type 0x11)0x7b0
+        A: android:windowSoftInputMode(0x0101022b)=(type 0x11)0x10
+        E: intent-filter (line=67)
+          E: action (line=68)
+            A: android:name(0x01010003)="android.intent.action.MAIN" (Raw: "android.intent.action.MAIN")
+          E: category (line=70)
+            A: android:name(0x01010003)="android.intent.category.LAUNCHER" (Raw: "android.intent.category.LAUNCHER")
+        E: intent-filter (line=72)
+          E: action (line=73)
+            A: android:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")
+          E: category (line=75)
+            A: android:name(0x01010003)="android.intent.category.DEFAULT" (Raw: "android.intent.category.DEFAULT")
+          E: category (line=76)
+            A: android:name(0x01010003)="android.intent.category.BROWSABLE" (Raw: "android.intent.category.BROWSABLE")
+          E: data (line=78)
+            A: android:scheme(0x01010027)="com.lomatunes.app" (Raw: "com.lomatunes.app")
+          E: data (line=79)
+            A: android:scheme(0x01010027)="exp+lomatunes-mobile" (Raw: "exp+lomatunes-mobile")
+      E: activity (line=82)
+        A: android:name(0x01010003)="com.facebook.react.devsupport.DevSettingsActivity" (Raw: "com.facebook.react.devsupport.DevSettingsActivity")
+        A: android:exported(0x01010010)=(type 0x12)0x0
+      E: provider (line=86)
+        A: android:name(0x01010003)="expo.modules.filesystem.FileSystemFileProvider" (Raw: "expo.modules.filesystem.FileSystemFileProvider")
+        A: android:exported(0x01010010)=(type 0x12)0x0
+        A: android:authorities(0x01010018)="com.lomatunes.app.FileSystemFileProvider" (Raw: "com.lomatunes.app.FileSystemFileProvider")
+        A: android:grantUriPermissions(0x0101001b)=(type 0x12)0xffffffff
+        E: meta-data (line=91)
+          A: android:name(0x01010003)="android.support.FILE_PROVIDER_PATHS" (Raw: "android.support.FILE_PROVIDER_PATHS")
+          A: android:resource(0x01010025)=@0x7f130000
+      E: meta-data (line=96)
+        A: android:name(0x01010003)="org.unimodules.core.AppLoader#react-native-headless" (Raw: "org.unimodules.core.AppLoader#react-native-headless")
+        A: android:value(0x01010024)="expo.modules.adapters.react.apploader.RNHeadlessAppLoader" (Raw: "expo.modules.adapters.react.apploader.RNHeadlessAppLoader")
+      E: meta-data (line=99)
+        A: android:name(0x01010003)="com.facebook.soloader.enabled" (Raw: "com.facebook.soloader.enabled")
+        A: android:value(0x01010024)=(type 0x12)0xffffffff
+      E: provider (line=103)
+        A: android:name(0x01010003)="androidx.startup.InitializationProvider" (Raw: "androidx.startup.InitializationProvider")
+        A: android:exported(0x01010010)=(type 0x12)0x0
+        A: android:authorities(0x01010018)="com.lomatunes.app.androidx-startup" (Raw: "com.lomatunes.app.androidx-startup")
+        E: meta-data (line=107)
+          A: android:name(0x01010003)="androidx.emoji2.text.EmojiCompatInitializer" (Raw: "androidx.emoji2.text.EmojiCompatInitializer")
+          A: android:value(0x01010024)="androidx.startup" (Raw: "androidx.startup")
+        E: meta-data (line=110)
+          A: android:name(0x01010003)="androidx.lifecycle.ProcessLifecycleInitializer" (Raw: "androidx.lifecycle.ProcessLifecycleInitializer")
+          A: android:value(0x01010024)="androidx.startup" (Raw: "androidx.startup")
 
 ===== LAUNCHER =====
-asset W 08-12 03:06:30 51951 51951] Asset path  is neither a directory nor file (type=1).
-ERROR: dump failed because assets could not be loaded
+        A: android:theme(0x01010000)=@0x7f110228
+        A: android:name(0x01010003)="com.lomatunes.app.MainActivity" (Raw: "com.lomatunes.app.MainActivity")
+        A: android:exported(0x01010010)=(type 0x12)0xffffffff
+        A: android:launchMode(0x0101001d)=(type 0x10)0x2
+        A: android:configChanges(0x0101001f)=(type 0x11)0x7b0
+        A: android:windowSoftInputMode(0x0101022b)=(type 0x11)0x10
+        E: intent-filter (line=67)
+          E: action (line=68)
+            A: android:name(0x01010003)="android.intent.action.MAIN" (Raw: "android.intent.action.MAIN")
+          E: category (line=70)
+            A: android:name(0x01010003)="android.intent.category.LAUNCHER" (Raw: "android.intent.category.LAUNCHER")
+        E: intent-filter (line=72)
+          E: action (line=73)
+            A: android:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")
+          E: category (line=75)
+            A: android:name(0x01010003)="android.intent.category.DEFAULT" (Raw: "android.intent.category.DEFAULT")
+          E: category (line=76)
+            A: android:name(0x01010003)="android.intent.category.BROWSABLE" (Raw: "android.intent.category.BROWSABLE")
+          E: data (line=78)
+            A: android:scheme(0x01010027)="com.lomatunes.app" (Raw: "com.lomatunes.app")
+          E: data (line=79)
+            A: android:scheme(0x01010027)="exp+lomatunes-mobile" (Raw: "exp+lomatunes-mobile")
+      E: activity (line=82)
+        A: android:name(0x01010003)="com.facebook.react.devsupport.DevSettingsActivity" (Raw: "com.facebook.react.devsupport.DevSettingsActivity")
+        A: android:exported(0x01010010)=(type 0x12)0x0
+      E: provider (line=86)
+        A: android:name(0x01010003)="expo.modules.filesystem.FileSystemFileProvider" (Raw: "expo.modules.filesystem.FileSystemFileProvider")
+        A: android:exported(0x01010010)=(type 0x12)0x0
+        A: android:authorities(0x01010018)="com.lomatunes.app.FileSystemFileProvider" (Raw: "com.lomatunes.app.FileSystemFileProvider")
+        A: android:grantUriPermissions(0x0101001b)=(type 0x12)0xffffffff
+        E: meta-data (line=91)
+          A: android:name(0x01010003)="android.support.FILE_PROVIDER_PATHS" (Raw: "android.support.FILE_PROVIDER_PATHS")
+          A: android:resource(0x01010025)=@0x7f130000
+      E: meta-data (line=96)
+        A: android:name(0x01010003)="org.unimodules.core.AppLoader#react-native-headless" (Raw: "org.unimodules.core.AppLoader#react-native-headless")
+        A: android:value(0x01010024)="expo.modules.adapters.react.apploader.RNHeadlessAppLoader" (Raw: "expo.modules.adapters.react.apploader.RNHeadlessAppLoader")
+      E: meta-data (line=99)
+        A: android:name(0x01010003)="com.facebook.soloader.enabled" (Raw: "com.facebook.soloader.enabled")
+        A: android:value(0x01010024)=(type 0x12)0xffffffff
+      E: provider (line=103)
+        A: android:name(0x01010003)="androidx.startup.InitializationProvider" (Raw: "androidx.startup.InitializationProvider")
+        A: android:exported(0x01010010)=(type 0x12)0x0
+        A: android:authorities(0x01010018)="com.lomatunes.app.androidx-startup" (Raw: "com.lomatunes.app.androidx-startup")
+        E: meta-data (line=107)
+          A: android:name(0x01010003)="androidx.emoji2.text.EmojiCompatInitializer" (Raw: "androidx.emoji2.text.EmojiCompatInitializer")
+          A: android:value(0x01010024)="androidx.startup" (Raw: "androidx.startup")
+        E: meta-data (line=110)
+          A: android:name(0x01010003)="androidx.lifecycle.ProcessLifecycleInitializer" (Raw: "androidx.lifecycle.ProcessLifecycleInitializer")
+          A: android:value(0x01010024)="androidx.startup" (Raw: "androidx.startup")
 
 ===== DEVICE =====
-bash: adb: command not found
+List of devices attached
+
 
 ===== ANDROID SDK =====
-ANDROID_HOME=
-ANDROID_SDK_ROOT=
+ANDROID_HOME=/home/codespace/android-sdk
+ANDROID_SDK_ROOT=/home/codespace/android-sdk
 
 ===== DISK SPACE =====
 Filesystem      Size  Used Avail Use% Mounted on
 overlay          32G   24G  6.5G  79% /
 
 ===== APK SIZE =====
-ls: cannot access '': No such file or directory
+-rw-rw-rw- 1 codespace codespace 71M Aug 10 13:19 /workspaces/LomaTunes-app/builds/LomaTunes-v1.0.17.apk
