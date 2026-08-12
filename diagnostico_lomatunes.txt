@@ -1,0 +1,47 @@
+]633;E;echo "===== APK BADGING =====";ae7d1b31-49f1-4b94-a02c-75e364ec1cfe]633;C===== APK BADGING =====
+asset W 08-12 03:06:29 51864 51864] Asset path  is neither a directory nor file (type=1).
+ERROR: dump failed because assets could not be loaded
+
+===== APK SIGNATURE =====
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLibraryUtil in an unnamed module (file:/home/codespace/android-sdk/build-tools/34.0.0/lib/apksigner.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+Exception in thread "main" java.io.FileNotFoundException:  (No such file or directory)
+	at java.base/java.io.RandomAccessFile.open0(Native Method)
+	at java.base/java.io.RandomAccessFile.open(RandomAccessFile.java:338)
+	at java.base/java.io.RandomAccessFile.<init>(RandomAccessFile.java:257)
+	at java.base/java.io.RandomAccessFile.<init>(RandomAccessFile.java:211)
+	at com.android.apksig.ApkVerifier.verify(ApkVerifier.java:158)
+	at com.android.apksigner.ApkSignerTool.verify(ApkSignerTool.java:587)
+	at com.android.apksigner.ApkSignerTool.main(ApkSignerTool.java:95)
+
+===== APK SUMMARY =====
+
+ERROR: Provider "jar" not found
+
+===== NATIVE LIBRARIES =====
+unzip:  cannot find or open , .zip or .ZIP.
+
+===== MANIFEST =====
+asset W 08-12 03:06:30 51950 51950] Asset path  is neither a directory nor file (type=1).
+ERROR: dump failed because assets could not be loaded
+
+===== LAUNCHER =====
+asset W 08-12 03:06:30 51951 51951] Asset path  is neither a directory nor file (type=1).
+ERROR: dump failed because assets could not be loaded
+
+===== DEVICE =====
+bash: adb: command not found
+
+===== ANDROID SDK =====
+ANDROID_HOME=
+ANDROID_SDK_ROOT=
+
+===== DISK SPACE =====
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          32G   24G  6.5G  79% /
+
+===== APK SIZE =====
+ls: cannot access '': No such file or directory
