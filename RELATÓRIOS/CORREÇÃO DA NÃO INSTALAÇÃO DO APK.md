@@ -749,3 +749,121 @@ INSTALL_FAILED_UPDATE_INCOMPATIBLE
 A feature `microphone` derivada de `RECORD_AUDIO`, `faketouch`, a ausência de `LEANBACK_LAUNCHER` e o controle remoto não são alterações novas na 1.0.17 e, portanto, não são a explicação principal da regressão observada.
 
 **Veredito:** a alteração responsável pela perda de compatibilidade potencial é a integração Chaquopy/Python no commit `ddb7448`, especialmente o `minSdk 24` e o `abiFilters` 64-bit. A troca de assinatura no pipeline local é um segundo bloqueador concreto e provavelmente explica a falha quando a instalação é feita como atualização sobre uma versão antiga. A confirmação final exige o `INSTALL_FAILED_*` e as propriedades da TV física.
+
+---
+
+# CORREÇÃO DA INCOMPATIBILIDADE armeabi-v7a
+
+**Data da correção:** 14/08/2026
+**APK gerado:** `builds/LomaTunes-v1.0.18.apk`
+**Package:** `com.lomatunes.app`
+**Version name/code:** `1.0.18` / `20`
+
+## Causa confirmada e solução
+
+A causa confirmada foi a remoção de `armeabi-v7a` do APK quando a integração Chaquopy/Python foi adicionada. O APK anterior empacotava somente `arm64-v8a` e `x86_64`, embora `reactNativeArchitectures` ainda listasse quatro ABIs.
+
+A documentação oficial do Chaquopy 17.0 confirma que:
+
+- `minSdk` deve ser pelo menos 24;
+- `armeabi-v7a` é suportada com Python 3.11 e versões anteriores;
+- Python 3.12 ou posterior é somente 64-bit;
+- `arm64-v8a` e `x86_64` continuam suportadas.
+
+Fonte consultada: <https://chaquo.com/chaquopy/doc/current/android.html>.
+
+Portanto, a combinação escolhida foi mantida como **Chaquopy 17.0.0 + Python 3.10 + minSdk 24**, sem remover Python, Chaquopy, a ponte Kotlin/React Native ou yt-dlp.
+
+## Arquivos modificados
+
+- `android/app/build.gradle`: inclusão efetiva das três ABIs no `ndk.abiFilters` e comentário/documentação da exigência de Python 3.10 para 32-bit.
+- `android/gradle.properties`: alinhamento de `reactNativeArchitectures` para `armeabi-v7a,arm64-v8a,x86_64`; removido `x86`, pois o runtime Python 3.10 do Chaquopy não o suporta.
+- `app.json`, `android/app/build.gradle` e `src/screens/Profile.js`: atualização automática de versão realizada pelo `apk-generate.sh` (`1.0.17` → `1.0.18`, versionCode `19` → `20`).
+- Este relatório: resultados da correção e auditoria.
+
+Não foram modificados Manifest, Kotlin, Java, código React Native funcional, Firebase, dependências Expo ou a implementação do yt-dlp.
+
+## Configuração anterior e nova
+
+| Item | Antes | Nova configuração |
+|---|---|---|
+| Chaquopy | 17.0.0 | 17.0.0 |
+| Python Chaquopy | 3.10 | 3.10 |
+| minSdk | 24 | 24 |
+| compileSdk | 34 | 34 |
+| targetSdk | 34 | 34 |
+| NDK | 26.1.10909125 | 26.1.10909125 |
+| `android/app` `abiFilters` | `arm64-v8a,x86_64` | `armeabi-v7a,arm64-v8a,x86_64` |
+| `reactNativeArchitectures` | `armeabi-v7a,arm64-v8a,x86,x86_64` | `armeabi-v7a,arm64-v8a,x86_64` |
+| ABIs no APK | `arm64-v8a`, `x86_64` | `armeabi-v7a`, `arm64-v8a`, `x86_64` |
+
+O `gradle/libs.versions.toml` não existe na raiz deste projeto; a configuração de versões React Native é resolvida pelo catálogo fornecido pelo pacote instalado do React Native 0.74.5. O AGP observado/documentado no projeto é 8.2.1 e o wrapper é Gradle 8.8, combinação aceita pelo Chaquopy 17.0.0.
+
+## Build e auditoria do APK
+
+O `apk-generate.sh` foi executado integralmente. O build `:app:assembleRelease` terminou com `BUILD SUCCESSFUL` e o processo do script concluiu a cópia do APK, upload configurado e envio do e-mail.
+
+Resultado de `unzip -Z1 builds/LomaTunes-v1.0.18.apk | grep '^lib/'`:
+
+```text
+lib/armeabi-v7a/
+lib/arm64-v8a/
+lib/x86_64/
+```
+
+Quantidade de bibliotecas nativas:
+
+```text
+armeabi-v7a: 55 .so
+arm64-v8a:   55 .so
+x86_64:      55 .so
+```
+
+A comparação dos nomes mostrou exatamente o mesmo conjunto de 55 `.so` nas três ABIs. Não há biblioteca ausente ou extra entre elas. Cada ABI contém, entre outras, as bibliotecas de:
+
+- Chaquopy/Python: `libchaquopy_java.so`, `libpython3.10.so`;
+- OpenSSL: `libcrypto_chaquopy.so`, `libcrypto_python.so`, `libssl_chaquopy.so`, `libssl_python.so`;
+- SQLite: `libsqlite3_chaquopy.so`, `libsqlite3_python.so`;
+- React Native/Expo/Hermes: `libreactnativejni.so`, `libexpo-modules-core.so`, `libexpo-av.so`, `libhermes.so`, `libhermes_executor.so` e demais bibliotecas nativas do conjunto.
+
+A tarefa Chaquopy `installReleasePythonRequirements` instalou `yt-dlp` para `arm64-v8a`, `armeabi-v7a` e `x86_64`; o wheel usado foi `yt_dlp-2026.7.4-py3-none-any.whl`, sem dependência nativa Python adicional. Os assets `requirements-armeabi-v7a.imy`, `requirements-arm64-v8a.imy` e `requirements-x86_64.imy` foram gerados.
+
+## Validação ELF
+
+Todas as 165 bibliotecas foram extraídas diretamente do APK e verificadas com `readelf`:
+
+```text
+armeabi-v7a: 55/55 — ELF32, Machine ARM, Version5 EABI, soft-float ABI
+arm64-v8a:   55/55 — ELF64, Machine AArch64
+x86_64:      55/55 — ELF64, Machine Advanced Micro Devices X86-64
+```
+
+Nenhum arquivo ARM64 foi colocado na pasta `lib/armeabi-v7a/` e nenhum arquivo foi apenas renomeado para falsificar a ABI. As dependências ELF das bibliotecas Python/Chaquopy também são coerentes em todas as ABIs: `libchaquopy_java.so` referencia a `libpython3.10.so`, e os pares Chaquopy/Python de OpenSSL e SQLite estão presentes.
+
+## Integridade, SDK e assinatura
+
+- `unzip -t`: aprovado, sem erros.
+- `zipalign -c -p -v 4`: `Verification succesful`.
+- `aapt2`: package `com.lomatunes.app`, compileSdk 34, minSdk 24, targetSdk 34.
+- `apksigner verify`: aprovado com APK Signature Scheme V2.
+- Certificado usado: SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`, RSA 2048, `android/app/debug.keystore`.
+
+Essa é a mesma chave usada pelo APK 1.0.17, mas é diferente das chaves dos APKs antigos 1.0.13/1.0.14. A instalação limpa é possível; atualização sobre uma instalação assinada com `3e87fe96...` ou `1e61cc53...` continuará exigindo a chave privada correspondente ou a desinstalação do aplicativo, que pode apagar os dados locais.
+
+## Testes de instalação, abertura e yt-dlp
+
+O único AVD disponível é `LomaTunes_Test`, Android 34 `x86_64`. Ele não pôde iniciar nesta sessão porque o emulator reportou falta de espaço em disco. Não há dispositivo físico conectado e não há AVD `armeabi-v7a` disponível. Consequentemente:
+
+- teste de instalação/abertura em `armeabi-v7a`: **não executado — ambiente físico/AVD indisponível**;
+- teste de instalação/abertura em `arm64-v8a`: **não executado — não há dispositivo ARM64 disponível**;
+- teste de execução do Python/yt-dlp em `armeabi-v7a`: **não executado em runtime**;
+- validação de empacotamento do Python/yt-dlp para `armeabi-v7a`: **aprovada pelo build e auditoria estática**.
+
+Não é correto declarar que o app abriu ou que o yt-dlp executou em ARM32 sem um dispositivo/AVD ARM32. O build, a presença das dependências e a arquitetura ELF estão comprovados; resta o teste funcional em hardware ou emulador compatível.
+
+## Limitações restantes
+
+1. A chave antiga de produção/EAS não está disponível no repositório; o APK novo não é garantido como atualização sobre a versão antiga sem desinstalação.
+2. A instalação e abertura reais em TV `armeabi-v7a` ainda dependem de teste na TV física, incluindo `adb install`, `am start` e logcat.
+3. O teste funcional do fluxo Python/yt-dlp em ARM32 ainda depende desse dispositivo. A presença de `yt-dlp` no pacote não substitui esse teste.
+4. A ausência de `LEANBACK_LAUNCHER` não foi alterada, conforme solicitado; ela permanece uma questão separada de visibilidade no launcher Android TV e não de ABI/instalação.
