@@ -2,6 +2,8 @@ import React, { useRef, useEffect, useCallback, useState } from 'react';
 import { View, Animated, StyleSheet } from 'react-native';
 import FocusManager, { FOCUS_EVENTS } from '../native/FocusManager';
 
+const EMPTY_SCROLL_REFS = [];
+
 /**
  * Wrapper para qualquer ação acessível pelo D-pad.
  * O contorno é uma camada absoluta: não participa do layout e só existe no
@@ -17,6 +19,10 @@ export default function Focusable({
   focusable = true,
   focusStyle,
   style,
+  scrollRef,
+  scrollOffsetRef,
+  scrollDirection = 'vertical',
+  scrollRefs = EMPTY_SCROLL_REFS,
   children,
 }) {
   const viewRef = useRef(null);
@@ -47,8 +53,13 @@ export default function Focusable({
     FocusManager.register(id, {
       group,
       order,
-      // Guardar o objeto ref, não apenas current, para sobreviver a re-render.
+      // Guardar os objetos ref, não apenas current, para sobreviver a
+      // re-render e permitir que o foco controle a rolagem da lista.
       viewRef,
+      scrollRef,
+      scrollOffsetRef,
+      scrollDirection,
+      scrollRefs,
       onPress: () => onPressRef.current?.(),
       onFocus: () => {
         setIsFocused(true);
@@ -79,7 +90,7 @@ export default function Focusable({
       unsubscribe();
       FocusManager.unregister(id);
     };
-  }, [id, focusable, group, order, focusProgress, measureLayout]);
+  }, [id, focusable, group, order, focusProgress, measureLayout, scrollRef, scrollOffsetRef, scrollDirection]);
 
   if (!focusable) {
     return <View ref={viewRef}>{children}</View>;

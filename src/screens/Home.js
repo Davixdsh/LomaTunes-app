@@ -12,7 +12,7 @@
  * - Suporte a navegação por foco (controle remoto Bluetooth)
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -23,6 +23,7 @@ import {
   RefreshControl,
   ActivityIndicator,
   FlatList,
+  useWindowDimensions,
 } from 'react-native';
 
 import MusicCard from '../components/MusicCard';
@@ -52,6 +53,14 @@ export default function HomeScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
+  const { width } = useWindowDimensions();
+  const isTVLayout = width >= 800;
+  const pageScrollRef = useRef(null);
+  const pageOffsetRef = useRef(0);
+  const mostPlayedRef = useRef(null);
+  const mostPlayedOffsetRef = useRef(0);
+  const myMixRef = useRef(null);
+  const myMixOffsetRef = useRef(0);
 
   // Carregar dados do usuário e músicas
   const loadData = useCallback(async () => {
@@ -120,8 +129,12 @@ export default function HomeScreen({ navigation }) {
 
   return (
     <ScrollView
+      ref={pageScrollRef}
       style={styles.container}
-      contentContainerStyle={styles.contentContainer}
+      contentContainerStyle={[styles.contentContainer, isTVLayout && styles.contentContainerTV]}
+      onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      scrollEventThrottle={16}
+      nestedScrollEnabled
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
       }
@@ -138,7 +151,7 @@ export default function HomeScreen({ navigation }) {
       {error && (
         <View style={styles.errorContainer}>
           <Text style={styles.errorText}>{error}</Text>
-          <Focusable id="home-retry" group="home" order={0} onPress={loadData}>
+          <Focusable id="home-retry" group="home" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={loadData}>
             <TouchableOpacity focusable={false} onPress={loadData} style={styles.retryButton}>
               <Text style={styles.retryText}>Tentar novamente</Text>
             </TouchableOpacity>
@@ -151,16 +164,28 @@ export default function HomeScreen({ navigation }) {
         <Text style={styles.sectionTitle}>Suas Mais Tocadas</Text>
         {mostPlayed.length > 0 ? (
           <FlatList
+            ref={mostPlayedRef}
             data={mostPlayed}
             keyExtractor={(item) => item.id}
             horizontal
             showsHorizontalScrollIndicator={false}
+            nestedScrollEnabled
+            removeClippedSubviews={false}
+            initialNumToRender={30}
+            maxToRenderPerBatch={30}
+            windowSize={21}
+            onScroll={(event) => { mostPlayedOffsetRef.current = event.nativeEvent.contentOffset.x; }}
+            scrollEventThrottle={16}
             contentContainerStyle={styles.horizontalList}
             renderItem={({ item, index }) => (
               <Focusable
                 id={`most-played-${index}`}
                 group="home"
                 order={10 + index}
+                scrollRef={mostPlayedRef}
+                scrollOffsetRef={mostPlayedOffsetRef}
+                scrollDirection="horizontal"
+                scrollRefs={[{ ref: pageScrollRef, offsetRef: pageOffsetRef, direction: 'vertical' }]}
                 onPress={() => playTrack(item)}
               >
                 <MusicCard
@@ -183,16 +208,28 @@ export default function HomeScreen({ navigation }) {
         <Text style={styles.sectionTitle}>Meu Mix</Text>
         {myMix.length > 0 ? (
           <FlatList
+            ref={myMixRef}
             data={myMix}
             keyExtractor={(item) => item.artist}
             horizontal
             showsHorizontalScrollIndicator={false}
+            nestedScrollEnabled
+            removeClippedSubviews={false}
+            initialNumToRender={30}
+            maxToRenderPerBatch={30}
+            windowSize={21}
+            onScroll={(event) => { myMixOffsetRef.current = event.nativeEvent.contentOffset.x; }}
+            scrollEventThrottle={16}
             contentContainerStyle={styles.horizontalList}
             renderItem={({ item, index }) => (
               <Focusable
                 id={`my-mix-${index}`}
                 group="home"
                 order={20 + index}
+                scrollRef={myMixRef}
+                scrollOffsetRef={myMixOffsetRef}
+                scrollDirection="horizontal"
+                scrollRefs={[{ ref: pageScrollRef, offsetRef: pageOffsetRef, direction: 'vertical' }]}
                 onPress={() => searchArtist(item)}
               >
                 <TouchableOpacity
@@ -238,6 +275,14 @@ const styles = StyleSheet.create({
   contentContainer: {
     padding: 20,
     paddingBottom: 30,
+  },
+  contentContainerTV: {
+    paddingHorizontal: 34,
+    paddingTop: 28,
+    paddingBottom: 46,
+    width: '100%',
+    maxWidth: 1600,
+    alignSelf: 'center',
   },
   loadingContainer: {
     flex: 1,

@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import Focusable from './Focusable';
 
+const BackIcon = () => <Text style={styles.iconText}>‹</Text>;
 const PlayIcon = () => <Text style={styles.iconText}>▶</Text>;
 const PauseIcon = () => <Text style={styles.iconText}>⏸</Text>;
 const NextIcon = () => <Text style={styles.iconText}>⏭</Text>;
@@ -15,25 +16,26 @@ const PreviousIcon = () => <Text style={styles.iconText}>⏮</Text>;
 
 export default function PlayerControls({
   isPlaying = false,
+  onBack,
   onPlayPause,
   onNext,
   onPrevious,
+  onMediaTypeChange,
+  mediaType = 'audio',
   isLoading = false,
   disabled = false,
   group = 'player',
+  scrollRef,
+  scrollOffsetRef,
+  onInteraction,
 }) {
   const handlePress = (action) => {
     if (!disabled && !isLoading) action?.();
   };
 
   const controls = [
-    {
-      id: 'player-previous',
-      order: 1,
-      action: onPrevious,
-      style: styles.button,
-      content: <PreviousIcon />,
-    },
+    { id: 'player-back', order: 0, action: onBack, style: styles.button, content: <BackIcon /> },
+    { id: 'player-previous', order: 1, action: onPrevious, style: styles.button, content: <PreviousIcon /> },
     {
       id: 'player-play-pause',
       order: 2,
@@ -43,14 +45,18 @@ export default function PlayerControls({
         ? <ActivityIndicator size="large" color="#fff" />
         : isPlaying ? <PauseIcon /> : <PlayIcon />,
     },
-    {
-      id: 'player-next',
-      order: 3,
-      action: onNext,
-      style: styles.button,
-      content: <NextIcon />,
-    },
+    { id: 'player-next', order: 3, action: onNext, style: styles.button, content: <NextIcon /> },
   ];
+
+  if (onMediaTypeChange) {
+    controls.push({
+      id: 'player-media-toggle',
+      order: 4,
+      action: () => onMediaTypeChange(mediaType === 'audio' ? 'video' : 'audio'),
+      style: styles.mediaButton,
+      content: <Text style={styles.mediaButtonText}>{mediaType === 'audio' ? '🎬 Vídeo' : '🎵 Áudio'}</Text>,
+    });
+  }
 
   return (
     <View style={styles.container}>
@@ -61,11 +67,20 @@ export default function PlayerControls({
           group={group}
           order={control.order}
           focusable={!disabled && !isLoading}
-          onPress={() => handlePress(control.action)}
+          scrollRef={scrollRef}
+          scrollOffsetRef={scrollOffsetRef}
+          onFocus={onInteraction}
+          onPress={() => {
+            onInteraction?.();
+            handlePress(control.action);
+          }}
         >
           <TouchableOpacity
             style={[control.style, disabled && styles.buttonDisabled]}
-            onPress={() => handlePress(control.action)}
+            onPress={() => {
+              onInteraction?.();
+              handlePress(control.action);
+            }}
             disabled={disabled || isLoading}
             focusable={false}
             activeOpacity={0.7}
@@ -83,7 +98,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 40,
+    flexWrap: 'wrap',
+    gap: 22,
     marginBottom: 20,
   },
   button: {
@@ -102,6 +118,20 @@ const styles = StyleSheet.create({
     backgroundColor: '#1DB954',
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  mediaButton: {
+    minWidth: 118,
+    minHeight: 58,
+    paddingHorizontal: 16,
+    borderRadius: 29,
+    backgroundColor: '#282828',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  mediaButtonText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
   },
   iconText: {
     fontSize: 28,

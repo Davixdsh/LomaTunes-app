@@ -22,6 +22,7 @@ import {
   ActivityIndicator,
   Image,
   Keyboard,
+  useWindowDimensions,
 } from 'react-native';
 
 import { searchTracks } from '../services/searchService';
@@ -33,6 +34,10 @@ export default function SearchScreen({ navigation }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
+  const { width } = useWindowDimensions();
+  const isTVLayout = width >= 800;
+  const listRef = useRef(null);
+  const listOffsetRef = useRef(0);
   // Debounce timer - usar ref para evitar memory leak
   const searchTimeoutRef = useRef(null);
   const searchInputRef = useRef(null);
@@ -56,8 +61,9 @@ export default function SearchScreen({ navigation }) {
 
     setLoading(true);
     setError('');
+    // Não fechar o teclado aqui: o debounce pode disparar enquanto o usuário
+    // ainda digita. O teclado só é dispensado ao confirmar a busca.
     setResults([]);
-    Keyboard.dismiss();
 
     try {
       const result = await searchTracks(trimmedQuery, { maxResults: 20 });
@@ -115,6 +121,8 @@ export default function SearchScreen({ navigation }) {
       id={`search-result-${index}`}
       group="search"
       order={index}
+      scrollRef={listRef}
+      scrollOffsetRef={listOffsetRef}
       onPress={() => handlePlayTrack(item)}
     >
       <TouchableOpacity
@@ -213,13 +221,13 @@ export default function SearchScreen({ navigation }) {
   return (
     <View style={styles.container}>
       {/* Header */}
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Buscar</Text>
+      <View style={[styles.header, isTVLayout && styles.headerTV]}>
+        <Text style={[styles.headerTitle, isTVLayout && styles.headerTitleTV]}>Pesquisar</Text>
       </View>
 
       {/* Campo de busca */}
-      <View style={styles.searchContainer}>
-        <View style={styles.searchInputContainer}>
+      <View style={[styles.searchContainer, isTVLayout && styles.searchContainerTV]}>
+        <View style={[styles.searchInputContainer, isTVLayout && styles.searchInputContainerTV]}>
           <Focusable id="search-input" group="search" order={-1} style={styles.searchFocusable} onPress={() => searchInputRef.current?.focus()}>
             <View style={styles.searchField}>
               <Text style={styles.searchIcon}>🔍</Text>
@@ -232,6 +240,7 @@ export default function SearchScreen({ navigation }) {
               onChangeText={handleQueryChange}
               onSubmitEditing={() => {
                 if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+                Keyboard.dismiss();
                 handleSearch(query);
               }}
               autoCorrect={false}
@@ -276,14 +285,24 @@ export default function SearchScreen({ navigation }) {
 
       {/* Lista de resultados */}
       <FlatList
+        ref={listRef}
         data={results}
         renderItem={renderTrackItem}
         keyExtractor={(item) => item.id || item.uri}
+        onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+        scrollEventThrottle={16}
+        nestedScrollEnabled
+        removeClippedSubviews={false}
+        initialNumToRender={30}
+        maxToRenderPerBatch={30}
+        windowSize={21}
         ListEmptyComponent={renderEmptyState}
         contentContainerStyle={
           results.length === 0 ? styles.emptyList : styles.listContent
         }
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="none"
       />
     </View>
   );
@@ -299,14 +318,26 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
     backgroundColor: '#121212',
   },
+  headerTV: {
+    paddingHorizontal: 34,
+    paddingBottom: 14,
+  },
   headerTitle: {
     fontSize: 28,
     fontWeight: 'bold',
     color: '#FFFFFF',
   },
+  headerTitleTV: {
+    fontSize: 36,
+  },
   searchContainer: {
     paddingHorizontal: 20,
     paddingBottom: 15,
+  },
+  searchContainerTV: {
+    paddingHorizontal: 34,
+    paddingBottom: 22,
+    alignItems: 'center',
   },
   searchInputContainer: {
     flexDirection: 'row',
@@ -315,6 +346,13 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 15,
     height: 50,
+    width: '100%',
+  },
+  searchInputContainerTV: {
+    maxWidth: 1200,
+    height: 66,
+    borderRadius: 16,
+    paddingHorizontal: 22,
   },
   searchFocusable: {
     flex: 1,
@@ -342,6 +380,10 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingHorizontal: 20,
+    paddingBottom: 20,
+    width: '100%',
+    maxWidth: 1400,
+    alignSelf: 'center',
   },
   emptyList: {
     flex: 1,

@@ -47,6 +47,8 @@ export default function AuthScreen({ onGuest }) {
   const emailInputRef = useRef(null);
   const passwordInputRef = useRef(null);
   const confirmPasswordInputRef = useRef(null);
+  const pageScrollRef = useRef(null);
+  const pageOffsetRef = useRef(0);
   
   // Limpar formulário
   const clearForm = () => {
@@ -180,8 +182,12 @@ export default function AuthScreen({ onGuest }) {
       <StatusBar barStyle="light-content" backgroundColor="#121212" />
       
       <ScrollView
+        ref={pageScrollRef}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
+        onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+        scrollEventThrottle={16}
+        nestedScrollEnabled
       >
         {/* Logo e Título */}
         <View style={styles.header}>
@@ -205,7 +211,7 @@ export default function AuthScreen({ onGuest }) {
           {mode === 'register' && (
             <View style={styles.inputGroup}>
               <Text style={styles.label}>Nome</Text>
-              <Focusable id="auth-name" group="auth" order={0} onPress={() => nameInputRef.current?.focus()}>
+              <Focusable id="auth-name" group="auth" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => nameInputRef.current?.focus()}>
                 <TextInput
                   ref={nameInputRef}
                   style={styles.input}
@@ -223,7 +229,7 @@ export default function AuthScreen({ onGuest }) {
           {/* Campo Email */}
           <View style={styles.inputGroup}>
             <Text style={styles.label}>Email</Text>
-            <Focusable id="auth-email" group="auth" order={mode === 'register' ? 1 : 0} onPress={() => emailInputRef.current?.focus()}>
+            <Focusable id="auth-email" group="auth" order={mode === 'register' ? 1 : 0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => emailInputRef.current?.focus()}>
               <TextInput
                 ref={emailInputRef}
                 style={styles.input}
@@ -241,7 +247,7 @@ export default function AuthScreen({ onGuest }) {
           {/* Campo Senha */}
           <View style={styles.inputGroup}>
             <Text style={styles.label}>Senha</Text>
-            <Focusable id="auth-password" group="auth" order={mode === 'register' ? 2 : 1} onPress={() => passwordInputRef.current?.focus()}>
+            <Focusable id="auth-password" group="auth" order={mode === 'register' ? 2 : 1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => passwordInputRef.current?.focus()}>
               <TextInput
                 ref={passwordInputRef}
                 style={styles.input}
@@ -258,7 +264,7 @@ export default function AuthScreen({ onGuest }) {
           {mode === 'register' && (
             <View style={styles.inputGroup}>
               <Text style={styles.label}>Confirmar Senha</Text>
-              <Focusable id="auth-confirm-password" group="auth" order={3} onPress={() => confirmPasswordInputRef.current?.focus()}>
+              <Focusable id="auth-confirm-password" group="auth" order={3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => confirmPasswordInputRef.current?.focus()}>
               <TextInput
                 ref={confirmPasswordInputRef}
                 style={styles.input}
@@ -278,6 +284,8 @@ export default function AuthScreen({ onGuest }) {
             group="auth"
             order={mode === 'register' ? 4 : 2}
             focusable={!loading}
+            scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef}
             onPress={mode === 'login' ? handleLogin : handleRegister}
           >
             <TouchableOpacity
@@ -298,7 +306,7 @@ export default function AuthScreen({ onGuest }) {
           </Focusable>
           
           {/* Link alternar modo */}
-          <Focusable id="auth-toggle-mode" group="auth" order={mode === 'register' ? 5 : 3} onPress={toggleMode}>
+          <Focusable id="auth-toggle-mode" group="auth" order={mode === 'register' ? 5 : 3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={toggleMode}>
             <TouchableOpacity focusable={false} onPress={toggleMode} style={styles.toggleLink}>
             <Text style={styles.toggleText}>
               {mode === 'login' 
@@ -316,7 +324,7 @@ export default function AuthScreen({ onGuest }) {
           </View>
           
           {/* Botão Pular */}
-          <Focusable id="auth-guest" group="auth" order={mode === 'register' ? 6 : 4} onPress={handleSkip}>
+          <Focusable id="auth-guest" group="auth" order={mode === 'register' ? 6 : 4} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleSkip}>
             <TouchableOpacity
               focusable={false}
               style={styles.skipButton}

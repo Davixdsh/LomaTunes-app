@@ -27,11 +27,39 @@ export default function RemoteControlProvider({ navigation, routeName }) {
 
   const getPlayerControls = useCallback(() => global.__playerControls || {}, []);
 
-  const handleUp = useCallback(() => FocusManager.moveFocus('UP'), []);
-  const handleDown = useCallback(() => FocusManager.moveFocus('DOWN'), []);
-  const handleLeft = useCallback(() => FocusManager.moveFocus('LEFT'), []);
-  const handleRight = useCallback(() => FocusManager.moveFocus('RIGHT'), []);
-  const handleOk = useCallback(() => FocusManager.selectFocused(), []);
+  const notifyPlayerInteraction = useCallback(() => {
+    if (routeName !== 'Player') return;
+    const controls = getPlayerControls();
+    if (controls.isControlsVisible?.()) controls.touchControls?.();
+  }, [getPlayerControls, routeName]);
+
+  const handleUp = useCallback(() => {
+    notifyPlayerInteraction();
+    return FocusManager.moveFocus('UP');
+  }, [notifyPlayerInteraction]);
+  const handleDown = useCallback(() => {
+    notifyPlayerInteraction();
+    return FocusManager.moveFocus('DOWN');
+  }, [notifyPlayerInteraction]);
+  const handleLeft = useCallback(() => {
+    notifyPlayerInteraction();
+    return FocusManager.moveFocus('LEFT');
+  }, [notifyPlayerInteraction]);
+  const handleRight = useCallback(() => {
+    notifyPlayerInteraction();
+    return FocusManager.moveFocus('RIGHT');
+  }, [notifyPlayerInteraction]);
+  const handleOk = useCallback(() => {
+    if (routeName === 'Player') {
+      const controls = getPlayerControls();
+      if (controls.isControlsVisible && !controls.isControlsVisible()) {
+        controls.revealControls?.();
+        return true;
+      }
+      controls.touchControls?.();
+    }
+    return FocusManager.selectFocused();
+  }, [getPlayerControls, routeName]);
 
   const handleBack = useCallback(() => {
     // BACK é navegação de rota, não navegação no histórico de foco. O histórico

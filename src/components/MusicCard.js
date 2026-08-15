@@ -20,20 +20,28 @@ import {
   Image,
   TouchableOpacity,
   StyleSheet,
+  useWindowDimensions,
 } from 'react-native';
 
 export default function MusicCard({ track, onPress, variant = 'full' }) {
   const isCompact = variant === 'compact';
+  const { width, height } = useWindowDimensions();
+  const isTVLayout = isCompact && width >= 800 && width > height;
+  const compactSize = isTVLayout ? Math.max(180, Math.min(250, width / 7)) : 150;
 
   return (
     <TouchableOpacity
       focusable={false}
-      style={[styles.container, isCompact && styles.containerCompact]}
+      style={[
+        styles.container,
+        isCompact && styles.containerCompact,
+        isTVLayout && { width: compactSize },
+      ]}
       onPress={() => onPress?.(track)}
       activeOpacity={0.7}
     >
       {/* Capa da música */}
-      <View style={[styles.artwork, isCompact && styles.artworkCompact]}>
+      <View style={[styles.artwork, isCompact && styles.artworkCompact, isTVLayout && { width: compactSize, height: compactSize }]}>
         {track.artworkUrl ? (
           <Image
             source={{ uri: track.artworkUrl }}
@@ -50,7 +58,7 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
       {/* Informações da música */}
       <View style={[styles.info, isCompact && styles.infoCompact]}>
         <Text
-          style={[styles.title, isCompact && styles.titleCompact]}
+          style={[styles.title, isCompact && styles.titleCompact, isTVLayout && styles.titleTV]}
           numberOfLines={1}
         >
           {track.title || 'Sem título'}
@@ -128,6 +136,9 @@ const styles = StyleSheet.create({
   titleCompact: {
     fontSize: 14,
     marginBottom: 4,
+  },
+  titleTV: {
+    fontSize: 18,
   },
   artist: {
     color: '#b3b3b3',

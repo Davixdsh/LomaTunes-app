@@ -18,7 +18,6 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  FlatList,
   ActivityIndicator,
   TextInput,
   Alert,
@@ -41,6 +40,8 @@ export default function LibraryScreen({ navigation }) {
   const [showCreateInput, setShowCreateInput] = useState(false);
   const [userId, setUserId] = useState(null);
   const playlistInputRef = useRef(null);
+  const pageScrollRef = useRef(null);
+  const pageOffsetRef = useRef(0);
 
   // Carregar dados
   const loadData = useCallback(async () => {
@@ -102,12 +103,20 @@ export default function LibraryScreen({ navigation }) {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      ref={pageScrollRef}
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      scrollEventThrottle={16}
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+    >
       {/* Seção Playlists */}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Playlists</Text>
-          <Focusable id="library-new-playlist" group="library" order={0} onPress={() => setShowCreateInput(!showCreateInput)}>
+          <Focusable id="library-new-playlist" group="library" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setShowCreateInput(!showCreateInput)}>
             <TouchableOpacity
               focusable={false}
               onPress={() => setShowCreateInput(!showCreateInput)}
@@ -120,7 +129,7 @@ export default function LibraryScreen({ navigation }) {
         {/* Input de criação */}
         {showCreateInput && (
           <View style={styles.createInputContainer}>
-            <Focusable id="library-playlist-input" group="library" order={1} onPress={() => playlistInputRef.current?.focus()}>
+            <Focusable id="library-playlist-input" group="library" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playlistInputRef.current?.focus()}>
               <TextInput
                 ref={playlistInputRef}
                 style={styles.createInput}
@@ -131,7 +140,7 @@ export default function LibraryScreen({ navigation }) {
                 onSubmitEditing={handleCreatePlaylist}
               />
             </Focusable>
-            <Focusable id="library-create-btn" group="library" order={2} onPress={handleCreatePlaylist}>
+            <Focusable id="library-create-btn" group="library" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleCreatePlaylist}>
               <TouchableOpacity
                 style={styles.createButton}
                 onPress={handleCreatePlaylist}
@@ -151,6 +160,8 @@ export default function LibraryScreen({ navigation }) {
               id={`library-playlist-${index}`}
               group="library"
               order={10 + index}
+              scrollRef={pageScrollRef}
+              scrollOffsetRef={pageOffsetRef}
               onPress={() => {
                 Alert.alert(playlist.name, playlist.description || 'Playlist sem descrição');
               }}
@@ -174,34 +185,32 @@ export default function LibraryScreen({ navigation }) {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Histórico</Text>
         {history.length > 0 ? (
-          <FlatList
-            data={history.slice(0, 20)}
-            keyExtractor={(item) => item.id}
-            scrollEnabled={false}
-            renderItem={({ item, index }) => (
-              <Focusable
-                id={`history-${index}`}
-                group="library"
-                order={50 + index}
+          history.slice(0, 50).map((item, index) => (
+            <Focusable
+              key={item.id || `history-${index}`}
+              id={`history-${index}`}
+              group="library"
+              order={50 + index}
+              scrollRef={pageScrollRef}
+              scrollOffsetRef={pageOffsetRef}
+              onPress={() => playTrack(item)}
+            >
+              <TouchableOpacity
+                focusable={false}
+                style={styles.historyItem}
                 onPress={() => playTrack(item)}
               >
-                <TouchableOpacity
-                  focusable={false}
-                  style={styles.historyItem}
-                  onPress={() => playTrack(item)}
-                >
-                  <View style={styles.historyInfo}>
-                    <Text style={styles.historyTitle} numberOfLines={1}>
-                      {item.title}
-                    </Text>
-                    <Text style={styles.historyArtist} numberOfLines={1}>
-                      {item.artist}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              </Focusable>
-            )}
-          />
+                <View style={styles.historyInfo}>
+                  <Text style={styles.historyTitle} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <Text style={styles.historyArtist} numberOfLines={1}>
+                    {item.artist}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </Focusable>
+          ))
         ) : (
           <Text style={styles.emptyText}>
             Suas músicas tocadas aparecerão aqui.
@@ -219,7 +228,10 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 20,
-    paddingBottom: 30,
+    paddingBottom: 46,
+    width: '100%',
+    maxWidth: 1500,
+    alignSelf: 'center',
   },
   loadingContainer: {
     flex: 1,

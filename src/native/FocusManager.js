@@ -40,6 +40,10 @@ class FocusManagerClass {
       onFocus: options.onFocus || null,
       onBlur: options.onBlur || null,
       viewRef: options.viewRef || null,
+      scrollRef: options.scrollRef || null,
+      scrollOffsetRef: options.scrollOffsetRef || null,
+      scrollDirection: options.scrollDirection || 'vertical',
+      scrollRefs: options.scrollRefs || [],
       layout: previous?.layout || null,
     };
 
@@ -106,6 +110,9 @@ class FocusManagerClass {
     }
 
     if (element.onFocus) element.onFocus();
+    // A mudança de foco pelo D-pad também deve mover a viewport. O callback
+    // usa measureInWindow para funcionar tanto com ScrollView quanto FlatList.
+    this.ensureVisible(id);
     this._emit(FOCUS_EVENTS.FOCUS_CHANGE, {
       focusedId: id,
       previousId,
@@ -221,6 +228,69 @@ class FocusManagerClass {
     } catch (_) {
       // A view pode estar desmontando durante uma troca de tela.
     }
+  }
+
+  ensureVisible(id = this._currentFocusId) {
+    const element = id ? this._registeredElements.get(id) : null;
+    const target = element?.viewRef?.current || element?.viewRef;
+    if (!target || typeof target.measureInWindow !== 'function') return false;
+
+    const scrollTargets = [
+      ...(element?.scrollRefs || []),
+      ...(element?.scrollRef ? [{
+        ref: element.scrollRef,
+        offsetRef: element.scrollOffsetRef,
+        direction: element.scrollDirection,
+      }] : []),
+    ];
+    if (!scrollTargets.length) return false;
+
+    let measured = false;
+    scrollTargets.forEach((targetConfig) => {
+      const rawScroll = targetConfig.ref?.current || targetConfig.ref;
+      const scroll = rawScroll?.measureInWindow
+        ? rawScroll
+        : rawScroll?.getScrollRef?.() || rawScroll?.getNativeScrollRef?.() || null;
+      const scrollTo = (options) => {
+        if (typeof rawScroll?.scrollTo === 'function') rawScroll.scrollTo(options);
+        else if (typeof rawScroll?.scrollToOffset === 'function') {
+          rawScroll.scrollToOffset({ offset: options.x ?? options.y ?? 0, animated: options.animated });
+        } else if (typeof scroll?.scrollTo === 'function') scroll.scrollTo(options);
+      };
+      if (!scroll || typeof scroll.measureInWindow !== 'function' ||
+          (typeof rawScroll?.scrollTo !== 'function' && typeof rawScroll?.scrollToOffset !== 'function' &&
+           typeof scroll?.scrollTo !== 'function')) return;
+      const direction = targetConfig.direction || 'vertical';
+      const offsetRef = targetConfig.offsetRef;
+      const currentOffset = Number(offsetRef?.current) || 0;
+      const padding = 28;
+
+      try {
+        target.measureInWindow((targetX, targetY, targetWidth, targetHeight) => {
+          scroll.measureInWindow((scrollX, scrollY, scrollWidth, scrollHeight) => {
+            if (!scrollWidth || !scrollHeight) return;
+            let delta = 0;
+            if (direction === 'horizontal') {
+              if (targetX < scrollX + padding) delta = targetX - (scrollX + padding);
+              else if (targetX + targetWidth > scrollX + scrollWidth - padding) {
+                delta = targetX + targetWidth - (scrollX + scrollWidth - padding);
+              }
+              if (delta) scrollTo({ x: Math.max(0, currentOffset + delta), animated: true });
+            } else {
+              if (targetY < scrollY + padding) delta = targetY - (scrollY + padding);
+              else if (targetY + targetHeight > scrollY + scrollHeight - padding) {
+                delta = targetY + targetHeight - (scrollY + scrollHeight - padding);
+              }
+              if (delta) scrollTo({ y: Math.max(0, currentOffset + delta), animated: true });
+            }
+          });
+        });
+        measured = true;
+      } catch (_) {
+        // A view can be unmounted while a route/list is changing.
+      }
+    });
+    return measured;
   }
 
   selectFocused() {

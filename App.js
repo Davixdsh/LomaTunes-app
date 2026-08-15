@@ -37,7 +37,10 @@ import ProfileScreen from './src/screens/Profile';
 
 // Remote Control
 import RemoteControlProvider from './src/components/RemoteControlProvider';
-import TopTabBar from './src/components/TopTabBar';
+import TopTabBar, {
+  MAIN_NAV_HEIGHT,
+  PAGE_INDICATOR_HEIGHT,
+} from './src/components/TopTabBar';
 
 // Navigators
 const Tab = createBottomTabNavigator();
@@ -50,7 +53,11 @@ function MainTabs() {
       tabBar={(props) => <TopTabBar {...props} />}
       screenOptions={{
         headerShown: false,
+        // O slot padrão do bottom-tabs vira uma camada transparente de tela
+        // inteira; TopTabBar desenha o menu no topo e o indicador no rodapé.
+        tabBarStyle: styles.tabBarSlot,
       }}
+      sceneContainerStyle={styles.mainScene}
     >
       <Tab.Screen
         name="Home"
@@ -179,6 +186,18 @@ const darkTheme = {
 };
 
 const styles = StyleSheet.create({
+  tabBarSlot: {
+    position: 'absolute',
+    height: 0,
+    backgroundColor: 'transparent',
+    borderTopWidth: 0,
+    elevation: 0,
+  },
+  mainScene: {
+    paddingTop: MAIN_NAV_HEIGHT + 8,
+    paddingBottom: PAGE_INDICATOR_HEIGHT + 8,
+    backgroundColor: '#121212',
+  },
   loadingContainer: {
     flex: 1,
     justifyContent: 'center',

@@ -50,6 +50,8 @@ export default function ProfileScreen({ navigation }) {
   const [error, setError] = useState('');
   const modalEmailRef = useRef(null);
   const modalPasswordRef = useRef(null);
+  const pageScrollRef = useRef(null);
+  const pageOffsetRef = useRef(0);
 
   // Carregar dados do usuário
   const loadUserData = useCallback(async () => {
@@ -145,7 +147,14 @@ export default function ProfileScreen({ navigation }) {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      ref={pageScrollRef}
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      scrollEventThrottle={16}
+      nestedScrollEnabled
+    >
       {/* Avatar e Nome */}
       <View style={styles.header}>
         {user?.photoURL ? (
@@ -180,13 +189,13 @@ export default function ProfileScreen({ navigation }) {
       {/* Botões de Ação */}
       <View style={styles.actions}>
         {user?.isAnonymous ? (
-          <Focusable id="profile-login" group="profile" order={0} onPress={openLoginModal}>
+          <Focusable id="profile-login" group="profile" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={openLoginModal}>
             <TouchableOpacity focusable={false} style={styles.loginButton} onPress={openLoginModal}>
               <Text style={styles.loginButtonText}>Fazer Login</Text>
             </TouchableOpacity>
           </Focusable>
         ) : (
-          <Focusable id="profile-logout" group="profile" order={0} onPress={handleLogout}>
+          <Focusable id="profile-logout" group="profile" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleLogout}>
             <TouchableOpacity focusable={false} style={styles.logoutButton} onPress={handleLogout}>
               <Text style={styles.logoutButtonText}>Sair da Conta</Text>
             </TouchableOpacity>
@@ -251,7 +260,7 @@ export default function ProfileScreen({ navigation }) {
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.21{'\n'}
+          Versão 1.0.23{'\n'}
           Seu ID: {user?.uid || 'N/A'}
         </Text>
       </View>
@@ -266,8 +275,11 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 20,
-    paddingBottom: 30,
+    paddingBottom: 46,
     alignItems: 'center',
+    width: '100%',
+    maxWidth: 1200,
+    alignSelf: 'center',
   },
   loadingContainer: {
     flex: 1,
