@@ -1,104 +1,156 @@
 /**
  * StreamService - LomaTunes Mobile
  *
- * Local yt-dlp is the primary path in Android builds with Chaquopy. The remote
- * endpoint remains only as compatibility fallback for Expo Go/non-native builds.
+ * O caminho local yt-dlp é preferido em builds Android com Chaquopy. O endpoint
+ * remoto é uma compatibilidade/fallback único para builds sem o módulo nativo.
  */
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
 
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
+const REQUEST_TIMEOUT_MS = 30000;
 const streamCache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
 
 function normalizeHeaders(headers) {
   if (!headers || typeof headers !== 'object') return undefined;
-  return Object.fromEntries(
-    Object.entries(headers).map(([key, value]) => [key, String(value)])
-  );
+  return Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, String(value)]));
+}
+
+function makeError(code, message, extra = {}) {
+  const error = new Error(message);
+  error.code = code;
+  Object.assign(error, extra);
+  return error;
+}
+
+async function remoteStream(url, type, quality) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(
+      `${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=${encodeURIComponent(type)}&quality=${encodeURIComponent(quality)}`,
+      { headers: { Accept: 'application/json' }, signal: controller.signal }
+    );
+    const text = await response.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch (_) {
+      data = { error: text.slice(0, 500) };
+    }
+    if (!response.ok) {
+      throw makeError('REMOTE_HTTP_ERROR', `HTTP ${response.status}: ${data.error || data.message || 'sem detalhes'}`, {
+        status: response.status,
+        body: text.slice(0, 500),
+      });
+    }
+    const streamUrl = data.url || data.streamUrl;
+    if (!streamUrl) throw makeError('INVALID_STREAM_RESPONSE', 'Servidor não retornou URL de stream.');
+    return {
+      success: true,
+      url: streamUrl,
+      title: data.title || '',
+      headers: normalizeHeaders(data.headers || data.http_headers),
+      source: 'remote-server',
+    };
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw makeError('TIMEOUT', `Servidor de stream excedeu ${REQUEST_TIMEOUT_MS / 1000} segundos.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function getCached(key, useCache) {
+  if (!useCache) return null;
+  const item = streamCache.get(key);
+  if (!item) return null;
+  if (Date.now() - item.timestamp >= CACHE_TTL) {
+    streamCache.delete(key);
+    return null;
+  }
+  return item.data;
+}
+
+function cacheResult(key, data, useCache) {
+  if (useCache && data?.success) streamCache.set(key, { data, timestamp: Date.now() });
+  return data;
+}
+
+async function getStream(url, type, quality, useCache) {
+  if (!url) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida.' };
+  const key = `${type}:${url}:${quality}`;
+  const cached = getCached(key, useCache);
+  if (cached) return cached;
+
+  let localFailure = null;
+  if (YtDlpBridge.isAvailable()) {
+    try {
+      const result = type === 'audio'
+        ? await YtDlpBridge.getAudioStream(url, quality)
+        : await YtDlpBridge.getVideoStream(url, quality);
+      if (result?.success && result.url) {
+        return cacheResult(key, {
+          ...result,
+          source: 'local-ytdlp',
+          headers: normalizeHeaders(result.http_headers),
+        }, useCache);
+      }
+      localFailure = { code: result?.code || 'STREAM_ERROR', error: result?.error || 'yt-dlp não retornou stream.' };
+    } catch (error) {
+      localFailure = { code: error.code || 'STREAM_ERROR', error: error.message };
+    }
+    if (localFailure.code === 'CANCELLED') return { success: false, ...localFailure };
+  }
+
+  try {
+    return cacheResult(key, await remoteStream(url, type, quality), useCache);
+  } catch (error) {
+    const remoteFailure = { code: error.code || 'REMOTE_STREAM_ERROR', error: error.message };
+    const detail = localFailure
+      ? `Local (${localFailure.code}): ${localFailure.error}; remoto (${remoteFailure.code}): ${remoteFailure.error}`
+      : `Remoto (${remoteFailure.code}): ${remoteFailure.error}`;
+    return {
+      success: false,
+      code: remoteFailure.code === 'REMOTE_HTTP_ERROR' ? 'STREAM_PROVIDER_ERROR' : remoteFailure.code,
+      error: detail,
+      details: { local: localFailure, remote: remoteFailure },
+    };
+  }
 }
 
 export function isLocalStreamAvailable() {
   return YtDlpBridge.isAvailable();
 }
 
-function cached(cacheKey, useCache) {
-  if (!useCache) return null;
-  const item = streamCache.get(cacheKey);
-  if (item && Date.now() - item.timestamp < CACHE_TTL) return item.data;
-  if (item) streamCache.delete(cacheKey);
-  return null;
-}
-
-function cache(cacheKey, data, useCache) {
-  if (useCache && data?.success) streamCache.set(cacheKey, { data, timestamp: Date.now() });
-  return data;
-}
-
-async function remoteStream(url, type, quality) {
-  const response = await fetch(
-    `${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=${type}&quality=${quality}`
-  );
-  if (!response.ok) throw new Error(`Erro ao obter stream remoto: ${response.status}`);
-  const data = await response.json();
-  if (!data.url) throw new Error('Servidor não retornou URL de stream');
-  return { success: true, url: data.url, title: data.title || '', source: 'remote-server' };
-}
-
-export async function getAudioStream(url, options = {}) {
+export function getAudioStream(url, options = {}) {
   const { quality = 'high', useCache = true } = options;
-  if (!url) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida' };
-  const key = `audio:${url}:${quality}`;
-  const hit = cached(key, useCache);
-  if (hit) return hit;
-
-  if (YtDlpBridge.isAvailable()) {
-    const result = await YtDlpBridge.getAudioStream(url, quality);
-    if (!result.success) return result;
-    return cache(key, { ...result, source: 'local-ytdlp', headers: normalizeHeaders(result.http_headers) }, useCache);
-  }
-
-  try {
-    return cache(key, await remoteStream(url, 'audio', quality), useCache);
-  } catch (error) {
-    return { success: false, code: 'REMOTE_STREAM_ERROR', error: error.message };
-  }
+  return getStream(url, 'audio', quality, useCache);
 }
 
-export async function getVideoStream(url, options = {}) {
+export function getVideoStream(url, options = {}) {
   const { quality = '720p', useCache = true } = options;
-  if (!url) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida' };
-  const key = `video:${url}:${quality}`;
-  const hit = cached(key, useCache);
-  if (hit) return hit;
-
-  if (YtDlpBridge.isAvailable()) {
-    const result = await YtDlpBridge.getVideoStream(url, quality);
-    if (!result.success) return result;
-    return cache(key, { ...result, source: 'local-ytdlp', headers: normalizeHeaders(result.http_headers) }, useCache);
-  }
-
-  try {
-    return cache(key, await remoteStream(url, 'video', quality), useCache);
-  } catch (error) {
-    return { success: false, code: 'REMOTE_STREAM_ERROR', error: error.message };
-  }
+  return getStream(url, 'video', quality, useCache);
 }
 
 export async function getStreamInfo(url) {
-  if (!url) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida' };
+  if (!url) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida.' };
   if (YtDlpBridge.isAvailable()) {
     const result = await YtDlpBridge.getStreamInfo(url);
-    return result.success ? { ...result, source: 'local-ytdlp' } : result;
+    if (result?.success) return { ...result, source: 'local-ytdlp' };
   }
 
   try {
     const response = await fetch(`${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=info`);
-    if (!response.ok) throw new Error(`Erro ao obter informações: ${response.status}`);
-    const data = await response.json();
+    const text = await response.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${data.error || data.message || 'sem detalhes'}`);
     return { success: true, ...data, source: 'remote-server' };
   } catch (error) {
-    return { success: false, code: 'REMOTE_INFO_ERROR', error: error.message };
+    return { success: false, code: error.code || 'REMOTE_INFO_ERROR', error: error.message };
   }
 }
 

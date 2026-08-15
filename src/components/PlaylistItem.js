@@ -25,6 +25,7 @@ export default function PlaylistItem({
 }) {
   return (
     <TouchableOpacity
+      focusable={false}
       style={styles.container}
       onPress={() => onPress?.(playlist)}
       onLongPress={() => onLongPress?.(playlist)}

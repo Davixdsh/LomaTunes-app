@@ -11,7 +11,7 @@
  * - Suporte a navegação por foco (controle remoto Bluetooth)
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -40,6 +40,7 @@ export default function LibraryScreen({ navigation }) {
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
   const [userId, setUserId] = useState(null);
+  const playlistInputRef = useRef(null);
 
   // Carregar dados
   const loadData = useCallback(async () => {
@@ -108,6 +109,7 @@ export default function LibraryScreen({ navigation }) {
           <Text style={styles.sectionTitle}>Playlists</Text>
           <Focusable id="library-new-playlist" group="library" order={0} onPress={() => setShowCreateInput(!showCreateInput)}>
             <TouchableOpacity
+              focusable={false}
               onPress={() => setShowCreateInput(!showCreateInput)}
             >
               <Text style={styles.addButton}>+ Nova</Text>
@@ -118,18 +120,22 @@ export default function LibraryScreen({ navigation }) {
         {/* Input de criação */}
         {showCreateInput && (
           <View style={styles.createInputContainer}>
-            <TextInput
-              style={styles.createInput}
-              placeholder="Nome da playlist"
+            <Focusable id="library-playlist-input" group="library" order={1} onPress={() => playlistInputRef.current?.focus()}>
+              <TextInput
+                ref={playlistInputRef}
+                style={styles.createInput}
+                placeholder="Nome da playlist"
               placeholderTextColor="#727272"
               value={newPlaylistName}
               onChangeText={setNewPlaylistName}
-              onSubmitEditing={handleCreatePlaylist}
-            />
-            <Focusable id="library-create-btn" group="library" order={1} onPress={handleCreatePlaylist}>
+                onSubmitEditing={handleCreatePlaylist}
+              />
+            </Focusable>
+            <Focusable id="library-create-btn" group="library" order={2} onPress={handleCreatePlaylist}>
               <TouchableOpacity
                 style={styles.createButton}
                 onPress={handleCreatePlaylist}
+                focusable={false}
               >
                 <Text style={styles.createButtonText}>Criar</Text>
               </TouchableOpacity>
@@ -180,6 +186,7 @@ export default function LibraryScreen({ navigation }) {
                 onPress={() => playTrack(item)}
               >
                 <TouchableOpacity
+                  focusable={false}
                   style={styles.historyItem}
                   onPress={() => playTrack(item)}
                 >

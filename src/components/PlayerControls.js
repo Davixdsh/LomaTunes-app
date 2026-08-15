@@ -1,23 +1,3 @@
-/**
- * PlayerControls Component - LomaTunes Mobile
- * 
- * Componente de controles de reprodução de música.
- * 
- * Funcionalidades:
- * - Play/Pause
- * - Próxima música
- * - Música anterior
- * - Indicador de carregamento
- * 
- * Props:
- * - isPlaying: boolean - Se está reproduzindo
- * - onPlayPause: () => void - Função play/pause
- * - onNext: () => void - Próxima música
- * - onPrevious: () => void - Música anterior
- * - isLoading: boolean - Se está carregando
- * - disabled: boolean - Se os controles estão desabilitados
- */
-
 import React from 'react';
 import {
   View,
@@ -26,23 +6,12 @@ import {
   StyleSheet,
   ActivityIndicator,
 } from 'react-native';
+import Focusable from './Focusable';
 
-// Ícones usando Unicode emoji (funciona em todas as plataformas)
-const PlayIcon = () => (
-  <Text style={styles.iconText}>▶</Text>
-);
-
-const PauseIcon = () => (
-  <Text style={styles.iconText}>⏸</Text>
-);
-
-const NextIcon = () => (
-  <Text style={styles.iconText}>⏭</Text>
-);
-
-const PreviousIcon = () => (
-  <Text style={styles.iconText}>⏮</Text>
-);
+const PlayIcon = () => <Text style={styles.iconText}>▶</Text>;
+const PauseIcon = () => <Text style={styles.iconText}>⏸</Text>;
+const NextIcon = () => <Text style={styles.iconText}>⏭</Text>;
+const PreviousIcon = () => <Text style={styles.iconText}>⏮</Text>;
 
 export default function PlayerControls({
   isPlaying = false,
@@ -51,53 +20,60 @@ export default function PlayerControls({
   onPrevious,
   isLoading = false,
   disabled = false,
+  group = 'player',
 }) {
   const handlePress = (action) => {
-    if (!disabled && !isLoading) {
-      action?.();
-    }
+    if (!disabled && !isLoading) action?.();
   };
+
+  const controls = [
+    {
+      id: 'player-previous',
+      order: 1,
+      action: onPrevious,
+      style: styles.button,
+      content: <PreviousIcon />,
+    },
+    {
+      id: 'player-play-pause',
+      order: 2,
+      action: onPlayPause,
+      style: styles.playButton,
+      content: isLoading
+        ? <ActivityIndicator size="large" color="#fff" />
+        : isPlaying ? <PauseIcon /> : <PlayIcon />,
+    },
+    {
+      id: 'player-next',
+      order: 3,
+      action: onNext,
+      style: styles.button,
+      content: <NextIcon />,
+    },
+  ];
 
   return (
     <View style={styles.container}>
-      {/* Botão Anterior */}
-      <TouchableOpacity
-        style={[styles.button, disabled && styles.buttonDisabled]}
-        onPress={() => handlePress(onPrevious)}
-        disabled={disabled || isLoading}
-        activeOpacity={0.7}
-      >
-        <PreviousIcon />
-      </TouchableOpacity>
-
-      {/* Botão Play/Pause Principal */}
-      <TouchableOpacity
-        style={[
-          styles.playButton,
-          disabled && styles.playButtonDisabled,
-        ]}
-        onPress={() => handlePress(onPlayPause)}
-        disabled={disabled || isLoading}
-        activeOpacity={0.7}
-      >
-        {isLoading ? (
-          <ActivityIndicator size="large" color="#fff" />
-        ) : isPlaying ? (
-          <PauseIcon />
-        ) : (
-          <PlayIcon />
-        )}
-      </TouchableOpacity>
-
-      {/* Botão Próximo */}
-      <TouchableOpacity
-        style={[styles.button, disabled && styles.buttonDisabled]}
-        onPress={() => handlePress(onNext)}
-        disabled={disabled || isLoading}
-        activeOpacity={0.7}
-      >
-        <NextIcon />
-      </TouchableOpacity>
+      {controls.map((control) => (
+        <Focusable
+          key={control.id}
+          id={control.id}
+          group={group}
+          order={control.order}
+          focusable={!disabled && !isLoading}
+          onPress={() => handlePress(control.action)}
+        >
+          <TouchableOpacity
+            style={[control.style, disabled && styles.buttonDisabled]}
+            onPress={() => handlePress(control.action)}
+            disabled={disabled || isLoading}
+            focusable={false}
+            activeOpacity={0.7}
+          >
+            {control.content}
+          </TouchableOpacity>
+        </Focusable>
+      ))}
     </View>
   );
 }
@@ -111,8 +87,8 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   button: {
-    width: 48,
-    height: 48,
+    width: 64,
+    height: 64,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -120,15 +96,12 @@ const styles = StyleSheet.create({
     opacity: 0.4,
   },
   playButton: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+    width: 80,
+    height: 80,
+    borderRadius: 40,
     backgroundColor: '#1DB954',
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  playButtonDisabled: {
-    backgroundColor: '#1a7a3a',
   },
   iconText: {
     fontSize: 28,

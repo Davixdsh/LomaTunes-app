@@ -139,7 +139,7 @@ export default function HomeScreen({ navigation }) {
         <View style={styles.errorContainer}>
           <Text style={styles.errorText}>{error}</Text>
           <Focusable id="home-retry" group="home" order={0} onPress={loadData}>
-            <TouchableOpacity onPress={loadData} style={styles.retryButton}>
+            <TouchableOpacity focusable={false} onPress={loadData} style={styles.retryButton}>
               <Text style={styles.retryText}>Tentar novamente</Text>
             </TouchableOpacity>
           </Focusable>
@@ -196,6 +196,7 @@ export default function HomeScreen({ navigation }) {
                 onPress={() => searchArtist(item)}
               >
                 <TouchableOpacity
+                  focusable={false}
                   style={styles.mixCard}
                   onPress={() => searchArtist(item)}
                 >

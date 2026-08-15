@@ -23,7 +23,7 @@ import {
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
-  Dimensions,
+  useWindowDimensions,
 } from 'react-native';
 import { Audio, Video } from 'expo-av';
 
@@ -36,9 +36,14 @@ import { getStreamUrl, setupAudioMode } from '../services/mediaService';
 import { searchTracks } from '../services/searchService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-
 export default function PlayerScreen({ route, navigation }) {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const artworkSize = Math.min(
+    520,
+    Math.max(160, screenWidth - 80),
+    Math.max(160, screenHeight * 0.62)
+  );
+
   // Dados recebidos via navegação
   const initialTrack = route.params?.track || null;
   const searchQuery = route.params?.searchQuery || null;
@@ -319,8 +324,7 @@ export default function PlayerScreen({ route, navigation }) {
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
         {/* Capa da música */}
-        <Focusable id="player-artwork" group="player" order={0}>
-          <View style={styles.artworkContainer}>
+        <View style={[styles.artworkContainer, { width: artworkSize, height: artworkSize }]} >
             {mediaType === 'video' && videoSource ? (
               <Video
                 ref={videoRef}
@@ -341,8 +345,7 @@ export default function PlayerScreen({ route, navigation }) {
                 <Text style={styles.artworkPlaceholderText}>♪</Text>
               </View>
             )}
-          </View>
-        </Focusable>
+        </View>
 
         {/* Info da música */}
         <View style={styles.trackInfo}>
@@ -358,26 +361,23 @@ export default function PlayerScreen({ route, navigation }) {
         </View>
 
         {/* Controles */}
-        <Focusable id="player-controls" group="player" order={1}>
-          <PlayerControls
-            isPlaying={isPlaying}
-            onPlayPause={togglePlayPause}
-            onNext={next}
-            onPrevious={previous}
-            isLoading={isLoading}
-          />
-        </Focusable>
+        <PlayerControls
+          isPlaying={isPlaying}
+          onPlayPause={togglePlayPause}
+          onNext={next}
+          onPrevious={previous}
+          isLoading={isLoading}
+          group="player"
+        />
 
         {/* Barra de progresso */}
         <View style={styles.progressContainer}>
           <Text style={styles.time}>{formatTime(position)}</Text>
-          <Focusable id="player-progress" group="player" order={2}>
-            <View style={styles.progressBar}>
-              <View
-                style={[styles.progressFill, { width: `${progressPercent}%` }]}
-              />
-            </View>
-          </Focusable>
+          <View style={styles.progressBar}>
+            <View
+              style={[styles.progressFill, { width: `${progressPercent}%` }]}
+            />
+          </View>
           <Text style={styles.time}>{formatTime(duration)}</Text>
         </View>
 
@@ -386,6 +386,7 @@ export default function PlayerScreen({ route, navigation }) {
           {/* Seletor de tipo */}
           <Focusable id="player-type-audio" group="player" order={3} onPress={() => handleMediaTypeChange('audio')}>
             <TouchableOpacity
+              focusable={false}
               style={[
                 styles.typeButton,
                 mediaType === 'audio' && styles.typeButtonActive,
@@ -405,6 +406,7 @@ export default function PlayerScreen({ route, navigation }) {
           
           <Focusable id="player-type-video" group="player" order={4} onPress={() => handleMediaTypeChange('video')}>
             <TouchableOpacity
+              focusable={false}
               style={[
                 styles.typeButton,
                 mediaType === 'video' && styles.typeButtonActive,
@@ -424,7 +426,7 @@ export default function PlayerScreen({ route, navigation }) {
 
           {/* Botão de mute */}
           <Focusable id="player-mute" group="player" order={5} onPress={toggleMute}>
-            <TouchableOpacity onPress={toggleMute} style={styles.muteButton}>
+            <TouchableOpacity focusable={false} onPress={toggleMute} style={styles.muteButton}>
               <Text style={styles.muteButtonText}>🔊</Text>
             </TouchableOpacity>
           </Focusable>
@@ -446,6 +448,7 @@ export default function PlayerScreen({ route, navigation }) {
                 }}
               >
                 <TouchableOpacity
+                  focusable={false}
                   style={[
                     styles.queueItem,
                     index === queueIndex && styles.queueItemActive,
@@ -506,8 +509,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   artworkContainer: {
-    width: SCREEN_WIDTH - 80,
-    height: SCREEN_WIDTH - 80,
+    maxWidth: '100%',
     borderRadius: 16,
     overflow: 'hidden',
     marginBottom: 30,

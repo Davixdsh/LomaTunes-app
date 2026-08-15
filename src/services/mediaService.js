@@ -17,6 +17,44 @@ import * as YtDlpBridge from '../native/YtDlpBridge';
 
 // URL base do servidor backend (fallback)
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
+const REMOTE_REQUEST_TIMEOUT_MS = 30000;
+
+async function fetchRemoteJson(url) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REMOTE_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch (_) {
+      data = { error: text.slice(0, 500) };
+    }
+    if (!response.ok) {
+      const detail = data.error || data.message || 'sem detalhes do servidor';
+      const error = new Error(`HTTP ${response.status}: ${detail}`);
+      error.code = 'REMOTE_HTTP_ERROR';
+      error.status = response.status;
+      error.body = text.slice(0, 500);
+      throw error;
+    }
+    return data;
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      const timeoutError = new Error(`Servidor de stream excedeu ${REMOTE_REQUEST_TIMEOUT_MS / 1000} segundos.`);
+      timeoutError.code = 'TIMEOUT';
+      throw timeoutError;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 // Estado global do player
 let currentSound = null;
@@ -81,8 +119,11 @@ export async function setupAudioMode() {
  * @returns {Promise<object>} URL do stream
  */
 export async function getStreamUrl(mediaUrl, type = 'audio') {
-  // Obtendo stream
+  if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) {
+    return { success: false, code: 'INVALID_URL', error: 'URL da música inválida.' };
+  }
 
+  let localFailure = null;
   if (useLocalYtDlp) {
     try {
       const result = type === 'audio'
@@ -98,40 +139,52 @@ export async function getStreamUrl(mediaUrl, type = 'audio') {
           source: 'local-ytdlp',
         };
       }
-
-      return {
-        success: false,
+      localFailure = {
         code: result?.code || 'STREAM_ERROR',
-        error: result?.error || 'Formato de stream não encontrado.',
+        error: result?.error || 'O yt-dlp local não retornou uma URL de stream.',
       };
     } catch (error) {
-      console.error('[MediaService] Erro local ao obter stream:', error.message);
-      return { success: false, code: 'STREAM_ERROR', error: error.message };
+      localFailure = { code: error.code || 'STREAM_ERROR', error: error.message };
+      console.error('[MediaService] Extração local falhou:', localFailure.code, localFailure.error);
     }
+
+    // Não iniciar uma segunda extração quando a solicitação foi substituída
+    // por outra faixa; isso evita corrida entre músicas no player.
+    if (localFailure?.code === 'CANCELLED') return { success: false, ...localFailure };
   }
 
-  // Compatibilidade para Expo Go/ambientes sem módulo nativo.
+  // Compatibilidade para Expo Go e fallback único quando o yt-dlp local falhar.
   try {
-    const streamResponse = await fetch(
-      `${SERVER_URL}/api/stream?url=${encodeURIComponent(mediaUrl)}&type=${type}`
+    const data = await fetchRemoteJson(
+      `${SERVER_URL}/api/stream?url=${encodeURIComponent(mediaUrl)}&type=${encodeURIComponent(type)}`
     );
-
-    if (!streamResponse.ok) {
-      throw new Error(`Erro ao obter stream remoto: ${streamResponse.status}`);
+    const streamUrl = data.url || data.streamUrl;
+    if (!streamUrl) {
+      const error = new Error('Servidor não retornou URL de stream.');
+      error.code = 'INVALID_STREAM_RESPONSE';
+      throw error;
     }
-
-    const data = await streamResponse.json();
-    if (!data.url) throw new Error('Servidor não retornou URL de stream');
 
     return {
       success: true,
-      url: data.url,
-      urls: data.urls || [data.url],
+      url: streamUrl,
+      urls: data.urls || [streamUrl],
+      headers: normalizeHeaders(data.headers || data.http_headers),
       source: 'remote-server',
+      fallbackFrom: localFailure?.code || null,
     };
   } catch (error) {
-    console.error('[MediaService] Erro ao obter stream:', error.message);
-    return { success: false, code: 'REMOTE_STREAM_ERROR', error: error.message };
+    const remoteFailure = { code: error.code || 'REMOTE_STREAM_ERROR', error: error.message };
+    console.error('[MediaService] Stream remoto falhou:', remoteFailure.code, remoteFailure.error);
+    const detail = localFailure
+      ? `Local (${localFailure.code}): ${localFailure.error}; remoto (${remoteFailure.code}): ${remoteFailure.error}`
+      : `Remoto (${remoteFailure.code}): ${remoteFailure.error}`;
+    return {
+      success: false,
+      code: remoteFailure.code === 'REMOTE_HTTP_ERROR' ? 'STREAM_PROVIDER_ERROR' : remoteFailure.code,
+      error: detail,
+      details: { local: localFailure, remote: remoteFailure },
+    };
   }
 }
 

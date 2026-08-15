@@ -12,7 +12,7 @@
  * - Suporte a navegação por foco (controle remoto Bluetooth)
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -34,6 +34,7 @@ import {
 import { getMostPlayed, getHistory } from '../services/musicService';
 import { translateFirebaseError } from '../utils/errors';
 import Focusable from '../components/Focusable';
+import FocusManager from '../native/FocusManager';
 
 export default function ProfileScreen({ navigation }) {
   const [user, setUser] = useState(null);
@@ -47,6 +48,8 @@ export default function ProfileScreen({ navigation }) {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [error, setError] = useState('');
+  const modalEmailRef = useRef(null);
+  const modalPasswordRef = useRef(null);
 
   // Carregar dados do usuário
   const loadUserData = useCallback(async () => {
@@ -79,6 +82,20 @@ export default function ProfileScreen({ navigation }) {
   useEffect(() => {
     loadUserData();
   }, [loadUserData]);
+
+  const openLoginModal = () => {
+    setError('');
+    setShowLoginModal(true);
+    setTimeout(() => FocusManager.setActiveGroups(['profile-modal', 'default'], 'profile-modal'), 0);
+  };
+
+  const closeLoginModal = () => {
+    setShowLoginModal(false);
+    setLoginEmail('');
+    setLoginPassword('');
+    setError('');
+    setTimeout(() => FocusManager.setActiveGroups(['profile', 'default'], 'profile'), 0);
+  };
 
   // Login rápido (para demonstração)
   const handleQuickLogin = async () => {
@@ -163,14 +180,14 @@ export default function ProfileScreen({ navigation }) {
       {/* Botões de Ação */}
       <View style={styles.actions}>
         {user?.isAnonymous ? (
-          <Focusable id="profile-login" group="profile" order={0} onPress={() => setShowLoginModal(true)}>
-            <TouchableOpacity style={styles.loginButton} onPress={() => setShowLoginModal(true)}>
+          <Focusable id="profile-login" group="profile" order={0} onPress={openLoginModal}>
+            <TouchableOpacity focusable={false} style={styles.loginButton} onPress={openLoginModal}>
               <Text style={styles.loginButtonText}>Fazer Login</Text>
             </TouchableOpacity>
           </Focusable>
         ) : (
           <Focusable id="profile-logout" group="profile" order={0} onPress={handleLogout}>
-            <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
+            <TouchableOpacity focusable={false} style={styles.logoutButton} onPress={handleLogout}>
               <Text style={styles.logoutButtonText}>Sair da Conta</Text>
             </TouchableOpacity>
           </Focusable>
@@ -187,44 +204,41 @@ export default function ProfileScreen({ navigation }) {
                 <Text style={styles.errorText}>{error}</Text>
               </View>
             ) : null}
-            <TextInput
-              style={styles.modalInput}
-              placeholder="Email"
+            <Focusable id="profile-modal-email" group="profile-modal" order={0} onPress={() => modalEmailRef.current?.focus()}>
+              <TextInput
+                ref={modalEmailRef}
+                style={styles.modalInput}
+                placeholder="Email"
               placeholderTextColor="#727272"
               value={loginEmail}
               onChangeText={setLoginEmail}
               keyboardType="email-address"
-              autoCapitalize="none"
-            />
-            <TextInput
-              style={styles.modalInput}
-              placeholder="Senha"
+                autoCapitalize="none"
+              />
+            </Focusable>
+            <Focusable id="profile-modal-password" group="profile-modal" order={1} onPress={() => modalPasswordRef.current?.focus()}>
+              <TextInput
+                ref={modalPasswordRef}
+                style={styles.modalInput}
+                placeholder="Senha"
               placeholderTextColor="#727272"
               value={loginPassword}
               onChangeText={setLoginPassword}
-              secureTextEntry
-            />
+                secureTextEntry
+              />
+            </Focusable>
             <View style={styles.modalButtons}>
-              <Focusable id="profile-modal-cancel" group="profile" order={0} onPress={() => {
-                setShowLoginModal(false);
-                setLoginEmail('');
-                setLoginPassword('');
-                setError('');
-              }}>
+              <Focusable id="profile-modal-cancel" group="profile-modal" order={0} onPress={closeLoginModal}>
                 <TouchableOpacity
+                  focusable={false}
                   style={styles.modalCancelButton}
-                  onPress={() => {
-                    setShowLoginModal(false);
-                    setLoginEmail('');
-                    setLoginPassword('');
-                    setError('');
-                  }}
+                  onPress={closeLoginModal}
                 >
                   <Text style={styles.modalCancelText}>Cancelar</Text>
                 </TouchableOpacity>
               </Focusable>
-              <Focusable id="profile-modal-confirm" group="profile" order={1} onPress={handleQuickLogin}>
-                <TouchableOpacity style={styles.modalConfirmButton} onPress={handleQuickLogin}>
+              <Focusable id="profile-modal-confirm" group="profile-modal" order={1} onPress={handleQuickLogin}>
+                <TouchableOpacity focusable={false} style={styles.modalConfirmButton} onPress={handleQuickLogin}>
                   <Text style={styles.modalConfirmText}>Entrar</Text>
                 </TouchableOpacity>
               </Focusable>
@@ -237,7 +251,7 @@ export default function ProfileScreen({ navigation }) {
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.18{'\n'}
+          Versão 1.0.21{'\n'}
           Seu ID: {user?.uid || 'N/A'}
         </Text>
       </View>

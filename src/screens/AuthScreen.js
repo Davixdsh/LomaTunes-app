@@ -12,7 +12,7 @@
  * - Modo anônimo (pular login)
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -27,9 +27,10 @@ import {
 } from 'react-native';
 
 import { loginUser, registerUser } from '../services/userService';
+import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
 
-export default function AuthScreen({ navigation }) {
+export default function AuthScreen({ onGuest }) {
   // Modo: 'login' ou 'register'
   const [mode, setMode] = useState('login');
   
@@ -42,6 +43,10 @@ export default function AuthScreen({ navigation }) {
   // Estado
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const nameInputRef = useRef(null);
+  const emailInputRef = useRef(null);
+  const passwordInputRef = useRef(null);
+  const confirmPasswordInputRef = useRef(null);
   
   // Limpar formulário
   const clearForm = () => {
@@ -124,13 +129,7 @@ export default function AuthScreen({ navigation }) {
     try {
       const result = await loginUser(email.trim(), password);
       
-      if (result.success) {
-        // Login bem-sucedido, navegar para o app
-        navigation.reset({
-          index: 0,
-          routes: [{ name: 'Main' }],
-        });
-      } else {
+      if (!result.success) {
         // Traduzir erros comuns do Firebase para mensagens amigáveis
         const errorMessage = translateFirebaseError(result.error);
         setError(errorMessage);
@@ -152,13 +151,7 @@ export default function AuthScreen({ navigation }) {
     try {
       const result = await registerUser(email.trim(), password, name.trim());
       
-      if (result.success) {
-        // Registro bem-sucedido, navegar para o app
-        navigation.reset({
-          index: 0,
-          routes: [{ name: 'Main' }],
-        });
-      } else {
+      if (!result.success) {
         // Traduzir erros comuns do Firebase
         const errorMessage = translateFirebaseError(result.error);
         setError(errorMessage);
@@ -172,10 +165,9 @@ export default function AuthScreen({ navigation }) {
   
   // Pular login (modo anônimo)
   const handleSkip = () => {
-    navigation.reset({
-      index: 0,
-      routes: [{ name: 'Main' }],
-    });
+    // A árvore raiz muda para Main quando App recebe o modo visitante. Não
+    // despachar reset para uma rota que ainda não está montada.
+    onGuest?.();
   };
   
 
@@ -213,85 +205,108 @@ export default function AuthScreen({ navigation }) {
           {mode === 'register' && (
             <View style={styles.inputGroup}>
               <Text style={styles.label}>Nome</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Seu nome"
+              <Focusable id="auth-name" group="auth" order={0} onPress={() => nameInputRef.current?.focus()}>
+                <TextInput
+                  ref={nameInputRef}
+                  style={styles.input}
+                  placeholder="Seu nome"
                 placeholderTextColor="#727272"
                 value={name}
                 onChangeText={setName}
                 autoCapitalize="words"
-                autoCorrect={false}
-              />
+                  autoCorrect={false}
+                />
+              </Focusable>
             </View>
           )}
           
           {/* Campo Email */}
           <View style={styles.inputGroup}>
             <Text style={styles.label}>Email</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="seu@email.com"
+            <Focusable id="auth-email" group="auth" order={mode === 'register' ? 1 : 0} onPress={() => emailInputRef.current?.focus()}>
+              <TextInput
+                ref={emailInputRef}
+                style={styles.input}
+                placeholder="seu@email.com"
               placeholderTextColor="#727272"
               value={email}
               onChangeText={setEmail}
               keyboardType="email-address"
               autoCapitalize="none"
-              autoCorrect={false}
-            />
+                autoCorrect={false}
+              />
+            </Focusable>
           </View>
           
           {/* Campo Senha */}
           <View style={styles.inputGroup}>
             <Text style={styles.label}>Senha</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Mínimo 6 caracteres"
+            <Focusable id="auth-password" group="auth" order={mode === 'register' ? 2 : 1} onPress={() => passwordInputRef.current?.focus()}>
+              <TextInput
+                ref={passwordInputRef}
+                style={styles.input}
+                placeholder="Mínimo 6 caracteres"
               placeholderTextColor="#727272"
               value={password}
               onChangeText={setPassword}
-              secureTextEntry
-            />
+                secureTextEntry
+              />
+            </Focusable>
           </View>
           
           {/* Campo Confirmar Senha (apenas no registro) */}
           {mode === 'register' && (
             <View style={styles.inputGroup}>
               <Text style={styles.label}>Confirmar Senha</Text>
+              <Focusable id="auth-confirm-password" group="auth" order={3} onPress={() => confirmPasswordInputRef.current?.focus()}>
               <TextInput
+                ref={confirmPasswordInputRef}
                 style={styles.input}
                 placeholder="Digite a senha novamente"
                 placeholderTextColor="#727272"
                 value={confirmPassword}
                 onChangeText={setConfirmPassword}
-                secureTextEntry
-              />
+                  secureTextEntry
+                />
+              </Focusable>
             </View>
           )}
           
           {/* Botão Principal */}
-          <TouchableOpacity
-            style={[styles.primaryButton, loading && styles.primaryButtonDisabled]}
+          <Focusable
+            id="auth-submit"
+            group="auth"
+            order={mode === 'register' ? 4 : 2}
+            focusable={!loading}
+            onPress={mode === 'login' ? handleLogin : handleRegister}
+          >
+            <TouchableOpacity
+              focusable={false}
+              style={[styles.primaryButton, loading && styles.primaryButtonDisabled]}
             onPress={mode === 'login' ? handleLogin : handleRegister}
             disabled={loading}
-            activeOpacity={0.8}
-          >
-            {loading ? (
+              activeOpacity={0.8}
+            >
+              {loading ? (
               <ActivityIndicator size="small" color="#fff" />
             ) : (
               <Text style={styles.primaryButtonText}>
                 {mode === 'login' ? 'Entrar' : 'Criar Conta'}
               </Text>
-            )}
-          </TouchableOpacity>
+              )}
+            </TouchableOpacity>
+          </Focusable>
           
           {/* Link alternar modo */}
-          <TouchableOpacity onPress={toggleMode} style={styles.toggleLink}>
+          <Focusable id="auth-toggle-mode" group="auth" order={mode === 'register' ? 5 : 3} onPress={toggleMode}>
+            <TouchableOpacity focusable={false} onPress={toggleMode} style={styles.toggleLink}>
             <Text style={styles.toggleText}>
               {mode === 'login' 
                 ? 'Não tem conta? Criar conta' 
                 : 'Já tem conta? Fazer login'}
             </Text>
-          </TouchableOpacity>
+            </TouchableOpacity>
+          </Focusable>
           
           {/* Divisor */}
           <View style={styles.divider}>
@@ -301,13 +316,16 @@ export default function AuthScreen({ navigation }) {
           </View>
           
           {/* Botão Pular */}
-          <TouchableOpacity
-            style={styles.skipButton}
-            onPress={handleSkip}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.skipButtonText}>Continuar como visitante</Text>
-          </TouchableOpacity>
+          <Focusable id="auth-guest" group="auth" order={mode === 'register' ? 6 : 4} onPress={handleSkip}>
+            <TouchableOpacity
+              focusable={false}
+              style={styles.skipButton}
+              onPress={handleSkip}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.skipButtonText}>Continuar como visitante</Text>
+            </TouchableOpacity>
+          </Focusable>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -322,8 +340,9 @@ const styles = StyleSheet.create({
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
+    alignItems: 'center',
     paddingHorizontal: 30,
-    paddingVertical: 40,
+    paddingVertical: 32,
   },
   header: {
     alignItems: 'center',
@@ -367,6 +386,7 @@ const styles = StyleSheet.create({
   },
   form: {
     width: '100%',
+    maxWidth: 560,
   },
   inputGroup: {
     marginBottom: 16,

@@ -23,14 +23,17 @@
  * - MENU, GUIDE, INFO: Extras do controle
  */
 
-import { NativeModules, NativeEventEmitter, Platform, Keyboard } from 'react-native';
+import { NativeModules, DeviceEventEmitter, Platform } from 'react-native';
 
 const { RemoteControlModule } = NativeModules;
 
 // Event emitter do módulo nativo
 let nativeEmitter = null;
 if (RemoteControlModule && Platform.OS === 'android') {
-  nativeEmitter = new NativeEventEmitter(RemoteControlModule);
+  // O módulo Kotlin emite por RCTDeviceEventEmitter. Escutar diretamente
+  // neste emitter evita depender do lifecycle do NativeEventEmitter quando a
+  // Activity é recriada pela rotação da TV.
+  nativeEmitter = DeviceEventEmitter;
 }
 
 /**
@@ -43,8 +46,11 @@ class RemoteControlManagerClass {
     this._isEnabled = true;
     this._debug = false;
     this._nativeSubscription = null;
+    this._nativeSubscriptionUp = null;
     this._hardwareKeyboardSubscription = null;
     this._isInitialized = false;
+    this._pressedKeys = new Set();
+    this._lastRepeatTime = new Map();
   }
 
   // ==================== INICIALIZAÇÃO ====================
@@ -65,9 +71,9 @@ class RemoteControlManagerClass {
         'remoteKeyPressed',
         (event) => {
           if (this._debug) {
-            console.log('[RemoteControl] Native key:', event.key, 'code:', event.keyCode);
+            console.log('[RemoteControl] Native key:', event.key, 'code:', event.keyCode, 'repeat:', event.repeatCount);
           }
-          this._handleKey(event.key, event.keyCode, 'DOWN');
+          this._handleKey(event.key, event.keyCode, 'DOWN', event.repeatCount || 0);
         }
       );
 
@@ -129,30 +135,34 @@ class RemoteControlManagerClass {
   /**
    * Processa um evento de tecla normalizado e emite para listeners.
    */
-  _handleKey(key, keyCode, action = 'DOWN') {
+  _handleKey(key, keyCode, action = 'DOWN', repeatCount = 0) {
     if (!this._isEnabled) return;
 
-    // Normalizar a chave para garantir consistência
     const normalizedKey = this._normalizeKey(key);
-    if (!normalizedKey) return; // Chave não reconhecida
+    if (!normalizedKey) return;
 
-    // Ignorar eventos repetidos indesejados (reforço do debounce nativo)
+    // O DOWN inicial é delimitado pelo par DOWN/UP. Assim, duas pressões
+    // físicas rápidas continuam sendo duas ações, mas um DOWN duplicado sem
+    // UP não move o foco duas vezes. Repeats do Android são aceitos em ritmo
+    // controlado para manter o comportamento de tecla segurada.
     const now = Date.now();
-    if (action === 'DOWN' && this._lastKey === normalizedKey && 
-        now - this._lastKeyTime < 50) {
-      return; // Ignorar eventos muito rápidos da mesma tecla
-    }
-    
     if (action === 'DOWN') {
-      this._lastKey = normalizedKey;
-      this._lastKeyTime = now;
+      const alreadyPressed = this._pressedKeys.has(normalizedKey);
+      if (alreadyPressed && Number(repeatCount) === 0) return;
+      if (!alreadyPressed) this._pressedKeys.add(normalizedKey);
+
+      if (Number(repeatCount) > 0 || alreadyPressed) {
+        const previousRepeat = this._lastRepeatTime.get(normalizedKey) || 0;
+        if (now - previousRepeat < 90) return;
+        this._lastRepeatTime.set(normalizedKey, now);
+      }
+      this._emit(normalizedKey, { key: normalizedKey, keyCode, action, repeatCount });
+    } else if (action === 'UP') {
+      this._pressedKeys.delete(normalizedKey);
+      this._lastRepeatTime.delete(normalizedKey);
     }
 
-    // Emitir evento específico da tecla (UP, DOWN, OK, etc.)
-    this._emit(normalizedKey, { key: normalizedKey, keyCode, action });
-
-    // Emitir evento genérico com todos os dados
-    this._emit('raw', { key: normalizedKey, keyCode, action });
+    this._emit('raw', { key: normalizedKey, keyCode, action, repeatCount });
   }
 
   /**
@@ -300,15 +310,18 @@ class RemoteControlManagerClass {
     this._cleanupSubscriptions();
     this._listeners = {};
     this._isInitialized = false;
-    this._lastKey = null;
-    this._lastKeyTime = 0;
+    this._pressedKeys.clear();
+    this._lastRepeatTime.clear();
   }
 
   /**
    * Re-inicializa o manager (útil após navegação entre telas).
    */
   reinit() {
-    this.destroy();
+    // Compatibilidade para chamadas antigas: reinicializa apenas a ponte
+    // nativa. Listeners JS pertencem aos componentes e não são duplicados.
+    this._cleanupSubscriptions();
+    this._isInitialized = false;
     this.init();
   }
 }

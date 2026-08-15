@@ -71,6 +71,7 @@ export default function TopTabBar({ state, descriptors, navigation }) {
             <Focusable
               key={route.key}
               id={`tab-${route.name}`}
+              group="default"
               order={tabOrder}
               onPress={onPress}
             >
@@ -78,6 +79,7 @@ export default function TopTabBar({ state, descriptors, navigation }) {
                 onPress={onPress}
                 style={styles.tab}
                 activeOpacity={0.6}
+                focusable={false}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: isFocused }}
               >

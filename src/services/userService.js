@@ -85,14 +85,19 @@ export async function registerUser(email, password, displayName = '') {
     const userCredential = await createUserWithEmailAndPassword(auth, email, password);
     const user = userCredential.user;
 
-    // Salvar dados extras no Firestore
-    const db = getDb();
-    await setDoc(doc(db, 'users', user.uid), {
-      email: user.email,
-      displayName: displayName || email.split('@')[0],
-      createdAt: new Date().toISOString(),
-      photoURL: null,
-    });
+    // O Auth é a fonte da verdade do login. Se a regra do Firestore estiver
+    // incompleta, não transformar um cadastro autenticado em falso erro.
+    try {
+      const db = getDb();
+      await setDoc(doc(db, 'users', user.uid), {
+        email: user.email,
+        displayName: displayName || email.split('@')[0],
+        createdAt: new Date().toISOString(),
+        photoURL: null,
+      });
+    } catch (profileError) {
+      console.warn('[Auth] Cadastro autenticado; perfil Firestore pendente:', profileError.message);
+    }
 
     // Salvar ID localmente
     await AsyncStorage.setItem(USER_ID_KEY, user.uid);
@@ -123,10 +128,16 @@ export async function loginUser(email, password) {
     // Salvar ID localmente
     await AsyncStorage.setItem(USER_ID_KEY, user.uid);
 
-    // Buscar dados do usuário no Firestore
-    const db = getDb();
-    const userDoc = await getDoc(doc(db, 'users', user.uid));
-    const userData = userDoc.exists() ? userDoc.data() : {};
+    // O login não depende de uma leitura adicional do perfil. Isso evita
+    // mostrar erro de autenticação quando apenas a regra do Firestore falha.
+    let userData = {};
+    try {
+      const db = getDb();
+      const userDoc = await getDoc(doc(db, 'users', user.uid));
+      userData = userDoc.exists() ? userDoc.data() : {};
+    } catch (profileError) {
+      console.warn('[Auth] Login concluído; perfil Firestore indisponível:', profileError.message);
+    }
 
     return {
       success: true,
@@ -150,8 +161,8 @@ export async function logoutUser() {
   try {
     const auth = getFirebaseAuth();
     await firebaseSignOut(auth);
-    // Não remove o ID anônimo, apenas limma dados sensíveis
-    await AsyncStorage.removeItem(USER_DATA_KEY);
+    // Nunca reutilizar o UID autenticado como identidade de visitante.
+    await AsyncStorage.multiRemove([USER_ID_KEY, USER_DATA_KEY]);
     return { success: true };
   } catch (error) {
     console.error('Erro no logout:', error.message);
@@ -167,15 +178,20 @@ export async function getCurrentUser() {
     const auth = getFirebaseAuth();
     
     if (auth.currentUser) {
-      const db = getDb();
-      const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
-      const userData = userDoc.exists() ? userDoc.data() : {};
-      
+      let userData = {};
+      try {
+        const db = getDb();
+        const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+        userData = userDoc.exists() ? userDoc.data() : {};
+      } catch (profileError) {
+        console.warn('[Auth] Perfil indisponível; usando dados do Auth:', profileError.message);
+      }
+
       return {
         uid: auth.currentUser.uid,
         email: auth.currentUser.email,
         displayName: userData.displayName || auth.currentUser.email?.split('@')[0] || 'Usuário',
-        photoURL: userData.photoURL || null,
+        photoURL: userData.photoURL || auth.currentUser.photoURL || null,
         isAnonymous: false,
       };
     }
@@ -230,14 +246,9 @@ export function onAuthChange(callback) {
       const userData = await getCurrentUser();
       callback(userData);
     } else {
-      const anonymousId = await getUserId();
-      callback({
-        uid: anonymousId,
-        email: null,
-        displayName: 'Usuário Anônimo',
-        photoURL: null,
-        isAnonymous: true,
-      });
+      // A tela de autenticação deve ser exibida até o usuário escolher
+      // explicitamente continuar como visitante.
+      callback(null);
     }
   });
 }

@@ -55,16 +55,18 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
         const val EVENT_KEY_PRESSED = "remoteKeyPressed"
         const val EVENT_KEY_RELEASED = "remoteKeyReleased"
 
-        // Debounce: minimum interval between identical key events (ms)
-        private const val DEBOUNCE_MS = 100L
+        // Auto-repeat do Android pode produzir vários DOWN enquanto a tecla
+        // permanece pressionada. A primeira pressão é controlada pelo par
+        // DOWN/UP; somente os repeats recebem um intervalo mínimo.
+        private const val REPEAT_DEBOUNCE_MS = 90L
 
         @Volatile
         var instance: RemoteControlModule? = null
             private set
     }
 
-    private var lastKeyEventTime = 0L
-    private var lastKeyCode = 0
+    private val pressedKeys = mutableSetOf<Int>()
+    private val lastRepeatDispatchTime = mutableMapOf<Int, Long>()
 
     override fun getName(): String = MODULE_NAME
 
@@ -76,6 +78,8 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
     override fun onCatalystInstanceDestroy() {
         super.onCatalystInstanceDestroy()
         instance = null
+        pressedKeys.clear()
+        lastRepeatDispatchTime.clear()
     }
 
     /**
@@ -96,16 +100,28 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
         // Normalizar a chave
         val normalizedKey = normalizeKeyCode(keyCode) ?: return false
 
-        // Debounce: ignorar eventos repetidos muito rápidos
-        if (action == KeyEvent.ACTION_DOWN &&
-            keyCode == lastKeyCode &&
-            currentTime - lastKeyEventTime < DEBOUNCE_MS
-        ) {
-            return true // Consome o evento sem processar
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
+            return true
         }
 
-        lastKeyCode = keyCode
-        lastKeyEventTime = currentTime
+        if (action == KeyEvent.ACTION_DOWN) {
+            val alreadyPressed = pressedKeys.contains(keyCode)
+            val isAndroidRepeat = event.repeatCount > 0 || alreadyPressed
+
+            // Um segundo DOWN sem UP é duplicação do mesmo toque. Um DOWN com
+            // repeatCount > 0 é auto-repeat legítimo enquanto a tecla está presa.
+            if (alreadyPressed && event.repeatCount == 0) return true
+            if (!alreadyPressed) pressedKeys.add(keyCode)
+
+            if (isAndroidRepeat) {
+                val lastRepeat = lastRepeatDispatchTime[keyCode] ?: 0L
+                if (currentTime - lastRepeat < REPEAT_DEBOUNCE_MS) return true
+                lastRepeatDispatchTime[keyCode] = currentTime
+            }
+        } else {
+            pressedKeys.remove(keyCode)
+            lastRepeatDispatchTime.remove(keyCode)
+        }
 
         // Criar mapa de dados do evento
         val params = Arguments.createMap().apply {
@@ -116,6 +132,7 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
                 if (action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"
             )
             putDouble("timestamp", currentTime.toDouble())
+            putInt("repeatCount", event.repeatCount)
         }
 
         // Enviar evento para JavaScript

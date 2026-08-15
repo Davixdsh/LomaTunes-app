@@ -1,134 +1,68 @@
-/**
- * RemoteControlProvider.js - Componente de integração do controle remoto
- *
- * Este componente conecta o RemoteControlManager com o sistema de navegação
- * e o player da aplicação. Deve ser colocado na raiz do App, dentro do
- * NavigationContainer.
- *
- * Funcionalidades:
- * - Inicializa o RemoteControlManager
- * - Conecta teclas de mídia ao player (play/pause, next, previous)
- * - Conecta setas D-pad ao FocusManager
- * - Conecta OK/Enter ao FocusManager.selectFocused()
- * - Conecta BACK à navegação
- */
-
 import React, { useEffect, useRef, useCallback } from 'react';
-import { BackHandler } from 'react-native';
 import RemoteControlManager from '../native/RemoteControlManager';
 import FocusManager from '../native/FocusManager';
 
-/**
- * Provider que integra o controle remoto Bluetooth com a navegação e o player.
- *
- * @param {object} props
- * @param {object} props.navigation - Referência da navegação (useNavigationContainerRef)
- * @param {boolean} props.isPlayerScreen - Se a tela atual é o Player
- */
-export default function RemoteControlProvider({
-  navigation,
-  isPlayerScreen = false,
-}) {
+function routeToFocusGroup(routeName) {
+  if (!routeName || routeName === 'Main') return 'home';
+  return routeName.toLowerCase();
+}
+
+export default function RemoteControlProvider({ navigation, routeName }) {
   const navigationRef = useRef(navigation);
 
-  // Manter referência atualizada
   useEffect(() => {
     navigationRef.current = navigation;
   }, [navigation]);
 
-  /**
-   * Obtém os controles do player.
-   * Tenta do prop e como fallback do global.__playerControls
-   * (setado pelo Player.js quando a tela está ativa).
-   */
-  const getPlayerControls = useCallback(() => {
-    return global.__playerControls || {};
-  }, []);
+  // A barra superior permanece alcançável a partir de qualquer tela; grupos
+  // de telas inativas ficam fora do cálculo e não causam saltos.
+  useEffect(() => {
+    const group = routeToFocusGroup(routeName);
+    const groups = group === 'auth' ? ['auth'] : [group, 'default'];
+    // As telas registram seus elementos em effects. O próximo tick também
+    // cobre a troca de tab antes de o primeiro item ser medido.
+    const timer = setTimeout(() => FocusManager.setActiveGroups(groups, group), 0);
+    return () => clearTimeout(timer);
+  }, [routeName]);
 
-  // Handlers de teclas de navegação
-  const handleUp = useCallback(() => {
-    FocusManager.moveFocus('UP');
-  }, []);
+  const getPlayerControls = useCallback(() => global.__playerControls || {}, []);
 
-  const handleDown = useCallback(() => {
-    FocusManager.moveFocus('DOWN');
-  }, []);
-
-  const handleLeft = useCallback(() => {
-    FocusManager.moveFocus('LEFT');
-  }, []);
-
-  const handleRight = useCallback(() => {
-    FocusManager.moveFocus('RIGHT');
-  }, []);
-
-  const handleOk = useCallback(() => {
-    FocusManager.selectFocused();
-  }, []);
+  const handleUp = useCallback(() => FocusManager.moveFocus('UP'), []);
+  const handleDown = useCallback(() => FocusManager.moveFocus('DOWN'), []);
+  const handleLeft = useCallback(() => FocusManager.moveFocus('LEFT'), []);
+  const handleRight = useCallback(() => FocusManager.moveFocus('RIGHT'), []);
+  const handleOk = useCallback(() => FocusManager.selectFocused(), []);
 
   const handleBack = useCallback(() => {
-    // 1. Tentar voltar no FocusManager primeiro (navegação entre elementos)
-    const wentBack = FocusManager.goBack();
-    if (wentBack) return;
-
-    // 2. Tentar navegação do React Navigation
-    if (navigationRef.current && navigationRef.current.canGoBack()) {
-      // Verificar se há modais ou menus abertos
-      const currentRoute = navigationRef.current.getCurrentRoute();
-      
-      // Se estiver no Player, voltar para a tela anterior
-      if (currentRoute?.name === 'Player') {
-        navigationRef.current.goBack();
-        return;
-      }
-      
-      // Para outras telas, tentar voltar normalmente
+    // BACK é navegação de rota, não navegação no histórico de foco. O histórico
+    // interno é reservado para APIs explícitas e não deve consumir o comando.
+    if (navigationRef.current?.canGoBack()) {
       navigationRef.current.goBack();
     }
-    // 3. Não fazer nada se não puder voltar (evitar fechar app inesperadamente)
   }, []);
 
-  // Handlers de teclas de mídia (lê do global.__playerControls)
   const handlePlayPause = useCallback(() => {
-    const controls = getPlayerControls();
-    if (controls.togglePlayPause) {
-      controls.togglePlayPause();
-    }
+    getPlayerControls().togglePlayPause?.();
   }, [getPlayerControls]);
 
   const handleNext = useCallback(() => {
-    const controls = getPlayerControls();
-    if (controls.next) {
-      controls.next();
-    }
+    getPlayerControls().next?.();
   }, [getPlayerControls]);
 
   const handlePrevious = useCallback(() => {
-    const controls = getPlayerControls();
-    if (controls.previous) {
-      controls.previous();
-    }
+    getPlayerControls().previous?.();
   }, [getPlayerControls]);
 
-  // Handler de tecla STOP (para o player e volta ao início)
-  const handleStop = useCallback(async () => {
+  const handleStop = useCallback(() => {
     const controls = getPlayerControls();
-    if (controls.togglePlayPause) {
-      await controls.togglePlayPause();
-    }
-    // Nota: Para implementar parada completa (pausar + voltar ao início),
-    // seria necessário adicionar um callback 'stop' no Player.js
+    if (controls.stop) controls.stop();
+    else controls.togglePlayPause?.();
   }, [getPlayerControls]);
 
-  // Inicializar e registrar listeners
   useEffect(() => {
-    // Habilitar FocusManager
     FocusManager.setEnabled(true);
+    RemoteControlManager.init();
 
-    // Re-inicializar RemoteControlManager para garantir listeners limpos
-    RemoteControlManager.reinit();
-
-    // Registrar listeners de teclas
     const unsubscribers = [
       RemoteControlManager.on('UP', handleUp),
       RemoteControlManager.on('DOWN', handleDown),
@@ -137,21 +71,26 @@ export default function RemoteControlProvider({
       RemoteControlManager.on('OK', handleOk),
       RemoteControlManager.on('BACK', handleBack),
       RemoteControlManager.on('PLAY_PAUSE', handlePlayPause),
+      RemoteControlManager.on('PLAY', handlePlayPause),
+      RemoteControlManager.on('PAUSE', handlePlayPause),
       RemoteControlManager.on('NEXT', handleNext),
       RemoteControlManager.on('PREVIOUS', handlePrevious),
       RemoteControlManager.on('STOP', handleStop),
     ];
 
-    return () => {
-      unsubscribers.forEach(unsub => unsub());
-      // Não limpar FocusManager aqui para manter estado entre renderizações
-    };
+    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
   }, [
-    handleUp, handleDown, handleLeft, handleRight,
-    handleOk, handleBack, handlePlayPause, handleNext, handlePrevious,
+    handleUp,
+    handleDown,
+    handleLeft,
+    handleRight,
+    handleOk,
+    handleBack,
+    handlePlayPause,
+    handleNext,
+    handlePrevious,
     handleStop,
   ]);
 
-  // Este componente não renderiza nada visualmente
   return null;
 }

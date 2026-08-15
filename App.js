@@ -73,37 +73,34 @@ function MainTabs() {
 }
 
 // Stack Navigator principal com integração do RemoteControlProvider
-function AppNavigator({ isLoggedIn }) {
+function AppNavigator({ isLoggedIn, onGuest }) {
   const navigationRef = useNavigationContainerRef();
   const [currentRoute, setCurrentRoute] = useState(null);
 
-  // Detectar tela atual para o RemoteControlProvider
-  React.useEffect(() => {
-    if (!isLoggedIn) return;
-
-    const unsubscribe = navigationRef.addListener('state', () => {
-      const route = navigationRef.getCurrentRoute();
-      setCurrentRoute(route?.name || null);
-    });
-
-    return unsubscribe;
-  }, [navigationRef, isLoggedIn]);
+  const updateCurrentRoute = React.useCallback(() => {
+    setCurrentRoute(navigationRef.getCurrentRoute()?.name || null);
+  }, [navigationRef]);
 
   return (
-    <NavigationContainer ref={navigationRef} theme={darkTheme}>
+    <NavigationContainer
+      ref={navigationRef}
+      theme={darkTheme}
+      onReady={updateCurrentRoute}
+      onStateChange={updateCurrentRoute}
+    >
       <StatusBar barStyle="light-content" backgroundColor="#121212" />
 
       {/* RemoteControlProvider: conecta teclas físicas com navegação e player */}
-      {isLoggedIn && (
-        <RemoteControlProvider
-          navigation={navigationRef}
-          isPlayerScreen={currentRoute === 'Player'}
-        />
-      )}
+      <RemoteControlProvider
+        navigation={navigationRef}
+        routeName={isLoggedIn ? currentRoute : 'Auth'}
+      />
 
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         {!isLoggedIn ? (
-          <Stack.Screen name="Auth" component={AuthScreen} />
+          <Stack.Screen name="Auth">
+            {(props) => <AuthScreen {...props} onGuest={onGuest} />}
+          </Stack.Screen>
         ) : (
           <>
             <Stack.Screen name="Main" component={MainTabs} />
@@ -125,6 +122,7 @@ function AppNavigator({ isLoggedIn }) {
 export default function App() {
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState(null);
+  const [guest, setGuest] = useState(false);
 
   useEffect(() => {
     // Inicializar Firebase
@@ -132,7 +130,15 @@ export default function App() {
 
     // Escutar mudanças de autenticação
     const unsubscribe = onAuthChange((userData) => {
-      setUser(userData);
+      if (userData?.isAnonymous) {
+        setUser(null);
+      } else if (userData) {
+        setUser(userData);
+        setGuest(false);
+      } else {
+        setUser(null);
+        setGuest(false);
+      }
       setLoading(false);
     });
 
@@ -151,7 +157,10 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <AppNavigator isLoggedIn={!!user} />
+      <AppNavigator
+        isLoggedIn={!!user || guest}
+        onGuest={() => setGuest(true)}
+      />
     </SafeAreaProvider>
   );
 }

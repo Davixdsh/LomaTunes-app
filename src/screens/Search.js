@@ -35,37 +35,51 @@ export default function SearchScreen({ navigation }) {
   const [searched, setSearched] = useState(false);
   // Debounce timer - usar ref para evitar memory leak
   const searchTimeoutRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const searchRequestRef = useRef(0);
+  const mountedRef = useRef(true);
 
   /**
-   * Realiza a busca com debounce
+   * Realiza uma busca sem permitir que uma resposta antiga sobrescreva a nova.
    */
   const handleSearch = useCallback(async (searchQuery) => {
-    if (!searchQuery || searchQuery.trim().length === 0) {
+    const requestId = ++searchRequestRef.current;
+    const trimmedQuery = searchQuery?.trim() || '';
+
+    if (!trimmedQuery) {
       setResults([]);
+      setError('');
       setSearched(false);
+      setLoading(false);
       return;
     }
 
     setLoading(true);
     setError('');
+    setResults([]);
     Keyboard.dismiss();
 
     try {
-      const result = await searchTracks(searchQuery.trim(), { maxResults: 20 });
-      
-      if (result.error) {
-        setError(result.error);
+      const result = await searchTracks(trimmedQuery, { maxResults: 20 });
+      if (!mountedRef.current || requestId !== searchRequestRef.current) return;
+
+      if (!result.success || result.error) {
+        setError(result.error || 'Não foi possível concluir a busca.');
         setResults([]);
       } else {
         setResults(result.tracks || []);
         setSearched(true);
       }
     } catch (err) {
-      console.error('Erro na busca:', err);
-      setError('Falha ao realizar busca');
+      if (!mountedRef.current || requestId !== searchRequestRef.current) return;
+      console.error('[SearchScreen] Erro na busca:', err);
+      setError(err.message || 'Falha ao realizar busca.');
       setResults([]);
+      setSearched(true);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && requestId === searchRequestRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -82,7 +96,7 @@ export default function SearchScreen({ navigation }) {
 
     searchTimeoutRef.current = setTimeout(() => {
       handleSearch(text);
-    }, 500);
+    }, 450);
   };
 
   /**
@@ -106,6 +120,7 @@ export default function SearchScreen({ navigation }) {
       <TouchableOpacity
         style={styles.trackItem}
         onPress={() => handlePlayTrack(item)}
+        focusable={false}
         activeOpacity={0.7}
       >
         {item.artworkUrl ? (
@@ -128,12 +143,9 @@ export default function SearchScreen({ navigation }) {
           )}
         </View>
 
-        <TouchableOpacity
-          style={styles.playButton}
-          onPress={() => handlePlayTrack(item)}
-        >
+        <View style={styles.playButton}>
           <Text style={styles.playButtonText}>▶</Text>
-        </TouchableOpacity>
+        </View>
       </TouchableOpacity>
     </Focusable>
   );
@@ -159,6 +171,7 @@ export default function SearchScreen({ navigation }) {
           <Focusable id="search-retry" group="search" order={0} onPress={() => handleSearch(query)}>
             <TouchableOpacity
               style={styles.retryButton}
+              focusable={false}
               onPress={() => handleSearch(query)}
             >
               <Text style={styles.retryButtonText}>Tentar novamente</Text>
@@ -189,10 +202,11 @@ export default function SearchScreen({ navigation }) {
 
   // Cleanup do timeout
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (searchTimeoutRef.current) {
-        clearTimeout(searchTimeoutRef.current);
-      }
+      mountedRef.current = false;
+      searchRequestRef.current += 1;
+      if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
     };
   }, []);
 
@@ -205,32 +219,59 @@ export default function SearchScreen({ navigation }) {
 
       {/* Campo de busca */}
       <View style={styles.searchContainer}>
-        <Focusable id="search-input" group="search" order={-1}>
-          <View style={styles.searchInputContainer}>
-            <Text style={styles.searchIcon}>🔍</Text>
-            <TextInput
-              style={styles.searchInput}
+        <View style={styles.searchInputContainer}>
+          <Focusable id="search-input" group="search" order={-1} style={styles.searchFocusable} onPress={() => searchInputRef.current?.focus()}>
+            <View style={styles.searchField}>
+              <Text style={styles.searchIcon}>🔍</Text>
+              <TextInput
+                ref={searchInputRef}
+                style={styles.searchInput}
               placeholder="Buscar músicas..."
               placeholderTextColor="#727272"
               value={query}
               onChangeText={handleQueryChange}
+              onSubmitEditing={() => {
+                if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+                handleSearch(query);
+              }}
               autoCorrect={false}
               returnKeyType="search"
-            />
-            {query.length > 0 && (
+              />
+            </View>
+          </Focusable>
+          {query.length > 0 && (
+            <Focusable
+              id="search-clear"
+              group="search"
+              order={0}
+              onPress={() => {
+                if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+                searchRequestRef.current += 1;
+                setQuery('');
+                setResults([]);
+                setError('');
+                setSearched(false);
+                setLoading(false);
+              }}
+            >
               <TouchableOpacity
                 style={styles.clearButton}
+                focusable={false}
                 onPress={() => {
+                  if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+                  searchRequestRef.current += 1;
                   setQuery('');
                   setResults([]);
+                  setError('');
                   setSearched(false);
+                  setLoading(false);
                 }}
               >
                 <Text style={styles.clearButtonText}>✕</Text>
               </TouchableOpacity>
-            )}
-          </View>
-        </Focusable>
+            </Focusable>
+          )}
+        </View>
       </View>
 
       {/* Lista de resultados */}
@@ -274,6 +315,14 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 15,
     height: 50,
+  },
+  searchFocusable: {
+    flex: 1,
+  },
+  searchField: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   searchIcon: {
     fontSize: 18,

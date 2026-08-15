@@ -42,36 +42,18 @@ class MainActivity : ReactActivity() {
   }
 
   /**
-   * Intercepta KeyEvents do sistema e encaminha para o RemoteControlModule.
-   * Isso permite que controles remotos Bluetooth sejam capturados.
+   * Intercepta a sequência completa de KeyEvents em um único ponto.
    *
-   * Fluxo:
-   * KeyEvent (Android) → RemoteControlModule → JS (RemoteControlManager)
+   * Capturar em dispatchKeyEvent evita que o mesmo DOWN seja processado uma
+   * vez por dispatch e outra vez por onKeyDown/onKeyUp. O módulo nativo faz a
+   * distinção entre pressão inicial, repetição e liberação.
    */
-
-  /**
-   * Intercepta KeyEvents do sistema e encaminha para o RemoteControlModule.
-   * Isso permite que controles remotos Bluetooth sejam capturados.
-   *
-   * Fluxo:
-   * KeyEvent (Android) → RemoteControlModule → JS (RemoteControlManager)
-   */
-  override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-    if (event == null) return super.onKeyDown(keyCode, event)
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val remoteControlModule = RemoteControlModule.instance
     if (remoteControlModule != null && remoteControlModule.handleKeyEvent(event)) {
       return true
     }
-    return super.onKeyDown(keyCode, event)
-  }
-
-  override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-    if (event == null) return super.onKeyUp(keyCode, event)
-    val remoteControlModule = RemoteControlModule.instance
-    if (remoteControlModule != null && remoteControlModule.handleKeyEvent(event)) {
-      return true
-    }
-    return super.onKeyUp(keyCode, event)
+    return super.dispatchKeyEvent(event)
   }
 
   /**

@@ -27,6 +27,7 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
 
   return (
     <TouchableOpacity
+      focusable={false}
       style={[styles.container, isCompact && styles.containerCompact]}
       onPress={() => onPress?.(track)}
       activeOpacity={0.7}

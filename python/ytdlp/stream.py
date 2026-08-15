@@ -39,19 +39,24 @@ def _base_opts(format_spec: str) -> Dict[str, Any]:
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 30,
-        "retries": 2,
-        "fragment_retries": 2,
+        "retries": 3,
+        "fragment_retries": 3,
         "noplaylist": True,
         "skip_download": True,
+        "check_formats": False,
+        "geo_bypass": True,
     }
 
 
 def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
+    # O expo-av/MediaPlayer reproduz um arquivo de áudio único; não usar
+    # bestvideo+bestaudio porque a APK não inclui ffmpeg para muxar os dois.
+    # m4a/mp4 é preferido por ser suportado de forma consistente no Android TV.
     quality_map = {
-        "low": "worstaudio[ext=m4a]/worstaudio",
-        "medium": "bestaudio[ext=m4a][abr<=128]/bestaudio[abr<=128]/bestaudio",
-        "high": "bestaudio[ext=m4a][abr<=256]/bestaudio[abr<=256]/bestaudio",
-        "best": "bestaudio[ext=m4a]/bestaudio",
+        "low": "worstaudio[ext=m4a]/worstaudio[ext=mp4]/worstaudio",
+        "medium": "bestaudio[ext=m4a][abr<=128]/bestaudio[ext=m4a]/bestaudio[abr<=128]/bestaudio",
+        "high": "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio",
+        "best": "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio",
     }
     return _extract(url, quality_map.get(quality, quality_map["high"]), "audio")
 
@@ -90,7 +95,9 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
                 "format_id": info.get("format_id", ""),
                 "ext": info.get("ext", "m4a" if media_type == "audio" else "mp4"),
                 "protocol": info.get("protocol", "https"),
-                "http_headers": info.get("http_headers", {}),
+                "http_headers": info.get("http_headers") or {
+                    "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
+                },
                 "type": media_type,
             }
             for key in ("abr", "acodec", "height", "width", "vcodec", "fps"):
