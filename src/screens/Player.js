@@ -10,14 +10,27 @@ import {
   Animated,
   useWindowDimensions,
 } from 'react-native';
-import { Audio, Video } from 'expo-av';
+import { Video } from 'expo-av';
 
 import PlayerControls from '../components/PlayerControls';
 import Focusable from '../components/Focusable';
 import FocusManager from '../native/FocusManager';
 import { getUserId } from '../services/userService';
 import { reportPlay } from '../services/musicService';
-import { getStreamUrl, setupAudioMode } from '../services/mediaService';
+import {
+  getStreamUrl,
+  setupAudioMode,
+  playAudio,
+  pauseAudio,
+  resumeAudio,
+  stopAudio,
+  seekTo,
+  onPlaybackStatusChange,
+  getPlaybackStatus,
+  getCurrentTrack,
+  getCurrentSound,
+  invalidateStreamCache,
+} from '../services/mediaService';
 import { searchTracks } from '../services/searchService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 
@@ -33,7 +46,6 @@ export default function PlayerScreen({ route, navigation }) {
   const initialTrack = route.params?.track || null;
   const searchQuery = route.params?.searchQuery || null;
 
-  const [sound, setSound] = useState(null);
   const [videoSource, setVideoSource] = useState(null);
   const videoRef = useRef(null);
   const [currentTrack, setCurrentTrack] = useState(initialTrack);
@@ -49,7 +61,6 @@ export default function PlayerScreen({ route, navigation }) {
 
   const mediaTypeRef = useRef('audio');
   const userIdRef = useRef(null);
-  const soundRef = useRef(null);
   const isPlayingRef = useRef(false);
   const queueRef = useRef([]);
   const queueIndexRef = useRef(0);
@@ -57,6 +68,7 @@ export default function PlayerScreen({ route, navigation }) {
   const currentTrackRef = useRef(initialTrack);
   const isLoadingRef = useRef(false);
   const loadGenerationRef = useRef(0);
+  const hasRetriedRef = useRef(false);
   const controlsVisibleRef = useRef(true);
   const controlsTimerRef = useRef(null);
   const hudOpacity = useRef(new Animated.Value(1)).current;
@@ -64,13 +76,12 @@ export default function PlayerScreen({ route, navigation }) {
   const pageOffsetRef = useRef(0);
 
   useEffect(() => {
-    soundRef.current = sound;
     isPlayingRef.current = isPlaying;
     queueRef.current = queue;
     queueIndexRef.current = queueIndex;
     positionRef.current = position;
     mediaTypeRef.current = mediaType;
-  }, [sound, isPlaying, queue, queueIndex, position, mediaType]);
+  }, [isPlaying, queue, queueIndex, position, mediaType]);
 
   const clearControlsTimer = useCallback(() => {
     if (controlsTimerRef.current) {
@@ -114,119 +125,19 @@ export default function PlayerScreen({ route, navigation }) {
     if (controlsVisibleRef.current) restartControlsTimer();
   }, [restartControlsTimer]);
 
-  // Controles chamados pelo RemoteControlProvider. A visibilidade é exposta
-  // por ref para que OK revele o HUD sem depender de um render intermediário.
-  const togglePlayPause = useCallback(async () => {
-    touchVisibleControls();
-    const currentSound = soundRef.current;
-    const currentVideo = videoRef.current;
-    if (isPlayingRef.current) {
-      if (currentSound) await currentSound.pauseAsync();
-      else if (currentVideo) await currentVideo.pauseAsync();
-    } else {
-      if (currentSound) await currentSound.playAsync();
-      else if (currentVideo) await currentVideo.playAsync();
-    }
-  }, [touchVisibleControls]);
-
-  const next = useCallback(async () => {
-    touchVisibleControls();
-    const idx = queueIndexRef.current;
-    const q = queueRef.current;
-    if (idx < q.length - 1) {
-      const nextIndex = idx + 1;
-      queueIndexRef.current = nextIndex;
-      setQueueIndex(nextIndex);
-      await loadAndPlay(q[nextIndex]);
-    }
-  }, [touchVisibleControls]);
-
-  const previous = useCallback(async () => {
-    touchVisibleControls();
-    const pos = positionRef.current;
-    const currentSound = soundRef.current;
-    const idx = queueIndexRef.current;
-    const q = queueRef.current;
-    if (pos > 3000) {
-      if (currentSound) await currentSound.setPositionAsync(0);
-      else if (videoRef.current) await videoRef.current.setPositionAsync(0);
-    } else if (idx > 0) {
-      const previousIndex = idx - 1;
-      queueIndexRef.current = previousIndex;
-      setQueueIndex(previousIndex);
-      await loadAndPlay(q[previousIndex]);
-    }
-  }, [touchVisibleControls]);
-
-  useEffect(() => {
-    global.__playerControls = {
-      togglePlayPause,
-      next,
-      previous,
-      revealControls: showControls,
-      touchControls: touchVisibleControls,
-      isControlsVisible: () => controlsVisibleRef.current,
-    };
-    return () => {
-      delete global.__playerControls;
-    };
-  }, [togglePlayPause, next, previous, showControls, touchVisibleControls]);
-
-  useEffect(() => {
-    setupAudioMode();
-    loadUserId();
-    if (searchQuery) performSearch(searchQuery);
-    else if (initialTrack) loadAndPlay(initialTrack);
-
-    return () => {
-      clearControlsTimer();
-      loadGenerationRef.current += 1;
-      YtDlpBridge.cancelCurrentRequest();
-      soundRef.current?.unloadAsync().catch(() => {});
-      videoRef.current?.unloadAsync().catch(() => {});
-    };
-    // A rota monta uma vez por faixa; os callbacks usam refs para o restante.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (currentTrack && isPlaying) restartControlsTimer();
-    else clearControlsTimer();
-    return clearControlsTimer;
-  }, [currentTrack, isPlaying, restartControlsTimer, clearControlsTimer]);
-
-  useEffect(() => {
-    if (!controlsVisible) return undefined;
-    const timer = setTimeout(() => {
-      if (FocusManager.getGroup() === 'player') FocusManager.focus('player-play-pause');
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [controlsVisible]);
-
   const loadUserId = async () => {
     userIdRef.current = await getUserId();
   };
 
-  const performSearch = async (query) => {
-    try {
-      setIsLoading(true);
-      const result = await searchTracks(query);
-      if (result.tracks?.length > 0) {
-        setQueue(result.tracks);
-        setQueueIndex(0);
-        queueIndexRef.current = 0;
-        setCurrentTrack(result.tracks[0]);
-        currentTrackRef.current = result.tracks[0];
-        loadAndPlay(result.tracks[0]);
-      }
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  /**
+   * Carrega e reproduz uma faixa. Para áudio, delega à instância global do
+   * MediaService (sobrevive à desmontagem da tela); para vídeo, usa o player
+   * local ligado à tela.
+   */
+  const loadAndPlay = async (track, requestedMediaType = mediaTypeRef.current, opts = {}) => {
+    const isRetry = opts.retry === true;
+    if (!isRetry) hasRetriedRef.current = false;
 
-  const loadAndPlay = async (track, requestedMediaType = mediaTypeRef.current) => {
     if (isLoadingRef.current) {
       await YtDlpBridge.cancelCurrentRequest();
       isLoadingRef.current = false;
@@ -243,39 +154,28 @@ export default function PlayerScreen({ route, navigation }) {
       hudOpacity.stopAnimation();
       hudOpacity.setValue(1);
 
-      const prevSound = soundRef.current;
-      if (prevSound) {
-        await prevSound.unloadAsync();
-        soundRef.current = null;
-        setSound(null);
-      }
+      // Limpar qualquer vídeo anterior (o vídeo é ligado à tela).
       if (videoRef.current) {
         await videoRef.current.unloadAsync();
         videoRef.current = null;
         setVideoSource(null);
       }
 
-      const streamResult = await getStreamUrl(track.uri, requestedMediaType);
-      if (!streamResult.success) throw new Error(streamResult.error || 'Falha ao obter stream');
-      if (generation !== loadGenerationRef.current) return;
-
       if (requestedMediaType === 'video') {
-        setSound(null);
+        // Vídeo requer a tela; encerra o áudio global antes.
+        await stopAudio();
+        const streamResult = await getStreamUrl(track.uri, 'video');
+        if (!streamResult.success) throw new Error(streamResult.error || 'Falha ao obter stream');
+        if (generation !== loadGenerationRef.current) return;
         setVideoSource({ uri: streamResult.url, headers: streamResult.headers });
       } else {
-        const { sound: newSound } = await Audio.Sound.createAsync(
-          { uri: streamResult.url, headers: streamResult.headers },
-          { shouldPlay: true },
-          onPlaybackStatusUpdate
-        );
-        if (generation !== loadGenerationRef.current) {
-          await newSound.unloadAsync();
-          return;
-        }
-        soundRef.current = newSound;
-        setSound(newSound);
+        // Áudio usa a instância global e continua ao sair do Player.
+        const result = await playAudio(track);
+        if (!result.success) throw new Error(result.error || 'Falha ao reproduzir áudio');
+        if (generation !== loadGenerationRef.current) return;
         setVideoSource(null);
       }
+
       setCurrentTrack(track);
       setMediaType(requestedMediaType);
       mediaTypeRef.current = requestedMediaType;
@@ -297,7 +197,78 @@ export default function PlayerScreen({ route, navigation }) {
     }
   };
 
-  const onPlaybackStatusUpdate = useCallback((status) => {
+  const performSearch = async (query) => {
+    try {
+      setIsLoading(true);
+      const result = await searchTracks(query);
+      if (result.tracks?.length > 0) {
+        setQueue(result.tracks);
+        setQueueIndex(0);
+        queueIndexRef.current = 0;
+        setCurrentTrack(result.tracks[0]);
+        currentTrackRef.current = result.tracks[0];
+        loadAndPlay(result.tracks[0]);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Controles chamados pelo RemoteControlProvider. A visibilidade é exposta
+  // por ref para que OK revele o HUD sem depender de um render intermediário.
+  const togglePlayPause = useCallback(async () => {
+    touchVisibleControls();
+    if (mediaTypeRef.current === 'video') {
+      const currentVideo = videoRef.current;
+      if (isPlayingRef.current) {
+        if (currentVideo) await currentVideo.pauseAsync();
+      } else if (currentVideo) {
+        await currentVideo.playAsync();
+      }
+    } else if (isPlayingRef.current) {
+      await pauseAudio();
+    } else {
+      await resumeAudio();
+    }
+  }, [touchVisibleControls]);
+
+  const next = useCallback(async () => {
+    touchVisibleControls();
+    const idx = queueIndexRef.current;
+    const q = queueRef.current;
+    if (idx < q.length - 1) {
+      const nextIndex = idx + 1;
+      queueIndexRef.current = nextIndex;
+      setQueueIndex(nextIndex);
+      await loadAndPlay(q[nextIndex]);
+    }
+  }, [touchVisibleControls]);
+
+  const previous = useCallback(async () => {
+    touchVisibleControls();
+    const pos = positionRef.current;
+    const idx = queueIndexRef.current;
+    const q = queueRef.current;
+    if (pos > 3000) {
+      if (mediaTypeRef.current === 'video') {
+        if (videoRef.current) await videoRef.current.setPositionAsync(0);
+      } else {
+        await seekTo(0);
+      }
+    } else if (idx > 0) {
+      const previousIndex = idx - 1;
+      queueIndexRef.current = previousIndex;
+      setQueueIndex(previousIndex);
+      await loadAndPlay(q[previousIndex]);
+    }
+  }, [touchVisibleControls]);
+
+  // Handler de status (áudio global e vídeo local). Normaliza os dois formatos
+  // e aplica a recuperação limitada em caso de HTTP 403.
+  const statusHandlerRef = useRef(() => {});
+  statusHandlerRef.current = (status) => {
     if (status.isLoaded) {
       setPosition(status.positionMillis || 0);
       setDuration(status.durationMillis || 0);
@@ -305,9 +276,110 @@ export default function PlayerScreen({ route, navigation }) {
       isPlayingRef.current = status.isPlaying;
       if (status.didJustFinish) next();
     } else if (status.error) {
-      setError(`Erro do player: ${status.error}`);
+      const msg = String(status.error);
+      const is403 = /403|Forbidden|InvalidResponseCode/i.test(msg);
+      if (is403 && !hasRetriedRef.current) {
+        // URL pode ter sido marcada/expirada: invalidar o cache e re-extrair
+        // UMA única vez com uma URL nova. Sem retry infinito.
+        hasRetriedRef.current = true;
+        const track = currentTrackRef.current;
+        const type = mediaTypeRef.current;
+        if (track?.uri) {
+          invalidateStreamCache(track.uri, type);
+          loadAndPlay(track, type, { retry: true });
+        }
+      } else {
+        setError(`Erro do player: ${msg}`);
+      }
     }
-  }, [next]);
+  };
+
+  useEffect(() => {
+    global.__playerControls = {
+      togglePlayPause,
+      next,
+      previous,
+      revealControls: showControls,
+      touchControls: touchVisibleControls,
+      isControlsVisible: () => controlsVisibleRef.current,
+    };
+    return () => {
+      delete global.__playerControls;
+    };
+  }, [togglePlayPause, next, previous, showControls, touchVisibleControls]);
+
+  useEffect(() => {
+    setupAudioMode();
+    loadUserId();
+
+    // Reanexar à reprodução global em andamento (continuidade ao voltar).
+    const existingTrack = getCurrentTrack();
+    const existingStatus = getPlaybackStatus();
+
+    // O áudio global usa { position, duration, error }; o handler espera o
+    // formato do expo-av. Normalizar aqui.
+    const unsubscribe = onPlaybackStatusChange((status) => {
+      statusHandlerRef.current({
+        isLoaded: status.isLoaded,
+        isPlaying: status.isPlaying,
+        positionMillis: status.position || 0,
+        durationMillis: status.duration || 0,
+        didJustFinish: status.didJustFinish,
+        error: status.error,
+      });
+    });
+
+    if (searchQuery) {
+      performSearch(searchQuery);
+    } else if (initialTrack) {
+      loadAndPlay(initialTrack);
+    } else if (existingTrack && existingStatus.isLoaded) {
+      // Restaurar interface com o estado da reprodução em andamento.
+      currentTrackRef.current = existingTrack;
+      setCurrentTrack(existingTrack);
+      setMediaType('audio');
+      mediaTypeRef.current = 'audio';
+      setIsPlaying(existingStatus.isPlaying);
+      isPlayingRef.current = existingStatus.isPlaying;
+      setPosition(existingStatus.position || 0);
+      setDuration(existingStatus.duration || 0);
+      setQueue([existingTrack]);
+      setQueueIndex(0);
+      queueRef.current = [existingTrack];
+      queueIndexRef.current = 0;
+      restartControlsTimer();
+    }
+
+    return () => {
+      unsubscribe();
+      clearControlsTimer();
+      loadGenerationRef.current += 1;
+      YtDlpBridge.cancelCurrentRequest();
+      // IMPORTANTE: não descarregar o áudio global. A música deve continuar
+      // tocando quando o usuário sai do Player. Só o vídeo (ligado à tela) é
+      // liberado.
+      if (videoRef.current) {
+        videoRef.current.unloadAsync().catch(() => {});
+        videoRef.current = null;
+      }
+    };
+    // A rota monta uma vez por faixa; os callbacks usam refs para o restante.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (currentTrack && isPlaying) restartControlsTimer();
+    else clearControlsTimer();
+    return clearControlsTimer;
+  }, [currentTrack, isPlaying, restartControlsTimer, clearControlsTimer]);
+
+  useEffect(() => {
+    if (!controlsVisible) return undefined;
+    const timer = setTimeout(() => {
+      if (FocusManager.getGroup() === 'player') FocusManager.focus('player-play-pause');
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [controlsVisible]);
 
   const handleMediaTypeChange = async (nextType) => {
     if (nextType === mediaType || !currentTrackRef.current) return;
@@ -318,9 +390,15 @@ export default function PlayerScreen({ route, navigation }) {
 
   const toggleMute = async () => {
     touchVisibleControls();
-    if (soundRef.current) {
-      const status = await soundRef.current.getStatusAsync();
-      await soundRef.current.setIsMutedAsync(!status.isMuted);
+    if (mediaTypeRef.current === 'audio') {
+      const sound = getCurrentSound();
+      if (sound) {
+        const status = await sound.getStatusAsync();
+        await sound.setIsMutedAsync(!status.isMuted);
+      }
+    } else if (videoRef.current) {
+      const status = await videoRef.current.getStatusAsync();
+      await videoRef.current.setIsMutedAsync(!status.isMuted);
     }
   };
 
@@ -407,7 +485,7 @@ export default function PlayerScreen({ route, navigation }) {
           shouldPlay
           useNativeControls={false}
           resizeMode="contain"
-          onPlaybackStatusUpdate={onPlaybackStatusUpdate}
+          onPlaybackStatusUpdate={statusHandlerRef.current}
         />
         {controlsVisible && (
           <Animated.View style={[styles.videoHud, { opacity: hudOpacity }]}>

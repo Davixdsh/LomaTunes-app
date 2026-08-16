@@ -61,11 +61,16 @@ def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
     return _extract(url, quality_map.get(quality, quality_map["high"]), "audio")
 
 
-def get_video_stream_url(url: str, quality: str = "720p") -> Dict[str, Any]:
+def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
     height = {"360p": 360, "480p": 480, "720p": 720, "1080p": 1080}.get(quality)
-    selector = "best[ext=mp4][vcodec!=none][acodec!=none]"
+    # O expo-av/ExoPlayer reproduz um único arquivo progressivo (áudio + vídeo
+    # no mesmo stream). bestvideo+bestaudio NÃO é usado porque o APK não inclui
+    # ffmpeg para mux. O seletor prefere a maior qualidade progressiva mp4
+    # disponível e só então cai para qualquer container progressivo.
+    progressive = "best[ext=mp4][vcodec!=none][acodec!=none]"
     if height:
-        selector = f"best[ext=mp4][height<={height}][vcodec!=none][acodec!=none]/" + selector
+        progressive = f"best[ext=mp4][height<={height}][vcodec!=none][acodec!=none]/{progressive}"
+    selector = progressive + "/best[vcodec!=none][acodec!=none]"
     return _extract(url, selector, "video")
 
 

@@ -425,7 +425,7 @@ TOKEN_FILE=".google-token.json"
 CODE_FILE="/tmp/lomatunes-oauth-code.txt"
 
 OAUTH_PORT=8080
-REDIRECT_URI="http://localhost:$OAUTH_PORT/"
+REDIRECT_URI="https://cuddly-space-spork-g4w9vg6vg6j4hw955-8080.app.github.dev/"
 
 # ==========================================================
 # VERIFICA VARIÁVEIS OBRIGATÓRIAS

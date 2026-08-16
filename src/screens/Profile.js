@@ -5,18 +5,17 @@
  * 
  * Funcionalidades:
  * - Exibir informações do usuário
- * - Login/Registro (se não estiver logado)
+ * - Login (navega para a tela de autenticação)
  * - Logout
  * - Estatísticas de uso
  * - Configurações
  * - Suporte a navegação por foco (controle remoto Bluetooth)
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
-  TextInput,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
@@ -24,17 +23,14 @@ import {
   Alert,
   Image,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 
 import { 
   getCurrentUser, 
-  loginUser, 
-  registerUser, 
   logoutUser 
 } from '../services/userService';
 import { getMostPlayed, getHistory } from '../services/musicService';
-import { translateFirebaseError } from '../utils/errors';
 import Focusable from '../components/Focusable';
-import FocusManager from '../native/FocusManager';
 
 export default function ProfileScreen({ navigation }) {
   const [user, setUser] = useState(null);
@@ -44,12 +40,6 @@ export default function ProfileScreen({ navigation }) {
     historyCount: 0,
   });
   const [loading, setLoading] = useState(true);
-  const [showLoginModal, setShowLoginModal] = useState(false);
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [error, setError] = useState('');
-  const modalEmailRef = useRef(null);
-  const modalPasswordRef = useRef(null);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
@@ -81,42 +71,18 @@ export default function ProfileScreen({ navigation }) {
     }
   }, []);
 
-  useEffect(() => {
-    loadUserData();
-  }, [loadUserData]);
-
-  const openLoginModal = () => {
-    setError('');
-    setShowLoginModal(true);
-    setTimeout(() => FocusManager.setActiveGroups(['profile-modal', 'default'], 'profile-modal'), 0);
-  };
-
-  const closeLoginModal = () => {
-    setShowLoginModal(false);
-    setLoginEmail('');
-    setLoginPassword('');
-    setError('');
-    setTimeout(() => FocusManager.setActiveGroups(['profile', 'default'], 'profile'), 0);
-  };
-
-  // Login rápido (para demonstração)
-  const handleQuickLogin = async () => {
-    setError('');
-    
-    if (!loginEmail || !loginPassword) {
-      setError('Preencha email e senha');
-      return;
-    }
-    
-    const result = await loginUser(loginEmail, loginPassword);
-    if (result.success) {
-      setShowLoginModal(false);
-      setLoginEmail('');
-      setLoginPassword('');
+  // Recarregar sempre que a tela ganhar foco: cobre o retorno da tela de login
+  // (após login/cadastro) e o logout, sem depender de remontagem da tab.
+  useFocusEffect(
+    useCallback(() => {
       loadUserData();
-    } else {
-      setError(translateFirebaseError(result.error) || 'Erro ao fazer login');
-    }
+    }, [loadUserData])
+  );
+
+  // A tela de login agora é uma rota própria do Stack. "Fazer Login" navega
+  // para ela; o usuário volta ao Perfil após concluir ou cancelar.
+  const openLogin = () => {
+    navigation.navigate('Auth');
   };
 
   // Logout
@@ -189,8 +155,8 @@ export default function ProfileScreen({ navigation }) {
       {/* Botões de Ação */}
       <View style={styles.actions}>
         {user?.isAnonymous ? (
-          <Focusable id="profile-login" group="profile" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={openLoginModal}>
-            <TouchableOpacity focusable={false} style={styles.loginButton} onPress={openLoginModal}>
+          <Focusable id="profile-login" group="profile" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={openLogin}>
+            <TouchableOpacity focusable={false} style={styles.loginButton} onPress={openLogin}>
               <Text style={styles.loginButtonText}>Fazer Login</Text>
             </TouchableOpacity>
           </Focusable>
@@ -203,64 +169,11 @@ export default function ProfileScreen({ navigation }) {
         )}
       </View>
 
-      {/* Modal de Login */}
-      {showLoginModal && (
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Login</Text>
-            {error ? (
-              <View style={styles.errorContainer}>
-                <Text style={styles.errorText}>{error}</Text>
-              </View>
-            ) : null}
-            <Focusable id="profile-modal-email" group="profile-modal" order={0} onPress={() => modalEmailRef.current?.focus()}>
-              <TextInput
-                ref={modalEmailRef}
-                style={styles.modalInput}
-                placeholder="Email"
-              placeholderTextColor="#727272"
-              value={loginEmail}
-              onChangeText={setLoginEmail}
-              keyboardType="email-address"
-                autoCapitalize="none"
-              />
-            </Focusable>
-            <Focusable id="profile-modal-password" group="profile-modal" order={1} onPress={() => modalPasswordRef.current?.focus()}>
-              <TextInput
-                ref={modalPasswordRef}
-                style={styles.modalInput}
-                placeholder="Senha"
-              placeholderTextColor="#727272"
-              value={loginPassword}
-              onChangeText={setLoginPassword}
-                secureTextEntry
-              />
-            </Focusable>
-            <View style={styles.modalButtons}>
-              <Focusable id="profile-modal-cancel" group="profile-modal" order={0} onPress={closeLoginModal}>
-                <TouchableOpacity
-                  focusable={false}
-                  style={styles.modalCancelButton}
-                  onPress={closeLoginModal}
-                >
-                  <Text style={styles.modalCancelText}>Cancelar</Text>
-                </TouchableOpacity>
-              </Focusable>
-              <Focusable id="profile-modal-confirm" group="profile-modal" order={1} onPress={handleQuickLogin}>
-                <TouchableOpacity focusable={false} style={styles.modalConfirmButton} onPress={handleQuickLogin}>
-                  <Text style={styles.modalConfirmText}>Entrar</Text>
-                </TouchableOpacity>
-              </Focusable>
-            </View>
-          </View>
-        </View>
-      )}
-
       {/* Informações */}
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.23{'\n'}
+          Versão 1.0.24{'\n'}
           Seu ID: {user?.uid || 'N/A'}
         </Text>
       </View>
@@ -387,72 +300,5 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#727272',
     lineHeight: 20,
-  },
-  modalOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  modalContent: {
-    backgroundColor: '#282828',
-    borderRadius: 12,
-    padding: 24,
-    width: '80%',
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#fff',
-    marginBottom: 20,
-    textAlign: 'center',
-  },
-  modalInput: {
-    backgroundColor: '#3d3d3d',
-    borderRadius: 8,
-    padding: 12,
-    color: '#fff',
-    fontSize: 16,
-    marginBottom: 12,
-  },
-  modalButtons: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 10,
-  },
-  modalCancelButton: {
-    padding: 12,
-  },
-  modalCancelText: {
-    color: '#b3b3b3',
-    fontSize: 16,
-  },
-  modalConfirmButton: {
-    backgroundColor: '#1DB954',
-    borderRadius: 8,
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-  },
-  modalConfirmText: {
-    color: '#fff',
-    fontWeight: '600',
-    fontSize: 16,
-  },
-  errorContainer: {
-    backgroundColor: 'rgba(255, 107, 107, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 107, 107, 0.3)',
-    borderRadius: 8,
-    padding: 12,
-    marginBottom: 16,
-  },
-  errorText: {
-    color: '#ff6b6b',
-    fontSize: 14,
-    textAlign: 'center',
   },
 });

@@ -11,12 +11,11 @@
  * - Integração com controle remoto Bluetooth (D-pad, media keys)
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   StatusBar,
   StyleSheet,
   View,
-  ActivityIndicator,
 } from 'react-native';
 
 import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
@@ -25,7 +24,6 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { initializeFirebase } from './src/config/firebase';
-import { onAuthChange } from './src/services/userService';
 
 // Screens
 import AuthScreen from './src/screens/AuthScreen';
@@ -39,7 +37,6 @@ import ProfileScreen from './src/screens/Profile';
 import RemoteControlProvider from './src/components/RemoteControlProvider';
 import TopTabBar, {
   MAIN_NAV_HEIGHT,
-  PAGE_INDICATOR_HEIGHT,
 } from './src/components/TopTabBar';
 
 // Navigators
@@ -54,7 +51,7 @@ function MainTabs() {
       screenOptions={{
         headerShown: false,
         // O slot padrão do bottom-tabs vira uma camada transparente de tela
-        // inteira; TopTabBar desenha o menu no topo e o indicador no rodapé.
+        // inteira; TopTabBar desenha o menu no topo.
         tabBarStyle: styles.tabBarSlot,
       }}
       sceneContainerStyle={styles.mainScene}
@@ -79,12 +76,14 @@ function MainTabs() {
   );
 }
 
-// Stack Navigator principal com integração do RemoteControlProvider
-function AppNavigator({ isLoggedIn, onGuest }) {
+// Stack Navigator principal com integração do RemoteControlProvider.
+// O aplicativo abre direto na Home (modo visitante). A tela de login só é
+// exibida quando o usuário escolhe "Fazer Login" no Perfil.
+function AppNavigator() {
   const navigationRef = useNavigationContainerRef();
   const [currentRoute, setCurrentRoute] = useState(null);
 
-  const updateCurrentRoute = React.useCallback(() => {
+  const updateCurrentRoute = useCallback(() => {
     setCurrentRoute(navigationRef.getCurrentRoute()?.name || null);
   }, [navigationRef]);
 
@@ -100,74 +99,50 @@ function AppNavigator({ isLoggedIn, onGuest }) {
       {/* RemoteControlProvider: conecta teclas físicas com navegação e player */}
       <RemoteControlProvider
         navigation={navigationRef}
-        routeName={isLoggedIn ? currentRoute : 'Auth'}
+        routeName={currentRoute}
       />
 
       <Stack.Navigator screenOptions={{ headerShown: false }}>
-        {!isLoggedIn ? (
-          <Stack.Screen name="Auth">
-            {(props) => <AuthScreen {...props} onGuest={onGuest} />}
-          </Stack.Screen>
-        ) : (
-          <>
-            <Stack.Screen name="Main" component={MainTabs} />
-            <Stack.Screen
-              name="Player"
-              component={PlayerScreen}
-              options={{
-                presentation: 'modal',
-                animation: 'slide_from_bottom',
-              }}
-            />
-          </>
-        )}
+        <Stack.Screen name="Main" component={MainTabs} />
+        <Stack.Screen
+          name="Player"
+          component={PlayerScreen}
+          options={{
+            presentation: 'modal',
+            animation: 'slide_from_bottom',
+          }}
+        />
+        <Stack.Screen
+          name="Auth"
+          component={AuthScreen}
+          options={{
+            presentation: 'modal',
+            animation: 'slide_from_bottom',
+          }}
+        />
       </Stack.Navigator>
     </NavigationContainer>
   );
 }
 
 export default function App() {
-  const [loading, setLoading] = useState(true);
-  const [user, setUser] = useState(null);
-  const [guest, setGuest] = useState(false);
-
-  useEffect(() => {
-    // Inicializar Firebase
+  // O Firebase é inicializado de forma síncrona no primeiro render, antes de
+  // qualquer tela montar e chamar getCurrentUser(). O app não fica bloqueado
+  // atrás de uma tela de login: a Home é a primeira página exibida.
+  const [firebaseReady] = useState(() => {
     initializeFirebase();
+    return true;
+  });
 
-    // Escutar mudanças de autenticação
-    const unsubscribe = onAuthChange((userData) => {
-      if (userData?.isAnonymous) {
-        setUser(null);
-      } else if (userData) {
-        setUser(userData);
-        setGuest(false);
-      } else {
-        setUser(null);
-        setGuest(false);
-      }
-      setLoading(false);
-    });
-
-    // Cleanup
-    return () => unsubscribe();
-  }, []);
-
-  // Tela de carregamento
-  if (loading) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#1DB954" />
-      </View>
-    );
+  // firebaseReady garante que initializeFirebase() rodou antes da renderização
+  // das telas, sem adicionar um estado de carregamento desnecessário.
+  if (!firebaseReady) {
+    return null;
   }
 
   return (
     <SafeAreaProvider>
-      <AppNavigator
-        isLoggedIn={!!user || guest}
-        onGuest={() => setGuest(true)}
-      />
+      <AppNavigator />
     </SafeAreaProvider>
   );
 }
@@ -195,13 +170,6 @@ const styles = StyleSheet.create({
   },
   mainScene: {
     paddingTop: MAIN_NAV_HEIGHT + 8,
-    paddingBottom: PAGE_INDICATOR_HEIGHT + 8,
-    backgroundColor: '#121212',
-  },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
     backgroundColor: '#121212',
   },
 });

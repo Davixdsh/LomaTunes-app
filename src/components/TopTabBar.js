@@ -9,10 +9,9 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Focusable from './Focusable';
-import { getCurrentUser } from '../services/userService';
+import { getCurrentUser, onAuthChange } from '../services/userService';
 
 export const MAIN_NAV_HEIGHT = 82;
-export const PAGE_INDICATOR_HEIGHT = 34;
 
 const labels = {
   Home: 'Home',
@@ -42,10 +41,25 @@ export default function TopTabBar({ state, navigation }) {
 
   useEffect(() => {
     let mounted = true;
-    getCurrentUser().then((currentUser) => {
-      if (mounted) setUser(currentUser);
-    }).catch(() => {});
-    return () => { mounted = false; };
+
+    const refresh = () => {
+      getCurrentUser()
+        .then((currentUser) => {
+          if (mounted) setUser(currentUser);
+        })
+        .catch(() => {});
+    };
+
+    refresh();
+
+    // O avatar/ícone da aba Perfil deve refletir login/logout mesmo sem a
+    // barra ser remontada (o navigator de tabs permanece montado).
+    const unsubscribe = onAuthChange(() => refresh());
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, []);
 
   return (
@@ -116,15 +130,6 @@ export default function TopTabBar({ state, navigation }) {
             );
           })}
         </View>
-      </View>
-
-      <View
-        pointerEvents="none"
-        style={[styles.pageIndicator, { bottom: Math.max(insets.bottom, 4) }]}
-      >
-        <Text style={[styles.pageIndicatorText, isTVLayout && styles.pageIndicatorTextTV]}>
-          Página atual: <Text style={styles.pageIndicatorActive}>{labels[state.routes[state.index]?.name] || state.routes[state.index]?.name || 'Home'}</Text>
-        </Text>
       </View>
     </View>
   );
@@ -243,27 +248,5 @@ const styles = StyleSheet.create({
     height: 3,
     borderRadius: 2,
     backgroundColor: '#1DB954',
-  },
-  pageIndicator: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    height: PAGE_INDICATOR_HEIGHT,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(18,18,18,0.96)',
-    borderTopWidth: 1,
-    borderTopColor: '#303030',
-  },
-  pageIndicatorText: {
-    color: '#727272',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  pageIndicatorTextTV: {
-    fontSize: 15,
-  },
-  pageIndicatorActive: {
-    color: '#fff',
   },
 });

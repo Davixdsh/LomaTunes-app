@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useCallback } from 'react';
 import RemoteControlManager from '../native/RemoteControlManager';
 import FocusManager from '../native/FocusManager';
+import { pauseAudio, resumeAudio, stopAudio, getPlaybackStatus } from '../services/mediaService';
 
 function routeToFocusGroup(routeName) {
   if (!routeName || routeName === 'Main') return 'home';
@@ -70,7 +71,18 @@ export default function RemoteControlProvider({ navigation, routeName }) {
   }, []);
 
   const handlePlayPause = useCallback(() => {
-    getPlayerControls().togglePlayPause?.();
+    const controls = getPlayerControls();
+    if (controls.togglePlayPause) {
+      controls.togglePlayPause();
+      return;
+    }
+    // Sem a tela Player montada (áudio tocando em segundo plano), controlar a
+    // instância global de áudio diretamente.
+    const status = getPlaybackStatus();
+    if (status.isLoaded) {
+      if (status.isPlaying) pauseAudio();
+      else resumeAudio();
+    }
   }, [getPlayerControls]);
 
   const handleNext = useCallback(() => {
@@ -84,7 +96,8 @@ export default function RemoteControlProvider({ navigation, routeName }) {
   const handleStop = useCallback(() => {
     const controls = getPlayerControls();
     if (controls.stop) controls.stop();
-    else controls.togglePlayPause?.();
+    else if (controls.togglePlayPause) controls.togglePlayPause();
+    else stopAudio();
   }, [getPlayerControls]);
 
   useEffect(() => {

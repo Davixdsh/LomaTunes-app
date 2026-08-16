@@ -30,7 +30,7 @@ import { loginUser, registerUser } from '../services/userService';
 import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
 
-export default function AuthScreen({ onGuest }) {
+export default function AuthScreen({ navigation }) {
   // Modo: 'login' ou 'register'
   const [mode, setMode] = useState('login');
   
@@ -135,6 +135,9 @@ export default function AuthScreen({ onGuest }) {
         // Traduzir erros comuns do Firebase para mensagens amigáveis
         const errorMessage = translateFirebaseError(result.error);
         setError(errorMessage);
+      } else {
+        // Login concluído: voltar para a tela anterior (Perfil).
+        navigation.goBack();
       }
     } catch (err) {
       setError('Erro ao fazer login. Tente novamente.');
@@ -157,6 +160,9 @@ export default function AuthScreen({ onGuest }) {
         // Traduzir erros comuns do Firebase
         const errorMessage = translateFirebaseError(result.error);
         setError(errorMessage);
+      } else {
+        // Cadastro concluído: voltar para a tela anterior (Perfil).
+        navigation.goBack();
       }
     } catch (err) {
       setError('Erro ao criar conta. Tente novamente.');
@@ -167,9 +173,9 @@ export default function AuthScreen({ onGuest }) {
   
   // Pular login (modo anônimo)
   const handleSkip = () => {
-    // A árvore raiz muda para Main quando App recebe o modo visitante. Não
-    // despachar reset para uma rota que ainda não está montada.
-    onGuest?.();
+    // O app já inicia em modo visitante; a tela de login é apenas uma rota.
+    // Continuar como visitante apenas volta para a tela anterior.
+    navigation.goBack();
   };
   
 

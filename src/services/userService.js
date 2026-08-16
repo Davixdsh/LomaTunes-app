@@ -246,8 +246,8 @@ export function onAuthChange(callback) {
       const userData = await getCurrentUser();
       callback(userData);
     } else {
-      // A tela de autenticação deve ser exibida até o usuário escolher
-      // explicitamente continuar como visitante.
+      // Sem sessão: o app permanece em modo visitante; a tela de login é uma
+      // rota opcional aberta pelo usuário no Perfil.
       callback(null);
     }
   });
