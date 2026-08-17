@@ -27,6 +27,7 @@ const REMOTE_REQUEST_TIMEOUT_MS = 30000;
 // a cada replay da mesma faixa, reduzindo bloqueios por volume de requisições,
 // sem correr o risco de reutilizar uma URL expirada.
 const STREAM_CACHE_TTL_MS = 8 * 60 * 1000;
+const STREAM_EXPIRY_SAFETY_MS = 60 * 1000;
 
 async function fetchRemoteJson(url) {
   const controller = new AbortController();
@@ -100,11 +101,29 @@ let playGeneration = 0;
 // Flag para usar modo local
 const useLocalYtDlp = YtDlpBridge.isAvailable();
 
-function normalizeHeaders(headers) {
+// ExoPlayer/OkHttpDataSource acrescenta estes headers por conta própria em
+// cada requisição (inclusive nas requisições Range). Repassá-los vindos do
+// yt-dlp cria valores duplicados e pode fazer o googlevideo rejeitar a URL.
+const EXOPLAYER_MANAGED_HEADERS = new Set(['user-agent', 'accept-encoding']);
+
+function normalizeHeaders(headers, { forPlayer = false } = {}) {
   if (!headers || typeof headers !== 'object') return undefined;
-  return Object.fromEntries(
-    Object.entries(headers).map(([key, value]) => [key, String(value)])
+  const normalized = Object.fromEntries(
+    Object.entries(headers)
+      .filter(([key]) => !forPlayer || !EXOPLAYER_MANAGED_HEADERS.has(String(key).toLowerCase()))
+      .map(([key, value]) => [key, String(value)])
   );
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+function normalizePlayerHeaders(headers) {
+  return normalizeHeaders(headers, { forPlayer: true });
+}
+
+function getHeaderNames(headers) {
+  return Object.keys(headers && typeof headers === 'object' ? headers : {})
+    .map(String)
+    .sort((a, b) => a.localeCompare(b));
 }
 
 // ---------------------------------------------------------------------------
@@ -114,10 +133,11 @@ function normalizeHeaders(headers) {
 
 function maskUrl(url) {
   if (!url) return '';
-  return String(url).replace(
-    /([?&](?:sig|signature|lsig|n|token|sp)=)([^&#]*)/gi,
-    '$1********'
-  );
+  const value = String(url);
+  const queryStart = value.search(/[?#]/);
+  // Não preservar nenhum valor de query: URLs do googlevideo carregam
+  // assinatura, expiração e outros parâmetros sensíveis além de sig/n/token.
+  return queryStart >= 0 ? `${value.slice(0, queryStart)}?...REDACTED` : value;
 }
 
 function urlDomain(url) {
@@ -141,17 +161,23 @@ function logStreamDiagnostics(event, extra) {
 }
 
 function describeStreamResult(url, result) {
+  const metadata = result?.format || result || {};
+  const sourceHeaders = result?.http_headers || result?.headers || metadata.http_headers || metadata.headers;
   return {
     domain: urlDomain(url),
-    formatId: result?.format_id || result?.formatId || '',
-    ext: result?.ext || '',
-    abr: result?.abr ?? null,
-    acodec: result?.acodec || '',
-    vcodec: result?.vcodec || '',
-    height: result?.height ?? null,
-    width: result?.width ?? null,
-    fps: result?.fps ?? null,
-    protocol: result?.protocol || '',
+    formatId: metadata.format_id || metadata.formatId || '',
+    ext: metadata.ext || '',
+    container: metadata.container || '',
+    mimeType: metadata.mime_type || metadata.mimeType || '',
+    abr: metadata.abr ?? null,
+    acodec: metadata.acodec || '',
+    vcodec: metadata.vcodec || '',
+    height: metadata.height ?? null,
+    width: metadata.width ?? null,
+    fps: metadata.fps ?? null,
+    protocol: metadata.protocol || '',
+    headerNames: getHeaderNames(sourceHeaders),
+    playerHeaderNames: getHeaderNames(normalizePlayerHeaders(sourceHeaders)),
     hasExpiry: hasExpiryParams(url),
     maskedUrl: maskUrl(url),
   };
@@ -182,10 +208,22 @@ export async function setupAudioMode() {
   }
 }
 
+function getUrlExpiryMs(url) {
+  if (!url) return null;
+  const match = String(url).match(/[?&](?:expire|exp|expires|deadline)=(\d+)/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value)) return null;
+  return value < 1e12 ? value * 1000 : value;
+}
+
 function getCachedStream(key) {
   const item = streamCache.get(key);
   if (!item) return null;
-  if (Date.now() - item.timestamp >= STREAM_CACHE_TTL_MS) {
+  const now = Date.now();
+  const ttlExpired = now - item.timestamp >= STREAM_CACHE_TTL_MS;
+  const urlExpired = item.expiresAt && now + STREAM_EXPIRY_SAFETY_MS >= item.expiresAt;
+  if (ttlExpired || urlExpired) {
     streamCache.delete(key);
     return null;
   }
@@ -194,7 +232,11 @@ function getCachedStream(key) {
 
 function cacheStream(key, data) {
   if (data?.success && data?.url) {
-    streamCache.set(key, { data, timestamp: Date.now() });
+    streamCache.set(key, {
+      data,
+      timestamp: Date.now(),
+      expiresAt: getUrlExpiryMs(data.url),
+    });
   }
   return data;
 }
@@ -254,7 +296,9 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
         return cacheStream(cacheKey, {
           success: true,
           url: result.url,
-          headers: normalizeHeaders(result.http_headers),
+          // Não enviar User-Agent/Accept-Encoding do yt-dlp: o ExoPlayer
+          // adiciona esses headers em todas as requisições que faz.
+          headers: normalizePlayerHeaders(result.http_headers),
           format: result,
           source: 'local-ytdlp',
         });
@@ -295,7 +339,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       success: true,
       url: streamUrl,
       urls: data.urls || [streamUrl],
-      headers: normalizeHeaders(data.headers || data.http_headers),
+      headers: normalizePlayerHeaders(data.headers || data.http_headers),
       source: 'remote-server',
       fallbackFrom: localFailure?.code || null,
     });
@@ -363,12 +407,20 @@ export async function playAudio(track, onStatusChange = null) {
       throw new Error(streamResult.error || 'Falha ao obter stream');
     }
 
-    // Carregar e reproduzir áudio
+    // Carregar e reproduzir áudio. Os headers são reaplicados em cada
+    // requisição pelo ExoPlayer; os headers que ele gerencia foram removidos
+    // acima para não gerar User-Agent/Accept-Encoding duplicados.
+    const playerHeaders = normalizePlayerHeaders(streamResult.headers);
+    logStreamDiagnostics('player-source', {
+      ...describeStreamResult(streamResult.url, streamResult),
+      playerHeaderNames: getHeaderNames(playerHeaders),
+    });
+    const source = {
+      uri: streamResult.url,
+      ...(playerHeaders ? { headers: playerHeaders } : {}),
+    };
     const { sound } = await Audio.Sound.createAsync(
-      {
-        uri: streamResult.url,
-        ...(streamResult.headers ? { headers: normalizeHeaders(streamResult.headers) } : {}),
-      },
+      source,
       {
         shouldPlay: true,
         rate: playbackStatus.rate,

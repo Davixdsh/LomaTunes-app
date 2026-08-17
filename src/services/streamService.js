@@ -11,10 +11,24 @@ const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-d
 const REQUEST_TIMEOUT_MS = 30000;
 const streamCache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
+const STREAM_EXPIRY_SAFETY_MS = 60 * 1000;
 
-function normalizeHeaders(headers) {
+// ExoPlayer/OkHttpDataSource acrescenta estes headers em cada requisição.
+// Não os duplicar com os valores retornados pelo yt-dlp.
+const EXOPLAYER_MANAGED_HEADERS = new Set(['user-agent', 'accept-encoding']);
+
+function normalizeHeaders(headers, { forPlayer = false } = {}) {
   if (!headers || typeof headers !== 'object') return undefined;
-  return Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, String(value)]));
+  const normalized = Object.fromEntries(
+    Object.entries(headers)
+      .filter(([key]) => !forPlayer || !EXOPLAYER_MANAGED_HEADERS.has(String(key).toLowerCase()))
+      .map(([key, value]) => [key, String(value)])
+  );
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+function normalizePlayerHeaders(headers) {
+  return normalizeHeaders(headers, { forPlayer: true });
 }
 
 function makeError(code, message, extra = {}) {
@@ -51,7 +65,7 @@ async function remoteStream(url, type, quality) {
       success: true,
       url: streamUrl,
       title: data.title || '',
-      headers: normalizeHeaders(data.headers || data.http_headers),
+      headers: normalizePlayerHeaders(data.headers || data.http_headers),
       source: 'remote-server',
     };
   } catch (error) {
@@ -64,11 +78,23 @@ async function remoteStream(url, type, quality) {
   }
 }
 
+function getUrlExpiryMs(url) {
+  if (!url) return null;
+  const match = String(url).match(/[?&](?:expire|exp|expires|deadline)=(\d+)/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value)) return null;
+  return value < 1e12 ? value * 1000 : value;
+}
+
 function getCached(key, useCache) {
   if (!useCache) return null;
   const item = streamCache.get(key);
   if (!item) return null;
-  if (Date.now() - item.timestamp >= CACHE_TTL) {
+  const now = Date.now();
+  const ttlExpired = now - item.timestamp >= CACHE_TTL;
+  const urlExpired = item.expiresAt && now + STREAM_EXPIRY_SAFETY_MS >= item.expiresAt;
+  if (ttlExpired || urlExpired) {
     streamCache.delete(key);
     return null;
   }
@@ -76,7 +102,13 @@ function getCached(key, useCache) {
 }
 
 function cacheResult(key, data, useCache) {
-  if (useCache && data?.success) streamCache.set(key, { data, timestamp: Date.now() });
+  if (useCache && data?.success) {
+    streamCache.set(key, {
+      data,
+      timestamp: Date.now(),
+      expiresAt: getUrlExpiryMs(data.url),
+    });
+  }
   return data;
 }
 
@@ -96,7 +128,7 @@ async function getStream(url, type, quality, useCache) {
         return cacheResult(key, {
           ...result,
           source: 'local-ytdlp',
-          headers: normalizeHeaders(result.http_headers),
+          headers: normalizePlayerHeaders(result.http_headers),
         }, useCache);
       }
       localFailure = { code: result?.code || 'STREAM_ERROR', error: result?.error || 'yt-dlp não retornou stream.' };

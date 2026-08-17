@@ -99,6 +99,8 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
                 "format": info.get("format", ""),
                 "format_id": info.get("format_id", ""),
                 "ext": info.get("ext", "m4a" if media_type == "audio" else "mp4"),
+                "container": info.get("container", ""),
+                "mime_type": info.get("mime_type", ""),
                 "protocol": info.get("protocol", "https"),
                 "http_headers": info.get("http_headers") or {
                     "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
