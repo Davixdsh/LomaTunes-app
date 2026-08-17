@@ -567,16 +567,12 @@ echo "✅ Google autenticado com sucesso."
 # VERIFICA APK
 # ==========================================================
 
-APK_FILE=$(find ./builds/ -maxdepth 1 -type f -name '*.apk' -printf '%f\n' | sort -V | tail -n 1)
+APK_FILE=$(find ./builds/ -maxdepth 1 -type f -name '*.apk' -printf '%p\n' | sort -V | tail -n 1)
 
 if [ -z "$APK_FILE" ]; then
 
     echo ""
-    echo "❌ APK_FILE não foi definido."
-
-    echo ""
-    echo "Defina antes de executar este script:"
-    echo 'APK_FILE="builds/LomaTunes-v1.0.0.apk"'
+    echo "❌ Nenhum APK foi encontrado em ./builds/."
 
     exit 1
 
