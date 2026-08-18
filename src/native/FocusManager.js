@@ -37,6 +37,7 @@ class FocusManagerClass {
       group: options.group || 'default',
       order: options.order ?? 0,
       onPress: options.onPress || null,
+      onDirection: options.onDirection || null,
       onFocus: options.onFocus || null,
       onBlur: options.onBlur || null,
       viewRef: options.viewRef || null,
@@ -143,6 +144,17 @@ class FocusManagerClass {
 
     const current = this.getFocusedElement();
     if (!current) return this._autoFocus();
+
+    // Um componente focado pode consumir a direção para rolar seu próprio
+    // conteúdo. Quando ele retorna false (por exemplo, no início/fim), a
+    // navegação geométrica normal entre os demais controles continua.
+    if (current.onDirection) {
+      try {
+        if (current.onDirection(direction)) return true;
+      } catch (_) {
+        // A view pode estar desmontando durante uma troca de tela.
+      }
+    }
 
     const candidates = this._getFocusableCandidates();
     if (!current.layout) {

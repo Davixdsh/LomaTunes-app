@@ -86,6 +86,15 @@ export default function PlayerScreen({ route, navigation }) {
   const hudOpacity = useRef(new Animated.Value(1)).current;
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
+  const diagnosticScrollRef = useRef(null);
+  const diagnosticOffsetRef = useRef(0);
+  const diagnosticContentHeightRef = useRef(0);
+  const diagnosticViewportHeightRef = useRef(0);
+  const [diagnosticScrollInfo, setDiagnosticScrollInfo] = useState({
+    offset: 0,
+    contentHeight: 0,
+    viewportHeight: 0,
+  });
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -136,6 +145,45 @@ export default function PlayerScreen({ route, navigation }) {
   const touchVisibleControls = useCallback(() => {
     if (controlsVisibleRef.current) restartControlsTimer();
   }, [restartControlsTimer]);
+
+  // O limite acompanha o espaço disponível em portrait, landscape e TV. O
+  // diagnóstico continua completo; somente sua viewport fica limitada.
+  const diagnosticMaxHeight = Math.max(1, Math.floor(screenHeight * 0.38));
+
+  const handleDiagnosticDirection = useCallback((direction) => {
+    if (direction !== 'UP' && direction !== 'DOWN') return false;
+
+    const contentHeight = diagnosticContentHeightRef.current;
+    const viewportHeight = diagnosticViewportHeightRef.current || diagnosticMaxHeight;
+    const maxOffset = Math.max(0, contentHeight - viewportHeight);
+    if (maxOffset <= 0) return false;
+
+    const currentOffset = Math.min(Math.max(0, diagnosticOffsetRef.current), maxOffset);
+    const step = Math.max(48, viewportHeight * 0.72);
+    const nextOffset = Math.min(
+      maxOffset,
+      Math.max(0, currentOffset + (direction === 'DOWN' ? step : -step)),
+    );
+    if (nextOffset === currentOffset) return false;
+
+    diagnosticOffsetRef.current = nextOffset;
+    setDiagnosticScrollInfo((previous) => ({
+      ...previous,
+      offset: nextOffset,
+    }));
+    diagnosticScrollRef.current?.scrollTo({ y: nextOffset, animated: true });
+    return true;
+  }, [diagnosticMaxHeight]);
+
+  useEffect(() => {
+    // Cada erro começa no topo, sem reaproveitar a posição de um diagnóstico
+    // anterior que já foi desmontado.
+    diagnosticOffsetRef.current = 0;
+    diagnosticContentHeightRef.current = 0;
+    diagnosticViewportHeightRef.current = 0;
+    setDiagnosticScrollInfo({ offset: 0, contentHeight: 0, viewportHeight: 0 });
+    diagnosticScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [errorDiagnostic, error]);
 
   const loadUserId = async () => {
     userIdRef.current = await getUserId();
@@ -574,13 +622,70 @@ export default function PlayerScreen({ route, navigation }) {
     </View>
   ) : null;
 
+  const hasDiagnosticScroll = diagnosticScrollInfo.contentHeight > diagnosticScrollInfo.viewportHeight + 2;
+  const canScrollDiagnosticDown = diagnosticScrollInfo.offset < Math.max(
+    0,
+    diagnosticScrollInfo.contentHeight - diagnosticScrollInfo.viewportHeight - 2,
+  );
+
   const playbackErrorPanel = (errorDiagnostic || error) ? (
-    <View style={styles.errorContainer}>
-      <Text style={styles.errorText}>{errorDiagnostic?.message || error}</Text>
-      {__DEV__ && errorDiagnostic && (
-        <Text selectable style={styles.debugErrorText}>{formatStreamDebug(errorDiagnostic)}</Text>
-      )}
-    </View>
+    <Focusable
+      id="player-diagnostic"
+      group="player"
+      order={6}
+      {...scrollProps}
+      onFocus={touchVisibleControls}
+      onDirection={handleDiagnosticDirection}
+      focusStyle={styles.diagnosticFocusStyle}
+      style={styles.diagnosticFocusTarget}
+    >
+      <View style={styles.errorContainer}>
+        <ScrollView
+          ref={diagnosticScrollRef}
+          style={[styles.debugErrorScroll, { maxHeight: diagnosticMaxHeight }]}
+          contentContainerStyle={styles.debugErrorContent}
+          nestedScrollEnabled
+          focusable={false}
+          showsVerticalScrollIndicator
+          persistentScrollbar
+          scrollEventThrottle={16}
+          onLayout={(event) => {
+            const viewportHeight = event.nativeEvent.layout.height;
+            diagnosticViewportHeightRef.current = viewportHeight;
+            setDiagnosticScrollInfo((previous) => ({
+              ...previous,
+              viewportHeight,
+            }));
+          }}
+          onContentSizeChange={(...dimensions) => {
+            const contentHeight = dimensions[1];
+            diagnosticContentHeightRef.current = contentHeight;
+            setDiagnosticScrollInfo((previous) => ({
+              ...previous,
+              contentHeight,
+            }));
+          }}
+          onScroll={(event) => {
+            const offset = Math.max(0, event.nativeEvent.contentOffset.y);
+            diagnosticOffsetRef.current = offset;
+            setDiagnosticScrollInfo((previous) => ({
+              ...previous,
+              offset,
+            }));
+          }}
+        >
+          <Text style={styles.errorText}>{errorDiagnostic?.message || error}</Text>
+          {__DEV__ && errorDiagnostic && (
+            <Text selectable style={styles.debugErrorText}>{formatStreamDebug(errorDiagnostic)}</Text>
+          )}
+        </ScrollView>
+        {hasDiagnosticScroll && (
+          <Text style={styles.diagnosticScrollIndicator} accessibilityLabel="Indicador de rolagem">
+            {canScrollDiagnosticDown ? '▼' : '▲'}
+          </Text>
+        )}
+      </View>
+    </Focusable>
   ) : null;
 
   if (isLoading && !currentTrack) {
@@ -715,9 +820,14 @@ const styles = StyleSheet.create({
   queueItemTitle: { color: '#fff', fontSize: 15, marginBottom: 3 },
   queueItemTitleActive: { color: '#1DB954' },
   queueItemArtist: { color: '#727272', fontSize: 13 },
+  diagnosticFocusTarget: { width: '100%' },
+  diagnosticFocusStyle: { borderColor: '#1DB954', borderRadius: 10 },
   errorContainer: { backgroundColor: '#3d1f1f', padding: 15, borderRadius: 8, marginTop: 20, width: '100%' },
+  debugErrorScroll: { width: '100%', flexGrow: 0 },
+  debugErrorContent: { paddingBottom: 4 },
   errorText: { color: '#ff6b6b', lineHeight: 20 },
   debugErrorText: { color: '#ffd1d1', fontSize: 12, lineHeight: 17, marginTop: 12, fontFamily: 'monospace' },
+  diagnosticScrollIndicator: { color: '#ffd1d1', fontSize: 14, lineHeight: 18, textAlign: 'center', marginTop: 2 },
   videoContainer: { flex: 1, backgroundColor: '#000' },
   videoHud: { position: 'absolute', left: 30, right: 30, bottom: 34, maxWidth: 1200, alignSelf: 'center', padding: 22, borderRadius: 16, backgroundColor: 'rgba(18,18,18,0.94)' },
   videoTrackInfo: { alignItems: 'flex-start', marginBottom: 10 },

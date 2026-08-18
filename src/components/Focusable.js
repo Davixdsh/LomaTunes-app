@@ -12,6 +12,7 @@ const EMPTY_SCROLL_REFS = [];
 export default function Focusable({
   id,
   onPress,
+  onDirection,
   onFocus: onFocusCallback,
   onBlur: onBlurCallback,
   group,
@@ -29,14 +30,16 @@ export default function Focusable({
   const focusProgress = useRef(new Animated.Value(0)).current;
   const [isFocused, setIsFocused] = useState(false);
   const onPressRef = useRef(onPress);
+  const onDirectionRef = useRef(onDirection);
   const onFocusRef = useRef(onFocusCallback);
   const onBlurRef = useRef(onBlurCallback);
 
   useEffect(() => {
     onPressRef.current = onPress;
+    onDirectionRef.current = onDirection;
     onFocusRef.current = onFocusCallback;
     onBlurRef.current = onBlurCallback;
-  }, [onPress, onFocusCallback, onBlurCallback]);
+  }, [onPress, onDirection, onFocusCallback, onBlurCallback]);
 
   const measureLayout = useCallback(() => {
     const view = viewRef.current;
@@ -61,6 +64,9 @@ export default function Focusable({
       scrollDirection,
       scrollRefs,
       onPress: () => onPressRef.current?.(),
+      onDirection: onDirection
+        ? (direction) => onDirectionRef.current?.(direction) === true
+        : null,
       onFocus: () => {
         setIsFocused(true);
         Animated.timing(focusProgress, {
