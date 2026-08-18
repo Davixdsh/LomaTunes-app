@@ -36,6 +36,10 @@ import * as YtDlpBridge from '../native/YtDlpBridge';
 
 const HUD_TIMEOUT_MS = 3500;
 
+function isForbiddenPlayerError(error) {
+  return /403|Forbidden|InvalidResponseCode/i.test(String(error?.message || error || ''));
+}
+
 export default function PlayerScreen({ route, navigation }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const isTVLayout = screenWidth >= 800 && screenWidth > screenHeight;
@@ -185,6 +189,15 @@ export default function PlayerScreen({ route, navigation }) {
 
       if (userIdRef.current) reportPlay(userIdRef.current, track);
     } catch (err) {
+      if (generation === loadGenerationRef.current && isForbiddenPlayerError(err) && !hasRetriedRef.current && track?.uri) {
+        // createAsync/loadAsync rejeita a Promise quando o request inicial
+        // falha. Nesse caminho não há garantia de que onPlaybackStatusUpdate
+        // receberá status.error, então a recuperação precisa ocorrer aqui.
+        hasRetriedRef.current = true;
+        invalidateStreamCache(track.uri, requestedMediaType);
+        await loadAndPlay(track, requestedMediaType, { retry: true });
+        return;
+      }
       if (generation === loadGenerationRef.current) {
         console.error('[Player] Erro ao reproduzir:', err);
         setError(err.message);
@@ -230,7 +243,16 @@ export default function PlayerScreen({ route, navigation }) {
     } else if (isPlayingRef.current) {
       await pauseAudio();
     } else {
-      await resumeAudio();
+      const result = await resumeAudio();
+      if (!result?.success && isForbiddenPlayerError(result?.error) && !hasRetriedRef.current && currentTrackRef.current?.uri) {
+        // playAsync() também pode rejeitar após uma pausa longa, quando a URL
+        // temporária expirou. Reextrair uma única vez, sem esconder o erro.
+        hasRetriedRef.current = true;
+        invalidateStreamCache(currentTrackRef.current.uri, 'audio');
+        await loadAndPlay(currentTrackRef.current, 'audio', { retry: true });
+      } else if (!result?.success && result?.error) {
+        setError(`Erro do player: ${result.error}`);
+      }
     }
   }, [touchVisibleControls]);
 
@@ -277,7 +299,7 @@ export default function PlayerScreen({ route, navigation }) {
       if (status.didJustFinish) next();
     } else if (status.error) {
       const msg = String(status.error);
-      const is403 = /403|Forbidden|InvalidResponseCode/i.test(msg);
+      const is403 = isForbiddenPlayerError(msg);
       if (is403 && !hasRetriedRef.current) {
         // URL pode ter sido marcada/expirada: invalidar o cache e re-extrair
         // UMA única vez com uma URL nova. Sem retry infinito.

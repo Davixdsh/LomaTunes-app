@@ -621,14 +621,15 @@ export async function pauseAudio() {
  */
 export async function resumeAudio() {
   try {
-    if (currentSound) {
-      await currentSound.playAsync();
-      playbackStatus.isPlaying = true;
-      statusCallbacks.forEach(cb => cb(playbackStatus));
-      // Áudio retomado
-    }
+    if (!currentSound) return { success: false, code: 'NO_SOUND', error: 'Nenhum áudio carregado.' };
+    await currentSound.playAsync();
+    playbackStatus.isPlaying = true;
+    statusCallbacks.forEach(cb => cb(playbackStatus));
+    // Áudio retomado
+    return { success: true };
   } catch (error) {
     console.error('[MediaService] Erro ao retomar:', error);
+    return { success: false, error: error.message || String(error) };
   }
 }
 
