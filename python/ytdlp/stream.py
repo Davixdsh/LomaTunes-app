@@ -5,32 +5,73 @@ containing both audio and video; DASH video-only formats are intentionally not
 selected because expo-av cannot mux them and the APK does not bundle ffmpeg.
 """
 
+import re
 from typing import Any, Dict, Optional
 
 import yt_dlp
 
 
+def _safe_message(message: str) -> str:
+    """Preserve the provider message without retaining signed URL queries."""
+    text = str(message or '')
+    cursor = 0
+    while True:
+        matches = [index for index in (text.find('https://', cursor), text.find('http://', cursor)) if index >= 0]
+        if not matches:
+            break
+        start = min(matches)
+        end = len(text)
+        for delimiter in (' ', '\n', '\r', '\t', '"', "'", '<', '>'):
+            delimiter_index = text.find(delimiter, start)
+            if delimiter_index >= 0:
+                end = min(end, delimiter_index)
+        value = text[start:end]
+        url_match = re.match(r'^(https?)://([^/?#]+)([^?#]*)', value)
+        safe_value = 'URL_REDACTED'
+        if url_match:
+            safe_value = f'{url_match.group(1)}://{url_match.group(2)}{url_match.group(3) or "/"}'
+        text = text[:start] + safe_value + text[end:]
+        cursor = start + len(safe_value)
+    return text[:4000]
+
+
 _ERROR_MARKERS = {
-    "Sign in": "AUTH_REQUIRED",
-    "login": "AUTH_REQUIRED",
-    "Private video": "VIDEO_UNAVAILABLE",
-    "Video unavailable": "VIDEO_UNAVAILABLE",
-    "not available": "VIDEO_UNAVAILABLE",
-    "captcha": "PROVIDER_BLOCKED",
-    "bot": "PROVIDER_BLOCKED",
-    "timed out": "TIMEOUT",
-    "HTTP Error": "NETWORK_ERROR",
-    "Unsupported URL": "INVALID_URL",
+    "Sign in": "YTDLP_AUTH_REQUIRED",
+    "login": "YTDLP_AUTH_REQUIRED",
+    "Private video": "YTDLP_VIDEO_UNAVAILABLE",
+    "Video unavailable": "YTDLP_VIDEO_UNAVAILABLE",
+    "not available": "YTDLP_VIDEO_UNAVAILABLE",
+    "captcha": "YTDLP_PROVIDER_BLOCKED",
+    "bot": "YTDLP_PROVIDER_BLOCKED",
+    "timed out": "YTDLP_TIMEOUT",
+    "HTTP Error": "YTDLP_EXTRACTION_ERROR",
+    "Unsupported URL": "YTDLP_EXTRACTION_ERROR",
+    "format": "YTDLP_FORMAT_NOT_FOUND",
 }
 
 
-def _error(message: str) -> Dict[str, Any]:
-    code = "YTDLP_ERROR"
+def _error(message: str, exception: Optional[BaseException] = None) -> Dict[str, Any]:
+    safe_message = _safe_message(message)
+    code = "YTDLP_EXTRACTION_ERROR"
     for marker, marker_code in _ERROR_MARKERS.items():
-        if marker.lower() in message.lower():
+        if marker.lower() in safe_message.lower():
             code = marker_code
             break
-    return {"success": False, "code": code, "error": message, "url": ""}
+    exception_class = type(exception).__name__ if exception else "YtDlpError"
+    return {
+        "success": False,
+        "code": code,
+        "stage": "YTDLP_EXTRACTION",
+        "source": "YTDLP",
+        "provider": "YOUTUBE",
+        "exceptionClass": exception_class,
+        "exceptionMessage": safe_message,
+        "originalError": safe_message,
+        "providerError": safe_message,
+        "error": safe_message,
+        "message": safe_message,
+        "url": "",
+    }
 
 
 def _base_opts(format_spec: str) -> Dict[str, Any]:
@@ -112,7 +153,7 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
                     result[key] = info[key]
             return result
     except Exception as exc:
-        return _error(str(exc))
+        return _error(str(exc), exc)
 
 
 def get_stream_info(url: str) -> Dict[str, Any]:
@@ -147,4 +188,4 @@ def get_stream_info(url: str) -> Dict[str, Any]:
                 "video_count": len(video_formats),
             }
     except Exception as exc:
-        return _error(str(exc))
+        return _error(str(exc), exc)

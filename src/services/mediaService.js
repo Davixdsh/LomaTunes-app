@@ -17,6 +17,13 @@
 
 import { Audio } from 'expo-av';
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import {
+  createStreamDiagnostic,
+  getHeaderPresence,
+  getHttpStatus,
+  safeUrlParts,
+  withRetryContext,
+} from '../utils/errors';
 
 // URL base do servidor backend (fallback)
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
@@ -50,6 +57,9 @@ async function fetchRemoteJson(url) {
       const error = new Error(`HTTP ${response.status}: ${detail}`);
       error.code = 'REMOTE_HTTP_ERROR';
       error.status = response.status;
+      error.stage = 'HTTP_RESPONSE';
+      error.source = 'BACKEND';
+      error.providerError = detail;
       error.body = text.slice(0, 500);
       throw error;
     }
@@ -57,7 +67,9 @@ async function fetchRemoteJson(url) {
   } catch (error) {
     if (error?.name === 'AbortError') {
       const timeoutError = new Error(`Servidor de stream excedeu ${REMOTE_REQUEST_TIMEOUT_MS / 1000} segundos.`);
-      timeoutError.code = 'TIMEOUT';
+      timeoutError.code = 'STREAM_TIMEOUT';
+      timeoutError.stage = 'HTTP_REQUEST';
+      timeoutError.source = 'BACKEND';
       throw timeoutError;
     }
     throw error;
@@ -86,6 +98,7 @@ let playbackStatus = {
   isMuted: false,
   didJustFinish: false,
   error: null,
+  diagnostic: null,
 };
 
 // Callbacks de status
@@ -156,18 +169,33 @@ function hasExpiryParams(url) {
   return /[?&](expire|exp|expires|deadline)=/i.test(String(url));
 }
 
-function logStreamDiagnostics(event, extra) {
+function logStreamDiagnostics(event, extra = {}) {
   const entry = {
     ts: new Date().toISOString(),
     event,
     ...extra,
   };
   console.log(`[StreamDiagnostics] ${JSON.stringify(entry)}`);
+
+  const nativeStage = event === 'ytdlp-result'
+    ? 'YTDLP_EXTRACTION'
+    : event === 'STREAM_HTTP_ERROR'
+      ? (extra.requestType === 'resume' ? 'PLAYER_RESUME' : extra.requestType === 'seek' ? 'PLAYER_SEEK' : 'PLAYER_LOAD')
+      : event === 'STREAM_PLAYER_REQUEST' ? 'PLAYER_LOAD' : 'STREAM';
+  YtDlpBridge.logStreamEvent({
+    stage: nativeStage,
+    status: extra.status || 0,
+    domain: extra.domain || '',
+    format: extra.ext || extra.format || '',
+    protocol: extra.protocol || '',
+    fromCache: extra.fromCache === true,
+    retryAttempt: extra.retryAttempt || (extra.requestType === 'initial-retry' ? 2 : 1),
+    range: extra.hasRange === true ? 'confirmed' : extra.hasRange === false ? 'false' : 'unknown',
+  });
 }
 
 function getStatusCode(error) {
-  const match = String(error?.message || error || '').match(/\b(401|403|416|5\d{2})\b/);
-  return match ? Number(match[1]) : null;
+  return getHttpStatus(error);
 }
 
 function logStreamHttpError(status, requestType, extra = {}) {
@@ -186,8 +214,10 @@ function logStreamHttpError(status, requestType, extra = {}) {
 function describeStreamResult(url, result) {
   const metadata = result?.format || result || {};
   const sourceHeaders = result?.http_headers || result?.headers || metadata.http_headers || metadata.headers;
+  const safeUrl = safeUrlParts(url);
   return {
-    domain: urlDomain(url),
+    domain: safeUrl.domain || urlDomain(url),
+    path: safeUrl.path,
     formatId: metadata.format_id || metadata.formatId || '',
     ext: metadata.ext || '',
     container: metadata.container || '',
@@ -200,11 +230,26 @@ function describeStreamResult(url, result) {
     fps: metadata.fps ?? null,
     protocol: metadata.protocol || '',
     headerNames: getHeaderNames(sourceHeaders),
+    headerPresence: getHeaderPresence(sourceHeaders),
     playerHeaderNames: getHeaderNames(normalizePlayerHeaders(sourceHeaders)),
     hasExpiry: hasExpiryParams(url),
     maskedUrl: maskUrl(url),
     fromCache: result?.fromCache ?? false,
     streamAgeSec: result?.streamAgeSec ?? 0,
+    cacheHit: result?.cacheHit,
+    cacheExpired: result?.cacheExpired,
+    cacheInvalidated: result?.cacheInvalidated,
+    urlFresh: result?.urlFresh,
+  };
+}
+
+function makeStreamFailure(error, context = {}) {
+  const diagnostic = createStreamDiagnostic(error, context);
+  return {
+    success: false,
+    code: diagnostic.code,
+    error: diagnostic.message,
+    diagnostic,
   };
 }
 
@@ -244,15 +289,16 @@ function getUrlExpiryMs(url) {
 
 function getCachedStream(key) {
   const item = streamCache.get(key);
-  if (!item) return null;
+  if (!item) return { item: null, cacheHit: false, cacheExpired: false, cacheAge: null };
   const now = Date.now();
+  const cacheAge = Math.floor((now - item.timestamp) / 1000);
   const ttlExpired = now - item.timestamp >= STREAM_CACHE_TTL_MS;
   const urlExpired = item.expiresAt && now + STREAM_EXPIRY_SAFETY_MS >= item.expiresAt;
   if (ttlExpired || urlExpired) {
     streamCache.delete(key);
-    return null;
+    return { item: null, cacheHit: false, cacheExpired: true, cacheAge };
   }
-  return item;
+  return { item, cacheHit: true, cacheExpired: false, cacheAge };
 }
 
 function cacheStream(key, data) {
@@ -281,28 +327,35 @@ function cacheStream(key, data) {
  */
 export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
   if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) {
-    return { success: false, code: 'INVALID_URL', error: 'URL da música inválida.' };
+    return makeStreamFailure(
+      { code: 'STREAM_URL_ERROR', message: 'URL da música inválida.', exceptionClass: 'InvalidUrlError' },
+      { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: type, method: 'GET' }
+    );
   }
 
   const quality = options.quality || (type === 'audio' ? 'high' : '1080p');
   const bypassCache = options.bypassCache === true;
   const cacheKey = `${type}:${mediaUrl}:${quality}`;
 
-  if (!bypassCache) {
-    const cachedEntry = getCachedStream(cacheKey);
-    if (cachedEntry) {
-      const cached = {
-        ...cachedEntry.data,
-        fromCache: true,
-        streamAgeSec: Math.floor((Date.now() - cachedEntry.timestamp) / 1000),
-      };
-      logStreamDiagnostics('stream-cache-hit', {
-        type,
-        quality,
-        ...describeStreamResult(cached.url, cached),
-      });
-      return cached;
-    }
+  const cacheLookup = bypassCache
+    ? { item: null, cacheHit: false, cacheExpired: false, cacheAge: null }
+    : getCachedStream(cacheKey);
+  if (cacheLookup.item) {
+    const cached = {
+      ...cacheLookup.item.data,
+      fromCache: true,
+      cacheHit: true,
+      cacheExpired: false,
+      urlFresh: false,
+      streamAgeSec: cacheLookup.cacheAge,
+    };
+    currentStreamDiagnostics = describeStreamResult(cached.url, cached);
+    logStreamDiagnostics('stream-cache-hit', {
+      type,
+      quality,
+      ...currentStreamDiagnostics,
+    });
+    return cached;
   }
 
   let localFailure = null;
@@ -323,7 +376,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       });
 
       if (result?.success && result.url) {
-        return cacheStream(cacheKey, {
+        const streamData = {
           success: true,
           url: result.url,
           // Não enviar User-Agent/Accept-Encoding do yt-dlp: o ExoPlayer
@@ -332,16 +385,45 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
           format: result,
           source: 'local-ytdlp',
           fromCache: false,
+          cacheHit: false,
+          cacheExpired: cacheLookup.cacheExpired,
+          urlFresh: true,
           streamAgeSec: 0,
-        });
+        };
+        currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
+        return cacheStream(cacheKey, streamData);
       }
-      localFailure = {
-        code: result?.code || 'STREAM_ERROR',
-        error: result?.error || 'O yt-dlp local não retornou uma URL de stream.',
-      };
+      if (result?.code === 'CANCELLED') {
+        const diagnostic = createStreamDiagnostic(result, { stage: 'NATIVE_MODULE', source: 'NATIVE_MODULE', mediaType: type, url: mediaUrl });
+        return { success: false, code: 'CANCELLED', error: diagnostic.message, diagnostic };
+      }
+      localFailure = makeStreamFailure(result || {
+        code: 'YTDLP_EXTRACTION_ERROR',
+        error: 'O yt-dlp local não retornou uma URL de stream.',
+      }, {
+        stage: 'YTDLP_EXTRACTION',
+        source: 'YTDLP',
+        mediaType: type,
+        url: mediaUrl,
+        method: 'GET',
+        cacheHit: false,
+        cacheExpired: cacheLookup.cacheExpired,
+        urlFresh: false,
+      });
+      console.error('[MediaService] Extração local falhou:', localFailure.code);
     } catch (error) {
-      localFailure = { code: error.code || 'STREAM_ERROR', error: error.message };
-      console.error('[MediaService] Extração local falhou:', localFailure.code, localFailure.error);
+      if (error?.code === 'CANCELLED') return { success: false, code: 'CANCELLED', error: 'Operação cancelada.', diagnostic: createStreamDiagnostic(error, { stage: 'NATIVE_MODULE', source: 'NATIVE_MODULE', mediaType: type, url: mediaUrl }) };
+      localFailure = makeStreamFailure(error, {
+        stage: 'YTDLP_EXTRACTION',
+        source: 'YTDLP',
+        mediaType: type,
+        url: mediaUrl,
+        method: 'GET',
+        cacheHit: false,
+        cacheExpired: cacheLookup.cacheExpired,
+        urlFresh: false,
+      });
+      console.error('[MediaService] Extração local falhou:', localFailure.code);
     }
 
     // Não iniciar uma segunda extração quando a solicitação foi substituída
@@ -367,7 +449,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       ...describeStreamResult(streamUrl, data),
     });
 
-    return cacheStream(cacheKey, {
+    const streamData = {
       success: true,
       url: streamUrl,
       urls: data.urls || [streamUrl],
@@ -375,19 +457,29 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       source: 'remote-server',
       fallbackFrom: localFailure?.code || null,
       fromCache: false,
+      cacheHit: false,
+      cacheExpired: cacheLookup.cacheExpired,
+      urlFresh: true,
       streamAgeSec: 0,
-    });
+    };
+    currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
+    return cacheStream(cacheKey, streamData);
   } catch (error) {
-    const remoteFailure = { code: error.code || 'REMOTE_STREAM_ERROR', error: error.message };
-    console.error('[MediaService] Stream remoto falhou:', remoteFailure.code, remoteFailure.error);
-    const detail = localFailure
-      ? `Local (${localFailure.code}): ${localFailure.error}; remoto (${remoteFailure.code}): ${remoteFailure.error}`
-      : `Remoto (${remoteFailure.code}): ${remoteFailure.error}`;
+    const remoteFailure = makeStreamFailure(error, {
+      stage: error.stage || 'HTTP_RESPONSE',
+      source: 'BACKEND',
+      mediaType: type,
+      url: mediaUrl,
+      method: 'GET',
+      cacheHit: false,
+      cacheExpired: cacheLookup.cacheExpired,
+      urlFresh: false,
+      causes: localFailure?.diagnostic ? [localFailure.diagnostic] : undefined,
+    });
+    console.error('[MediaService] Stream remoto falhou:', remoteFailure.code);
     return {
-      success: false,
-      code: remoteFailure.code === 'REMOTE_HTTP_ERROR' ? 'STREAM_PROVIDER_ERROR' : remoteFailure.code,
-      error: detail,
-      details: { local: localFailure, remote: remoteFailure },
+      ...remoteFailure,
+      details: { local: localFailure?.diagnostic || localFailure, remote: remoteFailure.diagnostic },
     };
   }
 }
@@ -420,8 +512,9 @@ export function clearStreamCache() {
  * @param {object} track - Dados da música
  * @param {function} onStatusChange - Callback de mudança de status
  */
-export async function playAudio(track, onStatusChange = null, requestType = 'initial') {
+export async function playAudio(track, onStatusChange = null, requestType = 'initial', diagnosticOptions = {}) {
   const generation = ++playGeneration;
+  const retryAttempt = diagnosticOptions.retryAttempt || (requestType === 'initial-retry' ? 2 : 1);
   lastStreamRequestType = requestType;
   try {
     // Descarregar a reprodução atual sem invalidar esta geração.
@@ -439,7 +532,22 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     }
 
     if (!streamResult.success) {
-      throw new Error(streamResult.error || 'Falha ao obter stream');
+      const diagnostic = streamResult.diagnostic
+        ? withRetryContext(streamResult.diagnostic, {
+          retryAttempt,
+          retryPerformed: retryAttempt > 1,
+          cacheInvalidated: diagnosticOptions.cacheInvalidated,
+          attempts: diagnosticOptions.attempts,
+        })
+        : createStreamDiagnostic(streamResult, {
+          stage: 'STREAM_URL',
+          source: 'MEDIA_SERVICE',
+          mediaType: 'audio',
+          retryAttempt,
+          retryPerformed: retryAttempt > 1,
+          cacheInvalidated: diagnosticOptions.cacheInvalidated,
+        });
+      return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
     }
 
     // Carregar e reproduzir áudio. Os headers são reaplicados em cada
@@ -473,6 +581,20 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         // Não associar um callback tardio da faixa anterior ao stream atual.
         if (generation !== playGeneration) return;
         const statusCode = getStatusCode(status.error);
+        const statusDiagnostic = statusCode || status.error
+          ? createStreamDiagnostic(status.error || { code: 'PLAYER_LOAD_ERROR' }, {
+            stage: 'PLAYER_LOAD',
+            source: 'EXOPLAYER_OKHTTP',
+            mediaType: 'audio',
+            streamDiagnostics: currentStreamDiagnostics,
+            headers: streamResult.format?.http_headers,
+            method: 'GET',
+            range: lastStreamRequestType === 'initial' || lastStreamRequestType === 'initial-retry' ? false : null,
+            retryAttempt,
+            retryPerformed: retryAttempt > 1,
+            cacheInvalidated: diagnosticOptions.cacheInvalidated,
+          })
+          : null;
         if (statusCode) {
           logStreamHttpError(statusCode, lastStreamRequestType, {
             hasRange: lastStreamRequestType === 'initial' || lastStreamRequestType === 'initial-retry' ? false : null,
@@ -486,6 +608,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
           duration: status.durationMillis || 0,
           didJustFinish: !!status.didJustFinish,
           error: status.error || null,
+          diagnostic: statusDiagnostic,
         };
 
         // Notificar callbacks
@@ -519,11 +642,22 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     return { success: true, sound, source: streamResult.source };
   } catch (error) {
     const statusCode = getStatusCode(error);
+    const diagnostic = createStreamDiagnostic(error, {
+      stage: 'PLAYER_LOAD',
+      source: 'EXOPLAYER_OKHTTP',
+      mediaType: 'audio',
+      streamDiagnostics: currentStreamDiagnostics,
+      method: 'GET',
+      range: requestType === 'initial' || requestType === 'initial-retry' ? false : null,
+      retryAttempt,
+      retryPerformed: retryAttempt > 1,
+      cacheInvalidated: diagnosticOptions.cacheInvalidated,
+    });
     logStreamHttpError(statusCode, lastStreamRequestType, {
       hasRange: lastStreamRequestType === 'initial' || lastStreamRequestType === 'initial-retry' ? false : null,
     });
-    console.error('[MediaService] Erro ao reproduzir áudio:', statusCode || 'unknown');
-    return { success: false, code: statusCode ? `HTTP_${statusCode}` : 'STREAM_ERROR', error: error.message };
+    console.error('[MediaService] Erro ao reproduzir áudio:', diagnostic.code);
+    return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
   }
 }
 
@@ -659,34 +793,58 @@ export function onDownloadError(callback) {
  */
 export async function pauseAudio() {
   try {
-    if (currentSound) {
-      await currentSound.pauseAsync();
-      playbackStatus.isPlaying = false;
-      statusCallbacks.forEach(cb => cb(playbackStatus));
-      // Áudio pausado
-    }
+    if (!currentSound) return { success: true };
+    await currentSound.pauseAsync();
+    playbackStatus.isPlaying = false;
+    statusCallbacks.forEach(cb => cb(playbackStatus));
+    return { success: true };
   } catch (error) {
-    console.error('[MediaService] Erro ao pausar:', error);
+    const diagnostic = createStreamDiagnostic(error, {
+      stage: 'PLAYER_PLAY',
+      source: 'EXOPLAYER_OKHTTP',
+      mediaType: 'audio',
+      streamDiagnostics: currentStreamDiagnostics,
+      method: 'GET',
+      range: null,
+    });
+    console.error('[MediaService] Erro ao pausar:', diagnostic.code);
+    return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
   }
 }
 
 /**
  * Continua a reprodução
  */
-export async function resumeAudio() {
+export async function resumeAudio(diagnosticOptions = {}) {
   try {
-    if (!currentSound) return { success: false, code: 'NO_SOUND', error: 'Nenhum áudio carregado.' };
+    if (!currentSound) {
+      const diagnostic = createStreamDiagnostic(
+        { code: 'PLAYER_RESUME_ERROR', message: 'Nenhum áudio carregado.', exceptionClass: 'NoSoundError' },
+        { stage: 'PLAYER_RESUME', source: 'EXOPLAYER_OKHTTP', mediaType: 'audio', retryAttempt: diagnosticOptions.retryAttempt || 1 }
+      );
+      return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
+    }
     lastStreamRequestType = 'resume';
     await currentSound.playAsync();
     playbackStatus.isPlaying = true;
     statusCallbacks.forEach(cb => cb(playbackStatus));
-    // Áudio retomado
     return { success: true };
   } catch (error) {
     const statusCode = getStatusCode(error);
+    const diagnostic = createStreamDiagnostic(error, {
+      stage: 'PLAYER_RESUME',
+      source: 'EXOPLAYER_OKHTTP',
+      mediaType: 'audio',
+      streamDiagnostics: currentStreamDiagnostics,
+      method: 'GET',
+      range: null,
+      retryAttempt: diagnosticOptions.retryAttempt || 1,
+      retryPerformed: diagnosticOptions.retryPerformed,
+      cacheInvalidated: diagnosticOptions.cacheInvalidated,
+    });
     logStreamHttpError(statusCode, 'resume');
-    console.error('[MediaService] Erro ao retomar:', statusCode || 'unknown');
-    return { success: false, code: statusCode ? `HTTP_${statusCode}` : 'RESUME_ERROR', error: error.message || String(error) };
+    console.error('[MediaService] Erro ao retomar:', diagnostic.code);
+    return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
   }
 }
 
@@ -710,6 +868,7 @@ async function unloadCurrentSound() {
       position: 0,
       didJustFinish: false,
       error: null,
+      diagnostic: null,
     };
     statusCallbacks.forEach(cb => cb(playbackStatus));
   } catch (error) {
@@ -731,17 +890,31 @@ export async function stopAudio() {
  */
 export async function seekTo(positionMs) {
   try {
-    if (currentSound) {
-      lastStreamRequestType = 'seek';
-      await currentSound.setPositionAsync(positionMs);
-      playbackStatus.position = positionMs;
-      statusCallbacks.forEach(cb => cb(playbackStatus));
-      // Buscando para posição
+    if (!currentSound) {
+      const diagnostic = createStreamDiagnostic(
+        { code: 'PLAYER_SEEK_ERROR', message: 'Nenhum áudio carregado.', exceptionClass: 'NoSoundError' },
+        { stage: 'PLAYER_SEEK', source: 'EXOPLAYER_OKHTTP', mediaType: 'audio' }
+      );
+      return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
     }
+    lastStreamRequestType = 'seek';
+    await currentSound.setPositionAsync(positionMs);
+    playbackStatus.position = positionMs;
+    statusCallbacks.forEach(cb => cb(playbackStatus));
+    return { success: true };
   } catch (error) {
     const statusCode = getStatusCode(error);
+    const diagnostic = createStreamDiagnostic(error, {
+      stage: 'PLAYER_SEEK',
+      source: 'EXOPLAYER_OKHTTP',
+      mediaType: 'audio',
+      streamDiagnostics: currentStreamDiagnostics,
+      method: 'GET',
+      range: null,
+    });
     logStreamHttpError(statusCode, 'seek');
-    console.error('[MediaService] Erro ao buscar posição:', statusCode || 'unknown');
+    console.error('[MediaService] Erro ao buscar posição:', diagnostic.code);
+    return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
   }
 }
 
@@ -832,6 +1005,10 @@ export function getCurrentMediaType() {
   return currentMediaType;
 }
 
+export function getCurrentStreamDiagnostics() {
+  return currentStreamDiagnostics ? { ...currentStreamDiagnostics } : null;
+}
+
 export default {
   isLocalYtDlpAvailable,
   setupAudioMode,
@@ -859,4 +1036,5 @@ export default {
   getCurrentSound,
   getCurrentTrack,
   getCurrentMediaType,
+  getCurrentStreamDiagnostics,
 };

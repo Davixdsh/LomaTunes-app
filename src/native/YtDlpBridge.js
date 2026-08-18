@@ -5,6 +5,7 @@
  */
 
 import { NativeModules, Platform } from 'react-native';
+import { safeErrorText } from '../utils/errors';
 
 const { YtDlpModule } = NativeModules;
 const isNativeAvailable = Platform.OS === 'android' && YtDlpModule != null;
@@ -16,16 +17,41 @@ export function isAvailable() {
 function unavailable() {
   return {
     success: false,
-    code: 'NATIVE_MODULE_UNAVAILABLE',
+    code: 'NATIVE_MODULE_ERROR',
+    stage: 'NATIVE_MODULE',
+    source: 'NATIVE_MODULE',
+    exceptionClass: 'NativeModuleUnavailableError',
+    exceptionMessage: 'Processamento local indisponível neste build.',
+    originalError: 'Processamento local indisponível neste build.',
     error: 'Processamento local indisponível neste build. Use uma build Android com Chaquopy.',
   };
 }
 
 function normalizeError(error) {
-  if (!error) return { code: 'YTDLP_ERROR', error: 'Erro desconhecido ao executar yt-dlp.' };
-  const code = error.code || 'YTDLP_ERROR';
-  const message = error.error || error.message || String(error);
-  return { code, error: message };
+  if (!error) {
+    return {
+      code: 'NATIVE_MODULE_ERROR',
+      stage: 'NATIVE_MODULE',
+      source: 'NATIVE_MODULE',
+      exceptionClass: 'NativeModuleError',
+      exceptionMessage: 'Erro desconhecido ao executar yt-dlp.',
+      originalError: 'Erro desconhecido ao executar yt-dlp.',
+      error: 'Erro desconhecido ao executar yt-dlp.',
+    };
+  }
+  const code = error.code || 'NATIVE_MODULE_ERROR';
+  const message = safeErrorText(error.error || error.message || String(error));
+  return {
+    ...error,
+    code,
+    stage: error.stage || (code.startsWith('YTDLP_') ? 'YTDLP_EXTRACTION' : 'NATIVE_MODULE'),
+    source: error.source || (code.startsWith('YTDLP_') ? 'YTDLP' : 'NATIVE_MODULE'),
+    exceptionClass: error.exceptionClass || error.name || 'NativeModuleError',
+    exceptionMessage: safeErrorText(error.exceptionMessage || message),
+    originalError: safeErrorText(error.originalError || message),
+    error: message,
+    message: message,
+  };
 }
 
 async function call(method, ...args) {
@@ -34,7 +60,7 @@ async function call(method, ...args) {
     return await YtDlpModule[method](...args);
   } catch (error) {
     const normalized = normalizeError(error);
-    console.error(`[YtDlpBridge/${method}]`, normalized.code, normalized.error);
+    console.error(`[YtDlpBridge/${method}]`, normalized.code, normalized.exceptionClass);
     return { success: false, ...normalized };
   }
 }
@@ -106,6 +132,15 @@ export async function cancelCurrentRequest() {
   return call('cancelCurrentRequest');
 }
 
+export function logStreamEvent({ stage = 'STREAM', status = 0, domain = '', format = '', protocol = '', fromCache = false, retryAttempt = 1, range = 'unknown' } = {}) {
+  if (!isNativeAvailable || typeof YtDlpModule.logStreamEvent !== 'function') return;
+  try {
+    YtDlpModule.logStreamEvent(stage, Number(status) || 0, String(domain), String(format), String(protocol), !!fromCache, Number(retryAttempt) || 1, String(range));
+  } catch (_) {
+    // O diagnóstico nunca pode interromper a reprodução.
+  }
+}
+
 // Downloads remain exposed for compatibility, but are not advertised as local
 // streaming. The old DownloadModule was never registered in this project.
 export async function downloadAudio() {
@@ -157,6 +192,7 @@ export default {
   getVideoStream,
   getStreamInfo,
   cancelCurrentRequest,
+  logStreamEvent,
   downloadAudio,
   downloadVideo,
   download,

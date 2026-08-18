@@ -41,17 +41,17 @@ def _error_code(message: str) -> str:
     if "invalid_query" in text:
         return "INVALID_QUERY"
     if "invalid url" in text or "unsupported url" in text:
-        return "INVALID_URL"
+        return "YTDLP_EXTRACTION_ERROR"
     if "sign in" in text or "login" in text or "authentication" in text:
-        return "AUTH_REQUIRED"
+        return "YTDLP_AUTH_REQUIRED"
     if "unavailable" in text or "private video" in text or "not available" in text:
-        return "VIDEO_UNAVAILABLE"
+        return "YTDLP_VIDEO_UNAVAILABLE"
     if "captcha" in text or "bot" in text or "confirm you're not" in text:
-        return "PROVIDER_BLOCKED"
+        return "YTDLP_PROVIDER_BLOCKED"
     if "timed out" in text or "timeout" in text:
-        return "TIMEOUT"
+        return "YTDLP_TIMEOUT"
     if "format" in text:
-        return "FORMAT_NOT_FOUND"
+        return "YTDLP_FORMAT_NOT_FOUND"
     if "python" in text or "chaquopy" in text:
         return "PYTHON_ERROR"
     if "network" in text or "connection" in text or "http error" in text:
@@ -101,7 +101,18 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         raise ValueError(f"Ação desconhecida: {action}")
     except Exception as exc:
         message = str(exc) or "Erro desconhecido ao executar yt-dlp."
-        return {"success": False, "code": _error_code(message), "error": message}
+        safe_message = stream_api._safe_message(message)
+        return {
+            "success": False,
+            "code": _error_code(safe_message),
+            "stage": "PYTHON",
+            "source": "PYTHON",
+            "exceptionClass": type(exc).__name__,
+            "exceptionMessage": safe_message,
+            "originalError": safe_message,
+            "error": safe_message,
+            "message": safe_message,
+        }
 
 
 def request_json(action: str, payload_json: str = "{}") -> str:

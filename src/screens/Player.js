@@ -29,15 +29,22 @@ import {
   getPlaybackStatus,
   getCurrentTrack,
   getCurrentSound,
+  getCurrentStreamDiagnostics,
   invalidateStreamCache,
 } from '../services/mediaService';
 import { searchTracks } from '../services/searchService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import {
+  createStreamDiagnostic,
+  formatStreamDebug,
+  getHttpStatus,
+  withRetryContext,
+} from '../utils/errors';
 
 const HUD_TIMEOUT_MS = 3500;
 
 function isForbiddenPlayerError(error) {
-  return /403|Forbidden|InvalidResponseCode/i.test(String(error?.message || error || ''));
+  return getHttpStatus(error) === 403 || /403|Forbidden|InvalidResponseCode/i.test(String(error?.message || error || ''));
 }
 
 export default function PlayerScreen({ route, navigation }) {
@@ -60,6 +67,7 @@ export default function PlayerScreen({ route, navigation }) {
   const [duration, setDuration] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [errorDiagnostic, setErrorDiagnostic] = useState(null);
   const [mediaType, setMediaType] = useState('audio');
   const [controlsVisible, setControlsVisible] = useState(true);
 
@@ -133,6 +141,11 @@ export default function PlayerScreen({ route, navigation }) {
     userIdRef.current = await getUserId();
   };
 
+  const showPlaybackDiagnostic = useCallback((diagnostic) => {
+    setErrorDiagnostic(diagnostic || null);
+    setError(diagnostic?.message || 'Não foi possível reproduzir a mídia. Diagnóstico não disponível.');
+  }, []);
+
   /**
    * Carrega e reproduz uma faixa. Para áudio, delega à instância global do
    * MediaService (sobrevive à desmontagem da tela); para vídeo, usa o player
@@ -140,6 +153,7 @@ export default function PlayerScreen({ route, navigation }) {
    */
   const loadAndPlay = async (track, requestedMediaType = mediaTypeRef.current, opts = {}) => {
     const isRetry = opts.retry === true;
+    const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
     if (!isRetry) hasRetriedRef.current = false;
 
     if (isLoadingRef.current) {
@@ -152,6 +166,7 @@ export default function PlayerScreen({ route, navigation }) {
     try {
       setIsLoading(true);
       setError(null);
+      setErrorDiagnostic(null);
       currentTrackRef.current = track;
       controlsVisibleRef.current = true;
       setControlsVisible(true);
@@ -169,13 +184,27 @@ export default function PlayerScreen({ route, navigation }) {
         // Vídeo requer a tela; encerra o áudio global antes.
         await stopAudio();
         const streamResult = await getStreamUrl(track.uri, 'video');
-        if (!streamResult.success) throw new Error(streamResult.error || 'Falha ao obter stream');
+        if (!streamResult.success) {
+          const streamError = new Error(streamResult.error || 'Falha ao obter stream.');
+          streamError.code = streamResult.code;
+          streamError.diagnostic = streamResult.diagnostic;
+          throw streamError;
+        }
         if (generation !== loadGenerationRef.current) return;
         setVideoSource({ uri: streamResult.url, headers: streamResult.headers });
       } else {
         // Áudio usa a instância global e continua ao sair do Player.
-        const result = await playAudio(track, null, isRetry ? 'initial-retry' : 'initial');
-        if (!result.success) throw new Error(result.error || 'Falha ao reproduzir áudio');
+        const result = await playAudio(track, null, isRetry ? 'initial-retry' : 'initial', {
+          retryAttempt,
+          attempts: opts.attempts,
+          cacheInvalidated: opts.cacheInvalidated,
+        });
+        if (!result.success) {
+          const playbackError = new Error(result.error || 'Falha ao reproduzir áudio.');
+          playbackError.code = result.code;
+          playbackError.diagnostic = result.diagnostic;
+          throw playbackError;
+        }
         if (generation !== loadGenerationRef.current) return;
         setVideoSource(null);
       }
@@ -189,19 +218,39 @@ export default function PlayerScreen({ route, navigation }) {
 
       if (userIdRef.current) reportPlay(userIdRef.current, track);
     } catch (err) {
-      if (generation === loadGenerationRef.current && isForbiddenPlayerError(err) && !hasRetriedRef.current && track?.uri) {
-        // createAsync/loadAsync rejeita a Promise quando o request inicial
-        // falha. Nesse caminho não há garantia de que onPlaybackStatusUpdate
-        // receberá status.error, então a recuperação precisa ocorrer aqui.
+      if (generation !== loadGenerationRef.current) return;
+      const diagnostic = err.diagnostic || createStreamDiagnostic(err, {
+        stage: requestedMediaType === 'video' ? 'PLAYER_LOAD' : 'PLAYER_LOAD',
+        source: requestedMediaType === 'video' ? 'EXOPLAYER_OKHTTP' : 'MEDIA_SERVICE',
+        mediaType: requestedMediaType,
+        retryAttempt,
+        retryPerformed: isRetry,
+        cacheInvalidated: opts.cacheInvalidated,
+      });
+      const attempts = [...(opts.attempts || []), diagnostic];
+
+      if (isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current && track?.uri) {
+        // A abertura inicial pode rejeitar a Promise sem emitir status.error.
+        // Preservar a primeira tentativa, invalidar o cache e tentar somente uma vez.
         hasRetriedRef.current = true;
-        invalidateStreamCache(track.uri, requestedMediaType);
-        await loadAndPlay(track, requestedMediaType, { retry: true });
+        const cacheInvalidated = invalidateStreamCache(track.uri, requestedMediaType);
+        await loadAndPlay(track, requestedMediaType, {
+          retry: true,
+          retryAttempt: 2,
+          attempts,
+          cacheInvalidated,
+        });
         return;
       }
-      if (generation === loadGenerationRef.current) {
-        console.error('[Player] Erro ao reproduzir:', err);
-        setError(err.message);
-      }
+
+      const finalDiagnostic = withRetryContext(diagnostic, {
+        attempts,
+        retryAttempt,
+        retryPerformed: isRetry,
+        cacheInvalidated: opts.cacheInvalidated,
+      });
+      console.error('[Player] Erro ao reproduzir:', finalDiagnostic.code);
+      showPlaybackDiagnostic(finalDiagnostic);
     } finally {
       if (generation === loadGenerationRef.current) {
         setIsLoading(false);
@@ -235,26 +284,49 @@ export default function PlayerScreen({ route, navigation }) {
     touchVisibleControls();
     if (mediaTypeRef.current === 'video') {
       const currentVideo = videoRef.current;
-      if (isPlayingRef.current) {
-        if (currentVideo) await currentVideo.pauseAsync();
-      } else if (currentVideo) {
-        await currentVideo.playAsync();
+      try {
+        if (isPlayingRef.current) {
+          if (currentVideo) await currentVideo.pauseAsync();
+        } else if (currentVideo) {
+          await currentVideo.playAsync();
+        }
+      } catch (error) {
+        showPlaybackDiagnostic(createStreamDiagnostic(error, {
+          stage: 'PLAYER_PLAY',
+          source: 'EXOPLAYER_OKHTTP',
+          mediaType: 'video',
+          streamDiagnostics: getCurrentStreamDiagnostics(),
+          range: null,
+        }));
       }
     } else if (isPlayingRef.current) {
-      await pauseAudio();
+      const pauseResult = await pauseAudio();
+      if (!pauseResult?.success) showPlaybackDiagnostic(pauseResult.diagnostic);
     } else {
       const result = await resumeAudio();
-      if (!result?.success && isForbiddenPlayerError(result?.error) && !hasRetriedRef.current && currentTrackRef.current?.uri) {
-        // playAsync() também pode rejeitar após uma pausa longa, quando a URL
-        // temporária expirou. Reextrair uma única vez, sem esconder o erro.
-        hasRetriedRef.current = true;
-        invalidateStreamCache(currentTrackRef.current.uri, 'audio');
-        await loadAndPlay(currentTrackRef.current, 'audio', { retry: true });
-      } else if (!result?.success && result?.error) {
-        setError(`Erro do player: ${result.error}`);
+      if (!result?.success) {
+        const diagnostic = result?.diagnostic || createStreamDiagnostic(result || { code: 'PLAYER_RESUME_ERROR' }, {
+          stage: 'PLAYER_RESUME',
+          source: 'EXOPLAYER_OKHTTP',
+          mediaType: 'audio',
+        });
+        if (isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current && currentTrackRef.current?.uri) {
+          // playAsync() pode falhar após pausa longa. Preservar a tentativa,
+          // invalidar o cache e reextrair no máximo uma vez.
+          hasRetriedRef.current = true;
+          const cacheInvalidated = invalidateStreamCache(currentTrackRef.current.uri, 'audio');
+          await loadAndPlay(currentTrackRef.current, 'audio', {
+            retry: true,
+            retryAttempt: 2,
+            attempts: [diagnostic],
+            cacheInvalidated,
+          });
+        } else {
+          showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts: [diagnostic] }));
+        }
       }
     }
-  }, [touchVisibleControls]);
+  }, [touchVisibleControls, showPlaybackDiagnostic]);
 
   const next = useCallback(async () => {
     touchVisibleControls();
@@ -277,7 +349,12 @@ export default function PlayerScreen({ route, navigation }) {
       if (mediaTypeRef.current === 'video') {
         if (videoRef.current) await videoRef.current.setPositionAsync(0);
       } else {
-        await seekTo(0);
+        const result = await seekTo(0);
+        if (!result?.success) showPlaybackDiagnostic(result.diagnostic || createStreamDiagnostic(result, {
+          stage: 'PLAYER_SEEK',
+          source: 'EXOPLAYER_OKHTTP',
+          mediaType: 'audio',
+        }));
       }
     } else if (idx > 0) {
       const previousIndex = idx - 1;
@@ -297,21 +374,29 @@ export default function PlayerScreen({ route, navigation }) {
       setIsPlaying(status.isPlaying);
       isPlayingRef.current = status.isPlaying;
       if (status.didJustFinish) next();
-    } else if (status.error) {
-      const msg = String(status.error);
-      const is403 = isForbiddenPlayerError(msg);
-      if (is403 && !hasRetriedRef.current) {
-        // URL pode ter sido marcada/expirada: invalidar o cache e re-extrair
-        // UMA única vez com uma URL nova. Sem retry infinito.
+    } else if (status.error || status.diagnostic) {
+      const diagnostic = status.diagnostic || createStreamDiagnostic(status.error, {
+        stage: 'PLAYER_LOAD',
+        source: 'EXOPLAYER_OKHTTP',
+        mediaType: mediaTypeRef.current,
+        streamDiagnostics: getCurrentStreamDiagnostics(),
+        range: null,
+      });
+      if (isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current) {
         hasRetriedRef.current = true;
         const track = currentTrackRef.current;
         const type = mediaTypeRef.current;
         if (track?.uri) {
-          invalidateStreamCache(track.uri, type);
-          loadAndPlay(track, type, { retry: true });
+          const cacheInvalidated = invalidateStreamCache(track.uri, type);
+          loadAndPlay(track, type, {
+            retry: true,
+            retryAttempt: 2,
+            attempts: [diagnostic],
+            cacheInvalidated,
+          });
         }
       } else {
-        setError(`Erro do player: ${msg}`);
+        showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts: [diagnostic] }));
       }
     }
   };
@@ -348,6 +433,7 @@ export default function PlayerScreen({ route, navigation }) {
         durationMillis: status.duration || 0,
         didJustFinish: status.didJustFinish,
         error: status.error,
+        diagnostic: status.diagnostic,
       });
     });
 
@@ -488,6 +574,15 @@ export default function PlayerScreen({ route, navigation }) {
     </View>
   ) : null;
 
+  const playbackErrorPanel = (errorDiagnostic || error) ? (
+    <View style={styles.errorContainer}>
+      <Text style={styles.errorText}>{errorDiagnostic?.message || error}</Text>
+      {__DEV__ && errorDiagnostic && (
+        <Text selectable style={styles.debugErrorText}>{formatStreamDebug(errorDiagnostic)}</Text>
+      )}
+    </View>
+  ) : null;
+
   if (isLoading && !currentTrack) {
     return (
       <View style={styles.loadingContainer}>
@@ -529,6 +624,7 @@ export default function PlayerScreen({ route, navigation }) {
               onInteraction={touchVisibleControls}
             />
             {muteControl}
+            {playbackErrorPanel}
           </Animated.View>
         )}
       </View>
@@ -577,7 +673,7 @@ export default function PlayerScreen({ route, navigation }) {
                 />
                 <View style={styles.bottomControls}>{muteControl}</View>
                 {queueContent}
-                {error && <View style={styles.errorContainer}><Text style={styles.errorText}>{error}</Text></View>}
+                {playbackErrorPanel}
               </Animated.View>
             )}
           </View>
@@ -620,7 +716,8 @@ const styles = StyleSheet.create({
   queueItemTitleActive: { color: '#1DB954' },
   queueItemArtist: { color: '#727272', fontSize: 13 },
   errorContainer: { backgroundColor: '#3d1f1f', padding: 15, borderRadius: 8, marginTop: 20, width: '100%' },
-  errorText: { color: '#ff6b6b' },
+  errorText: { color: '#ff6b6b', lineHeight: 20 },
+  debugErrorText: { color: '#ffd1d1', fontSize: 12, lineHeight: 17, marginTop: 12, fontFamily: 'monospace' },
   videoContainer: { flex: 1, backgroundColor: '#000' },
   videoHud: { position: 'absolute', left: 30, right: 30, bottom: 34, maxWidth: 1200, alignSelf: 'center', padding: 22, borderRadius: 16, backgroundColor: 'rgba(18,18,18,0.94)' },
   videoTrackInfo: { alignItems: 'flex-start', marginBottom: 10 },

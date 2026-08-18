@@ -650,7 +650,7 @@ Para identificar definitivamente se o 403 foi inicial ou Range, ainda é necess�
 | `npm run lint` | `eslint: not found` | BLOCKED BY ENVIRONMENT |
 | `command -v adb` | Nenhum executável encontrado | BLOCKED BY ENVIRONMENT |
 | `command -v yt-dlp` / `import yt_dlp` | Executável e módulo ausentes | BLOCKED BY ENVIRONMENT |
-| `git status --short` | Apenas `src/screens/Player.js` e `src/services/mediaService.js` modificados nesta rodada | PASS |
+| `git status --short` | Verificação concluída; as alterações posteriores de diagnóstico estão listadas na seção 16 | PASS |
 
 O build **não** terminou com `BUILD SUCCESSFUL` e nenhum APK novo foi validado. O bundle JavaScript foi processado durante o build, mas o APK final não foi produzido por falta do Python 3.10 exigido pelo Chaquopy.
 
@@ -697,3 +697,148 @@ Continuam não testados em dispositivo/emulador:
 7. ausência de `InvalidResponseCodeException` após a correção.
 
 Conclusão desta atualização: a correção está validada por análise estática, bundle/processamento JS e build parcial; **não está validada em runtime Android e o motivo específico do 403 no CDN ainda não pode ser declarado como causa comprovada**.
+
+---
+
+## 16. Diagnóstico estruturado de erros — 18/08/2026
+
+Esta etapa não altera a causa do HTTP 403. Ela corrige a perda de informação entre a exceção original e a interface do Player.
+
+### 16.1 Problema encontrado
+
+Antes desta alteração, o fluxo podia reduzir uma falha a:
+
+```text
+{ success: false, code: "HTTP_403", error: "..." }
+```
+
+ou transformar o resultado em `new Error(...)` no `Player.js`, descartando `stage`, `source`, exceção original, formato, cache e contexto de retry.
+
+### 16.2 Estrutura implementada
+
+`src/utils/errors.js` agora fornece:
+
+- `createStreamDiagnostic()`;
+- `withRetryContext()`;
+- `formatStreamError()`;
+- `formatStreamDebug()`;
+- `safeUrlParts()`;
+- `safeErrorText()`;
+- `getHttpStatus()`;
+- `getHeaderPresence()`.
+
+Para uma falha de carregamento do ExoPlayer, a estrutura inclui, quando conhecida:
+
+```text
+success=false
+code=STREAM_HTTP_403
+stage=PLAYER_LOAD
+source=EXOPLAYER_OKHTTP
+httpStatus=403
+method=GET
+mediaType=audio
+domain=<domínio seguro>
+path=<caminho sem query>
+format/container/mimeType/protocol
+formatId/codec/bitrate
+range=false ou null
+fromCache/cacheHit/cacheAge/cacheExpired/cacheInvalidated
+retryAttempt/retryPerformed
+headerPresence
+exceptionClass/exceptionMessage/originalError
+providerError
+causes/attempts
+```
+
+Campos ausentes não são inventados. A interface usa `Não disponível` ou `NÃO OBSERVÁVEL NESTA CAMADA` quando o dado não existe.
+
+### 16.3 Preservação por camada
+
+- `python/ytdlp/stream.py`: erros viram `YTDLP_EXTRACTION_ERROR`, `YTDLP_FORMAT_NOT_FOUND`, `YTDLP_VIDEO_UNAVAILABLE`, `YTDLP_AUTH_REQUIRED`, `YTDLP_PROVIDER_BLOCKED` ou `YTDLP_TIMEOUT`, com `stage`, `source`, `exceptionClass`, `exceptionMessage`, `providerError` e `originalError` seguros.
+- `python/ytdlp/main.py`: exceções na fronteira Python mantêm código, etapa, classe e mensagem segura.
+- `YtDlpModule.kt`: o transporte Chaquopy preserva os campos estruturados; falhas nativas recebem `stage=CHAQUOPY` ou `stage=NATIVE_MODULE` e classe da exceção.
+- `src/native/YtDlpBridge.js`: não reduz mais a exceção a apenas `code/error`; mantém a estrutura recebida e sanitiza mensagens antes do log.
+- `src/services/mediaService.js`: cria diagnósticos para `STREAM_URL`, `YTDLP_EXTRACTION`, `HTTP_RESPONSE`, `PLAYER_LOAD`, `PLAYER_PLAY`, `PLAYER_RESUME` e `PLAYER_SEEK`. O cache, a extração, a URL segura, os headers presentes e o histórico de tentativas são anexados.
+- `src/services/streamService.js`: aplica o mesmo contrato ao consumidor alternativo e diferencia falhas do backend das falhas do yt-dlp.
+- `src/screens/Player.js`: não transforma mais uma falha estruturada em erro genérico. O retry 403 preserva tentativa 1, invalidação do cache e tentativa 2; a mensagem final inclui o histórico.
+
+### 16.4 Interface
+
+A tela Player passa a exibir uma mensagem rastreável, por exemplo:
+
+```text
+Não foi possível reproduzir o áudio.
+Etapa: PLAYER_LOAD
+Origem: EXOPLAYER_OKHTTP
+Resultado: HTTP 403
+Domínio: <domínio>
+Caminho seguro: <path>
+Cache: NÃO
+Retry: Tentativa 2; Uma nova tentativa foi realizada.
+Range: NÃO OBSERVÁVEL NESTA CAMADA
+Causa detectada: O servidor/CDN rejeitou a requisição HTTP.
+Detalhes: O servidor retornou HTTP 403 durante PLAYER_LOAD.
+Detalhe original: Response code: 403
+```
+
+Quando `__DEV__` estiver ativo, o painel adicional mostra `formatStreamDebug()` com código, etapa, MIME, protocolo, cache, retry, headers presentes/ausentes, redirects disponíveis, mensagem original, provider error e tentativas. Nenhuma URL assinada completa é exibida.
+
+### 16.5 Retry e cadeia de tentativas
+
+O retry continua limitado a uma nova tentativa:
+
+```text
+Tentativa 1 → falha estruturada
+cacheInvalidated=true
+nova extração
+Tentativa 2 → falha estruturada
+Resultado → falha definitiva com attempts=[tentativa1,tentativa2]
+```
+
+A mesma lógica é usada para rejeição inicial do `createAsync`, `status.error` e falha de `resumeAudio`. Não há retry infinito.
+
+### 16.6 Logcat nativo seguro
+
+`YtDlpModule.kt` adicionou o método `logStreamEvent()` com a tag:
+
+```text
+LomaTunesStream
+```
+
+São registrados somente `stage`, `status`, `domain`, `format`, `protocol`, `fromCache`, `retry` e `range`. O domínio/formato/protocolo são filtrados por caracteres permitidos; URL, query, cookies, assinaturas e valores de headers não entram no log.
+
+O JavaScript envia eventos observáveis de `YTDLP_EXTRACTION`, `PLAYER_LOAD`, `PLAYER_RESUME` e `PLAYER_SEEK`. O request Range real do OkHttp continua não observável no JavaScript; nesses casos o log registra `range=unknown`, não uma conclusão inventada.
+
+### 16.7 Códigos e diferenciação de origem
+
+- CDN/player: `STREAM_HTTP_<status>` com `source=EXOPLAYER_OKHTTP`;
+- backend/fallback: `BACKEND_HTTP_<status>` com `source=BACKEND`;
+- yt-dlp: códigos `YTDLP_*` com `source=YTDLP`;
+- Python/Chaquopy/native: `PYTHON_ERROR`, `CHAQUOPY_ERROR` ou `NATIVE_MODULE_ERROR` com sua etapa;
+- player: `PLAYER_LOAD_ERROR`, `PLAYER_PLAY_ERROR`, `PLAYER_RESUME_ERROR` e `PLAYER_SEEK_ERROR` quando não há status HTTP.
+
+Isso impede que um 403 do endpoint remoto seja apresentado como se fosse o mesmo 403 do CDN de mídia.
+
+### 16.8 Testes desta implementação
+
+| Teste | Resultado | Status |
+|---|---|---|
+| AST dos cinco módulos Python | `PYTHON_AST_PASS 5` | PASS |
+| Redação Python de URL com `sig` e `n` | Segredos removidos; somente domínio/caminho preservado | PASS |
+| Diagnóstico JS sintético de `InvalidResponseCodeException` 403 | `STREAM_HTTP_403`, `PLAYER_LOAD`, `EXOPLAYER_OKHTTP`, domínio/caminho seguros | PASS |
+| Histórico sintético de duas tentativas | `retryAttempt=2`, `retryPerformed=true`, `cacheInvalidated=true` | PASS |
+| Formatação debug sintética | Cache, Range, headers, exceção e tentativas presentes | PASS |
+| `git diff --check` | Sem erros | PASS |
+| `JAVA_HOME=JDK17 ./gradlew :app:createBundleReleaseJsAndAssets --no-daemon` | 772 módulos; `BUILD SUCCESSFUL` do bundle | PASS |
+| `JAVA_HOME=JDK17 ./gradlew :app:compileReleaseKotlin --no-daemon` | Compilação Kotlin concluída; somente warnings de parâmetros não utilizados | PASS |
+| `npm run lint` | `eslint: not found` | BLOCKED BY ENVIRONMENT |
+| `./gradlew :app:assembleRelease` | Ainda depende do Python 3.10 do Chaquopy; APK final não validado | BLOCKED BY ENVIRONMENT |
+| Reprodução com música pública | Sem APK/dispositivo nesta sessão | NOT TESTED |
+| GET 200/206/403 real do CDN | Sem URL extraída pelo yt-dlp | NOT TESTED |
+| Range, seek e resume reais | Sem `adb`/logcat/dispositivo | NOT TESTED |
+
+### 16.9 Limitação e conclusão
+
+Os testes sintéticos comprovam que a informação não é mais reduzida a `403`, `500`, `Stream Error` ou `InvalidResponseCodeException` na camada JavaScript. O bundle e o Kotlin comprovam que o contrato compila.
+
+Eles não comprovam que o CDN aceitará a URL em runtime. A causa específica do 403 continua **NÃO COMPROVADA POR FALTA DE RUNTIME** até existir uma reprodução real com `adb logcat` e, idealmente, observação do DataSource/OkHttp.

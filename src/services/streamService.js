@@ -6,6 +6,7 @@
  */
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import { createStreamDiagnostic } from '../utils/errors';
 
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
 const REQUEST_TIMEOUT_MS = 30000;
@@ -56,6 +57,9 @@ async function remoteStream(url, type, quality) {
     if (!response.ok) {
       throw makeError('REMOTE_HTTP_ERROR', `HTTP ${response.status}: ${data.error || data.message || 'sem detalhes'}`, {
         status: response.status,
+        stage: 'HTTP_RESPONSE',
+        source: 'BACKEND',
+        providerError: data.error || data.message || '',
         body: text.slice(0, 500),
       });
     }
@@ -70,7 +74,10 @@ async function remoteStream(url, type, quality) {
     };
   } catch (error) {
     if (error?.name === 'AbortError') {
-      throw makeError('TIMEOUT', `Servidor de stream excedeu ${REQUEST_TIMEOUT_MS / 1000} segundos.`);
+      throw makeError('STREAM_TIMEOUT', `Servidor de stream excedeu ${REQUEST_TIMEOUT_MS / 1000} segundos.`, {
+        stage: 'HTTP_REQUEST',
+        source: 'BACKEND',
+      });
     }
     throw error;
   } finally {
@@ -113,7 +120,13 @@ function cacheResult(key, data, useCache) {
 }
 
 async function getStream(url, type, quality, useCache) {
-  if (!url) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida.' };
+  if (!url) {
+    const diagnostic = createStreamDiagnostic(
+      { code: 'STREAM_URL_ERROR', message: 'URL não fornecida.', exceptionClass: 'InvalidUrlError' },
+      { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: type }
+    );
+    return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
+  }
   const key = `${type}:${url}:${quality}`;
   const cached = getCached(key, useCache);
   if (cached) return cached;
@@ -131,9 +144,29 @@ async function getStream(url, type, quality, useCache) {
           headers: normalizePlayerHeaders(result.http_headers),
         }, useCache);
       }
-      localFailure = { code: result?.code || 'STREAM_ERROR', error: result?.error || 'yt-dlp não retornou stream.' };
+      if (result?.code === 'CANCELLED') return result;
+      localFailure = {
+        ...result,
+        ...(result?.diagnostic ? { diagnostic: result.diagnostic } : {}),
+      };
+      if (!localFailure.diagnostic) {
+        localFailure.diagnostic = createStreamDiagnostic(result || { code: 'YTDLP_EXTRACTION_ERROR' }, {
+          stage: 'YTDLP_EXTRACTION',
+          source: 'YTDLP',
+          mediaType: type,
+          url,
+        });
+      }
+      localFailure.code = localFailure.diagnostic.code;
+      localFailure.error = localFailure.diagnostic.message;
     } catch (error) {
-      localFailure = { code: error.code || 'STREAM_ERROR', error: error.message };
+      localFailure = {
+        code: error.code,
+        error: error.message,
+        diagnostic: createStreamDiagnostic(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url }),
+      };
+      localFailure.code = localFailure.diagnostic.code;
+      localFailure.error = localFailure.diagnostic.message;
     }
     if (localFailure.code === 'CANCELLED') return { success: false, ...localFailure };
   }
@@ -141,15 +174,19 @@ async function getStream(url, type, quality, useCache) {
   try {
     return cacheResult(key, await remoteStream(url, type, quality), useCache);
   } catch (error) {
-    const remoteFailure = { code: error.code || 'REMOTE_STREAM_ERROR', error: error.message };
-    const detail = localFailure
-      ? `Local (${localFailure.code}): ${localFailure.error}; remoto (${remoteFailure.code}): ${remoteFailure.error}`
-      : `Remoto (${remoteFailure.code}): ${remoteFailure.error}`;
+    const remoteDiagnostic = createStreamDiagnostic(error, {
+      stage: error.stage || 'HTTP_RESPONSE',
+      source: 'BACKEND',
+      mediaType: type,
+      url,
+      causes: localFailure?.diagnostic ? [localFailure.diagnostic] : undefined,
+    });
     return {
       success: false,
-      code: remoteFailure.code === 'REMOTE_HTTP_ERROR' ? 'STREAM_PROVIDER_ERROR' : remoteFailure.code,
-      error: detail,
-      details: { local: localFailure, remote: remoteFailure },
+      code: remoteDiagnostic.code,
+      error: remoteDiagnostic.message,
+      diagnostic: remoteDiagnostic,
+      details: { local: localFailure?.diagnostic || localFailure, remote: remoteDiagnostic },
     };
   }
 }
@@ -182,7 +219,13 @@ export async function getStreamInfo(url) {
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${data.error || data.message || 'sem detalhes'}`);
     return { success: true, ...data, source: 'remote-server' };
   } catch (error) {
-    return { success: false, code: error.code || 'REMOTE_INFO_ERROR', error: error.message };
+    const diagnostic = createStreamDiagnostic(error, {
+      stage: 'STREAM_URL',
+      source: 'BACKEND',
+      mediaType: 'audio',
+      url,
+    });
+    return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
   }
 }
 

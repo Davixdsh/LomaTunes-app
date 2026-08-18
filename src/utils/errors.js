@@ -1,76 +1,381 @@
 /**
  * Errors Utility - LomaTunes Mobile
- * 
- * Funções utilitárias para tratamento e tradução de erros.
- * Centraliza a lógica de tradução de erros do Firebase para mensagens amigáveis.
+ *
+ * Traduções de erros da aplicação e diagnóstico estruturado de stream.
+ * O diagnóstico preserva a causa original de forma segura: queries, tokens,
+ * cookies e assinaturas nunca são mantidos na mensagem exibível ou no log.
  */
 
-/**
- * Traduz erros do Firebase para mensagens amigáveis em português.
- * 
- * @param {string} firebaseError - Mensagem de erro do Firebase
- * @returns {string} Mensagem traduzida para o usuário
- */
-export function translateFirebaseError(firebaseError) {
-  if (!firebaseError) return 'Erro desconhecido';
-  
-  const errorLower = firebaseError.toLowerCase();
-  
-  // Erros de autenticação
-  if (errorLower.includes('user-not-found')) {
-    return 'Usuário não encontrado. Verifique seu email.';
+const HTTP_STATUS_CODES = new Set([400, 401, 403, 404, 408, 416, 429, 500, 502, 503]);
+
+const HTTP_CODE_BY_STATUS = {
+  400: 'STREAM_HTTP_400',
+  401: 'STREAM_HTTP_401',
+  403: 'STREAM_HTTP_403',
+  404: 'STREAM_HTTP_404',
+  408: 'STREAM_HTTP_408',
+  416: 'STREAM_HTTP_416',
+  429: 'STREAM_HTTP_429',
+  500: 'STREAM_HTTP_500',
+  502: 'STREAM_HTTP_502',
+  503: 'STREAM_HTTP_503',
+};
+
+const YTDLP_CODES = new Set([
+  'YTDLP_EXTRACTION_ERROR',
+  'YTDLP_FORMAT_NOT_FOUND',
+  'YTDLP_VIDEO_UNAVAILABLE',
+  'YTDLP_AUTH_REQUIRED',
+  'YTDLP_PROVIDER_BLOCKED',
+  'YTDLP_TIMEOUT',
+]);
+
+function hasValue(value) {
+  return value !== undefined && value !== null && value !== '';
+}
+
+function asText(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value);
+  } catch (_) {
+    return String(value);
   }
-  if (errorLower.includes('wrong-password')) {
-    return 'Senha incorreta. Tente novamente.';
+}
+
+export function safeUrlParts(url) {
+  if (!hasValue(url)) return {};
+  const value = String(url);
+  try {
+    const parsed = new URL(value);
+    const path = parsed.pathname || '/';
+    return {
+      scheme: parsed.protocol.replace(':', ''),
+      domain: parsed.host,
+      path,
+      display: `${parsed.protocol}//${parsed.host}${path}`,
+    };
+  } catch (_) {
+    const match = value.match(/^(https?):\/\/([^/?#]+)([^?#]*)/i);
+    if (!match) return {};
+    const path = match[3] || '/';
+    return {
+      scheme: match[1].toLowerCase(),
+      domain: match[2],
+      path,
+      display: `${match[1]}://${match[2]}${path}`,
+    };
   }
-  if (errorLower.includes('invalid-email')) {
-    return 'Email inválido. Verifique o formato.';
+}
+
+/** Redige URLs e parâmetros sensíveis preservando somente contexto seguro. */
+export function safeErrorText(value, maxLength = 2000) {
+  let text = asText(value);
+  if (!text) return '';
+
+  text = text.replace(/https?:\/\/[^\s"'<>]+/gi, (url) => {
+    const parts = safeUrlParts(url);
+    return parts.display || 'URL_REDACTED';
+  });
+  text = text.replace(
+    /([?&](?:sig|s|n|token|poToken|pot|expire|expires|exp|deadline|key|cookie)=)[^&\s]+/gi,
+    '$1REDACTED'
+  );
+  text = text.replace(/(authorization\s*:\s*bearer\s+)[^\s,;]+/gi, '$1REDACTED');
+  text = text.replace(/(cookie\s*:\s*)[^\n]+/gi, '$1REDACTED');
+  return text.slice(0, maxLength);
+}
+
+export function getHttpStatus(error) {
+  const direct = Number(error?.httpStatus ?? error?.status ?? error?.response?.status);
+  if (HTTP_STATUS_CODES.has(direct)) return direct;
+  const text = safeErrorText(error?.exceptionMessage || error?.message || error?.error || error);
+  const match = text.match(/\b(400|401|403|404|408|416|429|500|502|503)\b/);
+  return match ? Number(match[1]) : null;
+}
+
+function getExceptionClass(error) {
+  if (!error) return '';
+  return error.exceptionClass || error.name || error.constructor?.name || '';
+}
+
+function getExceptionMessage(error) {
+  if (!error) return '';
+  return error.exceptionMessage || error.message || (typeof error.error === 'string' ? error.error : '');
+}
+
+export function getHeaderPresence(headers) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const names = new Set(Object.keys(headers).map((name) => String(name).toLowerCase()));
+  return {
+    userAgent: names.has('user-agent'),
+    referer: names.has('referer'),
+    origin: names.has('origin'),
+    accept: names.has('accept'),
+  };
+}
+
+function inferSource(stage, source) {
+  if (source) return source;
+  if (stage === 'YTDLP_EXTRACTION' || stage === 'PYTHON') return 'YTDLP';
+  if (stage === 'CHAQUOPY' || stage === 'NATIVE_MODULE') return 'CHAQUOPY';
+  if (stage === 'HTTP_REQUEST' || stage === 'HTTP_RESPONSE') return 'BACKEND';
+  if (stage?.startsWith('PLAYER')) return 'EXOPLAYER_OKHTTP';
+  return 'MEDIA_SERVICE';
+}
+
+function inferStage(input, context) {
+  if (context.stage) return context.stage;
+  if (input.stage) return input.stage;
+  if (input.code === 'YTDLP_TIMEOUT') return 'YTDLP_EXTRACTION';
+  if (input.code === 'CHAQUOPY_ERROR' || input.code === 'PYTHON_ERROR') return 'CHAQUOPY';
+  return 'PLAYER_LOAD';
+}
+
+function inferPlayerCode(stage) {
+  if (stage === 'PLAYER_CREATE' || stage === 'PLAYER_LOAD') return 'PLAYER_LOAD_ERROR';
+  if (stage === 'PLAYER_PLAY') return 'PLAYER_PLAY_ERROR';
+  if (stage === 'PLAYER_RESUME') return 'PLAYER_RESUME_ERROR';
+  if (stage === 'PLAYER_SEEK') return 'PLAYER_SEEK_ERROR';
+  return 'PLAYER_LOAD_ERROR';
+}
+
+function inferCode(input, context, stage, source, httpStatus) {
+  const supplied = input.code || context.code;
+  const text = safeErrorText(getExceptionMessage(input) || input.error || input.message).toLowerCase();
+  if (httpStatus) {
+    if (source === 'BACKEND') return `BACKEND_HTTP_${httpStatus}`;
+    return HTTP_CODE_BY_STATUS[httpStatus] || `STREAM_HTTP_${httpStatus}`;
   }
-  if (errorLower.includes('email-already-in-use')) {
-    return 'Este email já está em uso. Tente fazer login.';
+  if (supplied && (YTDLP_CODES.has(supplied) || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied === 'NATIVE_MODULE_ERROR')) {
+    return supplied;
   }
-  if (errorLower.includes('weak-password')) {
-    return 'A senha é muito fraca. Use pelo menos 6 caracteres.';
+  if (text.includes('timeout') || text.includes('timed out') || text.includes('abort')) return 'STREAM_TIMEOUT';
+  if (text.includes('enotfound') || text.includes('dns') || text.includes('unknown host')) return 'STREAM_DNS_ERROR';
+  if (text.includes('ssl') || text.includes('certificate') || text.includes('handshake')) return 'STREAM_SSL_ERROR';
+  if (text.includes('network') || text.includes('connection') || text.includes('socket')) return 'STREAM_CONNECTION_ERROR';
+  if (source === 'EXOPLAYER_OKHTTP' && (text.includes('format') || text.includes('codec') || text.includes('decoder'))) return 'PLAYER_FORMAT_ERROR';
+  if (stage?.startsWith('PLAYER')) return inferPlayerCode(stage);
+  if (stage === 'YTDLP_EXTRACTION') return 'YTDLP_EXTRACTION_ERROR';
+  if (stage === 'CHAQUOPY') return 'CHAQUOPY_ERROR';
+  if (stage === 'PYTHON') return 'PYTHON_ERROR';
+  return supplied || 'STREAM_ERROR';
+}
+
+function diagnosticCause(code, httpStatus, stage) {
+  if (httpStatus === 403) return 'O servidor/CDN rejeitou a requisição HTTP.';
+  if (httpStatus) return `O servidor respondeu HTTP ${httpStatus} durante ${stage || 'a requisição de mídia'}.`;
+  if (code === 'YTDLP_FORMAT_NOT_FOUND') return 'O yt-dlp não encontrou formato compatível para a mídia.';
+  if (code === 'YTDLP_AUTH_REQUIRED') return 'O provedor indicou que o conteúdo exige autenticação.';
+  if (code === 'YTDLP_PROVIDER_BLOCKED') return 'O provedor bloqueou ou solicitou verificação da extração.';
+  if (code === 'YTDLP_VIDEO_UNAVAILABLE') return 'O vídeo está indisponível, privado ou removido.';
+  if (code === 'YTDLP_TIMEOUT' || code === 'STREAM_TIMEOUT') return 'A operação excedeu o tempo limite.';
+  if (code === 'STREAM_DNS_ERROR') return 'Não foi possível resolver o domínio do stream.';
+  if (code === 'STREAM_CONNECTION_ERROR') return 'A conexão com o servidor de mídia falhou.';
+  if (code === 'STREAM_SSL_ERROR') return 'A conexão segura com o servidor de mídia falhou.';
+  return 'A causa exata não pôde ser determinada nesta camada.';
+}
+
+function diagnosisText(diagnostic) {
+  if (diagnostic.httpStatus === 403) {
+    if (diagnostic.attempts?.length > 1 && diagnostic.attempts.every((attempt) => attempt.httpStatus === 403)) {
+      return 'Alta probabilidade: o servidor rejeitou as tentativas de acesso à URL do stream. A razão interna do CDN não foi informada ao player.';
+    }
+    return 'O servidor rejeitou a requisição. A razão interna do CDN não foi informada ao player.';
   }
-  if (errorLower.includes('invalid-credential')) {
-    return 'Credenciais inválidas. Verifique email e senha.';
-  }
-  if (errorLower.includes('too-many-requests')) {
-    return 'Muitas tentativas. Aguarde alguns minutos.';
-  }
-  if (errorLower.includes('network-request-failed')) {
-    return 'Erro de conexão. Verifique sua internet.';
-  }
-  if (errorLower.includes('operation-not-allowed')) {
-    return 'Este método de login não está habilitado.';
-  }
-  
-  // Erros de Firestore
-  if (errorLower.includes('permission-denied')) {
-    return 'Sem permissão para acessar os dados.';
-  }
-  if (errorLower.includes('not-found')) {
-    return 'Documento não encontrado.';
-  }
-  if (errorLower.includes('unavailable')) {
-    return 'Serviço indisponível. Tente novamente.';
-  }
-  
-  // Erros de rede
-  if (errorLower.includes('fetch') || errorLower.includes('network')) {
-    return 'Erro de conexão. Verifique sua internet.';
-  }
-  
-  // Erro genérico
-  return 'Ocorreu um erro. Tente novamente.';
+  if (diagnostic.code?.startsWith('YTDLP_')) return diagnostic.causeDetected;
+  return diagnostic.causeDetected;
+}
+
+function displayValue(value, fallback = 'Não disponível') {
+  return hasValue(value) ? String(value) : fallback;
+}
+
+function rangeLabel(range) {
+  if (range === true) return 'CONFIRMADO';
+  if (range === false) return 'NÃO CONFIRMADO';
+  return 'NÃO OBSERVÁVEL NESTA CAMADA';
+}
+
+/** Cria um objeto de erro seguro, preservando a exceção e o contexto disponível. */
+export function createStreamDiagnostic(input = {}, context = {}) {
+  const error = input instanceof Error ? input : (input || {});
+  const stage = inferStage(error, context);
+  const source = inferSource(stage, context.source || error.source);
+  const httpStatus = getHttpStatus(error);
+  const urlParts = safeUrlParts(context.url || error.url);
+  const stream = context.streamDiagnostics || {};
+  const headers = context.headers || error.http_headers || error.headers || stream.headers;
+  const exceptionMessage = safeErrorText(getExceptionMessage(error));
+  const originalError = safeErrorText(error.originalError || exceptionMessage || error.error || error.message || error);
+  const diagnostic = {
+    success: false,
+    code: inferCode(error, context, stage, source, httpStatus),
+    stage,
+    source,
+    mediaType: context.mediaType || error.mediaType || 'audio',
+  };
+
+  const optional = {
+    httpStatus,
+    method: context.method || error.method,
+    domain: context.domain || urlParts.domain || stream.domain,
+    path: context.path || urlParts.path || stream.path,
+    format: context.format || error.ext || stream.ext,
+    container: context.container || error.container || stream.container,
+    mimeType: context.mimeType || error.mimeType || stream.mimeType,
+    protocol: context.protocol || error.protocol || stream.protocol || urlParts.scheme,
+    formatId: context.formatId || error.formatId || stream.formatId,
+    codec: context.codec || error.codec || error.acodec || stream.acodec,
+    bitrate: context.bitrate ?? error.bitrate ?? error.abr ?? stream.abr,
+    range: Object.prototype.hasOwnProperty.call(context, 'range') ? context.range : error.range,
+    fromCache: Object.prototype.hasOwnProperty.call(context, 'fromCache') ? context.fromCache : error.fromCache ?? stream.fromCache,
+    cacheHit: Object.prototype.hasOwnProperty.call(context, 'cacheHit') ? context.cacheHit : error.cacheHit,
+    cacheAge: context.cacheAge ?? error.cacheAge ?? stream.streamAgeSec,
+    cacheExpired: context.cacheExpired ?? error.cacheExpired,
+    cacheInvalidated: context.cacheInvalidated ?? error.cacheInvalidated,
+    urlFresh: context.urlFresh ?? error.urlFresh,
+    retryAttempt: context.retryAttempt ?? error.retryAttempt,
+    retryPerformed: context.retryPerformed ?? error.retryPerformed,
+    redirectDetected: context.redirectDetected ?? error.redirectDetected,
+    redirectCount: context.redirectCount ?? error.redirectCount,
+    initialDomain: context.initialDomain ?? error.initialDomain,
+    finalDomain: context.finalDomain ?? error.finalDomain,
+    provider: context.provider || error.provider,
+    providerError: safeErrorText(error.providerError || error.provider_error),
+    exceptionClass: getExceptionClass(error),
+    exceptionMessage,
+    originalError,
+    headerPresence: context.headerPresence || stream.headerPresence || getHeaderPresence(headers),
+    attempts: context.attempts || error.attempts,
+    causes: context.causes || error.causes,
+  };
+
+  Object.entries(optional).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') diagnostic[key] = value;
+  });
+
+  diagnostic.causeDetected = diagnosticCause(diagnostic.code, diagnostic.httpStatus, diagnostic.stage);
+  diagnostic.details = diagnostic.httpStatus
+    ? `O servidor retornou HTTP ${diagnostic.httpStatus} durante ${diagnostic.stage}.`
+    : (diagnostic.originalError || diagnostic.causeDetected);
+  diagnostic.diagnosis = diagnosisText(diagnostic);
+  diagnostic.message = formatStreamError(diagnostic);
+  return diagnostic;
+}
+
+/** Acrescenta histórico de tentativas sem descartar o diagnóstico original. */
+export function withRetryContext(diagnostic, context = {}) {
+  const merged = {
+    ...diagnostic,
+    ...(context.attempts ? { attempts: context.attempts } : {}),
+    ...(Object.prototype.hasOwnProperty.call(context, 'retryAttempt') ? { retryAttempt: context.retryAttempt } : {}),
+    ...(Object.prototype.hasOwnProperty.call(context, 'retryPerformed') ? { retryPerformed: context.retryPerformed } : {}),
+    ...(Object.prototype.hasOwnProperty.call(context, 'cacheInvalidated') ? { cacheInvalidated: context.cacheInvalidated } : {}),
+  };
+  merged.diagnosis = diagnosisText(merged);
+  merged.message = formatStreamError(merged);
+  return merged;
+}
+
+export function formatStreamError(diagnostic) {
+  if (!diagnostic) return 'Não foi possível reproduzir a mídia. Diagnóstico não disponível.';
+  const mediaLabel = diagnostic.mediaType === 'video' ? 'vídeo' : 'áudio';
+  const status = diagnostic.httpStatus ? `HTTP ${diagnostic.httpStatus}` : displayValue(diagnostic.code);
+  const source = displayValue(diagnostic.source);
+  const attempt = diagnostic.retryAttempt ? `Tentativa ${diagnostic.retryAttempt}` : 'Tentativa não disponível';
+  const retry = diagnostic.retryPerformed ? 'Uma nova tentativa foi realizada.' : 'Nenhuma nova tentativa foi realizada.';
+  const original = diagnostic.originalError ? `Detalhe original: ${diagnostic.originalError}` : 'Detalhe original: não disponível.';
+  const previousCauses = diagnostic.causes?.length
+    ? `Causas anteriores: ${diagnostic.causes.map((cause) => cause.code || cause.message || 'erro anterior').join(' → ')}`
+    : null;
+
+  return [
+    `Não foi possível reproduzir o ${mediaLabel}.`,
+    `Etapa: ${displayValue(diagnostic.stage)}`,
+    `Origem: ${source}`,
+    `Resultado: ${status}`,
+    diagnostic.httpStatus ? `Status HTTP: ${diagnostic.httpStatus}` : null,
+    diagnostic.domain ? `Domínio: ${diagnostic.domain}` : null,
+    diagnostic.path ? `Caminho seguro: ${diagnostic.path}` : null,
+    diagnostic.format || diagnostic.container ? `Formato: ${displayValue(diagnostic.format || diagnostic.container)}` : null,
+    diagnostic.mimeType ? `MIME: ${diagnostic.mimeType}` : null,
+    diagnostic.protocol ? `Protocolo: ${diagnostic.protocol}` : null,
+    `Cache: ${diagnostic.fromCache === true || diagnostic.cacheHit === true ? 'SIM' : diagnostic.fromCache === false || diagnostic.cacheHit === false ? 'NÃO' : 'Não disponível'}`,
+    `Retry: ${attempt}; ${retry}`,
+    diagnostic.range !== undefined ? `Range: ${rangeLabel(diagnostic.range)}` : 'Range: não disponível',
+    `Causa detectada: ${displayValue(diagnostic.causeDetected)}`,
+    `Detalhes: ${displayValue(diagnostic.details)}`,
+    original,
+    previousCauses,
+  ].filter(Boolean).join('\n');
+}
+
+export function formatStreamDebug(diagnostic) {
+  if (!diagnostic) return 'Diagnóstico não disponível.';
+  const presence = diagnostic.headerPresence;
+  const headerLine = presence
+    ? `Headers especiais: User-Agent=${presence.userAgent ? 'PRESENTE' : 'AUSENTE'}, Referer=${presence.referer ? 'PRESENTE' : 'AUSENTE'}, Origin=${presence.origin ? 'PRESENTE' : 'AUSENTE'}, Accept=${presence.accept ? 'PRESENTE' : 'AUSENTE'}`
+    : 'Headers especiais: Não disponível';
+  const attempts = diagnostic.attempts?.length
+    ? diagnostic.attempts.map((attempt, index) => `Tentativa ${index + 1}: ${attempt.code || 'sem código'}${attempt.httpStatus ? ` / HTTP ${attempt.httpStatus}` : ''} / ${attempt.stage || 'etapa desconhecida'}`).join('\n')
+    : 'Tentativas: Não disponível';
+  return [
+    'ERRO DE REPRODUÇÃO',
+    `Código: ${displayValue(diagnostic.code)}`,
+    `Etapa: ${displayValue(diagnostic.stage)}`,
+    `Origem: ${displayValue(diagnostic.source)}`,
+    `HTTP: ${displayValue(diagnostic.httpStatus)}`,
+    `Domínio: ${displayValue(diagnostic.domain)}`,
+    `Caminho: ${displayValue(diagnostic.path)}`,
+    `Formato: ${displayValue(diagnostic.format)}`,
+    `Container: ${displayValue(diagnostic.container)}`,
+    `MIME: ${displayValue(diagnostic.mimeType)}`,
+    `Protocolo: ${displayValue(diagnostic.protocol)}`,
+    `Cache hit: ${diagnostic.cacheHit === undefined ? 'Não disponível' : diagnostic.cacheHit ? 'SIM' : 'NÃO'}`,
+    `Cache age: ${displayValue(diagnostic.cacheAge, 'Não disponível')}s`,
+    `Cache expirado: ${diagnostic.cacheExpired === undefined ? 'Não disponível' : diagnostic.cacheExpired ? 'SIM' : 'NÃO'}`,
+    `Cache invalidado: ${diagnostic.cacheInvalidated === undefined ? 'Não disponível' : diagnostic.cacheInvalidated ? 'SIM' : 'NÃO'}`,
+    `Retry: ${diagnostic.retryAttempt ? `${diagnostic.retryAttempt}/1` : 'Não disponível'}`,
+    `Range: ${rangeLabel(diagnostic.range)}`,
+    headerLine,
+    `Redirect: ${diagnostic.redirectDetected === undefined ? 'Não disponível' : diagnostic.redirectDetected ? `SIM (${diagnostic.redirectCount || 0})` : 'NÃO'}`,
+    `URL recém-extraída: ${diagnostic.urlFresh === undefined ? 'Não disponível' : diagnostic.urlFresh ? 'SIM' : 'NÃO'}`,
+    `Causa detectada: ${displayValue(diagnostic.causeDetected)}`,
+    `Diagnóstico: ${displayValue(diagnostic.diagnosis)}`,
+    `Exceção: ${displayValue(diagnostic.exceptionClass)}`,
+    `Mensagem original: ${displayValue(diagnostic.exceptionMessage || diagnostic.originalError)}`,
+    `Provider error: ${displayValue(diagnostic.providerError)}`,
+    diagnostic.causes?.length ? `Causas anteriores: ${diagnostic.causes.map((cause) => `${cause.code || 'sem código'} / ${cause.stage || 'etapa desconhecida'}`).join(' → ')}` : 'Causas anteriores: Não disponível',
+    attempts,
+  ].join('\n');
 }
 
 /**
- * Formata erros de validação para exibição.
- * 
- * @param {object} errors - Objeto com erros de validação
- * @returns {string} Primeiro erro encontrado formatado
+ * Traduz erros do Firebase para mensagens amigáveis em português.
  */
+export function translateFirebaseError(firebaseError) {
+  if (!firebaseError) return 'Erro desconhecido';
+
+  const errorLower = firebaseError.toLowerCase();
+
+  if (errorLower.includes('user-not-found')) return 'Usuário não encontrado. Verifique seu email.';
+  if (errorLower.includes('wrong-password')) return 'Senha incorreta. Tente novamente.';
+  if (errorLower.includes('invalid-email')) return 'Email inválido. Verifique o formato.';
+  if (errorLower.includes('email-already-in-use')) return 'Este email já está em uso. Tente fazer login.';
+  if (errorLower.includes('weak-password')) return 'A senha é muito fraca. Use pelo menos 6 caracteres.';
+  if (errorLower.includes('invalid-credential')) return 'Credenciais inválidas. Verifique email e senha.';
+  if (errorLower.includes('too-many-requests')) return 'Muitas tentativas. Aguarde alguns minutos.';
+  if (errorLower.includes('network-request-failed')) return 'Erro de conexão. Verifique sua internet.';
+  if (errorLower.includes('operation-not-allowed')) return 'Este método de login não está habilitado.';
+  if (errorLower.includes('permission-denied')) return 'Sem permissão para acessar os dados.';
+  if (errorLower.includes('not-found')) return 'Documento não encontrado.';
+  if (errorLower.includes('unavailable')) return 'Serviço indisponível. Tente novamente.';
+  if (errorLower.includes('fetch') || errorLower.includes('network')) return 'Erro de conexão. Verifique sua internet.';
+  return 'Ocorreu um erro. Tente novamente.';
+}
+
 export function translateYtDlpError(error) {
   if (!error) return 'Não foi possível obter a mídia.';
   const code = typeof error === 'object' ? error.code : '';
@@ -83,14 +388,18 @@ export function translateYtDlpError(error) {
     case 'VIDEO_UNAVAILABLE':
       return 'Este vídeo está indisponível, privado ou foi removido.';
     case 'FORMAT_NOT_FOUND':
+    case 'YTDLP_FORMAT_NOT_FOUND':
       return 'Nenhum formato compatível foi encontrado para este dispositivo.';
     case 'NETWORK_ERROR':
       return 'Não foi possível conectar à fonte do vídeo.';
     case 'TIMEOUT':
+    case 'YTDLP_TIMEOUT':
       return 'A fonte demorou demais para responder. Tente novamente.';
     case 'AUTH_REQUIRED':
+    case 'YTDLP_AUTH_REQUIRED':
       return 'Este conteúdo exige autenticação. O app não usa contas ou cookies pessoais.';
     case 'PROVIDER_BLOCKED':
+    case 'YTDLP_PROVIDER_BLOCKED':
       return 'A fonte solicitou verificação. Este conteúdo não pode ser processado sem autenticação.';
     case 'NATIVE_MODULE_UNAVAILABLE':
       return 'O processamento local não está disponível nesta versão do app.';
@@ -101,7 +410,6 @@ export function translateYtDlpError(error) {
 
 export function formatValidationErrors(errors) {
   if (!errors || typeof errors !== 'object') return '';
-  
   const firstError = Object.values(errors).find(e => e);
   return firstError || '';
 }
@@ -110,4 +418,12 @@ export default {
   translateFirebaseError,
   translateYtDlpError,
   formatValidationErrors,
+  safeUrlParts,
+  safeErrorText,
+  getHttpStatus,
+  getHeaderPresence,
+  createStreamDiagnostic,
+  withRetryContext,
+  formatStreamError,
+  formatStreamDebug,
 };

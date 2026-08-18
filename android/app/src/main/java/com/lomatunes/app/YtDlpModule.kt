@@ -1,5 +1,6 @@
 package com.lomatunes.app
 
+import android.util.Log
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.facebook.react.bridge.Arguments
@@ -81,6 +82,27 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     fun getStreamInfo(url: String, promise: Promise) = request("stream_info", mapOf("url" to url), promise)
 
     @ReactMethod
+    fun logStreamEvent(
+        stage: String,
+        status: Int,
+        domain: String,
+        format: String,
+        protocol: String,
+        fromCache: Boolean,
+        retryAttempt: Int,
+        range: String
+    ) {
+        val safeDomain = domain.replace(Regex("[^A-Za-z0-9._:-]"), "")
+        val safeFormat = format.replace(Regex("[^A-Za-z0-9._-]"), "")
+        val safeProtocol = protocol.replace(Regex("[^A-Za-z0-9._-]"), "")
+        val safeRange = range.replace(Regex("[^A-Za-z0-9_-]"), "")
+        Log.i(
+            "LomaTunesStream",
+            "stage=$stage status=$status domain=$safeDomain format=$safeFormat protocol=$safeProtocol fromCache=$fromCache retry=$retryAttempt range=$safeRange"
+        )
+    }
+
+    @ReactMethod
     fun cancelCurrentRequest(promise: Promise) {
         val cancelled = synchronized(requestLock) {
             cancelCurrentRequestInternal("Operação cancelada.")
@@ -100,6 +122,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         runPython(promise) { py ->
             val result = py.getModule("ytdlp.main")
                 .callAttr("request_json", action, payload.toString()).toString()
+            logPythonResult(action, result)
             jsonToWritable(JSONTokener(result).nextValue())
         }
     }
@@ -117,9 +140,11 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
                     complete(state, work(Python.getInstance()))
                 } catch (error: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    complete(state, errorMap("CANCELLED", "Operação cancelada."))
+                    complete(state, errorMap("CANCELLED", "Operação cancelada.", "NATIVE_MODULE", error::class.java.simpleName))
                 } catch (error: Exception) {
-                    complete(state, errorMap("PYTHON_ERROR", error.message ?: "Erro ao executar Python."))
+                    val message = safeErrorMessage(error.message ?: "Erro ao executar Python.")
+                    Log.e("LomaTunesStream", "stage=CHAQUOPY success=false code=PYTHON_ERROR exception=${error::class.java.simpleName}")
+                    complete(state, errorMap("PYTHON_ERROR", message, "CHAQUOPY", error::class.java.simpleName))
                 } finally {
                     synchronized(requestLock) {
                         if (currentState === state) {
@@ -130,6 +155,38 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
                 }
             }
         }
+    }
+
+    private fun logPythonResult(action: String, raw: String) {
+        try {
+            val result = JSONObject(raw)
+            val stage = result.optString("stage", if (action == "search") "SEARCH" else "YTDLP_EXTRACTION")
+            val success = result.optBoolean("success", false)
+            val code = result.optString("code", "")
+            val format = result.optString("ext", result.optString("format", ""))
+            val protocol = result.optString("protocol", "")
+            val url = result.optString("url", "")
+            val domain = Regex("^https?://([^/?#]+)", RegexOption.IGNORE_CASE)
+                .find(url)?.groupValues?.getOrNull(1).orEmpty()
+            Log.i(
+                "LomaTunesStream",
+                "stage=$stage success=$success code=$code format=$format protocol=$protocol domain=$domain"
+            )
+        } catch (_: Exception) {
+            Log.w("LomaTunesStream", "stage=CHAQUOPY success=false code=PYTHON_ERROR result=UNPARSEABLE")
+        }
+    }
+
+    private fun safeErrorMessage(message: String): String {
+        val urlRegex = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+        return urlRegex.replace(message) { match ->
+            try {
+                val uri = java.net.URI(match.value)
+                "${uri.scheme}://${uri.host}${uri.rawPath ?: "/"}"
+            } catch (_: Exception) {
+                "URL_REDACTED"
+            }
+        }.take(4000)
     }
 
     private fun complete(state: RequestState, result: Any?) {
@@ -146,10 +203,22 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         return cancelled
     }
 
-    private fun errorMap(code: String, message: String): WritableMap = Arguments.createMap().apply {
+    private fun errorMap(
+        code: String,
+        message: String,
+        stage: String = "NATIVE_MODULE",
+        exceptionClass: String = "NativeModuleError"
+    ): WritableMap = Arguments.createMap().apply {
+        val safeMessage = safeErrorMessage(message)
         putBoolean("success", false)
         putString("code", code)
-        putString("error", message)
+        putString("stage", stage)
+        putString("source", if (stage == "CHAQUOPY" || stage == "PYTHON") "CHAQUOPY" else "NATIVE_MODULE")
+        putString("exceptionClass", exceptionClass)
+        putString("exceptionMessage", safeMessage)
+        putString("originalError", safeMessage)
+        putString("error", safeMessage)
+        putString("message", safeMessage)
     }
 
     private fun jsonToWritable(value: Any?): Any? = when (value) {
