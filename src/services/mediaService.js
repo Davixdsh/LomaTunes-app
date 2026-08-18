@@ -91,8 +91,13 @@ let playbackStatus = {
 // Callbacks de status
 let statusCallbacks = [];
 
-// Cache de URLs de stream (chave -> { data, timestamp })
+// Cache de URLs de stream (chave -> { data, timestamp, expiresAt })
 const streamCache = new Map();
+
+// Contexto seguro do último stream/player para correlacionar um erro do
+// ExoPlayer sem registrar a URL ou valores de headers.
+let currentStreamDiagnostics = null;
+let lastStreamRequestType = 'initial';
 
 // Geração de reprodução: invalida playAudio em andamento quando outra faixa é
 // solicitada, evitando duas músicas tocando ao mesmo tempo (race condition).
@@ -160,6 +165,24 @@ function logStreamDiagnostics(event, extra) {
   console.log(`[StreamDiagnostics] ${JSON.stringify(entry)}`);
 }
 
+function getStatusCode(error) {
+  const match = String(error?.message || error || '').match(/\b(401|403|416|5\d{2})\b/);
+  return match ? Number(match[1]) : null;
+}
+
+function logStreamHttpError(status, requestType, extra = {}) {
+  if (!status) return;
+  logStreamDiagnostics('STREAM_HTTP_ERROR', {
+    status,
+    method: 'GET',
+    requestType,
+    // null significa que somente o DataSource nativo pode confirmar o Range.
+    hasRange: extra.hasRange ?? null,
+    rangeLength: extra.rangeLength ?? null,
+    ...currentStreamDiagnostics,
+  });
+}
+
 function describeStreamResult(url, result) {
   const metadata = result?.format || result || {};
   const sourceHeaders = result?.http_headers || result?.headers || metadata.http_headers || metadata.headers;
@@ -180,6 +203,8 @@ function describeStreamResult(url, result) {
     playerHeaderNames: getHeaderNames(normalizePlayerHeaders(sourceHeaders)),
     hasExpiry: hasExpiryParams(url),
     maskedUrl: maskUrl(url),
+    fromCache: result?.fromCache ?? false,
+    streamAgeSec: result?.streamAgeSec ?? 0,
   };
 }
 
@@ -227,7 +252,7 @@ function getCachedStream(key) {
     streamCache.delete(key);
     return null;
   }
-  return item.data;
+  return item;
 }
 
 function cacheStream(key, data) {
@@ -264,8 +289,13 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
   const cacheKey = `${type}:${mediaUrl}:${quality}`;
 
   if (!bypassCache) {
-    const cached = getCachedStream(cacheKey);
-    if (cached) {
+    const cachedEntry = getCachedStream(cacheKey);
+    if (cachedEntry) {
+      const cached = {
+        ...cachedEntry.data,
+        fromCache: true,
+        streamAgeSec: Math.floor((Date.now() - cachedEntry.timestamp) / 1000),
+      };
       logStreamDiagnostics('stream-cache-hit', {
         type,
         quality,
@@ -301,6 +331,8 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
           headers: normalizePlayerHeaders(result.http_headers),
           format: result,
           source: 'local-ytdlp',
+          fromCache: false,
+          streamAgeSec: 0,
         });
       }
       localFailure = {
@@ -342,6 +374,8 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       headers: normalizePlayerHeaders(data.headers || data.http_headers),
       source: 'remote-server',
       fallbackFrom: localFailure?.code || null,
+      fromCache: false,
+      streamAgeSec: 0,
     });
   } catch (error) {
     const remoteFailure = { code: error.code || 'REMOTE_STREAM_ERROR', error: error.message };
@@ -386,8 +420,9 @@ export function clearStreamCache() {
  * @param {object} track - Dados da música
  * @param {function} onStatusChange - Callback de mudança de status
  */
-export async function playAudio(track, onStatusChange = null) {
+export async function playAudio(track, onStatusChange = null, requestType = 'initial') {
   const generation = ++playGeneration;
+  lastStreamRequestType = requestType;
   try {
     // Descarregar a reprodução atual sem invalidar esta geração.
     await unloadCurrentSound();
@@ -411,8 +446,15 @@ export async function playAudio(track, onStatusChange = null) {
     // requisição pelo ExoPlayer; os headers que ele gerencia foram removidos
     // acima para não gerar User-Agent/Accept-Encoding duplicados.
     const playerHeaders = normalizePlayerHeaders(streamResult.headers);
-    logStreamDiagnostics('player-source', {
-      ...describeStreamResult(streamResult.url, streamResult),
+    currentStreamDiagnostics = describeStreamResult(streamResult.url, streamResult);
+    logStreamDiagnostics('STREAM_PLAYER_REQUEST', {
+      ...currentStreamDiagnostics,
+      method: 'GET',
+      requestType,
+      // A nova fonte começa na posição zero; Range posterior é decidido pelo
+      // DataSource nativo durante buffering/seek.
+      hasRange: false,
+      rangeLength: 0,
       playerHeaderNames: getHeaderNames(playerHeaders),
     });
     const source = {
@@ -428,6 +470,14 @@ export async function playAudio(track, onStatusChange = null) {
         volume: playbackStatus.volume,
       },
       (status) => {
+        // Não associar um callback tardio da faixa anterior ao stream atual.
+        if (generation !== playGeneration) return;
+        const statusCode = getStatusCode(status.error);
+        if (statusCode) {
+          logStreamHttpError(statusCode, lastStreamRequestType, {
+            hasRange: lastStreamRequestType === 'initial' || lastStreamRequestType === 'initial-retry' ? false : null,
+          });
+        }
         playbackStatus = {
           ...playbackStatus,
           isLoaded: status.isLoaded,
@@ -468,8 +518,12 @@ export async function playAudio(track, onStatusChange = null) {
     // Reproduzindo áudio
     return { success: true, sound, source: streamResult.source };
   } catch (error) {
-    console.error('[MediaService] Erro ao reproduzir áudio:', error.message);
-    return { success: false, error: error.message };
+    const statusCode = getStatusCode(error);
+    logStreamHttpError(statusCode, lastStreamRequestType, {
+      hasRange: lastStreamRequestType === 'initial' || lastStreamRequestType === 'initial-retry' ? false : null,
+    });
+    console.error('[MediaService] Erro ao reproduzir áudio:', statusCode || 'unknown');
+    return { success: false, code: statusCode ? `HTTP_${statusCode}` : 'STREAM_ERROR', error: error.message };
   }
 }
 
@@ -622,14 +676,17 @@ export async function pauseAudio() {
 export async function resumeAudio() {
   try {
     if (!currentSound) return { success: false, code: 'NO_SOUND', error: 'Nenhum áudio carregado.' };
+    lastStreamRequestType = 'resume';
     await currentSound.playAsync();
     playbackStatus.isPlaying = true;
     statusCallbacks.forEach(cb => cb(playbackStatus));
     // Áudio retomado
     return { success: true };
   } catch (error) {
-    console.error('[MediaService] Erro ao retomar:', error);
-    return { success: false, error: error.message || String(error) };
+    const statusCode = getStatusCode(error);
+    logStreamHttpError(statusCode, 'resume');
+    console.error('[MediaService] Erro ao retomar:', statusCode || 'unknown');
+    return { success: false, code: statusCode ? `HTTP_${statusCode}` : 'RESUME_ERROR', error: error.message || String(error) };
   }
 }
 
@@ -675,13 +732,16 @@ export async function stopAudio() {
 export async function seekTo(positionMs) {
   try {
     if (currentSound) {
+      lastStreamRequestType = 'seek';
       await currentSound.setPositionAsync(positionMs);
       playbackStatus.position = positionMs;
       statusCallbacks.forEach(cb => cb(playbackStatus));
       // Buscando para posição
     }
   } catch (error) {
-    console.error('[MediaService] Erro ao buscar posição:', error);
+    const statusCode = getStatusCode(error);
+    logStreamHttpError(statusCode, 'seek');
+    console.error('[MediaService] Erro ao buscar posição:', statusCode || 'unknown');
   }
 }
 

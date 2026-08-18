@@ -174,7 +174,7 @@ export default function PlayerScreen({ route, navigation }) {
         setVideoSource({ uri: streamResult.url, headers: streamResult.headers });
       } else {
         // Áudio usa a instância global e continua ao sair do Player.
-        const result = await playAudio(track);
+        const result = await playAudio(track, null, isRetry ? 'initial-retry' : 'initial');
         if (!result.success) throw new Error(result.error || 'Falha ao reproduzir áudio');
         if (generation !== loadGenerationRef.current) return;
         setVideoSource(null);

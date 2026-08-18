@@ -610,3 +610,90 @@ Depois das alterações, o fluxo foi revisado novamente:
 - logs `ExoPlayer`/`OkHttp`/`HttpDataSource` via `adb logcat`.
 
 Sem esses testes, não é tecnicamente correto afirmar que o CDN deixou de responder 403 em runtime. O que está comprovado é a camada de origem, os defeitos de integração encontrados e as correções implementadas para URL/headers/cache/retry.
+
+---
+
+## 15. Atualização da investigação e instrumentação segura — 18/08/2026
+
+Esta atualização foi feita sobre o código atual, sem aceitar a hipótese de headers como causa exclusiva.
+
+### 15.1 Instrumentação adicionada
+
+Em `src/services/mediaService.js`, foram adicionados eventos seguros no console JS:
+
+- `STREAM_PLAYER_REQUEST`: registra `method=GET`, `requestType`, domínio, caminho sem query, `fromCache`, idade do stream, formato, extensão, container, MIME, codecs, protocolo, nomes dos headers e presença de expiração;
+- `STREAM_HTTP_ERROR`: registra `status`, `method=GET`, `requestType`, domínio, metadados do stream, nomes dos headers e informação segura de Range;
+- `stream-cache-hit`, `ytdlp-result` e `remote-result`: registram somente metadados não sensíveis e nomes de headers.
+
+A query string e o fragmento da URL são substituídos por `?...REDACTED`. Não são registrados valores de `User-Agent`, `Referer`, `Origin`, cookies, assinaturas, tokens, `sig`, `n` ou `poToken`.
+
+### 15.2 Limite importante da instrumentação
+
+`Audio.Sound.createAsync()` delega a requisição ao `DataSource` interno do `expo-av`/ExoPlayer. O JavaScript recebe apenas o status de reprodução ou a rejeição da Promise; ele não recebe o objeto `DataSpec`, o header `Range` final, redirects nem o status de cada chamada OkHttp.
+
+Por isso:
+
+- `STREAM_PLAYER_REQUEST` informa `hasRange=false` apenas como característica da abertura da fonte na posição zero;
+- erros de abertura inicial também são registrados com `hasRange=false`;
+- resume, seek e erros recebidos sem confirmação do DataSource registram `hasRange=null`;
+- `null` significa “não observável no JS”, não “sem Range”.
+
+Para identificar definitivamente se o 403 foi inicial ou Range, ainda é necessário `adb logcat` com uma APK executando ou uma build/fonte nativa do `expo-av` instrumentada. Não foi feita uma substituição silenciosa do player nem foi desativado Range.
+
+### 15.3 Resultado dos testes desta rodada
+
+| Comando/ação | Resultado | Status |
+|---|---|---|
+| `git diff --check` | Sem erros | PASS |
+| AST Python dos cinco módulos | `PYTHON_AST_PASS 5` | PASS |
+| `JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ./gradlew :app:assembleRelease --no-daemon` | Gradle, Kotlin, Expo e bundle avançaram; falhou em `:app:installReleasePythonRequirements` com `Couldn't find Python 3.10` | BLOCKED BY ENVIRONMENT |
+| `npm run lint` | `eslint: not found` | BLOCKED BY ENVIRONMENT |
+| `command -v adb` | Nenhum executável encontrado | BLOCKED BY ENVIRONMENT |
+| `command -v yt-dlp` / `import yt_dlp` | Executável e módulo ausentes | BLOCKED BY ENVIRONMENT |
+| `git status --short` | Apenas `src/screens/Player.js` e `src/services/mediaService.js` modificados nesta rodada | PASS |
+
+O build **não** terminou com `BUILD SUCCESSFUL` e nenhum APK novo foi validado. O bundle JavaScript foi processado durante o build, mas o APK final não foi produzido por falta do Python 3.10 exigido pelo Chaquopy.
+
+### 15.4 Estado da causa
+
+A causa da camada continua comprovada: o 403 é uma resposta HTTP recebida pelo cliente de mídia do ExoPlayer/OkHttp e propagada como `InvalidResponseCodeException`.
+
+A causa específica no CDN continua **NÃO COMPROVADA POR FALTA DE RUNTIME**. Não há evidência suficiente para escolher entre:
+
+- expiração ou assinatura da URL;
+- rejeição de Range;
+- header específico ou contexto de User-Agent/Referer;
+- bloqueio por IP/provedor;
+- restrição do formato;
+- autenticação, CAPTCHA, PO Token ou política regional.
+
+A filtragem de `User-Agent` e `Accept-Encoding` permanece porque elimina uma duplicação real demonstrada no caminho de construção da requisição, mas esta rodada não produziu um teste A/B ou resposta CDN que prove que ela foi o gatilho exclusivo do 403.
+
+### 15.5 Correção de tratamento mantida
+
+O código atual mantém:
+
+- invalidação do cache após 403;
+- no máximo uma nova extração por tentativa da faixa;
+- retry para rejeição inicial de `createAsync()`;
+- retry para `status.error`;
+- retry para falha de `resumeAudio()`;
+- cache limitado por TTL e por expiração explícita detectável;
+- proteção de geração contra uma faixa antiga sobrescrever uma nova;
+- callbacks tardios de uma faixa antiga são ignorados antes de serem associados ao diagnóstico do stream atual.
+
+A instrumentação não transforma 403 em sucesso, não desativa Range e não cria retry infinito. A segunda revisão também confirmou que callbacks tardios de uma reprodução substituída não contaminam o diagnóstico da faixa atual.
+
+### 15.6 Validação runtime pendente
+
+Continuam não testados em dispositivo/emulador:
+
+1. extração de uma URL real pelo yt-dlp empacotado no Chaquopy;
+2. GET inicial com resposta 200/206;
+3. Range durante buffering, seek e resume;
+4. status e domínio do request que recebe 403;
+5. comparação A/B de headers;
+6. reprodução, pausa, retomada, troca A → B → A e expiração real;
+7. ausência de `InvalidResponseCodeException` após a correção.
+
+Conclusão desta atualização: a correção está validada por análise estática, bundle/processamento JS e build parcial; **não está validada em runtime Android e o motivo específico do 403 no CDN ainda não pode ser declarado como causa comprovada**.
