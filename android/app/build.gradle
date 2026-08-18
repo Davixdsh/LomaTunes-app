@@ -62,8 +62,8 @@ android {
         applicationId 'com.lomatunes.app'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 27
-        versionName "1.0.25"
+        versionCode 28
+        versionName "1.0.26"
 
         // Chaquopy 17 with Python 3.10 supports 32-bit and 64-bit Android ABIs.
         // Keep the 32-bit ABI required by Android TV devices while preserving
