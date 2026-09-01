@@ -1,5 +1,6 @@
 package com.lomatunes.app
 
+import android.os.Build
 import android.util.Log
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -13,6 +14,7 @@ import com.facebook.react.bridge.WritableMap
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -40,13 +42,9 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun isInitialized(promise: Promise) {
-        runPython(promise) { py ->
-            val sys = py.getModule("sys")
-            Arguments.createMap().apply {
-                putBoolean("initialized", true)
-                putString("version", sys.get("version").toString())
-            }
-        }
+        // "status" retorna também version, python_version e dependencies
+        // (yt_dlp installed/version) com dados 100% seguros para diagnóstico.
+        request("status", emptyMap(), promise)
     }
 
     @ReactMethod
@@ -77,6 +75,77 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     fun getVideoStream(url: String, quality: String, promise: Promise) = request(
         "video_stream", mapOf("url" to url, "quality" to quality), promise
     )
+
+    @ReactMethod
+    fun getAudioFile(url: String, quality: String, promise: Promise) {
+        val downloadDir = File(context.filesDir, "audio_cache")
+        if (!downloadDir.exists()) downloadDir.mkdirs()
+        request(
+            "audio_file",
+            mapOf(
+                "url" to url,
+                "quality" to quality,
+                "downloadDir" to downloadDir.absolutePath
+            ),
+            promise
+        )
+    }
+
+    @ReactMethod
+    fun getVideoFile(url: String, quality: String, promise: Promise) {
+        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: ""
+        val ffmpegDir = ensureFfmpegBinary()
+        if (ffmpegDir == null) {
+            promise.resolve(
+                errorMap(
+                    "FFMPEG_UNAVAILABLE",
+                    "Binário ffmpeg não encontrado no APK (ABI $abi).",
+                    "NATIVE_MODULE",
+                    "FfmpegMissingError"
+                )
+            )
+            return
+        }
+        val downloadDir = File(context.filesDir, "video_cache")
+        if (!downloadDir.exists()) downloadDir.mkdirs()
+        request(
+            "video_file",
+            mapOf(
+                "url" to url,
+                "quality" to quality,
+                "downloadDir" to downloadDir.absolutePath,
+                "ffmpegDir" to ffmpegDir
+            ),
+            promise
+        )
+    }
+
+    /**
+     * Extrai o binário ffmpeg do ABIs correto de assets para filesDir e o torna
+     * executável. O yt-dlp (Chaquopy, mesmo UID do app) usa este executável para
+     * fazer o merge bestvideo+bestaudio em um único MP4.
+     */
+    private fun ensureFfmpegBinary(): String? {
+        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: return null
+        val supported = setOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        if (abi !in supported) return null
+        val asset = "ffmpeg/$abi/ffmpeg"
+        val target = File(context.filesDir, "ffmpeg/ffmpeg")
+        return try {
+            if (!target.exists()) {
+                target.parentFile?.mkdirs()
+                context.assets.open(asset).use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
+                Log.i("LomaTunesStream", "stage=FFMPEG abi=$abi copied=true")
+            }
+            target.setExecutable(true, true)
+            if (target.exists() && target.canExecute()) target.parentFile?.absolutePath else null
+        } catch (error: Exception) {
+            Log.e("LomaTunesStream", "stage=FFMPEG abi=$abi copied=false error=${error::class.java.simpleName}")
+            null
+        }
+    }
 
     @ReactMethod
     fun getStreamInfo(url: String, promise: Promise) = request("stream_info", mapOf("url" to url), promise)

@@ -66,7 +66,16 @@ async function call(method, ...args) {
 }
 
 export async function getPythonStatus() {
-  return call('isInitialized');
+  const result = await call('isInitialized');
+  const dependencies = result.dependencies || {};
+  return {
+    ...result,
+    available: result.success === true,
+    initialized: result.success === true,
+    pythonVersion: result.python_version || result.version || '',
+    ytDlpVersion: result.yt_dlp_version || dependencies.yt_dlp?.version || '',
+    ytDlpInstalled: !!dependencies.yt_dlp?.installed,
+  };
 }
 
 export async function search(query, maxResults = 15) {
@@ -117,6 +126,14 @@ export async function getAudioStream(url, quality = 'high') {
 
 export async function getVideoStream(url, quality = '720p') {
   return call('getVideoStream', url, quality);
+}
+
+export async function getVideoFile(url, quality = '720p') {
+  return call('getVideoFile', url, quality);
+}
+
+export async function getAudioFile(url, quality = 'high') {
+  return call('getAudioFile', url, quality);
 }
 
 export async function getStreamInfo(url) {
@@ -190,6 +207,8 @@ export default {
   getStreamUrl,
   getAudioStream,
   getVideoStream,
+  getVideoFile,
+  getAudioFile,
   getStreamInfo,
   cancelCurrentRequest,
   logStreamEvent,

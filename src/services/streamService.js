@@ -169,6 +169,12 @@ async function getStream(url, type, quality, useCache) {
       localFailure.error = localFailure.diagnostic.message;
     }
     if (localFailure.code === 'CANCELLED') return { success: false, ...localFailure };
+
+    // Builds com o módulo local não caem no endpoint remoto externo: a falha
+    // local é exibida como está (códigos YTDLP_*/PYTHON_ERROR reais), evitando
+    // que um erro do servidor mascare a causa. O fallback remoto permanece
+    // somente para builds sem Chaquopy (Expo Go / não-Android).
+    if (localFailure) return { ...localFailure, remoteFallback: 'SKIPPED' };
   }
 
   try {

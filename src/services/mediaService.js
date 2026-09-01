@@ -429,9 +429,18 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
     // Não iniciar uma segunda extração quando a solicitação foi substituída
     // por outra faixa; isso evita corrida entre músicas no player.
     if (localFailure?.code === 'CANCELLED') return { success: false, ...localFailure };
+
+    // Em builds com o módulo local (Chaquopy), a falha local é definitiva: o
+    // endpoint remoto externo historicamente responde HTTP 500 e apenas
+    // mascara a causa real do processamento local. O fallback remoto fica
+    // reservado exclusivamente para builds sem Chaquopy (Expo Go/não-Android),
+    // onde não existe yt-dlp local para consultar.
+    if (localFailure) {
+      return { ...localFailure, remoteFallback: 'SKIPPED' };
+    }
   }
 
-  // Compatibilidade para Expo Go e fallback único quando o yt-dlp local falhar.
+  // Compatibilidade para Expo Go / builds sem o módulo nativo local.
   try {
     const data = await fetchRemoteJson(
       `${SERVER_URL}/api/stream?url=${encodeURIComponent(mediaUrl)}&type=${encodeURIComponent(type)}&quality=${encodeURIComponent(quality)}`
@@ -485,6 +494,105 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
 }
 
 /**
+ * Prepara um arquivo de vídeo MP4 local (yt-dlp + ffmpeg fazem o merge de
+ * bestvideo+bestaudio dentro do próprio APK). O player toca o arquivo pronto,
+ * codificado h264/aac e compatível com o ExoPlayer de qualquer TV Box.
+ */
+export async function getVideoFile(mediaUrl, quality = '720p') {
+  if (!useLocalYtDlp) {
+    return makeStreamFailure(
+      { code: 'NATIVE_MODULE_ERROR', message: 'Processamento local indisponível neste build.', exceptionClass: 'NativeModuleUnavailableError' },
+      { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'video', method: 'GET' }
+    );
+  }
+  try {
+    const result = await YtDlpBridge.getVideoFile(mediaUrl, quality);
+    if (result?.success && result.filePath) {
+      return {
+        ...result,
+        source: 'local-ytdlp-file',
+        fromCache: result.fromCache === true,
+      };
+    }
+    if (result?.code === 'CANCELLED') {
+      return { success: false, code: 'CANCELLED', error: 'Operação cancelada.' };
+    }
+    return makeStreamFailure(result || {
+      code: 'YTDLP_EXTRACTION_ERROR',
+      error: 'Falha ao preparar o vídeo local.',
+    }, {
+      stage: 'YTDLP_EXTRACTION',
+      source: 'YTDLP',
+      mediaType: 'video',
+      url: mediaUrl,
+      method: 'GET',
+      cacheHit: false,
+      urlFresh: false,
+    });
+  } catch (error) {
+    return makeStreamFailure(error, {
+      stage: 'YTDLP_EXTRACTION',
+      source: 'YTDLP',
+      mediaType: 'video',
+      url: mediaUrl,
+      method: 'GET',
+      cacheHit: false,
+      urlFresh: false,
+    });
+  }
+}
+
+/**
+ * Prepara um arquivo de áudio local (yt-dlp baixa a stream m4a/AAC com os
+ * headers corretos do cliente). O player toca o arquivo pronto, eliminando o
+ * HTTP 403 que o ExoPlayer recebe ao buscar a URL assinada do googlevideo com
+ * um User-Agent genérico.
+ */
+export async function getAudioFile(mediaUrl, quality = 'high') {
+  if (!useLocalYtDlp) {
+    return makeStreamFailure(
+      { code: 'NATIVE_MODULE_ERROR', message: 'Processamento local indisponível neste build.', exceptionClass: 'NativeModuleUnavailableError' },
+      { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'audio', method: 'GET' }
+    );
+  }
+  try {
+    const result = await YtDlpBridge.getAudioFile(mediaUrl, quality);
+    if (result?.success && result.filePath) {
+      return {
+        ...result,
+        source: 'local-ytdlp-file',
+        fromCache: result.fromCache === true,
+      };
+    }
+    if (result?.code === 'CANCELLED') {
+      return { success: false, code: 'CANCELLED', error: 'Operação cancelada.' };
+    }
+    return makeStreamFailure(result || {
+      code: 'YTDLP_EXTRACTION_ERROR',
+      error: 'Falha ao preparar o áudio local.',
+    }, {
+      stage: 'YTDLP_EXTRACTION',
+      source: 'YTDLP',
+      mediaType: 'audio',
+      url: mediaUrl,
+      method: 'GET',
+      cacheHit: false,
+      urlFresh: false,
+    });
+  } catch (error) {
+    return makeStreamFailure(error, {
+      stage: 'YTDLP_EXTRACTION',
+      source: 'YTDLP',
+      mediaType: 'audio',
+      url: mediaUrl,
+      method: 'GET',
+      cacheHit: false,
+      urlFresh: false,
+    });
+  }
+}
+
+/**
  * Invalida a URL de stream em cache para um mediaUrl/type específico.
  * Usado quando o ExoPlayer reporta 403 para forçar uma nova extração.
  */
@@ -523,24 +631,27 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     // Configurar modo de áudio
     await setupAudioMode();
 
-    // Obter URL de stream
-    const streamResult = await getStreamUrl(track.uri, 'audio');
+    // Obter o arquivo de áudio local (yt-dlp baixa com os headers corretos).
+    // O ExoPlayer do expo-av força um User-Agent genérico ao buscar a URL
+    // assinada do googlevideo, que o CDN rejeita com 403 em várias redes;
+    // reproduzir o arquivo local elimina essa dependência de rede.
+    const fileResult = await getAudioFile(track.uri);
 
-    // Uma nova faixa foi solicitada enquanto esta extraía o stream.
+    // Uma nova faixa foi solicitada enquanto esta baixava o áudio.
     if (generation !== playGeneration) {
       return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
     }
 
-    if (!streamResult.success) {
-      const diagnostic = streamResult.diagnostic
-        ? withRetryContext(streamResult.diagnostic, {
+    if (!fileResult.success) {
+      const diagnostic = fileResult.diagnostic
+        ? withRetryContext(fileResult.diagnostic, {
           retryAttempt,
           retryPerformed: retryAttempt > 1,
           cacheInvalidated: diagnosticOptions.cacheInvalidated,
           attempts: diagnosticOptions.attempts,
         })
-        : createStreamDiagnostic(streamResult, {
-          stage: 'STREAM_URL',
+        : createStreamDiagnostic(fileResult, {
+          stage: 'YTDLP_EXTRACTION',
           source: 'MEDIA_SERVICE',
           mediaType: 'audio',
           retryAttempt,
@@ -550,25 +661,24 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
     }
 
-    // Carregar e reproduzir áudio. Os headers são reaplicados em cada
-    // requisição pelo ExoPlayer; os headers que ele gerencia foram removidos
-    // acima para não gerar User-Agent/Accept-Encoding duplicados.
-    const playerHeaders = normalizePlayerHeaders(streamResult.headers);
-    currentStreamDiagnostics = describeStreamResult(streamResult.url, streamResult);
+    currentStreamDiagnostics = {
+      domain: 'local-file',
+      path: fileResult.filePath || '',
+      ext: fileResult.ext || 'm4a',
+      container: fileResult.container || 'm4a',
+      protocol: 'local-file',
+      fromCache: fileResult.fromCache === true,
+      cacheHit: fileResult.fromCache === true,
+    };
     logStreamDiagnostics('STREAM_PLAYER_REQUEST', {
       ...currentStreamDiagnostics,
       method: 'GET',
       requestType,
-      // A nova fonte começa na posição zero; Range posterior é decidido pelo
-      // DataSource nativo durante buffering/seek.
       hasRange: false,
       rangeLength: 0,
-      playerHeaderNames: getHeaderNames(playerHeaders),
+      playerHeaderNames: [],
     });
-    const source = {
-      uri: streamResult.url,
-      ...(playerHeaders ? { headers: playerHeaders } : {}),
-    };
+    const source = { uri: `file://${fileResult.filePath}` };
     const { sound } = await Audio.Sound.createAsync(
       source,
       {
@@ -587,7 +697,6 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
             source: 'EXOPLAYER_OKHTTP',
             mediaType: 'audio',
             streamDiagnostics: currentStreamDiagnostics,
-            headers: streamResult.format?.http_headers,
             method: 'GET',
             range: lastStreamRequestType === 'initial' || lastStreamRequestType === 'initial-retry' ? false : null,
             retryAttempt,
@@ -639,7 +748,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     statusCallbacks.forEach(cb => cb(playbackStatus));
 
     // Reproduzindo áudio
-    return { success: true, sound, source: streamResult.source };
+    return { success: true, sound, source: fileResult.source };
   } catch (error) {
     const statusCode = getStatusCode(error);
     const diagnostic = createStreamDiagnostic(error, {
@@ -1015,6 +1124,8 @@ export default {
   getStreamUrl,
   invalidateStreamCache,
   clearStreamCache,
+  getVideoFile,
+  getAudioFile,
   playAudio,
   startDownload,
   cancelDownload,

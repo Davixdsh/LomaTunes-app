@@ -18,7 +18,6 @@ import FocusManager from '../native/FocusManager';
 import { getUserId } from '../services/userService';
 import { reportPlay } from '../services/musicService';
 import {
-  getStreamUrl,
   setupAudioMode,
   playAudio,
   pauseAudio,
@@ -31,6 +30,7 @@ import {
   getCurrentSound,
   getCurrentStreamDiagnostics,
   invalidateStreamCache,
+  getVideoFile,
 } from '../services/mediaService';
 import { searchTracks } from '../services/searchService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
@@ -229,17 +229,19 @@ export default function PlayerScreen({ route, navigation }) {
       }
 
       if (requestedMediaType === 'video') {
-        // Vídeo requer a tela; encerra o áudio global antes.
+        // Vídeo requer a tela; encerra o áudio global antes. O yt-dlp local
+        // baixa video+audio e gera UM arquivo MP4 (merge via ffmpeg embarcado)
+        // compatível com o ExoPlayer; o player toca o arquivo local.
         await stopAudio();
-        const streamResult = await getStreamUrl(track.uri, 'video');
-        if (!streamResult.success) {
-          const streamError = new Error(streamResult.error || 'Falha ao obter stream.');
-          streamError.code = streamResult.code;
-          streamError.diagnostic = streamResult.diagnostic;
-          throw streamError;
+        const videoResult = await getVideoFile(track.uri, '720p');
+        if (!videoResult.success) {
+          const videoError = new Error(videoResult.error || 'Falha ao preparar o vídeo.');
+          videoError.code = videoResult.code;
+          videoError.diagnostic = videoResult.diagnostic;
+          throw videoError;
         }
         if (generation !== loadGenerationRef.current) return;
-        setVideoSource({ uri: streamResult.url, headers: streamResult.headers });
+        setVideoSource({ uri: `file://${videoResult.filePath}` });
       } else {
         // Áudio usa a instância global e continua ao sair do Player.
         const result = await playAudio(track, null, isRetry ? 'initial-retry' : 'initial', {
@@ -763,6 +765,12 @@ export default function PlayerScreen({ route, navigation }) {
 
             {controlsVisible && (
               <Animated.View style={{ opacity: hudOpacity }}>
+                {isLoading && mediaType === 'video' && (
+                  <Text style={styles.preparingText}>Preparando vídeo (download local)…</Text>
+                )}
+                {isLoading && mediaType === 'audio' && (
+                  <Text style={styles.preparingText}>Preparando áudio (download local)…</Text>
+                )}
                 {progressBar}
                 <PlayerControls
                   isPlaying={isPlaying}
@@ -807,6 +815,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 26, fontWeight: 'bold', color: '#fff', textAlign: 'center', marginBottom: 7 },
   artist: { fontSize: 19, color: '#b3b3b3', textAlign: 'center' },
   progressContainer: { flexDirection: 'row', alignItems: 'center', width: '100%', marginBottom: 20 },
+  preparingText: { color: '#ffd1d1', fontSize: 14, textAlign: 'center', marginBottom: 14 },
   time: { color: '#b3b3b3', fontSize: 13, width: 48, textAlign: 'center' },
   progressBar: { flex: 1, height: 5, backgroundColor: '#3d3d3d', borderRadius: 3, marginHorizontal: 10 },
   progressFill: { height: '100%', backgroundColor: '#1DB954', borderRadius: 3 },

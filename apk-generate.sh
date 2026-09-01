@@ -365,6 +365,18 @@ if ! ensure_android_sdk; then
 fi
 
 # ==========================================================
+# FFMPEG ANDROID (MUX DE VÍDEO NO YT-DLP LOCAL)
+# ==========================================================
+
+echo ""
+echo "⬇️  Verificando binários ffmpeg Android (assets)..."
+./scripts/fetch-ffmpeg-android.sh || {
+    echo ""
+    echo "❌ Falha ao obter os binários ffmpeg Android."
+    exit 1
+}
+
+# ==========================================================
 # EXECUTA BUILD GRADLE LOCAL
 # ==========================================================
 

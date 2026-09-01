@@ -1,10 +1,12 @@
-"""Direct stream extraction without ffmpeg merging.
+"""Direct stream extraction.
 
-Audio uses a single m4a stream where available. Video uses a progressive MP4
-containing both audio and video; DASH video-only formats are intentionally not
-selected because expo-av cannot mux them and the APK does not bundle ffmpeg.
+Audio uses a single m4a stream where available. Video downloads the best
+H.264 MP4 (video) + m4a (audio) and MERGES them with the ffmpeg binary shipped
+in the APK, producing a single MP4 playable by expo-av/ExoPlayer. Progressive
+single-file MP4 is still preferred when the provider offers it.
 """
 
+import os
 import re
 from typing import Any, Dict, Optional
 
@@ -43,6 +45,8 @@ _ERROR_MARKERS = {
     "not available": "YTDLP_VIDEO_UNAVAILABLE",
     "captcha": "YTDLP_PROVIDER_BLOCKED",
     "bot": "YTDLP_PROVIDER_BLOCKED",
+    "needs to be reloaded": "YTDLP_PROVIDER_BLOCKED",
+    "forbidden": "YTDLP_PROVIDER_BLOCKED",
     "timed out": "YTDLP_TIMEOUT",
     "HTTP Error": "YTDLP_EXTRACTION_ERROR",
     "Unsupported URL": "YTDLP_EXTRACTION_ERROR",
@@ -119,6 +123,295 @@ def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = 
     if format_id:
         return _extract(url, format_id, media_type)
     return get_audio_stream_url(url) if media_type == "audio" else get_video_stream_url(url)
+
+
+def _video_file_opts(height: int, download_dir: str, ffmpeg_dir: Optional[str]) -> Dict[str, Any]:
+    """Opções para baixar vídeo+áudio e unir em UM arquivo MP4 com ffmpeg.
+
+    Prefere H.264 (avc1) em MP4 + AAC (m4a): máxima compatibilidade com o
+    MediaCodec/ExoPlayer dos aparelhos. Cai para mp4 genérico, depois para
+    formato progressivo único e, por último, qualquer combinável.
+    """
+    fmt = (
+        f"bestvideo[ext=mp4][vcodec^=avc1][height<={height}]+bestaudio[ext=m4a]/"
+        f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/"
+        f"bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+        f"best[ext=mp4][vcodec!=none][acodec!=none]/"
+        f"best"
+    )
+    opts = {
+        "format": fmt,
+        "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
+        "merge_output_format": "mp4",
+        "skip_download": False,
+        "noprogress": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "noplaylist": True,
+        "check_formats": False,
+        "geo_bypass": True,
+        "concurrent_fragment_downloads": 4,
+        "restrictfilenames": True,
+    }
+    if ffmpeg_dir:
+        opts["ffmpeg_location"] = ffmpeg_dir
+    return opts
+
+
+def _looks_blocked(text: str) -> bool:
+    """Detecta bloqueio/negação do provedor (403, bot, captcha, etc.)."""
+    lowered = (text or "").lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "403",
+            "forbidden",
+            "bot",
+            "captcha",
+            "needs to be reloaded",
+            "unable to download",
+            "not available",
+            "sign in",
+            "login",
+        )
+    )
+
+
+def _download_video(url: str, opts: Dict[str, Any], download_dir: str):
+    """Baixa e devolve (caminho do MP4, erro). `path` é None em falha."""
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+        path = ydl.prepare_filename(info)
+        if path and not path.lower().endswith(".mp4"):
+            path = path.rsplit(".", 1)[0] + ".mp4"
+        if not os.path.isfile(path):
+            path = os.path.join(download_dir, _video_id(url) + ".mp4")
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            return None, _error("Não foi possível gerar o arquivo de vídeo")
+        return path, None
+    except Exception as exc:
+        return None, _error(str(exc), exc)
+
+
+def _progressive_opts(download_dir: str) -> Dict[str, Any]:
+    """Fallback: MP4 progressivo (áudio+vídeo num arquivo) via cliente android.
+
+    O cliente android entrega o formato 18 (h264 360p + AAC) em um único
+    arquivo, sem DASH/HLS e sem merge — o mesmo contexto de app móvel que um
+    dispositivo Android real usa. Em redes onde o YouTube restringe o cliente
+    web/tv_embedded (HTTP 403 no download), esse contexto costuma ser aceito.
+    """
+    return {
+        "format": "best[ext=mp4][acodec!=none]/best[ext=mp4]/best",
+        "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
+        "extractor_args": {"youtube": {"player_client": ["android"]}},
+        "merge_output_format": "mp4",
+        "skip_download": False,
+        "noprogress": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "noplaylist": True,
+        "check_formats": False,
+        "geo_bypass": True,
+        "concurrent_fragment_downloads": 4,
+        "restrictfilenames": True,
+    }
+
+
+def _video_id(url: str) -> str:
+    match = re.search(r"[?&]v=([\w-]{6,})", url)
+    if match:
+        return match.group(1)
+    import hashlib
+    return "vid_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:12]
+
+
+def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] = None, ffmpeg_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Baixa o vídeo (bestvideo+bestaudio) e entrega um MP4 único com áudio.
+
+    Sem ffmpeg, o YouTube moderno não oferece MP4 progressivo (áudio+vídeo num
+    arquivo só); o APK agora embarca o binário e o merge acontece localmente.
+    O arquivo pronto fica no cache do app e é reutilizado em replays.
+    """
+    if not url.startswith(("https://", "http://")):
+        return _error("Unsupported URL")
+    height_map = {"360p": 360, "480p": 480, "720p": 720, "1080p": 1080}
+    requested = height_map.get(quality, 720)
+    height = min(requested, 720)  # download local limitado a 720p
+    download_dir = download_dir or os.path.expanduser("~")
+    os.makedirs(download_dir, exist_ok=True)
+
+    expected = os.path.join(download_dir, _video_id(url) + ".mp4")
+    if os.path.isfile(expected) and os.path.getsize(expected) > 0:
+        result = _video_file_result(expected, url)
+        if result.get("success"):
+            result["fromCache"] = True
+            return result
+
+    # Limpeza leve: remove sobras antigas (mais de 24h) para não encher o disco.
+    try:
+        now = __import__("time").time()
+        for name in os.listdir(download_dir):
+            if not name.endswith((".mp4", ".m4a", ".part", ".ytdl")):
+                continue
+            path = os.path.join(download_dir, name)
+            if os.path.isfile(path) and name != os.path.basename(expected) and now - os.path.getmtime(path) > 24 * 3600:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    # 1) Alta qualidade: bestvideo (h264) + bestaudio (m4a) -> merge com ffmpeg.
+    path, error = _download_video(url, _video_file_opts(height, download_dir, ffmpeg_dir), download_dir)
+    if path:
+        return _video_file_result(path, url)
+
+    # 2) Fallback legítimo: MP4 progressivo do cliente android (arquivo único,
+    #    sem DASH/HLS e sem merge). Só é tentado quando o provedor bloqueou o
+    #    download (403/bot/captcha), nunca para erros de formato ou rede.
+    if _looks_blocked((error or {}).get("exceptionMessage", "")):
+        path, fallback_error = _download_video(url, _progressive_opts(download_dir), download_dir)
+        if path:
+            return _video_file_result(path, url)
+        if fallback_error:
+            error = fallback_error
+
+    return error or _error("Não foi possível gerar o arquivo de vídeo")
+
+
+def _video_file_result(path: str, url: str) -> Dict[str, Any]:
+    result = {
+        "success": True,
+        "filePath": path,
+        "ext": "mp4",
+        "container": "mp4",
+        "protocol": "local-file",
+        "type": "video",
+        "fromCache": False,
+        "url": "",
+        "fileSize": os.path.getsize(path) if os.path.isfile(path) else 0,
+    }
+    return result
+
+
+_AUDIO_EXTS = (".m4a", ".mp4", ".webm", ".opus", ".aac")
+
+
+def _audio_file_opts(download_dir: str, fmt: str) -> Dict[str, Any]:
+    """Opções para baixar UMA stream de áudio (m4a/AAC preferido).
+
+    Não usa ffmpeg: o áudio é um arquivo único. yt-dlp baixa com os headers
+    corretos do cliente (User-Agent, etc.) que ele mesmo usou na extração,
+    eliminando o HTTP 403 que o ExoPlayer recebe ao buscar a URL assinada com
+    um User-Agent genérico.
+    """
+    return {
+        "format": fmt,
+        "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
+        "skip_download": False,
+        "noprogress": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "noplaylist": True,
+        "check_formats": False,
+        "geo_bypass": True,
+        "concurrent_fragment_downloads": 4,
+        "restrictfilenames": True,
+        # Nunca converter/re-extrair o áudio; mantém o container original m4a.
+        "postprocessors": [],
+    }
+
+
+def _audio_file_result(path: str, url: str, from_cache: bool = False) -> Dict[str, Any]:
+    ext = os.path.splitext(path)[1].lstrip(".") or "m4a"
+    return {
+        "success": True,
+        "filePath": path,
+        "ext": ext,
+        "container": ext,
+        "protocol": "local-file",
+        "type": "audio",
+        "fromCache": from_cache,
+        "url": "",
+        "fileSize": os.path.getsize(path) if os.path.isfile(path) else 0,
+    }
+
+
+def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Baixa a stream de áudio e entrega um arquivo local reproduzível.
+
+    O ExoPlayer do expo-av força um User-Agent genérico ao buscar a URL
+    assinada do googlevideo, o que o CDN rejeita com HTTP 403 em algumas redes.
+    Baixar o arquivo pelo próprio yt-dlp (que usa o User-Agent correto do
+    cliente) remove essa dependência e entrega um arquivo local estável.
+    """
+    if not url.startswith(("https://", "http://")):
+        return _error("Unsupported URL")
+    quality_map = {
+        "low": "worstaudio[ext=m4a]/worstaudio[ext=mp4]/worstaudio",
+        "medium": "bestaudio[ext=m4a][abr<=128]/bestaudio[ext=m4a]/bestaudio[abr<=128]/bestaudio",
+        "high": "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio",
+        "best": "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio",
+    }
+    fmt = quality_map.get(quality, quality_map["high"])
+    download_dir = download_dir or os.path.expanduser("~")
+    os.makedirs(download_dir, exist_ok=True)
+
+    base = os.path.join(download_dir, _video_id(url))
+    for ext in _AUDIO_EXTS:
+        cached = base + ext
+        if os.path.isfile(cached) and os.path.getsize(cached) > 0:
+            return _audio_file_result(cached, url, from_cache=True)
+
+    # Limpeza leve: remove sobras antigas (>24h) para não encher o disco.
+    try:
+        now = __import__("time").time()
+        for name in os.listdir(download_dir):
+            if not name.endswith(_AUDIO_EXTS) and not name.endswith((".part", ".ytdl")):
+                continue
+            path = os.path.join(download_dir, name)
+            if os.path.isfile(path) and not path.startswith(base) and now - os.path.getmtime(path) > 24 * 3600:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    try:
+        with yt_dlp.YoutubeDL(_audio_file_opts(download_dir, fmt)) as ydl:
+            info = ydl.extract_info(url, download=True)
+        path = ydl.prepare_filename(info)
+        if path and not os.path.isfile(path):
+            path = base + ".m4a"
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            return _error("Não foi possível baixar o arquivo de áudio")
+        # Normalizar o nome para a chave determinística do cache.
+        canonical = base + os.path.splitext(path)[1]
+        if path != canonical:
+            try:
+                import shutil
+                if os.path.isfile(canonical):
+                    os.remove(canonical)
+                shutil.move(path, canonical)
+                path = canonical
+            except OSError:
+                pass
+        return _audio_file_result(path, url)
+    except Exception as exc:
+        return _error(str(exc), exc)
 
 
 def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:

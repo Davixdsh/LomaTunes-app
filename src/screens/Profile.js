@@ -12,7 +12,7 @@
  * - Suporte a navegação por foco (controle remoto Bluetooth)
  */
 
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -31,6 +31,7 @@ import {
 } from '../services/userService';
 import { getMostPlayed, getHistory } from '../services/musicService';
 import Focusable from '../components/Focusable';
+import * as YtDlpBridge from '../native/YtDlpBridge';
 
 export default function ProfileScreen({ navigation }) {
   const [user, setUser] = useState(null);
@@ -40,8 +41,21 @@ export default function ProfileScreen({ navigation }) {
     historyCount: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [runtimeInfo, setRuntimeInfo] = useState(null);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
+
+  // Diagnóstico seguro do processamento local (sem credenciais/URLs): mostra
+  // se o yt-dlp/Chaquopy está ativo na build e as versões reais em runtime.
+  useEffect(() => {
+    let active = true;
+    YtDlpBridge.getPythonStatus().then((result) => {
+      if (active) setRuntimeInfo(result);
+    }).catch(() => {
+      if (active) setRuntimeInfo(null);
+    });
+    return () => { active = false; };
+  }, []);
 
   // Carregar dados do usuário
   const loadUserData = useCallback(async () => {
@@ -173,7 +187,20 @@ export default function ProfileScreen({ navigation }) {
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.28{'\n'}
+          Versão 1.0.32
+          {runtimeInfo?.available ? (
+            <>
+              {'\n'}
+              Processamento: LOCAL{`\n`}
+              yt-dlp {runtimeInfo.ytDlpVersion || 'v?'} • Python {String(runtimeInfo.pythonVersion || '').split(' ')[0] || '?'}
+            </>
+          ) : (
+            <>
+              {'\n'}
+              Processamento: NÃO DISPONÍVEL NESTE BUILD
+            </>
+          )}
+          {'\n'}
           Seu ID: {user?.uid || 'N/A'}
         </Text>
       </View>

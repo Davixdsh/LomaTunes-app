@@ -20,12 +20,20 @@ def get_version() -> str:
 
 
 def get_info() -> Dict[str, Any]:
-    return {
+    info: Dict[str, Any] = {
         "version": VERSION,
         "python_version": sys.version,
         "modules": {"search": True, "stream": True, "download": True},
         "platform": sys.platform,
     }
+    # Versão real do yt-dlp empacotado no runtime (diagnóstico seguro; não expõe
+    # URL, credenciais ou tokens).
+    try:
+        import yt_dlp
+        info["yt_dlp_version"] = yt_dlp.version.__version__
+    except Exception:
+        info["yt_dlp_version"] = None
+    return info
 
 
 def check_dependencies() -> Dict[str, Any]:
@@ -95,6 +103,19 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")))
         if action == "video_stream":
             return stream_api.get_video_stream_url(url, str(payload.get("quality", "1080p")))
+        if action == "video_file":
+            return stream_api.get_video_file(
+                url,
+                str(payload.get("quality", "720p")),
+                payload.get("downloadDir"),
+                payload.get("ffmpegDir"),
+            )
+        if action == "audio_file":
+            return stream_api.get_audio_file(
+                url,
+                str(payload.get("quality", "high")),
+                payload.get("downloadDir"),
+            )
         if action == "stream_info":
             return stream_api.get_stream_info(url)
 
