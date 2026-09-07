@@ -3,7 +3,6 @@ import {
   View,
   Text,
   StyleSheet,
-  Image,
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
@@ -14,7 +13,25 @@ import { Video } from 'expo-av';
 
 import PlayerControls from '../components/PlayerControls';
 import Focusable from '../components/Focusable';
+import TrackArtwork from '../components/TrackArtwork';
+import AddToPlaylistModal from '../components/AddToPlaylistModal';
 import FocusManager from '../native/FocusManager';
+import {
+  parseArtistFromTrack,
+  enrichTrack,
+  sameTrack,
+  startTrackIdentification,
+} from '../services/artistService';
+import {
+  buildAutomaticQueue as buildRelatedQueue,
+  extendAutomaticQueue as extendRelatedQueue,
+  appendUniqueToQueue,
+  trackIdentityKey,
+} from '../services/recommendationService';
+import {
+  schedulePrefetch,
+  cancelPrefetch,
+} from '../services/prefetchService';
 import { getUserId } from '../services/userService';
 import { reportPlay } from '../services/musicService';
 import {
@@ -27,10 +44,11 @@ import {
   onPlaybackStatusChange,
   getPlaybackStatus,
   getCurrentTrack,
-  getCurrentSound,
   getCurrentStreamDiagnostics,
   invalidateStreamCache,
   getVideoFile,
+  getLastMediaTypePreference,
+  saveMediaTypePreference,
 } from '../services/mediaService';
 import { searchTracks } from '../services/searchService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
@@ -42,6 +60,10 @@ import {
 } from '../utils/errors';
 
 const HUD_TIMEOUT_MS = 3500;
+const QUEUE_EXTEND_THRESHOLD = 5;
+const INITIAL_QUEUE_LIMIT = 28;
+// Passo mínimo e granularidade da barra de progresso ao usar o D-pad.
+const SEEK_MIN_STEP_MS = 5000;
 
 function isForbiddenPlayerError(error) {
   return getHttpStatus(error) === 403 || /403|Forbidden|InvalidResponseCode/i.test(String(error?.message || error || ''));
@@ -70,8 +92,15 @@ export default function PlayerScreen({ route, navigation }) {
   const [errorDiagnostic, setErrorDiagnostic] = useState(null);
   const [mediaType, setMediaType] = useState('audio');
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
+  // Pré-visualização de seek (posição escolhida com ← → antes do OK).
+  const [seekPreviewMs, setSeekPreviewMs] = useState(null);
 
   const mediaTypeRef = useRef('audio');
+  const seekPreviewRef = useRef(null);
+  const seekBarWidthRef = useRef(0);
+  // IDs já reproduzidos nesta sessão do Player (para nunca re-recomendar).
+  const playedKeysRef = useRef(new Set());
   const userIdRef = useRef(null);
   const isPlayingRef = useRef(false);
   const queueRef = useRef([]);
@@ -83,6 +112,20 @@ export default function PlayerScreen({ route, navigation }) {
   const hasRetriedRef = useRef(false);
   const controlsVisibleRef = useRef(true);
   const controlsTimerRef = useRef(null);
+  const showAddToPlaylistRef = useRef(false);
+  // Identificação de artista em segundo plano (uma por faixa selecionada).
+  const identifyCancelRef = useRef(null);
+  const identifyKeyRef = useRef(null);
+  // Metadados da fila automática (artista que originou a fila).
+  const queueMetaRef = useRef({
+    seedKey: null,
+    seedTrack: null,
+    usedVariants: [],
+    generation: 0,
+  });
+  const queueExtendingRef = useRef(false);
+  const queueExtendPromiseRef = useRef(null);
+  const queueExtendAttemptedRef = useRef(-1);
   const hudOpacity = useRef(new Animated.Value(1)).current;
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
@@ -146,6 +189,219 @@ export default function PlayerScreen({ route, navigation }) {
     if (controlsVisibleRef.current) restartControlsTimer();
   }, [restartControlsTimer]);
 
+  // ---------------------------------------------------------------------------
+  // Janela "Adicionar à playlist" (substitui o botão de mudo)
+  // ---------------------------------------------------------------------------
+
+  const closeAddToPlaylist = useCallback(() => {
+    showAddToPlaylistRef.current = false;
+    setShowAddToPlaylist(false);
+    // Garante que os controles apareçam para receber o foco de volta.
+    showControls();
+  }, [showControls]);
+
+  const openAddToPlaylist = useCallback(() => {
+    touchVisibleControls();
+    showAddToPlaylistRef.current = true;
+    setShowAddToPlaylist(true);
+  }, [touchVisibleControls]);
+
+  // Consumido pelo RemoteControlProvider no BACK: fecha a janela sem sair do
+  // Player quando ela estiver aberta.
+  const requestBack = useCallback(() => {
+    if (showAddToPlaylistRef.current) {
+      closeAddToPlaylist();
+      return true;
+    }
+    return false;
+  }, [closeAddToPlaylist]);
+
+  // ---------------------------------------------------------------------------
+  // Identificação automática do artista (sem bloquear a reprodução)
+  // ---------------------------------------------------------------------------
+
+  const applyIdentifiedTrack = useCallback((identifiedTrack) => {
+    if (!identifiedTrack || !identifiedTrack.uri) return;
+    setCurrentTrack((prev) => {
+      if (!prev || !sameTrack(prev, identifiedTrack)) return prev;
+      return { ...prev, ...identifiedTrack };
+    });
+    setQueue((prev) =>
+      prev.map((item) =>
+        sameTrack(item, identifiedTrack) ? { ...item, ...identifiedTrack } : item
+      )
+    );
+  }, []);
+
+  const beginIdentification = useCallback((track) => {
+    if (!track || (!track.uri && !track.title)) return;
+    const key = trackIdentityKey(track) || track.uri || String(track.title);
+    if (identifyKeyRef.current === key) return;
+    identifyKeyRef.current = key;
+    if (identifyCancelRef.current) {
+      identifyCancelRef.current();
+      identifyCancelRef.current = null;
+    }
+    identifyCancelRef.current = startTrackIdentification(track, applyIdentifiedTrack);
+  }, [applyIdentifiedTrack]);
+
+  // ---------------------------------------------------------------------------
+  // Fila automática + pré-carregamento das próximas mídias
+  // ---------------------------------------------------------------------------
+
+  // IDs reproduzidos nesta sessão que não estão mais na fila atual (foram
+  // descartados em uma reconstrução) não podem voltar como recomendação.
+  const computeBlockedKeys = useCallback(() => {
+    const queueKeys = new Set(
+      queueRef.current.map((track) => trackIdentityKey(track)).filter(Boolean)
+    );
+    return Array.from(playedKeysRef.current).filter((key) => !queueKeys.has(key));
+  }, []);
+
+  // Marca uma faixa como reproduzida nesta sessão do Player (Set idempotente).
+  const markTrackPlayed = useCallback((track) => {
+    const key = trackIdentityKey(track);
+    if (key) playedKeysRef.current.add(key);
+  }, []);
+
+  // Recalcula a fila para uma faixa selecionada (mantém o histórico 0..prefix).
+  const rebuildQueueAround = useCallback(async (seedTrack, prefixLength = 1) => {
+    if (!seedTrack) return;
+    // Nunca disputar o módulo nativo com o download da faixa atual.
+    if (isLoadingRef.current) return;
+    const seedKey = trackIdentityKey(seedTrack) || seedTrack.uri || String(seedTrack.id || seedTrack.title || '');
+    const meta = queueMetaRef.current;
+
+    // Mesmo artista com fila saudável já construída: não reconstruir do zero.
+    if (meta.seedKey && meta.seedKey === seedKey &&
+        queueRef.current.length - (prefixLength || 0) >= 6) {
+      return;
+    }
+
+    const generation = ++meta.generation;
+    meta.seedKey = seedKey;
+    meta.seedTrack = seedTrack;
+    meta.usedVariants = [];
+
+    // Músicas já tocadas (que saíram da fila) não voltam; a faixa escolhida
+    // pelo usuário é a exceção e continua permitida como nova semente.
+    const queue = queueRef.current;
+    const keptKeys = new Set(
+      (prefixLength > 0 && prefixLength <= queue.length
+        ? queue.slice(0, prefixLength)
+        : []
+      ).map((track) => trackIdentityKey(track)).filter(Boolean)
+    );
+    const blockedKeys = computeBlockedKeys().filter(
+      (key) => !keptKeys.has(key) && key !== seedKey
+    );
+
+    const build = await buildRelatedQueue(seedTrack, {
+      userId: userIdRef.current,
+      maxResults: INITIAL_QUEUE_LIMIT,
+      usedVariants: [],
+      blockedKeys,
+    }).catch(() => ({ tracks: [], usedVariants: [] }));
+
+    // Outra música foi selecionada enquanto a fila era montada: descartar.
+    if (queueMetaRef.current.generation !== generation) return;
+    meta.usedVariants = Array.isArray(build.usedVariants) ? build.usedVariants : [];
+    meta.seedTrack = seedTrack;
+
+    const nextQueue = appendUniqueToQueue(queue, build.tracks || []);
+    if (nextQueue.length !== queue.length || nextQueue !== queue) {
+      queueRef.current = nextQueue;
+      setQueue(nextQueue);
+    }
+  }, [computeBlockedKeys]);
+
+  // Gera novas músicas em segundo plano ao chegar perto do fim da fila.
+  // Retorna a quantidade de músicas adicionadas; com force=true ignora os
+  // limites de região para o Player nunca ficar parado no fim da fila.
+  const maybeExtendQueue = useCallback((options = {}) => {
+    const force = options && options.force === true;
+    if (force) queueExtendAttemptedRef.current = -1;
+
+    const queueList = queueRef.current;
+    const index = queueIndexRef.current;
+    if (!queueList.length) return Promise.resolve(0);
+
+    if (!force) {
+      // Não disputar o módulo nativo com o download/preparação da faixa atual.
+      if (isLoadingRef.current) return Promise.resolve(0);
+      if (queueList.length - index > QUEUE_EXTEND_THRESHOLD) {
+        queueExtendAttemptedRef.current = -1;
+        return Promise.resolve(0);
+      }
+      // Não repetir a extensão na mesma região se nada novo foi encontrado.
+      if (queueExtendAttemptedRef.current >= index) return Promise.resolve(0);
+    }
+
+    // Já existe uma extensão em andamento: forçar aguarda a atual terminar.
+    if (queueExtendingRef.current) {
+      return force && queueExtendPromiseRef.current
+        ? queueExtendPromiseRef.current
+        : Promise.resolve(0);
+    }
+    queueExtendAttemptedRef.current = index;
+
+    const meta = queueMetaRef.current;
+    const seed = meta.seedTrack || queueList[index] || queueList[0];
+    if (!seed) return Promise.resolve(0);
+    const generation = meta.generation;
+    queueExtendingRef.current = true;
+
+    const run = (async () => {
+      try {
+        const extension = await extendRelatedQueue(seed, {
+          userId: userIdRef.current,
+          existingTracks: queueList,
+          usedVariants: meta.usedVariants,
+          maxResults: 14,
+          blockedKeys: computeBlockedKeys(),
+        }).catch(() => ({ tracks: [], usedVariants: meta.usedVariants }));
+        if (queueMetaRef.current.generation !== generation) return 0;
+        meta.usedVariants = Array.isArray(extension.usedVariants)
+          ? extension.usedVariants
+          : meta.usedVariants;
+        if (!extension.tracks?.length) return 0;
+        const nextQueue = appendUniqueToQueue(queueRef.current, extension.tracks);
+        const added = nextQueue.length - queueRef.current.length;
+        if (added > 0) {
+          queueRef.current = nextQueue;
+          setQueue(nextQueue);
+        }
+        return added;
+      } finally {
+        queueExtendingRef.current = false;
+        queueExtendPromiseRef.current = null;
+      }
+    })();
+    queueExtendPromiseRef.current = run;
+    return run;
+  }, [computeBlockedKeys]);
+
+  const scheduleQueuePrefetch = useCallback(() => {
+    // A faixa atual toca primeiro; só pré-carrega quando o módulo nativo está
+    // livre (nenhum download/preparação da música atual em andamento).
+    if (isLoadingRef.current) return;
+    schedulePrefetch({
+      queue: queueRef.current,
+      currentIndex: queueIndexRef.current,
+      mediaType: mediaTypeRef.current || 'audio',
+    });
+  }, []);
+
+  // Toda mudança de fila/posição/tipo — e também quando a faixa atual termina
+  // de carregar (isLoading false) — recalcula a janela de pré-carga (3
+  // próximas) e estende a fila quando necessário, sempre em segundo plano.
+  useEffect(() => {
+    scheduleQueuePrefetch();
+    // Evita concorrer com a reconstrução inicial (fila ainda é só a semente).
+    const canExtend = queueRef.current.length > 2 || queueIndexRef.current > 0;
+    if (canExtend) maybeExtendQueue().catch(() => {});
+  }, [queueIndex, queue, mediaType, isLoading, scheduleQueuePrefetch, maybeExtendQueue]);
+
   // O limite acompanha o espaço disponível em portrait, landscape e TV. O
   // diagnóstico continua completo; somente sua viewport fica limitada.
   const diagnosticMaxHeight = Math.max(1, Math.floor(screenHeight * 0.38));
@@ -204,6 +460,19 @@ export default function PlayerScreen({ route, navigation }) {
     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
     if (!isRetry) hasRetriedRef.current = false;
 
+    // Identificação local síncrona (título/canal) antes de tocar: a interface
+    // já exibe o artista correto sem esperar a confirmação do MusicBrainz.
+    if (track && !track.verified) {
+      const enrichedTrack = enrichTrack(track, parseArtistFromTrack(track));
+      if (enrichedTrack?.uri) track = enrichedTrack;
+    }
+
+    // Prioridade absoluta da mídia atual: interromper a janela de pré-carga
+    // em segundo plano ANTES de iniciar este carregamento. O módulo nativo
+    // executa UMA requisição yt-dlp por vez (uma nova substitui/cancela a
+    // anterior); se o prefetch continuasse disparando tarefas, a próxima
+    // tarefa da janela cancelaria este carregamento no meio do download.
+    cancelPrefetch();
     if (isLoadingRef.current) {
       await YtDlpBridge.cancelCurrentRequest();
       isLoadingRef.current = false;
@@ -220,6 +489,7 @@ export default function PlayerScreen({ route, navigation }) {
       setControlsVisible(true);
       hudOpacity.stopAnimation();
       hudOpacity.setValue(1);
+      console.log(`[PLAYER] carregar modo=${requestedMediaType} id=${track?.id || track?.videoId || ''} retry=${retryAttempt}`);
 
       // Limpar qualquer vídeo anterior (o vídeo é ligado à tela).
       if (videoRef.current) {
@@ -265,6 +535,16 @@ export default function PlayerScreen({ route, navigation }) {
       setIsPlaying(true);
       isPlayingRef.current = true;
       restartControlsTimer();
+      // Faixa nova: zera a pré-visualização da barra de progresso.
+      seekPreviewRef.current = null;
+      setSeekPreviewMs(null);
+      // Registra a faixa como já reproduzida nesta sessão (regra anti-repetição).
+      markTrackPlayed(track);
+
+      // Nova consulta de confirmação do artista em segundo plano — a reprodução
+      // já começou e não espera por ela.
+      beginIdentification(track);
+      console.log(`[PLAYER] pronto modo=${requestedMediaType} id=${track?.id || track?.videoId || ''}`);
 
       if (userIdRef.current) reportPlay(userIdRef.current, track);
     } catch (err) {
@@ -299,7 +579,7 @@ export default function PlayerScreen({ route, navigation }) {
         retryPerformed: isRetry,
         cacheInvalidated: opts.cacheInvalidated,
       });
-      console.error('[Player] Erro ao reproduzir:', finalDiagnostic.code);
+      console.error(`[PLAYER] erro modo=${requestedMediaType} id=${track?.id || track?.videoId || ''} code=${finalDiagnostic.code}`);
       showPlaybackDiagnostic(finalDiagnostic);
     } finally {
       if (generation === loadGenerationRef.current) {
@@ -314,12 +594,25 @@ export default function PlayerScreen({ route, navigation }) {
       setIsLoading(true);
       const result = await searchTracks(query);
       if (result.tracks?.length > 0) {
-        setQueue(result.tracks);
+        const firstTrack = enrichTrack(result.tracks[0], parseArtistFromTrack(result.tracks[0]));
+        const initialQueue = [firstTrack, ...result.tracks.slice(1)];
+        setQueue(initialQueue);
         setQueueIndex(0);
         queueIndexRef.current = 0;
-        setCurrentTrack(result.tracks[0]);
-        currentTrackRef.current = result.tracks[0];
-        loadAndPlay(result.tracks[0]);
+        queueRef.current = initialQueue;
+        setCurrentTrack(firstTrack);
+        currentTrackRef.current = firstTrack;
+        // A busca já entrega músicas relacionadas; a extensão perto do fim usa
+        // variações novas para não repetir a própria consulta original.
+        const meta = queueMetaRef.current;
+        meta.generation += 1;
+        meta.seedKey = trackIdentityKey(firstTrack) || firstTrack.uri || null;
+        meta.seedTrack = firstTrack;
+        meta.usedVariants = [0];
+        // Carrega automaticamente no último modo usado (áudio ou vídeo).
+        const preferredType = await getLastMediaTypePreference().catch(() => 'audio');
+        await loadAndPlay(firstTrack, preferredType);
+        scheduleQueuePrefetch();
       }
     } catch (err) {
       setError(err.message);
@@ -332,6 +625,9 @@ export default function PlayerScreen({ route, navigation }) {
   // por ref para que OK revele o HUD sem depender de um render intermediário.
   const togglePlayPause = useCallback(async () => {
     touchVisibleControls();
+    // Durante o carregamento/preparação a mídia ainda não está pronta para
+    // alternar play/pause; o botão continua FOCÁVEL, mas a ação é segura.
+    if (isLoadingRef.current) return;
     if (mediaTypeRef.current === 'video') {
       const currentVideo = videoRef.current;
       try {
@@ -380,15 +676,32 @@ export default function PlayerScreen({ route, navigation }) {
 
   const next = useCallback(async () => {
     touchVisibleControls();
-    const idx = queueIndexRef.current;
-    const q = queueRef.current;
-    if (idx < q.length - 1) {
-      const nextIndex = idx + 1;
-      queueIndexRef.current = nextIndex;
-      setQueueIndex(nextIndex);
-      await loadAndPlay(q[nextIndex]);
+    let idx = queueIndexRef.current;
+    let q = queueRef.current;
+    if (idx >= q.length - 1) {
+      // Fila no fim: gerar novas recomendações ANTES de parar — o Player nunca
+      // congela apenas porque a fila acabou.
+      const added = await maybeExtendQueue({ force: true });
+      q = queueRef.current;
+      if (added <= 0 && queueIndexRef.current >= q.length - 1) {
+        // Segunda tentativa cobre fontes que ainda não tinham sido usadas.
+        const second = await maybeExtendQueue({ force: true });
+        q = queueRef.current;
+        if (second <= 0 && queueIndexRef.current >= q.length - 1) {
+          setError('Não foi possível encontrar mais músicas para continuar a fila.');
+          return;
+        }
+      }
+      idx = queueIndexRef.current;
+      q = queueRef.current;
+      if (idx >= q.length - 1) return;
     }
-  }, [touchVisibleControls]);
+    const nextIndex = idx + 1;
+    queueIndexRef.current = nextIndex;
+    setQueueIndex(nextIndex);
+    await loadAndPlay(q[nextIndex]);
+    scheduleQueuePrefetch();
+  }, [touchVisibleControls, maybeExtendQueue]);
 
   const previous = useCallback(async () => {
     touchVisibleControls();
@@ -411,6 +724,7 @@ export default function PlayerScreen({ route, navigation }) {
       queueIndexRef.current = previousIndex;
       setQueueIndex(previousIndex);
       await loadAndPlay(q[previousIndex]);
+      scheduleQueuePrefetch();
     }
   }, [touchVisibleControls]);
 
@@ -423,7 +737,7 @@ export default function PlayerScreen({ route, navigation }) {
       setDuration(status.durationMillis || 0);
       setIsPlaying(status.isPlaying);
       isPlayingRef.current = status.isPlaying;
-      if (status.didJustFinish) next();
+      if (status.didJustFinish) next().catch(() => {});
     } else if (status.error || status.diagnostic) {
       const diagnostic = status.diagnostic || createStreamDiagnostic(status.error, {
         stage: 'PLAYER_LOAD',
@@ -459,11 +773,13 @@ export default function PlayerScreen({ route, navigation }) {
       revealControls: showControls,
       touchControls: touchVisibleControls,
       isControlsVisible: () => controlsVisibleRef.current,
+      // Consumido no BACK quando uma janela interna do Player está aberta.
+      requestBack,
     };
     return () => {
       delete global.__playerControls;
     };
-  }, [togglePlayPause, next, previous, showControls, touchVisibleControls]);
+  }, [togglePlayPause, next, previous, showControls, touchVisibleControls, requestBack]);
 
   useEffect(() => {
     setupAudioMode();
@@ -490,7 +806,24 @@ export default function PlayerScreen({ route, navigation }) {
     if (searchQuery) {
       performSearch(searchQuery);
     } else if (initialTrack) {
-      loadAndPlay(initialTrack);
+      // A música toca imediatamente; a fila automática (mesmo artista) e o
+      // prefetch das próximas 3 mídias acontecem em segundo plano, sem esperar
+      // nada do usuário.
+      const seedQueue = [initialTrack];
+      setQueue(seedQueue);
+      setQueueIndex(0);
+      queueRef.current = seedQueue;
+      queueIndexRef.current = 0;
+      const kickOff = async () => {
+        // Sem perguntar de novo: usa o último modo escolhido pelo usuário.
+        const preferredType = await getLastMediaTypePreference().catch(() => 'audio');
+        await loadAndPlay(initialTrack, preferredType);
+        // Sequencial para não disputar o módulo nativo: toca -> busca fila ->
+        // pré-carrega próximas mídias.
+        await rebuildQueueAround(initialTrack, 1);
+        scheduleQueuePrefetch();
+      };
+      kickOff();
     } else if (existingTrack && existingStatus.isLoaded) {
       // Restaurar interface com o estado da reprodução em andamento.
       currentTrackRef.current = existingTrack;
@@ -505,6 +838,10 @@ export default function PlayerScreen({ route, navigation }) {
       setQueueIndex(0);
       queueRef.current = [existingTrack];
       queueIndexRef.current = 0;
+      queueMetaRef.current.seedKey = trackIdentityKey(existingTrack) || existingTrack.uri || null;
+      queueMetaRef.current.seedTrack = existingTrack;
+      queueMetaRef.current.generation += 1;
+      beginIdentification(existingTrack);
       restartControlsTimer();
     }
 
@@ -512,6 +849,14 @@ export default function PlayerScreen({ route, navigation }) {
       unsubscribe();
       clearControlsTimer();
       loadGenerationRef.current += 1;
+      // Interrompe prefetch/identificação ainda em andamento ao sair do Player.
+      cancelPrefetch();
+      queueMetaRef.current.generation += 1;
+      if (identifyCancelRef.current) {
+        identifyCancelRef.current();
+        identifyCancelRef.current = null;
+      }
+      identifyKeyRef.current = null;
       YtDlpBridge.cancelCurrentRequest();
       // IMPORTANTE: não descarregar o áudio global. A música deve continuar
       // tocando quando o usuário sai do Player. Só o vídeo (ligado à tela) é
@@ -541,30 +886,35 @@ export default function PlayerScreen({ route, navigation }) {
 
   const handleMediaTypeChange = async (nextType) => {
     if (nextType === mediaType || !currentTrackRef.current) return;
+    // Lembra a última escolha do usuário para as próximas músicas (inclusive
+    // as automáticas da fila) carregarem direto no mesmo modo.
+    saveMediaTypePreference(nextType);
     showControls();
+    seekPreviewRef.current = null;
+    setSeekPreviewMs(null);
     setMediaType(nextType);
     await loadAndPlay(currentTrackRef.current, nextType);
+    scheduleQueuePrefetch();
   };
 
-  const toggleMute = async () => {
-    touchVisibleControls();
-    if (mediaTypeRef.current === 'audio') {
-      const sound = getCurrentSound();
-      if (sound) {
-        const status = await sound.getStatusAsync();
-        await sound.setIsMutedAsync(!status.isMuted);
-      }
-    } else if (videoRef.current) {
-      const status = await videoRef.current.getStatusAsync();
-      await videoRef.current.setIsMutedAsync(!status.isMuted);
-    }
-  };
-
-  const playQueueTrack = (track, index) => {
+  const playQueueTrack = async (track, index) => {
     touchVisibleControls();
     queueIndexRef.current = index;
     setQueueIndex(index);
-    loadAndPlay(track);
+
+    // Ao selecionar um item da fila, mantém o histórico anterior (para voltar
+    // com o botão Anterior) e renova o restante da fila caso o artista mude.
+    const meta = queueMetaRef.current;
+    const seedKey = trackIdentityKey(track) || track.uri || null;
+    const differentArtist = !!(meta.seedKey && seedKey && meta.seedKey !== seedKey);
+
+    // Sequencial: a faixa escolhida toca primeiro (download), depois a fila é
+    // reconstruída (busca) e só então o prefetch é agendado.
+    await loadAndPlay(track);
+    if (differentArtist) {
+      await rebuildQueueAround(track, index + 1);
+    }
+    scheduleQueuePrefetch();
   };
 
   const formatTime = (ms) => {
@@ -573,54 +923,185 @@ export default function PlayerScreen({ route, navigation }) {
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   };
 
+  // ---------------------------------------------------------------------------
+  // Barra de progresso interativa (áudio e vídeo)
+  // ---------------------------------------------------------------------------
+
+  // Aplica um seek à mídia atualmente reproduzida.
+  const commitSeek = useCallback(async (targetMs) => {
+    if (isLoadingRef.current) return;
+    const type = mediaTypeRef.current;
+    const clamped = Math.max(0, Math.min(duration || 0, targetMs || 0));
+    try {
+      if (type === 'video') {
+        if (videoRef.current) await videoRef.current.setPositionAsync(clamped);
+      } else {
+        const result = await seekTo(clamped);
+        if (!result?.success) {
+          showPlaybackDiagnostic(result.diagnostic || createStreamDiagnostic(result, {
+            stage: 'PLAYER_SEEK',
+            source: 'EXOPLAYER_OKHTTP',
+            mediaType: 'audio',
+          }));
+        }
+      }
+      positionRef.current = clamped;
+      setPosition(clamped);
+    } catch (error) {
+      showPlaybackDiagnostic(createStreamDiagnostic(error, {
+        stage: 'PLAYER_SEEK',
+        source: 'EXOPLAYER_OKHTTP',
+        mediaType: type,
+        streamDiagnostics: getCurrentStreamDiagnostics(),
+        range: null,
+      }));
+    } finally {
+      seekPreviewRef.current = null;
+      setSeekPreviewMs(null);
+    }
+  }, [duration, showPlaybackDiagnostic]);
+
+  // ← → na barra focada ajustam a posição; OK (onPress) confirma o seek.
+  const handleSeekDirection = useCallback((direction) => {
+    if (direction !== 'LEFT' && direction !== 'RIGHT') return false;
+    if (!(duration > 0)) return false;
+    const base = seekPreviewRef.current != null ? seekPreviewRef.current : positionRef.current;
+    // Passos proporcionais à duração (mínimo 5s) para busca confortável.
+    const step = Math.max(SEEK_MIN_STEP_MS, Math.round(duration / 80));
+    const nextPosition = Math.min(duration, Math.max(0, base + (direction === 'RIGHT' ? step : -step)));
+    if (nextPosition === base) return false;
+    seekPreviewRef.current = nextPosition;
+    setSeekPreviewMs(nextPosition);
+    return true;
+  }, [duration]);
+
+  const clearSeekPreview = useCallback(() => {
+    seekPreviewRef.current = null;
+    setSeekPreviewMs(null);
+  }, []);
+
+  // Toque em uma posição da barra: converte a coordenada X em tempo e aplica.
+  const handleBarTouchSeek = useCallback((event) => {
+    const locationX = event?.nativeEvent?.locationX;
+    if (locationX == null || !(duration > 0) || !seekBarWidthRef.current) return;
+    const ratio = Math.max(0, Math.min(1, locationX / seekBarWidthRef.current));
+    commitSeek(ratio * duration);
+  }, [duration, commitSeek]);
+
   const progressPercent = duration > 0 ? (position / duration) * 100 : 0;
+  const previewMs = seekPreviewMs != null ? seekPreviewMs : null;
+  const displayMs = previewMs != null ? previewMs : position;
+  const displayPercent = duration > 0
+    ? Math.min(100, Math.max(0, (displayMs / duration) * 100))
+    : progressPercent;
   const scrollProps = {
     scrollRef: pageScrollRef,
     scrollOffsetRef: pageOffsetRef,
   };
 
+  // A barra permanece na árvore (e focável) mesmo durante o carregamento;
+  // só executa o seek quando a duração já é conhecida.
   const progressBar = (
     <View style={styles.progressContainer}>
-      <Text style={styles.time}>{formatTime(position)}</Text>
-      <View style={styles.progressBar}>
-        <View style={[styles.progressFill, { width: `${progressPercent}%` }]} />
-      </View>
+      <Text style={styles.time}>{formatTime(displayMs)}</Text>
+      <Focusable
+        id="player-seek-bar"
+        group="player"
+        order={5}
+        style={styles.seekFocusable}
+        {...scrollProps}
+        focusStyle={styles.seekFocusStyle}
+        onPress={() => {
+          // OK confirma a posição pré-visualizada com ← →.
+          const target = seekPreviewRef.current != null ? seekPreviewRef.current : positionRef.current;
+          if (duration > 0) commitSeek(target);
+        }}
+        onDirection={handleSeekDirection}
+        onFocus={clearSeekPreview}
+        onBlur={clearSeekPreview}
+      >
+        <TouchableOpacity
+          focusable={false}
+          style={styles.progressTouch}
+          activeOpacity={0.9}
+          disabled={!(duration > 0)}
+          onPress={handleBarTouchSeek}
+          onLayout={(event) => {
+            seekBarWidthRef.current = event.nativeEvent.layout.width;
+          }}
+        >
+          <View style={styles.progressBar}>
+            <View style={[styles.progressFill, { width: `${displayPercent}%` }]} />
+          </View>
+        </TouchableOpacity>
+      </Focusable>
       <Text style={styles.time}>{formatTime(duration)}</Text>
     </View>
   );
 
-  const muteControl = (
-    <Focusable id="player-mute" group="player" order={5} {...scrollProps} onPress={toggleMute}>
-      <TouchableOpacity focusable={false} onPress={toggleMute} style={styles.muteButton}>
-        <Text style={styles.muteButtonText}>🔊</Text>
+  // Botão "Adicionar à playlist" (substitui o antigo botão de mudo). Abre uma
+  // janela 100% interna do LomaTunes, mantendo a música em reprodução.
+  const addToPlaylistControl = (
+    <Focusable
+      id="player-add-playlist"
+      group="player"
+      order={5}
+      {...scrollProps}
+      onPress={openAddToPlaylist}
+    >
+      <TouchableOpacity
+        focusable={false}
+        onPress={openAddToPlaylist}
+        style={styles.muteButton}
+        accessibilityLabel="Adicionar à playlist"
+      >
+        <Text style={styles.muteButtonText}>＋</Text>
       </TouchableOpacity>
     </Focusable>
   );
 
+  const renderQueueItem = (track, index) => (
+    <Focusable
+      key={track.id || index}
+      id={`queue-item-${index}`}
+      group="player"
+      order={10 + index}
+      {...scrollProps}
+      onPress={() => playQueueTrack(track, index)}
+    >
+      <TouchableOpacity
+        focusable={false}
+        style={[styles.queueItem, index === queueIndex && styles.queueItemActive]}
+        onPress={() => playQueueTrack(track, index)}
+      >
+        <Text style={[styles.queueItemTitle, index === queueIndex && styles.queueItemTitleActive]} numberOfLines={1}>
+          {track.title}
+        </Text>
+        <Text style={styles.queueItemArtist} numberOfLines={1}>{track.artist}</Text>
+      </TouchableOpacity>
+    </Focusable>
+  );
+
+  // Lista de próximas músicas gerada automaticamente (parte do Player).
   const queueContent = queue.length > 1 ? (
     <View style={styles.queueSection}>
-      <Text style={styles.queueTitle}>Fila</Text>
-      {queue.slice(0, 50).map((track, index) => (
-        <Focusable
-          key={track.id || index}
-          id={`queue-item-${index}`}
-          group="player"
-          order={10 + index}
-          {...scrollProps}
-          onPress={() => playQueueTrack(track, index)}
-        >
-          <TouchableOpacity
-            focusable={false}
-            style={[styles.queueItem, index === queueIndex && styles.queueItemActive]}
-            onPress={() => playQueueTrack(track, index)}
-          >
-            <Text style={[styles.queueItemTitle, index === queueIndex && styles.queueItemTitleActive]} numberOfLines={1}>
-              {track.title}
-            </Text>
-            <Text style={styles.queueItemArtist} numberOfLines={1}>{track.artist}</Text>
-          </TouchableOpacity>
-        </Focusable>
-      ))}
+      <View style={styles.queueHeader}>
+        <Text style={styles.queueTitle}>Próximas músicas</Text>
+        {queueMetaRef.current.seedTrack?.artist ? (
+          <Text style={styles.queueSubtitle} numberOfLines={1}>
+            relacionadas a {queueMetaRef.current.seedTrack.artist}
+          </Text>
+        ) : null}
+      </View>
+      {queue.slice(0, 50).map(renderQueueItem)}
+    </View>
+  ) : null;
+
+  // Versão compacta usada no modo vídeo (não ocupa o HUD inteiro).
+  const queueVideoContent = queue.length > 1 ? (
+    <View style={styles.queueSection}>
+      <Text style={styles.queueTitleVideo}>Próximas músicas</Text>
+      {queue.slice(0, 5).map(renderQueueItem)}
     </View>
   ) : null;
 
@@ -730,10 +1211,16 @@ export default function PlayerScreen({ route, navigation }) {
               {...scrollProps}
               onInteraction={touchVisibleControls}
             />
-            {muteControl}
+            <View style={styles.bottomControls}>{addToPlaylistControl}</View>
+            {queueVideoContent}
             {playbackErrorPanel}
           </Animated.View>
         )}
+        <AddToPlaylistModal
+          visible={showAddToPlaylist}
+          track={currentTrack}
+          onClose={closeAddToPlaylist}
+        />
       </View>
     );
   }
@@ -750,11 +1237,14 @@ export default function PlayerScreen({ route, navigation }) {
       >
         <View style={[styles.audioLayout, isTVLayout && styles.audioLayoutTV]}>
           <View style={[styles.artworkContainer, { width: artworkSize, height: artworkSize }]}>
-            {currentTrack?.artworkUrl ? (
-              <Image source={{ uri: currentTrack.artworkUrl }} style={styles.artwork} />
-            ) : (
-              <View style={styles.artworkPlaceholder}><Text style={styles.artworkPlaceholderText}>♪</Text></View>
-            )}
+            {/* Capa sempre ocupa o espaço reservado (stretch), com fallback de
+                URLs e placeholder se nada carregar. */}
+            <TrackArtwork
+              uri={currentTrack?.artworkUrl}
+              videoId={currentTrack?.id || currentTrack?.videoId}
+              style={styles.artwork}
+              placeholderText="♪"
+            />
           </View>
 
           <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV]}>
@@ -784,7 +1274,7 @@ export default function PlayerScreen({ route, navigation }) {
                   {...scrollProps}
                   onInteraction={touchVisibleControls}
                 />
-                <View style={styles.bottomControls}>{muteControl}</View>
+                <View style={styles.bottomControls}>{addToPlaylistControl}</View>
                 {queueContent}
                 {playbackErrorPanel}
               </Animated.View>
@@ -792,6 +1282,11 @@ export default function PlayerScreen({ route, navigation }) {
           </View>
         </View>
       </ScrollView>
+      <AddToPlaylistModal
+        visible={showAddToPlaylist}
+        track={currentTrack}
+        onClose={closeAddToPlaylist}
+      />
     </View>
   );
 }
@@ -817,13 +1312,19 @@ const styles = StyleSheet.create({
   progressContainer: { flexDirection: 'row', alignItems: 'center', width: '100%', marginBottom: 20 },
   preparingText: { color: '#ffd1d1', fontSize: 14, textAlign: 'center', marginBottom: 14 },
   time: { color: '#b3b3b3', fontSize: 13, width: 48, textAlign: 'center' },
-  progressBar: { flex: 1, height: 5, backgroundColor: '#3d3d3d', borderRadius: 3, marginHorizontal: 10 },
+  seekFocusable: { flex: 1, marginHorizontal: 10, justifyContent: 'center' },
+  seekFocusStyle: { borderColor: '#1DB954', borderRadius: 10 },
+  progressTouch: { justifyContent: 'center', height: 26, width: '100%' },
+  progressBar: { height: 5, backgroundColor: '#3d3d3d', borderRadius: 3, overflow: 'hidden', width: '100%' },
   progressFill: { height: '100%', backgroundColor: '#1DB954', borderRadius: 3 },
   bottomControls: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginBottom: 24 },
   muteButton: { width: 58, height: 50, justifyContent: 'center', alignItems: 'center' },
   muteButtonText: { fontSize: 24 },
   queueSection: { width: '100%', marginTop: 14 },
-  queueTitle: { fontSize: 20, fontWeight: 'bold', color: '#fff', marginBottom: 10 },
+  queueHeader: { marginBottom: 10 },
+  queueTitle: { fontSize: 20, fontWeight: 'bold', color: '#fff' },
+  queueSubtitle: { color: '#727272', fontSize: 13, marginTop: 3, fontStyle: 'italic' },
+  queueTitleVideo: { fontSize: 17, fontWeight: 'bold', color: '#fff', marginBottom: 8 },
   queueItem: { padding: 14, borderBottomWidth: 1, borderBottomColor: '#282828' },
   queueItemActive: { backgroundColor: '#1a1a1a', borderLeftWidth: 3, borderLeftColor: '#1DB954' },
   queueItemTitle: { color: '#fff', fontSize: 15, marginBottom: 3 },

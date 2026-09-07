@@ -217,13 +217,23 @@ def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = 
 # Video file download (bestvideo + bestaudio → merge with ffmpeg → MP4)
 # ---------------------------------------------------------------------------
 
-def _video_file_opts(height: int, download_dir: str, ffmpeg_dir: Optional[str]) -> Dict[str, Any]:
+def _video_file_opts(
+    height: int,
+    download_dir: str,
+    ffmpeg_dir: Optional[str],
+    player_client: Optional[str] = None,
+) -> Dict[str, Any]:
     """Opções para baixar vídeo+áudio e unir em UM arquivo MP4 com ffmpeg.
 
     Prefere H.264 (avc1) em MP4 + AAC (m4a): máxima compatibilidade com o
     MediaCodec/ExoPlayer dos aparelhos. Respeita o limite de resolução
     informado (720p–1440p). Cai para mp4 genérico, depois para formato
     progressivo único e, por último, qualquer combinável.
+
+    `player_client` restringe o cliente do YouTube (ex.: "android") usado na
+    extração/download. Em várias redes o cliente web/tv é restringido para
+    downloads DASH grandes (403/sign-in/bot), enquanto o contexto de app
+    Android continua liberado — sem reduzir a resolução escolhida.
     """
     fmt = (
         f"bestvideo[ext=mp4][vcodec^=avc1][height<={height}]+bestaudio[ext=m4a]/"
@@ -255,6 +265,8 @@ def _video_file_opts(height: int, download_dir: str, ffmpeg_dir: Optional[str]) 
     }
     if ffmpeg_dir:
         opts["ffmpeg_location"] = ffmpeg_dir
+    if player_client:
+        opts["extractor_args"] = {"youtube": {"player_client": [player_client]}}
     return opts
 
 
@@ -349,13 +361,25 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
     os.makedirs(download_dir, exist_ok=True)
 
     expected = os.path.join(download_dir, _video_id(url) + ".mp4")
-    if os.path.isfile(expected) and os.path.getsize(expected) > 0:
+    if os.path.isfile(expected) and os.path.getsize(expected) > 0 and _mp4_looks_complete(expected):
         result = _video_file_result(expected, url)
         if result.get("success"):
             result["fromCache"] = True
             return result
 
-    # Limpeza leve: remove sobras antigas (mais de 24h) para não encher o disco.
+    # Arquivo parcial/interrompido (ex.: merge cancelado) não pode ser usado
+    # como cache: descartar e baixar de novo em vez de tocar um MP4 quebrado.
+    if os.path.isfile(expected):
+        try:
+            os.remove(expected)
+        except OSError:
+            pass
+
+    # Limpeza leve: remove sobras antigas (mais de 24h) para não encher o disco
+    # e também os .part/.ytdl do próprio vídeo (cancelados em tentativas
+    # anteriores) para o yt-dlp começar limpo.
+    video_id = _video_id(url)
+    _remove_stale_video_partials(download_dir, video_id)
     try:
         now = __import__("time").time()
         for name in os.listdir(download_dir):
@@ -370,22 +394,113 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
     except OSError:
         pass
 
-    # 1) Alta qualidade: bestvideo (h264, 720p–1440p) + bestaudio (m4a) -> merge com ffmpeg.
+    # 1) Alta qualidade: bestvideo (h264, 720p–1440p) + bestaudio (m4a) -> merge
+    #    com ffmpeg, usando o cliente padrão do yt-dlp.
     path, error = _download_video(url, _video_file_opts(height, download_dir, ffmpeg_dir), download_dir)
     if path:
         return _video_file_result(path, url)
 
-    # 2) Fallback legítimo: MP4 progressivo do cliente android (arquivo único,
-    #    sem DASH/HLS e sem merge). Só é tentado quando o provedor bloqueou o
-    #    download (403/bot/captcha), nunca para erros de formato ou rede.
-    if _looks_blocked((error or {}).get("exceptionMessage", "")):
-        path, fallback_error = _download_video(url, _progressive_opts(download_dir), download_dir)
-        if path:
-            return _video_file_result(path, url)
-        if fallback_error:
-            error = fallback_error
+    first_message = (error or {}).get("exceptionMessage", "") or ""
+    print(f"[LomaTunesStream] video_file merge default-client falhou: {first_message[:200]}")
 
-    return error or _error("Não foi possível gerar o arquivo de vídeo")
+    # Erros irreversíveis (vídeo removido/privado/URL inválida) não mudam de
+    # cliente: retornar logo com a mensagem correta, sem tentativas extras.
+    if _is_fatal_video_error(first_message):
+        return error or _error(first_message or "Não foi possível gerar o arquivo de vídeo")
+
+    # 2) Mesmo merge (mesma resolução 720p–1440p), agora forçando o cliente
+    #    'android'. Em várias redes o cliente web/tv é restringido para o
+    #    download DASH completo (HTTP 403 / "Sign in to confirm you're not a
+    #    bot"), enquanto o contexto de aplicativo Android continua aceito.
+    android_opts = _video_file_opts(height, download_dir, ffmpeg_dir, player_client="android")
+    path, android_error = _download_video(url, android_opts, download_dir)
+    if path:
+        return _video_file_result(path, url)
+
+    android_message = (android_error or {}).get("exceptionMessage", "") or ""
+    print(f"[LomaTunesStream] video_file merge android-client falhou: {android_message[:200]}")
+
+    # 3) Último recurso: arquivo único progressivo (áudio+vídeo no mesmo
+    #    arquivo, sem DASH/HLS e sem merge) via cliente android. É tentado para
+    #    QUALQUER falha do merge — a prioridade é o vídeo tocar (imagem+áudio),
+    #    mesmo que em resolução menor do que a preferida.
+    path, fallback_error = _download_video(url, _progressive_opts(download_dir), download_dir)
+    if path:
+        return _video_file_result(path, url)
+
+    fallback_message = (fallback_error or {}).get("exceptionMessage", "") or ""
+    print(f"[LomaTunesStream] video_file fallback progressivo falhou: {fallback_message[:200]}")
+
+    # Preferir a mensagem mais informativa (a primeira, quando houver).
+    final_error = android_error or error or fallback_error
+    final_message = (final_error or {}).get("exceptionMessage", "") or ""
+    if not final_message:
+        final_message = f"{first_message} | {android_message} | {fallback_message}".strip(" |")
+    return _error(final_message or "Não foi possível gerar o arquivo de vídeo")
+
+
+def _is_fatal_video_error(message: str) -> bool:
+    """Erros que nenhuma troca de cliente resolve: vídeo removido/privado/URL inválida."""
+    lowered = (message or "").lower()
+    markers = (
+        "video unavailable",
+        "private video",
+        "this video is unavailable",
+        "unsupported url",
+        "not available",
+        "invalid url",
+        "video removed",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _mp4_looks_complete(path: str, min_bytes: int = 256 * 1024) -> bool:
+    """Validação leve de um MP4 antes de usá-lo como cache.
+
+    Um merge (ffmpeg) cancelado no meio do processo pode deixar um arquivo
+    `<id>.mp4` parcial/não finalizado, que o ExoPlayer não consegue reproduzir.
+    Um MP4 finalizado tem a caixa 'ftyp' no início e a caixa 'moov'
+    (escrita por último pelo ffmpeg no merge, sem faststart) no fim do
+    arquivo; um arquivo truncado/interrompido não satisfaz essa verificação e
+    é descartado (re-download em vez de tocar um arquivo quebrado).
+    """
+    try:
+        size = os.path.getsize(path)
+        if size < min_bytes:
+            return False
+        with open(path, "rb") as fh:
+            head = fh.read(16)
+            if b"ftyp" not in head[:12]:
+                return False
+            # moov no início (faststart/progressivo) ou no fim (merge padrão).
+            if b"moov" in head[:16]:
+                return True
+            tail_len = min(4 * 1024 * 1024, size)
+            fh.seek(size - tail_len)
+            return b"moov" in fh.read()
+    except OSError:
+        return False
+
+
+def _remove_stale_video_partials(download_dir: str, video_id: str) -> None:
+    """Remove sobras (.part/.ytdl) de downloads cancelados do mesmo vídeo.
+
+    Um cancelamento no meio do download DASH deixa `<id>.<fmt>.part`; se o
+    arquivo final não existe, o yt-dlp poderia tentar retomar/sobrescrever de
+    forma inconsistente. Sempre limpar antes de baixar de novo.
+    """
+    try:
+        for name in os.listdir(download_dir):
+            if not name.startswith(video_id) or not name.endswith((".part", ".ytdl")):
+                continue
+            path = os.path.join(download_dir, name)
+            if os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
 
 
 def _video_file_result(path: str, url: str) -> Dict[str, Any]:

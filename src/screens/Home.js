@@ -16,7 +16,6 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
-  Image,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
@@ -27,9 +26,11 @@ import {
 } from 'react-native';
 
 import MusicCard from '../components/MusicCard';
+import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
 import { getCurrentUser } from '../services/userService';
 import { getMostPlayed, getMyMix } from '../services/musicService';
+import { onIdentified, sameTrack } from '../services/artistService';
 
 // Saudação baseada no horário
 function getGreeting() {
@@ -91,6 +92,17 @@ export default function HomeScreen({ navigation }) {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Artista confirmado em segundo plano (MusicBrainz) reflete na lista das
+  // mais tocadas sem recarregar a tela inteira.
+  useEffect(() => {
+    return onIdentified((enrichedTrack) => {
+      if (!enrichedTrack?.uri) return;
+      setMostPlayed((previous) => previous.map((track) =>
+        sameTrack(track, enrichedTrack) ? { ...track, ...enrichedTrack } : track
+      ));
+    });
+  }, []);
 
   // Pull-to-refresh
   const onRefresh = useCallback(() => {
@@ -238,14 +250,11 @@ export default function HomeScreen({ navigation }) {
                   onPress={() => searchArtist(item)}
                 >
                   <View style={styles.mixImage}>
-                    {item.artworkUrl ? (
-                      <Image
-                        source={{ uri: item.artworkUrl }}
-                        style={styles.mixImage}
-                      />
-                    ) : (
-                      <Text style={styles.mixPlaceholder}>♪</Text>
-                    )}
+                    <TrackArtwork
+                      uri={item.artworkUrl}
+                      style={styles.mixImage}
+                      placeholderText="♪"
+                    />
                   </View>
                   <Text style={styles.mixArtist} numberOfLines={1}>
                     {item.artist}

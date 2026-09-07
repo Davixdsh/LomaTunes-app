@@ -29,8 +29,11 @@ export default function PlayerControls({
   scrollOffsetRef,
   onInteraction,
 }) {
+  // O estado de carregamento NÃO remove os controles da árvore de foco nem
+  // desabilita as ações: cada callback trata internamente o caso de a mídia
+  // ainda não estar pronta. Só a prop `disabled` (ex.: modal aberto) bloqueia.
   const handlePress = (action) => {
-    if (!disabled && !isLoading) action?.();
+    if (!disabled) action?.();
   };
 
   const controls = [
@@ -66,7 +69,7 @@ export default function PlayerControls({
           id={control.id}
           group={group}
           order={control.order}
-          focusable={!disabled && !isLoading}
+          focusable={!disabled}
           scrollRef={scrollRef}
           scrollOffsetRef={scrollOffsetRef}
           onFocus={onInteraction}
@@ -81,7 +84,7 @@ export default function PlayerControls({
               onInteraction?.();
               handlePress(control.action);
             }}
-            disabled={disabled || isLoading}
+            disabled={disabled}
             focusable={false}
             activeOpacity={0.7}
           >

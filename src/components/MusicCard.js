@@ -17,11 +17,12 @@ import React from 'react';
 import {
   View,
   Text,
-  Image,
   TouchableOpacity,
   StyleSheet,
   useWindowDimensions,
 } from 'react-native';
+
+import TrackArtwork from './TrackArtwork';
 
 export default function MusicCard({ track, onPress, variant = 'full' }) {
   const isCompact = variant === 'compact';
@@ -40,19 +41,15 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
       onPress={() => onPress?.(track)}
       activeOpacity={0.7}
     >
-      {/* Capa da música */}
+      {/* Capa da música: preenche o espaço reservado mesmo em formatos
+          diferentes do espaço (usa stretch + fallback de URLs). */}
       <View style={[styles.artwork, isCompact && styles.artworkCompact, isTVLayout && { width: compactSize, height: compactSize }]}>
-        {track.artworkUrl ? (
-          <Image
-            source={{ uri: track.artworkUrl }}
-            style={styles.artworkImage}
-            resizeMode="cover"
-          />
-        ) : (
-          <View style={styles.artworkPlaceholder}>
-            <Text style={styles.artworkPlaceholderText}>♪</Text>
-          </View>
-        )}
+        <TrackArtwork
+          uri={track.artworkUrl}
+          videoId={track.id || track.videoId}
+          style={styles.artworkImage}
+          placeholderText="♪"
+        />
       </View>
 
       {/* Informações da música */}

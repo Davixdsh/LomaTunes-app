@@ -20,13 +20,14 @@ import {
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
-  Image,
   Keyboard,
   useWindowDimensions,
 } from 'react-native';
 
 import { searchTracks } from '../services/searchService';
+import { onIdentified, sameTrack } from '../services/artistService';
 import Focusable from '../components/Focusable';
+import TrackArtwork from '../components/TrackArtwork';
 
 export default function SearchScreen({ navigation }) {
   const [query, setQuery] = useState('');
@@ -131,13 +132,12 @@ export default function SearchScreen({ navigation }) {
         focusable={false}
         activeOpacity={0.7}
       >
-        {item.artworkUrl ? (
-          <Image source={{ uri: item.artworkUrl }} style={styles.trackImage} />
-        ) : (
-          <View style={styles.trackImagePlaceholder}>
-            <Text style={styles.trackImagePlaceholderText}>🎵</Text>
-          </View>
-        )}
+        <TrackArtwork
+          uri={item.artworkUrl}
+          videoId={item.id || item.videoId}
+          style={styles.trackImage}
+          placeholderText="🎵"
+        />
         
         <View style={styles.trackInfo}>
           <Text style={styles.trackTitle} numberOfLines={1}>
@@ -216,6 +216,17 @@ export default function SearchScreen({ navigation }) {
       searchRequestRef.current += 1;
       if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
     };
+  }, []);
+
+  // Artista confirmado em segundo plano (MusicBrainz) atualiza a linha do
+  // resultado correspondente na lista de busca, sem nova consulta ao servidor.
+  useEffect(() => {
+    return onIdentified((enrichedTrack) => {
+      if (!enrichedTrack?.uri) return;
+      setResults((previous) => previous.map((track) =>
+        sameTrack(track, enrichedTrack) ? { ...track, ...enrichedTrack } : track
+      ));
+    });
   }, []);
 
   return (

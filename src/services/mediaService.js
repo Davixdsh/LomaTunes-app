@@ -16,6 +16,7 @@
  */
 
 import { Audio } from 'expo-av';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   createStreamDiagnostic,
@@ -28,6 +29,11 @@ import {
 // URL base do servidor backend (fallback)
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
 const REMOTE_REQUEST_TIMEOUT_MS = 30000;
+
+// Última escolha do usuário entre reproduzir em ÁUDIO ou VÍDEO. Persistida no
+// AsyncStorage para que a próxima música (inclusive as da fila automática)
+// carregue automaticamente no mesmo modo, sem perguntar de novo.
+const MEDIA_TYPE_PREF_KEY = '@loma_media_type_preference_v1';
 
 // URLs assinadas do googlevideo valem ~6h, mas são mantidas em cache por um
 // período bem menor. Isso evita re-executar o yt-dlp (e re-bater no YouTube)
@@ -258,6 +264,26 @@ function makeStreamFailure(error, context = {}) {
  */
 export function isLocalYtDlpAvailable() {
   return useLocalYtDlp;
+}
+
+/** Retorna o último modo de reprodução escolhido pelo usuário ('audio'|'video'). */
+export async function getLastMediaTypePreference() {
+  try {
+    const stored = await AsyncStorage.getItem(MEDIA_TYPE_PREF_KEY);
+    return stored === 'video' ? 'video' : 'audio';
+  } catch (error) {
+    console.warn('[MediaService] Falha ao ler preferência de mídia:', error?.message);
+    return 'audio';
+  }
+}
+
+/** Grava a última escolha do usuário entre áudio e vídeo. */
+export async function saveMediaTypePreference(type) {
+  try {
+    await AsyncStorage.setItem(MEDIA_TYPE_PREF_KEY, type === 'video' ? 'video' : 'audio');
+  } catch (error) {
+    console.warn('[MediaService] Falha ao salvar preferência de mídia:', error?.message);
+  }
 }
 
 /**
@@ -1120,6 +1146,8 @@ export function getCurrentStreamDiagnostics() {
 
 export default {
   isLocalYtDlpAvailable,
+  getLastMediaTypePreference,
+  saveMediaTypePreference,
   setupAudioMode,
   getStreamUrl,
   invalidateStreamCache,

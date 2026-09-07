@@ -8,6 +8,14 @@ function routeToFocusGroup(routeName) {
   return routeName.toLowerCase();
 }
 
+// Telas em janela/modal (Player, Auth) criam um contexto de foco EXCLUSIVO:
+// somente os elementos da própria tela podem receber foco. O menu principal
+// (grupo 'default') fica bloqueado para D-pad/teclado enquanto a tela está
+// ativa, evitando que o foco “escape” do Player para a interface de fundo.
+function isExclusiveFocusRoute(routeName) {
+  return routeName === 'Player' || routeName === 'Auth';
+}
+
 export default function RemoteControlProvider({ navigation, routeName }) {
   const navigationRef = useRef(navigation);
 
@@ -15,11 +23,15 @@ export default function RemoteControlProvider({ navigation, routeName }) {
     navigationRef.current = navigation;
   }, [navigation]);
 
-  // A barra superior permanece alcançável a partir de qualquer tela; grupos
-  // de telas inativas ficam fora do cálculo e não causam saltos.
+  // A barra superior permanece alcançável a partir das telas de aba; grupos
+  // de telas inativas ficam fora do cálculo e não causam saltos. Quando o
+  // Player (ou Auth) está ativo, o contexto é exclusivo: o menu principal e a
+  // tela anterior não recebem foco nem eventos direcionais.
   useEffect(() => {
     const group = routeToFocusGroup(routeName);
-    const groups = group === 'auth' ? ['auth'] : [group, 'default'];
+    const groups = isExclusiveFocusRoute(routeName)
+      ? [group]
+      : [group, 'default'];
     // As telas registram seus elementos em effects. O próximo tick também
     // cobre a troca de tab antes de o primeiro item ser medido.
     const timer = setTimeout(() => FocusManager.setActiveGroups(groups, group), 0);
@@ -63,12 +75,20 @@ export default function RemoteControlProvider({ navigation, routeName }) {
   }, [getPlayerControls, routeName]);
 
   const handleBack = useCallback(() => {
+    // Overlays internos do Player (ex.: janela "Adicionar à playlist") podem
+    // consumir o BACK para fechar apenas a janela, sem sair do Player.
+    if (routeName === 'Player') {
+      const controls = getPlayerControls();
+      if (typeof controls.requestBack === 'function') {
+        if (controls.requestBack() === true) return;
+      }
+    }
     // BACK é navegação de rota, não navegação no histórico de foco. O histórico
     // interno é reservado para APIs explícitas e não deve consumir o comando.
     if (navigationRef.current?.canGoBack()) {
       navigationRef.current.goBack();
     }
-  }, []);
+  }, [getPlayerControls, routeName]);
 
   const handlePlayPause = useCallback(() => {
     const controls = getPlayerControls();
@@ -86,11 +106,13 @@ export default function RemoteControlProvider({ navigation, routeName }) {
   }, [getPlayerControls]);
 
   const handleNext = useCallback(() => {
-    getPlayerControls().next?.();
+    const nextAction = getPlayerControls().next;
+    if (typeof nextAction === 'function') Promise.resolve(nextAction()).catch(() => {});
   }, [getPlayerControls]);
 
   const handlePrevious = useCallback(() => {
-    getPlayerControls().previous?.();
+    const previousAction = getPlayerControls().previous;
+    if (typeof previousAction === 'function') Promise.resolve(previousAction()).catch(() => {});
   }, [getPlayerControls]);
 
   const handleStop = useCallback(() => {

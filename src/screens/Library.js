@@ -26,6 +26,7 @@ import {
 import PlaylistItem from '../components/PlaylistItem';
 import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
+import { onIdentified, sameTrack } from '../services/artistService';
 import { 
   getPlaylists, 
   createPlaylist, 
@@ -67,6 +68,17 @@ export default function LibraryScreen({ navigation }) {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Artista confirmado em segundo plano (MusicBrainz) reflete no histórico sem
+  // precisar recarregar a biblioteca.
+  useEffect(() => {
+    return onIdentified((enrichedTrack) => {
+      if (!enrichedTrack?.uri) return;
+      setHistory((previous) => previous.map((item) =>
+        sameTrack(item, enrichedTrack) ? { ...item, ...enrichedTrack } : item
+      ));
+    });
+  }, []);
 
   // Criar playlist
   const handleCreatePlaylist = async () => {

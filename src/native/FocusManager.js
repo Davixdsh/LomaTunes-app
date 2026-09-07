@@ -156,6 +156,13 @@ class FocusManagerClass {
       }
     }
 
+    // Navegação para cima partindo do elemento mais acima da página: antes de
+    // entregar o foco ao menu/outro grupo, o conteúdo é alinhado ao topo
+    // (scrollY = 0) para o primeiro elemento nunca ficar parcialmente oculto.
+    if (direction === 'UP' && this._isGroupTop(current) && this._scrollVerticalToTop(current)) {
+      return true;
+    }
+
     const candidates = this._getFocusableCandidates();
     if (!current.layout) {
       this._remeasureElement(current.id);
@@ -205,8 +212,108 @@ class FocusManagerClass {
       }
     }
 
-    if (best) return this.focus(best.id);
+    if (best) {
+      // Ao alcançar (vindo de baixo) o elemento mais acima do próprio grupo,
+      // alinha o conteúdo ao topo da página — o foco é fixado e o
+      // ensureVisible apenas corrige caso o elemento precise ficar visível.
+      const arrivedAtTop = direction === 'UP' &&
+        best.group === current.group &&
+        best.id !== current.id &&
+        this._isGroupTop(best);
+      if (arrivedAtTop) {
+        const focused = this.focus(best.id);
+        if (focused) this._scrollVerticalToTop(best);
+        return focused;
+      }
+      return this.focus(best.id);
+    }
     return this._moveByOrder(direction, candidates);
+  }
+
+  // -------------------------------------------------------------------------
+  // Rolagem inteligente: quando o foco chega ao topo do conteúdo, a página
+  // acompanha o foco até scrollY = 0 (somente para scroll vertical e quando a
+  // página realmente está rolada — nunca em navegação intermediária).
+  // -------------------------------------------------------------------------
+
+  _verticalScrollTargets(element) {
+    if (!element) return [];
+    const targets = [];
+    const collect = (config) => {
+      if (!config) return;
+      const rawScroll = config.ref?.current || config.ref;
+      const scroll = rawScroll?.measureInWindow
+        ? rawScroll
+        : rawScroll?.getScrollRef?.() || rawScroll?.getNativeScrollRef?.() || null;
+      if (!scroll || typeof scroll.measureInWindow !== 'function') return;
+      const canScroll = typeof rawScroll?.scrollTo === 'function' ||
+        typeof rawScroll?.scrollToOffset === 'function' ||
+        typeof scroll?.scrollTo === 'function';
+      if (!canScroll) return;
+      const direction = config.direction || 'vertical';
+      if (direction === 'vertical') {
+        targets.push({ rawScroll, scroll, offsetRef: config.offsetRef });
+      }
+    };
+    (element.scrollRefs || []).forEach(collect);
+    if (element.scrollRef) {
+      collect({
+        ref: element.scrollRef,
+        offsetRef: element.scrollOffsetRef,
+        direction: element.scrollDirection,
+      });
+    }
+    return targets;
+  }
+
+  _scrollVerticalTargetToTop(target) {
+    const offset = Number(target.offsetRef?.current) || 0;
+    if (offset <= 2) return false;
+    const { rawScroll, scroll } = target;
+    const scrollTo = (options) => {
+      if (typeof rawScroll?.scrollTo === 'function') rawScroll.scrollTo(options);
+      else if (typeof rawScroll?.scrollToOffset === 'function') {
+        rawScroll.scrollToOffset({ offset: options.y ?? options.x ?? 0, animated: options.animated });
+      } else if (typeof scroll?.scrollTo === 'function') scroll.scrollTo(options);
+    };
+    try {
+      scrollTo({ y: 0, animated: true });
+    } catch (_) {
+      return false;
+    }
+    if (target.offsetRef) target.offsetRef.current = 0;
+    return true;
+  }
+
+  /** Rola para o topo (y=0) os scrolls verticais ligados a um elemento. */
+  _scrollVerticalToTop(element) {
+    const targets = this._verticalScrollTargets(element);
+    if (!targets.length) return false;
+    let didScroll = false;
+    targets.forEach((target) => {
+      if (this._scrollVerticalTargetToTop(target)) didScroll = true;
+    });
+    return didScroll;
+  }
+
+  /**
+   * Diz se o elemento é o mais acima do seu grupo (navegação do conteúdo).
+   * Elementos de menus fixos (grupo 'default') não possuem scroll e nunca
+   * entram aqui — _scrollVerticalToTop retorna false para eles.
+   */
+  _isGroupTop(element) {
+    if (!element || !element.layout) return false;
+    const group = element.group || 'default';
+    let minY = Infinity;
+    this._registeredElements.forEach((candidate) => {
+      if ((candidate.group || 'default') !== group) return;
+      if (candidate.id === element.id) return;
+      if (!candidate.layout) return;
+      if (candidate.layout.pageY < minY) minY = candidate.layout.pageY;
+    });
+    if (minY === Infinity) return true;
+    // Tolerância para itens da mesma linha/coluna.
+    return element.layout.pageY <= minY + 4;
   }
 
   _moveByOrder(direction, candidates) {
