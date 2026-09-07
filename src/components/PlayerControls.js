@@ -28,6 +28,9 @@ export default function PlayerControls({
   scrollRef,
   scrollOffsetRef,
   onInteraction,
+  // Versão compacta usada no HUD do vídeo: menos margens/altura para os
+  // controles nunca ficarem fora da área visível em telas baixas.
+  compact = false,
 }) {
   // O estado de carregamento NÃO remove os controles da árvore de foco nem
   // desabilita as ações: cada callback trata internamente o caso de a mídia
@@ -37,18 +40,19 @@ export default function PlayerControls({
   };
 
   const controls = [
-    { id: 'player-back', order: 0, action: onBack, style: styles.button, content: <BackIcon /> },
-    { id: 'player-previous', order: 1, action: onPrevious, style: styles.button, content: <PreviousIcon /> },
+    { id: 'player-back', order: 0, action: onBack, style: styles.button, compactStyle: styles.buttonCompact, content: <BackIcon /> },
+    { id: 'player-previous', order: 1, action: onPrevious, style: styles.button, compactStyle: styles.buttonCompact, content: <PreviousIcon /> },
     {
       id: 'player-play-pause',
       order: 2,
       action: onPlayPause,
       style: styles.playButton,
+      compactStyle: styles.playButtonCompact,
       content: isLoading
         ? <ActivityIndicator size="large" color="#fff" />
         : isPlaying ? <PauseIcon /> : <PlayIcon />,
     },
-    { id: 'player-next', order: 3, action: onNext, style: styles.button, content: <NextIcon /> },
+    { id: 'player-next', order: 3, action: onNext, style: styles.button, compactStyle: styles.buttonCompact, content: <NextIcon /> },
   ];
 
   if (onMediaTypeChange) {
@@ -57,12 +61,13 @@ export default function PlayerControls({
       order: 4,
       action: () => onMediaTypeChange(mediaType === 'audio' ? 'video' : 'audio'),
       style: styles.mediaButton,
+      compactStyle: styles.mediaButtonCompact,
       content: <Text style={styles.mediaButtonText}>{mediaType === 'audio' ? '🎬 Vídeo' : '🎵 Áudio'}</Text>,
     });
   }
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, compact && styles.containerCompact]}>
       {controls.map((control) => (
         <Focusable
           key={control.id}
@@ -79,7 +84,7 @@ export default function PlayerControls({
           }}
         >
           <TouchableOpacity
-            style={[control.style, disabled && styles.buttonDisabled]}
+            style={[control.style, compact && control.compactStyle, disabled && styles.buttonDisabled]}
             onPress={() => {
               onInteraction?.();
               handlePress(control.action);
@@ -105,11 +110,19 @@ const styles = StyleSheet.create({
     gap: 22,
     marginBottom: 20,
   },
+  containerCompact: {
+    gap: 12,
+    marginBottom: 10,
+  },
   button: {
     width: 64,
     height: 64,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  buttonCompact: {
+    width: 54,
+    height: 54,
   },
   buttonDisabled: {
     opacity: 0.4,
@@ -122,6 +135,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  playButtonCompact: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+  },
   mediaButton: {
     minWidth: 118,
     minHeight: 58,
@@ -130,6 +148,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#282828',
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  mediaButtonCompact: {
+    minHeight: 50,
   },
   mediaButtonText: {
     color: '#fff',

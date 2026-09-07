@@ -187,7 +187,7 @@ export default function ProfileScreen({ navigation }) {
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.37
+          Versão 1.0.38
           {runtimeInfo?.available ? (
             <>
               {'\n'}
