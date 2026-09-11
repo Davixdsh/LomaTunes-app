@@ -37,6 +37,7 @@ import {
   cleanTitleText,
   parseArtistFromTrack,
 } from './artistService';
+import { getQueryData as getCentralQueryData } from './trackIdentificationService';
 
 // ---------------------------------------------------------------------------
 // Cache / deduplicação
@@ -118,6 +119,19 @@ function textSimilarity(aRaw, bRaw) {
 }
 
 function resolveQuery(track) {
+  // Usa a identificação central (artistService/MusicBrainz) em vez de
+  // parseArtistFromTrack independente — todos os serviços compartilham
+  // o mesmo resultado de artista + título.
+  const central = getCentralQueryData(track);
+  if (central?.artist && central?.title) {
+    return {
+      artist: central.artist.trim(),
+      title: central.titleClean || central.title,
+      rawArtist: central.artist,
+      rawTitle: central.title,
+    };
+  }
+  // Fallback: parse local (quando a identificação central ainda não rodou).
   const parsed = parseArtistFromTrack(track);
   const channel = getChannelName(track);
   const rawArtist = String(

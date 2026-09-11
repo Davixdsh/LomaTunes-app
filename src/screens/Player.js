@@ -23,6 +23,7 @@ import {
   sameTrack,
   startTrackIdentification,
 } from '../services/artistService';
+import { identify as identifyTrackCentral } from '../services/trackIdentificationService';
 import {
   buildAutomaticQueue as buildRelatedQueue,
   extendAutomaticQueue as extendRelatedQueue,
@@ -143,6 +144,10 @@ export default function PlayerScreen({ route, navigation }) {
   const videoQueueOffsetRef = useRef(0);
   // Caminho do arquivo de vídeo em reprodução (protegido da limpeza de cache).
   const videoFilePathRef = useRef(null);
+  // Posição de destino (ms) para sincronização quando o usuário troca entre
+  // ÁUDIO ↔ VÍDEO. Capturada antes da troca e aplicada assim que a nova mídia
+  // estiver pronta. Null = sem seek pendente (carregamento normal).
+  const modeSwitchSeekRef = useRef(null);
   // Identificação de artista em segundo plano (uma por faixa selecionada).
   const identifyCancelRef = useRef(null);
   const identifyKeyRef = useRef(null);
@@ -601,12 +606,16 @@ export default function PlayerScreen({ route, navigation }) {
     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
     if (!isRetry) hasRetriedRef.current = false;
 
-    // Identificação local síncrona (título/canal) antes de tocar: a interface
-    // já exibe o artista correto sem esperar a confirmação do MusicBrainz.
+    // Identificação central: UMA consulta define artista + título para
+    // áudio, vídeo e letras. O parse local dá o palpite imediato para a UI;
+    // MusicBrainz confirma em background e atualiza cache.
     if (track && !track.verified) {
       const enrichedTrack = enrichTrack(track, parseArtistFromTrack(track));
       if (enrichedTrack?.uri) track = enrichedTrack;
     }
+    // Dispara identificação central (MusicBrainz) em background.
+    // O resultado é compartilhado entre audioSource, lyrics e prefetch.
+    identifyTrackCentral(track).catch(() => {});
 
     // Prioridade absoluta da mídia atual: interromper a janela de pré-carga
     // em segundo plano ANTES de iniciar este carregamento. O módulo nativo
@@ -678,13 +687,42 @@ export default function PlayerScreen({ route, navigation }) {
         }
         if (generation !== loadGenerationRef.current) return;
         setVideoSource(null);
+
+        // Sincronização de posição: aplicar seek imediatamente após o áudio
+        // estar pronto (áudio é síncrono aqui — createAsync retorna quando
+        // o som está carregado).
+        const pendingSeek = modeSwitchSeekRef.current;
+        if (pendingSeek) {
+          modeSwitchSeekRef.current = null;
+          const seekMs = pendingSeek.positionMs;
+          console.log(`[MODE SWITCH] Audio ready`);
+          console.log(`[MODE SWITCH] Seeking audio to ${(seekMs / 1000).toFixed(1)}s`);
+          await seekTo(seekMs).catch(() => {});
+          if (!pendingSeek.shouldPlay) {
+            await pauseAudio().catch(() => {});
+            console.log(`[MODE SWITCH] Audio paused at ${(seekMs / 1000).toFixed(1)}s (was paused before switch)`);
+          } else {
+            console.log(`[MODE SWITCH] Playback resumed`);
+          }
+        }
       }
 
       setCurrentTrack(track);
       setMediaType(requestedMediaType);
       mediaTypeRef.current = requestedMediaType;
-      setIsPlaying(true);
-      isPlayingRef.current = true;
+      // Para vídeo, o seek é aplicado no onPlaybackStatusUpdate quando
+      // o vídeo carregar (async). Para áudio, já foi aplicado acima.
+      const pendingSeekMode = modeSwitchSeekRef.current;
+      if (requestedMediaType !== 'audio' && pendingSeekMode) {
+        // Vídeo: o seek será aplicado pelo statusHandler quando isLoaded.
+        console.log(`[MODE SWITCH] Video loading — seek will apply on load`);
+      }
+      // Preservar estado de reprodução: se era pausado e há seek pendente,
+      // respeitar a preferência do usuário. O statusHandlerRef corrigirá
+      // o estado assim que a mídia real reportar seu status.
+      const shouldPlay = pendingSeekMode ? pendingSeekMode.shouldPlay : true;
+      setIsPlaying(shouldPlay);
+      isPlayingRef.current = shouldPlay;
       restartControlsTimer();
       // Faixa nova: zera a pré-visualização da barra de progresso.
       seekPreviewRef.current = null;
@@ -732,6 +770,12 @@ export default function PlayerScreen({ route, navigation }) {
       });
       console.error(`[PLAYER] erro modo=${requestedMediaType} id=${track?.id || track?.videoId || ''} code=${finalDiagnostic.code}`);
       showPlaybackDiagnostic(finalDiagnostic);
+      // Se o carregamento falhou, limpar o seek pendente da troca de modo
+      // para não ser aplicado em um carregamento futuro não relacionado.
+      if (modeSwitchSeekRef.current && generation === loadGenerationRef.current) {
+        console.log('[MODE SWITCH] Load failed — clearing pending seek');
+        modeSwitchSeekRef.current = null;
+      }
     } finally {
       if (generation === loadGenerationRef.current) {
         setIsLoading(false);
@@ -884,6 +928,25 @@ export default function PlayerScreen({ route, navigation }) {
   const statusHandlerRef = useRef(() => {});
   statusHandlerRef.current = (status) => {
     if (status.isLoaded) {
+      // Sincronização de posição no modo VÍDEO: quando o vídeo carrega,
+      // aplicar o seek pendente da troca de modo (ÁUDIO → VÍDEO).
+      const pendingSeek = modeSwitchSeekRef.current;
+      if (pendingSeek && mediaTypeRef.current === 'video') {
+        modeSwitchSeekRef.current = null;
+        const seekMs = pendingSeek.positionMs;
+        console.log(`[MODE SWITCH] Video ready`);
+        console.log(`[MODE SWITCH] Seeking video to ${(seekMs / 1000).toFixed(1)}s`);
+        if (videoRef.current) {
+          videoRef.current.setPositionAsync(seekMs).then(() => {
+            if (!pendingSeek.shouldPlay && videoRef.current) {
+              videoRef.current.pauseAsync().catch(() => {});
+              console.log(`[MODE SWITCH] Video paused at ${(seekMs / 1000).toFixed(1)}s (was paused before switch)`);
+            } else {
+              console.log(`[MODE SWITCH] Playback resumed`);
+            }
+          }).catch(() => {});
+        }
+      }
       setPosition(status.positionMillis || 0);
       setDuration(status.durationMillis || 0);
       setIsPlaying(status.isPlaying);
@@ -1045,6 +1108,27 @@ export default function PlayerScreen({ route, navigation }) {
 
   const handleMediaTypeChange = async (nextType) => {
     if (nextType === mediaType || !currentTrackRef.current) return;
+
+    // Capturar a posição REAL imediatamente antes da troca de modo.
+    // Usar positionRef (atualizado a cada status update) em vez do state
+    // position que pode estar defasado por alguns milissegundos.
+    const currentPositionMs = Math.max(0, positionRef.current || 0);
+    const SEEK_OFFSET_MS = 2000; // 2 segundos de margem para trás
+    const targetPositionMs = Math.max(0, currentPositionMs - SEEK_OFFSET_MS);
+    const wasPlaying = isPlayingRef.current;
+
+    console.log(`[MODE SWITCH] ${mediaType.toUpperCase()} → ${nextType.toUpperCase()}`);
+    console.log(`[MODE SWITCH] Current position: ${(currentPositionMs / 1000).toFixed(1)}s`);
+    console.log(`[MODE SWITCH] Seek offset: -${(SEEK_OFFSET_MS / 1000).toFixed(1)}s`);
+    console.log(`[MODE SWITCH] Target position: ${(targetPositionMs / 1000).toFixed(1)}s`);
+    console.log(`[MODE SWITCH] Was playing: ${wasPlaying}`);
+
+    // Armazenar a posição de destino para ser aplicada após o carregamento.
+    modeSwitchSeekRef.current = {
+      positionMs: targetPositionMs,
+      shouldPlay: wasPlaying,
+    };
+
     // Lembra a última escolha do usuário para as próximas músicas (inclusive
     // as automáticas da fila) carregarem direto no mesmo modo.
     saveMediaTypePreference(nextType);

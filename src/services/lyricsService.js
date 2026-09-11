@@ -25,6 +25,7 @@ import {
   parseArtistFromTrack,
   getChannelName,
 } from './artistService';
+import { getQueryData as getCentralQueryData } from './trackIdentificationService';
 
 const LRCLIB_BASE = 'https://lrclib.net';
 const STORAGE_KEY = '@loma_lyrics_cache_v1';
@@ -106,6 +107,19 @@ function writeCache(key, value, found) {
 // ---------------------------------------------------------------------------
 
 function resolveQuery(track) {
+  // Usa a identificação central (artistService/MusicBrainz) em vez de
+  // parseArtistFromTrack independente — áudio, vídeo e letras compartilham
+  // o mesmo resultado de artista + título.
+  const central = getCentralQueryData(track);
+  if (central?.artist && central?.title) {
+    return {
+      artist: central.artist.trim(),
+      title: central.titleClean || central.title,
+      rawArtist: central.artist,
+      rawTitle: central.title,
+    };
+  }
+  // Fallback: parse local (quando a identificação central ainda não rodou).
   const parsed = parseArtistFromTrack(track);
   const channel = getChannelName(track);
   const artist = String(

@@ -35,6 +35,7 @@ import { getAudioFile, getVideoFile } from './mediaService';
 import { getVideoId } from './artistService';
 import { prefetchLyricsForTrack } from './lyricsService';
 import { resolveAudioSource } from './audioSourceService';
+import { identify as identifyTrackCentral } from './trackIdentificationService';
 
 const MAX_AHEAD_TRACKS = 3;
 // Limite de armazenamento do cache de prefetch (bytes). O yt-dlp local ainda
@@ -372,6 +373,15 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
   // (evita agravar bloqueios do provedor com mais requisições).
   if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) return;
   if (!Array.isArray(queue) || !queue.length) return;
+
+  // Identificação central em background para cada música da janela.
+  // O resultado é compartilhado entre áudio, vídeo e letras.
+  const current = queue[currentIndex];
+  if (current) identifyTrackCentral(current).catch(() => {});
+  for (let offset = 1; offset <= MAX_AHEAD_TRACKS; offset += 1) {
+    const aheadTrack = queue[currentIndex + offset];
+    if (aheadTrack) identifyTrackCentral(aheadTrack).catch(() => {});
+  }
 
   // Letras em segundo plano (janela = próximas 3 músicas), sem bloquear nada.
   for (let offset = 1; offset <= MAX_AHEAD_TRACKS; offset += 1) {
