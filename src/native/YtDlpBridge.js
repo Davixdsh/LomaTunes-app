@@ -149,6 +149,24 @@ export async function cancelCurrentRequest() {
   return call('cancelCurrentRequest');
 }
 
+/**
+ * Remove arquivos do cache de mídia (audio_cache/video_cache). Nunca cancela
+ * a requisição em andamento: a tarefa entra na fila do executor nativo.
+ * @param {string[]} files - Caminhos absolutos dos arquivos a remover.
+ */
+export async function cleanupCacheFiles(files = []) {
+  const paths = Array.isArray(files) ? files.filter((path) => typeof path === 'string') : [];
+  if (!isNativeAvailable || typeof YtDlpModule.cleanupCache !== 'function') {
+    return { success: false, code: 'NATIVE_MODULE_ERROR', error: 'Limpeza de cache indisponível neste build.' };
+  }
+  try {
+    const result = await YtDlpModule.cleanupCache(JSON.stringify({ files: paths }));
+    return result || { success: false, code: 'NATIVE_MODULE_ERROR', error: 'Sem resposta da limpeza de cache.' };
+  } catch (error) {
+    return { success: false, code: 'NATIVE_MODULE_ERROR', error: 'Falha ao limpar cache de mídia.', originalError: String(error?.message || error) };
+  }
+}
+
 export function logStreamEvent({ stage = 'STREAM', status = 0, domain = '', format = '', protocol = '', fromCache = false, retryAttempt = 1, range = 'unknown' } = {}) {
   if (!isNativeAvailable || typeof YtDlpModule.logStreamEvent !== 'function') return;
   try {
@@ -211,6 +229,7 @@ export default {
   getAudioFile,
   getStreamInfo,
   cancelCurrentRequest,
+  cleanupCacheFiles,
   logStreamEvent,
   downloadAudio,
   downloadVideo,

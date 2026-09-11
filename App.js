@@ -11,7 +11,7 @@
  * - Integração com controle remoto Bluetooth (D-pad, media keys)
  */
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   StatusBar,
   StyleSheet,
@@ -24,6 +24,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { initializeFirebase } from './src/config/firebase';
+import { startupCacheCheck } from './src/services/cacheMaintenanceService';
 
 // Screens
 import AuthScreen from './src/screens/AuthScreen';
@@ -133,6 +134,16 @@ export default function App() {
     initializeFirebase();
     return true;
   });
+
+  // Verificação rápida do cache ao abrir o aplicativo: remove em segundo plano
+  // arquivos de mídia com mais de 3 dias sem uso. Nunca bloqueia a abertura nem
+  // atrasa o início da reprodução.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      startupCacheCheck().catch(() => {});
+    }, 15000);
+    return () => clearTimeout(timer);
+  }, []);
 
   // firebaseReady garante que initializeFirebase() rodou antes da renderização
   // das telas, sem adicionar um estado de carregamento desnecessário.

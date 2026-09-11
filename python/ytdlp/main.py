@@ -11,6 +11,7 @@ from typing import Any, Dict
 from . import download as download_api
 from . import search as search_api
 from . import stream as stream_api
+from . import cache as cache_api
 
 VERSION = "1.1.0"
 
@@ -84,6 +85,9 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 return {"success": False, "code": "INVALID_QUERY", "error": "Informe o nome da música."}
             tracks = search_api.search_youtube(query, max_results)
             return {"success": True, "results": tracks, "tracks": tracks, "count": len(tracks), "query": query}
+
+        if action == "cache_cleanup":
+            return cache_api.cleanup_cache(payload.get("files"))
 
         url = str(payload.get("url", "")).strip()
         if not url:

@@ -32,8 +32,10 @@ import {
 import {
   schedulePrefetch,
   cancelPrefetch,
+  getPrefetchStates,
 } from '../services/prefetchService';
 import { fetchLyricsForTrack } from '../services/lyricsService';
+import * as cacheMaintenance from '../services/cacheMaintenanceService';
 import { getUserId } from '../services/userService';
 import { reportPlay } from '../services/musicService';
 import {
@@ -46,6 +48,7 @@ import {
   onPlaybackStatusChange,
   getPlaybackStatus,
   getCurrentTrack,
+  getActiveMediaFilePath,
   getCurrentStreamDiagnostics,
   invalidateStreamCache,
   getVideoFile,
@@ -138,6 +141,8 @@ export default function PlayerScreen({ route, navigation }) {
   // controles nunca saírem da área visível).
   const videoQueueRef = useRef(null);
   const videoQueueOffsetRef = useRef(0);
+  // Caminho do arquivo de vídeo em reprodução (protegido da limpeza de cache).
+  const videoFilePathRef = useRef(null);
   // Identificação de artista em segundo plano (uma por faixa selecionada).
   const identifyCancelRef = useRef(null);
   const identifyKeyRef = useRef(null);
@@ -493,15 +498,50 @@ export default function PlayerScreen({ route, navigation }) {
     });
   }, []);
 
+  // Verifica/limpa o cache em segundo plano, protegendo a janela atual da fila
+  // (faixa atual + próximas 3 + anteriores), os arquivos em preparação/baixando
+  // e os arquivos em uso pelo player. Nunca interrompe a reprodução.
+  const runCacheMaintenance = useCallback(() => {
+    const states = getPrefetchStates() || {};
+    const readyKeys = [];
+    const downloadingKeys = [];
+    Object.keys(states).forEach((key) => {
+      const state = states[key];
+      if (!state || !state.key) return;
+      if (state.status === 'ready') readyKeys.push(state.key);
+      else if (state.status === 'downloading') downloadingKeys.push(state.key);
+    });
+    const inUsePaths = [];
+    if (videoFilePathRef.current) inUsePaths.push(videoFilePathRef.current);
+    const audioPath = getActiveMediaFilePath();
+    if (audioPath) inUsePaths.push(audioPath);
+    cacheMaintenance.runCacheCleanup({
+      windowTracks: queueRef.current,
+      windowIndex: queueIndexRef.current,
+      readyKeys,
+      downloadingKeys,
+      inUsePaths,
+    }).catch(() => {});
+  }, []);
+
+  // Limpeza periódica leve enquanto o Player está aberto (o app em uso baixa
+  // mídia apenas a partir daqui). Nunca interrompe a reprodução.
+  useEffect(() => {
+    const interval = setInterval(() => runCacheMaintenance(), 10 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, [runCacheMaintenance]);
+
   // Toda mudança de fila/posição/tipo — e também quando a faixa atual termina
   // de carregar (isLoading false) — recalcula a janela de pré-carga (3
-  // próximas) e estende a fila quando necessário, sempre em segundo plano.
+  // próximas), estende a fila quando necessário e verifica o cache em segundo
+  // plano, sempre sem bloquear nada.
   useEffect(() => {
     scheduleQueuePrefetch();
+    if (!isLoading) runCacheMaintenance();
     // Evita concorrer com a reconstrução inicial (fila ainda é só a semente).
     const canExtend = queueRef.current.length > 2 || queueIndexRef.current > 0;
     if (canExtend) maybeExtendQueue().catch(() => {});
-  }, [queueIndex, queue, mediaType, isLoading, scheduleQueuePrefetch, maybeExtendQueue]);
+  }, [queueIndex, queue, mediaType, isLoading, scheduleQueuePrefetch, maybeExtendQueue, runCacheMaintenance]);
 
   // O limite acompanha o espaço disponível em portrait, landscape e TV. O
   // diagnóstico continua completo; somente sua viewport fica limitada.
@@ -592,7 +632,12 @@ export default function PlayerScreen({ route, navigation }) {
       hudOpacity.setValue(1);
       console.log(`[PLAYER] carregar modo=${requestedMediaType} id=${track?.id || track?.videoId || ''} retry=${retryAttempt}`);
 
-      // Limpar qualquer vídeo anterior (o vídeo é ligado à tela).
+      // Limpar qualquer vídeo anterior (o vídeo é ligado à tela). O arquivo
+      // deixa de estar em reprodução e perde a proteção contra a limpeza.
+      if (videoFilePathRef.current) {
+        cacheMaintenance.releaseInUse({ filePath: videoFilePathRef.current }).catch(() => {});
+        videoFilePathRef.current = null;
+      }
       if (videoRef.current) {
         await videoRef.current.unloadAsync();
         videoRef.current = null;
@@ -612,7 +657,12 @@ export default function PlayerScreen({ route, navigation }) {
           throw videoError;
         }
         if (generation !== loadGenerationRef.current) return;
+        videoFilePathRef.current = videoResult.filePath || null;
         setVideoSource({ uri: `file://${videoResult.filePath}` });
+        // Arquivo em uso: registra como utilizado e protege da limpeza de cache.
+        if (videoResult.filePath) {
+          cacheMaintenance.markMediaUsed({ filePath: videoResult.filePath }).catch(() => {});
+        }
       } else {
         // Áudio usa a instância global e continua ao sair do Player.
         const result = await playAudio(track, null, isRetry ? 'initial-retry' : 'initial', {
@@ -966,6 +1016,10 @@ export default function PlayerScreen({ route, navigation }) {
       // IMPORTANTE: não descarregar o áudio global. A música deve continuar
       // tocando quando o usuário sai do Player. Só o vídeo (ligado à tela) é
       // liberado.
+      if (videoFilePathRef.current) {
+        cacheMaintenance.releaseInUse({ filePath: videoFilePathRef.current }).catch(() => {});
+        videoFilePathRef.current = null;
+      }
       if (videoRef.current) {
         videoRef.current.unloadAsync().catch(() => {});
         videoRef.current = null;
@@ -1186,6 +1240,19 @@ export default function PlayerScreen({ route, navigation }) {
     </Focusable>
   );
 
+  // Reforço do "foco segue visível": quando uma linha da fila recebe foco, o
+  // FocusManager já tenta rolar; esta segunda passada cobre o caso de o layout
+  // ainda não ter sido medido no instante exato do foco (linha recebeu o foco
+  // mas ficou fora da viewport). Só age quando a linha ainda está focada e o
+  // scroll é realmente necessário — nunca move a página sem motivo.
+  const ensureRowVisible = useCallback((rowId) => {
+    setTimeout(() => {
+      if (FocusManager.getFocusedId() === rowId && FocusManager.getGroup() === 'player') {
+        FocusManager.ensureVisible(rowId);
+      }
+    }, 60);
+  }, []);
+
   const renderQueueItem = (track, index, queueScroll = scrollProps) => (
     <Focusable
       key={track.id || index}
@@ -1193,6 +1260,7 @@ export default function PlayerScreen({ route, navigation }) {
       group="player"
       order={10 + index}
       {...queueScroll}
+      onFocus={() => ensureRowVisible(`queue-item-${index}`)}
       onPress={() => playQueueTrack(track, index)}
     >
       <TouchableOpacity

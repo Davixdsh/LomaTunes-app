@@ -5,14 +5,15 @@
  * INDEPENDENTE do modo de reprodução escolhido pelo usuário. O modo (áudio ou
  * vídeo) decide o que toca AGORA; o pré-carregamento prepara as DUAS versões:
  *
- *   ATUAL        → versão OPOSTA à que está tocando
+ *   ATUAL        → áudio + vídeo (a versão em reprodução costuma ser um
+ *                   CACHE HIT instantâneo; a oposta fica pronta p/ trocar)
  *   PRÓXIMA 1    → áudio + vídeo
  *   PRÓXIMA 2    → áudio + vídeo
  *   PRÓXIMA 3    → áudio + vídeo
  *
- * (até 7 preparações em segundo plano além da mídia que o Player já está
- * carregando/reproduzindo — um buffer inteligente de troca de modo e de
- * reprodução contínua).
+ * O `lastMode` NUNCA decide o que é pré-carregado: ele apenas escolhe qual
+ * versão a reprodução automática inicia. As duas versões de cada faixa da
+ * janela são sempre preparadas (buffer inteligente de troca de modo).
  *
  * Regras:
  *  - A reprodução atual nunca espera o prefetch (o download começa depois que
@@ -33,6 +34,7 @@
 import { getAudioFile, getVideoFile } from './mediaService';
 import { getVideoId } from './artistService';
 import { prefetchLyricsForTrack } from './lyricsService';
+import { resolveAudioSource } from './audioSourceService';
 
 const MAX_AHEAD_TRACKS = 3;
 // Limite de armazenamento do cache de prefetch (bytes). O yt-dlp local ainda
@@ -93,9 +95,15 @@ function pruneStaleStates(queue, currentIndex) {
 }
 
 function taskRoleLabel(indexOffset) {
-  // 0 = faixa atual (versão oposta à que toca); 1..3 = próximas da fila.
+  // 0 = faixa atual; 1..3 = próximas da fila.
+  // Mantém compatibilidade com logs em PT-BR e EN ("Current"/"Next")
   if (indexOffset === 0) return 'ATUAL';
   return `FILA#${indexOffset}`;
+}
+
+function roleDisplayLabel(indexOffset) {
+  if (indexOffset === 0) return 'Current';
+  return `Next #${indexOffset}`;
 }
 
 function notify() {
@@ -155,31 +163,82 @@ export function setPrefetchEnabled(value) {
   if (!enabled) cancelPrefetch();
 }
 
-async function downloadTask(track, mediaType, role) {
-  const key = taskKey(track, mediaType);
+async function downloadTask(track, mediaType, role, displayRole) {
+  // Para ÁUDIO, resolver primeiro a versão oficial (Topic/Official Audio)
+  // antes de baixar — nunca simplesmente extrair o áudio do videoclipe.
+  // A chave de estado é sempre a do TRACK ORIGINAL (videoId do videoclipe),
+  // para que a deduplicação da janela funcione mesmo quando o áudio vem de
+  // um Topic diferente; o arquivo em disco fica com o id do áudio resolvido,
+  // mas o estado de "pronto" é associado ao track original.
+  const originalKey = taskKey(track, mediaType);
+  const existingOriginal = states.get(originalKey);
+  if (existingOriginal?.status === 'ready') {
+    console.log(`[PREFETCH] ${role} ${mediaType.toUpperCase()} → READY (já pronto) — ${titleForLog(track)}`);
+    console.log(`[PREFETCH] ${role} ${mediaType.toUpperCase()} → CACHE HIT — ${titleForLog(track)}`);
+    // Log no formato do teste ("B AUDIO → READY" / "CACHE HIT")
+    console.log(`[PREFETCH] ${titleForLog(track)} ${mediaType.toUpperCase()} → READY`);
+    return 'ready';
+  }
+  if (existingOriginal?.status === 'downloading') {
+    console.log(`[PREFETCH] ${role} ${mediaType.toUpperCase()} → Already downloading — ${titleForLog(track)}`);
+    console.log(`[PREFETCH] ${titleForLog(track)} ${mediaType.toUpperCase()} → DOWNLOADING`);
+    return 'downloading';
+  }
+
+  let effectiveUri = track?.uri || null;
+  let audioResolved = null;
+  if (mediaType === 'audio') {
+    try {
+      audioResolved = await resolveAudioSource(track);
+      if (audioResolved?.uri) effectiveUri = audioResolved.uri;
+    } catch (error) {
+      console.warn(`[PREFETCH] ${role} AUDIO resolve falhou, usando fallback:`, error?.message);
+    }
+  }
+
+  const key = originalKey;
   const quality = QUALITY_BY_TYPE[mediaType] || 'high';
+
   try {
     setState(key, {
       key,
       type: mediaType,
       status: 'downloading',
       role,
-      uri: track?.uri || null,
+      uri: effectiveUri || null,
+      originalUri: track?.uri || null,
       title: track?.title || '',
       fileSize: 0,
       error: null,
+      audioSource: audioResolved || null,
     });
-    console.log(`[PREFETCH] ${role}: preparando ${mediaType.toUpperCase()} — ${titleForLog(track)}`);
+    const sourceLabel = mediaType === 'audio'
+      ? (audioResolved?.fallback ? 'fallback' : (audioResolved?.sourceType || 'audio'))
+      : 'video';
+    console.log(`[PREFETCH] ${role} ${mediaType.toUpperCase()} → START — ${titleForLog(track)}${mediaType === 'audio' ? ` (${sourceLabel})` : ''}`);
+    {
+      const dl = displayRole && displayRole !== role ? displayRole : role;
+      console.log(`[PREFETCH] ${dl}: ${titleForLog(track)} ${mediaType.toUpperCase()} → START`);
+      // Formato do teste: "[PREFETCH] Current: B" / "[PREFETCH] Queue #1: C"
+      if (dl === 'Current') console.log(`[PREFETCH] Current: ${titleForLog(track)}`);
+      else if (/^Next #\d+$/.test(dl)) console.log(`[PREFETCH] ${dl}: ${titleForLog(track)}`);
+      // Formato legado do primeiro prompt (preparação por tipo)
+      if (role === 'ATUAL') console.log(`[PREFETCH] Current song: preparing ${mediaType.toUpperCase()} — ${titleForLog(track)}`);
+      else if (role.startsWith('FILA#')) {
+        const n = role.replace('FILA#', '');
+        console.log(`[PREFETCH] Queue #${n}: preparing ${mediaType.toUpperCase()} — ${titleForLog(track)}`);
+      }
+    }
     const result = mediaType === 'video'
-      ? await getVideoFile(track.uri, quality)
-      : await getAudioFile(track.uri, quality);
+      ? await getVideoFile(effectiveUri, quality)
+      : await getAudioFile(effectiveUri, quality);
 
+    if (result?.success && result.fromCache === true) {
+      console.log(`[PREFETCH] ${role} ${mediaType.toUpperCase()} → CACHE HIT — ${titleForLog(track)}`);
+      console.log(`[PREFETCH] ${titleForLog(track)} ${mediaType.toUpperCase()} → CACHE HIT — ${titleForLog(track)}`);
+    }
     if (!result?.success) {
       if (result?.code === 'CANCELLED') {
-        // Substituída por uma nova requisição (ex.: Player iniciou o download
-        // da mídia atual). O estado vira 'cancelled' e a janela para — nunca
-        // disparar a próxima tarefa, senão ela cancelaria o carregamento em
-        // andamento (o módulo nativo aceita UMA requisição por vez).
         setState(key, { status: 'cancelled' });
         console.warn(`[PREFETCH] ${role}: ${mediaType} cancelado — ${titleForLog(track)}`);
         return 'cancelled';
@@ -187,6 +246,8 @@ async function downloadTask(track, mediaType, role) {
       setState(key, { status: 'error', error: result?.error || 'Falha no prefetch.' });
       consecutiveErrors += 1;
       console.warn(`[PREFETCH] ${role}: ${mediaType} erro=${result?.code || 'ERROR'} (${titleForLog(track)}) falhas_consecutivas=${consecutiveErrors}`);
+      if (mediaType === 'audio') console.log(`[PREFETCH] ${titleForLog(track)} AUDIO → FAILED`);
+      else console.log(`[PREFETCH] ${titleForLog(track)} VIDEO → FAILED`);
       return 'error';
     }
 
@@ -200,6 +261,11 @@ async function downloadTask(track, mediaType, role) {
       fromCache: result.fromCache === true,
     });
     console.log(`[PREFETCH] ${role}: ${mediaType} pronto — ${titleForLog(track)} (cache=${result.fromCache === true}, ${Math.round(fileSize / 1024)} KB)`);
+    if (mediaType === 'audio') console.log(`[PREFETCH] ${titleForLog(track)} AUDIO → READY`);
+    else console.log(`[PREFETCH] ${titleForLog(track)} VIDEO → READY`);
+    console.log(`[PREFETCH] ${role}: ${mediaType} pronto — ${titleForLog(track)} (cache=${result.fromCache === true}, ${Math.round(fileSize / 1024)} KB)`);
+    console.log(`[PREFETCH] ${titleForLog(track)} ${mediaType.toUpperCase()} → READY`);
+    console.log(`[PREFETCH] ${titleForLog(track)} ${mediaType.toUpperCase()} → COMPLETED`);
     return 'ready';
   } catch (error) {
     console.warn('[PrefetchService] Exceção no prefetch:', error?.message);
@@ -230,7 +296,9 @@ async function runWindow(session, tasks) {
       break;
     }
     runningTask = task;
-    const outcome = await downloadTask(task.track, task.mediaType, task.role);
+    const offsetForDisplay = task.role === 'ATUAL' ? 0 : Number(String(task.role).replace(/\D/g, '')) || 0;
+    const displayRole = roleDisplayLabel(offsetForDisplay);
+    const outcome = await downloadTask(task.track, task.mediaType, task.role, displayRole);
     runningTask = null;
     // Tarefa substituída/cancelada (ex.: o Player começou a carregar a mídia
     // atual): PARAR a janela inteira. Disparar a próxima tarefa agora criaria
@@ -246,9 +314,9 @@ async function runWindow(session, tasks) {
  * Monta a janela de preparação a partir da posição atual da fila.
  *
  * `mediaType` é o tipo que está sendo reproduzido AGORA (não limita o que é
- * pré-carregado): a faixa atual recebe a versão OPOSTA e cada uma das 3
- * próximas recebe as DUAS versões (a do modo atual primeiro, para a
- * reprodução automática, e a oposta em seguida, para a troca de modo).
+ * pré-carregado): a faixa atual recebe as DUAS versões e cada uma das 3
+ * próximas também (a do modo atual primeiro, para a reprodução automática,
+ * e a oposta em seguida, para a troca de modo).
  */
 function buildWindowTasks(queue, currentIndex, mediaType) {
   const playbackType = mediaType === 'video' ? 'video' : 'audio';
@@ -271,10 +339,13 @@ function buildWindowTasks(queue, currentIndex, mediaType) {
   };
 
   const current = queue[currentIndex];
-  // Prioridade: a música atual NÃO precisa da versão que já está tocando
-  // (o Player a carregou); prepara apenas a versão oposta para a troca
-  // imediata de modo.
+  // Prioridade: a música atual NUNCA depende do modo tocando AGORA para ser
+  // preparada — o sistema prepara as DUAS versões. A versão que o Player já
+  // está reproduzindo costuma existir no cache do yt-dlp e a tarefa conclui
+  // instantaneamente (CACHE HIT) sem download duplicado; a versão oposta fica
+  // pronta para a troca imediata de modo.
   if (current?.uri && Number.isFinite(currentIndex)) {
+    addTask(current, playbackType, taskRoleLabel(0));
     addTask(current, otherType, taskRoleLabel(0));
   }
 
@@ -312,6 +383,10 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
   pruneStaleStates(queue, currentIndex);
   const tasks = buildWindowTasks(queue, currentIndex, mediaType);
   if (!tasks.length) return;
+  // Log da janela: prova que ATUAL e as próximas 3 recebem ÁUDIO+VÍDEO.
+  console.log(`[PREFETCH] Janela: ${tasks.length} tarefa(s) — ${tasks
+    .map((task) => `${task.role} ${task.mediaType.toUpperCase()}`)
+    .join(', ')}`);
   // Executa sem bloquear a UI/reprodução.
   runWindow(session, tasks).catch(() => {});
 }

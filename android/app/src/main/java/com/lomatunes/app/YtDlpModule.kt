@@ -179,6 +179,21 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         promise.resolve(Arguments.createMap().apply { putBoolean("cancelled", cancelled) })
     }
 
+    /**
+     * Remove arquivos do cache de mídia (audio_cache/video_cache) sem cancelar
+     * o download/preparação em andamento. A tarefa entra na MESMA fila do
+     * executor único, então roda DEPOIS da operação atual — nunca a interrompe.
+     * payloadJson: { "files": ["/data/.../files/audio_cache/<id>.m4a", ...] }
+     */
+    @ReactMethod
+    fun cleanupCache(payloadJson: String, promise: Promise) {
+        runQueuedPython(promise) { py ->
+            val result = py.getModule("ytdlp.main")
+                .callAttr("request_json", "cache_cleanup", payloadJson).toString()
+            jsonToWritable(JSONTokener(result).nextValue())
+        }
+    }
+
     @ReactMethod
     fun addListener(eventName: String) = Unit
 
@@ -193,6 +208,30 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
                 .callAttr("request_json", action, payload.toString()).toString()
             logPythonResult(action, result)
             jsonToWritable(JSONTokener(result).nextValue())
+        }
+    }
+
+    /**
+     * Executa uma operação Python na fila do executor ÚNICO, sem cancelar a
+     * requisição em andamento. Usada por tarefas de manutenção (limpeza de
+     * cache) que nunca podem interromper um download/extração ativa.
+     */
+    private fun runQueuedPython(promise: Promise, work: (Python) -> Any?) {
+        val state = RequestState(promise)
+        executor.submit {
+            try {
+                synchronized(Python::class.java) {
+                    if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+                }
+                complete(state, work(Python.getInstance()))
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                complete(state, errorMap("CANCELLED", "Operação cancelada.", "NATIVE_MODULE", error::class.java.simpleName))
+            } catch (error: Exception) {
+                val message = safeErrorMessage(error.message ?: "Erro ao executar Python.")
+                Log.e("LomaTunesStream", "stage=CHAQUOPY success=false code=PYTHON_ERROR exception=${error::class.java.simpleName}")
+                complete(state, errorMap("PYTHON_ERROR", message, "CHAQUOPY", error::class.java.simpleName))
+            }
         }
     }
 

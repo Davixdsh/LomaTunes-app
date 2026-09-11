@@ -375,9 +375,11 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
         except OSError:
             pass
 
-    # Limpeza leve: remove sobras antigas (mais de 24h) para não encher o disco
-    # e também os .part/.ytdl do próprio vídeo (cancelados em tentativas
-    # anteriores) para o yt-dlp começar limpo.
+    # Limpeza leve: rede de segurança para sobras antigas (7 dias — a política
+    # de 3 dias sem uso / versão nunca usada é do CacheMaintenanceService, que
+    # roda em segundo plano e conhece a janela de reprodução). Também remove os
+    # .part/.ytdl do próprio vídeo (cancelados em tentativas anteriores) para o
+    # yt-dlp começar limpo.
     video_id = _video_id(url)
     _remove_stale_video_partials(download_dir, video_id)
     try:
@@ -386,7 +388,7 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
             if not name.endswith((".mp4", ".m4a", ".part", ".ytdl")):
                 continue
             path = os.path.join(download_dir, name)
-            if os.path.isfile(path) and name != os.path.basename(expected) and now - os.path.getmtime(path) > 24 * 3600:
+            if os.path.isfile(path) and name != os.path.basename(expected) and now - os.path.getmtime(path) > 7 * 24 * 3600:
                 try:
                     os.remove(path)
                 except OSError:
@@ -610,14 +612,15 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
         if os.path.isfile(cached) and os.path.getsize(cached) > 0:
             return _audio_file_result(cached, url, from_cache=True)
 
-    # Limpeza leve: remove sobras antigas (>24h) para não encher o disco.
+    # Limpeza leve: rede de segurança para sobras antigas (7 dias — a política
+    # de 3 dias sem uso é do CacheMaintenanceService, em segundo plano).
     try:
         now = __import__("time").time()
         for name in os.listdir(download_dir):
             if not name.endswith(_AUDIO_EXTS) and not name.endswith((".part", ".ytdl")):
                 continue
             path = os.path.join(download_dir, name)
-            if os.path.isfile(path) and not path.startswith(base) and now - os.path.getmtime(path) > 24 * 3600:
+            if os.path.isfile(path) and not path.startswith(base) and now - os.path.getmtime(path) > 7 * 24 * 3600:
                 try:
                     os.remove(path)
                 except OSError:

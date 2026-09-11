@@ -19,6 +19,11 @@ import { Audio } from 'expo-av';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
+  registerDownloadedFile as cacheRegisterFile,
+  markMediaUsed as cacheMarkMediaUsed,
+  releaseInUse as cacheReleaseInUse,
+} from './cacheMaintenanceService';
+import {
   createStreamDiagnostic,
   getHeaderPresence,
   getHttpStatus,
@@ -121,6 +126,27 @@ let lastStreamRequestType = 'initial';
 // Geração de reprodução: invalida playAudio em andamento quando outra faixa é
 // solicitada, evitando duas músicas tocando ao mesmo tempo (race condition).
 let playGeneration = 0;
+
+// Caminho do arquivo de áudio atualmente carregado na instância global. Protege
+// o arquivo da limpeza de cache enquanto o som estiver em reprodução/pausado.
+let activeAudioFilePath = null;
+
+// Deduplicação de requisições de arquivo (audio_cache / video_cache): se a
+// mesma mídia já está sendo baixada (ex.: prefetch em andamento), reutiliza
+// a mesma Promise em vez de disparar outra requisição nativa que cancelaria
+// a anterior (o executor nativo é único).
+const pendingFileRequests = new Map(); // key -> Promise
+
+function fileRequestKey(mediaUrl, type) {
+  if (!mediaUrl || typeof mediaUrl !== 'string') return `${type}:${String(mediaUrl)}`;
+  const match = String(mediaUrl).match(/[?&]v=([A-Za-z0-9_-]{6,})/);
+  if (match) return `${type}:${match[1]}`;
+  // Fallback hash curto determinístico para URLs sem videoId
+  let h = 0x811c9dc5;
+  const s = String(mediaUrl);
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return `${type}:url_${(h >>> 0).toString(36)}`;
+}
 
 // Flag para usar modo local
 const useLocalYtDlp = YtDlpBridge.isAvailable();
@@ -523,6 +549,10 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
  * Prepara um arquivo de vídeo MP4 local (yt-dlp + ffmpeg fazem o merge de
  * bestvideo+bestaudio dentro do próprio APK). O player toca o arquivo pronto,
  * codificado h264/aac e compatível com o ExoPlayer de qualquer TV Box.
+ *
+ * Deduplicação: se a mesma mídia já está sendo baixada (prefetch / Player
+ * concorrente), a mesma Promise é reutilizada — nunca duas tarefas paralelas
+ * para o mesmo arquivo e nunca cancelamento do download já em andamento.
  */
 export async function getVideoFile(mediaUrl, quality = '720p') {
   if (!useLocalYtDlp) {
@@ -531,41 +561,71 @@ export async function getVideoFile(mediaUrl, quality = '720p') {
       { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'video', method: 'GET' }
     );
   }
-  try {
-    const result = await YtDlpBridge.getVideoFile(mediaUrl, quality);
-    if (result?.success && result.filePath) {
-      return {
-        ...result,
-        source: 'local-ytdlp-file',
-        fromCache: result.fromCache === true,
-      };
-    }
-    if (result?.code === 'CANCELLED') {
-      return { success: false, code: 'CANCELLED', error: 'Operação cancelada.' };
-    }
-    return makeStreamFailure(result || {
-      code: 'YTDLP_EXTRACTION_ERROR',
-      error: 'Falha ao preparar o vídeo local.',
-    }, {
-      stage: 'YTDLP_EXTRACTION',
-      source: 'YTDLP',
-      mediaType: 'video',
-      url: mediaUrl,
-      method: 'GET',
-      cacheHit: false,
-      urlFresh: false,
-    });
-  } catch (error) {
-    return makeStreamFailure(error, {
-      stage: 'YTDLP_EXTRACTION',
-      source: 'YTDLP',
-      mediaType: 'video',
-      url: mediaUrl,
-      method: 'GET',
-      cacheHit: false,
-      urlFresh: false,
-    });
+  const dedupKey = fileRequestKey(mediaUrl, `video:${quality}`);
+  if (pendingFileRequests.has(dedupKey)) {
+    console.log(`[MEDIA] VIDEO já em download → reutilizando: ${mediaUrl.slice(0, 60)}`);
+    console.log(`[MEDIA] VIDEO → DOWNLOAD IN FLIGHT`);
+    console.log(`[MEDIA] VIDEO → WAITING EXISTING TASK`);
+    return pendingFileRequests.get(dedupKey);
   }
+  const task = (async () => {
+    try {
+      const result = await YtDlpBridge.getVideoFile(mediaUrl, quality);
+      if (result?.success && result.filePath) {
+        if (result.fromCache === true) {
+          console.log(`[CACHE] VIDEO → FOUND — ${mediaUrl.slice(0, 50)}`);
+          console.log(`[PLAYER] VIDEO → CACHE HIT — ${mediaUrl.slice(0, 50)}`);
+          console.log(`[PLAYER] VIDEO → USING PREFETCHED MEDIA`);
+        } else {
+          console.log(`[CACHE] VIDEO → DOWNLOADED — ${mediaUrl.slice(0, 50)}`);
+          console.log(`[PLAYER] VIDEO → CACHE MISS`);
+          console.log(`[PLAYER] VIDEO → DOWNLOAD START`);
+        }
+        // Registra no gerenciador de cache (limpeza por 3 dias sem uso / versão
+        // não utilizada). Nunca bloqueia a reprodução.
+        cacheRegisterFile({
+          url: mediaUrl,
+          type: 'video',
+          filePath: result.filePath,
+          fileSize: result.fileSize,
+        }).catch(() => {});
+        return {
+          ...result,
+          source: 'local-ytdlp-file',
+          fromCache: result.fromCache === true,
+        };
+      }
+      if (result?.code === 'CANCELLED') {
+        return { success: false, code: 'CANCELLED', error: 'Operação cancelada.' };
+      }
+      return makeStreamFailure(result || {
+        code: 'YTDLP_EXTRACTION_ERROR',
+        error: 'Falha ao preparar o vídeo local.',
+      }, {
+        stage: 'YTDLP_EXTRACTION',
+        source: 'YTDLP',
+        mediaType: 'video',
+        url: mediaUrl,
+        method: 'GET',
+        cacheHit: false,
+        urlFresh: false,
+      });
+    } catch (error) {
+      return makeStreamFailure(error, {
+        stage: 'YTDLP_EXTRACTION',
+        source: 'YTDLP',
+        mediaType: 'video',
+        url: mediaUrl,
+        method: 'GET',
+        cacheHit: false,
+        urlFresh: false,
+      });
+    } finally {
+      pendingFileRequests.delete(dedupKey);
+    }
+  })();
+  pendingFileRequests.set(dedupKey, task);
+  return task;
 }
 
 /**
@@ -573,6 +633,9 @@ export async function getVideoFile(mediaUrl, quality = '720p') {
  * headers corretos do cliente). O player toca o arquivo pronto, eliminando o
  * HTTP 403 que o ExoPlayer recebe ao buscar a URL assinada do googlevideo com
  * um User-Agent genérico.
+ *
+ * Deduplicação idêntica à de vídeo: mesma mídia nunca é baixada duas vezes
+ * em paralelo.
  */
 export async function getAudioFile(mediaUrl, quality = 'high') {
   if (!useLocalYtDlp) {
@@ -581,41 +644,71 @@ export async function getAudioFile(mediaUrl, quality = 'high') {
       { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'audio', method: 'GET' }
     );
   }
-  try {
-    const result = await YtDlpBridge.getAudioFile(mediaUrl, quality);
-    if (result?.success && result.filePath) {
-      return {
-        ...result,
-        source: 'local-ytdlp-file',
-        fromCache: result.fromCache === true,
-      };
-    }
-    if (result?.code === 'CANCELLED') {
-      return { success: false, code: 'CANCELLED', error: 'Operação cancelada.' };
-    }
-    return makeStreamFailure(result || {
-      code: 'YTDLP_EXTRACTION_ERROR',
-      error: 'Falha ao preparar o áudio local.',
-    }, {
-      stage: 'YTDLP_EXTRACTION',
-      source: 'YTDLP',
-      mediaType: 'audio',
-      url: mediaUrl,
-      method: 'GET',
-      cacheHit: false,
-      urlFresh: false,
-    });
-  } catch (error) {
-    return makeStreamFailure(error, {
-      stage: 'YTDLP_EXTRACTION',
-      source: 'YTDLP',
-      mediaType: 'audio',
-      url: mediaUrl,
-      method: 'GET',
-      cacheHit: false,
-      urlFresh: false,
-    });
+  const dedupKey = fileRequestKey(mediaUrl, `audio:${quality}`);
+  if (pendingFileRequests.has(dedupKey)) {
+    console.log(`[MEDIA] AUDIO já em download → reutilizando: ${mediaUrl.slice(0, 60)}`);
+    console.log(`[MEDIA] AUDIO → DOWNLOAD IN FLIGHT`);
+    console.log(`[MEDIA] AUDIO → WAITING EXISTING TASK`);
+    return pendingFileRequests.get(dedupKey);
   }
+  const task = (async () => {
+    try {
+      const result = await YtDlpBridge.getAudioFile(mediaUrl, quality);
+      if (result?.success && result.filePath) {
+        if (result.fromCache === true) {
+          console.log(`[CACHE] AUDIO → FOUND — ${mediaUrl.slice(0, 50)}`);
+          console.log(`[PLAYER] AUDIO → CACHE HIT — ${mediaUrl.slice(0, 50)}`);
+          console.log(`[PLAYER] AUDIO → USING PREFETCHED MEDIA`);
+        } else {
+          console.log(`[CACHE] AUDIO → DOWNLOADED — ${mediaUrl.slice(0, 50)}`);
+          console.log(`[PLAYER] AUDIO → CACHE MISS`);
+          console.log(`[PLAYER] AUDIO → DOWNLOAD START`);
+        }
+        // Registra no gerenciador de cache (limpeza por 3 dias sem uso / versão
+        // não utilizada). Nunca bloqueia a reprodução.
+        cacheRegisterFile({
+          url: mediaUrl,
+          type: 'audio',
+          filePath: result.filePath,
+          fileSize: result.fileSize,
+        }).catch(() => {});
+        return {
+          ...result,
+          source: 'local-ytdlp-file',
+          fromCache: result.fromCache === true,
+        };
+      }
+      if (result?.code === 'CANCELLED') {
+        return { success: false, code: 'CANCELLED', error: 'Operação cancelada.' };
+      }
+      return makeStreamFailure(result || {
+        code: 'YTDLP_EXTRACTION_ERROR',
+        error: 'Falha ao preparar o áudio local.',
+      }, {
+        stage: 'YTDLP_EXTRACTION',
+        source: 'YTDLP',
+        mediaType: 'audio',
+        url: mediaUrl,
+        method: 'GET',
+        cacheHit: false,
+        urlFresh: false,
+      });
+    } catch (error) {
+      return makeStreamFailure(error, {
+        stage: 'YTDLP_EXTRACTION',
+        source: 'YTDLP',
+        mediaType: 'audio',
+        url: mediaUrl,
+        method: 'GET',
+        cacheHit: false,
+        urlFresh: false,
+      });
+    } finally {
+      pendingFileRequests.delete(dedupKey);
+    }
+  })();
+  pendingFileRequests.set(dedupKey, task);
+  return task;
 }
 
 /**
@@ -657,11 +750,33 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     // Configurar modo de áudio
     await setupAudioMode();
 
-    // Obter o arquivo de áudio local (yt-dlp baixa com os headers corretos).
+    // No modo ÁUDIO, usar a versão oficial (Topic/Official Audio) quando
+    // disponível — nunca simplesmente extrair o áudio do videoclipe.
+    let effectiveUri = track?.uri || null;
+    let resolvedAudio = null;
+    try {
+      const { resolveAudioSource } = await import('./audioSourceService');
+      resolvedAudio = await resolveAudioSource(track);
+      if (resolvedAudio?.uri) {
+        effectiveUri = resolvedAudio.uri;
+        if (!resolvedAudio.fallback) {
+          console.log(`[PLAYER] AUDIO → USING PREFETCHED MEDIA (${resolvedAudio.sourceType} ${resolvedAudio.confidence}%)`);
+        } else {
+          console.log(`[PLAYER] AUDIO → CACHE MISS (${resolvedAudio.fallbackReason})`);
+          console.log(`[PLAYER] AUDIO → DOWNLOAD START (fallback para áudio do vídeo original)`);
+        }
+      }
+    } catch (error) {
+      console.warn('[PLAYER] AUDIO resolve falhou, usando fallback:', error?.message);
+    }
+    // Obter o arquivo de áudio local (yt-dlp baixa com os headers corretos). Já
+    // deduplicado em getAudioFile: se o prefetch dessa mídia está em download,
+    // a mesma Promise é reutilizada (CACHE HIT / WAITING EXISTING TASK).
+    // No modo ÁUDIO a URI pode ser a versão oficial resolvida (Topic etc.).
     // O ExoPlayer do expo-av força um User-Agent genérico ao buscar a URL
     // assinada do googlevideo, que o CDN rejeita com 403 em várias redes;
     // reproduzir o arquivo local elimina essa dependência de rede.
-    const fileResult = await getAudioFile(track.uri);
+    const fileResult = await getAudioFile(effectiveUri);
 
     // Uma nova faixa foi solicitada enquanto esta baixava o áudio.
     if (generation !== playGeneration) {
@@ -772,6 +887,12 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       error: null,
     };
     statusCallbacks.forEach(cb => cb(playbackStatus));
+
+    // Arquivo em uso agora: marca como utilizado e protege da limpeza de cache.
+    if (fileResult.filePath) {
+      activeAudioFilePath = fileResult.filePath;
+      cacheMarkMediaUsed({ filePath: fileResult.filePath }).catch(() => {});
+    }
 
     // Reproduzindo áudio
     return { success: true, sound, source: fileResult.source };
@@ -989,6 +1110,11 @@ export async function resumeAudio(diagnosticOptions = {}) {
  */
 async function unloadCurrentSound() {
   try {
+    // O arquivo deixa de estar em reprodução: libera a proteção da limpeza.
+    if (activeAudioFilePath) {
+      cacheReleaseInUse({ filePath: activeAudioFilePath }).catch(() => {});
+      activeAudioFilePath = null;
+    }
     if (currentSound) {
       await currentSound.stopAsync();
       await currentSound.unloadAsync();
@@ -1115,6 +1241,11 @@ export function onPlaybackStatusChange(callback) {
 /**
  * Obtém o status atual da reprodução
  */
+/** Retorna o caminho do arquivo de áudio atualmente carregado (ou null). */
+export function getActiveMediaFilePath() {
+  return activeAudioFilePath || null;
+}
+
 export function getPlaybackStatus() {
   return { ...playbackStatus };
 }
@@ -1172,6 +1303,7 @@ export default {
   setPlaybackRate,
   onPlaybackStatusChange,
   getPlaybackStatus,
+  getActiveMediaFilePath,
   getCurrentSound,
   getCurrentTrack,
   getCurrentMediaType,
