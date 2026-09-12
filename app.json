@@ -3,10 +3,10 @@
     "name": "LomaTunes",
     "slug": "lomatunes",
     "icon": "./assets/icon.png",
-    "version": "1.0.42",
+    "version": "1.0.45",
     "android": {
       "package": "com.lomatunes.app",
-      "versionCode": 44
+      "versionCode": 47
     },
     "extra": {
       "eas": {

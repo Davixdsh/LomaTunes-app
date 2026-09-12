@@ -26,10 +26,23 @@ def search_youtube(query: str, max_results: int = 15) -> List[Dict]:
         if not entry:
             continue
         video_id = entry.get("id", "")
+        # Com extract_flat: True, o campo 'uploader' pode não estar presente em
+        # todos os resultados. Tentar múltiplas fontes para garantir que o canal
+        # seja sempre retornado — o audioSourceService.js depende disso para
+        # validar o canal Topic.
+        uploader = (
+            entry.get("uploader")
+            or entry.get("channel")
+            or entry.get("uploader_id")
+            or entry.get("channel_id")
+            or ""
+        ).strip()
         tracks.append({
             "id": video_id,
             "title": entry.get("title", "Sem título"),
-            "artist": entry.get("uploader", "Desconhecido"),
+            "artist": uploader or "Desconhecido",
+            "uploader": uploader or "Desconhecido",
+            "channel": uploader or "",
             "duration": format_duration(entry.get("duration")),
             "url": entry.get("webpage_url") or f"https://www.youtube.com/watch?v={video_id}",
             "thumbnail": entry.get("thumbnail", ""),
@@ -45,10 +58,18 @@ def extract_info(url: str) -> Dict:
         info = ydl.extract_info(url, download=False)
     if not info:
         raise ValueError("VIDEO_UNAVAILABLE: Não foi possível obter informações do vídeo.")
+    uploader = (
+        info.get("uploader")
+        or info.get("channel")
+        or info.get("uploader_id")
+        or ""
+    ).strip()
     return {
         "id": info.get("id", ""),
         "title": info.get("title", ""),
-        "artist": info.get("uploader", ""),
+        "artist": uploader,
+        "uploader": uploader,
+        "channel": uploader,
         "description": info.get("description", ""),
         "duration": format_duration(info.get("duration")),
         "url": url,
