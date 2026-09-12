@@ -155,59 +155,71 @@ function resolveQuery(track) {
  *   "JYP Entertainment"   (gravadora, não artista)
  *   "Music Bank"          (programa de TV)
  */
-function isStrictTopicChannel(channel, expectedArtist) {
-  const c = String(channel || '').trim();
-  const cLower = c.toLowerCase();
 
-  // Padrão exato: "Artista - Topic"
-  // Aceita variações com número: "Artista - Topic (1)"
-  const topicMatch = cLower.match(/^(.+?)\s*-\s*topic(?:\s*\(\d+\))?$/);
-  if (!topicMatch) return false;
-
-  // Extrair a base do artista (antes de " - Topic")
-  const topicArtist = topicMatch[1].trim();
-
-  // A base não pode ser vazia
-  if (!topicArtist) return false;
-
-  // Verificar se o artista do canal corresponde ao artista esperado
-  if (expectedArtist) {
-    const expectedNorm = normalizeName(expectedArtist);
-    const channelArtistNorm = normalizeName(topicArtist);
-    if (!channelArtistNorm || !expectedNorm) return false;
-    // Correspondência exata ou inclusão mútua (para abreviações/apelidos)
-    if (channelArtistNorm === expectedNorm) return true;
-    if (channelArtistNorm.includes(expectedNorm) || expectedNorm.includes(channelArtistNorm)) return true;
-    // Similaridade alta (>70%) — aceita diferenças menores
-    if (textSimilarity(topicArtist, expectedArtist) > 0.70) return true;
+function isStrictTopicChannel(candidate, expectedArtist) {
+  if (!candidate || !expectedArtist) {
     return false;
   }
 
-  // Sem artista esperado: aceita qualquer canal Topic válido
-  return true;
+  // O nome do canal deve vir de channel/uploader.
+  // Nunca usamos channel_id/uploader_id como nome.
+  const channelName =
+    candidate.channel ||
+    candidate.uploader ||
+    candidate.channelTitle ||
+    '';
+
+  if (!channelName) {
+    return false;
+  }
+
+  const normalizedChannel = normalizeText(channelName);
+  const topicMatch = normalizedChannel.match(
+    /^(.+?)\s*-\s*topic(?:\s*\(\d+\))?$/
+  );
+
+  if (!topicMatch) {
+    return false;
+  }
+
+  const topicArtist = topicMatch[1].trim();
+  const normalizedExpected = normalizeText(expectedArtist);
+
+  if (!topicArtist || !normalizedExpected) {
+    return false;
+  }
+
+  // Correspondência exata primeiro.
+  if (topicArtist === normalizedExpected) {
+    return true;
+  }
+
+  // Remove pequenas variações de "The", espaços etc.
+  const topicBase = normalizeArtistForComparison(topicArtist);
+  const expectedBase = normalizeArtistForComparison(expectedArtist);
+
+  if (!topicBase || !expectedBase) {
+    return false;
+  }
+
+  if (topicBase === expectedBase) {
+    return true;
+  }
+
+  // Uma string pode conter a outra em nomes com pequenas diferenças.
+  if (
+    topicBase.includes(expectedBase) ||
+    expectedBase.includes(topicBase)
+  ) {
+    return true;
+  }
+
+  // Similaridade existente do seu serviço.
+  const similarity = textSimilarity(topicBase, expectedBase);
+
+  return similarity >= 0.70;
 }
 
-/**
- * Rejeita resultados que NÃO devem ser usados como fonte de áudio.
- * Retorna true se o resultado é claramente inadequado.
- */
-function isUnsuitableForAudio(candidate) {
-  const title = String(candidate.title || '').toLowerCase();
-  const channel = String(
-    candidate.artist || candidate.uploader || candidate.channelTitle || ''
-  ).toLowerCase();
-
-  // Rejeitar apresentações/shows
-  if (/\b(live|performance|concert|show|stage|fan\s*cam|fancam| fancam|a\s*capella)\b/i.test(title)) return true;
-  // Rejeitar covers
-  if (/\bcover\b/i.test(title)) return true;
-  // Rejeitar reações/compilações
-  if (/\b(reaction|compilation|best\s*of|mix)\b/i.test(title)) return true;
-  // Rejeitar canais de programas de TV / fãs (não artista, não Topic)
-  if (/\b(music\s*bank|mnet|kpop|m Countdown|inkigayo|show\s*champion|the\s*show)\b/i.test(channel)) return true;
-
-  return false;
-}
 
 // ---------------------------------------------------------------------------
 // Scoring (só para ordenar candidatos Topic válidos)
