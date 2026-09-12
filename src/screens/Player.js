@@ -148,6 +148,9 @@ export default function PlayerScreen({ route, navigation }) {
   // ÁUDIO ↔ VÍDEO. Capturada antes da troca e aplicada assim que a nova mídia
   // estiver pronta. Null = sem seek pendente (carregamento normal).
   const modeSwitchSeekRef = useRef(null);
+  // Proteção contra trocas concorrentes: quando uma troca está em andamento,
+  // novas solicitações são ignoradas até a troca atual terminar.
+  const modeSwitchingRef = useRef(false);
   // Identificação de artista em segundo plano (uma por faixa selecionada).
   const identifyCancelRef = useRef(null);
   const identifyKeyRef = useRef(null);
@@ -657,9 +660,15 @@ export default function PlayerScreen({ route, navigation }) {
         // Vídeo requer a tela; encerra o áudio global antes. O yt-dlp local
         // baixa video+audio e gera UM arquivo MP4 (merge via ffmpeg embarcado)
         // compatível com o ExoPlayer; o player toca o arquivo local.
+        console.log(`[MODE SWITCH] Preparing video...`);
+        console.log(`[MODE SWITCH] URL: ${track.uri}`);
         await stopAudio();
+        console.log(`[MODE SWITCH] Audio stopped`);
         const videoResult = await getVideoFile(track.uri, '720p');
+        console.log(`[MODE SWITCH] Video result: success=${videoResult?.success}, fromCache=${videoResult?.fromCache}`);
         if (!videoResult.success) {
+          console.log(`[MODE SWITCH] Video preparation failed: ${videoResult.code || 'UNKNOWN'}`);
+          console.log(`[MODE SWITCH] Error: ${videoResult.error}`);
           const videoError = new Error(videoResult.error || 'Falha ao preparar o vídeo.');
           videoError.code = videoResult.code;
           videoError.diagnostic = videoResult.diagnostic;
@@ -667,6 +676,7 @@ export default function PlayerScreen({ route, navigation }) {
         }
         if (generation !== loadGenerationRef.current) return;
         videoFilePathRef.current = videoResult.filePath || null;
+        console.log(`[MODE SWITCH] Video file: ${videoResult.filePath}`);
         setVideoSource({ uri: `file://${videoResult.filePath}` });
         // Arquivo em uso: registra como utilizado e protege da limpeza de cache.
         if (videoResult.filePath) {
@@ -674,12 +684,17 @@ export default function PlayerScreen({ route, navigation }) {
         }
       } else {
         // Áudio usa a instância global e continua ao sair do Player.
+        console.log(`[MODE SWITCH] Preparing audio...`);
+        console.log(`[MODE SWITCH] URL: ${track.uri}`);
         const result = await playAudio(track, null, isRetry ? 'initial-retry' : 'initial', {
           retryAttempt,
           attempts: opts.attempts,
           cacheInvalidated: opts.cacheInvalidated,
         });
+        console.log(`[MODE SWITCH] Audio result: success=${result?.success}, source=${result?.source}`);
         if (!result.success) {
+          console.log(`[MODE SWITCH] Audio preparation failed: ${result.code || 'UNKNOWN'}`);
+          console.log(`[MODE SWITCH] Error: ${result.error}`);
           const playbackError = new Error(result.error || 'Falha ao reproduzir áudio.');
           playbackError.code = result.code;
           playbackError.diagnostic = result.diagnostic;
@@ -708,7 +723,8 @@ export default function PlayerScreen({ route, navigation }) {
       }
 
       setCurrentTrack(track);
-      setMediaType(requestedMediaType);
+      // NOTA: setMediaType é chamado por handleMediaTypeChange após o
+      // sucesso do loadAndPlay. Aqui só atualizamos o ref para uso interno.
       mediaTypeRef.current = requestedMediaType;
       // Para vídeo, o seek é aplicado no onPlaybackStatusUpdate quando
       // o vídeo carregar (async). Para áudio, já foi aplicado acima.
@@ -762,6 +778,22 @@ export default function PlayerScreen({ route, navigation }) {
         return;
       }
 
+      // FALLBACK: Se a troca para VÍDEO falhou, tentar voltar para ÁUDIO.
+      // Isso evita deixar o Player sem mídia quando o vídeo não é encontrado.
+      if (requestedMediaType === 'video' && !isRetry) {
+        console.log(`[MODE SWITCH] Video failed — attempting audio fallback`);
+        console.log(`[MODE SWITCH] Step: ${diagnostic?.code || 'UNKNOWN'}`);
+        console.log(`[MODE SWITCH] Error: ${diagnostic?.message || err?.message}`);
+        try {
+          modeSwitchSeekRef.current = null;
+          await loadAndPlay(track, 'audio', { retry: false });
+          console.log(`[MODE SWITCH] Audio fallback SUCCESS`);
+          return;
+        } catch (audioErr) {
+          console.error(`[MODE SWITCH] Audio fallback also failed: ${audioErr?.message}`);
+        }
+      }
+
       const finalDiagnostic = withRetryContext(diagnostic, {
         attempts,
         retryAttempt,
@@ -769,6 +801,8 @@ export default function PlayerScreen({ route, navigation }) {
         cacheInvalidated: opts.cacheInvalidated,
       });
       console.error(`[PLAYER] erro modo=${requestedMediaType} id=${track?.id || track?.videoId || ''} code=${finalDiagnostic.code}`);
+      console.error(`[MODE SWITCH] FAILED: ${requestedMediaType.toUpperCase()}`);
+      console.error(`[MODE SWITCH] Error: ${finalDiagnostic.message}`);
       showPlaybackDiagnostic(finalDiagnostic);
       // Se o carregamento falhou, limpar o seek pendente da troca de modo
       // para não ser aplicado em um carregamento futuro não relacionado.
@@ -934,17 +968,21 @@ export default function PlayerScreen({ route, navigation }) {
       if (pendingSeek && mediaTypeRef.current === 'video') {
         modeSwitchSeekRef.current = null;
         const seekMs = pendingSeek.positionMs;
-        console.log(`[MODE SWITCH] Video ready`);
+        console.log(`[MODE SWITCH] Video loaded`);
         console.log(`[MODE SWITCH] Seeking video to ${(seekMs / 1000).toFixed(1)}s`);
+        console.log(`[MODE SWITCH] Video source: ${videoSource?.uri || 'unknown'}`);
         if (videoRef.current) {
           videoRef.current.setPositionAsync(seekMs).then(() => {
+            console.log(`[MODE SWITCH] Seek completed`);
             if (!pendingSeek.shouldPlay && videoRef.current) {
               videoRef.current.pauseAsync().catch(() => {});
               console.log(`[MODE SWITCH] Video paused at ${(seekMs / 1000).toFixed(1)}s (was paused before switch)`);
             } else {
-              console.log(`[MODE SWITCH] Playback resumed`);
+              console.log(`[MODE SWITCH] Playback started`);
             }
-          }).catch(() => {});
+          }).catch((err) => {
+            console.error(`[MODE SWITCH] Seek failed: ${err?.message}`);
+          });
         }
       }
       setPosition(status.positionMillis || 0);
@@ -1109,6 +1147,16 @@ export default function PlayerScreen({ route, navigation }) {
   const handleMediaTypeChange = async (nextType) => {
     if (nextType === mediaType || !currentTrackRef.current) return;
 
+    // Proteção contra trocas concorrentes: se já existe uma troca em
+    // andamento, ignorar a nova solicitação.
+    if (modeSwitchingRef.current) {
+      console.log(`[MODE SWITCH] already switching — ignoring duplicate request`);
+      return;
+    }
+
+    // Marcar que uma troca está em andamento.
+    modeSwitchingRef.current = true;
+
     // Capturar a posição REAL imediatamente antes da troca de modo.
     // Usar positionRef (atualizado a cada status update) em vez do state
     // position que pode estar defasado por alguns milissegundos.
@@ -1116,28 +1164,49 @@ export default function PlayerScreen({ route, navigation }) {
     const SEEK_OFFSET_MS = 2000; // 2 segundos de margem para trás
     const targetPositionMs = Math.max(0, currentPositionMs - SEEK_OFFSET_MS);
     const wasPlaying = isPlayingRef.current;
+    const previousType = mediaTypeRef.current;
 
-    console.log(`[MODE SWITCH] ${mediaType.toUpperCase()} → ${nextType.toUpperCase()}`);
+    console.log(`[MODE SWITCH] ${previousType.toUpperCase()} → ${nextType.toUpperCase()}`);
     console.log(`[MODE SWITCH] Current position: ${(currentPositionMs / 1000).toFixed(1)}s`);
     console.log(`[MODE SWITCH] Seek offset: -${(SEEK_OFFSET_MS / 1000).toFixed(1)}s`);
     console.log(`[MODE SWITCH] Target position: ${(targetPositionMs / 1000).toFixed(1)}s`);
     console.log(`[MODE SWITCH] Was playing: ${wasPlaying}`);
 
-    // Armazenar a posição de destino para ser aplicada após o carregamento.
-    modeSwitchSeekRef.current = {
-      positionMs: targetPositionMs,
-      shouldPlay: wasPlaying,
-    };
+    try {
+      // Armazenar a posição de destino para ser aplicada após o carregamento.
+      modeSwitchSeekRef.current = {
+        positionMs: targetPositionMs,
+        shouldPlay: wasPlaying,
+      };
 
-    // Lembra a última escolha do usuário para as próximas músicas (inclusive
-    // as automáticas da fila) carregarem direto no mesmo modo.
-    saveMediaTypePreference(nextType);
-    showControls();
-    seekPreviewRef.current = null;
-    setSeekPreviewMs(null);
-    setMediaType(nextType);
-    await loadAndPlay(currentTrackRef.current, nextType);
-    scheduleQueuePrefetch();
+      // Lembra a última escolha do usuário para as próximas músicas (inclusive
+      // as automáticas da fila) carregarem direto no mesmo modo.
+      saveMediaTypePreference(nextType);
+      showControls();
+      seekPreviewRef.current = null;
+      setSeekPreviewMs(null);
+
+      // Carregar a nova mídia. NÃO atualizar o state mediaType antes do
+      // carregamento completar — se falhar, o Player continua no modo atual.
+      await loadAndPlay(currentTrackRef.current, nextType);
+
+      // Se loadAndPlay não lançou exceção, a troca foi bem-sucedida.
+      // Atualizar o state mediaType agora.
+      setMediaType(nextType);
+      mediaTypeRef.current = nextType;
+      console.log(`[MODE SWITCH] ${previousType.toUpperCase()} → ${nextType.toUpperCase()} SUCCESS`);
+      scheduleQueuePrefetch();
+    } catch (error) {
+      console.error(`[MODE SWITCH] ERROR: ${previousType.toUpperCase()} → ${nextType.toUpperCase()}`);
+      console.error(`[MODE SWITCH] Step: loadAndPlay`);
+      console.error(`[MODE SWITCH] Error: ${error?.message || error}`);
+      // Manter o modo atual funcionando. Limpar o seek pendente.
+      modeSwitchSeekRef.current = null;
+      console.log(`[MODE SWITCH] Keeping current media (${previousType.toUpperCase()})`);
+    } finally {
+      // Liberar a proteção contra trocas concorrentes.
+      modeSwitchingRef.current = false;
+    }
   };
 
   const playQueueTrack = async (track, index) => {
