@@ -5,6 +5,86 @@ from typing import Dict, List, Optional
 import yt_dlp
 
 
+def _enrich_search_result(ydl, item: Dict) -> Dict:
+    """
+    Completa os metadados de um resultado de busca.
+
+    A busca usa extract_flat=True para ser rápida, mas os resultados flat
+    podem não conter channel/uploader corretamente. Por isso fazemos
+    extract_info() apenas no vídeo candidato.
+    """
+    video_id = item.get("id") or ""
+
+    result = {
+        "id": video_id,
+        "title": item.get("title") or "",
+        "artist": "",
+        "uploader": item.get("uploader") or "",
+        "channel": item.get("channel") or "",
+        "channel_id": item.get("channel_id") or "",
+        "uploader_id": item.get("uploader_id") or "",
+        "channel_url": item.get("channel_url") or "",
+        "uploader_url": item.get("uploader_url") or "",
+        "duration": item.get("duration") or 0,
+        "url": item.get("webpage_url") or item.get("url") or f"https://www.youtube.com/watch?v={video_id}",
+        "thumbnail": item.get("thumbnail") or "",
+        "view_count": item.get("view_count") or 0,
+        "upload_date": item.get("upload_date") or "",
+    }
+
+    # Primeiro tenta usar os dados que já vieram no resultado flat.
+    channel = (
+        item.get("channel")
+        or item.get("uploader")
+        or ""
+    )
+
+    # Se o nome do canal não veio, busca os metadados completos.
+    if video_id and not channel:
+        try:
+            video_url = f"https://www.youtube.com/watch?v={video_id}"
+            full = ydl.extract_info(video_url, download=False)
+
+            if full:
+                result["title"] = full.get("title") or result["title"]
+                result["duration"] = full.get("duration") or result["duration"]
+                result["thumbnail"] = full.get("thumbnail") or result["thumbnail"]
+                result["view_count"] = full.get("view_count") or result["view_count"]
+                result["upload_date"] = full.get("upload_date") or result["upload_date"]
+
+                result["channel"] = full.get("channel") or ""
+                result["channel_id"] = full.get("channel_id") or ""
+                result["uploader"] = full.get("uploader") or ""
+                result["uploader_id"] = full.get("uploader_id") or ""
+                result["channel_url"] = full.get("channel_url") or ""
+                result["uploader_url"] = full.get("uploader_url") or ""
+
+                channel = (
+                    full.get("channel")
+                    or full.get("uploader")
+                    or ""
+                )
+
+        except Exception as exc:
+            print(
+                f"[LomaTunesSearch] Não foi possível enriquecer "
+                f"{video_id}: {type(exc).__name__}: {exc}"
+            )
+
+    # IMPORTANTE: artist representa o nome do canal/artista identificado,
+    # nunca channel_id/uploader_id.
+    result["artist"] = channel
+
+    # Nunca transformar IDs em nomes.
+    if result["artist"] in (
+        result["channel_id"],
+        result["uploader_id"],
+    ):
+        result["artist"] = channel or ""
+
+    return result
+
+
 def search_youtube(query: str, max_results: int = 15) -> List[Dict]:
     if not query or not query.strip():
         raise ValueError("INVALID_QUERY: Informe o nome da música.")
@@ -18,37 +98,26 @@ def search_youtube(query: str, max_results: int = 15) -> List[Dict]:
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         result = ydl.extract_info(f"ytsearch{max_results}:{query.strip()}", download=False)
-    if not result or "entries" not in result:
-        return []
+        if not result or "entries" not in result:
+            return []
 
-    tracks = []
-    for entry in result["entries"]:
-        if not entry:
-            continue
-        video_id = entry.get("id", "")
-        # Com extract_flat: True, o campo 'uploader' pode não estar presente em
-        # todos os resultados. Tentar múltiplas fontes para garantir que o canal
-        # seja sempre retornado — o audioSourceService.js depende disso para
-        # validar o canal Topic.
-        uploader = (
-            entry.get("uploader")
-            or entry.get("channel")
-            or entry.get("uploader_id")
-            or entry.get("channel_id")
-            or ""
-        ).strip()
-        tracks.append({
-            "id": video_id,
-            "title": entry.get("title", "Sem título"),
-            "artist": uploader or "Desconhecido",
-            "uploader": uploader or "Desconhecido",
-            "channel": uploader or "",
-            "duration": format_duration(entry.get("duration")),
-            "url": entry.get("webpage_url") or f"https://www.youtube.com/watch?v={video_id}",
-            "thumbnail": entry.get("thumbnail", ""),
-            "view_count": entry.get("view_count", 0),
-            "upload_date": entry.get("upload_date", ""),
-        })
+        tracks = []
+        for entry in result["entries"]:
+            if not entry:
+                continue
+            
+            # Enriquece os dados do vídeo usando a função auxiliar
+            track = _enrich_search_result(ydl, entry)
+            
+            # Formata a duração e garante valores padrão amigáveis
+            track["duration"] = format_duration(track.get("duration"))
+            if not track.get("artist"):
+                track["artist"] = "Desconhecido"
+            if not track.get("uploader"):
+                track["uploader"] = track["artist"]
+
+            tracks.append(track)
+            
     return tracks
 
 
