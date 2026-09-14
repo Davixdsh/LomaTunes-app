@@ -38,8 +38,8 @@ const STORAGE_KEY = '@loma_lyrics_cache_v1';
 const REQUEST_TIMEOUT_MS = 10000;
 const CACHE_MAX_ENTRIES = 400;
 const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const MISS_TTL_MS = 24 * 60 * 60 * 1000;
-const USER_AGENT = 'LomaTunes/1.0 (https://github.com/lomatunes)';
+const MISS_TTL_MS = 60 * 60 * 1000;
+const USER_AGENT = 'LomaTunes/1.0.1 (https://github.com/lomatunes)';
 
 let memoryCache = null;
 let loadPromise = null;
@@ -253,6 +253,7 @@ function isUsableRecord(record) {
  * Para textos CJK (coreano/japonês/chinês): usa caracteres individuais.
  */
 function textSimilarity(aRaw, bRaw) {
+  const stripPunct = (s) => (s || '').replace(/[.,/#!$%^&*;:{}=\-_`~()'"?]/g, '');
   const a = normalizeName(aRaw);
   const b = normalizeName(bRaw);
   if (!a || !b) return 0;
@@ -411,8 +412,8 @@ function stripYouTubeArtifacts(title) {
   if (!title) return '';
   let cleaned = title;
 
-  // Removo termos entre parênteses/colchetes referentes a vídeo/áudio
-  cleaned = cleaned.replace(/[\(\[]\s*(official\s*(video|mv|audio|music\s*video|lyric\s*video)|video\s*oficial|clipe\s*oficial|audio\s*oficial|lyric\s*video|lyrics|letra|legendado|traduc[aã]o|full\s*album|full\s*audio|visualizer|remastered|4k|hd|uhd)\s*[\)\]]/gi, '');
+    // Adicionado |audio|video|official isolados na primeira regex
+  cleaned = cleaned.replace(/[\(\[]\s*(official\s*(video|mv|audio|music\s*video|lyric\s*video)|video\s*oficial|clipe\s*oficial|audio\s*oficial|lyric\s*video|lyrics|letra|legendado|traduc[aã]o|full\s*album|full\s*audio|visualizer|remastered|4k|hd|uhd|audio|video|official)\s*[\)\]]/gi, '');
   
   // Removo marcadores soltos
   cleaned = cleaned.replace(/\b(official\s*(video|mv|audio)|music\s*video|video\s*oficial|clipe\s*oficial|lyric\s*video|lyrics|letra|legendado|visualizer|4k|hd|uhd)\b/gi, '');
@@ -515,10 +516,12 @@ async function queryLrclib({ artist, title, durationSeconds }) {
     // O cálculo de penalidade de duração é feito de forma segura e local.
     const searchResult = await fetchJson('/api/search', attemptParams);
 
-    if (searchResult.httpError && searchResult.httpError !== 'network') {
+        if (searchResult.httpError && searchResult.httpError !== 'network') {
       lastHttpError = searchResult.httpError;
+      if (lastHttpError === 429 || lastHttpError >= 500) break;
       continue;
     }
+
 
     if (searchResult.data) {
       const results = Array.isArray(searchResult.data) ? searchResult.data : [];
@@ -559,7 +562,7 @@ export async function fetchLyricsForTrack(track) {
   if (!queryTitle) return { ok: false, status: 'unavailable' };
 
   const cacheKey = lyricsCacheKeyForTrack(track);
-  if (cacheKey) {
+  if (cacheKey && !options.force) {
     await loadCache();
     const cached = readCache(cacheKey);
     if (cached) {
