@@ -15,6 +15,7 @@
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { resolveAudioSource } from './AudioSourceService'; // <- ADICIONE ESTA LINHA
 
 // O bridge atual mantém a API de download por compatibilidade e informa quando
 // o recurso não está disponível. O objetivo desta integração é streaming local.
@@ -41,7 +42,7 @@ export function isLocalDownloadAvailable() {
  * @returns {Promise<object>} ID do download
  */
 export async function downloadAudio(url, options = {}) {
-  const { formatId = '', filename = '' } = options;
+  const { formatId = '', filename = '', trackMeta = null } = options;
 
   if (!isNativeAvailable) {
     return {
@@ -56,8 +57,11 @@ export async function downloadAudio(url, options = {}) {
   }
 
   try {
-    // Iniciando download de áudio
-    const result = await YtDlpBridge.downloadAudio(url, formatId);
+    // Intercepta e pega a URL da versão de estúdio antes de baixar
+    const cleanAudioUrl = await resolveAudioSource(url, trackMeta);
+
+    // Iniciando download de áudio com a URL limpa
+    const result = await YtDlpBridge.downloadAudio(cleanAudioUrl, formatId);
     
     if (result && result.downloadId) {
       console.log('✅ Download iniciado:', result.downloadId);
@@ -65,7 +69,7 @@ export async function downloadAudio(url, options = {}) {
       // Salvar informações do download
       await saveDownloadInfo({
         downloadId: result.downloadId,
-        url,
+        url: cleanAudioUrl, // Salva a URL real que está sendo baixada
         type: 'audio',
         formatId,
         filename: filename || result.downloadId,
@@ -88,6 +92,7 @@ export async function downloadAudio(url, options = {}) {
     return { success: false, error: error.message };
   }
 }
+
 
 /**
  * Inicia download de vídeo
