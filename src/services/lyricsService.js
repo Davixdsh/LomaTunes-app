@@ -3,8 +3,7 @@
  *
  * Integração com a API pública do LRCLIB (https://lrclib.net) para buscar
  * letras sincronizadas (LRC) ou letras simples de uma música.
- *
- * Fluxo:
+  * Fluxo:
  *  1. Usa o título/artista identificados pelo sistema atual (MusicBrainz /
  *     parse local) para montar a consulta — nunca o canal do YouTube.
  *  2. Consulta /api/get (match exato normalizado). Se não encontrar, consulta
@@ -37,8 +36,9 @@ const LRCLIB_BASE = 'https://lrclib.net';
 const STORAGE_KEY = '@loma_lyrics_cache_v1';
 const REQUEST_TIMEOUT_MS = 10000;
 const CACHE_MAX_ENTRIES = 400;
-const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const MISS_TTL_MS = 60 * 60 * 1000;
+const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000; 
+// 1. Reduzido para 15 minutos o cache negativo (antes era muito longo)
+const MISS_TTL_MS = 15 * 60 * 1000; 
 const USER_AGENT = 'LomaTunes/1.0.1 (https://github.com/lomatunes)';
 
 let memoryCache = null;
@@ -105,7 +105,7 @@ function writeCache(key, value, found) {
 }
 
 // ---------------------------------------------------------------------------
-// Identidade usada na consulta (título/artista identificados)
+// Identidade usada na consulta
 // ---------------------------------------------------------------------------
 
 function resolveQuery(track) {
@@ -137,12 +137,11 @@ function resolveQuery(track) {
 export function lyricsCacheKeyForTrack(track) {
   const { artist, title } = resolveQuery(track);
   if (!title) return null;
-  // Se não houver artista, usa 'unknown' para manter a chave de cache válida
   return `lrc:${normalizeName(artist || 'unknown')}::${normalizeName(title)}`;
 }
 
 // ---------------------------------------------------------------------------
-// HTTP (com timeout e nunca lança para o chamador)
+// HTTP
 // ---------------------------------------------------------------------------
 
 async function fetchJson(path, params) {
@@ -244,29 +243,22 @@ function isUsableRecord(record) {
 }
 
 // ---------------------------------------------------------------------------
-// Text similarity — improved for CJK characters
+// Text similarity
 // ---------------------------------------------------------------------------
 
-/**
- * Similaridade entre dois textos, com suporte a caracteres CJK.
- * Para textos Latin: usa tokens (palavras).
- * Para textos CJK (coreano/japonês/chinês): usa caracteres individuais.
- */
 function textSimilarity(aRaw, bRaw) {
+  // 3. Remove pontuação antes para match perfeito de palavras curtas ("Don't" == "Dont")
   const stripPunct = (s) => (s || '').replace(/[.,/#!$%^&*;:{}=\-_`~()'"?]/g, '');
-  const a = normalizeName(aRaw);
-  const b = normalizeName(bRaw);
+  const a = stripPunct(normalizeName(aRaw));
+  const b = stripPunct(normalizeName(bRaw));
   if (!a || !b) return 0;
   if (a === b) return 1;
 
-  // Detectar se há caracteres CJK (coreano, japonês, chinês)
   const cjkRegex = /[\uAC00-\uD7AF\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/;
   const hasCJK = cjkRegex.test(a) || cjkRegex.test(b);
 
   let tokensA, tokensB;
   if (hasCJK) {
-    // Para CJK: usar caracteres individuais como tokens (mais granular)
-    // "마니악" → ["ㅁ", "ㅏ", "ㄴ", "ㅣ", "ㅇ", "ㄱ"]
     tokensA = extractCharTokens(a);
     tokensB = extractCharTokens(b);
   } else {
@@ -290,14 +282,11 @@ function textSimilarity(aRaw, bRaw) {
   return Math.min(1, Math.max(jaccard, containment * 0.92));
 }
 
-/** Extrai bigramas de caracteres para similaridade de textos CJK. */
 function extractCharTokens(str) {
   const tokens = new Set();
   const chars = str.replace(/\s+/g, '');
   for (let i = 0; i < chars.length; i++) {
-    // Unigrama
     tokens.add(chars[i]);
-    // Bigrama
     if (i + 1 < chars.length) {
       tokens.add(chars[i] + chars[i + 1]);
     }
@@ -315,38 +304,30 @@ function recordConfidence(record, query) {
   const recordArtist = record.artistName || '';
   const recordTitle = record.trackName || record.name || '';
 
-  // Comparação direta normalizada (case-insensitive)
   const queryArtistNorm = normalizeName(query.artist || '');
   const queryTitleNorm = normalizeName(query.title || '');
   const recordArtistNorm = normalizeName(recordArtist);
   const recordTitleNorm = normalizeName(recordTitle);
 
-  // Match exato normalizado → confiança máxima
   if (recordTitleNorm && recordTitleNorm === queryTitleNorm) {
-    // Se não tiver artista na query, ou o artista bater exatamente
     if (!queryArtistNorm || recordArtistNorm === queryArtistNorm) {
       return 98;
     }
   }
 
-  // Similaridade por tokens/CJK
   const titleSim = textSimilarity(recordTitle, query.title);
   const artistSim = query.artist ? textSimilarity(recordArtist, query.artist) : 0.8;
 
   let confidence = 0;
   if (query.artist) {
-    // Se artista E título têm boa similaridade, combinar com peso
     const combined = artistSim * 0.40 + titleSim * 0.60;
     confidence = Math.round(combined * 100);
-    // Bônus: artista bateu exatamente
     if (recordArtistNorm === queryArtistNorm) confidence = Math.max(confidence, 70 + Math.round(titleSim * 28));
-    // Bônus: título bateu exatamente
     if (recordTitleNorm === queryTitleNorm) confidence = Math.max(confidence, 65 + Math.round(artistSim * 33));
   } else {
     confidence = Math.round(titleSim * 90);
   }
 
-  // Pena de duração (suave — só reduz muito se a diferença é grande)
   const recordDuration = Number(record?.duration) || 0;
   const mediaDuration = Number(query.durationSeconds) || 0;
   if (confidence >= 45 && recordDuration > 0 && mediaDuration > 0) {
@@ -360,7 +341,7 @@ function recordConfidence(record, query) {
 }
 
 function confidenceAccepted(confidence) {
-  return confidence >= 48; // Limiar abaixado devido à ausência frequente de artista e penalidade de duração
+  return confidence >= 48;
 }
 
 function pickBestMatch(results, query) {
@@ -375,7 +356,6 @@ function pickBestMatch(results, query) {
     if (!confidenceAccepted(confidence)) return;
     const synced = !!String(record?.syncedLyrics || '').trim();
     
-    // Penalidade de duração mais suave
     const recordDuration = Number(record?.duration) || 0;
     const durationPenalty = (targetDuration > 0 && recordDuration > 0)
       ? Math.min(12, Math.max(0, Math.abs(recordDuration - targetDuration) / 10))
@@ -394,38 +374,25 @@ function pickBestMatch(results, query) {
 // Query normalization and attempts
 // ---------------------------------------------------------------------------
 
-/** Remove "feat./ft./featuring/with" e tudo que vem depois (artista principal). */
 function baseArtistName(artist) {
   const parts = String(artist || '').split(/\s+(?:feat\.?|ft\.?|featuring|with)\s+/i);
   const base = (parts[0] || '').trim();
   return base.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
 }
 
-/**
- * Remove marcadores irrelevantes do título do YouTube que não fazem parte
- * do nome canônico da música no LRCLIB.
- * Remove: Official Video, Official MV, MV, Music Video, Official Audio,
- *         Lyric Video, Letra, Legendado, [4K], (4K), HD, etc.
- * NÃO remove: Live, Remix, Acoustic, Instrumental, versões de idioma.
- */
 function stripYouTubeArtifacts(title) {
   if (!title) return '';
   let cleaned = title;
 
-    // Adicionado |audio|video|official isolados na primeira regex
+  // 4. Limpeza expandida incluindo 'audio', 'video' e 'official' independentes
   cleaned = cleaned.replace(/[\(\[]\s*(official\s*(video|mv|audio|music\s*video|lyric\s*video)|video\s*oficial|clipe\s*oficial|audio\s*oficial|lyric\s*video|lyrics|letra|legendado|traduc[aã]o|full\s*album|full\s*audio|visualizer|remastered|4k|hd|uhd|audio|video|official)\s*[\)\]]/gi, '');
   
-  // Removo marcadores soltos
   cleaned = cleaned.replace(/\b(official\s*(video|mv|audio)|music\s*video|video\s*oficial|clipe\s*oficial|lyric\s*video|lyrics|letra|legendado|visualizer|4k|hd|uhd)\b/gi, '');
   
   cleaned = cleaned.replace(/\s{2,}/g, ' ').trim();
   return cleaned;
 }
 
-/**
- * Gera variações controladas de consulta para busca progressiva.
- * Cada tentativa é uma hipótese de como o LRCLIB pode ter gravado a música.
- */
 function buildQueryAttempts({ artist, title, durationSeconds }) {
   const attempts = [];
   const seen = new Set();
@@ -439,32 +406,26 @@ function buildQueryAttempts({ artist, title, durationSeconds }) {
 
   const artistBase = baseArtistName(artist);
   const cleanTitle = stripYouTubeArtifacts(title);
-  // Título ainda mais enxuto (sem parênteses e colchetes)
   const slimTitle = cleanTitleText(title.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').trim());
 
-  // 1) Full-Text Search com a API LRCLIB (o modo mais tolerante e eficaz)
   if (artist && cleanTitle) {
     push({ q: `${artist} ${cleanTitle}` });
     push({ artist_name: artist, track_name: cleanTitle });
   }
 
-  // 2) Título limpo + Artista principal (sem feat.)
   if (artistBase && cleanTitle) {
     push({ q: `${artistBase} ${cleanTitle}` });
     push({ artist_name: artistBase, track_name: cleanTitle });
   }
 
-  // 3) Artista principal + título enxuto
   if (artistBase && slimTitle && slimTitle !== cleanTitle) {
     push({ q: `${artistBase} ${slimTitle}` });
   }
 
-  // 4) Título original se for diferente do limpo + artista original
   if (artist && title !== cleanTitle) {
     push({ q: `${artist} ${title}` });
   }
 
-  // 5) Busca APENAS por título (Salva quando o artista é um canal do YouTube ou desconhecido)
   if (cleanTitle) {
     push({ q: cleanTitle });
     push({ track_name: cleanTitle });
@@ -474,7 +435,7 @@ function buildQueryAttempts({ artist, title, durationSeconds }) {
 }
 
 // ---------------------------------------------------------------------------
-// Consulta ao LRCLIB (múltiplas etapas + validação)
+// Consulta ao LRCLIB
 // ---------------------------------------------------------------------------
 
 async function queryLrclib({ artist, title, durationSeconds }) {
@@ -482,9 +443,6 @@ async function queryLrclib({ artist, title, durationSeconds }) {
 
   console.log(`[LYRICS] Iniciando busca: Artist="${artist}", Title="${title}"`);
 
-  // 1) /api/get — match exato normalizado (artista + título).
-  //    NÃO enviar duration: o LRCLIB usa match exato de string, e a duração
-  //    da mídia tocada (clipe editado) pode diferir da faixa musical.
   if (artist && title) {
     const getResult = await fetchJson('/api/get', {
       artist_name: artist,
@@ -504,7 +462,6 @@ async function queryLrclib({ artist, title, durationSeconds }) {
     }
   }
 
-  // 2..N) /api/search — busca difusa com múltiplas variações.
   const attempts = buildQueryAttempts({ artist, title, durationSeconds });
   let lastHttpError = null;
 
@@ -512,16 +469,14 @@ async function queryLrclib({ artist, title, durationSeconds }) {
     const attemptParams = attempts[index];
     console.log(`[LYRICS] Tentativa ${index + 1}/${attempts.length} (/api/search):`, JSON.stringify(attemptParams));
 
-    // A requisição omite 'duration' para não esconder letras de versão diferente no servidor.
-    // O cálculo de penalidade de duração é feito de forma segura e local.
     const searchResult = await fetchJson('/api/search', attemptParams);
 
-        if (searchResult.httpError && searchResult.httpError !== 'network') {
+    // 2. Aborta caso tome Rate Limit (429) ou Erro de Servidor (500)
+    if (searchResult.httpError && searchResult.httpError !== 'network') {
       lastHttpError = searchResult.httpError;
       if (lastHttpError === 429 || lastHttpError >= 500) break;
       continue;
     }
-
 
     if (searchResult.data) {
       const results = Array.isArray(searchResult.data) ? searchResult.data : [];
@@ -552,13 +507,13 @@ async function queryLrclib({ artist, title, durationSeconds }) {
 // API pública
 // ---------------------------------------------------------------------------
 
-export async function fetchLyricsForTrack(track) {
+// 5. Adicionado `options = {}` para evitar o erro "!options.force" undefined
+export async function fetchLyricsForTrack(track, options = {}) {
   if (!track) return { ok: false, status: 'unavailable' };
   const { artist, title, rawArtist, rawTitle } = resolveQuery(track);
   const queryArtist = artist || rawArtist || '';
   const queryTitle = title || rawTitle || '';
 
-  // Precisa pelo menos ter um título válido para consultar
   if (!queryTitle) return { ok: false, status: 'unavailable' };
 
   const cacheKey = lyricsCacheKeyForTrack(track);
@@ -616,7 +571,7 @@ export async function prefetchLyricsForTrack(track) {
 }
 
 // ---------------------------------------------------------------------------
-// Evento opcional
+// Eventos
 // ---------------------------------------------------------------------------
 
 function emitLyrics(cacheKey, data) {
