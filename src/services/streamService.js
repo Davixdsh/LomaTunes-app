@@ -7,6 +7,7 @@
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import { createStreamDiagnostic } from '../utils/errors';
+import { resolveAudioSource } from './AudioSourceService'; // <- ADICIONE ESTA LINHA
 
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
 const REQUEST_TIMEOUT_MS = 30000;
@@ -201,10 +202,16 @@ export function isLocalStreamAvailable() {
   return YtDlpBridge.isAvailable();
 }
 
-export function getAudioStream(url, options = {}) {
-  const { quality = 'high', useCache = true } = options;
-  return getStream(url, 'audio', quality, useCache);
+export async function getAudioStream(url, options = {}) {
+  const { quality = 'high', useCache = true, trackMeta = null } = options;
+  
+  // Passa a URL pelo filtro para pegar o áudio de estúdio
+  const cleanAudioUrl = await resolveAudioSource(url, trackMeta);
+  
+  // Envia a URL limpa para o extrator
+  return getStream(cleanAudioUrl, 'audio', quality, useCache);
 }
+
 
 export function getVideoStream(url, options = {}) {
   const { quality = '720p', useCache = true } = options;
