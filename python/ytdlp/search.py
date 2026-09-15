@@ -85,21 +85,35 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
     return result
 
 
-def search_youtube(query: str, max_results: int = 15) -> List[Dict]:
+def search_youtube(query: str, max_results: int = 15, search_type: str = "music") -> List[Dict]:
     if not query or not query.strip():
         raise ValueError("INVALID_QUERY: Informe o nome da música.")
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
         "extract_flat": True,
-        "default_search": "ytsearch",
         "socket_timeout": 30,
         "noplaylist": True,
     }
+    
+    # Se search_type for "music", busca no YT Music para priorizar faixas/áudio de estúdio
+    if search_type == "music":
+        ydl_opts["default_search"] = "https://music.youtube.com/search?q="
+        search_target = f"https://music.youtube.com/search?q={query.strip()}"
+    else:
+        ydl_opts["default_search"] = "ytsearch"
+        search_target = f"ytsearch{max_results}:{query.strip()}"
+
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        result = ydl.extract_info(f"ytsearch{max_results}:{query.strip()}", download=False)
+        result = ydl.extract_info(search_target, download=False)
         if not result or "entries" not in result:
-            return []
+            # Fallback para ytsearch caso a busca no YT Music falhe ou venha vazia
+            if search_type == "music":
+                ydl_opts["default_search"] = "ytsearch"
+                result = ydl.extract_info(f"ytsearch{max_results}:{query.strip()}", download=False)
+            
+            if not result or "entries" not in result:
+                return []
 
         tracks = []
         for entry in result["entries"]:
@@ -117,6 +131,8 @@ def search_youtube(query: str, max_results: int = 15) -> List[Dict]:
                 track["uploader"] = track["artist"]
 
             tracks.append(track)
+            if len(tracks) >= max_results:
+                break
             
     return tracks
 
