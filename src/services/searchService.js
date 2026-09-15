@@ -95,6 +95,7 @@ function normalizeTrack(track) {
     uri,
     artworkUrl: track.artworkUrl || track.thumbnail || null,
     sourceName: track.sourceName || 'youtube',
+    isMusicTrack: track.isMusicTrack || false,
   };
 }
 
@@ -130,10 +131,10 @@ export async function checkServerHealth() {
   }
 }
 
-async function searchLocal(query, maxResults) {
+async function searchLocal(query, maxResults, type = 'music') {
   try {
-    console.log('[SearchService] Busca local:', query);
-    const result = await YtDlpBridge.search(query, maxResults);
+    console.log(`[SearchService] Busca local (${type}):`, query);
+    const result = await YtDlpBridge.search(query, maxResults, type);
     if (!result?.success) {
       return {
         success: false,
@@ -156,11 +157,11 @@ async function searchLocal(query, maxResults) {
   }
 }
 
-async function searchRemote(query, maxResults) {
+async function searchRemote(query, maxResults, type = 'music') {
   try {
-    console.log('[SearchService] Busca remota:', query);
+    console.log(`[SearchService] Busca remota (${type}):`, query);
     const response = await fetchWithTimeout(
-      `${SERVER_URL}/api/search?q=${encodeURIComponent(query)}`,
+      `${SERVER_URL}/api/search?q=${encodeURIComponent(query)}&type=${type}`,
       { method: 'GET', headers: { Accept: 'application/json' } }
     );
     const data = await readJsonResponse(response, 'Busca remota');
@@ -183,6 +184,7 @@ export async function searchTracks(query, options = {}) {
     maxResults = 15,
     useCache = true,
     forceLocal = false,
+    type = 'music', // 'music' (YouTube Music) ou 'video' (YouTube Normal)
   } = options;
 
   const trimmedQuery = typeof query === 'string' ? query.trim() : '';
@@ -191,7 +193,7 @@ export async function searchTracks(query, options = {}) {
   }
 
   const safeMaxResults = Math.max(1, Math.min(Number(maxResults) || 15, 50));
-  const cacheKey = `search:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
+  const cacheKey = `search:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
   if (useCache) {
     const cached = cache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
@@ -202,7 +204,7 @@ export async function searchTracks(query, options = {}) {
 
   let localAttempt = null;
   if (useLocalYtDlp) {
-    localAttempt = await searchLocal(trimmedQuery, safeMaxResults);
+    localAttempt = await searchLocal(trimmedQuery, safeMaxResults, type);
     if (localAttempt.success) {
       const result = { ...localAttempt, success: true };
       if (useCache) cache.set(cacheKey, { data: result, timestamp: Date.now() });
@@ -223,7 +225,7 @@ export async function searchTracks(query, options = {}) {
 
   // Um único fallback é feito somente depois de uma falha local. Resultado
   // vazio local é válido e não dispara chamadas duplicadas.
-  const remoteAttempt = await searchRemote(trimmedQuery, safeMaxResults);
+  const remoteAttempt = await searchRemote(trimmedQuery, safeMaxResults, type);
   if (remoteAttempt.success) {
     const result = {
       ...remoteAttempt,
