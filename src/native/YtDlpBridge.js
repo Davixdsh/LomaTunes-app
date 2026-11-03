@@ -78,8 +78,14 @@ export async function getPythonStatus() {
   };
 }
 
-export async function search(query, maxResults = 15) {
-  const result = await call('search', query, maxResults);
+export async function search(query, maxResults = 15, type = 'music') {
+  // `searchTyped` (native mais novo) leva o tipo da busca ao Python: 'music' →
+  // YouTube Music; 'video' → YouTube normal. Em builds antigos, cai no
+  // `search` de 2 argumentos para não quebrar a busca.
+  const typed = isNativeAvailable && typeof YtDlpModule.searchTyped === 'function';
+  const result = typed
+    ? await call('searchTyped', query, maxResults, type === 'video' ? 'video' : 'music')
+    : await call('search', query, maxResults);
   const rawTracks = result.tracks || result.results || [];
   const tracks = rawTracks.map((track) => ({
     ...track,

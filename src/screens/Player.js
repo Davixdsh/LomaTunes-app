@@ -52,7 +52,8 @@ import {
   getActiveMediaFilePath,
   getCurrentStreamDiagnostics,
   invalidateStreamCache,
-  getVideoFile,
+  invalidateActiveStream,
+  getStreamUrl,
   getLastMediaTypePreference,
   saveMediaTypePreference,
 } from '../services/mediaService';
@@ -97,6 +98,8 @@ export default function PlayerScreen({ route, navigation }) {
 
   const [videoSource, setVideoSource] = useState(null);
   const videoRef = useRef(null);
+  // URL de mídia usada no modo VÍDEO (pode diferir do track.uri); invalida no 403.
+  const videoStreamMediaUrlRef = useRef(null);
   const [currentTrack, setCurrentTrack] = useState(initialTrack);
   const [queue, setQueue] = useState(initialTrack ? [initialTrack] : []);
   const [queueIndex, setQueueIndex] = useState(0);
@@ -607,6 +610,8 @@ export default function PlayerScreen({ route, navigation }) {
   const loadAndPlay = async (track, requestedMediaType = mediaTypeRef.current, opts = {}) => {
     const isRetry = opts.retry === true;
     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
+    // Marco do tempo total até começar a tocar (diagnóstico [TOTAL]).
+    const loadStartedAt = Date.now();
     if (!isRetry) hasRetriedRef.current = false;
 
     // Identificação central: UMA consulta define artista + título para
@@ -658,30 +663,44 @@ export default function PlayerScreen({ route, navigation }) {
 
       if (requestedMediaType === 'video') {
         // Vídeo requer a tela; encerra o áudio global antes. O yt-dlp local
-        // baixa video+audio e gera UM arquivo MP4 (merge via ffmpeg embarcado)
-        // compatível com o ExoPlayer; o player toca o arquivo local.
+        // extrai apenas a URL direta do MP4 progressivo (720p–2K) e o
+        // ExoPlayer reproduz por STREAMING — sem baixar/mergear arquivo.
         console.log(`[MODE SWITCH] Preparing video...`);
         console.log(`[MODE SWITCH] URL: ${track.uri}`);
         await stopAudio();
         console.log(`[MODE SWITCH] Audio stopped`);
-        const videoResult = await getVideoFile(track.uri, '720p');
-        console.log(`[MODE SWITCH] Video result: success=${videoResult?.success}, fromCache=${videoResult?.fromCache}`);
-        if (!videoResult.success) {
-          console.log(`[MODE SWITCH] Video preparation failed: ${videoResult.code || 'UNKNOWN'}`);
-          console.log(`[MODE SWITCH] Error: ${videoResult.error}`);
-          const videoError = new Error(videoResult.error || 'Falha ao preparar o vídeo.');
-          videoError.code = videoResult.code;
-          videoError.diagnostic = videoResult.diagnostic;
+        const videoUrlStart = Date.now();
+        let videoStream = await getStreamUrl(track.uri, 'video', {
+          quality: '720p',
+          trackMeta: track,
+          bypassCache: opts.cacheInvalidated === true,
+        });
+        if (!videoStream?.success) {
+          // Renovação ÚNICA da URL (expiração/403): nunca baixar o vídeo inteiro.
+          console.log(`[MODE SWITCH] Video URL failed (${videoStream?.code || 'UNKNOWN'}) — renewing once`);
+          videoStream = await getStreamUrl(track.uri, 'video', {
+            quality: '720p',
+            trackMeta: track,
+            bypassCache: true,
+          });
+        }
+        console.log(`[URL] type=video ms=${Date.now() - videoUrlStart} success=${videoStream?.success === true}`);
+        if (!videoStream?.success || !videoStream.url) {
+          console.log(`[MODE SWITCH] Video preparation failed: ${videoStream?.code || 'UNKNOWN'}`);
+          console.log(`[MODE SWITCH] Error: ${videoStream?.error}`);
+          const videoError = new Error(videoStream?.error || 'Falha ao preparar o vídeo.');
+          videoError.code = videoStream?.code;
+          videoError.diagnostic = videoStream?.diagnostic;
           throw videoError;
         }
         if (generation !== loadGenerationRef.current) return;
-        videoFilePathRef.current = videoResult.filePath || null;
-        console.log(`[MODE SWITCH] Video file: ${videoResult.filePath}`);
-        setVideoSource({ uri: `file://${videoResult.filePath}` });
-        // Arquivo em uso: registra como utilizado e protege da limpeza de cache.
-        if (videoResult.filePath) {
-          cacheMaintenance.markMediaUsed({ filePath: videoResult.filePath }).catch(() => {});
-        }
+        videoStreamMediaUrlRef.current = track.uri;
+        const videoExt = videoStream.format?.ext || videoStream.ext || 'mp4';
+        const videoPayload = { uri: videoStream.url };
+        if (videoStream.headers) videoPayload.headers = videoStream.headers;
+        if (videoExt) videoPayload.overrideFileExtensionAndroid = videoExt;
+        setVideoSource(videoPayload);
+        console.log(`[MODE SWITCH] Video streaming source ready ext=${videoExt} fromCache=${videoStream.fromCache === true}`);
       } else {
         // Áudio usa a instância global e continua ao sair do Player.
         console.log(`[MODE SWITCH] Preparing audio...`);
@@ -750,6 +769,7 @@ export default function PlayerScreen({ route, navigation }) {
       // já começou e não espera por ela.
       beginIdentification(track);
       console.log(`[PLAYER] pronto modo=${requestedMediaType} id=${track?.id || track?.videoId || ''}`);
+      console.log(`[TOTAL] type=${requestedMediaType} ms=${Date.now() - loadStartedAt}`);
 
       if (userIdRef.current) reportPlay(userIdRef.current, track);
     } catch (err) {
@@ -769,6 +789,10 @@ export default function PlayerScreen({ route, navigation }) {
         // Preservar a primeira tentativa, invalidar o cache e tentar somente uma vez.
         hasRetriedRef.current = true;
         const cacheInvalidated = invalidateStreamCache(track.uri, requestedMediaType);
+        // A URL realmente tocada pode ser outra (ex.: áudio Topic) — invalidar
+        // também ela para que a reextração não devolva a URL expirada.
+        if (requestedMediaType === 'audio') invalidateActiveStream('audio');
+        else if (videoStreamMediaUrlRef.current) invalidateStreamCache(videoStreamMediaUrlRef.current, 'video');
         await loadAndPlay(track, requestedMediaType, {
           retry: true,
           retryAttempt: 2,
@@ -890,6 +914,7 @@ export default function PlayerScreen({ route, navigation }) {
           // invalidar o cache e reextrair no máximo uma vez.
           hasRetriedRef.current = true;
           const cacheInvalidated = invalidateStreamCache(currentTrackRef.current.uri, 'audio');
+          invalidateActiveStream('audio');
           await loadAndPlay(currentTrackRef.current, 'audio', {
             retry: true,
             retryAttempt: 2,
@@ -1004,6 +1029,8 @@ export default function PlayerScreen({ route, navigation }) {
         const type = mediaTypeRef.current;
         if (track?.uri) {
           const cacheInvalidated = invalidateStreamCache(track.uri, type);
+          if (type === 'audio') invalidateActiveStream('audio');
+          else if (videoStreamMediaUrlRef.current) invalidateStreamCache(videoStreamMediaUrlRef.current, 'video');
           loadAndPlay(track, type, {
             retry: true,
             retryAttempt: 2,

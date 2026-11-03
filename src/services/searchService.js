@@ -132,9 +132,11 @@ export async function checkServerHealth() {
 }
 
 async function searchLocal(query, maxResults, type = 'music') {
+  const startedAt = Date.now();
   try {
     console.log(`[SearchService] Busca local (${type}):`, query);
     const result = await YtDlpBridge.search(query, maxResults, type);
+    console.log(`[SEARCH] type=${type} ms=${Date.now() - startedAt} success=${result?.success === true}`);
     if (!result?.success) {
       return {
         success: false,

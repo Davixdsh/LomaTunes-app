@@ -52,6 +52,20 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         request("search", mapOf("query" to query, "maxResults" to maxResults), promise)
     }
 
+    /**
+     * Busca com o TIPO de mídia: "music" (YouTube Music, padrão de áudio) ou
+     * "video" (YouTube normal). Mantida separada de `search` para continuar
+     * compatível com bundles JS antigos.
+     */
+    @ReactMethod
+    fun searchTyped(query: String, maxResults: Int, type: String, promise: Promise) {
+        request(
+            "search",
+            mapOf("query" to query, "maxResults" to maxResults, "type" to type),
+            promise
+        )
+    }
+
     @ReactMethod
     fun extractInfo(url: String, promise: Promise) = request("info", mapOf("url" to url), promise)
 

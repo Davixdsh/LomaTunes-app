@@ -1,9 +1,10 @@
 /**
  * PrefetchService - LomaTunes Mobile
   *
- * Pré-carrega em segundo plano a mídia da fila enquanto a música atual toca,
- * INDEPENDENTE do modo de reprodução escolhido pelo usuário. O modo (áudio ou
- * vídeo) decide o que toca AGORA; o pré-carregamento prepara as DUAS versões:
+ * Pré-busca em segundo plano (URL + metadados, NUNCA arquivo completo) a
+ * mídia da fila enquanto a música atual toca, INDEPENDENTE do modo de
+ * reprodução escolhido pelo usuário. O modo (áudio ou vídeo) decide o que toca
+ * AGORA; o pré-carregamento prepara as DUAS versões (URL de streaming):
  *
  *   ATUAL        → áudio + vídeo (a versão em reprodução costuma ser um
  *                   CACHE HIT instantâneo; a oposta fica pronta p/ trocar)
@@ -16,8 +17,8 @@
  * janela são sempre preparadas (buffer inteligente de troca de modo).
  *
  * Regras:
- *  - A reprodução atual nunca espera o prefetch (o download começa depois que
- *    a faixa atual já está tocando, com o módulo nativo livre).
+ *  - A reprodução atual nunca espera o prefetch (a pré-busca da URL começa
+ *    depois que a faixa atual já está tocando, com o módulo nativo livre).
  *  - Concorrência: o módulo nativo yt-dlp executa UMA requisição por vez
  *    (qualquer nova requisição substitui a anterior), então o prefetch é
  *    serializado no JavaScript e PÁRA por completo assim que uma tarefa sua é
@@ -30,15 +31,20 @@
  *  - Falha em uma mídia não interrompe as demais nem a reprodução; após erros
  *    consecutivos o prefetch para de disparar requisições (anti-bloqueio).
  */
-import { getAudioFile, getVideoFile } from './mediaService';
+import { getStreamUrl } from './mediaService';
 import { getVideoId } from './artistService';
 import { prefetchLyricsForTrack } from './lyricsService';
 import { resolveAudioSource } from './audioSourceService';
 import { identify as identifyTrackCentral } from './trackIdentificationService';
 
 const MAX_AHEAD_TRACKS = 3;
+// Mantido por compatibilidade: o prefetch de URL não acumula bytes de mídia.
 const MAX_CACHE_BYTES = 512 * 1024 * 1024;
 const QUALITY_BY_TYPE = { audio: 'high', video: '720p' };
+// Margem de segurança antes da expiração da URL assinada do provedor.
+const URL_SAFETY_MS = 60 * 1000;
+// Idade máxima aceitável de uma URL pré-buscada (mesmo sem `expire` na URL).
+const PREFETCHED_URL_MAX_AGE_MS = 20 * 60 * 1000;
 
 const listeners = new Set();
 const states = new Map();
@@ -97,7 +103,44 @@ export function getPrefetchStates() {
 }
 
 export function getPrefetchState(track, mediaType = 'audio') { return states.get(taskKey(track, mediaType)) || null; }
-export function isPrefetched(track, mediaType = 'audio') { return getPrefetchState(track, mediaType)?.status === 'ready'; }
+export function isPrefetched(track, mediaType = 'audio') {
+  const state = getPrefetchState(track, mediaType);
+  return state?.status === 'ready' && !isStreamExpired(state);
+}
+
+/**
+ * URL de streaming pré-buscada e ainda válida (ou null). O player usa isso
+ * apenas como atalho; a URL continua sendo revalidada pelo cache do serviço
+ * de mídia a cada reprodução.
+ */
+export function getPrefetchedStream(track, mediaType = 'audio') {
+  const state = getPrefetchState(track, mediaType);
+  if (!state || state.status !== 'ready' || isStreamExpired(state)) return null;
+  return {
+    url: state.streamUrl,
+    headers: state.headers || null,
+    obtainedAt: state.obtainedAt || null,
+    expiresAt: state.expiresAt || null,
+    mediaUrl: state.uri || null,
+    mediaType: state.type || mediaType,
+    ext: state.ext || '',
+  };
+}
+
+function getUrlExpiryMs(url) {
+  const match = String(url || '').match(/[?&](?:expire|exp|expires|deadline)=(\d+)/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return value < 1e12 ? value * 1000 : value;
+}
+
+/** URL pré-buscada ainda pode ser reutilizada? (Não é permanente.) */
+function isStreamExpired(state) {
+  if (!state || !state.streamUrl) return true;
+  if (state.expiresAt && Date.now() + URL_SAFETY_MS >= state.expiresAt) return true;
+  if (state.obtainedAt && Date.now() - state.obtainedAt > PREFETCHED_URL_MAX_AGE_MS) return true;
+  return false;
+}
 
 function setState(key, patch) {
   const previous = states.get(key) || {};
@@ -117,11 +160,11 @@ export function setPrefetchEnabled(value) {
   if (!enabled) cancelPrefetch();
 }
 
-async function downloadTask(track, mediaType, role, displayRole) {
+async function prepareTask(track, mediaType, role, displayRole) {
   const originalKey = taskKey(track, mediaType);
   const existingOriginal = states.get(originalKey);
 
-  if (existingOriginal?.status === 'ready') return 'ready';
+  if (existingOriginal?.status === 'ready' && !isStreamExpired(existingOriginal)) return 'ready';
   if (existingOriginal?.status === 'downloading') return 'downloading';
 
   let effectiveUri = track?.uri || null;
@@ -134,14 +177,17 @@ async function downloadTask(track, mediaType, role, displayRole) {
   }
 
   const quality = QUALITY_BY_TYPE[mediaType] || 'high';
+  const startedAt = Date.now();
   try {
     setState(originalKey, {
-      key: originalKey, type: mediaType, status: 'downloading', role, uri: effectiveUri || null, originalUri: track?.uri || null, title: track?.title || '', fileSize: 0, error: null, audioSource: audioResolved || null,
+      key: originalKey, type: mediaType, status: 'downloading', role, uri: effectiveUri || null, originalUri: track?.uri || null, title: track?.title || '', fileSize: 0, error: null, audioSource: audioResolved || null, streamUrl: null, expiresAt: null, obtainedAt: null,
     });
-    
-    const result = mediaType === 'video' ? await getVideoFile(effectiveUri, quality) : await getAudioFile(effectiveUri, quality);
 
-    if (!result?.success) {
+    // STREAMING: pré-busca apenas a URL direta + metadados. Nenhum arquivo de
+    // áudio/vídeo é baixado; o ExoPlayer busca os bytes sob demanda.
+    const result = await getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track });
+
+    if (!result?.success || !result.url) {
       if (result?.code === 'CANCELLED') { setState(originalKey, { status: 'cancelled' }); return 'cancelled'; }
       setState(originalKey, { status: 'error', error: result?.error || 'Falha no prefetch.' });
       consecutiveErrors += 1;
@@ -149,7 +195,22 @@ async function downloadTask(track, mediaType, role, displayRole) {
     }
 
     consecutiveErrors = 0;
-    setState(originalKey, { status: 'ready', role, fileSize: result.fileSize || 0, filePath: result.filePath || null, fromCache: result.fromCache === true });
+    const format = result.format || {};
+    setState(originalKey, {
+      status: 'ready',
+      role,
+      displayRole,
+      fileSize: 0,
+      filePath: null,
+      streamUrl: result.url,
+      headers: result.headers || null,
+      obtainedAt: result.obtainedAt || startedAt,
+      expiresAt: result.expiresAt || getUrlExpiryMs(result.url),
+      ext: format.ext || result.ext || '',
+      mimeType: format.mime_type || result.mimeType || '',
+      fromCache: result.fromCache === true,
+      latencyMs: Date.now() - startedAt,
+    });
     return 'ready';
   } catch (error) {
     consecutiveErrors += 1;
@@ -164,7 +225,7 @@ async function runWindow(session, tasks) {
     if (session !== activeSession || !enabled || consecutiveErrors >= MAX_CONSECUTIVE_ERRORS || totalCachedBytes() >= MAX_CACHE_BYTES) break;
     runningTask = task;
     const offsetForDisplay = task.role === 'ATUAL' ? 0 : Number(String(task.role).replace(/\D/g, '')) || 0;
-    const outcome = await downloadTask(task.track, task.mediaType, task.role, roleDisplayLabel(offsetForDisplay));
+    const outcome = await prepareTask(task.track, task.mediaType, task.role, roleDisplayLabel(offsetForDisplay));
     runningTask = null;
     if (outcome === 'cancelled') break;
     if (outcome === 'error' && consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) break;
@@ -182,7 +243,8 @@ function buildWindowTasks(queue, currentIndex, mediaType) {
     const key = taskKey(track, type);
     if (seen.has(key)) return;
     const current = states.get(key);
-    if (current?.status === 'ready' || current?.status === 'downloading') return;
+    if (current?.status === 'downloading') return;
+    if (current?.status === 'ready' && !isStreamExpired(current)) return;
     seen.add(key);
     tasks.push({ track, mediaType: type, role });
   };
@@ -233,4 +295,4 @@ export function clearPrefetchState(track, mediaType = 'audio') {
 
 export function clearAllPrefetchStates() { activeSession += 1; states.clear(); notify(); }
 
-export default { schedulePrefetch, cancelPrefetch, getPrefetchStates, getPrefetchState, isPrefetched, onPrefetchChange, clearPrefetchState, clearAllPrefetchStates, setPrefetchEnabled };
+export default { schedulePrefetch, cancelPrefetch, getPrefetchStates, getPrefetchState, isPrefetched, getPrefetchedStream, onPrefetchChange, clearPrefetchState, clearAllPrefetchStates, setPrefetchEnabled };

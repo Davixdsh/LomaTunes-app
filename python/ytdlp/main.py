@@ -6,6 +6,7 @@ small and consistent. No credentials, cookies, or account state are used.
 
 import json
 import sys
+import time
 from typing import Any, Dict
 
 from . import download as download_api
@@ -83,7 +84,9 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             max_results = max(1, min(int(payload.get("maxResults", 15)), 50))
             if not query:
                 return {"success": False, "code": "INVALID_QUERY", "error": "Informe o nome da música."}
-            tracks = search_api.search_youtube(query, max_results)
+            # "music" (padrão de áudio → YouTube Music) ou "video" (YouTube normal).
+            search_type = "video" if str(payload.get("type", "music")) == "video" else "music"
+            tracks = search_api.search_youtube(query, max_results, search_type)
             return {"success": True, "results": tracks, "tracks": tracks, "count": len(tracks), "query": query}
 
         if action == "cache_cleanup":
@@ -141,8 +144,26 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
 
 
 def request_json(action: str, payload_json: str = "{}") -> str:
-    """JSON transport boundary for Kotlin/React Native."""
-    return json.dumps(request(action, payload_json), ensure_ascii=False)
+    """JSON transport boundary for Kotlin/React Native.
+
+    Também imprime o tempo gasto dentro do Python/yt-dlp, separado por etapa
+    ([SEARCH] para busca e [EXTRACT] para obtenção de info/URL direta), para
+    que o gargalo (pesquisa x extração x rede x player) fique explícito.
+    """
+    started = time.time()
+    result = request(action, payload_json)
+    elapsed_ms = int((time.time() - started) * 1000)
+    if action == "search":
+        tag = "SEARCH"
+    elif action in ("audio_stream", "video_stream", "stream_url", "info", "stream_info"):
+        tag = "EXTRACT"
+    else:
+        tag = "PYTHON"
+    print(
+        f"[{tag}] action={action} success={result.get('success')} ms={elapsed_ms}",
+        flush=True,
+    )
+    return json.dumps(result, ensure_ascii=False)
 
 
 # Backwards-compatible convenience functions for local Python callers.
