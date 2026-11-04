@@ -18,7 +18,6 @@ DEST="android/app/src/main/assets/ffmpeg"
 ABIS=(
   "arm64-v8a:arm64-v8a-full"
   "armeabi-v7a:armv7-a-full"
-  "x86_64:x86_64-full"
 )
 
 mkdir -p "$DEST"
