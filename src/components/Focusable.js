@@ -1,8 +1,37 @@
-import React, { useRef, useEffect, useCallback, useState } from 'react';
+import React, { createContext, useContext, useRef, useEffect, useCallback, useState } from 'react';
 import { View, Animated, StyleSheet } from 'react-native';
+import { surfaceCorners, focusBounds } from './focusGeometry';
 import FocusManager, { FOCUS_EVENTS } from '../native/FocusManager';
 
 const EMPTY_SCROLL_REFS = [];
+const FocusTargetContext = createContext(null);
+
+/** Custom cards report the same native surface that paints their background. */
+export function useFocusTarget(style, onLayout) {
+  const report = useContext(FocusTargetContext);
+  const lastLayout = useRef(null);
+  const corners = surfaceCorners(style);
+  const cornersKey = JSON.stringify(corners);
+
+  // A responsive style can change its corners without changing width/height.
+  useEffect(() => {
+    if (lastLayout.current) report?.(lastLayout.current, JSON.parse(cornersKey));
+  }, [report, cornersKey]);
+
+  return useCallback((event) => {
+    lastLayout.current = event.nativeEvent.layout;
+    report?.(lastLayout.current, JSON.parse(cornersKey));
+    onLayout?.(event);
+  }, [report, cornersKey, onLayout]);
+}
+
+function FocusSurface({ children }) {
+  const child = React.Children.only(children);
+  const onLayout = useFocusTarget(child.props.style, child.props.onLayout);
+  // cloneElement preserves ref and all action/accessibility props. TextInput
+  // remains childless, and no extra native View changes its flex layout.
+  return React.cloneElement(child, { onLayout });
+}
 
 /**
  * Wrapper para qualquer ação acessível pelo D-pad.
@@ -29,6 +58,11 @@ export default function Focusable({
   const viewRef = useRef(null);
   const focusProgress = useRef(new Animated.Value(0)).current;
   const [isFocused, setIsFocused] = useState(false);
+  const [targetBounds, setTargetBounds] = useState(null);
+  const reportTarget = useCallback((layout, corners) => {
+    const next = focusBounds(layout, corners);
+    setTargetBounds(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+  }, []);
   const onPressRef = useRef(onPress);
   const onDirectionRef = useRef(onDirection);
   const onFocusRef = useRef(onFocusCallback);
@@ -99,7 +133,7 @@ export default function Focusable({
   }, [id, focusable, group, order, focusProgress, measureLayout, scrollRef, scrollOffsetRef, scrollDirection]);
 
   if (!focusable) {
-    return <View ref={viewRef}>{children}</View>;
+    return <View ref={viewRef} style={style}>{children}</View>;
   }
 
   return (
@@ -113,21 +147,22 @@ export default function Focusable({
       style={[styles.container, style]}
       onLayout={measureLayout}
     >
-      {children}
-      <Animated.View
+      <FocusTargetContext.Provider value={reportTarget}>
+        <FocusSurface>{children}</FocusSurface>
+      </FocusTargetContext.Provider>
+      {targetBounds && <Animated.View
         pointerEvents="none"
         style={[
           styles.focusIndicator,
-          focusStyle,
+          // Custom focus styles may change the stroke, never the geometry.
           {
-            opacity: focusProgress,
-            transform: [{ scale: focusProgress.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0.96, 1],
-            }) }],
+            borderColor: StyleSheet.flatten(focusStyle)?.borderColor || '#FFFFFF',
+            borderWidth: StyleSheet.flatten(focusStyle)?.borderWidth ?? 2,
           },
+          targetBounds,
+          { opacity: focusProgress },
         ]}
-      />
+      />}
     </View>
   );
 }
@@ -138,19 +173,8 @@ const styles = StyleSheet.create({
   },
   focusIndicator: {
     position: 'absolute',
-    top: -7,
-    left: -7,
-    right: -7,
-    bottom: -7,
-    borderWidth: 3,
-    borderColor: '#FFFFFF',
-    // Um raio maior que o menor lado vira círculo em cards quadrados e
-    // elipse/pílula em controles retangulares.
-    borderRadius: 999,
-    shadowColor: '#FFFFFF',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.75,
-    shadowRadius: 7,
-    elevation: 8,
+    // RN draws this stroke inside the measured border box. No negative
+    // offsets, scale animation, shadow or elevation can enlarge its outline.
+    zIndex: 1,
   },
 });

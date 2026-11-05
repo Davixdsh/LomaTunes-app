@@ -1,0 +1,15 @@
+{
+  "dependencies": {
+    "@babel/core": "^8.1.0",
+    "@babel/parser": "^8.1.0",
+    "@babel/plugin-transform-modules-commonjs": "^8.0.1",
+    "@babel/plugin-transform-react-jsx": "^8.0.1",
+    "react": "^18.3.1",
+    "react-test-renderer": "^18.3.1"
+  },
+  "private": true,
+  "scripts": {
+    "test": "node regression.cjs && node focus.test.cjs",
+    "test:python": "python3 -m unittest discover -s . -p 'test_python_*.py' -v"
+  }
+}

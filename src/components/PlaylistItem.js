@@ -18,16 +18,19 @@ import {
 } from 'react-native';
 
 import TrackArtwork from './TrackArtwork';
+import { useFocusTarget } from './Focusable';
 
 export default function PlaylistItem({ 
   playlist, 
   onPress, 
   onLongPress 
 }) {
+  const onSurfaceLayout = useFocusTarget(styles.container);
   return (
     <TouchableOpacity
       focusable={false}
       style={styles.container}
+      onLayout={onSurfaceLayout}
       onPress={() => onPress?.(playlist)}
       onLongPress={() => onLongPress?.(playlist)}
       activeOpacity={0.7}

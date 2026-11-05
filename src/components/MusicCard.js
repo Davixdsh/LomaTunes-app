@@ -23,6 +23,7 @@ import {
 } from 'react-native';
 
 import TrackArtwork from './TrackArtwork';
+import { useFocusTarget } from './Focusable';
 
 export default function MusicCard({ track, onPress, variant = 'full' }) {
   const isCompact = variant === 'compact';
@@ -30,14 +31,14 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
   const isTVLayout = isCompact && width >= 800 && width > height;
   const compactSize = isTVLayout ? Math.max(180, Math.min(250, width / 7)) : 150;
 
+  const surfaceStyle = [styles.container, isCompact && styles.containerCompact, isTVLayout && { width: compactSize }];
+  const onSurfaceLayout = useFocusTarget(surfaceStyle);
+
   return (
     <TouchableOpacity
       focusable={false}
-      style={[
-        styles.container,
-        isCompact && styles.containerCompact,
-        isTVLayout && { width: compactSize },
-      ]}
+      style={surfaceStyle}
+      onLayout={onSurfaceLayout}
       onPress={() => onPress?.(track)}
       activeOpacity={0.7}
     >

@@ -1,0 +1,11 @@
+PASS square, rounded rectangle, pill and circle use the native button border box
+PASS layout/size changes and corner-only changes update an existing focused control
+PASS per-corner/RTL styles retained; focusStyle cannot distort measured geometry
+PASS onLayout, action, input ref, directional handling and scroll configuration survive
+PASS MusicCard and PlaylistItem report their internal surface, excluding their margins
+PASS PlayerControls covers all five buttons in normal and compact layouts
+PASS lyrics surfaces and nested retry get independent contours; viewport layout still works
+PASS disabled controls keep layout but never register or paint a focus indicator
+  43 focus sites and 41 clickable/input sites audited
+PASS all focus surfaces and clickable elements in every screen/component are covered
+9 focus regression groups passed

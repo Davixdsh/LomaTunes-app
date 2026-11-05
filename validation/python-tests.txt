@@ -8,6 +8,6 @@ test_query_encoded_and_result_limit (test_python_search.SearchContracts.test_que
 ok
 
 ----------------------------------------------------------------------
-Ran 4 tests in 0.004s
+Ran 4 tests in 0.000s
 
 OK

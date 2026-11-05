@@ -32,6 +32,8 @@ import {
   useWindowDimensions,
 } from 'react-native';
 
+import Focusable, { useFocusTarget } from './Focusable';
+
 const RETRY_CENTER_ATTEMPTS = 5;
 const RETRY_CENTER_DELAY_MS = 60;
 
@@ -73,6 +75,10 @@ const LyricsView = forwardRef(function LyricsView(
   const contentHeightRef = useRef(0);
   const lineMetricsRef = useRef(new Map());
   const activeRef = useRef(-1);
+  const surfaceStyle = [(status === 'loading' || status === 'unavailable' || status === 'error') ? styles.centerState : styles.scroll, style];
+  const onSurfaceLayout = useFocusTarget(surfaceStyle, (event) => {
+    viewportRef.current = event.nativeEvent.layout.height;
+  });
 
   const synced = !!(data && data.synced === true && Array.isArray(data.lines));
   const lines = synced ? data.lines : [];
@@ -190,7 +196,7 @@ const LyricsView = forwardRef(function LyricsView(
 
   if (status === 'loading') {
     return (
-      <View style={[styles.centerState, style]}>
+      <View style={surfaceStyle} onLayout={onSurfaceLayout}>
         <ActivityIndicator size="large" color="#1DB954" />
         <Text style={styles.stateText}>Carregando letras...</Text>
       </View>
@@ -199,7 +205,7 @@ const LyricsView = forwardRef(function LyricsView(
 
   if (status === 'unavailable') {
     return (
-      <View style={[styles.centerState, style]}>
+      <View style={surfaceStyle} onLayout={onSurfaceLayout}>
         <Text style={styles.stateEmoji}>🎤</Text>
         <Text style={styles.stateText}>Letras não disponíveis</Text>
       </View>
@@ -208,11 +214,13 @@ const LyricsView = forwardRef(function LyricsView(
 
   if (status === 'error') {
     return (
-      <View style={[styles.centerState, style]}>
+      <View style={surfaceStyle} onLayout={onSurfaceLayout}>
         <Text style={styles.stateEmoji}>🎤</Text>
         <Text style={styles.stateText}>Não foi possível carregar as letras.</Text>
         {typeof onPressRetry === 'function' && (
-          <Text style={styles.retryText} onPress={onPressRetry}>Tentar novamente</Text>
+          <Focusable id="player-lyrics-retry" group="player" order={2} onPress={onPressRetry}>
+            <Text style={styles.retryText} onPress={onPressRetry}>Tentar novamente</Text>
+          </Focusable>
         )}
       </View>
     );
@@ -224,11 +232,9 @@ const LyricsView = forwardRef(function LyricsView(
     return (
       <ScrollView
         ref={scrollRef}
-        style={[styles.scroll, style]}
+        style={surfaceStyle}
         contentContainerStyle={styles.plainContent}
-        onLayout={(event) => {
-          viewportRef.current = event.nativeEvent.layout.height;
-        }}
+        onLayout={onSurfaceLayout}
         onContentSizeChange={(contentWidth, contentHeight) => {
           contentHeightRef.current = contentHeight;
         }}
@@ -255,11 +261,9 @@ const LyricsView = forwardRef(function LyricsView(
   return (
     <ScrollView
       ref={scrollRef}
-      style={[styles.scroll, style]}
+      style={surfaceStyle}
       contentContainerStyle={styles.syncedContent}
-      onLayout={(event) => {
-        viewportRef.current = event.nativeEvent.layout.height;
-      }}
+      onLayout={onSurfaceLayout}
       onContentSizeChange={(contentWidth, contentHeight) => {
         contentHeightRef.current = contentHeight;
       }}
