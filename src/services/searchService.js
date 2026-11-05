@@ -7,6 +7,12 @@
  */
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import {
+  startOperation,
+  logEvent,
+  monotonicNowMs,
+  elapsedSince,
+} from './diagnosticsService';
 
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
 const REQUEST_TIMEOUT_MS = 25000;
@@ -132,11 +138,11 @@ export async function checkServerHealth() {
 }
 
 async function searchLocal(query, maxResults, type = 'music') {
-  const startedAt = Date.now();
+  const startedAt = monotonicNowMs();
   try {
     console.log(`[SearchService] Busca local (${type}):`, query);
     const result = await YtDlpBridge.search(query, maxResults, type);
-    console.log(`[SEARCH] type=${type} ms=${Date.now() - startedAt} success=${result?.success === true}`);
+    console.log(`[SEARCH] type=${type} ms=${elapsedSince(startedAt)} success=${result?.success === true}`);
     if (!result?.success) {
       return {
         success: false,
@@ -196,9 +202,14 @@ export async function searchTracks(query, options = {}) {
 
   const safeMaxResults = Math.max(1, Math.min(Number(maxResults) || 15, 50));
   const cacheKey = `search:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
+  const operation = startOperation('SEARCH', `Pesquisando (${type}): "${trimmedQuery}"`, {
+    detail: { type, maxResults: safeMaxResults },
+  });
+
   if (useCache) {
     const cached = cache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
+      operation.success(`Cache: ${cached.data?.count || 0} resultado(s)`, { fromCache: true });
       return cached.data;
     }
     if (cached) cache.delete(cacheKey);
@@ -210,9 +221,19 @@ export async function searchTracks(query, options = {}) {
     if (localAttempt.success) {
       const result = { ...localAttempt, success: true };
       if (useCache) cache.set(cacheKey, { data: result, timestamp: Date.now() });
+      logEvent('SEARCH', `Busca local: ${result.count} resultado(s)`, {
+        level: 'success',
+        detail: { type, fonte: 'local-ytdlp' },
+      });
+      operation.success(`Local: ${result.count} resultado(s)`, { fonte: 'local-ytdlp' });
       return result;
     }
+    logEvent('SEARCH', `Busca local falhou: ${localAttempt.code || 'LOCAL_SEARCH_ERROR'}`, {
+      level: 'warn',
+      detail: { type },
+    });
     if (forceLocal) {
+      operation.fail(`Busca local obrigatória falhou: ${localAttempt.code || 'LOCAL_SEARCH_ERROR'}`);
       return {
         success: false,
         tracks: [],
@@ -234,6 +255,11 @@ export async function searchTracks(query, options = {}) {
       fallbackFrom: localAttempt?.code || null,
     };
     if (useCache) cache.set(cacheKey, { data: result, timestamp: Date.now() });
+    logEvent('SEARCH', `Busca remota (fallback): ${result.count} resultado(s)`, {
+      level: 'warn',
+      detail: { type, fallbackFrom: localAttempt?.code || null },
+    });
+    operation.success(`Remota: ${result.count} resultado(s)`, { fonte: 'remote-server' });
     return result;
   }
 
@@ -241,6 +267,7 @@ export async function searchTracks(query, options = {}) {
     localAttempt && `local (${localAttempt.code}): ${localAttempt.error}`,
     `remoto (${remoteAttempt.code}): ${remoteAttempt.error}`,
   ].filter(Boolean).join(' | ');
+  operation.fail(`Nenhuma fonte respondeu: ${localAttempt?.code || 'local'} + ${remoteAttempt.code || 'remoto'}`);
   return {
     success: false,
     tracks: [],

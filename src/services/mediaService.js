@@ -22,6 +22,7 @@ import {
   releaseInUse as cacheReleaseInUse,
 } from './cacheMaintenanceService';
 import { createStreamDiagnostic, getHeaderPresence, getHttpStatus, safeUrlParts, withRetryContext } from '../utils/errors';
+import { logEvent, elapsedSince, monotonicNowMs } from './diagnosticsService';
 
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
 const REMOTE_REQUEST_TIMEOUT_MS = 30000;
@@ -200,6 +201,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
   }
 
   let localFailure = null;
+  const extractionStartedAt = monotonicNowMs();
   if (useLocalYtDlp) {
     try {
       const result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality) : await YtDlpBridge.getVideoStream(mediaUrl, quality);
@@ -225,12 +227,27 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
           duration: result.duration || 0,
         };
         currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
+        logEvent('YTDLP', `Extração local (${type}) concluída`, {
+          level: 'success',
+          durationMs: elapsedSince(extractionStartedAt),
+          detail: { quality, formato: result.ext || null },
+        });
         return cacheStream(cacheKey, streamData);
       }
       if (result?.code === 'CANCELLED') return { success: false, code: 'CANCELLED', error: 'Cancelado.', diagnostic: createStreamDiagnostic(result, { stage: 'NATIVE_MODULE', source: 'NATIVE_MODULE' }) };
+      logEvent('YTDLP', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
+        level: 'warn',
+        durationMs: elapsedSince(extractionStartedAt),
+        detail: { quality },
+      });
       localFailure = makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url: mediaUrl });
     } catch (error) {
       if (error?.code === 'CANCELLED') return { success: false, code: 'CANCELLED' };
+      logEvent('YTDLP', `Extração local (${type}) lançou exceção`, {
+        level: 'error',
+        durationMs: elapsedSince(extractionStartedAt),
+        detail: { erro: error?.code || error?.message || 'exceção' },
+      });
       localFailure = makeStreamFailure(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url: mediaUrl });
     }
     if (localFailure?.code === 'CANCELLED') return { success: false, ...localFailure };
@@ -336,6 +353,8 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
   const retryAttempt = diagnosticOptions.retryAttempt || (requestType === 'initial-retry' ? 2 : 1);
   lastStreamRequestType = requestType;
   const totalStart = Date.now();
+  const totalStartMono = monotonicNowMs();
+  let prefetchedStream = null;
 
   try {
     await unloadCurrentSound();
@@ -360,6 +379,9 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
           effectiveUri = resolvedAudio.uri;
         }
       }
+      // URL já extraída e ainda válida: entrega direto ao player, sem uma
+      // nova requisição yt-dlp (o prefetch pode ter sido interrompido no fim).
+      if (prefetched?.url) prefetchedStream = prefetched;
     } catch (error) {
       console.warn('[PLAYER] Falha ao resolver URL:', error?.message);
     }
@@ -368,17 +390,40 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     // Nunca baixa o arquivo da música antes de tocar.
     const quality = diagnosticOptions.quality || 'high';
     const urlStart = Date.now();
-    let streamResult = await getStreamUrl(effectiveUri, 'audio', {
-      quality,
-      trackMeta: track,
-      bypassCache: diagnosticOptions.cacheInvalidated === true,
-    });
+    const urlStartMono = monotonicNowMs();
+    let streamResult = prefetchedStream
+      ? {
+        success: true,
+        url: prefetchedStream.url,
+        headers: prefetchedStream.headers,
+        fromCache: true,
+        prefetched: true,
+        obtainedAt: prefetchedStream.obtainedAt,
+        expiresAt: prefetchedStream.expiresAt,
+        ext: prefetchedStream.ext,
+        format: { ext: prefetchedStream.ext },
+      }
+      : await getStreamUrl(effectiveUri, 'audio', {
+        quality,
+        trackMeta: track,
+        bypassCache: diagnosticOptions.cacheInvalidated === true,
+      });
     if (!streamResult?.success) {
       // Renovação ÚNICA: a URL em cache pode ter expirado (403).
       console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
       streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true });
     }
     console.log(`[URL] type=audio ms=${Date.now() - urlStart} success=${streamResult?.success === true}`);
+    logEvent('STREAMING', `URL de áudio ${streamResult?.success ? 'obtida' : 'falhou'}`, {
+      level: streamResult?.success ? 'success' : 'error',
+      durationMs: elapsedSince(urlStartMono),
+      detail: {
+        tentativa: retryAttempt,
+        fromCache: streamResult?.fromCache === true,
+        prefetch: streamResult?.prefetched === true,
+        code: streamResult?.success ? null : streamResult?.code || 'UNKNOWN',
+      },
+    });
 
     if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
     if (!streamResult?.success || !streamResult.url) {
@@ -416,6 +461,11 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
           bufferLogged = true;
           console.log(`[BUFFER] type=audio ms=${Date.now() - bufferingStart}`);
           console.log(`[TOTAL] type=audio ms=${Date.now() - totalStart}`);
+          logEvent('PLAYER', 'Áudio começou a tocar', {
+            level: 'success',
+            durationMs: elapsedSince(totalStartMono),
+            detail: { fromCache: streamResult?.fromCache === true, prefetch: streamResult?.prefetched === true },
+          });
         }
         const statusCode = getStatusCode(status.error);
         if (statusCode) logStreamHttpError(statusCode, lastStreamRequestType, { hasRange: null });

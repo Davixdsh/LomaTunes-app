@@ -1,15 +1,16 @@
 /**
  * Profile Screen - LomaTunes Mobile
- * 
+ *
  * Tela de perfil do usuário.
- * 
+ *
  * Funcionalidades:
  * - Exibir informações do usuário
  * - Login (navega para a tela de autenticação)
  * - Logout
  * - Estatísticas de uso
- * - Configurações
- * - Suporte a navegação por foco (controle remoto Bluetooth)
+ * - Diagnóstico e Logs (filtros por categoria, copiar, limpar, atualizar,
+ *   detalhes) — sempre no fim da página
+ * - Rolagem vertical funcional + suporte a D-pad (o foco rola a página)
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -22,16 +23,63 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Share,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 
-import { 
-  getCurrentUser, 
-  logoutUser 
+import {
+  getCurrentUser,
+  logoutUser
 } from '../services/userService';
 import { getMostPlayed, getHistory } from '../services/musicService';
 import Focusable from '../components/Focusable';
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import {
+  DIAGNOSTIC_CATEGORIES,
+  getLogs,
+  getLogCount,
+  getLogsText,
+  clearLogs,
+  onDiagnosticsChange,
+  logEvent,
+} from '../services/diagnosticsService';
+
+const LOG_DISPLAY_LIMIT = 80;
+
+function formatDuration(durationMs) {
+  if (!Number.isFinite(durationMs)) return '';
+  if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
+  return `${(durationMs / 1000).toFixed(2)}s`;
+}
+
+function logLevelColor(level) {
+  if (level === 'success') return '#1DB954';
+  if (level === 'warn') return '#f0b429';
+  if (level === 'error') return '#ff6b6b';
+  return '#b3b3b3';
+}
+
+/**
+ * Copia sem dependência nova: usa o Clipboard do próprio React Native quando
+ * disponível e, se ele não existir no build, abre o compartilhamento.
+ */
+async function copyText(text) {
+  try {
+    const { Clipboard } = require('react-native');
+    if (Clipboard?.setString) {
+      Clipboard.setString(text);
+      return 'clipboard';
+    }
+  } catch (_) {
+    // Segue para o compartilhamento.
+  }
+  try {
+    await Share.share({ message: text });
+    return 'share';
+  } catch (_) {
+    return 'none';
+  }
+}
 
 export default function ProfileScreen({ navigation }) {
   const [user, setUser] = useState(null);
@@ -42,6 +90,10 @@ export default function ProfileScreen({ navigation }) {
   });
   const [loading, setLoading] = useState(true);
   const [runtimeInfo, setRuntimeInfo] = useState(null);
+  const [logCategory, setLogCategory] = useState('ALL');
+  const [logs, setLogs] = useState([]);
+  const [logCount, setLogCount] = useState(0);
+  const [expandedLogId, setExpandedLogId] = useState(null);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
@@ -61,7 +113,7 @@ export default function ProfileScreen({ navigation }) {
   const loadUserData = useCallback(async () => {
     try {
       setLoading(true);
-      
+
       const currentUser = await getCurrentUser();
       setUser(currentUser);
 
@@ -85,12 +137,66 @@ export default function ProfileScreen({ navigation }) {
     }
   }, []);
 
+  // ---------------------------------------------------------------------
+  // Diagnóstico e Logs
+  // ---------------------------------------------------------------------
+
+  const refreshLogs = useCallback(() => {
+    setLogs(getLogs({ category: logCategory, limit: LOG_DISPLAY_LIMIT }));
+    setLogCount(getLogCount());
+  }, [logCategory]);
+
+  // Atualiza quando o filtro muda e sempre que o serviço registra algo novo.
+  useEffect(() => {
+    refreshLogs();
+  }, [refreshLogs]);
+
+  useEffect(() => onDiagnosticsChange(() => refreshLogs()), [refreshLogs]);
+
+  const handleCopyLogs = useCallback(async () => {
+    const text = getLogsText({ category: logCategory });
+    const mode = await copyText(text);
+    logEvent('UI', mode === 'clipboard'
+      ? 'Logs copiados para a área de transferência'
+      : mode === 'share'
+        ? 'Logs enviados para compartilhamento'
+        : 'Não foi possível copiar os logs neste dispositivo', {
+      level: mode === 'none' ? 'warn' : 'success',
+    });
+    refreshLogs();
+  }, [logCategory, refreshLogs]);
+
+  const handleClearLogs = useCallback(() => {
+    Alert.alert(
+      'Limpar logs',
+      'Remover todos os registros de diagnóstico deste dispositivo?',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Limpar',
+          style: 'destructive',
+          onPress: async () => {
+            await clearLogs();
+            setExpandedLogId(null);
+            refreshLogs();
+          },
+        },
+      ]
+    );
+  }, [refreshLogs]);
+
+  const handleRefreshLogs = useCallback(() => {
+    refreshLogs();
+    logEvent('UI', 'Visualização de diagnóstico atualizada');
+  }, [refreshLogs]);
+
   // Recarregar sempre que a tela ganhar foco: cobre o retorno da tela de login
   // (após login/cadastro) e o logout, sem depender de remontagem da tab.
   useFocusEffect(
     useCallback(() => {
       loadUserData();
-    }, [loadUserData])
+      refreshLogs();
+    }, [loadUserData, refreshLogs])
   );
 
   // A tela de login agora é uma rota própria do Stack. "Fazer Login" navega
@@ -134,6 +240,9 @@ export default function ProfileScreen({ navigation }) {
       onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
+      showsVerticalScrollIndicator
+      persistentScrollbar
+      keyboardShouldPersistTaps="handled"
     >
       {/* Avatar e Nome */}
       <View style={styles.header}>
@@ -187,7 +296,7 @@ export default function ProfileScreen({ navigation }) {
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.51
+          Versão 1.0.52
           {runtimeInfo?.available ? (
             <>
               {'\n'}
@@ -204,6 +313,145 @@ export default function ProfileScreen({ navigation }) {
           Seu ID: {user?.uid || 'N/A'}
         </Text>
       </View>
+
+      {/* Diagnóstico e Logs (sempre no fim da página) */}
+      <View style={styles.logsSection}>
+        <View style={styles.logsHeaderRow}>
+          <Text style={styles.logsTitle}>Diagnóstico e Logs</Text>
+          <Text style={styles.logsCount}>{logCount}</Text>
+        </View>
+        <Text style={styles.logsHint}>
+          Tempos medidos com relógio monotônico. Nenhum token, credencial ou URL completa é registrado.
+        </Text>
+
+        {/* Filtros por categoria */}
+        <View style={styles.filterRow}>
+          {['ALL', ...DIAGNOSTIC_CATEGORIES].map((category, index) => {
+            const active = logCategory === category;
+            const label = category === 'ALL' ? 'TODOS' : category;
+            return (
+              <Focusable
+                key={category}
+                id={`logs-filter-${category}`}
+                group="profile"
+                order={10 + index}
+                scrollRef={pageScrollRef}
+                scrollOffsetRef={pageOffsetRef}
+                onPress={() => setLogCategory(category)}
+              >
+                <TouchableOpacity
+                  focusable={false}
+                  onPress={() => setLogCategory(category)}
+                  style={[styles.filterChip, active && styles.filterChipActive]}
+                >
+                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                    {label}
+                  </Text>
+                </TouchableOpacity>
+              </Focusable>
+            );
+          })}
+        </View>
+
+        {/* Ações */}
+        <View style={styles.logActions}>
+          <Focusable
+            id="logs-refresh"
+            group="profile"
+            order={30}
+            scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef}
+            onPress={handleRefreshLogs}
+          >
+            <TouchableOpacity focusable={false} onPress={handleRefreshLogs} style={styles.logActionButton}>
+              <Text style={styles.logActionText}>Atualizar</Text>
+            </TouchableOpacity>
+          </Focusable>
+          <Focusable
+            id="logs-copy"
+            group="profile"
+            order={31}
+            scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef}
+            onPress={handleCopyLogs}
+          >
+            <TouchableOpacity focusable={false} onPress={handleCopyLogs} style={styles.logActionButton}>
+              <Text style={styles.logActionText}>Copiar</Text>
+            </TouchableOpacity>
+          </Focusable>
+          <Focusable
+            id="logs-clear"
+            group="profile"
+            order={32}
+            scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef}
+            onPress={handleClearLogs}
+          >
+            <TouchableOpacity focusable={false} onPress={handleClearLogs} style={[styles.logActionButton, styles.logActionDanger]}>
+              <Text style={[styles.logActionText, styles.logActionDangerText]}>Limpar</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </View>
+
+        {/* Registros */}
+        {logs.length === 0 ? (
+          <Text style={styles.logsEmpty}>
+            Nenhum registro{logCategory !== 'ALL' ? ` em ${logCategory}` : ''} até agora.
+          </Text>
+        ) : (
+          logs.map((entry, index) => {
+            const expanded = expandedLogId === entry.id;
+            const hasDetail = entry.detail && Object.keys(entry.detail).length > 0;
+            return (
+              <Focusable
+                key={entry.id}
+                id={`logs-entry-${entry.id}`}
+                group="profile"
+                order={40 + index}
+                scrollRef={pageScrollRef}
+                scrollOffsetRef={pageOffsetRef}
+                onPress={() => setExpandedLogId(expanded ? null : entry.id)}
+              >
+                <TouchableOpacity
+                  focusable={false}
+                  activeOpacity={0.7}
+                  onPress={() => setExpandedLogId(expanded ? null : entry.id)}
+                  style={styles.logRow}
+                >
+                  <View style={styles.logRowHeader}>
+                    <Text style={[styles.logCategory, { color: logLevelColor(entry.level) }]}>
+                      {entry.category}
+                    </Text>
+                    <Text style={styles.logTime}>{entry.time}</Text>
+                    {entry.durationMs != null && (
+                      <Text style={styles.logDuration}>{formatDuration(entry.durationMs)}</Text>
+                    )}
+                    <Text style={[styles.logLevel, { color: logLevelColor(entry.level) }]}>
+                      {entry.level.toUpperCase()}
+                    </Text>
+                  </View>
+                  <Text style={styles.logMessage} numberOfLines={expanded ? undefined : 2}>
+                    {entry.message}
+                  </Text>
+                  {expanded && hasDetail && (
+                    <Text style={styles.logDetail} selectable>
+                      {JSON.stringify(entry.detail, null, 2)}
+                    </Text>
+                  )}
+                  {expanded && !hasDetail && (
+                    <Text style={styles.logDetailMuted}>Sem detalhes adicionais.</Text>
+                  )}
+                </TouchableOpacity>
+              </Focusable>
+            );
+          })
+        )}
+        {logs.length > 0 && logs.length < logCount && (
+          <Text style={styles.logsFooter}>
+            Mostrando os {logs.length} registros mais recentes de {logCount}.
+          </Text>
+        )}
+      </View>
     </ScrollView>
   );
 }
@@ -215,7 +463,7 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 20,
-    paddingBottom: 46,
+    paddingBottom: 80,
     alignItems: 'center',
     width: '100%',
     maxWidth: 1200,
@@ -316,6 +564,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#282828',
     borderRadius: 12,
     padding: 20,
+    marginBottom: 30,
   },
   infoTitle: {
     fontSize: 18,
@@ -327,5 +576,150 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#727272',
     lineHeight: 20,
+  },
+  logsSection: {
+    width: '100%',
+    backgroundColor: '#1c1c1c',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2e2e2e',
+    padding: 16,
+  },
+  logsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  logsTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#fff',
+  },
+  logsCount: {
+    color: '#1DB954',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  logsHint: {
+    color: '#727272',
+    fontSize: 12,
+    lineHeight: 17,
+    marginBottom: 12,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginBottom: 10,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: '#282828',
+    borderWidth: 1,
+    borderColor: '#333',
+    marginRight: 8,
+    marginBottom: 8,
+  },
+  filterChipActive: {
+    backgroundColor: '#1DB954',
+    borderColor: '#1DB954',
+  },
+  filterChipText: {
+    color: '#b3b3b3',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  filterChipTextActive: {
+    color: '#08140c',
+  },
+  logActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginBottom: 12,
+  },
+  logActionButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 8,
+    backgroundColor: '#282828',
+    borderWidth: 1,
+    borderColor: '#3a3a3a',
+    marginRight: 8,
+    marginBottom: 8,
+  },
+  logActionDanger: {
+    borderColor: '#ff6b6b',
+  },
+  logActionText: {
+    color: '#e6e6e6',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  logActionDangerText: {
+    color: '#ff6b6b',
+  },
+  logsEmpty: {
+    color: '#727272',
+    fontSize: 13,
+    fontStyle: 'italic',
+    paddingVertical: 14,
+  },
+  logRow: {
+    width: '100%',
+    borderTopWidth: 1,
+    borderTopColor: '#2a2a2a',
+    paddingVertical: 10,
+  },
+  logRowHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 3,
+  },
+  logCategory: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  logTime: {
+    color: '#727272',
+    fontSize: 11,
+    marginLeft: 8,
+  },
+  logDuration: {
+    color: '#9a9a9a',
+    fontSize: 11,
+    marginLeft: 8,
+  },
+  logLevel: {
+    fontSize: 10,
+    fontWeight: '700',
+    marginLeft: 'auto',
+  },
+  logMessage: {
+    color: '#d6d6d6',
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  logDetail: {
+    color: '#9fe0b5',
+    fontSize: 11,
+    lineHeight: 16,
+    fontFamily: 'monospace',
+    backgroundColor: '#121212',
+    borderRadius: 6,
+    padding: 8,
+    marginTop: 6,
+  },
+  logDetailMuted: {
+    color: '#727272',
+    fontSize: 11,
+    marginTop: 4,
+  },
+  logsFooter: {
+    color: '#727272',
+    fontSize: 11,
+    marginTop: 10,
   },
 });

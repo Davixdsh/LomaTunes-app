@@ -1,6 +1,7 @@
 """Search and metadata extraction using yt-dlp."""
 
 from typing import Dict, List, Optional
+from urllib.parse import quote
 
 import yt_dlp
 
@@ -98,8 +99,10 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
     
     # Se search_type for "music", busca no YT Music para priorizar faixas/áudio de estúdio
     if search_type == "music":
+        # A query PRECISA ser codificada: espaços, "&" e acentos quebravam a
+        # URL de busca do YouTube Music e voltavam sem resultados.
         ydl_opts["default_search"] = "https://music.youtube.com/search?q="
-        search_target = f"https://music.youtube.com/search?q={query.strip()}"
+        search_target = f"https://music.youtube.com/search?q={quote(query.strip())}"
     else:
         ydl_opts["default_search"] = "ytsearch"
         search_target = f"ytsearch{max_results}:{query.strip()}"

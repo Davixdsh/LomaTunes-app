@@ -3,7 +3,8 @@
  */
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import { createStreamDiagnostic } from '../utils/errors.js';
-import { resolveAudioSource } from './audioSourceService';
+import { resolveAudioSource, resolveVideoSource } from './audioSourceService';
+import { startOperation, monotonicNowMs, elapsedSince } from './diagnosticsService';
 
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
 const REQUEST_TIMEOUT_MS = 30000;
@@ -104,6 +105,7 @@ async function getStream(url, type, quality, useCache) {
   if (cached) return cached;
 
   let localFailure = null;
+  const extractionStartedAt = monotonicNowMs();
   if (YtDlpBridge.isAvailable()) {
     try {
       const result = type === 'audio'
@@ -111,7 +113,8 @@ async function getStream(url, type, quality, useCache) {
         : await YtDlpBridge.getVideoStream(url, quality);
         
       if (result?.success && result.url) {
-        return cacheResult(key, { ...result, source: 'local-ytdlp', headers: normalizePlayerHeaders(result.http_headers) }, useCache);
+        const elapsed = elapsedSince(extractionStartedAt);
+        return cacheResult(key, { ...result, source: 'local-ytdlp', extractionMs: elapsed, headers: normalizePlayerHeaders(result.http_headers) }, useCache);
       }
       if (result?.code === 'CANCELLED') return result;
       localFailure = { ...result, ...(result?.diagnostic ? { diagnostic: result.diagnostic } : {}) };
@@ -139,17 +142,62 @@ export function isLocalStreamAvailable() {
   return YtDlpBridge.isAvailable();
 }
 
-export async function getAudioStream(url, options = {}) {
-  const { quality = 'high', useCache = true, trackMeta = null } = options;
-  const cleanAudioUrl = await resolveAudioSource(url, trackMeta);
-  return getStream(cleanAudioUrl, 'audio', quality, useCache);
+/** Aceita tanto uma faixa completa quanto uma URL/URI simples. */
+function toTrack(input, trackMeta) {
+  if (!input) return null;
+  if (typeof input === 'string') {
+    return { ...(trackMeta && typeof trackMeta === 'object' ? trackMeta : {}), uri: input };
+  }
+  return { ...(trackMeta && typeof trackMeta === 'object' ? trackMeta : {}), ...input };
 }
 
-// CORREÇÃO: getVideoStream agora resolve a fonte corretamente (evitando erros de versão de vídeo).
-export async function getVideoStream(url, options = {}) {
+export async function getAudioStream(input, options = {}) {
+  const { quality = 'high', useCache = true, trackMeta = null } = options;
+  const operation = startOperation('STREAMING', 'Extraindo stream de áudio');
+  const track = toTrack(input, trackMeta);
+  const resolved = await resolveAudioSource(track);
+  const mediaUrl = resolved?.uri || track?.uri || (typeof input === 'string' ? input : null);
+  if (!mediaUrl) {
+    operation.fail('Sem URL de mídia para o áudio');
+    return { success: false, code: 'INVALID_URL', error: 'URL de áudio não encontrada.' };
+  }
+  const result = await getStream(mediaUrl, 'audio', quality, useCache);
+  if (result?.success) {
+    operation.success('Stream de áudio pronto', {
+      fonte: resolved?.kind || 'original',
+      fromCache: result.fromCache === true,
+    });
+  } else if (result?.code !== 'CANCELLED') {
+    operation.fail(`Falha no stream de áudio (${result?.code || 'UNKNOWN'})`);
+  }
+  return result;
+}
+
+/**
+ * Vídeo NUNCA usa a resolução de áudio: o clipe oficial é buscado no YouTube
+ * normal (resolveVideoSource) e só então a URL de streaming é extraída.
+ */
+export async function getVideoStream(input, options = {}) {
   const { quality = '720p', useCache = true, trackMeta = null } = options;
-  const cleanVideoUrl = await resolveAudioSource(url, trackMeta);
-  return getStream(cleanVideoUrl, 'video', quality, useCache);
+  const operation = startOperation('STREAMING', 'Extraindo stream de vídeo');
+  const track = toTrack(input, trackMeta);
+  const resolved = await resolveVideoSource(track);
+  const mediaUrl = resolved?.uri || track?.uri || (typeof input === 'string' ? input : null);
+  if (!mediaUrl) {
+    operation.fail('Sem URL de mídia para o vídeo');
+    return { success: false, code: 'INVALID_URL', error: 'URL de vídeo não encontrada.' };
+  }
+  const result = await getStream(mediaUrl, 'video', quality, useCache);
+  if (result?.success) {
+    operation.success('Stream de vídeo pronto', {
+      fonte: resolved?.kind || 'original',
+      fallback: resolved?.fallback === true,
+      fromCache: result.fromCache === true,
+    });
+  } else if (result?.code !== 'CANCELLED') {
+    operation.fail(`Falha no stream de vídeo (${result?.code || 'UNKNOWN'})`);
+  }
+  return result;
 }
 
 export async function getStreamInfo(url) {

@@ -24,8 +24,16 @@ import {
   useWindowDimensions,
 } from 'react-native';
 
+import { useFocusEffect } from '@react-navigation/native';
+
 import { searchTracks } from '../services/searchService';
 import { onIdentified, sameTrack } from '../services/artistService';
+import {
+  logEvent,
+  startOperation,
+  monotonicNowMs,
+  elapsedSince,
+} from '../services/diagnosticsService';
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
 
@@ -44,6 +52,11 @@ export default function SearchScreen({ navigation }) {
   const searchInputRef = useRef(null);
   const searchRequestRef = useRef(0);
   const mountedRef = useRef(true);
+  // Último resultado efetivamente recebido + consulta correspondente. Usado
+  // para reaplicar a lista quando a tela volta ao foco (a resposta pode ter
+  // chegado com a tela congelada em segundo plano).
+  const latestResultRef = useRef(null);
+  const queryRef = useRef('');
 
   /**
    * Realiza uma busca sem permitir que uma resposta antiga sobrescreva a nova.
@@ -51,8 +64,10 @@ export default function SearchScreen({ navigation }) {
   const handleSearch = useCallback(async (searchQuery) => {
     const requestId = ++searchRequestRef.current;
     const trimmedQuery = searchQuery?.trim() || '';
+    queryRef.current = trimmedQuery;
 
     if (!trimmedQuery) {
+      latestResultRef.current = null;
       setResults([]);
       setError('');
       setSearched(false);
@@ -60,29 +75,72 @@ export default function SearchScreen({ navigation }) {
       return;
     }
 
+    const startedAt = monotonicNowMs();
+    const operation = startOperation('UI', `Busca: "${trimmedQuery}"`);
     setLoading(true);
     setError('');
-    // Não fechar o teclado aqui: o debounce pode disparar enquanto o usuário
-    // ainda digita. O teclado só é dispensado ao confirmar a busca.
-    setResults([]);
+    // Não fecha o teclado (o debounce pode disparar durante a digitação) e
+    // NÃO apaga os resultados anteriores: a lista é substituída assim que a
+    // resposta chega, sem piscar vazia no meio da busca.
 
     try {
       const result = await searchTracks(trimmedQuery, { maxResults: 20 });
       if (!mountedRef.current || requestId !== searchRequestRef.current) return;
 
       if (!result.success || result.error) {
-        setError(result.error || 'Não foi possível concluir a busca.');
+        const message = result.error || 'Não foi possível concluir a busca.';
+        latestResultRef.current = {
+          query: trimmedQuery,
+          tracks: [],
+          error: message,
+          searched: true,
+          requestId,
+        };
+        setError(message);
         setResults([]);
-      } else {
-        setResults(result.tracks || []);
         setSearched(true);
+        operation.fail(message);
+      } else {
+        const tracks = result.tracks || [];
+        // Guarda o resultado aplicável: se a tela estiver congelada quando a
+        // resposta chega (react-native-screens), ele é reaplicado ao voltar o
+        // foco — sem precisar sair e entrar na aba.
+        latestResultRef.current = {
+          query: trimmedQuery,
+          tracks,
+          error: '',
+          searched: true,
+          requestId,
+        };
+        setResults(tracks);
+        setSearched(true);
+        logEvent('UI', `Resultados exibidos: ${tracks.length}`, {
+          level: 'success',
+          durationMs: elapsedSince(startedAt),
+          detail: {
+            fonte: result.source || 'local',
+            fromCache: result.fromCache === true,
+          },
+        });
+        operation.success(`${tracks.length} resultado(s)`, {
+          fonte: result.source || 'local',
+        });
       }
     } catch (err) {
       if (!mountedRef.current || requestId !== searchRequestRef.current) return;
       console.error('[SearchScreen] Erro na busca:', err);
-      setError(err.message || 'Falha ao realizar busca.');
+      const message = err.message || 'Falha ao realizar busca.';
+      latestResultRef.current = {
+        query: trimmedQuery,
+        tracks: [],
+        error: message,
+        searched: true,
+        requestId,
+      };
+      setError(message);
       setResults([]);
       setSearched(true);
+      operation.fail(message);
     } finally {
       if (mountedRef.current && requestId === searchRequestRef.current) {
         setLoading(false);
@@ -90,11 +148,29 @@ export default function SearchScreen({ navigation }) {
     }
   }, []);
 
+  // Reaplica o último resultado recebido sempre que a tela recupera o foco.
+  // Corrige o caso clássico de "os resultados só aparecem ao sair e voltar":
+  // a atualização de estado chegou enquanto a tela estava congelada/fora de
+  // foco. Não remonta a tela, não refaz a busca e não sobrescreve uma busca
+  // mais nova (requestId diferente).
+  useFocusEffect(
+    useCallback(() => {
+      const latest = latestResultRef.current;
+      if (!latest || latest.query !== queryRef.current) return;
+      if (latest.requestId !== searchRequestRef.current) return;
+      setResults(latest.tracks);
+      setError(latest.error);
+      setSearched(latest.searched);
+      setLoading(false);
+    }, [])
+  );
+
   /**
    * Handler de mudança no campo de busca com debounce
    */
   const handleQueryChange = (text) => {
     setQuery(text);
+    queryRef.current = text.trim();
 
     // Debounce de 500ms
     if (searchTimeoutRef.current) {
@@ -299,7 +375,7 @@ export default function SearchScreen({ navigation }) {
         ref={listRef}
         data={results}
         renderItem={renderTrackItem}
-        keyExtractor={(item) => item.id || item.uri}
+        keyExtractor={(item, index) => `${item.id || item.uri || 'track'}-${index}`}
         onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }}
         scrollEventThrottle={16}
         nestedScrollEnabled

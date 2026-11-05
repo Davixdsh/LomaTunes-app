@@ -34,6 +34,7 @@ import {
   schedulePrefetch,
   cancelPrefetch,
   getPrefetchStates,
+  getPrefetchedStream,
 } from '../services/prefetchService';
 import { fetchLyricsForTrack } from '../services/lyricsService';
 import * as cacheMaintenance from '../services/cacheMaintenanceService';
@@ -58,6 +59,8 @@ import {
   saveMediaTypePreference,
 } from '../services/mediaService';
 import { searchTracks } from '../services/searchService';
+import { resolveVideoSource } from '../services/audioSourceService';
+import { logEvent, elapsedSince, monotonicNowMs } from '../services/diagnosticsService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   createStreamDiagnostic,
@@ -612,6 +615,7 @@ export default function PlayerScreen({ route, navigation }) {
     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
     // Marco do tempo total até começar a tocar (diagnóstico [TOTAL]).
     const loadStartedAt = Date.now();
+    const loadStartedAtMono = monotonicNowMs();
     if (!isRetry) hasRetriedRef.current = false;
 
     // Identificação central: UMA consulta define artista + título para
@@ -670,21 +674,56 @@ export default function PlayerScreen({ route, navigation }) {
         await stopAudio();
         console.log(`[MODE SWITCH] Audio stopped`);
         const videoUrlStart = Date.now();
-        let videoStream = await getStreamUrl(track.uri, 'video', {
-          quality: '720p',
-          trackMeta: track,
-          bypassCache: opts.cacheInvalidated === true,
-        });
+        const videoStartedMono = monotonicNowMs();
+
+        // VÍDEO: resolve o CLIPE OFICIAL no YouTube normal. Nunca reutiliza o
+        // resultado do YouTube Music (canal Topic = vídeo estático do áudio).
+        let videoResolution = null;
+        try {
+          videoResolution = await resolveVideoSource(track);
+        } catch (_) {
+          videoResolution = null;
+        }
+        const videoUri = videoResolution?.uri || track.uri;
+        // Qualidade: mínimo 720p, teto ~2K (1440p) — o seletor do yt-dlp
+        // garante o piso e nunca escolhe resolução maior que a pedida.
+        const prefetchedVideo = getPrefetchedStream(track, 'video');
+        let videoStream = prefetchedVideo?.url
+          ? {
+            success: true,
+            url: prefetchedVideo.url,
+            headers: prefetchedVideo.headers,
+            fromCache: true,
+            prefetched: true,
+            ext: prefetchedVideo.ext,
+            obtainedAt: prefetchedVideo.obtainedAt,
+            format: { ext: prefetchedVideo.ext },
+          }
+          : await getStreamUrl(videoUri, 'video', {
+            quality: '1440p',
+            trackMeta: track,
+            bypassCache: opts.cacheInvalidated === true,
+          });
         if (!videoStream?.success) {
           // Renovação ÚNICA da URL (expiração/403): nunca baixar o vídeo inteiro.
           console.log(`[MODE SWITCH] Video URL failed (${videoStream?.code || 'UNKNOWN'}) — renewing once`);
-          videoStream = await getStreamUrl(track.uri, 'video', {
-            quality: '720p',
+          videoStream = await getStreamUrl(videoUri, 'video', {
+            quality: '1440p',
             trackMeta: track,
             bypassCache: true,
           });
         }
         console.log(`[URL] type=video ms=${Date.now() - videoUrlStart} success=${videoStream?.success === true}`);
+        logEvent('PLAYER', `Vídeo ${videoStream?.success ? 'pronto' : 'falhou'}`, {
+          level: videoStream?.success ? 'success' : 'error',
+          durationMs: elapsedSince(videoStartedMono),
+          detail: {
+            videoId: videoResolution?.videoId || null,
+            fonte: videoResolution?.kind || 'original',
+            fallback: videoResolution?.fallback === true,
+            prefetch: videoStream?.prefetched === true,
+          },
+        });
         if (!videoStream?.success || !videoStream.url) {
           console.log(`[MODE SWITCH] Video preparation failed: ${videoStream?.code || 'UNKNOWN'}`);
           console.log(`[MODE SWITCH] Error: ${videoStream?.error}`);
@@ -694,7 +733,7 @@ export default function PlayerScreen({ route, navigation }) {
           throw videoError;
         }
         if (generation !== loadGenerationRef.current) return;
-        videoStreamMediaUrlRef.current = track.uri;
+        videoStreamMediaUrlRef.current = videoUri;
         const videoExt = videoStream.format?.ext || videoStream.ext || 'mp4';
         const videoPayload = { uri: videoStream.url };
         if (videoStream.headers) videoPayload.headers = videoStream.headers;
@@ -770,6 +809,11 @@ export default function PlayerScreen({ route, navigation }) {
       beginIdentification(track);
       console.log(`[PLAYER] pronto modo=${requestedMediaType} id=${track?.id || track?.videoId || ''}`);
       console.log(`[TOTAL] type=${requestedMediaType} ms=${Date.now() - loadStartedAt}`);
+      logEvent('PLAYER', `Pronto para tocar: ${track?.title || ''}`, {
+        level: 'success',
+        durationMs: elapsedSince(loadStartedAtMono),
+        detail: { mediaType: requestedMediaType, retryAttempt },
+      });
 
       if (userIdRef.current) reportPlay(userIdRef.current, track);
     } catch (err) {
@@ -827,6 +871,15 @@ export default function PlayerScreen({ route, navigation }) {
       console.error(`[PLAYER] erro modo=${requestedMediaType} id=${track?.id || track?.videoId || ''} code=${finalDiagnostic.code}`);
       console.error(`[MODE SWITCH] FAILED: ${requestedMediaType.toUpperCase()}`);
       console.error(`[MODE SWITCH] Error: ${finalDiagnostic.message}`);
+      logEvent('PLAYER', `Falha ao carregar (${requestedMediaType}): ${finalDiagnostic.code || 'UNKNOWN'}`, {
+        level: 'error',
+        durationMs: elapsedSince(loadStartedAtMono),
+        detail: {
+          retryAttempt,
+          httpStatus: getHttpStatus(finalDiagnostic) || null,
+          cacheInvalidated: opts.cacheInvalidated === true,
+        },
+      });
       showPlaybackDiagnostic(finalDiagnostic);
       // Se o carregamento falhou, limpar o seek pendente da troca de modo
       // para não ser aplicado em um carregamento futuro não relacionado.
@@ -1198,6 +1251,9 @@ export default function PlayerScreen({ route, navigation }) {
     console.log(`[MODE SWITCH] Seek offset: -${(SEEK_OFFSET_MS / 1000).toFixed(1)}s`);
     console.log(`[MODE SWITCH] Target position: ${(targetPositionMs / 1000).toFixed(1)}s`);
     console.log(`[MODE SWITCH] Was playing: ${wasPlaying}`);
+    logEvent('PLAYER', `Trocando modo: ${previousType} → ${nextType}`, {
+      detail: { posicaoMs: Math.round(currentPositionMs) },
+    });
 
     try {
       // Armazenar a posição de destino para ser aplicada após o carregamento.
@@ -1222,8 +1278,16 @@ export default function PlayerScreen({ route, navigation }) {
       setMediaType(nextType);
       mediaTypeRef.current = nextType;
       console.log(`[MODE SWITCH] ${previousType.toUpperCase()} → ${nextType.toUpperCase()} SUCCESS`);
+      logEvent('PLAYER', `Modo alterado para ${nextType}`, {
+        level: 'success',
+        detail: { posicaoMs: Math.round(targetPositionMs) },
+      });
       scheduleQueuePrefetch();
     } catch (error) {
+      logEvent('PLAYER', `Falha na troca de modo ${previousType} → ${nextType}`, {
+        level: 'error',
+        detail: { erro: error?.message || 'exceção' },
+      });
       console.error(`[MODE SWITCH] ERROR: ${previousType.toUpperCase()} → ${nextType.toUpperCase()}`);
       console.error(`[MODE SWITCH] Step: loadAndPlay`);
       console.error(`[MODE SWITCH] Error: ${error?.message || error}`);
@@ -1467,7 +1531,10 @@ export default function PlayerScreen({ route, navigation }) {
           </Text>
         ) : null}
       </View>
-      {queue.slice(0, 50).map(renderQueueItem)}
+      {/* IMPORTANTE: passar (track, index) explicitamente. `map(renderQueueItem)`
+          passava o ARRAY como terceiro argumento (scrollProps), então a fila de
+          áudio ficava sem scrollRef e o foco não rolava a tela. */}
+      {queue.slice(0, 50).map((track, index) => renderQueueItem(track, index))}
     </View>
   ) : null;
 

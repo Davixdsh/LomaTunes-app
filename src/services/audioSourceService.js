@@ -1,28 +1,29 @@
- /**
+/**
  * AudioSourceService - LomaTunes Mobile
  *
- * Encontra a MELHOR versão de áudio oficial de uma música no YouTube para o
- * modo ÁUDIO, em vez de simplesmente extrair o áudio do videoclipe.
+ * Resolve QUAL versão do YouTube deve tocar, com regras diferentes para áudio
+ * e vídeo (as duas nunca compartilham o resultado):
  *
- * FLUXO (regra absoluta):
- *  1. Usa a identificação central (artistService/MusicBrainz) para obter
- *     artista + título confiáveis — nunca o canal do YouTube.
- *  2. Pesquisa progressivamente com múltiplas estratégias até encontrar um
- *     resultado cujo canal seja comprovadamente um canal Topic válido
- *     (formato "Artista - Topic").
- *  3. Valida cada resultado individualmente: título, artista, canal Topic,
- *     duração, disponibilidade.
- *  4. Se não encontrar nenhum Topic válido: retorna fallback para o áudio
- *     do vídeo original (nunca pega apresentação/cover/fancam como áudio).
+ *  ÁUDIO (resolveAudioSource)
+ *   - Prioriza a gravação de estúdio: canal "Artista - Topic" (YouTube Music).
+ *   - Aceita como alternativa o canal OFICIAL do artista / VEVO e, por último,
+ *     canal de gravadora com título fortemente correspondente.
+ *   - Nunca escolhe apenas pelo título: valida canal/artista, variação
+ *     (live/cover/remix/sped up/...) e duração.
+ *   - Se nada confiável aparecer, usa o áudio do vídeo original (fallback).
+ *
+ *  VÍDEO (resolveVideoSource)
+ *   - Pesquisa no YouTube NORMAL (nunca reutiliza áudio do YouTube Music).
+ *   - Prioriza o videoclipe oficial do canal do artista/VEVO.
+ *   - Se a faixa atual já É um videoclipe oficial (vinda do YouTube normal),
+ *     reutiliza a própria faixa; se veio de um canal Topic, busca o clipe.
  *
  * REGRAS:
- *  - Canal Topic válido = "Artista - Topic" (exato ou equivalente reconhecido).
- *  - NÃO aceita: Artista, Artista Official, JYP Entertainment, fan channel,
- *    live, fancam, performance, cover, lyric video (como fonte de áudio).
- *  - Primeiro resultado NÃO é aceito automaticamente — analisa TODOS.
- *  - Busca progressiva: tenta variações de query antes de desistir.
- *  - Cache em memória + deduplicação de buscas simultâneas.
- *  - Nunca lança exceção; falhas retornam fallback seguro.
+ *  - Seleção DETERMINÍSTICA: avalia TODOS os candidatos de cada estratégia e
+ *    escolhe o maior score (empate → primeiro na ordem), então a mesma música
+ *    resolve para a mesma versão em buscas repetidas.
+ *  - Cache positivo (7d) / negativo (6h) + deduplicação de buscas simultâneas.
+ *  - Nunca lança exceção; falhas retornam o fallback seguro.
  */
 
 import { searchTracks } from './searchService';
@@ -34,16 +35,20 @@ import {
   parseArtistFromTrack,
 } from './artistService';
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
+import { startOperation, logEvent } from './diagnosticsService';
 
 // ---------------------------------------------------------------------------
 // Cache / deduplicação
 // ---------------------------------------------------------------------------
 
-const resolvedCache = new Map();
-const inFlight = new Map();
 const NEGATIVE_TTL_MS = 6 * 60 * 60 * 1000; // 6h para "não encontrado"
 const POSITIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7d para encontrado
 const MAX_CACHE_ENTRIES = 300;
+
+const audioCache = new Map();
+const videoCache = new Map();
+const audioInFlight = new Map();
+const videoInFlight = new Map();
 
 function trackCacheKey(track) {
   if (!track) return null;
@@ -57,12 +62,12 @@ function trackCacheKey(track) {
   return null;
 }
 
-function pruneCache() {
-  if (resolvedCache.size <= MAX_CACHE_ENTRIES) return;
-  const entries = Array.from(resolvedCache.entries());
+function pruneCache(cache) {
+  if (cache.size <= MAX_CACHE_ENTRIES) return;
+  const entries = Array.from(cache.entries());
   entries.sort((a, b) => (a[1].at || 0) - (b[1].at || 0));
   const toDelete = entries.length - MAX_CACHE_ENTRIES;
-  for (let i = 0; i < toDelete; i++) resolvedCache.delete(entries[i][0]);
+  for (let i = 0; i < toDelete; i += 1) cache.delete(entries[i][0]);
 }
 
 function isCacheValid(entry) {
@@ -71,8 +76,20 @@ function isCacheValid(entry) {
   return Date.now() - (entry.at || 0) < ttl;
 }
 
+function readCache(cache, key, force) {
+  if (force || !key) return null;
+  const entry = cache.get(key);
+  return entry && isCacheValid(entry) ? entry : null;
+}
+
+function writeCache(cache, key, value) {
+  if (!key) return;
+  cache.set(key, { ...value, at: Date.now() });
+  pruneCache(cache);
+}
+
 // ---------------------------------------------------------------------------
-// Helpers
+// Helpers de texto / duração
 // ---------------------------------------------------------------------------
 
 function parseDurationToSec(value) {
@@ -101,7 +118,9 @@ function textSimilarity(aRaw, bRaw) {
   const tokensB = new Set(b.split(' ').filter(Boolean));
   if (!tokensA.size || !tokensB.size) return a === b ? 1 : 0;
   let intersection = 0;
-  tokensA.forEach((t) => { if (tokensB.has(t)) intersection += 1; });
+  tokensA.forEach((token) => {
+    if (tokensB.has(token)) intersection += 1;
+  });
   const union = new Set([...tokensA, ...tokensB]).size;
   const jaccard = intersection / Math.max(1, union);
   const containment = Math.max(
@@ -133,534 +152,681 @@ function resolveQuery(track) {
 }
 
 // ---------------------------------------------------------------------------
-// Topic channel validation (STRICT)
+// Variações indesejadas (live, cover, remix, sped up, ...)
+// ---------------------------------------------------------------------------
+
+const VARIANT_TERMS = [
+  { key: 'live', pattern: /\b(live|ao\s*vivo|aovivo|in\s*concert|concert|fancam|performance|perfomance)\b/i },
+  { key: 'cover', pattern: /\b(cover|covered\s*by|tribute|par[oó]dia)\b/i },
+  { key: 'remix', pattern: /\b(remix|rmx|bootleg|mashup|medley|flip)\b/i },
+  { key: 'sped', pattern: /\b(sped\s*up|speed\s*up|nightcore|daycore|chipmunk)\b/i },
+  { key: 'slowed', pattern: /\b(slowed(\s*\+\s*reverb)?|reverb|8d(\s*audio)?)\b/i },
+  { key: 'instrumental', pattern: /\b(instrumental|karaoke|backing\s*track|playback)\b/i },
+  { key: 'acoustic', pattern: /\b(acoustic|unplugged|piano\s*version)\b/i },
+  { key: 'practice', pattern: /\b(dance\s*practice|behind\s*the\s*scenes|making\s*of|reaction|tutorial|lesson)\b/i },
+];
+
+function requestedVariantKeys(text) {
+  const keys = new Set();
+  const value = String(text || '');
+  VARIANT_TERMS.forEach(({ key, pattern }) => {
+    if (pattern.test(value)) keys.add(key);
+  });
+  return keys;
+}
+
+/** Variações presentes no candidato que o usuário NÃO pediu na busca. */
+function findBlockedVariants(candidateTitle, queryTitle) {
+  const allowed = requestedVariantKeys(queryTitle);
+  const blocked = [];
+  const value = String(candidateTitle || '');
+  VARIANT_TERMS.forEach(({ key, pattern }) => {
+    if (allowed.has(key)) return;
+    if (pattern.test(value)) blocked.push(key);
+  });
+  return blocked;
+}
+
+// ---------------------------------------------------------------------------
+// Classificação de canal (Topic x oficial x gravadora)
 // ---------------------------------------------------------------------------
 
 /**
- * Verifica se o nome do canal corresponde a um canal Topic válido.
- *
- * Canais Topic do YouTube seguem o padrão:
- *   "Nome do Artista - Topic"
- *
- * Exemplos VÁLIDOS:
- *   "Stray Kids - Topic"
- *   "Enhypen - Topic"
- *   "ILLIT - Topic"
- *   "NewJeans - Topic"
- *   "Stray Kids - Topic (1)"  (com sufixo numérico)
- *
- * Exemplos INVÁLIDOS:
- *   "Stray Kids"          (sem "- Topic")
- *   "Stray Kids Official" (não é Topic)
- *   "JYP Entertainment"   (gravadora, não artista)
- *   "Music Bank"          (programa de TV)
+ * Canais Topic seguem "Artista - Topic". Canais oficiais do artista aparecem
+ * como "Artista", "Artista Official", "ArtistaVEVO" etc. Tudo é comparado com
+ * o artista esperado — nunca com o nome do canal do YouTube como fonte.
  */
-
-function isStrictTopicChannel(candidate, expectedArtist) {
-  if (!candidate || !expectedArtist) {
-    return false;
+function classifyChannel(candidate, expectedArtist) {
+  const channel = String(
+    candidate?.channel || candidate?.uploader || candidate?.channelTitle || ''
+  ).trim();
+  const artistNorm = normalizeName(expectedArtist || '');
+  if (!channel || !artistNorm) {
+    return { kind: 'unknown', channel, artistMatches: false, channelArtist: '' };
   }
 
-  // O nome do canal deve vir de channel/uploader.
-  // Nunca usamos channel_id/uploader_id como nome.
-  const channelName =
-    candidate.channel ||
-    candidate.uploader ||
-    candidate.channelTitle ||
-    '';
+  const normalized = normalizeName(channel);
+  const artistBase = artistNorm.replace(/^the\s+/, '');
+  const compact = (value) => String(value || '').replace(/\s+/g, '');
 
-  if (!channelName) {
-    return false;
+  // Compara nomes do canal com o artista esperado tolerando variações de
+  // espaço ("Stray Kids" x "StrayKidsVEVO"), "The" inicial e pontuação.
+  const matchesArtist = (candidateBase, threshold = 0.82) => {
+    const base = String(candidateBase || '').replace(/^the\s+/, '').trim();
+    if (!artistBase || !base) return false;
+    const compactBase = compact(base);
+    const compactArtist = compact(artistBase);
+    if (base === artistBase || compactBase === compactArtist) return true;
+    if (compactArtist.length >= 4 &&
+        (compactBase.includes(compactArtist) || compactArtist.includes(compactBase))) {
+      return true;
+    }
+    return textSimilarity(base, artistBase) >= threshold;
+  };
+
+  // ATENÇÃO: normalizeName remove hífens ("Artista - Topic" viraria
+  // "artista topic"), então o padrão Topic TEM de ser detectado no nome
+  // ORIGINAL do canal. Esse era o motivo de nenhum canal Topic ser aceito.
+  const rawTopicMatch = channel.match(/^(.*?)\s*-\s*topic(?:\s*\(\d+\))?\s*$/i);
+  if (rawTopicMatch) {
+    const topicArtist = normalizeName(rawTopicMatch[1]);
+    const artistMatches = matchesArtist(topicArtist, 0.70);
+    return {
+      kind: artistMatches ? 'topic' : 'topic-other',
+      channel,
+      artistMatches,
+      channelArtist: topicArtist,
+    };
   }
 
-  const normalizedChannel = normalizeName(channelName);
-  const topicMatch = normalizedChannel.match(
-    /^(.+?)\s*-\s*topic(?:\s*\(\d+\))?$/
-  );
-
-  if (!topicMatch) {
-    return false;
+  let stripped = normalized
+    .replace(/\s*(?:vevo|official(?:\s*(?:channel|artist|music))?|oficial|music|records?|entertainment|label)\s*$/i, '')
+    .trim();
+  if (!stripped || stripped === normalized) {
+    // Sufixos colados ("ArtistVEVO", "ArtistOfficial" sem espaço).
+    stripped = normalized.replace(/(?:vevo|oficial|official)$/i, '').trim();
   }
+  const base = (stripped || normalized).replace(/^the\s+/, '');
+  const artistMatches = matchesArtist(base);
 
-  const topicArtist = topicMatch[1].trim();
-  const normalizedExpected = normalizeName(expectedArtist);
+  const isVevo = /vevo/i.test(normalized);
+  const officialHint = /\b(official|oficial|vevo)\b/i.test(normalized);
+  const orgHint = /\b(records?|entertainment|music\s*group|label|studios?|company|tv|network|media|distribui)\b/i.test(normalized);
 
-  if (!topicArtist || !normalizedExpected) {
-    return false;
+  if (artistMatches && isVevo) {
+    return { kind: 'vevo', channel, artistMatches, channelArtist: stripped };
   }
-
-  // Correspondência exata primeiro.
-  if (topicArtist === normalizedExpected) {
-    return true;
+  if (artistMatches && officialHint) {
+    return { kind: 'official', channel, artistMatches, channelArtist: stripped };
   }
-
-  // Remove pequenas variações de "The", espaços etc.
-  const topicBase = topicArtist.replace(/^the\s+/i, '');
-  const expectedBase = normalizedExpected.replace(/^the\s+/i, '');
-
-  if (!topicBase || !expectedBase) {
-    return false;
+  if (artistMatches) {
+    return { kind: 'artist', channel, artistMatches, channelArtist: stripped };
   }
-
-  if (topicBase === expectedBase) {
-    return true;
+  if (orgHint) {
+    return { kind: 'label', channel, artistMatches: false, channelArtist: stripped };
   }
-
-  // Uma string pode conter a outra em nomes com pequenas diferenças.
-  if (
-    topicBase.includes(expectedBase) ||
-    expectedBase.includes(topicBase)
-  ) {
-    return true;
-  }
-
-  // Similaridade existente do seu serviço.
-  const similarity = textSimilarity(topicBase, expectedBase);
-
-  return similarity >= 0.70;
-}
-
-function isUnsuitableForAudio(candidate) {
-  const title = String(candidate?.title || '').toLowerCase();
-  return /\b(live|fancam|performance|cover|remix|dance practice|behind the scenes)\b/i.test(title);
+  return { kind: 'unknown', channel, artistMatches: false, channelArtist: stripped };
 }
 
 // ---------------------------------------------------------------------------
-// Scoring (só para ordenar candidatos Topic válidos)
+// Avaliação de candidato (áudio ou vídeo)
 // ---------------------------------------------------------------------------
 
-function scoreTopicCandidate(candidate, queryArtist, queryTitle, queryDurationSec) {
-  const title = String(candidate.title || '');
-  const channel = String(candidate.artist || candidate.uploader || candidate.channelTitle || candidate.author || '');
+// Limiares por tipo de canal. Topic/oficial têm prioridade natural pelo
+// bônus de canal; gravadora só vence quando título+artista+duração confirmam.
+const AUDIO_THRESHOLDS = { topic: 66, official: 70, vevo: 72, artist: 78, label: 66, unknown: 120 };
+const VIDEO_THRESHOLDS = { topic: 70, vevo: 66, official: 68, artist: 76, label: 76, unknown: 120 };
 
-  let score = 0;
+function evaluateCandidate(candidate, context) {
+  const {
+    artist,
+    title,
+    durationSec = 0,
+    originalVideoId = null,
+    purpose = 'audio',
+  } = context;
 
-  // 1) Canal Topic válido (já validado por isStrictTopicChannel — pontosExtras)
-  score += 50; // Base alta: é Topic válido
+  const videoId = getVideoId(candidate) || candidate?.id || null;
+  if (!videoId) return { accepted: false, reason: 'sem-video-id' };
 
-  // 2) Título corresponde
-  const titleSim = textSimilarity(title, queryTitle);
-  if (titleSim >= 0.96) score += 30;
-  else if (titleSim >= 0.88) score += 22;
-  else if (titleSim >= 0.74) score += 14;
-  else if (titleSim >= 0.56) score += 6;
-  else score -= 10;
-
-  // 3) Artista do canal Topic corresponde
-  const channelBase = channel.replace(/\s*-\s*topic.*$/i, '').trim();
-  if (normalizeName(channelBase) === normalizeName(queryArtist)) score += 15;
-  else if (textSimilarity(channelBase, queryArtist) > 0.70) score += 10;
-
-  // 4) Duração compatível
-  const candDur = parseDurationToSec(candidate.duration);
-  if (queryDurationSec > 0 && candDur > 0) {
-    const diff = Math.abs(candDur - queryDurationSec);
-    if (diff <= 3) score += 10;
-    else if (diff <= 8) score += 6;
-    else if (diff <= 15) score += 2;
-    else if (diff <= 30) score -= 6;
-    else score -= 14;
+  // O vídeo original é o fallback do áudio; nunca é "a melhor versão".
+  if (purpose === 'audio' && originalVideoId && videoId === originalVideoId) {
+    return { accepted: false, reason: 'mesmo-video-original' };
   }
 
-  // 5) Indicação "Official Audio" (Topic já é oficial, mas reforço)
-  if (/official\s*audio/i.test(title)) score += 6;
+  const classification = classifyChannel(candidate, artist);
+  if (!['topic', 'official', 'vevo', 'artist', 'label'].includes(classification.kind)) {
+    return { accepted: false, reason: `canal-${classification.kind}`, classification };
+  }
+  // No modo VÍDEO o canal Topic nunca serve: é o vídeo estático do áudio do
+  // YouTube Music. O clipe tem de vir do canal oficial/VEVO do artista.
+  if (purpose === 'video' && classification.kind === 'topic') {
+    return { accepted: false, reason: 'canal-topic-nao-e-clipe', classification };
+  }
 
-  return Math.round(score);
+  const candidateTitle = String(candidate?.title || '');
+  const blocked = findBlockedVariants(candidateTitle, title);
+  if (blocked.length) {
+    return { accepted: false, reason: `variacao-${blocked.join('+')}`, classification };
+  }
+
+  const titleSim = textSimilarity(candidateTitle, title);
+  const artistInTitle = artist
+    ? normalizeName(candidateTitle).includes(normalizeName(artist))
+    : false;
+
+  // O canal/artista precisa ser confirmado de alguma forma — nunca só o título.
+  if (!classification.artistMatches && !artistInTitle) {
+    return { accepted: false, reason: 'artista-nao-confirmado', classification, titleSim };
+  }
+  if (classification.kind === 'topic' && titleSim < 0.50) {
+    return { accepted: false, reason: 'titulo-distante', classification, titleSim };
+  }
+  if (classification.kind !== 'topic' && titleSim < 0.55) {
+    return { accepted: false, reason: 'titulo-distante', classification, titleSim };
+  }
+
+  const candidateDuration = parseDurationToSec(candidate?.duration);
+  const durationDiff = durationSec > 0 && candidateDuration > 0
+    ? Math.abs(candidateDuration - durationSec)
+    : null;
+  if (durationDiff != null && durationDiff > 90) {
+    return { accepted: false, reason: `duracao-${durationDiff}s`, classification, titleSim };
+  }
+  const durationBonus = durationDiff == null
+    ? 2
+    : durationDiff <= 3 ? 10
+      : durationDiff <= 8 ? 7
+        : durationDiff <= 15 ? 3
+          : durationDiff <= 45 ? 0
+            : -18;
+
+  const kindBonus = purpose === 'video'
+    ? { vevo: 34, official: 31, artist: 26, topic: 20, label: 12 }[classification.kind]
+    : { topic: 35, vevo: 31, official: 29, artist: 22, label: 10 }[classification.kind];
+
+  const artistBonus = classification.artistMatches ? 25 : 12;
+  let score = titleSim * 40 + artistBonus + (kindBonus || 0) + durationBonus;
+
+  if (purpose === 'audio') {
+    if (/official\s*audio|audio\s*oficial|provided\s*to\s*youtube\s*by/i.test(candidateTitle)) score += 5;
+    if (/\b(lyrics?|letra|visualizer|art\s*track)\b/i.test(candidateTitle)) score -= 3;
+  } else {
+    if (/official\s*(music\s*)?video|official\s*mv|video\s*oficial|videoclipe|\bmv\b/i.test(candidateTitle)) score += 8;
+    if (/\b(audio|lyrics?|letra|visualizer)\b/i.test(candidateTitle)) score -= 8;
+  }
+
+  const threshold = (purpose === 'video' ? VIDEO_THRESHOLDS : AUDIO_THRESHOLDS)[classification.kind];
+  if (score < threshold) {
+    return {
+      accepted: false,
+      reason: `score-${Math.round(score)}<${threshold}`,
+      classification,
+      titleSim,
+      score,
+    };
+  }
+
+  return {
+    accepted: true,
+    score: Math.round(score),
+    kind: classification.kind,
+    channel: classification.channel,
+    artistMatches: classification.artistMatches,
+    titleSim,
+    videoId,
+    candidate,
+  };
 }
 
 /**
- * Busca um candidato entre os resultados de pesquisa, valida se é Topic
- * e retorna o melhor resultado aceitável.
- *
- * REGRAS:
- *  - Só aceita canais Topic válidos ("Artista - Topic").
- *  - Rejeita apresentações, covers, fancams, canais de TV.
- *  - Analisa TODOS os resultados — não aceita apenas o primeiro.
- *  - Retorna o candidato com MAIOR score, mesmo que < 80.
- *  - Score >= 80 é aceito imediatamente ( Topic exato + título bom).
- *
- * @param {Array} candidates - Resultados brutos da pesquisa
- * @param {string} queryArtist - Artista esperado
- * @param {string} queryTitle - Título esperado
- * @param {number} queryDurationSec - Duração esperada (segundos)
- * @param {string} searchLabel - Label para logs
- * @returns {{ candidate, score } | null}
+ * Avalia TODOS os candidatos e devolve o melhor (determinístico: maior score,
+ * empate resolvido pela ordem dos resultados).
  */
-function findBestTopicCandidate(candidates, queryArtist, queryTitle, queryDurationSec, searchLabel) {
+function selectBestCandidate(candidates, context) {
   if (!Array.isArray(candidates) || !candidates.length) return null;
+  let best = null;
+  const rejected = [];
 
-  let bestCandidate = null;
-  let bestScore = -1;
-
-  for (let i = 0; i < candidates.length; i++) {
-    const cand = candidates[i];
-    const title = String(cand.title || '');
-    const channel = String(
-      cand.artist || cand.uploader || cand.channelTitle || cand.author || ''
-    );
-
-    console.log(`[AUDIO SEARCH] Result #${i + 1}`);
-    console.log(`[AUDIO SEARCH] Title: ${title}`);
-    console.log(`[AUDIO SEARCH] Channel: ${channel}`);
-
-    // 1) Verificar se é um canal Topic válido
-    const isTopic = isStrictTopicChannel(cand, queryArtist);
-    console.log(`[AUDIO SEARCH] Topic: ${isTopic}`);
-
-    if (!isTopic) {
-      console.log(`[AUDIO SEARCH] REJECTED — not a valid Topic channel`);
+  for (let index = 0; index < candidates.length; index += 1) {
+    const evaluation = evaluateCandidate(candidates[index], context);
+    if (!evaluation.accepted) {
+      if (rejected.length < 6) rejected.push(evaluation.reason);
       continue;
     }
-
-    // 2) Rejeitar resultados inadequados (mesmo sendo Topic)
-    if (isUnsuitableForAudio(cand)) {
-      console.log(`[AUDIO SEARCH] REJECTED — unsuitable for audio`);
-      continue;
-    }
-
-    // 3) Verificar se título corresponde minimamente
-    const titleSim = textSimilarity(title, queryTitle);
-    if (titleSim < 0.50) {
-      console.log(`[AUDIO SEARCH] REJECTED — title similarity too low (${Math.round(titleSim * 100)}%)`);
-      continue;
-    }
-
-    // 4) Verificar duração (se disponível)
-    const candDur = parseDurationToSec(cand.duration);
-    if (queryDurationSec > 0 && candDur > 0) {
-      const diff = Math.abs(candDur - queryDurationSec);
-      if (diff > 60) {
-        console.log(`[AUDIO SEARCH] REJECTED — duration mismatch (${diff}s)`);
-        continue;
-      }
-    }
-
-    // 5) Verificar se o vídeo está disponível
-    const videoId = getVideoId(cand) || cand.id;
-    if (!videoId) {
-      console.log(`[AUDIO SEARCH] REJECTED — no videoId`);
-      continue;
-    }
-
-    const score = scoreTopicCandidate(cand, queryArtist, queryTitle, queryDurationSec);
-    console.log(`[AUDIO SEARCH] ACCEPTED — score=${score}`);
-
-    // Aceitar imediatamente se score é muito alto (canal Topic exato + título bom)
-    if (score >= 80) {
-      console.log(`[AUDIO SEARCH] BEST SCORE REACHED (${score} >= 80) — returning immediately`);
-      return { candidate: cand, score };
-    }
-
-    // Manter o melhor candidato encontrado (mesmo com score < 80)
-    if (score > bestScore) {
-      bestScore = score;
-      bestCandidate = cand;
+    if (!best || evaluation.score > best.score) {
+      best = { ...evaluation, index };
     }
   }
 
-  // Retornar o melhor candidato encontrado, mesmo que score < 80.
-  // Um canal Topic válido com título similar NUNCA deve ser descartado
-  // apenas porque o score não atingiu 80 — é melhor que o fallback.
-  if (bestCandidate && bestScore >= 0) {
-    console.log(`[AUDIO SEARCH] Returning best candidate with score=${bestScore}`);
-    return { candidate: bestCandidate, score: bestScore };
-  }
-
-  console.log(`[AUDIO SEARCH] No valid Topic candidate found in ${candidates.length} results`);
-  return null;
-}
-
-/**
- * Busca de múltiplas etapas: tenta diferentes variações da query até
- * encontrar um resultado Topic válido. Cada tentativa busca vários
- * resultados e valida cada um individualmente.
- *
- * REGRAS:
- *  - Analisa TODOS os resultados de cada tentativa.
- *  - Aceita o melhor Topic válido, mesmo com score < 80.
- *  - Se score >= 80, retorna imediatamente (Topic exato + título bom).
- *  - Limite de 5 tentativas controladas (não loop infinito).
- *  - Se nenhuma tentativa encontrar Topic válido, retorna null.
- */
-async function progressiveSearch(queryArtist, queryTitle, queryDurationSec, originalVideoId = null) {
-  const MAX_STRATEGIES = 5;
-  
-  // Primeiro tenta buscar diretamente via YouTube Music
-  try {
-    console.log(`[AUDIO SEARCH] ── Tentativa YT Music Direct ──`);
-    const ytMusicResult = await searchTracks(`${queryArtist} ${queryTitle}`, {
-      maxResults: 10,
-      useCache: false,
-      type: 'music',
+  if (!best && rejected.length) {
+    logEvent('IDENTIFICATION', 'Nenhum candidato aceito nesta busca', {
+      detail: { motivos: rejected, total: candidates.length },
     });
-    
-    const ytMusicCandidates = Array.isArray(ytMusicResult?.tracks) ? ytMusicResult.tracks : [];
-    if (ytMusicCandidates.length > 0) {
-      // Procura por uma versão do YT Music cujo videoId seja diferente do videoclipe
-      const nonClipCandidate = ytMusicCandidates.find((cand) => {
-        const candId = getVideoId(cand) || cand.id;
-        return candId && candId !== originalVideoId && !isUnsuitableForAudio(cand);
-      });
-      
-      if (nonClipCandidate) {
-        console.log(`[AUDIO SEARCH] Encontrado áudio oficial via YT Music!`);
-        return { candidate: nonClipCandidate, score: 95 };
-      }
-    }
-  } catch (error) {
-    console.warn(`[AUDIO SEARCH] Falha na busca primária YT Music:`, error?.message);
   }
-
-  // Estratégias de busca (em ordem de prioridade).
-  const strategies = [
-    {
-      label: 'Artista + Título + Topic + Provided + Auto-generated',
-      query: `${queryArtist} ${queryTitle} "Topic" "Provided to YouTube by" "Auto-generated by YouTube"`,
-      maxResults: 15,
-    },
-    {
-      label: 'Artista + Título + Topic + Provided to YouTube by',
-      query: `${queryArtist} ${queryTitle} "Topic" "Provided to YouTube by"`,
-      maxResults: 15,
-    },
-    {
-      label: 'Artista + Título + Topic + Auto-generated by YouTube',
-      query: `${queryArtist} ${queryTitle} "Topic" "Auto-generated by YouTube"`,
-      maxResults: 15,
-    },
-    {
-      label: 'Artista + Título limpo + Topic',
-      query: `${queryArtist} ${cleanSearchTitle(queryTitle)} "Topic"`,
-      maxResults: 15,
-    },
-    {
-      label: 'Artista + Título (sem aspas)',
-      query: `${queryArtist} ${queryTitle} Topic`,
-      maxResults: 15,
-    },
-  ];
-
-  let overallBest = null;
-  let overallBestScore = -1;
-
-  for (let i = 0; i < Math.min(strategies.length, MAX_STRATEGIES); i++) {
-    const strategy = strategies[i];
-    console.log(`[AUDIO SEARCH] ── Tentativa ${i + 1}/${MAX_STRATEGIES}: ${strategy.label} ──`);
-    console.log(`[AUDIO SEARCH] Query: ${strategy.query}`);
-
-    try {
-      const searchResult = await searchTracks(strategy.query, {
-        maxResults: strategy.maxResults,
-        useCache: false,
-        type: 'video',
-      });
-
-      const candidates = Array.isArray(searchResult?.tracks) ? searchResult.tracks : [];
-      console.log(`[AUDIO SEARCH] ${candidates.length} resultado(s)`);
-
-      if (!candidates.length) continue;
-
-      const best = findBestTopicCandidate(
-        candidates, queryArtist, queryTitle, queryDurationSec, strategy.label
-      );
-
-      if (best) {
-        console.log(`[AUDIO SEARCH] Encontrado via: ${strategy.label} (score=${best.score})`);
-        if (best.score >= 80) {
-          return best;
-        }
-        if (best.score > overallBestScore) {
-          overallBestScore = best.score;
-          overallBest = best;
-        }
-      }
-    } catch (error) {
-      console.warn(`[AUDIO SEARCH] Falha na tentativa "${strategy.label}":`, error?.message);
-    }
-  }
-
-  if (overallBest) {
-    console.log(`[AUDIO SEARCH] Melhor global: score=${overallBestScore}`);
-    return overallBest;
-  }
-
-  return null;
+  return best;
 }
 
-/**
- * Remove informações irrelevantes do título para buscas progressivas.
- * Ex.: "Stray Kids - MANIAC (Official Video)" → "MANIAC"
- * Remove: Official Video, Official MV, MV, Music Video, [4K], etc.
- * Mantém: versões importantes (Remix, Live, Acoustic) — mas essas já
- * são rejeitadas por isUnsuitableForAudio se não fizerem parte da query.
- */
+// ---------------------------------------------------------------------------
+// Busca progressiva (poucas tentativas, ordem determinística)
+// ---------------------------------------------------------------------------
+
 function cleanSearchTitle(title) {
   if (!title) return '';
   let cleaned = title;
-  cleaned = cleaned.replace(/\(official\s*(video|mv|audio)\)/gi, '');
-  cleaned = cleaned.replace(/\[official\s*(video|mv|audio)\]/gi, '');
-  cleaned = cleaned.replace(/\bofficial\s*(video|mv|audio)\b/gi, '');
+  cleaned = cleaned.replace(/\((?:official\s*(?:video|mv|audio)|video\s*oficial|clipe\s*oficial)\)/gi, '');
+  cleaned = cleaned.replace(/\[(?:official\s*(?:video|mv|audio))\]/gi, '');
+  cleaned = cleaned.replace(/\bofficial\s*(?:video|mv|audio)\b/gi, '');
   cleaned = cleaned.replace(/\bmusic\s*video\b/gi, '');
-  cleaned = cleaned.replace(/\b(4k|hd)\b/gi, '');
+  cleaned = cleaned.replace(/\b(4k|hd|hq)\b/gi, '');
   cleaned = cleaned.replace(/\s{2,}/g, ' ').trim();
   return cleaned;
 }
 
+function buildAttempts(artist, title, purpose) {
+  const cleanTitle = cleanSearchTitle(title);
+  if (purpose === 'video') {
+    return [
+      {
+        label: 'YouTube (clipe oficial)',
+        type: 'video',
+        query: `${artist} ${cleanTitle} official video`,
+        maxResults: 12,
+      },
+      {
+        label: 'YouTube (artista + título)',
+        type: 'video',
+        query: `${artist} ${cleanTitle}`,
+        maxResults: 15,
+      },
+    ];
+  }
+  return [
+    {
+      label: 'YouTube Music',
+      type: 'music',
+      query: `${artist} ${cleanTitle}`,
+      maxResults: 10,
+    },
+    {
+      label: 'YouTube (Topic)',
+      type: 'video',
+      query: `${artist} ${cleanTitle} topic`,
+      maxResults: 12,
+    },
+    {
+      label: 'YouTube (oficial)',
+      type: 'video',
+      query: `${artist} ${cleanTitle}`,
+      maxResults: 15,
+    },
+  ];
+}
+
+async function progressiveSearch(context) {
+  const { artist, title, purpose = 'audio' } = context;
+  const attempts = buildAttempts(artist, title, purpose);
+  let best = null;
+
+  for (const attempt of attempts) {
+    const operation = startOperation(
+      'SEARCH',
+      `Busca de fonte (${attempt.label}): ${artist} — ${title}`,
+      { detail: { tipo: attempt.type, purpose } }
+    );
+
+    let candidates = [];
+    try {
+      const result = await searchTracks(attempt.query, {
+        maxResults: attempt.maxResults,
+        useCache: false,
+        type: attempt.type,
+      });
+      candidates = Array.isArray(result?.tracks) ? result.tracks : [];
+      if (!result?.success && result?.error) {
+        operation.fail(`${attempt.label} falhou: ${result.error}`);
+      } else {
+        operation.success(`${attempt.label}: ${candidates.length} resultado(s)`, {
+          quantidade: candidates.length,
+        });
+      }
+    } catch (error) {
+      operation.fail(`${attempt.label} falhou`, { erro: error?.message || 'exceção' });
+      continue;
+    }
+
+    if (!candidates.length) continue;
+
+    const selection = selectBestCandidate(candidates, context);
+    if (selection) {
+      logEvent(
+        'IDENTIFICATION',
+        `Fonte aceita (${attempt.label}): canal ${selection.channel || '—'} (${selection.kind}), score ${selection.score}`,
+        {
+          level: 'success',
+          detail: {
+            kind: selection.kind,
+            score: selection.score,
+            similaridadeTitulo: Math.round(selection.titleSim * 100) / 100,
+          },
+        }
+      );
+      if (!best || selection.score > best.score) {
+        best = { ...selection, attempt: attempt.label };
+      }
+      // Já é exatamente o canal de estúdio do artista com título praticamente
+      // idêntico: nenhuma tentativa seguinte pode melhorar isso.
+      if (purpose === 'audio' && selection.kind === 'topic' && selection.titleSim >= 0.90) {
+        break;
+      }
+    }
+  }
+
+  return best;
+}
+
+function buildSourceResult(selection, query) {
+  const uri = selection?.candidate?.uri
+    || (selection?.videoId ? `https://www.youtube.com/watch?v=${selection.videoId}` : null);
+  return {
+    uri,
+    videoId: selection?.videoId || null,
+    title: query.title,
+    artist: query.artist,
+    channel: selection?.channel || '',
+    confidence: Math.min(100, selection?.score || 0),
+    score: selection?.score || 0,
+    sourceType: selection?.kind === 'topic' ? 'Topic' : 'Official',
+    kind: selection?.kind || 'fallback',
+    searchAttempt: selection?.attempt || null,
+    fallback: false,
+    at: Date.now(),
+  };
+}
+
 // ---------------------------------------------------------------------------
-// API pública
+// API pública — ÁUDIO
 // ---------------------------------------------------------------------------
 
 /**
- * Encontra (ou reutiliza do cache) a melhor versão de áudio oficial no
- * YouTube para a faixa informada. Nunca lança; em falha retorna fallback.
+ * Encontra (ou reutiliza do cache) a melhor gravação de estúdio no YouTube.
+ * Nunca lança; em falha retorna fallback para o áudio do vídeo original.
  *
- * @param {object} track - Faixa original (com title/artist/uri/duration)
+ * @param {object|string} track - Faixa (title/artist/uri/duration)
  * @param {object} options - { force: boolean }
  * @returns {Promise<{ uri, videoId, title, artist, channel, confidence, sourceType, fromCache, fallback, fallbackReason }>}
  */
 export async function resolveAudioSource(track, options = {}) {
-  const force = options && options.force === true;
-  if (!track || (!track.title && !track.uri)) {
-    return { uri: track?.uri || null, videoId: getVideoId(track) || null, fallback: true, fallbackReason: 'no-query', confidence: 0, sourceType: 'fallback' };
+  const force = options?.force === true;
+  if (!track || typeof track !== 'object' || (!track.title && !track.uri)) {
+    return {
+      uri: typeof track === 'string' ? track : track?.uri || null,
+      videoId: getVideoId(track) || null,
+      fallback: true,
+      fallbackReason: 'no-query',
+      confidence: 0,
+      sourceType: 'fallback',
+    };
   }
 
   const cacheKey = trackCacheKey(track);
-  if (!force && cacheKey) {
-    const cached = resolvedCache.get(cacheKey);
-    if (cached && isCacheValid(cached)) {
-      return { ...cached, fromCache: true };
-    }
-    const inflight = inFlight.get(cacheKey);
-    if (inflight) return inflight;
-  }
+  const cached = readCache(audioCache, cacheKey, force);
+  if (cached) return { ...cached, fromCache: true };
+  if (!force && cacheKey && audioInFlight.has(cacheKey)) return audioInFlight.get(cacheKey);
 
-  const { artist: queryArtist, title: queryTitle } = resolveQuery(track);
-  if (!queryArtist || !queryTitle) {
+  const query = resolveQuery(track);
+  if (!query.artist || !query.title) {
     const fallback = {
       uri: track.uri || null,
       videoId: getVideoId(track) || null,
-      title: queryTitle || track.title || '',
-      artist: queryArtist || '',
+      title: query.title || track.title || '',
+      artist: query.artist || '',
       channel: getChannelName(track) || '',
       confidence: 0,
       sourceType: 'fallback',
       fallback: true,
       fallbackReason: 'missing-artist-title',
-      at: Date.now(),
     };
-    if (cacheKey) {
-      resolvedCache.set(cacheKey, fallback);
-      pruneCache();
-    }
+    writeCache(audioCache, cacheKey, fallback);
     return { ...fallback, fromCache: false };
   }
 
-  const run = (async () => {
-    const queryDurationSec = parseDurationToSec(track.duration);
-    const originalVideoId = getVideoId(track) || null;
+  const originalVideoId = getVideoId(track) || null;
+  const originalChannel = getChannelName(track) || '';
 
-    console.log('[AUDIO SEARCH] ─── Início da busca ───');
-    console.log(`[AUDIO SEARCH] Título: ${queryTitle}`);
-    console.log(`[AUDIO SEARCH] Artista: ${queryArtist}`);
-    console.log(`[AUDIO SEARCH] Duração: ${queryDurationSec}s`);
-
-    // Busca progressiva: tenta YT Music primeiro e depois estratégias Topic
-    const result = await progressiveSearch(queryArtist, queryTitle, queryDurationSec, originalVideoId);
-
-    if (result) {
-      const { candidate: chosen, score } = result;
-      const videoId = getVideoId(chosen) || chosen.id || null;
-      const uri = chosen.uri || (videoId ? `https://www.youtube.com/watch?v=${videoId}` : track.uri);
-      const channel = String(chosen.artist || chosen.uploader || chosen.channelTitle || '');
-      const confidence = Math.round(Math.min(100, Math.max(0, 50 + score * 0.5)));
-
-      const validYouTubeId = videoId && /^[A-Za-z0-9_-]{11}$/.test(videoId);
-      if (!validYouTubeId) {
-        console.log(`[AUDIO SEARCH] ═══ RESULTADO REJEITADO ═══`);
-        console.log(`[AUDIO SEARCH] Motivo: VIDEO_ID inválido (${videoId})`);
-        console.log(`[AUDIO SEARCH] Usando fallback: áudio do vídeo original`);
-        return {
-          uri: track.uri || null,
-          videoId: originalVideoId,
-          title: queryTitle,
-          artist: queryArtist,
-          channel: getChannelName(track) || '',
-          confidence: 0,
-          sourceType: 'fallback',
-          fallback: true,
-          fallbackReason: 'invalid-video-id',
-          at: Date.now(),
-        };
-      }
-
-      const success = {
-        uri,
-        videoId,
-        title: chosen.title || queryTitle,
-        artist: queryArtist,
-        channel,
-        confidence,
-        sourceType: 'Topic',
-        score,
-        fallback: false,
-        at: Date.now(),
-      };
-
-      if (cacheKey) {
-        resolvedCache.set(cacheKey, success);
-        pruneCache();
-      }
-
-      console.log('[AUDIO SEARCH] ═══ RESULTADO ACEITO ═══');
-      console.log(`[AUDIO SEARCH] Tipo: Topic / YT Music`);
-      console.log(`[AUDIO SEARCH] Canal: ${channel}`);
-      console.log(`[AUDIO SEARCH] VIDEO_ID: ${videoId}`);
-      console.log(`[AUDIO SEARCH] Score: ${score}`);
-      console.log(`[AUDIO SEARCH] Confiança: ${confidence}%`);
-      console.log(`[AUDIO SEARCH] URL: ${uri}`);
-      console.log(`[YT-DLP] AUDIO READY`);
-      console.log(`[YT-DLP] VIDEO_ID: ${videoId}`);
-      console.log(`[YT-DLP] Channel: ${channel}`);
-      console.log(`[AUDIO] Usando versão de áudio: ${videoId || uri}`);
-      return success;
-    }
-
-    // Nenhum canal Topic/YT Music válido encontrado: usar fallback do vídeo original
-    console.log('[AUDIO SEARCH] ═══ NENHUM TOPIC / YT MUSIC VÁLIDO ENCONTRADO ═══');
-    console.log('[AUDIO SEARCH] Usando fallback: áudio do vídeo original.');
-
-    const fallbackValid = originalVideoId && /^[A-Za-z0-9_-]{11}$/.test(originalVideoId);
-    const fallbackUri = track.uri || (originalVideoId ? `https://www.youtube.com/watch?v=${originalVideoId}` : null);
-
-    const fallback = {
-      uri: fallbackUri,
+  // Atalho: a própria faixa já é a versão de estúdio (canal Topic do artista,
+  // normalmente vinda da busca do YouTube Music). Não gasta outra busca e
+  // mantém a versão consistente.
+  const ownClassification = classifyChannel({ channel: originalChannel }, query.artist);
+  if (
+    ownClassification.kind === 'topic' &&
+    ownClassification.artistMatches &&
+    !findBlockedVariants(track.title, query.title).length
+  ) {
+    const direct = {
+      uri: track.uri || (originalVideoId ? `https://www.youtube.com/watch?v=${originalVideoId}` : null),
       videoId: originalVideoId,
-      title: queryTitle,
-      artist: queryArtist,
-      channel: getChannelName(track) || '',
-      confidence: 0,
-      sourceType: 'fallback',
-      fallback: true,
-      fallbackReason: 'no-topic-channel',
-      fallbackValid,
-      at: Date.now(),
+      title: query.title,
+      artist: query.artist,
+      channel: originalChannel,
+      confidence: 100,
+      score: 100,
+      sourceType: 'Topic',
+      kind: 'topic',
+      verifiedOrigin: true,
+      fallback: false,
     };
+    writeCache(audioCache, cacheKey, direct);
+    logEvent('IDENTIFICATION', `Versão de estúdio confirmada na origem: ${query.artist} — ${query.title}`, {
+      level: 'success',
+      detail: { canalTopic: true },
+    });
+    return { ...direct, fromCache: false };
+  }
 
-    if (cacheKey) {
-      resolvedCache.set(cacheKey, fallback);
-      pruneCache();
+  const run = (async () => {
+    const operation = startOperation(
+      'IDENTIFICATION',
+      `Identificando versão de estúdio: ${query.artist} — ${query.title}`,
+      { detail: { duracaoSec: parseDurationToSec(track.duration) } }
+    );
+
+    try {
+      const selection = await progressiveSearch({
+        artist: query.artist,
+        title: query.title,
+        durationSec: parseDurationToSec(track.duration),
+        originalVideoId,
+        purpose: 'audio',
+      });
+
+      if (selection?.uri || selection?.videoId) {
+        const success = buildSourceResult(selection, query);
+        writeCache(audioCache, cacheKey, success);
+        operation.success(
+          `Versão de estúdio: ${success.kind} (${success.videoId})`,
+          { kind: success.kind, score: success.score }
+        );
+        return success;
+      }
+
+      const fallbackValid = Boolean(originalVideoId && /^[A-Za-z0-9_-]{11}$/.test(originalVideoId));
+      const fallback = {
+        uri: track.uri || (originalVideoId ? `https://www.youtube.com/watch?v=${originalVideoId}` : null),
+        videoId: originalVideoId,
+        title: query.title,
+        artist: query.artist,
+        channel: originalChannel,
+        confidence: 0,
+        sourceType: 'fallback',
+        kind: 'fallback',
+        fallback: true,
+        fallbackReason: 'no-topic-channel',
+        fallbackValid,
+      };
+      writeCache(audioCache, cacheKey, fallback);
+      operation.warn('Nenhuma versão oficial confiável — usando áudio do vídeo original');
+      return fallback;
+    } catch (error) {
+      operation.fail('Falha ao identificar versão de estúdio', { erro: error?.message || 'exceção' });
+      const fallback = {
+        uri: track.uri || null,
+        videoId: originalVideoId,
+        title: query.title,
+        artist: query.artist,
+        channel: originalChannel,
+        confidence: 0,
+        sourceType: 'fallback',
+        kind: 'fallback',
+        fallback: true,
+        fallbackReason: 'identification-error',
+      };
+      writeCache(audioCache, cacheKey, fallback);
+      return fallback;
     }
-
-    console.log(`[AUDIO] Usando fallback existente (VIDEO_ID=${originalVideoId || 'none'}, valid=${fallbackValid})`);
-    return fallback;
   })();
 
-  if (cacheKey) inFlight.set(cacheKey, run);
+  if (cacheKey) audioInFlight.set(cacheKey, run);
   try {
     const result = await run;
     return { ...result, fromCache: false };
   } finally {
-    if (cacheKey) inFlight.delete(cacheKey);
+    if (cacheKey) audioInFlight.delete(cacheKey);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// API pública — VÍDEO
+// ---------------------------------------------------------------------------
+
+function isLikelyOfficialMusicVideo(track, artist) {
+  const channel = getChannelName(track) || track.channel || track.artist || '';
+  const classification = classifyChannel({ channel }, artist);
+  if (!['official', 'vevo', 'artist'].includes(classification.kind)) return false;
+  const title = String(track?.title || '');
+  return /official\s*(music\s*)?video|official\s*mv|video\s*oficial|videoclipe|\bmv\b/i.test(title);
+}
+
+/**
+ * Resolve o VIDEOCLIPE oficial de uma faixa pesquisando no YouTube normal.
+ * Nunca reutiliza o resultado do YouTube Music (canal Topic = vídeo estático).
+ *
+ * @param {object} track - Faixa em reprodução (mesmo que seja a versão Topic)
+ * @param {object} options - { force: boolean }
+ */
+export async function resolveVideoSource(track, options = {}) {
+  const force = options?.force === true;
+  if (!track || typeof track !== 'object') {
+    return { uri: null, videoId: null, fallback: true, fallbackReason: 'no-track', sourceType: 'fallback' };
+  }
+
+  const cacheKey = trackCacheKey(track);
+  const cached = readCache(videoCache, cacheKey, force);
+  if (cached) return { ...cached, fromCache: true };
+  if (!force && cacheKey && videoInFlight.has(cacheKey)) return videoInFlight.get(cacheKey);
+
+  const query = resolveQuery(track);
+  if (!query.artist || !query.title) {
+    return {
+      uri: track.uri || null,
+      videoId: getVideoId(track) || null,
+      fallback: true,
+      fallbackReason: 'missing-artist-title',
+      sourceType: 'fallback',
+    };
+  }
+
+  const originalVideoId = getVideoId(track) || null;
+
+  // A faixa JÁ é um videoclipe oficial vindo do YouTube normal: reutilizar
+  // preserva a posição e evita uma extração extra. Faixas Topic nunca entram
+  // aqui (seriam o vídeo estático do áudio).
+  if (!force && isLikelyOfficialMusicVideo(track, query.artist)) {
+    const direct = {
+      uri: track.uri || (originalVideoId ? `https://www.youtube.com/watch?v=${originalVideoId}` : null),
+      videoId: originalVideoId,
+      title: query.title,
+      artist: query.artist,
+      channel: getChannelName(track) || '',
+      confidence: 100,
+      score: 100,
+      kind: 'official',
+      sourceType: 'YouTube',
+      verifiedOrigin: true,
+      fallback: false,
+    };
+    writeCache(videoCache, cacheKey, direct);
+    logEvent('IDENTIFICATION', `Videoclipe oficial confirmado na origem: ${query.artist} — ${query.title}`, {
+      detail: { videoId: originalVideoId },
+    });
+    return { ...direct, fromCache: false };
+  }
+
+  const run = (async () => {
+    const operation = startOperation(
+      'IDENTIFICATION',
+      `Buscando videoclipe oficial: ${query.artist} — ${query.title}`
+    );
+
+    try {
+      const selection = await progressiveSearch({
+        artist: query.artist,
+        title: query.title,
+        durationSec: parseDurationToSec(track.duration),
+        originalVideoId,
+        purpose: 'video',
+      });
+
+      if (selection?.uri || selection?.videoId) {
+        const success = buildSourceResult(selection, query);
+        writeCache(videoCache, cacheKey, success);
+        operation.success(`Videoclipe: ${success.kind} (${success.videoId})`, {
+          kind: success.kind,
+          score: success.score,
+        });
+        return success;
+      }
+
+      // Sem clipe confiável: tocar o vídeo da própria faixa (pode ser o Topic/
+      // estático), em vez de falhar. Nunca vira cache positivo "de clipe".
+      const fallback = {
+        uri: track.uri || (originalVideoId ? `https://www.youtube.com/watch?v=${originalVideoId}` : null),
+        videoId: originalVideoId,
+        title: query.title,
+        artist: query.artist,
+        channel: getChannelName(track) || '',
+        confidence: 0,
+        sourceType: 'fallback',
+        kind: 'fallback',
+        fallback: true,
+        fallbackReason: 'no-official-video',
+      };
+      writeCache(videoCache, cacheKey, fallback);
+      operation.warn('Nenhum videoclipe oficial confiável — usando o vídeo da faixa');
+      return fallback;
+    } catch (error) {
+      operation.fail('Falha ao buscar videoclipe', { erro: error?.message || 'exceção' });
+      return {
+        uri: track.uri || null,
+        videoId: originalVideoId,
+        title: query.title,
+        artist: query.artist,
+        channel: getChannelName(track) || '',
+        confidence: 0,
+        sourceType: 'fallback',
+        kind: 'fallback',
+        fallback: true,
+        fallbackReason: 'video-search-error',
+      };
+    }
+  })();
+
+  if (cacheKey) videoInFlight.set(cacheKey, run);
+  try {
+    const result = await run;
+    return { ...result, fromCache: false };
+  } finally {
+    if (cacheKey) videoInFlight.delete(cacheKey);
   }
 }
 
@@ -668,26 +834,40 @@ export async function resolveAudioSource(track, options = {}) {
 export function invalidateAudioSourceCache(track) {
   const key = trackCacheKey(track);
   if (!key) return false;
-  return resolvedCache.delete(key);
+  const removedAudio = audioCache.delete(key);
+  const removedVideo = videoCache.delete(key);
+  return removedAudio || removedVideo;
 }
 
 export function clearAudioSourceCache() {
-  resolvedCache.clear();
-  inFlight.clear();
+  audioCache.clear();
+  videoCache.clear();
+  audioInFlight.clear();
+  videoInFlight.clear();
 }
 
-/** Retorna a entrada em cache (se houver e ainda válida) sem disparar busca. */
+/** Retorna a entrada de áudio em cache (se houver e ainda válida). */
 export function getCachedAudioSource(track) {
   const key = trackCacheKey(track);
   if (!key) return null;
-  const entry = resolvedCache.get(key);
+  const entry = audioCache.get(key);
+  if (!entry || !isCacheValid(entry)) return null;
+  return { ...entry, fromCache: true };
+}
+
+export function getCachedVideoSource(track) {
+  const key = trackCacheKey(track);
+  if (!key) return null;
+  const entry = videoCache.get(key);
   if (!entry || !isCacheValid(entry)) return null;
   return { ...entry, fromCache: true };
 }
 
 export default {
   resolveAudioSource,
+  resolveVideoSource,
   getCachedAudioSource,
+  getCachedVideoSource,
   invalidateAudioSourceCache,
   clearAudioSourceCache,
 };
