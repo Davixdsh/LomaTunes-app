@@ -1,5 +1,6 @@
 """Search and metadata extraction using yt-dlp."""
 
+import time
 from typing import Dict, List, Optional
 from urllib.parse import quote
 
@@ -14,6 +15,7 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
     podem não conter channel/uploader corretamente. Por isso fazemos
     extract_info() apenas no vídeo candidato.
     """
+    started = time.monotonic()
     video_id = item.get("id") or ""
 
     result = {
@@ -69,7 +71,7 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
         except Exception as exc:
             print(
                 f"[LomaTunesSearch] Não foi possível enriquecer "
-                f"{video_id}: {type(exc).__name__}: {exc}"
+                f"{video_id}: {type(exc).__name__}"
             )
 
     # IMPORTANTE: artist representa o nome do canal/artista identificado,
@@ -83,6 +85,7 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
     ):
         result["artist"] = channel or ""
 
+    print(f"[SEARCH] stage=metadata id={video_id} ms={int((time.monotonic() - started) * 1000)} channel_present={bool(channel)}", flush=True)
     return result
 
 
@@ -93,6 +96,7 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
         "quiet": True,
         "no_warnings": True,
         "extract_flat": True,
+        "playlistend": max_results,
         "socket_timeout": 30,
         "noplaylist": True,
     }

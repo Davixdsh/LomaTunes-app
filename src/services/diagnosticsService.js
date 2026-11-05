@@ -19,6 +19,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const DIAGNOSTIC_CATEGORIES = Object.freeze([
   'SEARCH',
+  'CACHE',
+  'REFRESH',
   'IDENTIFICATION',
   'YTDLP',
   'STREAMING',
@@ -96,7 +98,7 @@ export function redactUrl(value) {
   if (typeof value !== 'string') return value;
   const match = value.match(/^(https?:\/\/[^\s/?#]+)([^\s?#]*)/i);
   if (!match) return value;
-  const origin = match[1];
+  const origin = match[1].replace(/^(https?:\/\/)[^/@]+@/i, '$1');
   const path = match[2] && match[2] !== '/' ? match[2].slice(0, 60) : '';
   const rest = value.slice(match[0].length);
   return `${origin}${path}${/[?#]/.test(rest) ? '?…' : ''}`;
@@ -106,6 +108,7 @@ function sanitizeText(value) {
   if (value == null) return '';
   let text = typeof value === 'string' ? value : String(value);
   text = text.replace(/https?:\/\/[^\s"'<>]+/gi, (url) => redactUrl(url));
+  text = text.replace(/\b(token|cookie|password|authorization|api_key|secret)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]');
   text = text.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]');
   if (text.length > MAX_TEXT_CHARS) text = `${text.slice(0, MAX_TEXT_CHARS)}…`;
   return text;
@@ -214,7 +217,7 @@ function schedulePersist() {
         STORAGE_KEY,
         JSON.stringify({ version: 1, savedAt: Date.now(), entries })
       ))
-      .catch(() => {});
+      .catch((error) => { console.warn('[Diagnostics] Storage operation failed', error?.name || 'Error'); });
   }, PERSIST_DELAY_MS);
 }
 
@@ -258,7 +261,7 @@ export function logEvent(category, message, options = {}) {
     };
     entries.push(entry);
     trimEntries();
-    ensureLoaded().then(schedulePersist).catch(() => {});
+    ensureLoaded().then(schedulePersist).catch((error) => { console.warn('[Diagnostics] Storage operation failed', error?.name || 'Error'); });
     schedulePersist();
     emitChange();
     return entry;
@@ -289,7 +292,8 @@ export const logError = (category, message, detail, durationMs) =>
 export function startOperation(category, message, options = {}) {
   const startedAt = monotonicNow();
   let finished = false;
-  const detail = options.detail || null;
+  const id = options.operationId || `op-${Date.now().toString(36)}-${(++entryCounter).toString(36)}`;
+  const detail = { ...(options.detail || {}), operationId: id };
 
   logEvent(category, message, { level: 'info', detail });
 
@@ -299,14 +303,15 @@ export function startOperation(category, message, options = {}) {
     return logEvent(category, finalMessage || message, {
       level,
       durationMs: elapsedSince(startedAt),
-      detail: finalDetail === undefined ? detail : finalDetail,
+      detail: { ...detail, ...(finalDetail || {}), operationId: id },
     });
   };
 
   return {
+    id,
     /** Duração parcial (ms) desde o início da operação. */
     elapsed: () => elapsedSince(startedAt),
-    info: (text, extraDetail) => logEvent(category, text, { detail: extraDetail }),
+    info: (text, extraDetail) => logEvent(category, text, { durationMs: elapsedSince(startedAt), detail: { ...detail, ...extraDetail } }),
     success: (text, extraDetail) => finish('success', text, extraDetail),
     warn: (text, extraDetail) => finish('warn', text, extraDetail),
     fail: (text, extraDetail) => finish('error', text, extraDetail),
@@ -362,7 +367,7 @@ export async function clearLogs() {
 export async function reloadLogs() {
   loadedFromStorage = false;
   loadPromise = null;
-  entries = [];
+  // Preserve entries not yet flushed by the debounce timer.
   emitChange();
   await ensureLoaded();
   return entries.length;
@@ -400,7 +405,7 @@ export function getLogsText({ category = 'ALL', level = 'ALL' } = {}) {
 
 // Carrega os logs persistidos assim que o módulo é importado, para a seção de
 // diagnóstico do Perfil já abrir com o histórico completo.
-ensureLoaded().catch(() => {});
+ensureLoaded().catch((error) => { console.warn('[Diagnostics] Storage operation failed', error?.name || 'Error'); });
 
 export default {
   DIAGNOSTIC_CATEGORIES,

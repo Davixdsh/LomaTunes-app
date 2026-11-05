@@ -89,7 +89,7 @@ function getCached(key, useCache) {
 }
 
 function cacheResult(key, data, useCache) {
-  if (useCache && data?.success) {
+  if (data?.success && data?.url) {
     streamCache.set(key, { data, timestamp: Date.now(), expiresAt: getUrlExpiryMs(data.url) });
   }
   return data;
@@ -101,8 +101,9 @@ async function getStream(url, type, quality, useCache) {
     return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
   }
   const key = `${type}:${url}:${quality}`;
+  if (!useCache) streamCache.delete(key);
   const cached = getCached(key, useCache);
-  if (cached) return cached;
+  if (cached) return { ...cached, fromCache: true };
 
   let localFailure = null;
   const extractionStartedAt = monotonicNowMs();

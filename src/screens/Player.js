@@ -60,7 +60,7 @@ import {
 } from '../services/mediaService';
 import { searchTracks } from '../services/searchService';
 import { resolveVideoSource } from '../services/audioSourceService';
-import { logEvent, elapsedSince, monotonicNowMs } from '../services/diagnosticsService';
+import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../services/diagnosticsService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   createStreamDiagnostic,
@@ -101,6 +101,7 @@ export default function PlayerScreen({ route, navigation }) {
 
   const [videoSource, setVideoSource] = useState(null);
   const videoRef = useRef(null);
+  const videoRefreshLoggedRef = useRef(null);
   // URL de mídia usada no modo VÍDEO (pode diferir do track.uri); invalida no 403.
   const videoStreamMediaUrlRef = useRef(null);
   const [currentTrack, setCurrentTrack] = useState(initialTrack);
@@ -670,7 +671,7 @@ export default function PlayerScreen({ route, navigation }) {
         // extrai apenas a URL direta do MP4 progressivo (720p–2K) e o
         // ExoPlayer reproduz por STREAMING — sem baixar/mergear arquivo.
         console.log(`[MODE SWITCH] Preparing video...`);
-        console.log(`[MODE SWITCH] URL: ${track.uri}`);
+        console.log(`[MODE SWITCH] URL: ${redactUrl(track.uri)}`);
         await stopAudio();
         console.log(`[MODE SWITCH] Audio stopped`);
         const videoUrlStart = Date.now();
@@ -687,7 +688,7 @@ export default function PlayerScreen({ route, navigation }) {
         const videoUri = videoResolution?.uri || track.uri;
         // Qualidade: mínimo 720p, teto ~2K (1440p) — o seletor do yt-dlp
         // garante o piso e nunca escolhe resolução maior que a pedida.
-        const prefetchedVideo = getPrefetchedStream(track, 'video');
+        const prefetchedVideo = opts.cacheInvalidated === true ? null : getPrefetchedStream(track, 'video');
         let videoStream = prefetchedVideo?.url
           ? {
             success: true,
@@ -704,7 +705,7 @@ export default function PlayerScreen({ route, navigation }) {
             trackMeta: track,
             bypassCache: opts.cacheInvalidated === true,
           });
-        if (!videoStream?.success) {
+        if (!videoStream?.success && videoStream?.code !== 'CANCELLED') {
           // Renovação ÚNICA da URL (expiração/403): nunca baixar o vídeo inteiro.
           console.log(`[MODE SWITCH] Video URL failed (${videoStream?.code || 'UNKNOWN'}) — renewing once`);
           videoStream = await getStreamUrl(videoUri, 'video', {
@@ -713,7 +714,7 @@ export default function PlayerScreen({ route, navigation }) {
             bypassCache: true,
           });
         }
-        console.log(`[URL] type=video ms=${Date.now() - videoUrlStart} success=${videoStream?.success === true}`);
+        console.log(`[URL] type=video ms=${elapsedSince(videoStartedMono)} success=${videoStream?.success === true}`);
         logEvent('PLAYER', `Vídeo ${videoStream?.success ? 'pronto' : 'falhou'}`, {
           level: videoStream?.success ? 'success' : 'error',
           durationMs: elapsedSince(videoStartedMono),
@@ -738,12 +739,13 @@ export default function PlayerScreen({ route, navigation }) {
         const videoPayload = { uri: videoStream.url };
         if (videoStream.headers) videoPayload.headers = videoStream.headers;
         if (videoExt) videoPayload.overrideFileExtensionAndroid = videoExt;
+        if (videoStream.refreshOperationId) videoPayload.refreshOperationId = videoStream.refreshOperationId;
         setVideoSource(videoPayload);
         console.log(`[MODE SWITCH] Video streaming source ready ext=${videoExt} fromCache=${videoStream.fromCache === true}`);
       } else {
         // Áudio usa a instância global e continua ao sair do Player.
         console.log(`[MODE SWITCH] Preparing audio...`);
-        console.log(`[MODE SWITCH] URL: ${track.uri}`);
+        console.log(`[MODE SWITCH] URL: ${redactUrl(track.uri)}`);
         const result = await playAudio(track, null, isRetry ? 'initial-retry' : 'initial', {
           retryAttempt,
           attempts: opts.attempts,
@@ -841,7 +843,7 @@ export default function PlayerScreen({ route, navigation }) {
           retry: true,
           retryAttempt: 2,
           attempts,
-          cacheInvalidated,
+          cacheInvalidated: true,
         });
         return;
       }
@@ -972,7 +974,7 @@ export default function PlayerScreen({ route, navigation }) {
             retry: true,
             retryAttempt: 2,
             attempts: [diagnostic],
-            cacheInvalidated,
+            cacheInvalidated: true,
           });
         } else {
           showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts: [diagnostic] }));
@@ -1040,6 +1042,10 @@ export default function PlayerScreen({ route, navigation }) {
   const statusHandlerRef = useRef(() => {});
   statusHandlerRef.current = (status) => {
     if (status.isLoaded) {
+      if (videoSource?.refreshOperationId && videoRefreshLoggedRef.current !== videoSource.refreshOperationId) {
+        logEvent('REFRESH', 'URL renovada carregada pelo player de vídeo', { level: 'success', detail: { operationId: videoSource.refreshOperationId, type: 'video', stage: 'used' } });
+        videoRefreshLoggedRef.current = videoSource.refreshOperationId;
+      }
       // Sincronização de posição no modo VÍDEO: quando o vídeo carrega,
       // aplicar o seek pendente da troca de modo (ÁUDIO → VÍDEO).
       const pendingSeek = modeSwitchSeekRef.current;
@@ -1048,7 +1054,7 @@ export default function PlayerScreen({ route, navigation }) {
         const seekMs = pendingSeek.positionMs;
         console.log(`[MODE SWITCH] Video loaded`);
         console.log(`[MODE SWITCH] Seeking video to ${(seekMs / 1000).toFixed(1)}s`);
-        console.log(`[MODE SWITCH] Video source: ${videoSource?.uri || 'unknown'}`);
+        console.log(`[MODE SWITCH] Video source: ${redactUrl(videoSource?.uri) || 'unknown'}`);
         if (videoRef.current) {
           videoRef.current.setPositionAsync(seekMs).then(() => {
             console.log(`[MODE SWITCH] Seek completed`);
@@ -1088,7 +1094,7 @@ export default function PlayerScreen({ route, navigation }) {
             retry: true,
             retryAttempt: 2,
             attempts: [diagnostic],
-            cacheInvalidated,
+            cacheInvalidated: true,
           });
         }
       } else {

@@ -140,7 +140,7 @@ export async function getMostPlayed(userId, maxResults = 20) {
     return { tracks, count: tracks.length };
   } catch (error) {
     console.error('Erro ao buscar most played:', error);
-    return { tracks: [], count: 0 };
+    return { tracks: [], count: 0, error: error.message || 'Falha ao carregar músicas.' };
   }
 }
 
@@ -199,7 +199,7 @@ export async function getMyMix(userId, maxResults = 10) {
     return { artists: result, count: result.length };
   } catch (error) {
     console.error('Erro ao buscar my mix:', error);
-    return { artists: [], count: 0 };
+    return { artists: [], count: 0, error: error.message || 'Falha ao carregar mix.' };
   }
 }
 

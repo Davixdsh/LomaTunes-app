@@ -150,9 +150,9 @@ def request_json(action: str, payload_json: str = "{}") -> str:
     ([SEARCH] para busca e [EXTRACT] para obtenção de info/URL direta), para
     que o gargalo (pesquisa x extração x rede x player) fique explícito.
     """
-    started = time.time()
+    started = time.monotonic()
     result = request(action, payload_json)
-    elapsed_ms = int((time.time() - started) * 1000)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
     if action == "search":
         tag = "SEARCH"
     elif action in ("audio_stream", "video_stream", "stream_url", "info", "stream_info"):

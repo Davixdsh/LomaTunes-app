@@ -22,7 +22,7 @@ import {
   releaseInUse as cacheReleaseInUse,
 } from './cacheMaintenanceService';
 import { createStreamDiagnostic, getHeaderPresence, getHttpStatus, safeUrlParts, withRetryContext } from '../utils/errors';
-import { logEvent, elapsedSince, monotonicNowMs } from './diagnosticsService';
+import { startOperation, logEvent, elapsedSince, monotonicNowMs, redactUrl } from './diagnosticsService';
 
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
 const REMOTE_REQUEST_TIMEOUT_MS = 30000;
@@ -183,6 +183,9 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
   const quality = options.quality || (type === 'audio' ? 'high' : '1080p');
   const trackMeta = options.trackMeta || null;
   const cacheKey = `${type}:${mediaUrl}:${quality}`;
+  const refresh = options.bypassCache === true;
+  const refreshOp = refresh ? startOperation('REFRESH', 'Renovação de URL iniciada', { detail: { type, quality, source: useLocalYtDlp ? 'local-ytdlp' : 'remote-server' } }) : null;
+  if (refresh) streamCache.delete(cacheKey);
   const cacheLookup = options.bypassCache === true ? { item: null, cacheHit: false, cacheExpired: false, cacheAge: null } : getCachedStream(cacheKey);
 
   if (cacheLookup.item) {
@@ -208,6 +211,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       if (result?.success && result.url) {
         const streamData = {
           success: true,
+          refreshOperationId: refreshOp?.id,
           url: result.url,
           headers: normalizePlayerHeaders(result.http_headers),
           format: result,
@@ -232,9 +236,11 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
           durationMs: elapsedSince(extractionStartedAt),
           detail: { quality, formato: result.ext || null },
         });
-        return cacheStream(cacheKey, streamData);
+        const stored = cacheStream(cacheKey, streamData);
+        refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
+        return stored;
       }
-      if (result?.code === 'CANCELLED') return { success: false, code: 'CANCELLED', error: 'Cancelado.', diagnostic: createStreamDiagnostic(result, { stage: 'NATIVE_MODULE', source: 'NATIVE_MODULE' }) };
+      if (result?.code === 'CANCELLED') { refreshOp?.warn('Renovação cancelada', { code: 'CANCELLED' }); return { success: false, code: 'CANCELLED', error: 'Cancelado.', diagnostic: createStreamDiagnostic(result, { stage: 'NATIVE_MODULE', source: 'NATIVE_MODULE' }) }; }
       logEvent('YTDLP', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
         level: 'warn',
         durationMs: elapsedSince(extractionStartedAt),
@@ -251,7 +257,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       localFailure = makeStreamFailure(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url: mediaUrl });
     }
     if (localFailure?.code === 'CANCELLED') return { success: false, ...localFailure };
-    if (localFailure) return { ...localFailure, remoteFallback: 'SKIPPED' };
+    if (localFailure) { refreshOp?.fail('Renovação falhou', { code: localFailure.code }); return { ...localFailure, remoteFallback: 'SKIPPED' }; }
   }
 
   try {
@@ -261,6 +267,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
     const streamData = {
       success: true,
       url: streamUrl,
+      refreshOperationId: refreshOp?.id,
       urls: data.urls || [streamUrl],
       headers: normalizePlayerHeaders(data.headers || data.http_headers),
       source: 'remote-server',
@@ -280,8 +287,11 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       duration: data.duration || 0,
     };
     currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
-    return cacheStream(cacheKey, streamData);
+    const stored = cacheStream(cacheKey, streamData);
+    refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
+    return stored;
   } catch (error) {
+    refreshOp?.fail('Renovação falhou', { code: error.code, error: error.message });
     return makeStreamFailure(error, { stage: error.stage || 'HTTP_RESPONSE', source: 'BACKEND', mediaType: type, url: mediaUrl });
   }
 }
@@ -369,10 +379,10 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       const { resolveAudioSource } = await import('./audioSourceService');
       const { getPrefetchedStream } = await import('./prefetchService');
 
-      const prefetched = getPrefetchedStream(track, 'audio');
+      const prefetched = diagnosticOptions.cacheInvalidated === true ? null : getPrefetchedStream(track, 'audio');
       if (prefetched?.mediaUrl) {
         effectiveUri = prefetched.mediaUrl;
-        console.log(`[PLAYER] Reaproveitando URL de mídia do prefetch: ${effectiveUri}`);
+        console.log(`[PLAYER] Reaproveitando URL de mídia do prefetch: ${redactUrl(effectiveUri)}`);
       } else {
         resolvedAudio = await resolveAudioSource(track);
         if (resolvedAudio?.uri) {
@@ -408,12 +418,13 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         trackMeta: track,
         bypassCache: diagnosticOptions.cacheInvalidated === true,
       });
-    if (!streamResult?.success) {
+    if (!streamResult?.success && streamResult?.code !== 'CANCELLED') {
       // Renovação ÚNICA: a URL em cache pode ter expirado (403).
       console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
       streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true });
     }
-    console.log(`[URL] type=audio ms=${Date.now() - urlStart} success=${streamResult?.success === true}`);
+    if (streamResult?.code === 'CANCELLED') return streamResult;
+    console.log(`[URL] type=audio ms=${elapsedSince(urlStartMono)} success=${streamResult?.success === true}`);
     logEvent('STREAMING', `URL de áudio ${streamResult?.success ? 'obtida' : 'falhou'}`, {
       level: streamResult?.success ? 'success' : 'error',
       durationMs: elapsedSince(urlStartMono),
@@ -444,14 +455,14 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 
     currentStreamDiagnostics = describeStreamResult(streamResult.url, streamResult);
     logStreamDiagnostics('STREAM_PLAYER_REQUEST', { ...currentStreamDiagnostics, method: 'GET', requestType, hasRange: null, rangeLength: null, playerHeaderNames: getHeaderNames(streamResult.headers) });
-    console.log(`[PLAYER] recebeu URL de streaming em ${Date.now() - totalStart}ms (fromCache=${streamResult.fromCache === true})`);
+    console.log(`[PLAYER] recebeu URL de streaming em ${elapsedSince(totalStartMono)}ms (fromCache=${streamResult.fromCache === true})`);
 
     const source = { uri: streamResult.url };
     if (streamResult.headers) source.headers = streamResult.headers;
     if (streamExt) source.overrideFileExtensionAndroid = streamExt;
 
     let bufferLogged = false;
-    const bufferingStart = Date.now();
+    const bufferingStart = monotonicNowMs();
     const { sound } = await Audio.Sound.createAsync(
       source,
       { shouldPlay: true, rate: playbackStatus.rate, shouldCorrectPitch: playbackStatus.shouldCorrectPitch, volume: playbackStatus.volume },
@@ -459,8 +470,8 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         if (generation !== playGeneration) return;
         if (!bufferLogged && status.isLoaded && (status.isPlaying || (status.playableDurationMillis || 0) > 0)) {
           bufferLogged = true;
-          console.log(`[BUFFER] type=audio ms=${Date.now() - bufferingStart}`);
-          console.log(`[TOTAL] type=audio ms=${Date.now() - totalStart}`);
+          console.log(`[BUFFER] type=audio ms=${elapsedSince(bufferingStart)}`);
+          console.log(`[TOTAL] type=audio ms=${elapsedSince(totalStartMono)}`);
           logEvent('PLAYER', 'Áudio começou a tocar', {
             level: 'success',
             durationMs: elapsedSince(totalStartMono),
@@ -480,6 +491,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       return { success: false, code: 'SUPERSEDED', error: 'Substituída.' };
     }
 
+    if (streamResult.refreshOperationId) logEvent('REFRESH', 'URL renovada carregada pelo player de áudio', { level: 'success', detail: { operationId: streamResult.refreshOperationId, type: 'audio', stage: 'used' } });
     currentSound = sound; currentTrack = track; currentMediaType = 'audio';
     playbackStatus = { ...playbackStatus, isLoaded: true, isPlaying: true, error: null };
     statusCallbacks.forEach(cb => cb(playbackStatus));

@@ -30,6 +30,7 @@ import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
 import { getCurrentUser } from '../services/userService';
 import { getMostPlayed, getMyMix } from '../services/musicService';
+import { startOperation } from '../services/diagnosticsService';
 import { onIdentified, sameTrack } from '../services/artistService';
 
 // Saudação baseada no horário
@@ -64,7 +65,9 @@ export default function HomeScreen({ navigation }) {
   const myMixOffsetRef = useRef(0);
 
   // Carregar dados do usuário e músicas
+  const homeRefreshRef = useRef(null);
   const loadData = useCallback(async () => {
+    const operation = startOperation('REFRESH', 'Home: carregamento iniciado', { detail: { type: 'home', source: 'firestore' } });
     try {
       setError(null);
       
@@ -78,9 +81,13 @@ export default function HomeScreen({ navigation }) {
         getMyMix(currentUser.uid),
       ]);
 
+      if (mostPlayedResult.error || myMixResult.error) throw new Error(mostPlayedResult.error || myMixResult.error);
+      operation.info('Home: resposta recebida e processada', { tracks: mostPlayedResult.count, artists: myMixResult.count });
+      homeRefreshRef.current = { operation, tracks: mostPlayedResult.tracks, artists: myMixResult.artists };
       setMostPlayed(mostPlayedResult.tracks);
       setMyMix(myMixResult.artists);
     } catch (err) {
+      operation.fail('Home: atualização falhou', { error: err.message });
       console.error('Erro ao carregar dados:', err);
       setError(err.message);
     } finally {
@@ -88,6 +95,13 @@ export default function HomeScreen({ navigation }) {
       setRefreshing(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (homeRefreshRef.current?.tracks === mostPlayed && homeRefreshRef.current?.artists === myMix) {
+      homeRefreshRef.current.operation.success('Home: conteúdo aplicado à interface', { tracks: mostPlayed.length, artists: myMix.length });
+      homeRefreshRef.current = null;
+    }
+  }, [mostPlayed, myMix]);
 
   useEffect(() => {
     loadData();

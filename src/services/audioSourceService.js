@@ -35,7 +35,7 @@ import {
   parseArtistFromTrack,
 } from './artistService';
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
-import { startOperation, logEvent } from './diagnosticsService';
+import { startOperation, logEvent, monotonicNowMs, elapsedSince } from './diagnosticsService';
 
 // ---------------------------------------------------------------------------
 // Cache / deduplicação
@@ -44,6 +44,7 @@ import { startOperation, logEvent } from './diagnosticsService';
 const NEGATIVE_TTL_MS = 6 * 60 * 60 * 1000; // 6h para "não encontrado"
 const POSITIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7d para encontrado
 const MAX_CACHE_ENTRIES = 300;
+const TOPIC_CHANNEL_PATTERN = /^(.*?)\s*(?:[-–—−]\s*|\s+)topic(?:\s*\(\d+\))?\s*$/i;
 
 const audioCache = new Map();
 const videoCache = new Map();
@@ -95,7 +96,7 @@ function writeCache(cache, key, value) {
 function parseDurationToSec(value) {
   if (value == null) return 0;
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return value > 1000 ? Math.floor(value / 1000) : Math.floor(value);
+    return Math.floor(value);
   }
   const str = String(value).trim();
   if (!str) return 0;
@@ -105,7 +106,7 @@ function parseDurationToSec(value) {
     if (parts.length === 2) return parts[0] * 60 + parts[1];
   }
   const num = Number(str);
-  if (Number.isFinite(num)) return num > 1000 ? Math.floor(num / 1000) : Math.floor(num);
+  if (Number.isFinite(num)) return Math.floor(num);
   return 0;
 }
 
@@ -142,9 +143,10 @@ function resolveQuery(track) {
   }
   const parsed = parseArtistFromTrack(track);
   const channel = getChannelName(track);
-  const rawArtist = String(
+  let rawArtist = String(
     track?.artist && track.artist !== 'Desconhecido' ? track.artist : parsed?.artist || ''
   ).trim();
+  rawArtist = rawArtist.match(TOPIC_CHANNEL_PATTERN)?.[1]?.trim() || rawArtist;
   const rawTitle = String(track?.title || parsed?.title || '').trim();
   const title = cleanTitleText(rawTitle) || rawTitle;
   const artist = rawArtist || (channel && !/vevo|official|topic|labels|records|entertainment|company/i.test(channel) ? channel : '');
@@ -198,9 +200,9 @@ function findBlockedVariants(candidateTitle, queryTitle) {
  */
 function classifyChannel(candidate, expectedArtist) {
   const channel = String(
-    candidate?.channel || candidate?.uploader || candidate?.channelTitle || ''
+    candidate?.channel || candidate?.channelTitle || candidate?.uploader || candidate?.author || ''
   ).trim();
-  const artistNorm = normalizeName(expectedArtist || '');
+  const artistNorm = normalizeName(String(expectedArtist || '').replace(/\s*\([^)]*\)\s*/g, ' '));
   if (!channel || !artistNorm) {
     return { kind: 'unknown', channel, artistMatches: false, channelArtist: '' };
   }
@@ -211,26 +213,23 @@ function classifyChannel(candidate, expectedArtist) {
 
   // Compara nomes do canal com o artista esperado tolerando variações de
   // espaço ("Stray Kids" x "StrayKidsVEVO"), "The" inicial e pontuação.
-  const matchesArtist = (candidateBase, threshold = 0.82) => {
+  const matchesArtist = (candidateBase) => {
     const base = String(candidateBase || '').replace(/^the\s+/, '').trim();
     if (!artistBase || !base) return false;
     const compactBase = compact(base);
     const compactArtist = compact(artistBase);
     if (base === artistBase || compactBase === compactArtist) return true;
-    if (compactArtist.length >= 4 &&
-        (compactBase.includes(compactArtist) || compactArtist.includes(compactBase))) {
-      return true;
-    }
-    return textSimilarity(base, artistBase) >= threshold;
+    // Extra channel words (fans, covers, etc.) cannot prove ownership.
+    return false;
   };
 
   // ATENÇÃO: normalizeName remove hífens ("Artista - Topic" viraria
   // "artista topic"), então o padrão Topic TEM de ser detectado no nome
   // ORIGINAL do canal. Esse era o motivo de nenhum canal Topic ser aceito.
-  const rawTopicMatch = channel.match(/^(.*?)\s*-\s*topic(?:\s*\(\d+\))?\s*$/i);
+  const rawTopicMatch = channel.match(TOPIC_CHANNEL_PATTERN);
   if (rawTopicMatch) {
-    const topicArtist = normalizeName(rawTopicMatch[1]);
-    const artistMatches = matchesArtist(topicArtist, 0.70);
+    const topicArtist = normalizeName(rawTopicMatch[1].replace(/\s*\([^)]*\)\s*/g, ' '));
+    const artistMatches = matchesArtist(topicArtist);
     return {
       kind: artistMatches ? 'topic' : 'topic-other',
       channel,
@@ -282,17 +281,11 @@ function evaluateCandidate(candidate, context) {
     artist,
     title,
     durationSec = 0,
-    originalVideoId = null,
     purpose = 'audio',
   } = context;
 
   const videoId = getVideoId(candidate) || candidate?.id || null;
   if (!videoId) return { accepted: false, reason: 'sem-video-id' };
-
-  // O vídeo original é o fallback do áudio; nunca é "a melhor versão".
-  if (purpose === 'audio' && originalVideoId && videoId === originalVideoId) {
-    return { accepted: false, reason: 'mesmo-video-original' };
-  }
 
   const classification = classifyChannel(candidate, artist);
   if (!['topic', 'official', 'vevo', 'artist', 'label'].includes(classification.kind)) {
@@ -310,7 +303,7 @@ function evaluateCandidate(candidate, context) {
     return { accepted: false, reason: `variacao-${blocked.join('+')}`, classification };
   }
 
-  const titleSim = textSimilarity(candidateTitle, title);
+  const titleSim = textSimilarity(cleanTitleText(candidateTitle), cleanTitleText(title));
   const artistInTitle = artist
     ? normalizeName(candidateTitle).includes(normalizeName(artist))
     : false;
@@ -383,13 +376,27 @@ function evaluateCandidate(candidate, context) {
  * Avalia TODOS os candidatos e devolve o melhor (determinístico: maior score,
  * empate resolvido pela ordem dos resultados).
  */
-function selectBestCandidate(candidates, context) {
+function selectBestCandidate(candidates, context, evaluations = new Map(), operationId) {
   if (!Array.isArray(candidates) || !candidates.length) return null;
   let best = null;
   const rejected = [];
 
   for (let index = 0; index < candidates.length; index += 1) {
-    const evaluation = evaluateCandidate(candidates[index], context);
+    const candidate = candidates[index];
+    const key = JSON.stringify([getVideoId(candidate), candidate.title, getChannelName(candidate), candidate.duration]);
+    const startedAt = monotonicNowMs();
+    let evaluation = evaluations.get(key);
+    if (!evaluation) {
+      evaluation = evaluateCandidate(candidate, context);
+      evaluations.set(key, evaluation);
+      logEvent('IDENTIFICATION', evaluation.accepted ? 'Candidato aprovado' : 'Candidato rejeitado', {
+        level: evaluation.accepted ? 'success' : 'info', durationMs: elapsedSince(startedAt),
+        detail: { operationId, videoId: getVideoId(candidate), channel: evaluation.classification?.channel || evaluation.channel,
+          kind: evaluation.classification?.kind || evaluation.kind, artistMatches: evaluation.classification?.artistMatches ?? evaluation.artistMatches,
+          titleSim: evaluation.titleSim, durationSec: parseDurationToSec(candidate.duration), expectedDuration: context.durationSec,
+          score: evaluation.score, reason: evaluation.reason || 'criteria-met' },
+      });
+    }
     if (!evaluation.accepted) {
       if (rejected.length < 6) rejected.push(evaluation.reason);
       continue;
@@ -467,19 +474,21 @@ async function progressiveSearch(context) {
   const { artist, title, purpose = 'audio' } = context;
   const attempts = buildAttempts(artist, title, purpose);
   let best = null;
+  const evaluations = new Map();
 
   for (const attempt of attempts) {
     const operation = startOperation(
       'SEARCH',
       `Busca de fonte (${attempt.label}): ${artist} — ${title}`,
-      { detail: { tipo: attempt.type, purpose } }
+      { operationId: context.operationId, detail: { tipo: attempt.type, purpose } }
     );
 
     let candidates = [];
     try {
       const result = await searchTracks(attempt.query, {
         maxResults: attempt.maxResults,
-        useCache: false,
+        useCache: !context.force,
+        operationId: operation.id,
         type: attempt.type,
       });
       candidates = Array.isArray(result?.tracks) ? result.tracks : [];
@@ -497,7 +506,7 @@ async function progressiveSearch(context) {
 
     if (!candidates.length) continue;
 
-    const selection = selectBestCandidate(candidates, context);
+    const selection = selectBestCandidate(candidates, context, evaluations, operation.id);
     if (selection) {
       logEvent(
         'IDENTIFICATION',
@@ -505,6 +514,7 @@ async function progressiveSearch(context) {
         {
           level: 'success',
           detail: {
+            operationId: operation.id,
             kind: selection.kind,
             score: selection.score,
             similaridadeTitulo: Math.round(selection.titleSim * 100) / 100,
@@ -571,7 +581,10 @@ export async function resolveAudioSource(track, options = {}) {
 
   const cacheKey = trackCacheKey(track);
   const cached = readCache(audioCache, cacheKey, force);
-  if (cached) return { ...cached, fromCache: true };
+  if (cached) {
+    logEvent('CACHE', 'Fonte identificada reutilizada', { detail: { kind: cached.kind } });
+    return { ...cached, fromCache: true };
+  }
   if (!force && cacheKey && audioInFlight.has(cacheKey)) return audioInFlight.get(cacheKey);
 
   const query = resolveQuery(track);
@@ -597,32 +610,17 @@ export async function resolveAudioSource(track, options = {}) {
   // Atalho: a própria faixa já é a versão de estúdio (canal Topic do artista,
   // normalmente vinda da busca do YouTube Music). Não gasta outra busca e
   // mantém a versão consistente.
-  const ownClassification = classifyChannel({ channel: originalChannel }, query.artist);
-  if (
-    ownClassification.kind === 'topic' &&
-    ownClassification.artistMatches &&
-    !findBlockedVariants(track.title, query.title).length
-  ) {
-    const direct = {
-      uri: track.uri || (originalVideoId ? `https://www.youtube.com/watch?v=${originalVideoId}` : null),
-      videoId: originalVideoId,
-      title: query.title,
-      artist: query.artist,
-      channel: originalChannel,
-      confidence: 100,
-      score: 100,
-      sourceType: 'Topic',
-      kind: 'topic',
-      verifiedOrigin: true,
-      fallback: false,
-    };
+  const originOperation = startOperation('IDENTIFICATION', 'Validando fonte original', { detail: { artist: query.artist, channel: originalChannel } });
+  const ownEvaluation = evaluateCandidate(track, {
+    artist: query.artist, title: query.title, durationSec: parseDurationToSec(track.duration), purpose: 'audio',
+  });
+  if (ownEvaluation.kind === 'topic' && ownEvaluation.accepted) {
+    const direct = { ...buildSourceResult(ownEvaluation, query), verifiedOrigin: true };
     writeCache(audioCache, cacheKey, direct);
-    logEvent('IDENTIFICATION', `Versão de estúdio confirmada na origem: ${query.artist} — ${query.title}`, {
-      level: 'success',
-      detail: { canalTopic: true },
-    });
+    originOperation.success('Versão de estúdio confirmada na origem', { kind: ownEvaluation.kind, score: ownEvaluation.score, titleSim: ownEvaluation.titleSim });
     return { ...direct, fromCache: false };
   }
+  originOperation.warn('Origem requer busca de fonte', { reason: ownEvaluation.reason || 'not-topic' });
 
   const run = (async () => {
     const operation = startOperation(
@@ -638,6 +636,8 @@ export async function resolveAudioSource(track, options = {}) {
         durationSec: parseDurationToSec(track.duration),
         originalVideoId,
         purpose: 'audio',
+        force,
+        operationId: operation.id,
       });
 
       if (selection?.uri || selection?.videoId) {
@@ -722,7 +722,10 @@ export async function resolveVideoSource(track, options = {}) {
 
   const cacheKey = trackCacheKey(track);
   const cached = readCache(videoCache, cacheKey, force);
-  if (cached) return { ...cached, fromCache: true };
+  if (cached) {
+    logEvent('CACHE', 'Fonte identificada reutilizada', { detail: { kind: cached.kind } });
+    return { ...cached, fromCache: true };
+  }
   if (!force && cacheKey && videoInFlight.has(cacheKey)) return videoInFlight.get(cacheKey);
 
   const query = resolveQuery(track);
@@ -775,6 +778,8 @@ export async function resolveVideoSource(track, options = {}) {
         durationSec: parseDurationToSec(track.duration),
         originalVideoId,
         purpose: 'video',
+        force,
+        operationId: operation.id,
       });
 
       if (selection?.uri || selection?.videoId) {

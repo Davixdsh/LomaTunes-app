@@ -1,0 +1,13 @@
+test_blank_query_fails (test_python_search.SearchContracts.test_blank_query_fails) ... ok
+test_flat_metadata_avoids_extraction (test_python_search.SearchContracts.test_flat_metadata_avoids_extraction) ... [SEARCH] stage=metadata id=abcdefghijk ms=0 channel_present=True
+ok
+test_missing_channel_enriched_once (test_python_search.SearchContracts.test_missing_channel_enriched_once) ... [SEARCH] stage=metadata id=abcdefghijk ms=0 channel_present=True
+ok
+test_query_encoded_and_result_limit (test_python_search.SearchContracts.test_query_encoded_and_result_limit) ... [SEARCH] stage=metadata id=abcdefghijk ms=0 channel_present=True
+[SEARCH] stage=metadata id=abcdefghijk ms=0 channel_present=True
+ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.004s
+
+OK

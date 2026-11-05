@@ -688,7 +688,7 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
 def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
-    started = time.time()
+    started = time.monotonic()
     try:
         with yt_dlp.YoutubeDL(_base_opts(format_spec)) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -752,7 +752,7 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
 
             # Tempo gasto no yt-dlp (uma única chamada já resolve info + URL
             # direta: `skip_download=True`, sem baixar bytes de mídia).
-            elapsed_ms = int((time.time() - started) * 1000)
+            elapsed_ms = int((time.monotonic() - started) * 1000)
             print(
                 f"[EXTRACT] type={media_type} ms={elapsed_ms} "
                 f"format_id={result.get('format_id', '')}",

@@ -187,7 +187,7 @@ export default function ProfileScreen({ navigation }) {
 
   const handleRefreshLogs = useCallback(() => {
     refreshLogs();
-    logEvent('UI', 'Visualização de diagnóstico atualizada');
+    logEvent('REFRESH', 'Diagnósticos: snapshot aplicado à interface', { detail: { type: 'diagnostics', count: getLogCount() } });
   }, [refreshLogs]);
 
   // Recarregar sempre que a tela ganhar foco: cobre o retorno da tela de login
@@ -296,7 +296,7 @@ export default function ProfileScreen({ navigation }) {
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.52
+          Versão 1.0.53
           {runtimeInfo?.available ? (
             <>
               {'\n'}

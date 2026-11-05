@@ -31,8 +31,6 @@ import { onIdentified, sameTrack } from '../services/artistService';
 import {
   logEvent,
   startOperation,
-  monotonicNowMs,
-  elapsedSince,
 } from '../services/diagnosticsService';
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
@@ -57,11 +55,13 @@ export default function SearchScreen({ navigation }) {
   // chegado com a tela congelada em segundo plano).
   const latestResultRef = useRef(null);
   const queryRef = useRef('');
+  const focusedRef = useRef(false);
+  const pendingPresentationRef = useRef(null);
 
   /**
    * Realiza uma busca sem permitir que uma resposta antiga sobrescreva a nova.
    */
-  const handleSearch = useCallback(async (searchQuery) => {
+  const handleSearch = useCallback(async (searchQuery, options = {}) => {
     const requestId = ++searchRequestRef.current;
     const trimmedQuery = searchQuery?.trim() || '';
     queryRef.current = trimmedQuery;
@@ -75,8 +75,7 @@ export default function SearchScreen({ navigation }) {
       return;
     }
 
-    const startedAt = monotonicNowMs();
-    const operation = startOperation('UI', `Busca: "${trimmedQuery}"`);
+    const operation = startOperation(options.refresh ? 'REFRESH' : 'UI', `Busca: "${trimmedQuery}"`);
     setLoading(true);
     setError('');
     // Não fecha o teclado (o debounce pode disparar durante a digitação) e
@@ -84,8 +83,11 @@ export default function SearchScreen({ navigation }) {
     // resposta chega, sem piscar vazia no meio da busca.
 
     try {
-      const result = await searchTracks(trimmedQuery, { maxResults: 20 });
-      if (!mountedRef.current || requestId !== searchRequestRef.current) return;
+      const result = await searchTracks(trimmedQuery, { maxResults: 20, useCache: !options.refresh, refresh: options.refresh, operationId: operation.id });
+      if (!mountedRef.current || requestId !== searchRequestRef.current) {
+        operation.warn('Resposta descartada', { reason: mountedRef.current ? 'superseded' : 'unmounted', requestId });
+        return;
+      }
 
       if (!result.success || result.error) {
         const message = result.error || 'Não foi possível concluir a busca.';
@@ -101,7 +103,7 @@ export default function SearchScreen({ navigation }) {
         setSearched(true);
         operation.fail(message);
       } else {
-        const tracks = result.tracks || [];
+        const tracks = (result.tracks || []).map(track => ({ ...track }));
         // Guarda o resultado aplicável: se a tela estiver congelada quando a
         // resposta chega (react-native-screens), ele é reaplicado ao voltar o
         // foco — sem precisar sair e entrar na aba.
@@ -114,20 +116,14 @@ export default function SearchScreen({ navigation }) {
         };
         setResults(tracks);
         setSearched(true);
-        logEvent('UI', `Resultados exibidos: ${tracks.length}`, {
-          level: 'success',
-          durationMs: elapsedSince(startedAt),
-          detail: {
-            fonte: result.source || 'local',
-            fromCache: result.fromCache === true,
-          },
-        });
-        operation.success(`${tracks.length} resultado(s)`, {
-          fonte: result.source || 'local',
-        });
+        pendingPresentationRef.current = { operation, requestId, count: tracks.length };
+        operation.info('Estado da lista atualizado', { count: tracks.length, focused: focusedRef.current, fromCache: result.fromCache });
       }
     } catch (err) {
-      if (!mountedRef.current || requestId !== searchRequestRef.current) return;
+      if (!mountedRef.current || requestId !== searchRequestRef.current) {
+        operation.warn('Resposta descartada', { reason: mountedRef.current ? 'superseded' : 'unmounted', requestId });
+        return;
+      }
       console.error('[SearchScreen] Erro na busca:', err);
       const message = err.message || 'Falha ao realizar busca.';
       latestResultRef.current = {
@@ -155,13 +151,17 @@ export default function SearchScreen({ navigation }) {
   // mais nova (requestId diferente).
   useFocusEffect(
     useCallback(() => {
+      focusedRef.current = true;
+      logEvent('UI', 'Busca em foco');
       const latest = latestResultRef.current;
-      if (!latest || latest.query !== queryRef.current) return;
-      if (latest.requestId !== searchRequestRef.current) return;
+      const cleanup = () => { focusedRef.current = false; logEvent('UI', 'Busca fora de foco'); };
+      if (!latest || latest.query !== queryRef.current) return cleanup;
+      if (latest.requestId !== searchRequestRef.current) return cleanup;
       setResults(latest.tracks);
       setError(latest.error);
       setSearched(latest.searched);
       setLoading(false);
+      return cleanup;
     }, [])
   );
 
@@ -169,6 +169,8 @@ export default function SearchScreen({ navigation }) {
    * Handler de mudança no campo de busca com debounce
    */
   const handleQueryChange = (text) => {
+    searchRequestRef.current += 1;
+    pendingPresentationRef.current = null;
     setQuery(text);
     queryRef.current = text.trim();
 
@@ -305,6 +307,21 @@ export default function SearchScreen({ navigation }) {
     });
   }, []);
 
+  const onViewableItemsChanged = useRef(({ viewableItems }) => {
+    const pending = pendingPresentationRef.current;
+    if (!pending || pending.requestId !== searchRequestRef.current || !focusedRef.current || !viewableItems.length) return;
+    pending.operation.success('Resultados visíveis na lista', { count: pending.count, visible: viewableItems.length });
+    pendingPresentationRef.current = null;
+  }).current;
+
+  useEffect(() => {
+    const pending = pendingPresentationRef.current;
+    if (pending && pending.requestId === searchRequestRef.current && !loading && results.length === 0) {
+      pending.operation.success('Lista vazia apresentada', { count: 0, focused: focusedRef.current });
+      pendingPresentationRef.current = null;
+    }
+  }, [results, loading]);
+
   return (
     <View style={styles.container}>
       {/* Header */}
@@ -335,6 +352,13 @@ export default function SearchScreen({ navigation }) {
               />
             </View>
           </Focusable>
+          {query.trim().length > 0 && (
+            <Focusable id="search-refresh" group="search" order={-0.5} onPress={() => handleSearch(query, { refresh: true })}>
+              <TouchableOpacity accessibilityLabel="Atualizar busca" focusable={false} onPress={() => handleSearch(query, { refresh: true })} style={styles.clearButton}>
+                <Text style={styles.clearButtonText}>↻</Text>
+              </TouchableOpacity>
+            </Focusable>
+          )}
           {query.length > 0 && (
             <Focusable
               id="search-clear"
@@ -343,6 +367,8 @@ export default function SearchScreen({ navigation }) {
               onPress={() => {
                 if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
                 searchRequestRef.current += 1;
+                queryRef.current = '';
+                latestResultRef.current = null;
                 setQuery('');
                 setResults([]);
                 setError('');
@@ -356,6 +382,8 @@ export default function SearchScreen({ navigation }) {
                 onPress={() => {
                   if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
                   searchRequestRef.current += 1;
+                  queryRef.current = '';
+                  latestResultRef.current = null;
                   setQuery('');
                   setResults([]);
                   setError('');
@@ -374,6 +402,9 @@ export default function SearchScreen({ navigation }) {
       <FlatList
         ref={listRef}
         data={results}
+        refreshing={loading}
+        onRefresh={() => handleSearch(query, { refresh: true })}
+        onViewableItemsChanged={onViewableItemsChanged}
         renderItem={renderTrackItem}
         keyExtractor={(item, index) => `${item.id || item.uri || 'track'}-${index}`}
         onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }}

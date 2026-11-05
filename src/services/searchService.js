@@ -1,8 +1,8 @@
 /**
  * SearchService - LomaTunes Mobile
  *
- * Busca musical com yt-dlp local (APK Android) e fallback remoto para
- * builds sem o módulo nativo. A camada também normaliza contratos diferentes
+ * Busca musical remota por padrão; yt-dlp local permanece selecionável
+ * explicitamente para diagnóstico. A camada também normaliza contratos diferentes
  * entre os dois provedores para que a tela sempre receba uma faixa válida.
  */
 
@@ -31,7 +31,9 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_M
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const body = await response.text();
+    return { ok: response.ok, status: response.status, text: async () => body };
   } catch (error) {
     if (error?.name === 'AbortError') {
       throw makeError('TIMEOUT', `A busca excedeu ${Math.round(timeoutMs / 1000)} segundos.`);
@@ -47,8 +49,8 @@ async function readJsonResponse(response, operation) {
   let data = {};
   try {
     data = text ? JSON.parse(text) : {};
-  } catch (_) {
-    data = { error: text.slice(0, 300) };
+  } catch (error) {
+    throw makeError('INVALID_JSON_RESPONSE', `${operation}: resposta JSON inválida.`, error);
   }
 
   if (!response.ok) {
@@ -62,9 +64,9 @@ async function readJsonResponse(response, operation) {
 }
 
 function formatDuration(duration) {
-  if (typeof duration === 'string') return duration;
+  if (typeof duration === 'string' && !/^\d+(?:\.\d+)?$/.test(duration)) return duration;
   if (!Number.isFinite(Number(duration)) || Number(duration) <= 0) return '00:00';
-  const totalSeconds = Math.floor(Number(duration) > 1000 ? Number(duration) / 1000 : Number(duration));
+  const totalSeconds = Math.floor(Number(duration));
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
@@ -79,11 +81,15 @@ function isHttpUrl(value) {
 
 function normalizeTrack(track) {
   if (!track || typeof track !== 'object') return null;
+  // Lavalink wraps playable metadata in info; encoded stays opaque.
+  if (track.info && typeof track.info === 'object') {
+    track = { ...track, ...track.info, duration: track.info.length != null ? Number(track.info.length) / 1000 : track.info.duration };
+  }
 
-  const videoId = track.video_id || track.videoId || (
+  const videoId = track.video_id || track.videoId || track.identifier || (
     typeof track.id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(track.id) ? track.id : null
   );
-  const uri = [track.uri, track.webpage_url, track.webpageUrl]
+  const uri = [track.uri, track.webpage_url, track.webpageUrl, track.url]
     .find(isHttpUrl) || (
       videoId ? `https://www.youtube.com/watch?v=${videoId}` : null
     );
@@ -94,9 +100,12 @@ function normalizeTrack(track) {
 
   const id = String(track.id || videoId || track.encoded || uri);
   return {
+    ...track,
     id,
+    videoId,
+    channel: track.channel || track.channelTitle || track.uploader || track.author || '',
     title: track.title || 'Sem título',
-    artist: track.artist || track.author || track.uploader || 'Desconhecido',
+    artist: track.artist || track.author || track.uploader || track.channel || track.channelTitle || 'Desconhecido',
     duration: formatDuration(track.duration),
     uri,
     artworkUrl: track.artworkUrl || track.thumbnail || null,
@@ -108,7 +117,8 @@ function normalizeTrack(track) {
 function normalizeTracks(data, maxResults) {
   const rawTracks = Array.isArray(data)
     ? data
-    : data?.tracks || data?.results || data?.items || data?.data || [];
+    : data?.tracks || data?.results || data?.items || data?.data?.tracks || data?.data;
+  if (!Array.isArray(rawTracks)) throw makeError('INVALID_SEARCH_RESPONSE', 'Resposta de busca sem lista de resultados.');
   return rawTracks
     .map(normalizeTrack)
     .filter(Boolean)
@@ -165,14 +175,16 @@ async function searchLocal(query, maxResults, type = 'music') {
   }
 }
 
-async function searchRemote(query, maxResults, type = 'music') {
+async function searchRemote(query, maxResults, type = 'music', operation) {
   try {
-    console.log(`[SearchService] Busca remota (${type}):`, query);
+    operation?.info('Busca remota iniciada', { query, type, source: SERVER_URL });
     const response = await fetchWithTimeout(
       `${SERVER_URL}/api/search?q=${encodeURIComponent(query)}&type=${type}`,
       { method: 'GET', headers: { Accept: 'application/json' } }
     );
+    operation?.info('Resposta remota recebida', { status: response.status });
     const data = await readJsonResponse(response, 'Busca remota');
+    if (data?.success === false || data?.error) throw makeError(data.code || 'REMOTE_SEARCH_ERROR', data.error || 'Busca recusada pelo servidor.');
     const tracks = normalizeTracks(data, maxResults);
     return {
       success: true,
@@ -182,7 +194,7 @@ async function searchRemote(query, maxResults, type = 'music') {
       source: data.source || 'remote-server',
     };
   } catch (error) {
-    console.error('[SearchService] Busca remota falhou:', error.code || 'ERROR', error.message);
+    console.error('[SearchService] Busca remota falhou:', error.code || 'ERROR');
     return { success: false, code: error.code || 'REMOTE_SEARCH_ERROR', error: error.message };
   }
 }
@@ -201,82 +213,39 @@ export async function searchTracks(query, options = {}) {
   }
 
   const safeMaxResults = Math.max(1, Math.min(Number(maxResults) || 15, 50));
-  const cacheKey = `search:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
-  const operation = startOperation('SEARCH', `Pesquisando (${type}): "${trimmedQuery}"`, {
-    detail: { type, maxResults: safeMaxResults },
+  const engine = forceLocal || options.engine === 'local' ? 'local' : 'remote';
+  const cacheKey = `search:${engine}:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
+  const operation = startOperation(options.refresh ? 'REFRESH' : 'SEARCH', 'Busca iniciada', {
+    operationId: options.operationId,
+    detail: { engine, type, query: trimmedQuery, maxResults: safeMaxResults },
   });
-
-  if (useCache) {
-    const cached = cache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      operation.success(`Cache: ${cached.data?.count || 0} resultado(s)`, { fromCache: true });
-      return cached.data;
-    }
-    if (cached) cache.delete(cacheKey);
+  const present = (result, fromCache) => ({
+    ...result, tracks: result.tracks.map(track => ({ ...track })),
+    fromCache, operationId: operation.id,
+  });
+  const cached = cache.get(cacheKey);
+  logEvent('CACHE', useCache && cached && Date.now() - cached.timestamp < CACHE_TTL ? 'Consulta encontrada' : useCache ? 'Consulta ausente ou expirada' : 'Cache ignorado', {
+    detail: { operationId: operation.id, reason: useCache ? 'search' : options.refresh ? 'refresh' : 'explicit-bypass' },
+  });
+  if (useCache && cached && Date.now() - cached.timestamp < CACHE_TTL) {
+    operation.success('Resultados do cache enviados à interface', { count: cached.data.count });
+    return present(cached.data, true);
   }
-
-  let localAttempt = null;
-  if (useLocalYtDlp) {
-    localAttempt = await searchLocal(trimmedQuery, safeMaxResults, type);
-    if (localAttempt.success) {
-      const result = { ...localAttempt, success: true };
-      if (useCache) cache.set(cacheKey, { data: result, timestamp: Date.now() });
-      logEvent('SEARCH', `Busca local: ${result.count} resultado(s)`, {
-        level: 'success',
-        detail: { type, fonte: 'local-ytdlp' },
-      });
-      operation.success(`Local: ${result.count} resultado(s)`, { fonte: 'local-ytdlp' });
-      return result;
-    }
-    logEvent('SEARCH', `Busca local falhou: ${localAttempt.code || 'LOCAL_SEARCH_ERROR'}`, {
-      level: 'warn',
-      detail: { type },
-    });
-    if (forceLocal) {
-      operation.fail(`Busca local obrigatória falhou: ${localAttempt.code || 'LOCAL_SEARCH_ERROR'}`);
-      return {
-        success: false,
-        tracks: [],
-        count: 0,
-        query: trimmedQuery,
-        source: 'local-ytdlp',
-        error: localAttempt.error,
-        code: localAttempt.code,
-      };
-    }
+  if (cached) cache.delete(cacheKey);
+  operation.info(engine === 'local' ? 'Busca local manual selecionada' : 'Busca remota selecionada; busca local ignorada');
+  const attempt = engine === 'local'
+    ? useLocalYtDlp ? await searchLocal(trimmedQuery, safeMaxResults, type) : { success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' }
+    : await searchRemote(trimmedQuery, safeMaxResults, type, operation);
+  if (!attempt.success) {
+    operation.fail('Busca falhou', { code: attempt.code, error: attempt.error });
+    return { ...attempt, tracks: [], count: 0, operationId: operation.id };
   }
-
-  // Um único fallback é feito somente depois de uma falha local. Resultado
-  // vazio local é válido e não dispara chamadas duplicadas.
-  const remoteAttempt = await searchRemote(trimmedQuery, safeMaxResults, type);
-  if (remoteAttempt.success) {
-    const result = {
-      ...remoteAttempt,
-      fallbackFrom: localAttempt?.code || null,
-    };
-    if (useCache) cache.set(cacheKey, { data: result, timestamp: Date.now() });
-    logEvent('SEARCH', `Busca remota (fallback): ${result.count} resultado(s)`, {
-      level: 'warn',
-      detail: { type, fallbackFrom: localAttempt?.code || null },
-    });
-    operation.success(`Remota: ${result.count} resultado(s)`, { fonte: 'remote-server' });
-    return result;
-  }
-
-  const causes = [
-    localAttempt && `local (${localAttempt.code}): ${localAttempt.error}`,
-    `remoto (${remoteAttempt.code}): ${remoteAttempt.error}`,
-  ].filter(Boolean).join(' | ');
-  operation.fail(`Nenhuma fonte respondeu: ${localAttempt?.code || 'local'} + ${remoteAttempt.code || 'remoto'}`);
-  return {
-    success: false,
-    tracks: [],
-    count: 0,
-    query: trimmedQuery,
-    error: `Não foi possível pesquisar agora. ${causes}`,
-    code: remoteAttempt.code || localAttempt?.code || 'SEARCH_ERROR',
-    details: { local: localAttempt, remote: remoteAttempt },
-  };
+  operation.info('Resposta recebida e normalizada', { count: attempt.count, source: attempt.source });
+  // Bypass affects reads only: refresh must replace the cached value too.
+  cache.set(cacheKey, { data: attempt, timestamp: Date.now() });
+  logEvent('CACHE', 'Cache atualizado', { detail: { operationId: operation.id, count: attempt.count } });
+  operation.success('Resultados enviados à interface', { count: attempt.count, source: attempt.source });
+  return present(attempt, false);
 }
 
 export async function getVideoInfo(url) {
