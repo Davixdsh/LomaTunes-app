@@ -17,6 +17,8 @@
  */
 
 import { getMostPlayed, getHistory } from './musicService';
+import { isMusicContent } from './musicContentPolicy';
+import { logEvent } from './diagnosticsService';
 import { searchTracks } from './searchService';
 import {
   parseArtistFromTrack,
@@ -65,7 +67,7 @@ export function musicIdentityKey(track) {
     parsed?.artist || track.artist || track.author || track.uploader ||
     track.channelTitle || getChannelName(track) || ''
   );
-  const title = normalizeName(cleanTitleText(track.title || ''));
+  const title = normalizeName(cleanTitleText(parsed?.title || track.title || ''));
   if (!title) return null;
   return `song:${artist || '?'}::${title}`;
 }
@@ -109,8 +111,9 @@ function isSeen(seen, track) {
 
 function dedupeAndSlice(tracks, seen, limit) {
   const result = [];
+  if (limit <= 0) return result;
   for (const track of tracks) {
-    if (!track || !track.uri) continue;
+    if (!track || !track.uri || !isMusicContent(track)) continue;
     if (isSeen(seen, track)) continue;
     markSeen(seen, track);
     result.push(track);
@@ -166,6 +169,8 @@ export function pickArtistQueryName(track) {
   if (parsed?.artist && !/vevo|official|topic|labels|records|music|entertainment/i.test(parsed.artist)) {
     return parsed.artist;
   }
+  const namedArtist = normalizeArtistAlias(track?.artist || '');
+  if (namedArtist && !/labels|records|entertainment|company|distribut/i.test(namedArtist)) return namedArtist;
   const channel = getChannelName(track);
   if (channel && !/vevo|official|topic|labels|records|entertainment|company|distribut/i.test(channel)) {
     return channel;
@@ -233,10 +238,9 @@ async function searchArtistTracks(artistName, seen, limit, { requireRelated = tr
     if (requireRelated && referenceTrack) {
       const related = tracks.filter((track) => belongsToArtist(track, referenceTrack));
       const accepted = dedupeAndSlice(related, seen, limit);
-      if (accepted.length >= Math.min(6, limit)) return accepted;
+      if (accepted.length >= limit) return accepted;
       // Completa com o restante dos resultados da busca por relevância.
-      const filler = dedupeAndSlice(tracks, seen, limit - accepted.length);
-      return [...accepted, ...filler].slice(0, limit);
+      return accepted;
     }
     return dedupeAndSlice(tracks, seen, limit);
   } catch (error) {
@@ -255,16 +259,15 @@ async function runArtistSearchVariants(artistName, seen, limit, usedVariants = [
     .filter((index) => !usedVariants.includes(index));
   for (const index of remainingIndexes) {
     if (result.length >= limit) break;
+    if (used.length >= 2) break;
     const query = QUERY_VARIANTS[index]?.(artistName);
     if (!query) continue;
     const tracks = await searchArtistTracks(query, seen, limit - result.length, {
       referenceTrack,
       requireRelated,
     });
-    if (tracks.length) {
-      result.push(...tracks);
-      used.push(index);
-    }
+    used.push(index);
+    if (tracks.length) result.push(...tracks);
   }
   return { tracks: result.slice(0, limit), used };
 }
@@ -300,7 +303,7 @@ async function runFallbackSearches(seedTrack, artistName, seen, limit) {
 export async function buildAutomaticQueue(seedTrack, options = {}) {
   const {
     userId = null,
-    maxResults = 24,
+    maxResults = 3,
     usedVariants = [],
     blockedKeys = [],
   } = options;
@@ -310,8 +313,7 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
   const artistName = pickArtistQueryName(seedTrack) || seedTrack?.artist || null;
 
   // 1) Histórico do usuário do mesmo artista.
-  const fromUser = await userTracksForArtist(userId, seedTrack, seen, Math.min(10, maxResults));
-  result.push(...fromUser);
+  const historyPromise = candidatesFromUser(userId);
 
   // 2) Buscas pelo artista (usa a próxima variação ainda não tentada).
   const variantSearch = await runArtistSearchVariants(
@@ -323,12 +325,17 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
   );
   result.push(...variantSearch.tracks);
 
+  if (result.length < maxResults) {
+    const history = await historyPromise;
+    result.push(...dedupeAndSlice(history.filter(t => belongsToArtist(t, seedTrack)), seen, maxResults - result.length));
+  }
   // 3) Artista com poucas músicas: expande para outros artistas do gosto.
   if (result.length < Math.min(8, maxResults)) {
     const others = await userTracksOtherArtists(userId, seedTrack, seen, maxResults - result.length);
     result.push(...others);
   }
 
+  logEvent('PREFETCH', 'Músicas relacionadas selecionadas', { detail: { count: result.length, artistName } });
   return {
     tracks: result.slice(0, maxResults),
     artistName,
@@ -345,7 +352,7 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     userId = null,
     existingTracks = [],
     usedVariants = [],
-    maxResults = 12,
+    maxResults = 3,
     blockedKeys = [],
   } = options;
 
@@ -366,7 +373,7 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     seen,
     maxResults - result.length,
     usedVariants,
-    { referenceTrack: seedTrack, requireRelated: false }
+    { referenceTrack: seedTrack, requireRelated: true }
   );
   result.push(...variantSearch.tracks);
   newlyUsed.push(...variantSearch.used);
@@ -383,6 +390,7 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     result.push(...fallback);
   }
 
+  logEvent('PREFETCH', 'Músicas relacionadas selecionadas', { detail: { count: result.length, artistName } });
   return {
     tracks: result.slice(0, maxResults),
     usedVariants: Array.from(new Set([...(usedVariants || []), ...newlyUsed])),

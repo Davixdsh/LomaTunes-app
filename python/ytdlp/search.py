@@ -22,6 +22,9 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
         "id": video_id,
         "title": item.get("title") or "",
         "artist": "",
+        "categories": item.get("categories") or [],
+        "track": item.get("track"),
+        "is_live": bool(item.get("is_live")),
         "uploader": item.get("uploader") or "",
         "channel": item.get("channel") or "",
         "channel_id": item.get("channel_id") or "",
@@ -49,6 +52,9 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
             full = ydl.extract_info(video_url, download=False)
 
             if full:
+                result["categories"] = full.get("categories") or result["categories"]
+                result["track"] = full.get("track") or result["track"]
+                result["is_live"] = bool(full.get("is_live"))
                 result["title"] = full.get("title") or result["title"]
                 result["duration"] = full.get("duration") or result["duration"]
                 result["thumbnail"] = full.get("thumbnail") or result["thumbnail"]
@@ -97,7 +103,7 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
         "no_warnings": True,
         "extract_flat": True,
         "playlistend": max_results,
-        "socket_timeout": 30,
+        "socket_timeout": 12,
         "noplaylist": True,
     }
     

@@ -157,6 +157,10 @@ export async function getAudioStream(input, options = {}) {
   const operation = startOperation('STREAMING', 'Extraindo stream de áudio');
   const track = toTrack(input, trackMeta);
   const resolved = await resolveAudioSource(track);
+  if (resolved?.fallback || !resolved?.uri) {
+    operation.fail('Estúdio não confirmado');
+    return { success: false, code: 'STUDIO_NOT_FOUND', error: 'Versão de estúdio confiável não encontrada.' };
+  }
   const mediaUrl = resolved?.uri || track?.uri || (typeof input === 'string' ? input : null);
   if (!mediaUrl) {
     operation.fail('Sem URL de mídia para o áudio');

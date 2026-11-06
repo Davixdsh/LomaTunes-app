@@ -217,7 +217,9 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     private fun request(action: String, values: Map<String, Any?>, promise: Promise) {
         val payload = JSONObject()
         values.forEach { (key, value) -> payload.put(key, value ?: JSONObject.NULL) }
-        runPython(promise) { py ->
+        val runner: (Promise, (Python) -> Any?) -> Unit =
+            if (action == "status") ::runQueuedPython else ::runPython
+        runner(promise) { py ->
             val result = py.getModule("ytdlp.main")
                 .callAttr("request_json", action, payload.toString()).toString()
             logPythonResult(action, result)

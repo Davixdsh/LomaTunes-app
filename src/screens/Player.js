@@ -70,8 +70,8 @@ import {
 } from '../utils/errors';
 
 const HUD_TIMEOUT_MS = 3500;
-const QUEUE_EXTEND_THRESHOLD = 5;
-const INITIAL_QUEUE_LIMIT = 28;
+const QUEUE_EXTEND_THRESHOLD = 4;
+const INITIAL_QUEUE_LIMIT = 3;
 // Passo mínimo e granularidade da barra de progresso ao usar o D-pad.
 const SEEK_MIN_STEP_MS = 5000;
 
@@ -169,6 +169,7 @@ export default function PlayerScreen({ route, navigation }) {
     generation: 0,
   });
   const queueExtendingRef = useRef(false);
+  const queueBuildingRef = useRef(false);
   const queueExtendPromiseRef = useRef(null);
   const queueExtendAttemptedRef = useRef(-1);
   const hudOpacity = useRef(new Animated.Value(1)).current;
@@ -388,14 +389,13 @@ export default function PlayerScreen({ route, navigation }) {
   // Recalcula a fila para uma faixa selecionada (mantém o histórico 0..prefix).
   const rebuildQueueAround = useCallback(async (seedTrack, prefixLength = 1) => {
     if (!seedTrack) return;
-    // Nunca disputar o módulo nativo com o download da faixa atual.
-    if (isLoadingRef.current) return;
+    // A fila usa busca remota, portanto pode ser montada enquanto o áudio abre.
     const seedKey = trackIdentityKey(seedTrack) || seedTrack.uri || String(seedTrack.id || seedTrack.title || '');
     const meta = queueMetaRef.current;
 
     // Mesmo artista com fila saudável já construída: não reconstruir do zero.
     if (meta.seedKey && meta.seedKey === seedKey &&
-        queueRef.current.length - (prefixLength || 0) >= 6) {
+        queueRef.current.length - (prefixLength || 0) >= 3) {
       return;
     }
 
@@ -417,19 +417,21 @@ export default function PlayerScreen({ route, navigation }) {
       (key) => !keptKeys.has(key) && key !== seedKey
     );
 
+    queueBuildingRef.current = true;
     const build = await buildRelatedQueue(seedTrack, {
       userId: userIdRef.current,
       maxResults: INITIAL_QUEUE_LIMIT,
       usedVariants: [],
       blockedKeys,
-    }).catch(() => ({ tracks: [], usedVariants: [] }));
+    }).catch(error => { logEvent('PREFETCH', 'Construção da fila falhou', { level: 'error', detail: { error: error.message } }); return { tracks: [], usedVariants: [] }; });
 
-    // Outra música foi selecionada enquanto a fila era montada: descartar.
+    // Somente a geração atual pode liberar a construção da fila.
     if (queueMetaRef.current.generation !== generation) return;
+    queueBuildingRef.current = false;
     meta.usedVariants = Array.isArray(build.usedVariants) ? build.usedVariants : [];
     meta.seedTrack = seedTrack;
 
-    const nextQueue = appendUniqueToQueue(queue, build.tracks || []);
+    const nextQueue = appendUniqueToQueue(queueRef.current, build.tracks || []);
     if (nextQueue.length !== queue.length || nextQueue !== queue) {
       queueRef.current = nextQueue;
       setQueue(nextQueue);
@@ -445,12 +447,12 @@ export default function PlayerScreen({ route, navigation }) {
 
     const queueList = queueRef.current;
     const index = queueIndexRef.current;
-    if (!queueList.length) return Promise.resolve(0);
+    if (!queueList.length || queueBuildingRef.current) return Promise.resolve(0);
 
     if (!force) {
       // Não disputar o módulo nativo com o download/preparação da faixa atual.
       if (isLoadingRef.current) return Promise.resolve(0);
-      if (queueList.length - index > QUEUE_EXTEND_THRESHOLD) {
+      if (queueList.length - index >= QUEUE_EXTEND_THRESHOLD) {
         queueExtendAttemptedRef.current = -1;
         return Promise.resolve(0);
       }
@@ -478,9 +480,9 @@ export default function PlayerScreen({ route, navigation }) {
           userId: userIdRef.current,
           existingTracks: queueList,
           usedVariants: meta.usedVariants,
-          maxResults: 14,
+          maxResults: Math.max(1, 3 - (queueList.length - index - 1)),
           blockedKeys: computeBlockedKeys(),
-        }).catch(() => ({ tracks: [], usedVariants: meta.usedVariants }));
+        }).catch(error => { logEvent('PREFETCH', 'Extensão da fila falhou', { level: 'error', detail: { error: error.message } }); return { tracks: [], usedVariants: meta.usedVariants }; });
         if (queueMetaRef.current.generation !== generation) return 0;
         meta.usedVariants = Array.isArray(extension.usedVariants)
           ? extension.usedVariants
@@ -554,9 +556,18 @@ export default function PlayerScreen({ route, navigation }) {
     scheduleQueuePrefetch();
     if (!isLoading) runCacheMaintenance();
     // Evita concorrer com a reconstrução inicial (fila ainda é só a semente).
-    const canExtend = queueRef.current.length > 2 || queueIndexRef.current > 0;
-    if (canExtend) maybeExtendQueue().catch(() => {});
+    const canExtend = queueRef.current.length > 0;
+    if (canExtend && queueMetaRef.current.seedKey) maybeExtendQueue().catch(error =>
+      logEvent('PREFETCH', 'Extensão da fila falhou', { level: 'error', detail: { error: error.message } }));
   }, [queueIndex, queue, mediaType, isLoading, scheduleQueuePrefetch, maybeExtendQueue, runCacheMaintenance]);
+
+  useEffect(() => {
+    if (isLoading || queue.length - queueIndex >= 4) return undefined;
+    const timer = setTimeout(() => {
+      maybeExtendQueue({ force: true }).catch(error => logEvent('PREFETCH', 'Nova tentativa de fila falhou', { level: 'warn', detail: { error: error.message } }));
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [isLoading, queue.length, queueIndex, maybeExtendQueue]);
 
   // O limite acompanha o espaço disponível em portrait, landscape e TV. O
   // diagnóstico continua completo; somente sua viewport fica limitada.
@@ -786,6 +797,7 @@ export default function PlayerScreen({ route, navigation }) {
       // NOTA: setMediaType é chamado por handleMediaTypeChange após o
       // sucesso do loadAndPlay. Aqui só atualizamos o ref para uso interno.
       mediaTypeRef.current = requestedMediaType;
+      setMediaType(requestedMediaType);
       // Para vídeo, o seek é aplicado no onPlaybackStatusUpdate quando
       // o vídeo carregar (async). Para áudio, já foi aplicado acima.
       const pendingSeekMode = modeSwitchSeekRef.current;
@@ -818,6 +830,7 @@ export default function PlayerScreen({ route, navigation }) {
       });
 
       if (userIdRef.current) reportPlay(userIdRef.current, track);
+      return { success: true, mediaType: requestedMediaType };
     } catch (err) {
       if (generation !== loadGenerationRef.current) return;
       const diagnostic = err.diagnostic || createStreamDiagnostic(err, {
@@ -839,7 +852,7 @@ export default function PlayerScreen({ route, navigation }) {
         // também ela para que a reextração não devolva a URL expirada.
         if (requestedMediaType === 'audio') invalidateActiveStream('audio');
         else if (videoStreamMediaUrlRef.current) invalidateStreamCache(videoStreamMediaUrlRef.current, 'video');
-        await loadAndPlay(track, requestedMediaType, {
+        return await loadAndPlay(track, requestedMediaType, {
           retry: true,
           retryAttempt: 2,
           attempts,
@@ -856,9 +869,12 @@ export default function PlayerScreen({ route, navigation }) {
         console.log(`[MODE SWITCH] Error: ${diagnostic?.message || err?.message}`);
         try {
           modeSwitchSeekRef.current = null;
-          await loadAndPlay(track, 'audio', { retry: false });
-          console.log(`[MODE SWITCH] Audio fallback SUCCESS`);
-          return;
+          const recovered = await loadAndPlay(track, 'audio', { retry: false });
+          if (recovered?.success) {
+            setMediaType('audio');
+            return recovered;
+          }
+          return recovered || { success: false };
         } catch (audioErr) {
           console.error(`[MODE SWITCH] Audio fallback also failed: ${audioErr?.message}`);
         }
@@ -889,6 +905,7 @@ export default function PlayerScreen({ route, navigation }) {
         console.log('[MODE SWITCH] Load failed — clearing pending seek');
         modeSwitchSeekRef.current = null;
       }
+      return { success: false, diagnostic: finalDiagnostic };
     } finally {
       if (generation === loadGenerationRef.current) {
         setIsLoading(false);
@@ -914,6 +931,7 @@ export default function PlayerScreen({ route, navigation }) {
         // variações novas para não repetir a própria consulta original.
         const meta = queueMetaRef.current;
         meta.generation += 1;
+        queueBuildingRef.current = false;
         meta.seedKey = trackIdentityKey(firstTrack) || firstTrack.uri || null;
         meta.seedTrack = firstTrack;
         meta.usedVariants = [0];
@@ -1155,10 +1173,9 @@ export default function PlayerScreen({ route, navigation }) {
       const kickOff = async () => {
         // Sem perguntar de novo: usa o último modo escolhido pelo usuário.
         const preferredType = await getLastMediaTypePreference().catch(() => 'audio');
+        const queueBuild = rebuildQueueAround(initialTrack, 1);
         await loadAndPlay(initialTrack, preferredType);
-        // Sequencial para não disputar o módulo nativo: toca -> busca fila ->
-        // pré-carrega próximas mídias.
-        await rebuildQueueAround(initialTrack, 1);
+        await queueBuild;
         scheduleQueuePrefetch();
       };
       kickOff();
@@ -1277,7 +1294,11 @@ export default function PlayerScreen({ route, navigation }) {
 
       // Carregar a nova mídia. NÃO atualizar o state mediaType antes do
       // carregamento completar — se falhar, o Player continua no modo atual.
-      await loadAndPlay(currentTrackRef.current, nextType);
+      const loaded = await loadAndPlay(currentTrackRef.current, nextType);
+      if (!loaded?.success || loaded.mediaType !== nextType) {
+        logEvent('PLAYER', 'Modo solicitado não foi carregado', { level: 'warn', detail: { requested: nextType, actual: loaded?.mediaType } });
+        return;
+      }
 
       // Se loadAndPlay não lançou exceção, a troca foi bem-sucedida.
       // Atualizar o state mediaType agora.

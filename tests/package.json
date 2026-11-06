@@ -9,7 +9,7 @@
   },
   "private": true,
   "scripts": {
-    "test": "node regression.cjs && node focus.test.cjs",
+    "test": "node regression.cjs && node focus.test.cjs && node music-queue.test.cjs",
     "test:python": "python3 -m unittest discover -s . -p 'test_python_*.py' -v"
   }
 }

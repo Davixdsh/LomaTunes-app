@@ -1,4 +1,4 @@
-  36 source files checked
+  37 source files checked
 PASS static: all JS/JSX parse and relative imports resolve
 PASS remote default, metadata preserved, cold/cache/second cold and refresh replacement
 PASS remote rejects error envelopes and invalid arrays; Lavalink metadata normalizes

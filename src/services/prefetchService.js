@@ -59,6 +59,8 @@ const listeners = new Set();
 const states = new Map();
 let activeSession = 0;
 let runningTask = null;
+let windowPromise = null;
+let pendingWindow = null;
 let enabled = true;
 let consecutiveErrors = 0;
 let retryTimer = null;
@@ -219,7 +221,7 @@ function scheduleRetry(payload, delay = RETRY_DELAY_MS) {
   }, delay);
 }
 
-async function prepareTask(track, mediaType, role, displayRole) {
+async function prepareTask(track, mediaType, role, displayRole, session) {
   const originalKey = taskKey(track, mediaType);
   const existing = states.get(originalKey);
 
@@ -237,8 +239,16 @@ async function prepareTask(track, mediaType, role, displayRole) {
       ? await resolveAudioSource(track)
       : await resolveVideoSource(track);
     if (resolvedSource?.uri) effectiveUri = resolvedSource.uri;
-  } catch (_) {
-    // Segue com a URI original.
+  } catch (error) {
+    logEvent('PREFETCH', 'Falha ao identificar fonte', { level: 'error', detail: { error: error.message } });
+    return 'error';
+  }
+  // A busca remota pode ter terminado depois que o usuário trocou de faixa.
+  // Nunca iniciar extração nativa de uma janela já cancelada.
+  if (session !== activeSession || !enabled) return 'cancelled';
+  if (mediaType === 'audio' && (resolvedSource?.fallback || !resolvedSource?.uri)) {
+    logEvent('PREFETCH', 'Áudio ignorado: estúdio não confirmado', { level: 'warn' });
+    return 'error';
   }
 
   const quality = QUALITY_BY_TYPE[mediaType] || 'high';
@@ -333,7 +343,7 @@ async function runWindow(session, tasks, payload) {
 
   for (const task of tasks) {
     if (session !== activeSession || !enabled) return;
-    if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) break;
+    // An error in one song must not prevent trying the other two.
     if (totalCachedBytes() >= MAX_CACHE_BYTES) break;
 
     runningTask = task;
@@ -344,7 +354,8 @@ async function runWindow(session, tasks, payload) {
       task.track,
       task.mediaType,
       task.role,
-      roleDisplayLabel(offsetForDisplay)
+      roleDisplayLabel(offsetForDisplay),
+      session
     );
     runningTask = null;
 
@@ -394,7 +405,13 @@ function buildWindowTasks(queue, currentIndex, mediaType) {
     if (!track) continue;
     const role = taskRoleLabel(offset);
     addTask(track, playbackType, role);
-    addTask(track, otherType, role);
+
+  }
+
+  // Primeiro preparar TODAS as próximas três no modo atual. Uma pesquisa
+  // lenta de clipe não pode bloquear a segunda e a terceira músicas.
+  for (let offset = 1; offset <= MAX_AHEAD_TRACKS; offset += 1) {
+    addTask(queue[currentIndex + offset], otherType, taskRoleLabel(offset));
   }
 
   // A versão oposta da faixa ATUAL fica por último: a troca de modo acontece
@@ -418,7 +435,7 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
     clearRetryTimer();
   }
 
-  if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) return;
+
 
   const current = queue[currentIndex];
   if (current) identifyTrackCentral(current).catch(() => {});
@@ -429,6 +446,10 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
     if (aheadTrack?.title || aheadTrack?.uri) prefetchLyricsForTrack(aheadTrack).catch(() => {});
   }
 
+  if (windowPromise) {
+    pendingWindow = { queue, currentIndex, mediaType };
+    return;
+  }
   const session = ++activeSession;
   pruneStaleStates(queue, currentIndex);
   const tasks = buildWindowTasks(queue, currentIndex, mediaType);
@@ -437,10 +458,18 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
   logEvent('PREFETCH', `Janela de pré-carga: ${tasks.length} mídia(s)`, {
     detail: { currentIndex, mediaType },
   });
-  runWindow(session, tasks, { queue, currentIndex, mediaType }).catch(() => {});
+  windowPromise = runWindow(session, tasks, { queue, currentIndex, mediaType })
+    .catch(error => logEvent('PREFETCH', 'Janela falhou', { level: 'error', detail: { error: error.message } }))
+    .finally(() => {
+      windowPromise = null;
+      const next = pendingWindow;
+      pendingWindow = null;
+      if (next && enabled) schedulePrefetch(next);
+    });
 }
 
 export function cancelPrefetch() {
+  pendingWindow = null;
   activeSession += 1;
   clearRetryTimer();
   retryPayload = null;
@@ -458,6 +487,7 @@ export function clearPrefetchState(track, mediaType = 'audio') {
 }
 
 export function clearAllPrefetchStates() {
+  pendingWindow = null;
   activeSession += 1;
   clearRetryTimer();
   retryPayload = null;

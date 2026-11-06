@@ -26,6 +26,7 @@
  *  - Nunca lança exceção; falhas retornam o fallback seguro.
  */
 
+import { isMusicContent } from './musicContentPolicy';
 import { searchTracks } from './searchService';
 import {
   getVideoId,
@@ -41,7 +42,7 @@ import { startOperation, logEvent, monotonicNowMs, elapsedSince } from './diagno
 // Cache / deduplicação
 // ---------------------------------------------------------------------------
 
-const NEGATIVE_TTL_MS = 6 * 60 * 60 * 1000; // 6h para "não encontrado"
+const NEGATIVE_TTL_MS = 30 * 1000; // 6h para "não encontrado"
 const POSITIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7d para encontrado
 const MAX_CACHE_ENTRIES = 300;
 const TOPIC_CHANNEL_PATTERN = /^(.*?)\s*(?:[-–—−]\s*|\s+)topic(?:\s*\(\d+\))?\s*$/i;
@@ -84,7 +85,7 @@ function readCache(cache, key, force) {
 }
 
 function writeCache(cache, key, value) {
-  if (!key) return;
+  if (!key || value.fallback) return;
   cache.set(key, { ...value, at: Date.now() });
   pruneCache(cache);
 }
@@ -135,7 +136,7 @@ function resolveQuery(track) {
   const central = getCentralQueryData(track);
   if (central?.artist && central?.title) {
     return {
-      artist: central.artist.trim(),
+      artist: central.artist.trim().replace(TOPIC_CHANNEL_PATTERN, '$1').trim(),
       title: central.titleClean || central.title,
       rawArtist: central.artist,
       rawTitle: central.title,
@@ -144,11 +145,11 @@ function resolveQuery(track) {
   const parsed = parseArtistFromTrack(track);
   const channel = getChannelName(track);
   let rawArtist = String(
-    track?.artist && track.artist !== 'Desconhecido' ? track.artist : parsed?.artist || ''
+    parsed?.artist || (track?.artist && track.artist !== 'Desconhecido' ? track.artist : '')
   ).trim();
   rawArtist = rawArtist.match(TOPIC_CHANNEL_PATTERN)?.[1]?.trim() || rawArtist;
-  const rawTitle = String(track?.title || parsed?.title || '').trim();
-  const title = cleanTitleText(rawTitle) || rawTitle;
+  const rawTitle = String(parsed?.title || track?.title || '').trim();
+  const title = (cleanTitleText(rawTitle) || rawTitle).replace(/\s*[([][^)\]]*\b(live|ao vivo|official video|music video)[^)\]]*[)\]]/gi, '').trim();
   const artist = rawArtist || (channel && !/vevo|official|topic|labels|records|entertainment|company/i.test(channel) ? channel : '');
   return { artist: artist.trim(), title: String(title).trim(), rawArtist, rawTitle };
 }
@@ -297,12 +298,19 @@ function evaluateCandidate(candidate, context) {
     return { accepted: false, reason: 'canal-topic-nao-e-clipe', classification };
   }
 
+  if (purpose === 'audio' && classification.kind === 'topic' && !isMusicContent(candidate)) return { accepted: false, reason: 'conteudo-nao-musical', classification };
   const candidateTitle = String(candidate?.title || '');
-  const blocked = findBlockedVariants(candidateTitle, title);
+  const blocked = findBlockedVariants(candidateTitle, purpose === 'audio' ? '' : title);
   if (blocked.length) {
     return { accepted: false, reason: `variacao-${blocked.join('+')}`, classification };
   }
 
+  if (purpose === 'audio' && /official\s*(music\s*)?video|official\s*mv|videoclipe/i.test(candidateTitle) && !/official\s*audio/i.test(candidateTitle)) return { accepted: false, reason: 'videoclipe-nao-e-audio-studio', classification };
+  if (purpose === 'audio' && classification.kind !== 'topic' &&
+      !/official\s*audio|audio\s*oficial|provided\s*to\s*youtube\s*by/i.test(`${candidateTitle} ${candidate.description || ''}`) &&
+      !(candidate.track && candidate.artist)) {
+    return { accepted: false, reason: 'studio-nao-comprovado', classification };
+  }
   const titleSim = textSimilarity(cleanTitleText(candidateTitle), cleanTitleText(title));
   const artistInTitle = artist
     ? normalizeName(candidateTitle).includes(normalizeName(artist))
@@ -312,10 +320,10 @@ function evaluateCandidate(candidate, context) {
   if (!classification.artistMatches && !artistInTitle) {
     return { accepted: false, reason: 'artista-nao-confirmado', classification, titleSim };
   }
-  if (classification.kind === 'topic' && titleSim < 0.50) {
+  if (classification.kind === 'topic' && titleSim < 0.80) {
     return { accepted: false, reason: 'titulo-distante', classification, titleSim };
   }
-  if (classification.kind !== 'topic' && titleSim < 0.55) {
+  if (classification.kind !== 'topic' && titleSim < 0.80) {
     return { accepted: false, reason: 'titulo-distante', classification, titleSim };
   }
 
@@ -323,7 +331,7 @@ function evaluateCandidate(candidate, context) {
   const durationDiff = durationSec > 0 && candidateDuration > 0
     ? Math.abs(candidateDuration - durationSec)
     : null;
-  if (durationDiff != null && durationDiff > 90) {
+  if (durationDiff != null && durationDiff > (purpose === 'audio' ? 30 : 90)) {
     return { accepted: false, reason: `duracao-${durationDiff}s`, classification, titleSim };
   }
   const durationBonus = durationDiff == null
@@ -475,8 +483,11 @@ async function progressiveSearch(context) {
   const attempts = buildAttempts(artist, title, purpose);
   let best = null;
   const evaluations = new Map();
+  const searchStarted = monotonicNowMs();
 
   for (const attempt of attempts) {
+    const remainingMs = 18000 - elapsedSince(searchStarted);
+    if (remainingMs < 1000) { logEvent('IDENTIFICATION', 'Orçamento de busca esgotado', { level: 'warn' }); break; }
     const operation = startOperation(
       'SEARCH',
       `Busca de fonte (${attempt.label}): ${artist} — ${title}`,
@@ -490,6 +501,8 @@ async function progressiveSearch(context) {
         useCache: !context.force,
         operationId: operation.id,
         type: attempt.type,
+        musicOnly: false,
+        timeoutMs: Math.min(10000, remainingMs),
       });
       candidates = Array.isArray(result?.tracks) ? result.tracks : [];
       if (!result?.success && result?.error) {
@@ -526,7 +539,7 @@ async function progressiveSearch(context) {
       }
       // Já é exatamente o canal de estúdio do artista com título praticamente
       // idêntico: nenhuma tentativa seguinte pode melhorar isso.
-      if (purpose === 'audio' && selection.kind === 'topic' && selection.titleSim >= 0.90) {
+      if (selection.titleSim >= 0.90 && ((purpose === 'audio' && selection.kind === 'topic') || (purpose === 'video' && ['vevo', 'official'].includes(selection.kind)))) {
         break;
       }
     }
@@ -614,7 +627,7 @@ export async function resolveAudioSource(track, options = {}) {
   const ownEvaluation = evaluateCandidate(track, {
     artist: query.artist, title: query.title, durationSec: parseDurationToSec(track.duration), purpose: 'audio',
   });
-  if (ownEvaluation.kind === 'topic' && ownEvaluation.accepted) {
+  if (ownEvaluation.accepted && ownEvaluation.titleSim >= 0.90) {
     const direct = { ...buildSourceResult(ownEvaluation, query), verifiedOrigin: true };
     writeCache(audioCache, cacheKey, direct);
     originOperation.success('Versão de estúdio confirmada na origem', { kind: ownEvaluation.kind, score: ownEvaluation.score, titleSim: ownEvaluation.titleSim });

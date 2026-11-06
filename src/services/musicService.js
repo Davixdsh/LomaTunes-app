@@ -27,6 +27,7 @@ import {
   deleteDoc,
   serverTimestamp,
 } from 'firebase/firestore';
+import { isMusicContent } from './musicContentPolicy';
 import { getDb } from '../config/firebase';
 
 /**
@@ -42,6 +43,8 @@ export async function reportPlay(userId, trackData) {
     
     if (existing.exists()) {
       await updateDoc(trackRef, {
+        isMusicTrack: isMusicContent(trackData),
+        channel: trackData.channel || trackData.channelTitle || trackData.uploader || '',
         count: increment(1),
         lastPlayed: serverTimestamp(),
       });
@@ -51,6 +54,8 @@ export async function reportPlay(userId, trackData) {
         artist: trackData.artist || trackData.author || '',
         artworkUrl: trackData.artworkUrl || '',
         uri: trackData.uri,
+      isMusicTrack: isMusicContent(trackData),
+      channel: trackData.channel || trackData.channelTitle || trackData.uploader || '',
         count: 1,
         firstPlayed: serverTimestamp(),
         lastPlayed: serverTimestamp(),
@@ -80,6 +85,8 @@ async function addToHistory(userId, trackData) {
       artist: trackData.artist || trackData.author || '',
       artworkUrl: trackData.artworkUrl || '',
       uri: trackData.uri,
+      isMusicTrack: isMusicContent(trackData),
+      channel: trackData.channel || trackData.channelTitle || trackData.uploader || '',
       playedAt: serverTimestamp(),
     });
 
@@ -132,6 +139,8 @@ export async function getMostPlayed(userId, maxResults = 20) {
         artist: data.artist || '',
         artworkUrl: data.artworkUrl || '',
         uri: data.uri,
+        isMusicTrack: data.isMusicTrack === true,
+        channel: data.channel || '',
         count: data.count || 0,
         lastPlayed: data.lastPlayed,
       });
@@ -227,6 +236,8 @@ export async function getHistory(userId, maxResults = 50) {
         artist: data.artist || '',
         artworkUrl: data.artworkUrl || '',
         uri: data.uri,
+        isMusicTrack: data.isMusicTrack === true,
+        channel: data.channel || '',
         playedAt: data.playedAt,
       });
     });
@@ -259,6 +270,8 @@ export async function addToPlaylist(userId, playlistId, trackData) {
       artist: trackData.artist || trackData.author || '',
       artworkUrl: trackData.artworkUrl || '',
       uri: trackData.uri,
+      isMusicTrack: isMusicContent(trackData),
+      channel: trackData.channel || trackData.channelTitle || trackData.uploader || '',
       addedAt: serverTimestamp(),
     });
 

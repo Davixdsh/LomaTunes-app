@@ -380,11 +380,13 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       const { getPrefetchedStream } = await import('./prefetchService');
 
       const prefetched = diagnosticOptions.cacheInvalidated === true ? null : getPrefetchedStream(track, 'audio');
+      if (prefetched?.fallback === true) throw Object.assign(new Error('Versão de estúdio indisponível.'), { code: 'STUDIO_NOT_FOUND' });
       if (prefetched?.mediaUrl) {
         effectiveUri = prefetched.mediaUrl;
         console.log(`[PLAYER] Reaproveitando URL de mídia do prefetch: ${redactUrl(effectiveUri)}`);
       } else {
         resolvedAudio = await resolveAudioSource(track);
+        if (resolvedAudio?.fallback || !resolvedAudio?.uri) return { success: false, code: 'STUDIO_NOT_FOUND', error: 'Não foi encontrada uma versão de estúdio confiável. Tente novamente.' };
         if (resolvedAudio?.uri) {
           effectiveUri = resolvedAudio.uri;
         }
@@ -393,7 +395,8 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       // nova requisição yt-dlp (o prefetch pode ter sido interrompido no fim).
       if (prefetched?.url) prefetchedStream = prefetched;
     } catch (error) {
-      console.warn('[PLAYER] Falha ao resolver URL:', error?.message);
+      logEvent('IDENTIFICATION', 'Resolução de estúdio falhou', { level: 'error', detail: { error: error?.message } });
+      return { success: false, code: error.code || 'STUDIO_NOT_FOUND', error: error.message };
     }
 
     // STREAMING: obtém a URL direta (yt-dlp, sem download) e entrega ao player.

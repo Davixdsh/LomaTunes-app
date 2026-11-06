@@ -1,7 +1,8 @@
-JavaScript/JSX: 36 arquivos analisados pelo Babel.
-Imports relativos estáticos: resolvidos.
-Foco: 9 grupos de testes aprovados; 43 locais de foco e 41 locais de clique/entrada auditados.
-Regressão anterior: 12 grupos aprovados.
-Python: 4 testes aprovados.
+37 arquivos JS/JSX analisados pelo Babel; imports relativos estáticos existentes.
+12 grupos de regressão anterior aprovados.
+9 grupos de foco aprovados.
+11 grupos de música/fila aprovados.
+4 testes Python aprovados.
+compileall Python: aprovado.
 git diff --check: aprovado.
-Renderização nativa Android TV: pendente.
+Kotlin/Android e benchmark real: pendentes.

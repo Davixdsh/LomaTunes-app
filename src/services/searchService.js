@@ -6,6 +6,7 @@
  * entre os dois provedores para que a tela sempre receba uma faixa válida.
  */
 
+import { isMusicContent } from './musicContentPolicy';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   startOperation,
@@ -17,6 +18,8 @@ import {
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
 const REQUEST_TIMEOUT_MS = 25000;
 const cache = new Map();
+const pendingSearches = new Map();
+const searchVersions = new Map();
 const CACHE_TTL = 10 * 60 * 1000;
 const useLocalYtDlp = YtDlpBridge.isAvailable();
 
@@ -175,12 +178,12 @@ async function searchLocal(query, maxResults, type = 'music') {
   }
 }
 
-async function searchRemote(query, maxResults, type = 'music', operation) {
+async function searchRemote(query, maxResults, type = 'music', operation, timeoutMs = REQUEST_TIMEOUT_MS) {
   try {
     operation?.info('Busca remota iniciada', { query, type, source: SERVER_URL });
     const response = await fetchWithTimeout(
       `${SERVER_URL}/api/search?q=${encodeURIComponent(query)}&type=${type}`,
-      { method: 'GET', headers: { Accept: 'application/json' } }
+      { method: 'GET', headers: { Accept: 'application/json' } }, timeoutMs
     );
     operation?.info('Resposta remota recebida', { status: response.status });
     const data = await readJsonResponse(response, 'Busca remota');
@@ -220,7 +223,8 @@ export async function searchTracks(query, options = {}) {
     detail: { engine, type, query: trimmedQuery, maxResults: safeMaxResults },
   });
   const present = (result, fromCache) => ({
-    ...result, tracks: result.tracks.map(track => ({ ...track })),
+    ...result, count: result.tracks.filter(track => options.musicOnly === false || isMusicContent(track)).length,
+    tracks: result.tracks.filter(track => options.musicOnly === false || isMusicContent(track)).map(track => ({ ...track, ...(options.musicOnly === false ? {} : { isMusicTrack: true }) })),
     fromCache, operationId: operation.id,
   });
   const cached = cache.get(cacheKey);
@@ -228,23 +232,40 @@ export async function searchTracks(query, options = {}) {
     detail: { operationId: operation.id, reason: useCache ? 'search' : options.refresh ? 'refresh' : 'explicit-bypass' },
   });
   if (useCache && cached && Date.now() - cached.timestamp < CACHE_TTL) {
-    operation.success('Resultados do cache enviados à interface', { count: cached.data.count });
+    operation.success('Resultados do cache enviados à interface', { count: present(cached.data, true).count });
     return present(cached.data, true);
   }
   if (cached) cache.delete(cacheKey);
   operation.info(engine === 'local' ? 'Busca local manual selecionada' : 'Busca remota selecionada; busca local ignorada');
-  const attempt = engine === 'local'
-    ? useLocalYtDlp ? await searchLocal(trimmedQuery, safeMaxResults, type) : { success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' }
-    : await searchRemote(trimmedQuery, safeMaxResults, type, operation);
+  const pendingKey = `${cacheKey}:${useCache ? 'normal' : 'refresh'}:${options.timeoutMs || REQUEST_TIMEOUT_MS}`;
+  let pending = useCache ? pendingSearches.get(pendingKey) : null;
+  if (!pending) {
+    const version = (searchVersions.get(cacheKey) || 0) + 1;
+    searchVersions.set(cacheKey, version);
+    const request = engine === 'local'
+      ? useLocalYtDlp ? searchLocal(trimmedQuery, safeMaxResults, type) : Promise.resolve({ success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' })
+      : searchRemote(trimmedQuery, safeMaxResults, type, operation, options.timeoutMs);
+    pending = { request, version };
+    pendingSearches.set(pendingKey, pending);
+  }
+  const { version } = pending;
+  let attempt;
+  try { attempt = await pending.request; } finally {
+    if (pendingSearches.get(pendingKey) === pending) pendingSearches.delete(pendingKey);
+  }
   if (!attempt.success) {
     operation.fail('Busca falhou', { code: attempt.code, error: attempt.error });
     return { ...attempt, tracks: [], count: 0, operationId: operation.id };
   }
   operation.info('Resposta recebida e normalizada', { count: attempt.count, source: attempt.source });
   // Bypass affects reads only: refresh must replace the cached value too.
-  cache.set(cacheKey, { data: attempt, timestamp: Date.now() });
-  logEvent('CACHE', 'Cache atualizado', { detail: { operationId: operation.id, count: attempt.count } });
-  operation.success('Resultados enviados à interface', { count: attempt.count, source: attempt.source });
+  if (searchVersions.get(cacheKey) === version && attempt.count > 0) {
+    cache.set(cacheKey, { data: attempt, timestamp: Date.now() });
+    if (cache.size > 200) cache.delete(cache.keys().next().value);
+  }
+  operation.info('Política musical aplicada', { received: attempt.count, accepted: present(attempt, false).count });
+  logEvent('CACHE', attempt.count === 0 ? 'Resposta vazia não armazenada' : searchVersions.get(cacheKey) === version ? 'Cache atualizado' : 'Gravação de cache antiga ignorada', { detail: { operationId: operation.id, count: attempt.count } });
+  operation.success('Resultados enviados à interface', { count: present(attempt, false).count, source: attempt.source });
   return present(attempt, false);
 }
 
@@ -272,6 +293,8 @@ export async function getVideoInfo(url) {
 
 export function clearSearchCache() {
   cache.clear();
+  searchVersions.clear();
+  pendingSearches.clear();
 }
 
 export function getCacheStats() {

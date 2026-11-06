@@ -47,7 +47,8 @@ function harness(extra = {}) {
   return {load:p=>load(path.join(root,p)),bridge,stored,remote:fn=>remote=fn};
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-(async()=>{
+module.exports = { harness };
+if (require.main === module) (async()=>{
  await test('static: all JS/JSX parse and relative imports resolve',()=>{
    let count=0;function walk(dir){for(const f of fs.readdirSync(dir)){const p=path.join(dir,f);if(fs.statSync(p).isDirectory())walk(p);else if(/\.jsx?$/.test(f)){
      const ast=babel.parseSync(fs.readFileSync(p,'utf8'),{filename:p,configFile:false,babelrc:false,parserOpts:{plugins:['jsx']}});
@@ -102,7 +103,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
    assert.equal(r.fallback,false);assert.ok(calls.every(x=>x.includes('type=video')));
  });
  await test('mounted Search: cold → cache → another cold immediately updates FlatList',async()=>{
-   const h=harness(),Screen=h.load('src/screens/Search.js').default;let calls=0;h.remote(async()=>({tracks:[{id:'abcdefghijk',title:`Response ${++calls}`,artist:'BTS',url:'https://youtube.com/watch?v=abcdefghijk'}]}));
+   const h=harness(),Screen=h.load('src/screens/Search.js').default;let calls=0;h.remote(async()=>({tracks:[{id:'abcdefghijk',isMusicTrack:true,title:`Response ${++calls}`,artist:'BTS',url:'https://youtube.com/watch?v=abcdefghijk'}]}));
    let tree;await act(async()=>{tree=renderer.create(React.createElement(Screen,{navigation:{navigate(){}}}));});
    const input=()=>tree.root.findByType('TextInput');const list=()=>tree.root.findByType('FlatList');
    async function submit(q){await act(async()=>input().props.onChangeText(q));await act(async()=>input().props.onSubmitEditing());}
@@ -122,15 +123,15 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
    await act(async()=>input().props.onChangeText('old'));let old;
    act(()=>{old=input().props.onSubmitEditing();});await act(async()=>sleep(0));
    await act(async()=>input().props.onChangeText('new'));
-   await act(async()=>{pending[0]({tracks:[{id:'abcdefghijk',title:'old',url:'https://youtube.com/watch?v=abcdefghijk'}]});await sleep(0);});
+   await act(async()=>{pending[0]({tracks:[{id:'abcdefghijk',isMusicTrack:true,title:'old',url:'https://youtube.com/watch?v=abcdefghijk'}]});await sleep(0);});
    assert.equal(list().props.data.length,0);
    act(()=>input().props.onSubmitEditing());await act(async()=>sleep(0));
-   await act(async()=>{pending[1]({tracks:[{id:'abcdefghijk',title:'new',url:'https://youtube.com/watch?v=abcdefghijk'}]});await sleep(0);});
+   await act(async()=>{pending[1]({tracks:[{id:'abcdefghijk',isMusicTrack:true,title:'new',url:'https://youtube.com/watch?v=abcdefghijk'}]});await sleep(0);});
    assert.equal(list().props.data[0].title,'new');
    await act(async()=>input().props.onChangeText('third'));act(()=>input().props.onSubmitEditing());await act(async()=>sleep(0));
    assert.equal(list().props.data[0].title,'new', 'Previous results stay while loading');
    await act(async()=>input().props.onChangeText('fourth'));act(()=>input().props.onSubmitEditing());await act(async()=>sleep(0));
-   const row=title=>({tracks:[{id:'abcdefghijk',title,url:'https://youtube.com/watch?v=abcdefghijk'}]});
+   const row=title=>({tracks:[{id:'abcdefghijk',isMusicTrack:true,title,url:'https://youtube.com/watch?v=abcdefghijk'}]});
    await act(async()=>{pending[3](row('fourth'));await sleep(0);});
    await act(async()=>{pending[2](row('third'));await sleep(0);});
    assert.equal(list().props.data[0].title,'fourth','Late old response cannot replace newest');
