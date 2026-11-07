@@ -33,11 +33,12 @@ import {
 } from 'react-native';
 
 import Focusable, { useFocusTarget } from './Focusable';
+import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 
 const RETRY_CENTER_ATTEMPTS = 5;
 const RETRY_CENTER_DELAY_MS = 60;
 
-const LineRow = React.memo(function LineRow({ text, active, tone, fontSize, onLayout }) {
+const LineRow = React.memo(function LineRow({ text, active, tone, fontSize, highContrast, onLayout }) {
   return (
     <View style={styles.lineWrap} onLayout={onLayout}>
       <Text
@@ -49,6 +50,8 @@ const LineRow = React.memo(function LineRow({ text, active, tone, fontSize, onLa
             : tone === 'past'
               ? styles.linePast
               : styles.lineFuture,
+          { lineHeight: Math.round(fontSize * 1.45) },
+          highContrast && { color: active ? '#fff500' : '#ffffff', textShadowRadius: 0 },
         ]}
       >
         {text}
@@ -64,6 +67,7 @@ const LyricsView = forwardRef(function LyricsView(
     positionMs = 0,
     style,
     onPressRetry,
+    displayPreferences,
   },
   ref
 ) {
@@ -75,7 +79,9 @@ const LyricsView = forwardRef(function LyricsView(
   const contentHeightRef = useRef(0);
   const lineMetricsRef = useRef(new Map());
   const activeRef = useRef(-1);
-  const surfaceStyle = [(status === 'loading' || status === 'unavailable' || status === 'error') ? styles.centerState : styles.scroll, style];
+  const display = normalizeLyricsDisplay(displayPreferences);
+  const highContrast = display.contrast === 'high';
+  const surfaceStyle = [(status === 'loading' || status === 'unavailable' || status === 'error') ? styles.centerState : styles.scroll, highContrast && { backgroundColor: '#000000' }, style];
   const onSurfaceLayout = useFocusTarget(surfaceStyle, (event) => {
     viewportRef.current = event.nativeEvent.layout.height;
   });
@@ -95,8 +101,8 @@ const LyricsView = forwardRef(function LyricsView(
     return index;
   }, [synced, lines, positionMs]);
 
-  const baseFont = isTV ? 21 : 18;
-  const activeFont = isTV ? 27 : 22;
+  const baseFont = Math.round((isTV ? 21 : 18) * display.fontScale);
+  const activeFont = Math.round((isTV ? 27 : 22) * display.fontScale);
 
   // -------------------------------------------------------------------------
   // Medição das linhas (para centralizar a linha ativa com precisão)
@@ -116,7 +122,7 @@ const LyricsView = forwardRef(function LyricsView(
       offsetRef.current = 0;
       scrollRef.current.scrollTo({ y: 0, animated: false });
     }
-  }, [data]);
+  }, [data, display.fontScale, display.contrast]);
 
   // -------------------------------------------------------------------------
   // Rolagem automática — somente quando a linha ATIVA muda
@@ -136,7 +142,7 @@ const LyricsView = forwardRef(function LyricsView(
     scroll.scrollTo({ y: desired, animated: true });
     offsetRef.current = desired;
     return true;
-  }, [activeIndex, synced]);
+  }, [activeIndex, synced, display.fontScale, display.contrast]);
 
   useEffect(() => {
     if (!synced || activeIndex < 0) return;
@@ -247,7 +253,7 @@ const LyricsView = forwardRef(function LyricsView(
         persistentScrollbar
       >
         {paragraphs ? (
-          <Text style={styles.plainText}>{paragraphs}</Text>
+          <Text style={[styles.plainText, { fontSize: baseFont, lineHeight: Math.round(baseFont * 1.6) }, highContrast && { color: '#ffffff' }]}>{paragraphs}</Text>
         ) : (
           <View style={styles.centerState}>
             <Text style={styles.stateEmoji}>🎤</Text>
@@ -285,6 +291,7 @@ const LyricsView = forwardRef(function LyricsView(
             active={isActive}
             tone={tone}
             fontSize={isActive ? activeFont : baseFont}
+            highContrast={highContrast}
             onLayout={(event) => captureLineMetrics(index, event)}
           />
         );

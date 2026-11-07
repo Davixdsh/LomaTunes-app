@@ -14,12 +14,15 @@ import { Video } from 'expo-av';
 import PlaybackReadiness from '../components/PlaybackReadiness';
 import MusicPreferencesModal from '../components/MusicPreferencesModal';
 import { alignedPlaybackPosition } from '../utils/playbackAlignment';
+import { createPlaybackSource } from '../utils/streamMetadata';
+import { createVideoLoadGate } from '../utils/videoLoadGate';
 import { getSongPreferences, getPlayerPreferences, sourcePairKey, personalizeQueue, onMusicPreferencesChange } from '../services/musicPreferencesService';
 import PlayerControls from '../components/PlayerControls';
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
 import AddToPlaylistModal from '../components/AddToPlaylistModal';
 import LyricsView from '../components/LyricsView';
+import LyricsPickerModal from '../components/LyricsPickerModal';
 import FocusManager from '../native/FocusManager';
 import {
   parseArtistFromTrack,
@@ -127,6 +130,8 @@ export default function PlayerScreen({ route, navigation }) {
   // Letras sincronizadas (LRCLIB): { status, key, data }.
   const [lyrics, setLyrics] = useState(null);
   const [lyricsVisible, setLyricsVisible] = useState(false);
+  const [lyricsPickerVisible, setLyricsPickerVisible] = useState(false);
+  const [lyricsDisplay, setLyricsDisplay] = useState({ fontScale: 1, contrast: 'normal' });
   // Pré-visualização de seek (posição escolhida com ← → antes do OK).
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
 
@@ -148,7 +153,9 @@ export default function PlayerScreen({ route, navigation }) {
   const controlsTimerRef = useRef(null);
   const showAddToPlaylistRef = useRef(false);
   const showMusicPreferencesRef = useRef(false);
+  const pendingVideoLoadRef = useRef(null);
   const lyricsVisibleRef = useRef(false);
+  const lyricsPickerVisibleRef = useRef(false);
   // Identificador da requisição de letras: respostas atrasadas de uma música
   // anterior nunca substituem a letra da música atual.
   const lyricsReqIdRef = useRef(0);
@@ -309,7 +316,7 @@ export default function PlayerScreen({ route, navigation }) {
       });
     }
 
-    const result = await fetchLyricsForTrack(track);
+    const result = await fetchLyricsForTrack(track, { force: options.force === true });
     // Resposta de uma requisição antiga/troca de música: nunca aplicar.
     if (lyricsReqIdRef.current !== requestId || !displayed) return;
     if (result.ok) setLyrics({ status: 'ready', key, data: result.data });
@@ -335,6 +342,7 @@ export default function PlayerScreen({ route, navigation }) {
     // Os controles voltam com o foco restaurado (play/pause).
     showControls();
   }, [showControls]);
+  const closeLyricsPicker = useCallback(() => { lyricsPickerVisibleRef.current = false; setLyricsPickerVisible(false); }, []);
 
   // Ao trocar de música — ou quando a identificação (MusicBrainz/parse)
   // atualiza o artista/título — (re)busca a letra em segundo plano. Nunca
@@ -347,6 +355,7 @@ export default function PlayerScreen({ route, navigation }) {
   // Consumido pelo RemoteControlProvider no BACK: fecha apenas a janela/modo
   // interno do Player (playlist → letras) sem sair da tela.
   const requestBack = useCallback(() => {
+    if (lyricsPickerVisibleRef.current) { closeLyricsPicker(); return true; }
     if (showMusicPreferencesRef.current) { closeMusicPreferences(); return true; }
     if (showAddToPlaylistRef.current) {
       closeAddToPlaylist();
@@ -357,7 +366,7 @@ export default function PlayerScreen({ route, navigation }) {
       return true;
     }
     return false;
-  }, [closeAddToPlaylist, closeLyrics, closeMusicPreferences]);
+  }, [closeAddToPlaylist, closeLyrics, closeMusicPreferences, closeLyricsPicker]);
 
   // ---------------------------------------------------------------------------
   // Identificação automática do artista (sem bloquear a reprodução)
@@ -591,12 +600,14 @@ export default function PlayerScreen({ route, navigation }) {
   }, [isLoading, queue.length, queueIndex, maybeExtendQueue]);
 
   useEffect(() => onMusicPreferencesChange(event => {
+    if (event.displayChanged) getPlayerPreferences({ cloud: false }).then(settings => setLyricsDisplay(settings.lyricsDisplay)).catch(error => logEvent('LYRICS', 'Aparência indisponível', { level: 'warn', detail: { error: error.message } }));
+    if (event.lyricsChanged && currentTrackRef.current) requestLyrics(currentTrackRef.current, { force: true });
     if (event.settingsChanged) {
       getPlayerPreferences({ cloud: false }).then(settings => {
         setDataSaver(settings.dataSaver); setPrefetchDataSaver(settings.dataSaver); scheduleQueuePrefetch();
       }).catch(error => logEvent('UI', 'Preferência de dados indisponível', { level: 'warn', detail: { error: error.message } }));
     }
-  }), [scheduleQueuePrefetch]);
+  }), [scheduleQueuePrefetch, requestLyrics]);
 
   // O limite acompanha o espaço disponível em portrait, landscape e TV. O
   // diagnóstico continua completo; somente sua viewport fica limitada.
@@ -642,6 +653,7 @@ export default function PlayerScreen({ route, navigation }) {
     const preferences = await getPlayerPreferences();
     setDataSaver(preferences.dataSaver);
     setPrefetchDataSaver(preferences.dataSaver);
+    setLyricsDisplay(preferences.lyricsDisplay || { fontScale: 1, contrast: 'normal' });
   };
 
   const showPlaybackDiagnostic = useCallback((diagnostic) => {
@@ -683,6 +695,8 @@ export default function PlayerScreen({ route, navigation }) {
       isLoadingRef.current = false;
     }
     const generation = ++loadGenerationRef.current;
+    pendingVideoLoadRef.current?.reject(Object.assign(new Error('Carregamento substituído por outra faixa.'), { code: 'SUPERSEDED' }));
+    pendingVideoLoadRef.current = null;
     isLoadingRef.current = true;
 
     try {
@@ -709,26 +723,31 @@ export default function PlayerScreen({ route, navigation }) {
       }
 
       if (requestedMediaType === 'video') {
-        // Vídeo requer a tela; encerra o áudio global antes. O yt-dlp local
+        // Vídeo requer a tela; mantém o áudio até confirmar o carregamento. O yt-dlp local
         // extrai apenas a URL direta do MP4 progressivo (720p–2K) e o
         // ExoPlayer reproduz por STREAMING — sem baixar/mergear arquivo.
         console.log(`[MODE SWITCH] Preparing video...`);
         console.log(`[MODE SWITCH] URL: ${redactUrl(track.uri)}`);
-        await stopAudio();
-        console.log(`[MODE SWITCH] Audio stopped`);
         const videoStartedMono = monotonicNowMs();
+        const previousAudioPosition = getCurrentTrack()?.uri === track?.uri ? getPlaybackStatus().position || 0 : null;
 
         // VÍDEO: resolve o CLIPE OFICIAL no YouTube normal. Nunca reutiliza o
         // resultado do YouTube Music (canal Topic = vídeo estático do áudio).
         let videoResolution = null;
         try {
           videoResolution = await resolveVideoSource(track);
-        } catch (_) {
-          videoResolution = null;
+        } catch (error) {
+          logEvent('IDENTIFICATION', 'Resolução de clipe falhou', { level: 'warn', detail: { error: error.message } });
+          throw error;
+        }
+        if (!videoResolution?.uri || (videoResolution.fallback && (/topic/i.test(videoResolution.channel || track.channel || track.artist || '') || /official\s*audio|audio\s*oficial|lyrics?|letra|visualizer|art\s*track/i.test(track.title || '')))) {
+          const error = new Error('Nenhum videoclipe foi encontrado para esta música. O áudio pode continuar tocando.');
+          error.diagnostic = createStreamDiagnostic({ code: 'STREAM_VIDEO_NOT_FOUND', message: error.message }, { stage: 'IDENTIFICATION', source: 'SEARCH', mediaType: 'video' });
+          throw error;
         }
         const videoUri = videoResolution?.uri || track.uri;
-        // Qualidade: mínimo 720p, teto ~2K (1440p) — o seletor do yt-dlp
-        // garante o piso e nunca escolhe resolução maior que a pedida.
+        // Prefer HD up to 1440p. Muxed HLS or lower progressive resolution
+        // can keep the clip playable when an HD progressive file is absent.
         const prefetchedVideo = opts.cacheInvalidated === true ? null : getPrefetchedStream(track, 'video');
         let videoStream = prefetchedVideo?.url
           ? {
@@ -738,6 +757,9 @@ export default function PlayerScreen({ route, navigation }) {
             fromCache: true,
             prefetched: true,
             ext: prefetchedVideo.ext,
+            protocol: prefetchedVideo.protocol,
+            playback_ext: prefetchedVideo.playback_ext,
+            mimeType: prefetchedVideo.mimeType,
             obtainedAt: prefetchedVideo.obtainedAt,
             format: { ext: prefetchedVideo.ext },
           }
@@ -756,8 +778,8 @@ export default function PlayerScreen({ route, navigation }) {
           });
         }
         console.log(`[URL] type=video ms=${elapsedSince(videoStartedMono)} success=${videoStream?.success === true}`);
-        logEvent('PLAYER', `Vídeo ${videoStream?.success ? 'pronto' : 'falhou'}`, {
-          level: videoStream?.success ? 'success' : 'error',
+        logEvent('PLAYER', `URL de vídeo ${videoStream?.success ? 'recebida; aguardando player' : 'falhou'}`, {
+          level: videoStream?.success ? 'info' : 'error',
           durationMs: elapsedSince(videoStartedMono),
           detail: {
             videoId: videoResolution?.videoId || null,
@@ -776,13 +798,24 @@ export default function PlayerScreen({ route, navigation }) {
         }
         if (generation !== loadGenerationRef.current) return;
         videoStreamMediaUrlRef.current = videoUri;
-        const videoExt = videoStream.format?.ext || videoStream.ext || 'mp4';
-        const videoPayload = { uri: videoStream.url };
-        if (videoStream.headers) videoPayload.headers = videoStream.headers;
-        if (videoExt) videoPayload.overrideFileExtensionAndroid = videoExt;
+        const videoPayload = createPlaybackSource(videoStream, 'video');
         if (videoStream.refreshOperationId) videoPayload.refreshOperationId = videoStream.refreshOperationId;
-        setVideoSource(videoPayload);
-        console.log(`[MODE SWITCH] Video streaming source ready ext=${videoExt} fromCache=${videoStream.fromCache === true}`);
+        const gate = createVideoLoadGate();
+        gate.generation = generation;
+        pendingVideoLoadRef.current = gate;
+        setMediaType('video');
+        setVideoSource({ ...videoPayload, loadGeneration: generation });
+        try { await gate.promise; }
+        finally { if (pendingVideoLoadRef.current === gate) pendingVideoLoadRef.current = null; }
+        if (generation !== loadGenerationRef.current) return;
+        const pendingSeek = modeSwitchSeekRef.current;
+        modeSwitchSeekRef.current = null;
+        const advancedMs = pendingSeek?.shouldPlay && previousAudioPosition !== null ? Math.max(0, (getPlaybackStatus().position || 0) - previousAudioPosition) : 0;
+        // Preserve the old audio until the native video player is loaded.
+        await stopAudio();
+        mediaTypeRef.current = 'video';
+        await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: (pendingSeek?.positionMs || 0) + advancedMs });
+        logEvent('PLAYER', videoResolution.fallback ? 'Vídeo original carregado; clipe oficial não confirmado' : 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', sourceType: videoPayload.overrideFileExtensionAndroid } });
       } else {
         // Áudio usa a instância global e continua ao sair do Player.
         console.log(`[MODE SWITCH] Preparing audio...`);
@@ -892,7 +925,13 @@ export default function PlayerScreen({ route, navigation }) {
 
       // FALLBACK: Se a troca para VÍDEO falhou, tentar voltar para ÁUDIO.
       // Isso evita deixar o Player sem mídia quando o vídeo não é encontrado.
-      if (requestedMediaType === 'video' && !isRetry) {
+      if (requestedMediaType === 'video' && getCurrentTrack()?.uri === track?.uri && getPlaybackStatus().isLoaded) {
+        modeSwitchSeekRef.current = null;
+        setVideoSource(null); setMediaType('audio'); mediaTypeRef.current = 'audio';
+        showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
+        return { success: false, diagnostic, preservedAudio: true };
+      }
+      if (requestedMediaType === 'video') {
         console.log(`[MODE SWITCH] Video failed — attempting audio fallback`);
         console.log(`[MODE SWITCH] Step: ${diagnostic?.code || 'UNKNOWN'}`);
         console.log(`[MODE SWITCH] Error: ${diagnostic?.message || err?.message}`);
@@ -1177,6 +1216,7 @@ export default function PlayerScreen({ route, navigation }) {
     // O áudio global usa { position, duration, error }; o handler espera o
     // formato do expo-av. Normalizar aqui.
     const unsubscribe = onPlaybackStatusChange((status) => {
+      if (pendingVideoLoadRef.current) return;
       statusHandlerRef.current({
         isLoaded: status.isLoaded,
         isPlaying: status.isPlaying,
@@ -1233,6 +1273,8 @@ export default function PlayerScreen({ route, navigation }) {
       unsubscribe();
       clearControlsTimer();
       loadGenerationRef.current += 1;
+      pendingVideoLoadRef.current?.reject(Object.assign(new Error('Tela fechada.'), { code: 'SUPERSEDED' }));
+      pendingVideoLoadRef.current = null;
       // Interrompe prefetch/identificação ainda em andamento ao sair do Player.
       cancelPrefetch();
       queueMetaRef.current.generation += 1;
@@ -1558,8 +1600,12 @@ export default function PlayerScreen({ route, navigation }) {
     }
     scheduleQueuePrefetch();
   };
-  const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} dataSaver={dataSaver} />;
+  const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} dataSaver={dataSaver} audioSource={getActiveAudioSource(currentTrack)} />;
   const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
+  const lyricsPicker = <LyricsPickerModal visible={lyricsPickerVisible} track={currentTrack} currentLyrics={lyrics?.data} onClose={closeLyricsPicker} onChanged={async changedTrack => {
+    const settings = await getPlayerPreferences({ cloud: false }); setLyricsDisplay(settings.lyricsDisplay);
+    if (sameTrack(changedTrack, currentTrackRef.current)) await requestLyrics(currentTrackRef.current, { force: true });
+  }} />;
 
   const lyricsControl = (
     <Focusable
@@ -1745,7 +1791,9 @@ export default function PlayerScreen({ route, navigation }) {
           {currentTrack?.artist || ''}
         </Text>
       </View>
-      <Text style={styles.lyricsHeaderBadge}>LETRAS</Text>
+      <Focusable id="player-lyrics-choose" group="player" order={1} onPress={() => { lyricsPickerVisibleRef.current = true; setLyricsPickerVisible(true); }}>
+        <TouchableOpacity focusable={false} style={styles.lyricsButton} onPress={() => { lyricsPickerVisibleRef.current = true; setLyricsPickerVisible(true); }}><Text style={styles.lyricsButtonText}>BUSCAR / ESCOLHER LETRA · A±</Text></TouchableOpacity>
+      </Focusable>
     </View>
   );
 
@@ -1753,7 +1801,7 @@ export default function PlayerScreen({ route, navigation }) {
     <Focusable
       id="player-lyrics-scroll"
       group="player"
-      order={1}
+      order={3}
       style={styles.lyricsScrollFocusable}
       focusStyle={styles.lyricsScrollFocusStyle}
       onDirection={(direction) => {
@@ -1769,6 +1817,7 @@ export default function PlayerScreen({ route, navigation }) {
         positionMs={position}
         style={styles.lyricsViewFill}
         onPressRetry={() => requestLyrics(currentTrack, { force: true })}
+        displayPreferences={lyricsDisplay}
       />
     </Focusable>
   );
@@ -1812,13 +1861,31 @@ export default function PlayerScreen({ route, navigation }) {
     return (
       <View style={styles.videoContainer}>
         <Video
+          key={videoSource.loadGeneration}
           ref={videoRef}
           source={videoSource}
           style={StyleSheet.absoluteFillObject}
-          shouldPlay
+          shouldPlay={false}
           useNativeControls={false}
           resizeMode="contain"
-          onPlaybackStatusUpdate={statusHandlerRef.current}
+          onLoad={status => {
+            const pending = pendingVideoLoadRef.current;
+            if (pending?.generation === videoSource.loadGeneration) pending.resolve(status);
+          }}
+          onError={message => {
+            const pending = pendingVideoLoadRef.current;
+            if (pending?.generation === videoSource.loadGeneration) pending.reject(Object.assign(new Error(String(message)), { code: 'PLAYER_LOAD_ERROR' }));
+            else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current({ isLoaded: false, error: String(message) });
+          }}
+          onPlaybackStatusUpdate={status => {
+            const pending = pendingVideoLoadRef.current;
+            if (pending?.generation === videoSource.loadGeneration) {
+              if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: 'PLAYER_LOAD_ERROR' }));
+              else if (status.isLoaded) pending.resolve(status);
+              return;
+            }
+            if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
+          }}
         />
         {lyricsVisible ? (
           <View style={styles.lyricsVideoOverlay}>{videoLyricsPanel}</View>
@@ -1876,6 +1943,7 @@ export default function PlayerScreen({ route, navigation }) {
           )
         )}
         {preferencesModal}
+        {lyricsPicker}
         <AddToPlaylistModal
           visible={showAddToPlaylist}
           track={currentTrack}
@@ -1952,6 +2020,7 @@ export default function PlayerScreen({ route, navigation }) {
       </ScrollView>
       )}
       {preferencesModal}
+      {lyricsPicker}
       <AddToPlaylistModal
         visible={showAddToPlaylist}
         track={currentTrack}

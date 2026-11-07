@@ -27,6 +27,7 @@ export const DIAGNOSTIC_CATEGORIES = Object.freeze([
   'PLAYER',
   'PREFETCH',
   'UI',
+  'LYRICS',
 ]);
 
 export const DIAGNOSTIC_LEVELS = Object.freeze(['info', 'success', 'warn', 'error']);

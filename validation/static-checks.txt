@@ -1,8 +1,8 @@
-06/11/2026 — LomaTunes 1.0.57 / build 59
-JS/JSX: 42 arquivos analisados; imports relativos resolvidos.
+06/11/2026 — LomaTunes 1.0.58 / build 60
+JS/JSX: 45 arquivos analisados; imports relativos resolvidos.
 Auditoria JavaScript: zero ocorrências nas regras configuradas.
-JavaScript/React: 58 grupos aprovados (12 regressão, 21 música/fila, 9 foco, 16 preferências).
-Python: 4 testes aprovados; compileall e pyflakes aprovados.
+JavaScript/React: 72 grupos aprovados (12 regressão, 21 música/fila, 9 foco, 16 preferências, 14 reprodução/letras).
+Python: 9 testes aprovados; compileall, sintaxe Python 3.10 e pyflakes aprovados.
 git diff --check: aprovado.
 Firebase real, regras Emulator, servidor real e Android: não validados.
 APK: tentativa bloqueada no download do Gradle por falta de rede.

@@ -1,0 +1,1589 @@
+diff --git a/RELATORIO-PLAYER-E-LETRAS.md b/RELATORIO-PLAYER-E-LETRAS.md
+new file mode 100644
+index 0000000..b07c986
+--- /dev/null
++++ b/RELATORIO-PLAYER-E-LETRAS.md
+@@ -0,0 +1,107 @@
++# LomaTunes — reprodução, clipe e escolha de letras
++
++Entrega de 06/11/2026. Código preparado para **1.0.58 / build 60**, aplicado sobre o ZIP 1.0.57/build 59. Este relatório descreve o comportamento atual; relatórios anteriores permanecem como histórico.
++
++## Problemas comprovados no código
++
++1. **A falta de confirmação de estúdio impedia toda reprodução.** `mediaService`, `streamService` e `prefetchService` recusavam a fonte quando `fallback=true`, mesmo havendo um vídeo original utilizável. A ausência de Topic virava uma interrupção do áudio. Agora, a seleção automática continua preferindo estúdio; se não confirmar uma gravação, uma fonte original válida pode tocar com a indicação **“Áudio original · estúdio ainda não confirmado”**. Um ID explicitamente rejeitado pelo usuário continua impedido de servir de fallback de áudio. A aprovação manual de uma fonte ouvida continua disponível.
++2. **O seletor de vídeo só admitia formatos com pelo menos 720p.** A falta desse formato impedia extrair o stream. Agora são priorizados MP4/H.264 e HLS com áudio e imagem na mesma fonte, respeitando o teto solicitado. Se HD não estiver disponível, há alternativa em resolução menor, registrada nos logs. Não são entregues URLs de vídeo sem áudio como se fossem clipes completos. O áudio também pode usar uma fonte multiplexada com áudio quando não há formato somente de áudio.
++3. **O tipo da fonte podia se perder.** Os fluxos de prefetch/player preservavam a extensão do contêiner, mas não todo o protocolo de transporte. Um HLS transportando MP4/AAC pode precisar de `m3u8` como tipo da fonte. Foi criada uma regra compartilhada de construção da fonte; protocolo e `playback_ext` passam por Python → ponte existente → cache/prefetch → player. Isso foi reproduzido com dados controlados. Não prova, sem o log do aparelho, que esse foi o motivo específico de seu `PLAYER_LOAD`.
++4. **O áudio era encerrado antes de confirmar que o vídeo carregava.** A troca agora mantém o áudio até receber `onLoad` ou um status nativo `isLoaded`. Erro e timeout rejeitam a operação. Somente após a confirmação o player encerra o áudio e aplica o seek/estado de reprodução. A posição também considera o avanço do áudio enquanto o clipe era preparado. Se o clipe falhar, o áudio já carregado é preservado. Uma URL recebida é registrada como etapa intermediária, sem ser confundida com reprodução concluída.
++5. **A seleção de letras era somente automática.** Não havia lista de versões, prévia nem aprovação persistente. O serviço também descartava o ID do registro, necessário para guardar a escolha. Agora ele preserva o ID, disponibiliza alternativas e aplica a preferência antes do cache automático. Uma aprovação que ocorra durante uma consulta impede o retorno antigo de substituir a escolha. Uma troca de conta também descarta a resposta antiga; linhas malformadas em uma preferência salva são ignoradas sem derrubar o carregamento.
++
++Não foram fornecidos logs exportados novos da TV. A expressão `PLAYER_LOAD` identifica uma etapa e pode representar causas diferentes, incluindo HTTP 403, fonte indisponível ou decoder. Foram corrigidos os defeitos demonstráveis acima, sem apresentar uma causa específica do aparelho como comprovada. Erros HTTP/provedor ainda dependem da rede e da disponibilidade real do YouTube.
++
++## Reprodução e busca
++
++- Continua usando **streaming**, sem baixar o arquivo inteiro antes de tocar.
++- Busca remota padrão, apresentação sem cache e busca manual local foram preservadas.
++- A busca por estúdio não foi tornada automaticamente confiável: aprovação, pontuação e rejeições continuam distinguindo uma gravação confirmada de um áudio original não confirmado.
++- O orçamento agregado das estratégias de identificação foi limitado a 8 segundos para áudio e 12 para clipe. Isso limita essa etapa; não é promessa de tempo total de reprodução, pois extração, rede, fila nativa e buffer também levam tempo.
++- O prefetch continua preparando a atual e as próximas três nos dois modos, salvo quando economia de dados estiver ativada. Áudio original permitido pode ser preparado sem confirmação de estúdio. Topic/áudio estático não é marcado como clipe oficial pronto.
++- Se nenhum clipe for encontrado e o único retorno for Topic ou um vídeo explicitamente de áudio/letra/visualizer, a interface informa a ausência e preserva o áudio existente.
++- A ponte Kotlin existente converte os campos JSON genericamente; não precisou de outra implementação para transportar os novos metadados.
++
++## Letras: como usar
++
++1. Abra **LETRAS** no Player.
++2. Escolha **BUSCAR / ESCOLHER LETRA · A±**.
++3. Confira as versões por artista, título, álbum, duração e indicação de sincronização.
++4. Selecione uma versão para ver sua prévia completa, com rolagem por toque ou controle remoto. O foco pode sair da prévia ao alcançar suas bordas.
++5. Use **Aprovar esta letra para esta música**. A escolha passa a ter prioridade nas próximas reproduções, inclusive sobre cache automático e atualização forçada.
++6. Se estiver errada, pesquise outro título/artista, confira a prévia e aprove a correta. Também é possível remover a aprovação e voltar à seleção automática.
++
++A pesquisa consulta os metadados do LRCLIB — título, artista ou álbum — e não o conteúdo dos versos. O provedor pode não oferecer todas as versões. A aprovação identifica uma letra; ela não inventa timestamps para texto simples nem corrige automaticamente diferenças de sincronização entre gravações.
++
++**Tamanho e contraste:** botões A−/A+ ajustam de 75% a 180%. Alto contraste usa fundo preto, texto branco e linha ativa amarela nas letras sincronizadas. Texto simples também recebe o tamanho e o contraste. As medidas usadas para centralizar a linha ativa são recalculadas quando a aparência muda.
++
++## Persistência e Firebase
++
++Reutilizei `musicPreferencesService` e o Firebase já configurado. O documento de cada música em `users/{uid}/MusicPreferences` ganha `approvedLyrics`, com o ID LRCLIB e uma cópia normalizada e limitada da letra para reutilização offline. `player_settings` ganha `lyricsDisplay`, com tamanho e contraste.
++
++As preferências continuam separadas por conta; no modo visitante ficam no aparelho. Salvamento local, fila de ações pendentes e transações Firebase foram mantidos. Falhas de sincronização aparecem como pendentes, sem apagar a escolha local. Letras não são registradas integralmente nos logs.
++
++**Regras:** `firebase/music-preferences.rules.txt` foi atualizado para incluir os novos campos. Se você publicou o trecho da entrega anterior com `hasOnly`, mescle esta atualização às regras atuais; caso contrário, as escritas com os novos campos serão recusadas e ficarão pendentes. As regras não foram publicadas nem testadas com seu Firebase real nesta entrega.
++
++## Arquivos modificados
++
++| Arquivo | Alteração |
++|---|---|
++| `python/ytdlp/stream.py` | Seleção de fontes únicas MP4/HLS, alternativa de resolução, tipo de reprodução e validação de áudio/imagem. Mantidos os helpers antigos de download explícito. |
++| `src/utils/streamMetadata.js` | Construção compartilhada da fonte do player, distinguindo transporte de contêiner e recusando página de vídeo como URL direta de mídia. |
++| `src/utils/videoLoadGate.js` | Confirmação de carregamento nativo, erro, cancelamento e timeout. |
++| `src/utils/errors.js` | Preserva códigos `STUDIO_*` no diagnóstico, em vez de mascará-los como erro genérico de player. |
++| `src/services/audioSourceService.js` | Fallback de áudio permitido sem falsa confirmação de estúdio; rejeições respeitadas e orçamento das estratégias. |
++| `src/services/mediaService.js` | Usa fallback permitido, preserva metadados e entrega o tipo correto ao player de áudio. |
++| `src/services/streamService.js` | Mesma política de fallback no ponto de entrada existente. |
++| `src/services/prefetchService.js` | Preserva protocolo/tipo da fonte e prepara áudio original permitido. |
++| `src/screens/Player.js` | Transição de vídeo confirmada por evento nativo, preservação de áudio, controles de letras e aplicação de preferências. |
++| `src/components/PlaybackReadiness.js` | Aviso de áudio original não confirmado. |
++| `src/components/MusicPreferencesModal.js` | Permite aprovar manualmente uma fonte original efetivamente ouvida. |
++| `src/services/lyricsService.js` | Busca de versões, IDs, prioridade da aprovação, proteção contra retorno antigo/troca de conta, normalização e respeito a `Retry-After` em 429/503 com pequeno atraso aleatório adicional. |
++| `src/components/LyricsPickerModal.js` | Busca, lista, prévia, aprovação/desfazer, tamanho e contraste, com foco/rolagem. |
++| `src/components/LyricsView.js` | Fonte escalável, alto contraste e recálculo da rolagem. |
++| `src/utils/lyricsPreferences.js` | Validação e limites das letras/aparência persistidas. |
++| `src/services/musicPreferencesService.js` | Novos campos/ações/eventos para letra aprovada e aparência. |
++| `src/services/diagnosticsService.js` | Categoria `LYRICS`. |
++| `firebase/music-preferences.rules.txt` | Novos campos permitidos no trecho de regras. |
++| `android/app/build.gradle` | Versão 1.0.58/build 60. |
++| `tests/playback-lyrics.test.cjs` | 14 grupos novos, incluindo Player e letras montados no React. |
++| `tests/test_python_stream.py` | 5 testes novos do contrato de streams. |
++| `tests/regression.cjs`, `tests/preferences.test.cjs` | Ambiente controlado e reutilização dos fixtures de Firebase. |
++| `tests/music-queue.test.cjs`, `tests/focus.test.cjs` | Política atualizada de fallback e cobertura da prévia rolável. |
++| `tests/package.json` | Nova suíte incluída no comando existente. |
++| `validation/` | Saídas de testes, build tentado e patch da etapa. |
++
++## Testes e limites da validação
++
++- **72 grupos JavaScript/React aprovados:** 12 de regressão, 21 de música/fila/streaming, 9 de foco, 16 de preferências e 14 de reprodução/letras.
++- **9 testes Python aprovados:** 4 de busca e 5 de streaming.
++- **45 arquivos JS/JSX** analisados; imports relativos resolvidos e zero ocorrências nas regras estáticas configuradas.
++- Compilação sintática Python, pyflakes e `git diff --check` aprovados.
++- A tela real do Player foi montada em teste React com módulos nativos controlados: erro de decoder preserva o áudio; sucesso nativo permite completar a troca. Isso não testa um decoder Android real.
++- Também foram testados: áudio original sem Topic; rejeição explícita; HLS com contêiner MP4 por extração local, resposta remota e prefetch; múltiplas letras; escolha durante consulta antiga; persistência/reinício offline; troca de conta; registros de letras malformados; busca manual com respostas fora de ordem; prévia com D-pad; tamanho/contraste na letra sincronizada e simples; aprovação/desfazer. Erros de vídeo posteriores ao carregamento continuam chegando ao diagnóstico existente.
++
++**Sem teste real em TV/emulador, servidor remoto, YouTube/CDN, Firebase ou regras Emulator.** As respostas de rede e os módulos nativos são controlados nos testes automatizados. Os testes de formato Python verificam o contrato e os seletores enviados ao yt-dlp; não demonstram a disponibilidade dos formatos de um vídeo real. Para confirmar o erro específico do seu aparelho, ainda é necessário reproduzir o fluxo na TV e conferir o diagnóstico completo.
++
++## APK e aplicação
++
++Foi tentado o wrapper existente: `bash ./gradlew :app:assembleRelease --no-daemon`. Falhou antes de compilar ao baixar Gradle 8.8, com `java.net.SocketException: Network is unreachable`. O pacote também continua sem o package raiz, entrada e configuração Expo completos. Não substituí o package do seu repositório.
++
++**APK não gerado.** Caminho, nome e tamanho de APK não se aplicam. A versão preparada é 1.0.58/build 60. Os arquivos Python alterados estão no ZIP e o caminho Chaquopy existente foi mantido; não foi possível confirmar o conteúdo de um APK novo. ADB não está disponível neste ambiente; nenhum dispositivo foi usado nesta entrega.
++
++Extraia o ZIP na raiz do projeto completo e substitua os arquivos correspondentes, mantendo seu package raiz, lockfile, `.env` e entrada Expo. Se usar Prebuild, atualize também a versão na configuração Expo antes, para não regenerar os metadados antigos. O `tests/package.json` pertence somente ao ambiente de testes. Atualize o trecho das regras Firebase se necessário.
++
++Na TV, valide uma música sem Topic confirmado, uma versão aprovada, uma versão rejeitada, um clipe com áudio em andamento, alternância pausada/em reprodução, retorno após erro, os próximos três pares, letras aprovadas após reiniciar e navegação por controle remoto. Se houver `PLAYER_LOAD` novamente, exporte os logs de Diagnóstico e Logs: código, mensagem original, HTTP, formato, protocolo e tentativa permitem distinguir decoder, URL e bloqueio do provedor.
++
++## Mais ideias
++
++- Gerenciar todas as letras e versões aprovadas em uma tela única, com busca e desfazer.
++- Ajuste manual de atraso das letras por gravação, separado do alinhamento áudio/clipe.
++- Recuperar fila e posição ao reabrir o aplicativo.
++- Modo de leitura de letras com tela inteira, margens e alinhamento configuráveis.
++- Indicador de queda de rede com retomada controlada, preservando posição e sem tentativas infinitas.
++
++Essas ideias adicionais não foram implementadas. Não foi adicionado temporizador para desligar a música.
++
++Referências de contrato consultadas: [LRCLIB — API](https://lrclib.net/docs.txt) e [yt-dlp — seleção de formatos](https://github.com/yt-dlp/yt-dlp#format-selection).
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index 9e9c1d3..1c14915 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -62,8 +62,8 @@ android {
+         applicationId 'com.lomatunes.app'
+         minSdkVersion rootProject.ext.minSdkVersion
+         targetSdkVersion rootProject.ext.targetSdkVersion
+-        versionCode 59
+-        versionName "1.0.57"
++        versionCode 60
++        versionName "1.0.58"
+ 
+         // Chaquopy 17 with Python 3.10 supports 32-bit and 64-bit Android ABIs.
+         // Keep the 32-bit ABI required by Android TV devices while preserving
+diff --git a/firebase/music-preferences.rules.txt b/firebase/music-preferences.rules.txt
+index 20829ce..2049884 100644
+--- a/firebase/music-preferences.rules.txt
++++ b/firebase/music-preferences.rules.txt
+@@ -15,7 +15,7 @@ match /users/{uid}/MusicPreferences/{preferenceId} {
+   }
+   allow read, delete: if owner();
+   allow create, update: if owner() &&
+-    request.resource.data.keys().hasOnly(['approved', 'rejectedAudioIds', 'feedback', 'offsets', 'dataSaver', 'updatedAt']) &&
++    request.resource.data.keys().hasOnly(['approved', 'rejectedAudioIds', 'feedback', 'offsets', 'dataSaver', 'updatedAt', 'approvedLyrics', 'lyricsDisplay']) &&
+     request.resource.data.rejectedAudioIds is list &&
+     request.resource.data.offsets is map &&
+     request.resource.data.dataSaver is bool &&
+diff --git a/python/ytdlp/stream.py b/python/ytdlp/stream.py
+index 3e33201..11c01e9 100644
+--- a/python/ytdlp/stream.py
++++ b/python/ytdlp/stream.py
+@@ -1,9 +1,7 @@
+ """Direct stream extraction.
+ 
+-Audio uses a single m4a stream where available. Video downloads the best
+-H.264 MP4 (video) + m4a (audio) and MERGES them with the ffmpeg binary shipped
+-in the APK, producing a single MP4 playable by expo-av/ExoPlayer. Progressive
+-single-file MP4 is still preferred when the provider offers it.
++Automatic playback extracts one audio URL or a progressive/muxed HLS video
++source. Legacy explicit file-download helpers remain available separately.
+ """
+ 
+ import os
+@@ -167,7 +165,7 @@ def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
+             "bestaudio"
+         ),
+     }
+-    return _extract(url, quality_map.get(quality, quality_map["high"]), "audio")
++    return _extract(url, quality_map.get(quality, quality_map["high"]) + '/best[acodec!=none]', "audio")
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -181,11 +179,11 @@ def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
+     at ~720p. Higher resolutions require DASH (separate video+audio), which
+     cannot be muxed on-the-fly for streaming. Therefore:
+ 
+-    - For streaming URLs: we select progressive MP4 with height >= 720.
++    - For streaming URLs: prefer HD progressive MP4 or muxed HLS.
+     - For file downloads: we use bestvideo+bestaudio and merge with ffmpeg.
+ 
+-    The selector enforces a MINIMUM of 720p and a MAXIMUM of 1440p.
+-    Never selects below 720p. Prefers H.264 (avc1) for maximum compatibility.
++    The selector respects the requested height ceiling and prefers H.264.
++    Lower resolutions are a logged fallback when HD is unavailable.
+     """
+     height_map = {
+         "360p": 360, "480p": 480, "720p": 720,
+@@ -193,13 +191,17 @@ def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
+     }
+     max_height = height_map.get(quality, 1080)
+ 
+-    # Progressive format selection: video+audio in same file (ExoPlayer compatible).
+-    # Enforce minimum 720p. Prefer H.264 mp4, fall back to any progressive.
++    # One playable source: progressive MP4 or muxed HLS. Never return a
++    # video-only DASH URL to expo-av. Prefer HD, then an available lower
++    # resolution instead of making a clip unplayable solely for its height.
+     progressive = (
+         f"best[ext=mp4][vcodec^=avc1][height>=720][height<={max_height}][acodec!=none]/"
+-        f"best[ext=mp4][height>=720][height<={max_height}][acodec!=none]/"
+-        f"best[ext=mp4][height>=720][acodec!=none]/"
+-        f"best[height>=720][acodec!=none]"
++        f"best[protocol^=m3u8][vcodec^=avc1][height>=720][height<={max_height}][acodec!=none]/"
++        f"best[ext=mp4][vcodec^=avc1][height<={max_height}][acodec!=none]/"
++        f"best[protocol^=m3u8][vcodec^=avc1][height<={max_height}][acodec!=none]/"
++        f"best[protocol^=m3u8][height<={max_height}][acodec!=none][vcodec!=none]/"
++        f"best[ext=mp4][height<={max_height}][acodec!=none][vcodec!=none]/"
++        f"best[height<={max_height}][acodec!=none][vcodec!=none]"
+     )
+     return _extract(url, progressive, "video")
+ 
+@@ -713,12 +715,18 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
+             acodec = info.get("acodec", "")
+             vcodec = info.get("vcodec", "")
+             height = info.get("height", 0)
++            protocol = info.get("protocol", "https")
++            playback_ext = 'm3u8' if 'm3u8' in protocol or '.m3u8' in stream_url.split('?')[0] else ext
++            if media_type == 'video' and (acodec == 'none' or vcodec == 'none'):
++                return _error('Formato de vídeo sem áudio ou sem imagem')
++            if media_type == 'audio' and acodec == 'none':
++                return _error('Formato selecionado não contém áudio')
+ 
+             # Warn if the selected format is below 720p for video.
+             if media_type == "video" and height and height < 720:
+                 print(
+                     f"[LomaTunesStream] WARNING: selected video format has "
+-                    f"height={height} (below 720p minimum). "
++                    f"height={height} (HD unavailable; compatible fallback). "
+                     f"format_id={info.get('format_id', '')} ext={ext}"
+                 )
+ 
+@@ -732,7 +740,8 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
+                 "ext": ext,
+                 "container": info.get("container", ""),
+                 "mime_type": mime_type,
+-                "protocol": info.get("protocol", "https"),
++                "protocol": protocol,
++                "playback_ext": playback_ext,
+                 "http_headers": info.get("http_headers") or {
+                     "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
+                 },
+diff --git a/src/components/LyricsPickerModal.js b/src/components/LyricsPickerModal.js
+new file mode 100644
+index 0000000..21bba6f
+--- /dev/null
++++ b/src/components/LyricsPickerModal.js
+@@ -0,0 +1,106 @@
++import React, { useState, useRef, useEffect } from 'react';
++import { View, Text, TextInput, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
++import Focusable from './Focusable';
++import FocusManager from '../native/FocusManager';
++import { searchLyricsVersions } from '../services/lyricsService';
++import { approveLyricsVersion, clearApprovedLyrics, getPlayerPreferences, getPreferenceScope, setLyricsDisplay } from '../services/musicPreferencesService';
++import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
++
++export default function LyricsPickerModal({ visible, track, currentLyrics, onClose, onChanged }) {
++  const [openedTrack, setOpenedTrack] = useState(null), [query, setQuery] = useState('');
++  const [records, setRecords] = useState([]), [selected, setSelected] = useState(null);
++  const [loading, setLoading] = useState(false), [saving, setSaving] = useState(false), [message, setMessage] = useState('');
++  const [display, setDisplay] = useState(normalizeLyricsDisplay());
++  const generation = useRef(0), session = useRef(0), scope = useRef('guest');
++  const scroll = useRef(null), offset = useRef(0), preview = useRef(null), previewOffset = useRef(0);
++  const input = useRef(null), previewHeight = useRef(0), previewContent = useRef(0);
++  useEffect(() => {
++    if (!visible) return undefined;
++    const currentSession = ++session.current;
++    scope.current = getPreferenceScope();
++    setOpenedTrack(track); setRecords([]); setSelected(currentLyrics || null); setMessage(''); setSaving(false);
++    const text = `${track?.artist || ''} ${track?.title || ''}`.trim(); setQuery(text);
++    FocusManager.setActiveGroups(['lyrics-picker'], 'lyrics-picker');
++    getPlayerPreferences().then(value => { if (session.current === currentSession) setDisplay(normalizeLyricsDisplay(value.lyricsDisplay)); }).catch(error => { if (session.current === currentSession) setMessage(error.message); });
++    search(text, track);
++    return () => {
++      session.current++; generation.current++;
++      FocusManager.setActiveGroups(['player'], 'player');
++      setTimeout(() => FocusManager.focus('player-lyrics-scroll'), 0);
++    };
++  }, [visible]);
++  async function search(text = query, song = openedTrack) {
++    const request = ++generation.current;
++    setLoading(true); setMessage('Consultando versões…');
++    try {
++      const result = await searchLyricsVersions(song, { query: text });
++      if (request !== generation.current) return;
++      setRecords(result.records || []);
++      setMessage(result.ok ? `${result.records.length} versão(ões). Selecione uma para conferir antes de aprovar.` : result.error);
++    } catch (error) { if (request === generation.current) setMessage(error.message); }
++    finally { if (request === generation.current) setLoading(false); }
++  }
++  async function save(action) {
++    if (saving) return;
++    const currentSession = session.current;
++    setSaving(true);
++    try {
++      if (scope.current !== getPreferenceScope()) throw new Error('A conta mudou. Feche e reabra esta janela.');
++      const result = await action();
++      if (currentSession !== session.current) return;
++      setMessage(result.cloud === 'synced' ? 'Preferência salva e sincronizada.' : result.scope === 'guest' ? 'Salvo neste aparelho, no modo visitante.' : 'Salvo no aparelho; sincronização pendente.');
++      await onChanged?.(openedTrack);
++    } catch (error) { if (currentSession === session.current) setMessage(`Não foi possível salvar: ${error.message}`); }
++    finally { if (currentSession === session.current) setSaving(false); }
++  }
++  const changeDisplay = patch => save(async () => {
++    const value = normalizeLyricsDisplay({ ...display, ...patch });
++    const result = await setLyricsDisplay(value); setDisplay(value); return result;
++  });
++  if (!visible || !openedTrack) return null;
++  let order = 0;
++  const button = (id, text, action, disabled = false) => <Focusable key={id} id={`lyrics-picker-${id}`} group="lyrics-picker" order={order++} scrollRef={scroll} scrollOffsetRef={offset} focusable={!saving && !disabled} onPress={action}>
++    <TouchableOpacity focusable={false} disabled={saving || disabled} onPress={action} style={[styles.button, (saving || disabled) && { opacity: 0.4 }]}><Text style={styles.text}>{text}</Text></TouchableOpacity>
++  </Focusable>;
++  return <View style={styles.overlay}><ScrollView ref={scroll} style={styles.panel} contentContainerStyle={styles.content} onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16}>
++    <Text style={styles.title}>Escolher letra e aparência</Text>
++    <Text style={styles.text}>{openedTrack.artist} — {openedTrack.title}</Text>
++    <Text style={styles.hint}>Pesquise pelo título, artista ou álbum. A busca do LRCLIB não pesquisa trechos do texto da letra.</Text>
++    <Focusable id="lyrics-picker-query" group="lyrics-picker" order={order++} scrollRef={scroll} scrollOffsetRef={offset} onPress={() => input.current?.focus()}>
++      <TextInput ref={input} style={styles.input} value={query} placeholder="Título ou artista" placeholderTextColor="#aaa" onChangeText={text => { generation.current++; setLoading(false); setQuery(text); }} onSubmitEditing={() => search()} />
++    </Focusable>
++    {button('search', loading ? 'Buscando…' : 'Pesquisar letras', () => search(), loading || !query.trim())}
++    {records.map(record => button(`version-${record.id}`, `${selected?.id === record.id ? '✓ ' : ''}${record.artist} — ${record.title} · ${record.album || 'sem álbum'} · ${record.duration || '?'} s · ${record.synced ? 'sincronizada' : 'texto simples'}`, () => { setSelected(record); previewOffset.current = 0; preview.current?.scrollTo({ y: 0, animated: false }); }))}
++    {selected && <>
++      <Text style={styles.title}>Prévia · {selected.artist} — {selected.title}</Text>
++      <Focusable id="lyrics-picker-preview" group="lyrics-picker" order={order++} onDirection={direction => {
++        const normalized = String(direction).toUpperCase();
++        if (!['UP', 'DOWN'].includes(normalized)) return false;
++        const next = Math.max(0, Math.min(previewContent.current - previewHeight.current, previewOffset.current + (normalized === 'DOWN' ? 160 : -160)));
++        if (next === previewOffset.current) return false;
++        previewOffset.current = next;
++        preview.current?.scrollTo({ y: previewOffset.current, animated: true }); return true;
++      }} scrollRef={scroll} scrollOffsetRef={offset}>
++        <ScrollView ref={preview} style={[styles.preview, display.contrast === 'high' && { backgroundColor: '#000' }]} onLayout={event => { previewHeight.current = event.nativeEvent.layout.height; }} onContentSizeChange={(_width, height) => { previewContent.current = height; }} nestedScrollEnabled onScroll={event => { previewOffset.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16}>
++          <Text style={[styles.text, { fontSize: Math.round(18 * display.fontScale), lineHeight: Math.round(28 * display.fontScale) }]}>{selected.lines?.length ? selected.lines.map(line => line.text).join('\n') : selected.plainText}</Text>
++        </ScrollView>
++      </Focusable>
++      {button('approve', 'Aprovar esta letra para esta música', () => save(() => approveLyricsVersion(openedTrack, selected)), !selected.id)}
++    </>}
++    {button('automatic', 'Remover aprovação e usar seleção automática', () => save(() => clearApprovedLyrics(openedTrack)))}
++    <Text style={styles.text}>Tamanho: {Math.round(display.fontScale * 100)}% · Contraste: {display.contrast === 'high' ? 'alto' : 'normal'}</Text>
++    {button('smaller', 'A− Diminuir letra', () => changeDisplay({ fontScale: display.fontScale - 0.1 }), display.fontScale <= 0.75)}
++    {button('larger', 'A+ Aumentar letra', () => changeDisplay({ fontScale: display.fontScale + 0.1 }), display.fontScale >= 1.8)}
++    {button('contrast', display.contrast === 'high' ? 'Usar contraste normal' : 'Usar alto contraste', () => changeDisplay({ contrast: display.contrast === 'high' ? 'normal' : 'high' }))}
++    <Text style={styles.hint} accessibilityLiveRegion="polite">{message}</Text>
++    {button('close', 'Fechar', onClose)}
++  </ScrollView></View>;
++}
++const styles = StyleSheet.create({
++  overlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 110, backgroundColor: 'rgba(0,0,0,0.95)', padding: 16, alignItems: 'center', justifyContent: 'center' },
++  panel: { width: '100%', maxWidth: 900, maxHeight: '96%', borderRadius: 14, backgroundColor: '#181818' },
++  content: { padding: 18, gap: 10 }, title: { color: '#fff', fontSize: 21, fontWeight: 'bold' },
++  text: { color: '#fff', fontSize: 16 }, hint: { color: '#ccc', fontSize: 14 },
++  input: { color: '#fff', backgroundColor: '#303030', padding: 14, borderRadius: 10 },
++  button: { padding: 14, backgroundColor: '#303030', borderRadius: 10 }, preview: { maxHeight: 230, backgroundColor: '#222', padding: 12, borderRadius: 10 },
++});
+diff --git a/src/components/LyricsView.js b/src/components/LyricsView.js
+index 22b21d6..4705abd 100644
+--- a/src/components/LyricsView.js
++++ b/src/components/LyricsView.js
+@@ -33,11 +33,12 @@ import {
+ } from 'react-native';
+ 
+ import Focusable, { useFocusTarget } from './Focusable';
++import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
+ 
+ const RETRY_CENTER_ATTEMPTS = 5;
+ const RETRY_CENTER_DELAY_MS = 60;
+ 
+-const LineRow = React.memo(function LineRow({ text, active, tone, fontSize, onLayout }) {
++const LineRow = React.memo(function LineRow({ text, active, tone, fontSize, highContrast, onLayout }) {
+   return (
+     <View style={styles.lineWrap} onLayout={onLayout}>
+       <Text
+@@ -49,6 +50,8 @@ const LineRow = React.memo(function LineRow({ text, active, tone, fontSize, onLa
+             : tone === 'past'
+               ? styles.linePast
+               : styles.lineFuture,
++          { lineHeight: Math.round(fontSize * 1.45) },
++          highContrast && { color: active ? '#fff500' : '#ffffff', textShadowRadius: 0 },
+         ]}
+       >
+         {text}
+@@ -64,6 +67,7 @@ const LyricsView = forwardRef(function LyricsView(
+     positionMs = 0,
+     style,
+     onPressRetry,
++    displayPreferences,
+   },
+   ref
+ ) {
+@@ -75,7 +79,9 @@ const LyricsView = forwardRef(function LyricsView(
+   const contentHeightRef = useRef(0);
+   const lineMetricsRef = useRef(new Map());
+   const activeRef = useRef(-1);
+-  const surfaceStyle = [(status === 'loading' || status === 'unavailable' || status === 'error') ? styles.centerState : styles.scroll, style];
++  const display = normalizeLyricsDisplay(displayPreferences);
++  const highContrast = display.contrast === 'high';
++  const surfaceStyle = [(status === 'loading' || status === 'unavailable' || status === 'error') ? styles.centerState : styles.scroll, highContrast && { backgroundColor: '#000000' }, style];
+   const onSurfaceLayout = useFocusTarget(surfaceStyle, (event) => {
+     viewportRef.current = event.nativeEvent.layout.height;
+   });
+@@ -95,8 +101,8 @@ const LyricsView = forwardRef(function LyricsView(
+     return index;
+   }, [synced, lines, positionMs]);
+ 
+-  const baseFont = isTV ? 21 : 18;
+-  const activeFont = isTV ? 27 : 22;
++  const baseFont = Math.round((isTV ? 21 : 18) * display.fontScale);
++  const activeFont = Math.round((isTV ? 27 : 22) * display.fontScale);
+ 
+   // -------------------------------------------------------------------------
+   // Medição das linhas (para centralizar a linha ativa com precisão)
+@@ -116,7 +122,7 @@ const LyricsView = forwardRef(function LyricsView(
+       offsetRef.current = 0;
+       scrollRef.current.scrollTo({ y: 0, animated: false });
+     }
+-  }, [data]);
++  }, [data, display.fontScale, display.contrast]);
+ 
+   // -------------------------------------------------------------------------
+   // Rolagem automática — somente quando a linha ATIVA muda
+@@ -136,7 +142,7 @@ const LyricsView = forwardRef(function LyricsView(
+     scroll.scrollTo({ y: desired, animated: true });
+     offsetRef.current = desired;
+     return true;
+-  }, [activeIndex, synced]);
++  }, [activeIndex, synced, display.fontScale, display.contrast]);
+ 
+   useEffect(() => {
+     if (!synced || activeIndex < 0) return;
+@@ -247,7 +253,7 @@ const LyricsView = forwardRef(function LyricsView(
+         persistentScrollbar
+       >
+         {paragraphs ? (
+-          <Text style={styles.plainText}>{paragraphs}</Text>
++          <Text style={[styles.plainText, { fontSize: baseFont, lineHeight: Math.round(baseFont * 1.6) }, highContrast && { color: '#ffffff' }]}>{paragraphs}</Text>
+         ) : (
+           <View style={styles.centerState}>
+             <Text style={styles.stateEmoji}>🎤</Text>
+@@ -285,6 +291,7 @@ const LyricsView = forwardRef(function LyricsView(
+             active={isActive}
+             tone={tone}
+             fontSize={isActive ? activeFont : baseFont}
++            highContrast={highContrast}
+             onLayout={(event) => captureLineMetrics(index, event)}
+           />
+         );
+diff --git a/src/components/MusicPreferencesModal.js b/src/components/MusicPreferencesModal.js
+index f5029dd..ebf78a3 100644
+--- a/src/components/MusicPreferencesModal.js
++++ b/src/components/MusicPreferencesModal.js
+@@ -62,7 +62,7 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
+   };
+   if (!visible || !openedTrack) return null;
+   const pair = sourcePairKey(audio, video);
+-  const sourceValid = audio?.videoId && !audio.fallback;
++  const sourceValid = audio?.videoId;
+   let order = 0;
+   const button = (id, label, action, disabled = false) => (
+     <Focusable key={id} id={`music-pref-${id}`} group="music-preferences" order={order++}
+diff --git a/src/components/PlaybackReadiness.js b/src/components/PlaybackReadiness.js
+index a7d7966..743165e 100644
+--- a/src/components/PlaybackReadiness.js
++++ b/src/components/PlaybackReadiness.js
+@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
+ import { View, Text, StyleSheet } from 'react-native';
+ import { getPrefetchedStream, getPrefetchState, onPrefetchChange } from '../services/prefetchService';
+ 
+-export default function PlaybackReadiness({ track, mediaType, loading, dataSaver = false }) {
++export default function PlaybackReadiness({ track, mediaType, loading, dataSaver = false, audioSource }) {
+   const [, refresh] = useState(0);
+   useEffect(() => {
+     const update = () => refresh(value => value + 1);
+@@ -20,6 +20,6 @@ export default function PlaybackReadiness({ track, mediaType, loading, dataSaver
+     if (dataSaver && type === 'video') return `${name}: sob demanda`;
+     return `${name}: preparando`;
+   };
+-  return <View style={styles.container}><Text style={styles.text}>{label('audio')}</Text><Text style={styles.text}>{label('video')}</Text></View>;
++  return <View style={styles.container}><Text style={styles.text}>{label('audio')}</Text><Text style={styles.text}>{label('video')}</Text>{audioSource?.playableFallback && <Text style={styles.text}>Áudio original · estúdio ainda não confirmado</Text>}</View>;
+ }
+ const styles = StyleSheet.create({ container: { paddingVertical: 6, gap: 3 }, text: { color: '#b3b3b3', fontSize: 13 } });
+diff --git a/src/screens/Player.js b/src/screens/Player.js
+index fefefcf..8196161 100644
+--- a/src/screens/Player.js
++++ b/src/screens/Player.js
+@@ -14,12 +14,15 @@ import { Video } from 'expo-av';
+ import PlaybackReadiness from '../components/PlaybackReadiness';
+ import MusicPreferencesModal from '../components/MusicPreferencesModal';
+ import { alignedPlaybackPosition } from '../utils/playbackAlignment';
++import { createPlaybackSource } from '../utils/streamMetadata';
++import { createVideoLoadGate } from '../utils/videoLoadGate';
+ import { getSongPreferences, getPlayerPreferences, sourcePairKey, personalizeQueue, onMusicPreferencesChange } from '../services/musicPreferencesService';
+ import PlayerControls from '../components/PlayerControls';
+ import Focusable from '../components/Focusable';
+ import TrackArtwork from '../components/TrackArtwork';
+ import AddToPlaylistModal from '../components/AddToPlaylistModal';
+ import LyricsView from '../components/LyricsView';
++import LyricsPickerModal from '../components/LyricsPickerModal';
+ import FocusManager from '../native/FocusManager';
+ import {
+   parseArtistFromTrack,
+@@ -127,6 +130,8 @@ export default function PlayerScreen({ route, navigation }) {
+   // Letras sincronizadas (LRCLIB): { status, key, data }.
+   const [lyrics, setLyrics] = useState(null);
+   const [lyricsVisible, setLyricsVisible] = useState(false);
++  const [lyricsPickerVisible, setLyricsPickerVisible] = useState(false);
++  const [lyricsDisplay, setLyricsDisplay] = useState({ fontScale: 1, contrast: 'normal' });
+   // Pré-visualização de seek (posição escolhida com ← → antes do OK).
+   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
+ 
+@@ -148,7 +153,9 @@ export default function PlayerScreen({ route, navigation }) {
+   const controlsTimerRef = useRef(null);
+   const showAddToPlaylistRef = useRef(false);
+   const showMusicPreferencesRef = useRef(false);
++  const pendingVideoLoadRef = useRef(null);
+   const lyricsVisibleRef = useRef(false);
++  const lyricsPickerVisibleRef = useRef(false);
+   // Identificador da requisição de letras: respostas atrasadas de uma música
+   // anterior nunca substituem a letra da música atual.
+   const lyricsReqIdRef = useRef(0);
+@@ -309,7 +316,7 @@ export default function PlayerScreen({ route, navigation }) {
+       });
+     }
+ 
+-    const result = await fetchLyricsForTrack(track);
++    const result = await fetchLyricsForTrack(track, { force: options.force === true });
+     // Resposta de uma requisição antiga/troca de música: nunca aplicar.
+     if (lyricsReqIdRef.current !== requestId || !displayed) return;
+     if (result.ok) setLyrics({ status: 'ready', key, data: result.data });
+@@ -335,6 +342,7 @@ export default function PlayerScreen({ route, navigation }) {
+     // Os controles voltam com o foco restaurado (play/pause).
+     showControls();
+   }, [showControls]);
++  const closeLyricsPicker = useCallback(() => { lyricsPickerVisibleRef.current = false; setLyricsPickerVisible(false); }, []);
+ 
+   // Ao trocar de música — ou quando a identificação (MusicBrainz/parse)
+   // atualiza o artista/título — (re)busca a letra em segundo plano. Nunca
+@@ -347,6 +355,7 @@ export default function PlayerScreen({ route, navigation }) {
+   // Consumido pelo RemoteControlProvider no BACK: fecha apenas a janela/modo
+   // interno do Player (playlist → letras) sem sair da tela.
+   const requestBack = useCallback(() => {
++    if (lyricsPickerVisibleRef.current) { closeLyricsPicker(); return true; }
+     if (showMusicPreferencesRef.current) { closeMusicPreferences(); return true; }
+     if (showAddToPlaylistRef.current) {
+       closeAddToPlaylist();
+@@ -357,7 +366,7 @@ export default function PlayerScreen({ route, navigation }) {
+       return true;
+     }
+     return false;
+-  }, [closeAddToPlaylist, closeLyrics, closeMusicPreferences]);
++  }, [closeAddToPlaylist, closeLyrics, closeMusicPreferences, closeLyricsPicker]);
+ 
+   // ---------------------------------------------------------------------------
+   // Identificação automática do artista (sem bloquear a reprodução)
+@@ -591,12 +600,14 @@ export default function PlayerScreen({ route, navigation }) {
+   }, [isLoading, queue.length, queueIndex, maybeExtendQueue]);
+ 
+   useEffect(() => onMusicPreferencesChange(event => {
++    if (event.displayChanged) getPlayerPreferences({ cloud: false }).then(settings => setLyricsDisplay(settings.lyricsDisplay)).catch(error => logEvent('LYRICS', 'Aparência indisponível', { level: 'warn', detail: { error: error.message } }));
++    if (event.lyricsChanged && currentTrackRef.current) requestLyrics(currentTrackRef.current, { force: true });
+     if (event.settingsChanged) {
+       getPlayerPreferences({ cloud: false }).then(settings => {
+         setDataSaver(settings.dataSaver); setPrefetchDataSaver(settings.dataSaver); scheduleQueuePrefetch();
+       }).catch(error => logEvent('UI', 'Preferência de dados indisponível', { level: 'warn', detail: { error: error.message } }));
+     }
+-  }), [scheduleQueuePrefetch]);
++  }), [scheduleQueuePrefetch, requestLyrics]);
+ 
+   // O limite acompanha o espaço disponível em portrait, landscape e TV. O
+   // diagnóstico continua completo; somente sua viewport fica limitada.
+@@ -642,6 +653,7 @@ export default function PlayerScreen({ route, navigation }) {
+     const preferences = await getPlayerPreferences();
+     setDataSaver(preferences.dataSaver);
+     setPrefetchDataSaver(preferences.dataSaver);
++    setLyricsDisplay(preferences.lyricsDisplay || { fontScale: 1, contrast: 'normal' });
+   };
+ 
+   const showPlaybackDiagnostic = useCallback((diagnostic) => {
+@@ -683,6 +695,8 @@ export default function PlayerScreen({ route, navigation }) {
+       isLoadingRef.current = false;
+     }
+     const generation = ++loadGenerationRef.current;
++    pendingVideoLoadRef.current?.reject(Object.assign(new Error('Carregamento substituído por outra faixa.'), { code: 'SUPERSEDED' }));
++    pendingVideoLoadRef.current = null;
+     isLoadingRef.current = true;
+ 
+     try {
+@@ -709,26 +723,31 @@ export default function PlayerScreen({ route, navigation }) {
+       }
+ 
+       if (requestedMediaType === 'video') {
+-        // Vídeo requer a tela; encerra o áudio global antes. O yt-dlp local
++        // Vídeo requer a tela; mantém o áudio até confirmar o carregamento. O yt-dlp local
+         // extrai apenas a URL direta do MP4 progressivo (720p–2K) e o
+         // ExoPlayer reproduz por STREAMING — sem baixar/mergear arquivo.
+         console.log(`[MODE SWITCH] Preparing video...`);
+         console.log(`[MODE SWITCH] URL: ${redactUrl(track.uri)}`);
+-        await stopAudio();
+-        console.log(`[MODE SWITCH] Audio stopped`);
+         const videoStartedMono = monotonicNowMs();
++        const previousAudioPosition = getCurrentTrack()?.uri === track?.uri ? getPlaybackStatus().position || 0 : null;
+ 
+         // VÍDEO: resolve o CLIPE OFICIAL no YouTube normal. Nunca reutiliza o
+         // resultado do YouTube Music (canal Topic = vídeo estático do áudio).
+         let videoResolution = null;
+         try {
+           videoResolution = await resolveVideoSource(track);
+-        } catch (_) {
+-          videoResolution = null;
++        } catch (error) {
++          logEvent('IDENTIFICATION', 'Resolução de clipe falhou', { level: 'warn', detail: { error: error.message } });
++          throw error;
++        }
++        if (!videoResolution?.uri || (videoResolution.fallback && (/topic/i.test(videoResolution.channel || track.channel || track.artist || '') || /official\s*audio|audio\s*oficial|lyrics?|letra|visualizer|art\s*track/i.test(track.title || '')))) {
++          const error = new Error('Nenhum videoclipe foi encontrado para esta música. O áudio pode continuar tocando.');
++          error.diagnostic = createStreamDiagnostic({ code: 'STREAM_VIDEO_NOT_FOUND', message: error.message }, { stage: 'IDENTIFICATION', source: 'SEARCH', mediaType: 'video' });
++          throw error;
+         }
+         const videoUri = videoResolution?.uri || track.uri;
+-        // Qualidade: mínimo 720p, teto ~2K (1440p) — o seletor do yt-dlp
+-        // garante o piso e nunca escolhe resolução maior que a pedida.
++        // Prefer HD up to 1440p. Muxed HLS or lower progressive resolution
++        // can keep the clip playable when an HD progressive file is absent.
+         const prefetchedVideo = opts.cacheInvalidated === true ? null : getPrefetchedStream(track, 'video');
+         let videoStream = prefetchedVideo?.url
+           ? {
+@@ -738,6 +757,9 @@ export default function PlayerScreen({ route, navigation }) {
+             fromCache: true,
+             prefetched: true,
+             ext: prefetchedVideo.ext,
++            protocol: prefetchedVideo.protocol,
++            playback_ext: prefetchedVideo.playback_ext,
++            mimeType: prefetchedVideo.mimeType,
+             obtainedAt: prefetchedVideo.obtainedAt,
+             format: { ext: prefetchedVideo.ext },
+           }
+@@ -756,8 +778,8 @@ export default function PlayerScreen({ route, navigation }) {
+           });
+         }
+         console.log(`[URL] type=video ms=${elapsedSince(videoStartedMono)} success=${videoStream?.success === true}`);
+-        logEvent('PLAYER', `Vídeo ${videoStream?.success ? 'pronto' : 'falhou'}`, {
+-          level: videoStream?.success ? 'success' : 'error',
++        logEvent('PLAYER', `URL de vídeo ${videoStream?.success ? 'recebida; aguardando player' : 'falhou'}`, {
++          level: videoStream?.success ? 'info' : 'error',
+           durationMs: elapsedSince(videoStartedMono),
+           detail: {
+             videoId: videoResolution?.videoId || null,
+@@ -776,13 +798,24 @@ export default function PlayerScreen({ route, navigation }) {
+         }
+         if (generation !== loadGenerationRef.current) return;
+         videoStreamMediaUrlRef.current = videoUri;
+-        const videoExt = videoStream.format?.ext || videoStream.ext || 'mp4';
+-        const videoPayload = { uri: videoStream.url };
+-        if (videoStream.headers) videoPayload.headers = videoStream.headers;
+-        if (videoExt) videoPayload.overrideFileExtensionAndroid = videoExt;
++        const videoPayload = createPlaybackSource(videoStream, 'video');
+         if (videoStream.refreshOperationId) videoPayload.refreshOperationId = videoStream.refreshOperationId;
+-        setVideoSource(videoPayload);
+-        console.log(`[MODE SWITCH] Video streaming source ready ext=${videoExt} fromCache=${videoStream.fromCache === true}`);
++        const gate = createVideoLoadGate();
++        gate.generation = generation;
++        pendingVideoLoadRef.current = gate;
++        setMediaType('video');
++        setVideoSource({ ...videoPayload, loadGeneration: generation });
++        try { await gate.promise; }
++        finally { if (pendingVideoLoadRef.current === gate) pendingVideoLoadRef.current = null; }
++        if (generation !== loadGenerationRef.current) return;
++        const pendingSeek = modeSwitchSeekRef.current;
++        modeSwitchSeekRef.current = null;
++        const advancedMs = pendingSeek?.shouldPlay && previousAudioPosition !== null ? Math.max(0, (getPlaybackStatus().position || 0) - previousAudioPosition) : 0;
++        // Preserve the old audio until the native video player is loaded.
++        await stopAudio();
++        mediaTypeRef.current = 'video';
++        await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: (pendingSeek?.positionMs || 0) + advancedMs });
++        logEvent('PLAYER', videoResolution.fallback ? 'Vídeo original carregado; clipe oficial não confirmado' : 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', sourceType: videoPayload.overrideFileExtensionAndroid } });
+       } else {
+         // Áudio usa a instância global e continua ao sair do Player.
+         console.log(`[MODE SWITCH] Preparing audio...`);
+@@ -892,7 +925,13 @@ export default function PlayerScreen({ route, navigation }) {
+ 
+       // FALLBACK: Se a troca para VÍDEO falhou, tentar voltar para ÁUDIO.
+       // Isso evita deixar o Player sem mídia quando o vídeo não é encontrado.
+-      if (requestedMediaType === 'video' && !isRetry) {
++      if (requestedMediaType === 'video' && getCurrentTrack()?.uri === track?.uri && getPlaybackStatus().isLoaded) {
++        modeSwitchSeekRef.current = null;
++        setVideoSource(null); setMediaType('audio'); mediaTypeRef.current = 'audio';
++        showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
++        return { success: false, diagnostic, preservedAudio: true };
++      }
++      if (requestedMediaType === 'video') {
+         console.log(`[MODE SWITCH] Video failed — attempting audio fallback`);
+         console.log(`[MODE SWITCH] Step: ${diagnostic?.code || 'UNKNOWN'}`);
+         console.log(`[MODE SWITCH] Error: ${diagnostic?.message || err?.message}`);
+@@ -1177,6 +1216,7 @@ export default function PlayerScreen({ route, navigation }) {
+     // O áudio global usa { position, duration, error }; o handler espera o
+     // formato do expo-av. Normalizar aqui.
+     const unsubscribe = onPlaybackStatusChange((status) => {
++      if (pendingVideoLoadRef.current) return;
+       statusHandlerRef.current({
+         isLoaded: status.isLoaded,
+         isPlaying: status.isPlaying,
+@@ -1233,6 +1273,8 @@ export default function PlayerScreen({ route, navigation }) {
+       unsubscribe();
+       clearControlsTimer();
+       loadGenerationRef.current += 1;
++      pendingVideoLoadRef.current?.reject(Object.assign(new Error('Tela fechada.'), { code: 'SUPERSEDED' }));
++      pendingVideoLoadRef.current = null;
+       // Interrompe prefetch/identificação ainda em andamento ao sair do Player.
+       cancelPrefetch();
+       queueMetaRef.current.generation += 1;
+@@ -1558,8 +1600,12 @@ export default function PlayerScreen({ route, navigation }) {
+     }
+     scheduleQueuePrefetch();
+   };
+-  const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} dataSaver={dataSaver} />;
++  const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} dataSaver={dataSaver} audioSource={getActiveAudioSource(currentTrack)} />;
+   const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
++  const lyricsPicker = <LyricsPickerModal visible={lyricsPickerVisible} track={currentTrack} currentLyrics={lyrics?.data} onClose={closeLyricsPicker} onChanged={async changedTrack => {
++    const settings = await getPlayerPreferences({ cloud: false }); setLyricsDisplay(settings.lyricsDisplay);
++    if (sameTrack(changedTrack, currentTrackRef.current)) await requestLyrics(currentTrackRef.current, { force: true });
++  }} />;
+ 
+   const lyricsControl = (
+     <Focusable
+@@ -1745,7 +1791,9 @@ export default function PlayerScreen({ route, navigation }) {
+           {currentTrack?.artist || ''}
+         </Text>
+       </View>
+-      <Text style={styles.lyricsHeaderBadge}>LETRAS</Text>
++      <Focusable id="player-lyrics-choose" group="player" order={1} onPress={() => { lyricsPickerVisibleRef.current = true; setLyricsPickerVisible(true); }}>
++        <TouchableOpacity focusable={false} style={styles.lyricsButton} onPress={() => { lyricsPickerVisibleRef.current = true; setLyricsPickerVisible(true); }}><Text style={styles.lyricsButtonText}>BUSCAR / ESCOLHER LETRA · A±</Text></TouchableOpacity>
++      </Focusable>
+     </View>
+   );
+ 
+@@ -1753,7 +1801,7 @@ export default function PlayerScreen({ route, navigation }) {
+     <Focusable
+       id="player-lyrics-scroll"
+       group="player"
+-      order={1}
++      order={3}
+       style={styles.lyricsScrollFocusable}
+       focusStyle={styles.lyricsScrollFocusStyle}
+       onDirection={(direction) => {
+@@ -1769,6 +1817,7 @@ export default function PlayerScreen({ route, navigation }) {
+         positionMs={position}
+         style={styles.lyricsViewFill}
+         onPressRetry={() => requestLyrics(currentTrack, { force: true })}
++        displayPreferences={lyricsDisplay}
+       />
+     </Focusable>
+   );
+@@ -1812,13 +1861,31 @@ export default function PlayerScreen({ route, navigation }) {
+     return (
+       <View style={styles.videoContainer}>
+         <Video
++          key={videoSource.loadGeneration}
+           ref={videoRef}
+           source={videoSource}
+           style={StyleSheet.absoluteFillObject}
+-          shouldPlay
++          shouldPlay={false}
+           useNativeControls={false}
+           resizeMode="contain"
+-          onPlaybackStatusUpdate={statusHandlerRef.current}
++          onLoad={status => {
++            const pending = pendingVideoLoadRef.current;
++            if (pending?.generation === videoSource.loadGeneration) pending.resolve(status);
++          }}
++          onError={message => {
++            const pending = pendingVideoLoadRef.current;
++            if (pending?.generation === videoSource.loadGeneration) pending.reject(Object.assign(new Error(String(message)), { code: 'PLAYER_LOAD_ERROR' }));
++            else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current({ isLoaded: false, error: String(message) });
++          }}
++          onPlaybackStatusUpdate={status => {
++            const pending = pendingVideoLoadRef.current;
++            if (pending?.generation === videoSource.loadGeneration) {
++              if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: 'PLAYER_LOAD_ERROR' }));
++              else if (status.isLoaded) pending.resolve(status);
++              return;
++            }
++            if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
++          }}
+         />
+         {lyricsVisible ? (
+           <View style={styles.lyricsVideoOverlay}>{videoLyricsPanel}</View>
+@@ -1876,6 +1943,7 @@ export default function PlayerScreen({ route, navigation }) {
+           )
+         )}
+         {preferencesModal}
++        {lyricsPicker}
+         <AddToPlaylistModal
+           visible={showAddToPlaylist}
+           track={currentTrack}
+@@ -1952,6 +2020,7 @@ export default function PlayerScreen({ route, navigation }) {
+       </ScrollView>
+       )}
+       {preferencesModal}
++      {lyricsPicker}
+       <AddToPlaylistModal
+         visible={showAddToPlaylist}
+         track={currentTrack}
+diff --git a/src/services/audioSourceService.js b/src/services/audioSourceService.js
+index 0a2e8d3..8eb0527 100644
+--- a/src/services/audioSourceService.js
++++ b/src/services/audioSourceService.js
+@@ -503,7 +503,7 @@ async function progressiveSearch(context) {
+   const searchStarted = monotonicNowMs();
+ 
+   for (const attempt of attempts) {
+-    const remainingMs = 18000 - elapsedSince(searchStarted);
++    const remainingMs = (purpose === 'audio' ? 8000 : 12000) - elapsedSince(searchStarted);
+     if (remainingMs < 1000) { logEvent('IDENTIFICATION', 'Orçamento de busca esgotado', { level: 'warn' }); break; }
+     const operation = startOperation(
+       'SEARCH',
+@@ -649,6 +649,7 @@ export async function resolveAudioSource(track, options = {}) {
+       sourceType: 'fallback',
+       fallback: true,
+       fallbackReason: 'missing-artist-title',
++      playableFallback: /^[A-Za-z0-9_-]{11}$/.test(getVideoId(track) || '') && !rejectedIds.has(getVideoId(track)),
+     };
+     writeCache(audioCache, cacheKey, fallback);
+     return { ...fallback, fromCache: false };
+@@ -724,11 +725,12 @@ export async function resolveAudioSource(track, options = {}) {
+         sourceType: 'fallback',
+         kind: 'fallback',
+         fallback: true,
++        playableFallback: fallbackValid && !(latest.rejectedAudioIds || []).includes(originalVideoId),
+         fallbackReason: 'no-topic-channel',
+         fallbackValid,
+       };
+       writeCache(audioCache, cacheKey, fallback);
+-      operation.warn('Nenhuma versão de estúdio confiável — áudio não autorizado');
++      operation.warn(fallback.playableFallback ? 'Estúdio não confirmado; áudio original disponível' : 'Nenhuma fonte de áudio permitida', { playableFallback: fallback.playableFallback });
+       return fallback;
+     } catch (error) {
+       operation.fail('Falha ao identificar versão de estúdio', { erro: error?.message || 'exceção' });
+@@ -743,6 +745,7 @@ export async function resolveAudioSource(track, options = {}) {
+         kind: 'fallback',
+         fallback: true,
+         fallbackReason: 'identification-error',
++        playableFallback: /^[A-Za-z0-9_-]{11}$/.test(originalVideoId || '') && !rejectedIds.has(originalVideoId),
+       };
+       writeCache(audioCache, cacheKey, fallback);
+       return fallback;
+diff --git a/src/services/diagnosticsService.js b/src/services/diagnosticsService.js
+index 12ac848..32236ac 100644
+--- a/src/services/diagnosticsService.js
++++ b/src/services/diagnosticsService.js
+@@ -27,6 +27,7 @@ export const DIAGNOSTIC_CATEGORIES = Object.freeze([
+   'PLAYER',
+   'PREFETCH',
+   'UI',
++  'LYRICS',
+ ]);
+ 
+ export const DIAGNOSTIC_LEVELS = Object.freeze(['info', 'success', 'warn', 'error']);
+diff --git a/src/services/lyricsService.js b/src/services/lyricsService.js
+index 3bd51e2..dee8101 100644
+--- a/src/services/lyricsService.js
++++ b/src/services/lyricsService.js
+@@ -31,6 +31,8 @@ import {
+   getChannelName,
+ } from './artistService';
+ import { getQueryData as getCentralQueryData } from './trackIdentificationService';
++import { getSongPreferences, getPreferenceScope } from './musicPreferencesService';
++import { startOperation } from './diagnosticsService';
+ 
+ const LRCLIB_BASE = 'https://lrclib.net';
+ const STORAGE_KEY = '@loma_lyrics_cache_v1';
+@@ -45,6 +47,7 @@ let memoryCache = null;
+ let loadPromise = null;
+ const inFlight = new Map();
+ const listeners = new Set();
++let retryAfterAt = 0;
+ 
+ // ---------------------------------------------------------------------------
+ // Cache (AsyncStorage)
+@@ -145,6 +148,7 @@ export function lyricsCacheKeyForTrack(track) {
+ // ---------------------------------------------------------------------------
+ 
+ async function fetchJson(path, params) {
++  if (Date.now() < retryAfterAt) return { httpError: 429 };
+   const query = Object.entries(params)
+     .filter(([, value]) => value !== undefined && value !== null && value !== '')
+     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+@@ -162,6 +166,13 @@ async function fetchJson(path, params) {
+     });
+     if (response.status === 404) return { notFound: true };
+     if (!response.ok) {
++      if (response.status === 429 || response.status === 503) {
++        const header = response.headers?.get?.('Retry-After');
++        const seconds = Number(header);
++        const wait = header && Number.isFinite(seconds) ? seconds * 1000 : Math.max(1000, Date.parse(header || '') - Date.now()) || 30000;
++        const delay = Math.max(1000, wait);
++        retryAfterAt = Date.now() + delay + Math.floor(Math.random() * delay * 0.15);
++      }
+       return { httpError: response.status };
+     }
+     const text = await response.text();
+@@ -222,16 +233,19 @@ function normalizeRecord(record) {
+   const instrumental = record?.instrumental === true;
+   const syncedRaw = String(record?.syncedLyrics || '').trim();
+   const plainRaw = String(record?.plainLyrics || '').trim();
+-  const synced = !!syncedRaw;
++  const parsed = parseLrc(syncedRaw);
++  const synced = parsed.length > 0;
+   return {
++    id: Number(record?.id) || null,
+     title: record?.trackName || record?.name || '',
+     artist: record?.artistName || '',
+     album: record?.albumName || null,
+     duration: Number(record?.duration) || 0,
+     instrumental,
+     synced,
+-    lines: synced ? parseLrc(syncedRaw) : [],
+-    plainText: synced ? null : (plainRaw || null),
++    lines: parsed,
++    plainText: plainRaw || null,
++    source: 'lrclib',
+   };
+ }
+ 
+@@ -510,6 +524,12 @@ async function queryLrclib({ artist, title, durationSeconds }) {
+ // 5. Adicionado `options = {}` para evitar o erro "!options.force" undefined
+ export async function fetchLyricsForTrack(track, options = {}) {
+   if (!track) return { ok: false, status: 'unavailable' };
++  const scope = getPreferenceScope();
++  const policy = await getSongPreferences(track);
++  if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
++  if (policy.approvedLyrics) return { ok: true, data: { ...policy.approvedLyrics, userApproved: true } };
++  await loadCache();
++  if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
+   const { artist, title, rawArtist, rawTitle } = resolveQuery(track);
+   const queryArtist = artist || rawArtist || '';
+   const queryTitle = title || rawTitle || '';
+@@ -517,6 +537,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
+   if (!queryTitle) return { ok: false, status: 'unavailable' };
+ 
+   const cacheKey = lyricsCacheKeyForTrack(track);
++  const flightKey = `${scope}:${cacheKey}`;
+   if (cacheKey && !options.force) {
+     await loadCache();
+     const cached = readCache(cacheKey);
+@@ -524,17 +545,21 @@ export async function fetchLyricsForTrack(track, options = {}) {
+       if (cached.found === false) return { ok: false, status: 'unavailable', fromCache: true };
+       return { ok: true, data: { ...cached.value, fromCache: true } };
+     }
+-    const active = inFlight.get(cacheKey);
++    const active = inFlight.get(flightKey);
+     if (active) return active;
+   }
+ 
+-  const durationSeconds = Number(track?.duration) > 0 ? Number(track.duration) : 0;
++  const durationParts = String(track?.duration || '').split(':').map(Number);
++  const durationSeconds = durationParts.every(Number.isFinite) ? durationParts.reduce((total, value) => total * 60 + value, 0) : 0;
+   const run = (async () => {
+     const result = await queryLrclib({
+       artist: queryArtist,
+       title: queryTitle,
+       durationSeconds,
+     });
++    const latest = await getSongPreferences(track, { cloud: false });
++    if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
++    if (latest.approvedLyrics) return { ok: true, data: { ...latest.approvedLyrics, userApproved: true } };
+ 
+     if (result.httpError) {
+       return { ok: false, status: 'error', code: String(result.httpError) };
+@@ -544,6 +569,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
+       return { ok: false, status: 'unavailable' };
+     }
+     const data = normalizeRecord(result.record);
++    if (!data.lines.length && !data.plainText) return { ok: false, status: 'unavailable' };
+     data.confidence = typeof result.confidence === 'number' ? result.confidence : 0;
+     data.durationMismatch = result.durationMismatch === true;
+     data.queriedArtist = queryArtist;
+@@ -553,14 +579,33 @@ export async function fetchLyricsForTrack(track, options = {}) {
+     return { ok: true, data: { ...data, source: 'lrclib' } };
+   })();
+ 
+-  if (cacheKey) inFlight.set(cacheKey, run);
++  if (cacheKey) inFlight.set(flightKey, run);
+   try {
+     return await run;
+   } finally {
+-    if (cacheKey) inFlight.delete(cacheKey);
++    if (cacheKey && inFlight.get(flightKey) === run) inFlight.delete(flightKey);
+   }
+ }
+ 
++/** Explicit selection may include matches below the automatic confidence threshold. */
++export async function searchLyricsVersions(track, options = {}) {
++  const query = resolveQuery(track);
++  const text = String(options.query ?? `${query.artist} ${query.title}`).trim();
++  if (!text) return { ok: false, records: [], error: 'Digite um título ou artista.' };
++  const operation = startOperation('LYRICS', 'Busca de versões de letra iniciada', { detail: { query: text, source: 'lrclib' } });
++  const response = await fetchJson('/api/search', { q: text });
++  if (!Array.isArray(response.data)) {
++    operation.fail('Busca de letras não retornou uma lista válida', { code: response.httpError || 'INVALID_RESPONSE' });
++    return { ok: false, records: [], error: `Não foi possível consultar as letras (${response.httpError || 'resposta inválida'}).` };
++  }
++  const seen = new Set();
++  const records = response.data.filter(isUsableRecord).map(record => ({ ...normalizeRecord(record), confidence: recordConfidence(record, query) }))
++    .filter(record => record.id && (record.lines.length || record.plainText) && !seen.has(record.id) && seen.add(record.id))
++    .sort((a, b) => b.confidence - a.confidence || Number(b.synced) - Number(a.synced));
++  operation.success('Versões de letra recebidas e normalizadas', { count: records.length });
++  return { ok: true, records };
++}
++
+ export async function prefetchLyricsForTrack(track) {
+   try {
+     return await fetchLyricsForTrack(track);
+@@ -598,6 +643,7 @@ export function invalidateLyricsCache(track) {
+ 
+ export default {
+   fetchLyricsForTrack,
++  searchLyricsVersions,
+   prefetchLyricsForTrack,
+   lyricsCacheKeyForTrack,
+   parseLrc,
+diff --git a/src/services/mediaService.js b/src/services/mediaService.js
+index 2523ce5..9b3f554 100644
+--- a/src/services/mediaService.js
++++ b/src/services/mediaService.js
+@@ -1,6 +1,6 @@
+ import { getSongPreferences } from './musicPreferencesService';
+ import { getVideoId } from './artistService';
+-import { getUrlExpiryMs, normalizePlayerHeaders } from '../utils/streamMetadata';
++import { getUrlExpiryMs, normalizePlayerHeaders, createPlaybackSource } from '../utils/streamMetadata';
+ /**
+  * MediaService - LomaTunes Mobile  
+  * 
+@@ -262,6 +262,10 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
+       refreshOperationId: refreshOp?.id,
+       urls: data.urls || [streamUrl],
+       headers: normalizePlayerHeaders(data.headers || data.http_headers),
++      ext: data.ext || data.format?.ext,
++      protocol: data.protocol || data.format?.protocol,
++      playback_ext: data.playback_ext || data.format?.playback_ext,
++      mimeType: data.mime_type || data.mimeType || data.format?.mime_type,
+       source: 'remote-server',
+       fallbackFrom: localFailure?.code || null,
+       fromCache: false,
+@@ -371,14 +375,14 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
+       const { getPrefetchedStream } = await import('./prefetchService');
+ 
+       const prefetched = diagnosticOptions.cacheInvalidated === true ? null : getPrefetchedStream(track, 'audio');
+-      if (prefetched?.fallback === true) throw Object.assign(new Error('Versão de estúdio indisponível.'), { code: 'STUDIO_NOT_FOUND' });
++      if (prefetched?.fallback === true && prefetched.resolvedSource?.playableFallback !== true) throw Object.assign(new Error('Fonte de áudio rejeitada ou indisponível.'), { code: 'STUDIO_REJECTED' });
+       if (prefetched?.mediaUrl) {
+         effectiveUri = prefetched.mediaUrl;
+         resolvedAudio = prefetched.resolvedSource || getCachedAudioSource(track);
+         console.log(`[PLAYER] Reaproveitando URL de mídia do prefetch: ${redactUrl(effectiveUri)}`);
+       } else {
+         resolvedAudio = await resolveAudioSource(track);
+-        if (resolvedAudio?.fallback || !resolvedAudio?.uri) return { success: false, code: 'STUDIO_NOT_FOUND', error: 'Não foi encontrada uma versão de estúdio confiável. Tente novamente.' };
++        if (!resolvedAudio?.uri || (resolvedAudio.fallback && !resolvedAudio.playableFallback)) return { success: false, code: 'STUDIO_REJECTED', error: 'Não há uma fonte de áudio permitida para esta faixa. Escolha outra versão.' };
+         if (resolvedAudio?.uri) {
+           effectiveUri = resolvedAudio.uri;
+         }
+@@ -386,6 +390,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
+       // URL já extraída e ainda válida: entrega direto ao player, sem uma
+       // nova requisição yt-dlp (o prefetch pode ter sido interrompido no fim).
+       if (prefetched?.url) prefetchedStream = prefetched;
++      if (resolvedAudio?.playableFallback) logEvent('PLAYER', 'Usando áudio original; estúdio não confirmado', { level: 'warn', detail: { videoId: resolvedAudio.videoId } });
+     } catch (error) {
+       logEvent('IDENTIFICATION', 'Resolução de estúdio falhou', { level: 'error', detail: { error: error?.message } });
+       return { success: false, code: error.code || 'STUDIO_NOT_FOUND', error: error.message };
+@@ -405,6 +410,9 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
+         obtainedAt: prefetchedStream.obtainedAt,
+         expiresAt: prefetchedStream.expiresAt,
+         ext: prefetchedStream.ext,
++        protocol: prefetchedStream.protocol,
++        playback_ext: prefetchedStream.playback_ext,
++        mimeType: prefetchedStream.mimeType,
+         format: { ext: prefetchedStream.ext },
+       }
+       : await getStreamUrl(effectiveUri, 'audio', {
+@@ -458,9 +466,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
+     logStreamDiagnostics('STREAM_PLAYER_REQUEST', { ...currentStreamDiagnostics, method: 'GET', requestType, hasRange: null, rangeLength: null, playerHeaderNames: getHeaderNames(streamResult.headers) });
+     console.log(`[PLAYER] recebeu URL de streaming em ${elapsedSince(totalStartMono)}ms (fromCache=${streamResult.fromCache === true})`);
+ 
+-    const source = { uri: streamResult.url };
+-    if (streamResult.headers) source.headers = streamResult.headers;
+-    if (streamExt) source.overrideFileExtensionAndroid = streamExt;
++    const source = createPlaybackSource(streamResult, 'audio');
+ 
+     let bufferLogged = false;
+     const bufferingStart = monotonicNowMs();
+diff --git a/src/services/musicPreferencesService.js b/src/services/musicPreferencesService.js
+index 6cd5878..010dae7 100644
+--- a/src/services/musicPreferencesService.js
++++ b/src/services/musicPreferencesService.js
+@@ -5,6 +5,7 @@ import { getDb, getFirebaseAuth } from '../config/firebase';
+ import { getQueryData } from './trackIdentificationService';
+ import { normalizeName, getVideoId } from './artistService';
+ import { logEvent, startOperation } from './diagnosticsService';
++import { normalizeLyricsChoice, normalizeLyricsDisplay } from '../utils/lyricsPreferences';
+ 
+ const PREFIX = '@loma/music-preferences/v1/';
+ const entries = new Map();
+@@ -13,7 +14,7 @@ const locks = new Map();
+ const syncing = new Map();
+ const libraries = new Map();
+ const listeners = new Set();
+-const blank = () => ({ approved: null, rejectedAudioIds: [], feedback: 'neutral', offsets: {}, dataSaver: false });
++const blank = () => ({ approved: null, rejectedAudioIds: [], feedback: 'neutral', offsets: {}, dataSaver: false, approvedLyrics: null, lyricsDisplay: normalizeLyricsDisplay() });
+ let sequence = 0;
+ 
+ function normalizePreferences(data = {}) {
+@@ -30,6 +31,8 @@ function normalizePreferences(data = {}) {
+     if (/^[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{11}$/.test(key) && Number.isFinite(value)) result.offsets[key] = Math.max(-120000, Math.min(120000, value));
+   }
+   result.dataSaver = data.dataSaver === true;
++  result.approvedLyrics = normalizeLyricsChoice(data.approvedLyrics);
++  result.lyricsDisplay = normalizeLyricsDisplay(data.lyricsDisplay);
+   return result;
+ }
+ 
+@@ -45,7 +48,7 @@ export function recordingPreferenceId(track) {
+ function entryKey(scope, id) { return `${PREFIX}${scope}/${id}`; }
+ function notify(entry, previous = entry.data) {
+   for (const listener of listeners) {
+-    try { listener({ scope: entry.scope, id: entry.id, sourceChanged: JSON.stringify([previous.approved, previous.rejectedAudioIds]) !== JSON.stringify([entry.data.approved, entry.data.rejectedAudioIds]), settingsChanged: previous.dataSaver !== entry.data.dataSaver, feedbackChanged: previous.feedback !== entry.data.feedback }); } catch (error) { console.warn('[MusicPreferences] Listener:', error?.name); }
++    try { listener({ scope: entry.scope, id: entry.id, sourceChanged: JSON.stringify([previous.approved, previous.rejectedAudioIds]) !== JSON.stringify([entry.data.approved, entry.data.rejectedAudioIds]), settingsChanged: previous.dataSaver !== entry.data.dataSaver, feedbackChanged: previous.feedback !== entry.data.feedback, lyricsChanged: JSON.stringify(previous.approvedLyrics) !== JSON.stringify(entry.data.approvedLyrics), displayChanged: JSON.stringify(previous.lyricsDisplay) !== JSON.stringify(entry.data.lyricsDisplay) }); } catch (error) { console.warn('[MusicPreferences] Listener:', error?.name); }
+   }
+ }
+ export function onMusicPreferencesChange(listener) { listeners.add(listener); return () => listeners.delete(listener); }
+@@ -87,6 +90,8 @@ export function applyMusicPreference(data, action) {
+   else if (action.type === 'feedback') next.feedback = action.value;
+   else if (action.type === 'offset') next.offsets[action.pair] = Math.max(-120000, Math.min(120000, Math.round(Number(action.value) || 0)));
+   else if (action.type === 'dataSaver') next.dataSaver = action.value === true;
++  else if (action.type === 'lyrics') next.approvedLyrics = normalizeLyricsChoice(action.value);
++  else if (action.type === 'lyricsDisplay') next.lyricsDisplay = normalizeLyricsDisplay({ ...next.lyricsDisplay, ...action.value });
+   return next;
+ }
+ async function sync(entry) {
+@@ -202,6 +207,13 @@ export function setPairOffset(track, audio, video, offsetMs) {
+   return mutate(recordingPreferenceId(track), { type: 'offset', pair, value: offsetMs });
+ }
+ export function setDataSaver(value) { return mutate('player_settings', { type: 'dataSaver', value }); }
++export function approveLyricsVersion(track, value) {
++  const lyrics = normalizeLyricsChoice(value);
++  if (!lyrics) return Promise.reject(new Error('A letra está vazia, inválida ou excede o limite de tamanho.'));
++  return mutate(recordingPreferenceId(track), { type: 'lyrics', value: lyrics });
++}
++export function clearApprovedLyrics(track) { return mutate(recordingPreferenceId(track), { type: 'lyrics', value: null }); }
++export function setLyricsDisplay(value) { return mutate('player_settings', { type: 'lyricsDisplay', value }); }
+ export async function retryMusicPreferenceSync(track) {
+   const entry = await load(recordingPreferenceId(track));
+   await bounded(sync(entry), 1500);
+diff --git a/src/services/prefetchService.js b/src/services/prefetchService.js
+index 1de5c29..54d1d79 100644
+--- a/src/services/prefetchService.js
++++ b/src/services/prefetchService.js
+@@ -158,6 +158,9 @@ export function getPrefetchedStream(track, mediaType = 'audio') {
+     mediaUrl: state.uri || null,
+     mediaType: state.type || mediaType,
+     ext: state.ext || '',
++    protocol: state.protocol || '',
++    playback_ext: state.playback_ext || '',
++    mimeType: state.mimeType || '',
+     resolvedKind: state.resolvedSource?.kind || null,
+     resolvedSource: state.resolvedSource || null,
+     fallback: state.resolvedSource?.fallback === true,
+@@ -256,7 +259,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
+   // A busca remota pode ter terminado depois que o usuário trocou de faixa.
+   // Nunca iniciar extração nativa de uma janela já cancelada.
+   if (session !== activeSession || !enabled) return 'cancelled';
+-  if (resolvedSource?.fallback || !resolvedSource?.uri) {
++  if (!resolvedSource?.uri || (resolvedSource.fallback && !(mediaType === 'audio' && resolvedSource.playableFallback))) {
+     setState(originalKey, { key: originalKey, type: mediaType, status: 'error', title: track?.title || '', error: 'Fonte oficial não confirmada' });
+     logEvent('PREFETCH', `${mediaType} ignorado: fonte oficial não confirmada`, { level: 'warn' });
+     return 'error';
+@@ -331,6 +334,8 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
+       obtainedAt: result.obtainedAt || Date.now(),
+       expiresAt: result.expiresAt || getUrlExpiryMs(result.url),
+       ext: format.ext || result.ext || '',
++      protocol: format.protocol || result.protocol || '',
++      playback_ext: format.playback_ext || result.playback_ext || '',
+       mimeType: format.mime_type || result.mimeType || '',
+       fromCache: result.fromCache === true,
+       latencyMs,
+diff --git a/src/services/streamService.js b/src/services/streamService.js
+index bbc9f15..5c390bf 100644
+--- a/src/services/streamService.js
++++ b/src/services/streamService.js
+@@ -43,6 +43,8 @@ async function remoteStream(url, type, quality) {
+     
+     return {
+       success: true, url: streamUrl, title: data.title || '', headers: normalizePlayerHeaders(data.headers || data.http_headers), source: 'remote-server',
++      ext: data.ext || data.format?.ext, protocol: data.protocol || data.format?.protocol,
++      playback_ext: data.playback_ext || data.format?.playback_ext, mimeType: data.mime_type || data.mimeType || data.format?.mime_type,
+     };
+   } catch (error) {
+     if (error?.name === 'AbortError') {
+@@ -137,7 +139,7 @@ export async function getAudioStream(input, options = {}) {
+   const operation = startOperation('STREAMING', 'Extraindo stream de áudio');
+   const track = toTrack(input, trackMeta);
+   const resolved = await resolveAudioSource(track);
+-  if (resolved?.fallback || !resolved?.uri) {
++  if (!resolved?.uri || (resolved.fallback && !resolved.playableFallback)) {
+     operation.fail('Estúdio não confirmado');
+     return { success: false, code: 'STUDIO_NOT_FOUND', error: 'Versão de estúdio confiável não encontrada.' };
+   }
+diff --git a/src/utils/errors.js b/src/utils/errors.js
+index 39560ee..5da46c2 100644
+--- a/src/utils/errors.js
++++ b/src/utils/errors.js
+@@ -148,7 +148,7 @@ function inferCode(input, context, stage, source, httpStatus) {
+     if (source === 'BACKEND') return `BACKEND_HTTP_${httpStatus}`;
+     return HTTP_CODE_BY_STATUS[httpStatus] || `STREAM_HTTP_${httpStatus}`;
+   }
+-  if (supplied && (YTDLP_CODES.has(supplied) || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied === 'NATIVE_MODULE_ERROR')) {
++  if (supplied && (YTDLP_CODES.has(supplied) || supplied.startsWith('STUDIO_') || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied === 'NATIVE_MODULE_ERROR')) {
+     return supplied;
+   }
+   if (text.includes('timeout') || text.includes('timed out') || text.includes('abort')) return 'STREAM_TIMEOUT';
+diff --git a/src/utils/lyricsPreferences.js b/src/utils/lyricsPreferences.js
+new file mode 100644
+index 0000000..f838eaa
+--- /dev/null
++++ b/src/utils/lyricsPreferences.js
+@@ -0,0 +1,12 @@
++export function normalizeLyricsDisplay(value = {}) {
++  return { fontScale: Math.max(0.75, Math.min(1.8, Number(value?.fontScale) || 1)), contrast: ['normal', 'high'].includes(value?.contrast) ? value.contrast : 'normal' };
++}
++
++export function normalizeLyricsChoice(value) {
++  if (!value || !Number.isSafeInteger(Number(value.id)) || Number(value.id) <= 0) return null;
++  const lines = Array.isArray(value.lines) ? value.lines.filter(line => line && Number.isFinite(line.time) && line.time >= 0 && typeof line.text === 'string').map(line => ({ time: line.time, text: line.text.slice(0, 1000) })).slice(0, 2000).sort((a, b) => a.time - b.time) : [];
++  const plainText = typeof value.plainText === 'string' ? value.plainText.trim() : '';
++  if (!lines.length && !plainText) return null;
++  const result = { id: Number(value.id), source: 'lrclib', title: String(value.title || '').slice(0, 300), artist: String(value.artist || '').slice(0, 300), album: String(value.album || '').slice(0, 300), duration: Number(value.duration) || 0, synced: lines.length > 0, lines, plainText: plainText || null, userApproved: true };
++  return JSON.stringify(result).length <= 80000 ? result : null;
++}
+diff --git a/src/utils/streamMetadata.js b/src/utils/streamMetadata.js
+index 265ca78..0a0c8ac 100644
+--- a/src/utils/streamMetadata.js
++++ b/src/utils/streamMetadata.js
+@@ -15,3 +15,22 @@ export function getUrlExpiryMs(url) {
+   const value = Number(match[1]);
+   return Number.isFinite(value) && value > 0 ? (value < 1e12 ? value * 1000 : value) : null;
+ }
++
++/** Container extension is not the source type: HLS can carry MP4/AAC. */
++export function createPlaybackSource(stream, mediaType = 'audio') {
++  const uri = stream?.url || '';
++  if (!/^https?:\/\//i.test(uri) || /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(uri)) {
++    throw Object.assign(new Error('A extração não retornou uma URL de mídia reproduzível.'), { code: 'STREAM_INVALID_MEDIA_URL' });
++  }
++  const format = typeof stream.format === 'object' ? stream.format || {} : {};
++  const protocol = stream.protocol || format.protocol || '';
++  const mime = stream.mimeType || stream.mime_type || format.mime_type || '';
++  const path = uri.split(/[?#]/)[0];
++  const extension = /m3u8|mpegurl|\/manifest\/hls/i.test(`${protocol} ${mime} ${path}`)
++    ? 'm3u8' : /dash\+xml|\.mpd$/i.test(`${mime} ${path}`) ? 'mpd'
++      : stream.playback_ext || format.playback_ext || stream.ext || format.ext || (mediaType === 'video' ? 'mp4' : 'm4a');
++  const source = { uri, overrideFileExtensionAndroid: extension };
++  const headers = normalizePlayerHeaders(stream.headers || stream.http_headers);
++  if (headers) source.headers = headers;
++  return source;
++}
+diff --git a/src/utils/videoLoadGate.js b/src/utils/videoLoadGate.js
+new file mode 100644
+index 0000000..c5ad45f
+--- /dev/null
++++ b/src/utils/videoLoadGate.js
+@@ -0,0 +1,9 @@
++/** A resolved URL is not a loaded player; settle only from native callbacks. */
++export function createVideoLoadGate(timeoutMs = 20000) {
++  let settle, fail, finished = false;
++  const promise = new Promise((resolve, reject) => { settle = resolve; fail = reject; });
++  const timer = setTimeout(() => reject(Object.assign(new Error('O player não confirmou o carregamento do vídeo no tempo limite.'), { code: 'PLAYER_LOAD_TIMEOUT' })), timeoutMs);
++  function resolve(status) { if (!finished) { finished = true; clearTimeout(timer); settle(status); } }
++  function reject(error) { if (!finished) { finished = true; clearTimeout(timer); fail(error); } }
++  return { promise, resolve, reject };
++}
+diff --git a/tests/focus.test.cjs b/tests/focus.test.cjs
+index 3b23ddc..6edc99d 100644
+--- a/tests/focus.test.cjs
++++ b/tests/focus.test.cjs
+@@ -136,7 +136,7 @@ test('disabled controls keep layout but never register or paint a focus indicato
+ });
+ 
+ test('all focus surfaces and clickable elements in every screen/component are covered',()=>{
+-  const supported=new Set(['View','Text','TextInput','TouchableOpacity','MusicCard','PlaylistItem','LyricsView']);
++  const supported=new Set(['View','Text','TextInput','TouchableOpacity','ScrollView','MusicCard','PlaylistItem','LyricsView']);
+   let surfaces=0,clicks=0;
+   function walk(dir){for(const file of fs.readdirSync(dir)){const name=path.join(dir,file);if(fs.statSync(name).isDirectory()){walk(name);continue;}if(!file.endsWith('.js'))continue;
+     const ast=babel.parseSync(fs.readFileSync(name,'utf8'),{configFile:false,babelrc:false,parserOpts:{plugins:['jsx']}});
+diff --git a/tests/music-queue.test.cjs b/tests/music-queue.test.cjs
+index 0cf0d69..4512023 100644
+--- a/tests/music-queue.test.cjs
++++ b/tests/music-queue.test.cjs
+@@ -24,11 +24,11 @@ await test('official music video cannot replace studio audio; Topic is selected
+  const r=await h.load('src/services/audioSourceService.js').resolveAudioSource({...song('original123'),channel:'BTS Official'});
+  assert.equal(r.kind,'topic');assert.equal(r.videoId,'abcdefghijk');assert.equal(calls,2);
+ });
+-await test('unconfirmed studio source fails explicitly before audio extraction',async()=>{
++await test('an audio fallback without playback permission fails before extraction',async()=>{
+  const h=harness({'./audioSourceService':{resolveAudioSource:async()=>({fallback:true,uri:'https://youtube.com/watch?v=original123'})},'./prefetchService':{getPrefetchedStream:()=>null}});
+  let calls=0;h.bridge.getAudioStream=async()=>{calls++;throw Error('must not extract original');};
+  const r=await h.load('src/services/mediaService.js').playAudio(song('original123'));
+- assert.equal(r.code,'STUDIO_NOT_FOUND');assert.equal(calls,0);
++ assert.equal(r.code,'STUDIO_REJECTED');assert.equal(calls,0);
+ });
+ await test('verified official audio reuses the original without another search',async()=>{
+  const h=harness();h.remote(async()=>{throw Error('unnecessary search');});
+diff --git a/tests/package.json b/tests/package.json
+index 1b335fc..db234f9 100644
+--- a/tests/package.json
++++ b/tests/package.json
+@@ -10,7 +10,7 @@
+   },
+   "private": true,
+   "scripts": {
+-    "test": "node audit.cjs && node regression.cjs && node focus.test.cjs && node music-queue.test.cjs && node preferences.test.cjs",
++    "test": "node audit.cjs && node regression.cjs && node focus.test.cjs && node music-queue.test.cjs && node preferences.test.cjs && node playback-lyrics.test.cjs",
+     "test:python": "python3 -m unittest discover -s . -p 'test_python_*.py' -v",
+     "audit": "node audit.cjs"
+   }
+diff --git a/tests/playback-lyrics.test.cjs b/tests/playback-lyrics.test.cjs
+new file mode 100644
+index 0000000..87c3fa8
+--- /dev/null
++++ b/tests/playback-lyrics.test.cjs
+@@ -0,0 +1,161 @@
++const assert=require('node:assert/strict');
++const {harness}=require('./regression.cjs');
++const {environment,song,studio}=require('./preferences.test.cjs');
++const deps=process.env.LOMA_TEST_DEPS||require('node:path').join(__dirname,'node_modules');
++const React=require(deps+'/react'),renderer=require(deps+'/react-test-renderer');
++const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
++let count=0;
++async function test(name,run){await run();count++;console.log('PASS '+name);}
++const record=(id=1,name='Dynamite')=>({id,trackName:name,artistName:'BTS',albumName:'Album',duration:199,plainLyrics:'Test line one\nTest line two',syncedLyrics:'[00:00.00] Test line one\n[00:02.00] Test line two'});
++(async()=>{
++await test('no Studio match plays original audio without claiming confirmation',async()=>{
++ const e=environment();e.h.remote(async()=>({tracks:[]}));
++ const media=e.h.load('src/services/mediaService.js');const result=await media.playAudio({...song(),channel:'Unknown'});
++ assert.equal(result.success,true,JSON.stringify(result));assert.equal(media.getActiveAudioSource(song()).playableFallback,true);
++ assert.equal(media.getActiveAudioSource(song()).fallback,true);
++});
++await test('a user-rejected original is never used as fallback audio',async()=>{
++ const e=environment();await e.prefs.rejectStudioVersion(song(),song());e.h.remote(async()=>({tracks:[]}));
++ let native=0;e.h.bridge.getAudioStream=async()=>{native++;throw Error('rejected');};
++ const result=await e.h.load('src/services/mediaService.js').playAudio({...song(),channel:'Unknown'});
++ assert.equal(result.success,false);assert.equal(native,0);
++});
++await test('HLS container metadata survives extraction and the audio player receives m3u8',async()=>{
++ const e=environment();e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,getCachedAudioSource:()=>studio};e.h.mocks['./prefetchService']={getPrefetchedStream:()=>null};
++ e.h.bridge.getAudioStream=async()=>({success:true,url:'https://media.test/manifest?secret=hidden',ext:'mp4',protocol:'m3u8_native'});
++ const result=await e.h.load('src/services/mediaService.js').playAudio(song());assert.equal(result.success,true);assert.equal(result.sound.source.overrideFileExtensionAndroid,'m3u8');
++ const make=e.h.load('src/utils/streamMetadata.js').createPlaybackSource;
++ assert.equal(make({url:'https://media.test/a',ext:'mp4',playback_ext:'m3u8'},'video').overrideFileExtensionAndroid,'m3u8');
++ assert.equal(make({url:'https://media.test/a',format:{ext:'m4a'}}).overrideFileExtensionAndroid,'m4a');
++ assert.throws(()=>make({url:song().uri}),/URL de mídia/);
++});
++await test('remote and prefetched HLS keep their manifest type without relying on the URL extension',async()=>{
++ const e=environment();e.h.bridge.isAvailable=()=>false;
++ e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,resolveVideoSource:async()=>studio,getCachedAudioSource:()=>studio};
++ e.h.remote(async()=>({url:'https://media.test/manifest',ext:'mp4',playback_ext:'m3u8',mime_type:'application/vnd.apple.mpegurl'}));
++ const media=e.h.load('src/services/mediaService.js'),stream=e.h.load('src/services/streamService.js'),make=e.h.load('src/utils/streamMetadata.js').createPlaybackSource;
++ assert.equal(make(await media.getStreamUrl(song().uri,'video'),'video').overrideFileExtensionAndroid,'m3u8');
++ assert.equal(make(await stream.getVideoStream(song()),'video').overrideFileExtensionAndroid,'m3u8');
++ e.h.mocks['./prefetchService']={getPrefetchedStream:()=>({url:'https://media.test/cached',mediaUrl:studio.uri,ext:'mp4',mimeType:'application/vnd.apple.mpegurl',resolvedSource:studio})};
++ const played=await media.playAudio(song());assert.equal(played.success,true);assert.equal(played.sound.source.overrideFileExtensionAndroid,'m3u8');
++});
++await test('video load gate requires native load, rejects errors/timeouts and settles only once',async()=>{
++ const create=harness().load('src/utils/videoLoadGate.js').createVideoLoadGate;
++ const gate=create(200);let loaded=false;gate.promise.then(()=>loaded=true);await tick();assert.equal(loaded,false);
++ gate.resolve({isLoaded:true});gate.reject(Error('late'));assert.equal((await gate.promise).isLoaded,true);
++ const failure=create();const checked=assert.rejects(failure.promise,/decoder/);failure.reject(Error('decoder'));await checked;
++ const timeout=create(10);const checkTimeout=assert.rejects(timeout.promise,/tempo limite/);await new Promise(resolve=>setTimeout(resolve,20));await checkTimeout;
++});
++await test('lyrics search offers multiple versions, IDs and explicit queries without auto-approving them',async()=>{
++ const e=environment(),urls=[];e.h.remote(async url=>{urls.push(url);return [record(1),record(2,'Other version'),{...record(3),instrumental:true},record(1)];});
++ const result=await e.h.load('src/services/lyricsService.js').searchLyricsVersions(song(),{query:'BTS album & title'});
++ assert.equal(result.ok,true);assert.equal(result.records.length,2);assert.equal(result.records[0].id,1);assert.equal(result.records[0].synced,true);assert.ok(urls[0].includes('q=BTS%20album%20%26%20title'));
++ assert.equal((await e.prefs.getSongPreferences(song())).approvedLyrics,null);
++});
++await test('approved lyrics override automatic cache and remain usable offline after restart',async()=>{
++ const e=environment();e.h.remote(async()=>record(1));const lyrics=e.h.load('src/services/lyricsService.js');const automatic=await lyrics.fetchLyricsForTrack(song());assert.equal(automatic.data.id,1);
++ await e.prefs.approveLyricsVersion(song(),{id:2,title:'Correct',artist:'BTS',plainText:'Chosen test text'});e.h.remote(async()=>{throw Error('Must use approved choice');});
++ assert.equal((await lyrics.fetchLyricsForTrack(song(),{force:true})).data.id,2);
++ const restarted=environment();restarted.offline();for(const [key,value] of e.h.stored)restarted.h.stored.set(key,value);
++ const restored=await restarted.h.load('src/services/lyricsService.js').fetchLyricsForTrack(song());assert.equal(restored.data.plainText,'Chosen test text');
++ await e.prefs.clearApprovedLyrics(song());e.h.remote(async()=>record(3));assert.equal((await lyrics.fetchLyricsForTrack(song(),{force:true})).data.id,3);
++});
++await test('approving lyrics during an automatic lookup prevents the old result from replacing the choice',async()=>{
++ const e=environment();let finish;e.h.remote(()=>new Promise(resolve=>{finish=resolve;}));const lyrics=e.h.load('src/services/lyricsService.js');const pending=lyrics.fetchLyricsForTrack(song());
++ for(let i=0;i<10&&!finish;i++)await tick();assert.ok(finish);await e.prefs.approveLyricsVersion(song(),{id:9,plainText:'Chosen'});finish(record(1));assert.equal((await pending).data.id,9);
++});
++await test('lyrics display settings are bounded and shared through the existing Firebase preferences',async()=>{
++ const e=environment();await e.prefs.setLyricsDisplay({fontScale:9,contrast:'high'});const settings=await e.prefs.getPlayerPreferences();assert.equal(settings.lyricsDisplay.fontScale,1.8);assert.equal(settings.lyricsDisplay.contrast,'high');
++ const other=await e.prefs.getSongPreferences(song());assert.equal(other.approvedLyrics,null);assert.ok(e.writes.some(path=>path.endsWith('/player_settings')));
++ await assert.rejects(()=>e.prefs.approveLyricsVersion(song(),{id:3,plainText:''}),/vazia/);
++});
++await test('malformed stored lyric rows do not crash playback preference reads',async()=>{
++ const e=environment();const normalize=e.h.load('src/utils/lyricsPreferences.js').normalizeLyricsChoice;
++ const choice=normalize({id:1,lines:[null,{},false,{time:0,text:'Valid'},{time:NaN,text:'Invalid'}]});
++ assert.equal(choice.lines.length,1);assert.equal(choice.lines[0].text,'Valid');
++ assert.equal(normalize({id:0,plainText:'Text'}),null);
++});
++await test('a delayed preference lookup cannot show approved lyrics from an account that was left',async()=>{
++ const e=environment();let scope='A',finish;
++ e.h.mocks['./musicPreferencesService']={getPreferenceScope:()=>scope,getSongPreferences:()=>new Promise(resolve=>{finish=resolve;})};
++ e.h.remote(async()=>{throw Error('Must not fetch after account switch');});
++ const pending=e.h.load('src/services/lyricsService.js').fetchLyricsForTrack(song());
++ scope='B';finish({approvedLyrics:{id:1,plainText:'From A'}});
++ assert.equal((await pending).status,'cancelled');
++});
++await test('lyrics picker previews alternatives, ignores stale queries, approves and changes appearance',async()=>{
++ const e=environment(),waiting=[];
++ e.h.mocks['./Focusable']=props=>React.createElement('FocusButton',props,props.children);
++ e.h.mocks['../native/FocusManager']={setActiveGroups(){},focus(){}};
++ e.h.mocks['../services/musicPreferencesService']=e.prefs;
++ e.h.mocks['../services/searchService']={searchTracks:async()=>({tracks:[]})};
++ e.h.mocks['../services/lyricsService']={searchLyricsVersions:(_song,options)=>new Promise(resolve=>waiting.push({query:options.query,resolve}))};
++ const C=e.h.load('src/components/LyricsPickerModal.js').default;let tree;
++ await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{visible:true,track:song(),onClose(){},onChanged:async()=>{}}));await tick();});
++ const button=id=>tree.root.findAllByType('FocusButton').find(node=>node.props.id==='lyrics-picker-'+id);
++ const normalized=id=>({id,title:'Test '+id,artist:'BTS',plainText:'Preview '+id,lines:[],synced:false});
++ renderer.act(()=>tree.root.findByType('TextInput').props.onChangeText('new query'));
++ let queryPromise;renderer.act(()=>{queryPromise=button('search').props.onPress();});
++ await renderer.act(async()=>{waiting[1].resolve({ok:true,records:[normalized(2)]});await queryPromise;});
++ await renderer.act(async()=>{waiting[0].resolve({ok:true,records:[normalized(1)]});await tick();});
++ assert.ok(button('version-2'));assert.equal(button('version-1'),undefined);
++ renderer.act(()=>button('version-2').props.onPress());
++ const preview=button('preview').findByType('ScrollView');
++ renderer.act(()=>{preview.props.onLayout({nativeEvent:{layout:{height:200}}});preview.props.onContentSizeChange(300,1000);});
++ renderer.act(()=>{assert.equal(button('preview').props.onDirection('DOWN'),true);assert.equal(button('preview').props.onDirection('UP'),true);assert.equal(button('preview').props.onDirection('UP'),false);});
++ await renderer.act(async()=>{await button('approve').props.onPress();});
++ assert.equal((await e.prefs.getSongPreferences(song())).approvedLyrics.id,2);
++ await renderer.act(async()=>{await button('larger').props.onPress();await button('contrast').props.onPress();});
++ assert.ok((await e.prefs.getPlayerPreferences()).lyricsDisplay.fontScale>1);assert.equal((await e.prefs.getPlayerPreferences()).lyricsDisplay.contrast,'high');
++ renderer.act(()=>tree.unmount());
++});
++await test('mounted LyricsView applies font scale and high contrast to synced and plain lyrics',async()=>{
++ const e=environment();e.h.mocks['./Focusable']={__esModule:true,default:props=>React.createElement('FocusButton',props,props.children),useFocusTarget:(_style,handler)=>handler};
++ e.h.mocks['react-native'].useWindowDimensions=()=>({width:1280,height:720});
++ const C=e.h.load('src/components/LyricsView.js').default;let tree;
++ renderer.act(()=>{tree=renderer.create(React.createElement(C,{status:'ready',positionMs:1000,displayPreferences:{fontScale:1.5,contrast:'high'},data:{synced:true,lines:[{time:0,text:'Active'}]}}));});
++ const text=tree.root.findAllByType('Text').find(node=>node.props.children==='Active');const flatten=style=>Object.assign({},...style.filter(Boolean));
++ assert.equal(flatten(text.props.style).fontSize,41);assert.equal(flatten(text.props.style).color,'#fff500');
++ renderer.act(()=>tree.update(React.createElement(C,{status:'ready',displayPreferences:{fontScale:1.5,contrast:'high'},data:{synced:false,plainText:'Plain'}})));
++ const plain=tree.root.findAllByType('Text').find(node=>node.props.children==='Plain');assert.equal(flatten(plain.props.style).fontSize,32);assert.equal(flatten(plain.props.style).color,'#ffffff');renderer.act(()=>tree.unmount());
++});
++await test('mounted Player keeps audio on failed native clip load and switches only after native success',async()=>{
++ const e=environment(),calls=[];let active=song(),status={isLoaded:true,isPlaying:true,position:30000},statusCallback;
++ const rn=e.h.mocks['react-native'];class Value{setValue(){}stopAnimation(){}};
++ rn.Animated={Value,View:'AnimatedView',timing:()=>({start(){}})};rn.useWindowDimensions=()=>({width:1280,height:720});
++ const video=React.forwardRef((props,ref)=>{React.useImperativeHandle(ref,()=>({setStatusAsync:async value=>{calls.push(['video-status',value]);},unloadAsync:async()=>{}}));return React.createElement('NativeVideo',props);});
++ e.h.mocks['expo-av']={Video:video};
++ e.h.mocks['../components/Focusable']=props=>React.createElement('FocusButton',props,props.children);
++ e.h.mocks['../components/PlayerControls']=props=>React.createElement('PlayerControls',props);
++ for(const component of ['PlaybackReadiness','MusicPreferencesModal','AddToPlaylistModal','LyricsPickerModal'])e.h.mocks['../components/'+component]=()=>null;
++ e.h.mocks['../components/LyricsView']=React.forwardRef(()=>null);
++ e.h.mocks['../native/FocusManager']={getGroup:()=> 'player',focus(){},getFocusedId:()=>null,ensureVisible(){}};
++ e.h.mocks['../native/YtDlpBridge']={cancelCurrentRequest:async()=>{},isAvailable:()=>true};
++ const artists=e.h.load('src/services/artistService.js');e.h.mocks['../services/artistService']={...artists,startTrackIdentification:()=>()=>{}};
++ e.h.mocks['../services/trackIdentificationService']={identify:async()=>({})};
++ e.h.mocks['../services/recommendationService']={buildAutomaticQueue:async()=>({tracks:[]}),extendAutomaticQueue:async()=>({tracks:[]}),appendUniqueToQueue:q=>q,trackIdentityKey:t=>t?.uri};
++ e.h.mocks['../services/prefetchService']={schedulePrefetch(){},cancelPrefetch(){},getPrefetchStates:()=>({}),getPrefetchedStream:()=>null,setPrefetchDataSaver(){}};
++ e.h.mocks['../services/lyricsService']={fetchLyricsForTrack:async()=>({ok:false,status:'unavailable'})};
++ e.h.mocks['../services/cacheMaintenanceService']={runCacheCleanup:async()=>({}),releaseInUse:async()=>{}};
++ e.h.mocks['../services/userService']={getUserId:async()=> 'user-A'};e.h.mocks['../services/musicService']={reportPlay:async()=>{}};
++ e.h.mocks['../services/musicPreferencesService']=e.prefs;
++ e.h.mocks['../services/audioSourceService']={resolveVideoSource:async()=>({uri:'https://youtube.com/watch?v=bcdefghijkl',videoId:'bcdefghijkl',fallback:false}),getCachedAudioSource:()=>studio,getCachedVideoSource:()=>null};
++ e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async()=>({success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4'})};
++ const C=e.h.load('src/screens/Player.js').default;let tree;
++ await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{route:{params:{track:song()}},navigation:{goBack(){}}}));for(let i=0;i<10;i++)await tick();});
++ renderer.act(()=>statusCallback(status));
++ let change;renderer.act(()=>{change=tree.root.findByType('PlayerControls').props.onMediaTypeChange('video');});
++ await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
++ let native=tree.root.findByType('NativeVideo');assert.equal(native.props.source.overrideFileExtensionAndroid,'m3u8');assert.equal(calls.filter(c=>c[0]==='stop-audio').length,0);
++ await renderer.act(async()=>{native.props.onError('decoder failure');await change;});
++ assert.ok(active);assert.equal(calls.filter(c=>c[0]==='play-audio').length,1,'failure preserves existing audio instead of searching again');
++ renderer.act(()=>{change=tree.root.findByType('PlayerControls').props.onMediaTypeChange('video');});
++ await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
++ native=tree.root.findByType('NativeVideo');await renderer.act(async()=>{native.props.onLoad({isLoaded:true});await change;});
++ assert.equal(calls.filter(c=>c[0]==='stop-audio').length,1);assert.equal(tree.root.findByType('PlayerControls').props.mediaType,'video');assert.equal(calls.find(c=>c[0]==='video-status')[1].shouldPlay,true);
++ await renderer.act(async()=>{tree.root.findByType('NativeVideo').props.onError('decoder failed after load');await tick();});
++ assert.ok(JSON.stringify(tree.toJSON()).includes('decoder failed after load'),'runtime video errors still reach the existing diagnostics');
++ renderer.act(()=>tree.unmount());
++});
++console.log(`${count} playback/lyrics regression groups passed`);
++})().catch(error=>{console.error(error);process.exitCode=1;});
+diff --git a/tests/preferences.test.cjs b/tests/preferences.test.cjs
+index 2c0b259..3df3de2 100644
+--- a/tests/preferences.test.cjs
++++ b/tests/preferences.test.cjs
+@@ -24,7 +24,8 @@ function environment(){
+  const prefs=h.load('src/services/musicPreferencesService.js');h.mocks['./musicPreferencesService']=prefs;
+  return {h,prefs,auth,database,reads,writes,offline:()=>online=false,online:()=>online=true};
+ }
+-(async()=>{
++module.exports={environment,song,studio,clip};
++if(require.main===module)(async()=>{
+ await test('approval saves canonical video link under existing per-user Firebase path',async()=>{
+  const e=environment();const result=await e.prefs.approveStudioVersion(song(),{...studio,uri:'https://media.test/file?token=private'});
+  assert.equal(result.cloud,'synced');assert.equal(result.approved.uri,'https://www.youtube.com/watch?v=abcdefghijk');
+diff --git a/tests/regression.cjs b/tests/regression.cjs
+index e55eb8f..687177b 100644
+--- a/tests/regression.cjs
++++ b/tests/regression.cjs
+@@ -29,9 +29,10 @@ function harness(extra = {}) {
+     './cacheMaintenanceService':{registerDownloadedFile:async()=>{},releaseInUse:async()=>{}},
+     'expo-av':{Audio:{setAudioModeAsync:async()=>{}, Sound:{createAsync:async(source)=>({sound:{source,unloadAsync:async()=>{}}})}}},
+     ...extra};
+-  const sandbox = {console:{log(){},warn(){},error(){}},process:{env:{}},performance,Date,URL,AbortController,
++  const sandbox = {console:{log(){},warn(){},error(){}},__DEV__:false,process:{env:{}},performance,Date,URL,AbortController,
+     setTimeout:(fn,ms)=>{const t=setTimeout(fn,ms);t.unref();return t;},clearTimeout, setInterval:(fn,ms)=>{const timer=setInterval(fn,ms);timer.unref();return timer;}, clearInterval,
+     fetch:async (...args)=>({ok:true,status:200,text:async()=>JSON.stringify(await remote(...args))})};
++  sandbox.global = sandbox;
+   function load(file) {
+     if (cache.has(file)) return cache.get(file).exports;
+     const module={exports:{}};cache.set(file,module);
+diff --git a/tests/test_python_stream.py b/tests/test_python_stream.py
+new file mode 100644
+index 0000000..2172bd2
+--- /dev/null
++++ b/tests/test_python_stream.py
+@@ -0,0 +1,73 @@
++"""Offline stream contracts; media is never downloaded in these tests."""
++import importlib.util
++from pathlib import Path
++import sys
++import types
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.modules.setdefault('yt_dlp', types.SimpleNamespace())
++spec = importlib.util.spec_from_file_location('stream_under_test', ROOT / 'python/ytdlp/stream.py')
++stream = importlib.util.module_from_spec(spec)
++spec.loader.exec_module(stream)
++
++
++class StreamContracts(unittest.TestCase):
++    def extract(self, info, media='video'):
++        calls = []
++
++        class YDL:
++            def __init__(self, opts):
++                calls.append(opts)
++
++            def __enter__(self):
++                return self
++
++            def __exit__(self, *args):
++                pass
++
++            def extract_info(self, _url, download=False):
++                if download:
++                    raise AssertionError('streaming must not download')
++                return info
++
++        with patch.object(stream.yt_dlp, 'YoutubeDL', YDL, create=True):
++            result = stream.get_stream_url('https://youtube.com/watch?v=abcdefghijk', media_type=media)
++        return result, calls
++
++    def test_hls_with_mp4_container_reports_manifest_type(self):
++        result, calls = self.extract({'url': 'https://media.test/hls', 'ext': 'mp4', 'protocol': 'm3u8_native', 'height': 1080, 'acodec': 'mp4a.40.2', 'vcodec': 'avc1'})
++        self.assertTrue(result['success'])
++        self.assertEqual(result['playback_ext'], 'm3u8')
++        self.assertTrue(calls[0]['skip_download'])
++        self.assertIn('protocol^=m3u8', calls[0]['format'])
++
++    def test_available_lower_resolution_can_be_streamed(self):
++        result, calls = self.extract({'url': 'https://media.test/file', 'ext': 'mp4', 'height': 360, 'acodec': 'mp4a.40.2', 'vcodec': 'avc1'})
++        self.assertTrue(result['success'])
++        selectors = calls[0]['format'].split('/')
++        self.assertTrue(any('height>=720' not in value for value in selectors))
++        self.assertTrue(all('height<=1080' in value for value in selectors))
++
++    def test_video_only_or_audio_only_is_not_a_playable_clip(self):
++        for audio, video in [('none', 'avc1'), ('aac', 'none')]:
++            result, _ = self.extract({'url': 'https://media.test/file', 'ext': 'mp4', 'acodec': audio, 'vcodec': video})
++            self.assertFalse(result['success'])
++
++    def test_audio_hls_and_progressive_preserve_source_type(self):
++        hls, _ = self.extract({'url': 'https://media.test/file.m3u8?q=secret', 'ext': 'm4a', 'protocol': 'm3u8_native'}, 'audio')
++        direct, _ = self.extract({'url': 'https://media.test/file', 'ext': 'm4a', 'protocol': 'https'}, 'audio')
++        self.assertEqual(hls['playback_ext'], 'm3u8')
++        self.assertEqual(direct['playback_ext'], 'm4a')
++
++    def test_audio_can_fall_back_to_a_muxed_source_but_never_video_only(self):
++        result, calls = self.extract({'url': 'https://media.test/file', 'ext': 'mp4', 'acodec': 'aac', 'vcodec': 'avc1'}, 'audio')
++        self.assertTrue(result['success'])
++        self.assertTrue(calls[0]['format'].endswith('/best[acodec!=none]'))
++        silent, _ = self.extract({'url': 'https://media.test/file', 'ext': 'mp4', 'acodec': 'none', 'vcodec': 'avc1'}, 'audio')
++        self.assertFalse(silent['success'])
++
++
++if __name__ == '__main__':
++    unittest.main()

@@ -15,3 +15,22 @@ export function getUrlExpiryMs(url) {
   const value = Number(match[1]);
   return Number.isFinite(value) && value > 0 ? (value < 1e12 ? value * 1000 : value) : null;
 }
+
+/** Container extension is not the source type: HLS can carry MP4/AAC. */
+export function createPlaybackSource(stream, mediaType = 'audio') {
+  const uri = stream?.url || '';
+  if (!/^https?:\/\//i.test(uri) || /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(uri)) {
+    throw Object.assign(new Error('A extração não retornou uma URL de mídia reproduzível.'), { code: 'STREAM_INVALID_MEDIA_URL' });
+  }
+  const format = typeof stream.format === 'object' ? stream.format || {} : {};
+  const protocol = stream.protocol || format.protocol || '';
+  const mime = stream.mimeType || stream.mime_type || format.mime_type || '';
+  const path = uri.split(/[?#]/)[0];
+  const extension = /m3u8|mpegurl|\/manifest\/hls/i.test(`${protocol} ${mime} ${path}`)
+    ? 'm3u8' : /dash\+xml|\.mpd$/i.test(`${mime} ${path}`) ? 'mpd'
+      : stream.playback_ext || format.playback_ext || stream.ext || format.ext || (mediaType === 'video' ? 'mp4' : 'm4a');
+  const source = { uri, overrideFileExtensionAndroid: extension };
+  const headers = normalizePlayerHeaders(stream.headers || stream.http_headers);
+  if (headers) source.headers = headers;
+  return source;
+}

@@ -5,6 +5,7 @@ import { getDb, getFirebaseAuth } from '../config/firebase';
 import { getQueryData } from './trackIdentificationService';
 import { normalizeName, getVideoId } from './artistService';
 import { logEvent, startOperation } from './diagnosticsService';
+import { normalizeLyricsChoice, normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 
 const PREFIX = '@loma/music-preferences/v1/';
 const entries = new Map();
@@ -13,7 +14,7 @@ const locks = new Map();
 const syncing = new Map();
 const libraries = new Map();
 const listeners = new Set();
-const blank = () => ({ approved: null, rejectedAudioIds: [], feedback: 'neutral', offsets: {}, dataSaver: false });
+const blank = () => ({ approved: null, rejectedAudioIds: [], feedback: 'neutral', offsets: {}, dataSaver: false, approvedLyrics: null, lyricsDisplay: normalizeLyricsDisplay() });
 let sequence = 0;
 
 function normalizePreferences(data = {}) {
@@ -30,6 +31,8 @@ function normalizePreferences(data = {}) {
     if (/^[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{11}$/.test(key) && Number.isFinite(value)) result.offsets[key] = Math.max(-120000, Math.min(120000, value));
   }
   result.dataSaver = data.dataSaver === true;
+  result.approvedLyrics = normalizeLyricsChoice(data.approvedLyrics);
+  result.lyricsDisplay = normalizeLyricsDisplay(data.lyricsDisplay);
   return result;
 }
 
@@ -45,7 +48,7 @@ export function recordingPreferenceId(track) {
 function entryKey(scope, id) { return `${PREFIX}${scope}/${id}`; }
 function notify(entry, previous = entry.data) {
   for (const listener of listeners) {
-    try { listener({ scope: entry.scope, id: entry.id, sourceChanged: JSON.stringify([previous.approved, previous.rejectedAudioIds]) !== JSON.stringify([entry.data.approved, entry.data.rejectedAudioIds]), settingsChanged: previous.dataSaver !== entry.data.dataSaver, feedbackChanged: previous.feedback !== entry.data.feedback }); } catch (error) { console.warn('[MusicPreferences] Listener:', error?.name); }
+    try { listener({ scope: entry.scope, id: entry.id, sourceChanged: JSON.stringify([previous.approved, previous.rejectedAudioIds]) !== JSON.stringify([entry.data.approved, entry.data.rejectedAudioIds]), settingsChanged: previous.dataSaver !== entry.data.dataSaver, feedbackChanged: previous.feedback !== entry.data.feedback, lyricsChanged: JSON.stringify(previous.approvedLyrics) !== JSON.stringify(entry.data.approvedLyrics), displayChanged: JSON.stringify(previous.lyricsDisplay) !== JSON.stringify(entry.data.lyricsDisplay) }); } catch (error) { console.warn('[MusicPreferences] Listener:', error?.name); }
   }
 }
 export function onMusicPreferencesChange(listener) { listeners.add(listener); return () => listeners.delete(listener); }
@@ -87,6 +90,8 @@ export function applyMusicPreference(data, action) {
   else if (action.type === 'feedback') next.feedback = action.value;
   else if (action.type === 'offset') next.offsets[action.pair] = Math.max(-120000, Math.min(120000, Math.round(Number(action.value) || 0)));
   else if (action.type === 'dataSaver') next.dataSaver = action.value === true;
+  else if (action.type === 'lyrics') next.approvedLyrics = normalizeLyricsChoice(action.value);
+  else if (action.type === 'lyricsDisplay') next.lyricsDisplay = normalizeLyricsDisplay({ ...next.lyricsDisplay, ...action.value });
   return next;
 }
 async function sync(entry) {
@@ -202,6 +207,13 @@ export function setPairOffset(track, audio, video, offsetMs) {
   return mutate(recordingPreferenceId(track), { type: 'offset', pair, value: offsetMs });
 }
 export function setDataSaver(value) { return mutate('player_settings', { type: 'dataSaver', value }); }
+export function approveLyricsVersion(track, value) {
+  const lyrics = normalizeLyricsChoice(value);
+  if (!lyrics) return Promise.reject(new Error('A letra está vazia, inválida ou excede o limite de tamanho.'));
+  return mutate(recordingPreferenceId(track), { type: 'lyrics', value: lyrics });
+}
+export function clearApprovedLyrics(track) { return mutate(recordingPreferenceId(track), { type: 'lyrics', value: null }); }
+export function setLyricsDisplay(value) { return mutate('player_settings', { type: 'lyricsDisplay', value }); }
 export async function retryMusicPreferenceSync(track) {
   const entry = await load(recordingPreferenceId(track));
   await bounded(sync(entry), 1500);

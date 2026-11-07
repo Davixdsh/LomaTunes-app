@@ -148,7 +148,7 @@ function inferCode(input, context, stage, source, httpStatus) {
     if (source === 'BACKEND') return `BACKEND_HTTP_${httpStatus}`;
     return HTTP_CODE_BY_STATUS[httpStatus] || `STREAM_HTTP_${httpStatus}`;
   }
-  if (supplied && (YTDLP_CODES.has(supplied) || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied === 'NATIVE_MODULE_ERROR')) {
+  if (supplied && (YTDLP_CODES.has(supplied) || supplied.startsWith('STUDIO_') || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied === 'NATIVE_MODULE_ERROR')) {
     return supplied;
   }
   if (text.includes('timeout') || text.includes('timed out') || text.includes('abort')) return 'STREAM_TIMEOUT';

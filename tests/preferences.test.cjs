@@ -24,7 +24,8 @@ function environment(){
  const prefs=h.load('src/services/musicPreferencesService.js');h.mocks['./musicPreferencesService']=prefs;
  return {h,prefs,auth,database,reads,writes,offline:()=>online=false,online:()=>online=true};
 }
-(async()=>{
+module.exports={environment,song,studio,clip};
+if(require.main===module)(async()=>{
 await test('approval saves canonical video link under existing per-user Firebase path',async()=>{
  const e=environment();const result=await e.prefs.approveStudioVersion(song(),{...studio,uri:'https://media.test/file?token=private'});
  assert.equal(result.cloud,'synced');assert.equal(result.approved.uri,'https://www.youtube.com/watch?v=abcdefghijk');

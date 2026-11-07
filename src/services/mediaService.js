@@ -1,6 +1,6 @@
 import { getSongPreferences } from './musicPreferencesService';
 import { getVideoId } from './artistService';
-import { getUrlExpiryMs, normalizePlayerHeaders } from '../utils/streamMetadata';
+import { getUrlExpiryMs, normalizePlayerHeaders, createPlaybackSource } from '../utils/streamMetadata';
 /**
  * MediaService - LomaTunes Mobile  
  * 
@@ -262,6 +262,10 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       refreshOperationId: refreshOp?.id,
       urls: data.urls || [streamUrl],
       headers: normalizePlayerHeaders(data.headers || data.http_headers),
+      ext: data.ext || data.format?.ext,
+      protocol: data.protocol || data.format?.protocol,
+      playback_ext: data.playback_ext || data.format?.playback_ext,
+      mimeType: data.mime_type || data.mimeType || data.format?.mime_type,
       source: 'remote-server',
       fallbackFrom: localFailure?.code || null,
       fromCache: false,
@@ -371,14 +375,14 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       const { getPrefetchedStream } = await import('./prefetchService');
 
       const prefetched = diagnosticOptions.cacheInvalidated === true ? null : getPrefetchedStream(track, 'audio');
-      if (prefetched?.fallback === true) throw Object.assign(new Error('Versão de estúdio indisponível.'), { code: 'STUDIO_NOT_FOUND' });
+      if (prefetched?.fallback === true && prefetched.resolvedSource?.playableFallback !== true) throw Object.assign(new Error('Fonte de áudio rejeitada ou indisponível.'), { code: 'STUDIO_REJECTED' });
       if (prefetched?.mediaUrl) {
         effectiveUri = prefetched.mediaUrl;
         resolvedAudio = prefetched.resolvedSource || getCachedAudioSource(track);
         console.log(`[PLAYER] Reaproveitando URL de mídia do prefetch: ${redactUrl(effectiveUri)}`);
       } else {
         resolvedAudio = await resolveAudioSource(track);
-        if (resolvedAudio?.fallback || !resolvedAudio?.uri) return { success: false, code: 'STUDIO_NOT_FOUND', error: 'Não foi encontrada uma versão de estúdio confiável. Tente novamente.' };
+        if (!resolvedAudio?.uri || (resolvedAudio.fallback && !resolvedAudio.playableFallback)) return { success: false, code: 'STUDIO_REJECTED', error: 'Não há uma fonte de áudio permitida para esta faixa. Escolha outra versão.' };
         if (resolvedAudio?.uri) {
           effectiveUri = resolvedAudio.uri;
         }
@@ -386,6 +390,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       // URL já extraída e ainda válida: entrega direto ao player, sem uma
       // nova requisição yt-dlp (o prefetch pode ter sido interrompido no fim).
       if (prefetched?.url) prefetchedStream = prefetched;
+      if (resolvedAudio?.playableFallback) logEvent('PLAYER', 'Usando áudio original; estúdio não confirmado', { level: 'warn', detail: { videoId: resolvedAudio.videoId } });
     } catch (error) {
       logEvent('IDENTIFICATION', 'Resolução de estúdio falhou', { level: 'error', detail: { error: error?.message } });
       return { success: false, code: error.code || 'STUDIO_NOT_FOUND', error: error.message };
@@ -405,6 +410,9 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         obtainedAt: prefetchedStream.obtainedAt,
         expiresAt: prefetchedStream.expiresAt,
         ext: prefetchedStream.ext,
+        protocol: prefetchedStream.protocol,
+        playback_ext: prefetchedStream.playback_ext,
+        mimeType: prefetchedStream.mimeType,
         format: { ext: prefetchedStream.ext },
       }
       : await getStreamUrl(effectiveUri, 'audio', {
@@ -458,9 +466,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     logStreamDiagnostics('STREAM_PLAYER_REQUEST', { ...currentStreamDiagnostics, method: 'GET', requestType, hasRange: null, rangeLength: null, playerHeaderNames: getHeaderNames(streamResult.headers) });
     console.log(`[PLAYER] recebeu URL de streaming em ${elapsedSince(totalStartMono)}ms (fromCache=${streamResult.fromCache === true})`);
 
-    const source = { uri: streamResult.url };
-    if (streamResult.headers) source.headers = streamResult.headers;
-    if (streamExt) source.overrideFileExtensionAndroid = streamExt;
+    const source = createPlaybackSource(streamResult, 'audio');
 
     let bufferLogged = false;
     const bufferingStart = monotonicNowMs();

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { getPrefetchedStream, getPrefetchState, onPrefetchChange } from '../services/prefetchService';
 
-export default function PlaybackReadiness({ track, mediaType, loading, dataSaver = false }) {
+export default function PlaybackReadiness({ track, mediaType, loading, dataSaver = false, audioSource }) {
   const [, refresh] = useState(0);
   useEffect(() => {
     const update = () => refresh(value => value + 1);
@@ -20,6 +20,6 @@ export default function PlaybackReadiness({ track, mediaType, loading, dataSaver
     if (dataSaver && type === 'video') return `${name}: sob demanda`;
     return `${name}: preparando`;
   };
-  return <View style={styles.container}><Text style={styles.text}>{label('audio')}</Text><Text style={styles.text}>{label('video')}</Text></View>;
+  return <View style={styles.container}><Text style={styles.text}>{label('audio')}</Text><Text style={styles.text}>{label('video')}</Text>{audioSource?.playableFallback && <Text style={styles.text}>Áudio original · estúdio ainda não confirmado</Text>}</View>;
 }
 const styles = StyleSheet.create({ container: { paddingVertical: 6, gap: 3 }, text: { color: '#b3b3b3', fontSize: 13 } });

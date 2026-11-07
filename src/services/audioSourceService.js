@@ -503,7 +503,7 @@ async function progressiveSearch(context) {
   const searchStarted = monotonicNowMs();
 
   for (const attempt of attempts) {
-    const remainingMs = 18000 - elapsedSince(searchStarted);
+    const remainingMs = (purpose === 'audio' ? 8000 : 12000) - elapsedSince(searchStarted);
     if (remainingMs < 1000) { logEvent('IDENTIFICATION', 'Orçamento de busca esgotado', { level: 'warn' }); break; }
     const operation = startOperation(
       'SEARCH',
@@ -649,6 +649,7 @@ export async function resolveAudioSource(track, options = {}) {
       sourceType: 'fallback',
       fallback: true,
       fallbackReason: 'missing-artist-title',
+      playableFallback: /^[A-Za-z0-9_-]{11}$/.test(getVideoId(track) || '') && !rejectedIds.has(getVideoId(track)),
     };
     writeCache(audioCache, cacheKey, fallback);
     return { ...fallback, fromCache: false };
@@ -724,11 +725,12 @@ export async function resolveAudioSource(track, options = {}) {
         sourceType: 'fallback',
         kind: 'fallback',
         fallback: true,
+        playableFallback: fallbackValid && !(latest.rejectedAudioIds || []).includes(originalVideoId),
         fallbackReason: 'no-topic-channel',
         fallbackValid,
       };
       writeCache(audioCache, cacheKey, fallback);
-      operation.warn('Nenhuma versão de estúdio confiável — áudio não autorizado');
+      operation.warn(fallback.playableFallback ? 'Estúdio não confirmado; áudio original disponível' : 'Nenhuma fonte de áudio permitida', { playableFallback: fallback.playableFallback });
       return fallback;
     } catch (error) {
       operation.fail('Falha ao identificar versão de estúdio', { erro: error?.message || 'exceção' });
@@ -743,6 +745,7 @@ export async function resolveAudioSource(track, options = {}) {
         kind: 'fallback',
         fallback: true,
         fallbackReason: 'identification-error',
+        playableFallback: /^[A-Za-z0-9_-]{11}$/.test(originalVideoId || '') && !rejectedIds.has(originalVideoId),
       };
       writeCache(audioCache, cacheKey, fallback);
       return fallback;

@@ -43,6 +43,8 @@ async function remoteStream(url, type, quality) {
     
     return {
       success: true, url: streamUrl, title: data.title || '', headers: normalizePlayerHeaders(data.headers || data.http_headers), source: 'remote-server',
+      ext: data.ext || data.format?.ext, protocol: data.protocol || data.format?.protocol,
+      playback_ext: data.playback_ext || data.format?.playback_ext, mimeType: data.mime_type || data.mimeType || data.format?.mime_type,
     };
   } catch (error) {
     if (error?.name === 'AbortError') {
@@ -137,7 +139,7 @@ export async function getAudioStream(input, options = {}) {
   const operation = startOperation('STREAMING', 'Extraindo stream de áudio');
   const track = toTrack(input, trackMeta);
   const resolved = await resolveAudioSource(track);
-  if (resolved?.fallback || !resolved?.uri) {
+  if (!resolved?.uri || (resolved.fallback && !resolved.playableFallback)) {
     operation.fail('Estúdio não confirmado');
     return { success: false, code: 'STUDIO_NOT_FOUND', error: 'Versão de estúdio confiável não encontrada.' };
   }

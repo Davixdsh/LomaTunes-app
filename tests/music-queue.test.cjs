@@ -24,11 +24,11 @@ await test('official music video cannot replace studio audio; Topic is selected 
  const r=await h.load('src/services/audioSourceService.js').resolveAudioSource({...song('original123'),channel:'BTS Official'});
  assert.equal(r.kind,'topic');assert.equal(r.videoId,'abcdefghijk');assert.equal(calls,2);
 });
-await test('unconfirmed studio source fails explicitly before audio extraction',async()=>{
+await test('an audio fallback without playback permission fails before extraction',async()=>{
  const h=harness({'./audioSourceService':{resolveAudioSource:async()=>({fallback:true,uri:'https://youtube.com/watch?v=original123'})},'./prefetchService':{getPrefetchedStream:()=>null}});
  let calls=0;h.bridge.getAudioStream=async()=>{calls++;throw Error('must not extract original');};
  const r=await h.load('src/services/mediaService.js').playAudio(song('original123'));
- assert.equal(r.code,'STUDIO_NOT_FOUND');assert.equal(calls,0);
+ assert.equal(r.code,'STUDIO_REJECTED');assert.equal(calls,0);
 });
 await test('verified official audio reuses the original without another search',async()=>{
  const h=harness();h.remote(async()=>{throw Error('unnecessary search');});

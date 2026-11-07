@@ -62,7 +62,7 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
   };
   if (!visible || !openedTrack) return null;
   const pair = sourcePairKey(audio, video);
-  const sourceValid = audio?.videoId && !audio.fallback;
+  const sourceValid = audio?.videoId;
   let order = 0;
   const button = (id, label, action, disabled = false) => (
     <Focusable key={id} id={`music-pref-${id}`} group="music-preferences" order={order++}

@@ -1,7 +1,7 @@
 PASS search prioritizes music without discarding unknown or ordinary videos
 PASS simultaneous identical remote queries share one network request
 PASS official music video cannot replace studio audio; Topic is selected instead
-PASS unconfirmed studio source fails explicitly before audio extraction
+PASS an audio fallback without playback permission fails before extraction
 PASS verified official audio reuses the original without another search
 PASS three related Topic songs arrive after one search without seed/duplicate/nonmusic
 PASS prefetch resolves serial native URLs in current pair then next three pairs

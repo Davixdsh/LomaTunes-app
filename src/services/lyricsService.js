@@ -31,6 +31,8 @@ import {
   getChannelName,
 } from './artistService';
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
+import { getSongPreferences, getPreferenceScope } from './musicPreferencesService';
+import { startOperation } from './diagnosticsService';
 
 const LRCLIB_BASE = 'https://lrclib.net';
 const STORAGE_KEY = '@loma_lyrics_cache_v1';
@@ -45,6 +47,7 @@ let memoryCache = null;
 let loadPromise = null;
 const inFlight = new Map();
 const listeners = new Set();
+let retryAfterAt = 0;
 
 // ---------------------------------------------------------------------------
 // Cache (AsyncStorage)
@@ -145,6 +148,7 @@ export function lyricsCacheKeyForTrack(track) {
 // ---------------------------------------------------------------------------
 
 async function fetchJson(path, params) {
+  if (Date.now() < retryAfterAt) return { httpError: 429 };
   const query = Object.entries(params)
     .filter(([, value]) => value !== undefined && value !== null && value !== '')
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
@@ -162,6 +166,13 @@ async function fetchJson(path, params) {
     });
     if (response.status === 404) return { notFound: true };
     if (!response.ok) {
+      if (response.status === 429 || response.status === 503) {
+        const header = response.headers?.get?.('Retry-After');
+        const seconds = Number(header);
+        const wait = header && Number.isFinite(seconds) ? seconds * 1000 : Math.max(1000, Date.parse(header || '') - Date.now()) || 30000;
+        const delay = Math.max(1000, wait);
+        retryAfterAt = Date.now() + delay + Math.floor(Math.random() * delay * 0.15);
+      }
       return { httpError: response.status };
     }
     const text = await response.text();
@@ -222,16 +233,19 @@ function normalizeRecord(record) {
   const instrumental = record?.instrumental === true;
   const syncedRaw = String(record?.syncedLyrics || '').trim();
   const plainRaw = String(record?.plainLyrics || '').trim();
-  const synced = !!syncedRaw;
+  const parsed = parseLrc(syncedRaw);
+  const synced = parsed.length > 0;
   return {
+    id: Number(record?.id) || null,
     title: record?.trackName || record?.name || '',
     artist: record?.artistName || '',
     album: record?.albumName || null,
     duration: Number(record?.duration) || 0,
     instrumental,
     synced,
-    lines: synced ? parseLrc(syncedRaw) : [],
-    plainText: synced ? null : (plainRaw || null),
+    lines: parsed,
+    plainText: plainRaw || null,
+    source: 'lrclib',
   };
 }
 
@@ -510,6 +524,12 @@ async function queryLrclib({ artist, title, durationSeconds }) {
 // 5. Adicionado `options = {}` para evitar o erro "!options.force" undefined
 export async function fetchLyricsForTrack(track, options = {}) {
   if (!track) return { ok: false, status: 'unavailable' };
+  const scope = getPreferenceScope();
+  const policy = await getSongPreferences(track);
+  if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
+  if (policy.approvedLyrics) return { ok: true, data: { ...policy.approvedLyrics, userApproved: true } };
+  await loadCache();
+  if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
   const { artist, title, rawArtist, rawTitle } = resolveQuery(track);
   const queryArtist = artist || rawArtist || '';
   const queryTitle = title || rawTitle || '';
@@ -517,6 +537,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
   if (!queryTitle) return { ok: false, status: 'unavailable' };
 
   const cacheKey = lyricsCacheKeyForTrack(track);
+  const flightKey = `${scope}:${cacheKey}`;
   if (cacheKey && !options.force) {
     await loadCache();
     const cached = readCache(cacheKey);
@@ -524,17 +545,21 @@ export async function fetchLyricsForTrack(track, options = {}) {
       if (cached.found === false) return { ok: false, status: 'unavailable', fromCache: true };
       return { ok: true, data: { ...cached.value, fromCache: true } };
     }
-    const active = inFlight.get(cacheKey);
+    const active = inFlight.get(flightKey);
     if (active) return active;
   }
 
-  const durationSeconds = Number(track?.duration) > 0 ? Number(track.duration) : 0;
+  const durationParts = String(track?.duration || '').split(':').map(Number);
+  const durationSeconds = durationParts.every(Number.isFinite) ? durationParts.reduce((total, value) => total * 60 + value, 0) : 0;
   const run = (async () => {
     const result = await queryLrclib({
       artist: queryArtist,
       title: queryTitle,
       durationSeconds,
     });
+    const latest = await getSongPreferences(track, { cloud: false });
+    if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
+    if (latest.approvedLyrics) return { ok: true, data: { ...latest.approvedLyrics, userApproved: true } };
 
     if (result.httpError) {
       return { ok: false, status: 'error', code: String(result.httpError) };
@@ -544,6 +569,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
       return { ok: false, status: 'unavailable' };
     }
     const data = normalizeRecord(result.record);
+    if (!data.lines.length && !data.plainText) return { ok: false, status: 'unavailable' };
     data.confidence = typeof result.confidence === 'number' ? result.confidence : 0;
     data.durationMismatch = result.durationMismatch === true;
     data.queriedArtist = queryArtist;
@@ -553,12 +579,31 @@ export async function fetchLyricsForTrack(track, options = {}) {
     return { ok: true, data: { ...data, source: 'lrclib' } };
   })();
 
-  if (cacheKey) inFlight.set(cacheKey, run);
+  if (cacheKey) inFlight.set(flightKey, run);
   try {
     return await run;
   } finally {
-    if (cacheKey) inFlight.delete(cacheKey);
+    if (cacheKey && inFlight.get(flightKey) === run) inFlight.delete(flightKey);
   }
+}
+
+/** Explicit selection may include matches below the automatic confidence threshold. */
+export async function searchLyricsVersions(track, options = {}) {
+  const query = resolveQuery(track);
+  const text = String(options.query ?? `${query.artist} ${query.title}`).trim();
+  if (!text) return { ok: false, records: [], error: 'Digite um título ou artista.' };
+  const operation = startOperation('LYRICS', 'Busca de versões de letra iniciada', { detail: { query: text, source: 'lrclib' } });
+  const response = await fetchJson('/api/search', { q: text });
+  if (!Array.isArray(response.data)) {
+    operation.fail('Busca de letras não retornou uma lista válida', { code: response.httpError || 'INVALID_RESPONSE' });
+    return { ok: false, records: [], error: `Não foi possível consultar as letras (${response.httpError || 'resposta inválida'}).` };
+  }
+  const seen = new Set();
+  const records = response.data.filter(isUsableRecord).map(record => ({ ...normalizeRecord(record), confidence: recordConfidence(record, query) }))
+    .filter(record => record.id && (record.lines.length || record.plainText) && !seen.has(record.id) && seen.add(record.id))
+    .sort((a, b) => b.confidence - a.confidence || Number(b.synced) - Number(a.synced));
+  operation.success('Versões de letra recebidas e normalizadas', { count: records.length });
+  return { ok: true, records };
 }
 
 export async function prefetchLyricsForTrack(track) {
@@ -598,6 +643,7 @@ export function invalidateLyricsCache(track) {
 
 export default {
   fetchLyricsForTrack,
+  searchLyricsVersions,
   prefetchLyricsForTrack,
   lyricsCacheKeyForTrack,
   parseLrc,

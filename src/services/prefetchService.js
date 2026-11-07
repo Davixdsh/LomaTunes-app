@@ -158,6 +158,9 @@ export function getPrefetchedStream(track, mediaType = 'audio') {
     mediaUrl: state.uri || null,
     mediaType: state.type || mediaType,
     ext: state.ext || '',
+    protocol: state.protocol || '',
+    playback_ext: state.playback_ext || '',
+    mimeType: state.mimeType || '',
     resolvedKind: state.resolvedSource?.kind || null,
     resolvedSource: state.resolvedSource || null,
     fallback: state.resolvedSource?.fallback === true,
@@ -256,7 +259,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
   // A busca remota pode ter terminado depois que o usuário trocou de faixa.
   // Nunca iniciar extração nativa de uma janela já cancelada.
   if (session !== activeSession || !enabled) return 'cancelled';
-  if (resolvedSource?.fallback || !resolvedSource?.uri) {
+  if (!resolvedSource?.uri || (resolvedSource.fallback && !(mediaType === 'audio' && resolvedSource.playableFallback))) {
     setState(originalKey, { key: originalKey, type: mediaType, status: 'error', title: track?.title || '', error: 'Fonte oficial não confirmada' });
     logEvent('PREFETCH', `${mediaType} ignorado: fonte oficial não confirmada`, { level: 'warn' });
     return 'error';
@@ -331,6 +334,8 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
       obtainedAt: result.obtainedAt || Date.now(),
       expiresAt: result.expiresAt || getUrlExpiryMs(result.url),
       ext: format.ext || result.ext || '',
+      protocol: format.protocol || result.protocol || '',
+      playback_ext: format.playback_ext || result.playback_ext || '',
       mimeType: format.mime_type || result.mimeType || '',
       fromCache: result.fromCache === true,
       latencyMs,

@@ -1,9 +1,7 @@
 """Direct stream extraction.
 
-Audio uses a single m4a stream where available. Video downloads the best
-H.264 MP4 (video) + m4a (audio) and MERGES them with the ffmpeg binary shipped
-in the APK, producing a single MP4 playable by expo-av/ExoPlayer. Progressive
-single-file MP4 is still preferred when the provider offers it.
+Automatic playback extracts one audio URL or a progressive/muxed HLS video
+source. Legacy explicit file-download helpers remain available separately.
 """
 
 import os
@@ -167,7 +165,7 @@ def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
             "bestaudio"
         ),
     }
-    return _extract(url, quality_map.get(quality, quality_map["high"]), "audio")
+    return _extract(url, quality_map.get(quality, quality_map["high"]) + '/best[acodec!=none]', "audio")
 
 
 # ---------------------------------------------------------------------------
@@ -181,11 +179,11 @@ def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
     at ~720p. Higher resolutions require DASH (separate video+audio), which
     cannot be muxed on-the-fly for streaming. Therefore:
 
-    - For streaming URLs: we select progressive MP4 with height >= 720.
+    - For streaming URLs: prefer HD progressive MP4 or muxed HLS.
     - For file downloads: we use bestvideo+bestaudio and merge with ffmpeg.
 
-    The selector enforces a MINIMUM of 720p and a MAXIMUM of 1440p.
-    Never selects below 720p. Prefers H.264 (avc1) for maximum compatibility.
+    The selector respects the requested height ceiling and prefers H.264.
+    Lower resolutions are a logged fallback when HD is unavailable.
     """
     height_map = {
         "360p": 360, "480p": 480, "720p": 720,
@@ -193,13 +191,17 @@ def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
     }
     max_height = height_map.get(quality, 1080)
 
-    # Progressive format selection: video+audio in same file (ExoPlayer compatible).
-    # Enforce minimum 720p. Prefer H.264 mp4, fall back to any progressive.
+    # One playable source: progressive MP4 or muxed HLS. Never return a
+    # video-only DASH URL to expo-av. Prefer HD, then an available lower
+    # resolution instead of making a clip unplayable solely for its height.
     progressive = (
         f"best[ext=mp4][vcodec^=avc1][height>=720][height<={max_height}][acodec!=none]/"
-        f"best[ext=mp4][height>=720][height<={max_height}][acodec!=none]/"
-        f"best[ext=mp4][height>=720][acodec!=none]/"
-        f"best[height>=720][acodec!=none]"
+        f"best[protocol^=m3u8][vcodec^=avc1][height>=720][height<={max_height}][acodec!=none]/"
+        f"best[ext=mp4][vcodec^=avc1][height<={max_height}][acodec!=none]/"
+        f"best[protocol^=m3u8][vcodec^=avc1][height<={max_height}][acodec!=none]/"
+        f"best[protocol^=m3u8][height<={max_height}][acodec!=none][vcodec!=none]/"
+        f"best[ext=mp4][height<={max_height}][acodec!=none][vcodec!=none]/"
+        f"best[height<={max_height}][acodec!=none][vcodec!=none]"
     )
     return _extract(url, progressive, "video")
 
@@ -713,12 +715,18 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
             acodec = info.get("acodec", "")
             vcodec = info.get("vcodec", "")
             height = info.get("height", 0)
+            protocol = info.get("protocol", "https")
+            playback_ext = 'm3u8' if 'm3u8' in protocol or '.m3u8' in stream_url.split('?')[0] else ext
+            if media_type == 'video' and (acodec == 'none' or vcodec == 'none'):
+                return _error('Formato de vídeo sem áudio ou sem imagem')
+            if media_type == 'audio' and acodec == 'none':
+                return _error('Formato selecionado não contém áudio')
 
             # Warn if the selected format is below 720p for video.
             if media_type == "video" and height and height < 720:
                 print(
                     f"[LomaTunesStream] WARNING: selected video format has "
-                    f"height={height} (below 720p minimum). "
+                    f"height={height} (HD unavailable; compatible fallback). "
                     f"format_id={info.get('format_id', '')} ext={ext}"
                 )
 
@@ -732,7 +740,8 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
                 "ext": ext,
                 "container": info.get("container", ""),
                 "mime_type": mime_type,
-                "protocol": info.get("protocol", "https"),
+                "protocol": protocol,
+                "playback_ext": playback_ext,
                 "http_headers": info.get("http_headers") or {
                     "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
                 },

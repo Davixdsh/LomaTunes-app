@@ -15,7 +15,7 @@ match /users/{uid}/MusicPreferences/{preferenceId} {
   }
   allow read, delete: if owner();
   allow create, update: if owner() &&
-    request.resource.data.keys().hasOnly(['approved', 'rejectedAudioIds', 'feedback', 'offsets', 'dataSaver', 'updatedAt']) &&
+    request.resource.data.keys().hasOnly(['approved', 'rejectedAudioIds', 'feedback', 'offsets', 'dataSaver', 'updatedAt', 'approvedLyrics', 'lyricsDisplay']) &&
     request.resource.data.rejectedAudioIds is list &&
     request.resource.data.offsets is map &&
     request.resource.data.dataSaver is bool &&

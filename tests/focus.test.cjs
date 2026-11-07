@@ -136,7 +136,7 @@ test('disabled controls keep layout but never register or paint a focus indicato
 });
 
 test('all focus surfaces and clickable elements in every screen/component are covered',()=>{
-  const supported=new Set(['View','Text','TextInput','TouchableOpacity','MusicCard','PlaylistItem','LyricsView']);
+  const supported=new Set(['View','Text','TextInput','TouchableOpacity','ScrollView','MusicCard','PlaylistItem','LyricsView']);
   let surfaces=0,clicks=0;
   function walk(dir){for(const file of fs.readdirSync(dir)){const name=path.join(dir,file);if(fs.statSync(name).isDirectory()){walk(name);continue;}if(!file.endsWith('.js'))continue;
     const ast=babel.parseSync(fs.readFileSync(name,'utf8'),{configFile:false,babelrc:false,parserOpts:{plugins:['jsx']}});

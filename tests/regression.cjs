@@ -29,9 +29,10 @@ function harness(extra = {}) {
     './cacheMaintenanceService':{registerDownloadedFile:async()=>{},releaseInUse:async()=>{}},
     'expo-av':{Audio:{setAudioModeAsync:async()=>{}, Sound:{createAsync:async(source)=>({sound:{source,unloadAsync:async()=>{}}})}}},
     ...extra};
-  const sandbox = {console:{log(){},warn(){},error(){}},process:{env:{}},performance,Date,URL,AbortController,
+  const sandbox = {console:{log(){},warn(){},error(){}},__DEV__:false,process:{env:{}},performance,Date,URL,AbortController,
     setTimeout:(fn,ms)=>{const t=setTimeout(fn,ms);t.unref();return t;},clearTimeout, setInterval:(fn,ms)=>{const timer=setInterval(fn,ms);timer.unref();return timer;}, clearInterval,
     fetch:async (...args)=>({ok:true,status:200,text:async()=>JSON.stringify(await remote(...args))})};
+  sandbox.global = sandbox;
   function load(file) {
     if (cache.has(file)) return cache.get(file).exports;
     const module={exports:{}};cache.set(file,module);
