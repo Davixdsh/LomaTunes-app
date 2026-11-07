@@ -1,7 +1,9 @@
+import { onMusicPreferencesChange, getPreferenceScope } from './musicPreferencesService';
+import { getUrlExpiryMs } from '../utils/streamMetadata';
 /**
  * PrefetchService - LomaTunes Mobile
  *
- * Pré-busca em segundo plano (URL + metadados, NUNCA arquivo completo) a
+ * Prepara URLs de streaming e metadados em segundo plano para
  * mídia da fila enquanto a música atual toca, INDEPENDENTE do modo de
  * reprodução escolhido pelo usuário. O modo (áudio ou vídeo) decide o que toca
  * AGORA; o pré-carregamento prepara as DUAS versões (URL de streaming):
@@ -25,8 +27,8 @@
  *    reutilizando o áudio do YouTube Music.
  *  - Nunca duplica: cada combinação mídia(tipo)+vídeo tem um estado e só entra
  *    na janela quando ainda não está pronta/sendo preparada.
- *  - Prioridade: no modo em reprodução, as próximas faixas vêm antes da versão
- *    oposta da faixa atual (é ela que a reprodução automática precisa).
+ *  - Prioridade: as duas URLs da faixa atual e depois os pares das próximas três.
+ *    Sem download completo; o player busca os bytes sob demanda.
  */
 
 import { getStreamUrl } from './mediaService';
@@ -57,11 +59,12 @@ const MAX_CONSECUTIVE_ERRORS = 2;
 
 const listeners = new Set();
 const states = new Map();
+const sourcePairs = new Map();
 let activeSession = 0;
-let runningTask = null;
 let windowPromise = null;
 let pendingWindow = null;
 let enabled = true;
+let dataSaver = false;
 let consecutiveErrors = 0;
 let retryTimer = null;
 let retryPayload = null;
@@ -70,7 +73,7 @@ let retryAttempts = 0;
 function taskKey(track, mediaType) {
   const videoId = getVideoId(track);
   const idPart = videoId || track?.id || track?.uri || track?.title || 'unknown';
-  return `${mediaType}:${idPart}`;
+  return `${getPreferenceScope()}:${mediaType}:${idPart}`;
 }
 
 function pruneStaleStates(queue, currentIndex) {
@@ -80,14 +83,15 @@ function pruneStaleStates(queue, currentIndex) {
     const videoId = getVideoId(track);
     const idPart = videoId || track?.id || track?.uri || null;
     if (!idPart) return;
-    allowed.add(`audio:${idPart}`);
-    allowed.add(`video:${idPart}`);
+    allowed.add(taskKey(track, 'audio'));
+    allowed.add(taskKey(track, 'video'));
   };
   for (let index = Math.max(0, currentIndex - 2);
     index <= currentIndex + MAX_AHEAD_TRACKS && index < queue.length;
     index += 1) {
     allowTrack(queue[index]);
   }
+  for (const key of sourcePairs.keys()) if (!allowed.has(key)) sourcePairs.delete(key);
   let changed = false;
   states.forEach((state, key) => {
     if (!state || state.status === 'downloading' || state.status === 'cancelled') return;
@@ -155,16 +159,12 @@ export function getPrefetchedStream(track, mediaType = 'audio') {
     mediaType: state.type || mediaType,
     ext: state.ext || '',
     resolvedKind: state.resolvedSource?.kind || null,
+    resolvedSource: state.resolvedSource || null,
     fallback: state.resolvedSource?.fallback === true,
   };
 }
 
-function getUrlExpiryMs(url) {
-  const match = String(url || '').match(/[?&](?:expire|exp|expires|deadline)=(\d+)/i);
-  if (!match) return null;
-  const value = Number(match[1]);
-  return value < 1e12 ? value * 1000 : value;
-}
+
 
 /** URL pré-buscada ainda pode ser reutilizada? (Não é permanente.) */
 function isStreamExpired(state) {
@@ -235,9 +235,19 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
   try {
     // Áudio e vídeo têm resoluções DIFERENTES: áudio prioriza a versão de
     // estúdio (Topic); vídeo busca o clipe oficial no YouTube normal.
-    resolvedSource = mediaType === 'audio'
-      ? await resolveAudioSource(track)
-      : await resolveVideoSource(track);
+    const pairKey = taskKey(track, 'audio');
+    const signature = JSON.stringify([track?.artist, track?.title, track?.duration]);
+    let pair = sourcePairs.get(pairKey);
+    if (!pair || pair.signature !== signature) {
+      const resolve = (type, resolver) => Promise.resolve().then(() => resolver(track))
+        .catch(error => {
+          logEvent('PREFETCH', `Identificação de ${type} falhou`, { level: 'error', detail: { error: error.message } });
+          return null;
+        });
+      pair = { signature, audio: resolve('audio', resolveAudioSource), video: dataSaver ? Promise.resolve(null) : resolve('video', resolveVideoSource) };
+      sourcePairs.set(pairKey, pair);
+    }
+    resolvedSource = await pair[mediaType];
     if (resolvedSource?.uri) effectiveUri = resolvedSource.uri;
   } catch (error) {
     logEvent('PREFETCH', 'Falha ao identificar fonte', { level: 'error', detail: { error: error.message } });
@@ -246,8 +256,9 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
   // A busca remota pode ter terminado depois que o usuário trocou de faixa.
   // Nunca iniciar extração nativa de uma janela já cancelada.
   if (session !== activeSession || !enabled) return 'cancelled';
-  if (mediaType === 'audio' && (resolvedSource?.fallback || !resolvedSource?.uri)) {
-    logEvent('PREFETCH', 'Áudio ignorado: estúdio não confirmado', { level: 'warn' });
+  if (resolvedSource?.fallback || !resolvedSource?.uri) {
+    setState(originalKey, { key: originalKey, type: mediaType, status: 'error', title: track?.title || '', error: 'Fonte oficial não confirmada' });
+    logEvent('PREFETCH', `${mediaType} ignorado: fonte oficial não confirmada`, { level: 'warn' });
     return 'error';
   }
 
@@ -280,6 +291,11 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
     // STREAMING: pré-busca apenas a URL direta + metadados. Nenhum arquivo é
     // baixado; o ExoPlayer busca os bytes sob demanda.
     const result = await getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track });
+
+    if (session !== activeSession || !enabled) {
+      operation.warn('URL descartada: janela de pré-carga cancelada');
+      return 'cancelled';
+    }
 
     if (!result?.success || !result.url) {
       if (result?.code === 'CANCELLED') {
@@ -326,6 +342,10 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
     });
     return 'ready';
   } catch (error) {
+    if (session !== activeSession || !enabled) {
+      operation.warn('Resposta descartada: janela de pré-carga cancelada');
+      return 'cancelled';
+    }
     consecutiveErrors += 1;
     setState(originalKey, {
       status: 'error',
@@ -340,13 +360,13 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
 async function runWindow(session, tasks, payload) {
   if (!tasks.length || !enabled) return;
   let cancelled = false;
+  const failedPairs = new Set();
 
   for (const task of tasks) {
     if (session !== activeSession || !enabled) return;
     // An error in one song must not prevent trying the other two.
     if (totalCachedBytes() >= MAX_CACHE_BYTES) break;
 
-    runningTask = task;
     const offsetForDisplay = task.role === 'ATUAL'
       ? 0
       : Number(String(task.role).replace(/\D/g, '')) || 0;
@@ -357,27 +377,28 @@ async function runWindow(session, tasks, payload) {
       roleDisplayLabel(offsetForDisplay),
       session
     );
-    runningTask = null;
 
     if (session !== activeSession || !enabled) return;
+    if (outcome === 'error') failedPairs.add(taskKey(task.track, 'audio'));
     if (outcome === 'cancelled') {
       cancelled = true;
       break;
     }
   }
 
+  for (const key of failedPairs) sourcePairs.delete(key);
   if (cancelled) {
     // O módulo nativo foi tomado por outra operação (busca/troca de faixa).
     // Reagenda em vez de desistir: é isso que garante que a PRÓXIMA música
     // esteja pronta antes de a atual terminar.
     scheduleRetry(payload);
-  } else if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+  } else if (failedPairs.size || consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
     scheduleRetry(payload, RETRY_DELAY_MS * 3);
   }
 }
 
 function buildWindowTasks(queue, currentIndex, mediaType) {
-  const playbackType = mediaType === 'video' ? 'video' : 'audio';
+  const playbackType = !dataSaver && mediaType === 'video' ? 'video' : 'audio';
   const otherType = playbackType === 'video' ? 'audio' : 'video';
   const tasks = [];
   const seen = new Set();
@@ -400,24 +421,13 @@ function buildWindowTasks(queue, currentIndex, mediaType) {
     addTask(current, playbackType, taskRoleLabel(0));
   }
 
+  if (!dataSaver && current && Number.isFinite(currentIndex)) addTask(current, otherType, taskRoleLabel(0));
   for (let offset = 1; offset <= MAX_AHEAD_TRACKS; offset += 1) {
     const track = queue[currentIndex + offset];
     if (!track) continue;
     const role = taskRoleLabel(offset);
     addTask(track, playbackType, role);
-
-  }
-
-  // Primeiro preparar TODAS as próximas três no modo atual. Uma pesquisa
-  // lenta de clipe não pode bloquear a segunda e a terceira músicas.
-  for (let offset = 1; offset <= MAX_AHEAD_TRACKS; offset += 1) {
-    addTask(queue[currentIndex + offset], otherType, taskRoleLabel(offset));
-  }
-
-  // A versão oposta da faixa ATUAL fica por último: a troca de modo acontece
-  // sob demanda e não deve atrasar a preparação das próximas músicas.
-  if (current && Number.isFinite(currentIndex)) {
-    addTask(current, otherType, taskRoleLabel(0));
+    if (!dataSaver) addTask(track, otherType, role);
   }
 
   return tasks;
@@ -468,12 +478,22 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
     });
 }
 
+export function setPrefetchDataSaver(value) {
+  if (dataSaver !== !!value) { dataSaver = !!value; cancelPrefetch(); }
+}
+
 export function cancelPrefetch() {
+  sourcePairs.clear();
   pendingWindow = null;
   activeSession += 1;
   clearRetryTimer();
   retryPayload = null;
   retryAttempts = 0;
+  let changed = false;
+  states.forEach(state => {
+    if (state.status === 'downloading') { state.status = 'cancelled'; state.error = null; changed = true; }
+  });
+  if (changed) notify();
 }
 
 export function clearPrefetchState(track, mediaType = 'audio') {
@@ -493,8 +513,13 @@ export function clearAllPrefetchStates() {
   retryPayload = null;
   retryAttempts = 0;
   states.clear();
+  sourcePairs.clear();
   notify();
 }
+
+onMusicPreferencesChange(event => {
+  if (event.sourceChanged) { cancelPrefetch(); states.clear(); notify(); }
+});
 
 export default {
   schedulePrefetch,
@@ -507,4 +532,5 @@ export default {
   clearPrefetchState,
   clearAllPrefetchStates,
   setPrefetchEnabled,
+  setPrefetchDataSaver,
 };

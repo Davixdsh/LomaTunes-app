@@ -138,10 +138,6 @@ function splitFeaturing(segment) {
     .filter(Boolean);
 }
 
-function joinCredits(artists) {
-  return artists.join(', ');
-}
-
 /**
  * Parse local e síncrono do título do vídeo.
  *
@@ -397,7 +393,6 @@ export async function queryMusicBrainz({ title, artistHint, channelName }) {
         (expectedTitle.length >= 6 &&
           (recordingTitle.includes(expectedTitle) || expectedTitle.includes(recordingTitle)));
     });
-    const pool = titleMatches.length ? titleMatches : recordings;
 
     // 1) Título E artista batem -> confiança alta.
     if (titleMatches.length) {
@@ -408,8 +403,7 @@ export async function queryMusicBrainz({ title, artistHint, channelName }) {
           (refs.length === 1 && nameMatches(names[0] || recording?.artist, [candidates[0] || names[0] || '']));
       });
       const recording = withArtist || titleMatches[0];
-      const { joined, names } = recordingArtistNames(recording);
-      const artistConfirmed = !!(withArtist || recording?.artist);
+      const { names } = recordingArtistNames(recording);
       const artist = (names[0] || recording?.artist || artistHint || null);
       const confidence = withArtist ? 98 : 92;
       return {

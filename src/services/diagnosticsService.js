@@ -340,6 +340,27 @@ export function getLogCount() {
   return entries.length;
 }
 
+/** Independent recent measurements, never summed as if from the same song. */
+export function getPerformanceSummary(source = getLogs()) {
+  const stages = [
+    ['remoteSearch', 'Busca remota'],
+    ['audioIdentification', 'Identificação de estúdio'],
+    ['urlExtraction', 'Extração de URL (yt-dlp)'],
+    ['audioBuffer', 'Buffer inicial de áudio'],
+    ['audioStart', 'Total até iniciar áudio'],
+  ];
+  return stages.map(([stage, label]) => {
+    const samples = source.filter(entry => entry.level === 'success' &&
+      entry.detail?.performanceStage === (stage === 'audioBuffer' ? 'audioStart' : stage))
+      .map(entry => stage === 'audioBuffer' ? entry.detail?.bufferMs : stage === 'audioIdentification' ? entry.detail?.identificationMs ?? entry.durationMs : entry.durationMs)
+      .filter(value => Number.isFinite(value) && value >= 0).slice(0, 20);
+    const sorted = [...samples].sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    const median = sorted.length ? (sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2) : null;
+    return { stage, label, lastMs: samples[0] ?? null, medianMs: median, count: samples.length };
+  });
+}
+
 export function getDiagnosticsSnapshot() {
   return {
     count: entries.length,

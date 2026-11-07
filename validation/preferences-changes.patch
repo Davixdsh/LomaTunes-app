@@ -1,0 +1,1563 @@
+diff --git a/RELATORIO-PREFERENCIAS-FIREBASE.md b/RELATORIO-PREFERENCIAS-FIREBASE.md
+new file mode 100644
+index 0000000..d754a95
+--- /dev/null
++++ b/RELATORIO-PREFERENCIAS-FIREBASE.md
+@@ -0,0 +1,120 @@
++# LomaTunes — versões aprovadas, Firebase e preferências
++
++Atualização de 06/11/2026 sobre o último ZIP de streaming. Versão Android preparada: **1.0.57 / build 59**. Este relatório descreve a entrega atual; os relatórios anteriores documentam as etapas anteriores.
++
++## Implementado
++
++No Player, abra **VERSÕES / GOSTOS**. Ouça uma música no modo Áudio antes de aprovar sua versão. A tela usa a fonte que foi efetivamente carregada pelo player, evitando aprovar um candidato diferente que tenha acabado de entrar no cache.
++
++- **Aprovar estúdio:** guarda o ID e o link estável do vídeo correto. As próximas resoluções dessa música consultam a preferência e reutilizam a versão aprovada sem repetir a pesquisa automática.
++- **Rejeitar estúdio:** exclui esse ID dos candidatos de áudio para a mesma música e conta. Remove uma aprovação anterior daquele ID, invalida caches de áudio/prefetch e permite procurar outra gravação. O resolvedor de clipes permanece independente: o vídeo rejeitado como estúdio ainda pode ser usado como clipe. Rejeitar enquanto um clipe toca não troca sua reprodução para áudio.
++- **Desfazer:** é possível voltar à seleção automática e permitir novamente cada versão rejeitada.
++- **Gostei / não recomendar:** prioriza ou exclui a música das recomendações automáticas. A busca manual continua disponível. O restante futuro da fila é recalculado, preservando a faixa atual e o histórico anterior.
++- **Prontidão:** o Player mostra se áudio e clipe têm URLs reutilizáveis, estão preparando ou falharam. URL pronta não significa arquivo inteiro baixado nem garante buffer instantâneo.
++- **Economia de dados opcional:** prepara somente áudio em segundo plano; clipes são resolvidos ao escolher vídeo. Vem desativada: o padrão continua preparando áudio e clipe da atual e das próximas três.
++- **Desempenho:** Perfil → Diagnóstico e Logs mostra última medição e mediana de até 20 amostras por etapa: busca remota, identificação de estúdio, extração yt-dlp, buffer inicial de áudio e total até o início do áudio. São amostras independentes, que podem pertencer a faixas diferentes; não são somadas como uma única reprodução. Falhas não entram nas amostras de sucesso.
++
++**Sem temporizador de desligamento**, conforme solicitado.
++
++## Banco de dados existente
++
++Reutilizei a inicialização de Auth/Firestore de `src/config/firebase.js`, sem criar outro projeto Firebase nem outra implementação de login. Os documentos ficam em:
++
++```text
++users/{uid}/MusicPreferences/{musica_normalizada}
++users/{uid}/MusicPreferences/player_settings
++```
++
++A chave da música combina artista e título normalizados. O documento contém `approved`, `rejectedAudioIds`, `feedback`, `offsets`, `dataSaver` e `updatedAt`. A aprovação guarda `https://www.youtube.com/watch?v=VIDEO_ID`, nunca uma URL temporária de streaming com parâmetros de acesso. O yt-dlp continua extraindo a URL de reprodução quando necessário.
++
++As decisões são **pessoais, por conta e música**. Uma rejeição não bloqueia o vídeo para todos os usuários. No modo visitante, as preferências ficam somente no aparelho; não são enviadas para um usuário fictício nem transferidas automaticamente para outra conta.
++
++As alterações são gravadas localmente antes da sincronização. Sem conexão ou com erro de permissão, continuam aplicadas no aparelho e aparecem como pendentes. Ações pendentes sobrevivem ao reinício e são reaplicadas sobre o documento mais recente em uma transação Firebase. Novas ações durante uma transação bem-sucedida seguem em outro lote. Falhas não criam um loop de tentativas. Há uma ação explícita para tentar sincronizar novamente. Leituras/ações aguardam por tempo limitado a nuvem para evitar bloquear a interface indefinidamente.
++
++**Regras:** incluí `firebase/music-preferences.rules.txt` para mesclar dentro de `match /databases/{database}/documents` das regras existentes. O trecho restringe os documentos ao próprio usuário autenticado. Não substitui regras de perfil, histórico ou playlists. Não foi publicado, nem validado com Emulator ou com seu Firebase real. Se suas regras atuais não permitirem essa subcoleção, a sincronização ficará pendente até incluir a permissão correspondente. O salvamento local continuará funcionando.
++
++## Sincronização áudio/clipe
++
++Incluí somente um **ajuste manual opcional**, sem depender de uma ferramenta de reconhecimento ou de um banco público de alinhamentos. Quando as duas fontes estão identificadas, os botões de ±1 segundo permitem salvar o deslocamento da introdução do clipe. Positivo significa que a música começa depois no clipe; negativo significa antes.
++
++O valor é salvo para o **par exato de IDs áudio + vídeo**, limitado a ±120 segundos. Uma troca de versão não herda um alinhamento de outro par. O padrão é zero, mantendo o recuo de 2 segundos que já existia na alternância. Atualizações assíncronas não sobrescrevem um ajuste que ainda esteja sendo editado. Sem ajuste salvo, a alternância não faz uma nova busca das duas fontes apenas para calcular o seek.
++
++Isto não identifica automaticamente diferenças de montagem, cortes, tempo musical ou versões com durações diferentes. Esses casos continuam exigindo teste e ajuste do usuário.
++
++## Problemas comprovados e correções
++
++1. A base anterior selecionava fontes automaticamente, sem persistir decisões pessoais sobre versões. Foi integrada uma única política de aprovação/rejeição ao resolvedor de áudio existente.
++2. Uma resposta de extração do prefetch podia terminar depois de sua janela ser cancelada e escrever novamente o estado `ready`. Há agora uma verificação de sessão após a extração e antes de publicar o resultado. O teste reproduz rejeição durante a extração e confirma que a URL antiga não reaparece.
++3. Ao descartar respostas atrasadas, estados em preparação também precisam ser liberados. O cancelamento agora os marca como cancelados, permitindo que uma janela seguinte prepare a faixa novamente.
++4. Caches de identificação/prefetch não separavam decisões por conta. Suas chaves agora incluem o escopo autenticado/visitante. A decisão mais recente é conferida novamente antes de criar o player de áudio, impedindo usar uma versão rejeitada durante a extração.
++5. Resultados já avaliados só são reavaliados quando a lista de rejeições muda durante uma busca. Uma preferência aprovada pula a pesquisa automática; fontes automáticas continuam passando pelos critérios anteriores de estúdio.
++
++Não foi demonstrado aqui que todas as gravações reais serão classificadas corretamente. A aprovação do usuário oferece uma escolha persistente e reversível; o reconhecimento automático ainda depende dos metadados e da disponibilidade das fontes.
++
++## Arquivos alterados nesta entrega
++
++| Arquivo | Alteração |
++|---|---|
++| `src/services/musicPreferencesService.js` | Novo armazenamento local, transações no Firebase existente, separação por conta, decisões de versão, feedback, alinhamento e economia. |
++| `src/components/MusicPreferencesModal.js` | Tela de preferências com rolagem, foco por controle remoto, desfazer e estado de sincronização. |
++| `src/components/PlaybackReadiness.js` | Indicadores de prontidão e atualização da validade das URLs. |
++| `src/utils/playbackAlignment.js` | Cálculo bidirecional do alinhamento, preservando o recuo existente. |
++| `src/screens/Player.js` | Integração dos controles, preferência de dados, alinhamento e atualização da fila/áudio rejeitado. |
++| `src/screens/Profile.js` | Resumo de desempenho dentro dos Diagnósticos existentes. |
++| `src/services/audioSourceService.js` | Aplicação das escolhas, exclusão só no áudio, cache por conta, validação contra decisões recentes e tempos de identificação. |
++| `src/services/mediaService.js` | Fonte efetivamente carregada, conferência final de rejeição e medidas de extração/buffer. |
++| `src/services/prefetchService.js` | URLs por conta, economia de dados, invalidação e proteção contra respostas canceladas. |
++| `src/services/recommendationService.js` | Feedback aplicado às fontes de recomendações existentes. |
++| `src/services/diagnosticsService.js` | Resumo das medições existentes, separado por etapa. |
++| `src/services/searchService.js` | Identificação explícita da amostra de desempenho da busca remota concluída. |
++| `firebase/music-preferences.rules.txt` | Trecho de regras para mesclar, sem publicação automática. |
++| `android/app/build.gradle` | Versão 1.0.57, versionCode 59. |
++| `tests/preferences.test.cjs` | 16 grupos novos de regressão, incluindo tela React montada, persistência, concorrência e desempenho. |
++| `tests/regression.cjs` | Suporte aos novos módulos nos testes controlados, sem alterar suas verificações anteriores. |
++| `tests/package.json` | Inclui a nova suíte no comando de testes já existente. |
++| `validation/` | Resultados dos testes e patch desta etapa. |
++| `RELATORIO-PREFERENCIAS-FIREBASE.md` | Este relatório e instruções de aplicação. |
++
++Nenhum arquivo Python ou Kotlin foi alterado nesta etapa. Os caminhos de integração existentes de Chaquopy, yt-dlp e ExoPlayer foram preservados.
++
++## Testes executados
++
++| Verificação | Resultado |
++|---|---|
++| Regressões JS/React anteriores | 12 grupos aprovados; inclui busca sem cache, cache, consultas consecutivas e refresh. |
++| Música, fila e streaming | 21 grupos aprovados; inclui preparação dos pares atual + próximas três. |
++| Foco | 9 grupos aprovados; auditoria inclui os novos controles. |
++| Preferências/Firebase/alinhamento/UI/desempenho | 16 grupos aprovados. |
++| Python | 4 testes aprovados. |
++| Sintaxe JS/JSX e imports relativos | 42 arquivos verificados. |
++| Auditoria estática JS | Zero ocorrências nas regras configuradas. |
++| Compilação sintática Python e pyflakes | Aprovados. |
++| `git diff --check` | Aprovado. |
++
++Total: **58 grupos JavaScript/React e 4 testes Python**. Saídas em `validation/`. Os testes usam respostas controladas de rede, Firebase e módulos nativos. Não substituem testes do servidor real, Firestore real, regras de segurança, buffer nativo ou dispositivo Android.
++
++## APK e limitações
++
++Foi tentado `bash ./gradlew :app:assembleRelease --no-daemon` pelo wrapper existente. A execução falhou no download de Gradle 8.8 com `java.net.SocketException: Network is unreachable`, antes da compilação. O pacote recebido também não contém o `package.json` raiz, a entrada Expo ou sua configuração completa, necessários para compilar o aplicativo completo. Não criei outro package raiz para contornar isso.
++
++**Nenhum novo APK foi gerado:** caminho, nome e tamanho de APK não se aplicam. A versão preparada no código é 1.0.57/build 59. ADB não está disponível; não houve instalação ou teste real em TV/emulador. Não foi possível confirmar o empacotamento final dos arquivos Python em um APK novo.
++
++## Como aplicar e validar no seu projeto
++
++1. Extraia o ZIP na raiz do seu projeto completo, substituindo os arquivos correspondentes. Mantenha seu `package.json` raiz, lockfile, `.env`, entrada e configuração Expo. O `tests/package.json` é apenas o ambiente de testes e não substitui o package do aplicativo.
++2. Mescle o trecho Firebase às regras existentes se a nova subcoleção ainda não estiver autorizada. Teste com duas contas para verificar que uma não acessa as preferências da outra.
++3. Se executar Expo Prebuild, ajuste também a versão na configuração Expo para 1.0.57/build 59 antes, para não regenerar metadados antigos.
++4. No player, aprove uma versão ouvida, feche/reabra e reproduza novamente; confira a reutilização. Rejeite outra versão, confira sua exclusão somente no áudio e teste desfazer.
++5. Teste offline/reconexão, troca de conta, sincronização em outro aparelho, áudio/clipe no meio da faixa e os próximos três pares da fila.
++6. Confira o ajuste manual para um par com introdução conhecida e confirme que outro par não herda esse valor. Teste economia ativada e desativada.
++7. Compile pelo fluxo habitual do seu repositório e valide foco, fila, letras, Perfil e Diagnósticos na TV.
++
++## Próximas melhorias sugeridas
++
++- Uma lista central de todas as versões aprovadas/rejeitadas, com busca e desfazer sem abrir cada música.
++- Recuperar fila e posição depois de fechar/reabrir o aplicativo, pedindo ao usuário se deseja continuar.
++- Configurações de tamanho, contraste e distância das letras para diferentes TVs.
++- Normalização opcional de volume entre músicas, com suporte real do player e medição antes de ativar por padrão.
++- Navegação por álbum e ano, quando houver metadados suficientes, preservando a busca atual.
++
++Estas sugestões adicionais não foram implementadas nesta entrega.
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index 0fa3700..9e9c1d3 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -62,8 +62,8 @@ android {
+         applicationId 'com.lomatunes.app'
+         minSdkVersion rootProject.ext.minSdkVersion
+         targetSdkVersion rootProject.ext.targetSdkVersion
+-        versionCode 58
+-        versionName "1.0.56"
++        versionCode 59
++        versionName "1.0.57"
+ 
+         // Chaquopy 17 with Python 3.10 supports 32-bit and 64-bit Android ABIs.
+         // Keep the 32-bit ABI required by Android TV devices while preserving
+diff --git a/firebase/music-preferences.rules.txt b/firebase/music-preferences.rules.txt
+new file mode 100644
+index 0000000..20829ce
+--- /dev/null
++++ b/firebase/music-preferences.rules.txt
+@@ -0,0 +1,24 @@
++// Trecho para mesclar DENTRO de match /databases/{database}/documents nas
++// regras existentes. Não substitua as regras de playlists/perfil/histórico.
++// Não foi publicado nem validado com o Emulator nesta entrega.
++match /users/{uid}/MusicPreferences/{preferenceId} {
++  function owner() {
++    return request.auth != null && request.auth.uid == uid;
++  }
++  function validApproval() {
++    let approved = request.resource.data.approved;
++    return approved == null || (
++      approved is map && approved.videoId is string &&
++      approved.videoId.matches('[A-Za-z0-9_-]{11}') &&
++      approved.uri == 'https://www.youtube.com/watch?v=' + approved.videoId
++    );
++  }
++  allow read, delete: if owner();
++  allow create, update: if owner() &&
++    request.resource.data.keys().hasOnly(['approved', 'rejectedAudioIds', 'feedback', 'offsets', 'dataSaver', 'updatedAt']) &&
++    request.resource.data.rejectedAudioIds is list &&
++    request.resource.data.offsets is map &&
++    request.resource.data.dataSaver is bool &&
++    request.resource.data.feedback in ['neutral', 'liked', 'blocked'] &&
++    validApproval();
++}
+diff --git a/src/components/MusicPreferencesModal.js b/src/components/MusicPreferencesModal.js
+new file mode 100644
+index 0000000..f5029dd
+--- /dev/null
++++ b/src/components/MusicPreferencesModal.js
+@@ -0,0 +1,114 @@
++import React, { useEffect, useRef, useState, useCallback } from 'react';
++import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
++import Focusable from './Focusable';
++import FocusManager from '../native/FocusManager';
++import { onPrefetchChange } from '../services/prefetchService';
++import { getCachedAudioSource, getCachedVideoSource } from '../services/audioSourceService';
++import { getSongPreferences, getPlayerPreferences, approveStudioVersion, rejectStudioVersion,
++  allowStudioVersion, clearApprovedStudio, setSongFeedback, setPairOffset, sourcePairKey,
++  setDataSaver, retryMusicPreferenceSync, onMusicPreferencesChange } from '../services/musicPreferencesService';
++
++export default function MusicPreferencesModal({ visible, track, playingAudioSource, onClose, onChanged }) {
++  const [openedTrack, setOpenedTrack] = useState(null);
++  const [openedAudio, setOpenedAudio] = useState(null);
++  const [preferences, setPreferences] = useState(null);
++  const [settings, setSettings] = useState(null);
++  const [audio, setAudio] = useState(null);
++  const [video, setVideo] = useState(null);
++  const [offset, setOffset] = useState(0);
++  const [busy, setBusy] = useState(false);
++  const [message, setMessage] = useState('');
++  const scroll = useRef(null), scrollOffset = useRef(0), alive = useRef(true);
++  const request = useRef(0), offsetDirty = useRef(false), offsetIdentity = useRef(null);
++  useEffect(() => () => { alive.current = false; request.current++; }, []);
++  useEffect(() => {
++    if (!visible) return undefined;
++    alive.current = true;
++    setOpenedTrack(track); setOpenedAudio(playingAudioSource || null); setMessage(''); setPreferences(null); setBusy(false); offsetDirty.current = false; offsetIdentity.current = null;
++    FocusManager.setActiveGroups(['music-preferences'], 'music-preferences');
++    return () => {
++      request.current++;
++      FocusManager.setActiveGroups(['player'], 'player');
++      setTimeout(() => FocusManager.focus('player-play-pause'), 0);
++    };
++  }, [visible]);
++  const refresh = useCallback(async () => {
++    if (!visible || !openedTrack) return;
++    const generation = ++request.current;
++    const [data, config] = await Promise.all([getSongPreferences(openedTrack), getPlayerPreferences()]);
++    if (!alive.current || generation !== request.current) return;
++    const a = openedAudio || getCachedAudioSource(openedTrack) || data.approved, v = getCachedVideoSource(openedTrack);
++    setAudio(a); setVideo(v); setPreferences(data); setSettings(config);
++    const identity = `${openedTrack.uri}:${sourcePairKey(a, v)}`;
++    if (!offsetDirty.current || offsetIdentity.current !== identity) setOffset(data.offsets?.[sourcePairKey(a, v)] || 0);
++    offsetIdentity.current = identity;
++  }, [visible, openedTrack, openedAudio]);
++  useEffect(() => { refresh().catch(error => setMessage(error.message)); }, [refresh]);
++  useEffect(() => onMusicPreferencesChange(() => { refresh().catch(error => { if (alive.current) setMessage(error.message); }); }), [refresh]);
++
++  useEffect(() => onPrefetchChange(() => { refresh().catch(error => { if (alive.current) setMessage(error.message); }); }), [refresh]);
++
++  const perform = async (action, type) => {
++    if (busy) return;
++    setBusy(true); setMessage('Salvando…');
++    try {
++      const result = await action();
++      if (!alive.current) return;
++      setMessage(result.cloud === 'synced' ? 'Salvo e sincronizado no Firebase.' : result.scope === 'guest' ? 'Salvo somente neste aparelho, no modo visitante.' : 'Salvo no aparelho; sincronização pendente.');
++      await refresh();
++      await onChanged?.({ type, track: openedTrack });
++    } catch (error) { if (alive.current) setMessage(`Não foi possível salvar: ${error.message}`); }
++    finally { if (alive.current) setBusy(false); }
++  };
++  if (!visible || !openedTrack) return null;
++  const pair = sourcePairKey(audio, video);
++  const sourceValid = audio?.videoId && !audio.fallback;
++  let order = 0;
++  const button = (id, label, action, disabled = false) => (
++    <Focusable key={id} id={`music-pref-${id}`} group="music-preferences" order={order++}
++      scrollRef={scroll} scrollOffsetRef={scrollOffset} focusable={!busy && !disabled} onPress={action}>
++      <TouchableOpacity focusable={false} disabled={busy || disabled} style={[styles.button, (busy || disabled) && styles.disabled]} onPress={action}>
++        <Text style={styles.buttonText}>{label}</Text>
++      </TouchableOpacity>
++    </Focusable>
++  );
++  return (
++    <View style={styles.overlay}>
++      <ScrollView ref={scroll} style={styles.panel} contentContainerStyle={styles.content} nestedScrollEnabled
++        onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16}>
++        <Text style={styles.title}>Versões e preferências</Text>
++        <Text style={styles.text}>{openedTrack.artist} — {openedTrack.title}</Text>
++        <Text style={styles.text}>Áudio selecionado: {audio?.channel || 'ainda não identificado'} {audio?.videoId ? `(${audio.videoId})` : ''}</Text>
++        <Text style={styles.text}>A aprovação/rejeição vale para sua conta. Rejeitar como estúdio não bloqueia o videoclipe.</Text>
++        {!openedAudio && <Text style={styles.text}>Ouça no modo Áudio antes de aprovar uma gravação.</Text>}
++        {button('approve', 'Esta é a versão de estúdio correta', () => perform(() => approveStudioVersion(openedTrack, audio), 'approve'), !sourceValid || !openedAudio)}
++        {button('reject', 'Não é estúdio — buscar outra versão', () => perform(() => rejectStudioVersion(openedTrack, audio), 'reject'), !sourceValid)}
++        {button('unpin', 'Voltar à seleção automática', () => perform(() => clearApprovedStudio(openedTrack), 'unpin'), !preferences?.approved)}
++        {(preferences?.rejectedAudioIds || []).map(id => button(`allow-${id}`, `Permitir novamente como estúdio: ${id}`, () => perform(() => allowStudioVersion(openedTrack, id), 'allow')))}
++        <Text style={styles.section}>Fila · {preferences?.feedback === 'liked' ? 'Gostei' : preferences?.feedback === 'blocked' ? 'Não recomendar' : 'Sem preferência'}</Text>
++        {button('like', 'Gostei — priorizar nas recomendações', () => perform(() => setSongFeedback(openedTrack, 'liked'), 'feedback'))}
++        {button('block', 'Não recomendar novamente', () => perform(() => setSongFeedback(openedTrack, 'blocked'), 'feedback'))}
++        {button('neutral', 'Remover preferência da fila', () => perform(() => setSongFeedback(openedTrack, 'neutral'), 'feedback'))}
++        <Text style={styles.section}>Sincronização manual opcional</Text>
++        <Text style={styles.text}>Clipe começa {(offset / 1000).toFixed(1)} s depois do áudio. Use valores negativos se começar antes. O ajuste vale somente para este par de vídeos.</Text>
++        {button('minus', '− 1 segundo no clipe', () => { offsetDirty.current = true; setOffset(value => Math.max(-120000, value - 1000)); }, !pair)}
++        {button('plus', '+ 1 segundo no clipe', () => { offsetDirty.current = true; setOffset(value => Math.min(120000, value + 1000)); }, !pair)}
++        {button('save-offset', 'Salvar alinhamento deste par', () => { offsetDirty.current = false; return perform(() => setPairOffset(openedTrack, audio, video, offset), 'offset'); }, !pair)}
++        {button('reset-offset', 'Zerar alinhamento', () => { offsetDirty.current = false; return perform(() => setPairOffset(openedTrack, audio, video, 0), 'offset'); }, !pair)}
++        <Text style={styles.section}>Dados móveis</Text>
++        {button('data', settings?.dataSaver ? 'Economia ativada — preparar clipes também' : 'Ativar economia — clipes só ao escolher', () => perform(() => setDataSaver(!settings?.dataSaver), 'settings'))}
++        {button('sync', 'Tentar sincronizar preferências', () => perform(() => retryMusicPreferenceSync(openedTrack), 'sync'))}
++        <Text accessibilityLiveRegion="polite" style={styles.text}>{message}</Text>
++        {button('close', 'Fechar', onClose)}
++      </ScrollView>
++    </View>
++  );
++}
++const styles = StyleSheet.create({
++  overlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100, backgroundColor: 'rgba(0,0,0,0.92)', alignItems: 'center', justifyContent: 'center', padding: 20 },
++  panel: { width: '100%', maxWidth: 850, maxHeight: '95%', backgroundColor: '#181818', borderRadius: 16 },
++  content: { padding: 20, gap: 10 }, title: { fontSize: 24, color: '#fff', fontWeight: 'bold' },
++  text: { color: '#ccc', fontSize: 15 }, section: { color: '#1DB954', fontSize: 18, fontWeight: 'bold', marginTop: 12 },
++  button: { padding: 14, borderRadius: 10, backgroundColor: '#303030' },
++  buttonText: { color: '#fff', fontSize: 15 }, disabled: { opacity: 0.4 },
++});
+diff --git a/src/components/PlaybackReadiness.js b/src/components/PlaybackReadiness.js
+new file mode 100644
+index 0000000..a7d7966
+--- /dev/null
++++ b/src/components/PlaybackReadiness.js
+@@ -0,0 +1,25 @@
++import React, { useState, useEffect } from 'react';
++import { View, Text, StyleSheet } from 'react-native';
++import { getPrefetchedStream, getPrefetchState, onPrefetchChange } from '../services/prefetchService';
++
++export default function PlaybackReadiness({ track, mediaType, loading, dataSaver = false }) {
++  const [, refresh] = useState(0);
++  useEffect(() => {
++    const update = () => refresh(value => value + 1);
++    const unsubscribe = onPrefetchChange(update);
++    const timer = setInterval(update, 15000);
++    return () => { unsubscribe(); clearInterval(timer); };
++  }, []);
++  if (!track) return null;
++  const label = type => {
++    const name = type === 'audio' ? 'Áudio' : 'Clipe';
++    const state = getPrefetchState(track, type);
++    if (getPrefetchedStream(track, type)) return `${name}: URL pronta${state?.latencyMs != null ? ` · ${state.latencyMs} ms` : ''}`;
++    if (mediaType === type && !loading) return `${name}: modo atual`;
++    if (state?.status === 'error') return `${name}: indisponível nesta tentativa`;
++    if (dataSaver && type === 'video') return `${name}: sob demanda`;
++    return `${name}: preparando`;
++  };
++  return <View style={styles.container}><Text style={styles.text}>{label('audio')}</Text><Text style={styles.text}>{label('video')}</Text></View>;
++}
++const styles = StyleSheet.create({ container: { paddingVertical: 6, gap: 3 }, text: { color: '#b3b3b3', fontSize: 13 } });
+diff --git a/src/screens/Player.js b/src/screens/Player.js
+index 2a4722d..fefefcf 100644
+--- a/src/screens/Player.js
++++ b/src/screens/Player.js
+@@ -11,6 +11,10 @@ import {
+ } from 'react-native';
+ import { Video } from 'expo-av';
+ 
++import PlaybackReadiness from '../components/PlaybackReadiness';
++import MusicPreferencesModal from '../components/MusicPreferencesModal';
++import { alignedPlaybackPosition } from '../utils/playbackAlignment';
++import { getSongPreferences, getPlayerPreferences, sourcePairKey, personalizeQueue, onMusicPreferencesChange } from '../services/musicPreferencesService';
+ import PlayerControls from '../components/PlayerControls';
+ import Focusable from '../components/Focusable';
+ import TrackArtwork from '../components/TrackArtwork';
+@@ -35,6 +39,7 @@ import {
+   cancelPrefetch,
+   getPrefetchStates,
+   getPrefetchedStream,
++  setPrefetchDataSaver,
+ } from '../services/prefetchService';
+ import { fetchLyricsForTrack } from '../services/lyricsService';
+ import * as cacheMaintenance from '../services/cacheMaintenanceService';
+@@ -51,6 +56,7 @@ import {
+   getPlaybackStatus,
+   getCurrentTrack,
+   getActiveMediaFilePath,
++  getActiveAudioSource,
+   getCurrentStreamDiagnostics,
+   invalidateStreamCache,
+   invalidateActiveStream,
+@@ -59,7 +65,7 @@ import {
+   saveMediaTypePreference,
+ } from '../services/mediaService';
+ import { searchTracks } from '../services/searchService';
+-import { resolveVideoSource } from '../services/audioSourceService';
++import { resolveVideoSource, resolveAudioSource, getCachedAudioSource, getCachedVideoSource } from '../services/audioSourceService';
+ import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../services/diagnosticsService';
+ import * as YtDlpBridge from '../native/YtDlpBridge';
+ import {
+@@ -116,6 +122,8 @@ export default function PlayerScreen({ route, navigation }) {
+   const [mediaType, setMediaType] = useState('audio');
+   const [controlsVisible, setControlsVisible] = useState(true);
+   const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
++  const [showMusicPreferences, setShowMusicPreferences] = useState(false);
++  const [dataSaver, setDataSaver] = useState(false);
+   // Letras sincronizadas (LRCLIB): { status, key, data }.
+   const [lyrics, setLyrics] = useState(null);
+   const [lyricsVisible, setLyricsVisible] = useState(false);
+@@ -139,6 +147,7 @@ export default function PlayerScreen({ route, navigation }) {
+   const controlsVisibleRef = useRef(true);
+   const controlsTimerRef = useRef(null);
+   const showAddToPlaylistRef = useRef(false);
++  const showMusicPreferencesRef = useRef(false);
+   const lyricsVisibleRef = useRef(false);
+   // Identificador da requisição de letras: respostas atrasadas de uma música
+   // anterior nunca substituem a letra da música atual.
+@@ -213,7 +222,7 @@ export default function PlayerScreen({ route, navigation }) {
+ 
+   const restartControlsTimer = useCallback(() => {
+     clearControlsTimer();
+-    if (!currentTrackRef.current || !isPlayingRef.current) return;
++    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current) return;
+     controlsTimerRef.current = setTimeout(hideControls, HUD_TIMEOUT_MS);
+   }, [clearControlsTimer, hideControls]);
+ 
+@@ -252,6 +261,17 @@ export default function PlayerScreen({ route, navigation }) {
+     setShowAddToPlaylist(true);
+   }, [touchVisibleControls]);
+ 
++  const closeMusicPreferences = useCallback(() => {
++    showMusicPreferencesRef.current = false;
++    setShowMusicPreferences(false);
++    showControls();
++  }, [showControls]);
++  const openMusicPreferences = useCallback(() => {
++    clearControlsTimer();
++    showMusicPreferencesRef.current = true;
++    setShowMusicPreferences(true);
++  }, [clearControlsTimer]);
++
+   // Oculta imediatamente os controles (sem animação): usado ao entrar no modo
+   // Letras para liberar espaço e liberar o foco para os elementos da letra.
+   const forceHideControls = useCallback(() => {
+@@ -327,6 +347,7 @@ export default function PlayerScreen({ route, navigation }) {
+   // Consumido pelo RemoteControlProvider no BACK: fecha apenas a janela/modo
+   // interno do Player (playlist → letras) sem sair da tela.
+   const requestBack = useCallback(() => {
++    if (showMusicPreferencesRef.current) { closeMusicPreferences(); return true; }
+     if (showAddToPlaylistRef.current) {
+       closeAddToPlaylist();
+       return true;
+@@ -336,7 +357,7 @@ export default function PlayerScreen({ route, navigation }) {
+       return true;
+     }
+     return false;
+-  }, [closeAddToPlaylist, closeLyrics]);
++  }, [closeAddToPlaylist, closeLyrics, closeMusicPreferences]);
+ 
+   // ---------------------------------------------------------------------------
+   // Identificação automática do artista (sem bloquear a reprodução)
+@@ -569,6 +590,14 @@ export default function PlayerScreen({ route, navigation }) {
+     return () => clearTimeout(timer);
+   }, [isLoading, queue.length, queueIndex, maybeExtendQueue]);
+ 
++  useEffect(() => onMusicPreferencesChange(event => {
++    if (event.settingsChanged) {
++      getPlayerPreferences({ cloud: false }).then(settings => {
++        setDataSaver(settings.dataSaver); setPrefetchDataSaver(settings.dataSaver); scheduleQueuePrefetch();
++      }).catch(error => logEvent('UI', 'Preferência de dados indisponível', { level: 'warn', detail: { error: error.message } }));
++    }
++  }), [scheduleQueuePrefetch]);
++
+   // O limite acompanha o espaço disponível em portrait, landscape e TV. O
+   // diagnóstico continua completo; somente sua viewport fica limitada.
+   const diagnosticMaxHeight = Math.max(1, Math.floor(screenHeight * 0.38));
+@@ -610,6 +639,9 @@ export default function PlayerScreen({ route, navigation }) {
+ 
+   const loadUserId = async () => {
+     userIdRef.current = await getUserId();
++    const preferences = await getPlayerPreferences();
++    setDataSaver(preferences.dataSaver);
++    setPrefetchDataSaver(preferences.dataSaver);
+   };
+ 
+   const showPlaybackDiagnostic = useCallback((diagnostic) => {
+@@ -626,7 +658,6 @@ export default function PlayerScreen({ route, navigation }) {
+     const isRetry = opts.retry === true;
+     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
+     // Marco do tempo total até começar a tocar (diagnóstico [TOTAL]).
+-    const loadStartedAt = Date.now();
+     const loadStartedAtMono = monotonicNowMs();
+     if (!isRetry) hasRetriedRef.current = false;
+ 
+@@ -821,7 +852,7 @@ export default function PlayerScreen({ route, navigation }) {
+       // já começou e não espera por ela.
+       beginIdentification(track);
+       console.log(`[PLAYER] pronto modo=${requestedMediaType} id=${track?.id || track?.videoId || ''}`);
+-      console.log(`[TOTAL] type=${requestedMediaType} ms=${Date.now() - loadStartedAt}`);
++      console.log(`[TOTAL] type=${requestedMediaType} ms=${elapsedSince(loadStartedAtMono)}`);
+       logEvent('PLAYER', `Pronto para tocar: ${track?.title || ''}`, {
+         level: 'success',
+         durationMs: elapsedSince(loadStartedAtMono),
+@@ -1263,7 +1294,7 @@ export default function PlayerScreen({ route, navigation }) {
+     // position que pode estar defasado por alguns milissegundos.
+     const currentPositionMs = Math.max(0, positionRef.current || 0);
+     const SEEK_OFFSET_MS = 2000; // 2 segundos de margem para trás
+-    const targetPositionMs = Math.max(0, currentPositionMs - SEEK_OFFSET_MS);
++    let targetPositionMs = Math.max(0, currentPositionMs - SEEK_OFFSET_MS);
+     const wasPlaying = isPlayingRef.current;
+     const previousType = mediaTypeRef.current;
+ 
+@@ -1277,6 +1308,19 @@ export default function PlayerScreen({ route, navigation }) {
+     });
+ 
+     try {
++      const track = currentTrackRef.current;
++      const generation = loadGenerationRef.current;
++      const preferences = await getSongPreferences(track, { cloud: false });
++      let offsetMs = 0;
++      if (Object.keys(preferences.offsets || {}).length) {
++        const [audioSource, videoSource] = await Promise.all([
++          Promise.resolve(getActiveAudioSource(track) || getCachedAudioSource(track) || resolveAudioSource(track)),
++          Promise.resolve(getCachedVideoSource(track) || resolveVideoSource(track)),
++        ]);
++        offsetMs = preferences.offsets[sourcePairKey(audioSource, videoSource)] || 0;
++      }
++      if (generation !== loadGenerationRef.current || !sameTrack(track, currentTrackRef.current)) return;
++      targetPositionMs = alignedPlaybackPosition(positionRef.current, previousType, nextType, offsetMs);
+       // Armazenar a posição de destino para ser aplicada após o carregamento.
+       modeSwitchSeekRef.current = {
+         positionMs: targetPositionMs,
+@@ -1490,6 +1534,33 @@ export default function PlayerScreen({ route, navigation }) {
+ 
+   // Botão "LETRAS": abre o modo de letras sincronizadas sobre o Player (a
+   // música continua tocando normalmente). Funciona por toque e D-pad/OK.
++  const musicPreferencesControl = (
++    <Focusable id="player-music-preferences" group="player" order={8} {...scrollProps} onPress={openMusicPreferences}>
++      <TouchableOpacity focusable={false} style={styles.lyricsButton} onPress={openMusicPreferences}>
++        <Text style={styles.lyricsButtonText}>VERSÕES / GOSTOS</Text>
++      </TouchableOpacity>
++    </Focusable>
++  );
++  const preferencesChanged = async event => {
++    const settings = await getPlayerPreferences({ cloud: false });
++    setDataSaver(settings.dataSaver);
++    setPrefetchDataSaver(settings.dataSaver);
++    if (event.type === 'feedback') {
++      const prefix = queueRef.current.slice(0, queueIndexRef.current + 1);
++      const future = await personalizeQueue(queueRef.current.slice(queueIndexRef.current + 1));
++      queueRef.current = [...prefix, ...future]; setQueue(queueRef.current);
++      queueExtendAttemptedRef.current = -1;
++    }
++    if (event.type === 'reject' && mediaTypeRef.current === 'audio' && sameTrack(currentTrackRef.current, event.track)) {
++      closeMusicPreferences();
++      modeSwitchSeekRef.current = { positionMs: positionRef.current, shouldPlay: isPlayingRef.current };
++      await loadAndPlay(currentTrackRef.current, 'audio', { cacheInvalidated: true });
++    }
++    scheduleQueuePrefetch();
++  };
++  const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} dataSaver={dataSaver} />;
++  const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
++
+   const lyricsControl = (
+     <Focusable
+       id="player-lyrics-toggle"
+@@ -1782,7 +1853,8 @@ export default function PlayerScreen({ route, navigation }) {
+                   <Text style={styles.videoArtist} numberOfLines={1}>{currentTrack?.artist || 'Desconhecido'}</Text>
+                 </View>
+               )}
+-              {progressBar}
++              {readiness}
++                {progressBar}
+               <PlayerControls
+                 isPlaying={isPlaying}
+                 onBack={() => navigation.goBack()}
+@@ -1798,10 +1870,12 @@ export default function PlayerScreen({ route, navigation }) {
+               <View style={[styles.bottomControls, styles.bottomControlsVideo]}>
+                 {addToPlaylistControl}
+                 {lyricsControl}
++                {musicPreferencesControl}
+               </View>
+             </Animated.View>
+           )
+         )}
++        {preferencesModal}
+         <AddToPlaylistModal
+           visible={showAddToPlaylist}
+           track={currentTrack}
+@@ -1845,12 +1919,13 @@ export default function PlayerScreen({ route, navigation }) {
+             {controlsVisible && (
+               <Animated.View style={{ opacity: hudOpacity }}>
+                 {isLoading && mediaType === 'video' && (
+-                  <Text style={styles.preparingText}>Preparando vídeo (download local)…</Text>
++                  <Text style={styles.preparingText}>Preparando URL do clipe…</Text>
+                 )}
+                 {isLoading && mediaType === 'audio' && (
+-                  <Text style={styles.preparingText}>Preparando áudio (download local)…</Text>
++                  <Text style={styles.preparingText}>Preparando URL do áudio…</Text>
+                 )}
+-                {progressBar}
++                {readiness}
++              {progressBar}
+                 <PlayerControls
+                   isPlaying={isPlaying}
+                   onBack={() => navigation.goBack()}
+@@ -1866,6 +1941,7 @@ export default function PlayerScreen({ route, navigation }) {
+                 <View style={styles.bottomControls}>
+                   {addToPlaylistControl}
+                   {lyricsControl}
++                  {musicPreferencesControl}
+                 </View>
+                 {queueContent}
+                 {playbackErrorPanel}
+@@ -1875,6 +1951,7 @@ export default function PlayerScreen({ route, navigation }) {
+         </View>
+       </ScrollView>
+       )}
++      {preferencesModal}
+       <AddToPlaylistModal
+         visible={showAddToPlaylist}
+         track={currentTrack}
+diff --git a/src/screens/Profile.js b/src/screens/Profile.js
+index b4bf088..5a4d35b 100644
+--- a/src/screens/Profile.js
++++ b/src/screens/Profile.js
+@@ -38,6 +38,7 @@ import {
+   DIAGNOSTIC_CATEGORIES,
+   getLogs,
+   getLogCount,
++  getPerformanceSummary,
+   getLogsText,
+   clearLogs,
+   onDiagnosticsChange,
+@@ -93,6 +94,7 @@ export default function ProfileScreen({ navigation }) {
+   const [logCategory, setLogCategory] = useState('ALL');
+   const [logs, setLogs] = useState([]);
+   const [logCount, setLogCount] = useState(0);
++  const [performanceSummary, setPerformanceSummary] = useState([]);
+   const [expandedLogId, setExpandedLogId] = useState(null);
+   const pageScrollRef = useRef(null);
+   const pageOffsetRef = useRef(0);
+@@ -144,6 +146,7 @@ export default function ProfileScreen({ navigation }) {
+   const refreshLogs = useCallback(() => {
+     setLogs(getLogs({ category: logCategory, limit: LOG_DISPLAY_LIMIT }));
+     setLogCount(getLogCount());
++    setPerformanceSummary(getPerformanceSummary());
+   }, [logCategory]);
+ 
+   // Atualiza quando o filtro muda e sempre que o serviço registra algo novo.
+@@ -323,6 +326,13 @@ export default function ProfileScreen({ navigation }) {
+         <Text style={styles.logsHint}>
+           Tempos medidos com relógio monotônico. Nenhum token, credencial ou URL completa é registrado.
+         </Text>
++        <Text style={styles.logsTitle}>Desempenho</Text>
++        <Text style={styles.logsHint}>Últimas medições independentes; podem ser de faixas diferentes. Mediana das últimas 20 amostras disponíveis por etapa.</Text>
++        {performanceSummary.map(item => (
++          <Text key={item.stage} style={styles.logsHint}>
++            {item.label}: {item.count ? `${formatDuration(item.lastMs)} · mediana ${formatDuration(item.medianMs)} (${item.count})` : 'aguardando medição'}
++          </Text>
++        ))}
+ 
+         {/* Filtros por categoria */}
+         <View style={styles.filterRow}>
+diff --git a/src/services/audioSourceService.js b/src/services/audioSourceService.js
+index 2f90528..0a2e8d3 100644
+--- a/src/services/audioSourceService.js
++++ b/src/services/audioSourceService.js
+@@ -1,3 +1,4 @@
++import { getSongPreferences, getPreferenceScope, onMusicPreferencesChange } from './musicPreferencesService';
+ /**
+  * AudioSourceService - LomaTunes Mobile
+  *
+@@ -53,12 +54,12 @@ const videoInFlight = new Map();
+ function trackCacheKey(track) {
+   if (!track) return null;
+   const vid = getVideoId(track);
+-  if (vid) return `vid:${vid}`;
++  if (vid) return `${getPreferenceScope()}:vid:${vid}`;
+   const uri = track.uri || track.id || '';
+-  if (uri) return `uri:${String(uri)}`;
++  if (uri) return `${getPreferenceScope()}:uri:${String(uri)}`;
+   const title = String(track.title || '').trim();
+   const artist = String(track.artist || track.author || '').trim();
+-  if (title || artist) return `ta:${normalizeName(artist)}::${normalizeName(title)}`;
++  if (title || artist) return `${getPreferenceScope()}:ta:${normalizeName(artist)}::${normalizeName(title)}`;
+   return null;
+ }
+ 
+@@ -289,6 +290,7 @@ function evaluateCandidate(candidate, context) {
+   } = context;
+ 
+   const videoId = getVideoId(candidate) || candidate?.id || null;
++  if (purpose === 'audio' && context.rejectedIds?.has(videoId)) return { accepted: false, reason: 'rejeitada-pelo-usuario' };
+   if (!videoId) return { accepted: false, reason: 'sem-video-id' };
+ 
+   const classification = classifyChannel(candidate, artist);
+@@ -534,6 +536,15 @@ async function progressiveSearch(context) {
+ 
+     if (!candidates.length) continue;
+ 
++    if (purpose === 'audio' && context.track) {
++      const policy = await getSongPreferences(context.track, { cloud: false });
++      const rejected = new Set(policy.rejectedAudioIds || []);
++      if (rejected.size !== context.rejectedIds?.size || [...rejected].some(id => !context.rejectedIds?.has(id))) {
++        context.rejectedIds = rejected;
++        // Re-evaluate only when decisions changed during a remote search.
++        evaluations.clear();
++      }
++    }
+     const selection = selectBestCandidate(candidates, context, evaluations, operation.id);
+     if (selection) {
+       logEvent(
+@@ -595,6 +606,7 @@ function buildSourceResult(selection, query) {
+  * @returns {Promise<{ uri, videoId, title, artist, channel, confidence, sourceType, fromCache, fallback, fallbackReason }>}
+  */
+ export async function resolveAudioSource(track, options = {}) {
++  const identificationStarted = monotonicNowMs();
+   const force = options?.force === true;
+   if (!track || typeof track !== 'object' || (!track.title && !track.uri)) {
+     return {
+@@ -607,11 +619,21 @@ export async function resolveAudioSource(track, options = {}) {
+     };
+   }
+ 
++  const preferences = await getSongPreferences(track);
++  if (preferences.scope && preferences.scope !== getPreferenceScope()) return { uri: null, fallback: true, fallbackReason: 'account-changed' };
++  const rejectedIds = new Set(preferences.rejectedAudioIds || []);
+   const cacheKey = trackCacheKey(track);
+   const query = resolveQuery(track);
++  if (preferences.approved && !rejectedIds.has(preferences.approved.videoId)) {
++    const approved = { ...preferences.approved, fallback: false, userApproved: true, at: Date.now() };
++    writeCache(audioCache, cacheKey, approved);
++    logEvent('IDENTIFICATION', 'Versão de estúdio aprovada pelo usuário reutilizada', { level: 'success', durationMs: elapsedSince(identificationStarted), detail: { performanceStage: 'audioIdentification' } });
++    return approved;
++  }
++  if (rejectedIds.has(audioCache.get(cacheKey)?.videoId)) audioCache.delete(cacheKey);
+   const cached = readCache(audioCache, cacheKey, force, query);
+   if (cached) {
+-    logEvent('CACHE', 'Fonte identificada reutilizada', { detail: { kind: cached.kind } });
++    logEvent('CACHE', 'Fonte identificada reutilizada', { level: 'success', durationMs: elapsedSince(identificationStarted), detail: { kind: cached.kind, performanceStage: 'audioIdentification' } });
+     return { ...cached, fromCache: true };
+   }
+   const flightKey = cacheKey ? `${cacheKey}:${normalizeName(query.artist)}:${normalizeName(query.title)}` : null;
+@@ -640,12 +662,12 @@ export async function resolveAudioSource(track, options = {}) {
+   // mantém a versão consistente.
+   const originOperation = startOperation('IDENTIFICATION', 'Validando fonte original', { detail: { artist: query.artist, channel: originalChannel } });
+   const ownEvaluation = evaluateCandidate(track, {
+-    artist: query.artist, title: query.title, durationSec: parseDurationToSec(track.duration), purpose: 'audio',
++    artist: query.artist, title: query.title, durationSec: parseDurationToSec(track.duration), purpose: 'audio', rejectedIds,
+   });
+   if (ownEvaluation.accepted && ownEvaluation.titleSim >= 0.90) {
+     const direct = { ...buildSourceResult(ownEvaluation, query), verifiedOrigin: true };
+     writeCache(audioCache, cacheKey, direct);
+-    originOperation.success('Versão de estúdio confirmada na origem', { kind: ownEvaluation.kind, score: ownEvaluation.score, titleSim: ownEvaluation.titleSim });
++    originOperation.success('Versão de estúdio confirmada na origem', { kind: ownEvaluation.kind, score: ownEvaluation.score, titleSim: ownEvaluation.titleSim, performanceStage: 'audioIdentification', identificationMs: elapsedSince(identificationStarted) });
+     return { ...direct, fromCache: false };
+   }
+   originOperation.warn('Origem requer busca de fonte', { reason: ownEvaluation.reason || 'not-topic' });
+@@ -664,16 +686,29 @@ export async function resolveAudioSource(track, options = {}) {
+         durationSec: parseDurationToSec(track.duration),
+         originalVideoId,
+         purpose: 'audio',
++        rejectedIds,
++        track,
+         force,
+         operationId: operation.id,
+       });
+ 
+-      if (selection?.uri || selection?.videoId) {
++      const latest = await getSongPreferences(track, { cloud: false });
++      if (latest.scope && latest.scope !== preferences.scope) {
++        operation.warn('Identificação descartada: conta alterada durante a busca');
++        return { uri: null, fallback: true, fallbackReason: 'account-changed' };
++      }
++      if (latest.approved && !(latest.rejectedAudioIds || []).includes(latest.approved.videoId)) {
++        const approved = { ...latest.approved, fallback: false, userApproved: true };
++        writeCache(audioCache, cacheKey, approved);
++        operation.success('Versão aprovada durante a busca reutilizada', { performanceStage: 'audioIdentification', identificationMs: elapsedSince(identificationStarted) });
++        return approved;
++      }
++      if ((selection?.uri || selection?.videoId) && !(latest.rejectedAudioIds || []).includes(selection.videoId)) {
+         const success = buildSourceResult(selection, query);
+         writeCache(audioCache, cacheKey, success);
+         operation.success(
+           `Versão de estúdio: ${success.kind} (${success.videoId})`,
+-          { kind: success.kind, score: success.score }
++          { kind: success.kind, score: success.score, performanceStage: 'audioIdentification', identificationMs: elapsedSince(identificationStarted) }
+         );
+         return success;
+       }
+@@ -896,6 +931,10 @@ export function getCachedVideoSource(track) {
+   return { ...entry, fromCache: true };
+ }
+ 
++onMusicPreferencesChange(event => {
++  if (event.sourceChanged) { audioCache.clear(); audioInFlight.clear(); }
++});
++
+ export default {
+   resolveAudioSource,
+   resolveVideoSource,
+diff --git a/src/services/diagnosticsService.js b/src/services/diagnosticsService.js
+index 59aa0d2..12ac848 100644
+--- a/src/services/diagnosticsService.js
++++ b/src/services/diagnosticsService.js
+@@ -340,6 +340,27 @@ export function getLogCount() {
+   return entries.length;
+ }
+ 
++/** Independent recent measurements, never summed as if from the same song. */
++export function getPerformanceSummary(source = getLogs()) {
++  const stages = [
++    ['remoteSearch', 'Busca remota'],
++    ['audioIdentification', 'Identificação de estúdio'],
++    ['urlExtraction', 'Extração de URL (yt-dlp)'],
++    ['audioBuffer', 'Buffer inicial de áudio'],
++    ['audioStart', 'Total até iniciar áudio'],
++  ];
++  return stages.map(([stage, label]) => {
++    const samples = source.filter(entry => entry.level === 'success' &&
++      entry.detail?.performanceStage === (stage === 'audioBuffer' ? 'audioStart' : stage))
++      .map(entry => stage === 'audioBuffer' ? entry.detail?.bufferMs : stage === 'audioIdentification' ? entry.detail?.identificationMs ?? entry.durationMs : entry.durationMs)
++      .filter(value => Number.isFinite(value) && value >= 0).slice(0, 20);
++    const sorted = [...samples].sort((a, b) => a - b);
++    const middle = Math.floor(sorted.length / 2);
++    const median = sorted.length ? (sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2) : null;
++    return { stage, label, lastMs: samples[0] ?? null, medianMs: median, count: samples.length };
++  });
++}
++
+ export function getDiagnosticsSnapshot() {
+   return {
+     count: entries.length,
+diff --git a/src/services/mediaService.js b/src/services/mediaService.js
+index 81fab2a..2523ce5 100644
+--- a/src/services/mediaService.js
++++ b/src/services/mediaService.js
+@@ -1,3 +1,5 @@
++import { getSongPreferences } from './musicPreferencesService';
++import { getVideoId } from './artistService';
+ import { getUrlExpiryMs, normalizePlayerHeaders } from '../utils/streamMetadata';
+ /**
+  * MediaService - LomaTunes Mobile  
+@@ -224,7 +226,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
+         logEvent('YTDLP', `Extração local (${type}) concluída`, {
+           level: 'success',
+           durationMs: elapsedSince(extractionStartedAt),
+-          detail: { quality, formato: result.ext || null },
++          detail: { quality, formato: result.ext || null, performanceStage: 'urlExtraction' },
+         });
+         const stored = cacheStream(cacheKey, streamData);
+         refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
+@@ -365,13 +367,14 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
+     // Reaproveita a URL de mídia já resolvida pelo prefetch (evita nova busca
+     // Topic) e, na falta dela, usa a identificação central existente.
+     try {
+-      const { resolveAudioSource } = await import('./audioSourceService');
++      const { resolveAudioSource, getCachedAudioSource } = await import('./audioSourceService');
+       const { getPrefetchedStream } = await import('./prefetchService');
+ 
+       const prefetched = diagnosticOptions.cacheInvalidated === true ? null : getPrefetchedStream(track, 'audio');
+       if (prefetched?.fallback === true) throw Object.assign(new Error('Versão de estúdio indisponível.'), { code: 'STUDIO_NOT_FOUND' });
+       if (prefetched?.mediaUrl) {
+         effectiveUri = prefetched.mediaUrl;
++        resolvedAudio = prefetched.resolvedSource || getCachedAudioSource(track);
+         console.log(`[PLAYER] Reaproveitando URL de mídia do prefetch: ${redactUrl(effectiveUri)}`);
+       } else {
+         resolvedAudio = await resolveAudioSource(track);
+@@ -433,9 +436,16 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
+       return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
+     }
+ 
++    const latestPreferences = await getSongPreferences(track, { cloud: false });
++    if ((latestPreferences.rejectedAudioIds || []).includes(getVideoId({ uri: effectiveUri }))) {
++      return { success: false, code: 'STUDIO_REJECTED', error: 'Esta versão foi rejeitada como estúdio. Tente outra versão.' };
++    }
++    if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED' };
++
+     const streamFormat = streamResult.format || {};
+     const streamExt = streamFormat.ext || streamResult.ext || 'm4a';
+     activeAudioStream = {
++      resolvedSource: resolvedAudio,
+       mediaUrl: effectiveUri,
+       type: 'audio',
+       quality,
+@@ -466,7 +476,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
+           logEvent('PLAYER', 'Áudio começou a tocar', {
+             level: 'success',
+             durationMs: elapsedSince(totalStartMono),
+-            detail: { fromCache: streamResult?.fromCache === true, prefetch: streamResult?.prefetched === true },
++            detail: { fromCache: streamResult?.fromCache === true, prefetch: streamResult?.prefetched === true, performanceStage: 'audioStart', bufferMs: elapsedSince(bufferingStart) },
+           });
+         }
+         const statusCode = getStatusCode(status.error);
+@@ -581,6 +591,9 @@ export async function setPlaybackRate(rate) {
+ }
+ 
+ export function onPlaybackStatusChange(callback) { statusCallbacks.push(callback); return () => { statusCallbacks = statusCallbacks.filter(cb => cb !== callback); }; }
++export function getActiveAudioSource(track) {
++  return !track || currentTrack?.uri === track.uri ? activeAudioStream?.resolvedSource || null : null;
++}
+ export function getActiveMediaFilePath() { return activeAudioFilePath || null; }
+ export function getPlaybackStatus() { return { ...playbackStatus }; }
+ export function getCurrentSound() { return currentSound; }
+diff --git a/src/services/musicPreferencesService.js b/src/services/musicPreferencesService.js
+new file mode 100644
+index 0000000..6cd5878
+--- /dev/null
++++ b/src/services/musicPreferencesService.js
+@@ -0,0 +1,245 @@
++/** Per-account recording choices and queue feedback; stable YouTube URLs only. */
++import AsyncStorage from '@react-native-async-storage/async-storage';
++import { collection, doc, getDoc, getDocs, runTransaction } from 'firebase/firestore';
++import { getDb, getFirebaseAuth } from '../config/firebase';
++import { getQueryData } from './trackIdentificationService';
++import { normalizeName, getVideoId } from './artistService';
++import { logEvent, startOperation } from './diagnosticsService';
++
++const PREFIX = '@loma/music-preferences/v1/';
++const entries = new Map();
++const loads = new Map();
++const locks = new Map();
++const syncing = new Map();
++const libraries = new Map();
++const listeners = new Set();
++const blank = () => ({ approved: null, rejectedAudioIds: [], feedback: 'neutral', offsets: {}, dataSaver: false });
++let sequence = 0;
++
++function normalizePreferences(data = {}) {
++  const result = blank();
++  const saved = data.approved;
++  if (saved && validId(saved.videoId)) result.approved = {
++    videoId: saved.videoId, uri: `https://www.youtube.com/watch?v=${saved.videoId}`,
++    title: String(saved.title || ''), artist: String(saved.artist || ''), channel: String(saved.channel || ''),
++    kind: 'user-approved', sourceType: 'User', confidence: 100, userApproved: true, fallback: false,
++  };
++  result.rejectedAudioIds = Array.isArray(data.rejectedAudioIds) ? data.rejectedAudioIds.filter(validId) : [];
++  result.feedback = ['liked', 'blocked', 'neutral'].includes(data.feedback) ? data.feedback : 'neutral';
++  for (const [key, value] of Object.entries(data.offsets || {})) {
++    if (/^[A-Za-z0-9_-]{11}_[A-Za-z0-9_-]{11}$/.test(key) && Number.isFinite(value)) result.offsets[key] = Math.max(-120000, Math.min(120000, value));
++  }
++  result.dataSaver = data.dataSaver === true;
++  return result;
++}
++
++export function getPreferenceScope() {
++  try { return getFirebaseAuth().currentUser?.uid || 'guest'; } catch (_) { return 'guest'; }
++}
++export function recordingPreferenceId(track) {
++  const query = getQueryData(track);
++  const artist = normalizeName(query.artist || track?.artist || '').replace(/\s+topic$/, '');
++  const title = normalizeName(query.titleClean || query.title || track?.title || '');
++  return `song_${encodeURIComponent(`${artist}::${title}`)}`;
++}
++function entryKey(scope, id) { return `${PREFIX}${scope}/${id}`; }
++function notify(entry, previous = entry.data) {
++  for (const listener of listeners) {
++    try { listener({ scope: entry.scope, id: entry.id, sourceChanged: JSON.stringify([previous.approved, previous.rejectedAudioIds]) !== JSON.stringify([entry.data.approved, entry.data.rejectedAudioIds]), settingsChanged: previous.dataSaver !== entry.data.dataSaver, feedbackChanged: previous.feedback !== entry.data.feedback }); } catch (error) { console.warn('[MusicPreferences] Listener:', error?.name); }
++  }
++}
++export function onMusicPreferencesChange(listener) { listeners.add(listener); return () => listeners.delete(listener); }
++function serialized(key, task) {
++  const run = (locks.get(key) || Promise.resolve()).catch(() => {}).then(task);
++  locks.set(key, run);
++  run.finally(() => { if (locks.get(key) === run) locks.delete(key); }).catch(() => {});
++  return run;
++}
++async function persist(entry) {
++  await AsyncStorage.setItem(entryKey(entry.scope, entry.id), JSON.stringify({ data: entry.data, pending: entry.pending }));
++}
++async function load(id, scope = getPreferenceScope()) {
++  const key = entryKey(scope, id);
++  if (entries.has(key)) return entries.get(key);
++  if (loads.has(key)) return loads.get(key);
++  const promise = (async () => {
++    let stored = null;
++    try { stored = JSON.parse(await AsyncStorage.getItem(key) || 'null'); }
++    catch (error) { logEvent('CACHE', 'Preferências locais indisponíveis', { level: 'warn', detail: { error: error.message } }); }
++    const entry = { scope, id, data: normalizePreferences(stored?.data), pending: Array.isArray(stored?.pending) ? stored.pending : [], lastSync: 0, cloud: scope === 'guest' ? 'local' : 'pending' };
++    entries.set(key, entry);
++    return entry;
++  })().finally(() => loads.delete(key));
++  loads.set(key, promise);
++  return promise;
++}
++export function applyMusicPreference(data, action) {
++  const next = normalizePreferences(data);
++  if (action.type === 'approve') {
++    next.approved = action.source;
++    next.rejectedAudioIds = next.rejectedAudioIds.filter(id => id !== action.source.videoId);
++  } else if (action.type === 'reject') {
++    if (!next.rejectedAudioIds.includes(action.videoId)) next.rejectedAudioIds.push(action.videoId);
++    if (next.approved?.videoId === action.videoId) next.approved = null;
++  } else if (action.type === 'allow') {
++    next.rejectedAudioIds = next.rejectedAudioIds.filter(id => id !== action.videoId);
++  } else if (action.type === 'unpin') next.approved = null;
++  else if (action.type === 'feedback') next.feedback = action.value;
++  else if (action.type === 'offset') next.offsets[action.pair] = Math.max(-120000, Math.min(120000, Math.round(Number(action.value) || 0)));
++  else if (action.type === 'dataSaver') next.dataSaver = action.value === true;
++  return next;
++}
++async function sync(entry) {
++  if (entry.scope === 'guest' || getPreferenceScope() !== entry.scope) return false;
++  const key = entryKey(entry.scope, entry.id);
++  if (syncing.has(key)) return syncing.get(key);
++  let completed = false;
++  const run = (async () => {
++    const sent = [...entry.pending];
++    const operation = startOperation('CACHE', 'Sincronizando preferências no Firebase', { detail: { id: entry.id, actions: sent.length } });
++    try {
++      const reference = doc(getDb(), 'users', entry.scope, 'MusicPreferences', entry.id);
++      let cloudData;
++      if (sent.length) {
++        cloudData = await runTransaction(getDb(), async transaction => {
++          const snapshot = await transaction.get(reference);
++          const updated = sent.reduce(applyMusicPreference, { ...blank(), ...(snapshot.exists() ? snapshot.data() : {}) });
++          transaction.set(reference, { ...updated, updatedAt: new Date().toISOString() }, { merge: true });
++          return updated;
++        });
++      } else {
++        const snapshot = await getDoc(reference);
++        cloudData = snapshot.exists() ? snapshot.data() : blank();
++      }
++      await serialized(key, async () => {
++        const sentIds = new Set(sent.map(action => action.id));
++        entry.pending = entry.pending.filter(action => !sentIds.has(action.id));
++        const previous = entry.data;
++        entry.data = entry.pending.reduce(applyMusicPreference, normalizePreferences(cloudData));
++        entry.cloud = entry.pending.length ? 'pending' : 'synced';
++        entry.lastSync = Date.now();
++        await persist(entry);
++        notify(entry, previous);
++      });
++      completed = true;
++      if (entry.pending.length) operation.warn('Lote sincronizado; novas alterações aguardam envio', { pending: entry.pending.length });
++      else operation.success('Preferências sincronizadas no Firebase', { writes: sent.length });
++      return true;
++    } catch (error) {
++      entry.cloud = 'pending';
++      operation.warn('Preferências locais; sincronização pendente', { code: error.code || error.name });
++      return false;
++    }
++  })().finally(() => {
++    syncing.delete(key);
++    // Drain only new work after a successful batch. Failed requests wait for
++    // the next read/retry instead of looping while the device is offline.
++    if (completed && entry.pending.length && getPreferenceScope() === entry.scope) sync(entry);
++  });
++  syncing.set(key, run);
++  return run;
++}
++async function bounded(promise, ms = 900) {
++  let timer;
++  try { return await Promise.race([promise, new Promise(resolve => { timer = setTimeout(() => resolve(false), ms); })]); }
++  finally { clearTimeout(timer); }
++}
++function snapshot(entry) { return { ...entry.data, scope: entry.scope, cloud: entry.cloud, pending: entry.pending.length }; }
++async function read(id, options = {}) {
++  const entry = await load(id);
++  if (options.cloud !== false && (entry.pending.length || Date.now() - entry.lastSync > 30000)) await bounded(sync(entry));
++  return snapshot(entry);
++}
++export function getSongPreferences(track, options) { return read(recordingPreferenceId(track), options); }
++export function getPlayerPreferences(options) { return read('player_settings', options); }
++async function mutate(id, action) {
++  const entry = await load(id);
++  const key = entryKey(entry.scope, id);
++  const operation = startOperation('CACHE', 'Salvando preferência musical', { detail: { id, action: action.type } });
++  try {
++    await serialized(key, async () => {
++      const change = { ...action, id: `${Date.now()}-${++sequence}` };
++      const previous = { data: entry.data, pending: entry.pending };
++      entry.data = applyMusicPreference(entry.data, change);
++      entry.pending = entry.scope === 'guest' ? [] : [...entry.pending, change];
++      try { await persist(entry); } catch (error) { Object.assign(entry, previous); throw error; }
++      notify(entry, previous.data);
++    });
++    operation.success('Preferência gravada no aparelho', { cloudPending: entry.pending.length });
++  } catch (error) {
++    operation.fail('Preferência não foi gravada', { error: error.code || error.message });
++    throw error;
++  }
++  await bounded(sync(entry), 1500);
++  return snapshot(entry);
++}
++function validId(id) { return typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(id); }
++export function approveStudioVersion(track, source) {
++  const videoId = getVideoId(source) || source?.videoId;
++  if (!validId(videoId)) return Promise.reject(new Error('Versão sem ID de vídeo válido.'));
++  const saved = { videoId, uri: `https://www.youtube.com/watch?v=${videoId}`, title: String(source.title || track.title || ''),
++    artist: String(source.artist || track.artist || ''), channel: String(source.channel || ''), kind: 'user-approved', sourceType: 'User', confidence: 100, fallback: false, userApproved: true };
++  return mutate(recordingPreferenceId(track), { type: 'approve', source: saved });
++}
++export function rejectStudioVersion(track, source) {
++  const videoId = getVideoId(source) || source?.videoId;
++  if (!validId(videoId)) return Promise.reject(new Error('Versão sem ID de vídeo válido.'));
++  return mutate(recordingPreferenceId(track), { type: 'reject', videoId });
++}
++export function allowStudioVersion(track, videoId) { return mutate(recordingPreferenceId(track), { type: 'allow', videoId }); }
++export function clearApprovedStudio(track) { return mutate(recordingPreferenceId(track), { type: 'unpin' }); }
++export function setSongFeedback(track, value) {
++  if (!['liked', 'blocked', 'neutral'].includes(value)) return Promise.reject(new Error('Preferência inválida.'));
++  return mutate(recordingPreferenceId(track), { type: 'feedback', value });
++}
++export function sourcePairKey(audio, video) {
++  const a = audio?.videoId || getVideoId(audio), v = video?.videoId || getVideoId(video);
++  return validId(a) && validId(v) ? `${a}_${v}` : null;
++}
++export function setPairOffset(track, audio, video, offsetMs) {
++  const pair = sourcePairKey(audio, video);
++  if (!pair) return Promise.reject(new Error('Prepare áudio e clipe antes de ajustar.'));
++  return mutate(recordingPreferenceId(track), { type: 'offset', pair, value: offsetMs });
++}
++export function setDataSaver(value) { return mutate('player_settings', { type: 'dataSaver', value }); }
++export async function retryMusicPreferenceSync(track) {
++  const entry = await load(recordingPreferenceId(track));
++  await bounded(sync(entry), 1500);
++  const settings = await load('player_settings');
++  await bounded(sync(settings), 1500);
++  return snapshot(entry);
++}
++
++// Fetch user feedback once per five minutes; keep local edits if cloud is slow/offline.
++async function syncLibrary() {
++  const scope = getPreferenceScope();
++  const existing = libraries.get(scope);
++  if (existing && Date.now() - existing.at < 300000) return existing.promise;
++  const promise = (async () => {
++    if (scope === 'guest') return;
++    try {
++      const result = await getDocs(collection(getDb(), 'users', scope, 'MusicPreferences'));
++      const merges = [];
++      result.forEach(document => merges.push((async () => {
++        const entry = await load(document.id, scope);
++        await serialized(entryKey(scope, document.id), async () => {
++          const previous = entry.data;
++          entry.data = entry.pending.reduce(applyMusicPreference, normalizePreferences(document.data()));
++          await persist(entry);
++          notify(entry, previous);
++        });
++      })()));
++      await Promise.all(merges);
++    } catch (error) { logEvent('CACHE', 'Feedback da fila sem sincronização', { level: 'warn', detail: { code: error.code || error.name } }); }
++  })();
++  libraries.set(scope, { at: Date.now(), promise });
++  return promise;
++}
++export async function personalizeQueue(tracks) {
++  await bounded(syncLibrary());
++  const preferences = await Promise.all(tracks.map(track => getSongPreferences(track, { cloud: false })));
++  return tracks.map((track, index) => ({ track, preference: preferences[index], index }))
++    .filter(item => item.preference.feedback !== 'blocked')
++    .sort((a, b) => Number(b.preference.feedback === 'liked') - Number(a.preference.feedback === 'liked') || a.index - b.index)
++    .map(item => item.track);
++}
+diff --git a/src/services/prefetchService.js b/src/services/prefetchService.js
+index cbfff29..1de5c29 100644
+--- a/src/services/prefetchService.js
++++ b/src/services/prefetchService.js
+@@ -1,3 +1,4 @@
++import { onMusicPreferencesChange, getPreferenceScope } from './musicPreferencesService';
+ import { getUrlExpiryMs } from '../utils/streamMetadata';
+ /**
+  * PrefetchService - LomaTunes Mobile
+@@ -63,6 +64,7 @@ let activeSession = 0;
+ let windowPromise = null;
+ let pendingWindow = null;
+ let enabled = true;
++let dataSaver = false;
+ let consecutiveErrors = 0;
+ let retryTimer = null;
+ let retryPayload = null;
+@@ -71,7 +73,7 @@ let retryAttempts = 0;
+ function taskKey(track, mediaType) {
+   const videoId = getVideoId(track);
+   const idPart = videoId || track?.id || track?.uri || track?.title || 'unknown';
+-  return `${mediaType}:${idPart}`;
++  return `${getPreferenceScope()}:${mediaType}:${idPart}`;
+ }
+ 
+ function pruneStaleStates(queue, currentIndex) {
+@@ -81,8 +83,8 @@ function pruneStaleStates(queue, currentIndex) {
+     const videoId = getVideoId(track);
+     const idPart = videoId || track?.id || track?.uri || null;
+     if (!idPart) return;
+-    allowed.add(`audio:${idPart}`);
+-    allowed.add(`video:${idPart}`);
++    allowed.add(taskKey(track, 'audio'));
++    allowed.add(taskKey(track, 'video'));
+   };
+   for (let index = Math.max(0, currentIndex - 2);
+     index <= currentIndex + MAX_AHEAD_TRACKS && index < queue.length;
+@@ -157,6 +159,7 @@ export function getPrefetchedStream(track, mediaType = 'audio') {
+     mediaType: state.type || mediaType,
+     ext: state.ext || '',
+     resolvedKind: state.resolvedSource?.kind || null,
++    resolvedSource: state.resolvedSource || null,
+     fallback: state.resolvedSource?.fallback === true,
+   };
+ }
+@@ -241,7 +244,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
+           logEvent('PREFETCH', `Identificação de ${type} falhou`, { level: 'error', detail: { error: error.message } });
+           return null;
+         });
+-      pair = { signature, audio: resolve('audio', resolveAudioSource), video: resolve('video', resolveVideoSource) };
++      pair = { signature, audio: resolve('audio', resolveAudioSource), video: dataSaver ? Promise.resolve(null) : resolve('video', resolveVideoSource) };
+       sourcePairs.set(pairKey, pair);
+     }
+     resolvedSource = await pair[mediaType];
+@@ -289,6 +292,11 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
+     // baixado; o ExoPlayer busca os bytes sob demanda.
+     const result = await getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track });
+ 
++    if (session !== activeSession || !enabled) {
++      operation.warn('URL descartada: janela de pré-carga cancelada');
++      return 'cancelled';
++    }
++
+     if (!result?.success || !result.url) {
+       if (result?.code === 'CANCELLED') {
+         const latencyMs = elapsedSince(startedMono);
+@@ -334,6 +342,10 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
+     });
+     return 'ready';
+   } catch (error) {
++    if (session !== activeSession || !enabled) {
++      operation.warn('Resposta descartada: janela de pré-carga cancelada');
++      return 'cancelled';
++    }
+     consecutiveErrors += 1;
+     setState(originalKey, {
+       status: 'error',
+@@ -386,7 +398,7 @@ async function runWindow(session, tasks, payload) {
+ }
+ 
+ function buildWindowTasks(queue, currentIndex, mediaType) {
+-  const playbackType = mediaType === 'video' ? 'video' : 'audio';
++  const playbackType = !dataSaver && mediaType === 'video' ? 'video' : 'audio';
+   const otherType = playbackType === 'video' ? 'audio' : 'video';
+   const tasks = [];
+   const seen = new Set();
+@@ -409,13 +421,13 @@ function buildWindowTasks(queue, currentIndex, mediaType) {
+     addTask(current, playbackType, taskRoleLabel(0));
+   }
+ 
+-  if (current && Number.isFinite(currentIndex)) addTask(current, otherType, taskRoleLabel(0));
++  if (!dataSaver && current && Number.isFinite(currentIndex)) addTask(current, otherType, taskRoleLabel(0));
+   for (let offset = 1; offset <= MAX_AHEAD_TRACKS; offset += 1) {
+     const track = queue[currentIndex + offset];
+     if (!track) continue;
+     const role = taskRoleLabel(offset);
+     addTask(track, playbackType, role);
+-    addTask(track, otherType, role);
++    if (!dataSaver) addTask(track, otherType, role);
+   }
+ 
+   return tasks;
+@@ -466,6 +478,10 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
+     });
+ }
+ 
++export function setPrefetchDataSaver(value) {
++  if (dataSaver !== !!value) { dataSaver = !!value; cancelPrefetch(); }
++}
++
+ export function cancelPrefetch() {
+   sourcePairs.clear();
+   pendingWindow = null;
+@@ -473,6 +489,11 @@ export function cancelPrefetch() {
+   clearRetryTimer();
+   retryPayload = null;
+   retryAttempts = 0;
++  let changed = false;
++  states.forEach(state => {
++    if (state.status === 'downloading') { state.status = 'cancelled'; state.error = null; changed = true; }
++  });
++  if (changed) notify();
+ }
+ 
+ export function clearPrefetchState(track, mediaType = 'audio') {
+@@ -496,6 +517,10 @@ export function clearAllPrefetchStates() {
+   notify();
+ }
+ 
++onMusicPreferencesChange(event => {
++  if (event.sourceChanged) { cancelPrefetch(); states.clear(); notify(); }
++});
++
+ export default {
+   schedulePrefetch,
+   cancelPrefetch,
+@@ -507,4 +532,5 @@ export default {
+   clearPrefetchState,
+   clearAllPrefetchStates,
+   setPrefetchEnabled,
++  setPrefetchDataSaver,
+ };
+diff --git a/src/services/recommendationService.js b/src/services/recommendationService.js
+index 0b9c0f7..71fc3d4 100644
+--- a/src/services/recommendationService.js
++++ b/src/services/recommendationService.js
+@@ -1,3 +1,4 @@
++import { personalizeQueue } from './musicPreferencesService';
+ /**
+  * RecommendationService - LomaTunes Mobile
+  *
+@@ -193,7 +194,7 @@ function candidatesFromUser(userId) {
+ async function userTracksForArtist(userId, referenceTrack, seen, limit) {
+   if (!userId) return [];
+   const candidates = await candidatesFromUser(userId);
+-  const related = candidates.filter((track) => belongsToArtist(track, referenceTrack));
++  const related = (await personalizeQueue(candidates)).filter((track) => belongsToArtist(track, referenceTrack));
+   return dedupeAndSlice(related, seen, limit);
+ }
+ 
+@@ -206,7 +207,7 @@ async function userTracksOtherArtists(userId, referenceTrack, seen, limit) {
+   if (!userId) return [];
+   const candidates = await candidatesFromUser(userId);
+   const references = referenceArtistNames(referenceTrack);
+-  const other = candidates.filter((track) => {
++  const other = (await personalizeQueue(candidates)).filter((track) => {
+     const parsed = parseArtistFromTrack(track);
+     const names = [
+       track?.artist,
+@@ -232,7 +233,7 @@ async function searchArtistTracks(artistName, seen, limit, { requireRelated = tr
+   if (!artistName) return [];
+   try {
+     const result = await searchTracks(artistName, { maxResults: Math.max(limit + 8, 25) });
+-    const tracks = result.tracks || [];
++    const tracks = await personalizeQueue(result.tracks || []);
+     if (!tracks.length) return [];
+ 
+     if (requireRelated && referenceTrack) {
+@@ -327,7 +328,7 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
+ 
+   if (result.length < maxResults) {
+     const history = await historyPromise;
+-    result.push(...dedupeAndSlice(history.filter(t => belongsToArtist(t, seedTrack)), seen, maxResults - result.length));
++    result.push(...dedupeAndSlice((await personalizeQueue(history)).filter(t => belongsToArtist(t, seedTrack)), seen, maxResults - result.length));
+   }
+   // 3) Artista com poucas músicas: expande para outros artistas do gosto.
+   if (result.length < Math.min(8, maxResults)) {
+diff --git a/src/services/searchService.js b/src/services/searchService.js
+index 20df83b..df99cb1 100644
+--- a/src/services/searchService.js
++++ b/src/services/searchService.js
+@@ -269,7 +269,7 @@ export async function searchTracks(query, options = {}) {
+   const result = present(attempt, false);
+   operation.info('Preferência musical aplicada sem excluir metadados incompletos', { received: attempt.count, displayed: result.count });
+   logEvent('CACHE', attempt.count === 0 ? 'Resposta vazia não armazenada' : searchVersions.get(cacheKey) === version ? 'Cache atualizado' : 'Gravação de cache antiga ignorada', { detail: { operationId: operation.id, count: attempt.count } });
+-  operation.success('Resultados enviados à interface', { count: result.count, source: attempt.source });
++  operation.success('Resultados enviados à interface', { count: result.count, source: attempt.source, performanceStage: engine === 'remote' ? 'remoteSearch' : null });
+   return result;
+ }
+ 
+diff --git a/src/utils/playbackAlignment.js b/src/utils/playbackAlignment.js
+new file mode 100644
+index 0000000..13994cb
+--- /dev/null
++++ b/src/utils/playbackAlignment.js
+@@ -0,0 +1,5 @@
++/** Positive offset means the clip's music starts later than the studio audio. */
++export function alignedPlaybackPosition(positionMs, from, to, offsetMs = 0, replayMs = 2000) {
++  const delta = from === to ? 0 : to === 'video' ? offsetMs : -offsetMs;
++  return Math.max(0, (Number(positionMs) || 0) + (Number(delta) || 0) - replayMs);
++}
+diff --git a/tests/package.json b/tests/package.json
+index 398966e..1b335fc 100644
+--- a/tests/package.json
++++ b/tests/package.json
+@@ -10,7 +10,7 @@
+   },
+   "private": true,
+   "scripts": {
+-    "test": "node audit.cjs && node regression.cjs && node focus.test.cjs && node music-queue.test.cjs",
++    "test": "node audit.cjs && node regression.cjs && node focus.test.cjs && node music-queue.test.cjs && node preferences.test.cjs",
+     "test:python": "python3 -m unittest discover -s . -p 'test_python_*.py' -v",
+     "audit": "node audit.cjs"
+   }
+diff --git a/tests/preferences.test.cjs b/tests/preferences.test.cjs
+new file mode 100644
+index 0000000..2c0b259
+--- /dev/null
++++ b/tests/preferences.test.cjs
+@@ -0,0 +1,181 @@
++const assert = require('node:assert/strict');
++const { harness } = require('./regression.cjs');
++const song=(id='original123',title='Dynamite')=>({id,uri:`https://youtube.com/watch?v=${id}`,title,artist:'BTS',channel:'BTS - Topic',duration:'03:19'});
++const studio={...song('abcdefghijk'),videoId:'abcdefghijk',kind:'topic',fallback:false};
++const clip={...song('bcdefghijkl'),videoId:'bcdefghijkl',kind:'official',title:'Dynamite (Official MV)',channel:'BTS Official',fallback:false};
++const tick=()=>new Promise(r=>setTimeout(r,0));
++let count=0;
++async function test(name,fn){await fn();count++;console.log(`PASS ${name}`);}
++function environment(){
++ const database=new Map();let online=true;const auth={currentUser:{uid:'user-A'}};const reads=[],writes=[];
++ const pathOf=(...parts)=>parts.slice(1).join('/');
++ const snapshot=key=>({exists:()=>database.has(key),data:()=>JSON.parse(JSON.stringify(database.get(key)||{}))});
++ const firestore={
++  doc:pathOf,collection:pathOf,
++  getDoc:async key=>{reads.push(key);if(!online)throw Object.assign(Error('offline'),{code:'unavailable'});return snapshot(key);},
++  getDocs:async prefix=>{if(!online)throw Error('offline');return {forEach:fn=>{for(const key of database.keys())if(key.startsWith(prefix+'/'))fn({id:key.slice(prefix.length+1),data:()=>database.get(key)});}};},
++  runTransaction:async(_db,run)=>{if(!online)throw Object.assign(Error('offline'),{code:'unavailable'});const pending=[];
++   const result=await run({get:async key=>snapshot(key),set:(key,value)=>pending.push([key,value])});
++   for(const [key,value] of pending){database.set(key,JSON.parse(JSON.stringify(value)));writes.push(key);}return result;
++  },
++ };
++ const h=harness({'firebase/firestore':firestore,'../config/firebase':{getDb:()=>({}),getFirebaseAuth:()=>auth},
++  './musicService':{getMostPlayed:async()=>({tracks:[]}),getHistory:async()=>({history:[]})}});
++ const prefs=h.load('src/services/musicPreferencesService.js');h.mocks['./musicPreferencesService']=prefs;
++ return {h,prefs,auth,database,reads,writes,offline:()=>online=false,online:()=>online=true};
++}
++(async()=>{
++await test('approval saves canonical video link under existing per-user Firebase path',async()=>{
++ const e=environment();const result=await e.prefs.approveStudioVersion(song(),{...studio,uri:'https://media.test/file?token=private'});
++ assert.equal(result.cloud,'synced');assert.equal(result.approved.uri,'https://www.youtube.com/watch?v=abcdefghijk');
++ assert.ok(e.writes[0].startsWith('users/user-A/MusicPreferences/'));
++ assert.ok(!JSON.stringify([...e.database.values()]).includes('private'));
++ let calls=0;e.h.remote(async()=>{calls++;throw Error('No search should be needed');});
++ const chosen=await e.h.load('src/services/audioSourceService.js').resolveAudioSource(song());
++ assert.equal(chosen.userApproved,true);assert.equal(chosen.videoId,'abcdefghijk');assert.equal(calls,0);
++});
++await test('rejecting a recording excludes only Studio audio, not the same official clip',async()=>{
++ const e=environment();await e.prefs.rejectStudioVersion(song(),{...clip});
++ e.h.remote(async()=>({tracks:[clip,studio]}));
++ const sources=e.h.load('src/services/audioSourceService.js');
++ assert.equal((await sources.resolveAudioSource({...song(),channel:'Unknown'})).videoId,'abcdefghijk');
++ assert.equal((await sources.resolveVideoSource({...song(),channel:'Unknown'})).videoId,'bcdefghijkl');
++ const rejected=await e.prefs.getSongPreferences(song());assert.ok(rejected.rejectedAudioIds.includes('bcdefghijkl'));
++ await e.prefs.allowStudioVersion(song(),'bcdefghijkl');assert.equal((await e.prefs.getSongPreferences(song())).rejectedAudioIds.length,0);
++});
++await test('rejecting an approved source clears approval and cannot survive via source cache',async()=>{
++ const e=environment();await e.prefs.approveStudioVersion(song(),studio);
++ const sources=e.h.load('src/services/audioSourceService.js');assert.equal((await sources.resolveAudioSource(song())).videoId,'abcdefghijk');
++ await e.prefs.rejectStudioVersion(song(),studio);
++ e.h.remote(async()=>({tracks:[studio,{...studio,id:'cdefghijklm',videoId:'cdefghijklm',uri:'https://youtube.com/watch?v=cdefghijklm'}]}));
++ assert.equal((await sources.resolveAudioSource({...song(),channel:'Unknown'})).videoId,'cdefghijklm');
++});
++await test('guest decisions stay on device and do not write to another account',async()=>{
++ const e=environment();e.auth.currentUser=null;
++ const guest=await e.prefs.approveStudioVersion(song(),studio);assert.equal(guest.cloud,'local');assert.equal(e.writes.length,0);
++ e.auth.currentUser={uid:'user-B'};assert.equal((await e.prefs.getSongPreferences(song())).approved,null);
++ e.auth.currentUser=null;assert.equal((await e.prefs.getSongPreferences(song())).approved.videoId,'abcdefghijk');
++});
++await test('offline decisions are applied locally and retried into a Firebase transaction',async()=>{
++ const e=environment();e.offline();const local=await e.prefs.rejectStudioVersion(song(),studio);
++ assert.equal(local.cloud,'pending');assert.ok(local.rejectedAudioIds.includes('abcdefghijk'));assert.equal(e.writes.length,0);
++ e.online();const result=await e.prefs.retryMusicPreferenceSync(song());assert.equal(result.cloud,'synced');assert.equal(result.pending,0);
++ assert.ok([...e.database.values()].some(value=>value.rejectedAudioIds?.includes('abcdefghijk')));
++});
++await test('concurrent approve/reject operations keep the final decision and pending state consistent',async()=>{
++ const e=environment();await Promise.all([e.prefs.approveStudioVersion(song(),studio),e.prefs.rejectStudioVersion(song(),studio)]);
++ for(let i=0;i<10;i++)await tick();const data=await e.prefs.getSongPreferences(song(),{cloud:false});
++ assert.equal(data.pending,0);assert.equal(data.approved,null);assert.ok(data.rejectedAudioIds.includes('abcdefghijk'));
++});
++await test('local preferences survive restart and a storage error rolls back the new decision',async()=>{
++ const original=environment();original.offline();await original.prefs.approveStudioVersion(song(),studio);
++ const restarted=environment();for(const [key,value] of original.h.stored)restarted.h.stored.set(key,value);
++ const restored=await restarted.prefs.getSongPreferences(song(),{cloud:false});assert.equal(restored.approved.videoId,studio.videoId);assert.equal(restored.pending,1);
++ const storage=restarted.h.mocks['@react-native-async-storage/async-storage'];storage.setItem=async()=>{throw Error('Storage full');};
++ await assert.rejects(()=>restarted.prefs.rejectStudioVersion(song(),studio),/Storage full/);
++ const unchanged=await restarted.prefs.getSongPreferences(song(),{cloud:false});assert.equal(unchanged.approved.videoId,studio.videoId);assert.equal(unchanged.rejectedAudioIds.length,0);
++ assert.equal(restarted.writes.length,0);
++});
++await test('liked songs rank first, blocked songs leave recommendations but manual search stays available',async()=>{
++ const e=environment(),a=song('abcdefghijk','A'),b=song('bcdefghijkl','B'),c=song('cdefghijklm','C');
++ await e.prefs.setSongFeedback(a,'blocked');await e.prefs.setSongFeedback(c,'liked');
++ const result=await e.prefs.personalizeQueue([a,b,c]);assert.equal(result.map(t=>t.title).join(','),'C,B');
++ e.h.remote(async()=>({tracks:[a,b,c]}));assert.equal((await e.h.load('src/services/searchService.js').searchTracks('BTS')).count,3);
++ await e.prefs.setSongFeedback(a,'neutral');assert.equal((await e.prefs.personalizeQueue([a,b,c])).length,3);
++});
++await test('manual alignment is pair-specific, bidirectional, bounded and optional',async()=>{
++ const e=environment();await e.prefs.setPairOffset(song(),studio,clip,5000);
++ const policy=await e.prefs.getSongPreferences(song());const key=e.prefs.sourcePairKey(studio,clip);assert.equal(policy.offsets[key],5000);
++ const map=e.h.load('src/utils/playbackAlignment.js').alignedPlaybackPosition;
++ assert.equal(map(30000,'audio','video',5000),33000);assert.equal(map(33000,'video','audio',5000),26000);
++ assert.equal(map(1000,'video','audio',5000),0);assert.equal(map(30000,'audio','video'),28000);
++ await e.prefs.setPairOffset(song(),studio,clip,999999);assert.equal((await e.prefs.getSongPreferences(song())).offsets[key],120000);
++ assert.equal(policy.offsets[e.prefs.sourcePairKey(studio,song('cdefghijklm'))],undefined);
++});
++await test('data saver preserves next audio tracks and does not prepare clips until chosen',async()=>{
++ const e=environment();await e.prefs.setDataSaver(true);assert.equal((await e.prefs.getPlayerPreferences()).dataSaver,true);
++ const native=[];e.h.mocks['./lyricsService']={prefetchLyricsForTrack:async()=>{}};e.h.mocks['./trackIdentificationService']={identify:async()=>({})};
++ e.h.mocks['./audioSourceService']={resolveAudioSource:async t=>({...t,fallback:false}),resolveVideoSource:async()=>{throw Error('Not in data saver');}};
++ e.h.mocks['./mediaService']={getStreamUrl:async(uri,type)=>{native.push(type);return {success:true,url:'https://media.test/a',obtainedAt:Date.now()};}};
++ const p=e.h.load('src/services/prefetchService.js');p.setPrefetchDataSaver(true);
++ p.schedulePrefetch({queue:[song(),song('abcdefghijk'),song('bcdefghijkl'),song('cdefghijklm')]});
++ for(let i=0;i<20;i++)await tick();assert.equal(native.join(','),'audio,audio,audio,audio');p.cancelPrefetch();
++});
++await test('readiness labels distinguish a reusable URL from an unavailable source',async()=>{
++ const deps=process.env.LOMA_TEST_DEPS||require('node:path').join(__dirname,'node_modules');const React=require(deps+'/react'),renderer=require(deps+'/react-test-renderer');
++ const e=environment();e.h.mocks['../services/prefetchService']={onPrefetchChange:()=>()=>{},getPrefetchedStream:(_t,type)=>type==='audio'?{url:'https://media.test/a'}:null,getPrefetchState:(_t,type)=>type==='video'?{status:'error'}:{latencyMs:15}};
++ const C=e.h.load('src/components/PlaybackReadiness.js').default;let tree;
++ renderer.act(()=>tree=renderer.create(React.createElement(C,{track:song(),mediaType:'audio',loading:false})));
++ const texts=tree.root.findAllByType('Text').map(t=>t.props.children).join(' ');assert.ok(texts.includes('Áudio: URL pronta'));assert.ok(texts.includes('Clipe: indisponível'));
++ renderer.act(()=>tree.unmount());
++});
++await test('late prefetch extraction cannot resurrect a rejected Studio version',async()=>{
++ const e=environment();let finish;
++ e.h.mocks['./lyricsService']={prefetchLyricsForTrack:async()=>{}};e.h.mocks['./trackIdentificationService']={identify:async()=>({})};
++ e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,resolveVideoSource:async()=>clip};
++ e.h.mocks['./mediaService']={getStreamUrl:()=>new Promise(resolve=>{finish=resolve;})};
++ const p=e.h.load('src/services/prefetchService.js');p.setPrefetchDataSaver(true);p.schedulePrefetch({queue:[song()]});
++ for(let i=0;i<15&&!finish;i++)await tick();assert.ok(finish);
++ await e.prefs.rejectStudioVersion(song(),studio);
++ finish({success:true,url:'https://media.test/old',obtainedAt:Date.now()});
++ for(let i=0;i<10;i++)await tick();assert.equal(p.getPrefetchedStream(song(),'audio'),null);p.cancelPrefetch();
++});
++await test('cancelling a prefetch releases preparing states so the next window can run',async()=>{
++ const e=environment();let finish,calls=0;
++ e.h.mocks['./lyricsService']={prefetchLyricsForTrack:async()=>{}};e.h.mocks['./trackIdentificationService']={identify:async()=>({})};
++ e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,resolveVideoSource:async()=>clip};
++ e.h.mocks['./mediaService']={getStreamUrl:()=>{calls++;return calls===1?new Promise(resolve=>{finish=resolve;}):Promise.resolve({success:true,url:'https://media.test/new',obtainedAt:Date.now()});}};
++ const p=e.h.load('src/services/prefetchService.js');p.setPrefetchDataSaver(true);p.schedulePrefetch({queue:[song()]});
++ for(let i=0;i<15&&!finish;i++)await tick();assert.equal(p.getPrefetchState(song()).status,'downloading');
++ p.cancelPrefetch();assert.equal(p.getPrefetchState(song()).status,'cancelled');
++ p.schedulePrefetch({queue:[song()]});finish({success:true,url:'https://media.test/old',obtainedAt:Date.now()});
++ for(let i=0;i<15;i++)await tick();assert.equal(p.getPrefetchedStream(song()).url,'https://media.test/new');assert.equal(calls,2);p.cancelPrefetch();
++});
++await test('player exposes the source actually loaded and refuses a rejection received during extraction',async()=>{
++ const e=environment();let created=0,finish;
++ e.h.mocks['./prefetchService']={getPrefetchedStream:()=>null};
++ e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,getCachedAudioSource:()=>studio};
++ e.h.mocks['expo-av']={Audio:{setAudioModeAsync:async()=>{},Sound:{createAsync:async()=>{created++;return {sound:{unloadAsync:async()=>{}}};}}}};
++ e.h.bridge.getAudioStream=()=>new Promise(resolve=>{finish=resolve;});
++ const media=e.h.load('src/services/mediaService.js');const pending=media.playAudio(song());
++ for(let i=0;i<15&&!finish;i++)await tick();assert.ok(finish);
++ await e.prefs.rejectStudioVersion(song(),studio);finish({success:true,url:'https://media.test/rejected?expire=9999999999',ext:'m4a'});
++ assert.equal((await pending).code,'STUDIO_REJECTED');assert.equal(created,0);assert.equal(media.getActiveAudioSource(song()),null);
++ await e.prefs.allowStudioVersion(song(),studio.videoId);
++ assert.equal((await media.playAudio(song())).success,true);assert.equal(created,1);assert.equal(media.getActiveAudioSource(song()).videoId,studio.videoId);
++ assert.equal(media.getActiveAudioSource(song('different12')),null);
++});
++await test('preferences screen approves only the heard recording and preserves an unsaved alignment draft',async()=>{
++ const deps=process.env.LOMA_TEST_DEPS||require('node:path').join(__dirname,'node_modules'),React=require(deps+'/react'),renderer=require(deps+'/react-test-renderer');
++ const e=environment();let prefetchUpdate=()=>{},tree;const groups=[];
++ e.h.mocks['./Focusable']=props=>React.createElement('FocusButton',props,props.children);
++ e.h.mocks['../native/FocusManager']={setActiveGroups:group=>groups.push(group.join(',')),focus:()=>{}};
++ e.h.mocks['../services/musicPreferencesService']=e.prefs;
++ e.h.mocks['../services/audioSourceService']={getCachedAudioSource:()=>studio,getCachedVideoSource:()=>clip};
++ e.h.mocks['../services/prefetchService']={onPrefetchChange:fn=>{prefetchUpdate=fn;return()=>{};}};
++ const C=e.h.load('src/components/MusicPreferencesModal.js').default;
++ const props={visible:true,track:song(),onClose:()=>{},onChanged:async()=>{}};
++ await renderer.act(async()=>{tree=renderer.create(React.createElement(C,props));for(let i=0;i<8;i++)await tick();});
++ const button=id=>tree.root.findAllByType('FocusButton').find(b=>b.props.id===`music-pref-${id}`);
++ assert.equal(button('approve').props.focusable,false);
++ await renderer.act(async()=>{tree.update(React.createElement(C,{...props,visible:false}));await tick();});
++ await renderer.act(async()=>{tree.update(React.createElement(C,{...props,playingAudioSource:studio}));for(let i=0;i<8;i++)await tick();});
++ assert.equal(button('approve').props.focusable,true);
++ await renderer.act(async()=>{await button('approve').props.onPress();});
++ assert.equal((await e.prefs.getSongPreferences(song())).approved.videoId,studio.videoId);
++ renderer.act(()=>button('plus').props.onPress());
++ await renderer.act(async()=>{prefetchUpdate();for(let i=0;i<4;i++)await tick();});
++ await renderer.act(async()=>{await button('save-offset').props.onPress();});
++ assert.equal((await e.prefs.getSongPreferences(song())).offsets[e.prefs.sourcePairKey(studio,clip)],1000);
++ renderer.act(()=>tree.unmount());assert.ok(groups.includes('music-preferences'));assert.equal(groups.at(-1),'player');
++});
++await test('performance summary separates completed stages and never counts failures as successful timing',async()=>{
++ const e=environment(),d=e.h.load('src/services/diagnosticsService.js');
++ const entry=(stage,ms,level='success',extra={})=>({level,durationMs:ms,detail:{performanceStage:stage,...extra}});
++ const result=d.getPerformanceSummary([entry('remoteSearch',200),entry('remoteSearch',99999,'error'),entry('remoteSearch',100),entry('audioIdentification',7,'success',{identificationMs:90}),entry('urlExtraction',300),entry('audioStart',1000,'success',{bufferMs:80})]);
++ assert.equal(result[0].lastMs,200);assert.equal(result[0].medianMs,150);assert.equal(result[0].count,2);
++ assert.equal(result[1].lastMs,90);assert.equal(result[2].lastMs,300);assert.equal(result[3].lastMs,80);assert.equal(result[4].lastMs,1000);
++ assert.ok(d.getPerformanceSummary([]).every(item=>item.lastMs===null));
++});
++console.log(`${count} preference regression groups passed`);
++})().catch(error=>{console.error(error);process.exitCode=1;});
+diff --git a/tests/regression.cjs b/tests/regression.cjs
+index f89b629..e55eb8f 100644
+--- a/tests/regression.cjs
++++ b/tests/regression.cjs
+@@ -19,17 +19,18 @@ function harness(extra = {}) {
+   const bridge = {__esModule:true,isAvailable: () => true, logStreamEvent(){}, search: async () => {throw Error('Local must not run');}, getAudioStream: async () => ({success:true,url:'https://media.test/audio?expire=9999999999',ext:'m4a'})};
+   let remote = async () => ({ tracks: [{id:'abcdefghijk', title:'Dynamite', artist:'BTS', channel:'BTS – Topic', duration:199, url:'https://www.youtube.com/watch?v=abcdefghijk'}] });
+   const rn = {StyleSheet:{create:x=>x}, useWindowDimensions:()=>({width:1000}), Keyboard:{dismiss(){}}, Platform:{OS:'android'}, NativeModules:{}};
+-  for(const n of ['View','Text','TextInput','FlatList','TouchableOpacity','ActivityIndicator']) rn[n]=n;
++  for(const n of ['View','Text','TextInput','FlatList','TouchableOpacity','ActivityIndicator','ScrollView']) rn[n]=n;
+   const mocks = {'react':React, 'react-native':rn, '@react-native-async-storage/async-storage':storage,
+     '@react-navigation/native':{useFocusEffect: cb => React.useEffect(cb,[cb])},
+     '../native/YtDlpBridge':bridge,
+     '../components/Focusable':({children})=>React.createElement('Focusable',null,children),
+     '../components/TrackArtwork':()=>React.createElement('Artwork'),
++    './musicPreferencesService':{getPreferenceScope:()=> 'test',getSongPreferences:async()=>({approved:null,rejectedAudioIds:[],offsets:{},feedback:'neutral'}),onMusicPreferencesChange:()=>()=>{},personalizeQueue:async tracks=>tracks},
+     './cacheMaintenanceService':{registerDownloadedFile:async()=>{},releaseInUse:async()=>{}},
+     'expo-av':{Audio:{setAudioModeAsync:async()=>{}, Sound:{createAsync:async(source)=>({sound:{source,unloadAsync:async()=>{}}})}}},
+     ...extra};
+   const sandbox = {console:{log(){},warn(){},error(){}},process:{env:{}},performance,Date,URL,AbortController,
+-    setTimeout:(fn,ms)=>{const t=setTimeout(fn,ms);t.unref();return t;},clearTimeout,
++    setTimeout:(fn,ms)=>{const t=setTimeout(fn,ms);t.unref();return t;},clearTimeout, setInterval:(fn,ms)=>{const timer=setInterval(fn,ms);timer.unref();return timer;}, clearInterval,
+     fetch:async (...args)=>({ok:true,status:200,text:async()=>JSON.stringify(await remote(...args))})};
+   function load(file) {
+     if (cache.has(file)) return cache.get(file).exports;
+@@ -44,7 +45,7 @@ function harness(extra = {}) {
+     vm.runInNewContext(`(function(require,module,exports){${code}\n})`,sandbox,{filename:file})(req,module,module.exports);
+     return module.exports;
+   }
+-  return {load:p=>load(path.join(root,p)),bridge,stored,remote:fn=>remote=fn};
++  return {load:p=>load(path.join(root,p)),mocks,bridge,stored,remote:fn=>remote=fn};
+ }
+ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ module.exports = { harness };

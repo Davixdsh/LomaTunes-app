@@ -29,7 +29,6 @@ import {
   enrichTrack,
   getCachedIdentification,
   getTrackKey,
-  normalizeName,
   cleanTitleText,
   getChannelName,
   getVideoId,

@@ -1,3 +1,4 @@
+import { personalizeQueue } from './musicPreferencesService';
 /**
  * RecommendationService - LomaTunes Mobile
  *
@@ -17,7 +18,7 @@
  */
 
 import { getMostPlayed, getHistory } from './musicService';
-import { isMusicContent } from './musicContentPolicy';
+import { isMusicCandidate } from './musicContentPolicy';
 import { logEvent } from './diagnosticsService';
 import { searchTracks } from './searchService';
 import {
@@ -113,7 +114,7 @@ function dedupeAndSlice(tracks, seen, limit) {
   const result = [];
   if (limit <= 0) return result;
   for (const track of tracks) {
-    if (!track || !track.uri || !isMusicContent(track)) continue;
+    if (!track || !track.uri || !isMusicCandidate(track)) continue;
     if (isSeen(seen, track)) continue;
     markSeen(seen, track);
     result.push(track);
@@ -193,7 +194,7 @@ function candidatesFromUser(userId) {
 async function userTracksForArtist(userId, referenceTrack, seen, limit) {
   if (!userId) return [];
   const candidates = await candidatesFromUser(userId);
-  const related = candidates.filter((track) => belongsToArtist(track, referenceTrack));
+  const related = (await personalizeQueue(candidates)).filter((track) => belongsToArtist(track, referenceTrack));
   return dedupeAndSlice(related, seen, limit);
 }
 
@@ -206,7 +207,7 @@ async function userTracksOtherArtists(userId, referenceTrack, seen, limit) {
   if (!userId) return [];
   const candidates = await candidatesFromUser(userId);
   const references = referenceArtistNames(referenceTrack);
-  const other = candidates.filter((track) => {
+  const other = (await personalizeQueue(candidates)).filter((track) => {
     const parsed = parseArtistFromTrack(track);
     const names = [
       track?.artist,
@@ -232,7 +233,7 @@ async function searchArtistTracks(artistName, seen, limit, { requireRelated = tr
   if (!artistName) return [];
   try {
     const result = await searchTracks(artistName, { maxResults: Math.max(limit + 8, 25) });
-    const tracks = result.tracks || [];
+    const tracks = await personalizeQueue(result.tracks || []);
     if (!tracks.length) return [];
 
     if (requireRelated && referenceTrack) {
@@ -327,7 +328,7 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
 
   if (result.length < maxResults) {
     const history = await historyPromise;
-    result.push(...dedupeAndSlice(history.filter(t => belongsToArtist(t, seedTrack)), seen, maxResults - result.length));
+    result.push(...dedupeAndSlice((await personalizeQueue(history)).filter(t => belongsToArtist(t, seedTrack)), seen, maxResults - result.length));
   }
   // 3) Artista com poucas músicas: expande para outros artistas do gosto.
   if (result.length < Math.min(8, maxResults)) {

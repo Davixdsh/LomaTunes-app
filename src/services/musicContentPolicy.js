@@ -1,8 +1,10 @@
-/** Fail closed: a query/type or the artist's name alone is not music evidence. */
+const TALK_CONTENT_PATTERN = /\b(podcast|interview|entrevista|reaction|reacting|tutorial|gameplay|walkthrough|review|not[ií]cias|documentary|document[aá]rio|making of|behind the scenes)\b/i;
+
+/** Strong evidence for identification/persistence; not a public search gate. */
 export function isMusicContent(track) {
   if (!track || track.is_live === true || track.isLive === true || track.live_status === 'is_live') return false;
   const title = String(track.title || '');
-  if (/\b(podcast|interview|entrevista|reaction|reacting|tutorial|gameplay|walkthrough|review|not[ií]cias|documentary|document[aá]rio|making of|behind the scenes|full album|playlist|compila[çc][aã]o)\b/i.test(title)) return false;
+  if (TALK_CONTENT_PATTERN.test(title) || /\b(full album|playlist|compila[çc][aã]o)\b/i.test(title)) return false;
   const channel = String(track.channel || track.channelTitle || track.uploader || track.author || '');
   const topic = /^(?!.*\b(fans?|covers?|tribute)\b).+?(?:\s*[-–—−]\s*|\s+)Topic(?:\s*\(\d+\))?$/i.test(channel);
   const categories = Array.isArray(track.categories) ? track.categories : [];
@@ -10,4 +12,29 @@ export function isMusicContent(track) {
     categories.some(c => String(c).toLowerCase() === 'music' || String(c) === '10') ||
     String(track.categoryId || track.category_id || '') === '10' ||
     Boolean(track.track && (track.artist || track.artists));
+}
+
+/** Probable matches remain usable even when a provider omits music metadata. */
+export function musicRelevance(track) {
+  if (!track) return -100;
+  const title = String(track.title || '');
+  const channel = String(track.channel || track.channelTitle || track.uploader || track.author || '');
+  if (TALK_CONTENT_PATTERN.test(title)) return -100;
+  if (isMusicContent(track)) return 100;
+  let score = 0;
+  if (/official\s*(?:audio|music\s*video|video|mv)|audio\s*oficial|videoclipe|lyrics?|\bletra\b|\bremix\b|\bcover\b/i.test(title)) score += 30;
+  if (/vevo\s*$/i.test(channel)) score += 20;
+  return score;
+}
+
+export function isMusicCandidate(track) {
+  return Boolean(track) && musicRelevance(track) >= 0;
+}
+
+/** Stable ordering: evidence first, probable music next, unknowns before talk/video. */
+export function rankMusicResults(tracks, limit = tracks.length) {
+  return tracks.map((track, index) => ({ track, index, score: musicRelevance(track) }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, limit)
+    .map(item => item.track);
 }

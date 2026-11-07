@@ -1,0 +1,24 @@
+// Trecho para mesclar DENTRO de match /databases/{database}/documents nas
+// regras existentes. Não substitua as regras de playlists/perfil/histórico.
+// Não foi publicado nem validado com o Emulator nesta entrega.
+match /users/{uid}/MusicPreferences/{preferenceId} {
+  function owner() {
+    return request.auth != null && request.auth.uid == uid;
+  }
+  function validApproval() {
+    let approved = request.resource.data.approved;
+    return approved == null || (
+      approved is map && approved.videoId is string &&
+      approved.videoId.matches('[A-Za-z0-9_-]{11}') &&
+      approved.uri == 'https://www.youtube.com/watch?v=' + approved.videoId
+    );
+  }
+  allow read, delete: if owner();
+  allow create, update: if owner() &&
+    request.resource.data.keys().hasOnly(['approved', 'rejectedAudioIds', 'feedback', 'offsets', 'dataSaver', 'updatedAt']) &&
+    request.resource.data.rejectedAudioIds is list &&
+    request.resource.data.offsets is map &&
+    request.resource.data.dataSaver is bool &&
+    request.resource.data.feedback in ['neutral', 'liked', 'blocked'] &&
+    validApproval();
+}

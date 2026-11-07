@@ -1,3 +1,4 @@
+import { getUrlExpiryMs, normalizePlayerHeaders } from '../utils/streamMetadata';
 /**
  * StreamService - LomaTunes Mobile
  */
@@ -12,21 +13,6 @@ const streamCache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
 const STREAM_EXPIRY_SAFETY_MS = 60 * 1000;
 
-const EXOPLAYER_MANAGED_HEADERS = new Set(['user-agent', 'accept-encoding']);
-
-function normalizeHeaders(headers, { forPlayer = false } = {}) {
-  if (!headers || typeof headers !== 'object') return undefined;
-  const normalized = Object.fromEntries(
-    Object.entries(headers)
-      .filter(([key]) => !forPlayer || !EXOPLAYER_MANAGED_HEADERS.has(String(key).toLowerCase()))
-      .map(([key, value]) => [key, String(value)])
-  );
-  return Object.keys(normalized).length > 0 ? normalized : undefined;
-}
-
-function normalizePlayerHeaders(headers) {
-  return normalizeHeaders(headers, { forPlayer: true });
-}
 
 function makeError(code, message, extra = {}) {
   const error = new Error(message);
@@ -68,13 +54,7 @@ async function remoteStream(url, type, quality) {
   }
 }
 
-function getUrlExpiryMs(url) {
-  if (!url) return null;
-  const match = String(url).match(/[?&](?:expire|exp|expires|deadline)=(\d+)/i);
-  if (!match) return null;
-  const value = Number(match[1]);
-  return value < 1e12 ? value * 1000 : value;
-}
+
 
 function getCached(key, useCache) {
   if (!useCache) return null;

@@ -19,17 +19,18 @@ function harness(extra = {}) {
   const bridge = {__esModule:true,isAvailable: () => true, logStreamEvent(){}, search: async () => {throw Error('Local must not run');}, getAudioStream: async () => ({success:true,url:'https://media.test/audio?expire=9999999999',ext:'m4a'})};
   let remote = async () => ({ tracks: [{id:'abcdefghijk', title:'Dynamite', artist:'BTS', channel:'BTS – Topic', duration:199, url:'https://www.youtube.com/watch?v=abcdefghijk'}] });
   const rn = {StyleSheet:{create:x=>x}, useWindowDimensions:()=>({width:1000}), Keyboard:{dismiss(){}}, Platform:{OS:'android'}, NativeModules:{}};
-  for(const n of ['View','Text','TextInput','FlatList','TouchableOpacity','ActivityIndicator']) rn[n]=n;
+  for(const n of ['View','Text','TextInput','FlatList','TouchableOpacity','ActivityIndicator','ScrollView']) rn[n]=n;
   const mocks = {'react':React, 'react-native':rn, '@react-native-async-storage/async-storage':storage,
     '@react-navigation/native':{useFocusEffect: cb => React.useEffect(cb,[cb])},
     '../native/YtDlpBridge':bridge,
     '../components/Focusable':({children})=>React.createElement('Focusable',null,children),
     '../components/TrackArtwork':()=>React.createElement('Artwork'),
+    './musicPreferencesService':{getPreferenceScope:()=> 'test',getSongPreferences:async()=>({approved:null,rejectedAudioIds:[],offsets:{},feedback:'neutral'}),onMusicPreferencesChange:()=>()=>{},personalizeQueue:async tracks=>tracks},
     './cacheMaintenanceService':{registerDownloadedFile:async()=>{},releaseInUse:async()=>{}},
     'expo-av':{Audio:{setAudioModeAsync:async()=>{}, Sound:{createAsync:async(source)=>({sound:{source,unloadAsync:async()=>{}}})}}},
     ...extra};
   const sandbox = {console:{log(){},warn(){},error(){}},process:{env:{}},performance,Date,URL,AbortController,
-    setTimeout:(fn,ms)=>{const t=setTimeout(fn,ms);t.unref();return t;},clearTimeout,
+    setTimeout:(fn,ms)=>{const t=setTimeout(fn,ms);t.unref();return t;},clearTimeout, setInterval:(fn,ms)=>{const timer=setInterval(fn,ms);timer.unref();return timer;}, clearInterval,
     fetch:async (...args)=>({ok:true,status:200,text:async()=>JSON.stringify(await remote(...args))})};
   function load(file) {
     if (cache.has(file)) return cache.get(file).exports;
@@ -44,7 +45,7 @@ function harness(extra = {}) {
     vm.runInNewContext(`(function(require,module,exports){${code}\n})`,sandbox,{filename:file})(req,module,module.exports);
     return module.exports;
   }
-  return {load:p=>load(path.join(root,p)),bridge,stored,remote:fn=>remote=fn};
+  return {load:p=>load(path.join(root,p)),mocks,bridge,stored,remote:fn=>remote=fn};
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 module.exports = { harness };
@@ -103,7 +104,7 @@ if (require.main === module) (async()=>{
    assert.equal(r.fallback,false);assert.ok(calls.every(x=>x.includes('type=video')));
  });
  await test('mounted Search: cold → cache → another cold immediately updates FlatList',async()=>{
-   const h=harness(),Screen=h.load('src/screens/Search.js').default;let calls=0;h.remote(async()=>({tracks:[{id:'abcdefghijk',isMusicTrack:true,title:`Response ${++calls}`,artist:'BTS',url:'https://youtube.com/watch?v=abcdefghijk'}]}));
+   const h=harness(),Screen=h.load('src/screens/Search.js').default;let calls=0;h.remote(async()=>({tracks:[{id:'abcdefghijk',title:`Response ${++calls}`,artist:'BTS',url:'https://youtube.com/watch?v=abcdefghijk'}]}));
    let tree;await act(async()=>{tree=renderer.create(React.createElement(Screen,{navigation:{navigate(){}}}));});
    const input=()=>tree.root.findByType('TextInput');const list=()=>tree.root.findByType('FlatList');
    async function submit(q){await act(async()=>input().props.onChangeText(q));await act(async()=>input().props.onSubmitEditing());}

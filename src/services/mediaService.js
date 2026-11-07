@@ -1,3 +1,6 @@
+import { getSongPreferences } from './musicPreferencesService';
+import { getVideoId } from './artistService';
+import { getUrlExpiryMs, normalizePlayerHeaders } from '../utils/streamMetadata';
 /**
  * MediaService - LomaTunes Mobile  
  * 
@@ -21,7 +24,7 @@ import {
   registerDownloadedFile as cacheRegisterFile,
   releaseInUse as cacheReleaseInUse,
 } from './cacheMaintenanceService';
-import { createStreamDiagnostic, getHeaderPresence, getHttpStatus, safeUrlParts, withRetryContext } from '../utils/errors';
+import { createStreamDiagnostic, getHeaderPresence, getHttpStatus, safeUrlParts } from '../utils/errors';
 import { startOperation, logEvent, elapsedSince, monotonicNowMs, redactUrl } from './diagnosticsService';
 
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
@@ -79,14 +82,7 @@ function fileRequestKey(mediaUrl, type) {
 }
 
 const useLocalYtDlp = YtDlpBridge.isAvailable();
-const EXOPLAYER_MANAGED_HEADERS = new Set(['user-agent', 'accept-encoding']);
 
-function normalizeHeaders(headers, { forPlayer = false } = {}) {
-  if (!headers || typeof headers !== 'object') return undefined;
-  const normalized = Object.fromEntries(Object.entries(headers).filter(([key]) => !forPlayer || !EXOPLAYER_MANAGED_HEADERS.has(String(key).toLowerCase())).map(([key, value]) => [key, String(value)]));
-  return Object.keys(normalized).length > 0 ? normalized : undefined;
-}
-function normalizePlayerHeaders(headers) { return normalizeHeaders(headers, { forPlayer: true }); }
 function getHeaderNames(headers) { return Object.keys(headers && typeof headers === 'object' ? headers : {}).map(String).sort((a, b) => a.localeCompare(b)); }
 function maskUrl(url) { if (!url) return ''; const value = String(url); const queryStart = value.search(/[?#]/); return queryStart >= 0 ? `${value.slice(0, queryStart)}?...REDACTED` : value; }
 function urlDomain(url) { if (!url) return ''; const match = String(url).match(/^https?:\/\/([^/?#]+)/i); return match ? match[1] : ''; }
@@ -126,11 +122,7 @@ export async function getLastMediaTypePreference() { try { const stored = await 
 export async function saveMediaTypePreference(type) { try { await AsyncStorage.setItem(MEDIA_TYPE_PREF_KEY, type === 'video' ? 'video' : 'audio'); } catch (e) {} }
 export async function setupAudioMode() { try { await Audio.setAudioModeAsync({ allowsRecordingIOS: false, staysActiveInBackground: true, playsInSilentModeIOS: true, shouldDuckAndroid: true, playThroughEarpieceAndroid: false }); } catch (e) {} }
 
-function getUrlExpiryMs(url) {
-  if (!url) return null;
-  const match = String(url).match(/[?&](?:expire|exp|expires|deadline)=(\d+)/i);
-  return match ? (Number(match[1]) < 1e12 ? Number(match[1]) * 1000 : Number(match[1])) : null;
-}
+
 
 function getCachedStream(key) {
   const item = streamCache.get(key);
@@ -234,7 +226,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
         logEvent('YTDLP', `Extração local (${type}) concluída`, {
           level: 'success',
           durationMs: elapsedSince(extractionStartedAt),
-          detail: { quality, formato: result.ext || null },
+          detail: { quality, formato: result.ext || null, performanceStage: 'urlExtraction' },
         });
         const stored = cacheStream(cacheKey, streamData);
         refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
@@ -362,7 +354,6 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
   const generation = ++playGeneration;
   const retryAttempt = diagnosticOptions.retryAttempt || (requestType === 'initial-retry' ? 2 : 1);
   lastStreamRequestType = requestType;
-  const totalStart = Date.now();
   const totalStartMono = monotonicNowMs();
   let prefetchedStream = null;
 
@@ -376,13 +367,14 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     // Reaproveita a URL de mídia já resolvida pelo prefetch (evita nova busca
     // Topic) e, na falta dela, usa a identificação central existente.
     try {
-      const { resolveAudioSource } = await import('./audioSourceService');
+      const { resolveAudioSource, getCachedAudioSource } = await import('./audioSourceService');
       const { getPrefetchedStream } = await import('./prefetchService');
 
       const prefetched = diagnosticOptions.cacheInvalidated === true ? null : getPrefetchedStream(track, 'audio');
       if (prefetched?.fallback === true) throw Object.assign(new Error('Versão de estúdio indisponível.'), { code: 'STUDIO_NOT_FOUND' });
       if (prefetched?.mediaUrl) {
         effectiveUri = prefetched.mediaUrl;
+        resolvedAudio = prefetched.resolvedSource || getCachedAudioSource(track);
         console.log(`[PLAYER] Reaproveitando URL de mídia do prefetch: ${redactUrl(effectiveUri)}`);
       } else {
         resolvedAudio = await resolveAudioSource(track);
@@ -402,7 +394,6 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     // STREAMING: obtém a URL direta (yt-dlp, sem download) e entrega ao player.
     // Nunca baixa o arquivo da música antes de tocar.
     const quality = diagnosticOptions.quality || 'high';
-    const urlStart = Date.now();
     const urlStartMono = monotonicNowMs();
     let streamResult = prefetchedStream
       ? {
@@ -445,9 +436,16 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
     }
 
+    const latestPreferences = await getSongPreferences(track, { cloud: false });
+    if ((latestPreferences.rejectedAudioIds || []).includes(getVideoId({ uri: effectiveUri }))) {
+      return { success: false, code: 'STUDIO_REJECTED', error: 'Esta versão foi rejeitada como estúdio. Tente outra versão.' };
+    }
+    if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED' };
+
     const streamFormat = streamResult.format || {};
     const streamExt = streamFormat.ext || streamResult.ext || 'm4a';
     activeAudioStream = {
+      resolvedSource: resolvedAudio,
       mediaUrl: effectiveUri,
       type: 'audio',
       quality,
@@ -478,7 +476,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
           logEvent('PLAYER', 'Áudio começou a tocar', {
             level: 'success',
             durationMs: elapsedSince(totalStartMono),
-            detail: { fromCache: streamResult?.fromCache === true, prefetch: streamResult?.prefetched === true },
+            detail: { fromCache: streamResult?.fromCache === true, prefetch: streamResult?.prefetched === true, performanceStage: 'audioStart', bufferMs: elapsedSince(bufferingStart) },
           });
         }
         const statusCode = getStatusCode(status.error);
@@ -593,6 +591,9 @@ export async function setPlaybackRate(rate) {
 }
 
 export function onPlaybackStatusChange(callback) { statusCallbacks.push(callback); return () => { statusCallbacks = statusCallbacks.filter(cb => cb !== callback); }; }
+export function getActiveAudioSource(track) {
+  return !track || currentTrack?.uri === track.uri ? activeAudioStream?.resolvedSource || null : null;
+}
 export function getActiveMediaFilePath() { return activeAudioFilePath || null; }
 export function getPlaybackStatus() { return { ...playbackStatus }; }
 export function getCurrentSound() { return currentSound; }

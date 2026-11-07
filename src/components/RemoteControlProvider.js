@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback } from 'react';
 import RemoteControlManager from '../native/RemoteControlManager';
 import FocusManager from '../native/FocusManager';
 import { pauseAudio, resumeAudio, stopAudio, getPlaybackStatus } from '../services/mediaService';

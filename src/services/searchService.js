@@ -6,7 +6,7 @@
  * entre os dois provedores para que a tela sempre receba uma faixa válida.
  */
 
-import { isMusicContent } from './musicContentPolicy';
+import { rankMusicResults } from './musicContentPolicy';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   startOperation,
@@ -178,7 +178,7 @@ async function searchLocal(query, maxResults, type = 'music') {
   }
 }
 
-async function searchRemote(query, maxResults, type = 'music', operation, timeoutMs = REQUEST_TIMEOUT_MS) {
+async function searchRemote(query, type = 'music', operation, timeoutMs = REQUEST_TIMEOUT_MS) {
   try {
     operation?.info('Busca remota iniciada', { query, type, source: SERVER_URL });
     const response = await fetchWithTimeout(
@@ -188,7 +188,7 @@ async function searchRemote(query, maxResults, type = 'music', operation, timeou
     operation?.info('Resposta remota recebida', { status: response.status });
     const data = await readJsonResponse(response, 'Busca remota');
     if (data?.success === false || data?.error) throw makeError(data.code || 'REMOTE_SEARCH_ERROR', data.error || 'Busca recusada pelo servidor.');
-    const tracks = normalizeTracks(data, maxResults);
+    const tracks = normalizeTracks(data, 50);
     return {
       success: true,
       tracks,
@@ -222,18 +222,21 @@ export async function searchTracks(query, options = {}) {
     operationId: options.operationId,
     detail: { engine, type, query: trimmedQuery, maxResults: safeMaxResults },
   });
-  const present = (result, fromCache) => ({
-    ...result, count: result.tracks.filter(track => options.musicOnly === false || isMusicContent(track)).length,
-    tracks: result.tracks.filter(track => options.musicOnly === false || isMusicContent(track)).map(track => ({ ...track, ...(options.musicOnly === false ? {} : { isMusicTrack: true }) })),
-    fromCache, operationId: operation.id,
-  });
+  const present = (result, fromCache) => {
+    const ordered = options.musicOnly === false
+      ? result.tracks.slice(0, safeMaxResults)
+      : rankMusicResults(result.tracks, safeMaxResults);
+    return { ...result, count: ordered.length, tracks: ordered.map(track => ({ ...track })),
+      fromCache, operationId: operation.id };
+  };
   const cached = cache.get(cacheKey);
   logEvent('CACHE', useCache && cached && Date.now() - cached.timestamp < CACHE_TTL ? 'Consulta encontrada' : useCache ? 'Consulta ausente ou expirada' : 'Cache ignorado', {
     detail: { operationId: operation.id, reason: useCache ? 'search' : options.refresh ? 'refresh' : 'explicit-bypass' },
   });
   if (useCache && cached && Date.now() - cached.timestamp < CACHE_TTL) {
-    operation.success('Resultados do cache enviados à interface', { count: present(cached.data, true).count });
-    return present(cached.data, true);
+    const result = present(cached.data, true);
+    operation.success('Resultados do cache enviados à interface', { count: result.count });
+    return result;
   }
   if (cached) cache.delete(cacheKey);
   operation.info(engine === 'local' ? 'Busca local manual selecionada' : 'Busca remota selecionada; busca local ignorada');
@@ -244,7 +247,7 @@ export async function searchTracks(query, options = {}) {
     searchVersions.set(cacheKey, version);
     const request = engine === 'local'
       ? useLocalYtDlp ? searchLocal(trimmedQuery, safeMaxResults, type) : Promise.resolve({ success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' })
-      : searchRemote(trimmedQuery, safeMaxResults, type, operation, options.timeoutMs);
+      : searchRemote(trimmedQuery, type, operation, options.timeoutMs);
     pending = { request, version };
     pendingSearches.set(pendingKey, pending);
   }
@@ -263,10 +266,11 @@ export async function searchTracks(query, options = {}) {
     cache.set(cacheKey, { data: attempt, timestamp: Date.now() });
     if (cache.size > 200) cache.delete(cache.keys().next().value);
   }
-  operation.info('Política musical aplicada', { received: attempt.count, accepted: present(attempt, false).count });
+  const result = present(attempt, false);
+  operation.info('Preferência musical aplicada sem excluir metadados incompletos', { received: attempt.count, displayed: result.count });
   logEvent('CACHE', attempt.count === 0 ? 'Resposta vazia não armazenada' : searchVersions.get(cacheKey) === version ? 'Cache atualizado' : 'Gravação de cache antiga ignorada', { detail: { operationId: operation.id, count: attempt.count } });
-  operation.success('Resultados enviados à interface', { count: present(attempt, false).count, source: attempt.source });
-  return present(attempt, false);
+  operation.success('Resultados enviados à interface', { count: result.count, source: attempt.source, performanceStage: engine === 'remote' ? 'remoteSearch' : null });
+  return result;
 }
 
 export async function getVideoInfo(url) {

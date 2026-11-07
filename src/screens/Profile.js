@@ -38,6 +38,7 @@ import {
   DIAGNOSTIC_CATEGORIES,
   getLogs,
   getLogCount,
+  getPerformanceSummary,
   getLogsText,
   clearLogs,
   onDiagnosticsChange,
@@ -93,6 +94,7 @@ export default function ProfileScreen({ navigation }) {
   const [logCategory, setLogCategory] = useState('ALL');
   const [logs, setLogs] = useState([]);
   const [logCount, setLogCount] = useState(0);
+  const [performanceSummary, setPerformanceSummary] = useState([]);
   const [expandedLogId, setExpandedLogId] = useState(null);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
@@ -144,6 +146,7 @@ export default function ProfileScreen({ navigation }) {
   const refreshLogs = useCallback(() => {
     setLogs(getLogs({ category: logCategory, limit: LOG_DISPLAY_LIMIT }));
     setLogCount(getLogCount());
+    setPerformanceSummary(getPerformanceSummary());
   }, [logCategory]);
 
   // Atualiza quando o filtro muda e sempre que o serviço registra algo novo.
@@ -296,7 +299,7 @@ export default function ProfileScreen({ navigation }) {
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.55
+          Versão 1.0.56
           {runtimeInfo?.available ? (
             <>
               {'\n'}
@@ -323,6 +326,13 @@ export default function ProfileScreen({ navigation }) {
         <Text style={styles.logsHint}>
           Tempos medidos com relógio monotônico. Nenhum token, credencial ou URL completa é registrado.
         </Text>
+        <Text style={styles.logsTitle}>Desempenho</Text>
+        <Text style={styles.logsHint}>Últimas medições independentes; podem ser de faixas diferentes. Mediana das últimas 20 amostras disponíveis por etapa.</Text>
+        {performanceSummary.map(item => (
+          <Text key={item.stage} style={styles.logsHint}>
+            {item.label}: {item.count ? `${formatDuration(item.lastMs)} · mediana ${formatDuration(item.medianMs)} (${item.count})` : 'aguardando medição'}
+          </Text>
+        ))}
 
         {/* Filtros por categoria */}
         <View style={styles.filterRow}>

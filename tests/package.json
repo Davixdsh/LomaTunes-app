@@ -4,12 +4,14 @@
     "@babel/parser": "^8.1.0",
     "@babel/plugin-transform-modules-commonjs": "^8.0.1",
     "@babel/plugin-transform-react-jsx": "^8.0.1",
+    "eslint": "^10.14.0",
     "react": "^18.3.1",
     "react-test-renderer": "^18.3.1"
   },
   "private": true,
   "scripts": {
-    "test": "node regression.cjs && node focus.test.cjs && node music-queue.test.cjs",
-    "test:python": "python3 -m unittest discover -s . -p 'test_python_*.py' -v"
+    "test": "node audit.cjs && node regression.cjs && node focus.test.cjs && node music-queue.test.cjs && node preferences.test.cjs",
+    "test:python": "python3 -m unittest discover -s . -p 'test_python_*.py' -v",
+    "audit": "node audit.cjs"
   }
 }

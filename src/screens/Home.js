@@ -49,7 +49,6 @@ function getGreeting() {
 }
 
 export default function HomeScreen({ navigation }) {
-  const [user, setUser] = useState(null);
   const [mostPlayed, setMostPlayed] = useState([]);
   const [myMix, setMyMix] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -73,7 +72,6 @@ export default function HomeScreen({ navigation }) {
       
       // Obter usuário
       const currentUser = await getCurrentUser();
-      setUser(currentUser);
 
       // Carregar dados em paralelo
       const [mostPlayedResult, myMixResult] = await Promise.all([

@@ -1,0 +1,17 @@
+PASS approval saves canonical video link under existing per-user Firebase path
+PASS rejecting a recording excludes only Studio audio, not the same official clip
+PASS rejecting an approved source clears approval and cannot survive via source cache
+PASS guest decisions stay on device and do not write to another account
+PASS offline decisions are applied locally and retried into a Firebase transaction
+PASS concurrent approve/reject operations keep the final decision and pending state consistent
+PASS local preferences survive restart and a storage error rolls back the new decision
+PASS liked songs rank first, blocked songs leave recommendations but manual search stays available
+PASS manual alignment is pair-specific, bidirectional, bounded and optional
+PASS data saver preserves next audio tracks and does not prepare clips until chosen
+PASS readiness labels distinguish a reusable URL from an unavailable source
+PASS late prefetch extraction cannot resurrect a rejected Studio version
+PASS cancelling a prefetch releases preparing states so the next window can run
+PASS player exposes the source actually loaded and refuses a rejection received during extraction
+PASS preferences screen approves only the heard recording and preserves an unsaved alignment draft
+PASS performance summary separates completed stages and never counts failures as successful timing
+16 preference regression groups passed
