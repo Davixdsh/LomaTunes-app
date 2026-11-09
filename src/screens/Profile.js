@@ -33,6 +33,7 @@ import {
 } from '../services/userService';
 import { getMostPlayed, getHistory } from '../services/musicService';
 import Focusable from '../components/Focusable';
+import ApprovedChoicesModal from '../components/ApprovedChoicesModal';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   DIAGNOSTIC_CATEGORIES,
@@ -84,6 +85,7 @@ async function copyText(text) {
 
 export default function ProfileScreen({ navigation }) {
   const [user, setUser] = useState(null);
+  const [approvalsVisible, setApprovalsVisible] = useState(false);
   const [stats, setStats] = useState({
     totalPlays: 0,
     mostPlayedCount: 0,
@@ -236,6 +238,7 @@ export default function ProfileScreen({ navigation }) {
   }
 
   return (
+    <View style={styles.container}>
     <ScrollView
       ref={pageScrollRef}
       style={styles.container}
@@ -295,11 +298,15 @@ export default function ProfileScreen({ navigation }) {
         )}
       </View>
 
+      <Focusable id="profile-approvals" group="profile" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setApprovalsVisible(true)}>
+        <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => setApprovalsVisible(true)}><Text style={styles.loginButtonText}>Gerenciar letras e versões aprovadas</Text></TouchableOpacity>
+      </Focusable>
+
       {/* Informações */}
       <View style={styles.infoSection}>
         <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
         <Text style={styles.infoText}>
-          Versão 1.0.57
+          Versão 1.0.58
           {runtimeInfo?.available ? (
             <>
               {'\n'}
@@ -463,6 +470,8 @@ export default function ProfileScreen({ navigation }) {
         )}
       </View>
     </ScrollView>
+    <ApprovedChoicesModal visible={approvalsVisible} onClose={() => setApprovalsVisible(false)} />
+    </View>
   );
 }
 

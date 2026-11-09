@@ -28,6 +28,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     private data class RequestState(val promise: Promise, val completed: AtomicBoolean = AtomicBoolean(false))
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val lyricsExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val requestLock = Any()
     @Volatile private var currentRequest: Future<*>? = null
     @Volatile private var currentState: RequestState? = null
@@ -37,6 +38,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     override fun invalidate() {
         synchronized(requestLock) { cancelCurrentRequestInternal("Módulo nativo encerrado.") }
         executor.shutdownNow()
+        lyricsExecutor.shutdownNow()
         super.invalidate()
     }
 
@@ -89,6 +91,23 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     fun getVideoStream(url: String, quality: String, promise: Promise) = request(
         "video_stream", mapOf("url" to url, "quality" to quality), promise
     )
+
+    // Text work never cancels or occupies the yt-dlp extraction queue.
+    @ReactMethod
+    fun romanizeLyrics(payloadJson: String, promise: Promise) {
+        lyricsExecutor.submit {
+            try {
+                synchronized(Python::class.java) {
+                    if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+                }
+                val result = Python.getInstance().getModule("ytdlp.main")
+                    .callAttr("romanize_json", payloadJson).toString()
+                promise.resolve(jsonToWritable(JSONTokener(result).nextValue()))
+            } catch (error: Exception) {
+                promise.resolve(errorMap("ROMANIZATION_ERROR", error.javaClass.simpleName))
+            }
+        }
+    }
 
     @ReactMethod
     fun getAudioFile(url: String, quality: String, promise: Promise) {

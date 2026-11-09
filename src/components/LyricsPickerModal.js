@@ -13,6 +13,7 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
   const [display, setDisplay] = useState(normalizeLyricsDisplay());
   const generation = useRef(0), session = useRef(0), scope = useRef('guest');
   const scroll = useRef(null), offset = useRef(0), preview = useRef(null), previewOffset = useRef(0);
+  const versions = useRef(null), versionsOffset = useRef(0);
   const input = useRef(null), previewHeight = useRef(0), previewContent = useRef(0);
   useEffect(() => {
     if (!visible) return undefined;
@@ -26,7 +27,7 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     return () => {
       session.current++; generation.current++;
       FocusManager.setActiveGroups(['player'], 'player');
-      setTimeout(() => FocusManager.focus('player-lyrics-scroll'), 0);
+      setTimeout(() => FocusManager.focus('player-lyrics-toggle'), 0);
     };
   }, [visible]);
   async function search(text = query, song = openedTrack) {
@@ -40,7 +41,7 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     } catch (error) { if (request === generation.current) setMessage(error.message); }
     finally { if (request === generation.current) setLoading(false); }
   }
-  async function save(action) {
+  async function save(action, type = 'lyrics') {
     if (saving) return;
     const currentSession = session.current;
     setSaving(true);
@@ -48,18 +49,18 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
       if (scope.current !== getPreferenceScope()) throw new Error('A conta mudou. Feche e reabra esta janela.');
       const result = await action();
       if (currentSession !== session.current) return;
-      setMessage(result.cloud === 'synced' ? 'Preferência salva e sincronizada.' : result.scope === 'guest' ? 'Salvo neste aparelho, no modo visitante.' : 'Salvo no aparelho; sincronização pendente.');
-      await onChanged?.(openedTrack);
+      setMessage(result.cloud === 'synced' ? 'Preferência sincronizada no Firebase.' : 'Salvo no aparelho; Firebase pendente.');
+      await onChanged?.(openedTrack, { type });
     } catch (error) { if (currentSession === session.current) setMessage(`Não foi possível salvar: ${error.message}`); }
     finally { if (currentSession === session.current) setSaving(false); }
   }
   const changeDisplay = patch => save(async () => {
     const value = normalizeLyricsDisplay({ ...display, ...patch });
     const result = await setLyricsDisplay(value); setDisplay(value); return result;
-  });
+  }, 'display');
   if (!visible || !openedTrack) return null;
   let order = 0;
-  const button = (id, text, action, disabled = false) => <Focusable key={id} id={`lyrics-picker-${id}`} group="lyrics-picker" order={order++} scrollRef={scroll} scrollOffsetRef={offset} focusable={!saving && !disabled} onPress={action}>
+  const button = (id, text, action, disabled = false, inList = false) => <Focusable key={id} id={`lyrics-picker-${id}`} group="lyrics-picker" order={order++} scrollRef={inList ? versions : scroll} scrollOffsetRef={inList ? versionsOffset : offset} scrollRefs={inList ? [{ ref: scroll, offsetRef: offset }] : []} focusable={!saving && !disabled} onPress={action}>
     <TouchableOpacity focusable={false} disabled={saving || disabled} onPress={action} style={[styles.button, (saving || disabled) && { opacity: 0.4 }]}><Text style={styles.text}>{text}</Text></TouchableOpacity>
   </Focusable>;
   return <View style={styles.overlay}><ScrollView ref={scroll} style={styles.panel} contentContainerStyle={styles.content} onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16}>
@@ -70,7 +71,10 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
       <TextInput ref={input} style={styles.input} value={query} placeholder="Título ou artista" placeholderTextColor="#aaa" onChangeText={text => { generation.current++; setLoading(false); setQuery(text); }} onSubmitEditing={() => search()} />
     </Focusable>
     {button('search', loading ? 'Buscando…' : 'Pesquisar letras', () => search(), loading || !query.trim())}
-    {records.map(record => button(`version-${record.id}`, `${selected?.id === record.id ? '✓ ' : ''}${record.artist} — ${record.title} · ${record.album || 'sem álbum'} · ${record.duration || '?'} s · ${record.synced ? 'sincronizada' : 'texto simples'}`, () => { setSelected(record); previewOffset.current = 0; preview.current?.scrollTo({ y: 0, animated: false }); }))}
+    <Text style={styles.hint}>{records.length} opções · role esta lista para ver mais</Text>
+    <ScrollView ref={versions} style={styles.versions} nestedScrollEnabled persistentScrollbar showsVerticalScrollIndicator onScroll={event => { versionsOffset.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16}>
+      {records.map(record => button(`version-${record.id}`, `${selected?.id === record.id ? '✓ ' : ''}${record.artist} — ${record.title} · ${record.album || 'sem álbum'} · ${record.duration || '?'} s · ${record.synced ? 'sincronizada' : 'texto simples'}`, () => { setSelected(record); previewOffset.current = 0; preview.current?.scrollTo({ y: 0, animated: false }); }, false, true))}
+    </ScrollView>
     {selected && <>
       <Text style={styles.title}>Prévia · {selected.artist} — {selected.title}</Text>
       <Focusable id="lyrics-picker-preview" group="lyrics-picker" order={order++} onDirection={direction => {
@@ -92,6 +96,8 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     {button('smaller', 'A− Diminuir letra', () => changeDisplay({ fontScale: display.fontScale - 0.1 }), display.fontScale <= 0.75)}
     {button('larger', 'A+ Aumentar letra', () => changeDisplay({ fontScale: display.fontScale + 0.1 }), display.fontScale >= 1.8)}
     {button('contrast', display.contrast === 'high' ? 'Usar contraste normal' : 'Usar alto contraste', () => changeDisplay({ contrast: display.contrast === 'high' ? 'normal' : 'high' }))}
+    {button('script', `Texto: ${display.script === 'both' ? 'original + romanização' : display.script === 'romanized' ? 'romanização' : 'original'}`, () => changeDisplay({ script: display.script === 'both' ? 'original' : display.script === 'original' ? 'romanized' : 'both' }))}
+    {button('language', `Idioma da romanização: ${{ auto: 'automático', ko: 'coreano', ja: 'japonês', zh: 'chinês' }[display.language]}`, () => changeDisplay({ language: ['auto', 'ko', 'ja', 'zh'][(['auto', 'ko', 'ja', 'zh'].indexOf(display.language) + 1) % 4] }))}
     <Text style={styles.hint} accessibilityLiveRegion="polite">{message}</Text>
     {button('close', 'Fechar', onClose)}
   </ScrollView></View>;
@@ -103,4 +109,5 @@ const styles = StyleSheet.create({
   text: { color: '#fff', fontSize: 16 }, hint: { color: '#ccc', fontSize: 14 },
   input: { color: '#fff', backgroundColor: '#303030', padding: 14, borderRadius: 10 },
   button: { padding: 14, backgroundColor: '#303030', borderRadius: 10 }, preview: { maxHeight: 230, backgroundColor: '#222', padding: 12, borderRadius: 10 },
+  versions: { maxHeight: 240, flexGrow: 0, borderWidth: 1, borderColor: '#444', borderRadius: 10 },
 });

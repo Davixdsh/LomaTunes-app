@@ -21,6 +21,7 @@ import React, {
   useMemo,
   useCallback,
   useImperativeHandle,
+  useState,
   forwardRef,
 } from 'react';
 import {
@@ -34,11 +35,12 @@ import {
 
 import Focusable, { useFocusTarget } from './Focusable';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
+import { romanizeLyricsData } from '../services/lyricsService';
 
 const RETRY_CENTER_ATTEMPTS = 5;
 const RETRY_CENTER_DELAY_MS = 60;
 
-const LineRow = React.memo(function LineRow({ text, active, tone, fontSize, highContrast, onLayout }) {
+const LineRow = React.memo(function LineRow({ text, romanized, script, active, tone, fontSize, highContrast, onLayout }) {
   return (
     <View style={styles.lineWrap} onLayout={onLayout}>
       <Text
@@ -54,8 +56,9 @@ const LineRow = React.memo(function LineRow({ text, active, tone, fontSize, high
           highContrast && { color: active ? '#fff500' : '#ffffff', textShadowRadius: 0 },
         ]}
       >
-        {text}
+        {script === 'romanized' && romanized ? romanized : text}
       </Text>
+      {script === 'both' && romanized && romanized !== text && <Text style={{ color: highContrast ? '#ffffff' : '#b3b3b3', fontSize: Math.round(fontSize * 0.8), lineHeight: Math.round(fontSize * 1.2), textAlign: 'center' }}>{romanized}</Text>}
     </View>
   );
 });
@@ -80,6 +83,13 @@ const LyricsView = forwardRef(function LyricsView(
   const lineMetricsRef = useRef(new Map());
   const activeRef = useRef(-1);
   const display = normalizeLyricsDisplay(displayPreferences);
+  const [romanized, setRomanized] = useState(null);
+  useEffect(() => {
+    let active = true; setRomanized(null);
+    if (!data || display.script === 'original') return undefined;
+    romanizeLyricsData(data, display.language).then(result => { if (active) setRomanized(result); });
+    return () => { active = false; };
+  }, [data, display.script, display.language]);
   const highContrast = display.contrast === 'high';
   const surfaceStyle = [(status === 'loading' || status === 'unavailable' || status === 'error') ? styles.centerState : styles.scroll, highContrast && { backgroundColor: '#000000' }, style];
   const onSurfaceLayout = useFocusTarget(surfaceStyle, (event) => {
@@ -122,7 +132,7 @@ const LyricsView = forwardRef(function LyricsView(
       offsetRef.current = 0;
       scrollRef.current.scrollTo({ y: 0, animated: false });
     }
-  }, [data, display.fontScale, display.contrast]);
+  }, [data, display.fontScale, display.contrast, display.script, romanized]);
 
   // -------------------------------------------------------------------------
   // Rolagem automática — somente quando a linha ATIVA muda
@@ -142,7 +152,7 @@ const LyricsView = forwardRef(function LyricsView(
     scroll.scrollTo({ y: desired, animated: true });
     offsetRef.current = desired;
     return true;
-  }, [activeIndex, synced, display.fontScale, display.contrast]);
+  }, [activeIndex, synced, display.fontScale, display.contrast, display.script, romanized]);
 
   useEffect(() => {
     if (!synced || activeIndex < 0) return;
@@ -252,8 +262,10 @@ const LyricsView = forwardRef(function LyricsView(
         showsVerticalScrollIndicator
         persistentScrollbar
       >
+        {romanized?.success === false && <Text style={styles.stateText}>Romanização indisponível · exibindo o original</Text>}
         {paragraphs ? (
-          <Text style={[styles.plainText, { fontSize: baseFont, lineHeight: Math.round(baseFont * 1.6) }, highContrast && { color: '#ffffff' }]}>{paragraphs}</Text>
+          <View><Text style={[styles.plainText, { fontSize: baseFont, lineHeight: Math.round(baseFont * 1.6) }, highContrast && { color: '#ffffff' }]}>{display.script === 'romanized' && romanized?.success ? romanized.lines.join('\n') : paragraphs}</Text>
+          {display.script === 'both' && romanized?.success && romanized.language !== 'original' && <Text style={{ color: '#ffffff', fontSize: Math.round(baseFont * 0.85), lineHeight: Math.round(baseFont * 1.5) }}>{romanized.lines.join('\n')}</Text>}</View>
         ) : (
           <View style={styles.centerState}>
             <Text style={styles.stateEmoji}>🎤</Text>
@@ -281,6 +293,7 @@ const LyricsView = forwardRef(function LyricsView(
       showsVerticalScrollIndicator
       persistentScrollbar
     >
+      {romanized?.success === false && <Text style={styles.stateText}>Romanização indisponível · exibindo o original</Text>}
       {lines.map((line, index) => {
         const isActive = index === activeIndex;
         const tone = index < activeIndex ? 'past' : 'future';
@@ -288,6 +301,8 @@ const LyricsView = forwardRef(function LyricsView(
           <LineRow
             key={`${index}-${line.time}`}
             text={line.text}
+            romanized={romanized?.success ? romanized.lines[index] : null}
+            script={display.script}
             active={isActive}
             tone={tone}
             fontSize={isActive ? activeFont : baseFont}

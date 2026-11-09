@@ -19,17 +19,19 @@ function environment(){
    for(const [key,value] of pending){database.set(key,JSON.parse(JSON.stringify(value)));writes.push(key);}return result;
   },
  };
- const h=harness({'firebase/firestore':firestore,'../config/firebase':{getDb:()=>({}),getFirebaseAuth:()=>auth},
+ const h=harness({'firebase/firestore':firestore,'../config/firebase':{getDb:()=>({}),getFirebaseAuth:()=>auth,ensurePreferencesSession:async()=>{
+  if(!auth.currentUser){if(!online)throw Error('offline');auth.currentUser={uid:'anonymous-device',isAnonymous:true};}return auth.currentUser;
+ }},
   './musicService':{getMostPlayed:async()=>({tracks:[]}),getHistory:async()=>({history:[]})}});
  const prefs=h.load('src/services/musicPreferencesService.js');h.mocks['./musicPreferencesService']=prefs;
  return {h,prefs,auth,database,reads,writes,offline:()=>online=false,online:()=>online=true};
 }
 module.exports={environment,song,studio,clip};
 if(require.main===module)(async()=>{
-await test('approval saves canonical video link under existing per-user Firebase path',async()=>{
+await test('approval saves canonical video link in the shared Firebase catalog',async()=>{
  const e=environment();const result=await e.prefs.approveStudioVersion(song(),{...studio,uri:'https://media.test/file?token=private'});
  assert.equal(result.cloud,'synced');assert.equal(result.approved.uri,'https://www.youtube.com/watch?v=abcdefghijk');
- assert.ok(e.writes[0].startsWith('users/user-A/MusicPreferences/'));
+ assert.ok(e.writes[0].startsWith('MusicKnowledge/'));
  assert.ok(!JSON.stringify([...e.database.values()]).includes('private'));
  let calls=0;e.h.remote(async()=>{calls++;throw Error('No search should be needed');});
  const chosen=await e.h.load('src/services/audioSourceService.js').resolveAudioSource(song());
@@ -51,10 +53,10 @@ await test('rejecting an approved source clears approval and cannot survive via 
  e.h.remote(async()=>({tracks:[studio,{...studio,id:'cdefghijklm',videoId:'cdefghijklm',uri:'https://youtube.com/watch?v=cdefghijklm'}]}));
  assert.equal((await sources.resolveAudioSource({...song(),channel:'Unknown'})).videoId,'cdefghijklm');
 });
-await test('guest decisions stay on device and do not write to another account',async()=>{
+await test('visitor decisions synchronize anonymously and can be read from another account',async()=>{
  const e=environment();e.auth.currentUser=null;
- const guest=await e.prefs.approveStudioVersion(song(),studio);assert.equal(guest.cloud,'local');assert.equal(e.writes.length,0);
- e.auth.currentUser={uid:'user-B'};assert.equal((await e.prefs.getSongPreferences(song())).approved,null);
+ const guest=await e.prefs.approveStudioVersion(song(),studio);assert.equal(guest.cloud,'synced');assert.equal(e.auth.currentUser.isAnonymous,true);assert.ok(e.writes[0].startsWith('MusicKnowledge/'));
+ e.auth.currentUser={uid:'user-B'};assert.equal((await e.prefs.getSongPreferences(song())).approved.videoId,'abcdefghijk');
  e.auth.currentUser=null;assert.equal((await e.prefs.getSongPreferences(song())).approved.videoId,'abcdefghijk');
 });
 await test('offline decisions are applied locally and retried into a Firebase transaction',async()=>{

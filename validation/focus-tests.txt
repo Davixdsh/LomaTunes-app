@@ -6,6 +6,6 @@ PASS MusicCard and PlaylistItem report their internal surface, excluding their m
 PASS PlayerControls covers all five buttons in normal and compact layouts
 PASS lyrics surfaces and nested retry get independent contours; viewport layout still works
 PASS disabled controls keep layout but never register or paint a focus indicator
-  49 focus sites and 46 clickable/input sites audited
+  50 focus sites and 47 clickable/input sites audited
 PASS all focus surfaces and clickable elements in every screen/component are covered
 9 focus regression groups passed

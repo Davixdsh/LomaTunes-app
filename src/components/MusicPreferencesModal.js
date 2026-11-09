@@ -54,7 +54,7 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
     try {
       const result = await action();
       if (!alive.current) return;
-      setMessage(result.cloud === 'synced' ? 'Salvo e sincronizado no Firebase.' : result.scope === 'guest' ? 'Salvo somente neste aparelho, no modo visitante.' : 'Salvo no aparelho; sincronização pendente.');
+      setMessage(result.cloud === 'synced' ? 'Salvo e sincronizado no Firebase.' : 'Salvo no aparelho; sincronização Firebase pendente.');
       await refresh();
       await onChanged?.({ type, track: openedTrack });
     } catch (error) { if (alive.current) setMessage(`Não foi possível salvar: ${error.message}`); }
@@ -78,8 +78,8 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
         onScroll={event => { scrollOffset.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16}>
         <Text style={styles.title}>Versões e preferências</Text>
         <Text style={styles.text}>{openedTrack.artist} — {openedTrack.title}</Text>
-        <Text style={styles.text}>Áudio selecionado: {audio?.channel || 'ainda não identificado'} {audio?.videoId ? `(${audio.videoId})` : ''}</Text>
-        <Text style={styles.text}>A aprovação/rejeição vale para sua conta. Rejeitar como estúdio não bloqueia o videoclipe.</Text>
+        <Text style={styles.text}>Áudio selecionado: {audio?.channel || (audio?.kind === 'catalog' ? 'Catálogo YouTube Music' : 'ainda não identificado')} {audio?.videoId ? `(${audio.videoId})` : ''}</Text>
+        <Text style={styles.text}>Aprovações e rejeições compartilhadas no Firebase, inclusive para visitantes. Rejeitar como estúdio não bloqueia o videoclipe.</Text>
         {!openedAudio && <Text style={styles.text}>Ouça no modo Áudio antes de aprovar uma gravação.</Text>}
         {button('approve', 'Esta é a versão de estúdio correta', () => perform(() => approveStudioVersion(openedTrack, audio), 'approve'), !sourceValid || !openedAudio)}
         {button('reject', 'Não é estúdio — buscar outra versão', () => perform(() => rejectStudioVersion(openedTrack, audio), 'reject'), !sourceValid)}

@@ -1,7 +1,7 @@
-PASS approval saves canonical video link under existing per-user Firebase path
+PASS approval saves canonical video link in the shared Firebase catalog
 PASS rejecting a recording excludes only Studio audio, not the same official clip
 PASS rejecting an approved source clears approval and cannot survive via source cache
-PASS guest decisions stay on device and do not write to another account
+PASS visitor decisions synchronize anonymously and can be read from another account
 PASS offline decisions are applied locally and retried into a Firebase transaction
 PASS concurrent approve/reject operations keep the final decision and pending state consistent
 PASS local preferences survive restart and a storage error rolls back the new decision

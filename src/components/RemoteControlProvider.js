@@ -41,25 +41,27 @@ export default function RemoteControlProvider({ navigation, routeName }) {
   const getPlayerControls = useCallback(() => global.__playerControls || {}, []);
 
   const notifyPlayerInteraction = useCallback(() => {
-    if (routeName !== 'Player') return;
+    if (routeName !== 'Player') return false;
     const controls = getPlayerControls();
-    if (controls.isControlsVisible?.()) controls.touchControls?.();
+    if (controls.isControlsVisible && !controls.isControlsVisible()) { controls.revealControls?.(); return true; }
+    controls.touchControls?.();
+    return false;
   }, [getPlayerControls, routeName]);
 
   const handleUp = useCallback(() => {
-    notifyPlayerInteraction();
+    if (notifyPlayerInteraction()) return true;
     return FocusManager.moveFocus('UP');
   }, [notifyPlayerInteraction]);
   const handleDown = useCallback(() => {
-    notifyPlayerInteraction();
+    if (notifyPlayerInteraction()) return true;
     return FocusManager.moveFocus('DOWN');
   }, [notifyPlayerInteraction]);
   const handleLeft = useCallback(() => {
-    notifyPlayerInteraction();
+    if (notifyPlayerInteraction()) return true;
     return FocusManager.moveFocus('LEFT');
   }, [notifyPlayerInteraction]);
   const handleRight = useCallback(() => {
-    notifyPlayerInteraction();
+    if (notifyPlayerInteraction()) return true;
     return FocusManager.moveFocus('RIGHT');
   }, [notifyPlayerInteraction]);
   const handleOk = useCallback(() => {
@@ -75,6 +77,7 @@ export default function RemoteControlProvider({ navigation, routeName }) {
   }, [getPlayerControls, routeName]);
 
   const handleBack = useCallback(() => {
+    if (FocusManager.requestBack?.()) return;
     // Overlays internos do Player (ex.: janela "Adicionar à playlist") podem
     // consumir o BACK para fechar apenas a janela, sem sair do Player.
     if (routeName === 'Player') {

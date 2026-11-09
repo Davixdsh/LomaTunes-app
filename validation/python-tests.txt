@@ -1,3 +1,9 @@
+test_chinese_and_language_override (test_python_romanization.RomanizationTests.test_chinese_and_language_override) ... ok
+test_invalid_or_excessive_input (test_python_romanization.RomanizationTests.test_invalid_or_excessive_input) ... ok
+test_japanese_auto (test_python_romanization.RomanizationTests.test_japanese_auto) ... ok
+test_korean (test_python_romanization.RomanizationTests.test_korean) ... ok
+test_latin_unchanged (test_python_romanization.RomanizationTests.test_latin_unchanged) ... ok
+test_other_writing_system (test_python_romanization.RomanizationTests.test_other_writing_system) ... ok
 test_blank_query_fails (test_python_search.SearchContracts.test_blank_query_fails) ... ok
 test_flat_metadata_avoids_extraction (test_python_search.SearchContracts.test_flat_metadata_avoids_extraction) ... [SEARCH] stage=metadata id=abcdefghijk ms=0 channel_present=True
 ok
@@ -29,6 +35,6 @@ ok
 test_video_only_or_audio_only_is_not_a_playable_clip (test_python_stream.StreamContracts.test_video_only_or_audio_only_is_not_a_playable_clip) ... ok
 
 ----------------------------------------------------------------------
-Ran 9 tests in 0.001s
+Ran 15 tests in 0.714s
 
 OK

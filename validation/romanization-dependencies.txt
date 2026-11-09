@@ -1,0 +1,27 @@
+Collecting pykakasi==2.3.0
+  Using cached pykakasi-2.3.0-py3-none-any.whl.metadata (5.9 kB)
+Collecting pypinyin==0.55.0
+  Using cached pypinyin-0.55.0-py2.py3-none-any.whl.metadata (12 kB)
+Collecting hangul-romanize==0.1.0
+  Using cached hangul_romanize-0.1.0-py3-none-any.whl.metadata (1.2 kB)
+Collecting Deprecated==1.3.1
+  Downloading deprecated-1.3.1-py2.py3-none-any.whl.metadata (5.9 kB)
+Collecting jaconv==0.5.0
+  Using cached jaconv-0.5.0-py3-none-any.whl.metadata (8.9 kB)
+Collecting wrapt==2.5.2
+  File was already downloaded /workspace/scratch/a5d7aad9db4b/tooling/romanization-wheels/wrapt-2.5.2-py3-none-any.whl
+Collecting Unidecode==1.4.0
+  Using cached Unidecode-1.4.0-py3-none-any.whl.metadata (13 kB)
+Using cached pykakasi-2.3.0-py3-none-any.whl (2.4 MB)
+Using cached pypinyin-0.55.0-py2.py3-none-any.whl (840 kB)
+Using cached hangul_romanize-0.1.0-py3-none-any.whl (4.6 kB)
+Downloading deprecated-1.3.1-py2.py3-none-any.whl (11 kB)
+Using cached jaconv-0.5.0-py3-none-any.whl (16 kB)
+Using cached Unidecode-1.4.0-py3-none-any.whl (235 kB)
+Saved ./tooling/romanization-wheels/pykakasi-2.3.0-py3-none-any.whl
+Saved ./tooling/romanization-wheels/pypinyin-0.55.0-py2.py3-none-any.whl
+Saved ./tooling/romanization-wheels/hangul_romanize-0.1.0-py3-none-any.whl
+Saved ./tooling/romanization-wheels/deprecated-1.3.1-py2.py3-none-any.whl
+Saved ./tooling/romanization-wheels/jaconv-0.5.0-py3-none-any.whl
+Saved ./tooling/romanization-wheels/Unidecode-1.4.0-py3-none-any.whl
+Successfully downloaded pykakasi pypinyin hangul-romanize Deprecated wrapt jaconv Unidecode

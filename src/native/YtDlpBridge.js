@@ -134,6 +134,10 @@ export async function getVideoStream(url, quality = '720p') {
   return call('getVideoStream', url, quality);
 }
 
+export async function romanizeLyrics(lines, language = 'auto') {
+  return call('romanizeLyrics', JSON.stringify({ lines, language }));
+}
+
 export async function getVideoFile(url, quality = '720p') {
   return call('getVideoFile', url, quality);
 }

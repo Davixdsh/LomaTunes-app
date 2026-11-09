@@ -1,3 +1,4 @@
+import { publisherEvidence, sameArtist } from '../utils/sourceIdentity';
 import { getSongPreferences, getPreferenceScope, onMusicPreferencesChange } from './musicPreferencesService';
 /**
  * AudioSourceService - LomaTunes Mobile
@@ -11,7 +12,8 @@ import { getSongPreferences, getPreferenceScope, onMusicPreferencesChange } from
  *     canal de gravadora com título fortemente correspondente.
  *   - Nunca escolhe apenas pelo título: valida canal/artista, variação
  *     (live/cover/remix/sped up/...) e duração.
- *   - Se nada confiável aparecer, sinaliza fallback; o player recusa áudio não confirmado.
+ *   - Se nada confiável aparecer, permite o original sem chamá-lo de estúdio,
+ *     desde que esse ID não tenha sido rejeitado explicitamente.
  *
  *  VÍDEO (resolveVideoSource)
  *   - Pesquisa no YouTube NORMAL (nunca reutiliza áudio do YouTube Music).
@@ -23,11 +25,11 @@ import { getSongPreferences, getPreferenceScope, onMusicPreferencesChange } from
  *  - Seleção DETERMINÍSTICA: avalia TODOS os candidatos de cada estratégia e
  *    escolhe o maior score (empate → primeiro na ordem), então a mesma música
  *    resolve para a mesma versão em buscas repetidas.
- *  - Cache positivo (7d) / negativo (6h) + deduplicação de buscas simultâneas.
+ *  - Cache positivo (7d) + deduplicação; falhas não viram cache negativo.
  *  - Nunca lança exceção; falhas retornam o fallback seguro.
  */
 
-import { searchTracks } from './searchService';
+import { searchTracks, getVideoInfo } from './searchService';
 import {
   getVideoId,
   getChannelName,
@@ -203,73 +205,7 @@ function findBlockedVariants(candidateTitle, queryTitle) {
  * o artista esperado — nunca com o nome do canal do YouTube como fonte.
  */
 function classifyChannel(candidate, expectedArtist) {
-  const channel = String(
-    candidate?.channel || candidate?.channelTitle || candidate?.uploader || candidate?.author || ''
-  ).trim();
-  const artistNorm = normalizeName(String(expectedArtist || '').replace(/\s*\([^)]*\)\s*/g, ' '));
-  if (!channel || !artistNorm) {
-    return { kind: 'unknown', channel, artistMatches: false, channelArtist: '' };
-  }
-
-  const normalized = normalizeName(channel);
-  const artistBase = artistNorm.replace(/^the\s+/, '');
-  const credited = String(expectedArtist).split(/\s+(?:feat\.?|ft\.?|featuring)\s+/i).map(normalizeName);
-  const compact = (value) => String(value || '').replace(/\s+/g, '');
-
-  // Compara nomes do canal com o artista esperado tolerando variações de
-  // espaço ("Stray Kids" x "StrayKidsVEVO"), "The" inicial e pontuação.
-  const matchesArtist = (candidateBase) => {
-    const base = String(candidateBase || '').replace(/^the\s+/, '').trim();
-    if (!artistBase || !base) return false;
-    const compactBase = compact(base);
-    const compactArtist = compact(artistBase);
-    if (base === artistBase || compactBase === compactArtist || credited.some(name => compact(name) === compactBase)) return true;
-    // Extra channel words (fans, covers, etc.) cannot prove ownership.
-    return false;
-  };
-
-  // ATENÇÃO: normalizeName remove hífens ("Artista - Topic" viraria
-  // "artista topic"), então o padrão Topic TEM de ser detectado no nome
-  // ORIGINAL do canal. Esse era o motivo de nenhum canal Topic ser aceito.
-  const rawTopicMatch = channel.match(TOPIC_CHANNEL_PATTERN);
-  if (rawTopicMatch) {
-    const topicArtist = normalizeName(rawTopicMatch[1].replace(/\s*\([^)]*\)\s*/g, ' '));
-    const artistMatches = matchesArtist(topicArtist);
-    return {
-      kind: artistMatches ? 'topic' : 'topic-other',
-      channel,
-      artistMatches,
-      channelArtist: topicArtist,
-    };
-  }
-
-  let stripped = normalized
-    .replace(/\s*(?:vevo|official(?:\s*(?:channel|artist|music))?|oficial|music|records?|entertainment|label)\s*$/i, '')
-    .trim();
-  if (!stripped || stripped === normalized) {
-    // Sufixos colados ("ArtistVEVO", "ArtistOfficial" sem espaço).
-    stripped = normalized.replace(/(?:vevo|oficial|official)$/i, '').trim();
-  }
-  const base = (stripped || normalized).replace(/^the\s+/, '');
-  const artistMatches = matchesArtist(base);
-
-  const isVevo = /vevo/i.test(normalized);
-  const officialHint = /\b(official|oficial|vevo)\b/i.test(normalized);
-  const orgHint = /\b(records?|entertainment|music\s*group|label|studios?|company|tv|network|media|distribui)\b/i.test(normalized);
-
-  if (artistMatches && isVevo) {
-    return { kind: 'vevo', channel, artistMatches, channelArtist: stripped };
-  }
-  if (artistMatches && officialHint) {
-    return { kind: 'official', channel, artistMatches, channelArtist: stripped };
-  }
-  if (artistMatches) {
-    return { kind: 'artist', channel, artistMatches, channelArtist: stripped };
-  }
-  if (orgHint) {
-    return { kind: 'label', channel, artistMatches: false, channelArtist: stripped };
-  }
-  return { kind: 'unknown', channel, artistMatches: false, channelArtist: stripped };
+  return publisherEvidence(candidate, expectedArtist);
 }
 
 // ---------------------------------------------------------------------------
@@ -278,7 +214,7 @@ function classifyChannel(candidate, expectedArtist) {
 
 // Limiares por tipo de canal. Topic/oficial têm prioridade natural pelo
 // bônus de canal; gravadora só vence quando título+artista+duração confirmam.
-const AUDIO_THRESHOLDS = { topic: 66, official: 70, vevo: 72, artist: 78, label: 66, unknown: 120 };
+const AUDIO_THRESHOLDS = { topic: 66, catalog: 68, official: 70, vevo: 72, artist: 78, label: 66, unknown: 120 };
 const VIDEO_THRESHOLDS = { topic: 70, vevo: 66, official: 68, artist: 76, label: 76, unknown: 120 };
 
 function evaluateCandidate(candidate, context) {
@@ -294,7 +230,10 @@ function evaluateCandidate(candidate, context) {
   if (!videoId) return { accepted: false, reason: 'sem-video-id' };
 
   const classification = classifyChannel(candidate, artist);
-  if (!['topic', 'official', 'vevo', 'artist', 'label'].includes(classification.kind)) {
+  const catalogArtist = [candidate.artist, ...(Array.isArray(candidate.artists) ? candidate.artists : [])].some(name => sameArtist(typeof name === 'string' ? name : name?.name, artist));
+  const catalogAudio = (candidate.videoType === 'MUSIC_VIDEO_TYPE_ATV' || candidate.video_type === 'MUSIC_VIDEO_TYPE_ATV' || String(candidate.resultType || '').toLowerCase() === 'song') && catalogArtist;
+  if (purpose === 'audio' && catalogAudio && ['unknown', 'artist', 'label'].includes(classification.kind)) Object.assign(classification, { kind: 'catalog', artistMatches: true });
+  if (!['topic', 'catalog', 'official', 'vevo', 'artist', 'label'].includes(classification.kind)) {
     return { accepted: false, reason: `canal-${classification.kind}`, classification };
   }
   // No modo VÍDEO o canal Topic nunca serve: é o vídeo estático do áudio do
@@ -303,7 +242,8 @@ function evaluateCandidate(candidate, context) {
     return { accepted: false, reason: 'canal-topic-nao-e-clipe', classification };
   }
 
-  const candidateTitle = String(candidate?.title || '');
+  const candidateTitle = String(candidate?.originalTitle || candidate?.rawTitle || candidate?.title || '');
+  if (purpose === 'video' && (catalogAudio || /official\s*audio|audio\s*oficial|lyrics?|\bletra\b|visualizer|art\s*track|audio\s*only/i.test(candidateTitle))) return { accepted: false, reason: 'fonte-de-audio-nao-e-clipe', classification };
   // A song named "Live and Let Die" is not a live version merely because
   // its actual title contains "Live". Extra version qualifiers still block.
   const variantText = purpose === 'audio'
@@ -314,26 +254,30 @@ function evaluateCandidate(candidate, context) {
   }
 
   if (purpose === 'audio' && /official\s*(music\s*)?video|official\s*mv|videoclipe/i.test(candidateTitle) && !/official\s*audio/i.test(candidateTitle)) return { accepted: false, reason: 'videoclipe-nao-e-audio-studio', classification };
-  if (purpose === 'audio' && classification.kind !== 'topic' &&
+  if (purpose === 'audio' && !['topic', 'catalog'].includes(classification.kind) &&
       !/official\s*audio|audio\s*oficial|provided\s*to\s*youtube\s*by/i.test(`${candidateTitle} ${candidate.description || ''}`) &&
       !(candidate.track && candidate.artist)) {
     return { accepted: false, reason: 'studio-nao-comprovado', classification };
   }
-  const parsedTitle = parseArtistFromTrack(candidate);
-  const titleForMatch = normalizeName(parsedTitle?.artist) === normalizeName(artist)
+  const parsedTitle = parseArtistFromTrack({ ...candidate, title: candidateTitle });
+  const titleForMatch = sameArtist(parsedTitle?.artist, artist)
     ? parsedTitle.title : candidateTitle;
-  let comparableTitle = normalizeName(cleanTitleText(titleForMatch));
+  let comparableTitle = cleanTitleText(titleForMatch);
   const artistPrefix = `${normalizeName(artist)} `;
-  if (comparableTitle.startsWith(artistPrefix)) comparableTitle = comparableTitle.slice(artistPrefix.length);
-  const titleSim = textSimilarity(comparableTitle, cleanTitleText(title));
+  if (normalizeName(comparableTitle).startsWith(artistPrefix)) comparableTitle = normalizeName(comparableTitle).slice(artistPrefix.length);
+  const alternatives = value => {
+    const clean = cleanTitleText(value);
+    return [clean, clean.replace(/\([^)]*\)/g, ' ').trim(), ...[...clean.matchAll(/\(([^)]+)\)/g)].map(match => match[1])].filter(Boolean);
+  };
+  const titleSim = Math.max(...alternatives(comparableTitle).flatMap(left => alternatives(title).map(right => textSimilarity(left, right))), 0);
   const metadataArtistMatches = Boolean(candidate.track &&
-    normalizeName(candidate.artist) === normalizeName(artist));
+    sameArtist(candidate.artist, artist));
   const artistInTitle = artist
     ? normalizeName(candidateTitle).includes(normalizeName(artist))
     : false;
 
   // O canal/artista precisa ser confirmado de alguma forma — nunca só o título.
-  if (!classification.artistMatches && !metadataArtistMatches && !artistInTitle) {
+  if (!classification.artistMatches && !metadataArtistMatches && !artistInTitle && !sameArtist(parsedTitle?.artist, artist)) {
     return { accepted: false, reason: 'artista-nao-confirmado', classification, titleSim };
   }
   if (classification.kind === 'topic' && titleSim < 0.80) {
@@ -347,7 +291,7 @@ function evaluateCandidate(candidate, context) {
   const durationDiff = durationSec > 0 && candidateDuration > 0
     ? Math.abs(candidateDuration - durationSec)
     : null;
-  if (durationDiff != null && durationDiff > (purpose === 'audio' ? (classification.kind === 'topic' && titleSim >= 0.95 ? 60 : 30) : 90)) {
+  if (durationDiff != null && durationDiff > (purpose === 'audio' ? (['topic', 'catalog'].includes(classification.kind) && titleSim >= 0.95 ? 60 : 30) : 90)) {
     return { accepted: false, reason: `duracao-${durationDiff}s`, classification, titleSim };
   }
   const durationBonus = durationDiff == null
@@ -360,7 +304,7 @@ function evaluateCandidate(candidate, context) {
 
   const kindBonus = purpose === 'video'
     ? { vevo: 34, official: 31, artist: 26, topic: 20, label: 12 }[classification.kind]
-    : { topic: 35, vevo: 31, official: 29, artist: 22, label: 10 }[classification.kind];
+    : { topic: 35, catalog: 32, vevo: 31, official: 29, artist: 22, label: 10 }[classification.kind];
 
   const artistBonus = (classification.artistMatches || metadataArtistMatches) ? 25 : 12;
   let score = titleSim * 40 + artistBonus + (kindBonus || 0) + durationBonus;
@@ -400,6 +344,10 @@ function evaluateCandidate(candidate, context) {
  * Avalia TODOS os candidatos e devolve o melhor (determinístico: maior score,
  * empate resolvido pela ordem dos resultados).
  */
+function evaluationKey(candidate) {
+  return JSON.stringify([getVideoId(candidate), candidate.title, candidate.originalTitle, getChannelName(candidate), candidate.artist, candidate.track, candidate.duration, candidate.resultType, candidate.videoType, /provided\s*to\s*youtube\s*by/i.test(candidate.description || '')]);
+}
+
 function selectBestCandidate(candidates, context, evaluations = new Map(), operationId) {
   if (!Array.isArray(candidates) || !candidates.length) return null;
   let best = null;
@@ -407,7 +355,7 @@ function selectBestCandidate(candidates, context, evaluations = new Map(), opera
 
   for (let index = 0; index < candidates.length; index += 1) {
     const candidate = candidates[index];
-    const key = JSON.stringify([getVideoId(candidate), candidate.title, getChannelName(candidate), candidate.duration]);
+    const key = evaluationKey(candidate);
     const startedAt = monotonicNowMs();
     let evaluation = evaluations.get(key);
     if (!evaluation) {
@@ -500,6 +448,7 @@ async function progressiveSearch(context) {
   const attempts = buildAttempts(artist, title, purpose);
   let best = null;
   const evaluations = new Map();
+  const probed = new Set();
   const searchStarted = monotonicNowMs();
 
   for (const attempt of attempts) {
@@ -519,7 +468,7 @@ async function progressiveSearch(context) {
         operationId: operation.id,
         type: attempt.type,
         musicOnly: false,
-        timeoutMs: Math.min(10000, remainingMs),
+        timeoutMs: Math.min(4500, remainingMs),
       });
       candidates = Array.isArray(result?.tracks) ? result.tracks : [];
       if (!result?.success && result?.error) {
@@ -545,7 +494,25 @@ async function progressiveSearch(context) {
         evaluations.clear();
       }
     }
-    const selection = selectBestCandidate(candidates, context, evaluations, operation.id);
+    let selection = selectBestCandidate(candidates, context, evaluations, operation.id);
+    // Flat search data can omit Topic/recording metadata. Probe at most one
+    // strong artist/title candidate, through the existing REMOTE info API;
+    // never interrupt the native prefetch/extraction queue with local info.
+    const metadataBudget = 8000 - elapsedSince(searchStarted);
+    if (!selection && purpose === 'audio' && probed.size === 0 && metadataBudget >= 1500) {
+      const candidate = candidates.find(item => evaluations.get(evaluationKey(item))?.reason === 'studio-nao-comprovado' &&
+        textSimilarity(cleanTitleText(parseArtistFromTrack(item)?.title || item.title), cleanTitleText(title)) >= 0.8);
+      if (candidate?.uri) {
+        probed.add(getVideoId(candidate));
+        const metadataStarted = monotonicNowMs();
+        const info = await getVideoInfo(candidate.uri, { remoteOnly: true, timeoutMs: Math.min(2000, metadataBudget) });
+        logEvent('IDENTIFICATION', info.success ? 'Metadados adicionais recebidos; validando gravação' : 'Metadados adicionais indisponíveis', { level: info.success ? 'info' : 'warn', durationMs: elapsedSince(metadataStarted), detail: { operationId: operation.id, videoId: getVideoId(candidate), code: info.code, source: 'remote-info' } });
+        if (info.success && (!info.info.id || info.info.id === getVideoId(candidate))) {
+          const enriched = { ...candidate, ...info.info, id: candidate.id, videoId: getVideoId(candidate), uri: candidate.uri, channel: getChannelName(info.info) || getChannelName(candidate) };
+          selection = selectBestCandidate([enriched], context, evaluations, operation.id);
+        }
+      }
+    }
     if (selection) {
       logEvent(
         'IDENTIFICATION',
@@ -565,7 +532,7 @@ async function progressiveSearch(context) {
       }
       // Já é exatamente o canal de estúdio do artista com título praticamente
       // idêntico: nenhuma tentativa seguinte pode melhorar isso.
-      if (selection.titleSim >= 0.90 && ((purpose === 'audio' && selection.kind === 'topic') || (purpose === 'video' && ['vevo', 'official'].includes(selection.kind)))) {
+      if (selection.titleSim >= 0.90 && ((purpose === 'audio' && ['topic', 'catalog'].includes(selection.kind)) || (purpose === 'video' && ['vevo', 'official', 'artist', 'label'].includes(selection.kind)))) {
         break;
       }
     }
@@ -585,7 +552,7 @@ function buildSourceResult(selection, query) {
     channel: selection?.channel || '',
     confidence: Math.min(100, selection?.score || 0),
     score: selection?.score || 0,
-    sourceType: selection?.kind === 'topic' ? 'Topic' : 'Official',
+    sourceType: selection?.kind === 'topic' ? 'Topic' : selection?.kind === 'catalog' ? 'YouTube Music' : 'Official',
     kind: selection?.kind || 'fallback',
     searchAttempt: selection?.attempt || null,
     fallback: false,
@@ -766,11 +733,9 @@ export async function resolveAudioSource(track, options = {}) {
 // ---------------------------------------------------------------------------
 
 function isLikelyOfficialMusicVideo(track, artist) {
-  const channel = getChannelName(track) || track.channel || track.artist || '';
-  const classification = classifyChannel({ channel }, artist);
-  if (!['official', 'vevo', 'artist'].includes(classification.kind)) return false;
-  const title = String(track?.title || '');
-  return /official\s*(music\s*)?video|official\s*mv|video\s*oficial|videoclipe|\bmv\b/i.test(title);
+  const raw = { ...track, title: track.originalTitle || track.rawTitle || track.title };
+  if (!/official\s*(music\s*)?video|official\s*mv|video\s*oficial|videoclipe|\bm\/?v\b/i.test(raw.title || '')) return false;
+  return evaluateCandidate(raw, { artist, title: resolveQuery(track).title, purpose: 'video', durationSec: parseDurationToSec(track.duration) }).accepted;
 }
 
 /**

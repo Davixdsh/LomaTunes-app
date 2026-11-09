@@ -14,6 +14,8 @@ import {
   getAuth,
   initializeAuth,
   getReactNativePersistence,
+  signInAnonymously,
+  onAuthStateChanged,
 } from 'firebase/auth';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -65,6 +67,7 @@ if (missingKeys.length > 0 && typeof __DEV__ !== 'undefined' && __DEV__) {
 let firebaseApp = null;
 let db = null;
 let auth = null;
+let anonymousSession = null;
 
 /**
  * Inicializa o Firebase de forma segura.
@@ -141,6 +144,23 @@ export function getFirebaseAuth() {
   }
 
   return auth;
+}
+
+// Visitors use the same Firebase project without a login form. Anonymous
+// Authentication must be enabled in its console; errors remain visible/pending.
+export async function ensurePreferencesSession() {
+  if (!auth) initializeFirebase();
+  const currentAuth = getFirebaseAuth();
+  if (typeof currentAuth.authStateReady === 'function') await currentAuth.authStateReady();
+  else await new Promise((resolve, reject) => {
+    let remove = () => {}, finished = false;
+    const ready = () => { finished = true; remove(); resolve(); };
+    remove = onAuthStateChanged(currentAuth, ready, reject);
+    if (finished) remove();
+  });
+  if (currentAuth.currentUser) return currentAuth.currentUser;
+  if (!anonymousSession) anonymousSession = signInAnonymously(currentAuth).then(result => result.user).finally(() => { anonymousSession = null; });
+  return anonymousSession;
 }
 
 export default {

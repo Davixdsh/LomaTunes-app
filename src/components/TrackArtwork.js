@@ -1,11 +1,8 @@
 /**
  * TrackArtwork - LomaTunes Mobile
  *
- * Exibição de capas de músicas/artistas com preenchimento total do espaço
- * reservado pelo aplicativo. Usa `resizeMode="stretch"` para que QUALQUER
- * formato original (16:9, 4:3, 1:1, vertical, horizontal...) apareça por
- * inteiro dentro do espaço, sem cortes ou overflow — mesmo que seja preciso
- * distorcer a proporção.
+ * Exibição sem distorcer a proporção original. No Player, onAspectRatio
+ * permite adaptar o espaço reservado ao formato real da imagem.
  *
  * Também trata URLs que falham: tenta outras capas disponíveis (thumbnail
  * normalizado a partir do videoId etc.) e, se nenhuma carregar, mostra o
@@ -40,7 +37,8 @@ export default function TrackArtwork({
   extraUris,
   style,
   placeholderText = '♪',
-  resizeMode = 'stretch',
+  resizeMode = 'contain',
+  onAspectRatio,
   children,
 }) {
   // A lista é curta (2-3 candidatas) e barata de recalcular.
@@ -53,7 +51,7 @@ export default function TrackArtwork({
     setIndex(0);
   }, [uri, videoId]);
 
-  const current = candidates.length ? candidates[Math.min(index, candidates.length - 1)] : undefined;
+  const current = candidates[index];
 
   if (!current) {
     return (
@@ -67,9 +65,14 @@ export default function TrackArtwork({
     <View style={[styles.fill, style, styles.clip]}>
       {children}
       <Image
+        key={current}
         source={{ uri: current }}
         style={[styles.fill, style]}
         resizeMode={resizeMode}
+        onLoad={event => {
+          const { width, height } = event.nativeEvent?.source || {};
+          if (width > 0 && height > 0) onAspectRatio?.(width / height);
+        }}
         onError={() => setIndex((previous) => Math.min(previous + 1, candidates.length))}
       />
     </View>

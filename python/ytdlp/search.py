@@ -21,7 +21,11 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
     result = {
         "id": video_id,
         "title": item.get("title") or "",
-        "artist": "",
+        "artist": item.get("artist") or "",
+        "artists": item.get("artists") or [],
+        "album": item.get("album"),
+        "description": item.get("description") or "",
+        "channel_is_verified": item.get("channel_is_verified") is True,
         "categories": item.get("categories") or [],
         "track": item.get("track"),
         "is_live": bool(item.get("is_live")),
@@ -54,6 +58,11 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
             if full:
                 result["categories"] = full.get("categories") or result["categories"]
                 result["track"] = full.get("track") or result["track"]
+                result["artist"] = full.get("artist") or result["artist"]
+                result["artists"] = full.get("artists") or result["artists"]
+                result["album"] = full.get("album") or result["album"]
+                result["description"] = full.get("description") or result["description"]
+                result["channel_is_verified"] = full.get("channel_is_verified") is True
                 result["is_live"] = bool(full.get("is_live"))
                 result["title"] = full.get("title") or result["title"]
                 result["duration"] = full.get("duration") or result["duration"]
@@ -82,7 +91,7 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
 
     # IMPORTANTE: artist representa o nome do canal/artista identificado,
     # nunca channel_id/uploader_id.
-    result["artist"] = channel
+    result["artist"] = result["artist"] or channel
 
     # Nunca transformar IDs em nomes.
     if result["artist"] in (
@@ -165,7 +174,11 @@ def extract_info(url: str) -> Dict:
     return {
         "id": info.get("id", ""),
         "title": info.get("title", ""),
-        "artist": uploader,
+        "artist": info.get("artist") or uploader,
+        "artists": info.get("artists") or [],
+        "track": info.get("track"),
+        "album": info.get("album"),
+        "channel_is_verified": info.get("channel_is_verified") is True,
         "uploader": uploader,
         "channel": uploader,
         "description": info.get("description", ""),

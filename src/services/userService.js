@@ -178,6 +178,7 @@ export async function getCurrentUser() {
     const auth = getFirebaseAuth();
     
     if (auth.currentUser) {
+      if (auth.currentUser.isAnonymous) return { uid: auth.currentUser.uid, email: null, displayName: 'Visitante', photoURL: null, isAnonymous: true };
       let userData = {};
       try {
         const db = getDb();

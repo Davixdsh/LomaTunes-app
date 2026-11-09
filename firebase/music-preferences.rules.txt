@@ -1,24 +1,29 @@
-// Trecho para mesclar DENTRO de match /databases/{database}/documents nas
-// regras existentes. Não substitua as regras de playlists/perfil/histórico.
-// Não foi publicado nem validado com o Emulator nesta entrega.
+// Mesclar dentro de match /databases/{database}/documents.
+// Habilite Authentication > Anonymous. Não exige formulário/conta do visitante.
+// As escolhas musicais são compartilhadas; preferências de exibição são pessoais.
+match /MusicKnowledge/{recordingId} {
+  function validKnowledge() {
+    let data = request.resource.data;
+    return recordingId.matches('song_.*') &&
+      data.keys().hasOnly(['approved', 'rejectedAudioIds', 'approvedLyrics', 'offsets', 'updatedAt']) &&
+      data.rejectedAudioIds is list && data.rejectedAudioIds.size() <= 500 &&
+      data.offsets is map && data.updatedAt is string &&
+      (data.approved == null || (data.approved is map && data.approved.videoId is string &&
+        data.approved.videoId.matches('[A-Za-z0-9_-]{11}') &&
+        data.approved.uri == 'https://www.youtube.com/watch?v=' + data.approved.videoId)) &&
+      (data.approvedLyrics == null || (data.approvedLyrics is map && data.approvedLyrics.id is int &&
+        data.approvedLyrics.id > 0 && data.approvedLyrics.lines is list && data.approvedLyrics.lines.size() <= 2000));
+  }
+  allow read: if request.auth != null;
+  allow create, update: if request.auth != null && validKnowledge();
+  // A UI clears fields, preserving a tombstone against legacy cache resurrection.
+  allow delete: if false;
+}
 match /users/{uid}/MusicPreferences/{preferenceId} {
-  function owner() {
-    return request.auth != null && request.auth.uid == uid;
-  }
-  function validApproval() {
-    let approved = request.resource.data.approved;
-    return approved == null || (
-      approved is map && approved.videoId is string &&
-      approved.videoId.matches('[A-Za-z0-9_-]{11}') &&
-      approved.uri == 'https://www.youtube.com/watch?v=' + approved.videoId
-    );
-  }
-  allow read, delete: if owner();
-  allow create, update: if owner() &&
+  allow read, delete: if request.auth != null && request.auth.uid == uid;
+  // Includes legacy fields so merge writes can preserve old installations.
+  allow create, update: if request.auth != null && request.auth.uid == uid &&
     request.resource.data.keys().hasOnly(['approved', 'rejectedAudioIds', 'feedback', 'offsets', 'dataSaver', 'updatedAt', 'approvedLyrics', 'lyricsDisplay']) &&
-    request.resource.data.rejectedAudioIds is list &&
-    request.resource.data.offsets is map &&
-    request.resource.data.dataSaver is bool &&
-    request.resource.data.feedback in ['neutral', 'liked', 'blocked'] &&
-    validApproval();
+    request.resource.data.dataSaver is bool && request.resource.data.lyricsDisplay is map &&
+    request.resource.data.feedback in ['neutral', 'liked', 'blocked'];
 }

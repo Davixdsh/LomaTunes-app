@@ -34,6 +34,7 @@ function harness() {
       plugins:[path.join(deps,'@babel/plugin-transform-modules-commonjs'),[path.join(deps,'@babel/plugin-transform-react-jsx'),{runtime:'classic'}]]}).code;
     const req=id=>{
       if(id==='react')return React;
+      if(id==='../services/lyricsService')return {romanizeLyricsData:async()=>({success:false})};
       if(id==='react-native')return rn;
       if(id.endsWith('/FocusManager'))return {__esModule:true,default:manager,FOCUS_EVENTS:{FOCUS_CHANGE:'change'}};
       if(id==='./TrackArtwork')return ()=>React.createElement('Artwork');

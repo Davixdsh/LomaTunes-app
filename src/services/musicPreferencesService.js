@@ -1,7 +1,7 @@
-/** Per-account recording choices and queue feedback; stable YouTube URLs only. */
+/** Shared recording/lyric choices; personal queue/display preferences. */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { collection, doc, getDoc, getDocs, runTransaction } from 'firebase/firestore';
-import { getDb, getFirebaseAuth } from '../config/firebase';
+import { collection, doc, getDocs, runTransaction } from 'firebase/firestore';
+import { getDb, getFirebaseAuth, ensurePreferencesSession } from '../config/firebase';
 import { getQueryData } from './trackIdentificationService';
 import { normalizeName, getVideoId } from './artistService';
 import { logEvent, startOperation } from './diagnosticsService';
@@ -16,6 +16,10 @@ const libraries = new Map();
 const listeners = new Set();
 const blank = () => ({ approved: null, rejectedAudioIds: [], feedback: 'neutral', offsets: {}, dataSaver: false, approvedLyrics: null, lyricsDisplay: normalizeLyricsDisplay() });
 let sequence = 0;
+const SHARED_FIELDS = ['approved', 'rejectedAudioIds', 'approvedLyrics', 'offsets'];
+const SHARED_ACTIONS = new Set(['approve', 'reject', 'allow', 'unpin', 'lyrics', 'offset', 'clearKnowledge']);
+const sharedData = data => Object.fromEntries(SHARED_FIELDS.map(key => [key, data[key]]));
+const hasKnowledge = data => !!(data.approved || data.approvedLyrics || data.rejectedAudioIds?.length || Object.keys(data.offsets || {}).length);
 
 function normalizePreferences(data = {}) {
   const result = blank();
@@ -37,13 +41,20 @@ function normalizePreferences(data = {}) {
 }
 
 export function getPreferenceScope() {
-  try { return getFirebaseAuth().currentUser?.uid || 'guest'; } catch (_) { return 'guest'; }
+  try { const user = getFirebaseAuth().currentUser; return user && !user.isAnonymous ? user.uid : 'guest'; } catch (_) { return 'guest'; }
 }
 export function recordingPreferenceId(track) {
   const query = getQueryData(track);
   const artist = normalizeName(query.artist || track?.artist || '').replace(/\s+topic$/, '');
   const title = normalizeName(query.titleClean || query.title || track?.title || '');
-  return `song_${encodeURIComponent(`${artist}::${title}`)}`;
+  const identity = `${artist}::${title || getVideoId(track) || ''}`;
+  const id = `song_${encodeURIComponent(identity)}`;
+  if (id.length <= 1200) return id;
+  // Firestore limits document IDs to 1500 bytes. Keep Unicode code points
+  // intact and a stable 64-bit suffix for unusually long recording names.
+  let left = 0x811c9dc5, right = 0x9e3779b9;
+  for (let index = 0; index < identity.length; index++) { left = Math.imul(left ^ identity.charCodeAt(index), 16777619); right = Math.imul(right ^ identity.charCodeAt(index), 2246822519); }
+  return `song_${encodeURIComponent([...identity].slice(0, 80).join(''))}_${(left >>> 0).toString(16).padStart(8, '0')}${(right >>> 0).toString(16).padStart(8, '0')}`;
 }
 function entryKey(scope, id) { return `${PREFIX}${scope}/${id}`; }
 function notify(entry, previous = entry.data) {
@@ -69,7 +80,7 @@ async function load(id, scope = getPreferenceScope()) {
     let stored = null;
     try { stored = JSON.parse(await AsyncStorage.getItem(key) || 'null'); }
     catch (error) { logEvent('CACHE', 'Preferências locais indisponíveis', { level: 'warn', detail: { error: error.message } }); }
-    const entry = { scope, id, data: normalizePreferences(stored?.data), pending: Array.isArray(stored?.pending) ? stored.pending : [], lastSync: 0, cloud: scope === 'guest' ? 'local' : 'pending' };
+    const entry = { scope, id, data: normalizePreferences(stored?.data), pending: Array.isArray(stored?.pending) ? stored.pending : [], lastSync: 0, cloud: 'pending' };
     entries.set(key, entry);
     return entry;
   })().finally(() => loads.delete(key));
@@ -92,10 +103,11 @@ export function applyMusicPreference(data, action) {
   else if (action.type === 'dataSaver') next.dataSaver = action.value === true;
   else if (action.type === 'lyrics') next.approvedLyrics = normalizeLyricsChoice(action.value);
   else if (action.type === 'lyricsDisplay') next.lyricsDisplay = normalizeLyricsDisplay({ ...next.lyricsDisplay, ...action.value });
+  else if (action.type === 'clearKnowledge') Object.assign(next, sharedData(blank()));
   return next;
 }
 async function sync(entry) {
-  if (entry.scope === 'guest' || getPreferenceScope() !== entry.scope) return false;
+  if (getPreferenceScope() !== entry.scope) return false;
   const key = entryKey(entry.scope, entry.id);
   if (syncing.has(key)) return syncing.get(key);
   let completed = false;
@@ -103,19 +115,27 @@ async function sync(entry) {
     const sent = [...entry.pending];
     const operation = startOperation('CACHE', 'Sincronizando preferências no Firebase', { detail: { id: entry.id, actions: sent.length } });
     try {
-      const reference = doc(getDb(), 'users', entry.scope, 'MusicPreferences', entry.id);
-      let cloudData;
-      if (sent.length) {
-        cloudData = await runTransaction(getDb(), async transaction => {
-          const snapshot = await transaction.get(reference);
-          const updated = sent.reduce(applyMusicPreference, { ...blank(), ...(snapshot.exists() ? snapshot.data() : {}) });
-          transaction.set(reference, { ...updated, updatedAt: new Date().toISOString() }, { merge: true });
-          return updated;
-        });
-      } else {
-        const snapshot = await getDoc(reference);
-        cloudData = snapshot.exists() ? snapshot.data() : blank();
-      }
+      const user = await ensurePreferencesSession();
+      if (getPreferenceScope() !== entry.scope) throw Object.assign(new Error('Conta alterada durante a sincronização.'), { code: 'ACCOUNT_CHANGED' });
+      const reference = doc(getDb(), 'users', user.uid, 'MusicPreferences', entry.id);
+      const shared = entry.id !== 'player_settings' ? doc(getDb(), 'MusicKnowledge', entry.id) : null;
+      const cloudData = await runTransaction(getDb(), async transaction => {
+        const personalSnapshot = await transaction.get(reference);
+        const communitySnapshot = shared ? await transaction.get(shared) : null;
+        const legacy = { ...entry.data, ...(personalSnapshot.exists() ? personalSnapshot.data() : {}) };
+        const base = normalizePreferences({ ...legacy, ...(communitySnapshot?.exists() ? communitySnapshot.data() : {}) });
+        const updated = sent.reduce(applyMusicPreference, base);
+        const stamp = { updatedAt: new Date().toISOString() };
+        // A cleared shared document is retained as a tombstone, so an older
+        // device cannot restore deleted approvals merely by reading its cache.
+        if (shared && (sent.some(action => SHARED_ACTIONS.has(action.type)) || (!communitySnapshot.exists() && hasKnowledge(updated)))) {
+          transaction.set(shared, { ...sharedData(updated), ...stamp }, { merge: true });
+        }
+        if (sent.some(action => !SHARED_ACTIONS.has(action.type)) || (!shared && !personalSnapshot.exists())) {
+          transaction.set(reference, { feedback: updated.feedback, dataSaver: updated.dataSaver, lyricsDisplay: updated.lyricsDisplay, ...stamp }, { merge: true });
+        }
+        return updated;
+      });
       await serialized(key, async () => {
         const sentIds = new Set(sent.map(action => action.id));
         entry.pending = entry.pending.filter(action => !sentIds.has(action.id));
@@ -153,6 +173,7 @@ function snapshot(entry) { return { ...entry.data, scope: entry.scope, cloud: en
 async function read(id, options = {}) {
   const entry = await load(id);
   if (options.cloud !== false && (entry.pending.length || Date.now() - entry.lastSync > 30000)) await bounded(sync(entry));
+  if (entry.scope !== getPreferenceScope() && !options.scopeRetry) return read(id, { ...options, scopeRetry: true });
   return snapshot(entry);
 }
 export function getSongPreferences(track, options) { return read(recordingPreferenceId(track), options); }
@@ -166,7 +187,7 @@ async function mutate(id, action) {
       const change = { ...action, id: `${Date.now()}-${++sequence}` };
       const previous = { data: entry.data, pending: entry.pending };
       entry.data = applyMusicPreference(entry.data, change);
-      entry.pending = entry.scope === 'guest' ? [] : [...entry.pending, change];
+    entry.pending = [...entry.pending, change];
       try { await persist(entry); } catch (error) { Object.assign(entry, previous); throw error; }
       notify(entry, previous.data);
     });
@@ -213,6 +234,10 @@ export function approveLyricsVersion(track, value) {
   return mutate(recordingPreferenceId(track), { type: 'lyrics', value: lyrics });
 }
 export function clearApprovedLyrics(track) { return mutate(recordingPreferenceId(track), { type: 'lyrics', value: null }); }
+export function clearSavedChoice(id, type = 'all') {
+  if (!String(id).startsWith('song_')) return Promise.reject(new Error('Registro musical inválido.'));
+  return mutate(id, { type: type === 'audio' ? 'unpin' : type === 'lyrics' ? 'lyrics' : 'clearKnowledge', value: null });
+}
 export function setLyricsDisplay(value) { return mutate('player_settings', { type: 'lyricsDisplay', value }); }
 export async function retryMusicPreferenceSync(track) {
   const entry = await load(recordingPreferenceId(track));
@@ -228,15 +253,17 @@ async function syncLibrary() {
   const existing = libraries.get(scope);
   if (existing && Date.now() - existing.at < 300000) return existing.promise;
   const promise = (async () => {
-    if (scope === 'guest') return;
     try {
-      const result = await getDocs(collection(getDb(), 'users', scope, 'MusicPreferences'));
+      const user = await ensurePreferencesSession();
+      if (scope !== getPreferenceScope()) return;
+      const result = await getDocs(collection(getDb(), 'users', user.uid, 'MusicPreferences'));
       const merges = [];
       result.forEach(document => merges.push((async () => {
         const entry = await load(document.id, scope);
         await serialized(entryKey(scope, document.id), async () => {
           const previous = entry.data;
-          entry.data = entry.pending.reduce(applyMusicPreference, normalizePreferences(document.data()));
+          const personal = document.data();
+          entry.data = entry.pending.reduce(applyMusicPreference, normalizePreferences({ ...entry.data, feedback: personal.feedback, dataSaver: personal.dataSaver, lyricsDisplay: personal.lyricsDisplay }));
           await persist(entry);
           notify(entry, previous);
         });
@@ -246,6 +273,73 @@ async function syncLibrary() {
   })();
   libraries.set(scope, { at: Date.now(), promise });
   return promise;
+}
+
+/** Shared catalog, including visitor submissions. No navigation/root changes. */
+export async function listApprovedChoices() {
+  const scope = getPreferenceScope();
+  const keys = typeof AsyncStorage.getAllKeys === 'function' ? await AsyncStorage.getAllKeys() : [];
+  for (const key of keys.filter(key => key.startsWith(`${PREFIX}${scope}/song_`))) await load(key.slice(`${PREFIX}${scope}/`.length), scope);
+  const visitorImports = [];
+  if (scope !== 'guest') {
+    for (const key of keys.filter(key => key.startsWith(`${PREFIX}guest/song_`))) {
+      const visitor = await load(key.slice(`${PREFIX}guest/`.length), 'guest');
+      const entry = await load(visitor.id, scope);
+      const actions = visitor.pending.filter(action => SHARED_ACTIONS.has(action.type));
+      await serialized(entryKey(scope, entry.id), async () => {
+        const previous = entry.data;
+        entry.data = { ...entry.data };
+        if (!hasKnowledge(entry.data)) Object.assign(entry.data, sharedData(visitor.data));
+        const existing = new Set(entry.pending.map(action => action.id));
+        entry.pending.push(...actions.filter(action => !existing.has(action.id)));
+        entry.data = actions.reduce(applyMusicPreference, entry.data);
+        await persist(entry); notify(entry, previous);
+      });
+      visitorImports.push({ visitor, entry, ids: new Set(actions.map(action => action.id)) });
+    }
+  }
+  let cloudError = null;
+  try {
+    const user = await ensurePreferencesSession();
+    if (scope !== getPreferenceScope()) throw new Error('A conta mudou. Atualize a lista.');
+    // Import legacy choices from this user's old per-account collection once.
+    const legacy = await getDocs(collection(getDb(), 'users', user.uid, 'MusicPreferences'));
+    const imports = [];
+    legacy.forEach(document => {
+      if (document.id.startsWith('song_') && hasKnowledge(document.data())) imports.push((async () => {
+        const entry = await load(document.id, scope);
+        await sync(entry);
+      })());
+    });
+    await Promise.all(imports);
+    for (const entry of entries.values()) if (entry.scope === scope && (entry.pending.length || hasKnowledge(entry.data))) await sync(entry);
+    for (const { visitor, entry, ids } of visitorImports) if (entry.cloud === 'synced') {
+      visitor.pending = visitor.pending.filter(action => !ids.has(action.id));
+      Object.assign(visitor.data, sharedData(entry.data)); await persist(visitor);
+    }
+    const result = await getDocs(collection(getDb(), 'MusicKnowledge'));
+    const merges = [];
+    result.forEach(document => merges.push((async () => {
+      const entry = await load(document.id, scope);
+      await serialized(entryKey(scope, document.id), async () => {
+        const previous = entry.data;
+        entry.data = entry.pending.reduce(applyMusicPreference, normalizePreferences({ ...entry.data, ...document.data() }));
+        entry.cloud = entry.pending.length ? 'pending' : 'synced'; entry.lastSync = Date.now();
+        await persist(entry); notify(entry, previous);
+      });
+    })()));
+    await Promise.all(merges);
+  } catch (error) {
+    cloudError = error.code || error.message;
+    logEvent('CACHE', 'Catálogo compartilhado sem sincronização', { level: 'warn', detail: { error: cloudError } });
+  }
+  const records = [...entries.values()].filter(entry => entry.scope === scope && entry.id.startsWith('song_') && hasKnowledge(entry.data)).map(entry => {
+    let name = entry.id.slice(5);
+    try { name = decodeURIComponent(name); } catch (error) { console.warn('[MusicPreferences] Identidade antiga inválida:', error.name); }
+    const [artist, title] = name.split('::');
+    return { id: entry.id, artist, title, ...snapshot(entry) };
+  }).sort((a, b) => String(a.artist).localeCompare(String(b.artist)) || String(a.title).localeCompare(String(b.title)));
+  return { records, cloudError };
 }
 export async function personalizeQueue(tracks) {
   await bounded(syncLibrary());

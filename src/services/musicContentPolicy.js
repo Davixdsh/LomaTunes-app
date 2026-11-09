@@ -1,3 +1,6 @@
+import { parseArtistFromTrack } from './artistService';
+import { publisherEvidence } from '../utils/sourceIdentity';
+
 const TALK_CONTENT_PATTERN = /\b(podcast|interview|entrevista|reaction|reacting|tutorial|gameplay|walkthrough|review|not[ií]cias|documentary|document[aá]rio|making of|behind the scenes)\b/i;
 
 /** Strong evidence for identification/persistence; not a public search gate. */
@@ -27,13 +30,19 @@ export function musicRelevance(track) {
   return score;
 }
 
+function publisherPriority(track) {
+  const artist = parseArtistFromTrack(track)?.artist || track.artist;
+  const evidence = publisherEvidence(track, artist);
+  return { topic: 30, artist: 30, official: 35, vevo: 35, label: 32 }[evidence.kind] || 0;
+}
+
 export function isMusicCandidate(track) {
   return Boolean(track) && musicRelevance(track) >= 0;
 }
 
 /** Stable ordering: evidence first, probable music next, unknowns before talk/video. */
 export function rankMusicResults(tracks, limit = tracks.length) {
-  return tracks.map((track, index) => ({ track, index, score: musicRelevance(track) }))
+  return tracks.map((track, index) => { const relevance = musicRelevance(track); return { track, index, score: relevance < 0 ? relevance : relevance + publisherPriority(track) * 3 }; })
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .slice(0, limit)
     .map(item => item.track);

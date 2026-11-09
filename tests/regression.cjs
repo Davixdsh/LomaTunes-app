@@ -14,12 +14,13 @@ const root = path.resolve(__dirname, '..');
 let passed = 0;
 async function test(name, fn) { await fn(); console.log(`PASS ${name}`); passed++; }
 function harness(extra = {}) {
-  const cache = new Map(), stored = new Map(), events = [];
-  const storage = {getItem: async k => stored.get(k) || null, setItem: async (k,v) => stored.set(k,v), removeItem: async k => stored.delete(k)};
+  const cache = new Map(), stored = new Map(), events = [], timers = new Map();
+  const storage = {getItem: async k => stored.get(k) || null, setItem: async (k,v) => stored.set(k,v), removeItem: async k => stored.delete(k), getAllKeys: async()=>[...stored.keys()]};
   const bridge = {__esModule:true,isAvailable: () => true, logStreamEvent(){}, search: async () => {throw Error('Local must not run');}, getAudioStream: async () => ({success:true,url:'https://media.test/audio?expire=9999999999',ext:'m4a'})};
   let remote = async () => ({ tracks: [{id:'abcdefghijk', title:'Dynamite', artist:'BTS', channel:'BTS – Topic', duration:199, url:'https://www.youtube.com/watch?v=abcdefghijk'}] });
   const rn = {StyleSheet:{create:x=>x}, useWindowDimensions:()=>({width:1000}), Keyboard:{dismiss(){}}, Platform:{OS:'android'}, NativeModules:{}};
-  for(const n of ['View','Text','TextInput','FlatList','TouchableOpacity','ActivityIndicator','ScrollView']) rn[n]=n;
+  rn.BackHandler={addEventListener:()=>({remove(){}})};
+  for(const n of ['View','Text','TextInput','FlatList','TouchableOpacity','ActivityIndicator','ScrollView','Image']) rn[n]=n;
   const mocks = {'react':React, 'react-native':rn, '@react-native-async-storage/async-storage':storage,
     '@react-navigation/native':{useFocusEffect: cb => React.useEffect(cb,[cb])},
     '../native/YtDlpBridge':bridge,
@@ -30,7 +31,7 @@ function harness(extra = {}) {
     'expo-av':{Audio:{setAudioModeAsync:async()=>{}, Sound:{createAsync:async(source)=>({sound:{source,unloadAsync:async()=>{}}})}}},
     ...extra};
   const sandbox = {console:{log(){},warn(){},error(){}},__DEV__:false,process:{env:{}},performance,Date,URL,AbortController,
-    setTimeout:(fn,ms)=>{const t=setTimeout(fn,ms);t.unref();return t;},clearTimeout, setInterval:(fn,ms)=>{const timer=setInterval(fn,ms);timer.unref();return timer;}, clearInterval,
+    setTimeout:(fn,ms)=>{const t=setTimeout(()=>{timers.delete(t);fn();},ms);t.unref();timers.set(t,{fn,ms});return t;},clearTimeout:t=>{timers.delete(t);clearTimeout(t);}, setInterval:(fn,ms)=>{const timer=setInterval(fn,ms);timer.unref();return timer;}, clearInterval,
     fetch:async (...args)=>({ok:true,status:200,text:async()=>JSON.stringify(await remote(...args))})};
   sandbox.global = sandbox;
   function load(file) {
@@ -46,7 +47,7 @@ function harness(extra = {}) {
     vm.runInNewContext(`(function(require,module,exports){${code}\n})`,sandbox,{filename:file})(req,module,module.exports);
     return module.exports;
   }
-  return {load:p=>load(path.join(root,p)),mocks,bridge,stored,remote:fn=>remote=fn};
+  return {load:p=>load(path.join(root,p)),mocks,bridge,stored,env:sandbox.process.env,remote:fn=>remote=fn,runTimer:ms=>{const item=[...timers].find(([,value])=>value.ms===ms);if(!item)return false;const [id,value]=item;clearTimeout(id);timers.delete(id);value.fn();return true;}};
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 module.exports = { harness };

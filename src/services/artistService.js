@@ -18,7 +18,9 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const STORAGE_KEY = '@loma_artist_identification_v1';
+// Old parser results could contain truncated quoted titles or lose Hangul.
+// Invalidate only inferred identities; explicit approvals use their own store.
+const STORAGE_KEY = '@loma_artist_identification_v2';
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 dias como fallback offline
 const MUSICBRAINZ_API = 'https://musicbrainz.org/ws/2';
 const REQUEST_TIMEOUT_MS = 9000;
@@ -29,6 +31,12 @@ const CHANNEL_ORGANIZATION_HINTS = /(labels?|records?|entertainment|company|dist
 // Marcadores comuns presentes em títulos do YouTube que não fazem parte do
 // nome da música.
 const TITLE_ARTIFACTS = [
+  'videoclipe oficial',
+  'clipe oficial',
+  'vídeo oficial',
+  'video oficial',
+  'áudio oficial',
+  'audio oficial',
   'official music video',
   'official mv',
   'music video',
@@ -86,18 +94,22 @@ export function getTrackKey(track) {
 
 export function getChannelName(track) {
   if (!track) return '';
-  return String(
-    track.channelTitle || track.uploader || track.channel || track.author || track.artist || ''
-  ).trim();
+  for (const value of [track.channel, track.channelTitle, track.uploader, track.author, track.artist]) {
+    const name = typeof value === 'string' ? value : value?.name || value?.title || value?.text;
+    if (typeof name === 'string' && name.trim()) return name.trim();
+  }
+  return '';
 }
 
 /** Compara nomes ignorando acentos/caixa/pontuação. */
 export function normalizeName(name) {
   return String(name || '')
     .toLowerCase()
+    .normalize('NFKC')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9가-힣一-龠ぁ-んァ-ヶ]+/g, ' ')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
     .replace(/\s+/g, ' ');
 }
@@ -152,7 +164,7 @@ function splitFeaturing(segment) {
  */
 export function parseArtistFromTrack(track) {
   const channel = getChannelName(track);
-  const rawTitle = String(track.title || '').trim();
+  const rawTitle = String(track.title || '').replace(/^\s*\[(?:mv|m\/v|official\s*(?:video|mv)|clipe\s*oficial)\]\s*/i, '').trim();
   const noResult = {
     artist: null,
     artists: [],
@@ -163,8 +175,10 @@ export function parseArtistFromTrack(track) {
   };
   if (!rawTitle) return noResult;
 
-  const quoted = rawTitle.match(/^\s*(.+?)\s*['"“”]([^'"“”]+)['"“”]/);
-  const sepMatch = rawTitle.match(/^\s*(.+?)\s*(?:-\s|–\s|—\s|\|\s?)\s*(.+?)\s*$/);
+  const quoted = rawTitle.match(/^\s*(.+?)\s*["“]([^"”]+)["”]/)
+    || rawTitle.match(/^\s*(.+?)\s*[「『]([^」』]+)[」』]/)
+    || rawTitle.match(/^\s*(.+?)\s+'(.+)'/);
+  const sepMatch = rawTitle.match(/^\s*(.+?)\s*(?:-\s|–\s|—\s|_\s|\|\s?)\s*(.+?)\s*$/);
 
   const build = (artistSegment, titleSegment) => {
     const artists = splitFeaturing(artistSegment);
@@ -514,6 +528,8 @@ export function enrichTrack(track, identification = null) {
 
   return {
     ...base,
+    originalTitle: base.originalTitle || base.title || '',
+    channel: base.channel || base.channelTitle || base.uploader || base.author || originalArtist,
     title: (id?.title && id.title !== base.title) ? id.title : (base.title || ''),
     // Nunca substituir um canal confiável por nada; apenas aplicar artista com
     // evidência (parse ou MusicBrainz).

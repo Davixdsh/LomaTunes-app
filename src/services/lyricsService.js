@@ -33,6 +33,7 @@ import {
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
 import { getSongPreferences, getPreferenceScope } from './musicPreferencesService';
 import { startOperation } from './diagnosticsService';
+import * as YtDlpBridge from '../native/YtDlpBridge';
 
 const LRCLIB_BASE = 'https://lrclib.net';
 const STORAGE_KEY = '@loma_lyrics_cache_v1';
@@ -41,13 +42,32 @@ const CACHE_MAX_ENTRIES = 400;
 const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000; 
 // 1. Reduzido para 15 minutos o cache negativo (antes era muito longo)
 const MISS_TTL_MS = 15 * 60 * 1000; 
-const USER_AGENT = 'LomaTunes/1.0.1 (https://github.com/lomatunes)';
+const USER_AGENT = 'LomaTunes/1.0.59 (https://github.com/lomatunes)';
 
 let memoryCache = null;
 let loadPromise = null;
 const inFlight = new Map();
 const listeners = new Set();
 let retryAfterAt = 0;
+const romanizations = new Map();
+
+export async function romanizeLyricsData(data, language = 'auto') {
+  const lines = data?.synced ? (data.lines || []).map(line => line.text) : String(data?.plainText || '').split('\n');
+  if (![...lines.join('')].some(char => /\p{L}/u.test(char) && !/\p{Script=Latin}/u.test(char))) return { success: true, lines, language: 'original' };
+  const key = JSON.stringify([language, lines]);
+  if (romanizations.has(key)) return romanizations.get(key);
+  const operation = startOperation('LYRICS', 'Romanização iniciada', { detail: { language, count: lines.length } });
+  const pending = YtDlpBridge.romanizeLyrics(lines, language).then(result => {
+    if (!result?.success || !Array.isArray(result.lines) || result.lines.length !== lines.length || result.lines.some(line => typeof line !== 'string')) {
+      operation.warn('Romanização indisponível; preservando original', { code: result?.code || 'INVALID_ROMANIZATION' });
+      romanizations.delete(key); return { success: false, error: result?.error || 'Romanização indisponível neste build.' };
+    }
+    operation.success('Romanização recebida e alinhada', { count: result.lines.length }); return result;
+  }).catch(error => { romanizations.delete(key); operation.warn('Falha na romanização', { error: error.message }); return { success: false, error: error.message }; });
+  romanizations.set(key, pending);
+  if (romanizations.size > 30) romanizations.delete(romanizations.keys().next().value);
+  return pending;
+}
 
 // ---------------------------------------------------------------------------
 // Cache (AsyncStorage)

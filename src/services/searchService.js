@@ -82,6 +82,11 @@ function isHttpUrl(value) {
   return typeof value === 'string' && /^https?:\/\//i.test(value);
 }
 
+function textValue(value) {
+  if (Array.isArray(value)) return value.map(textValue).filter(Boolean).join(' feat. ');
+  return typeof value === 'string' ? value : value?.name || value?.title || value?.text || '';
+}
+
 function normalizeTrack(track) {
   if (!track || typeof track !== 'object') return null;
   // Lavalink wraps playable metadata in info; encoded stays opaque.
@@ -102,16 +107,20 @@ function normalizeTrack(track) {
   if (!uri) return null;
 
   const id = String(track.id || videoId || track.encoded || uri);
+  const artists = Array.isArray(track.artists) ? track.artists.map(textValue).filter(Boolean) : [];
+  const channel = textValue(track.channel) || textValue(track.channelTitle) || textValue(track.uploader) || textValue(track.author);
   return {
     ...track,
     id,
     videoId,
-    channel: track.channel || track.channelTitle || track.uploader || track.author || '',
-    title: track.title || 'Sem título',
-    artist: track.artist || track.author || track.uploader || track.channel || track.channelTitle || 'Desconhecido',
-    duration: formatDuration(track.duration),
+    channel,
+    channel_is_verified: track.channel_is_verified === true || track.channelIsVerified === true || track.author?.isVerified === true,
+    title: textValue(track.title) || track.track || 'Sem título',
+    artist: textValue(track.artist) || artists.join(' feat. ') || textValue(track.author) || channel || 'Desconhecido',
+    artists,
+    duration: formatDuration(track.duration_seconds || track.duration),
     uri,
-    artworkUrl: track.artworkUrl || track.thumbnail || null,
+    artworkUrl: track.artworkUrl || track.thumbnail || track.thumbnails?.[track.thumbnails.length - 1]?.url || null,
     sourceName: track.sourceName || 'youtube',
     isMusicTrack: track.isMusicTrack || false,
   };
@@ -273,10 +282,10 @@ export async function searchTracks(query, options = {}) {
   return result;
 }
 
-export async function getVideoInfo(url) {
+export async function getVideoInfo(url, options = {}) {
   if (!isHttpUrl(url)) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida ou inválida.' };
 
-  if (useLocalYtDlp) {
+  if (useLocalYtDlp && !options.remoteOnly) {
     try {
       const result = await YtDlpBridge.extractInfo(url);
       if (result?.success) return { success: true, info: result.info, source: 'local-ytdlp' };
@@ -287,9 +296,11 @@ export async function getVideoInfo(url) {
   }
 
   try {
-    const response = await fetchWithTimeout(`${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=info`);
+    const response = await fetchWithTimeout(`${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=info`, {}, options.timeoutMs);
     const data = await readJsonResponse(response, 'Informações do vídeo');
-    return { success: true, info: data, source: 'remote-server' };
+    const info = data.info || data;
+    if (data.success === false || data.error || !info?.title) return { success: false, code: 'INVALID_VIDEO_INFO', error: 'O provedor não retornou metadados de vídeo válidos.' };
+    return { success: true, info, source: 'remote-server' };
   } catch (error) {
     return { success: false, code: error.code || 'REMOTE_INFO_ERROR', error: error.message };
   }

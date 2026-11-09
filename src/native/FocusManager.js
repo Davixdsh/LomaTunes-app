@@ -23,6 +23,7 @@ class FocusManagerClass {
     this._activeGroups = new Set(['default']);
     this._focusHistory = [];
     this._listeners = {};
+    this._backHandlers = [];
     this._isEnabled = true;
     // A deduplicação pertence à ponte KeyEvent (DOWN/UP/repeatCount). O
     // gerenciador de foco não deve descartar duas pressões físicas rápidas.
@@ -54,6 +55,18 @@ class FocusManagerClass {
     if (this._currentFocusId === null && this._isGroupActive(element.group)) {
       this.focus(id);
     }
+  }
+
+  pushBackHandler(handler) {
+    this._backHandlers.push(handler);
+    return () => { this._backHandlers = this._backHandlers.filter(item => item !== handler); };
+  }
+
+  requestBack() {
+    for (const handler of [...this._backHandlers].reverse()) {
+      if (handler() === true) return true;
+    }
+    return false;
   }
 
   updateOnPress(id, onPress) {

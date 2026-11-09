@@ -21,6 +21,12 @@ def get_version() -> str:
     return VERSION
 
 
+def romanize_json(payload_json):
+    from .romanization import romanize_lines
+    payload = json.loads(payload_json)
+    return json.dumps(romanize_lines(payload.get("lines"), payload.get("language", "auto")), ensure_ascii=False)
+
+
 def get_info() -> Dict[str, Any]:
     info: Dict[str, Any] = {
         "version": VERSION,

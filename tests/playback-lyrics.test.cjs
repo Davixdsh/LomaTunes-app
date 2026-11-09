@@ -120,14 +120,15 @@ await test('mounted LyricsView applies font scale and high contrast to synced an
  const plain=tree.root.findAllByType('Text').find(node=>node.props.children==='Plain');assert.equal(flatten(plain.props.style).fontSize,32);assert.equal(flatten(plain.props.style).color,'#ffffff');renderer.act(()=>tree.unmount());
 });
 await test('mounted Player keeps audio on failed native clip load and switches only after native success',async()=>{
- const e=environment(),calls=[];let active=song(),status={isLoaded:true,isPlaying:true,position:30000},statusCallback;
+ const e=environment(),calls=[];let active=song(),status={isLoaded:true,isPlaying:true,position:30000},statusCallback,lyricsRequests=0;
  const rn=e.h.mocks['react-native'];class Value{setValue(){}stopAnimation(){}};
- rn.Animated={Value,View:'AnimatedView',timing:()=>({start(){}})};rn.useWindowDimensions=()=>({width:1280,height:720});
+ rn.Animated={Value,View:'AnimatedView',timing:()=>({start(callback){callback?.({finished:true});}})};rn.useWindowDimensions=()=>({width:1280,height:720});
  const video=React.forwardRef((props,ref)=>{React.useImperativeHandle(ref,()=>({setStatusAsync:async value=>{calls.push(['video-status',value]);},unloadAsync:async()=>{}}));return React.createElement('NativeVideo',props);});
  e.h.mocks['expo-av']={Video:video};
  e.h.mocks['../components/Focusable']=props=>React.createElement('FocusButton',props,props.children);
  e.h.mocks['../components/PlayerControls']=props=>React.createElement('PlayerControls',props);
  for(const component of ['PlaybackReadiness','MusicPreferencesModal','AddToPlaylistModal','LyricsPickerModal'])e.h.mocks['../components/'+component]=()=>null;
+ e.h.mocks['../components/LyricsPickerModal']=props=>props.visible?React.createElement('LyricsSettings',props):null;
  e.h.mocks['../components/LyricsView']=React.forwardRef(()=>null);
  e.h.mocks['../native/FocusManager']={getGroup:()=> 'player',focus(){},getFocusedId:()=>null,ensureVisible(){}};
  e.h.mocks['../native/YtDlpBridge']={cancelCurrentRequest:async()=>{},isAvailable:()=>true};
@@ -135,7 +136,7 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  e.h.mocks['../services/trackIdentificationService']={identify:async()=>({})};
  e.h.mocks['../services/recommendationService']={buildAutomaticQueue:async()=>({tracks:[]}),extendAutomaticQueue:async()=>({tracks:[]}),appendUniqueToQueue:q=>q,trackIdentityKey:t=>t?.uri};
  e.h.mocks['../services/prefetchService']={schedulePrefetch(){},cancelPrefetch(){},getPrefetchStates:()=>({}),getPrefetchedStream:()=>null,setPrefetchDataSaver(){}};
- e.h.mocks['../services/lyricsService']={fetchLyricsForTrack:async()=>({ok:false,status:'unavailable'})};
+ e.h.mocks['../services/lyricsService']={fetchLyricsForTrack:async()=>{lyricsRequests++;return {ok:false,status:'unavailable'};}};
  e.h.mocks['../services/cacheMaintenanceService']={runCacheCleanup:async()=>({}),releaseInUse:async()=>{}};
  e.h.mocks['../services/userService']={getUserId:async()=> 'user-A'};e.h.mocks['../services/musicService']={reportPlay:async()=>{}};
  e.h.mocks['../services/musicPreferencesService']=e.prefs;
@@ -144,6 +145,17 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  const C=e.h.load('src/screens/Player.js').default;let tree;
  await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{route:{params:{track:song()}},navigation:{goBack(){}}}));for(let i=0;i<10;i++)await tick();});
  renderer.act(()=>statusCallback(status));
+ renderer.act(()=>{assert.equal(e.h.runTimer(3500),true);});
+ assert.equal(tree.root.findAllByType('PlayerControls').length,0,'idle controls become automatic lyrics');
+ assert.ok(tree.root.findAllByType('Text').some(node=>String(node.props.children).includes('Toque ou pressione OK')));
+ renderer.act(()=>tree.root.findAllByType('View').find(node=>node.props.onTouchEnd).props.onTouchEnd());
+ assert.equal(tree.root.findAllByType('PlayerControls').length,1,'touch restores controls');
+ renderer.act(()=>tree.root.findAllByType('FocusButton').find(node=>node.props.id==='player-lyrics-toggle').props.onPress());
+ assert.equal(tree.root.findByType('LyricsSettings').props.visible,true);
+ const beforeDisplay=lyricsRequests;
+ await renderer.act(async()=>{await tree.root.findByType('LyricsSettings').props.onChanged(song(),{type:'display'});});
+ assert.equal(lyricsRequests,beforeDisplay,'appearance changes do not fetch the lyrics again');
+ renderer.act(()=>tree.root.findByType('LyricsSettings').props.onClose());
  let change;renderer.act(()=>{change=tree.root.findByType('PlayerControls').props.onMediaTypeChange('video');});
  await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
  let native=tree.root.findByType('NativeVideo');assert.equal(native.props.source.overrideFileExtensionAndroid,'m3u8');assert.equal(calls.filter(c=>c[0]==='stop-audio').length,0);
