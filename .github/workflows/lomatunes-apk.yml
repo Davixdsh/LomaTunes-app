@@ -1,0 +1,61 @@
+name: APK do LomaTunes
+
+on:
+  pull_request:
+    branches: [ytdlp]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Obter o código do PR
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Instalar dependências JavaScript
+        run: npm ci
+
+      - name: Preparar o SDK Android
+        run: |
+          sdkmanager --install 'platforms;android-34' 'build-tools;34.0.0' 'ndk;26.1.10909125'
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
+
+      - name: Compilar o APK
+        working-directory: android
+        run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2
+
+      - name: Verificar a assinatura do APK
+        run: '"$ANDROID_HOME/build-tools/34.0.0/apksigner" verify android/app/build/outputs/apk/release/app-release.apk'
+
+      - name: Disponibilizar o APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LomaTunes-Android-APK
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
