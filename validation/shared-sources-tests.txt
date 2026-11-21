@@ -1,0 +1,19 @@
+PASS Korean/Japanese names, quoted apostrophes and bilingual titles retain their identity
+PASS company music videos are selected and an enriched original clip needs no new search
+PASS remote object metadata is normalized and official publishers outrank fan uploads
+PASS enrichment preserves studio and clip evidence instead of replacing the channel/title
+PASS a structured YouTube Music song is accepted as studio without inventing a Topic channel
+PASS normal music video wins over official audio and structured art tracks
+PASS missing flat Studio evidence can be enriched remotely without executing local search or metadata
+PASS history, playlists and most-played retain source evidence after saving a cleaned title
+PASS guest offline decisions reach the shared catalog on retry and another device can reuse them
+PASS the existing Firebase configuration initializes and deduplicates anonymous authentication without showing a logged-in profile
+PASS manager lists shared approvals and clearing them cannot resurrect old per-user copies
+PASS shared choices do not turn personal recommendation feedback into global blocks
+PASS opening the manager migrates queued visitor choices after signing in
+PASS twenty lyric alternatives stay within their own scrolling viewport
+PASS manager UI removes a selected approval and restores focus on close
+PASS artwork reports the real aspect ratio and exhausts bad thumbnails into a placeholder
+PASS romanization coalesces requests and preserves line order and original timestamps
+PASS LyricsView can show original and romanization together without changing synchronization
+18 shared-source/UX regression groups passed

@@ -12,23 +12,26 @@
  * - Suporte a navegação por foco (controle remoto Bluetooth)
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
-  Image,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
   RefreshControl,
   ActivityIndicator,
   FlatList,
+  useWindowDimensions,
 } from 'react-native';
 
 import MusicCard from '../components/MusicCard';
+import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
 import { getCurrentUser } from '../services/userService';
 import { getMostPlayed, getMyMix } from '../services/musicService';
+import { startOperation } from '../services/diagnosticsService';
+import { onIdentified, sameTrack } from '../services/artistService';
 
 // Saudação baseada no horário
 function getGreeting() {
@@ -46,21 +49,29 @@ function getGreeting() {
 }
 
 export default function HomeScreen({ navigation }) {
-  const [user, setUser] = useState(null);
   const [mostPlayed, setMostPlayed] = useState([]);
   const [myMix, setMyMix] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
+  const { width } = useWindowDimensions();
+  const isTVLayout = width >= 800;
+  const pageScrollRef = useRef(null);
+  const pageOffsetRef = useRef(0);
+  const mostPlayedRef = useRef(null);
+  const mostPlayedOffsetRef = useRef(0);
+  const myMixRef = useRef(null);
+  const myMixOffsetRef = useRef(0);
 
   // Carregar dados do usuário e músicas
+  const homeRefreshRef = useRef(null);
   const loadData = useCallback(async () => {
+    const operation = startOperation('REFRESH', 'Home: carregamento iniciado', { detail: { type: 'home', source: 'firestore' } });
     try {
       setError(null);
       
       // Obter usuário
       const currentUser = await getCurrentUser();
-      setUser(currentUser);
 
       // Carregar dados em paralelo
       const [mostPlayedResult, myMixResult] = await Promise.all([
@@ -68,9 +79,13 @@ export default function HomeScreen({ navigation }) {
         getMyMix(currentUser.uid),
       ]);
 
+      if (mostPlayedResult.error || myMixResult.error) throw new Error(mostPlayedResult.error || myMixResult.error);
+      operation.info('Home: resposta recebida e processada', { tracks: mostPlayedResult.count, artists: myMixResult.count });
+      homeRefreshRef.current = { operation, tracks: mostPlayedResult.tracks, artists: myMixResult.artists };
       setMostPlayed(mostPlayedResult.tracks);
       setMyMix(myMixResult.artists);
     } catch (err) {
+      operation.fail('Home: atualização falhou', { error: err.message });
       console.error('Erro ao carregar dados:', err);
       setError(err.message);
     } finally {
@@ -80,8 +95,26 @@ export default function HomeScreen({ navigation }) {
   }, []);
 
   useEffect(() => {
+    if (homeRefreshRef.current?.tracks === mostPlayed && homeRefreshRef.current?.artists === myMix) {
+      homeRefreshRef.current.operation.success('Home: conteúdo aplicado à interface', { tracks: mostPlayed.length, artists: myMix.length });
+      homeRefreshRef.current = null;
+    }
+  }, [mostPlayed, myMix]);
+
+  useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Artista confirmado em segundo plano (MusicBrainz) reflete na lista das
+  // mais tocadas sem recarregar a tela inteira.
+  useEffect(() => {
+    return onIdentified((enrichedTrack) => {
+      if (!enrichedTrack?.uri) return;
+      setMostPlayed((previous) => previous.map((track) =>
+        sameTrack(track, enrichedTrack) ? { ...track, ...enrichedTrack } : track
+      ));
+    });
+  }, []);
 
   // Pull-to-refresh
   const onRefresh = useCallback(() => {
@@ -93,10 +126,7 @@ export default function HomeScreen({ navigation }) {
   const playTrack = useCallback((track) => {
     navigation.navigate('Player', {
       track: {
-        id: track.id,
-        title: track.title,
-        artist: track.artist,
-        artworkUrl: track.artworkUrl,
+        ...track,
         uri: track.uri || `https://www.youtube.com/watch?v=${track.id}`,
       },
     });
@@ -104,9 +134,7 @@ export default function HomeScreen({ navigation }) {
 
   // Navegar para busca de artista
   const searchArtist = useCallback((artist) => {
-    navigation.navigate('Player', {
-      searchQuery: artist.artist,
-    });
+    navigation.navigate('Search', { query: artist.artist });
   }, [navigation]);
 
   if (loading) {
@@ -120,8 +148,12 @@ export default function HomeScreen({ navigation }) {
 
   return (
     <ScrollView
+      ref={pageScrollRef}
       style={styles.container}
-      contentContainerStyle={styles.contentContainer}
+      contentContainerStyle={[styles.contentContainer, isTVLayout && styles.contentContainerTV]}
+      onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      scrollEventThrottle={16}
+      nestedScrollEnabled
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
       }
@@ -138,8 +170,8 @@ export default function HomeScreen({ navigation }) {
       {error && (
         <View style={styles.errorContainer}>
           <Text style={styles.errorText}>{error}</Text>
-          <Focusable id="home-retry" group="home" order={0} onPress={loadData}>
-            <TouchableOpacity onPress={loadData} style={styles.retryButton}>
+          <Focusable id="home-retry" group="home" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={loadData}>
+            <TouchableOpacity focusable={false} onPress={loadData} style={styles.retryButton}>
               <Text style={styles.retryText}>Tentar novamente</Text>
             </TouchableOpacity>
           </Focusable>
@@ -151,16 +183,28 @@ export default function HomeScreen({ navigation }) {
         <Text style={styles.sectionTitle}>Suas Mais Tocadas</Text>
         {mostPlayed.length > 0 ? (
           <FlatList
+            ref={mostPlayedRef}
             data={mostPlayed}
             keyExtractor={(item) => item.id}
             horizontal
             showsHorizontalScrollIndicator={false}
+            nestedScrollEnabled
+            removeClippedSubviews={false}
+            initialNumToRender={30}
+            maxToRenderPerBatch={30}
+            windowSize={21}
+            onScroll={(event) => { mostPlayedOffsetRef.current = event.nativeEvent.contentOffset.x; }}
+            scrollEventThrottle={16}
             contentContainerStyle={styles.horizontalList}
             renderItem={({ item, index }) => (
               <Focusable
                 id={`most-played-${index}`}
                 group="home"
                 order={10 + index}
+                scrollRef={mostPlayedRef}
+                scrollOffsetRef={mostPlayedOffsetRef}
+                scrollDirection="horizontal"
+                scrollRefs={[{ ref: pageScrollRef, offsetRef: pageOffsetRef, direction: 'vertical' }]}
                 onPress={() => playTrack(item)}
               >
                 <MusicCard
@@ -183,31 +227,41 @@ export default function HomeScreen({ navigation }) {
         <Text style={styles.sectionTitle}>Meu Mix</Text>
         {myMix.length > 0 ? (
           <FlatList
+            ref={myMixRef}
             data={myMix}
             keyExtractor={(item) => item.artist}
             horizontal
             showsHorizontalScrollIndicator={false}
+            nestedScrollEnabled
+            removeClippedSubviews={false}
+            initialNumToRender={30}
+            maxToRenderPerBatch={30}
+            windowSize={21}
+            onScroll={(event) => { myMixOffsetRef.current = event.nativeEvent.contentOffset.x; }}
+            scrollEventThrottle={16}
             contentContainerStyle={styles.horizontalList}
             renderItem={({ item, index }) => (
               <Focusable
                 id={`my-mix-${index}`}
                 group="home"
                 order={20 + index}
+                scrollRef={myMixRef}
+                scrollOffsetRef={myMixOffsetRef}
+                scrollDirection="horizontal"
+                scrollRefs={[{ ref: pageScrollRef, offsetRef: pageOffsetRef, direction: 'vertical' }]}
                 onPress={() => searchArtist(item)}
               >
                 <TouchableOpacity
+                  focusable={false}
                   style={styles.mixCard}
                   onPress={() => searchArtist(item)}
                 >
                   <View style={styles.mixImage}>
-                    {item.artworkUrl ? (
-                      <Image
-                        source={{ uri: item.artworkUrl }}
-                        style={styles.mixImage}
-                      />
-                    ) : (
-                      <Text style={styles.mixPlaceholder}>♪</Text>
-                    )}
+                    <TrackArtwork
+                      uri={item.artworkUrl}
+                      style={styles.mixImage}
+                      placeholderText="♪"
+                    />
                   </View>
                   <Text style={styles.mixArtist} numberOfLines={1}>
                     {item.artist}
@@ -238,6 +292,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
     paddingTop: 20,
     paddingBottom: 30,
+  },
+  contentContainerTV: {
+    paddingHorizontal: 34,
+    paddingTop: 28,
+    paddingBottom: 46,
+    width: '100%',
+    maxWidth: 1600,
+    alignSelf: 'center',
   },
   loadingContainer: {
     flex: 1,

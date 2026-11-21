@@ -10,26 +10,42 @@
 
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
-import { getAuth, getReactNativePersistence, initializeAuth } from 'firebase/auth';
+import {
+  getAuth,
+  initializeAuth,
+  getReactNativePersistence,
+  signInAnonymously,
+  onAuthStateChanged,
+} from 'firebase/auth';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Configuração do Firebase - substitua com suas credenciais
-// IMPORTANTE: As variáveis EXPO_PUBLIC_* devem estar definidas no .env
+// IMPORTANTE: As variáveis EXPO_PUBLIC_* devem estar definidas no .env.
+// O authDomain permite apenas um fallback determinístico para projectId quando
+// o nome explícito não foi incluído no .env; o valor recomendado continua sendo
+// configurar EXPO_PUBLIC_FIREBASE_PROJECT_ID diretamente.
+const authDomain = process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN;
+const derivedProjectId = authDomain?.endsWith('.firebaseapp.com')
+  ? authDomain.slice(0, -'.firebaseapp.com'.length)
+  : undefined;
 const firebaseConfig = {
   apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY,
-  authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN,
-  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID,
-  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET,
+  authDomain,
+  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID || derivedProjectId,
+  // Aceitar temporariamente o nome antigo com typo evita invalidar builds já
+  // distribuídos; o nome correto continua sendo STORAGE_BUCKET.
+  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET
+    || process.env.EXPO_PUBLIC_FIREBASE_STOREGE_BUCKET,
   messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
   appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID,
 };
 
-// Validar configuração
+// Apenas estes campos são necessários para inicializar Auth/Firestore. Bucket e
+// messagingSenderId são usados por recursos opcionais e não devem bloquear login.
 const requiredKeys = [
   'apiKey',
   'authDomain',
   'projectId',
-  'storageBucket',
   'appId',
 ];
 
@@ -51,6 +67,7 @@ if (missingKeys.length > 0 && typeof __DEV__ !== 'undefined' && __DEV__) {
 let firebaseApp = null;
 let db = null;
 let auth = null;
+let anonymousSession = null;
 
 /**
  * Inicializa o Firebase de forma segura.
@@ -74,15 +91,17 @@ export function initializeFirebase() {
     // Reutilizar o app padrão evita múltiplas instâncias em reloads do bundle.
     firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
     db = getFirestore(firebaseApp);
-
-    // getAuth() uses an in-memory persistence in React Native. Explicitly
-    // configure AsyncStorage so a successful login survives app restarts.
+    // O Auth web usa memória no React Native se nenhuma persistência for
+    // informada. A persistência nativa mantém a sessão após reiniciar a TV.
     try {
-      auth = initializeAuth(firebaseApp, {
-        persistence: getReactNativePersistence(AsyncStorage),
-      });
+      const persistence = typeof getReactNativePersistence === 'function'
+        ? getReactNativePersistence(AsyncStorage)
+        : null;
+      auth = persistence
+        ? initializeAuth(firebaseApp, { persistence })
+        : getAuth(firebaseApp);
     } catch (authError) {
-      // Fast refresh can leave the default Auth instance registered already.
+      // Fast refresh pode já ter criado a instância; reutilizá-la é seguro.
       auth = getAuth(firebaseApp);
     }
   } catch (error) {
@@ -125,6 +144,23 @@ export function getFirebaseAuth() {
   }
 
   return auth;
+}
+
+// Visitors use the same Firebase project without a login form. Anonymous
+// Authentication must be enabled in its console; errors remain visible/pending.
+export async function ensurePreferencesSession() {
+  if (!auth) initializeFirebase();
+  const currentAuth = getFirebaseAuth();
+  if (typeof currentAuth.authStateReady === 'function') await currentAuth.authStateReady();
+  else await new Promise((resolve, reject) => {
+    let remove = () => {}, finished = false;
+    const ready = () => { finished = true; remove(); resolve(); };
+    remove = onAuthStateChanged(currentAuth, ready, reject);
+    if (finished) remove();
+  });
+  if (currentAuth.currentUser) return currentAuth.currentUser;
+  if (!anonymousSession) anonymousSession = signInAnonymously(currentAuth).then(result => result.user).finally(() => { anonymousSession = null; });
+  return anonymousSession;
 }
 
 export default {

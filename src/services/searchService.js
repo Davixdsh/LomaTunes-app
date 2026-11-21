@@ -1,295 +1,332 @@
 /**
  * SearchService - LomaTunes Mobile
- * 
- * Serviço de busca musical com suporte a:
- * 1. yt-dlp local via módulo nativo Android (preferido)
- * 2. Servidor remoto como fallback
- * 
- * Fluxo de busca:
- * 1. Tenta busca local via yt-dlp (offline/Android)
- * 2. Se falhar, usa servidor remoto (online)
- * 3. Cache em memória para otimizar performance
+ *
+ * O catálogo de músicas do YouTube Music alimenta as listas de faixas.
+ * O modo vídeo consulta o YouTube normal para identificar videoclipes.
  */
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import {
+  startOperation,
+  logEvent,
+  monotonicNowMs,
+  elapsedSince,
+} from './diagnosticsService';
 
-// URL base do servidor backend (busca/health).
 const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
-const YTDLP_SERVER_URL = process.env.EXPO_PUBLIC_YTDLP_API_URL || 'https://servidor-ytdpl-do-lomatunes.onrender.com';
-
-// Cache simples em memória (TTL: 10 minutos)
+const REQUEST_TIMEOUT_MS = 25000;
 const cache = new Map();
+const pendingSearches = new Map();
+const searchVersions = new Map();
 const CACHE_TTL = 10 * 60 * 1000;
-
-// Flag para usar modo local
 const useLocalYtDlp = YtDlpBridge.isAvailable();
 
-/**
- * Verifica se o yt-dlp local está disponível
- */
+function makeError(code, message, cause = null) {
+  const error = new Error(message);
+  error.code = code;
+  error.cause = cause;
+  return error;
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const body = await response.text();
+    return { ok: response.ok, status: response.status, text: async () => body };
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw makeError('TIMEOUT', `A busca excedeu ${Math.round(timeoutMs / 1000)} segundos.`);
+    }
+    throw makeError('NETWORK_ERROR', error?.message || 'Não foi possível conectar ao serviço de busca.', error);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function readJsonResponse(response, operation) {
+  const text = await response.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (error) {
+    throw makeError('INVALID_JSON_RESPONSE', `${operation}: resposta JSON inválida.`, error);
+  }
+
+  if (!response.ok) {
+    const detail = data.error || data.message || `status HTTP ${response.status}`;
+    throw makeError('REMOTE_HTTP_ERROR', `${operation}: HTTP ${response.status} (${detail})`, {
+      status: response.status,
+      body: text.slice(0, 500),
+    });
+  }
+  return data;
+}
+
+function formatDuration(duration) {
+  if (typeof duration === 'string' && !/^\d+(?:\.\d+)?$/.test(duration)) return duration;
+  if (!Number.isFinite(Number(duration)) || Number(duration) <= 0) return '00:00';
+  const totalSeconds = Math.floor(Number(duration));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return hours > 0
+    ? `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function isHttpUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
+
+function textValue(value) {
+  if (Array.isArray(value)) return value.map(textValue).filter(Boolean).join(' feat. ');
+  return typeof value === 'string' ? value : value?.name || value?.title || value?.text || '';
+}
+
+function normalizeTrack(track) {
+  if (!track || typeof track !== 'object') return null;
+  // Lavalink wraps playable metadata in info; encoded stays opaque.
+  if (track.info && typeof track.info === 'object') {
+    track = { ...track, ...track.info, duration: track.info.length != null ? Number(track.info.length) / 1000 : track.info.duration };
+  }
+
+  const videoId = track.video_id || track.videoId || track.identifier || (
+    typeof track.id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(track.id) ? track.id : null
+  );
+  const uri = [track.uri, track.webpage_url, track.webpageUrl, track.url]
+    .find(isHttpUrl) || (
+      videoId ? `https://www.youtube.com/watch?v=${videoId}` : null
+    );
+
+  // Não transformar `encoded` de Lavalink em URL: ele pode ser um identificador
+  // opaco, não um ID de vídeo. Sem uma URL navegável o resultado não é tocável.
+  if (!uri) return null;
+
+  const id = String(track.id || videoId || track.encoded || uri);
+  const artists = Array.isArray(track.artists) ? track.artists.map(textValue).filter(Boolean) : [];
+  const channel = textValue(track.channel) || textValue(track.channelTitle) || textValue(track.uploader) || textValue(track.author);
+  return {
+    ...track,
+    id,
+    videoId,
+    channel,
+    channel_is_verified: track.channel_is_verified === true || track.channelIsVerified === true || track.author?.isVerified === true,
+    title: textValue(track.title) || track.track || 'Sem título',
+    artist: textValue(track.artist) || artists.join(' feat. ') || textValue(track.author) || channel || 'Desconhecido',
+    artists,
+    album: textValue(track.album),
+    duration: formatDuration(track.duration_seconds || track.duration),
+    uri,
+    artworkUrl: track.artworkUrl || track.thumbnail || track.thumbnails?.[track.thumbnails.length - 1]?.url || null,
+    sourceName: track.sourceName || 'youtube',
+    isMusicTrack: track.isMusicTrack || false,
+  };
+}
+
+function normalizeTracks(data, maxResults, type) {
+  const rawTracks = Array.isArray(data)
+    ? data
+    : data?.tracks || data?.results || data?.items || data?.data?.tracks || data?.data;
+  if (!Array.isArray(rawTracks)) throw makeError('INVALID_SEARCH_RESPONSE', 'Resposta de busca sem lista de resultados.');
+  const tracks = rawTracks
+    .map(normalizeTrack)
+    .filter(Boolean);
+  if (type === 'video') return tracks.slice(0, maxResults);
+
+  const songs = new Map();
+  for (const track of tracks) {
+    const videoType = track.videoType || track.video_type;
+    const isSong = (track.resultType || track.result_type) === 'song' || videoType === 'MUSIC_VIDEO_TYPE_ATV';
+    if (!isSong || videoType === 'MUSIC_VIDEO_TYPE_OMV' || !/^[A-Za-z0-9_-]{11}$/.test(track.videoId || '') || songs.has(track.videoId)) continue;
+    songs.set(track.videoId, {
+      ...track,
+      id: track.videoId,
+      uri: `https://www.youtube.com/watch?v=${track.videoId}`,
+      resultType: 'song',
+      sourceName: 'youtube_music',
+      isMusicTrack: true,
+    });
+    if (songs.size >= maxResults) break;
+  }
+  return [...songs.values()];
+}
+
 export function isLocalYtDlpAvailable() {
   return useLocalYtDlp;
 }
 
-/**
- * Verifica se o servidor remoto está online
- */
 export async function checkServerHealth() {
   try {
-    const response = await fetch(`${SERVER_URL}/api/health`, {
+    const response = await fetchWithTimeout(`${SERVER_URL}/api/health`, {
       method: 'GET',
-      headers: { 'Content-Type': 'application/json' },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Servidor retornou status ${response.status}`);
-    }
-
-    const data = await response.json();
+      headers: { Accept: 'application/json' },
+    }, 10000);
+    const data = await readJsonResponse(response, 'Saúde do servidor');
     return {
       online: true,
       status: data.status,
       ytdlpServer: data.ytdlp_server || 'NÃO CONFIGURADO',
     };
   } catch (error) {
-    console.error('Erro ao verificar saúde do servidor:', error.message);
-    return {
-      online: false,
-      status: 'OFFLINE',
-      ytdlpServer: 'NÃO CONFIGURADO',
-    };
+    console.error('[SearchService] Saúde do servidor:', error.code || 'ERROR', error.message);
+    return { online: false, status: 'OFFLINE', ytdlpServer: 'NÃO CONFIGURADO', error: error.message };
   }
 }
 
-/**
- * Busca músicas usando yt-dlp local
- * 
- * @param {string} query - Termo de busca
- * @param {number} maxResults - Máximo de resultados
- * @returns {Promise<object>} Resultado da busca
- */
-async function searchLocal(query, maxResults) {
+async function searchLocal(query, maxResults, type = 'music') {
+  const startedAt = monotonicNowMs();
   try {
-    console.log('🔍 Busca local via yt-dlp:', query);
-    const result = await YtDlpBridge.search(query, maxResults);
-    
-    if (result.success && result.tracks && result.tracks.length > 0) {
+    console.log(`[SearchService] Busca local (${type}):`, query);
+    const result = await YtDlpBridge.search(query, maxResults, type);
+    console.log(`[SEARCH] type=${type} ms=${elapsedSince(startedAt)} success=${result?.success === true}`);
+    if (!result?.success) {
       return {
-        tracks: result.tracks,
-        count: result.count,
-        query: result.query,
-        source: 'local-ytdlp',
+        success: false,
+        code: result?.code || 'LOCAL_SEARCH_ERROR',
+        error: result?.error || 'O yt-dlp local não retornou resultados.',
       };
     }
-    
-    return null;
+
+    const tracks = normalizeTracks(result.tracks || result.results || [], maxResults, type);
+    return {
+      success: true,
+      tracks,
+      count: tracks.length,
+      query,
+      source: type === 'music' ? 'youtube-music' : 'local-ytdlp',
+    };
   } catch (error) {
-    console.error('❌ Erro na busca local:', error.message);
-    return null;
+    console.error('[SearchService] Busca local falhou:', error.code || 'ERROR', error.message);
+    return { success: false, code: error.code || 'LOCAL_SEARCH_ERROR', error: error.message };
   }
 }
 
-/**
- * Busca músicas usando servidor remoto (fallback)
- * 
- * @param {string} query - Termo de busca
- * @param {number} maxResults - Máximo de resultados
- * @returns {Promise<object>} Resultado da busca
- */
-async function searchRemote(query, maxResults) {
+async function searchRemote(query, type = 'music', operation, timeoutMs = REQUEST_TIMEOUT_MS) {
   try {
-    console.log('🌐 Busca remota via servidor:', query);
-    
-    const response = await fetch(
-      `${SERVER_URL}/api/search?q=${encodeURIComponent(query)}`,
-      {
-        method: 'GET',
-        headers: { 'Content-Type': 'application/json' },
-      }
+    operation?.info('Busca remota iniciada', { query, type, source: SERVER_URL });
+    const response = await fetchWithTimeout(
+      `${SERVER_URL}/api/search?q=${encodeURIComponent(query)}&type=${type}`,
+      { method: 'GET', headers: { Accept: 'application/json' } }, timeoutMs
     );
-
-    if (!response.ok) {
-      throw new Error(`Erro na busca: ${response.status}`);
-    }
-
-    const data = await response.json();
-
-    // Normalizar resultados
-    const tracks = (data.tracks || []).slice(0, maxResults).map((track) => ({
-      id: track.encoded || track.id,
-      title: track.title || 'Sem título',
-      artist: track.author || track.uploader || 'Desconhecido',
-      duration: track.duration || 0,
-      uri: track.uri || `https://www.youtube.com/watch?v=${track.encoded || track.id}`,
-      artworkUrl: track.artworkUrl || track.thumbnail || null,
-      sourceName: track.sourceName || 'youtube',
-    }));
-
+    operation?.info('Resposta remota recebida', { status: response.status });
+    const data = await readJsonResponse(response, 'Busca remota');
+    if (data?.success === false || data?.error) throw makeError(data.code || 'REMOTE_SEARCH_ERROR', data.error || 'Busca recusada pelo servidor.');
+    const tracks = normalizeTracks(data, 50, type);
     return {
+      success: true,
       tracks,
       count: tracks.length,
       query,
       source: data.source || 'remote-server',
     };
   } catch (error) {
-    console.error('❌ Erro na busca remota:', error.message);
-    return null;
+    console.error('[SearchService] Busca remota falhou:', error.code || 'ERROR');
+    return { success: false, code: error.code || 'REMOTE_SEARCH_ERROR', error: error.message };
   }
 }
 
-/**
- * Busca músicas no YouTube
- * 
- * Estratégia:
- * 1. Verifica cache
- * 2. Tenta busca local (se disponível)
- * 3. Usa servidor remoto como fallback
- * 
- * @param {string} query - Termo de busca
- * @param {object} options - Opções adicionais
- * @param {number} options.maxResults - Máximo de resultados (padrão: 15)
- * @param {boolean} options.useCache - Usar cache (padrão: true)
- * @param {boolean} options.forceLocal - Forçar busca local (padrão: false)
- *   forceLocal=true: Tenta busca local, retorna erro se falhar
- *   forceLocal=false (padrão): Tenta local primeiro, fallback para remoto
- * @returns {Promise<object>} Resultado da busca
- */
 export async function searchTracks(query, options = {}) {
-  const { maxResults = 15, useCache = true, forceLocal = false } = options;
+  const {
+    maxResults = 15,
+    useCache = true,
+    forceLocal = false,
+    type = 'music', // 'music' (YouTube Music) ou 'video' (YouTube Normal)
+  } = options;
 
-  if (!query || query.trim().length === 0) {
-    return { tracks: [], count: 0, query: '', error: 'Query vazia' };
+  const trimmedQuery = typeof query === 'string' ? query.trim() : '';
+  if (!trimmedQuery) {
+    return { success: false, tracks: [], count: 0, query: '', error: 'Digite o nome de uma música.' };
   }
 
-  const trimmedQuery = query.trim();
-
-  // Verificar cache
-  if (useCache) {
-    const cacheKey = `search:${trimmedQuery.toLowerCase()}`;
-    const cached = cache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      console.log('📦 Usando cache para:', trimmedQuery);
-      return cached.data;
-    }
+  const safeMaxResults = Math.max(1, Math.min(Number(maxResults) || 15, 50));
+  const engine = forceLocal || options.engine === 'local' || (type === 'music' && useLocalYtDlp) ? 'local' : 'remote';
+  const cacheKey = `search:${engine}:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
+  const operation = startOperation(options.refresh ? 'REFRESH' : 'SEARCH', 'Busca iniciada', {
+    operationId: options.operationId,
+    detail: { engine, type, query: trimmedQuery, maxResults: safeMaxResults },
+  });
+  const present = (result, fromCache) => {
+    const tracks = result.tracks.slice(0, safeMaxResults);
+    return { ...result, count: tracks.length, tracks: tracks.map(track => ({ ...track })),
+      fromCache, operationId: operation.id };
+  };
+  const cached = cache.get(cacheKey);
+  logEvent('CACHE', useCache && cached && Date.now() - cached.timestamp < CACHE_TTL ? 'Consulta encontrada' : useCache ? 'Consulta ausente ou expirada' : 'Cache ignorado', {
+    detail: { operationId: operation.id, reason: useCache ? 'search' : options.refresh ? 'refresh' : 'explicit-bypass' },
+  });
+  if (useCache && cached && Date.now() - cached.timestamp < CACHE_TTL) {
+    const result = present(cached.data, true);
+    operation.success('Resultados do cache enviados à interface', { count: result.count });
+    return result;
   }
-
-  console.log('🔍 Buscando:', trimmedQuery);
-
-  let result = null;
-
-  // Estratégia de busca: local primeiro, depois remoto
-  if (isLocalYtDlpAvailable() && !forceLocal) {
-    // Tentar busca local
-    result = await searchLocal(trimmedQuery, maxResults);
-    
-    if (!result) {
-      // Fallback para busca remota
-      console.log('⚠️ Busca local falhou, tentando remota...');
-      result = await searchRemote(trimmedQuery, maxResults);
-    }
-  } else if (forceLocal) {
-    // Forçar busca local
-    result = await searchLocal(trimmedQuery, maxResults);
-    
-    if (!result) {
-      return {
-        tracks: [],
-        count: 0,
-        query: trimmedQuery,
-        error: 'Busca local falhou',
-        source: 'local-ytdlp',
-      };
-    }
-  } else {
-    // Apenas busca remota
-    result = await searchRemote(trimmedQuery, maxResults);
+  if (cached) cache.delete(cacheKey);
+  operation.info(type === 'music' ? 'Buscando no catálogo de músicas' : 'Buscando no YouTube normal');
+  const pendingKey = `${cacheKey}:${useCache ? 'normal' : 'refresh'}:${options.timeoutMs || REQUEST_TIMEOUT_MS}`;
+  let pending = useCache ? pendingSearches.get(pendingKey) : null;
+  if (!pending) {
+    const version = (searchVersions.get(cacheKey) || 0) + 1;
+    searchVersions.set(cacheKey, version);
+    const request = engine === 'local'
+      ? useLocalYtDlp ? searchLocal(trimmedQuery, safeMaxResults, type) : Promise.resolve({ success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' })
+      : searchRemote(trimmedQuery, type, operation, options.timeoutMs);
+    pending = { request, version };
+    pendingSearches.set(pendingKey, pending);
   }
-
-  // Se não obteve resultado
-  if (!result) {
-    return {
-      tracks: [],
-      count: 0,
-      query: trimmedQuery,
-      error: 'Falha na busca',
-    };
+  const { version } = pending;
+  let attempt;
+  try { attempt = await pending.request; } finally {
+    if (pendingSearches.get(pendingKey) === pending) pendingSearches.delete(pendingKey);
   }
-
-  // Salvar no cache
-  if (useCache && result.tracks && result.tracks.length > 0) {
-    const cacheKey = `search:${trimmedQuery.toLowerCase()}`;
-    cache.set(cacheKey, { data: result, timestamp: Date.now() });
-
-    // Limpar cache expirado
-    setTimeout(() => {
-      const item = cache.get(cacheKey);
-      if (item && Date.now() - item.timestamp >= CACHE_TTL) {
-        cache.delete(cacheKey);
-      }
-    }, CACHE_TTL);
+  if (!attempt.success) {
+    operation.fail('Busca falhou', { code: attempt.code, error: attempt.error });
+    return { ...attempt, tracks: [], count: 0, operationId: operation.id };
   }
-
+  operation.info('Resposta recebida e normalizada', { count: attempt.count, source: attempt.source });
+  // Bypass affects reads only: refresh must replace the cached value too.
+  if (searchVersions.get(cacheKey) === version && attempt.count > 0) {
+    cache.set(cacheKey, { data: attempt, timestamp: Date.now() });
+    if (cache.size > 200) cache.delete(cache.keys().next().value);
+  }
+  const result = present(attempt, false);
+  logEvent('CACHE', attempt.count === 0 ? 'Resposta vazia não armazenada' : searchVersions.get(cacheKey) === version ? 'Cache atualizado' : 'Gravação de cache antiga ignorada', { detail: { operationId: operation.id, count: attempt.count } });
+  operation.success('Resultados enviados à interface', { count: result.count, source: attempt.source, performanceStage: engine === 'remote' ? 'remoteSearch' : null });
   return result;
 }
 
-/**
- * Obtém informações detalhadas de um vídeo
- * 
- * @param {string} url - URL do vídeo
- * @returns {Promise<object>} Informações do vídeo
- */
-export async function getVideoInfo(url) {
-  if (!url) {
-    return { success: false, error: 'URL não fornecida' };
-  }
+export async function getVideoInfo(url, options = {}) {
+  if (!isHttpUrl(url)) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida ou inválida.' };
 
-  // Tentar local primeiro
-  if (isLocalYtDlpAvailable()) {
+  if (useLocalYtDlp && !options.remoteOnly) {
     try {
       const result = await YtDlpBridge.extractInfo(url);
-      if (result.success) {
-        return { success: true, info: result.info, source: 'local-ytdlp' };
-      }
+      if (result?.success) return { success: true, info: result.info, source: 'local-ytdlp' };
+      if (result?.code === 'CANCELLED') return result;
     } catch (error) {
-      console.warn('⚠️ Erro na extração local:', error.message);
+      console.warn('[SearchService] Info local falhou:', error.message);
     }
   }
 
-  // Fallback de informações usa o mesmo endpoint POST funcional do yt-dlp,
-  // nunca o proxy /api/stream que responde 500.
   try {
-    const response = await fetch(`${YTDLP_SERVER_URL}/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ url, type: 'audio', quality: 'high' }),
-    });
-    const text = await response.text();
-    let data;
-    try { data = JSON.parse(text); } catch (_) { data = null; }
-    if (!response.ok) throw new Error(`Erro: ${response.status}${data?.error ? `: ${data.error}` : ''}`);
-    if (!data?.url) throw new Error('Servidor não retornou URL de stream');
-    return { success: true, info: data, source: 'remote-ytdlp-server' };
+    const response = await fetchWithTimeout(`${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=info`, {}, options.timeoutMs);
+    const data = await readJsonResponse(response, 'Informações do vídeo');
+    const info = data.info || data;
+    if (data.success === false || data.error || !info?.title) return { success: false, code: 'INVALID_VIDEO_INFO', error: 'O provedor não retornou metadados de vídeo válidos.' };
+    return { success: true, info, source: 'remote-server' };
   } catch (error) {
-    return { success: false, error: error.message };
+    return { success: false, code: error.code || 'REMOTE_INFO_ERROR', error: error.message };
   }
 }
 
-/**
- * Limpa o cache de busca
- */
 export function clearSearchCache() {
   cache.clear();
-  console.log('🗑️ Cache de busca limpo');
+  searchVersions.clear();
+  pendingSearches.clear();
 }
 
-/**
- * Retorna estatísticas do cache
- */
 export function getCacheStats() {
-  return {
-    size: cache.size,
-    keys: Array.from(cache.keys()),
-  };
+  return { size: cache.size, keys: Array.from(cache.keys()) };
 }
 
 export default {

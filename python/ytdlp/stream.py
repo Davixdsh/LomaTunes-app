@@ -1,226 +1,847 @@
-"""
-stream.py - Módulo de streaming usando yt-dlp
+"""Direct stream extraction.
 
-Este módulo fornece funções para obter URLs de stream diretas
-para reprodução de áudio/vídeo sem precisar baixar o arquivo completo.
-
-Uso:
-    import stream
-    audio_stream = stream.get_audio_stream_url(url, "high")
-    video_stream = stream.get_video_stream_url(url, "720p")
+Automatic playback extracts one audio URL or a progressive/muxed HLS video
+source. Legacy explicit file-download helpers remain available separately.
 """
+
+import os
+import re
+import time
+from typing import Any, Dict, Optional
 
 import yt_dlp
-from typing import Optional, Dict, Any
 
+
+def _safe_message(message: str) -> str:
+    """Preserve the provider message without retaining signed URL queries."""
+    text = str(message or '')
+    cursor = 0
+    while True:
+        matches = [index for index in (text.find('https://', cursor), text.find('http://', cursor)) if index >= 0]
+        if not matches:
+            break
+        start = min(matches)
+        end = len(text)
+        for delimiter in (' ', '\n', '\r', '\t', '"', "'", '<', '>'):
+            delimiter_index = text.find(delimiter, start)
+            if delimiter_index >= 0:
+                end = min(end, delimiter_index)
+        value = text[start:end]
+        url_match = re.match(r'^(https?)://([^/?#]+)([^?#]*)', value)
+        safe_value = 'URL_REDACTED'
+        if url_match:
+            safe_value = f'{url_match.group(1)}://{url_match.group(2)}{url_match.group(3) or "/"}'
+        text = text[:start] + safe_value + text[end:]
+        cursor = start + len(safe_value)
+    return text[:4000]
+
+
+_ERROR_MARKERS = {
+    # "Requested format is not available" describes a missing playable
+    # format, not a removed clip. Match it before the generic availability.
+    "requested format": "YTDLP_FORMAT_NOT_FOUND",
+    "formato de stream": "YTDLP_FORMAT_NOT_FOUND",
+    "Sign in": "YTDLP_AUTH_REQUIRED",
+    "login": "YTDLP_AUTH_REQUIRED",
+    "Private video": "YTDLP_VIDEO_UNAVAILABLE",
+    "Video unavailable": "YTDLP_VIDEO_UNAVAILABLE",
+    "not available": "YTDLP_VIDEO_UNAVAILABLE",
+    "captcha": "YTDLP_PROVIDER_BLOCKED",
+    "bot": "YTDLP_PROVIDER_BLOCKED",
+    "needs to be reloaded": "YTDLP_PROVIDER_BLOCKED",
+    "forbidden": "YTDLP_PROVIDER_BLOCKED",
+    "timed out": "YTDLP_TIMEOUT",
+    "HTTP Error": "YTDLP_EXTRACTION_ERROR",
+    "Unsupported URL": "YTDLP_EXTRACTION_ERROR",
+    "format": "YTDLP_FORMAT_NOT_FOUND",
+}
+
+
+def _error(message: str, exception: Optional[BaseException] = None) -> Dict[str, Any]:
+    safe_message = _safe_message(message)
+    code = "YTDLP_EXTRACTION_ERROR"
+    for marker, marker_code in _ERROR_MARKERS.items():
+        if marker.lower() in safe_message.lower():
+            code = marker_code
+            break
+    exception_class = type(exception).__name__ if exception else "YtDlpError"
+    return {
+        "success": False,
+        "code": code,
+        "stage": "YTDLP_EXTRACTION",
+        "source": "YTDLP",
+        "provider": "YOUTUBE",
+        "exceptionClass": exception_class,
+        "exceptionMessage": safe_message,
+        "originalError": safe_message,
+        "providerError": safe_message,
+        "error": safe_message,
+        "message": safe_message,
+        "url": "",
+    }
+
+
+# ---------------------------------------------------------------------------
+# MIME type mapping for ExoPlayer / Android MediaPlayer
+# ---------------------------------------------------------------------------
+
+_AUDIO_MIME_MAP = {
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "aac": "audio/mp4",
+    "opus": "audio/webm",
+    "webm": "audio/webm",
+    "ogg": "audio/ogg",
+}
+
+_VIDEO_MIME_MAP = {
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+    "mkv": "video/x-matroska",
+}
+
+
+def _detect_mime_type(ext: str, media_type: str) -> str:
+    """Return a MIME type that ExoPlayer can decode, based on file extension."""
+    ext_lower = (ext or '').lower().lstrip('.')
+    if media_type == 'audio':
+        return _AUDIO_MIME_MAP.get(ext_lower, 'audio/mp4')
+    return _VIDEO_MIME_MAP.get(ext_lower, 'video/mp4')
+
+
+def _acodec_for_ext(ext: str) -> str:
+    """Best-effort codec label for logging."""
+    ext_lower = (ext or '').lower().lstrip('.')
+    if ext_lower in ('m4a', 'mp4', 'aac'):
+        return 'aac'
+    if ext_lower == 'opus':
+        return 'opus'
+    if ext_lower == 'webm':
+        return 'opus'  # webm audio on YouTube is typically opus
+    return ext_lower or 'unknown'
+
+
+def _base_opts(format_spec: str, player_client: Optional[str] = None) -> Dict[str, Any]:
+    options = {
+        "format": format_spec,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 12,
+        "retries": 1,
+        "fragment_retries": 1,
+        "noplaylist": True,
+        "skip_download": True,
+        "check_formats": False,
+        "geo_bypass": True,
+    }
+    if player_client:
+        options["extractor_args"] = {"youtube": {"player_client": [player_client]}}
+    return options
+
+
+# ---------------------------------------------------------------------------
+# Audio stream extraction
+# ---------------------------------------------------------------------------
 
 def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
+    """Extract a direct URL for audio streaming.
+
+    Format selection priorities:
+    1. AAC in m4a container (best ExoPlayer/MediaCodec compatibility)
+    2. AAC in mp4 container
+    3. Opus in webm container (good quality but less universal on older devices)
+    4. Any audio stream (absolute fallback)
+
+    Quality floors ensure we never select extremely low bitrate audio.
     """
-    Obtém URL de stream de áudio.
-    
-    Args:
-        url: URL do vídeo
-        quality: Qualidade desejada ('low', 'medium', 'high', 'best')
-    
-    Returns:
-        Dicionário com URL do stream e informações
-    """
-    # Mapear qualidade para formato
     quality_map = {
-        'low': 'worstaudio/worst',
-        'medium': 'bestaudio[abr<=128]/bestaudio',
-        'high': 'bestaudio[abr<=256]/bestaudio',
-        'best': 'bestaudio/best',
+        "low": "worstaudio[ext=m4a][abr>=64]/worstaudio[ext=mp4][abr>=64]/worstaudio",
+        "medium": "bestaudio[ext=m4a][abr>=96]/bestaudio[ext=mp4][abr>=96]/bestaudio[abr>=96]/bestaudio",
+        "high": (
+            "bestaudio[ext=m4a][abr>=128]/"
+            "bestaudio[ext=m4a]/"
+            "bestaudio[ext=mp4][abr>=128]/"
+            "bestaudio[ext=mp4]/"
+            "bestaudio[abr>=128]/"
+            "bestaudio"
+        ),
+        "best": (
+            "bestaudio[ext=m4a]/"
+            "bestaudio[ext=mp4]/"
+            "bestaudio[ext=opus]/"
+            "bestaudio"
+        ),
     }
-    
-    format_spec = quality_map.get(quality, quality_map['high'])
-    
-    ydl_opts = {
-        'format': format_spec,
-        'quiet': True,
-        'no_warnings': True,
-        'socket_timeout': 30,
-        'extract_flat': False,
-    }
-    
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            
-            if info is None:
-                return {
-                    'success': False,
-                    'error': 'Não foi possível obter informações do vídeo',
-                    'url': '',
-                }
-            
-            stream_url = info.get('url')
-            
-            # Se não tem URL direta, tentar obter do melhor formato
-            if not stream_url and 'formats' in info:
-                for fmt in info['formats']:
-                    if fmt.get('vcodec') == 'none':  # Apenas áudio
-                        stream_url = fmt.get('url')
-                        if stream_url:
-                            break
-            
-            return {
-                'success': True,
-                'url': stream_url or '',
-                'title': info.get('title', ''),
-                'duration': info.get('duration', 0),
-                'format': info.get('format', ''),
-                'ext': info.get('ext', 'mp3'),
-                'abr': info.get('abr', 0),
-                'acodec': info.get('acodec', ''),
-            }
-    
-    except Exception as e:
-        return {
-            'success': False,
-            'error': str(e),
-            'url': '',
-        }
+    return _extract(url, quality_map.get(quality, quality_map["high"]) + '/best[acodec!=none]', "audio")
 
 
-def get_video_stream_url(url: str, quality: str = "720p") -> Dict[str, Any]:
+# ---------------------------------------------------------------------------
+# Video stream extraction
+# ---------------------------------------------------------------------------
+
+def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
+    """Extract a direct URL for video streaming.
+
+    CRITICAL: YouTube progressive streams (video+audio in one file) max out
+    at ~720p. Higher resolutions require DASH (separate video+audio), which
+    cannot be muxed on-the-fly for streaming. Therefore:
+
+    - For streaming URLs: prefer HD progressive MP4 or muxed HLS.
+    - For file downloads: we use bestvideo+bestaudio and merge with ffmpeg.
+
+    The selector respects the requested height ceiling and prefers H.264.
+    Lower resolutions are a logged fallback when HD is unavailable.
     """
-    Obtém URL de stream de vídeo.
-    
-    Args:
-        url: URL do vídeo
-        quality: Qualidade desejada ('360p', '480p', '720p', '1080p', 'best')
-    
-    Returns:
-        Dicionário com URL do stream e informações
+    height_map = {
+        "360p": 360, "480p": 480, "720p": 720,
+        "1080p": 1080, "1440p": 1440,
+    }
+    max_height = height_map.get(quality, 1080)
+
+    # One playable source: progressive MP4 or muxed HLS. Never return a
+    # video-only DASH URL to expo-av. Prefer HD, then an available lower
+    # resolution instead of making a clip unplayable solely for its height.
+    progressive = (
+        f"best[ext=mp4][vcodec^=avc1][height>=720][height<={max_height}][acodec!=none]/"
+        f"best[protocol^=m3u8][vcodec^=avc1][height>=720][height<={max_height}][acodec!=none]/"
+        f"best[ext=mp4][vcodec^=avc1][height<={max_height}][acodec!=none]/"
+        f"best[protocol^=m3u8][vcodec^=avc1][height<={max_height}][acodec!=none]/"
+        f"best[protocol^=m3u8][height<={max_height}][acodec!=none][vcodec!=none]/"
+        f"best[ext=mp4][height<={max_height}][acodec!=none][vcodec!=none]/"
+        f"best[height<={max_height}][acodec!=none][vcodec!=none]"
+    )
+    result = _extract(url, progressive, "video")
+    if result.get("success") or result.get("code") != "YTDLP_FORMAT_NOT_FOUND":
+        return result
+    # A format absent from one public client may exist in another. This is
+    # one bounded retry, only for missing formats; private/auth/removed-video
+    # errors are returned unchanged. Both paths extract URLs without media
+    # downloads and still require one source containing video AND audio.
+    print("[LomaTunesStream] stage=VIDEO_CLIENT_RETRY client=android reason=format-not-found", flush=True)
+    alternate = _extract(url, progressive, "video", player_client="android")
+    alternate["extraction_attempts"] = [
+        {"client": "default", "code": result.get("code"), "ms": result.get("extraction_ms")},
+        {"client": "android", "code": alternate.get("code"), "success": alternate.get("success", False), "ms": alternate.get("extraction_ms")},
+    ]
+    return alternate
+
+
+# ---------------------------------------------------------------------------
+# Generic stream URL extraction
+# ---------------------------------------------------------------------------
+
+def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = "audio") -> Dict[str, Any]:
+    if format_id:
+        return _extract(url, format_id, media_type)
+    return get_audio_stream_url(url) if media_type == "audio" else get_video_stream_url(url)
+
+
+# ---------------------------------------------------------------------------
+# Video file download (bestvideo + bestaudio → merge with ffmpeg → MP4)
+# ---------------------------------------------------------------------------
+
+def _video_file_opts(
+    height: int,
+    download_dir: str,
+    ffmpeg_dir: Optional[str],
+    player_client: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Opções para baixar vídeo+áudio e unir em UM arquivo MP4 com ffmpeg.
+
+    Prefere H.264 (avc1) em MP4 + AAC (m4a): máxima compatibilidade com o
+    MediaCodec/ExoPlayer dos aparelhos. Respeita o limite de resolução
+    informado (720p–1440p). Cai para mp4 genérico, depois para formato
+    progressivo único e, por último, qualquer combinável.
+
+    `player_client` restringe o cliente do YouTube (ex.: "android") usado na
+    extração/download. Em várias redes o cliente web/tv é restringido para
+    downloads DASH grandes (403/sign-in/bot), enquanto o contexto de app
+    Android continua liberado — sem reduzir a resolução escolhida.
     """
-    # Mapear qualidade para formato
-    quality_map = {
-        '360p': 'bestvideo[height<=360]+bestaudio/best[height<=360]',
-        '480p': 'bestvideo[height<=480]+bestaudio/best[height<=480]',
-        '720p': 'bestvideo[height<=720]+bestaudio/best[height<=720]',
-        '1080p': 'bestvideo[height<=1080]+bestaudio/best[height<=1080]',
-        'best': 'bestvideo+bestaudio/best',
+    fmt = (
+        f"bestvideo[ext=mp4][vcodec^=avc1][height<={height}]+bestaudio[ext=m4a]/"
+        f"bestvideo[ext=mp4][height<={height}]+bestaudio[ext=m4a]/"
+        f"bestvideo[ext=mp4][height<={height}]+bestaudio/"
+        f"bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+        f"bestvideo[ext=mp4]+bestaudio/"
+        f"bestvideo+bestaudio[ext=m4a]/"
+        f"bestvideo+bestaudio/"
+        f"best[ext=mp4][vcodec!=none][acodec!=none]/"
+        f"best"
+    )
+    opts = {
+        "format": fmt,
+        "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
+        "merge_output_format": "mp4",
+        "skip_download": False,
+        "noprogress": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "noplaylist": True,
+        "check_formats": False,
+        "geo_bypass": True,
+        "concurrent_fragment_downloads": 4,
+        "restrictfilenames": True,
     }
-    
-    format_spec = quality_map.get(quality, quality_map['720p'])
-    
-    ydl_opts = {
-        'format': format_spec,
-        'quiet': True,
-        'no_warnings': True,
-        'socket_timeout': 30,
-        'merge_output_format': 'mp4',
-        'extract_flat': False,
-    }
-    
+    if ffmpeg_dir:
+        opts["ffmpeg_location"] = ffmpeg_dir
+    if player_client:
+        opts["extractor_args"] = {"youtube": {"player_client": [player_client]}}
+    return opts
+
+
+def _looks_blocked(text: str) -> bool:
+    """Detecta bloqueio/negação do provedor (403, bot, captcha, etc.)."""
+    lowered = (text or "").lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "403",
+            "forbidden",
+            "bot",
+            "captcha",
+            "needs to be reloaded",
+            "unable to download",
+            "not available",
+            "sign in",
+            "login",
+        )
+    )
+
+
+def _download_video(url: str, opts: Dict[str, Any], download_dir: str):
+    """Baixa e devolve (caminho do MP4, erro). `path` é None em falha."""
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+        path = ydl.prepare_filename(info)
+        if path and not path.lower().endswith(".mp4"):
+            path = path.rsplit(".", 1)[0] + ".mp4"
+        if not os.path.isfile(path):
+            path = os.path.join(download_dir, _video_id(url) + ".mp4")
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            return None, _error("Não foi possível gerar o arquivo de vídeo")
+        return path, None
+    except Exception as exc:
+        return None, _error(str(exc), exc)
+
+
+def _progressive_opts(download_dir: str) -> Dict[str, Any]:
+    """Fallback: MP4 progressivo (áudio+vídeo num arquivo) via cliente android.
+
+    O cliente android entrega o formato 18 (h264 360p + AAC) em um único
+    arquivo, sem DASH/HLS e sem merge — o mesmo contexto de app móvel que um
+    dispositivo Android real usa. Em redes onde o YouTube restringe o cliente
+    web/tv_embedded (HTTP 403 no download), esse contexto costuma ser aceito.
+    """
+    return {
+        "format": "best[ext=mp4][acodec!=none]/best[ext=mp4]/best",
+        "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
+        "extractor_args": {"youtube": {"player_client": ["android"]}},
+        "merge_output_format": "mp4",
+        "skip_download": False,
+        "noprogress": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "noplaylist": True,
+        "check_formats": False,
+        "geo_bypass": True,
+        "concurrent_fragment_downloads": 4,
+        "restrictfilenames": True,
+    }
+
+
+def _video_id(url: str) -> str:
+    match = re.search(r"[?&]v=([\w-]{6,})", url)
+    if match:
+        return match.group(1)
+    import hashlib
+    return "vid_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:12]
+
+
+def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] = None, ffmpeg_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Baixa o vídeo (bestvideo+bestaudio) e entrega um MP4 único com áudio.
+
+    Sem ffmpeg, o YouTube moderno não oferece MP4 progressivo (áudio+vídeo num
+    arquivo só); o APK agora embarca o binário e o merge acontece localmente.
+    O arquivo pronto fica no cache do app e é reutilizado em replays.
+
+    Resolução: 720p–1440p (sem limite artificial abaixo de 720p).
+    """
+    if not url.startswith(("https://", "http://")):
+        return _error("Unsupported URL")
+
+    height_map = {"360p": 360, "480p": 480, "720p": 720, "1080p": 1080, "1440p": 1440}
+    height = height_map.get(quality, 720)
+
+    download_dir = download_dir or os.path.expanduser("~")
+    os.makedirs(download_dir, exist_ok=True)
+
+    expected = os.path.join(download_dir, _video_id(url) + ".mp4")
+    if os.path.isfile(expected) and os.path.getsize(expected) > 0 and _mp4_looks_complete(expected):
+        result = _video_file_result(expected, url)
+        if result.get("success"):
+            result["fromCache"] = True
+            return result
+
+    # Arquivo parcial/interrompido (ex.: merge cancelado) não pode ser usado
+    # como cache: descartar e baixar de novo em vez de tocar um MP4 quebrado.
+    if os.path.isfile(expected):
+        try:
+            os.remove(expected)
+        except OSError:
+            pass
+
+    # Limpeza leve: rede de segurança para sobras antigas (7 dias — a política
+    # de 3 dias sem uso / versão nunca usada é do CacheMaintenanceService, que
+    # roda em segundo plano e conhece a janela de reprodução). Também remove os
+    # .part/.ytdl do próprio vídeo (cancelados em tentativas anteriores) para o
+    # yt-dlp começar limpo.
+    video_id = _video_id(url)
+    _remove_stale_video_partials(download_dir, video_id)
+    try:
+        now = __import__("time").time()
+        for name in os.listdir(download_dir):
+            if not name.endswith((".mp4", ".m4a", ".part", ".ytdl")):
+                continue
+            path = os.path.join(download_dir, name)
+            if os.path.isfile(path) and name != os.path.basename(expected) and now - os.path.getmtime(path) > 7 * 24 * 3600:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    # 1) Alta qualidade: bestvideo (h264, 720p–1440p) + bestaudio (m4a) -> merge
+    #    com ffmpeg, usando o cliente padrão do yt-dlp.
+    path, error = _download_video(url, _video_file_opts(height, download_dir, ffmpeg_dir), download_dir)
+    if path:
+        return _video_file_result(path, url)
+
+    first_message = (error or {}).get("exceptionMessage", "") or ""
+    print(f"[LomaTunesStream] video_file merge default-client falhou: {first_message[:200]}")
+
+    # Erros irreversíveis (vídeo removido/privado/URL inválida) não mudam de
+    # cliente: retornar logo com a mensagem correta, sem tentativas extras.
+    if _is_fatal_video_error(first_message):
+        return error or _error(first_message or "Não foi possível gerar o arquivo de vídeo")
+
+    # 2) Mesmo merge (mesma resolução 720p–1440p), agora forçando o cliente
+    #    'android'. Em várias redes o cliente web/tv é restringido para o
+    #    download DASH completo (HTTP 403 / "Sign in to confirm you're not a
+    #    bot"), enquanto o contexto de aplicativo Android continua aceito.
+    android_opts = _video_file_opts(height, download_dir, ffmpeg_dir, player_client="android")
+    path, android_error = _download_video(url, android_opts, download_dir)
+    if path:
+        return _video_file_result(path, url)
+
+    android_message = (android_error or {}).get("exceptionMessage", "") or ""
+    print(f"[LomaTunesStream] video_file merge android-client falhou: {android_message[:200]}")
+
+    # 3) Último recurso: arquivo único progressivo (áudio+vídeo no mesmo
+    #    arquivo, sem DASH/HLS e sem merge) via cliente android. É tentado para
+    #    QUALQUER falha do merge — a prioridade é o vídeo tocar (imagem+áudio),
+    #    mesmo que em resolução menor do que a preferida.
+    path, fallback_error = _download_video(url, _progressive_opts(download_dir), download_dir)
+    if path:
+        return _video_file_result(path, url)
+
+    fallback_message = (fallback_error or {}).get("exceptionMessage", "") or ""
+    print(f"[LomaTunesStream] video_file fallback progressivo falhou: {fallback_message[:200]}")
+
+    # Preferir a mensagem mais informativa (a primeira, quando houver).
+    final_error = android_error or error or fallback_error
+    final_message = (final_error or {}).get("exceptionMessage", "") or ""
+    if not final_message:
+        final_message = f"{first_message} | {android_message} | {fallback_message}".strip(" |")
+    return _error(final_message or "Não foi possível gerar o arquivo de vídeo")
+
+
+def _is_fatal_video_error(message: str) -> bool:
+    """Erros que nenhuma troca de cliente resolve: vídeo removido/privado/URL inválida."""
+    lowered = (message or "").lower()
+    markers = (
+        "video unavailable",
+        "private video",
+        "this video is unavailable",
+        "unsupported url",
+        "not available",
+        "invalid url",
+        "video removed",
+    )
+    return any(marker in lowered for marker in markers)
+
+
+def _mp4_looks_complete(path: str, min_bytes: int = 256 * 1024) -> bool:
+    """Validação leve de um MP4 antes de usá-lo como cache.
+
+    Um merge (ffmpeg) cancelado no meio do processo pode deixar um arquivo
+    `<id>.mp4` parcial/não finalizado, que o ExoPlayer não consegue reproduzir.
+    Um MP4 finalizado tem a caixa 'ftyp' no início e a caixa 'moov'
+    (escrita por último pelo ffmpeg no merge, sem faststart) no fim do
+    arquivo; um arquivo truncado/interrompido não satisfaz essa verificação e
+    é descartado (re-download em vez de tocar um arquivo quebrado).
+    """
+    try:
+        size = os.path.getsize(path)
+        if size < min_bytes:
+            return False
+        with open(path, "rb") as fh:
+            head = fh.read(16)
+            if b"ftyp" not in head[:12]:
+                return False
+            # moov no início (faststart/progressivo) ou no fim (merge padrão).
+            if b"moov" in head[:16]:
+                return True
+            tail_len = min(4 * 1024 * 1024, size)
+            fh.seek(size - tail_len)
+            return b"moov" in fh.read()
+    except OSError:
+        return False
+
+
+def _remove_stale_video_partials(download_dir: str, video_id: str) -> None:
+    """Remove sobras (.part/.ytdl) de downloads cancelados do mesmo vídeo.
+
+    Um cancelamento no meio do download DASH deixa `<id>.<fmt>.part`; se o
+    arquivo final não existe, o yt-dlp poderia tentar retomar/sobrescrever de
+    forma inconsistente. Sempre limpar antes de baixar de novo.
+    """
+    try:
+        for name in os.listdir(download_dir):
+            if not name.startswith(video_id) or not name.endswith((".part", ".ytdl")):
+                continue
+            path = os.path.join(download_dir, name)
+            if os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _video_file_result(path: str, url: str) -> Dict[str, Any]:
+    result = {
+        "success": True,
+        "filePath": path,
+        "ext": "mp4",
+        "container": "mp4",
+        "protocol": "local-file",
+        "type": "video",
+        "fromCache": False,
+        "url": "",
+        "fileSize": os.path.getsize(path) if os.path.isfile(path) else 0,
+    }
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Audio file download
+# ---------------------------------------------------------------------------
+
+_AUDIO_EXTS = (".m4a", ".mp4", ".webm", ".opus", ".aac")
+
+
+def _audio_file_opts(download_dir: str, fmt: str) -> Dict[str, Any]:
+    """Opções para baixar UMA stream de áudio (m4a/AAC preferido).
+
+    Não usa ffmpeg: o áudio é um arquivo único. yt-dlp baixa com os headers
+    corretos do cliente (User-Agent, etc.) que ele mesmo usou na extração,
+    eliminando o HTTP 403 que o ExoPlayer recebe ao buscar a URL assinada com
+    um User-Agent genérico.
+    """
+    return {
+        "format": fmt,
+        "outtmpl": os.path.join(download_dir, "%(id)s.%(ext)s"),
+        "skip_download": False,
+        "noprogress": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "noplaylist": True,
+        "check_formats": False,
+        "geo_bypass": True,
+        "concurrent_fragment_downloads": 4,
+        "restrictfilenames": True,
+        # Nunca converter/re-extrair o áudio; mantém o container original m4a.
+        "postprocessors": [],
+    }
+
+
+def _audio_file_result(path: str, url: str, from_cache: bool = False) -> Dict[str, Any]:
+    ext = os.path.splitext(path)[1].lstrip(".") or "m4a"
+    return {
+        "success": True,
+        "filePath": path,
+        "ext": ext,
+        "container": ext,
+        "protocol": "local-file",
+        "type": "audio",
+        "fromCache": from_cache,
+        "url": "",
+        "fileSize": os.path.getsize(path) if os.path.isfile(path) else 0,
+    }
+
+
+def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Baixa a stream de áudio e entrega um arquivo local reproduzível.
+
+    O ExoPlayer do expo-av força um User-Agent genérico ao buscar a URL
+    assinada do googlevideo, o que o CDN rejeita com HTTP 403 em algumas redes.
+    Baixar o arquivo pelo próprio yt-dlp (que usa o User-Agent correto do
+    cliente) remove essa dependência e entrega um arquivo local estável.
+
+    Formato selecionado: m4a (AAC) preferido, fallback para mp4/webm.
+    Qualidade mínima garantida por floor de bitrate.
+    """
+    if not url.startswith(("https://", "http://")):
+        return _error("Unsupported URL")
+
+    quality_map = {
+        "low": "worstaudio[ext=m4a][abr>=64]/worstaudio[ext=mp4][abr>=64]/worstaudio",
+        "medium": "bestaudio[ext=m4a][abr>=96]/bestaudio[ext=mp4][abr>=96]/bestaudio[abr>=96]/bestaudio",
+        "high": (
+            "bestaudio[ext=m4a][abr>=128]/"
+            "bestaudio[ext=m4a]/"
+            "bestaudio[ext=mp4][abr>=128]/"
+            "bestaudio[ext=mp4]/"
+            "bestaudio[abr>=128]/"
+            "bestaudio"
+        ),
+        "best": (
+            "bestaudio[ext=m4a]/"
+            "bestaudio[ext=mp4]/"
+            "bestaudio[ext=opus]/"
+            "bestaudio"
+        ),
+    }
+    fmt = quality_map.get(quality, quality_map["high"])
+    download_dir = download_dir or os.path.expanduser("~")
+    os.makedirs(download_dir, exist_ok=True)
+
+    base = os.path.join(download_dir, _video_id(url))
+    for ext in _AUDIO_EXTS:
+        cached = base + ext
+        if os.path.isfile(cached) and os.path.getsize(cached) > 0:
+            return _audio_file_result(cached, url, from_cache=True)
+
+    # Limpeza leve: rede de segurança para sobras antigas (7 dias — a política
+    # de 3 dias sem uso é do CacheMaintenanceService, em segundo plano).
+    try:
+        now = __import__("time").time()
+        for name in os.listdir(download_dir):
+            if not name.endswith(_AUDIO_EXTS) and not name.endswith((".part", ".ytdl")):
+                continue
+            path = os.path.join(download_dir, name)
+            if os.path.isfile(path) and not path.startswith(base) and now - os.path.getmtime(path) > 7 * 24 * 3600:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    try:
+        with yt_dlp.YoutubeDL(_audio_file_opts(download_dir, fmt)) as ydl:
+            info = ydl.extract_info(url, download=True)
+
+        # Determine the actual filename yt-dlp used.
+        path = None
+        if info:
+            path = ydl.prepare_filename(info)
+            if path and not os.path.isfile(path):
+                path = None
+
+        # Fallback: derive from the video ID + expected extension.
+        if not path or not os.path.isfile(path):
+            path = base + ".m4a"
+        if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            # Try alternate extensions that yt-dlp may have used.
+            for ext in _AUDIO_EXTS:
+                alt = base + ext
+                if os.path.isfile(alt) and os.path.getsize(alt) > 0:
+                    path = alt
+                    break
+            else:
+                return _error("Não foi possível baixar o arquivo de áudio")
+
+        # Normalizar o nome para a chave determinística do cache.
+        canonical = base + os.path.splitext(path)[1]
+        if path != canonical:
+            try:
+                import shutil
+                if os.path.isfile(canonical):
+                    os.remove(canonical)
+                shutil.move(path, canonical)
+                path = canonical
+            except OSError:
+                pass
+
+        result = _audio_file_result(path, url)
+
+        # Enriquecer o resultado com informações de diagnóstico.
+        if info:
+            for key in ("acodec", "abr", "ext", "container", "mime_type"):
+                if key in info:
+                    result[key] = info[key]
+            # MIME type correto para ExoPlayer.
+            result["mime_type"] = _detect_mime_type(result.get("ext", "m4a"), "audio")
+            result["acodec"] = info.get("acodec", _acodec_for_ext(result.get("ext", "m4a")))
+
+        return result
+    except Exception as exc:
+        return _error(str(exc), exc)
+
+
+# ---------------------------------------------------------------------------
+# Low-level extraction
+# ---------------------------------------------------------------------------
+
+def _extract(url: str, format_spec: str, media_type: str, player_client: Optional[str] = None) -> Dict[str, Any]:
+    if not url.startswith(("https://", "http://")):
+        return _error("Unsupported URL")
+    started = time.monotonic()
+    try:
+        with yt_dlp.YoutubeDL(_base_opts(format_spec, player_client)) as ydl:
             info = ydl.extract_info(url, download=False)
-            
-            if info is None:
-                return {
-                    'success': False,
-                    'error': 'Não foi possível obter informações do vídeo',
-                    'url': '',
-                }
-            
-            stream_url = info.get('url')
-            
-            # Se não tem URL direta, tentar obter do melhor formato
-            if not stream_url and 'formats' in info:
-                # Buscar o melhor formato com vídeo
-                for fmt in reversed(info['formats']):
-                    if fmt.get('vcodec') != 'none':
-                        stream_url = fmt.get('url')
-                        if stream_url:
-                            break
-            
-            return {
-                'success': True,
-                'url': stream_url or '',
-                'title': info.get('title', ''),
-                'duration': info.get('duration', 0),
-                'format': info.get('format', ''),
-                'ext': info.get('ext', 'mp4'),
-                'height': info.get('height', 0),
-                'width': info.get('width', 0),
-                'vcodec': info.get('vcodec', ''),
-                'fps': info.get('fps', 0),
+            if not info:
+                return _error("Não foi possível obter informações do vídeo")
+            stream_url = info.get("url")
+            if not stream_url:
+                return _error("Formato de stream não encontrado")
+
+            # Determine the actual format extension and MIME type.
+            ext = info.get("ext", "")
+            if media_type == "audio" and not ext:
+                ext = "m4a"
+            elif media_type == "video" and not ext:
+                ext = "mp4"
+
+            mime_type = info.get("mime_type", "")
+            if not mime_type:
+                mime_type = _detect_mime_type(ext, media_type)
+
+            # Determine actual codec for logging.
+            acodec = info.get("acodec", "")
+            vcodec = info.get("vcodec", "")
+            height = info.get("height", 0)
+            protocol = info.get("protocol", "https")
+            playback_ext = 'm3u8' if 'm3u8' in protocol or '.m3u8' in stream_url.split('?')[0] else ext
+            if media_type == 'video' and (acodec == 'none' or vcodec == 'none'):
+                return _error('Formato de vídeo sem áudio ou sem imagem')
+            if media_type == 'audio' and acodec == 'none':
+                return _error('Formato selecionado não contém áudio')
+
+            # Warn if the selected format is below 720p for video.
+            if media_type == "video" and height and height < 720:
+                print(
+                    f"[LomaTunesStream] WARNING: selected video format has "
+                    f"height={height} (HD unavailable; compatible fallback). "
+                    f"format_id={info.get('format_id', '')} ext={ext}"
+                )
+
+            result = {
+                "success": True,
+                "url": stream_url,
+                "title": info.get("title", ""),
+                "duration": info.get("duration", 0),
+                "format": info.get("format", ""),
+                "format_id": info.get("format_id", ""),
+                "ext": ext,
+                "container": info.get("container", ""),
+                "mime_type": mime_type,
+                "protocol": protocol,
+                "playback_ext": playback_ext,
+                "http_headers": info.get("http_headers") or {
+                    "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
+                },
+                "type": media_type,
+                "player_client": player_client or "default",
             }
-    
-    except Exception as e:
-        return {
-            'success': False,
-            'error': str(e),
-            'url': '',
-        }
+            for key in ("abr", "acodec", "height", "width", "vcodec", "fps"):
+                if key in info:
+                    result[key] = info[key]
+
+            # Log the selected format for diagnostics.
+            print(
+                f"[LomaTunesStream] stage=EXTRACT type={media_type} "
+                f"format_id={result.get('format_id', '')} ext={ext} "
+                f"mime_type={mime_type} vcodec={vcodec} acodec={acodec} "
+                f"height={height} abr={info.get('abr', 0)}"
+            )
+
+            # Tempo gasto no yt-dlp (uma única chamada já resolve info + URL
+            # direta: `skip_download=True`, sem baixar bytes de mídia).
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            result["extraction_ms"] = elapsed_ms
+            print(
+                f"[EXTRACT] type={media_type} ms={elapsed_ms} "
+                f"format_id={result.get('format_id', '')}",
+                flush=True,
+            )
+            print(
+                f"[URL] type={media_type} ms={elapsed_ms} ready=true ext={ext}",
+                flush=True,
+            )
+
+            return result
+    except Exception as exc:
+        result = _error(str(exc), exc)
+        result["player_client"] = player_client or "default"
+        result["extraction_ms"] = int((time.monotonic() - started) * 1000)
+        return result
 
 
 def get_stream_info(url: str) -> Dict[str, Any]:
-    """
-    Obtém informações sobre os formatos de stream disponíveis.
-    
-    Args:
-        url: URL do vídeo
-    
-    Returns:
-        Dicionário com informações de todos os formatos
-    """
-    ydl_opts = {
-        'quiet': True,
-        'no_warnings': True,
-        'socket_timeout': 30,
-    }
-    
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "socket_timeout": 30, "noplaylist": True}) as ydl:
             info = ydl.extract_info(url, download=False)
-            
-            if info is None:
-                return {
-                    'success': False,
-                    'error': 'Não foi possível obter informações do vídeo',
-                }
-            
+            if not info:
+                return _error("Não foi possível obter informações do vídeo")
             audio_formats = []
             video_formats = []
-            
-            for fmt in info.get('formats', []):
-                format_info = {
-                    'format_id': fmt.get('format_id', ''),
-                    'ext': fmt.get('ext', ''),
-                    'filesize': fmt.get('filesize', 0),
-                    'url': fmt.get('url', ''),
+            for fmt in info.get("formats", []):
+                item = {
+                    "format_id": fmt.get("format_id", ""),
+                    "ext": fmt.get("ext", ""),
+                    "url": fmt.get("url", ""),
+                    "filesize": fmt.get("filesize", 0),
                 }
-                
-                # Formatos de áudio
-                if fmt.get('vcodec') == 'none':
-                    format_info['acodec'] = fmt.get('acodec', '')
-                    format_info['abr'] = fmt.get('abr', 0)
-                    audio_formats.append(format_info)
-                
-                # Formatos de vídeo
-                elif fmt.get('vcodec') != 'none':
-                    format_info['vcodec'] = fmt.get('vcodec', '')
-                    format_info['height'] = fmt.get('height', 0)
-                    format_info['width'] = fmt.get('width', 0)
-                    format_info['fps'] = fmt.get('fps', 0)
-                    video_formats.append(format_info)
-            
+                if fmt.get("vcodec") == "none":
+                    item.update({
+                        "acodec": fmt.get("acodec", ""),
+                        "abr": fmt.get("abr", 0) or 0,
+                        "mime_type": _detect_mime_type(fmt.get("ext", ""), "audio"),
+                    })
+                    audio_formats.append(item)
+                elif fmt.get("acodec") != "none":
+                    item.update({
+                        "vcodec": fmt.get("vcodec", ""),
+                        "height": fmt.get("height", 0) or 0,
+                        "width": fmt.get("width", 0) or 0,
+                        "fps": fmt.get("fps", 0),
+                        "mime_type": _detect_mime_type(fmt.get("ext", ""), "video"),
+                    })
+                    video_formats.append(item)
             return {
-                'success': True,
-                'title': info.get('title', ''),
-                'duration': info.get('duration', 0),
-                'thumbnail': info.get('thumbnail', ''),
-                'audio_formats': audio_formats,
-                'video_formats': video_formats,
-                'audio_count': len(audio_formats),
-                'video_count': len(video_formats),
+                "success": True,
+                "title": info.get("title", ""),
+                "duration": info.get("duration", 0),
+                "thumbnail": info.get("thumbnail", ""),
+                "audio_formats": audio_formats,
+                "video_formats": video_formats,
+                "audio_count": len(audio_formats),
+                "video_count": len(video_formats),
             }
-    
-    except Exception as e:
-        return {
-            'success': False,
-            'error': str(e),
-        }
+    except Exception as exc:
+        return _error(str(exc), exc)

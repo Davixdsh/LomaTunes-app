@@ -27,7 +27,16 @@ import {
   deleteDoc,
   serverTimestamp,
 } from 'firebase/firestore';
+import { isMusicContent } from './musicContentPolicy';
 import { getDb } from '../config/firebase';
+import { getChannelName } from './artistService';
+
+function sourceMetadata(track) {
+  return { channel: getChannelName(track), originalTitle: track.originalTitle || track.title || '', duration: track.duration || '00:00',
+    track: typeof track.track === 'string' ? track.track : '',
+    artists: Array.isArray(track.artists) ? track.artists.map(artist => typeof artist === 'string' ? artist : artist?.name || '').filter(Boolean) : [],
+    resultType: track.resultType || '', videoType: track.videoType || track.video_type || '' };
+}
 
 /**
  * Registra uma reprodução de música no Firestore.
@@ -42,6 +51,8 @@ export async function reportPlay(userId, trackData) {
     
     if (existing.exists()) {
       await updateDoc(trackRef, {
+        isMusicTrack: isMusicContent(trackData),
+        ...sourceMetadata(trackData),
         count: increment(1),
         lastPlayed: serverTimestamp(),
       });
@@ -51,6 +62,8 @@ export async function reportPlay(userId, trackData) {
         artist: trackData.artist || trackData.author || '',
         artworkUrl: trackData.artworkUrl || '',
         uri: trackData.uri,
+      isMusicTrack: isMusicContent(trackData),
+      ...sourceMetadata(trackData),
         count: 1,
         firstPlayed: serverTimestamp(),
         lastPlayed: serverTimestamp(),
@@ -80,6 +93,8 @@ async function addToHistory(userId, trackData) {
       artist: trackData.artist || trackData.author || '',
       artworkUrl: trackData.artworkUrl || '',
       uri: trackData.uri,
+      isMusicTrack: isMusicContent(trackData),
+      ...sourceMetadata(trackData),
       playedAt: serverTimestamp(),
     });
 
@@ -132,6 +147,8 @@ export async function getMostPlayed(userId, maxResults = 20) {
         artist: data.artist || '',
         artworkUrl: data.artworkUrl || '',
         uri: data.uri,
+        isMusicTrack: data.isMusicTrack === true,
+        ...sourceMetadata(data),
         count: data.count || 0,
         lastPlayed: data.lastPlayed,
       });
@@ -140,7 +157,7 @@ export async function getMostPlayed(userId, maxResults = 20) {
     return { tracks, count: tracks.length };
   } catch (error) {
     console.error('Erro ao buscar most played:', error);
-    return { tracks: [], count: 0 };
+    return { tracks: [], count: 0, error: error.message || 'Falha ao carregar músicas.' };
   }
 }
 
@@ -199,7 +216,7 @@ export async function getMyMix(userId, maxResults = 10) {
     return { artists: result, count: result.length };
   } catch (error) {
     console.error('Erro ao buscar my mix:', error);
-    return { artists: [], count: 0 };
+    return { artists: [], count: 0, error: error.message || 'Falha ao carregar mix.' };
   }
 }
 
@@ -227,6 +244,8 @@ export async function getHistory(userId, maxResults = 50) {
         artist: data.artist || '',
         artworkUrl: data.artworkUrl || '',
         uri: data.uri,
+        isMusicTrack: data.isMusicTrack === true,
+        ...sourceMetadata(data),
         playedAt: data.playedAt,
       });
     });
@@ -259,6 +278,8 @@ export async function addToPlaylist(userId, playlistId, trackData) {
       artist: trackData.artist || trackData.author || '',
       artworkUrl: trackData.artworkUrl || '',
       uri: trackData.uri,
+      isMusicTrack: isMusicContent(trackData),
+      ...sourceMetadata(trackData),
       addedAt: serverTimestamp(),
     });
 

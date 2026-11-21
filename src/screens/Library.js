@@ -11,14 +11,13 @@
  * - Suporte a navegação por foco (controle remoto Bluetooth)
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  FlatList,
   ActivityIndicator,
   TextInput,
   Alert,
@@ -27,6 +26,7 @@ import {
 import PlaylistItem from '../components/PlaylistItem';
 import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
+import { onIdentified, sameTrack } from '../services/artistService';
 import { 
   getPlaylists, 
   createPlaylist, 
@@ -40,7 +40,9 @@ export default function LibraryScreen({ navigation }) {
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
   const [userId, setUserId] = useState(null);
-  const createInputRef = React.useRef(null);
+  const playlistInputRef = useRef(null);
+  const pageScrollRef = useRef(null);
+  const pageOffsetRef = useRef(0);
 
   // Carregar dados
   const loadData = useCallback(async () => {
@@ -66,6 +68,17 @@ export default function LibraryScreen({ navigation }) {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Artista confirmado em segundo plano (MusicBrainz) reflete no histórico sem
+  // precisar recarregar a biblioteca.
+  useEffect(() => {
+    return onIdentified((enrichedTrack) => {
+      if (!enrichedTrack?.uri) return;
+      setHistory((previous) => previous.map((item) =>
+        sameTrack(item, enrichedTrack) ? { ...item, ...enrichedTrack } : item
+      ));
+    });
+  }, []);
 
   // Criar playlist
   const handleCreatePlaylist = async () => {
@@ -102,13 +115,22 @@ export default function LibraryScreen({ navigation }) {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      ref={pageScrollRef}
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      scrollEventThrottle={16}
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+    >
       {/* Seção Playlists */}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Playlists</Text>
-          <Focusable id="library-new-playlist" group="library" order={0} onPress={() => setShowCreateInput(!showCreateInput)}>
+          <Focusable id="library-new-playlist" group="library" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setShowCreateInput(!showCreateInput)}>
             <TouchableOpacity
+              focusable={false}
               onPress={() => setShowCreateInput(!showCreateInput)}
             >
               <Text style={styles.addButton}>+ Nova</Text>
@@ -119,21 +141,22 @@ export default function LibraryScreen({ navigation }) {
         {/* Input de criação */}
         {showCreateInput && (
           <View style={styles.createInputContainer}>
-            <Focusable id="library-playlist-input" group="library" order={1} onPress={() => createInputRef.current?.focus()}>
-            <TextInput
-              ref={createInputRef}
-              style={styles.createInput}
-              placeholder="Nome da playlist"
+            <Focusable id="library-playlist-input" group="library" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playlistInputRef.current?.focus()}>
+              <TextInput
+                ref={playlistInputRef}
+                style={styles.createInput}
+                placeholder="Nome da playlist"
               placeholderTextColor="#727272"
               value={newPlaylistName}
               onChangeText={setNewPlaylistName}
-              onSubmitEditing={handleCreatePlaylist}
-            />
+                onSubmitEditing={handleCreatePlaylist}
+              />
             </Focusable>
-            <Focusable id="library-create-btn" group="library" order={1} onPress={handleCreatePlaylist}>
+            <Focusable id="library-create-btn" group="library" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleCreatePlaylist}>
               <TouchableOpacity
                 style={styles.createButton}
                 onPress={handleCreatePlaylist}
+                focusable={false}
               >
                 <Text style={styles.createButtonText}>Criar</Text>
               </TouchableOpacity>
@@ -149,6 +172,8 @@ export default function LibraryScreen({ navigation }) {
               id={`library-playlist-${index}`}
               group="library"
               order={10 + index}
+              scrollRef={pageScrollRef}
+              scrollOffsetRef={pageOffsetRef}
               onPress={() => {
                 Alert.alert(playlist.name, playlist.description || 'Playlist sem descrição');
               }}
@@ -172,33 +197,32 @@ export default function LibraryScreen({ navigation }) {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Histórico</Text>
         {history.length > 0 ? (
-          <FlatList
-            data={history.slice(0, 20)}
-            keyExtractor={(item) => item.id}
-            scrollEnabled={false}
-            renderItem={({ item, index }) => (
-              <Focusable
-                id={`history-${index}`}
-                group="library"
-                order={50 + index}
+          history.slice(0, 50).map((item, index) => (
+            <Focusable
+              key={item.id || `history-${index}`}
+              id={`history-${index}`}
+              group="library"
+              order={50 + index}
+              scrollRef={pageScrollRef}
+              scrollOffsetRef={pageOffsetRef}
+              onPress={() => playTrack(item)}
+            >
+              <TouchableOpacity
+                focusable={false}
+                style={styles.historyItem}
                 onPress={() => playTrack(item)}
               >
-                <TouchableOpacity
-                  style={styles.historyItem}
-                  onPress={() => playTrack(item)}
-                >
-                  <View style={styles.historyInfo}>
-                    <Text style={styles.historyTitle} numberOfLines={1}>
-                      {item.title}
-                    </Text>
-                    <Text style={styles.historyArtist} numberOfLines={1}>
-                      {item.artist}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              </Focusable>
-            )}
-          />
+                <View style={styles.historyInfo}>
+                  <Text style={styles.historyTitle} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  <Text style={styles.historyArtist} numberOfLines={1}>
+                    {item.artist}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </Focusable>
+          ))
         ) : (
           <Text style={styles.emptyText}>
             Suas músicas tocadas aparecerão aqui.
@@ -215,9 +239,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
   },
   content: {
-    paddingHorizontal: 24,
-    paddingTop: 20,
-    paddingBottom: 30,
+    padding: 20,
+    paddingBottom: 46,
+    width: '100%',
+    maxWidth: 1500,
+    alignSelf: 'center',
   },
   loadingContainer: {
     flex: 1,

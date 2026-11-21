@@ -13,36 +13,36 @@ import React from 'react';
 import {
   View,
   Text,
-  Image,
   TouchableOpacity,
   StyleSheet,
 } from 'react-native';
+
+import TrackArtwork from './TrackArtwork';
+import { useFocusTarget } from './Focusable';
 
 export default function PlaylistItem({ 
   playlist, 
   onPress, 
   onLongPress 
 }) {
+  const onSurfaceLayout = useFocusTarget(styles.container);
   return (
     <TouchableOpacity
+      focusable={false}
       style={styles.container}
+      onLayout={onSurfaceLayout}
       onPress={() => onPress?.(playlist)}
       onLongPress={() => onLongPress?.(playlist)}
       activeOpacity={0.7}
     >
-      {/* Capa da playlist */}
+      {/* Capa da playlist: preenche o espaço mesmo em formatos diferentes
+          (stretch + fallback de URLs em caso de falha). */}
       <View style={styles.artwork}>
-        {playlist.artworkUrl ? (
-          <Image
-            source={{ uri: playlist.artworkUrl }}
-            style={styles.artworkImage}
-            resizeMode="cover"
-          />
-        ) : (
-          <View style={styles.artworkPlaceholder}>
-            <Text style={styles.artworkPlaceholderText}>♫</Text>
-          </View>
-        )}
+        <TrackArtwork
+          uri={playlist.artworkUrl}
+          style={styles.artworkImage}
+          placeholderText="♫"
+        />
       </View>
 
       {/* Informações da playlist */}

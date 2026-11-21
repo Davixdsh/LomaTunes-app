@@ -7,7 +7,7 @@ yarn-error.*
 # ==================== Expo ====================
 .expo/
 dist/
-web-build/
+builds/*.apk
 expo-env.d.ts
 
 # ==================== Environment Variables ====================
@@ -117,6 +117,7 @@ tmp/
 temp/
 *.tmp
 *.bak
+.build/
 
 # ==================== Media Cache ====================
 *.mp3

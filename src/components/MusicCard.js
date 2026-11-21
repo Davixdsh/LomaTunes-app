@@ -17,39 +17,46 @@ import React from 'react';
 import {
   View,
   Text,
-  Image,
   TouchableOpacity,
   StyleSheet,
+  useWindowDimensions,
 } from 'react-native';
+
+import TrackArtwork from './TrackArtwork';
+import { useFocusTarget } from './Focusable';
 
 export default function MusicCard({ track, onPress, variant = 'full' }) {
   const isCompact = variant === 'compact';
+  const { width, height } = useWindowDimensions();
+  const isTVLayout = isCompact && width >= 800 && width > height;
+  const compactSize = isTVLayout ? Math.max(180, Math.min(250, width / 7)) : 150;
+
+  const surfaceStyle = [styles.container, isCompact && styles.containerCompact, isTVLayout && { width: compactSize }];
+  const onSurfaceLayout = useFocusTarget(surfaceStyle);
 
   return (
     <TouchableOpacity
-      style={[styles.container, isCompact && styles.containerCompact]}
+      focusable={false}
+      style={surfaceStyle}
+      onLayout={onSurfaceLayout}
       onPress={() => onPress?.(track)}
       activeOpacity={0.7}
     >
-      {/* Capa da música */}
-      <View style={[styles.artwork, isCompact && styles.artworkCompact]}>
-        {track.artworkUrl ? (
-          <Image
-            source={{ uri: track.artworkUrl }}
-            style={styles.artworkImage}
-            resizeMode="cover"
-          />
-        ) : (
-          <View style={styles.artworkPlaceholder}>
-            <Text style={styles.artworkPlaceholderText}>♪</Text>
-          </View>
-        )}
+      {/* Capa da música: preenche o espaço reservado mesmo em formatos
+          diferentes do espaço (usa stretch + fallback de URLs). */}
+      <View style={[styles.artwork, isCompact && styles.artworkCompact, isTVLayout && { width: compactSize, height: compactSize }]}>
+        <TrackArtwork
+          uri={track.artworkUrl}
+          videoId={track.id || track.videoId}
+          style={styles.artworkImage}
+          placeholderText="♪"
+        />
       </View>
 
       {/* Informações da música */}
       <View style={[styles.info, isCompact && styles.infoCompact]}>
         <Text
-          style={[styles.title, isCompact && styles.titleCompact]}
+          style={[styles.title, isCompact && styles.titleCompact, isTVLayout && styles.titleTV]}
           numberOfLines={1}
         >
           {track.title || 'Sem título'}
@@ -127,6 +134,9 @@ const styles = StyleSheet.create({
   titleCompact: {
     fontSize: 14,
     marginBottom: 4,
+  },
+  titleTV: {
+    fontSize: 18,
   },
   artist: {
     color: '#b3b3b3',

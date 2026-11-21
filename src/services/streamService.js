@@ -1,335 +1,212 @@
+import { getUrlExpiryMs, normalizePlayerHeaders, createPlaybackSource } from '../utils/streamMetadata';
 /**
  * StreamService - LomaTunes Mobile
- * 
- * Serviço de streaming com suporte a:
- * 1. yt-dlp local via módulo nativo Android (preferido)
- * 2. Servidor remoto como fallback
- * 
- * Funcionalidades:
- * - Obter URLs de stream para reprodução
- * - Suporte a diferentes qualidades
- * - Cache de URLs de stream
  */
-
-import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import { createStreamDiagnostic } from '../utils/errors.js';
+import { resolveAudioSource, resolveVideoSource } from './audioSourceService';
+import { startOperation, monotonicNowMs, elapsedSince } from './diagnosticsService';
 
-const { StreamModule } = NativeModules;
-const eventEmitter = StreamModule ? new NativeEventEmitter(StreamModule) : null;
-
-// Verificar se o módulo nativo está disponível
-const isNativeAvailable = Platform.OS === 'android' && StreamModule;
-
-// URL base do serviço dedicado de yt-dlp (POST /stream). O gateway antigo
-// (/api/stream) responde 500 e não é mais usado por nenhum fluxo do app.
-const YTDLP_SERVER_URL = process.env.EXPO_PUBLIC_YTDLP_API_URL || 'https://servidor-ytdpl-do-lomatunes.onrender.com';
-
-// Cache de URLs de stream (TTL: 5 minutos)
+const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
+const REQUEST_TIMEOUT_MS = 30000;
 const streamCache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
+const STREAM_EXPIRY_SAFETY_MS = 60 * 1000;
 
-/**
- * Verifica se o streaming local está disponível
- * @returns {boolean} True se o módulo nativo está disponível
- */
-export function isLocalStreamAvailable() {
-  return isNativeAvailable;
+
+function makeError(code, message, extra = {}) {
+  const error = new Error(message);
+  error.code = code;
+  Object.assign(error, extra);
+  return error;
 }
 
-/**
- * Obtém URL de stream de áudio
- * 
- * Estratégia:
- * 1. Verifica cache
- * 2. Tenta obter stream local via yt-dlp
- * 3. Usa servidor remoto como fallback
- * 
- * @param {string} url - URL do vídeo
- * @param {object} options - Opções adicionais
- * @param {string} options.quality - Qualidade: 'low', 'medium', 'high', 'best' (padrão: 'high')
- * @param {boolean} options.useCache - Usar cache (padrão: true)
- * @returns {Promise<object>} URL do stream
- */
-export async function getAudioStream(url, options = {}) {
-  const { quality = 'high', useCache = true } = options;
-
-  if (!url) {
-    return { success: false, error: 'URL não fornecida' };
-  }
-
-  // Verificar cache
-  const cacheKey = `audio:${url}:${quality}`;
-  if (useCache) {
-    const cached = streamCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      console.log('📦 Usando cache de stream para:', url);
-      return cached.data;
-    }
-  }
-
-  console.log('🎧 Obtendo stream de áudio:', quality, '→', url);
-
-  // Tentar stream local primeiro
-  if (isNativeAvailable) {
-    try {
-      const result = await StreamModule.getAudioStream(url, quality);
-      
-      if (result && result.success && result.url) {
-        console.log('✅ Stream de áudio obtido (local)');
-        const streamData = {
-          success: true,
-          url: result.url,
-          title: result.title || '',
-          duration: result.duration || 0,
-          format: result.format || '',
-          ext: result.ext || 'mp3',
-          abr: result.abr || 0,
-          source: 'local-ytdlp',
-        };
-        
-        // Salvar no cache
-        if (useCache) {
-          streamCache.set(cacheKey, { data: streamData, timestamp: Date.now() });
-        }
-        
-        return streamData;
-      }
-    } catch (error) {
-      console.warn('⚠️ Erro no stream local:', error.message);
-    }
-  }
-
-  // Fallback para o endpoint POST funcional do serviço yt-dlp.
+async function remoteStream(url, type, quality) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(`${YTDLP_SERVER_URL}/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ url, type: 'audio', quality }),
-    });
-
-    const responseText = await response.text();
-    let data;
-    try { data = JSON.parse(responseText); } catch (_) { data = null; }
-    if (!response.ok) throw new Error(`Erro ao obter stream: ${response.status}${data?.error ? `: ${data.error}` : ''}`);
-
-    if (!data.url) {
-      throw new Error('Servidor não retornou URL de stream');
-    }
-
-    console.log('✅ Stream de áudio obtido (remoto)');
-    const streamData = {
-      success: true,
-      url: data.url,
-      title: data.title || '',
-      duration: data.duration || 0,
-      source: 'remote-server',
-    };
-
-    // Salvar no cache
-    if (useCache) {
-      streamCache.set(cacheKey, { data: streamData, timestamp: Date.now() });
-    }
-
-    return streamData;
-  } catch (error) {
-    console.error('❌ Erro ao obter stream de áudio:', error.message);
-    return {
-      success: false,
-      error: error.message,
-    };
-  }
-}
-
-/**
- * Obtém URL de stream de vídeo
- * 
- * @param {string} url - URL do vídeo
- * @param {object} options - Opções adicionais
- * @param {string} options.quality - Qualidade: '360p', '480p', '720p', '1080p', 'best' (padrão: '720p')
- * @param {boolean} options.useCache - Usar cache (padrão: true)
- * @returns {Promise<object>} URL do stream
- */
-export async function getVideoStream(url, options = {}) {
-  const { quality = '720p', useCache = true } = options;
-
-  if (!url) {
-    return { success: false, error: 'URL não fornecida' };
-  }
-
-  // Verificar cache
-  const cacheKey = `video:${url}:${quality}`;
-  if (useCache) {
-    const cached = streamCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      console.log('📦 Usando cache de stream para:', url);
-      return cached.data;
-    }
-  }
-
-  console.log('🎬 Obtendo stream de vídeo:', quality, '→', url);
-
-  // Tentar stream local primeiro
-  if (isNativeAvailable) {
-    try {
-      const result = await StreamModule.getVideoStream(url, quality);
-      
-      if (result && result.success && result.url) {
-        console.log('✅ Stream de vídeo obtido (local)');
-        const streamData = {
-          success: true,
-          url: result.url,
-          title: result.title || '',
-          duration: result.duration || 0,
-          format: result.format || '',
-          ext: result.ext || 'mp4',
-          height: result.height || 0,
-          width: result.width || 0,
-          vcodec: result.vcodec || '',
-          fps: result.fps || 0,
-          source: 'local-ytdlp',
-        };
-        
-        // Salvar no cache
-        if (useCache) {
-          streamCache.set(cacheKey, { data: streamData, timestamp: Date.now() });
-        }
-        
-        return streamData;
-      }
-    } catch (error) {
-      console.warn('⚠️ Erro no stream local:', error.message);
-    }
-  }
-
-  // Fallback para o endpoint POST funcional do serviço yt-dlp.
-  try {
-    const response = await fetch(`${YTDLP_SERVER_URL}/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ url, type: 'video', quality }),
-    });
-
-    const responseText = await response.text();
-    let data;
-    try { data = JSON.parse(responseText); } catch (_) { data = null; }
-    if (!response.ok) throw new Error(`Erro ao obter stream: ${response.status}${data?.error ? `: ${data.error}` : ''}`);
-
-    if (!data.url) {
-      throw new Error('Servidor não retornou URL de stream');
-    }
-
-    console.log('✅ Stream de vídeo obtido (remoto)');
-    const streamData = {
-      success: true,
-      url: data.url,
-      title: data.title || '',
-      duration: data.duration || 0,
-      source: 'remote-server',
-    };
-
-    // Salvar no cache
-    if (useCache) {
-      streamCache.set(cacheKey, { data: streamData, timestamp: Date.now() });
-    }
-
-    return streamData;
-  } catch (error) {
-    console.error('❌ Erro ao obter stream de vídeo:', error.message);
-    return {
-      success: false,
-      error: error.message,
-    };
-  }
-}
-
-/**
- * Obtém informações sobre formatos de stream disponíveis
- * 
- * @param {string} url - URL do vídeo
- * @returns {Promise<object>} Informações dos formatos
- */
-export async function getStreamInfo(url) {
-  if (!url) {
-    return { success: false, error: 'URL não fornecida' };
-  }
-
-  console.log('ℹ️ Obtendo informações de stream:', url);
-
-  // Tentar local primeiro
-  if (isNativeAvailable) {
-    try {
-      const result = await StreamModule.getStreamInfo(url);
-      
-      if (result && result.success) {
-        console.log('✅ Informações de stream obtidas (local)');
-        return {
-          success: true,
-          title: result.title || '',
-          duration: result.duration || 0,
-          thumbnail: result.thumbnail || '',
-          audioFormats: result.audio_formats || [],
-          videoFormats: result.video_formats || [],
-          audioCount: result.audio_count || 0,
-          videoCount: result.video_count || 0,
-          source: 'local-ytdlp',
-        };
-      }
-    } catch (error) {
-      console.warn('⚠️ Erro ao obter info local:', error.message);
-    }
-  }
-
-  // O gateway /api/stream retorna 500. Obter uma URL válida pelo endpoint
-  // POST /stream; informações detalhadas ficam limitadas ao que o endpoint
-  // realmente fornece, em vez de mascarar o erro.
-  try {
-    const response = await fetch(`${YTDLP_SERVER_URL}/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ url, type: 'audio', quality: 'high' }),
-    });
+    const response = await fetch(
+      `${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=${encodeURIComponent(type)}&quality=${encodeURIComponent(quality)}`,
+      { headers: { Accept: 'application/json' }, signal: controller.signal }
+    );
     const text = await response.text();
-    let data;
-    try { data = JSON.parse(text); } catch (_) { data = null; }
-    if (!response.ok) throw new Error(`Erro: ${response.status}${data?.error ? `: ${data.error}` : ''}`);
-    if (!data?.url) throw new Error('Servidor não retornou URL de stream');
-    return {
-      success: true,
-      title: data.title || '',
-      duration: data.duration || 0,
-      thumbnail: data.thumbnail || '',
-      audioFormats: [{ url: data.url, ext: data.ext || 'mp3', format: data.format || '' }],
-      videoFormats: [],
-      source: 'remote-ytdlp-server',
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { error: text.slice(0, 500) }; }
+    
+    if (!response.ok) {
+      throw makeError('REMOTE_HTTP_ERROR', `HTTP ${response.status}: ${data.error || data.message || 'sem detalhes'}`, {
+        status: response.status, stage: 'HTTP_RESPONSE', source: 'BACKEND', providerError: data.error || data.message || '', body: text.slice(0, 500),
+      });
+    }
+    if (data.success === false || data.error) throw makeError(data.code || 'REMOTE_STREAM_ERROR', data.error || data.message || 'Extração remota recusada.');
+    const streamUrl = data.url || data.streamUrl;
+    if (!streamUrl) throw makeError('INVALID_STREAM_RESPONSE', 'Servidor não retornou URL de stream.');
+    
+    const result = {
+      success: true, url: streamUrl, title: data.title || '', headers: normalizePlayerHeaders(data.headers || data.http_headers), source: 'remote-server',
+      ext: data.ext || data.format?.ext, protocol: data.protocol || data.format?.protocol,
+      playback_ext: data.playback_ext || data.format?.playback_ext, mimeType: data.mime_type || data.mimeType || data.format?.mime_type,
+      format: typeof data.format === 'object' ? data.format : { acodec: data.acodec, vcodec: data.vcodec },
     };
+    createPlaybackSource(result, type);
+    return result;
   } catch (error) {
-    return { success: false, error: error.message };
+    if (error?.name === 'AbortError') {
+      throw makeError('STREAM_TIMEOUT', `Servidor de stream excedeu ${REQUEST_TIMEOUT_MS / 1000} segundos.`, { stage: 'HTTP_REQUEST', source: 'BACKEND' });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-/**
- * Limpa o cache de streams
- */
-export function clearStreamCache() {
-  streamCache.clear();
-  console.log('🗑️ Cache de stream limpo');
+
+
+function getCached(key, useCache) {
+  if (!useCache) return null;
+  const item = streamCache.get(key);
+  if (!item) return null;
+  const now = Date.now();
+  if (now - item.timestamp >= CACHE_TTL || (item.expiresAt && now + STREAM_EXPIRY_SAFETY_MS >= item.expiresAt)) {
+    streamCache.delete(key);
+    return null;
+  }
+  return item.data;
+}
+
+function cacheResult(key, data, useCache) {
+  if (data?.success && data?.url) {
+    streamCache.set(key, { data, timestamp: Date.now(), expiresAt: getUrlExpiryMs(data.url) });
+  }
+  return data;
+}
+
+async function getStream(url, type, quality, useCache) {
+  if (!url) {
+    const diagnostic = createStreamDiagnostic({ code: 'STREAM_URL_ERROR', message: 'URL não fornecida.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: type });
+    return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
+  }
+  const key = `${type}:${url}:${quality}`;
+  if (!useCache) streamCache.delete(key);
+  const cached = getCached(key, useCache);
+  if (cached) return { ...cached, fromCache: true };
+
+  let localFailure = null;
+  const extractionStartedAt = monotonicNowMs();
+  if (YtDlpBridge.isAvailable()) {
+    try {
+      const result = type === 'audio'
+        ? await YtDlpBridge.getAudioStream(url, quality)
+        : await YtDlpBridge.getVideoStream(url, quality);
+        
+      if (result?.success && result.url) {
+        createPlaybackSource({ ...result, format: result }, type);
+        const elapsed = elapsedSince(extractionStartedAt);
+        return cacheResult(key, { ...result, source: 'local-ytdlp', extractionMs: elapsed, headers: normalizePlayerHeaders(result.http_headers) }, useCache);
+      }
+      if (result?.code === 'CANCELLED') return result;
+      localFailure = { ...result, ...(result?.diagnostic ? { diagnostic: result.diagnostic } : {}) };
+      if (!localFailure.diagnostic) {
+        localFailure.diagnostic = createStreamDiagnostic(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url });
+      }
+      localFailure.code = localFailure.diagnostic.code;
+      localFailure.error = localFailure.diagnostic.message;
+    } catch (error) {
+      localFailure = { code: error.code, error: error.message, diagnostic: createStreamDiagnostic(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url }) };
+    }
+    if (localFailure.code === 'CANCELLED') return { success: false, ...localFailure };
+    if (localFailure && type !== 'video') return { ...localFailure, remoteFallback: 'SKIPPED' };
+  }
+
+  try {
+    return cacheResult(key, await remoteStream(url, type, quality), useCache);
+  } catch (error) {
+    const remoteDiagnostic = createStreamDiagnostic(error, { stage: error.stage || 'HTTP_RESPONSE', source: 'BACKEND', mediaType: type, url, causes: localFailure?.diagnostic ? [localFailure.diagnostic] : undefined });
+    return { success: false, code: remoteDiagnostic.code, error: remoteDiagnostic.message, diagnostic: remoteDiagnostic, details: { local: localFailure?.diagnostic || localFailure, remote: remoteDiagnostic } };
+  }
+}
+
+export function isLocalStreamAvailable() {
+  return YtDlpBridge.isAvailable();
+}
+
+/** Aceita tanto uma faixa completa quanto uma URL/URI simples. */
+function toTrack(input, trackMeta) {
+  if (!input) return null;
+  if (typeof input === 'string') {
+    return { ...(trackMeta && typeof trackMeta === 'object' ? trackMeta : {}), uri: input };
+  }
+  return { ...(trackMeta && typeof trackMeta === 'object' ? trackMeta : {}), ...input };
+}
+
+export async function getAudioStream(input, options = {}) {
+  const { quality = 'high', useCache = true, trackMeta = null } = options;
+  const operation = startOperation('STREAMING', 'Extraindo stream de áudio');
+  const track = toTrack(input, trackMeta);
+  const resolved = await resolveAudioSource(track);
+  const mediaUrl = resolved?.uri;
+  if (!mediaUrl) {
+    operation.fail('Sem URL de mídia para o áudio');
+    return { success: false, code: 'INVALID_URL', error: 'URL de áudio não encontrada.' };
+  }
+  const result = await getStream(mediaUrl, 'audio', quality, useCache);
+  if (result?.success) {
+    operation.success('Stream de áudio pronto', {
+      fonte: resolved?.kind || 'original',
+      fromCache: result.fromCache === true,
+    });
+  } else if (result?.code !== 'CANCELLED') {
+    operation.fail(`Falha no stream de áudio (${result?.code || 'UNKNOWN'})`);
+  }
+  return result;
 }
 
 /**
- * Retorna estatísticas do cache
+ * Vídeo NUNCA usa a resolução de áudio: o clipe oficial é buscado no YouTube
+ * normal (resolveVideoSource) e só então a URL de streaming é extraída.
  */
-export function getCacheStats() {
-  return {
-    size: streamCache.size,
-    keys: Array.from(streamCache.keys()),
-  };
+export async function getVideoStream(input, options = {}) {
+  const { quality = '720p', useCache = true, trackMeta = null } = options;
+  const operation = startOperation('STREAMING', 'Extraindo stream de vídeo');
+  const track = toTrack(input, trackMeta);
+  const resolved = await resolveVideoSource(track, { allowLocalSearch: true });
+  const mediaUrl = resolved?.fallback ? null : resolved?.uri;
+  if (!mediaUrl) {
+    operation.fail('Sem URL de mídia para o vídeo');
+    return { success: false, code: 'STREAM_VIDEO_NOT_FOUND', error: 'Nenhum videoclipe oficial foi encontrado.' };
+  }
+  const result = await getStream(mediaUrl, 'video', quality, useCache);
+  if (result?.success) {
+    operation.success('Stream de vídeo pronto', {
+      fonte: resolved?.kind || 'original',
+      fallback: resolved?.fallback === true,
+      fromCache: result.fromCache === true,
+    });
+  } else if (result?.code !== 'CANCELLED') {
+    operation.fail(`Falha no stream de vídeo (${result?.code || 'UNKNOWN'})`);
+  }
+  return result;
 }
 
-export default {
-  isLocalStreamAvailable,
-  getAudioStream,
-  getVideoStream,
-  getStreamInfo,
-  clearStreamCache,
-  getCacheStats,
-};
+export async function getStreamInfo(url) {
+  if (!url) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida.' };
+  if (YtDlpBridge.isAvailable()) {
+    const result = await YtDlpBridge.getStreamInfo(url);
+    if (result?.success) return { ...result, source: 'local-ytdlp' };
+  }
+  try {
+    const response = await fetch(`${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=info`);
+    const text = await response.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${data.error || data.message || 'sem detalhes'}`);
+    return { success: true, ...data, source: 'remote-server' };
+  } catch (error) {
+    const diagnostic = createStreamDiagnostic(error, { stage: 'STREAM_URL', source: 'BACKEND', mediaType: 'audio', url });
+    return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
+  }
+}
+
+export function clearStreamCache() { streamCache.clear(); }
+export function getCacheStats() { return { size: streamCache.size, keys: Array.from(streamCache.keys()) }; }
+
+export default { isLocalStreamAvailable, getAudioStream, getVideoStream, getStreamInfo, clearStreamCache, getCacheStats };

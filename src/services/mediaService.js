@@ -1,5 +1,6 @@
+import { getUrlExpiryMs, normalizePlayerHeaders, createPlaybackSource } from '../utils/streamMetadata';
 /**
- * MediaService - LomaTunes Mobile
+ * MediaService - LomaTunes Mobile  
  * 
  * Serviço de mídia e streaming com suporte a:
  * 1. yt-dlp local via módulo nativo Android (preferido)
@@ -7,496 +8,601 @@
  * 
  * Funcionalidades:
  * - Streaming de áudio/vídeo
+ * - Reprodução centralizada em UMA instância global de áudio (sobrevive à
+ *   desmontagem da tela Player)
+ * - Cache curto de URLs de stream para reduzir re-extrações no YouTube
  * - Downloads com progresso
  * - Gerenciamento de arquivo local
  * - Controles de reprodução
  */
-
 import { Audio } from 'expo-av';
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import {
+  registerDownloadedFile as cacheRegisterFile,
+  releaseInUse as cacheReleaseInUse,
+} from './cacheMaintenanceService';
+import { createStreamDiagnostic, getHeaderPresence, getHttpStatus, safeUrlParts } from '../utils/errors';
+import { startOperation, logEvent, elapsedSince, monotonicNowMs } from './diagnosticsService';
 
-// The API gateway has the search route under /api but its stream proxy is
-// currently broken (stream.body.pipe is not a function). The dedicated yt-dlp
-// service exposes POST /stream and is the reliable fallback for this client.
-const YTDLP_SERVER_URL = process.env.EXPO_PUBLIC_YTDLP_API_URL || 'https://servidor-ytdpl-do-lomatunes.onrender.com';
+const SERVER_URL = process.env.EXPO_PUBLIC_API_URL || 'https://lavalink-do-bot-discord-crbo.onrender.com';
+const REMOTE_REQUEST_TIMEOUT_MS = 30000;
+const STREAM_CACHE_TTL_MS = 8 * 60 * 1000;
+const STREAM_EXPIRY_SAFETY_MS = 60 * 1000;
 
-// Estado global do player
+async function fetchRemoteJson(url) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REMOTE_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' }, signal: controller.signal });
+    const text = await response.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch (_) { data = { error: text.slice(0, 500) }; }
+    if (!response.ok) {
+      const detail = data.error || data.message || 'sem detalhes do servidor';
+      const error = new Error(`HTTP ${response.status}: ${detail}`);
+      Object.assign(error, { code: 'REMOTE_HTTP_ERROR', status: response.status, stage: 'HTTP_RESPONSE', source: 'BACKEND', providerError: detail, body: text.slice(0, 500) });
+      throw error;
+    }
+    return data;
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      const timeoutError = new Error(`Servidor excedeu ${REMOTE_REQUEST_TIMEOUT_MS / 1000}s.`);
+      Object.assign(timeoutError, { code: 'STREAM_TIMEOUT', stage: 'HTTP_REQUEST', source: 'BACKEND' });
+      throw timeoutError;
+    }
+    throw error;
+  } finally { clearTimeout(timeout); }
+}
+
 let currentSound = null;
-let playbackStatus = {
-  isLoaded: false,
-  isPlaying: false,
-  position: 0,
-  duration: 0,
-  rate: 1.0,
-  shouldCorrectPitch: true,
-  volume: 1.0,
-  isMuted: false,
-};
-
-// Callbacks de status
+let currentTrack = null;
+let currentMediaType = 'audio';
+let playbackStatus = { isLoaded: false, isPlaying: false, position: 0, duration: 0, rate: 1.0, shouldCorrectPitch: true, volume: 1.0, isMuted: false, didJustFinish: false, error: null, diagnostic: null };
 let statusCallbacks = [];
+const streamCache = new Map();
+let currentStreamDiagnostics = null;
+let lastStreamRequestType = 'initial';
+let playGeneration = 0;
+let activeAudioFilePath = null;
+// URL de streaming em reprodução (usada para renovar após expiração/403).
+let activeAudioStream = null;
+const pendingFileRequests = new Map();
 
-// Flag para usar modo local
+function fileRequestKey(mediaUrl, type) {
+  if (!mediaUrl || typeof mediaUrl !== 'string') return `${type}:${String(mediaUrl)}`;
+  const match = String(mediaUrl).match(/[?&]v=([A-Za-z0-9_-]{6,})/);
+  if (match) return `${type}:${match[1]}`;
+  let h = 0x811c9dc5; const s = String(mediaUrl);
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return `${type}:url_${(h >>> 0).toString(36)}`;
+}
+
 const useLocalYtDlp = YtDlpBridge.isAvailable();
 
-/**
- * Verifica se o yt-dlp local está disponível
- */
-export function isLocalYtDlpAvailable() {
-  return useLocalYtDlp;
+function getHeaderNames(headers) { return Object.keys(headers && typeof headers === 'object' ? headers : {}).map(String).sort((a, b) => a.localeCompare(b)); }
+function maskUrl(url) { if (!url) return ''; const value = String(url); const queryStart = value.search(/[?#]/); return queryStart >= 0 ? `${value.slice(0, queryStart)}?...REDACTED` : value; }
+function urlDomain(url) { if (!url) return ''; const match = String(url).match(/^https?:\/\/([^/?#]+)/i); return match ? match[1] : ''; }
+function hasExpiryParams(url) { return url ? /[?&](expire|exp|expires|deadline)=/i.test(String(url)) : false; }
+
+function logStreamDiagnostics(event, extra = {}) {
+  const entry = { ts: new Date().toISOString(), event, ...extra };
+  console.log(`[StreamDiagnostics] ${JSON.stringify(entry)}`);
+  YtDlpBridge.logStreamEvent({
+    stage: event === 'ytdlp-result' ? 'YTDLP_EXTRACTION' : event === 'STREAM_HTTP_ERROR' ? (extra.requestType === 'resume' ? 'PLAYER_RESUME' : extra.requestType === 'seek' ? 'PLAYER_SEEK' : 'PLAYER_LOAD') : event === 'STREAM_PLAYER_REQUEST' ? 'PLAYER_LOAD' : 'STREAM',
+    status: extra.status || 0, domain: extra.domain || '', format: extra.ext || extra.format || '', protocol: extra.protocol || '', fromCache: extra.fromCache === true, retryAttempt: extra.retryAttempt || (extra.requestType === 'initial-retry' ? 2 : 1), range: extra.hasRange === true ? 'confirmed' : extra.hasRange === false ? 'false' : 'unknown',
+  });
+}
+
+function getStatusCode(error) { return getHttpStatus(error); }
+function logStreamHttpError(status, requestType, extra = {}) {
+  if (!status) return;
+  logStreamDiagnostics('STREAM_HTTP_ERROR', { status, method: 'GET', requestType, hasRange: extra.hasRange ?? null, rangeLength: extra.rangeLength ?? null, ...currentStreamDiagnostics });
+}
+
+function describeStreamResult(url, result) {
+  const metadata = result?.format || result || {};
+  const sourceHeaders = result?.http_headers || result?.headers || metadata.http_headers || metadata.headers;
+  const safeUrl = safeUrlParts(url);
+  return {
+    domain: safeUrl.domain || urlDomain(url), path: safeUrl.path, formatId: metadata.format_id || metadata.formatId || '', ext: metadata.ext || '', container: metadata.container || '', mimeType: metadata.mime_type || metadata.mimeType || '', abr: metadata.abr ?? null, acodec: metadata.acodec || '', vcodec: metadata.vcodec || '', height: metadata.height ?? null, width: metadata.width ?? null, fps: metadata.fps ?? null, protocol: metadata.protocol || '', headerNames: getHeaderNames(sourceHeaders), headerPresence: getHeaderPresence(sourceHeaders), playerHeaderNames: getHeaderNames(normalizePlayerHeaders(sourceHeaders)), hasExpiry: hasExpiryParams(url), maskedUrl: maskUrl(url), fromCache: result?.fromCache ?? false, streamAgeSec: result?.streamAgeSec ?? 0, cacheHit: result?.cacheHit, cacheExpired: result?.cacheExpired, cacheInvalidated: result?.cacheInvalidated, urlFresh: result?.urlFresh,
+  };
+}
+
+function makeStreamFailure(error, context = {}) {
+  const diagnostic = createStreamDiagnostic(error, context);
+  return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
+}
+
+export function isLocalYtDlpAvailable() { return useLocalYtDlp; }
+export async function setupAudioMode() { try { await Audio.setAudioModeAsync({ allowsRecordingIOS: false, staysActiveInBackground: true, playsInSilentModeIOS: true, shouldDuckAndroid: true, playThroughEarpieceAndroid: false }); } catch (e) {} }
+
+
+
+function getCachedStream(key) {
+  const item = streamCache.get(key);
+  if (!item) return { item: null, cacheHit: false, cacheExpired: false, cacheAge: null };
+  const now = Date.now();
+  const cacheAge = Math.floor((now - item.timestamp) / 1000);
+  if (now - item.timestamp >= STREAM_CACHE_TTL_MS || (item.expiresAt && now + STREAM_EXPIRY_SAFETY_MS >= item.expiresAt)) {
+    streamCache.delete(key);
+    return { item: null, cacheHit: false, cacheExpired: true, cacheAge };
+  }
+  return { item, cacheHit: true, cacheExpired: false, cacheAge };
 }
 
 /**
- * Configura o modo de áudio para funcionar em background
+ * CACHE DE URL/METADADOS de streaming (in-memory): guarda a URL assinada,
+ * quando foi obtida e quando expira. NÃO é cache de arquivo de mídia — o
+ * ExoPlayer busca os bytes sob demanda e nada é gravado no armazenamento.
  */
-export async function setupAudioMode() {
-  try {
-    await Audio.setAudioModeAsync({
-      allowsRecordingIOS: false,
-      staysActiveInBackground: true,
-      playsInSilentModeIOS: true,
-      shouldDuckAndroid: true,
-      playThroughEarpieceAndroid: false,
+function cacheStream(key, data) {
+  if (data?.success && data?.url) {
+    const obtainedAt = data.obtainedAt || Date.now();
+    streamCache.set(key, {
+      data,
+      timestamp: obtainedAt,
+      obtainedAt,
+      expiresAt: data.expiresAt || getUrlExpiryMs(data.url),
     });
-    // Modo de áudio configurado com sucesso
-  } catch (error) {
-    console.error('[MediaService] Erro ao configurar modo de áudio:', error);
+  }
+  return data;
+}
+
+/** Entrada de cache (URL + metadados) para inspeção/diagnóstico, sem extrair. */
+export function getCachedStreamEntry(mediaUrl, type = 'audio', quality) {
+  const resolvedQuality = quality || (type === 'audio' ? 'high' : '1080p');
+  const lookup = getCachedStream(`${type}:${mediaUrl}:${resolvedQuality}`);
+  if (!lookup.item) return null;
+  return {
+    ...lookup.item.data,
+    fromCache: true,
+    cacheHit: true,
+    streamAgeSec: lookup.cacheAge,
+    obtainedAt: lookup.item.obtainedAt || lookup.item.timestamp,
+    expiresAt: lookup.item.expiresAt,
+  };
+}
+
+const pendingAudioStreams = new Map();
+const PERMANENT_AUDIO_ERRORS = new Set([
+  'YTDLP_VIDEO_UNAVAILABLE', 'YTDLP_AUTH_REQUIRED', 'YTDLP_FORMAT_NOT_FOUND', 'STREAM_URL_ERROR',
+]);
+
+export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
+  if (type !== 'audio') return resolveStreamUrl(mediaUrl, type, options);
+  const key = `${options.quality || 'high'}:${mediaUrl}`;
+  if (options.bypassCache) {
+    pendingAudioStreams.delete(key);
+    return resolveStreamUrl(mediaUrl, type, options);
+  }
+  const pending = pendingAudioStreams.get(key);
+  if (pending) return pending;
+  const request = resolveStreamUrl(mediaUrl, type, options);
+  pendingAudioStreams.set(key, request);
+  try {
+    return await request;
+  } finally {
+    if (pendingAudioStreams.get(key) === request) pendingAudioStreams.delete(key);
   }
 }
 
-/**
- * Obtém a URL de stream de uma música/video
- * 
- * Estratégia:
- * 1. Tenta obter stream local via yt-dlp
- * 2. Usa servidor remoto como fallback
- * 
- * @param {string} mediaUrl - URL original do YouTube
- * @param {string} type - Tipo: 'audio' ou 'video'
- * @returns {Promise<object>} URL do stream
- */
-export async function getStreamUrl(mediaUrl, type = 'audio') {
-  // Obtendo stream
+async function resolveStreamUrl(mediaUrl, type, options) {
+  if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) return makeStreamFailure({ code: 'STREAM_URL_ERROR', message: 'URL inválida.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: type, method: 'GET' });
+  
+  const quality = options.quality || (type === 'audio' ? 'high' : '1080p');
+  const trackMeta = options.trackMeta || null;
+  const cacheKey = `${type}:${mediaUrl}:${quality}`;
+  const refresh = options.bypassCache === true;
+  const refreshOp = refresh ? startOperation('REFRESH', 'Renovação de URL iniciada', { operationId: options.operationId, detail: { type, quality, source: options.preferRemote || !useLocalYtDlp ? 'remote-server' : 'local-ytdlp' } }) : null;
+  const preferRemote = type === 'video' && options.preferRemote === true;
+  if (refresh || preferRemote) streamCache.delete(cacheKey);
+  const cacheLookup = refresh || preferRemote ? { item: null, cacheHit: false, cacheExpired: false, cacheAge: null } : getCachedStream(cacheKey);
 
-  // Tentar stream local primeiro
-  if (useLocalYtDlp) {
-    try {
-      const localResult = type === 'audio'
-        ? await YtDlpBridge.getAudioStream(mediaUrl, 'high')
-        : await YtDlpBridge.getVideoStream(mediaUrl, '720p');
-
-      if (localResult.success && localResult.url) {
-        return {
-          success: true,
-          url: localResult.url,
-          format: localResult.format,
-          source: 'local-ytdlp',
-        };
-      }
-    } catch (error) {
-      // Erro no stream local, tentando remoto
-    }
-  }
-
-  // Fallback remoto: POST /stream retorna JSON com a URL direta. Não usamos
-  // mais o proxy /api/stream, que responde 500 por tentar pipe em um Web Stream.
-  try {
-    const streamResponse = await fetch(`${YTDLP_SERVER_URL}/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ url: mediaUrl, type }),
-    });
-
-    const responseText = await streamResponse.text();
-    let data;
-    try {
-      data = JSON.parse(responseText);
-    } catch (_) {
-      data = null;
-    }
-
-    if (!streamResponse.ok) {
-      throw new Error(`Servidor de stream retornou HTTP ${streamResponse.status}${data?.error ? `: ${data.error}` : ''}`);
-    }
-    if (!data?.url || typeof data.url !== 'string') {
-      throw new Error('Servidor de stream não retornou uma URL válida');
-    }
-
-    return {
-      success: true,
-      url: data.url,
-      urls: data.urls || [data.url],
-      source: 'remote-ytdlp-server',
-      format: data.format,
-      ext: data.ext,
+  if (cacheLookup.item) {
+    const cached = {
+      ...cacheLookup.item.data,
+      fromCache: true,
+      cacheHit: true,
+      cacheExpired: false,
+      urlFresh: false,
+      streamAgeSec: cacheLookup.cacheAge,
+      obtainedAt: cacheLookup.item.obtainedAt || cacheLookup.item.timestamp,
+      expiresAt: cacheLookup.item.expiresAt,
     };
+    currentStreamDiagnostics = describeStreamResult(cached.url, cached);
+    return cached;
+  }
+
+  let localFailure = null;
+  const extractionStartedAt = monotonicNowMs();
+  if (useLocalYtDlp && !preferRemote) {
+    try {
+      const result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality) : await YtDlpBridge.getVideoStream(mediaUrl, quality);
+      if (result?.success && result.url) {
+        createPlaybackSource({ ...result, format: result }, type);
+        const streamData = {
+          success: true,
+          refreshOperationId: refreshOp?.id,
+          url: result.url,
+          headers: normalizePlayerHeaders(result.http_headers),
+          format: result,
+          source: 'local-ytdlp',
+          fromCache: false,
+          cacheHit: false,
+          cacheExpired: cacheLookup.cacheExpired,
+          urlFresh: true,
+          streamAgeSec: 0,
+          obtainedAt: Date.now(),
+          expiresAt: getUrlExpiryMs(result.url),
+          mediaUrl,
+          mediaType: type,
+          quality,
+          title: result.title || trackMeta?.title || '',
+          artist: trackMeta?.artist || '',
+          duration: result.duration || 0,
+        };
+        currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
+        logEvent('YTDLP', `Extração local (${type}) concluída`, {
+          level: 'success',
+          durationMs: elapsedSince(extractionStartedAt),
+          detail: { operationId: options.operationId, quality, formato: result.ext || null, client: result.player_client, attempts: result.extraction_attempts, performanceStage: 'urlExtraction' },
+        });
+        const stored = cacheStream(cacheKey, streamData);
+        refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
+        return stored;
+      }
+      if (result?.code === 'CANCELLED') { refreshOp?.warn('Renovação cancelada', { code: 'CANCELLED' }); return { success: false, code: 'CANCELLED', error: 'Cancelado.', diagnostic: createStreamDiagnostic(result, { stage: 'NATIVE_MODULE', source: 'NATIVE_MODULE' }) }; }
+      logEvent('YTDLP', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
+        level: 'warn',
+        durationMs: elapsedSince(extractionStartedAt),
+        detail: { operationId: options.operationId, quality },
+      });
+      localFailure = makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url: mediaUrl });
+    } catch (error) {
+      if (error?.code === 'CANCELLED') return { success: false, code: 'CANCELLED' };
+      logEvent('YTDLP', `Extração local (${type}) lançou exceção`, {
+        level: 'error',
+        durationMs: elapsedSince(extractionStartedAt),
+        detail: { operationId: options.operationId, erro: error?.code || error?.message || 'exceção' },
+      });
+      localFailure = makeStreamFailure(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url: mediaUrl });
+    }
+    if (localFailure?.code === 'CANCELLED') return { success: false, ...localFailure };
+    if (localFailure && type !== 'video') { refreshOp?.fail('Renovação falhou', { code: localFailure.code }); return { ...localFailure, remoteFallback: 'SKIPPED' }; }
+  }
+
+  try {
+    logEvent('STREAM', 'Extração remota iniciada', { detail: { operationId: options.operationId, type, quality, reason: preferRemote ? 'native-player-rejected-source' : localFailure?.code || 'native-unavailable' } });
+    const data = await fetchRemoteJson(`${SERVER_URL}/api/stream?url=${encodeURIComponent(mediaUrl)}&type=${encodeURIComponent(type)}&quality=${encodeURIComponent(quality)}`);
+    if (data.success === false || data.error) throw Object.assign(new Error(data.error || data.message || 'Extração remota recusada.'), { code: data.code || 'REMOTE_STREAM_ERROR' });
+    const streamUrl = data.url || data.streamUrl;
+    if (!streamUrl) throw new Error('Servidor não retornou URL de stream.');
+    const streamData = {
+      success: true,
+      url: streamUrl,
+      refreshOperationId: refreshOp?.id,
+      urls: data.urls || [streamUrl],
+      headers: normalizePlayerHeaders(data.headers || data.http_headers),
+      ext: data.ext || data.format?.ext,
+      protocol: data.protocol || data.format?.protocol,
+      playback_ext: data.playback_ext || data.format?.playback_ext,
+      mimeType: data.mime_type || data.mimeType || data.format?.mime_type,
+      format: typeof data.format === 'object' ? data.format : { acodec: data.acodec, vcodec: data.vcodec },
+      source: 'remote-server',
+      fallbackFrom: localFailure?.code || null,
+      fromCache: false,
+      cacheHit: false,
+      cacheExpired: cacheLookup.cacheExpired,
+      urlFresh: true,
+      streamAgeSec: 0,
+      obtainedAt: Date.now(),
+      expiresAt: getUrlExpiryMs(streamUrl),
+      mediaUrl,
+      mediaType: type,
+      quality,
+      title: data.title || trackMeta?.title || '',
+      artist: trackMeta?.artist || '',
+      duration: data.duration || 0,
+    };
+    createPlaybackSource(streamData, type); // Validate before caching a remote response.
+    currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
+    logEvent('STREAM', 'URL remota validada; aguardando player', { durationMs: elapsedSince(extractionStartedAt), detail: { operationId: options.operationId, type, fallbackFrom: streamData.fallbackFrom, source: streamData.source } });
+    const stored = cacheStream(cacheKey, streamData);
+    refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
+    return stored;
   } catch (error) {
-    console.error('[MediaService] Erro ao obter stream:', error.message);
-    return { success: false, error: error.message };
+    refreshOp?.fail('Renovação falhou', { code: error.code, error: error.message });
+    return makeStreamFailure(error, { stage: error.stage || 'HTTP_RESPONSE', source: 'BACKEND', mediaType: type, url: mediaUrl });
   }
 }
 
-/**
- * Reproduz uma música (áudio)
- * 
- * @param {object} track - Dados da música
- * @param {string} track.uri - URL do YouTube
- * @param {string} track.title - Título
- * @param {string} track.artist - Artista
- * @param {string} track.artworkUrl - URL da capa
- * @param {function} onStatusChange - Callback de mudança de status
- */
-export async function playAudio(track, onStatusChange = null) {
-  try {
-    // Parar reprodução atual
-    await stopAudio();
+export async function getVideoFile(mediaUrl, quality = '720p') {
+  if (!useLocalYtDlp) return makeStreamFailure({ code: 'NATIVE_MODULE_ERROR', message: 'Indisponível.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'video' });
+  const dedupKey = fileRequestKey(mediaUrl, `video:${quality}`);
+  if (pendingFileRequests.has(dedupKey)) return pendingFileRequests.get(dedupKey);
 
-    // Configurar modo de áudio
+  const task = (async () => {
+    try {
+      const result = await YtDlpBridge.getVideoFile(mediaUrl, quality);
+      if (result?.success && result.filePath) {
+        cacheRegisterFile({ url: mediaUrl, type: 'video', filePath: result.filePath, fileSize: result.fileSize }).catch(() => {});
+        return { ...result, source: 'local-ytdlp-file', fromCache: result.fromCache === true };
+      }
+      if (result?.code === 'CANCELLED') return { success: false, code: 'CANCELLED', error: 'Operação cancelada.' };
+      return makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR', error: 'Falha vídeo local.' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: 'video', url: mediaUrl });
+    } catch (error) {
+      return makeStreamFailure(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: 'video', url: mediaUrl });
+    } finally { pendingFileRequests.delete(dedupKey); }
+  })();
+  pendingFileRequests.set(dedupKey, task);
+  return task;
+}
+
+export async function getAudioFile(mediaUrl, quality = 'high') {
+  if (!useLocalYtDlp) return makeStreamFailure({ code: 'NATIVE_MODULE_ERROR', message: 'Indisponível.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'audio' });
+  const dedupKey = fileRequestKey(mediaUrl, `audio:${quality}`);
+  if (pendingFileRequests.has(dedupKey)) return pendingFileRequests.get(dedupKey);
+
+  const task = (async () => {
+    try {
+      const result = await YtDlpBridge.getAudioFile(mediaUrl, quality);
+      if (result?.success && result.filePath) {
+        cacheRegisterFile({ url: mediaUrl, type: 'audio', filePath: result.filePath, fileSize: result.fileSize }).catch(() => {});
+        return { ...result, source: 'local-ytdlp-file', fromCache: result.fromCache === true };
+      }
+      if (result?.code === 'CANCELLED') return { success: false, code: 'CANCELLED', error: 'Cancelado.' };
+      return makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR', error: 'Falha áudio local.' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: 'audio', url: mediaUrl });
+    } catch (error) {
+      return makeStreamFailure(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: 'audio', url: mediaUrl });
+    } finally { pendingFileRequests.delete(dedupKey); }
+  })();
+  pendingFileRequests.set(dedupKey, task);
+  return task;
+}
+
+export function invalidateStreamCache(mediaUrl, type = 'audio') {
+  let removed = false;
+  for (const key of Array.from(streamCache.keys())) {
+    if (key.startsWith(`${type}:${mediaUrl}:`)) { streamCache.delete(key); removed = true; }
+  }
+  return removed;
+}
+
+/**
+ * Invalida a URL realmente em reprodução (pode ser o vídeo Topic resolvido,
+ * não o `track.uri` original). Usado quando o player reporta 403.
+ */
+export function invalidateActiveStream(type = 'audio') {
+  if (!activeAudioStream || activeAudioStream.type !== type) return false;
+  return invalidateStreamCache(activeAudioStream.mediaUrl, activeAudioStream.type);
+}
+export function clearStreamCache() { streamCache.clear(); }
+
+export async function playAudio(track, onStatusChange = null, requestType = 'initial', diagnosticOptions = {}) {
+  const generation = ++playGeneration;
+  const retryAttempt = diagnosticOptions.retryAttempt || (requestType === 'initial-retry' ? 2 : 1);
+  lastStreamRequestType = requestType;
+  const totalStartMono = monotonicNowMs();
+  let prefetchedStream = null;
+
+  try {
+    await unloadCurrentSound();
     await setupAudioMode();
 
-    // Obter URL de stream
-    const streamResult = await getStreamUrl(track.uri, 'audio');
-    
-    if (!streamResult.success) {
-      throw new Error(streamResult.error || 'Falha ao obter stream');
+    const { resolveAudioSource } = await import('./audioSourceService');
+    const { getPrefetchedStream } = await import('./prefetchService');
+    const resolvedAudio = await resolveAudioSource(track);
+    const effectiveUri = resolvedAudio?.uri;
+    if (!effectiveUri) return { success: false, code: 'INVALID_URL', error: 'A faixa selecionada não tem um endereço de áudio.' };
+    if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
+
+    const prefetched = diagnosticOptions.cacheInvalidated ? null : getPrefetchedStream(track, 'audio');
+    if (prefetched?.url && prefetched.mediaUrl === effectiveUri) prefetchedStream = prefetched;
+
+    // STREAMING: obtém a URL direta (yt-dlp, sem download) e entrega ao player.
+    // Nunca baixa o arquivo da música antes de tocar.
+    const quality = diagnosticOptions.quality || 'high';
+    const urlStartMono = monotonicNowMs();
+    let streamResult = prefetchedStream
+      ? {
+        success: true,
+        url: prefetchedStream.url,
+        headers: prefetchedStream.headers,
+        fromCache: true,
+        prefetched: true,
+        obtainedAt: prefetchedStream.obtainedAt,
+        expiresAt: prefetchedStream.expiresAt,
+        ext: prefetchedStream.ext,
+        protocol: prefetchedStream.protocol,
+        playback_ext: prefetchedStream.playback_ext,
+        mimeType: prefetchedStream.mimeType,
+        format: { ext: prefetchedStream.ext },
+      }
+      : await getStreamUrl(effectiveUri, 'audio', {
+        quality,
+        trackMeta: track,
+        bypassCache: diagnosticOptions.cacheInvalidated === true,
+      });
+    if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
+    if (!streamResult?.success && streamResult?.code !== 'CANCELLED' && !PERMANENT_AUDIO_ERRORS.has(streamResult?.code)) {
+      // Renovação ÚNICA: a URL em cache pode ter expirado (403).
+      console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
+      streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true });
+    }
+    if (streamResult?.code === 'CANCELLED') return streamResult;
+    console.log(`[URL] type=audio ms=${elapsedSince(urlStartMono)} success=${streamResult?.success === true}`);
+    logEvent('STREAMING', `URL de áudio ${streamResult?.success ? 'obtida' : 'falhou'}`, {
+      level: streamResult?.success ? 'success' : 'error',
+      durationMs: elapsedSince(urlStartMono),
+      detail: {
+        tentativa: retryAttempt,
+        fromCache: streamResult?.fromCache === true,
+        prefetch: streamResult?.prefetched === true,
+        code: streamResult?.success ? null : streamResult?.code || 'UNKNOWN',
+      },
+    });
+
+    if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
+    if (!streamResult?.success || !streamResult.url) {
+      const diagnostic = streamResult?.diagnostic || createStreamDiagnostic(streamResult || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'YTDLP_EXTRACTION', source: 'MEDIA_SERVICE', mediaType: 'audio' });
+      return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
     }
 
-    // Carregar e reproduzir áudio
+    const streamFormat = streamResult.format || {};
+    const streamExt = streamFormat.ext || streamResult.ext || 'm4a';
+    activeAudioStream = {
+      resolvedSource: resolvedAudio,
+      mediaUrl: effectiveUri,
+      type: 'audio',
+      quality,
+      url: streamResult.url,
+      ext: streamExt,
+      obtainedAt: streamResult.obtainedAt || Date.now(),
+    };
+
+    currentStreamDiagnostics = describeStreamResult(streamResult.url, streamResult);
+    logStreamDiagnostics('STREAM_PLAYER_REQUEST', { ...currentStreamDiagnostics, method: 'GET', requestType, hasRange: null, rangeLength: null, playerHeaderNames: getHeaderNames(streamResult.headers) });
+    console.log(`[PLAYER] recebeu URL de streaming em ${elapsedSince(totalStartMono)}ms (fromCache=${streamResult.fromCache === true})`);
+
+    const source = createPlaybackSource(streamResult, 'audio');
+
+    let bufferLogged = false;
+    const bufferingStart = monotonicNowMs();
     const { sound } = await Audio.Sound.createAsync(
-      { uri: streamResult.url },
-      { 
-        shouldPlay: true,
-        rate: playbackStatus.rate,
-        shouldCorrectPitch: playbackStatus.shouldCorrectPitch,
-        volume: playbackStatus.volume,
-      },
+      source,
+      { shouldPlay: true, rate: playbackStatus.rate, shouldCorrectPitch: playbackStatus.shouldCorrectPitch, volume: playbackStatus.volume },
       (status) => {
-        playbackStatus = {
-          ...playbackStatus,
-          isLoaded: status.isLoaded,
-          isPlaying: status.isPlaying,
-          position: status.positionMillis || 0,
-          duration: status.durationMillis || 0,
-          didJustFinish: status.didJustFinish,
-        };
-
-        // Notificar callbacks
+        if (generation !== playGeneration) return;
+        if (!bufferLogged && status.isLoaded && (status.isPlaying || (status.playableDurationMillis || 0) > 0)) {
+          bufferLogged = true;
+          console.log(`[BUFFER] type=audio ms=${elapsedSince(bufferingStart)}`);
+          console.log(`[TOTAL] type=audio ms=${elapsedSince(totalStartMono)}`);
+          logEvent('PLAYER', 'Áudio começou a tocar', {
+            level: 'success',
+            durationMs: elapsedSince(totalStartMono),
+            detail: { fromCache: streamResult?.fromCache === true, prefetch: streamResult?.prefetched === true, performanceStage: 'audioStart', bufferMs: elapsedSince(bufferingStart) },
+          });
+        }
+        const statusCode = getStatusCode(status.error);
+        if (statusCode) logStreamHttpError(statusCode, lastStreamRequestType, { hasRange: null });
+        playbackStatus = { ...playbackStatus, isLoaded: status.isLoaded, isPlaying: status.isPlaying, position: status.positionMillis || 0, duration: status.durationMillis || 0, didJustFinish: !!status.didJustFinish, error: status.error || null };
         statusCallbacks.forEach(cb => cb(playbackStatus));
-
-        // Chamar callback específico
-        if (onStatusChange) {
-          onStatusChange(playbackStatus);
-        }
-
-        // Auto-play próxima quando terminar
-        if (status.didJustFinish) {
-          // Reprodução finalizada
-        }
+        if (onStatusChange) onStatusChange(playbackStatus);
       }
     );
 
-    currentSound = sound;
-    // Reproduzindo áudio
-    
-    return { success: true, sound, source: streamResult.source };
+    if (generation !== playGeneration) {
+      await sound.unloadAsync().catch(() => {});
+      return { success: false, code: 'SUPERSEDED', error: 'Substituída.' };
+    }
+
+    if (streamResult.refreshOperationId) logEvent('REFRESH', 'URL renovada carregada pelo player de áudio', { level: 'success', detail: { operationId: streamResult.refreshOperationId, type: 'audio', stage: 'used' } });
+    currentSound = sound; currentTrack = track; currentMediaType = 'audio';
+    playbackStatus = { ...playbackStatus, isLoaded: true, isPlaying: true, error: null };
+    statusCallbacks.forEach(cb => cb(playbackStatus));
+
+    return { success: true, sound, source: streamResult.source || 'local-ytdlp' };
   } catch (error) {
-    console.error('[MediaService] Erro ao reproduzir áudio:', error.message);
-    return { success: false, error: error.message };
+    const diagnostic = createStreamDiagnostic(error, { stage: 'PLAYER_LOAD', source: 'EXOPLAYER_OKHTTP', mediaType: 'audio' });
+    return { success: false, code: diagnostic.code || 'PLAYER_ERROR', error: diagnostic.message || error.message, diagnostic };
   }
 }
 
-/**
- * Inicia um download de áudio/vídeo
- * 
- * @param {string} url - URL do YouTube
- * @param {string} formatId - ID do formato (opcional)
- * @param {string} type - Tipo: 'audio' ou 'video'
- * @returns {Promise<object>} ID do download
- */
 export async function startDownload(url, formatId = '', type = 'audio') {
-  if (!useLocalYtDlp) {
-    return {
-      success: false,
-      error: 'Download local não disponível. Use Expo Prebuild.',
-    };
-  }
-
+  if (!useLocalYtDlp) return { success: false, error: 'Indisponível' };
   try {
     const result = await YtDlpBridge.download(url, formatId, type);
-    
-    if (result.success) {
-      // Download iniciado
-      return {
-        success: true,
-        downloadId: result.downloadId,
-        outputPath: result.outputPath,
-      };
-    }
-    
-    return { success: false, error: result.error };
-  } catch (error) {
-    console.error('[MediaService] Erro ao iniciar download:', error.message);
-    return { success: false, error: error.message };
-  }
+    return result.success ? { success: true, downloadId: result.downloadId, outputPath: result.outputPath } : { success: false, error: result.error };
+  } catch (error) { return { success: false, error: error.message }; }
 }
 
-/**
- * Cancela um download em andamento
- * 
- * @param {string} downloadId - ID do download
- * @returns {Promise<object>} Resultado do cancelamento
- */
 export async function cancelDownload(downloadId) {
-  if (!useLocalYtDlp) {
-    return { success: false, error: 'Módulo local não disponível' };
-  }
-
-  try {
-    const result = await YtDlpBridge.cancelDownload(downloadId);
-    // Download cancelado
-    return { success: true, cancelled: result.cancelled };
-  } catch (error) {
-    console.error('[MediaService] Erro ao cancelar download:', error.message);
-    return { success: false, error: error.message };
-  }
+  if (!useLocalYtDlp) return { success: false, error: 'Indisponível' };
+  try { const result = await YtDlpBridge.cancelDownload(downloadId); return { success: true, cancelled: result.cancelled }; } catch (error) { return { success: false, error: error.message }; }
 }
+export async function getDownloadProgress(downloadId) { return useLocalYtDlp ? YtDlpBridge.getProgress(downloadId) : { success: false, error: 'Indisponível' }; }
+export async function getDownloadPath() { return useLocalYtDlp ? YtDlpBridge.getDownloadPath() : null; }
+export function onDownloadEvent(eventType, callback) { return useLocalYtDlp ? YtDlpBridge.onDownloadEvent(eventType, callback) : () => {}; }
+export function onDownloadProgress(callback) { return onDownloadEvent('downloadProgress', callback); }
+export function onDownloadComplete(callback) { return onDownloadEvent('downloadComplete', callback); }
+export function onDownloadError(callback) { return onDownloadEvent('downloadError', callback); }
 
-/**
- * Retorna o progresso de um download
- * 
- * @param {string} downloadId - ID do download
- * @returns {Promise<object>} Informações de progresso
- */
-export async function getDownloadProgress(downloadId) {
-  if (!useLocalYtDlp) {
-    return { success: false, error: 'Módulo local não disponível' };
-  }
-
-  try {
-    return await YtDlpBridge.getProgress(downloadId);
-  } catch (error) {
-    return { success: false, error: error.message };
-  }
-}
-
-/**
- * Retorna o caminho de downloads do app
- * 
- * @returns {Promise<string>} Caminho do diretório
- */
-export async function getDownloadPath() {
-  if (!useLocalYtDlp) {
-    return null;
-  }
-
-  try {
-    return await YtDlpBridge.getDownloadPath();
-  } catch (error) {
-    console.error('[MediaService] Erro ao obter caminho:', error.message);
-    return null;
-  }
-}
-
-/**
- * Escuta eventos de download
- * 
- * @param {string} eventType - Tipo de evento
- * @param {function} callback - Callback para o evento
- * @returns {function} Função para cancelar a escuta
- */
-export function onDownloadEvent(eventType, callback) {
-  if (!useLocalYtDlp) {
-    return () => {};
-  }
-  return YtDlpBridge.onDownloadEvent(eventType, callback);
-}
-
-/**
- * Escuta progresso de downloads
- */
-export function onDownloadProgress(callback) {
-  return onDownloadEvent('downloadProgress', callback);
-}
-
-/**
- * Escuta conclusão de downloads
- */
-export function onDownloadComplete(callback) {
-  return onDownloadEvent('downloadComplete', callback);
-}
-
-/**
- * Escuta erros de downloads
- */
-export function onDownloadError(callback) {
-  return onDownloadEvent('downloadError', callback);
-}
-
-/**
- * Pausa a reprodução atual
- */
 export async function pauseAudio() {
   try {
-    if (currentSound) {
-      await currentSound.pauseAsync();
-      playbackStatus.isPlaying = false;
-      statusCallbacks.forEach(cb => cb(playbackStatus));
-      // Áudio pausado
-    }
-  } catch (error) {
-    console.error('[MediaService] Erro ao pausar:', error);
-  }
+    if (!currentSound) return { success: true };
+    await currentSound.pauseAsync();
+    playbackStatus.isPlaying = false; statusCallbacks.forEach(cb => cb(playbackStatus));
+    return { success: true };
+  } catch (error) { return { success: false, error: error.message }; }
 }
 
-/**
- * Continua a reprodução
- */
-export async function resumeAudio() {
+export async function resumeAudio(diagnosticOptions = {}) {
   try {
-    if (currentSound) {
-      await currentSound.playAsync();
-      playbackStatus.isPlaying = true;
-      statusCallbacks.forEach(cb => cb(playbackStatus));
-      // Áudio retomado
-    }
-  } catch (error) {
-    console.error('[MediaService] Erro ao retomar:', error);
-  }
+    if (!currentSound) return { success: false, error: 'Nenhum áudio carregado.' };
+    lastStreamRequestType = 'resume';
+    await currentSound.playAsync();
+    playbackStatus.isPlaying = true; statusCallbacks.forEach(cb => cb(playbackStatus));
+    return { success: true };
+  } catch (error) { return { success: false, error: error.message }; }
 }
 
-/**
- * Para a reprodução atual e descarrega
- */
-export async function stopAudio() {
+async function unloadCurrentSound() {
   try {
-    if (currentSound) {
-      await currentSound.stopAsync();
-      await currentSound.unloadAsync();
-      currentSound = null;
-      playbackStatus = {
-        ...playbackStatus,
-        isLoaded: false,
-        isPlaying: false,
-        position: 0,
-      };
-      statusCallbacks.forEach(cb => cb(playbackStatus));
-      // Áudio parado
-    }
-  } catch (error) {
-    console.error('[MediaService] Erro ao parar:', error);
-  }
+    if (activeAudioFilePath) { cacheReleaseInUse({ filePath: activeAudioFilePath }).catch(() => {}); activeAudioFilePath = null; }
+    activeAudioStream = null;
+    if (currentSound) { await currentSound.stopAsync(); await currentSound.unloadAsync(); currentSound = null; }
+    currentTrack = null; currentMediaType = 'audio';
+    playbackStatus = { ...playbackStatus, isLoaded: false, isPlaying: false, position: 0, didJustFinish: false, error: null, diagnostic: null };
+    statusCallbacks.forEach(cb => cb(playbackStatus));
+  } catch (error) {}
 }
 
-/**
- * Busca para uma posição específica (em milissegundos)
- */
+export async function stopAudio() { playGeneration += 1; await unloadCurrentSound(); }
 export async function seekTo(positionMs) {
   try {
-    if (currentSound) {
-      await currentSound.setPositionAsync(positionMs);
-      playbackStatus.position = positionMs;
-      statusCallbacks.forEach(cb => cb(playbackStatus));
-      // Buscando para posição
-    }
-  } catch (error) {
-    console.error('[MediaService] Erro ao buscar posição:', error);
-  }
+    if (!currentSound) return { success: false, error: 'Nenhum áudio carregado.' };
+    lastStreamRequestType = 'seek';
+    await currentSound.setPositionAsync(positionMs);
+    playbackStatus.position = positionMs; statusCallbacks.forEach(cb => cb(playbackStatus));
+    return { success: true };
+  } catch (error) { return { success: false, error: error.message }; }
 }
-
-/**
- * Define o volume (0.0 a 1.0)
- */
 export async function setVolume(volume) {
   try {
     if (currentSound) {
       const clampedVolume = Math.max(0, Math.min(1, volume));
       await currentSound.setVolumeAsync(clampedVolume);
-      playbackStatus.volume = clampedVolume;
-      statusCallbacks.forEach(cb => cb(playbackStatus));
+      playbackStatus.volume = clampedVolume; statusCallbacks.forEach(cb => cb(playbackStatus));
     }
-  } catch (error) {
-    console.error('❌ Erro ao definir volume:', error);
-  }
+  } catch (error) {}
 }
-
-/**
- * Ativa/desativa mute
- */
 export async function toggleMute() {
   try {
     if (currentSound) {
       const newMuted = !playbackStatus.isMuted;
       await currentSound.setIsMutedAsync(newMuted);
-      playbackStatus.isMuted = newMuted;
-      statusCallbacks.forEach(cb => cb(playbackStatus));
+      playbackStatus.isMuted = newMuted; statusCallbacks.forEach(cb => cb(playbackStatus));
     }
-  } catch (error) {
-    console.error('[MediaService] Erro ao toggle mute:', error);
-  }
+  } catch (error) {}
 }
-
-/**
- * Define a velocidade de reprodução
- */
 export async function setPlaybackRate(rate) {
   try {
     if (currentSound) {
       await currentSound.setRateAsync(rate, playbackStatus.shouldCorrectPitch);
-      playbackStatus.rate = rate;
-      statusCallbacks.forEach(cb => cb(playbackStatus));
+      playbackStatus.rate = rate; statusCallbacks.forEach(cb => cb(playbackStatus));
     }
-  } catch (error) {
-    console.error('[MediaService] Erro ao definir velocidade:', error);
-  }
+  } catch (error) {}
 }
 
-/**
- * Registra um callback para mudanças de status
- */
-export function onPlaybackStatusChange(callback) {
-  statusCallbacks.push(callback);
-  
-  // Retorna função para cancelar
-  return () => {
-    statusCallbacks = statusCallbacks.filter(cb => cb !== callback);
-  };
+export function onPlaybackStatusChange(callback) { statusCallbacks.push(callback); return () => { statusCallbacks = statusCallbacks.filter(cb => cb !== callback); }; }
+export function getActiveAudioSource(track) {
+  return !track || currentTrack?.uri === track.uri ? activeAudioStream?.resolvedSource || null : null;
 }
+export function getActiveMediaFilePath() { return activeAudioFilePath || null; }
+export function getPlaybackStatus() { return { ...playbackStatus }; }
+export function getCurrentSound() { return currentSound; }
+export function getCurrentTrack() { return currentTrack; }
+export function getCurrentMediaType() { return currentMediaType; }
+export function getCurrentStreamDiagnostics() { return currentStreamDiagnostics ? { ...currentStreamDiagnostics } : null; }
 
-/**
- * Obtém o status atual da reprodução
- */
-export function getPlaybackStatus() {
-  return { ...playbackStatus };
-}
-
-/**
- * Obtém a instância atual do som
- */
-export function getCurrentSound() {
-  return currentSound;
-}
-
-export default {
-  isLocalYtDlpAvailable,
-  setupAudioMode,
-  getStreamUrl,
-  playAudio,
-  startDownload,
-  cancelDownload,
-  getDownloadProgress,
-  getDownloadPath,
-  onDownloadEvent,
-  onDownloadProgress,
-  onDownloadComplete,
-  onDownloadError,
-  pauseAudio,
-  resumeAudio,
-  stopAudio,
-  seekTo,
-  setVolume,
-  toggleMute,
-  setPlaybackRate,
-  onPlaybackStatusChange,
-  getPlaybackStatus,
-  getCurrentSound,
-};
+export default { isLocalYtDlpAvailable, setupAudioMode, getStreamUrl, getCachedStreamEntry, invalidateStreamCache, invalidateActiveStream, clearStreamCache, getVideoFile, getAudioFile, playAudio, startDownload, cancelDownload, getDownloadProgress, getDownloadPath, onDownloadEvent, onDownloadProgress, onDownloadComplete, onDownloadError, pauseAudio, resumeAudio, stopAudio, seekTo, setVolume, toggleMute, setPlaybackRate, onPlaybackStatusChange, getPlaybackStatus, getActiveMediaFilePath, getCurrentSound, getCurrentTrack, getCurrentMediaType, getCurrentStreamDiagnostics };

@@ -1,6 +1,7 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
+apply plugin: "com.chaquo.python"
 
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
 
@@ -40,68 +41,22 @@ react {
     cliFile = new File(["node", "--print", "require.resolve('@expo/cli', { paths: [require.resolve('expo/package.json')] })"].execute(null, rootDir).text.trim())
     bundleCommand = "export:embed"
 
-    /* Folders */
-    //   The root of your project, i.e. where "package.json" lives. Default is '..'
-    // root = file("../")
-    //   The folder where the react-native NPM package is. Default is ../node_modules/react-native
-    // reactNativeDir = file("../node_modules/react-native")
-    //   The folder where the react-native Codegen package is. Default is ../node_modules/@react-native/codegen
-    // codegenDir = file("../node_modules/@react-native/codegen")
-
-    /* Variants */
-    //   The list of variants to that are debuggable. For those we're going to
-    //   skip the bundling of the JS bundle and the assets. By default is just 'debug'.
-    //   If you add flavors like lite, prod, etc. you'll have to list your debuggableVariants.
-    // debuggableVariants = ["liteDebug", "prodDebug"]
-
-    /* Bundling */
-    //   A list containing the node command and its flags. Default is just 'node'.
-    // nodeExecutableAndArgs = ["node"]
-
-    //
-    //   The path to the CLI configuration file. Default is empty.
-    // bundleConfig = file(../rn-cli.config.js)
-    //
-    //   The name of the generated asset file containing your JS bundle
-    // bundleAssetName = "MyApplication.android.bundle"
-    //
-    //   The entry file for bundle generation. Default is 'index.android.js' or 'index.js'
-    // entryFile = file("../js/MyApplication.android.js")
-    //
-    //   A list of extra flags to pass to the 'bundle' commands.
-    //   See https://github.com/react-native-community/cli/blob/main/docs/commands.md#bundle
-    // extraPackagerArgs = []
-
-    /* Hermes Commands */
-    //   The hermes compiler command to run. By default it is 'hermesc'
-    // hermesCommand = "$rootDir/my-custom-hermesc/bin/hermesc"
-    //
-    //   The list of flags to pass to the Hermes compiler. By default is "-O", "-output-source-map"
-    // hermesFlags = ["-O", "-output-source-map"]
-
     if (rnVersion >= versionToNumber(0, 75, 0)) {
         /* Autolinking */
         autolinkLibrariesWithApp()
     }
 }
 
-/**
- * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
- */
 def enableProguardInReleaseBuilds = (findProperty('android.enableProguardInReleaseBuilds') ?: false).toBoolean()
 
-/**
- * The preferred build flavor of JavaScriptCore (JSC)
- *
- * For example, to use the international variant, you can use:
- * `def jscFlavor = 'org.webkit:android-jsc-intl:+'`
- *
- * The international variant includes ICU i18n library and necessary data
- * allowing to use e.g. `Date.toLocaleString` and `String.localeCompare` that
- * give correct results when using with locales other than en-US. Note that
- * this variant is about 6MiB larger per architecture than default.
- */
 def jscFlavor = 'org.webkit:android-jsc:+'
+
+def lomaKiosk = providers.gradleProperty("lomaKiosk").orElse("false").get().toBoolean()
+def kioskSigningValue = { String property ->
+    def value = findProperty(property)?.toString()
+    if (!value) throw new GradleException("Defina " + property + " no gradle.properties privado para assinar o quiosque.")
+    return value
+}
 
 android {
     ndkVersion rootProject.ext.ndkVersion
@@ -110,14 +65,36 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace 'com.lomatunes.app'
+    buildFeatures { buildConfig true }
+    if (lomaKiosk) {
+        sourceSets {
+            release.manifest.srcFile 'src/kiosk/AndroidManifest.xml'
+        }
+    }
     defaultConfig {
-        applicationId 'com.lomatunes.app'
-        minSdkVersion rootProject.ext.minSdkVersion
+        applicationId (lomaKiosk ? 'com.lomatunes.app.box' : 'com.lomatunes.app')
+        minSdkVersion (lomaKiosk ? 30 : rootProject.ext.minSdkVersion)
+        buildConfigField "boolean", "LOMA_KIOSK", lomaKiosk.toString()
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 16
-        versionName "1.0.14"
+        versionCode 63
+        versionName "1.0.61"
+
+        // Chaquopy 17 with Python 3.10 supports 32-bit and 64-bit Android ABIs.
+        // Keep the 32-bit ABI required by Android TV devices while preserving
+        // arm64-v8a and x86_64 support.
+        ndk {
+            abiFilters "armeabi-v7a", "arm64-v8a", "x86_64"
+        }
     }
     signingConfigs {
+        if (lomaKiosk) {
+            kiosk {
+                storeFile file(kioskSigningValue("lomaKioskStoreFile"))
+                storePassword kioskSigningValue("lomaKioskStorePassword")
+                keyAlias kioskSigningValue("lomaKioskKeyAlias")
+                keyPassword kioskSigningValue("lomaKioskKeyPassword")
+            }
+        }
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
@@ -130,9 +107,7 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            signingConfig (lomaKiosk ? signingConfigs.kiosk : signingConfigs.debug)
             shrinkResources (findProperty('android.enableShrinkResourcesInReleaseBuilds')?.toBoolean() ?: false)
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
@@ -146,20 +121,37 @@ android {
     }
 }
 
-// Apply static values from `gradle.properties` to the `android.packagingOptions`
-// Accepts values in comma delimited lists, example:
-// android.packagingOptions.pickFirsts=/LICENSE,**/picasa.ini
+chaquopy {
+    defaultConfig {
+        // Python 3.10 is required for armeabi-v7a support: Chaquopy supports
+        // 32-bit Android ABIs only with Python 3.11 and older.
+        version = "3.10"
+        pip {
+            install("yt-dlp>=2024.1.0")
+            install("ytmusicapi==1.11.5")
+            install("pykakasi==2.3.0")
+            install("pypinyin==0.55.0")
+            install("hangul-romanize==0.1.0")
+            install("Deprecated==1.3.1")
+            install("jaconv==0.5.0")
+            install("wrapt==2.5.2")
+            install("Unidecode==1.4.0")
+        }
+    }
+    sourceSets {
+        main {
+            srcDirs = ["../../python"]
+        }
+    }
+}
+
 ["pickFirsts", "excludes", "merges", "doNotStrip"].each { prop ->
-    // Split option: 'foo,bar' -> ['foo', 'bar']
     def options = (findProperty("android.packagingOptions.$prop") ?: "").split(",");
-    // Trim all elements in place.
     for (i in 0..<options.size()) options[i] = options[i].trim();
-    // `[] - ""` is essentially `[""].filter(Boolean)` removing all empty strings.
     options -= ""
 
     if (options.length > 0) {
         println "android.packagingOptions.$prop += $options ($options.length)"
-        // Ex: android.packagingOptions.pickFirsts += '**/SCCS/**'
         options.each {
             android.packagingOptions[prop] += it
         }
@@ -167,7 +159,6 @@ android {
 }
 
 dependencies {
-    // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
 
     def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
@@ -175,15 +166,12 @@ dependencies {
     def isWebpAnimatedEnabled = (findProperty('expo.webp.animated') ?: "") == "true";
 
     if (isGifEnabled) {
-        // For animated gif support
         implementation("com.facebook.fresco:animated-gif:${reactAndroidLibs.versions.fresco.get()}")
     }
 
     if (isWebpEnabled) {
-        // For webp support
         implementation("com.facebook.fresco:webpsupport:${reactAndroidLibs.versions.fresco.get()}")
         if (isWebpAnimatedEnabled) {
-            // Animated webp support
             implementation("com.facebook.fresco:animated-webp:${reactAndroidLibs.versions.fresco.get()}")
         }
     }
@@ -199,4 +187,3 @@ if (rnVersion < versionToNumber(0, 75, 0)) {
     apply from: new File(["node", "--print", "require.resolve('@react-native-community/cli-platform-android/package.json', { paths: [require.resolve('react-native/package.json')] })"].execute(null, rootDir).text.trim(), "../native_modules.gradle");
     applyNativeModulesAppBuildGradle(project)
 }
-

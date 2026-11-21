@@ -10,10 +10,7 @@ Uso:
 """
 
 import yt_dlp
-import os
-import sys
 import threading
-import json
 from typing import Optional, Dict, Any
 
 # Armazenamento global de downloads ativos

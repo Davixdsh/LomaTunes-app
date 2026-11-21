@@ -11,12 +11,12 @@
  * - Integração com controle remoto Bluetooth (D-pad, media keys)
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  NativeModules,
   StatusBar,
   StyleSheet,
   View,
-  ActivityIndicator,
 } from 'react-native';
 
 import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
@@ -25,7 +25,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { initializeFirebase } from './src/config/firebase';
-import { onAuthChange } from './src/services/userService';
+import { startupCacheCheck } from './src/services/cacheMaintenanceService';
 
 // Screens
 import AuthScreen from './src/screens/AuthScreen';
@@ -34,11 +34,13 @@ import SearchScreen from './src/screens/Search';
 import PlayerScreen from './src/screens/Player';
 import LibraryScreen from './src/screens/Library';
 import ProfileScreen from './src/screens/Profile';
+import KioskWifiScreen from './src/screens/KioskWifiScreen';
 
 // Remote Control
 import RemoteControlProvider from './src/components/RemoteControlProvider';
-import TopTabBar from './src/components/TopTabBar';
-import FocusManager from './src/native/FocusManager';
+import TopTabBar, {
+  MAIN_NAV_HEIGHT,
+} from './src/components/TopTabBar';
 
 // Navigators
 const Tab = createBottomTabNavigator();
@@ -51,7 +53,11 @@ function MainTabs() {
       tabBar={(props) => <TopTabBar {...props} />}
       screenOptions={{
         headerShown: false,
+        // O slot padrão do bottom-tabs vira uma camada transparente de tela
+        // inteira; TopTabBar desenha o menu no topo.
+        tabBarStyle: styles.tabBarSlot,
       }}
+      sceneContainerStyle={styles.mainScene}
     >
       <Tab.Screen
         name="Home"
@@ -73,110 +79,90 @@ function MainTabs() {
   );
 }
 
-// Stack Navigator principal com integração do RemoteControlProvider
-function AppNavigator({ isLoggedIn, onGuest }) {
+// Stack Navigator principal com integração do RemoteControlProvider.
+// O aplicativo abre direto na Home (modo visitante). A tela de login só é
+// exibida quando o usuário escolhe "Fazer Login" no Perfil.
+function AppNavigator() {
   const navigationRef = useNavigationContainerRef();
   const [currentRoute, setCurrentRoute] = useState(null);
 
-  // Detectar tela atual para o RemoteControlProvider
-  React.useEffect(() => {
-    if (!isLoggedIn) return;
-
-    // Capturar a rota atual de forma síncrona: o evento 'state' da transição
-    // de Auth -> Main já foi emitido antes de este listener ser anexado, então
-    // sem isto o FocusManager não mudaria de grupo após o login/visitante.
-    const initialRoute = navigationRef.getCurrentRoute?.();
-    if (initialRoute?.name) setCurrentRoute(initialRoute.name);
-
-    const unsubscribe = navigationRef.addListener('state', () => {
-      const route = navigationRef.getCurrentRoute();
-      setCurrentRoute(route?.name || null);
-    });
-
-    return unsubscribe;
-  }, [navigationRef, isLoggedIn]);
-
-  useEffect(() => {
-    const groupByRoute = {
-      Home: 'home', Search: 'search', Library: 'library', Profile: 'profile',
-      Player: 'player', Main: 'home', Auth: 'auth',
-    };
-    if (currentRoute && groupByRoute[currentRoute]) {
-      FocusManager.setGroup(groupByRoute[currentRoute]);
-    }
-  }, [currentRoute]);
+  const updateCurrentRoute = useCallback(() => {
+    setCurrentRoute(navigationRef.getCurrentRoute()?.name || null);
+  }, [navigationRef]);
 
   return (
-    <NavigationContainer ref={navigationRef} theme={darkTheme}>
+    <NavigationContainer
+      ref={navigationRef}
+      theme={darkTheme}
+      onReady={updateCurrentRoute}
+      onStateChange={updateCurrentRoute}
+    >
       <StatusBar barStyle="light-content" backgroundColor="#121212" />
 
-      {/* RemoteControlProvider: conecta teclas físicas com navegação e player.
-          Fica montado também na tela de Auth para que os campos e botões de
-          login/registro sejam navegáveis pelo D-pad (grupo de foco 'auth'). */}
+      {/* RemoteControlProvider: conecta teclas físicas com navegação e player */}
       <RemoteControlProvider
         navigation={navigationRef}
-        isPlayerScreen={currentRoute === 'Player'}
+        routeName={currentRoute}
       />
 
       <Stack.Navigator screenOptions={{ headerShown: false }}>
-        {!isLoggedIn ? (
-          <Stack.Screen name="Auth">
-            {props => <AuthScreen {...props} onGuest={onGuest} />}
-          </Stack.Screen>
-        ) : (
-          <>
-            <Stack.Screen name="Main" component={MainTabs} />
-            <Stack.Screen
-              name="Player"
-              component={PlayerScreen}
-              options={{
-                presentation: 'modal',
-                animation: 'slide_from_bottom',
-              }}
-            />
-          </>
+        <Stack.Screen name="Main" component={MainTabs} />
+        {NativeModules.LomaKioskWifi && (
+          <Stack.Screen
+            name="KioskWifi"
+            component={KioskWifiScreen}
+            options={{ headerShown: true, title: 'Internet' }}
+          />
         )}
+        <Stack.Screen
+          name="Player"
+          component={PlayerScreen}
+          options={{
+            presentation: 'modal',
+            animation: 'slide_from_bottom',
+          }}
+        />
+        <Stack.Screen
+          name="Auth"
+          component={AuthScreen}
+          options={{
+            presentation: 'modal',
+            animation: 'slide_from_bottom',
+          }}
+        />
       </Stack.Navigator>
     </NavigationContainer>
   );
 }
 
 export default function App() {
-  const [loading, setLoading] = useState(true);
-  const [user, setUser] = useState(null);
-  const [guestMode, setGuestMode] = useState(false);
-
-  useEffect(() => {
-    // Inicializar Firebase
+  // O Firebase é inicializado de forma síncrona no primeiro render, antes de
+  // qualquer tela montar e chamar getCurrentUser(). O app não fica bloqueado
+  // atrás de uma tela de login: a Home é a primeira página exibida.
+  const [firebaseReady] = useState(() => {
     initializeFirebase();
+    return true;
+  });
 
-    // Escutar mudanças de autenticação. A ausência de um Firebase configurado
-    // não cria um usuário falso; o visitante é uma escolha explícita.
-    const unsubscribe = onAuthChange((userData) => {
-      setUser(userData);
-      setGuestMode(false);
-      setLoading(false);
-    });
-
-    // Cleanup
-    return () => unsubscribe();
+  // Verificação rápida do cache ao abrir o aplicativo: remove em segundo plano
+  // arquivos de mídia com mais de 3 dias sem uso. Nunca bloqueia a abertura nem
+  // atrasa o início da reprodução.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      startupCacheCheck().catch(() => {});
+    }, 15000);
+    return () => clearTimeout(timer);
   }, []);
 
-  // Tela de carregamento
-  if (loading) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#1DB954" />
-      </View>
-    );
+  // firebaseReady garante que initializeFirebase() rodou antes da renderização
+  // das telas, sem adicionar um estado de carregamento desnecessário.
+  if (!firebaseReady) {
+    return null;
   }
 
   return (
     <SafeAreaProvider>
-      <AppNavigator
-      isLoggedIn={!!user || guestMode}
-      onGuest={() => setGuestMode(true)}
-    />
+      <AppNavigator />
     </SafeAreaProvider>
   );
 }
@@ -195,10 +181,15 @@ const darkTheme = {
 };
 
 const styles = StyleSheet.create({
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
+  tabBarSlot: {
+    position: 'absolute',
+    height: 0,
+    backgroundColor: 'transparent',
+    borderTopWidth: 0,
+    elevation: 0,
+  },
+  mainScene: {
+    paddingTop: MAIN_NAV_HEIGHT + 8,
     backgroundColor: '#121212',
   },
 });

@@ -55,18 +55,18 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
         const val EVENT_KEY_PRESSED = "remoteKeyPressed"
         const val EVENT_KEY_RELEASED = "remoteKeyReleased"
 
-        // Only suppress Android's repeated DOWN for the same physical key.
-        // A real long press is forwarded with repeatCount so JS can repeat it.
-        private const val DUPLICATE_DOWN_MS = 45L
+        // Auto-repeat do Android pode produzir vários DOWN enquanto a tecla
+        // permanece pressionada. A primeira pressão é controlada pelo par
+        // DOWN/UP; somente os repeats recebem um intervalo mínimo.
+        private const val REPEAT_DEBOUNCE_MS = 90L
 
         @Volatile
         var instance: RemoteControlModule? = null
             private set
     }
 
-    private var lastKeyEventTime = 0L
-    private var lastKeyCode = 0
-    private var lastAction = KeyEvent.ACTION_UP
+    private val pressedKeys = mutableSetOf<Int>()
+    private val lastRepeatDispatchTime = mutableMapOf<Int, Long>()
 
     override fun getName(): String = MODULE_NAME
 
@@ -78,6 +78,8 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
     override fun onCatalystInstanceDestroy() {
         super.onCatalystInstanceDestroy()
         instance = null
+        pressedKeys.clear()
+        lastRepeatDispatchTime.clear()
     }
 
     /**
@@ -98,21 +100,28 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
         // Normalizar a chave
         val normalizedKey = normalizeKeyCode(keyCode) ?: return false
 
-        // A second DOWN inside this small window is the duplicate produced by
-        // the Activity/remote path, not a user hold. Keep consuming it without
-        // emitting another JS event. Android's real repeatCount remains usable.
-        if (action == KeyEvent.ACTION_DOWN &&
-            keyCode == lastKeyCode &&
-            lastAction == KeyEvent.ACTION_DOWN &&
-            event.repeatCount == 0 &&
-            currentTime - lastKeyEventTime < DUPLICATE_DOWN_MS
-        ) {
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
             return true
         }
 
-        lastKeyCode = keyCode
-        lastKeyEventTime = currentTime
-        lastAction = action
+        if (action == KeyEvent.ACTION_DOWN) {
+            val alreadyPressed = pressedKeys.contains(keyCode)
+            val isAndroidRepeat = event.repeatCount > 0 || alreadyPressed
+
+            // Um segundo DOWN sem UP é duplicação do mesmo toque. Um DOWN com
+            // repeatCount > 0 é auto-repeat legítimo enquanto a tecla está presa.
+            if (alreadyPressed && event.repeatCount == 0) return true
+            if (!alreadyPressed) pressedKeys.add(keyCode)
+
+            if (isAndroidRepeat) {
+                val lastRepeat = lastRepeatDispatchTime[keyCode] ?: 0L
+                if (currentTime - lastRepeat < REPEAT_DEBOUNCE_MS) return true
+                lastRepeatDispatchTime[keyCode] = currentTime
+            }
+        } else {
+            pressedKeys.remove(keyCode)
+            lastRepeatDispatchTime.remove(keyCode)
+        }
 
         // Criar mapa de dados do evento
         val params = Arguments.createMap().apply {
@@ -124,7 +133,6 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
             )
             putDouble("timestamp", currentTime.toDouble())
             putInt("repeatCount", event.repeatCount)
-            putBoolean("isLongPress", event.isLongPress)
         }
 
         // Enviar evento para JavaScript
@@ -172,9 +180,8 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
             KEYCODE_GUIDE -> "GUIDE"
             KEYCODE_INFO -> "INFO"
             
-            // Teclas numéricas: NÃO interceptar. Retornar null faz o evento
-            // propagar para o TextInput, permitindo digitar números na busca
-            // e no login com teclado físico/remoto (antes eram engolidos).
+            // Teclas numéricas
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> "KEY_${keyCode - KeyEvent.KEYCODE_0}"
             
             // Outros códigos comuns de controles remotos
             171 -> "MENU" // KEYCODE_TV_NETWORK on some remotes

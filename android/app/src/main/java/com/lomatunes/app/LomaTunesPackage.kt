@@ -12,9 +12,11 @@ import com.facebook.react.uimanager.ViewManager
 class LomaTunesPackage : ReactPackage {
 
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
-        return listOf(
-            RemoteControlModule(reactContext)
-        )
+        return buildList {
+            add(RemoteControlModule(reactContext))
+            add(YtDlpModule(reactContext))
+            if (LomaKiosk.enabled) add(LomaKioskWifiModule(reactContext))
+        }
     }
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> {

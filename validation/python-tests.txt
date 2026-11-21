@@ -1,0 +1,40 @@
+test_chinese_and_language_override (test_python_romanization.RomanizationTests.test_chinese_and_language_override) ... ok
+test_invalid_or_excessive_input (test_python_romanization.RomanizationTests.test_invalid_or_excessive_input) ... ok
+test_japanese_auto (test_python_romanization.RomanizationTests.test_japanese_auto) ... ok
+test_korean (test_python_romanization.RomanizationTests.test_korean) ... ok
+test_latin_unchanged (test_python_romanization.RomanizationTests.test_latin_unchanged) ... ok
+test_other_writing_system (test_python_romanization.RomanizationTests.test_other_writing_system) ... ok
+test_blank_query_fails (test_python_search.SearchContracts.test_blank_query_fails) ... ok
+test_flat_metadata_avoids_extraction (test_python_search.SearchContracts.test_flat_metadata_avoids_extraction) ... [SEARCH] stage=metadata id=abcdefghijk ms=0 channel_present=True
+ok
+test_missing_channel_enriched_once (test_python_search.SearchContracts.test_missing_channel_enriched_once) ... [SEARCH] stage=metadata id=abcdefghijk ms=0 channel_present=True
+ok
+test_query_encoded_and_result_limit (test_python_search.SearchContracts.test_query_encoded_and_result_limit) ... [SEARCH] stage=metadata id=abcdefghijk ms=0 channel_present=True
+[SEARCH] stage=metadata id=abcdefghijk ms=0 channel_present=True
+ok
+test_audio_can_fall_back_to_a_muxed_source_but_never_video_only (test_python_stream.StreamContracts.test_audio_can_fall_back_to_a_muxed_source_but_never_video_only) ... [LomaTunesStream] stage=EXTRACT type=audio format_id= ext=mp4 mime_type=audio/mp4 vcodec=avc1 acodec=aac height=0 abr=0
+[EXTRACT] type=audio ms=0 format_id=
+[URL] type=audio ms=0 ready=true ext=mp4
+ok
+test_audio_hls_and_progressive_preserve_source_type (test_python_stream.StreamContracts.test_audio_hls_and_progressive_preserve_source_type) ... [LomaTunesStream] stage=EXTRACT type=audio format_id= ext=m4a mime_type=audio/mp4 vcodec= acodec= height=0 abr=0
+[EXTRACT] type=audio ms=0 format_id=
+[URL] type=audio ms=0 ready=true ext=m4a
+[LomaTunesStream] stage=EXTRACT type=audio format_id= ext=m4a mime_type=audio/mp4 vcodec= acodec= height=0 abr=0
+[EXTRACT] type=audio ms=0 format_id=
+[URL] type=audio ms=0 ready=true ext=m4a
+ok
+test_available_lower_resolution_can_be_streamed (test_python_stream.StreamContracts.test_available_lower_resolution_can_be_streamed) ... [LomaTunesStream] WARNING: selected video format has height=360 (HD unavailable; compatible fallback). format_id= ext=mp4
+[LomaTunesStream] stage=EXTRACT type=video format_id= ext=mp4 mime_type=video/mp4 vcodec=avc1 acodec=mp4a.40.2 height=360 abr=0
+[EXTRACT] type=video ms=0 format_id=
+[URL] type=video ms=0 ready=true ext=mp4
+ok
+test_hls_with_mp4_container_reports_manifest_type (test_python_stream.StreamContracts.test_hls_with_mp4_container_reports_manifest_type) ... [LomaTunesStream] stage=EXTRACT type=video format_id= ext=mp4 mime_type=video/mp4 vcodec=avc1 acodec=mp4a.40.2 height=1080 abr=0
+[EXTRACT] type=video ms=0 format_id=
+[URL] type=video ms=0 ready=true ext=mp4
+ok
+test_video_only_or_audio_only_is_not_a_playable_clip (test_python_stream.StreamContracts.test_video_only_or_audio_only_is_not_a_playable_clip) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.714s
+
+OK

@@ -1,143 +1,134 @@
-/**
- * RemoteControlProvider.js - Componente de integração do controle remoto
- *
- * Este componente conecta o RemoteControlManager com o sistema de navegação
- * e o player da aplicação. Deve ser colocado na raiz do App, dentro do
- * NavigationContainer.
- *
- * Funcionalidades:
- * - Inicializa o RemoteControlManager
- * - Conecta teclas de mídia ao player (play/pause, next, previous)
- * - Conecta setas D-pad ao FocusManager
- * - Conecta OK/Enter ao FocusManager.selectFocused()
- * - Conecta BACK à navegação
- */
-
-import React, { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback } from 'react';
 import RemoteControlManager from '../native/RemoteControlManager';
 import FocusManager from '../native/FocusManager';
+import { pauseAudio, resumeAudio, stopAudio, getPlaybackStatus } from '../services/mediaService';
 
-/**
- * Provider que integra o controle remoto Bluetooth com a navegação e o player.
- *
- * @param {object} props
- * @param {object} props.navigation - Referência da navegação (useNavigationContainerRef)
- * @param {boolean} props.isPlayerScreen - Se a tela atual é o Player
- */
-export default function RemoteControlProvider({
-  navigation,
-  isPlayerScreen = false,
-}) {
+function routeToFocusGroup(routeName) {
+  if (!routeName || routeName === 'Main') return 'home';
+  return routeName.toLowerCase();
+}
+
+// Telas em janela/modal (Player, Auth) criam um contexto de foco EXCLUSIVO:
+// somente os elementos da própria tela podem receber foco. O menu principal
+// (grupo 'default') fica bloqueado para D-pad/teclado enquanto a tela está
+// ativa, evitando que o foco “escape” do Player para a interface de fundo.
+function isExclusiveFocusRoute(routeName) {
+  return routeName === 'Player' || routeName === 'Auth' || routeName === 'KioskWifi';
+}
+
+export default function RemoteControlProvider({ navigation, routeName }) {
   const navigationRef = useRef(navigation);
 
-  // Manter referência atualizada
   useEffect(() => {
     navigationRef.current = navigation;
   }, [navigation]);
 
-  /**
-   * Obtém os controles do player.
-   * Tenta do prop e como fallback do global.__playerControls
-   * (setado pelo Player.js quando a tela está ativa).
-   */
-  const getPlayerControls = useCallback(() => {
-    return global.__playerControls || {};
-  }, []);
+  // A barra superior permanece alcançável a partir das telas de aba; grupos
+  // de telas inativas ficam fora do cálculo e não causam saltos. Quando o
+  // Player (ou Auth) está ativo, o contexto é exclusivo: o menu principal e a
+  // tela anterior não recebem foco nem eventos direcionais.
+  useEffect(() => {
+    const group = routeToFocusGroup(routeName);
+    const groups = isExclusiveFocusRoute(routeName)
+      ? [group]
+      : [group, 'default'];
+    // As telas registram seus elementos em effects. O próximo tick também
+    // cobre a troca de tab antes de o primeiro item ser medido.
+    const timer = setTimeout(() => FocusManager.setActiveGroups(groups, group), 0);
+    return () => clearTimeout(timer);
+  }, [routeName]);
 
-  // Handlers de teclas de navegação
-  const isActionable = (event, allowRepeat = false) =>
-    event?.action === 'DOWN' || (allowRepeat && event?.action === 'REPEAT');
+  const getPlayerControls = useCallback(() => global.__playerControls || {}, []);
 
-  const handleUp = useCallback((event) => {
-    if (isActionable(event, true)) FocusManager.moveFocus('UP');
-  }, []);
+  const notifyPlayerInteraction = useCallback(() => {
+    if (routeName !== 'Player') return false;
+    const controls = getPlayerControls();
+    if (controls.isControlsVisible && !controls.isControlsVisible()) { controls.revealControls?.(); return true; }
+    controls.touchControls?.();
+    return false;
+  }, [getPlayerControls, routeName]);
 
-  const handleDown = useCallback((event) => {
-    if (isActionable(event, true)) FocusManager.moveFocus('DOWN');
-  }, []);
-
-  const handleLeft = useCallback((event) => {
-    if (isActionable(event, true)) FocusManager.moveFocus('LEFT');
-  }, []);
-
-  const handleRight = useCallback((event) => {
-    if (isActionable(event, true)) FocusManager.moveFocus('RIGHT');
-  }, []);
-
-  const handleOk = useCallback((event) => {
-    if (isActionable(event)) FocusManager.selectFocused();
-  }, []);
-
-  const handleBack = useCallback((event) => {
-    if (!isActionable(event)) return;
-    // 1. Tentar voltar no FocusManager primeiro (navegação entre elementos)
-    const wentBack = FocusManager.goBack();
-    if (wentBack) return;
-
-    // 2. Tentar navegação do React Navigation
-    if (navigationRef.current && navigationRef.current.canGoBack()) {
-      // Verificar se há modais ou menus abertos
-      const currentRoute = navigationRef.current.getCurrentRoute();
-      
-      // Se estiver no Player, voltar para a tela anterior
-      if (currentRoute?.name === 'Player') {
-        navigationRef.current.goBack();
-        return;
+  const handleUp = useCallback(() => {
+    if (notifyPlayerInteraction()) return true;
+    return FocusManager.moveFocus('UP');
+  }, [notifyPlayerInteraction]);
+  const handleDown = useCallback(() => {
+    if (notifyPlayerInteraction()) return true;
+    return FocusManager.moveFocus('DOWN');
+  }, [notifyPlayerInteraction]);
+  const handleLeft = useCallback(() => {
+    if (notifyPlayerInteraction()) return true;
+    return FocusManager.moveFocus('LEFT');
+  }, [notifyPlayerInteraction]);
+  const handleRight = useCallback(() => {
+    if (notifyPlayerInteraction()) return true;
+    return FocusManager.moveFocus('RIGHT');
+  }, [notifyPlayerInteraction]);
+  const handleOk = useCallback(() => {
+    if (routeName === 'Player') {
+      const controls = getPlayerControls();
+      if (controls.isControlsVisible && !controls.isControlsVisible()) {
+        controls.revealControls?.();
+        return true;
       }
-      
-      // Para outras telas, tentar voltar normalmente
+      controls.touchControls?.();
+    }
+    return FocusManager.selectFocused();
+  }, [getPlayerControls, routeName]);
+
+  const handleBack = useCallback(() => {
+    if (FocusManager.requestBack?.()) return;
+    // Overlays internos do Player (ex.: janela "Adicionar à playlist") podem
+    // consumir o BACK para fechar apenas a janela, sem sair do Player.
+    if (routeName === 'Player') {
+      const controls = getPlayerControls();
+      if (typeof controls.requestBack === 'function') {
+        if (controls.requestBack() === true) return;
+      }
+    }
+    // BACK é navegação de rota, não navegação no histórico de foco. O histórico
+    // interno é reservado para APIs explícitas e não deve consumir o comando.
+    if (navigationRef.current?.canGoBack()) {
       navigationRef.current.goBack();
     }
-    // 3. Não fazer nada se não puder voltar (evitar fechar app inesperadamente)
-  }, []);
+  }, [getPlayerControls, routeName]);
 
-  // Handlers de teclas de mídia (lê do global.__playerControls)
-  const handlePlayPause = useCallback((event) => {
-    if (!isActionable(event)) return;
+  const handlePlayPause = useCallback(() => {
     const controls = getPlayerControls();
     if (controls.togglePlayPause) {
       controls.togglePlayPause();
+      return;
+    }
+    // Sem a tela Player montada (áudio tocando em segundo plano), controlar a
+    // instância global de áudio diretamente.
+    const status = getPlaybackStatus();
+    if (status.isLoaded) {
+      if (status.isPlaying) pauseAudio();
+      else resumeAudio();
     }
   }, [getPlayerControls]);
 
-  const handleNext = useCallback((event) => {
-    if (!isActionable(event)) return;
+  const handleNext = useCallback(() => {
+    const nextAction = getPlayerControls().next;
+    if (typeof nextAction === 'function') Promise.resolve(nextAction()).catch(() => {});
+  }, [getPlayerControls]);
+
+  const handlePrevious = useCallback(() => {
+    const previousAction = getPlayerControls().previous;
+    if (typeof previousAction === 'function') Promise.resolve(previousAction()).catch(() => {});
+  }, [getPlayerControls]);
+
+  const handleStop = useCallback(() => {
     const controls = getPlayerControls();
-    if (controls.next) {
-      controls.next();
-    }
+    if (controls.stop) controls.stop();
+    else if (controls.togglePlayPause) controls.togglePlayPause();
+    else stopAudio();
   }, [getPlayerControls]);
 
-  const handlePrevious = useCallback((event) => {
-    if (!isActionable(event)) return;
-    const controls = getPlayerControls();
-    if (controls.previous) {
-      controls.previous();
-    }
-  }, [getPlayerControls]);
-
-  // Handler de tecla STOP (para o player e volta ao início)
-  const handleStop = useCallback(async (event) => {
-    if (!isActionable(event)) return;
-    const controls = getPlayerControls();
-    if (controls.togglePlayPause) {
-      await controls.togglePlayPause();
-    }
-    // Nota: Para implementar parada completa (pausar + voltar ao início),
-    // seria necessário adicionar um callback 'stop' no Player.js
-  }, [getPlayerControls]);
-
-  // Inicializar e registrar listeners
   useEffect(() => {
-    // Habilitar FocusManager
     FocusManager.setEnabled(true);
-
-    // Re-inicializar RemoteControlManager para garantir listeners limpos
-    // Initialize once; reinitializing here used to create a second native
-    // subscription during navigation transitions.
     RemoteControlManager.init();
 
-    // Registrar listeners de teclas
     const unsubscribers = [
       RemoteControlManager.on('UP', handleUp),
       RemoteControlManager.on('DOWN', handleDown),
@@ -146,22 +137,26 @@ export default function RemoteControlProvider({
       RemoteControlManager.on('OK', handleOk),
       RemoteControlManager.on('BACK', handleBack),
       RemoteControlManager.on('PLAY_PAUSE', handlePlayPause),
+      RemoteControlManager.on('PLAY', handlePlayPause),
+      RemoteControlManager.on('PAUSE', handlePlayPause),
       RemoteControlManager.on('NEXT', handleNext),
       RemoteControlManager.on('PREVIOUS', handlePrevious),
       RemoteControlManager.on('STOP', handleStop),
     ];
 
-    return () => {
-      unsubscribers.forEach(unsub => unsub());
-      // Keep the singleton native subscription alive. Only screen callbacks
-      // are removed, so navigation cannot duplicate key dispatch.
-    };
+    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
   }, [
-    handleUp, handleDown, handleLeft, handleRight,
-    handleOk, handleBack, handlePlayPause, handleNext, handlePrevious,
+    handleUp,
+    handleDown,
+    handleLeft,
+    handleRight,
+    handleOk,
+    handleBack,
+    handlePlayPause,
+    handleNext,
+    handlePrevious,
     handleStop,
   ]);
 
-  // Este componente não renderiza nada visualmente
   return null;
 }
