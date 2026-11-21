@@ -662,6 +662,7 @@ export default function PlayerScreen({ route, navigation }) {
   const loadAndPlay = async (track, requestedMediaType = mediaTypeRef.current, opts = {}) => {
     const isRetry = opts.retry === true;
     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
+    const desiredPlayback = modeSwitchSeekRef.current?.shouldPlay ?? true;
     // Marco do tempo total até começar a tocar (diagnóstico [TOTAL]).
     const loadStartedAtMono = monotonicNowMs();
     if (!isRetry) hasRetriedRef.current = false;
@@ -691,6 +692,8 @@ export default function PlayerScreen({ route, navigation }) {
     pendingVideoLoadRef.current?.reject(Object.assign(new Error('Carregamento substituído por outra faixa.'), { code: 'SUPERSEDED' }));
     pendingVideoLoadRef.current = null;
     isLoadingRef.current = true;
+    let videoResolution = null;
+    let videoStream = null;
 
     try {
       setIsLoading(true);
@@ -726,23 +729,19 @@ export default function PlayerScreen({ route, navigation }) {
 
         // VÍDEO: resolve o CLIPE OFICIAL no YouTube normal. Nunca reutiliza o
         // resultado do YouTube Music (canal Topic = vídeo estático do áudio).
-        let videoResolution = null;
-        try {
-          videoResolution = await resolveVideoSource(track);
-        } catch (error) {
-          logEvent('IDENTIFICATION', 'Resolução de clipe falhou', { level: 'warn', detail: { error: error.message } });
-          throw error;
-        }
-        if (!videoResolution?.uri || (videoResolution.fallback && (/topic/i.test(videoResolution.channel || track.channel || track.artist || '') || /official\s*audio|audio\s*oficial|lyrics?|letra|visualizer|art\s*track/i.test(track.title || '')))) {
+        videoResolution = await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
+        if (generation !== loadGenerationRef.current) return;
+        if (!videoResolution?.uri || videoResolution.fallback) {
           const error = new Error('Nenhum videoclipe foi encontrado para esta música. O áudio pode continuar tocando.');
           error.diagnostic = createStreamDiagnostic({ code: 'STREAM_VIDEO_NOT_FOUND', message: error.message }, { stage: 'IDENTIFICATION', source: 'SEARCH', mediaType: 'video' });
           throw error;
         }
-        const videoUri = videoResolution?.uri || track.uri;
+        const videoUri = videoResolution.uri;
         // Prefer HD up to 1440p. Muxed HLS or lower progressive resolution
         // can keep the clip playable when an HD progressive file is absent.
-        const prefetchedVideo = opts.cacheInvalidated === true ? null : getPrefetchedStream(track, 'video');
-        let videoStream = prefetchedVideo?.url
+        const prefetched = opts.cacheInvalidated === true ? null : getPrefetchedStream(track, 'video');
+        const prefetchedVideo = prefetched?.resolvedSource?.videoId === videoResolution.videoId ? prefetched : null;
+        videoStream = prefetchedVideo?.url
           ? {
             success: true,
             url: prefetchedVideo.url,
@@ -760,16 +759,8 @@ export default function PlayerScreen({ route, navigation }) {
             quality: '1440p',
             trackMeta: track,
             bypassCache: opts.cacheInvalidated === true,
+            preferRemote: opts.remoteVideo === true,
           });
-        if (!videoStream?.success && videoStream?.code !== 'CANCELLED') {
-          // Renovação ÚNICA da URL (expiração/403): nunca baixar o vídeo inteiro.
-          console.log(`[MODE SWITCH] Video URL failed (${videoStream?.code || 'UNKNOWN'}) — renewing once`);
-          videoStream = await getStreamUrl(videoUri, 'video', {
-            quality: '1440p',
-            trackMeta: track,
-            bypassCache: true,
-          });
-        }
         console.log(`[URL] type=video ms=${elapsedSince(videoStartedMono)} success=${videoStream?.success === true}`);
         logEvent('PLAYER', `URL de vídeo ${videoStream?.success ? 'recebida; aguardando player' : 'falhou'}`, {
           level: videoStream?.success ? 'info' : 'error',
@@ -802,13 +793,20 @@ export default function PlayerScreen({ route, navigation }) {
         finally { if (pendingVideoLoadRef.current === gate) pendingVideoLoadRef.current = null; }
         if (generation !== loadGenerationRef.current) return;
         const pendingSeek = modeSwitchSeekRef.current;
-        modeSwitchSeekRef.current = null;
         const advancedMs = pendingSeek?.shouldPlay && previousAudioPosition !== null ? Math.max(0, (getPlaybackStatus().position || 0) - previousAudioPosition) : 0;
-        // Preserve the old audio until the native video player is loaded.
-        await stopAudio();
+        const audioWasPlaying = getPlaybackStatus().isPlaying;
+        await pauseAudio();
+        try {
+          const applied = await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: (pendingSeek?.positionMs || 0) + advancedMs });
+          if (applied?.isLoaded === false) throw new Error(applied.error || 'O player rejeitou a reprodução do clipe.');
+        } catch (error) {
+          if (audioWasPlaying) await resumeAudio();
+          throw Object.assign(error, { code: 'PLAYER_LOAD_ERROR' });
+        }
+        if (generation !== loadGenerationRef.current) return;
         mediaTypeRef.current = 'video';
-        await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: (pendingSeek?.positionMs || 0) + advancedMs });
-        logEvent('PLAYER', videoResolution.fallback ? 'Vídeo original carregado; clipe oficial não confirmado' : 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', sourceType: videoPayload.overrideFileExtensionAndroid } });
+        await stopAudio();
+        logEvent('PLAYER', 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', videoId: videoResolution.videoId, sourceType: videoPayload.overrideFileExtensionAndroid } });
       } else {
         // Áudio usa a instância global e continua ao sair do Player.
         console.log(`[MODE SWITCH] Preparing audio...`);
@@ -854,17 +852,8 @@ export default function PlayerScreen({ route, navigation }) {
       // sucesso do loadAndPlay. Aqui só atualizamos o ref para uso interno.
       mediaTypeRef.current = requestedMediaType;
       setMediaType(requestedMediaType);
-      // Para vídeo, o seek é aplicado no onPlaybackStatusUpdate quando
-      // o vídeo carregar (async). Para áudio, já foi aplicado acima.
-      const pendingSeekMode = modeSwitchSeekRef.current;
-      if (requestedMediaType !== 'audio' && pendingSeekMode) {
-        // Vídeo: o seek será aplicado pelo statusHandler quando isLoaded.
-        console.log(`[MODE SWITCH] Video loading — seek will apply on load`);
-      }
-      // Preservar estado de reprodução: se era pausado e há seek pendente,
-      // respeitar a preferência do usuário. O statusHandlerRef corrigirá
-      // o estado assim que a mídia real reportar seu status.
-      const shouldPlay = pendingSeekMode ? pendingSeekMode.shouldPlay : true;
+      const shouldPlay = desiredPlayback;
+      modeSwitchSeekRef.current = null;
       setIsPlaying(shouldPlay);
       isPlayingRef.current = shouldPlay;
       restartControlsTimer();
@@ -898,16 +887,26 @@ export default function PlayerScreen({ route, navigation }) {
         cacheInvalidated: opts.cacheInvalidated,
       });
       const attempts = [...(opts.attempts || []), diagnostic];
+      if (requestedMediaType === 'video' && videoResolution?.videoId && diagnostic.code !== 'CANCELLED') {
+        const rejectedByPlayer = ['PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT'].includes(err.code) || isForbiddenPlayerError(diagnostic);
+        if (videoStream?.success && rejectedByPlayer && !opts.remoteVideo && videoStream.source !== 'remote-server') {
+          invalidateStreamCache(videoResolution.uri, 'video');
+          return await loadAndPlay(track, 'video', { ...opts, retry: true, remoteVideo: true, attempts, cacheInvalidated: true });
+        }
+        if (!opts.excludedVideoId) {
+          logEvent('IDENTIFICATION', 'Tentando outro videoclipe da mesma faixa', { detail: { videoId: videoResolution.videoId, code: diagnostic.code } });
+          return await loadAndPlay(track, 'video', { retry: true, excludedVideoId: videoResolution.videoId, attempts, cacheInvalidated: true });
+        }
+      }
 
-      if (isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current && track?.uri) {
+      if (requestedMediaType === 'audio' && isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current && track?.uri) {
         // A abertura inicial pode rejeitar a Promise sem emitir status.error.
         // Preservar a primeira tentativa, invalidar o cache e tentar somente uma vez.
         hasRetriedRef.current = true;
         invalidateStreamCache(track.uri, requestedMediaType);
         // A URL realmente tocada pode ser outra (ex.: áudio Topic) — invalidar
         // também ela para que a reextração não devolva a URL expirada.
-        if (requestedMediaType === 'audio') invalidateActiveStream('audio');
-        else if (videoStreamMediaUrlRef.current) invalidateStreamCache(videoStreamMediaUrlRef.current, 'video');
+        invalidateActiveStream('audio');
         return await loadAndPlay(track, requestedMediaType, {
           retry: true,
           retryAttempt: 2,
@@ -1124,29 +1123,6 @@ export default function PlayerScreen({ route, navigation }) {
       if (videoSource?.refreshOperationId && videoRefreshLoggedRef.current !== videoSource.refreshOperationId) {
         logEvent('REFRESH', 'URL renovada carregada pelo player de vídeo', { level: 'success', detail: { operationId: videoSource.refreshOperationId, type: 'video', stage: 'used' } });
         videoRefreshLoggedRef.current = videoSource.refreshOperationId;
-      }
-      // Sincronização de posição no modo VÍDEO: quando o vídeo carrega,
-      // aplicar o seek pendente da troca de modo (ÁUDIO → VÍDEO).
-      const pendingSeek = modeSwitchSeekRef.current;
-      if (pendingSeek && mediaTypeRef.current === 'video') {
-        modeSwitchSeekRef.current = null;
-        const seekMs = pendingSeek.positionMs;
-        console.log(`[MODE SWITCH] Video loaded`);
-        console.log(`[MODE SWITCH] Seeking video to ${(seekMs / 1000).toFixed(1)}s`);
-        console.log(`[MODE SWITCH] Video source: ${redactUrl(videoSource?.uri) || 'unknown'}`);
-        if (videoRef.current) {
-          videoRef.current.setPositionAsync(seekMs).then(() => {
-            console.log(`[MODE SWITCH] Seek completed`);
-            if (!pendingSeek.shouldPlay && videoRef.current) {
-              videoRef.current.pauseAsync().catch(() => {});
-              console.log(`[MODE SWITCH] Video paused at ${(seekMs / 1000).toFixed(1)}s (was paused before switch)`);
-            } else {
-              console.log(`[MODE SWITCH] Playback started`);
-            }
-          }).catch((err) => {
-            console.error(`[MODE SWITCH] Seek failed: ${err?.message}`);
-          });
-        }
       }
       setPosition(status.positionMillis || 0);
       setDuration(status.durationMillis || 0);

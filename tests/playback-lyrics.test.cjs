@@ -140,8 +140,14 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  e.h.mocks['../services/cacheMaintenanceService']={runCacheCleanup:async()=>({}),releaseInUse:async()=>{}};
  e.h.mocks['../services/userService']={getUserId:async()=> 'user-A'};e.h.mocks['../services/musicService']={reportPlay:async()=>{}};
  e.h.mocks['../services/musicPreferencesService']=e.prefs;
- e.h.mocks['../services/audioSourceService']={resolveVideoSource:async()=>({uri:'https://youtube.com/watch?v=bcdefghijkl',videoId:'bcdefghijkl',fallback:false}),getCachedAudioSource:()=>studio,getCachedVideoSource:()=>null};
- e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async()=>({success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4'})};
+ e.h.mocks['../services/audioSourceService']={resolveVideoSource:async(_track, options)=>{
+   if (options.excludedVideoId) {calls.push(['excluded-clip', options.excludedVideoId]);return {uri:null,fallback:true};}
+   return {uri:'https://youtube.com/watch?v=bcdefghijkl',videoId:'bcdefghijkl',fallback:false};
+ },getCachedAudioSource:()=>studio,getCachedVideoSource:()=>null};
+ e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async(_uri,_type,options)=>{
+   if (options.preferRemote) {calls.push(['remote-video']);return {success:false,code:'REMOTE_STREAM_ERROR'};}
+   return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'local-ytdlp'};
+ }};
  const C=e.h.load('src/screens/Player.js').default;let tree;
  await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{route:{params:{track:song()}},navigation:{goBack(){}}}));for(let i=0;i<10;i++)await tick();});
  renderer.act(()=>statusCallback(status));
@@ -161,6 +167,7 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  let native=tree.root.findByType('NativeVideo');assert.equal(native.props.source.overrideFileExtensionAndroid,'m3u8');assert.equal(calls.filter(c=>c[0]==='stop-audio').length,0);
  await renderer.act(async()=>{native.props.onError('decoder failure');await change;});
  assert.ok(active);assert.equal(calls.filter(c=>c[0]==='play-audio').length,1,'failure preserves existing audio instead of searching again');
+ assert.ok(calls.some(c=>c[0]==='remote-video'));assert.ok(calls.some(c=>c[0]==='excluded-clip'&&c[1]==='bcdefghijkl'));
  renderer.act(()=>{change=tree.root.findByType('PlayerControls').props.onMediaTypeChange('video');});
  await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
  native=tree.root.findByType('NativeVideo');await renderer.act(async()=>{native.props.onLoad({isLoaded:true});await change;});

@@ -30,8 +30,8 @@ await test('an audio fallback without playback permission fails before extractio
  const r=await h.load('src/services/mediaService.js').playAudio(song('original123'));
  assert.equal(r.code,'STUDIO_REJECTED');assert.equal(calls,0);
 });
-await test('verified official audio reuses the original without another search',async()=>{
- const h=harness();h.remote(async()=>{throw Error('unnecessary search');});
+await test('verified official audio stays playable when the Topic search finds no better recording',async()=>{
+ const h=harness();h.remote(async()=>({tracks:[]}));
  const r=await h.load('src/services/audioSourceService.js').resolveAudioSource({...song('abcdefghijk'),channel:'BTS Official',title:'Song (Official Audio)'});
  assert.equal(r.verifiedOrigin,true);assert.equal(r.fallback,false);
 });

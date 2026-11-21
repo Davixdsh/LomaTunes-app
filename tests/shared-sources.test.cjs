@@ -51,6 +51,48 @@ await test('normal music video wins over official audio and structured art track
  {...song('bcdefghijkl','BTS "Dynamite" Official MV'),channel:'HYBE LABELS'}]}));
  const result=await h.load('src/services/audioSourceService.js').resolveVideoSource(song('original123'));assert.equal(result.videoId,'bcdefghijkl');
 });
+await test('Topic takes precedence over the original official audio and non-studio versions', async () => {
+ const h = harness();
+ const original = { ...song('original123', 'Dynamite (Official Audio)'), channel: 'BTS Official' };
+ h.remote(async url => ({ tracks: url.includes('type=music') ? [original] : [
+   { ...song('wronglive01'), channel: 'BTS - Topic', live_status: 'was_live' },
+   { ...song('abcdefghijk'), channel: 'BTS - Topic', duration: 220 },
+ ] }));
+ const result = await h.load('src/services/audioSourceService.js').resolveAudioSource(original);
+ assert.equal(result.videoId, 'abcdefghijk');
+ assert.equal(result.kind, 'topic');
+});
+await test('publisher M/V beats a bare artist upload, and an inaccessible clip can be excluded', async () => {
+ const h = harness();
+ const clips = [
+   { ...song('barevideo01'), channel: 'BTS', duration: 199 },
+   { ...song('abcdefghijk', 'BTS "Dynamite" M/V'), channel: 'HYBE LABELS', duration: 221 },
+ ];
+ h.remote(async () => ({ tracks: clips }));
+ const resolver = h.load('src/services/audioSourceService.js');
+ const selected = await resolver.resolveVideoSource(song('original123'));
+ assert.equal(selected.videoId, 'abcdefghijk');
+ assert.equal((await resolver.resolveVideoSource(song('original123'), { excludedVideoId: selected.videoId })).videoId, 'barevideo01');
+});
+await test('foreground video search recovers from an empty remote catalog without accepting a Topic video', async () => {
+ const h = harness();
+ h.remote(async () => ({ tracks: [] }));
+ let localSearches = 0;
+ h.bridge.search = async (_query, _limit, type) => {
+   localSearches++;
+   assert.equal(type, 'video');
+   return { success: true, tracks: [
+     { ...song('abcdefghijk'), channel: 'BTS - Topic' },
+     { ...song('bcdefghijkl', 'Dynamite [Official Music Video]'), channel: 'BTS' },
+   ] };
+ };
+ const track = { ...song('original123'), channel: 'BTS - Topic' };
+ const resolver = h.load('src/services/audioSourceService.js');
+ assert.equal((await resolver.resolveVideoSource(track)).uri, null);
+ assert.equal(localSearches, 0);
+ assert.equal((await resolver.resolveVideoSource(track, { allowLocalSearch: true })).videoId, 'bcdefghijkl');
+ assert.equal(localSearches, 1);
+});
 await test('missing flat Studio evidence can be enriched remotely without executing local search or metadata',async()=>{
  const h=harness();let metadata=0;h.bridge.extractInfo=async()=>{throw Error('Native metadata must not interrupt prefetch');};
  h.remote(async url=>{if(url.includes('type=info')){metadata++;return {info:{id:'abcdefghijk',title:'Dynamite',artist:'BTS',channel:'BTS',description:'Provided to YouTube by the distributor',duration:199}};}return {tracks:[{...song('abcdefghijk'),channel:'BTS'}]};});

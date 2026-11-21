@@ -176,9 +176,10 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
   const trackMeta = options.trackMeta || null;
   const cacheKey = `${type}:${mediaUrl}:${quality}`;
   const refresh = options.bypassCache === true;
-  const refreshOp = refresh ? startOperation('REFRESH', 'Renovação de URL iniciada', { detail: { type, quality, source: useLocalYtDlp ? 'local-ytdlp' : 'remote-server' } }) : null;
-  if (refresh) streamCache.delete(cacheKey);
-  const cacheLookup = options.bypassCache === true ? { item: null, cacheHit: false, cacheExpired: false, cacheAge: null } : getCachedStream(cacheKey);
+  const refreshOp = refresh ? startOperation('REFRESH', 'Renovação de URL iniciada', { operationId: options.operationId, detail: { type, quality, source: options.preferRemote || !useLocalYtDlp ? 'remote-server' : 'local-ytdlp' } }) : null;
+  const preferRemote = type === 'video' && options.preferRemote === true;
+  if (refresh || preferRemote) streamCache.delete(cacheKey);
+  const cacheLookup = refresh || preferRemote ? { item: null, cacheHit: false, cacheExpired: false, cacheAge: null } : getCachedStream(cacheKey);
 
   if (cacheLookup.item) {
     const cached = {
@@ -197,10 +198,11 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
 
   let localFailure = null;
   const extractionStartedAt = monotonicNowMs();
-  if (useLocalYtDlp) {
+  if (useLocalYtDlp && !preferRemote) {
     try {
       const result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality) : await YtDlpBridge.getVideoStream(mediaUrl, quality);
       if (result?.success && result.url) {
+        createPlaybackSource({ ...result, format: result }, type);
         const streamData = {
           success: true,
           refreshOperationId: refreshOp?.id,
@@ -226,7 +228,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
         logEvent('YTDLP', `Extração local (${type}) concluída`, {
           level: 'success',
           durationMs: elapsedSince(extractionStartedAt),
-          detail: { quality, formato: result.ext || null, performanceStage: 'urlExtraction' },
+          detail: { operationId: options.operationId, quality, formato: result.ext || null, client: result.player_client, attempts: result.extraction_attempts, performanceStage: 'urlExtraction' },
         });
         const stored = cacheStream(cacheKey, streamData);
         refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
@@ -236,7 +238,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       logEvent('YTDLP', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
         level: 'warn',
         durationMs: elapsedSince(extractionStartedAt),
-        detail: { quality },
+        detail: { operationId: options.operationId, quality },
       });
       localFailure = makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url: mediaUrl });
     } catch (error) {
@@ -244,16 +246,18 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       logEvent('YTDLP', `Extração local (${type}) lançou exceção`, {
         level: 'error',
         durationMs: elapsedSince(extractionStartedAt),
-        detail: { erro: error?.code || error?.message || 'exceção' },
+        detail: { operationId: options.operationId, erro: error?.code || error?.message || 'exceção' },
       });
       localFailure = makeStreamFailure(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url: mediaUrl });
     }
     if (localFailure?.code === 'CANCELLED') return { success: false, ...localFailure };
-    if (localFailure) { refreshOp?.fail('Renovação falhou', { code: localFailure.code }); return { ...localFailure, remoteFallback: 'SKIPPED' }; }
+    if (localFailure && type !== 'video') { refreshOp?.fail('Renovação falhou', { code: localFailure.code }); return { ...localFailure, remoteFallback: 'SKIPPED' }; }
   }
 
   try {
+    logEvent('STREAM', 'Extração remota iniciada', { detail: { operationId: options.operationId, type, quality, reason: preferRemote ? 'native-player-rejected-source' : localFailure?.code || 'native-unavailable' } });
     const data = await fetchRemoteJson(`${SERVER_URL}/api/stream?url=${encodeURIComponent(mediaUrl)}&type=${encodeURIComponent(type)}&quality=${encodeURIComponent(quality)}`);
+    if (data.success === false || data.error) throw Object.assign(new Error(data.error || data.message || 'Extração remota recusada.'), { code: data.code || 'REMOTE_STREAM_ERROR' });
     const streamUrl = data.url || data.streamUrl;
     if (!streamUrl) throw new Error('Servidor não retornou URL de stream.');
     const streamData = {
@@ -266,6 +270,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       protocol: data.protocol || data.format?.protocol,
       playback_ext: data.playback_ext || data.format?.playback_ext,
       mimeType: data.mime_type || data.mimeType || data.format?.mime_type,
+      format: typeof data.format === 'object' ? data.format : { acodec: data.acodec, vcodec: data.vcodec },
       source: 'remote-server',
       fallbackFrom: localFailure?.code || null,
       fromCache: false,
@@ -282,7 +287,9 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
       artist: trackMeta?.artist || '',
       duration: data.duration || 0,
     };
+    createPlaybackSource(streamData, type); // Validate before caching a remote response.
     currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
+    logEvent('STREAM', 'URL remota validada; aguardando player', { durationMs: elapsedSince(extractionStartedAt), detail: { operationId: options.operationId, type, fallbackFrom: streamData.fallbackFrom, source: streamData.source } });
     const stored = cacheStream(cacheKey, streamData);
     refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
     return stored;
@@ -376,12 +383,12 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 
       const prefetched = diagnosticOptions.cacheInvalidated === true ? null : getPrefetchedStream(track, 'audio');
       if (prefetched?.fallback === true && prefetched.resolvedSource?.playableFallback !== true) throw Object.assign(new Error('Fonte de áudio rejeitada ou indisponível.'), { code: 'STUDIO_REJECTED' });
-      if (prefetched?.mediaUrl) {
+      if (prefetched?.mediaUrl && !prefetched.fallback) {
         effectiveUri = prefetched.mediaUrl;
         resolvedAudio = prefetched.resolvedSource || getCachedAudioSource(track);
         console.log(`[PLAYER] Reaproveitando URL de mídia do prefetch: ${redactUrl(effectiveUri)}`);
       } else {
-        resolvedAudio = await resolveAudioSource(track);
+        resolvedAudio = await resolveAudioSource(track, { allowLocalSearch: true });
         if (!resolvedAudio?.uri || (resolvedAudio.fallback && !resolvedAudio.playableFallback)) return { success: false, code: 'STUDIO_REJECTED', error: 'Não há uma fonte de áudio permitida para esta faixa. Escolha outra versão.' };
         if (resolvedAudio?.uri) {
           effectiveUri = resolvedAudio.uri;
@@ -389,7 +396,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       }
       // URL já extraída e ainda válida: entrega direto ao player, sem uma
       // nova requisição yt-dlp (o prefetch pode ter sido interrompido no fim).
-      if (prefetched?.url) prefetchedStream = prefetched;
+      if (prefetched?.url && prefetched.mediaUrl === effectiveUri) prefetchedStream = prefetched;
       if (resolvedAudio?.playableFallback) logEvent('PLAYER', 'Usando áudio original; estúdio não confirmado', { level: 'warn', detail: { videoId: resolvedAudio.videoId } });
     } catch (error) {
       logEvent('IDENTIFICATION', 'Resolução de estúdio falhou', { level: 'error', detail: { error: error?.message } });
