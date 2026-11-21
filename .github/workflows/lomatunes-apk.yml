@@ -61,6 +61,12 @@ jobs:
           printf 'sdk.dir=%s\n' "$android_sdk" > android/local.properties
           printf 'ANDROID_HOME=%s\n' "$android_sdk" >> "$GITHUB_ENV"
 
+      - name: Preparar a assinatura de teste
+        run: |
+          if [[ ! -f android/app/debug.keystore ]]; then
+            install -m 600 node_modules/react-native/template/android/app/debug.keystore android/app/debug.keystore
+          fi
+
       - name: Compilar o APK
         working-directory: android
         run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2
