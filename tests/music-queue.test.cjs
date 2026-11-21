@@ -34,20 +34,38 @@ function prefetchHarness(overrides={}){
  return harness({'./lyricsService':{prefetchLyricsForTrack:async()=>{}},'./trackIdentificationService':{identify:async()=>({})},
  './audioSourceService':{resolveAudioSource:async t=>({uri:t.uri,kind:'topic',fallback:false}),resolveVideoSource:async t=>({uri:t.uri,kind:'official',fallback:false})},...overrides});
 }
-await test('prefetch resolves only audio URLs for current and next three tracks',async()=>{
+await test('prefetch resolves exactly the next three audio URLs in queue order',async()=>{
  let active=0,max=0;const order=[];
  const h=prefetchHarness({'./mediaService':{getStreamUrl:async(uri,type)=>{active++;max=Math.max(max,active);order.push([uri,type]);await tick();active--;return {success:true,url:`https://media.test/${order.length}`,obtainedAt:Date.now()};}}});
- const p=h.load('src/services/prefetchService.js'),queue=[song('original123'),song('abcdefghijk'),song('bcdefghijkl'),song('cdefghijklm')];
+ const p=h.load('src/services/prefetchService.js'),queue=[song('original123'),song('abcdefghijk'),song('bcdefghijkl'),song('cdefghijklm'),song('defghijklmn')];
  p.schedulePrefetch({queue});p.schedulePrefetch({queue});
  for(let i=0;i<35;i++)await tick();
- assert.equal(max,1);assert.equal(order.length,4);assert.equal(order.map(x=>x[1]).join(','),'audio,audio,audio,audio');
- for(const t of queue.slice(1))assert.ok(p.getPrefetchedStream(t,'audio')?.url);
+ assert.equal(max,1);
+ assert.deepEqual(order,queue.slice(1,4).map(t=>[t.uri,'audio']));
+ for(const t of queue.slice(1,4))assert.ok(p.getPrefetchedStream(t,'audio')?.url);
+ assert.equal(p.getPrefetchedStream(queue[0]),null);
+ assert.equal(p.getPrefetchedStream(queue[4]),null);
+ p.cancelPrefetch();
+});
+await test('queue changes replace stale tasks and reuse the audio URL already being prepared',async()=>{
+ const order=[];let finish;
+ const h=prefetchHarness({'./mediaService':{getStreamUrl:async uri=>{
+  order.push(uri);
+  if(order.length===1)await new Promise(resolve=>{finish=resolve;});
+  return {success:true,url:'https://media.test/ready'};
+ }}});
+ const p=h.load('src/services/prefetchService.js');
+ const q=['original123','abcdefghijk','bcdefghijkl','cdefghijklm','defghijklmn','efghijklmno'].map(id=>song(id));
+ p.schedulePrefetch({queue:q});await tick();
+ p.schedulePrefetch({queue:[q[0],q[1],q[4],q[5]]});
+ finish();for(let i=0;i<10;i++)await tick();
+ assert.deepEqual(order,[q[1].uri,q[4].uri,q[5].uri]);
  p.cancelPrefetch();
 });
 await test('cancelled prefetch cannot start native extraction after late remote identification',async()=>{
  let resolve,calls=0;
  const h=prefetchHarness({'./audioSourceService':{resolveAudioSource:()=>new Promise(r=>resolve=r)},'./mediaService':{getStreamUrl:async()=>{calls++;return {success:true,url:'https://media.test/a'};}}});
- const p=h.load('src/services/prefetchService.js');p.schedulePrefetch({queue:[song('original123')]});await tick();p.cancelPrefetch();
+ const p=h.load('src/services/prefetchService.js');p.schedulePrefetch({queue:[song('original123'),song('abcdefghijk')]});await tick();p.cancelPrefetch();
  resolve({uri:'https://youtube.com/watch?v=original123',fallback:false});await tick();await tick();assert.equal(calls,0);
 });
 await test('a transient catalog error is not cached', async()=>{
@@ -92,10 +110,28 @@ await test('prefetch never resolves videos, even when the current track is in vi
  const h=prefetchHarness({'./audioSourceService':{
   resolveAudioSource:async track=>({uri:track.uri,fallback:false}),resolveVideoSource:async()=>{videoCalls++;}},
   './mediaService':{getStreamUrl:async(uri,type)=>{native.push(type);return {success:true,url:'https://media.test/'+type};}}});
- const p=h.load('src/services/prefetchService.js');p.schedulePrefetch({queue:[song('original123')],mediaType:'video'});
+ const p=h.load('src/services/prefetchService.js');p.schedulePrefetch({queue:[song('original123'),song('abcdefghijk')],mediaType:'video'});
  for(let i=0;i<8;i++)await tick();
  assert.equal(videoCalls,0);assert.equal(native.join(','),'audio');assert.equal(p.getPrefetchedStream(song('original123'),'video'),null);
  p.cancelPrefetch();
+});
+await test('playing the next track joins its pending prefetch without running yt-dlp twice',async()=>{
+ const h=harness();let calls=0,finish;
+ h.bridge.getAudioStream=async()=>{
+  calls++;
+  return new Promise(resolve=>{finish=resolve;});
+ };
+ const media=h.load('src/services/mediaService.js');
+ const track=song('abcdefghijk');
+ const preparing=media.getStreamUrl(track.uri,'audio');
+ const playing=media.playAudio(track);
+ await tick();
+ assert.equal(calls,1);
+ finish({success:true,url:'https://media.test/ready',ext:'m4a'});
+ assert.ok((await preparing).success);
+ const result=await playing;
+ assert.equal(result.success,true);
+ assert.equal(result.sound.source.uri,'https://media.test/ready');
 });
 console.log(`${count} music/queue regression groups passed`);
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -163,7 +163,30 @@ export function getCachedStreamEntry(mediaUrl, type = 'audio', quality) {
   };
 }
 
+const pendingAudioStreams = new Map();
+const PERMANENT_AUDIO_ERRORS = new Set([
+  'YTDLP_VIDEO_UNAVAILABLE', 'YTDLP_AUTH_REQUIRED', 'YTDLP_FORMAT_NOT_FOUND', 'STREAM_URL_ERROR',
+]);
+
 export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
+  if (type !== 'audio') return resolveStreamUrl(mediaUrl, type, options);
+  const key = `${options.quality || 'high'}:${mediaUrl}`;
+  if (options.bypassCache) {
+    pendingAudioStreams.delete(key);
+    return resolveStreamUrl(mediaUrl, type, options);
+  }
+  const pending = pendingAudioStreams.get(key);
+  if (pending) return pending;
+  const request = resolveStreamUrl(mediaUrl, type, options);
+  pendingAudioStreams.set(key, request);
+  try {
+    return await request;
+  } finally {
+    if (pendingAudioStreams.get(key) === request) pendingAudioStreams.delete(key);
+  }
+}
+
+async function resolveStreamUrl(mediaUrl, type, options) {
   if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) return makeStreamFailure({ code: 'STREAM_URL_ERROR', message: 'URL inválida.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: type, method: 'GET' });
   
   const quality = options.quality || (type === 'audio' ? 'high' : '1080p');
@@ -400,7 +423,8 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         trackMeta: track,
         bypassCache: diagnosticOptions.cacheInvalidated === true,
       });
-    if (!streamResult?.success && streamResult?.code !== 'CANCELLED') {
+    if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
+    if (!streamResult?.success && streamResult?.code !== 'CANCELLED' && !PERMANENT_AUDIO_ERRORS.has(streamResult?.code)) {
       // Renovação ÚNICA: a URL em cache pode ter expirado (403).
       console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
       streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true });

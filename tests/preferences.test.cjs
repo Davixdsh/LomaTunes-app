@@ -107,10 +107,12 @@ await test('cancelling a prefetch releases preparing states so the next window c
  e.h.mocks['./lyricsService']={prefetchLyricsForTrack:async()=>{}};e.h.mocks['./trackIdentificationService']={identify:async()=>({})};
  e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,resolveVideoSource:async()=>clip};
  e.h.mocks['./mediaService']={getStreamUrl:()=>{calls++;return calls===1?new Promise(resolve=>{finish=resolve;}):Promise.resolve({success:true,url:'https://media.test/new',obtainedAt:Date.now()});}};
- const p=e.h.load('src/services/prefetchService.js');p.schedulePrefetch({queue:[song()]});
+ const p=e.h.load('src/services/prefetchService.js');
+ const window={queue:[song('abcdefghijk'),song()]};
+ p.schedulePrefetch(window);
  for(let i=0;i<15&&!finish;i++)await tick();assert.equal(p.getPrefetchState(song()).status,'downloading');
  p.cancelPrefetch();assert.equal(p.getPrefetchState(song()).status,'cancelled');
- p.schedulePrefetch({queue:[song()]});finish({success:true,url:'https://media.test/old',obtainedAt:Date.now()});
+ p.schedulePrefetch(window);finish({success:true,url:'https://media.test/old',obtainedAt:Date.now()});
  for(let i=0;i<15;i++)await tick();assert.equal(p.getPrefetchedStream(song()).url,'https://media.test/new');assert.equal(calls,2);p.cancelPrefetch();
 });
 await test('player ignores a prefetched URL for a different recording and exposes the track actually played',async()=>{

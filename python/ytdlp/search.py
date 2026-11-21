@@ -2,9 +2,27 @@
 
 import re
 import time
+from functools import partial
+from threading import local
 from typing import Dict, List, Optional
 
 import yt_dlp
+
+_catalog_worker = local()
+
+
+def _music_client():
+    """Cada worker reutiliza a própria sessão HTTP do catálogo."""
+    client = getattr(_catalog_worker, "client", None)
+    if client is None:
+        from requests import Session
+        from ytmusicapi import YTMusic
+
+        session = Session()
+        session.request = partial(session.request, timeout=(3.05, 8))
+        client = YTMusic(requests_session=session)
+        _catalog_worker.client = client
+    return client
 
 
 def _enrich_search_result(ydl, item: Dict) -> Dict:
@@ -105,9 +123,7 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
 
 
 def _search_music(query: str, max_results: int) -> List[Dict]:
-    from ytmusicapi import YTMusic
-
-    results = YTMusic().search(query, filter="songs", limit=max_results)
+    results = _music_client().search(query, filter="songs", limit=max_results)
     tracks = []
     seen = set()
     for item in results:

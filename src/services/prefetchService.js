@@ -1,7 +1,7 @@
 import { onMusicPreferencesChange, getPreferenceScope } from './musicPreferencesService';
 import { getUrlExpiryMs } from '../utils/streamMetadata';
 /**
- * Pré-carrega o áudio da faixa atual e das três seguintes pela URL escolhida.
+ * Prepara as URLs de áudio das próximas três faixas da fila.
  * A busca de videoclipes começa a partir do controle de vídeo do Player.
  */
 
@@ -9,7 +9,6 @@ import { getStreamUrl } from './mediaService';
 import { getVideoId } from './artistService';
 import { prefetchLyricsForTrack } from './lyricsService';
 import { resolveAudioSource } from './audioSourceService';
-import { identify as identifyTrackCentral } from './trackIdentificationService';
 import {
   startOperation,
   logEvent,
@@ -34,6 +33,7 @@ const listeners = new Set();
 const states = new Map();
 let activeSession = 0;
 let windowPromise = null;
+let activeWindowKey = null;
 let pendingWindow = null;
 let enabled = true;
 let consecutiveErrors = 0;
@@ -63,20 +63,12 @@ function pruneStaleStates(queue, currentIndex) {
   }
   let changed = false;
   states.forEach((state, key) => {
-    if (!state || state.status === 'downloading' || state.status === 'cancelled') return;
+    if (!state || state.status === 'downloading') return;
     if (allowed.has(key)) return;
     states.delete(key);
     changed = true;
   });
   if (changed) notify();
-}
-
-function taskRoleLabel(indexOffset) {
-  return indexOffset === 0 ? 'ATUAL' : `FILA#${indexOffset}`;
-}
-
-function roleDisplayLabel(indexOffset) {
-  return indexOffset === 0 ? 'Current' : `Next #${indexOffset}`;
 }
 
 function notify() {
@@ -213,7 +205,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
   }
   // A busca remota pode ter terminado depois que o usuário trocou de faixa.
   // Nunca iniciar extração nativa de uma janela já cancelada.
-  if (session !== activeSession || !enabled) return 'cancelled';
+  if (session !== activeSession || !enabled || pendingWindow) return 'cancelled';
   if (!resolvedSource?.uri) {
     setState(originalKey, { key: originalKey, type: mediaType, status: 'error', title: track?.title || '', error: 'Sem endereço para a faixa selecionada' });
     logEvent('PREFETCH', `${mediaType} ignorado: fonte oficial não confirmada`, { level: 'warn' });
@@ -323,22 +315,19 @@ async function runWindow(session, tasks, payload) {
   let hadError = false;
 
   for (const task of tasks) {
-    if (session !== activeSession || !enabled) return;
+    if (session !== activeSession || !enabled || pendingWindow) return;
     // An error in one song must not prevent trying the other two.
     if (totalCachedBytes() >= MAX_CACHE_BYTES) break;
 
-    const offsetForDisplay = task.role === 'ATUAL'
-      ? 0
-      : Number(String(task.role).replace(/\D/g, '')) || 0;
     const outcome = await prepareTask(
       task.track,
       task.mediaType,
-      task.role,
-      roleDisplayLabel(offsetForDisplay),
+      `FILA#${task.offset}`,
+      `Next #${task.offset}`,
       session
     );
 
-    if (session !== activeSession || !enabled) return;
+    if (session !== activeSession || !enabled || pendingWindow) return;
     if (outcome === 'error') hadError = true;
     if (outcome === 'cancelled') {
       cancelled = true;
@@ -354,25 +343,42 @@ async function runWindow(session, tasks, payload) {
   } else if (hadError || consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
     scheduleRetry(payload, RETRY_DELAY_MS * 3);
   }
+
+  for (const { track } of tasks) {
+    if (isPrefetched(track)) prefetchLyricsForTrack(track).catch(() => {});
+  }
 }
 
-function buildWindowTasks(queue, currentIndex) {
+function buildWindowTasks(ahead, current) {
   const tasks = [];
-  const seen = new Set();
-  for (let offset = 0; offset <= MAX_AHEAD_TRACKS; offset += 1) {
-    const track = queue[currentIndex + offset];
+  const seen = new Set(current ? [taskKey(current, 'audio')] : []);
+  for (let index = 0; index < ahead.length; index += 1) {
+    const track = ahead[index];
     if (!track) continue;
     const key = taskKey(track, 'audio');
     const state = states.get(key);
     if (seen.has(key) || state?.status === 'downloading' || (state?.status === 'ready' && !isStreamExpired(state))) continue;
     seen.add(key);
-    tasks.push({ track, mediaType: 'audio', role: taskRoleLabel(offset) });
+    tasks.push({ track, mediaType: 'audio', offset: index + 1 });
   }
   return tasks;
 }
 
 export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'audio' } = {}, options = {}) {
   if (!enabled || !Array.isArray(queue) || !queue.length) return;
+
+  const ahead = queue.slice(currentIndex + 1, currentIndex + 1 + MAX_AHEAD_TRACKS);
+  const current = queue[currentIndex];
+  const key = JSON.stringify([
+    current ? taskKey(current, 'audio') : null,
+    ...ahead.map(track => track ? taskKey(track, 'audio') : null),
+  ]);
+  const payload = { queue, currentIndex, mediaType, key };
+  if (windowPromise) {
+    pendingWindow = key === activeWindowKey ? null : payload;
+    return;
+  }
+  if (retryTimer && retryPayload?.key === key && !options.isRetry) return;
 
   if (!options.isRetry) {
     // Um novo agendamento explícito é uma tentativa limpa: nunca deixar o
@@ -385,31 +391,20 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
 
 
 
-  const current = queue[currentIndex];
-  if (current) identifyTrackCentral(current).catch(() => {});
-
-  for (let offset = 1; offset <= MAX_AHEAD_TRACKS; offset += 1) {
-    const aheadTrack = queue[currentIndex + offset];
-    if (aheadTrack) identifyTrackCentral(aheadTrack).catch(() => {});
-    if (aheadTrack?.title || aheadTrack?.uri) prefetchLyricsForTrack(aheadTrack).catch(() => {});
-  }
-
-  if (windowPromise) {
-    pendingWindow = { queue, currentIndex, mediaType };
-    return;
-  }
   const session = ++activeSession;
   pruneStaleStates(queue, currentIndex);
-  const tasks = buildWindowTasks(queue, currentIndex);
+  const tasks = buildWindowTasks(ahead, current);
 
   if (!tasks.length) return;
+  activeWindowKey = key;
   logEvent('PREFETCH', `Janela de pré-carga: ${tasks.length} mídia(s)`, {
     detail: { currentIndex, mediaType },
   });
-  windowPromise = runWindow(session, tasks, { queue, currentIndex, mediaType })
+  windowPromise = runWindow(session, tasks, payload)
     .catch(error => logEvent('PREFETCH', 'Janela falhou', { level: 'error', detail: { error: error.message } }))
     .finally(() => {
       windowPromise = null;
+      activeWindowKey = null;
       const next = pendingWindow;
       pendingWindow = null;
       if (next && enabled) schedulePrefetch(next);
@@ -418,6 +413,7 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
 
 export function cancelPrefetch() {
   pendingWindow = null;
+  activeWindowKey = null;
   activeSession += 1;
   clearRetryTimer();
   retryPayload = null;
@@ -441,6 +437,7 @@ export function clearPrefetchState(track, mediaType = 'audio') {
 
 export function clearAllPrefetchStates() {
   pendingWindow = null;
+  activeWindowKey = null;
   activeSession += 1;
   clearRetryTimer();
   retryPayload = null;
