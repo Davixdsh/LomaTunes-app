@@ -17,6 +17,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
+  NativeModules,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
@@ -229,9 +230,19 @@ export default function ProfileScreen({ navigation }) {
     );
   };
 
+  const wifiEntry = NativeModules.LomaKioskWifi && (
+        <Focusable id="profile-kiosk-wifi" group="profile" order={0.5} scrollRef={pageScrollRef}
+          scrollOffsetRef={pageOffsetRef} onPress={() => navigation.navigate('KioskWifi')}>
+          <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => navigation.navigate('KioskWifi')}>
+            <Text style={styles.loginButtonText}>Internet / Wi-Fi</Text>
+          </TouchableOpacity>
+        </Focusable>
+      );
+
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
+        {wifiEntry}
         <ActivityIndicator size="large" color="#1DB954" />
       </View>
     );
@@ -297,6 +308,8 @@ export default function ProfileScreen({ navigation }) {
           </Focusable>
         )}
       </View>
+
+      {wifiEntry}
 
       <Focusable id="profile-approvals" group="profile" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setApprovalsVisible(true)}>
         <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => setApprovalsVisible(true)}><Text style={styles.loginButtonText}>Gerenciar letras e versões aprovadas</Text></TouchableOpacity>

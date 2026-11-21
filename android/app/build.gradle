@@ -51,6 +51,13 @@ def enableProguardInReleaseBuilds = (findProperty('android.enableProguardInRelea
 
 def jscFlavor = 'org.webkit:android-jsc:+'
 
+def lomaKiosk = providers.gradleProperty("lomaKiosk").orElse("false").get().toBoolean()
+def kioskSigningValue = { String property ->
+    def value = findProperty(property)?.toString()
+    if (!value) throw new GradleException("Defina " + property + " no gradle.properties privado para assinar o quiosque.")
+    return value
+}
+
 android {
     ndkVersion rootProject.ext.ndkVersion
 
@@ -58,9 +65,16 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace 'com.lomatunes.app'
+    buildFeatures { buildConfig true }
+    if (lomaKiosk) {
+        sourceSets {
+            release.manifest.srcFile 'src/kiosk/AndroidManifest.xml'
+        }
+    }
     defaultConfig {
-        applicationId 'com.lomatunes.app'
-        minSdkVersion rootProject.ext.minSdkVersion
+        applicationId (lomaKiosk ? 'com.lomatunes.app.box' : 'com.lomatunes.app')
+        minSdkVersion (lomaKiosk ? 30 : rootProject.ext.minSdkVersion)
+        buildConfigField "boolean", "LOMA_KIOSK", lomaKiosk.toString()
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 63
         versionName "1.0.61"
@@ -73,6 +87,14 @@ android {
         }
     }
     signingConfigs {
+        if (lomaKiosk) {
+            kiosk {
+                storeFile file(kioskSigningValue("lomaKioskStoreFile"))
+                storePassword kioskSigningValue("lomaKioskStorePassword")
+                keyAlias kioskSigningValue("lomaKioskKeyAlias")
+                keyPassword kioskSigningValue("lomaKioskKeyPassword")
+            }
+        }
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
@@ -85,7 +107,7 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            signingConfig signingConfigs.debug
+            signingConfig (lomaKiosk ? signingConfigs.kiosk : signingConfigs.debug)
             shrinkResources (findProperty('android.enableShrinkResourcesInReleaseBuilds')?.toBoolean() ?: false)
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"

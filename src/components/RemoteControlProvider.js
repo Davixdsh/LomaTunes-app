@@ -13,7 +13,7 @@ function routeToFocusGroup(routeName) {
 // (grupo 'default') fica bloqueado para D-pad/teclado enquanto a tela está
 // ativa, evitando que o foco “escape” do Player para a interface de fundo.
 function isExclusiveFocusRoute(routeName) {
-  return routeName === 'Player' || routeName === 'Auth';
+  return routeName === 'Player' || routeName === 'Auth' || routeName === 'KioskWifi';
 }
 
 export default function RemoteControlProvider({ navigation, routeName }) {

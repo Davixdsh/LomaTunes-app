@@ -13,6 +13,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  NativeModules,
   StatusBar,
   StyleSheet,
   View,
@@ -33,6 +34,7 @@ import SearchScreen from './src/screens/Search';
 import PlayerScreen from './src/screens/Player';
 import LibraryScreen from './src/screens/Library';
 import ProfileScreen from './src/screens/Profile';
+import KioskWifiScreen from './src/screens/KioskWifiScreen';
 
 // Remote Control
 import RemoteControlProvider from './src/components/RemoteControlProvider';
@@ -105,6 +107,13 @@ function AppNavigator() {
 
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Main" component={MainTabs} />
+        {NativeModules.LomaKioskWifi && (
+          <Stack.Screen
+            name="KioskWifi"
+            component={KioskWifiScreen}
+            options={{ headerShown: true, title: 'Internet' }}
+          />
+        )}
         <Stack.Screen
           name="Player"
           component={PlayerScreen}

@@ -20,6 +20,11 @@ class MainActivity : ReactActivity() {
     super.onCreate(null)
   }
 
+  override fun onPostResume() {
+    super.onPostResume()
+    LomaKiosk.enter(this)
+  }
+
   /**
    * Returns the name of the main component registered from JavaScript. This is used to schedule
    * rendering of the component.
@@ -62,6 +67,7 @@ class MainActivity : ReactActivity() {
    * @see <a href="https://developer.android.com/reference/android/app/Activity#onBackPressed()">onBackPressed</a>
    */
   override fun invokeDefaultOnBackPressed() {
+      if (isTaskRoot && LomaKiosk.locked(this)) return
       if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R) {
           if (!moveTaskToBack(false)) {
               // For non-root activities, use the default implementation to finish them.
