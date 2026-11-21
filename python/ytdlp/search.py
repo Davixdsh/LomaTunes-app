@@ -1,10 +1,28 @@
 """Search and metadata extraction using yt-dlp."""
 
+import re
 import time
+from functools import partial
+from threading import local
 from typing import Dict, List, Optional
-from urllib.parse import quote
 
 import yt_dlp
+
+_catalog_worker = local()
+
+
+def _music_client():
+    """Cada worker reutiliza a própria sessão HTTP do catálogo."""
+    client = getattr(_catalog_worker, "client", None)
+    if client is None:
+        from requests import Session
+        from ytmusicapi import YTMusic
+
+        session = Session()
+        session.request = partial(session.request, timeout=(3.05, 8))
+        client = YTMusic(requests_session=session)
+        _catalog_worker.client = client
+    return client
 
 
 def _enrich_search_result(ydl, item: Dict) -> Dict:
@@ -104,9 +122,39 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
     return result
 
 
+def _search_music(query: str, max_results: int) -> List[Dict]:
+    results = _music_client().search(query, filter="songs", limit=max_results)
+    tracks = []
+    seen = set()
+    for item in results:
+        video_id = item.get("videoId") or ""
+        if (item.get("resultType") != "song" or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id)
+                or not item.get("title") or video_id in seen):
+            continue
+        seen.add(video_id)
+        tracks.append({
+            "id": video_id,
+            "videoId": video_id,
+            "title": item["title"],
+            "artists": item.get("artists") or [],
+            "album": item.get("album"),
+            "duration": item.get("duration_seconds") or item.get("duration"),
+            "thumbnails": item.get("thumbnails") or [],
+            "uri": f"https://www.youtube.com/watch?v={video_id}",
+            "sourceName": "youtube_music",
+            "resultType": "song",
+            "videoType": item.get("videoType"),
+        })
+        if len(tracks) >= max_results:
+            break
+    return tracks
+
+
 def search_youtube(query: str, max_results: int = 15, search_type: str = "music") -> List[Dict]:
     if not query or not query.strip():
         raise ValueError("INVALID_QUERY: Informe o nome da música.")
+    if search_type == "music":
+        return _search_music(query.strip(), max_results)
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -116,26 +164,10 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
         "noplaylist": True,
     }
     
-    # Se search_type for "music", busca no YT Music para priorizar faixas/áudio de estúdio
-    if search_type == "music":
-        # A query PRECISA ser codificada: espaços, "&" e acentos quebravam a
-        # URL de busca do YouTube Music e voltavam sem resultados.
-        ydl_opts["default_search"] = "https://music.youtube.com/search?q="
-        search_target = f"https://music.youtube.com/search?q={quote(query.strip())}"
-    else:
-        ydl_opts["default_search"] = "ytsearch"
-        search_target = f"ytsearch{max_results}:{query.strip()}"
-
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        result = ydl.extract_info(search_target, download=False)
-        if not result or "entries" not in result:
-            # Fallback para ytsearch caso a busca no YT Music falhe ou venha vazia
-            if search_type == "music":
-                ydl_opts["default_search"] = "ytsearch"
-                result = ydl.extract_info(f"ytsearch{max_results}:{query.strip()}", download=False)
-            
-            if not result or "entries" not in result:
-                return []
+        result = ydl.extract_info(f"ytsearch{max_results}:{query.strip()}", download=False)
+        if not result or not result.get("entries"):
+            return []
 
         tracks = []
         for entry in result["entries"]:

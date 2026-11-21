@@ -42,7 +42,7 @@ const CACHE_MAX_ENTRIES = 400;
 const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000; 
 // 1. Reduzido para 15 minutos o cache negativo (antes era muito longo)
 const MISS_TTL_MS = 15 * 60 * 1000; 
-const USER_AGENT = 'LomaTunes/1.0.59 (https://github.com/lomatunes)';
+const USER_AGENT = 'LomaTunes/1.0.61 (https://github.com/lomatunes)';
 
 let memoryCache = null;
 let loadPromise = null;

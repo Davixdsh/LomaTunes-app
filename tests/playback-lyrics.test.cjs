@@ -8,17 +8,11 @@ let count=0;
 async function test(name,run){await run();count++;console.log('PASS '+name);}
 const record=(id=1,name='Dynamite')=>({id,trackName:name,artistName:'BTS',albumName:'Album',duration:199,plainLyrics:'Test line one\nTest line two',syncedLyrics:'[00:00.00] Test line one\n[00:02.00] Test line two'});
 (async()=>{
-await test('no Studio match plays original audio without claiming confirmation',async()=>{
- const e=environment();e.h.remote(async()=>({tracks:[]}));
+await test('a saved track plays its original audio without a catalog lookup',async()=>{
+ const e=environment();e.h.remote(async()=>{throw Error('unexpected search');});
  const media=e.h.load('src/services/mediaService.js');const result=await media.playAudio({...song(),channel:'Unknown'});
- assert.equal(result.success,true,JSON.stringify(result));assert.equal(media.getActiveAudioSource(song()).playableFallback,true);
- assert.equal(media.getActiveAudioSource(song()).fallback,true);
-});
-await test('a user-rejected original is never used as fallback audio',async()=>{
- const e=environment();await e.prefs.rejectStudioVersion(song(),song());e.h.remote(async()=>({tracks:[]}));
- let native=0;e.h.bridge.getAudioStream=async()=>{native++;throw Error('rejected');};
- const result=await e.h.load('src/services/mediaService.js').playAudio({...song(),channel:'Unknown'});
- assert.equal(result.success,false);assert.equal(native,0);
+ assert.equal(result.success,true,JSON.stringify(result));
+ assert.equal(media.getActiveAudioSource(song()).videoId,'original123');
 });
 await test('HLS container metadata survives extraction and the audio player receives m3u8',async()=>{
  const e=environment();e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,getCachedAudioSource:()=>studio};e.h.mocks['./prefetchService']={getPrefetchedStream:()=>null};
@@ -140,10 +134,18 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  e.h.mocks['../services/cacheMaintenanceService']={runCacheCleanup:async()=>({}),releaseInUse:async()=>{}};
  e.h.mocks['../services/userService']={getUserId:async()=> 'user-A'};e.h.mocks['../services/musicService']={reportPlay:async()=>{}};
  e.h.mocks['../services/musicPreferencesService']=e.prefs;
- e.h.mocks['../services/audioSourceService']={resolveVideoSource:async()=>({uri:'https://youtube.com/watch?v=bcdefghijkl',videoId:'bcdefghijkl',fallback:false}),getCachedAudioSource:()=>studio,getCachedVideoSource:()=>null};
- e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async()=>({success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4'})};
+ e.h.mocks['../services/audioSourceService']={resolveVideoSource:async(_track, options)=>{
+   calls.push(['video-lookup']);
+   if (options.excludedVideoId) {calls.push(['excluded-clip', options.excludedVideoId]);return {uri:null,fallback:true};}
+   return {uri:'https://youtube.com/watch?v=bcdefghijkl',videoId:'bcdefghijkl',fallback:false};
+ },getSelectedAudioSource:()=>studio,getCachedVideoSource:()=>null};
+ e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async(_uri,_type,options)=>{
+   if (options.preferRemote) {calls.push(['remote-video']);return {success:false,code:'REMOTE_STREAM_ERROR'};}
+   return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'local-ytdlp'};
+ }};
  const C=e.h.load('src/screens/Player.js').default;let tree;
  await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{route:{params:{track:song()}},navigation:{goBack(){}}}));for(let i=0;i<10;i++)await tick();});
+ assert.equal(calls.filter(call=>call[0]==='video-lookup').length,0,'opening the selected track starts audio only');
  renderer.act(()=>statusCallback(status));
  renderer.act(()=>{assert.equal(e.h.runTimer(3500),true);});
  assert.equal(tree.root.findAllByType('PlayerControls').length,0,'idle controls become automatic lyrics');
@@ -161,6 +163,7 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  let native=tree.root.findByType('NativeVideo');assert.equal(native.props.source.overrideFileExtensionAndroid,'m3u8');assert.equal(calls.filter(c=>c[0]==='stop-audio').length,0);
  await renderer.act(async()=>{native.props.onError('decoder failure');await change;});
  assert.ok(active);assert.equal(calls.filter(c=>c[0]==='play-audio').length,1,'failure preserves existing audio instead of searching again');
+ assert.ok(calls.some(c=>c[0]==='remote-video'));assert.ok(calls.some(c=>c[0]==='excluded-clip'&&c[1]==='bcdefghijkl'));
  renderer.act(()=>{change=tree.root.findByType('PlayerControls').props.onMediaTypeChange('video');});
  await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
  native=tree.root.findByType('NativeVideo');await renderer.act(async()=>{native.props.onLoad({isLoaded:true});await change;});

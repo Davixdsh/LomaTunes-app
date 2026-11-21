@@ -28,6 +28,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     private data class RequestState(val promise: Promise, val completed: AtomicBoolean = AtomicBoolean(false))
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val catalogExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val lyricsExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val requestLock = Any()
     @Volatile private var currentRequest: Future<*>? = null
@@ -38,6 +39,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     override fun invalidate() {
         synchronized(requestLock) { cancelCurrentRequestInternal("Módulo nativo encerrado.") }
         executor.shutdownNow()
+        catalogExecutor.shutdownNow()
         lyricsExecutor.shutdownNow()
         super.invalidate()
     }
@@ -51,7 +53,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun search(query: String, maxResults: Int, promise: Promise) {
-        request("search", mapOf("query" to query, "maxResults" to maxResults), promise)
+        searchTyped(query, maxResults, "music", promise)
     }
 
     /**
@@ -236,13 +238,16 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     private fun request(action: String, values: Map<String, Any?>, promise: Promise) {
         val payload = JSONObject()
         values.forEach { (key, value) -> payload.put(key, value ?: JSONObject.NULL) }
-        val runner: (Promise, (Python) -> Any?) -> Unit =
-            if (action == "status") ::runQueuedPython else ::runPython
-        runner(promise) { py ->
+        val work: (Python) -> Any? = { py ->
             val result = py.getModule("ytdlp.main")
                 .callAttr("request_json", action, payload.toString()).toString()
             logPythonResult(action, result)
             jsonToWritable(JSONTokener(result).nextValue())
+        }
+        when {
+            action == "search" && values["type"] == "music" -> runQueuedPython(promise, catalogExecutor, work)
+            action == "status" -> runQueuedPython(promise, work = work)
+            else -> runPython(promise, work)
         }
     }
 
@@ -251,9 +256,9 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
      * requisição em andamento. Usada por tarefas de manutenção (limpeza de
      * cache) que nunca podem interromper um download/extração ativa.
      */
-    private fun runQueuedPython(promise: Promise, work: (Python) -> Any?) {
+    private fun runQueuedPython(promise: Promise, worker: ExecutorService = executor, work: (Python) -> Any?) {
         val state = RequestState(promise)
-        executor.submit {
+        worker.submit {
             try {
                 synchronized(Python::class.java) {
                     if (!Python.isStarted()) Python.start(AndroidPlatform(context))

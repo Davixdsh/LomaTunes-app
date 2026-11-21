@@ -27,7 +27,8 @@ export async function downloadAudio(url, options = {}) {
   if (!url) return { success: false, error: 'URL não fornecida' };
 
   try {
-    const cleanAudioUrl = await resolveAudioSource(url, trackMeta);
+    const cleanAudioUrl = (await resolveAudioSource({ ...trackMeta, uri: url }))?.uri;
+    if (!cleanAudioUrl) return { success: false, error: 'URL de áudio inválida.' };
     const result = await YtDlpBridge.downloadAudio(cleanAudioUrl, formatId);
     
     if (result && result.downloadId) {
@@ -41,18 +42,16 @@ export async function downloadAudio(url, options = {}) {
 }
 
 export async function downloadVideo(url, options = {}) {
-  // CORREÇÃO: Adicionado suporte ao trackMeta para limpar a URL do vídeo
-  const { formatId = '', filename = '', trackMeta = null } = options;
+  const { formatId = '', filename = '' } = options;
   if (!isNativeAvailable) return { success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Download local ainda não está habilitado.' };
   if (!url) return { success: false, error: 'URL não fornecida' };
 
   try {
-    const cleanVideoUrl = await resolveAudioSource(url, trackMeta);
-    const result = await YtDlpBridge.downloadVideo(cleanVideoUrl, formatId);
+    const result = await YtDlpBridge.downloadVideo(url, formatId);
     
     if (result && result.downloadId) {
       await saveDownloadInfo({
-        downloadId: result.downloadId, url: cleanVideoUrl, type: 'video', formatId, filename: filename || result.downloadId, outputPath: result.outputPath, status: 'starting', progress: 0, createdAt: Date.now(),
+        downloadId: result.downloadId, url, type: 'video', formatId, filename: filename || result.downloadId, outputPath: result.outputPath, status: 'starting', progress: 0, createdAt: Date.now(),
       });
       return { success: true, downloadId: result.downloadId, outputPath: result.outputPath };
     }

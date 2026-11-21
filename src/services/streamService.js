@@ -1,4 +1,4 @@
-import { getUrlExpiryMs, normalizePlayerHeaders } from '../utils/streamMetadata';
+import { getUrlExpiryMs, normalizePlayerHeaders, createPlaybackSource } from '../utils/streamMetadata';
 /**
  * StreamService - LomaTunes Mobile
  */
@@ -38,14 +38,18 @@ async function remoteStream(url, type, quality) {
         status: response.status, stage: 'HTTP_RESPONSE', source: 'BACKEND', providerError: data.error || data.message || '', body: text.slice(0, 500),
       });
     }
+    if (data.success === false || data.error) throw makeError(data.code || 'REMOTE_STREAM_ERROR', data.error || data.message || 'Extração remota recusada.');
     const streamUrl = data.url || data.streamUrl;
     if (!streamUrl) throw makeError('INVALID_STREAM_RESPONSE', 'Servidor não retornou URL de stream.');
     
-    return {
+    const result = {
       success: true, url: streamUrl, title: data.title || '', headers: normalizePlayerHeaders(data.headers || data.http_headers), source: 'remote-server',
       ext: data.ext || data.format?.ext, protocol: data.protocol || data.format?.protocol,
       playback_ext: data.playback_ext || data.format?.playback_ext, mimeType: data.mime_type || data.mimeType || data.format?.mime_type,
+      format: typeof data.format === 'object' ? data.format : { acodec: data.acodec, vcodec: data.vcodec },
     };
+    createPlaybackSource(result, type);
+    return result;
   } catch (error) {
     if (error?.name === 'AbortError') {
       throw makeError('STREAM_TIMEOUT', `Servidor de stream excedeu ${REQUEST_TIMEOUT_MS / 1000} segundos.`, { stage: 'HTTP_REQUEST', source: 'BACKEND' });
@@ -96,6 +100,7 @@ async function getStream(url, type, quality, useCache) {
         : await YtDlpBridge.getVideoStream(url, quality);
         
       if (result?.success && result.url) {
+        createPlaybackSource({ ...result, format: result }, type);
         const elapsed = elapsedSince(extractionStartedAt);
         return cacheResult(key, { ...result, source: 'local-ytdlp', extractionMs: elapsed, headers: normalizePlayerHeaders(result.http_headers) }, useCache);
       }
@@ -110,7 +115,7 @@ async function getStream(url, type, quality, useCache) {
       localFailure = { code: error.code, error: error.message, diagnostic: createStreamDiagnostic(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url }) };
     }
     if (localFailure.code === 'CANCELLED') return { success: false, ...localFailure };
-    if (localFailure) return { ...localFailure, remoteFallback: 'SKIPPED' };
+    if (localFailure && type !== 'video') return { ...localFailure, remoteFallback: 'SKIPPED' };
   }
 
   try {
@@ -139,11 +144,7 @@ export async function getAudioStream(input, options = {}) {
   const operation = startOperation('STREAMING', 'Extraindo stream de áudio');
   const track = toTrack(input, trackMeta);
   const resolved = await resolveAudioSource(track);
-  if (!resolved?.uri || (resolved.fallback && !resolved.playableFallback)) {
-    operation.fail('Estúdio não confirmado');
-    return { success: false, code: 'STUDIO_NOT_FOUND', error: 'Versão de estúdio confiável não encontrada.' };
-  }
-  const mediaUrl = resolved?.uri || track?.uri || (typeof input === 'string' ? input : null);
+  const mediaUrl = resolved?.uri;
   if (!mediaUrl) {
     operation.fail('Sem URL de mídia para o áudio');
     return { success: false, code: 'INVALID_URL', error: 'URL de áudio não encontrada.' };
@@ -168,11 +169,11 @@ export async function getVideoStream(input, options = {}) {
   const { quality = '720p', useCache = true, trackMeta = null } = options;
   const operation = startOperation('STREAMING', 'Extraindo stream de vídeo');
   const track = toTrack(input, trackMeta);
-  const resolved = await resolveVideoSource(track);
-  const mediaUrl = resolved?.uri || track?.uri || (typeof input === 'string' ? input : null);
+  const resolved = await resolveVideoSource(track, { allowLocalSearch: true });
+  const mediaUrl = resolved?.fallback ? null : resolved?.uri;
   if (!mediaUrl) {
     operation.fail('Sem URL de mídia para o vídeo');
-    return { success: false, code: 'INVALID_URL', error: 'URL de vídeo não encontrada.' };
+    return { success: false, code: 'STREAM_VIDEO_NOT_FOUND', error: 'Nenhum videoclipe oficial foi encontrado.' };
   }
   const result = await getStream(mediaUrl, 'video', quality, useCache);
   if (result?.success) {

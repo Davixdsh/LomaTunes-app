@@ -1,12 +1,10 @@
 /**
  * SearchService - LomaTunes Mobile
  *
- * Busca musical remota por padrão; yt-dlp local permanece selecionável
- * explicitamente para diagnóstico. A camada também normaliza contratos diferentes
- * entre os dois provedores para que a tela sempre receba uma faixa válida.
+ * O catálogo de músicas do YouTube Music alimenta as listas de faixas.
+ * O modo vídeo consulta o YouTube normal para identificar videoclipes.
  */
 
-import { rankMusicResults } from './musicContentPolicy';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   startOperation,
@@ -118,6 +116,7 @@ function normalizeTrack(track) {
     title: textValue(track.title) || track.track || 'Sem título',
     artist: textValue(track.artist) || artists.join(' feat. ') || textValue(track.author) || channel || 'Desconhecido',
     artists,
+    album: textValue(track.album),
     duration: formatDuration(track.duration_seconds || track.duration),
     uri,
     artworkUrl: track.artworkUrl || track.thumbnail || track.thumbnails?.[track.thumbnails.length - 1]?.url || null,
@@ -126,15 +125,32 @@ function normalizeTrack(track) {
   };
 }
 
-function normalizeTracks(data, maxResults) {
+function normalizeTracks(data, maxResults, type) {
   const rawTracks = Array.isArray(data)
     ? data
     : data?.tracks || data?.results || data?.items || data?.data?.tracks || data?.data;
   if (!Array.isArray(rawTracks)) throw makeError('INVALID_SEARCH_RESPONSE', 'Resposta de busca sem lista de resultados.');
-  return rawTracks
+  const tracks = rawTracks
     .map(normalizeTrack)
-    .filter(Boolean)
-    .slice(0, maxResults);
+    .filter(Boolean);
+  if (type === 'video') return tracks.slice(0, maxResults);
+
+  const songs = new Map();
+  for (const track of tracks) {
+    const videoType = track.videoType || track.video_type;
+    const isSong = (track.resultType || track.result_type) === 'song' || videoType === 'MUSIC_VIDEO_TYPE_ATV';
+    if (!isSong || videoType === 'MUSIC_VIDEO_TYPE_OMV' || !/^[A-Za-z0-9_-]{11}$/.test(track.videoId || '') || songs.has(track.videoId)) continue;
+    songs.set(track.videoId, {
+      ...track,
+      id: track.videoId,
+      uri: `https://www.youtube.com/watch?v=${track.videoId}`,
+      resultType: 'song',
+      sourceName: 'youtube_music',
+      isMusicTrack: true,
+    });
+    if (songs.size >= maxResults) break;
+  }
+  return [...songs.values()];
 }
 
 export function isLocalYtDlpAvailable() {
@@ -173,13 +189,13 @@ async function searchLocal(query, maxResults, type = 'music') {
       };
     }
 
-    const tracks = normalizeTracks(result.tracks || result.results || [], maxResults);
+    const tracks = normalizeTracks(result.tracks || result.results || [], maxResults, type);
     return {
       success: true,
       tracks,
       count: tracks.length,
       query,
-      source: 'local-ytdlp',
+      source: type === 'music' ? 'youtube-music' : 'local-ytdlp',
     };
   } catch (error) {
     console.error('[SearchService] Busca local falhou:', error.code || 'ERROR', error.message);
@@ -197,7 +213,7 @@ async function searchRemote(query, type = 'music', operation, timeoutMs = REQUES
     operation?.info('Resposta remota recebida', { status: response.status });
     const data = await readJsonResponse(response, 'Busca remota');
     if (data?.success === false || data?.error) throw makeError(data.code || 'REMOTE_SEARCH_ERROR', data.error || 'Busca recusada pelo servidor.');
-    const tracks = normalizeTracks(data, 50);
+    const tracks = normalizeTracks(data, 50, type);
     return {
       success: true,
       tracks,
@@ -225,17 +241,15 @@ export async function searchTracks(query, options = {}) {
   }
 
   const safeMaxResults = Math.max(1, Math.min(Number(maxResults) || 15, 50));
-  const engine = forceLocal || options.engine === 'local' ? 'local' : 'remote';
+  const engine = forceLocal || options.engine === 'local' || (type === 'music' && useLocalYtDlp) ? 'local' : 'remote';
   const cacheKey = `search:${engine}:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
   const operation = startOperation(options.refresh ? 'REFRESH' : 'SEARCH', 'Busca iniciada', {
     operationId: options.operationId,
     detail: { engine, type, query: trimmedQuery, maxResults: safeMaxResults },
   });
   const present = (result, fromCache) => {
-    const ordered = options.musicOnly === false
-      ? result.tracks.slice(0, safeMaxResults)
-      : rankMusicResults(result.tracks, safeMaxResults);
-    return { ...result, count: ordered.length, tracks: ordered.map(track => ({ ...track })),
+    const tracks = result.tracks.slice(0, safeMaxResults);
+    return { ...result, count: tracks.length, tracks: tracks.map(track => ({ ...track })),
       fromCache, operationId: operation.id };
   };
   const cached = cache.get(cacheKey);
@@ -248,7 +262,7 @@ export async function searchTracks(query, options = {}) {
     return result;
   }
   if (cached) cache.delete(cacheKey);
-  operation.info(engine === 'local' ? 'Busca local manual selecionada' : 'Busca remota selecionada; busca local ignorada');
+  operation.info(type === 'music' ? 'Buscando no catálogo de músicas' : 'Buscando no YouTube normal');
   const pendingKey = `${cacheKey}:${useCache ? 'normal' : 'refresh'}:${options.timeoutMs || REQUEST_TIMEOUT_MS}`;
   let pending = useCache ? pendingSearches.get(pendingKey) : null;
   if (!pending) {
@@ -276,7 +290,6 @@ export async function searchTracks(query, options = {}) {
     if (cache.size > 200) cache.delete(cache.keys().next().value);
   }
   const result = present(attempt, false);
-  operation.info('Preferência musical aplicada sem excluir metadados incompletos', { received: attempt.count, displayed: result.count });
   logEvent('CACHE', attempt.count === 0 ? 'Resposta vazia não armazenada' : searchVersions.get(cacheKey) === version ? 'Cache atualizado' : 'Gravação de cache antiga ignorada', { detail: { operationId: operation.id, count: attempt.count } });
   operation.success('Resultados enviados à interface', { count: result.count, source: attempt.source, performanceStage: engine === 'remote' ? 'remoteSearch' : null });
   return result;

@@ -41,6 +41,7 @@ class StreamContracts(unittest.TestCase):
         self.assertTrue(result['success'])
         self.assertEqual(result['playback_ext'], 'm3u8')
         self.assertTrue(calls[0]['skip_download'])
+        self.assertEqual(len(calls), 1)
         self.assertIn('protocol^=m3u8', calls[0]['format'])
 
     def test_available_lower_resolution_can_be_streamed(self):
@@ -67,6 +68,50 @@ class StreamContracts(unittest.TestCase):
         self.assertTrue(calls[0]['format'].endswith('/best[acodec!=none]'))
         silent, _ = self.extract({'url': 'https://media.test/file', 'ext': 'mp4', 'acodec': 'none', 'vcodec': 'avc1'}, 'audio')
         self.assertFalse(silent['success'])
+
+    def test_missing_format_is_not_reported_as_a_removed_video(self):
+        error = stream._error('Requested format is not available. Use --list-formats')
+        self.assertEqual(error['code'], 'YTDLP_FORMAT_NOT_FOUND')
+        self.assertEqual(stream._error('Private video')['code'], 'YTDLP_VIDEO_UNAVAILABLE')
+
+    def test_missing_muxed_format_retries_one_public_client_without_downloading(self):
+        calls = []
+
+        class YDL:
+            def __init__(self, options):
+                self.options = options
+                calls.append(options)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def extract_info(self, _url, download=False):
+                self.assert_no_download = download
+                if download:
+                    raise AssertionError('must not download')
+                if 'extractor_args' not in self.options:
+                    raise RuntimeError('Requested format is not available')
+                return {'url': 'https://media.test/file', 'ext': 'mp4', 'acodec': 'aac', 'vcodec': 'avc1', 'height': 720}
+
+        with patch.object(stream.yt_dlp, 'YoutubeDL', YDL, create=True):
+            result = stream.get_video_stream_url('https://youtube.com/watch?v=abcdefghijk')
+        self.assertTrue(result['success'])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1]['extractor_args']['youtube']['player_client'], ['android'])
+        self.assertTrue(all(item['skip_download'] for item in calls))
+        self.assertEqual(result['player_client'], 'android')
+        self.assertEqual(len(result['extraction_attempts']), 2)
+        self.assertIn('extraction_ms', result)
+
+    def test_real_unavailability_or_auth_errors_are_not_retried_as_missing_formats(self):
+        for message in ['Private video', 'Video unavailable', 'Sign in to confirm your age']:
+            with patch.object(stream, '_extract', return_value=stream._error(message)) as extract:
+                result = stream.get_video_stream_url('https://youtube.com/watch?v=abcdefghijk')
+            self.assertFalse(result['success'])
+            self.assertEqual(extract.call_count, 1)
 
 
 if __name__ == '__main__':

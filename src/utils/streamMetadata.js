@@ -23,6 +23,9 @@ export function createPlaybackSource(stream, mediaType = 'audio') {
     throw Object.assign(new Error('A extração não retornou uma URL de mídia reproduzível.'), { code: 'STREAM_INVALID_MEDIA_URL' });
   }
   const format = typeof stream.format === 'object' ? stream.format || {} : {};
+  if (mediaType === 'video' && (format.acodec === 'none' || format.vcodec === 'none')) {
+    throw Object.assign(new Error('A fonte de vídeo precisa conter imagem e áudio na mesma transmissão.'), { code: 'STREAM_INCOMPATIBLE_FORMAT' });
+  }
   const protocol = stream.protocol || format.protocol || '';
   const mime = stream.mimeType || stream.mime_type || format.mime_type || '';
   const path = uri.split(/[?#]/)[0];

@@ -62,7 +62,7 @@ export default function PlayerControls({
       action: () => onMediaTypeChange(mediaType === 'audio' ? 'video' : 'audio'),
       style: styles.mediaButton,
       compactStyle: styles.mediaButtonCompact,
-      content: <Text style={styles.mediaButtonText}>{mediaType === 'audio' ? '🎬 Vídeo' : '🎵 Áudio'}</Text>,
+      content: <Text style={styles.mediaButtonText}>{mediaType === 'audio' ? 'Ver videoclipe' : 'Voltar ao áudio'}</Text>,
     });
   }
 

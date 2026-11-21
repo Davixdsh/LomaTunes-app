@@ -37,6 +37,10 @@ def _safe_message(message: str) -> str:
 
 
 _ERROR_MARKERS = {
+    # "Requested format is not available" describes a missing playable
+    # format, not a removed clip. Match it before the generic availability.
+    "requested format": "YTDLP_FORMAT_NOT_FOUND",
+    "formato de stream": "YTDLP_FORMAT_NOT_FOUND",
     "Sign in": "YTDLP_AUTH_REQUIRED",
     "login": "YTDLP_AUTH_REQUIRED",
     "Private video": "YTDLP_VIDEO_UNAVAILABLE",
@@ -117,8 +121,8 @@ def _acodec_for_ext(ext: str) -> str:
     return ext_lower or 'unknown'
 
 
-def _base_opts(format_spec: str) -> Dict[str, Any]:
-    return {
+def _base_opts(format_spec: str, player_client: Optional[str] = None) -> Dict[str, Any]:
+    options = {
         "format": format_spec,
         "quiet": True,
         "no_warnings": True,
@@ -130,6 +134,9 @@ def _base_opts(format_spec: str) -> Dict[str, Any]:
         "check_formats": False,
         "geo_bypass": True,
     }
+    if player_client:
+        options["extractor_args"] = {"youtube": {"player_client": [player_client]}}
+    return options
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +210,20 @@ def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
         f"best[ext=mp4][height<={max_height}][acodec!=none][vcodec!=none]/"
         f"best[height<={max_height}][acodec!=none][vcodec!=none]"
     )
-    return _extract(url, progressive, "video")
+    result = _extract(url, progressive, "video")
+    if result.get("success") or result.get("code") != "YTDLP_FORMAT_NOT_FOUND":
+        return result
+    # A format absent from one public client may exist in another. This is
+    # one bounded retry, only for missing formats; private/auth/removed-video
+    # errors are returned unchanged. Both paths extract URLs without media
+    # downloads and still require one source containing video AND audio.
+    print("[LomaTunesStream] stage=VIDEO_CLIENT_RETRY client=android reason=format-not-found", flush=True)
+    alternate = _extract(url, progressive, "video", player_client="android")
+    alternate["extraction_attempts"] = [
+        {"client": "default", "code": result.get("code"), "ms": result.get("extraction_ms")},
+        {"client": "android", "code": alternate.get("code"), "success": alternate.get("success", False), "ms": alternate.get("extraction_ms")},
+    ]
+    return alternate
 
 
 # ---------------------------------------------------------------------------
@@ -687,12 +707,12 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
 # Low-level extraction
 # ---------------------------------------------------------------------------
 
-def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
+def _extract(url: str, format_spec: str, media_type: str, player_client: Optional[str] = None) -> Dict[str, Any]:
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
     started = time.monotonic()
     try:
-        with yt_dlp.YoutubeDL(_base_opts(format_spec)) as ydl:
+        with yt_dlp.YoutubeDL(_base_opts(format_spec, player_client)) as ydl:
             info = ydl.extract_info(url, download=False)
             if not info:
                 return _error("Não foi possível obter informações do vídeo")
@@ -746,6 +766,7 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
                     "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
                 },
                 "type": media_type,
+                "player_client": player_client or "default",
             }
             for key in ("abr", "acodec", "height", "width", "vcodec", "fps"):
                 if key in info:
@@ -762,6 +783,7 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
             # Tempo gasto no yt-dlp (uma única chamada já resolve info + URL
             # direta: `skip_download=True`, sem baixar bytes de mídia).
             elapsed_ms = int((time.monotonic() - started) * 1000)
+            result["extraction_ms"] = elapsed_ms
             print(
                 f"[EXTRACT] type={media_type} ms={elapsed_ms} "
                 f"format_id={result.get('format_id', '')}",
@@ -774,7 +796,10 @@ def _extract(url: str, format_spec: str, media_type: str) -> Dict[str, Any]:
 
             return result
     except Exception as exc:
-        return _error(str(exc), exc)
+        result = _error(str(exc), exc)
+        result["player_client"] = player_client or "default"
+        result["extraction_ms"] = int((time.monotonic() - started) * 1000)
+        return result
 
 
 def get_stream_info(url: str) -> Dict[str, Any]:
