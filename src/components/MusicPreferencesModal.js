@@ -4,15 +4,14 @@ import Focusable from './Focusable';
 import FocusManager from '../native/FocusManager';
 import { onPrefetchChange } from '../services/prefetchService';
 import { getCachedAudioSource, getCachedVideoSource } from '../services/audioSourceService';
-import { getSongPreferences, getPlayerPreferences, approveStudioVersion, rejectStudioVersion,
+import { getSongPreferences, approveStudioVersion, rejectStudioVersion,
   allowStudioVersion, clearApprovedStudio, setSongFeedback, setPairOffset, sourcePairKey,
-  setDataSaver, retryMusicPreferenceSync, onMusicPreferencesChange } from '../services/musicPreferencesService';
+  retryMusicPreferenceSync, onMusicPreferencesChange } from '../services/musicPreferencesService';
 
 export default function MusicPreferencesModal({ visible, track, playingAudioSource, onClose, onChanged }) {
   const [openedTrack, setOpenedTrack] = useState(null);
   const [openedAudio, setOpenedAudio] = useState(null);
   const [preferences, setPreferences] = useState(null);
-  const [settings, setSettings] = useState(null);
   const [audio, setAudio] = useState(null);
   const [video, setVideo] = useState(null);
   const [offset, setOffset] = useState(0);
@@ -35,10 +34,10 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
   const refresh = useCallback(async () => {
     if (!visible || !openedTrack) return;
     const generation = ++request.current;
-    const [data, config] = await Promise.all([getSongPreferences(openedTrack), getPlayerPreferences()]);
+    const data = await getSongPreferences(openedTrack);
     if (!alive.current || generation !== request.current) return;
     const a = openedAudio || getCachedAudioSource(openedTrack) || data.approved, v = getCachedVideoSource(openedTrack);
-    setAudio(a); setVideo(v); setPreferences(data); setSettings(config);
+    setAudio(a); setVideo(v); setPreferences(data);
     const identity = `${openedTrack.uri}:${sourcePairKey(a, v)}`;
     if (!offsetDirty.current || offsetIdentity.current !== identity) setOffset(data.offsets?.[sourcePairKey(a, v)] || 0);
     offsetIdentity.current = identity;
@@ -79,11 +78,11 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
         <Text style={styles.title}>Versões e preferências</Text>
         <Text style={styles.text}>{openedTrack.artist} — {openedTrack.title}</Text>
         <Text style={styles.text}>Áudio selecionado: {audio?.channel || (audio?.kind === 'catalog' ? 'Catálogo YouTube Music' : 'ainda não identificado')} {audio?.videoId ? `(${audio.videoId})` : ''}</Text>
-        <Text style={styles.text}>Aprovações e rejeições compartilhadas no Firebase, inclusive para visitantes. Rejeitar como estúdio não bloqueia o videoclipe.</Text>
+        <Text style={styles.text}>Aprovações e rejeições são registros compartilhados no Firebase. A faixa escolhida continua sendo a fonte de áudio.</Text>
         {!openedAudio && <Text style={styles.text}>Ouça no modo Áudio antes de aprovar uma gravação.</Text>}
         {button('approve', 'Esta é a versão de estúdio correta', () => perform(() => approveStudioVersion(openedTrack, audio), 'approve'), !sourceValid || !openedAudio)}
-        {button('reject', 'Não é estúdio — buscar outra versão', () => perform(() => rejectStudioVersion(openedTrack, audio), 'reject'), !sourceValid)}
-        {button('unpin', 'Voltar à seleção automática', () => perform(() => clearApprovedStudio(openedTrack), 'unpin'), !preferences?.approved)}
+        {button('reject', 'Marcar como outra versão', () => perform(() => rejectStudioVersion(openedTrack, audio), 'reject'), !sourceValid)}
+        {button('unpin', 'Remover aprovação de estúdio', () => perform(() => clearApprovedStudio(openedTrack), 'unpin'), !preferences?.approved)}
         {(preferences?.rejectedAudioIds || []).map(id => button(`allow-${id}`, `Permitir novamente como estúdio: ${id}`, () => perform(() => allowStudioVersion(openedTrack, id), 'allow')))}
         <Text style={styles.section}>Fila · {preferences?.feedback === 'liked' ? 'Gostei' : preferences?.feedback === 'blocked' ? 'Não recomendar' : 'Sem preferência'}</Text>
         {button('like', 'Gostei — priorizar nas recomendações', () => perform(() => setSongFeedback(openedTrack, 'liked'), 'feedback'))}
@@ -95,8 +94,6 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
         {button('plus', '+ 1 segundo no clipe', () => { offsetDirty.current = true; setOffset(value => Math.min(120000, value + 1000)); }, !pair)}
         {button('save-offset', 'Salvar alinhamento deste par', () => { offsetDirty.current = false; return perform(() => setPairOffset(openedTrack, audio, video, offset), 'offset'); }, !pair)}
         {button('reset-offset', 'Zerar alinhamento', () => { offsetDirty.current = false; return perform(() => setPairOffset(openedTrack, audio, video, 0), 'offset'); }, !pair)}
-        <Text style={styles.section}>Dados móveis</Text>
-        {button('data', settings?.dataSaver ? 'Economia ativada — preparar clipes também' : 'Ativar economia — clipes só ao escolher', () => perform(() => setDataSaver(!settings?.dataSaver), 'settings'))}
         {button('sync', 'Tentar sincronizar preferências', () => perform(() => retryMusicPreferenceSync(openedTrack), 'sync'))}
         <Text accessibilityLiveRegion="polite" style={styles.text}>{message}</Text>
         {button('close', 'Fechar', onClose)}

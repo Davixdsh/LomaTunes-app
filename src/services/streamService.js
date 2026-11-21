@@ -144,11 +144,7 @@ export async function getAudioStream(input, options = {}) {
   const operation = startOperation('STREAMING', 'Extraindo stream de áudio');
   const track = toTrack(input, trackMeta);
   const resolved = await resolveAudioSource(track);
-  if (!resolved?.uri || (resolved.fallback && !resolved.playableFallback)) {
-    operation.fail('Estúdio não confirmado');
-    return { success: false, code: 'STUDIO_NOT_FOUND', error: 'Versão de estúdio confiável não encontrada.' };
-  }
-  const mediaUrl = resolved?.uri || track?.uri || (typeof input === 'string' ? input : null);
+  const mediaUrl = resolved?.uri;
   if (!mediaUrl) {
     operation.fail('Sem URL de mídia para o áudio');
     return { success: false, code: 'INVALID_URL', error: 'URL de áudio não encontrada.' };
@@ -173,11 +169,11 @@ export async function getVideoStream(input, options = {}) {
   const { quality = '720p', useCache = true, trackMeta = null } = options;
   const operation = startOperation('STREAMING', 'Extraindo stream de vídeo');
   const track = toTrack(input, trackMeta);
-  const resolved = await resolveVideoSource(track);
-  const mediaUrl = resolved?.uri || track?.uri || (typeof input === 'string' ? input : null);
+  const resolved = await resolveVideoSource(track, { allowLocalSearch: true });
+  const mediaUrl = resolved?.fallback ? null : resolved?.uri;
   if (!mediaUrl) {
     operation.fail('Sem URL de mídia para o vídeo');
-    return { success: false, code: 'INVALID_URL', error: 'URL de vídeo não encontrada.' };
+    return { success: false, code: 'STREAM_VIDEO_NOT_FOUND', error: 'Nenhum videoclipe oficial foi encontrado.' };
   }
   const result = await getStream(mediaUrl, 'video', quality, useCache);
   if (result?.success) {

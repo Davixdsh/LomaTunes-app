@@ -28,30 +28,29 @@ function environment(){
 }
 module.exports={environment,song,studio,clip};
 if(require.main===module)(async()=>{
-await test('approval saves canonical video link in the shared Firebase catalog',async()=>{
+await test('shared approval is saved but never replaces a selected track',async()=>{
  const e=environment();const result=await e.prefs.approveStudioVersion(song(),{...studio,uri:'https://media.test/file?token=private'});
  assert.equal(result.cloud,'synced');assert.equal(result.approved.uri,'https://www.youtube.com/watch?v=abcdefghijk');
  assert.ok(e.writes[0].startsWith('MusicKnowledge/'));
  assert.ok(!JSON.stringify([...e.database.values()]).includes('private'));
- let calls=0;e.h.remote(async()=>{calls++;throw Error('No search should be needed');});
- const chosen=await e.h.load('src/services/audioSourceService.js').resolveAudioSource(song());
- assert.equal(chosen.userApproved,true);assert.equal(chosen.videoId,'abcdefghijk');assert.equal(calls,0);
+ e.h.remote(async()=>{throw Error('No search should be needed');});
+ const chosen=await e.h.load('src/services/audioSourceService.js').resolveAudioSource({...song(),resultType:'song'});
+ assert.equal(chosen.videoId,'original123');
 });
-await test('rejecting a recording excludes only Studio audio, not the same official clip',async()=>{
+await test('marking a recording as non-studio does not prevent a deliberate playback or MV choice',async()=>{
  const e=environment();await e.prefs.rejectStudioVersion(song(),{...clip});
  e.h.remote(async()=>({tracks:[clip,studio]}));
  const sources=e.h.load('src/services/audioSourceService.js');
- assert.equal((await sources.resolveAudioSource({...song(),channel:'Unknown'})).videoId,'abcdefghijk');
- assert.equal((await sources.resolveVideoSource({...song(),channel:'Unknown'})).videoId,'bcdefghijkl');
+ assert.equal((await sources.resolveAudioSource(clip)).videoId,'bcdefghijkl');
+ assert.equal((await sources.resolveVideoSource(song())).videoId,'bcdefghijkl');
  const rejected=await e.prefs.getSongPreferences(song());assert.ok(rejected.rejectedAudioIds.includes('bcdefghijkl'));
  await e.prefs.allowStudioVersion(song(),'bcdefghijkl');assert.equal((await e.prefs.getSongPreferences(song())).rejectedAudioIds.length,0);
 });
-await test('rejecting an approved source clears approval and cannot survive via source cache',async()=>{
+await test('marking an approved source as non-studio clears approval without changing the selected ID',async()=>{
  const e=environment();await e.prefs.approveStudioVersion(song(),studio);
- const sources=e.h.load('src/services/audioSourceService.js');assert.equal((await sources.resolveAudioSource(song())).videoId,'abcdefghijk');
  await e.prefs.rejectStudioVersion(song(),studio);
- e.h.remote(async()=>({tracks:[studio,{...studio,id:'cdefghijklm',videoId:'cdefghijklm',uri:'https://youtube.com/watch?v=cdefghijklm'}]}));
- assert.equal((await sources.resolveAudioSource({...song(),channel:'Unknown'})).videoId,'cdefghijklm');
+ assert.equal((await e.prefs.getSongPreferences(song())).approved,null);
+ assert.equal((await e.h.load('src/services/audioSourceService.js').resolveAudioSource(studio)).videoId,studio.videoId);
 });
 await test('visitor decisions synchronize anonymously and can be read from another account',async()=>{
  const e=environment();e.auth.currentUser=null;
@@ -83,7 +82,7 @@ await test('liked songs rank first, blocked songs leave recommendations but manu
  const e=environment(),a=song('abcdefghijk','A'),b=song('bcdefghijkl','B'),c=song('cdefghijklm','C');
  await e.prefs.setSongFeedback(a,'blocked');await e.prefs.setSongFeedback(c,'liked');
  const result=await e.prefs.personalizeQueue([a,b,c]);assert.equal(result.map(t=>t.title).join(','),'C,B');
- e.h.remote(async()=>({tracks:[a,b,c]}));assert.equal((await e.h.load('src/services/searchService.js').searchTracks('BTS')).count,3);
+ e.h.remote(async()=>({tracks:[a,b,c].map(track=>({...track,resultType:'song'}))}));assert.equal((await e.h.load('src/services/searchService.js').searchTracks('BTS')).count,3);
  await e.prefs.setSongFeedback(a,'neutral');assert.equal((await e.prefs.personalizeQueue([a,b,c])).length,3);
 });
 await test('manual alignment is pair-specific, bidirectional, bounded and optional',async()=>{
@@ -95,57 +94,34 @@ await test('manual alignment is pair-specific, bidirectional, bounded and option
  await e.prefs.setPairOffset(song(),studio,clip,999999);assert.equal((await e.prefs.getSongPreferences(song())).offsets[key],120000);
  assert.equal(policy.offsets[e.prefs.sourcePairKey(studio,song('cdefghijklm'))],undefined);
 });
-await test('data saver preserves next audio tracks and does not prepare clips until chosen',async()=>{
- const e=environment();await e.prefs.setDataSaver(true);assert.equal((await e.prefs.getPlayerPreferences()).dataSaver,true);
- const native=[];e.h.mocks['./lyricsService']={prefetchLyricsForTrack:async()=>{}};e.h.mocks['./trackIdentificationService']={identify:async()=>({})};
- e.h.mocks['./audioSourceService']={resolveAudioSource:async t=>({...t,fallback:false}),resolveVideoSource:async()=>{throw Error('Not in data saver');}};
- e.h.mocks['./mediaService']={getStreamUrl:async(uri,type)=>{native.push(type);return {success:true,url:'https://media.test/a',obtainedAt:Date.now()};}};
- const p=e.h.load('src/services/prefetchService.js');p.setPrefetchDataSaver(true);
- p.schedulePrefetch({queue:[song(),song('abcdefghijk'),song('bcdefghijkl'),song('cdefghijklm')]});
- for(let i=0;i<20;i++)await tick();assert.equal(native.join(','),'audio,audio,audio,audio');p.cancelPrefetch();
-});
 await test('readiness labels distinguish a reusable URL from an unavailable source',async()=>{
  const deps=process.env.LOMA_TEST_DEPS||require('node:path').join(__dirname,'node_modules');const React=require(deps+'/react'),renderer=require(deps+'/react-test-renderer');
  const e=environment();e.h.mocks['../services/prefetchService']={onPrefetchChange:()=>()=>{},getPrefetchedStream:(_t,type)=>type==='audio'?{url:'https://media.test/a'}:null,getPrefetchState:(_t,type)=>type==='video'?{status:'error'}:{latencyMs:15}};
  const C=e.h.load('src/components/PlaybackReadiness.js').default;let tree;
  renderer.act(()=>tree=renderer.create(React.createElement(C,{track:song(),mediaType:'audio',loading:false})));
- const texts=tree.root.findAllByType('Text').map(t=>t.props.children).join(' ');assert.ok(texts.includes('Áudio: URL pronta'));assert.ok(texts.includes('Clipe: indisponível'));
+ const texts=tree.root.findAllByType('Text').map(t=>t.props.children).join(' ');assert.ok(texts.includes('Áudio: URL pronta'));assert.ok(texts.includes('Clipe: sob demanda'));
  renderer.act(()=>tree.unmount());
-});
-await test('late prefetch extraction cannot resurrect a rejected Studio version',async()=>{
- const e=environment();let finish;
- e.h.mocks['./lyricsService']={prefetchLyricsForTrack:async()=>{}};e.h.mocks['./trackIdentificationService']={identify:async()=>({})};
- e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,resolveVideoSource:async()=>clip};
- e.h.mocks['./mediaService']={getStreamUrl:()=>new Promise(resolve=>{finish=resolve;})};
- const p=e.h.load('src/services/prefetchService.js');p.setPrefetchDataSaver(true);p.schedulePrefetch({queue:[song()]});
- for(let i=0;i<15&&!finish;i++)await tick();assert.ok(finish);
- await e.prefs.rejectStudioVersion(song(),studio);
- finish({success:true,url:'https://media.test/old',obtainedAt:Date.now()});
- for(let i=0;i<10;i++)await tick();assert.equal(p.getPrefetchedStream(song(),'audio'),null);p.cancelPrefetch();
 });
 await test('cancelling a prefetch releases preparing states so the next window can run',async()=>{
  const e=environment();let finish,calls=0;
  e.h.mocks['./lyricsService']={prefetchLyricsForTrack:async()=>{}};e.h.mocks['./trackIdentificationService']={identify:async()=>({})};
  e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,resolveVideoSource:async()=>clip};
  e.h.mocks['./mediaService']={getStreamUrl:()=>{calls++;return calls===1?new Promise(resolve=>{finish=resolve;}):Promise.resolve({success:true,url:'https://media.test/new',obtainedAt:Date.now()});}};
- const p=e.h.load('src/services/prefetchService.js');p.setPrefetchDataSaver(true);p.schedulePrefetch({queue:[song()]});
+ const p=e.h.load('src/services/prefetchService.js');p.schedulePrefetch({queue:[song()]});
  for(let i=0;i<15&&!finish;i++)await tick();assert.equal(p.getPrefetchState(song()).status,'downloading');
  p.cancelPrefetch();assert.equal(p.getPrefetchState(song()).status,'cancelled');
  p.schedulePrefetch({queue:[song()]});finish({success:true,url:'https://media.test/old',obtainedAt:Date.now()});
  for(let i=0;i<15;i++)await tick();assert.equal(p.getPrefetchedStream(song()).url,'https://media.test/new');assert.equal(calls,2);p.cancelPrefetch();
 });
-await test('player exposes the source actually loaded and refuses a rejection received during extraction',async()=>{
- const e=environment();let created=0,finish;
- e.h.mocks['./prefetchService']={getPrefetchedStream:()=>null};
- e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,getCachedAudioSource:()=>studio};
- e.h.mocks['expo-av']={Audio:{setAudioModeAsync:async()=>{},Sound:{createAsync:async()=>{created++;return {sound:{unloadAsync:async()=>{}}};}}}};
- e.h.bridge.getAudioStream=()=>new Promise(resolve=>{finish=resolve;});
- const media=e.h.load('src/services/mediaService.js');const pending=media.playAudio(song());
- for(let i=0;i<15&&!finish;i++)await tick();assert.ok(finish);
- await e.prefs.rejectStudioVersion(song(),studio);finish({success:true,url:'https://media.test/rejected?expire=9999999999',ext:'m4a'});
- assert.equal((await pending).code,'STUDIO_REJECTED');assert.equal(created,0);assert.equal(media.getActiveAudioSource(song()),null);
- await e.prefs.allowStudioVersion(song(),studio.videoId);
- assert.equal((await media.playAudio(song())).success,true);assert.equal(created,1);assert.equal(media.getActiveAudioSource(song()).videoId,studio.videoId);
+await test('player ignores a prefetched URL for a different recording and exposes the track actually played',async()=>{
+ const e=environment();let extracted;
+ e.h.mocks['./prefetchService']={getPrefetchedStream:()=>({mediaUrl:studio.uri,url:'https://media.test/wrong'})};
+ e.h.bridge.getAudioStream=async uri=>{extracted=uri;return {success:true,url:'https://media.test/chosen',ext:'m4a'};};
+ const media=e.h.load('src/services/mediaService.js'), track={...song(),resultType:'song'};
+ await e.prefs.approveStudioVersion(song(),studio);
+ assert.equal((await media.playAudio(track)).success,true);
+ assert.equal(extracted,track.uri);
+ assert.equal(media.getActiveAudioSource(track).videoId,'original123');
  assert.equal(media.getActiveAudioSource(song('different12')),null);
 });
 await test('preferences screen approves only the heard recording and preserves an unsaved alignment draft',async()=>{

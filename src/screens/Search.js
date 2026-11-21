@@ -35,7 +35,7 @@ import {
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
 
-export default function SearchScreen({ navigation }) {
+export default function SearchScreen({ navigation, route }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -144,6 +144,15 @@ export default function SearchScreen({ navigation }) {
     }
   }, []);
 
+  const suggestedQuery = route?.params?.query;
+  useEffect(() => {
+    if (!suggestedQuery) return;
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+    setQuery(suggestedQuery);
+    handleSearch(suggestedQuery);
+    navigation.setParams?.({ query: undefined });
+  }, [suggestedQuery, handleSearch, navigation]);
+
   // Reaplica o último resultado recebido sempre que a tela recupera o foco.
   // Corrige o caso clássico de "os resultados só aparecem ao sair e voltar":
   // a atualização de estado chegou enquanto a tela estava congelada/fora de
@@ -224,8 +233,10 @@ export default function SearchScreen({ navigation }) {
           <Text style={styles.trackArtist} numberOfLines={1}>
             {item.artist}
           </Text>
-          {item.duration && (
-            <Text style={styles.trackDuration}>{item.duration}</Text>
+          {(item.album || (item.duration && item.duration !== '00:00')) && (
+            <Text style={styles.trackDuration} numberOfLines={1}>
+              {[item.album, item.duration !== '00:00' ? item.duration : null].filter(Boolean).join(' · ')}
+            </Text>
           )}
         </View>
 
@@ -281,7 +292,7 @@ export default function SearchScreen({ navigation }) {
       <View style={styles.emptyContainer}>
         <Text style={styles.emptyEmoji}>🎵</Text>
         <Text style={styles.emptyText}>Busque por músicas</Text>
-        <Text style={styles.emptySubtext}>Digite o nome de uma música ou artista</Text>
+        <Text style={styles.emptySubtext}>Digite o nome da faixa e escolha a versão que quer ouvir.</Text>
       </View>
     );
   };

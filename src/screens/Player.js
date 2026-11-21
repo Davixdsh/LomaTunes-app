@@ -41,8 +41,6 @@ import {
   schedulePrefetch,
   cancelPrefetch,
   getPrefetchStates,
-  getPrefetchedStream,
-  setPrefetchDataSaver,
 } from '../services/prefetchService';
 import { fetchLyricsForTrack } from '../services/lyricsService';
 import * as cacheMaintenance from '../services/cacheMaintenanceService';
@@ -64,11 +62,8 @@ import {
   invalidateStreamCache,
   invalidateActiveStream,
   getStreamUrl,
-  getLastMediaTypePreference,
-  saveMediaTypePreference,
 } from '../services/mediaService';
-import { searchTracks } from '../services/searchService';
-import { resolveVideoSource, resolveAudioSource, getCachedAudioSource, getCachedVideoSource } from '../services/audioSourceService';
+import { resolveVideoSource, getSelectedAudioSource, getCachedVideoSource } from '../services/audioSourceService';
 import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../services/diagnosticsService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
@@ -111,7 +106,6 @@ export default function PlayerScreen({ route, navigation }) {
   const artworkBounds = { width: artworkDisplayWidth, height: artworkDisplayWidth / Math.max(0.4, artworkRatio), flexShrink: 0 };
 
   const initialTrack = route.params?.track || null;
-  const searchQuery = route.params?.searchQuery || null;
 
   const [videoSource, setVideoSource] = useState(null);
   const videoRef = useRef(null);
@@ -131,7 +125,6 @@ export default function PlayerScreen({ route, navigation }) {
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
   const [showMusicPreferences, setShowMusicPreferences] = useState(false);
-  const [dataSaver, setDataSaver] = useState(false);
   // Letras sincronizadas (LRCLIB): { status, key, data }.
   const [lyrics, setLyrics] = useState(null);
   const [lyricsVisible, setLyricsVisible] = useState(false);
@@ -595,12 +588,7 @@ export default function PlayerScreen({ route, navigation }) {
   useEffect(() => onMusicPreferencesChange(event => {
     if (event.displayChanged) getPlayerPreferences({ cloud: false }).then(settings => setLyricsDisplay(settings.lyricsDisplay)).catch(error => logEvent('LYRICS', 'Aparência indisponível', { level: 'warn', detail: { error: error.message } }));
     if (event.lyricsChanged && currentTrackRef.current) requestLyrics(currentTrackRef.current, { force: true });
-    if (event.settingsChanged) {
-      getPlayerPreferences({ cloud: false }).then(settings => {
-        setDataSaver(settings.dataSaver); setPrefetchDataSaver(settings.dataSaver); scheduleQueuePrefetch();
-      }).catch(error => logEvent('UI', 'Preferência de dados indisponível', { level: 'warn', detail: { error: error.message } }));
-    }
-  }), [scheduleQueuePrefetch, requestLyrics]);
+  }), [requestLyrics]);
 
   // O limite acompanha o espaço disponível em portrait, landscape e TV. O
   // diagnóstico continua completo; somente sua viewport fica limitada.
@@ -644,8 +632,6 @@ export default function PlayerScreen({ route, navigation }) {
   const loadUserId = async () => {
     userIdRef.current = await getUserId();
     const preferences = await getPlayerPreferences();
-    setDataSaver(preferences.dataSaver);
-    setPrefetchDataSaver(preferences.dataSaver);
     setLyricsDisplay(preferences.lyricsDisplay || { fontScale: 1, contrast: 'normal' });
   };
 
@@ -659,7 +645,7 @@ export default function PlayerScreen({ route, navigation }) {
    * MediaService (sobrevive à desmontagem da tela); para vídeo, usa o player
    * local ligado à tela.
    */
-  const loadAndPlay = async (track, requestedMediaType = mediaTypeRef.current, opts = {}) => {
+  const loadAndPlay = async (track, requestedMediaType = 'audio', opts = {}) => {
     const isRetry = opts.retry === true;
     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
     const desiredPlayback = modeSwitchSeekRef.current?.shouldPlay ?? true;
@@ -670,7 +656,7 @@ export default function PlayerScreen({ route, navigation }) {
     // Identificação central: UMA consulta define artista + título para
     // áudio, vídeo e letras. O parse local dá o palpite imediato para a UI;
     // MusicBrainz confirma em background e atualiza cache.
-    if (track && !track.verified) {
+    if (track && track.resultType !== 'song' && !track.verified) {
       const enrichedTrack = enrichTrack(track, parseArtistFromTrack(track));
       if (enrichedTrack?.uri) track = enrichedTrack;
     }
@@ -737,30 +723,10 @@ export default function PlayerScreen({ route, navigation }) {
           throw error;
         }
         const videoUri = videoResolution.uri;
-        // Prefer HD up to 1440p. Muxed HLS or lower progressive resolution
-        // can keep the clip playable when an HD progressive file is absent.
-        const prefetched = opts.cacheInvalidated === true ? null : getPrefetchedStream(track, 'video');
-        const prefetchedVideo = prefetched?.resolvedSource?.videoId === videoResolution.videoId ? prefetched : null;
-        videoStream = prefetchedVideo?.url
-          ? {
-            success: true,
-            url: prefetchedVideo.url,
-            headers: prefetchedVideo.headers,
-            fromCache: true,
-            prefetched: true,
-            ext: prefetchedVideo.ext,
-            protocol: prefetchedVideo.protocol,
-            playback_ext: prefetchedVideo.playback_ext,
-            mimeType: prefetchedVideo.mimeType,
-            obtainedAt: prefetchedVideo.obtainedAt,
-            format: { ext: prefetchedVideo.ext },
-          }
-          : await getStreamUrl(videoUri, 'video', {
-            quality: '1440p',
-            trackMeta: track,
-            bypassCache: opts.cacheInvalidated === true,
-            preferRemote: opts.remoteVideo === true,
-          });
+        videoStream = await getStreamUrl(videoUri, 'video', {
+          quality: '1440p', trackMeta: track,
+          bypassCache: opts.cacheInvalidated === true, preferRemote: opts.remoteVideo === true,
+        });
         console.log(`[URL] type=video ms=${elapsedSince(videoStartedMono)} success=${videoStream?.success === true}`);
         logEvent('PLAYER', `URL de vídeo ${videoStream?.success ? 'recebida; aguardando player' : 'falhou'}`, {
           level: videoStream?.success ? 'info' : 'error',
@@ -769,7 +735,6 @@ export default function PlayerScreen({ route, navigation }) {
             videoId: videoResolution?.videoId || null,
             fonte: videoResolution?.kind || 'original',
             fallback: videoResolution?.fallback === true,
-            prefetch: videoStream?.prefetched === true,
           },
         });
         if (!videoStream?.success || !videoStream.url) {
@@ -793,11 +758,14 @@ export default function PlayerScreen({ route, navigation }) {
         finally { if (pendingVideoLoadRef.current === gate) pendingVideoLoadRef.current = null; }
         if (generation !== loadGenerationRef.current) return;
         const pendingSeek = modeSwitchSeekRef.current;
-        const advancedMs = pendingSeek?.shouldPlay && previousAudioPosition !== null ? Math.max(0, (getPlaybackStatus().position || 0) - previousAudioPosition) : 0;
+        const referencePosition = pendingSeek?.audioPositionMs ?? previousAudioPosition;
+        const advancedMs = pendingSeek?.shouldPlay && referencePosition !== null ? Math.max(0, (getPlaybackStatus().position || 0) - referencePosition) : 0;
+        const offset = pendingSeek?.offsets?.[sourcePairKey(pendingSeek.audioSource, videoResolution)] || 0;
+        const clipPosition = pendingSeek ? alignedPlaybackPosition(pendingSeek.audioPositionMs, 'audio', 'video', offset) + advancedMs : 0;
         const audioWasPlaying = getPlaybackStatus().isPlaying;
         await pauseAudio();
         try {
-          const applied = await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: (pendingSeek?.positionMs || 0) + advancedMs });
+          const applied = await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: clipPosition });
           if (applied?.isLoaded === false) throw new Error(applied.error || 'O player rejeitou a reprodução do clipe.');
         } catch (error) {
           if (audioWasPlaying) await resumeAudio();
@@ -971,39 +939,6 @@ export default function PlayerScreen({ route, navigation }) {
         setIsLoading(false);
         isLoadingRef.current = false;
       }
-    }
-  };
-
-  const performSearch = async (query) => {
-    try {
-      setIsLoading(true);
-      const result = await searchTracks(query);
-      if (result.tracks?.length > 0) {
-        const firstTrack = enrichTrack(result.tracks[0], parseArtistFromTrack(result.tracks[0]));
-        const initialQueue = [firstTrack, ...result.tracks.slice(1)];
-        setQueue(initialQueue);
-        setQueueIndex(0);
-        queueIndexRef.current = 0;
-        queueRef.current = initialQueue;
-        setCurrentTrack(firstTrack);
-        currentTrackRef.current = firstTrack;
-        // A busca já entrega músicas relacionadas; a extensão perto do fim usa
-        // variações novas para não repetir a própria consulta original.
-        const meta = queueMetaRef.current;
-        meta.generation += 1;
-        queueBuildingRef.current = false;
-        meta.seedKey = trackIdentityKey(firstTrack) || firstTrack.uri || null;
-        meta.seedTrack = firstTrack;
-        meta.usedVariants = [0];
-        // Carrega automaticamente no último modo usado (áudio ou vídeo).
-        const preferredType = await getLastMediaTypePreference().catch(() => 'audio');
-        await loadAndPlay(firstTrack, preferredType);
-        scheduleQueuePrefetch();
-      }
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setIsLoading(false);
     }
   };
 
@@ -1197,9 +1132,7 @@ export default function PlayerScreen({ route, navigation }) {
       });
     });
 
-    if (searchQuery) {
-      performSearch(searchQuery);
-    } else if (initialTrack) {
+    if (initialTrack) {
       // A música toca imediatamente; a fila automática (mesmo artista) e o
       // prefetch das próximas 3 mídias acontecem em segundo plano, sem esperar
       // nada do usuário.
@@ -1209,10 +1142,8 @@ export default function PlayerScreen({ route, navigation }) {
       queueRef.current = seedQueue;
       queueIndexRef.current = 0;
       const kickOff = async () => {
-        // Sem perguntar de novo: usa o último modo escolhido pelo usuário.
-        const preferredType = await getLastMediaTypePreference().catch(() => 'audio');
         const queueBuild = rebuildQueueAround(initialTrack, 1);
-        await loadAndPlay(initialTrack, preferredType);
+        await loadAndPlay(initialTrack);
         await queueBuild;
         scheduleQueuePrefetch();
       };
@@ -1322,25 +1253,19 @@ export default function PlayerScreen({ route, navigation }) {
       const track = currentTrackRef.current;
       const generation = loadGenerationRef.current;
       const preferences = await getSongPreferences(track, { cloud: false });
-      let offsetMs = 0;
-      if (Object.keys(preferences.offsets || {}).length) {
-        const [audioSource, videoSource] = await Promise.all([
-          Promise.resolve(getActiveAudioSource(track) || getCachedAudioSource(track) || resolveAudioSource(track)),
-          Promise.resolve(getCachedVideoSource(track) || resolveVideoSource(track)),
-        ]);
-        offsetMs = preferences.offsets[sourcePairKey(audioSource, videoSource)] || 0;
-      }
+      const audioSource = getActiveAudioSource(track) || getSelectedAudioSource(track);
+      const offsets = preferences.offsets || {};
+      const offsetMs = nextType === 'audio' ? offsets[sourcePairKey(audioSource, getCachedVideoSource(track))] || 0 : 0;
       if (generation !== loadGenerationRef.current || !sameTrack(track, currentTrackRef.current)) return;
       targetPositionMs = alignedPlaybackPosition(positionRef.current, previousType, nextType, offsetMs);
-      // Armazenar a posição de destino para ser aplicada após o carregamento.
       modeSwitchSeekRef.current = {
         positionMs: targetPositionMs,
+        audioPositionMs: nextType === 'video' ? positionRef.current : null,
+        audioSource,
+        offsets,
         shouldPlay: wasPlaying,
       };
 
-      // Lembra a última escolha do usuário para as próximas músicas (inclusive
-      // as automáticas da fila) carregarem direto no mesmo modo.
-      saveMediaTypePreference(nextType);
       showControls();
       seekPreviewRef.current = null;
       setSeekPreviewMs(null);
@@ -1553,23 +1478,15 @@ export default function PlayerScreen({ route, navigation }) {
     </Focusable>
   );
   const preferencesChanged = async event => {
-    const settings = await getPlayerPreferences({ cloud: false });
-    setDataSaver(settings.dataSaver);
-    setPrefetchDataSaver(settings.dataSaver);
     if (event.type === 'feedback') {
       const prefix = queueRef.current.slice(0, queueIndexRef.current + 1);
       const future = await personalizeQueue(queueRef.current.slice(queueIndexRef.current + 1));
       queueRef.current = [...prefix, ...future]; setQueue(queueRef.current);
       queueExtendAttemptedRef.current = -1;
     }
-    if (event.type === 'reject' && mediaTypeRef.current === 'audio' && sameTrack(currentTrackRef.current, event.track)) {
-      closeMusicPreferences();
-      modeSwitchSeekRef.current = { positionMs: positionRef.current, shouldPlay: isPlayingRef.current };
-      await loadAndPlay(currentTrackRef.current, 'audio', { cacheInvalidated: true });
-    }
     scheduleQueuePrefetch();
   };
-  const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} dataSaver={dataSaver} audioSource={getActiveAudioSource(currentTrack)} />;
+  const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} />;
   const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
   const lyricsPicker = <LyricsPickerModal visible={lyricsPickerVisible} track={currentTrack} currentLyrics={lyrics?.data} onClose={closeLyricsPicker} onChanged={async (changedTrack, event) => {
     const settings = await getPlayerPreferences({ cloud: false }); setLyricsDisplay(settings.lyricsDisplay);

@@ -126,10 +126,7 @@ export default function HomeScreen({ navigation }) {
   const playTrack = useCallback((track) => {
     navigation.navigate('Player', {
       track: {
-        id: track.id,
-        title: track.title,
-        artist: track.artist,
-        artworkUrl: track.artworkUrl,
+        ...track,
         uri: track.uri || `https://www.youtube.com/watch?v=${track.id}`,
       },
     });
@@ -137,9 +134,7 @@ export default function HomeScreen({ navigation }) {
 
   // Navegar para busca de artista
   const searchArtist = useCallback((artist) => {
-    navigation.navigate('Player', {
-      searchQuery: artist.artist,
-    });
+    navigation.navigate('Search', { query: artist.artist });
   }, [navigation]);
 
   if (loading) {
