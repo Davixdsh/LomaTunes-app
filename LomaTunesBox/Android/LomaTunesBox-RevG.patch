@@ -1,0 +1,635 @@
+diff --git a/App.js b/App.js
+index 9177f4159640917a4b992f2ae17a1211d8e7a621..eb686081679c44851d006ac08d24c2faed585d9e 100644
+--- a/App.js
++++ b/App.js
+@@ -13,6 +13,7 @@
+ 
+ import React, { useCallback, useEffect, useState } from 'react';
+ import {
++  NativeModules,
+   StatusBar,
+   StyleSheet,
+   View,
+@@ -33,6 +34,7 @@ import SearchScreen from './src/screens/Search';
+ import PlayerScreen from './src/screens/Player';
+ import LibraryScreen from './src/screens/Library';
+ import ProfileScreen from './src/screens/Profile';
++import KioskWifiScreen from './src/screens/KioskWifiScreen';
+ 
+ // Remote Control
+ import RemoteControlProvider from './src/components/RemoteControlProvider';
+@@ -105,6 +107,13 @@ function AppNavigator() {
+ 
+       <Stack.Navigator screenOptions={{ headerShown: false }}>
+         <Stack.Screen name="Main" component={MainTabs} />
++        {NativeModules.LomaKioskWifi && (
++          <Stack.Screen
++            name="KioskWifi"
++            component={KioskWifiScreen}
++            options={{ headerShown: true, title: 'Internet' }}
++          />
++        )}
+         <Stack.Screen
+           name="Player"
+           component={PlayerScreen}
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index f5f5597640b27e7b6c14b61cfdb3ff8d6495a8bd..7fd38668f1257aa6c4302a2d00800e8f0d97961e 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -51,6 +51,13 @@ def enableProguardInReleaseBuilds = (findProperty('android.enableProguardInRelea
+ 
+ def jscFlavor = 'org.webkit:android-jsc:+'
+ 
++def lomaKiosk = providers.gradleProperty("lomaKiosk").orElse("false").get().toBoolean()
++def kioskSigningValue = { String property ->
++    def value = findProperty(property)?.toString()
++    if (!value) throw new GradleException("Defina " + property + " no gradle.properties privado para assinar o quiosque.")
++    return value
++}
++
+ android {
+     ndkVersion rootProject.ext.ndkVersion
+ 
+@@ -58,9 +65,16 @@ android {
+     compileSdk rootProject.ext.compileSdkVersion
+ 
+     namespace 'com.lomatunes.app'
++    buildFeatures { buildConfig true }
++    if (lomaKiosk) {
++        sourceSets {
++            release.manifest.srcFile 'src/kiosk/AndroidManifest.xml'
++        }
++    }
+     defaultConfig {
+-        applicationId 'com.lomatunes.app'
+-        minSdkVersion rootProject.ext.minSdkVersion
++        applicationId (lomaKiosk ? 'com.lomatunes.app.box' : 'com.lomatunes.app')
++        minSdkVersion (lomaKiosk ? 30 : rootProject.ext.minSdkVersion)
++        buildConfigField "boolean", "LOMA_KIOSK", lomaKiosk.toString()
+         targetSdkVersion rootProject.ext.targetSdkVersion
+         versionCode 63
+         versionName "1.0.61"
+@@ -73,6 +87,14 @@ android {
+         }
+     }
+     signingConfigs {
++        if (lomaKiosk) {
++            kiosk {
++                storeFile file(kioskSigningValue("lomaKioskStoreFile"))
++                storePassword kioskSigningValue("lomaKioskStorePassword")
++                keyAlias kioskSigningValue("lomaKioskKeyAlias")
++                keyPassword kioskSigningValue("lomaKioskKeyPassword")
++            }
++        }
+         debug {
+             storeFile file('debug.keystore')
+             storePassword 'android'
+@@ -85,7 +107,7 @@ android {
+             signingConfig signingConfigs.debug
+         }
+         release {
+-            signingConfig signingConfigs.debug
++            signingConfig (lomaKiosk ? signingConfigs.kiosk : signingConfigs.debug)
+             shrinkResources (findProperty('android.enableShrinkResourcesInReleaseBuilds')?.toBoolean() ?: false)
+             minifyEnabled enableProguardInReleaseBuilds
+             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
+diff --git a/android/app/src/kiosk/AndroidManifest.xml b/android/app/src/kiosk/AndroidManifest.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea6cfddf53da9b63c83705a72569fc3c3429578b
+--- /dev/null
++++ b/android/app/src/kiosk/AndroidManifest.xml
+@@ -0,0 +1,30 @@
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++  xmlns:tools="http://schemas.android.com/tools">
++  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
++  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
++  <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
++  <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
++  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" tools:node="remove" />
++  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
++  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
++  <uses-feature android:name="android.hardware.wifi" android:required="true" />
++  <application>
++    <activity android:name=".MainActivity" android:excludeFromRecents="true">
++      <intent-filter>
++        <action android:name="android.intent.action.MAIN" />
++        <category android:name="android.intent.category.HOME" />
++        <category android:name="android.intent.category.DEFAULT" />
++      </intent-filter>
++    </activity>
++    <receiver
++      android:name=".LomaKioskAdmin"
++      android:description="@string/loma_kiosk_admin_description"
++      android:exported="true"
++      android:permission="android.permission.BIND_DEVICE_ADMIN">
++      <meta-data android:name="android.app.device_admin" android:resource="@xml/loma_kiosk_admin" />
++      <intent-filter>
++        <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
++      </intent-filter>
++    </receiver>
++  </application>
++</manifest>
+diff --git a/android/app/src/main/java/com/lomatunes/app/LomaKiosk.kt b/android/app/src/main/java/com/lomatunes/app/LomaKiosk.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..b24193c9d51a3ab6787e593bfbf0f2174dc86a40
+--- /dev/null
++++ b/android/app/src/main/java/com/lomatunes/app/LomaKiosk.kt
+@@ -0,0 +1,60 @@
++package com.lomatunes.app
++
++import android.app.Activity
++import android.app.ActivityManager
++import android.app.KeyguardManager
++import android.app.admin.DeviceAdminReceiver
++import android.app.admin.DevicePolicyManager
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.IntentFilter
++import android.os.Build
++import android.os.UserManager
++import android.util.Log
++
++class LomaKioskAdmin : DeviceAdminReceiver()
++
++internal object LomaKiosk {
++    val enabled: Boolean get() = BuildConfig.LOMA_KIOSK && !BuildConfig.DEBUG
++
++    private var configured = false
++    @Volatile private var policyError: String? = null
++
++    fun activated(context: Context): Boolean =
++        enabled && context.getSystemService(DevicePolicyManager::class.java)
++            ?.isDeviceOwnerApp(context.packageName) == true
++
++    fun locked(context: Context): Boolean =
++        enabled && context.getSystemService(ActivityManager::class.java)
++            ?.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_LOCKED
++
++    fun errorMessage(): String? = policyError
++
++    fun enter(activity: Activity) {
++        if (!activated(activity) || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
++        if (activity.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) return
++        val policy = activity.getSystemService(DevicePolicyManager::class.java) ?: return
++        try {
++            if (!configured) {
++                val admin = ComponentName(activity, LomaKioskAdmin::class.java)
++                val home = IntentFilter(Intent.ACTION_MAIN).apply {
++                    addCategory(Intent.CATEGORY_HOME)
++                    addCategory(Intent.CATEGORY_DEFAULT)
++                }
++                policy.setLockTaskPackages(admin, arrayOf(activity.packageName))
++                policy.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_BLOCK_ACTIVITY_START_IN_TASK)
++                policy.addUserRestriction(admin, UserManager.DISALLOW_CREATE_WINDOWS)
++                policy.addPersistentPreferredActivity(admin, home, ComponentName(activity, activity.javaClass))
++                configured = true
++            }
++            if (!locked(activity) && policy.isLockTaskPermitted(activity.packageName)) {
++                activity.startLockTask()
++            }
++            policyError = null
++        } catch (error: RuntimeException) {
++            policyError = "O Android desta placa não conseguiu ativar o modo quiosque."
++            Log.w("LomaKiosk", "Falha na política do dispositivo: " + error.javaClass.simpleName)
++        }
++    }
++}
+diff --git a/android/app/src/main/java/com/lomatunes/app/LomaKioskNetwork.kt b/android/app/src/main/java/com/lomatunes/app/LomaKioskNetwork.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..88ccc1b5a5c7b80a42760e1ab25b9490fb1f3b32
+--- /dev/null
++++ b/android/app/src/main/java/com/lomatunes/app/LomaKioskNetwork.kt
+@@ -0,0 +1,54 @@
++package com.lomatunes.app
++
++import java.nio.charset.StandardCharsets
++
++internal enum class LomaNetworkSecurity { OPEN, WPA2, WPA3 }
++
++/** Valores já validados, prontos para WifiConfiguration. Não expõe senhas em logs. */
++internal class LomaKioskNetwork(
++    val quotedSsid: String,
++    val hexSsid: String,
++    val key: String?,
++    val security: LomaNetworkSecurity,
++) {
++    companion object {
++        private val rawKey = Regex("[0-9a-fA-F]{64}")
++        private val hexDigits = "0123456789abcdef"
++
++        fun parse(ssid: String, password: String, protocol: String): LomaKioskNetwork {
++            val bytes = ssid.toByteArray(StandardCharsets.UTF_8)
++            require(ssid.isNotBlank() && bytes.size <= 32 && ssid.none(Char::isISOControl)) {
++                "Informe o nome da rede Wi-Fi (até 32 bytes)."
++            }
++            val security = when (protocol) {
++                "open" -> LomaNetworkSecurity.OPEN
++                "wpa2" -> LomaNetworkSecurity.WPA2
++                "wpa3" -> LomaNetworkSecurity.WPA3
++                else -> throw IllegalArgumentException("Tipo de segurança Wi-Fi desconhecido.")
++            }
++            val key = when {
++                security == LomaNetworkSecurity.OPEN -> {
++                    require(password.isEmpty()) { "Uma rede aberta não usa senha." }
++                    null
++                }
++                security == LomaNetworkSecurity.WPA2 && rawKey.matches(password) -> password
++                else -> {
++                    require(password.length in 8..63 && password.all { it in ' '..'~' }) {
++                        "Informe uma senha Wi-Fi de 8 a 63 caracteres ASCII."
++                    }
++                    quote(password)
++                }
++            }
++            val hex = buildString(bytes.size * 2) {
++                for (byte in bytes) {
++                    val value = byte.toInt() and 255
++                    append(hexDigits[value shr 4])
++                    append(hexDigits[value and 15])
++                }
++            }
++            return LomaKioskNetwork(quote(ssid), hex, key, security)
++        }
++
++        private fun quote(text: String) = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
++    }
++}
+diff --git a/android/app/src/main/java/com/lomatunes/app/LomaKioskWifiModule.kt b/android/app/src/main/java/com/lomatunes/app/LomaKioskWifiModule.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..052825ac3e468f75f476c1f17be06dd012cdceb2
+--- /dev/null
++++ b/android/app/src/main/java/com/lomatunes/app/LomaKioskWifiModule.kt
+@@ -0,0 +1,117 @@
++package com.lomatunes.app
++
++import android.net.ConnectivityManager
++import android.net.NetworkCapabilities
++import android.net.wifi.WifiConfiguration
++import android.net.wifi.WifiManager
++import android.os.Build
++import android.os.SystemClock
++import com.facebook.react.bridge.Arguments
++import com.facebook.react.bridge.Promise
++import com.facebook.react.bridge.ReactApplicationContext
++import com.facebook.react.bridge.ReactContextBaseJavaModule
++import com.facebook.react.bridge.ReactMethod
++import java.util.concurrent.Executors
++import java.util.concurrent.RejectedExecutionException
++
++class LomaKioskWifiModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
++    private val worker = Executors.newSingleThreadExecutor()
++
++    override fun getName() = "LomaKioskWifi"
++
++    @ReactMethod
++    fun status(promise: Promise) {
++        try {
++            val connectivity = context.getSystemService(ConnectivityManager::class.java)
++            val active = connectivity?.activeNetwork
++            val caps = active?.let { connectivity.getNetworkCapabilities(it) }
++            val wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
++            promise.resolve(Arguments.createMap().apply {
++                putBoolean("managed", LomaKiosk.activated(context))
++                putBoolean("locked", LomaKiosk.locked(context))
++                putBoolean("wifi", wifi)
++                putBoolean("internet", wifi && caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
++                putString("policyError", LomaKiosk.errorMessage())
++            })
++        } catch (error: RuntimeException) {
++            promise.reject("KIOSK_STATUS", "Não foi possível consultar o estado do aparelho.", error)
++        }
++    }
++
++    @ReactMethod
++    fun connect(ssid: String, password: String, security: String, hidden: Boolean, promise: Promise) {
++        try {
++            val profile = LomaKioskNetwork.parse(ssid, password, security)
++            worker.execute {
++                try {
++                    configureWifi(profile, hidden)
++                    promise.resolve(true)
++                } catch (error: IllegalStateException) {
++                    promise.reject("KIOSK_WIFI", error.message)
++                } catch (error: RuntimeException) {
++                    promise.reject("KIOSK_WIFI", "O Android não aceitou os dados desta rede.")
++                }
++            }
++        } catch (error: IllegalArgumentException) {
++            promise.reject("KIOSK_WIFI", error.message)
++        } catch (error: RejectedExecutionException) {
++            promise.reject("KIOSK_WIFI", "A configuração de rede foi encerrada.")
++        }
++    }
++
++    @Suppress("DEPRECATION")
++    private fun configureWifi(profile: LomaKioskNetwork, hidden: Boolean) {
++        check(LomaKiosk.activated(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            "Ative o modo dedicado antes de configurar o Wi-Fi."
++        }
++        val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
++            ?: error("O Android não encontrou o adaptador Wi-Fi.")
++        if (profile.security == LomaNetworkSecurity.WPA3) {
++            check(wifi.isWpa3SaeSupported) { "O adaptador deste aparelho não oferece WPA3 pessoal." }
++        }
++        if (!wifi.isWifiEnabled) {
++            check(wifi.setWifiEnabled(true)) { "Não foi possível ligar o Wi-Fi." }
++            val deadline = SystemClock.elapsedRealtime() + 8000
++            while (!wifi.isWifiEnabled && SystemClock.elapsedRealtime() < deadline) {
++                check(!Thread.currentThread().isInterrupted) { "Configuração de rede encerrada." }
++                SystemClock.sleep(200)
++            }
++            check(wifi.isWifiEnabled) { "O Wi-Fi ainda está ligando. Tente novamente." }
++        }
++
++        val securityType = when (profile.security) {
++            LomaNetworkSecurity.OPEN -> WifiConfiguration.SECURITY_TYPE_OPEN
++            LomaNetworkSecurity.WPA2 -> WifiConfiguration.SECURITY_TYPE_PSK
++            LomaNetworkSecurity.WPA3 -> WifiConfiguration.SECURITY_TYPE_SAE
++        }
++        val keyManagement = when (profile.security) {
++            LomaNetworkSecurity.OPEN -> WifiConfiguration.KeyMgmt.NONE
++            LomaNetworkSecurity.WPA2 -> WifiConfiguration.KeyMgmt.WPA_PSK
++            LomaNetworkSecurity.WPA3 -> WifiConfiguration.KeyMgmt.SAE
++        }
++        val knownNetworks = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            wifi.callerConfiguredNetworks
++        } else {
++            try { wifi.configuredNetworks.orEmpty() } catch (_: SecurityException) { emptyList() }
++        }
++        val previous = knownNetworks.firstOrNull {
++            (it.SSID == profile.quotedSsid || it.SSID.equals(profile.hexSsid, ignoreCase = true)) &&
++                it.allowedKeyManagement.get(keyManagement) && it.wepKeys?.any { key -> key != null } != true
++        }
++        val config = WifiConfiguration().apply {
++            SSID = previous?.SSID ?: profile.hexSsid
++            hiddenSSID = hidden
++            setSecurityParams(securityType)
++            if (profile.key != null) preSharedKey = profile.key
++            if (previous != null) networkId = previous.networkId
++        }
++        val networkId = if (previous == null) wifi.addNetwork(config) else wifi.updateNetwork(config)
++        check(networkId >= 0) { "Não foi possível salvar a rede. Confira o nome e o tipo de segurança." }
++        check(wifi.enableNetwork(networkId, true)) { "O Android não iniciou a conexão com a rede." }
++    }
++
++    override fun invalidate() {
++        worker.shutdownNow()
++        super.invalidate()
++    }
++}
+diff --git a/android/app/src/main/java/com/lomatunes/app/LomaTunesPackage.kt b/android/app/src/main/java/com/lomatunes/app/LomaTunesPackage.kt
+index 82c49a45dacc3944905ca2f4218e333252aa7a3e..a7aa68b08ee0f7e6039ae78a453d32ae2e8eaf2c 100644
+--- a/android/app/src/main/java/com/lomatunes/app/LomaTunesPackage.kt
++++ b/android/app/src/main/java/com/lomatunes/app/LomaTunesPackage.kt
+@@ -12,10 +12,11 @@ import com.facebook.react.uimanager.ViewManager
+ class LomaTunesPackage : ReactPackage {
+ 
+     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
+-        return listOf(
+-            RemoteControlModule(reactContext),
+-            YtDlpModule(reactContext)
+-        )
++        return buildList {
++            add(RemoteControlModule(reactContext))
++            add(YtDlpModule(reactContext))
++            if (LomaKiosk.enabled) add(LomaKioskWifiModule(reactContext))
++        }
+     }
+ 
+     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> {
+diff --git a/android/app/src/main/java/com/lomatunes/app/MainActivity.kt b/android/app/src/main/java/com/lomatunes/app/MainActivity.kt
+index a6d8d412c0641c4f408467c26b93186b0c67fe90..e3304d71db8079d87d29d09d6dd021362d7626b7 100644
+--- a/android/app/src/main/java/com/lomatunes/app/MainActivity.kt
++++ b/android/app/src/main/java/com/lomatunes/app/MainActivity.kt
+@@ -20,6 +20,11 @@ class MainActivity : ReactActivity() {
+     super.onCreate(null)
+   }
+ 
++  override fun onPostResume() {
++    super.onPostResume()
++    LomaKiosk.enter(this)
++  }
++
+   /**
+    * Returns the name of the main component registered from JavaScript. This is used to schedule
+    * rendering of the component.
+@@ -62,6 +67,7 @@ class MainActivity : ReactActivity() {
+    * @see <a href="https://developer.android.com/reference/android/app/Activity#onBackPressed()">onBackPressed</a>
+    */
+   override fun invokeDefaultOnBackPressed() {
++      if (isTaskRoot && LomaKiosk.locked(this)) return
+       if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R) {
+           if (!moveTaskToBack(false)) {
+               // For non-root activities, use the default implementation to finish them.
+diff --git a/android/app/src/main/res/values/loma_kiosk_strings.xml b/android/app/src/main/res/values/loma_kiosk_strings.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d0730c0c2f9a8df8d8c7f9cb3245f8dad0cdc49
+--- /dev/null
++++ b/android/app/src/main/res/values/loma_kiosk_strings.xml
+@@ -0,0 +1,3 @@
++<resources>
++  <string name="loma_kiosk_admin_description">Mantém o LomaTunes aberto no aparelho dedicado.</string>
++</resources>
+diff --git a/android/app/src/main/res/xml/loma_kiosk_admin.xml b/android/app/src/main/res/xml/loma_kiosk_admin.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..0611b1bb1604f20644c5c9d6d0920e0a7848ac9c
+--- /dev/null
++++ b/android/app/src/main/res/xml/loma_kiosk_admin.xml
+@@ -0,0 +1,3 @@
++<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
++  <uses-policies />
++</device-admin>
+diff --git a/src/components/RemoteControlProvider.js b/src/components/RemoteControlProvider.js
+index 53c1e89b576209b58689111de71ad2d38d737dd3..cca2e3dc929ecf07f023b3cdf82be2f7ac68215a 100644
+--- a/src/components/RemoteControlProvider.js
++++ b/src/components/RemoteControlProvider.js
+@@ -13,7 +13,7 @@ function routeToFocusGroup(routeName) {
+ // (grupo 'default') fica bloqueado para D-pad/teclado enquanto a tela está
+ // ativa, evitando que o foco “escape” do Player para a interface de fundo.
+ function isExclusiveFocusRoute(routeName) {
+-  return routeName === 'Player' || routeName === 'Auth';
++  return routeName === 'Player' || routeName === 'Auth' || routeName === 'KioskWifi';
+ }
+ 
+ export default function RemoteControlProvider({ navigation, routeName }) {
+diff --git a/src/screens/KioskWifiScreen.js b/src/screens/KioskWifiScreen.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..67ab618264ab661219f06c44c4062a9009d05426
+--- /dev/null
++++ b/src/screens/KioskWifiScreen.js
+@@ -0,0 +1,133 @@
++import React, { useCallback, useRef, useState } from 'react';
++import {
++  Keyboard, NativeModules, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View,
++} from 'react-native';
++import { useFocusEffect } from '@react-navigation/native';
++import Focusable from '../components/Focusable';
++
++const wifi = NativeModules.LomaKioskWifi;
++const securityOptions = [
++  { value: 'wpa2', label: 'WPA2' },
++  { value: 'wpa3', label: 'WPA3' },
++  { value: 'open', label: 'Aberta' },
++];
++
++function WifiButton({ id, order, onPress, selected, disabled, children }) {
++  return (
++    <Focusable id={id} group="kioskwifi" order={order} onPress={onPress} focusable={!disabled}>
++      <TouchableOpacity accessibilityRole="button" accessibilityState={{ selected, disabled }}
++        onPress={onPress} disabled={disabled} focusable={false}
++        style={[styles.button, selected && styles.selected, disabled && styles.disabled]}>
++        <Text style={styles.buttonText}>{children}</Text>
++      </TouchableOpacity>
++    </Focusable>
++  );
++}
++
++export default function KioskWifiScreen() {
++  const [ssid, setSsid] = useState('');
++  const [password, setPassword] = useState('');
++  const [security, setSecurity] = useState('wpa2');
++  const [hidden, setHidden] = useState(false);
++  const [status, setStatus] = useState(null);
++  const [pending, setPending] = useState(false);
++  const [message, setMessage] = useState('');
++  const active = useRef(false);
++  const operation = useRef(false);
++  const nameInput = useRef(null);
++  const passwordInput = useRef(null);
++
++  useFocusEffect(useCallback(() => {
++    if (!wifi) return undefined;
++    active.current = true;
++    let alive = true;
++    const refresh = async () => {
++      try {
++        const result = await wifi.status();
++        if (alive) setStatus(result);
++      } catch (error) {
++        if (alive) setMessage(error.message);
++      }
++    };
++    refresh();
++    const timer = setInterval(refresh, 2500);
++    return () => {
++      active.current = false;
++      alive = false;
++      clearInterval(timer);
++      setPassword('');
++    };
++  }, []));
++
++  async function connect() {
++    if (!status?.managed || !ssid || operation.current) return;
++    operation.current = true;
++    setPending(true);
++    setMessage('');
++    Keyboard.dismiss();
++    try {
++      await wifi.connect(ssid, security === 'open' ? '' : password, security, hidden);
++      if (active.current) {
++        setPassword('');
++        setMessage('Conexão solicitada. Aguarde o estado da internet acima.');
++      }
++    } catch (error) {
++      if (active.current) setMessage(error.message || 'O Android não conseguiu solicitar a conexão.');
++    } finally {
++      operation.current = false;
++      if (active.current) setPending(false);
++    }
++  }
++
++  const networkLabel = status?.internet
++    ? 'Internet disponível pelo Wi-Fi'
++    : status?.wifi ? 'Wi-Fi conectado, sem internet confirmada' : 'Wi-Fi desconectado';
++
++  return (
++    <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
++      <Text style={styles.status}>{status ? networkLabel : 'Consultando a conexão…'}</Text>
++      {!!status && !status.locked && (
++        <Text style={styles.body}>{status.policyError || 'A ativação do modo quiosque está pendente.'}</Text>
++      )}
++      <Text style={styles.body}>Nome da rede Wi-Fi</Text>
++      <Focusable id="wifi-ssid" group="kioskwifi" order={0} onPress={() => nameInput.current?.focus()}>
++        <TextInput ref={nameInput} style={styles.input} value={ssid} onChangeText={setSsid}
++          accessibilityLabel="Nome da rede Wi-Fi" autoCapitalize="none" autoCorrect={false} />
++      </Focusable>
++      <View style={styles.row}>
++        {securityOptions.map(({ value, label }, index) => (
++          <WifiButton key={value} id={`wifi-security-${value}`} order={1 + index}
++            selected={security === value} onPress={() => setSecurity(value)}>{label}</WifiButton>
++        ))}
++        <WifiButton id="wifi-hidden" order={4} selected={hidden}
++          onPress={() => setHidden(value => !value)}>Rede oculta</WifiButton>
++      </View>
++      {security !== 'open' && (
++        <>
++          <Text style={styles.body}>Senha</Text>
++          <Focusable id="wifi-password" group="kioskwifi" order={5} onPress={() => passwordInput.current?.focus()}>
++            <TextInput ref={passwordInput} style={styles.input} value={password} onChangeText={setPassword}
++              accessibilityLabel="Senha do Wi-Fi" secureTextEntry autoComplete="off" importantForAutofill="no"
++              autoCapitalize="none" autoCorrect={false}
++              returnKeyType="go" onSubmitEditing={connect} />
++          </Focusable>
++        </>
++      )}
++      <WifiButton id="wifi-connect" order={6} disabled={!ssid || !status?.managed || pending}
++        onPress={connect}>{pending ? 'Configurando…' : 'Conectar'}</WifiButton>
++      {!!message && <Text style={styles.body} accessibilityLiveRegion="polite">{message}</Text>}
++    </ScrollView>
++  );
++}
++
++const styles = StyleSheet.create({
++  page: { flexGrow: 1, backgroundColor: '#121212', padding: 16, gap: 12 },
++  status: { color: '#ffffff', fontSize: 19, fontWeight: '700' },
++  body: { color: '#e2e2e2', fontSize: 15 },
++  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
++  input: { minHeight: 46, backgroundColor: '#292929', color: '#ffffff', borderRadius: 8, paddingHorizontal: 12 },
++  button: { minHeight: 46, justifyContent: 'center', backgroundColor: '#283b32', borderRadius: 8, paddingHorizontal: 12 },
++  selected: { backgroundColor: '#1e6240' },
++  disabled: { opacity: 0.4 },
++  buttonText: { color: '#ffffff', fontWeight: '600' },
++});
+diff --git a/src/screens/Profile.js b/src/screens/Profile.js
+index 2298f7df3837a0fe94e4c8e0e44fbac6cff1599a..66e54b4ce5c3ee4195edf7046cec063c18b32726 100644
+--- a/src/screens/Profile.js
++++ b/src/screens/Profile.js
+@@ -17,6 +17,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
+ import {
+   View,
+   Text,
++  NativeModules,
+   StyleSheet,
+   ScrollView,
+   TouchableOpacity,
+@@ -229,9 +230,19 @@ export default function ProfileScreen({ navigation }) {
+     );
+   };
+ 
++  const wifiEntry = NativeModules.LomaKioskWifi && (
++        <Focusable id="profile-kiosk-wifi" group="profile" order={0.5} scrollRef={pageScrollRef}
++          scrollOffsetRef={pageOffsetRef} onPress={() => navigation.navigate('KioskWifi')}>
++          <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => navigation.navigate('KioskWifi')}>
++            <Text style={styles.loginButtonText}>Internet / Wi-Fi</Text>
++          </TouchableOpacity>
++        </Focusable>
++      );
++
+   if (loading) {
+     return (
+       <View style={styles.loadingContainer}>
++        {wifiEntry}
+         <ActivityIndicator size="large" color="#1DB954" />
+       </View>
+     );
+@@ -298,6 +309,8 @@ export default function ProfileScreen({ navigation }) {
+         )}
+       </View>
+ 
++      {wifiEntry}
++
+       <Focusable id="profile-approvals" group="profile" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setApprovalsVisible(true)}>
+         <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => setApprovalsVisible(true)}><Text style={styles.loginButtonText}>Gerenciar letras e versões aprovadas</Text></TouchableOpacity>
+       </Focusable>
