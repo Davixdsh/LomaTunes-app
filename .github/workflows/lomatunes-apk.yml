@@ -42,8 +42,24 @@ jobs:
 
       - name: Preparar o SDK Android
         run: |
-          sdkmanager --install 'platforms;android-34' 'build-tools;34.0.0' 'ndk;26.1.10909125'
-          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
+          android_sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager_path="$android_sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager_path" ]]; then
+            sdkmanager_path="$(find "$android_sdk/cmdline-tools" -path '*/bin/sdkmanager' -type f -print 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [[ ! -x "$sdkmanager_path" ]]; then
+            sdk_tools="$RUNNER_TEMP/lomatunes-sdk-tools"
+            mkdir -p "$sdk_tools"
+            curl --fail --silent --show-error --location --retry 2 \
+              https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip \
+              -o "$sdk_tools/tools.zip"
+            unzip -q "$sdk_tools/tools.zip" -d "$sdk_tools"
+            sdkmanager_path="$sdk_tools/cmdline-tools/bin/sdkmanager"
+          fi
+          "$sdkmanager_path" --sdk_root="$android_sdk" --install \
+            'platforms;android-34' 'build-tools;34.0.0' 'ndk;26.1.10909125'
+          printf 'sdk.dir=%s\n' "$android_sdk" > android/local.properties
+          printf 'ANDROID_HOME=%s\n' "$android_sdk" >> "$GITHUB_ENV"
 
       - name: Compilar o APK
         working-directory: android
