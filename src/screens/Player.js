@@ -523,7 +523,7 @@ export default function PlayerScreen({ route, navigation }) {
   const scheduleQueuePrefetch = useCallback(() => {
     // A faixa atual toca primeiro; só pré-carrega quando o módulo nativo está
     // livre (nenhum download/preparação da música atual em andamento).
-    if (isLoadingRef.current) return;
+    if (isLoadingRef.current || !isPlayingRef.current) return;
     schedulePrefetch({
       queue: queueRef.current,
       currentIndex: queueIndexRef.current,
@@ -575,7 +575,7 @@ export default function PlayerScreen({ route, navigation }) {
     const canExtend = queueRef.current.length > 0;
     if (canExtend && queueMetaRef.current.seedKey) maybeExtendQueue().catch(error =>
       logEvent('PREFETCH', 'Extensão da fila falhou', { level: 'error', detail: { error: error.message } }));
-  }, [queueIndex, queue, mediaType, isLoading, scheduleQueuePrefetch, maybeExtendQueue, runCacheMaintenance]);
+  }, [queueIndex, queue, mediaType, isLoading, isPlaying, scheduleQueuePrefetch, maybeExtendQueue, runCacheMaintenance]);
 
   useEffect(() => {
     if (isLoading || queue.length - queueIndex >= 4) return undefined;

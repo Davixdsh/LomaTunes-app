@@ -35,6 +35,8 @@ import {
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
 
+const SEARCH_DEBOUNCE_MS = 325;
+
 export default function SearchScreen({ navigation, route }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
@@ -183,14 +185,19 @@ export default function SearchScreen({ navigation, route }) {
     setQuery(text);
     queryRef.current = text.trim();
 
-    // Debounce de 500ms
     if (searchTimeoutRef.current) {
       clearTimeout(searchTimeoutRef.current);
+      searchTimeoutRef.current = null;
+    }
+    if (!queryRef.current) {
+      handleSearch('');
+      return;
     }
 
     searchTimeoutRef.current = setTimeout(() => {
+      searchTimeoutRef.current = null;
       handleSearch(text);
-    }, 450);
+    }, SEARCH_DEBOUNCE_MS);
   };
 
   /**

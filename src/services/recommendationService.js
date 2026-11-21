@@ -232,18 +232,22 @@ async function userTracksOtherArtists(userId, referenceTrack, seen, limit) {
 async function searchArtistTracks(artistName, seen, limit, { requireRelated = true, referenceTrack = null } = {}) {
   if (!artistName) return [];
   try {
-    const result = await searchTracks(artistName, { maxResults: Math.max(limit + 8, 25) });
-    const tracks = await personalizeQueue(result.tracks || []);
-    if (!tracks.length) return [];
-
-    if (requireRelated && referenceTrack) {
-      const related = tracks.filter((track) => belongsToArtist(track, referenceTrack));
-      const accepted = dedupeAndSlice(related, seen, limit);
-      if (accepted.length >= limit) return accepted;
-      // Completa com o restante dos resultados da busca por relevância.
-      return accepted;
+    // Começa com uma página pequena do catálogo para encher a janela de
+    // prefetch. Só pede mais resultados se a primeira página não bastar.
+    const firstLimit = Math.max(limit, 12);
+    const expandedLimit = Math.max(limit + 8, 25);
+    const accepted = [];
+    for (const maxResults of [firstLimit, expandedLimit]) {
+      const result = await searchTracks(artistName, { maxResults });
+      if (!result.success) break;
+      let tracks = await personalizeQueue(result.tracks || []);
+      if (requireRelated && referenceTrack) {
+        tracks = tracks.filter((track) => belongsToArtist(track, referenceTrack));
+      }
+      accepted.push(...dedupeAndSlice(tracks, seen, limit - accepted.length));
+      if (accepted.length >= limit || result.count < maxResults) break;
     }
-    return dedupeAndSlice(tracks, seen, limit);
+    return accepted;
   } catch (error) {
     console.warn('[Recommendation] Busca por artista falhou:', error?.message);
     return [];

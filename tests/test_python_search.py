@@ -52,8 +52,16 @@ class SearchContracts(unittest.TestCase):
 
     def test_music_uses_only_song_filter_and_keeps_distinct_recordings(self):
         seen = []
+        sessions = []
+
+        class HTTPSession:
+            def request(self, **kwargs):
+                return kwargs["timeout"]
 
         class Catalog:
+            def __init__(self, requests_session):
+                sessions.append(requests_session)
+
             def search(self, query, *, filter, limit):
                 seen.append((query, filter, limit))
                 first = {'videoId': 'abcdefghijk', 'resultType': 'song', 'title': query,
@@ -62,9 +70,16 @@ class SearchContracts(unittest.TestCase):
                 return [first, dict(first), {'resultType': 'video', 'videoId': 'cdefghijklm'},
                         {**first, 'videoId': 'bcdefghijkl', 'artists': [{'name': 'Artista B'}]}]
 
-        with patch.dict(sys.modules, {'ytmusicapi': types.SimpleNamespace(YTMusic=Catalog)}):
+        with (
+            patch.object(search, '_catalog_worker', types.SimpleNamespace()),
+            patch.dict(sys.modules, {'ytmusicapi': types.SimpleNamespace(YTMusic=Catalog),
+                                     'requests': types.SimpleNamespace(Session=HTTPSession)}),
+        ):
             tracks = search.search_youtube('  a & ação  ', 2)
-        self.assertEqual(seen, [('a & ação', 'songs', 2)])
+            search.search_youtube('outra música', 2)
+        self.assertEqual(seen, [('a & ação', 'songs', 2), ('outra música', 'songs', 2)])
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0].request(), (3.05, 8))
         self.assertEqual([track['videoId'] for track in tracks], ['abcdefghijk', 'bcdefghijkl'])
         self.assertEqual(tracks[0]['album']['name'], 'Álbum A')
         self.assertEqual(tracks[1]['artists'][0]['name'], 'Artista B')
