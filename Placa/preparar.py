@@ -10,7 +10,8 @@ import subprocess
 import time
 
 
-CONFIG_PATH = Path(__file__).resolve().with_name("rock5c.json")
+CONFIG_DIR = Path(__file__).resolve().parent
+PROFILES = ("rock2f", "rock5c")
 BOOT_CHECK_SECONDS = 20
 
 
@@ -53,15 +54,16 @@ def device_info(adb, profile):
         raise RuntimeError("A placa precisa estar conectada e autorizada no ADB.")
     model = adb("shell", "getprop", "ro.product.model")
     sdk = adb("shell", "getprop", "ro.build.version.sdk")
-    abis = adb("shell", "getprop", "ro.product.cpu.abilist").split(",")
-    if not sdk.isdigit() or int(sdk) < profile["min_sdk"] or profile["abi"] not in abis:
+    abis = [abi.strip() for abi in adb("shell", "getprop", "ro.product.cpu.abilist").split(",") if abi.strip()]
+    supported = profile["abis"] if "abis" in profile else [profile["abi"]]
+    if not sdk.isdigit() or int(sdk) < profile["min_sdk"] or not set(abis).intersection(supported):
         raise RuntimeError(f"Android ou arquitetura incompatível (modelo {model}, API {sdk}, ABIs {', '.join(abis)}).")
     if adb("shell", "am", "get-current-user") != "0":
         raise RuntimeError("Use o usuário principal do Android para preparar a caixa.")
-    return model, sdk
+    return model, sdk, abis
 
 
-def check_apk(aapt, apk, package):
+def check_apk(aapt, apk, package, device_abis):
     if not apk.is_file():
         raise RuntimeError(f"APK não encontrado em {apk}.")
     line = output(aapt, "dump", "badging", apk)
@@ -70,6 +72,10 @@ def check_apk(aapt, apk, package):
         raise RuntimeError(f"Escolha um APK com o pacote {package}.")
     if re.search(r"^application-debuggable\b", line, re.MULTILINE):
         raise RuntimeError("Use o APK release assinado da caixa.")
+    native_lines = re.findall(r"^(?:alt-)?native-code:[ \t]*([^\r\n]*)", line, re.MULTILINE)
+    apk_abis = {abi for section in native_lines for abi in re.findall(r"'([^']+)'", section)}
+    if not apk_abis.intersection(device_abis):
+        raise RuntimeError(f"O APK da caixa não contém bibliotecas para as ABIs da placa ({', '.join(device_abis)}).")
 
 
 def current_owner(adb, profile):
@@ -104,11 +110,11 @@ def show_status(adb, profile, wait=False):
     return 0 if owner and home and locked else 2
 
 
-def prepare(adb, profile, apk, aapt, update=False):
+def prepare(adb, profile, apk, aapt, device_abis, update=False):
     owner = current_owner(adb, profile)
     if owner == "outro" or (update and owner != "caixa"):
         raise RuntimeError("A configuração de proprietário desta placa não permite a operação solicitada.")
-    check_apk(aapt, apk, profile["pacote"])
+    check_apk(aapt, apk, profile["pacote"], device_abis)
     print(output_install(adb, apk, update or owner == "caixa"))
     if owner == "vazio":
         admin = admin_component(profile["pacote"], profile["administrador"])
@@ -137,6 +143,8 @@ def main(argv=None):
     parser.add_argument("--adb", default=shutil.which("adb") or "adb", help="Caminho do adb ou adb.exe")
     parser.add_argument("--aapt", default=shutil.which("aapt") or "aapt", help="Caminho do aapt ou aapt.exe")
     parser.add_argument("--serial", help="Número de série exibido por adb devices")
+    parser.add_argument("--perfil", choices=PROFILES, default="rock2f",
+                        help="Perfil da placa (padrão: rock2f)")
     parser.add_argument("acao", choices=["listar", "provisionar", "atualizar", "verificar"])
     parser.add_argument("--apk", type=Path, help="Caminho do APK release da caixa")
     args = parser.parse_args(argv)
@@ -147,17 +155,17 @@ def main(argv=None):
         if args.acao == "listar":
             print(output(args.adb, "devices", "-l"))
             return 0
-        profile = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        profile = json.loads((CONFIG_DIR / f"{args.perfil}.json").read_text(encoding="utf-8"))
 
         def adb(*command, timeout=45):
             return output(args.adb, "-s", args.serial, *command, timeout=timeout)
 
-        model, sdk = device_info(adb, profile)
-        print(f"{model}, Android API {sdk}, série {args.serial}")
+        model, sdk, abis = device_info(adb, profile)
+        print(f"Perfil {profile['placa']}: {model}, Android API {sdk}, ABIs {', '.join(abis)}, série {args.serial}")
         if args.acao == "verificar":
             return show_status(adb, profile)
-        apk = args.apk or (CONFIG_PATH.parent / profile["apk"]).resolve()
-        return prepare(adb, profile, apk, args.aapt, update=args.acao == "atualizar")
+        apk = args.apk or (CONFIG_DIR / profile["apk"]).resolve()
+        return prepare(adb, profile, apk, args.aapt, abis, update=args.acao == "atualizar")
     except FileNotFoundError as error:
         parser.exit(1, f"Ferramenta ou arquivo não encontrado: {error.filename}. Confira os caminhos e o SDK Android.\n")
     except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError) as error:

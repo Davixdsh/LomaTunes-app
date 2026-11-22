@@ -1,0 +1,13 @@
+{
+  "placa": "Radxa ROCK 2F",
+  "android_oficial": "13",
+  "min_sdk": 33,
+  "abis": ["arm64-v8a", "armeabi-v7a"],
+  "armazenamento": "32 GB eMMC integrado",
+  "pacote": "com.lomatunes.app.box",
+  "administrador": "com.lomatunes.app.LomaKioskAdmin",
+  "atividade": "com.lomatunes.app.MainActivity",
+  "imagem_oficial": "https://docs.radxa.com/en/rock2/rock2f/download",
+  "guia_de_gravacao": "https://docs.radxa.com/en/rock2/rock2a/other-os/android/install-os",
+  "apk": "../app/android/app/build/outputs/apk/release/app-release.apk"
+}

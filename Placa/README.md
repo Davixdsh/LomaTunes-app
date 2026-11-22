@@ -1,31 +1,25 @@
-# Preparar a placa Radxa ROCK 5C
+# Preparar a Radxa ROCK 2F
 
-A Rev G tem como referência a ROCK 5C ARM64, eMMC, tela HDMI com toque USB, DAC USB, amplificador e alto-falante. O [perfil da placa](rock5c.json) registra o Android de referência, a arquitetura e os componentes que o utilitário de provisionamento verifica. O manifesto do quiosque fica [no código Android](../app/android/app/src/kiosk/AndroidManifest.xml).
+A LomaTunesBox Rev H usa a configuração de **4 GB de RAM com 32 GB de eMMC integrado**. A ROCK 2F tem Wi-Fi, saída HDMI, portas USB host e saída analógica de 3,5 mm. Confira o SKU, o armazenamento e o tipo de antena antes de comprar. [Especificações da Radxa](https://docs.radxa.com/en/rock2/rock2f/getting-started/introduction)
 
 ## Instalar o Android
 
-1. Confira o modelo e a revisão impressos na placa. Baixe a imagem **ROCK 5C Android12** na [página oficial da Radxa](https://docs.radxa.com/en/rock5/rock5c/download).
-2. Escolha **Android12 Update** para instalar o Android no eMMC pelo USB, ou **Android12 GPT** para gravar o módulo com um leitor/programador. Siga o procedimento para o método escolhido no [guia oficial de gravação](https://docs.radxa.com/en/rock5/rock5c/other-os/android/install-os). A gravação apaga o conteúdo do armazenamento selecionado.
-3. Com a placa desligada, instale o eMMC. Ligue a tela no HDMI e conecte o USB de toque a uma porta host. Conecte o DAC e configure a alimentação conforme a [montagem de referência](../Documentacao/MONTAGEM_REV_G.md).
-4. No primeiro boot, verifique se a tela mostra a interface Android e se o toque acompanha o dedo nos cantos. Ajustes de tamanho, rotação, idioma e saída de áudio dependem da imagem e dos periféricos. Confirme tudo antes de ativar a caixa como proprietária do dispositivo.
-5. Termine a configuração inicial da ROM no usuário principal, com o dispositivo dedicado e sem contas adicionadas. Configure o idioma português do Brasil e confirme se o teclado virtual consegue digitar letras, números e símbolos.
-6. Ative a depuração USB para o provisionamento, ligue a porta de dados ao computador e aceite a chave ADB na tela. Use a versão atual do [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools).
+1. Baixe o **Android 13 para ROCK 2F** na [página de downloads da Radxa](https://docs.radxa.com/en/rock2/rock2f/download). A Radxa informa que a ROCK 2A e a ROCK 2F compartilham a imagem.
+2. Para gravar o eMMC, siga a seção de eMMC do [guia Android da Radxa](https://docs.radxa.com/en/rock2/rock2a/other-os/android/install-os), usando os arquivos indicados para o método escolhido. Use a [orientação de Maskrom da ROCK 2F](https://docs.radxa.com/en/rock2/rock2f/getting-started/install-os/maskrom/linux) para localizar o botão e a porta na placa. A gravação substitui o conteúdo do armazenamento selecionado.
+3. Com a placa desligada, ligue a tela pelo HDMI e conecte o toque a uma porta USB host. Monte a alimentação e a saída de áudio conforme a [montagem Rev H](../Documentacao/MONTAGEM_REV_H.md).
+4. No primeiro boot, verifique imagem e toque nos quatro cantos. Confirme a saída de áudio com o HDMI conectado. Conclua a configuração inicial no usuário principal e configure o idioma português do Brasil. Para provisionar como Device Owner via ADB, deixe o Android sem contas adicionadas.
+5. Ative a depuração e autorize a conexão do seu computador. Se a ROM expuser ADB por rede, use o procedimento indicado para essa imagem e uma rede de bancada. Instale o [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) no computador.
 
-## Verificar a conexão no computador
+## Verificar e provisionar
 
-Na raiz deste repositório:
+Na raiz do repositório, liste as conexões:
 
 ```sh
 python Placa/preparar.py listar
 ```
 
-Use o número de série da ROCK 5C. O estado `unauthorized` significa que a confirmação está pendente na tela da placa. `offline` normalmente pede reconexão do cabo ou reinício do ADB. Consulte o [guia do ADB](https://developer.android.com/tools/adb).
+Use o número de série que corresponde à ROCK 2F. O estado `unauthorized` indica que falta aceitar a autorização na placa. Consulte o [guia do ADB](https://developer.android.com/tools/adb).
 
-O [guia Android](../Android/README.md) cobre a instalação do APK, o provisionamento, a verificação do quiosque e as atualizações. O utilitário usa ADB autenticado, verifica arquitetura e API e conserva o aplicativo e seus dados nas atualizações.
+O [perfil padrão da ROCK 2F](rock2f.json) exige Android 13 ou posterior e aceita as ABIs `arm64-v8a` e `armeabi-v7a`. O script lê as ABIs que a própria ROM informa e verifica se o APK corresponde antes de instalá-lo. O perfil também registra a capacidade de eMMC escolhida para compra. Confira manualmente a capacidade na amostra.
 
-## Operação e bancada
-
-- Configure o Wi-Fi do local dentro do LomaTunes. O formato do perfil da placa registra requisitos de hardware e pacote. A senha da rede é digitada na caixa.
-- Se o Android escolher áudio pelo HDMI, teste o DAC em separado e confirme a saída antes de fechar a carcaça. A seleção padrão depende da ROM e da ordem em que os periféricos são conectados.
-- Depois dos testes de bancada, desative a depuração USB para uso normal se a ROM permitir reativá-la no seu fluxo de manutenção. Planeje acesso físico à placa e ao armazenamento para recuperação.
-- Para a tela, verifique legibilidade, digitação e área de toque com a orientação escolhida antes de fabricar a carcaça.
+O [guia de instalação do APK](../Android/README.md) explica o provisionamento e as atualizações. Para unidades da Rev G, use `--perfil rock5c` antes da ação e consulte a [montagem da Rev G](../Documentacao/MONTAGEM_REV_G.md).

@@ -1,6 +1,6 @@
 # Instalar e manter o Android dedicado
 
-O projeto do app está em [`app/`](../app). O APK dedicado usa o identificador `com.lomatunes.app.box`, a atividade `com.lomatunes.app.MainActivity` e o administrador `com.lomatunes.app.LomaKioskAdmin`. A ROCK 5C usa como referência a imagem oficial Android 12. Primeiro [prepare a placa](../Placa/README.md).
+O projeto do app está em [`app/`](../app). O APK dedicado usa o identificador `com.lomatunes.app.box`, a atividade `com.lomatunes.app.MainActivity` e o administrador `com.lomatunes.app.LomaKioskAdmin`. A Rev H usa a ROCK 2F com a imagem oficial Android 13. Primeiro [prepare a placa](../Placa/README.md).
 
 ## Gerar o APK para instalação
 
@@ -31,9 +31,11 @@ python Placa/preparar.py listar
 python Placa/preparar.py --serial SERIE_DA_PLACA provisionar
 ```
 
-O script usa o `aapt` para conferir o pacote e conferir se o APK é de release. Se `adb` ou `aapt` estiverem fora do PATH, passe `--adb` e `--aapt` com caminhos para os executáveis. No Windows, use aspas em caminhos com espaços e execute `py -3` no lugar de `python` se necessário.
+O script usa o `aapt` para conferir o pacote, o tipo de APK e se há bibliotecas para a arquitetura da ROM. Se `adb` ou `aapt` estiverem fora do PATH, passe `--adb` e `--aapt` com caminhos para os executáveis. No Windows, use aspas em caminhos com espaços e execute `py -3` no lugar de `python` se necessário.
 
 O script instala o APK, aplica o Device Owner ao usuário 0, abre a caixa e verifica se o Android registrou o LomaTunes como Home e se o modo Lock Task aparece como ativo. Em caso de recusa do fabricante ao ativar o Device Owner, anote a saída do ADB e confira a ROM, o usuário principal e as contas do Android. A caixa não pode assumir o gerenciamento de um dispositivo que já tenha outro proprietário.
+
+Para usar o utilitário com o hardware da Rev G, acrescente `--perfil rock5c` antes da ação.
 
 ## Atualizar e confirmar a reinicialização
 
@@ -45,7 +47,7 @@ python Placa/preparar.py --serial SERIE_DA_PLACA verificar
 
 Espere a placa ligar antes do último comando. O utilitário devolve código `0` quando confirma proprietário, Home e bloqueio, `2` se ainda falta um desses estados e `1` se a operação falhar. Se o Android rejeitar a assinatura ou a versão do APK, gere o release com a chave registrada e uma versão compatível.
 
-O Android aplica a política local de quiosque. O [roteiro de bancada](../Validacao/STATUS_REV_G.md) inclui os testes de toque, teclas do sistema e persistência do Wi-Fi.
+O Android aplica a política local de quiosque. O [roteiro de bancada](../Validacao/STATUS_REV_H.md) inclui os testes de toque, teclas do sistema e persistência do Wi-Fi.
 
 - [Dispositivos Android dedicados](https://developer.android.com/work/dpc/dedicated-devices/cookbook)
 - [Modo Lock Task](https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode)
