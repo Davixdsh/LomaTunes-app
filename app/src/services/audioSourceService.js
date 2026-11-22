@@ -1,0 +1,390 @@
+import { publisherEvidence, sameArtist } from '../utils/sourceIdentity';
+import { searchTracks, isLocalYtDlpAvailable } from './searchService';
+import { getVideoId, getChannelName, normalizeName, cleanTitleText, parseArtistFromTrack } from './artistService';
+import { getQueryData as getCentralQueryData } from './trackIdentificationService';
+import { startOperation, logEvent, monotonicNowMs, elapsedSince } from './diagnosticsService';
+
+const POSITIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 300;
+const TOPIC_CHANNEL_PATTERN = /^(.*?)\s*(?:[-–—−]\s*|\s+)topic(?:\s*\(\d+\))?\s*$/i;
+const CLIP_TITLE = /\b(?:official\s*(?:music\s*)?video|official\s*m\/?v|v[ií]deo\s*oficial|clipe\s*oficial|videoclipe|music\s*video|m\/?v)\b/i;
+const AUDIO_ONLY_TITLE = /\b(?:official\s*audio|[aá]udio\s*oficial|lyrics?|letra|visuali[sz]er|art\s*track|audio\s*only)\b/i;
+const videoCache = new Map();
+const videoInFlight = new Map();
+
+function trackCacheKey(track) {
+  if (!track) return null;
+  const vid = getVideoId(track);
+  if (vid) return `vid:${vid}`;
+  const uri = track.uri || track.id || '';
+  if (uri) return `uri:${String(uri)}`;
+  const title = String(track.title || '').trim();
+  const artist = String(track.artist || track.author || '').trim();
+  if (title || artist) return `ta:${normalizeName(artist)}::${normalizeName(title)}`;
+  return null;
+}
+
+function pruneCache(cache) {
+  if (cache.size <= MAX_CACHE_ENTRIES) return;
+  const entries = Array.from(cache.entries());
+  entries.sort((a, b) => (a[1].at || 0) - (b[1].at || 0));
+  const toDelete = entries.length - MAX_CACHE_ENTRIES;
+  for (let i = 0; i < toDelete; i += 1) cache.delete(entries[i][0]);
+}
+
+function isCacheValid(entry) {
+  if (!entry) return false;
+  return Date.now() - (entry.at || 0) < POSITIVE_TTL_MS;
+}
+
+function readCache(cache, key, force, query = null) {
+  if (force || !key) return null;
+  const entry = cache.get(key);
+  if (entry && query && ((query.artist && normalizeName(query.artist) !== normalizeName(entry.artist)) ||
+      (query.title && normalizeName(query.title) !== normalizeName(entry.title)))) {
+    cache.delete(key);
+    return null;
+  }
+  return entry && isCacheValid(entry) ? entry : null;
+}
+
+function writeCache(cache, key, value) {
+  if (!key || value.fallback) return;
+  cache.set(key, { ...value, at: Date.now() });
+  pruneCache(cache);
+}
+
+function parseDurationToSec(value) {
+  if (value == null) return 0;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.floor(value);
+  }
+  const str = String(value).trim();
+  if (!str) return 0;
+  if (/^\d+:\d{2}(:\d{2})?$/.test(str)) {
+    const parts = str.split(':').map(Number);
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+  }
+  const num = Number(str);
+  if (Number.isFinite(num)) return Math.floor(num);
+  return 0;
+}
+
+function textSimilarity(aRaw, bRaw) {
+  const a = normalizeName(aRaw);
+  const b = normalizeName(bRaw);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const tokensA = new Set(a.split(' ').filter(Boolean));
+  const tokensB = new Set(b.split(' ').filter(Boolean));
+  if (!tokensA.size || !tokensB.size) return a === b ? 1 : 0;
+  let intersection = 0;
+  tokensA.forEach((token) => {
+    if (tokensB.has(token)) intersection += 1;
+  });
+  // Symmetric overlap avoids giving near-perfect scores to "Song" vs
+  // "Song unrelated extra words" merely because one title contains the other.
+  return 2 * intersection / (tokensA.size + tokensB.size);
+}
+
+function identificationTitle(raw) {
+  return cleanTitleText(raw).replace(/\s*[([][^)\]]*\b(live|ao vivo|official video|music video|cover|remix|instrumental|acoustic)[^)\]]*[)\]]/gi, '').trim();
+}
+
+function resolveQuery(track) {
+  if (track?.resultType === 'song' && track.artist && track.title) {
+    return { artist: track.artist, title: track.title };
+  }
+  const central = getCentralQueryData(track);
+  if (central?.artist && central?.title) {
+    return {
+      artist: central.artist.trim().replace(TOPIC_CHANNEL_PATTERN, '$1').trim(),
+      title: identificationTitle(central.titleClean || central.title),
+      rawArtist: central.artist,
+      rawTitle: central.title,
+    };
+  }
+  const parsed = parseArtistFromTrack(track);
+  const channel = getChannelName(track);
+  let rawArtist = String(
+    parsed?.artist || (track?.artist && track.artist !== 'Desconhecido' ? track.artist : '')
+  ).trim();
+  rawArtist = rawArtist.match(TOPIC_CHANNEL_PATTERN)?.[1]?.trim() || rawArtist;
+  const rawTitle = String(parsed?.title || track?.title || '').trim();
+  const title = identificationTitle(rawTitle) || rawTitle;
+  const artist = rawArtist || (channel && !/vevo|official|topic|labels|records|entertainment|company/i.test(channel) ? channel : '');
+  return { artist: artist.trim(), title: String(title).trim(), rawArtist, rawTitle };
+}
+
+const VARIANT_TERMS = [
+  { key: 'live', pattern: /\b(live|ao\s*vivo|aovivo|in\s*concert|concert|fancam|performance|perfomance)\b/i },
+  { key: 'cover', pattern: /\b(cover|covered\s*by|tribute|par[oó]dia)\b/i },
+  { key: 'remix', pattern: /\b(remix|rmx|bootleg|mashup|medley|flip)\b/i },
+  { key: 'sped', pattern: /\b(sped\s*up|speed\s*up|nightcore|daycore|chipmunk)\b/i },
+  { key: 'slowed', pattern: /\b(slowed(\s*\+\s*reverb)?|reverb|8d(\s*audio)?)\b/i },
+  { key: 'instrumental', pattern: /\b(instrumental|karaoke|backing\s*track|playback)\b/i },
+  { key: 'acoustic', pattern: /\b(acoustic|unplugged|piano\s*version)\b/i },
+  { key: 'practice', pattern: /\b(dance\s*practice|behind\s*the\s*scenes|making\s*of|reaction|tutorial|lesson)\b/i },
+];
+
+function requestedVariantKeys(text) {
+  const keys = new Set();
+  const value = String(text || '');
+  VARIANT_TERMS.forEach(({ key, pattern }) => {
+    if (pattern.test(value)) keys.add(key);
+  });
+  return keys;
+}
+
+/** Variações presentes no candidato que o usuário NÃO pediu na busca. */
+function findBlockedVariants(candidateTitle, queryTitle) {
+  const allowed = requestedVariantKeys(queryTitle);
+  const blocked = [];
+  const value = String(candidateTitle || '');
+  VARIANT_TERMS.forEach(({ key, pattern }) => {
+    if (allowed.has(key)) return;
+    if (pattern.test(value)) blocked.push(key);
+  });
+  return blocked;
+}
+
+function titleAlternatives(value) {
+  const clean = cleanTitleText(value.replace(CLIP_TITLE, '').replace(/\(\s*\)|\[\s*\]/g, ''));
+  return [clean, clean.replace(/\([^)]*\)/g, ' ').trim(), ...[...clean.matchAll(/\(([^)]+)\)/g)].map(match => match[1])].filter(Boolean);
+}
+
+function evaluateClip(candidate, { artist, title, durationSec, excludedVideoId }) {
+  const videoId = getVideoId(candidate);
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || '') || videoId === excludedVideoId) return null;
+  const videoType = candidate.videoType || candidate.video_type;
+  const rawTitle = candidate.originalTitle || candidate.rawTitle || candidate.title || '';
+  const isCatalogAudio = videoType === 'MUSIC_VIDEO_TYPE_ATV' || (candidate.resultType || candidate.result_type) === 'song';
+  if (isCatalogAudio || AUDIO_ONLY_TITLE.test(rawTitle) || candidate.is_live ||
+      ['is_live', 'is_upcoming', 'was_live'].includes(candidate.live_status)) return null;
+  if (videoType !== 'MUSIC_VIDEO_TYPE_OMV' && !CLIP_TITLE.test(rawTitle)) return null;
+  if (findBlockedVariants(rawTitle, title).length) return null;
+
+  const publisher = publisherEvidence(candidate, artist);
+  const publisherScore = { vevo: 34, official: 32, artist: 30, label: 26 }[publisher.kind];
+  if (!publisherScore) return null;
+  const parsed = parseArtistFromTrack({ ...candidate, title: rawTitle });
+  const parsedArtistMatches = sameArtist(parsed?.artist, artist);
+  const prefix = `${normalizeName(artist)} `;
+  const candidateTitle = parsedArtistMatches ? parsed.title : rawTitle;
+  if (!publisher.artistMatches && !parsedArtistMatches && !sameArtist(candidate.artist, artist) &&
+      !normalizeName(rawTitle).startsWith(prefix)) return null;
+
+  const names = titleAlternatives(candidateTitle).map(name => {
+    const normalized = normalizeName(name);
+    return normalized.startsWith(prefix) ? normalized.slice(prefix.length) : name;
+  });
+  const similarity = Math.max(0, ...names.flatMap(name => titleAlternatives(title).map(expected => textSimilarity(name, expected))));
+  if (similarity < 0.8) return null;
+  const duration = parseDurationToSec(candidate.duration);
+  const difference = duration && durationSec ? Math.abs(duration - durationSec) : 0;
+  if (difference > 90) return null;
+  const score = Math.round(similarity * 50 + publisherScore + 10 - Math.min(difference / 4, 20));
+  return { candidate, videoId, channel: publisher.channel, kind: publisher.kind, score, similarity };
+}
+
+async function searchClips(context) {
+  const title = cleanTitleText(context.title);
+  const query = `${context.artist} ${title}`;
+  const started = monotonicNowMs();
+  let best = null;
+  for (const suffix of ['official music video', 'M/V']) {
+    const remainingMs = 10000 - elapsedSince(started);
+    if (remainingMs < 1000) break;
+    const result = await searchTracks(`${query} ${suffix}`, {
+      type: 'video', maxResults: 15, useCache: !context.force,
+      timeoutMs: Math.min(4000, remainingMs), operationId: context.operationId,
+    });
+    for (const track of result.tracks || []) {
+      const selection = evaluateClip(track, context);
+      if (selection && (!best || selection.score > best.score)) best = selection;
+    }
+    if (best?.similarity >= 0.95) return best;
+  }
+  if (best || !context.allowLocalSearch || !isLocalYtDlpAvailable()) return best;
+  const local = await searchTracks(`${query} official music video`, {
+    type: 'video', maxResults: 12, useCache: !context.force, forceLocal: true, operationId: context.operationId,
+  });
+  for (const track of local.tracks || []) {
+    const selection = evaluateClip(track, context);
+    if (selection && (!best || selection.score > best.score)) best = selection;
+  }
+  return best;
+}
+
+/** A faixa escolhida é a fonte de áudio, inclusive para itens já salvos. */
+export function getSelectedAudioSource(input) {
+  const track = typeof input === 'string' ? { uri: input } : input;
+  const uri = track?.uri;
+  const videoId = getVideoId(track);
+  if (!/^https?:\/\//i.test(uri || '') && !/^[A-Za-z0-9_-]{11}$/.test(videoId || '')) return null;
+  const catalog = track.resultType === 'song';
+  return {
+    uri: /^https?:\/\//i.test(uri || '') ? uri : `https://www.youtube.com/watch?v=${videoId}`,
+    videoId,
+    title: track.title || '',
+    artist: track.artist || '',
+    channel: track.channel || '',
+    kind: catalog ? 'catalog' : 'selected',
+    sourceType: catalog ? 'YouTube Music' : 'Faixa selecionada',
+    fallback: false,
+  };
+}
+
+export async function resolveAudioSource(track) {
+  return getSelectedAudioSource(track);
+}
+
+function isLikelyOfficialMusicVideo(track, artist) {
+  const raw = { ...track, title: track.originalTitle || track.rawTitle || track.title };
+  return Boolean(evaluateClip(raw, { artist, title: resolveQuery(track).title, durationSec: parseDurationToSec(track.duration) }));
+}
+
+/**
+ * Resolve o VIDEOCLIPE oficial de uma faixa pesquisando no YouTube normal.
+ * Nunca reutiliza o resultado do YouTube Music (canal Topic = vídeo estático).
+ *
+ * @param {object} track - Faixa em reprodução (mesmo que seja a versão Topic)
+ * @param {object} options - { force: boolean }
+ */
+export async function resolveVideoSource(track, options = {}) {
+  const excludedVideoId = options?.excludedVideoId || null;
+  const force = options?.force === true || Boolean(excludedVideoId);
+  if (!track || typeof track !== 'object') {
+    return { uri: null, videoId: null, fallback: true, fallbackReason: 'no-track', sourceType: 'fallback' };
+  }
+
+  const cacheKey = trackCacheKey(track);
+  const query = resolveQuery(track);
+  const cached = readCache(videoCache, cacheKey, force, query);
+  if (cached) {
+    logEvent('CACHE', 'Fonte identificada reutilizada', { detail: { kind: cached.kind } });
+    return { ...cached, fromCache: true };
+  }
+  const flightKey = cacheKey ? `${cacheKey}:${normalizeName(query.artist)}:${normalizeName(query.title)}:${options?.allowLocalSearch === true}` : null;
+  if (!force && flightKey && videoInFlight.has(flightKey)) return videoInFlight.get(flightKey);
+  if (!query.artist || !query.title) {
+    return {
+      uri: null,
+      videoId: null,
+      fallback: true,
+      fallbackReason: 'missing-artist-title',
+      sourceType: 'fallback',
+    };
+  }
+
+  const originalVideoId = getVideoId(track) || null;
+
+  // A faixa JÁ é um videoclipe oficial vindo do YouTube normal: reutilizar
+  // preserva a posição e evita uma extração extra. Faixas Topic nunca entram
+  // aqui (seriam o vídeo estático do áudio).
+  if (!force && isLikelyOfficialMusicVideo(track, query.artist)) {
+    const direct = {
+      uri: track.uri || (originalVideoId ? `https://www.youtube.com/watch?v=${originalVideoId}` : null),
+      videoId: originalVideoId,
+      title: query.title,
+      artist: query.artist,
+      channel: getChannelName(track) || '',
+      confidence: 100,
+      score: 100,
+      kind: 'official',
+      sourceType: 'YouTube',
+      verifiedOrigin: true,
+      fallback: false,
+    };
+    writeCache(videoCache, cacheKey, direct);
+    logEvent('IDENTIFICATION', `Videoclipe oficial confirmado na origem: ${query.artist} — ${query.title}`, {
+      detail: { videoId: originalVideoId },
+    });
+    return { ...direct, fromCache: false };
+  }
+
+  const run = (async () => {
+    const operation = startOperation(
+      'IDENTIFICATION',
+      `Buscando videoclipe oficial: ${query.artist} — ${query.title}`
+    );
+
+    try {
+      const selection = await searchClips({
+        artist: query.artist,
+        title: query.title,
+        durationSec: parseDurationToSec(track.duration),
+        force,
+        excludedVideoId,
+        allowLocalSearch: options?.allowLocalSearch === true,
+        operationId: operation.id,
+      });
+
+      if (selection?.uri || selection?.videoId) {
+        const success = {
+          uri: selection.candidate.uri || `https://www.youtube.com/watch?v=${selection.videoId}`,
+          videoId: selection.videoId,
+          title: query.title,
+          artist: query.artist,
+          channel: selection.channel,
+          kind: selection.kind,
+          score: selection.score,
+          confidence: Math.min(100, selection.score),
+          sourceType: 'YouTube',
+          fallback: false,
+        };
+        writeCache(videoCache, cacheKey, success);
+        operation.success(`Videoclipe: ${success.kind} (${success.videoId})`, {
+          kind: success.kind,
+          score: success.score,
+        });
+        return success;
+      }
+
+      const fallback = {
+        uri: null,
+        videoId: null,
+        title: query.title,
+        artist: query.artist,
+        channel: getChannelName(track) || '',
+        confidence: 0,
+        sourceType: 'fallback',
+        kind: 'fallback',
+        fallback: true,
+        fallbackReason: 'no-official-video',
+      };
+      operation.warn('Nenhum videoclipe confiável encontrado');
+      return fallback;
+    } catch (error) {
+      operation.fail('Falha ao buscar videoclipe', { erro: error?.message || 'exceção' });
+      return {
+        uri: null,
+        videoId: null,
+        title: query.title,
+        artist: query.artist,
+        channel: getChannelName(track) || '',
+        confidence: 0,
+        sourceType: 'fallback',
+        kind: 'fallback',
+        fallback: true,
+        fallbackReason: 'video-search-error',
+      };
+    }
+  })();
+
+  if (flightKey) videoInFlight.set(flightKey, run);
+  try {
+    const result = await run;
+    return { ...result, fromCache: false };
+  } finally {
+    if (flightKey && videoInFlight.get(flightKey) === run) videoInFlight.delete(flightKey);
+  }
+}
+
+export const getCachedAudioSource = getSelectedAudioSource;
+
+export function getCachedVideoSource(track) {
+  const key = trackCacheKey(track);
+  return key ? readCache(videoCache, key, false, resolveQuery(track)) : null;
+}

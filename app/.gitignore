@@ -1,0 +1,134 @@
+# ==================== Dependencies ====================
+node_modules/
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# ==================== Expo ====================
+.expo/
+dist/
+builds/*.apk
+expo-env.d.ts
+
+# ==================== Environment Variables ====================
+.env
+.env.local
+.env.development
+.env.production
+.env.staging
+
+# ==================== Native Builds ====================
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/app/debug/
+android/app/release/
+android/.idea/
+android/*.iml
+android/captures/
+
+# Build artifacts
+*.ap_
+*.jks
+*.keystore
+.google-token.json
+# ==================== iOS (if applicable) ====================
+ios/
+*.xcworkspace
+*.xcodeproj
+DerivedData/
+ios/Pods/
+
+# ==================== Metro Bundler ====================
+.metro-health-check*
+
+# ==================== IDE ====================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ==================== OS Generated ====================
+.DS_Store
+Thumbs.db
+
+# ==================== Python ====================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+*.egg-info/
+*.egg
+dist/
+build/
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-log.txt
+pip-delete-this-directory.txt
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+.python-version
+
+# ==================== Chaquopy Build Artifacts ====================
+python/build/
+python/dist/
+python/*.egg-info/
+
+# ==================== Build Outputs ====================
+*.jsbundle
+*.map
+build-result.json
+
+# ==================== Testing ====================
+coverage/
+
+# ==================== Fastlane ====================
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots
+fastlane/test_output
+
+# ==================== Temporary Files ====================
+tmp/
+temp/
+*.tmp
+*.bak
+.build/
+
+# ==================== Media Cache ====================
+*.mp3
+*.mp4
+*.m4a
+*.webm
+*.ogg
+
+# ==================== Firebase ====================
+google-services.json
+firebase-debug.log
+
+# ==================== EAS Build ====================
+ eas.json

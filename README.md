@@ -1,12 +1,18 @@
 # LomaTunesBox Rev G
 
-A caixa usa uma tela tátil e executa o LomaTunes em modo quiosque. Depois da configuração inicial, o Android abre direto no app. O Wi-Fi é configurado em **Perfil → Internet / Wi-Fi**.
+A LomaTunesBox é uma caixa de música com tela tátil, Wi-Fi e áudio integrado. A Radxa ROCK 5C roda o LomaTunes em Android dedicado. Depois do provisionamento, a caixa liga direto no aplicativo. A rede é configurada em **Perfil → Internet / Wi-Fi**.
 
-O código completo do LomaTunes está na [`main`](https://github.com/Davixdsh/LomaTunes-app). Use o guia de build para baixar a revisão do app que corresponde ao projeto da caixa.
+## Por onde começar
 
-- [Lista de peças](Documentacao/BOM_REV_G.csv)
-- [Montagem de referência](Documentacao/MONTAGEM_REV_G.md)
-- [Build e configuração do Android](Android/README.md)
-- [Testes e validação na placa](Validacao/STATUS_REV_G.md)
+| Etapa | Guia |
+| --- | --- |
+| Escolher e ligar as peças | [Lista de peças](Documentacao/BOM_REV_G.csv) e [montagem de referência](Documentacao/MONTAGEM_REV_G.md) |
+| Preparar o Android da ROCK 5C | [Imagem oficial, tela, áudio e ADB](Placa/README.md) |
+| Preparar o app e instalar na placa | [APK, assinatura, provisionamento e atualização](Android/README.md) |
+| Configurar a nuvem do app em um projeto próprio | [Firebase, regras e variáveis](Documentacao/FIREBASE.md) |
+| Usar a caixa no dia a dia | [Wi-Fi, busca, clipes, fila, letras e Biblioteca](Documentacao/USO.md) |
+| Reproduzir os testes de código | [Validação e roteiro de bancada](Validacao/STATUS_REV_G.md) |
 
-A Rev G usa a placa Android para a tela, o áudio, a rede e o armazenamento. Para o desenho 3D, use as peças desta revisão e a arte do Canva como referência de formato.
+`app/` contém o código Android, JavaScript e Python do LomaTunesBox, com os recursos e as dependências declaradas. `Placa/` contém o perfil da ROCK 5C e o utilitário de provisionamento.
+
+A instalação usa a imagem oficial do Android da Radxa, o SDK indicado no guia e um APK gerado com a chave particular da caixa. Para o desenho 3D, use as peças desta revisão e a arte do Canva como referência de formato.

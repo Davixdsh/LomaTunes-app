@@ -1,0 +1,6 @@
+# Copie estes parâmetros para o gradle.properties da sua conta.
+# No Windows, use barras / no caminho da chave.
+lomaKioskStoreFile=C:/chaves/lomatunesbox-release.jks
+lomaKioskStorePassword=SUBSTITUA_LOCALMENTE
+lomaKioskKeyAlias=lomatunesbox
+lomaKioskKeyPassword=SUBSTITUA_LOCALMENTE

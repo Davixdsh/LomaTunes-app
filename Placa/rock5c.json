@@ -1,0 +1,13 @@
+{
+  "placa": "Radxa ROCK 5C",
+  "android_oficial": "12",
+  "min_sdk": 31,
+  "abi": "arm64-v8a",
+  "armazenamento": "eMMC",
+  "pacote": "com.lomatunes.app.box",
+  "administrador": "com.lomatunes.app.LomaKioskAdmin",
+  "atividade": "com.lomatunes.app.MainActivity",
+  "imagem_oficial": "https://docs.radxa.com/en/rock5/rock5c/download",
+  "guia_de_gravacao": "https://docs.radxa.com/en/rock5/rock5c/other-os/android/install-os",
+  "apk": "../app/android/app/build/outputs/apk/release/app-release.apk"
+}
