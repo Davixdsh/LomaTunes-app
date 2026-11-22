@@ -6,7 +6,7 @@ A LomaTunesBox é uma caixa de música com tela tátil, Wi-Fi e áudio integrado
 
 | Etapa | Guia |
 | --- | --- |
-| Escolher e ligar as peças | [Lista de peças](Documentacao/BOM_REV_G.csv) e [montagem de referência](Documentacao/MONTAGEM_REV_G.md) |
+| Escolher e ligar as peças | [Lista de peças](Documentacao/BOM_REV_G.md) e [montagem de referência](Documentacao/MONTAGEM_REV_G.md) |
 | Preparar o Android da ROCK 5C | [Imagem oficial, tela, áudio e ADB](Placa/README.md) |
 | Preparar o app e instalar na placa | [APK, assinatura, provisionamento e atualização](Android/README.md) |
 | Configurar a nuvem do app em um projeto próprio | [Firebase, regras e variáveis](Documentacao/FIREBASE.md) |
