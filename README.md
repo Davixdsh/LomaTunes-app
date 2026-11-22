@@ -1,54 +1,12 @@
-# LomaTunes Web — Frontend
+# LomaTunesBox Rev G
 
-Interface web do LomaTunes com página inicial e player.
+A caixa usa uma tela tátil e executa o LomaTunes em modo quiosque. Depois da configuração inicial, o Android abre direto no app. O Wi-Fi é configurado em **Perfil → Internet / Wi-Fi**.
 
-## Arquivos
+O código completo do LomaTunes está na `main`. Use o guia de build para baixar a revisão do app que corresponde ao projeto da caixa.
 
-| Arquivo | Função |
-|---------|--------|
-| `index.html` | **Página inicial** — saudação, "Most Played", "Meu Mix" |
-| `player-music.html` | **Player** — busca, fila, controles de áudio |
-| `home.js` | Lógica da página inicial (Firebase, saudação, cards) |
-| `player.js` | Lógica do player (busca, fila, stream, report de plays) |
-| `style.css` | Estilos compartilhados (tema escuro) |
-| `vercel.json` | Configuração da Vercel |
+- [Lista de peças](Documentacao/BOM_REV_G.csv)
+- [Montagem de referência](Documentacao/MONTAGEM_REV_G.md)
+- [Build e configuração do Android](Android/README.md)
+- [Testes e validação na placa](Validacao/STATUS_REV_G.md)
 
-## Páginas
-
-### `/` (index.html)
-- Saudação horária (Boa madrugada / Bom dia / Boa tarde / Boa noite)
-- **Suas mais tocadas** — músicas com mais de 3 plays (do Firebase)
-- **Meu Mix** — artistas aleatórios que você já ouviu
-- Busca rápida que redireciona para o Player
-
-### `/player-music.html` (player-music.html)
-- Busca completa com resultados do YouTube
-- Player com play, pause, próxima, anterior, fila, volume
-- Reporta plays automaticamente para o Firebase
-
-## Configurar o backend
-
-Edite `home.js` e `player.js`, altere a linha:
-
-```javascript
-const API_BASE = 'https://SEU-BACKEND-AQUI.com';
-```
-
-Coloque o URL do seu backend (Railway, VPS, etc.).
-
-## Deploy na Vercel
-
-```bash
-git init
-git add .
-git commit -m "LomaTunes frontend"
-git branch -M main
-git remote add origin https://github.com/SEU_USER/loma-tunes-web.git
-git push -u origin main
-```
-
-Acesse https://vercel.com/new e importe o repositório. **Framework Preset:** `Other`.
-
-## Observação
-
-Cada usuário recebe um ID único salvo no `localStorage`. O backend usa esse ID para salvar estatísticas no Firebase (`users/{userId}/Most played songs`).
+A Rev G usa a placa Android para a tela, o áudio, a rede e o armazenamento. Para o desenho 3D, use as peças desta revisão e a arte do Canva como referência de formato.

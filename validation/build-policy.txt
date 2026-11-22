@@ -1,2 +1,0 @@
-1.0.59 / build 61: nenhum build de APK foi tentado nesta etapa, conforme solicitado.
-Os logs de build anteriores nesta pasta pertencem às entregas anteriores.
