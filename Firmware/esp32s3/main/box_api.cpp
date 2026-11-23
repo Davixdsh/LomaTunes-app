@@ -64,7 +64,9 @@ void Runtime::play(const StoredTrack &item, bool incoming) {
 }
 void Runtime::recycle_transfer() {
     const auto &upload = store.upload();
-    if (upload.active && now_ms() - upload.last_write_ms > upload_timeout_ms) {
+    const bool has_buffered_playback = player.incoming && !player.paused &&
+        player.track.id == upload.media.track.id && player.position < upload.media.bytes;
+    if (upload.active && now_ms() - upload.last_write_ms > upload_timeout_ms && !has_buffered_playback) {
         if (player.incoming && player.track.id == upload.media.track.id) stop();
         store.discard();
         autoplay_id.clear();
@@ -411,6 +413,7 @@ void audio_task(void *) {
                 generation = p.generation;
                 volume = box.volume;
                 const bool waiting = p.incoming && p.buffering &&
+                    now_ms() - incoming.last_write_ms <= upload_timeout_ms &&
                     incoming.media.bytes < p.position + prefill_bytes(format);
                 if (!waiting) bytes = box.store.read(p.track.id, p.incoming, p.position,
                     reinterpret_cast<uint8_t *>(input), sizeof(input));

@@ -53,7 +53,6 @@ export default function BoxCompanionScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      <Text style={styles.heading}>LomaTunesBox</Text>
       <Text style={[styles.status, box.online && styles.online]}>
         {box.online ? `Conectado · ${box.address}` : 'Caixa indisponível'}
       </Text>
@@ -107,7 +106,6 @@ export default function BoxCompanionScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#101619' },
   content: { width: '100%', maxWidth: 650, alignSelf: 'center', padding: 20, gap: 14 },
-  heading: { fontSize: 28, fontWeight: '700', color: '#f3fbf6' },
   status: { color: '#f2bb78' },
   online: { color: '#75e0b3' },
   card: { padding: 16, gap: 12, backgroundColor: '#1b2426', borderRadius: 14 },

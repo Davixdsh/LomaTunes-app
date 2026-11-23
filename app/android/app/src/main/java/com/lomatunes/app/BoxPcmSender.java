@@ -139,8 +139,11 @@ final class BoxPcmSender {
                 }
             }
         } finally {
-            if (codec != null) codec.release();
-            extractor.release();
+            try {
+                if (codec != null) codec.release();
+            } finally {
+                extractor.release();
+            }
         }
     }
 
