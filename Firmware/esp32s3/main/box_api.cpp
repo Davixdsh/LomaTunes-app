@@ -459,7 +459,7 @@ void audio_task(void *) {
 bool start_audio_task() { return xTaskCreate(audio_task, "loma_audio", 6144, nullptr, 7, nullptr) == pdPASS; }
 bool start_api() {
     httpd_handle_t server = nullptr;
-    auto cfg = HTTPD_DEFAULT_CONFIG();
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.max_uri_handlers = 8;
     cfg.max_open_sockets = 4;
     cfg.lru_purge_enable = true;
@@ -467,10 +467,10 @@ bool start_api() {
     cfg.send_wait_timeout = 2;
     cfg.stack_size = 8192;
     if (httpd_start(&server, &cfg) != ESP_OK) return false;
-    const httpd_uri_t status{.uri = "/v1/state", .method = HTTP_GET, .handler = get};
+    const httpd_uri_t status{.uri = "/v1/state", .method = HTTP_GET, .handler = get, .user_ctx = nullptr};
     if (httpd_register_uri_handler(server, &status) != ESP_OK) { httpd_stop(server); return false; }
     for (const char *uri : {"/v1/pair", "/v1/results", "/v1/play", "/v1/audio/begin", "/v1/audio/chunk", "/v1/audio/end"}) {
-        const httpd_uri_t route{.uri = uri, .method = HTTP_POST, .handler = post};
+        const httpd_uri_t route{.uri = uri, .method = HTTP_POST, .handler = post, .user_ctx = nullptr};
         if (httpd_register_uri_handler(server, &route) != ESP_OK) { httpd_stop(server); return false; }
     }
     return true;

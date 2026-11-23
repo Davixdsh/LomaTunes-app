@@ -419,8 +419,9 @@ bool init_ui() {
     lv_obj_set_style_bg_color(buttons, lv_color_hex(surface), 0);
     lv_obj_set_style_text_color(buttons, lv_color_hex(light), LV_PART_ITEMS);
     lv_obj_set_style_text_font(buttons, &font_20, LV_PART_ITEMS);
-    lv_obj_set_style_text_color(buttons, lv_color_hex(accent), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_border_color(buttons, lv_color_hex(accent), LV_PART_ITEMS | LV_STATE_CHECKED);
+    constexpr auto selected = lv_style_selector_t(LV_PART_ITEMS) | lv_style_selector_t(LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(buttons, lv_color_hex(accent), selected);
+    lv_obj_set_style_border_color(buttons, lv_color_hex(accent), selected);
     for (const char *title : {"Tocando", "Buscar", "Salvas", "Configurações"}) {
         auto *tab = lv_tabview_add_tab(tabs, title);
         lv_obj_set_style_pad_all(tab, 24, 0);
