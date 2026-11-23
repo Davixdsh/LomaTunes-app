@@ -1,0 +1,21 @@
+#pragma once
+
+#include "audio_store.hpp"
+#include <string>
+#include "esp_lcd_panel_ops.h"
+
+namespace box {
+bool mount_card();
+bool init_audio();
+bool write_audio(uint32_t rate, const int16_t *stereo, size_t frames);
+esp_lcd_panel_handle_t init_panel();
+void enable_backlight();
+bool init_touch();
+bool touch_position(int &x, int &y);
+bool init_network();
+bool save_network(const std::string &ssid, const std::string &password);
+void tick_network();
+std::string local_ip();
+std::string saved_token();
+bool save_token(const std::string &token);
+}

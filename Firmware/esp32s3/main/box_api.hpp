@@ -1,0 +1,60 @@
+#pragma once
+#include "audio_store.hpp"
+#include <mutex>
+
+namespace box {
+constexpr char phone_unavailable[] = "Celular indisponível. Conecte o celular para continuar.";
+constexpr size_t max_search_results = 10;
+constexpr uint64_t heartbeat_timeout_ms = 8000;
+constexpr uint64_t upload_timeout_ms = 45000;
+
+struct Player {
+    Track track;
+    Format format;
+    uint32_t generation{};
+    size_t position{};
+    bool incoming{};
+    bool paused{};
+    bool buffering{};
+};
+
+enum class RequestType { none, search, play };
+struct Request {
+    RequestType type{};
+    uint32_t seq{};
+    Track track;
+    std::string query;
+};
+
+struct Runtime {
+    Runtime();
+    std::mutex mutex;
+    AudioStore store;
+    Request request;
+    std::vector<Track> results;
+    uint32_t results_version{};
+    std::string notice;
+    std::string pin, token;
+    uint64_t pin_until{}, last_phone{}, request_started{};
+    unsigned pin_attempts{};
+    bool audio_ready{};
+    bool audio_test{};
+    int volume = 55;
+    Player player;
+    std::string autoplay_id;
+    bool live() const;
+    void queue_search(std::string query);
+    void queue_track(const Track &track);
+    void stop(bool cancel_autoplay = true);
+    void play(const StoredTrack &item, bool incoming);
+    void recycle_transfer();
+    void open_pairing();
+    uint32_t sequence{};
+};
+
+Runtime &runtime();
+uint64_t now_ms();
+size_t prefill_bytes(Format format);
+bool start_api();
+bool start_audio_task();
+}

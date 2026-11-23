@@ -34,6 +34,8 @@ import PlayerScreen from './src/screens/Player';
 import LibraryScreen from './src/screens/Library';
 import ProfileScreen from './src/screens/Profile';
 import KioskWifiScreen from './src/screens/KioskWifiScreen';
+import BoxCompanionScreen from './src/screens/BoxCompanion';
+import { startBoxCompanion } from './src/services/boxCompanion';
 
 // Remote Control
 import RemoteControlProvider from './src/components/RemoteControlProvider';
@@ -113,6 +115,10 @@ function AppNavigator() {
             options={{ headerShown: true, title: 'Internet' }}
           />
         )}
+        {NativeModules.LomaTunesBox && (
+          <Stack.Screen name="BoxCompanion" component={BoxCompanionScreen}
+            options={{ headerShown: true, title: 'LomaTunesBox' }} />
+        )}
         <Stack.Screen
           name="Player"
           component={PlayerScreen}
@@ -139,6 +145,7 @@ export default function App() {
   // qualquer tela montar e chamar getCurrentUser(). O app não fica bloqueado
   // atrás de uma tela de login: a Home é a primeira página exibida.
   useState(initializeFirebase);
+  useEffect(startBoxCompanion, []);
 
   // Verificação rápida do cache ao abrir o aplicativo: remove em segundo plano
   // arquivos de mídia com mais de 3 dias sem uso. Nunca bloqueia a abertura nem

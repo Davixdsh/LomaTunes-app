@@ -16,6 +16,7 @@ class LomaTunesPackage : ReactPackage {
             add(RemoteControlModule(reactContext))
             add(YtDlpModule(reactContext))
             if (LomaKiosk.enabled) add(LomaKioskWifiModule(reactContext))
+            else add(LomaTunesBoxModule(reactContext))
         }
     }
 

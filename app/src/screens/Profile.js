@@ -239,10 +239,20 @@ export default function ProfileScreen({ navigation }) {
         </Focusable>
       );
 
+  const boxEntry = NativeModules.LomaTunesBox && (
+    <Focusable id="profile-box-companion" group="profile" order={0.6} scrollRef={pageScrollRef}
+      scrollOffsetRef={pageOffsetRef} onPress={() => navigation.navigate('BoxCompanion')}>
+      <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => navigation.navigate('BoxCompanion')}>
+        <Text style={styles.loginButtonText}>LomaTunesBox</Text>
+      </TouchableOpacity>
+    </Focusable>
+  );
+
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
         {wifiEntry}
+        {boxEntry}
         <ActivityIndicator size="large" color="#1DB954" />
       </View>
     );
@@ -310,6 +320,7 @@ export default function ProfileScreen({ navigation }) {
       </View>
 
       {wifiEntry}
+      {boxEntry}
 
       <Focusable id="profile-approvals" group="profile" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setApprovalsVisible(true)}>
         <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => setApprovalsVisible(true)}><Text style={styles.loginButtonText}>Gerenciar letras e versões aprovadas</Text></TouchableOpacity>

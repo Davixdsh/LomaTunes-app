@@ -1,0 +1,39 @@
+name: LomaTunesBox firmware
+
+on:
+  push:
+    branches: [LomaTunesBox]
+    paths:
+      - 'Firmware/esp32s3/**'
+      - 'app/src/services/boxCompanion.js'
+      - 'app/tests/box-companion.test.cjs'
+      - '.github/workflows/lomatunesbox-firmware.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testar cartão e app
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror Firmware/esp32s3/main/audio_store.cpp Firmware/esp32s3/tests/audio_store_test.cpp -IFirmware/esp32s3/main -o /tmp/loma-store-test
+          /tmp/loma-store-test
+          node --experimental-vm-modules --test app/tests/box-companion.test.cjs
+
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.4.2
+    defaults:
+      run:
+        shell: bash
+        working-directory: Firmware/esp32s3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar ESP32-S3
+        run: |
+          . /opt/esp/idf/export.sh
+          idf.py build
