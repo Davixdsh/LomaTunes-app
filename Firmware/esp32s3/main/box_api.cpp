@@ -50,7 +50,11 @@ void Runtime::queue_search(std::string query) {
     notice = "Buscando no celular...";
 }
 void Runtime::queue_track(const Track &track) {
-    if (const auto *cached = store.find(track.id)) { play(*cached, false); return; }
+    if (const auto *cached = store.find(track.id)) {
+        autoplay_id.clear();
+        play(*cached, false);
+        return;
+    }
     if (!live()) { notice = phone_unavailable; return; }
     if (request.type != RequestType::none || store.upload().active) {
         notice = "Aguarde o envio atual."; return;
@@ -300,7 +304,7 @@ esp_err_t play_local(httpd_req_t *req, cJSON *payload) {
     {
         std::lock_guard lock(box.mutex);
         const auto *item = box.store.find(id);
-        if (item) box.play(*item, false);
+        if (item) box.queue_track(item->track);
         cJSON_AddBoolToObject(answer.get(), "cached", item != nullptr);
     }
     return respond(req, std::move(answer));

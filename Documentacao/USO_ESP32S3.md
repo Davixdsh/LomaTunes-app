@@ -82,7 +82,7 @@ Troque `COM5` pela porta que aparece no Gerenciador de Dispositivos. Para gravar
 | **Busca** | Faixas do YouTube Music. As 24 buscas mais recentes resolvidas com sucesso são mantidas no cartão. Variações de caixa e de espaços reaproveitam a mesma consulta. |
 | **Biblioteca** | Faixas do microSD, histórico e playlists sincronizadas. A tela traz até 16 itens de histórico e até 12 playlists com 15 faixas cada. |
 | **Perfil** | Nome da conta ou convidado, estado da sincronização, configuração de rede e diagnóstico. |
-| **Tocando agora** | Reprodução, pausa, volume e letra. Quando há marcações de tempo, o Box avança pela letra conforme a faixa toca. |
+| **Tocando agora** | Reprodução, pausa, volume e letra. Quando há marcações de tempo, o Box avança pela letra conforme a faixa toca. O Android romaniza letras em alfabetos que a fonte da caixa não cobre, como coreano, japonês e chinês. |
 
 O Box consulta primeiro seus arquivos locais ao pesquisar ou tocar. Uma pesquisa salva mostra os resultados mesmo quando o Android estiver indisponível. Para tocar uma faixa offline, ela precisa ter concluído o envio e aparecer em **Biblioteca → No microSD**. O histórico e as playlists armazenam a lista de faixas. O áudio de cada faixa entra no cartão na primeira reprodução concluída.
 

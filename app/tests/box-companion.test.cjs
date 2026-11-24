@@ -4,6 +4,15 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 
+async function loadService(filename, dependencies, context = vm.createContext({})) {
+  const code = new vm.SourceTextModule(readFileSync(join(__dirname, '../src/services', filename), 'utf8'), { context });
+  await code.link((name) => new vm.SyntheticModule(Object.keys(dependencies[name]), function () {
+    for (const [key, value] of Object.entries(dependencies[name])) this.setExport(key, value);
+  }, { context }));
+  await code.evaluate();
+  return code.namespace;
+}
+
 test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () => {
   const requests = [];
   const queries = [];
@@ -104,12 +113,7 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
       },
     },
   };
-  const code = new vm.SourceTextModule(readFileSync(join(__dirname, '../src/services/boxCompanion.js'), 'utf8'), { context });
-  await code.link((name) => new vm.SyntheticModule(Object.keys(dependencies[name]), function () {
-    for (const [key, value] of Object.entries(dependencies[name])) this.setExport(key, value);
-  }, { context }));
-  await code.evaluate();
-  const app = code.namespace;
+  const app = await loadService('boxCompanion.js', dependencies, context);
   const stop = app.startBoxCompanion();
   const tick = async () => {
     const job = timers.values().next().value;
@@ -162,4 +166,46 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
     assert.equal(app.boxState().address, '');
     assert.equal(storage.size, 0);
   } finally { stop(); }
+});
+
+test('catálogo preserva a revisão e a biblioteca após falha transitória; a letra conserva os tempos', async () => {
+  const uid = 'private-uid';
+  const id = 'AbCd1234_-a';
+  const user = { uid, email: 'usuario@example.test', displayName: 'Davi', isAnonymous: false };
+  const track = { id: 'firestore-document', uri: `https://www.youtube.com/watch?v=${id}`, title: 'Música', artist: 'Artista' };
+  let fail = false;
+  const app = await loadService('boxContent.js', {
+    '../config/firebase': {
+      initializeFirebase: () => ({ auth: { currentUser: user } }),
+      ensurePreferencesSession: async () => user,
+    },
+    './artistService': { getVideoId: (item) => item?.uri?.split('=')[1] || item?.id },
+    './lyricsService': {
+      fetchLyricsForTrack: async () => ({ ok: true, data: { synced: true, lines: [{ time: 1.25, text: '안녕' }] } }),
+      romanizeLyricsData: async () => ({ success: true, lines: ['annyeong'] }),
+    },
+    './musicService': {
+      getMostPlayed: async () => ({ tracks: [track, track] }),
+      getHistory: async () => fail ? { error: 'Rede' } : { history: [track] },
+      getPlaylists: async () => ({ playlists: [{ id: 'private-playlist-id', name: 'Minha lista' }] }),
+      getPlaylistTracks: async () => fail ? { error: 'Rede' } : { tracks: [track] },
+    },
+    './userService': { getCurrentUser: async () => user },
+  });
+  const first = await app.loadBoxCatalog();
+  const raw = app.catalogPacket(first);
+  const parsed = JSON.parse(raw);
+  assert.doesNotMatch(raw, /private-|example.test/);
+  assert.equal(parsed.mostPlayed.length, 1);
+  assert.equal(parsed.history[0].id, id);
+  assert.equal(parsed.playlists[0].tracks[0].id, id);
+  assert.deepEqual(parsed.profile, { name: 'Davi', guest: false });
+
+  fail = true;
+  const retained = await app.loadBoxCatalog(first);
+  assert.equal(retained.complete, false);
+  assert.equal(app.catalogPacket(retained), raw);
+  assert.deepEqual(JSON.parse(JSON.stringify(await app.loadBoxLyrics({ id }))), {
+    id, timed: true, lines: [{ ms: 1250, text: 'annyeong' }],
+  });
 });

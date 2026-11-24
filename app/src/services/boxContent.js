@@ -1,6 +1,6 @@
 import { ensurePreferencesSession, initializeFirebase } from '../config/firebase';
 import { getVideoId } from './artistService';
-import { fetchLyricsForTrack } from './lyricsService';
+import { fetchLyricsForTrack, romanizeLyricsData } from './lyricsService';
 import { getHistory, getMostPlayed, getPlaylists, getPlaylistTracks } from './musicService';
 import { getCurrentUser } from './userService';
 
@@ -109,11 +109,13 @@ export async function loadBoxLyrics(track) {
   const data = result.data;
   const timed = !!(data.synced && data.lines?.length);
   const source = timed ? data.lines : String(data.plainText ?? '').split(/\r?\n/).map(text => ({ text }));
+  // A fonte da caixa tem caracteres latinos. O app conserva a letra original.
+  const romanized = await romanizeLyricsData(data);
   const lines = [];
   let bytes = 96;
-  for (const line of source) {
+  for (const [index, line] of source.entries()) {
     if (lines.length === 200) break;
-    const text = compact(line.text, 192);
+    const text = compact(romanized.success ? romanized.lines[index] || line.text : line.text, 192);
     const ms = timed ? Math.round(line.time * 1000) : 0;
     if (!text || !Number.isFinite(ms) || ms < 0 || ms > 7200000) continue;
     const entry = { ms, text };

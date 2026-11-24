@@ -180,7 +180,7 @@ void play_saved(lv_event_t *e) {
     auto &box = runtime();
     std::lock_guard lock(box.mutex);
     if (const auto *item = box.store.find(rendered_library[index])) {
-        box.play(*item, false);
+        box.queue_track(item->track);
         show_player();
     }
 }
