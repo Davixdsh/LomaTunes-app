@@ -13,11 +13,11 @@ O Box tem uma interface própria para ESP32-S3 e tela Kingtech PV05034H0140F-CT 
 
 Os números são estimativas com folga para baixar dependências, compilar e manter os caches. Use o celular Android físico, conectado por Wi-Fi, no lugar do emulador Android. Reserve **1 GB livre** no celular para instalar o APK e trabalhar com o cache de áudio. Para o Box físico, comece com um **microSD de 16 GB ou 32 GB em FAT32**. WAV de 44,1 kHz, 16 bits e estéreo ocupa cerca de **10 MiB por minuto**.
 
-No [GitHub Actions da branch LomaTunesBox](https://github.com/Davixdsh/LomaTunes-app/actions?query=branch%3ALomaTunesBox), abra uma execução bem-sucedida de **LomaTunesBox firmware**. Em **Artifacts**, baixe **LomaTunesBox-QEMU** para a caixa virtual e **LomaTunes-Android-Box** para o celular. A etapa de compilação de Android no GitHub usa a configuração pública do Firebase disponível nas variáveis do repositório. Configure essa integração se também quiser testar o conteúdo da sua conta.
+No [GitHub Actions da branch LomaTunesBox](https://github.com/Davixdsh/LomaTunes-app/actions?query=branch%3ALomaTunesBox), abra uma execução bem-sucedida de **LomaTunesBox firmware**. Em **Artifacts**, baixe **LomaTunesBox-QEMU** para a caixa virtual e **LomaTunes-Android-Box** para o celular. A etapa de compilação de Android no GitHub usa a configuração pública do Firebase disponível nas variáveis do repositório. Para incluir o perfil, o histórico e as playlists no teste, cadastre no GitHub as quatro variáveis públicas do Firebase listadas na seção de compilação, em **Settings → Secrets and variables → Actions → Variables**. Depois execute o workflow novamente.
 
 ## Instalar o LomaTunes no celular
 
-Use Android 7.0 ou mais recente. Copie `app-release.apk` para o telefone, abra o arquivo e autorize a instalação pelo aplicativo que o abriu. Para instalar pelo PC, habilite **Depuração USB** no Android, conecte um cabo de dados e confirme a autorização no aparelho. No PowerShell, com o Android SDK Platform-Tools no PATH, rode:
+Use Android 7.0 ou mais recente. Copie `app-release.apk` para o telefone, abra o arquivo e autorize a instalação pelo aplicativo que o abriu. Para instalar pelo PC, habilite **Depuração USB** no Android, conecte um cabo de dados e confirme a autorização no aparelho. Use o PowerShell com as ferramentas Android SDK Platform-Tools no PATH.
 
 ```powershell
 adb devices
@@ -30,7 +30,7 @@ O APK de teste usa uma chave de depuração. O Gradle usa `app/android/app/debug
 
 1. Instale Git, Node.js 22 LTS, JDK 17 e Python 3.10. Inclua `git`, `node`, `java` e o lançador `py` no PATH. Confira o Python com `py -3.10 --version`.
 2. No Android Studio, abra o **SDK Manager**. Instale **Android 14 (API 34)**, **Build-Tools 34.0.0**, **Platform-Tools** e **NDK (Side by side) 26.1.10909125**. Em **Show Package Details**, escolha as versões exatas. Defina `JAVA_HOME` para o JDK 17. Defina `ANDROID_HOME` para a pasta mostrada pelo SDK Manager. O projeto baixa seu próprio Gradle.
-3. Abra o PowerShell e rode:
+3. Clone a branch no PowerShell e instale as dependências.
 
 ```powershell
 git clone --branch LomaTunesBox --single-branch https://github.com/Davixdsh/LomaTunes-app.git
@@ -40,7 +40,7 @@ Copy-Item .env.example .env.local
 ```
 
 4. Para sincronizar seu perfil, histórico e playlists, preencha no `.env.local` os campos `EXPO_PUBLIC_FIREBASE_API_KEY`, `EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN`, `EXPO_PUBLIC_FIREBASE_PROJECT_ID` e `EXPO_PUBLIC_FIREBASE_APP_ID` com os valores da aplicação Web no Firebase. O Console do Firebase também permite ativar o login anônimo para visitantes. Use seu projeto de teste ou a configuração pública do LomaTunes que você já usa. Busca, áudio e cache local podem ser testados com o perfil de convidado quando a configuração estiver vazia.
-5. Compile por PowerShell, a partir de `app`:
+5. Compile por PowerShell, a partir de `app`.
 
 ```powershell
 cd android
@@ -56,7 +56,7 @@ Siga o [guia do ESP32-S3 virtual](../Firmware/esp32s3/qemu/README.md) para insta
 ## Rodar a caixa física
 
 1. Monte as peças conforme o [perfil da placa](PLACA_ESP32S3.md) e insira o microSD FAT32 antes de ligar.
-2. Instale [ESP-IDF 5.4.2 para Windows](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/get-started/windows-setup.html). Abra o terminal ESP-IDF, entre no diretório clonado e rode:
+2. Instale [ESP-IDF 5.4.2 para Windows](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/get-started/windows-setup.html). Abra o terminal ESP-IDF, entre no diretório clonado e execute a compilação e a gravação.
 
 ```powershell
 cd Firmware\esp32s3

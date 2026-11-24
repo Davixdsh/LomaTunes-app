@@ -1,15 +1,18 @@
-import React, { useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, PermissionsAndroid, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useRef, useState, useSyncExternalStore } from 'react';
+import { ActivityIndicator, PermissionsAndroid, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import Focusable from '../components/Focusable';
 import {
   boxState, forgetBox, pairBox, refreshBoxCatalog, searchBoxMusic, sendTrackToBox, setBoxBackground, subscribeBox,
 } from '../services/boxCompanion';
 
-function Action({ label, onPress, disabled }) {
+function Action({ id, order, label, onPress, disabled }) {
   return (
-    <Pressable accessibilityRole="button" disabled={disabled}
-      onPress={onPress} style={[styles.action, disabled && styles.disabled]}>
-      <Text style={styles.actionText}>{label}</Text>
-    </Pressable>
+    <Focusable id={id} group="boxcompanion" order={order} onPress={onPress} focusable={!disabled}>
+      <TouchableOpacity accessibilityRole="button" focusable={false} disabled={disabled}
+        onPress={onPress} style={[styles.action, disabled && styles.disabled]}>
+        <Text style={styles.actionText}>{label}</Text>
+      </TouchableOpacity>
+    </Focusable>
   );
 }
 
@@ -22,6 +25,9 @@ export default function BoxCompanionScreen() {
   const [status, setStatus] = useState('');
   const [pairing, setPairing] = useState(false);
   const [searching, setSearching] = useState(false);
+  const addressInput = useRef(null);
+  const pinInput = useRef(null);
+  const searchInput = useRef(null);
 
   async function connect() {
     setPairing(true);
@@ -57,6 +63,11 @@ export default function BoxCompanionScreen() {
     finally { setSearching(false); }
   }
 
+  function forget() {
+    setStatus('');
+    forgetBox().catch(error => setStatus(error.message));
+  }
+
   async function send(track) {
     setStatus('');
     try { await sendTrackToBox(track); }
@@ -72,20 +83,26 @@ export default function BoxCompanionScreen() {
       <View style={styles.card}>
         <Text style={styles.label}>Parear celular</Text>
         <Text style={styles.text}>Na caixa, abra Perfil → Rede, pareamento e diagnóstico → Parear celular. Use o IP e o código exibidos.</Text>
-        <TextInput accessibilityLabel="IP da caixa" value={address}
-          style={styles.input} placeholder={box.address || 'IP da caixa'}
-          keyboardType="decimal-pad" maxLength={15} autoCorrect={false} placeholderTextColor="#9fb8ac"
-          onChangeText={setAddress} />
-        <TextInput accessibilityLabel="Código de seis dígitos" value={pin}
-          style={styles.input} placeholder="Código de seis dígitos" keyboardType="number-pad"
-          maxLength={6} autoCorrect={false} placeholderTextColor="#9fb8ac" onChangeText={setPin} />
-        <Action label={pairing ? 'Pareando…' : 'Parear'} onPress={connect}
+        <Focusable id="box-ip" group="boxcompanion" order={0} onPress={() => addressInput.current?.focus()}>
+          <TextInput ref={addressInput} accessibilityLabel="IP da caixa" value={address}
+            style={styles.input} placeholder={box.address || 'IP da caixa'}
+            keyboardType="decimal-pad" maxLength={15} autoCorrect={false} placeholderTextColor="#9fb8ac"
+            onChangeText={setAddress} />
+        </Focusable>
+        <Focusable id="box-pin" group="boxcompanion" order={1} onPress={() => pinInput.current?.focus()}>
+          <TextInput ref={pinInput} accessibilityLabel="Código de seis dígitos" value={pin}
+            style={styles.input} placeholder="Código de seis dígitos" keyboardType="number-pad"
+            maxLength={6} autoCorrect={false} placeholderTextColor="#9fb8ac" onChangeText={setPin} />
+        </Focusable>
+        <Action id="box-pair" order={2} label={pairing ? 'Pareando…' : 'Parear'} onPress={connect}
           disabled={pairing || pin.length !== 6 || !(address || box.address)} />
         {!!box.address && (
-          <Pressable accessibilityRole="button" style={styles.secondary} disabled={pairing}
-            onPress={() => { setStatus(''); forgetBox().catch(error => setStatus(error.message)); }}>
-            <Text style={styles.text}>Esquecer caixa</Text>
-          </Pressable>
+          <Focusable id="box-forget" group="boxcompanion" order={3} onPress={forget} focusable={!pairing}>
+            <TouchableOpacity accessibilityRole="button" focusable={false} style={styles.secondary} disabled={pairing}
+              onPress={forget}>
+              <Text style={styles.text}>Esquecer caixa</Text>
+            </TouchableOpacity>
+          </Focusable>
         )}
       </View>
 
@@ -95,8 +112,8 @@ export default function BoxCompanionScreen() {
           <Text style={styles.text}>
             Ative para a caixa continuar recebendo buscas, músicas e letras quando você sair desta tela ou apagar a tela do celular.
           </Text>
-          <Action label={box.background ? 'Desativar segundo plano' : 'Ativar segundo plano'} onPress={toggleBackground} />
-          <Action label={box.syncing ? 'Sincronizando…' : 'Sincronizar telas'} onPress={refreshBoxCatalog}
+          <Action id="box-background" order={4} label={box.background ? 'Desativar segundo plano' : 'Ativar segundo plano'} onPress={toggleBackground} />
+          <Action id="box-sync" order={5} label={box.syncing ? 'Sincronizando…' : 'Sincronizar telas'} onPress={refreshBoxCatalog}
             disabled={!box.online || box.syncing} />
           {!!box.contentError && <Text style={styles.status}>{box.contentError}</Text>}
         </View>
@@ -104,21 +121,30 @@ export default function BoxCompanionScreen() {
 
       <View style={styles.card}>
         <Text style={styles.label}>Buscar música</Text>
-        <TextInput accessibilityLabel="Nome da música" value={query} style={styles.input}
-          placeholder="Nome da música ou artista" placeholderTextColor="#9fb8ac"
-          onChangeText={setQuery} onSubmitEditing={search} returnKeyType="search" maxLength={100} />
-        <Action label="Buscar" onPress={search} disabled={searching || !query.trim()} />
+        <Focusable id="box-query" group="boxcompanion" order={6} onPress={() => searchInput.current?.focus()}>
+          <TextInput ref={searchInput} accessibilityLabel="Nome da música" value={query} style={styles.input}
+            placeholder="Nome da música ou artista" placeholderTextColor="#9fb8ac"
+            onChangeText={setQuery} onSubmitEditing={search} returnKeyType="search" maxLength={100} />
+        </Focusable>
+        <Action id="box-search" order={7} label="Buscar" onPress={search} disabled={searching || !query.trim()} />
         {searching && <ActivityIndicator color="#75e0b3" />}
-        {results.map((track) => (
-          <Pressable key={track.id} accessibilityRole="button" onPress={() => send(track)}
-            disabled={!box.online || !!box.sending || box.card === false} style={styles.track}>
-            <View style={styles.trackText}>
-              <Text numberOfLines={1} style={styles.trackName}>{track.title}</Text>
-              <Text numberOfLines={1} style={styles.text}>{track.artist}</Text>
-            </View>
-            <Text style={styles.online}>Tocar na caixa</Text>
-          </Pressable>
-        ))}
+        {results.map((track, index) => {
+          const disabled = !box.online || !!box.sending || box.card === false;
+          const select = () => send(track);
+          return (
+            <Focusable key={track.id} id={`box-track-${track.id}`} group="boxcompanion"
+              order={8 + index} focusable={!disabled} onPress={select}>
+              <TouchableOpacity accessibilityRole="button" focusable={false} onPress={select}
+                disabled={disabled} style={styles.track}>
+                <View style={styles.trackText}>
+                  <Text numberOfLines={1} style={styles.trackName}>{track.title}</Text>
+                  <Text numberOfLines={1} style={styles.text}>{track.artist}</Text>
+                </View>
+                <Text style={styles.online}>Tocar na caixa</Text>
+              </TouchableOpacity>
+            </Focusable>
+          );
+        })}
       </View>
       {box.card === false && <Text style={styles.status}>Insira um microSD FAT32 e reinicie a caixa.</Text>}
       {box.audio === false && <Text style={styles.status}>A saída de áudio da caixa está indisponível.</Text>}

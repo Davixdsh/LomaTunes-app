@@ -1,5 +1,7 @@
 # LomaTunesBox no Windows
 
+Este simulador testa o protocolo básico de áudio. As quatro abas atuais, o catálogo, as buscas salvas e as letras são testados no [firmware ESP32-S3 executado no QEMU](../../Firmware/esp32s3/qemu/README.md).
+
 Use o **LomaTunes instalado num Android real** e rode a caixa virtual no PC. O simulador tem as abas Tocando, Buscar, Salvas e Configurações. Ele recebe áudio pelo protocolo da caixa, reproduz pelo computador e grava arquivos WAV na pasta `dados`, que representa o microSD.
 
 O simulador executa uma implementação para PC do protocolo e da interface. O firmware ESP32‑S3 e os testes elétricos da tela, do toque, do amplificador e da bateria ficam para o protótipo.
