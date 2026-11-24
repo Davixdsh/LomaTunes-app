@@ -29,7 +29,10 @@ constexpr char tag[] = "hardware";
 i2s_chan_handle_t audio_channel;
 uint32_t audio_rate = 48000;
 bool audio_enabled;
+i2c_master_bus_handle_t panel_bus;
 i2c_master_dev_handle_t touch, expander;
+constexpr uint8_t disp = 1U << board::lcd_disp_bit;
+uint8_t expander_outputs;
 esp_netif_t *station;
 std::atomic<bool> have_credentials, has_ip;
 bool wifi_started;
@@ -61,6 +64,42 @@ bool configure_station(const std::string &ssid, const std::string &password) {
 bool expander_write(uint8_t reg, uint8_t value) {
     const uint8_t bytes[]{reg, value};
     return i2c_master_transmit(expander, bytes, sizeof(bytes), 30) == ESP_OK;
+}
+
+bool set_panel_outputs(uint8_t mask, uint8_t values) {
+    const uint8_t next = (expander_outputs & ~mask) | (values & mask);
+    if (!expander_write(1, next)) return false;
+    expander_outputs = next;
+    return true;
+}
+
+bool init_panel_bus() {
+    i2c_master_bus_config_t config{};
+    config.i2c_port = I2C_NUM_0;
+    config.sda_io_num = gpio_num_t(board::touch_sda);
+    config.scl_io_num = gpio_num_t(board::touch_scl);
+    config.clk_source = I2C_CLK_SRC_DEFAULT;
+    config.glitch_ignore_cnt = 7;
+    if (i2c_new_master_bus(&config, &panel_bus) != ESP_OK) return false;
+
+    i2c_device_config_t device{};
+    device.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    device.scl_speed_hz = 100000;
+    device.device_address = board::io_expander_address;
+    esp_err_t err = i2c_master_probe(panel_bus, device.device_address, 30);
+    if (err == ESP_OK) err = i2c_master_bus_add_device(panel_bus, &device, &expander);
+    // Carrega a saída baixa antes de habilitar o driver de DISP.
+    if (err == ESP_OK && expander_write(1, 0) && expander_write(3, uint8_t(~disp))) {
+        expander_outputs = 0;
+        return true;
+    }
+    ESP_LOGE(tag, "Expansor I2C 0x%02x: %s", unsigned(device.device_address),
+             err == ESP_OK ? "falha de configuração" : esp_err_to_name(err));
+    if (expander) i2c_master_bus_rm_device(expander);
+    i2c_del_master_bus(panel_bus);
+    expander = nullptr;
+    panel_bus = nullptr;
+    return false;
 }
 
 bool touch_read(uint16_t reg, uint8_t *bytes, size_t size) {
@@ -144,6 +183,7 @@ esp_lcd_panel_handle_t init_panel() {
     backlight.mode = GPIO_MODE_OUTPUT;
     if (gpio_config(&backlight) != ESP_OK) return nullptr;
     gpio_set_level(gpio_num_t(board::lcd_backlight), !board::lcd_backlight_active_high);
+    if (!init_panel_bus()) return nullptr;
     esp_lcd_rgb_panel_config_t panel{};
     panel.clk_src = LCD_CLK_SRC_DEFAULT;
     panel.timings.pclk_hz = board::lcd_pixel_clock_hz;
@@ -171,8 +211,10 @@ esp_lcd_panel_handle_t init_panel() {
     esp_lcd_panel_handle_t handle = nullptr;
     esp_err_t err = esp_lcd_new_rgb_panel(&panel, &handle);
     if (err == ESP_OK) err = esp_lcd_panel_reset(handle);
+    if (err == ESP_OK && !set_panel_outputs(disp, disp)) err = ESP_FAIL;
     if (err == ESP_OK) err = esp_lcd_panel_init(handle);
     if (err != ESP_OK) {
+        set_panel_outputs(disp, 0);
         if (handle) esp_lcd_panel_del(handle);
         ESP_LOGE(tag, "LCD RGB: %s", esp_err_to_name(err));
         return nullptr;
@@ -188,44 +230,28 @@ void draw_panel(esp_lcd_panel_handle_t panel, int x1, int y1, int x2, int y2, co
 }
 
 void enable_backlight() {
+    vTaskDelay(pdMS_TO_TICKS(board::lcd_backlight_delay_ms) + 1);
     gpio_set_level(gpio_num_t(board::lcd_backlight), board::lcd_backlight_active_high);
 }
 
 bool init_touch() {
-    i2c_master_bus_config_t bus_cfg{};
-    bus_cfg.i2c_port = I2C_NUM_0;
-    bus_cfg.sda_io_num = gpio_num_t(board::touch_sda);
-    bus_cfg.scl_io_num = gpio_num_t(board::touch_scl);
-    bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
-    bus_cfg.glitch_ignore_cnt = 7;
-    i2c_master_bus_handle_t bus = nullptr;
-    if (i2c_new_master_bus(&bus_cfg, &bus) != ESP_OK) return false;
+    if (!panel_bus) return false;
+    const uint8_t reset = 1U << board::touch_reset_bit;
+    const uint8_t interrupt = 1U << board::touch_int_bit;
+    const uint8_t touch_pins = reset | interrupt;
+    const uint8_t select = board::touch_address == 0x14 ? interrupt : 0;
+    if (!set_panel_outputs(touch_pins, select) || !expander_write(3, uint8_t(~(disp | touch_pins)))) return false;
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (!set_panel_outputs(touch_pins, reset | select)) return false;
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (!set_panel_outputs(touch_pins, reset)) return false;
+    vTaskDelay(pdMS_TO_TICKS(60));
+    if (!expander_write(3, uint8_t(~(disp | reset)))) return false;
     i2c_device_config_t dev{};
     dev.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     dev.scl_speed_hz = 100000;
-    dev.device_address = board::io_expander_address;
-    const auto probe = i2c_master_probe(bus, dev.device_address, 30);
-    if (probe != ESP_OK) {
-        ESP_LOGW(tag, "Expansor I2C 0x%02x: %s", unsigned(dev.device_address), esp_err_to_name(probe));
-        i2c_del_master_bus(bus);
-        return false;
-    }
-    if (i2c_master_bus_add_device(bus, &dev, &expander) != ESP_OK) {
-        i2c_del_master_bus(bus);
-        return false;
-    }
-    const uint8_t reset = 1U << board::touch_reset_bit;
-    const uint8_t interrupt = 1U << board::touch_int_bit;
-    const uint8_t select = board::touch_address == 0x14 ? interrupt : 0;
-    if (!expander_write(1, select) || !expander_write(3, uint8_t(~(reset | interrupt)))) return false;
-    vTaskDelay(pdMS_TO_TICKS(20));
-    if (!expander_write(1, reset | select)) return false;
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (!expander_write(1, reset)) return false;
-    vTaskDelay(pdMS_TO_TICKS(60));
-    if (!expander_write(3, uint8_t(~reset))) return false;
     dev.device_address = board::touch_address;
-    if (i2c_master_bus_add_device(bus, &dev, &touch) != ESP_OK) return false;
+    if (i2c_master_bus_add_device(panel_bus, &dev, &touch) != ESP_OK) return false;
     uint8_t product[4]{};
     if (!touch_read(0x8140, product, sizeof(product)) || memcmp(product, "911", 3) != 0) {
         ESP_LOGW(tag, "GT911 0x%02x: ID de produto indisponível ou incompatível.", unsigned(dev.device_address));

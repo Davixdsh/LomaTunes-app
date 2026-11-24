@@ -4,16 +4,19 @@
 #include <cstddef>
 
 namespace board {
-// Perfil de referência. Confira níveis, temporização e FPC com o painel comprado.
+// Kingtech PV05034H0140F-CT V1.0, modo DE. Perfil para a primeira bancada.
 constexpr int lcd_width = 800;
 constexpr int lcd_height = 480;
-constexpr int lcd_pixel_clock_hz = 27'000'000;
-constexpr int lcd_hsync_pulse = 4, lcd_hsync_back = 40, lcd_hsync_front = 40;
-constexpr int lcd_vsync_pulse = 4, lcd_vsync_back = 20, lcd_vsync_front = 20;
-constexpr bool lcd_clock_negative = true;
+constexpr int lcd_pixel_clock_hz = 25'000'000;
+// Em modo DE, os 8 ciclos/linhas antes da região ativa incluem o pulso interno.
+constexpr int lcd_hsync_pulse = 4, lcd_hsync_back = 4, lcd_hsync_front = 8;
+constexpr int lcd_vsync_pulse = 4, lcd_vsync_back = 4, lcd_vsync_front = 8;
+constexpr bool lcd_clock_negative = false;
 constexpr bool lcd_de_active_low = false;
+// HSYNC e VSYNC do FPC são ligados ao VSS no modo DE.
 constexpr int lcd_pclk = 40, lcd_de = 41, lcd_hsync = -1, lcd_vsync = -1;
 constexpr int lcd_backlight = 44;
+constexpr int lcd_backlight_delay_ms = 250;
 constexpr bool lcd_backlight_active_high = true;
 // Índices D0..D15 correspondem a B3..B7, G2..G7, R3..R7.
 constexpr std::array<int, 16> lcd_data{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21};
@@ -21,6 +24,7 @@ constexpr std::array<int, 16> lcd_data{4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 constexpr int touch_sda = 1, touch_scl = 2;
 constexpr int touch_address = 0x5d, io_expander_address = 0x20;
 constexpr int touch_reset_bit = 0, touch_int_bit = 1;
+constexpr int lcd_disp_bit = 2;
 constexpr bool touch_swap_xy = false, touch_mirror_x = false, touch_mirror_y = false;
 
 constexpr int audio_bclk = 38, audio_ws = 39, audio_dout = 42;

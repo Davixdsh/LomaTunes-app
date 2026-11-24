@@ -28,6 +28,17 @@ O celular e a caixa precisam alcançar um ao outro na rede Wi-Fi. O celular usa 
 - Se o celular ficar indisponível, a caixa mostra “Celular indisponível. Conecte o celular para continuar.” A reprodução de arquivos completos no microSD continua.
 - Para liberar espaço, abra **Salvas**, mantenha uma faixa pressionada e confirme em **Apagar**.
 
+## Comandos entre o Box e o app
+
+| Início do pedido | Como o outro lado recebe |
+| --- | --- |
+| Você digita uma busca no Box | O Box põe a consulta na fila local. O app Android em primeiro plano consulta `/v1/state` em intervalos de 1,5 s, faz a busca de música e devolve a lista em `/v1/results`. |
+| Você escolhe uma faixa no Box | Uma faixa salva toca direto do microSD. Para uma faixa nova, o app recebe o pedido pela mesma consulta, prepara o áudio e o envia em blocos PCM. |
+| Você toca em **Tocar na caixa** no app | O celular pede a reprodução da faixa salva. Para uma faixa nova, envia o áudio em blocos e o Box gera o WAV no microSD. |
+| Você pausa, para ou muda o volume na tela do Box | O player do próprio Box responde a esses controles. |
+
+O código de seis dígitos inicia o pareamento pela rede local. O teste de protocolo e o teste no ESP32-S3 virtual exercitam a comunicação. O procedimento em bancada é feito com o APK Android padrão da branch e a tela física.
+
 ## Teste de bancada
 
 | Teste | Resultado esperado |
