@@ -6,14 +6,14 @@ O Box tem uma interface própria para ESP32-S3 e tela Kingtech PV05034H0140F-CT 
 
 | O que você quer fazer | Instale | Espaço livre recomendado no PC |
 | --- | --- | --- |
-| Rodar a caixa virtual e instalar o APK já compilado no Android | Python 3 e QEMU da Espressif | 2 GB |
+| Rodar a caixa virtual e instalar no Android um APK compilado em outro ambiente | Python 3 e QEMU da Espressif | 2 GB |
 | Compilar o APK no PC e usar a caixa virtual pronta | Git, Node.js 22, JDK 17, SDK Android, NDK e Python 3.10 | 25 GB |
 | Compilar e gravar o firmware da caixa física | Git e ESP-IDF 5.4.2 com ferramentas para ESP32-S3 | 15 GB |
 | Compilar APK, firmware e rodar QEMU no mesmo PC | Todas as ferramentas acima | 40 GB |
 
 Os números são estimativas com folga para baixar dependências, compilar e manter os caches. Use o celular Android físico, conectado por Wi-Fi, no lugar do emulador Android. Reserve **1 GB livre** no celular para instalar o APK e trabalhar com o cache de áudio. Para o Box físico, comece com um **microSD de 16 GB ou 32 GB em FAT32**. WAV de 44,1 kHz, 16 bits e estéreo ocupa cerca de **10 MiB por minuto**.
 
-No [GitHub Actions da branch LomaTunesBox](https://github.com/Davixdsh/LomaTunes-app/actions?query=branch%3ALomaTunesBox), abra uma execução bem-sucedida de **LomaTunesBox firmware**. Em **Artifacts**, baixe **LomaTunesBox-QEMU** para a caixa virtual e **LomaTunes-Android-Box** para o celular. A etapa de compilação de Android no GitHub usa a configuração pública do Firebase disponível nas variáveis do repositório. Para incluir o perfil, o histórico e as playlists no teste, cadastre no GitHub as quatro variáveis públicas do Firebase listadas na seção de compilação, em **Settings → Secrets and variables → Actions → Variables**. Depois execute o workflow novamente.
+No [GitHub Actions da branch LomaTunesBox](https://github.com/Davixdsh/LomaTunes-app/actions?query=branch%3ALomaTunesBox), baixe **LomaTunesBox-QEMU** em **Artifacts** da execução de firmware. Para o celular, gere o APK no ambiente Android com a chave de assinatura e a configuração do Firebase que você já usa.
 
 ## Instalar o LomaTunes no celular
 
@@ -24,7 +24,7 @@ adb devices
 adb install -r "C:\caminho\para\app-release.apk"
 ```
 
-O APK de teste usa uma chave de depuração. O Gradle usa `app/android/app/debug.keystore` quando presente ou gera a chave local padrão. Se o Android informar conflito de assinatura ou versão com a instalação existente, use um telefone de teste ou compile com a assinatura e um código de versão compatíveis com o app instalado.
+Para atualizar o LomaTunes já instalado, assine o APK com a mesma chave e use um código de versão compatível. Preserve os arquivos de assinatura do seu ambiente de compilação.
 
 ### Compilar o APK localmente
 
