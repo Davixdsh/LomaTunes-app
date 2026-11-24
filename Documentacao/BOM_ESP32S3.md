@@ -29,7 +29,7 @@ Estimativa em dólares por unidade em um lote de **100 caixas**, com tela tátil
 | | | **Total previsto por Box** | **51,47–81,87** | **Ponto médio US$ 66,67.** |
 | | | **Total previsto para 100 Boxes** | **5.147–8.187** | Componentes, serviços e embalagem. |
 
-Com um câmbio de planejamento de R$ 5,20 por US$ 1, a faixa equivale a **R$ 268–426 por Box**, com ponto médio de **R$ 347**. Frete para Manaus, tributos, ferramental, desenvolvimento e fonte de tomada ficam fora dessa conta. O número é custo de fabricação estimado, anterior à margem de revenda.
+A PCB montada soma **US$ 21,07–28,57** e já está no total. Com a PTAX de venda de 23/11/2026, de R$ 5,9708 por US$ 1, o Box fica em **R$ 307–489**, com ponto médio de **R$ 398**. Frete para Manaus, tributos, ferramental, desenvolvimento e fonte de tomada ficam fora dessa conta. O número é custo de fabricação estimado, anterior à margem de revenda. [Banco Central do Brasil](https://ptax.bcb.gov.br/ptax_internet/consultarUltimaCotacaoDolar.do)
 
 ## Tela e encaixe
 

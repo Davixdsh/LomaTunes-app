@@ -1,5 +1,6 @@
 """Abre a imagem de flash da Box na máquina ESP32-S3 do QEMU da Espressif."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 
@@ -26,9 +27,13 @@ def main():
     options = parser.parse_args()
     if not options.flash.is_file() or options.flash.stat().st_size != 16 * 1024 * 1024:
         parser.error("use uma imagem de flash QEMU de 16 MiB")
+    environment = os.environ.copy()
+    if options.headless:
+        # O framebuffer virtual precisa de um consumidor de vídeo para concluir os flushes.
+        environment["SDL_VIDEODRIVER"] = "dummy"
     try:
-        return subprocess.call(command(options.flash.resolve(), options.bind, options.port,
-                                       "none" if options.headless else "sdl"))
+        return subprocess.call(command(options.flash.resolve(), options.bind, options.port, "sdl"),
+                               env=environment)
     except FileNotFoundError:
         parser.error("qemu-system-xtensa da Espressif não está no PATH")
 

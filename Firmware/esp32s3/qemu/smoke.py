@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import queue
 import shutil
@@ -87,9 +88,10 @@ class Box:
 
 @contextmanager
 def boot(flash, log):
-    with subprocess.Popen(command(flash, "127.0.0.1", PORT, "none", QMP), stdin=subprocess.PIPE,
+    environment = {**os.environ, "SDL_VIDEODRIVER": "dummy"}
+    with subprocess.Popen(command(flash, "127.0.0.1", PORT, "sdl", QMP), stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                          encoding="utf-8", errors="replace") as process, log.open("w") as output:
+                          encoding="utf-8", errors="replace", env=environment) as process, log.open("w") as output:
         box = Box(process)
 
         def capture():

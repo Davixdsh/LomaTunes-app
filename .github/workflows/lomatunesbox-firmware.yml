@@ -82,9 +82,17 @@ jobs:
             Firmware/esp32s3/qemu/qemu-original.bin
             Firmware/esp32s3/qemu/qemu-*.log
             Firmware/esp32s3/qemu/qemu-*.ppm
+
+  linux-diagnostico:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Preparar libslirp para diagnosticar o emulador
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libslirp0
+          cp -L /usr/lib/x86_64-linux-gnu/libslirp.so.0 "$RUNNER_TEMP/libslirp.so.0"
       - uses: actions/upload-artifact@v4
-        if: failure()
         with:
-          name: QEMU-Linux-depuracao
-          path: /tmp/loma-qemu.tar.xz
+          name: libslirp-depuracao
+          path: ${{ runner.temp }}/libslirp.so.0
           retention-days: 1

@@ -87,8 +87,12 @@ bool mount_card() {
     cfg.format_if_mount_failed = false;
     sdmmc_card_t *card = nullptr;
     esp_err_t err = esp_vfs_fat_sdmmc_mount(board::sd_mount, &host, &slot, &cfg, &card);
-    if (err != ESP_OK) ESP_LOGW(tag, "microSD: %s", esp_err_to_name(err));
-    return err == ESP_OK;
+    if (err != ESP_OK) {
+        ESP_LOGW(tag, "microSD: %s", esp_err_to_name(err));
+        return false;
+    }
+    ESP_LOGI(tag, "microSD montado em SDMMC de 1 bit.");
+    return true;
 }
 
 bool init_audio() {
@@ -105,7 +109,12 @@ bool init_audio() {
     standard.gpio_cfg.ws = gpio_num_t(board::audio_ws);
     standard.gpio_cfg.dout = gpio_num_t(board::audio_dout);
     standard.gpio_cfg.din = I2S_GPIO_UNUSED;
-    if (i2s_channel_init_std_mode(audio_channel, &standard) == ESP_OK) return true;
+    const auto err = i2s_channel_init_std_mode(audio_channel, &standard);
+    if (err == ESP_OK) {
+        ESP_LOGI(tag, "I2S Philips PCM16 configurado para MAX98357A.");
+        return true;
+    }
+    ESP_LOGE(tag, "Configuração do I2S: %s", esp_err_to_name(err));
     i2s_del_channel(audio_channel);
     audio_channel = nullptr;
     return false;
@@ -191,7 +200,16 @@ bool init_touch() {
     dev.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     dev.scl_speed_hz = 100000;
     dev.device_address = board::io_expander_address;
-    if (i2c_master_bus_add_device(bus, &dev, &expander) != ESP_OK) return false;
+    const auto probe = i2c_master_probe(bus, dev.device_address, 30);
+    if (probe != ESP_OK) {
+        ESP_LOGW(tag, "Expansor I2C 0x%02x: %s", unsigned(dev.device_address), esp_err_to_name(probe));
+        i2c_del_master_bus(bus);
+        return false;
+    }
+    if (i2c_master_bus_add_device(bus, &dev, &expander) != ESP_OK) {
+        i2c_del_master_bus(bus);
+        return false;
+    }
     const uint8_t reset = 1U << board::touch_reset_bit;
     const uint8_t interrupt = 1U << board::touch_int_bit;
     const uint8_t select = board::touch_address == 0x14 ? interrupt : 0;
@@ -205,7 +223,12 @@ bool init_touch() {
     dev.device_address = board::touch_address;
     if (i2c_master_bus_add_device(bus, &dev, &touch) != ESP_OK) return false;
     uint8_t product[4]{};
-    return touch_read(0x8140, product, sizeof(product)) && memcmp(product, "911", 3) == 0;
+    if (!touch_read(0x8140, product, sizeof(product)) || memcmp(product, "911", 3) != 0) {
+        ESP_LOGW(tag, "GT911 0x%02x: ID de produto indisponível ou incompatível.", unsigned(dev.device_address));
+        return false;
+    }
+    ESP_LOGI(tag, "GT911 identificado em 0x%02x.", unsigned(dev.device_address));
+    return true;
 }
 
 bool touch_position(int &x, int &y) {
