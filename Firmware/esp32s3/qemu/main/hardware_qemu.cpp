@@ -26,7 +26,8 @@ esp_netif_t *netif;
 uint32_t *video_ram;
 bool console_ready;
 int touch_x, touch_y;
-uint64_t release_at;
+enum class Touch {idle, press, release};
+Touch touch;
 
 struct AudioStats {
     uint64_t frames{};
@@ -44,10 +45,10 @@ void status() {
     std::lock_guard lock(box.mutex);
     std::lock_guard stats_lock(stats_mutex);
     const auto *pin = now_ms() < box.pin_until && !box.pin.empty() ? box.pin.c_str() : "-";
-    std::printf("QEMU_STATE ip=%s pin=%s live=%d sd=%d saved=%zu frames=%llu sum=%lld rate=%lu mono=%d\n",
+    std::printf("QEMU_STATE ip=%s pin=%s live=%d sd=%d saved=%zu frames=%llu sum=%lld rate=%lu mono=%d touch=%d\n",
                 ip.empty() ? "-" : ip.c_str(), pin, box.live(), box.store.ready(), box.store.library().size(),
                 static_cast<unsigned long long>(stats.frames), static_cast<long long>(stats.total),
-                static_cast<unsigned long>(stats.rate), stats.dual_mono);
+                static_cast<unsigned long>(stats.rate), stats.dual_mono, touch != Touch::idle);
     std::fflush(stdout);
 }
 
@@ -60,7 +61,7 @@ void console_command(const char *line) {
                x >= 0 && x < board::lcd_width && y >= 0 && y < board::lcd_height) {
         touch_x = x;
         touch_y = y;
-        release_at = now_ms() + 100;
+        touch = Touch::press;
     } else if (*line) {
         std::puts("QEMU: status | tap X Y");
         std::fflush(stdout);
@@ -152,7 +153,10 @@ bool init_touch() { return console_ready; }
 bool touch_position(int &x, int &y) {
     x = touch_x;
     y = touch_y;
-    return now_ms() < release_at;
+    // Preserve the press until LVGL polls it, then release on its next poll.
+    const bool down = touch == Touch::press;
+    touch = down ? Touch::release : Touch::idle;
+    return down;
 }
 
 bool init_network() {

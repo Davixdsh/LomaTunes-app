@@ -63,7 +63,8 @@ class Box:
 
     def tap(self, x, y):
         self.console(f"tap {x} {y}")
-        time.sleep(0.85)
+        wait_for(lambda: self.snapshot()["touch"] == "0", 10, self.process)
+        time.sleep(0.4)  # Aguarda a animação de navegação da LVGL.
 
     def screenshot(self, path):
         def reply(stream):
