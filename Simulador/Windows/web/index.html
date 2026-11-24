@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LomaTunesBox no PC</title>
+  <link rel="stylesheet" href="/estilo.css">
+  <script type="module" src="/caixa.js"></script>
+</head>
+<body>
+  <main class="caixa">
+    <header class="cabecalho">
+      <div>
+        <h1>LomaTunesBox</h1>
+        <p>Simulador no PC</p>
+      </div>
+      <span id="conexao" class="conexao" role="status">Celular indisponível</span>
+    </header>
+
+    <nav class="abas" aria-label="Tela da caixa">
+      <button type="button" data-aba="tocando" aria-controls="tocando" aria-pressed="true">Tocando</button>
+      <button type="button" data-aba="buscar" aria-controls="buscar" aria-pressed="false">Buscar</button>
+      <button type="button" data-aba="salvas" aria-controls="salvas" aria-pressed="false">Salvas</button>
+      <button type="button" data-aba="configuracoes" aria-controls="configuracoes" aria-pressed="false">Configurações</button>
+    </nav>
+
+    <section id="tocando" aria-label="Reprodução">
+      <p id="origem" class="descricao">Escolha uma faixa no celular ou na caixa</p>
+      <h2 id="titulo">Escolha uma música</h2>
+      <p id="artista" class="descricao"></p>
+      <div class="andamento">
+        <label for="progresso" class="sr-only">Progresso da faixa</label>
+        <progress id="progresso" max="1" value="0"></progress>
+        <span id="tempo">0:00</span>
+      </div>
+      <div class="controles">
+        <button id="ativar-som" class="principal" type="button">Ativar som</button>
+        <button id="pausar" type="button" disabled>Pausar</button>
+        <button id="parar" type="button" disabled>Parar</button>
+        <label class="volume">
+          <span>Volume <output id="nivel">55%</output></span>
+          <input id="volume" type="range" min="0" max="100" value="55">
+        </label>
+      </div>
+    </section>
+
+    <section id="buscar" aria-label="Busca de músicas" hidden>
+      <form id="busca">
+        <label for="consulta">Buscar pelo Android conectado</label>
+        <div class="linha-busca">
+          <input id="consulta" name="consulta" placeholder="Nome da música" maxlength="100" required autocomplete="off">
+          <button class="principal" type="submit">Buscar</button>
+        </div>
+      </form>
+      <ul id="resultados" class="lista"></ul>
+    </section>
+
+    <section id="salvas" aria-label="Biblioteca" hidden>
+      <h2>MicroSD virtual</h2>
+      <p id="total-salvas" class="descricao">Nenhuma faixa salva.</p>
+      <ul id="biblioteca" class="lista"></ul>
+    </section>
+
+    <section id="configuracoes" aria-label="Configurações da caixa" hidden>
+      <div class="painel-rede">
+        <div>
+          <h2>Parear celular</h2>
+          <p class="descricao">No mesmo Wi-Fi, abra <strong>Perfil → LomaTunesBox</strong> no Android.</p>
+          <ul id="enderecos" class="enderecos"></ul>
+        </div>
+        <div class="codigo">
+          <button id="parear" class="principal" type="button">Gerar código</button>
+          <output id="pin" aria-live="polite">—— ——</output>
+        </div>
+      </div>
+      <div class="controles">
+        <button id="rede" type="button">Simular queda do Wi-Fi</button>
+        <button id="teste" type="button">Teste de tela e som</button>
+      </div>
+    </section>
+
+    <footer class="rodape"><p id="aviso" role="status" aria-live="polite"></p></footer>
+  </main>
+
+  <dialog id="cores">
+    <h2>Teste de tela e som</h2>
+    <div class="barras" aria-label="Vermelho, verde, azul, branco e preto">
+      <span></span><span></span><span></span><span></span><span></span>
+    </div>
+    <button id="fechar-teste" type="button">Fechar teste</button>
+  </dialog>
+</body>
+</html>
