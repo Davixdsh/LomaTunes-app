@@ -1,0 +1,9 @@
+/build/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+/dependencies.lock
+/__pycache__/
+/qemu-*.bin
+/qemu-*.log
+/qemu-*.ppm

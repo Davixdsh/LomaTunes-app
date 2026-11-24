@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.cpp" "hardware.cpp" "audio_store.cpp" "box_api.cpp" "ui.cpp" "font_latin.c"
+    SRCS "main.cpp" "hardware.cpp" "settings.cpp" "audio_store.cpp" "box_api.cpp" "ui.cpp" "font_latin.c"
     INCLUDE_DIRS "."
     PRIV_REQUIRES esp_lcd esp_driver_gpio esp_driver_i2c esp_driver_i2s
                   esp_driver_sdmmc fatfs sdmmc esp_wifi esp_netif esp_event

@@ -1,0 +1,219 @@
+"""Exercita o firmware Xtensa da Box por UART e HTTP no QEMU."""
+import argparse
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import queue
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+from threading import Thread
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from run_qemu import command
+
+TRACK = {"id": "e4mULaQ198a", "title": "Faixa de teste", "artist": "LomaTunes"}
+RATE = 44100
+PORT = 18080
+QMP = 18444
+
+
+class Box:
+    def __init__(self, process):
+        self.process = process
+        self.lines = queue.Queue()
+        self.key = ""
+
+    def console(self, line):
+        self.process.stdin.write(line + "\n")
+        self.process.stdin.flush()
+
+    def snapshot(self):
+        self.console("status")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            line = self.lines.get(timeout=max(0.01, deadline - time.monotonic()))
+            if "QEMU_STATE " in line:
+                return dict(field.split("=", 1) for field in line.split("QEMU_STATE ", 1)[1].split())
+        raise TimeoutError("O console do ESP32-S3 virtual não respondeu")
+
+    def http(self, route, body=None, status=200, **headers):
+        if self.key:
+            headers["X-Box-Key"] = self.key
+        if isinstance(body, dict):
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body).encode()
+        request = Request(f"http://127.0.0.1:{PORT}/v1{route}", data=body, headers=headers)
+        try:
+            response = urlopen(request, timeout=5)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            payload = json.load(response)
+            assert response.code == status, (route, response.code, status, payload)
+            return payload
+
+    def tap(self, x, y):
+        self.console(f"tap {x} {y}")
+        time.sleep(0.3)
+
+    def screenshot(self, path):
+        def reply(stream):
+            while True:
+                line = stream.readline()
+                if not line:
+                    raise EOFError("QMP encerrou a conexão")
+                result = json.loads(line)
+                if "event" not in result:
+                    return result
+
+        with socket.create_connection(("127.0.0.1", QMP), timeout=10) as sock:
+            with sock.makefile("rwb") as stream:
+                assert "QMP" in reply(stream)
+                for request in ({"execute": "qmp_capabilities"},
+                                {"execute": "screendump", "arguments": {"filename": str(path)}}):
+                    stream.write(json.dumps(request).encode() + b"\n")
+                    stream.flush()
+                    result = reply(stream)
+                    assert "return" in result, result
+
+
+@contextmanager
+def boot(flash, log):
+    with subprocess.Popen(command(flash, "127.0.0.1", PORT, "none", QMP), stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          encoding="utf-8", errors="replace") as process, log.open("w") as output:
+        box = Box(process)
+
+        def capture():
+            for line in process.stdout:
+                output.write(line)
+                output.flush()
+                if "QEMU_STATE " in line:
+                    box.lines.put(line)
+
+        reader = Thread(target=capture, daemon=True)
+        reader.start()
+        try:
+            wait_for(lambda: box.http("/state", status=401), 120, process)
+            yield box
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            reader.join()
+
+
+def wait_for(check, timeout, process, interval=0.3):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"QEMU encerrou com status {process.returncode}")
+        try:
+            answer = check()
+            if answer:
+                return answer
+        except (URLError, TimeoutError):
+            pass
+        time.sleep(interval)
+    raise TimeoutError(f"Condição não atingida em {timeout} segundos")
+
+
+def frames(box):
+    return int(box.snapshot()["frames"])
+
+
+def check_screen(box, path):
+    box.screenshot(path)
+    magic, size, depth, pixels = path.read_bytes().split(b"\n", 3)
+    assert magic == b"P6" and size.split() == [b"800", b"480"] and depth == b"255"
+    for number, color in enumerate((b"\xff\x00\x00", b"\x00\xff\x00", b"\x00\x00\xff",
+                                    b"\xff\xff\xff", b"\x00\x00\x00")):
+        offset = 3 * (160 * number + 80 + 800 * 150)
+        assert pixels[offset:offset + 3] == color, (number, pixels[offset:offset + 3])
+
+
+def play_and_save(box):
+    assert box.http("/state")["sd"]
+    parameters = {**TRACK, "rate": RATE, "channels": 2}
+    assert box.http("/audio/begin", parameters) == {"cached": False, "offset": 0}
+    frame = struct.pack("<hh", 2000, -1000)
+    chunk = frame * 16384
+
+    def send(offset, expected=200):
+        return box.http("/audio/chunk", chunk, status=expected,
+                        **{"X-Track": TRACK["id"], "X-Offset": str(offset)})
+
+    send(len(chunk), 409)
+    offset = 0
+    for _ in range(9):
+        offset = send(offset)["offset"]
+    assert send(0)["offset"] == offset  # Uma repetição não acrescenta dados.
+    # O celular pausa o envio. O box continua consumindo o que já chegou.
+    first = wait_for(lambda: frames(box), 12, box.process)
+    time.sleep(0.6)
+    assert frames(box) > first
+    assert box.http("/audio/begin", parameters)["offset"] == offset
+    offset = send(offset)["offset"]
+    box.http("/audio/end", {"id": TRACK["id"], "bytes": offset - len(frame)}, status=409)
+    box.http("/audio/end", {"id": TRACK["id"], "bytes": offset})
+    expect = offset // len(frame)
+    wait_for(lambda: frames(box) >= expect, 20, box.process)
+    pcm = box.snapshot()
+    assert int(pcm["frames"]) == expect
+    assert int(pcm["sum"]) == 550 * expect  # (2000 - 1000) / 2 × 55%, em dois canais.
+    assert int(pcm["rate"]) == RATE and pcm["mono"] == "1"
+    assert pcm["saved"] == "1"
+    return expect
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as folder:
+        flash = Path(folder, "flash.bin")
+        shutil.copyfile(args.image, flash)
+        with boot(flash, Path("qemu-boot.log")) as box:
+            wait_for(lambda: box.snapshot()["ip"] != "-", 20, box.process)
+            box.screenshot(Path("qemu-interface.ppm").resolve())
+            box.tap(700, 84)
+            box.tap(115, 291)
+            pin = box.snapshot()["pin"]
+            assert pin.isdigit() and len(pin) == 6, pin
+            box.http("/pair", {"pin": ("0" if pin[0] != "0" else "1") + pin[1:]}, status=403)
+            box.key = box.http("/pair", {"pin": pin})["key"]
+            print("Pareamento e autenticação HTTP OK", flush=True)
+            expected = play_and_save(box)
+            key = box.key
+            print("Envio parcial, retomada, áudio PCM e persistência WAV OK", flush=True)
+
+        with boot(flash, Path("qemu-restart.log")) as box:
+            assert box.snapshot()["live"] == "0"
+            box.tap(500, 84)
+            box.tap(145, 201)
+            wait_for(lambda: frames(box) >= expected, 20, box.process)
+            assert box.snapshot()["live"] == "0"
+            time.sleep(0.5)
+            box.key = key
+            assert box.http("/state")["sd"]  # Mesmo token após reinício.
+            print("Reprodução do cartão virtual sem celular após reinício OK", flush=True)
+            box.tap(700, 84)
+            box.tap(120, 393)
+            time.sleep(0.5)
+            check_screen(box, Path("qemu-cores.ppm").resolve())
+            wait_for(lambda: frames(box) >= expected + 30 * 480, 10, box.process)
+            assert box.snapshot()["rate"] == "48000"
+            print("Diagnóstico LVGL em RGB565 e geração do tom de 400 Hz OK", flush=True)
+
+
+if __name__ == "__main__":
+    main()
