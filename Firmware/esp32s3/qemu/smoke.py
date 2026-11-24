@@ -63,7 +63,7 @@ class Box:
 
     def tap(self, x, y):
         self.console(f"tap {x} {y}")
-        time.sleep(0.3)
+        time.sleep(0.85)
 
     def screenshot(self, path):
         def reply(stream):
@@ -147,6 +147,7 @@ def check_screen(box, path):
 
 
 def request_audio(box):
+    assert box.http("/state")["audio"]
     box.tap(300, 84)
     box.tap(70, 155)  # Campo de busca.
     box.tap(115, 289)  # Q no teclado virtual.

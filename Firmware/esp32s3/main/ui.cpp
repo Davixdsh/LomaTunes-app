@@ -63,7 +63,7 @@ lv_obj_t *button(lv_obj_t *parent, const char *text, int w, lv_event_cb_t action
 }
 
 void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *colors) {
-    esp_lcd_panel_draw_bitmap(panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, colors);
+    draw_panel(panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, colors);
     lv_disp_flush_ready(driver);
 }
 

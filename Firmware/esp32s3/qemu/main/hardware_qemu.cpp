@@ -16,12 +16,14 @@
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lvgl.h"
 
 namespace box {
 namespace {
 constexpr char tag[] = "loma_qemu";
 constexpr uart_port_t console = UART_NUM_0;
 esp_netif_t *netif;
+uint32_t *video_ram;
 bool console_ready;
 int touch_x, touch_y;
 uint64_t release_at;
@@ -122,14 +124,27 @@ bool write_audio(uint32_t rate, const int16_t *stereo, size_t frames) {
 }
 
 esp_lcd_panel_handle_t init_panel() {
-    const esp_lcd_rgb_qemu_config_t config{board::lcd_width, board::lcd_height, RGB_QEMU_BPP_16};
+    const esp_lcd_rgb_qemu_config_t config{board::lcd_width, board::lcd_height, RGB_QEMU_BPP_32};
     esp_lcd_panel_handle_t panel = nullptr;
+    void *framebuffer = nullptr;
     auto err = esp_lcd_new_rgb_qemu(&config, &panel);
     if (err == ESP_OK) err = esp_lcd_panel_init(panel);
-    if (err == ESP_OK) return panel;
+    if (err == ESP_OK) err = esp_lcd_rgb_qemu_get_frame_buffer(panel, &framebuffer);
+    if (err == ESP_OK && framebuffer) {
+        video_ram = static_cast<uint32_t *>(framebuffer);
+        return panel;
+    }
     if (panel) esp_lcd_panel_del(panel);
     ESP_LOGE(tag, "LCD virtual: %s", esp_err_to_name(err));
     return nullptr;
+}
+
+void draw_panel(esp_lcd_panel_handle_t panel, int x1, int y1, int x2, int y2, const void *pixels) {
+    // O controlador virtual lê da própria VRAM. O buffer RGB565 da LVGL está na PSRAM.
+    const auto size = static_cast<size_t>((x2 - x1) * (y2 - y1));
+    const auto *colors = static_cast<const lv_color_t *>(pixels);
+    for (size_t i = 0; i < size; ++i) video_ram[i] = lv_color_to32(colors[i]);
+    esp_lcd_panel_draw_bitmap(panel, x1, y1, x2, y2, video_ram);
 }
 
 void enable_backlight() {}

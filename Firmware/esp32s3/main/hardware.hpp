@@ -9,6 +9,7 @@ bool mount_card();
 bool init_audio();
 bool write_audio(uint32_t rate, const int16_t *stereo, size_t frames);
 esp_lcd_panel_handle_t init_panel();
+void draw_panel(esp_lcd_panel_handle_t panel, int x1, int y1, int x2, int y2, const void *pixels);
 void enable_backlight();
 bool init_touch();
 bool touch_position(int &x, int &y);

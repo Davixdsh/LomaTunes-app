@@ -183,6 +183,10 @@ esp_lcd_panel_handle_t init_panel() {
     return handle;
 }
 
+void draw_panel(esp_lcd_panel_handle_t panel, int x1, int y1, int x2, int y2, const void *pixels) {
+    esp_lcd_panel_draw_bitmap(panel, x1, y1, x2, y2, pixels);
+}
+
 void enable_backlight() {
     gpio_set_level(gpio_num_t(board::lcd_backlight), board::lcd_backlight_active_high);
 }
