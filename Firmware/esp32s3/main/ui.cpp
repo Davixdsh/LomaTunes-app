@@ -144,7 +144,7 @@ void add_track_row(lv_obj_t *list, const Track &track, size_t index, lv_event_cb
     lv_label_set_long_mode(artist, LV_LABEL_LONG_DOT);
     lv_obj_set_width(artist, LV_PCT(95));
     lv_obj_align(artist, LV_ALIGN_BOTTOM_LEFT, 0, -1);
-    lv_obj_add_event_cb(row, action, LV_EVENT_CLICKED, reinterpret_cast<void *>(index + 1));
+    lv_obj_add_event_cb(row, action, LV_EVENT_SHORT_CLICKED, reinterpret_cast<void *>(index + 1));
 }
 
 size_t index_of(lv_event_t *event) {

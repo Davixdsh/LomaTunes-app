@@ -83,7 +83,7 @@ jobs:
             Firmware/esp32s3/qemu/qemu-*.ppm
 
   android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       EXPO_PUBLIC_FIREBASE_API_KEY: ${{ vars.EXPO_PUBLIC_FIREBASE_API_KEY }}
       EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
@@ -105,6 +105,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
+      - uses: android-actions/setup-android@v3
       - name: Instalar ferramentas Android
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
       - name: Instalar dependências do LomaTunes

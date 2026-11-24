@@ -12,7 +12,7 @@
 namespace box {
 namespace {
 constexpr size_t search_limit = 24;
-constexpr size_t search_json_limit = 100 * 1024;
+constexpr size_t search_json_limit = 128 * 1024;
 constexpr size_t lines_limit = 200;
 using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
 const cJSON *member(const cJSON *item, const char *key) {

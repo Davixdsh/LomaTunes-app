@@ -262,8 +262,9 @@ esp_err_t complete_request(httpd_req_t *req, cJSON *payload) {
         return error(req, "400 Bad Request", "Pedido inválido.");
     std::vector<Track> tracks;
     auto *items = cJSON_GetObjectItemCaseSensitive(payload, "tracks");
+    if (!cJSON_IsArray(items)) items = nullptr;
     cJSON *item = nullptr;
-    cJSON_ArrayForEach(item, cJSON_IsArray(items) ? items : nullptr) {
+    cJSON_ArrayForEach(item, items) {
         Track track = track_from_json(item);
         if (valid_id(track.id) && !track.title.empty()) tracks.push_back(std::move(track));
         if (tracks.size() == max_search_results) break;

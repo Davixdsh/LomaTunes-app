@@ -83,13 +83,20 @@ export async function loadBoxCatalog(previous) {
     mostPlayed,
     history,
     mix,
-    playlists: playlists.map(({ name, tracks }) => ({ name, tracks })),
+    playlists: playlists.map(({ name, tracks }) => ({ name, tracks: [...tracks] })),
   };
-  return { uid: user.uid, playlists, data, complete, revision: revision(JSON.stringify(data)) };
+  let serialized = JSON.stringify(data);
+  // Preserve the playlist names if escaped characters make the packet too large.
+  while (utf8Length(serialized) > 62 * 1024) {
+    const longest = data.playlists.reduce((largest, item) =>
+      item.tracks.length > largest.tracks.length ? item : largest);
+    longest.tracks.pop();
+    serialized = JSON.stringify(data);
+  }
+  return { uid: user.uid, playlists, data, complete, revision: revision(serialized) };
 }
 
 export function catalogPacket(catalog) {
-  // The maximum number and sizes of tracks above keep this below 64 KiB.
   return JSON.stringify({ revision: catalog.revision, ...catalog.data });
 }
 
