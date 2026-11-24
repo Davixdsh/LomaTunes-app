@@ -3,14 +3,24 @@ import { AppState, NativeModules } from 'react-native';
 import * as YtDlp from '../native/YtDlpBridge';
 import { normalizePlayerHeaders } from '../utils/streamMetadata';
 import { searchTracks } from './searchService';
+import { catalogPacket, loadBoxCatalog, loadBoxLyrics, toBoxTrack } from './boxContent';
 
 const BOX_SETTINGS = 'lomatunes:box-connection:v1';
 const native = NativeModules.LomaTunesBox;
-const videoId = /^[A-Za-z0-9_-]{11}$/;
+const catalogInterval = 5 * 60 * 1000;
+const retryInterval = 20 * 1000;
 let session = null;
 let loaded = false;
 let loading;
-let timer;
+let runnerCount = 0;
+let stopRunner;
+let backgroundRun;
+let catalog;
+let catalogFlight;
+let catalogRefreshAt = 0;
+let catalogRetryAt = 0;
+let lyricsFlight;
+let lyricsAttempt = { id: '', at: 0 };
 let busyPolling = false;
 let pendingRequest = null;
 let pendingReply = null;
@@ -18,7 +28,10 @@ let sending = null;
 let generation = 0;
 let savedSettings = Promise.resolve();
 const listeners = new Set();
-let snapshot = { address: '', online: false, sending: '', notice: '', card: null, audio: null };
+let snapshot = {
+  address: '', online: false, sending: '', notice: '', card: null, audio: null,
+  background: false, syncing: false, contentError: '',
+};
 
 export function boxState() { return snapshot; }
 export function subscribeBox(listener) {
@@ -61,7 +74,13 @@ function changeSession(next) {
   native.cancelAudio();
   session = next;
   pendingRequest = pendingReply = sending = null;
-  update({ address: next?.address || '', online: false, sending: '', notice: '', card: null, audio: null });
+  catalog = catalogFlight = lyricsFlight = null;
+  catalogRefreshAt = catalogRetryAt = 0;
+  lyricsAttempt = { id: '', at: 0 };
+  update({
+    address: next?.address || '', online: false, sending: '', notice: '', card: null, audio: null,
+    syncing: false, contentError: '',
+  });
 }
 
 async function call(device, method, ...args) {
@@ -89,22 +108,29 @@ export async function forgetBox() {
   await restore();
   changeSession(null);
   await storeSession(null);
+  if (native.setBackground) await setBoxBackground(false);
 }
 
-function asTrack(item) {
-  const id = item?.videoId || item?.id || '';
-  if (!videoId.test(id)) return null;
-  return { id, title: String(item.title || 'Sem título').slice(0, 100), artist: String(item.artist || '').slice(0, 100) };
+export async function setBoxBackground(enabled) {
+  if (!native?.setBackground) throw new Error('Atualize o LomaTunes no Android.');
+  if (enabled && !session) throw new Error('Pareie o Android com a caixa primeiro.');
+  await native.setBackground(enabled);
+  if (!enabled) update({ background: false });
+}
+
+export async function refreshBoxCatalog() {
+  catalogRefreshAt = catalogRetryAt = 0;
+  await poll();
 }
 
 export async function searchBoxMusic(query) {
   const result = await searchTracks(query, { type: 'music', forceLocal: true, maxResults: 10 });
   if (!result.success) throw new Error(result.error || 'O celular não conseguiu buscar as músicas.');
-  return result.tracks.map(asTrack).filter(Boolean);
+  return result.tracks.map(toBoxTrack).filter(Boolean);
 }
 
 export async function sendTrackToBox(item) {
-  const track = asTrack(item);
+  const track = toBoxTrack(item);
   const device = session;
   if (!track) throw new Error('Faixa inválida.');
   if (!device || !snapshot.online) throw new Error('Conecte o celular e a caixa ao mesmo Wi-Fi.');
@@ -159,8 +185,65 @@ async function processRequest(request, device) {
   if (session === device) pendingReply = reply;
 }
 
+function syncContent(device, state) {
+  if (state.content !== 1 || !native.publishContent) return;
+  const now = Date.now();
+  const refresh = !catalog || now >= catalogRefreshAt;
+  if (!catalogFlight && now >= catalogRetryAt && (refresh || state.catalogRevision !== catalog.revision)) {
+    const active = {};
+    catalogFlight = active;
+    update({ syncing: true });
+    void (async () => {
+      try {
+        if (refresh) {
+          const next = await loadBoxCatalog(catalog);
+          if (session !== device) return;
+          if (!next || (next.complete === false && !catalog && state.catalogRevision)) {
+            catalogRetryAt = Date.now() + retryInterval;
+            return;
+          }
+          catalog = next;
+          catalogRefreshAt = Date.now() + catalogInterval;
+        }
+        if (state.catalogRevision !== catalog.revision) {
+          await call(device, 'publishContent', 'catalog', catalogPacket(catalog));
+        }
+        if (session === device) update({ contentError: '' });
+      } catch (error) {
+        if (session === device) {
+          catalogRetryAt = Date.now() + retryInterval;
+          update({ contentError: message(error, 'Falha ao sincronizar as telas da caixa.') });
+        }
+      } finally {
+        if (catalogFlight === active) {
+          catalogFlight = null;
+          update({ syncing: false });
+        }
+      }
+    })();
+  }
+
+  const track = toBoxTrack(state.lyricsFor);
+  if (!track || lyricsFlight || (lyricsAttempt.id === track.id && now < lyricsAttempt.at)) return;
+  const active = {};
+  lyricsFlight = active;
+  lyricsAttempt = { id: track.id, at: now + retryInterval };
+  void (async () => {
+    try {
+      const lyrics = await loadBoxLyrics(track);
+      if (lyrics && session === device) {
+        await call(device, 'publishContent', 'lyrics', JSON.stringify(lyrics));
+      }
+    } catch {
+      // Falhas de rede não viram ausência de letra. A próxima tentativa pode completar.
+    } finally {
+      if (lyricsFlight === active) lyricsFlight = null;
+    }
+  })();
+}
+
 async function poll() {
-  if (!loaded || !session || busyPolling || AppState.currentState !== 'active') return;
+  if (!loaded || !session || busyPolling || (!backgroundRun && AppState.currentState !== 'active')) return;
   busyPolling = true;
   const device = session;
   const currentGeneration = generation;
@@ -169,6 +252,7 @@ async function poll() {
     if (currentGeneration !== generation) return;
     if (response.version !== 1) throw new Error('Atualize o app e o firmware para a mesma versão.');
     update({ online: true, card: response.sd, audio: response.audio });
+    syncContent(device, response);
 
     const request = response.request;
     if (pendingReply) {
@@ -198,24 +282,59 @@ async function poll() {
   }
 }
 
-export function startBoxCompanion() {
+function retainRunner() {
   if (!native) return undefined;
-  let running = true;
-  const tick = async () => {
-    try {
-      await poll();
-    } finally {
-      if (running) timer = setTimeout(tick, 1500);
+  runnerCount += 1;
+  if (runnerCount === 1) {
+    let running = true;
+    let timer;
+    const tick = async () => {
+      try {
+        await poll();
+      } finally {
+        if (running) timer = setTimeout(tick, 1500);
+      }
+    };
+    restore().then(() => { if (running) void tick(); });
+    const wake = AppState.addEventListener('change', (state) => {
+      if (state === 'active' || backgroundRun) void poll();
+      else if (session) update({ online: false });
+    });
+    stopRunner = () => {
+      running = false;
+      clearTimeout(timer);
+      wake.remove();
+    };
+  }
+  return () => {
+    runnerCount -= 1;
+    if (runnerCount === 0) {
+      stopRunner();
+      stopRunner = null;
     }
   };
-  restore().then(() => { if (running) void tick(); });
-  const wake = AppState.addEventListener('change', (state) => {
-    if (state === 'active') void poll();
-    else if (session) update({ online: false });
-  });
-  return () => {
-    running = false;
-    clearTimeout(timer);
-    wake.remove();
-  };
+}
+
+export function startBoxCompanion() {
+  return retainRunner();
+}
+
+export async function runBoxBackground({ runId }) {
+  if (!native || !runId) return;
+  backgroundRun = runId;
+  const release = retainRunner();
+  try {
+    update({ background: true });
+    await restore();
+    void poll();
+    await native.waitForBackgroundStop(runId);
+  } finally {
+    if (backgroundRun === runId) {
+      backgroundRun = null;
+      const active = AppState.currentState === 'active';
+      if (!active) native.cancelAudio();
+      update({ background: false, ...(active ? {} : { online: false }) });
+    }
+    release();
+  }
 }

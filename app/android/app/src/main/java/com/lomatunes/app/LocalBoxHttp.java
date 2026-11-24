@@ -62,7 +62,11 @@ final class LocalBoxHttp implements AutoCloseable {
     }
 
     JSONObject post(String path, JSONObject json) throws IOException, JSONException {
-        byte[] bytes = json.toString().getBytes(StandardCharsets.UTF_8);
+        return postJson(path, json.toString());
+    }
+
+    JSONObject postJson(String path, String json) throws IOException, JSONException {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         return request("POST", path, Collections.singletonMap("Content-Type", "application/json"), bytes, bytes.length);
     }
 

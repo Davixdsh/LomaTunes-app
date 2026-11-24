@@ -45,10 +45,15 @@ void status() {
     std::lock_guard lock(box.mutex);
     std::lock_guard stats_lock(stats_mutex);
     const auto *pin = now_ms() < box.pin_until && !box.pin.empty() ? box.pin.c_str() : "-";
-    std::printf("QEMU_STATE ip=%s pin=%s live=%d sd=%d saved=%zu frames=%llu sum=%lld rate=%lu mono=%d touch=%d\n",
+    const auto &catalog = box.content.catalog();
+    const auto lyric_count = box.active_lyrics ? box.active_lyrics->lines.size() : 0;
+    std::printf("QEMU_STATE ip=%s pin=%s live=%d sd=%d saved=%zu frames=%llu sum=%lld rate=%lu mono=%d touch=%d"
+                " catalog=%s results=%zu lyrics=%zu pending=%d\n",
                 ip.empty() ? "-" : ip.c_str(), pin, box.live(), box.store.ready(), box.store.library().size(),
                 static_cast<unsigned long long>(stats.frames), static_cast<long long>(stats.total),
-                static_cast<unsigned long>(stats.rate), stats.dual_mono, touch != Touch::idle);
+                static_cast<unsigned long>(stats.rate), stats.dual_mono, touch != Touch::idle,
+                catalog ? catalog->revision.c_str() : "-", box.results.size(), lyric_count,
+                box.request.type != RequestType::none);
     std::fflush(stdout);
 }
 

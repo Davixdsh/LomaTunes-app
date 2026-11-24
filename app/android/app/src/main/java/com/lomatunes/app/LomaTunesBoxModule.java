@@ -1,5 +1,8 @@
 package com.lomatunes.app;
 
+import android.content.Intent;
+import android.os.Build;
+
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
@@ -20,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public final class LomaTunesBoxModule extends ReactContextBaseJavaModule {
     private final ExecutorService control = Executors.newSingleThreadExecutor();
+    private final ExecutorService content = Executors.newSingleThreadExecutor();
     private final ExecutorService audio = Executors.newSingleThreadExecutor();
     private final AtomicLong audioGeneration = new AtomicLong();
 
@@ -76,6 +80,38 @@ public final class LomaTunesBoxModule extends ReactContextBaseJavaModule {
     }
 
     @ReactMethod
+    public void publishContent(String address, String key, String kind, String json, Promise promise) {
+        if (!kind.equals("catalog") && !kind.equals("lyrics")) {
+            promise.reject("BOX_CONTENT", "Tipo de conteúdo inválido.");
+            return;
+        }
+        run(content, promise, () -> {
+            try (LocalBoxHttp box = new LocalBoxHttp(address, key)) {
+                return box.postJson("/v1/" + kind, json);
+            }
+        });
+    }
+
+    @ReactMethod
+    public void setBackground(boolean enabled, Promise promise) {
+        ReactApplicationContext context = getReactApplicationContext();
+        Intent intent = new Intent(context, LomaTunesBoxService.class);
+        try {
+            if (!enabled) context.stopService(intent);
+            else if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent);
+            else context.startService(intent);
+            promise.resolve(null);
+        } catch (RuntimeException e) {
+            promise.reject("BOX_BACKGROUND", "Abra o LomaTunes para ativar o modo em segundo plano.", e);
+        }
+    }
+
+    @ReactMethod
+    public void waitForBackgroundStop(String runId, Promise promise) {
+        LomaTunesBoxService.waitForStop(runId, promise);
+    }
+
+    @ReactMethod
     public void playSaved(String address, String key, String id, Promise promise) {
         run(control, promise, () -> {
             try (LocalBoxHttp box = new LocalBoxHttp(address, key)) {
@@ -110,6 +146,7 @@ public final class LomaTunesBoxModule extends ReactContextBaseJavaModule {
     @Override public void invalidate() {
         cancelAudio();
         control.shutdownNow();
+        content.shutdownNow();
         audio.shutdownNow();
         super.invalidate();
     }

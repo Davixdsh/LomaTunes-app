@@ -22,8 +22,10 @@ A caixa atua como servidora HTTP local. O app abre a conexão por IPv4 privado d
 | Método e rota | Operação |
 | --- | --- |
 | `POST /v1/pair` | Recebe `pin` e retorna a chave `key`. |
-| `GET /v1/state` | Confirma a presença do celular e retorna o pedido de busca ou reprodução da caixa. |
+| `GET /v1/state` | Confirma a presença do celular e retorna o pedido atual, a revisão de catálogo e a faixa cuja letra falta. |
 | `POST /v1/results` | Responde ao pedido identificado por `seq`, com `tracks` ou `error`. |
+| `POST /v1/catalog` | Guarda a revisão, o perfil, as seções de Início e as playlists no microSD. |
+| `POST /v1/lyrics` | Guarda letra legível ou sincronizada (`ms` e `text`) para a faixa e atualiza o player. |
 | `POST /v1/play` | Toca a faixa salva para o `id` dado. Retorna `cached` para o app decidir se precisa extrair o áudio. |
 | `POST /v1/audio/begin` | Recebe `id`, `title`, `artist`, `rate` e `channels`. Retorna `offset` de retomada ou `cached`. |
 | `POST /v1/audio/chunk` | Recebe até 64 KiB de PCM. Os cabeçalhos `X-Track` e `X-Offset` identificam a faixa e a posição. Responde com a posição de gravação. |
@@ -31,4 +33,6 @@ A caixa atua como servidora HTTP local. O app abre a conexão por IPv4 privado d
 
 As rotas após o pareamento exigem `X-Box-Key`. O áudio usa PCM de 16 bits little-endian, mono ou estéreo, com taxas de 8, 11,025, 12, 16, 22,05, 24, 32, 44,1 ou 48 kHz. O app Android tira o áudio da origem no próprio celular. O ESP32 mistura os canais para a saída mono e envia PCM por I²S.
 
-A caixa mantém um arquivo temporário durante o envio. A faixa começa a tocar após três segundos de áudio recebido, ou quando um clipe de áudio mais curto termina de chegar. A queda da conexão mantém disponível o que já foi recebido. Após finalizar, o WAV passa a aparecer em **Salvas** e pode ser reproduzido sem celular. Um envio incompleto pode continuar enquanto o temporário estiver aberto. Envios abandonados expiram após 45 segundos sem novos blocos. Uma faixa que estiver tocando segue até consumir o que já recebeu. A caixa limpa os temporários pendentes ao reiniciar. Limites atuais de 128 MiB por WAV e 120 faixas por cartão.
+A caixa mantém um arquivo temporário durante o envio. A faixa começa a tocar após três segundos de áudio recebido, ou quando um clipe de áudio mais curto termina de chegar. A queda da conexão mantém disponível o que já foi recebido. Após finalizar, o WAV passa a aparecer em **Biblioteca → No microSD** e pode ser reproduzido sem celular. Um envio incompleto pode continuar enquanto o temporário estiver aberto. Envios abandonados expiram após 45 segundos sem novos blocos. Uma faixa que estiver tocando segue até consumir o que já recebeu. A caixa limpa os temporários pendentes ao reiniciar. Limites atuais de 128 MiB por WAV e 120 faixas por cartão.
+
+O cache de catálogo e das últimas buscas usa JSON no microSD. A letra tem um arquivo por ID de faixa. O firmware consulta esses arquivos antes de pedir novos dados.

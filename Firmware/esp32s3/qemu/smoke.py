@@ -18,6 +18,16 @@ from urllib.request import Request, urlopen
 from run_qemu import command
 
 TRACK = {"id": "e4mULaQ198a", "title": "Faixa de teste", "artist": "LomaTunes"}
+CATALOG = {
+    "revision": "ba5e-1",
+    "profile": {"name": "Pessoa de teste", "guest": False},
+    "mostPlayed": [TRACK], "history": [TRACK], "mix": ["LomaTunes"],
+    "playlists": [{"name": "Minha playlist", "tracks": [TRACK]}],
+}
+LYRICS = {"id": TRACK["id"], "timed": True, "lines": [
+    {"ms": 0, "text": "Primeiro verso"},
+    {"ms": 1500, "text": "Segundo verso"},
+]}
 RATE = 44100
 PORT = 18080
 QMP = 18444
@@ -147,12 +157,16 @@ def check_screen(box, path):
         assert pixels[offset:offset + 3] == color, (number, pixels[offset:offset + 3])
 
 
-def request_audio(box):
-    assert box.http("/state")["audio"]
+def search_from_screen(box):
     box.tap(300, 84)
     box.tap(70, 155)  # Campo de busca.
     box.tap(115, 289)  # Q no teclado virtual.
     box.tap(650, 156)  # Buscar.
+
+
+def request_audio(box):
+    assert box.http("/state")["audio"]
+    search_from_screen(box)
     search = box.http("/state")["request"]
     assert search and search["type"] == "search" and search["query"].lower() == "q", search
     box.http("/results", {"seq": search["seq"], "tracks": [TRACK]})
@@ -180,6 +194,11 @@ def play_and_save(box):
     assert send(0)["offset"] == offset  # Uma repetição não acrescenta dados.
     # O celular pausa o envio. O box continua consumindo o que já chegou.
     first = wait_for(lambda: frames(box), 12, box.process)
+    assert box.http("/state")["lyricsFor"] == TRACK
+    assert box.http("/lyrics", LYRICS)["ok"]
+    assert box.snapshot()["lyrics"] == "2"
+    assert "lyricsFor" not in box.http("/state")
+    box.screenshot(Path("qemu-letra.ppm").resolve())
     time.sleep(0.6)
     assert frames(box) > first
     assert box.http("/audio/begin", parameters)["offset"] == offset
@@ -207,12 +226,20 @@ def main():
             wait_for(lambda: box.snapshot()["ip"] != "-", 20, box.process)
             box.screenshot(Path("qemu-interface.ppm").resolve())
             box.tap(700, 84)
+            box.tap(200, 268)
             box.tap(115, 291)
             pin = box.snapshot()["pin"]
             assert pin.isdigit() and len(pin) == 6, pin
             box.http("/pair", {"pin": ("0" if pin[0] != "0" else "1") + pin[1:]}, status=403)
             box.key = box.http("/pair", {"pin": pin})["key"]
             print("Pareamento e autenticação HTTP OK", flush=True)
+            state = box.http("/state")
+            assert state["content"] == 1 and state["catalogRevision"] == ""
+            assert box.http("/catalog", CATALOG)["ok"]
+            assert box.http("/state")["catalogRevision"] == CATALOG["revision"]
+            box.tap(714, 73)
+            box.tap(100, 84)
+            box.screenshot(Path("qemu-inicio.ppm").resolve())
             request_audio(box)
             print("Busca e seleção pela interface com a API do celular OK", flush=True)
             expected = play_and_save(box)
@@ -220,20 +247,31 @@ def main():
             print("Envio parcial, retomada, áudio PCM e persistência WAV OK", flush=True)
 
         with boot(flash, Path("qemu-restart.log")) as box:
-            assert box.snapshot()["live"] == "0"
-            box.tap(500, 84)
-            box.tap(145, 201)
+            offline = box.snapshot()
+            assert offline["live"] == "0" and offline["catalog"] == CATALOG["revision"], offline
+            search_from_screen(box)
+            cached = box.snapshot()
+            assert cached["live"] == "0" and cached["pending"] == "0" and cached["results"] == "1", cached
+            box.tap(144, 248)
+            wait_for(lambda: box.snapshot()["lyrics"] == "2", 5, box.process)
             wait_for(lambda: frames(box) >= expected, 20, box.process)
+            assert box.snapshot()["live"] == "0"
+            box.tap(710, 44)
+            box.tap(500, 84)
+            box.tap(145, 237)
+            wait_for(lambda: frames(box) >= expected * 2, 20, box.process)
             assert box.snapshot()["live"] == "0"
             time.sleep(0.5)
             box.key = key
             assert box.http("/state")["sd"]  # Mesmo token após reinício.
-            print("Reprodução do cartão virtual sem celular após reinício OK", flush=True)
+            print("Catálogo, busca, áudio e letra disponíveis sem celular após reinício OK", flush=True)
+            box.tap(710, 44)
             box.tap(700, 84)
+            box.tap(200, 268)
             box.tap(120, 393)
             time.sleep(0.5)
             check_screen(box, Path("qemu-cores.ppm").resolve())
-            wait_for(lambda: frames(box) >= expected + 30 * 480, 10, box.process)
+            wait_for(lambda: frames(box) >= expected * 2 + 30 * 480, 10, box.process)
             assert box.snapshot()["rate"] == "48000"
             print("Diagnóstico LVGL em RGB565 e geração do tom de 400 Hz OK", flush=True)
 

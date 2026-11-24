@@ -22,6 +22,7 @@ struct Track {
     std::string id, title, artist;
 };
 bool valid_id(const std::string &id);
+std::string track_file_stem(const std::string &id);
 std::string clean_text(const std::string &text, size_t max_bytes);
 std::array<uint8_t, wav_header_bytes> wav_header(Format format, uint32_t bytes);
 

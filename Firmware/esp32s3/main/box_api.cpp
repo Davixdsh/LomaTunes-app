@@ -22,17 +22,26 @@
 namespace box {
 uint64_t now_ms() { return uint64_t(esp_timer_get_time()) / 1000; }
 size_t prefill_bytes(Format format) { return format.rate * format.frame_bytes() * 3; }
-Runtime::Runtime() : store(board::audio_directory) {}
+Runtime::Runtime() : store(board::audio_directory), content(board::audio_directory) {}
 Runtime &runtime() { static Runtime instance; return instance; }
 
 bool Runtime::live() const { return last_phone && now_ms() - last_phone < heartbeat_timeout_ms; }
 void Runtime::queue_search(std::string query) {
-    if (!live()) { notice = phone_unavailable; return; }
-    if (request.type != RequestType::none || store.upload().active) {
+    query = clean_text(query, 100);
+    const auto key = search_key(query);
+    if (key.empty()) return;
+    if (request.type == RequestType::search) {
         notice = "Aguarde o pedido atual."; return;
     }
-    query = clean_text(query, 100);
-    if (query.find_first_not_of(' ') == std::string::npos) return;
+    if (content.search(key, results)) {
+        ++results_version;
+        notice = results.empty() ? "Nenhuma música na busca salva." : "Resultados da busca salva.";
+        return;
+    }
+    if (!live()) { notice = phone_unavailable; return; }
+    if (request.type != RequestType::none || store.upload().active) {
+        notice = "Aguarde o envio atual."; return;
+    }
     if (++sequence > 0x7fffffffU) sequence = 1;
     request = {RequestType::search, sequence, {}, std::move(query)};
     request_started = now_ms();
@@ -55,10 +64,16 @@ void Runtime::stop(bool cancel_autoplay) {
     const uint32_t generation = player.generation + 1;
     player = {};
     player.generation = generation;
+    active_lyrics.reset();
+    lyrics_unavailable = false;
     if (cancel_autoplay) autoplay_id.clear();
 }
 void Runtime::play(const StoredTrack &item, bool incoming) {
     if (!audio_ready) { notice = "Saída de áudio indisponível."; return; }
+    if (player.track.id != item.track.id) {
+        active_lyrics = content.lyrics(item.track.id);
+        lyrics_unavailable = false;
+    }
     player = {item.track, item.format, player.generation + 1, 0, incoming, false, false};
     notice.clear();
 }
@@ -101,17 +116,6 @@ bool number(cJSON *json, const char *key, uint32_t max, uint32_t &result) {
     if (!std::isfinite(n) || n < 0 || n > max || std::floor(n) != n) return false;
     result = static_cast<uint32_t>(n);
     return true;
-}
-Track track_data(cJSON *json) {
-    return {str(json, "id"), clean_text(str(json, "title"), 150),
-                          clean_text(str(json, "artist"), 150)};
-}
-cJSON *track_json(const Track &track) {
-    auto json = object();
-    cJSON_AddStringToObject(json.get(), "id", track.id.c_str());
-    cJSON_AddStringToObject(json.get(), "title", track.title.c_str());
-    cJSON_AddStringToObject(json.get(), "artist", track.artist.c_str());
-    return json.release();
 }
 esp_err_t respond(httpd_req_t *req, Json json, const char *status = "200 OK") {
     if (!json) return ESP_FAIL;
@@ -204,6 +208,11 @@ esp_err_t pair(httpd_req_t *req) {
                 saved = save_token(token);
                 if (saved) {
                     box.token = token;
+                    box.content.clear_catalog();
+                    box.request = {};
+                    box.store.discard();
+                    if (box.player.incoming) box.stop();
+                    box.autoplay_id.clear();
                     box.pin.clear();
                     box.pin_until = 0;
                     box.last_phone = now_ms();
@@ -223,6 +232,12 @@ esp_err_t state(httpd_req_t *req) {
     {
         std::lock_guard lock(box.mutex);
         cJSON_AddNumberToObject(answer.get(), "version", 1);
+        cJSON_AddNumberToObject(answer.get(), "content", 1);
+        const auto &catalog = box.content.catalog();
+        cJSON_AddStringToObject(answer.get(), "catalogRevision", catalog ? catalog->revision.c_str() : "");
+        if (!box.player.track.id.empty() && !box.active_lyrics && !box.lyrics_unavailable) {
+            cJSON_AddItemToObject(answer.get(), "lyricsFor", track_to_json(box.player.track));
+        }
         cJSON_AddBoolToObject(answer.get(), "sd", box.store.ready());
         cJSON_AddBoolToObject(answer.get(), "audio", box.audio_ready);
         cJSON_AddStringToObject(answer.get(), "notice", box.notice.c_str());
@@ -235,7 +250,7 @@ esp_err_t state(httpd_req_t *req) {
                 cJSON_AddStringToObject(pending, "query", box.request.query.c_str());
             } else {
                 cJSON_AddStringToObject(pending, "type", "play");
-                cJSON_AddItemToObject(pending, "track", track_json(box.request.track));
+                cJSON_AddItemToObject(pending, "track", track_to_json(box.request.track));
             }
         }
     }
@@ -248,8 +263,8 @@ esp_err_t complete_request(httpd_req_t *req, cJSON *payload) {
     std::vector<Track> tracks;
     auto *items = cJSON_GetObjectItemCaseSensitive(payload, "tracks");
     cJSON *item = nullptr;
-    cJSON_ArrayForEach(item, items) {
-        Track track = track_data(item);
+    cJSON_ArrayForEach(item, cJSON_IsArray(items) ? items : nullptr) {
+        Track track = track_from_json(item);
         if (valid_id(track.id) && !track.title.empty()) tracks.push_back(std::move(track));
         if (tracks.size() == max_search_results) break;
     }
@@ -260,6 +275,9 @@ esp_err_t complete_request(httpd_req_t *req, cJSON *payload) {
         const auto message = clean_text(str(payload, "error"), 180);
         if (box.request.type == RequestType::search) {
             box.notice = !message.empty() ? message : tracks.empty() ? "Nenhuma música encontrada." : "";
+            if (message.empty() && cJSON_IsArray(items)) {
+                box.content.remember_search(search_key(box.request.query), tracks);
+            }
             box.results = std::move(tracks);
             ++box.results_version;
         } else if (!message.empty()) {
@@ -287,7 +305,7 @@ esp_err_t play_local(httpd_req_t *req, cJSON *payload) {
     return respond(req, std::move(answer));
 }
 esp_err_t begin(httpd_req_t *req, cJSON *payload) {
-    Track track = track_data(payload);
+    Track track = track_from_json(payload);
     uint32_t rate, channels;
     if (!valid_id(track.id) || !number(payload, "rate", 48000, rate) ||
         !number(payload, "channels", 2, channels)) return store_error(req, StoreError::invalid);
@@ -374,13 +392,46 @@ esp_err_t finish(httpd_req_t *req, cJSON *payload) {
     return store_error(req, result);
 }
 
+esp_err_t catalog_update(httpd_req_t *req, const cJSON *payload) {
+    auto &box = runtime();
+    auto catalog = box.content.read_catalog(payload);
+    if (!catalog) return error(req, "400 Bad Request", "Catálogo inválido.");
+    std::lock_guard lock(box.mutex);
+    if (!box.content.save_catalog(payload, std::move(catalog))) return store_error(req, StoreError::io);
+    return ok(req);
+}
+esp_err_t lyrics_update(httpd_req_t *req, cJSON *payload) {
+    const auto id = str(payload, "id");
+    if (!valid_id(id)) return error(req, "400 Bad Request", "Faixa inválida.");
+    auto lyrics = lyrics_from_json(payload);
+    const bool unavailable = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(payload, "unavailable"));
+    if (!lyrics && !unavailable) return error(req, "400 Bad Request", "Letra inválida.");
+    auto &box = runtime();
+    std::lock_guard lock(box.mutex);
+    const bool current = box.player.track.id == id;
+    if (lyrics && (current || box.store.find(id))) {
+        if (current) {
+            box.active_lyrics = std::move(lyrics);
+            box.lyrics_unavailable = false;
+        }
+        if (!box.content.save_lyrics(id, payload)) return store_error(req, StoreError::io);
+    } else if (unavailable && current && !box.active_lyrics) {
+        box.lyrics_unavailable = true;
+    }
+    return ok(req);
+}
+
 esp_err_t post(httpd_req_t *req) {
     if (!strcmp(req->uri, "/v1/pair")) return pair(req);
     if (!authorize(req)) return error(req, "401 Unauthorized", "Pareie o celular com a caixa.", true);
     if (!strcmp(req->uri, "/v1/audio/chunk")) return chunk(req);
-    auto payload = body_json(req, 8192);
-    if (!payload) return error(req, "400 Bad Request", "Corpo JSON inválido.", true);
     const char *uri = req->uri;
+    const bool catalog = !strcmp(uri, "/v1/catalog");
+    const bool lyrics = !strcmp(uri, "/v1/lyrics");
+    auto payload = body_json(req, catalog ? max_catalog_json : lyrics ? max_lyrics_json : 8192);
+    if (!payload) return error(req, "400 Bad Request", "Corpo JSON inválido.", true);
+    if (catalog) return catalog_update(req, payload.get());
+    if (lyrics) return lyrics_update(req, payload.get());
     if (!strcmp(uri, "/v1/results")) return complete_request(req, payload.get());
     if (!strcmp(uri, "/v1/play")) return play_local(req, payload.get());
     if (!strcmp(uri, "/v1/audio/begin")) return begin(req, payload.get());
@@ -460,7 +511,7 @@ bool start_audio_task() { return xTaskCreate(audio_task, "loma_audio", 6144, nul
 bool start_api() {
     httpd_handle_t server = nullptr;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 8;
+    cfg.max_uri_handlers = 10;
     cfg.max_open_sockets = 4;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 2;
@@ -469,7 +520,7 @@ bool start_api() {
     if (httpd_start(&server, &cfg) != ESP_OK) return false;
     const httpd_uri_t status{.uri = "/v1/state", .method = HTTP_GET, .handler = get, .user_ctx = nullptr};
     if (httpd_register_uri_handler(server, &status) != ESP_OK) { httpd_stop(server); return false; }
-    for (const char *uri : {"/v1/pair", "/v1/results", "/v1/play", "/v1/audio/begin", "/v1/audio/chunk", "/v1/audio/end"}) {
+    for (const char *uri : {"/v1/pair", "/v1/results", "/v1/play", "/v1/audio/begin", "/v1/audio/chunk", "/v1/audio/end", "/v1/catalog", "/v1/lyrics"}) {
         const httpd_uri_t route{.uri = uri, .method = HTTP_POST, .handler = post, .user_ctx = nullptr};
         if (httpd_register_uri_handler(server, &route) != ESP_OK) { httpd_stop(server); return false; }
     }

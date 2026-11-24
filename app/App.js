@@ -13,6 +13,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AppRegistry,
   NativeModules,
   StatusBar,
   StyleSheet,
@@ -35,7 +36,7 @@ import LibraryScreen from './src/screens/Library';
 import ProfileScreen from './src/screens/Profile';
 import KioskWifiScreen from './src/screens/KioskWifiScreen';
 import BoxCompanionScreen from './src/screens/BoxCompanion';
-import { startBoxCompanion } from './src/services/boxCompanion';
+import { runBoxBackground, startBoxCompanion } from './src/services/boxCompanion';
 
 // Remote Control
 import RemoteControlProvider from './src/components/RemoteControlProvider';
@@ -44,6 +45,8 @@ import TopTabBar, {
 } from './src/components/TopTabBar';
 
 // Navigators
+AppRegistry.registerHeadlessTask('LomaTunesBoxBackground', () => runBoxBackground);
+
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 

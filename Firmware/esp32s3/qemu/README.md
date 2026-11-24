@@ -22,13 +22,13 @@ Copy-Item qemu-original.bin qemu-teste.bin
 python run_qemu.py qemu-teste.bin --bind 0.0.0.0 --port 80
 ```
 
-A cópia gravável mantém o pareamento e os WAVs. Preserve a imagem original para repetir o teste do zero.
+A cópia gravável mantém o pareamento, o catálogo, as buscas, os WAVs e as letras. Preserve a imagem original para repetir o teste do zero.
 
-No terminal de execução, digite `tap X Y` para tocar em coordenadas da tela de 800 × 480 e `status` para ver o estado. Para gerar o código, digite `tap 700 84` e, após abrir Configurações, `tap 115 291`. O PIN aparece na tela e no comando `status`.
+No terminal de execução, digite `tap X Y` para tocar em coordenadas da tela de 800 × 480 e `status` para ver o estado. Para gerar o código, digite `tap 700 84` para abrir **Perfil**, `tap 200 268` para **Rede, pareamento e diagnóstico** e `tap 115 291` para **Parear celular**. O PIN aparece na tela e no comando `status`.
 
 1. Conecte PC e Android à mesma rede privada. Permita `qemu-system-xtensa` no Firewall do Windows para a rede privada. A porta 80 do PC precisa estar disponível.
 2. No LomaTunes com o módulo nativo da branch `LomaTunesBox`, abra **Perfil → LomaTunesBox**. Informe o IPv4 do computador na rede Wi-Fi e o PIN mostrado pelo Box virtual. A tela do QEMU mostra o IP interno do convidado, que é usado pelo próprio emulador.
-3. Use a aba **Buscar** ou envie uma faixa curta pelo celular. O FAT virtual tem cerca de 13 MiB. Para o ensaio em estéreo, escolha um áudio de até 60 segundos com a imagem limpa. Durante o envio, interrompa a comunicação e verifique a leitura dos dados recebidos. Depois de concluir, abra **Salvas** e reproduza a mesma faixa após reiniciar a imagem com o celular desconectado. A tela mostra o estado do player. `status` mostra o progresso em frames PCM.
+3. Use a aba **Busca** ou envie uma faixa curta pelo celular. O FAT virtual tem cerca de 13 MiB. Para o ensaio em estéreo, escolha um áudio de até 60 segundos com a imagem limpa. Durante o envio, interrompa a comunicação e verifique a leitura dos dados recebidos. Depois de concluir, abra **Biblioteca → No microSD** e reproduza a mesma faixa após reiniciar a imagem com o celular desconectado. A tela mostra o estado do player. `status` mostra o progresso em frames PCM.
 4. Para teste no PC sem Android, omita os parâmetros de rede ao iniciar. A porta externa padrão é 18080 em `127.0.0.1`.
 
 ## Gerar e verificar a imagem
@@ -41,7 +41,7 @@ idf.py merge-bin --fill-flash-size 16MB
 python smoke.py build/merged-binary.bin
 ```
 
-O teste usa um cliente HTTP com PCM sintético e toques pela UART. Ele mantém uma cópia da flash em uma pasta temporária e reinicia o firmware mantendo FAT e NVS. Os logs UART e as capturas PPM ficam nesta pasta. A imagem virtual destina-se ao QEMU. Para gravar a placa, use o [build do firmware físico](../README.md).
+O teste usa um cliente HTTP com catálogo, PCM e letra de teste, além de toques pela UART. Após reiniciar o Box, ele repete a busca e toca a faixa com a letra do cache sem reconectar o celular. Ele mantém uma cópia da flash em uma pasta temporária e reinicia o firmware mantendo FAT e NVS. Os logs UART e as capturas PPM ficam nesta pasta. A imagem virtual destina-se ao QEMU. Para gravar a placa, use o [build do firmware físico](../README.md).
 
 - [QEMU oficial do ESP32-S3](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/tools/qemu.html)
 - [Rede, PSRAM, flash e tela no QEMU](https://github.com/espressif/esp-toolchain-docs/blob/main/qemu/esp32s3/README.md)

@@ -1,12 +1,12 @@
 # LomaTunesBox
 
-A versão atual usa **ESP32-S3, tela touch RGB e microSD**. O LomaTunes no celular Android pesquisa no YouTube Music, obtém o áudio e envia os dados à caixa pelo Wi-Fi. A tela da caixa permite pesquisar, escolher uma faixa e tocar as músicas que já estão salvas.
+A versão atual usa **ESP32-S3, tela touch RGB e microSD**. O LomaTunes no celular Android pesquisa no YouTube Music, obtém o áudio e envia os dados à caixa pelo Wi-Fi. A caixa desenha as abas **Início, Busca, Biblioteca e Perfil**. O Android fornece os dados, inclusive com o app em segundo plano. A caixa guarda o catálogo, as buscas, os WAVs e as letras no microSD para reusar sem o celular.
 
 | Onde | Conteúdo |
 | --- | --- |
 | [Firmware/esp32s3](Firmware/esp32s3) | Firmware ESP-IDF e configuração da placa |
 | [Placa e montagem](Documentacao/PLACA_ESP32S3.md) | Pinagem do painel Kingtech, alimentação e preparação |
-| [Instalação e uso](Documentacao/USO_ESP32S3.md) | Como gravar o ESP32-S3, instalar o app Android e fazer o primeiro teste |
+| [Instalação e uso](Documentacao/USO_ESP32S3.md) | Instalação no Windows, espaço em disco, APK, firmware e testes |
 | [app](app) | App Android, com **Perfil → LomaTunesBox** para pareamento, busca e envio |
 | [ESP32-S3 virtual com QEMU](Firmware/esp32s3/qemu) | Executar o firmware Xtensa em um ESP32-S3 virtual |
 | [Peças e custos](Documentacao/BOM_ESP32S3.md) | Modelos selecionados e referência de custo para 100 caixas |

@@ -17,6 +17,12 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
   let nextRequest = { seq: 4, type: 'search', query: 'Música de estúdio' };
   let cached = true;
   let extracts = 0;
+  let catalogRevision = '';
+  let lyricsFor = null;
+  const content = [];
+  let stopBackground;
+  let catalogLoads = 0;
+  const appState = { currentState: 'active', addEventListener: () => ({ remove() {} }) };
   const native = {
     cancelAudio: () => {},
     pair: async (ip, code) => {
@@ -24,7 +30,23 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
       assert.equal(code, pin);
       return JSON.stringify({ key });
     },
-    state: async () => JSON.stringify({ version: 1, sd: true, audio: true, request: nextRequest }),
+    state: async () => JSON.stringify({
+      version: 1, content: 1, catalogRevision, lyricsFor, sd: true, audio: true, request: nextRequest,
+    }),
+    publishContent: async (ip, secret, kind, raw) => {
+      assert.equal(ip, address);
+      assert.equal(secret, key);
+      const packet = JSON.parse(raw);
+      content.push([kind, packet]);
+      if (kind === 'catalog') catalogRevision = packet.revision;
+      else lyricsFor = null;
+      return '{}';
+    },
+    setBackground: async () => {},
+    waitForBackgroundStop: (runId) => new Promise((resolve) => {
+      assert.equal(runId, 'background-test');
+      stopBackground = resolve;
+    }),
     reply: async (ip, secret, raw) => {
       assert.equal(ip, address);
       assert.equal(secret, key);
@@ -58,7 +80,7 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
     },
     'react-native': {
       NativeModules: { LomaTunesBox: native },
-      AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+      AppState: appState,
     },
     '../native/YtDlpBridge': {
       getAudioStream: async () => {
@@ -67,6 +89,12 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
       },
     },
     '../utils/streamMetadata': { normalizePlayerHeaders: () => undefined },
+    './boxContent': {
+      toBoxTrack: (item) => item ? { id: item.videoId || item.id, title: item.title, artist: item.artist || '' } : null,
+      loadBoxCatalog: async () => { catalogLoads += 1; return { revision: 'a1-12' }; },
+      catalogPacket: JSON.stringify,
+      loadBoxLyrics: async ({ id }) => ({ id, timed: true, lines: [{ ms: 1250, text: 'Letra' }] }),
+    },
     './searchService': {
       searchTracks: async (query, options) => {
         assert.equal(options.type, 'music');
@@ -109,6 +137,27 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
     await app.sendTrackToBox({ id, title: 'Nova' });
     assert.equal(extracts, 1);
     assert.equal(app.boxState().sending, '');
+    assert.equal(content.length, 1);
+    await app.refreshBoxCatalog();
+    assert.equal(catalogLoads, 2);
+    assert.equal(content.length, 1); // A revisão permaneceu igual.
+
+    appState.currentState = 'background';
+    const backgroundTask = app.runBoxBackground({ runId: 'background-test' });
+    await new Promise(setImmediate);
+    assert.equal(app.boxState().background, true);
+    assert.equal(timers.size, 1);
+    lyricsFor = { id, title: 'Faixa', artist: 'Artista' };
+    nextRequest = { seq: 5, type: 'search', query: 'Busca com tela apagada' };
+    await tick();
+    await tick();
+    assert.equal(queries.at(-1), 'Busca com tela apagada');
+    assert.deepEqual(content.at(-1), ['lyrics', { id, timed: true, lines: [{ ms: 1250, text: 'Letra' }] }]);
+    stopBackground();
+    await backgroundTask;
+    assert.equal(app.boxState().background, false);
+    assert.equal(app.boxState().online, false);
+
     await app.forgetBox();
     assert.equal(app.boxState().address, '');
     assert.equal(storage.size, 0);

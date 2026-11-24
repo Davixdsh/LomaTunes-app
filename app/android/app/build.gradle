@@ -76,8 +76,8 @@ android {
         minSdkVersion (lomaKiosk ? 30 : rootProject.ext.minSdkVersion)
         buildConfigField "boolean", "LOMA_KIOSK", lomaKiosk.toString()
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 63
-        versionName "1.0.61"
+        versionCode 64
+        versionName "1.0.62"
 
         // A variante dedicada suporta as duas ABIs ARM. A ROM da placa
         // determina qual delas pode executar.
@@ -99,10 +99,9 @@ android {
             }
         }
         debug {
-            storeFile file('debug.keystore')
-            storePassword 'android'
-            keyAlias 'androiddebugkey'
-            keyPassword 'android'
+            if (file('debug.keystore').exists()) {
+                storeFile file('debug.keystore')
+            }
         }
     }
     buildTypes {

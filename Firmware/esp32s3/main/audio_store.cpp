@@ -72,16 +72,21 @@ std::array<uint8_t, wav_header_bytes> wav_header(Format format, uint32_t bytes) 
 }
 
 AudioStore::AudioStore(std::string directory) : directory_(std::move(directory)) {}
-std::string AudioStore::file(const std::string &id, const char *extension) const {
+std::string track_file_stem(const std::string &id) {
     // FAT preserva a escrita do nome, mas compara sem diferenciar caixa. O ID
     // codificado em hexadecimal evita colisão entre IDs do YouTube com caixa diferente.
     static constexpr char hex[] = "0123456789abcdef";
-    std::string path = directory_ + '/';
+    std::string path;
+    path.reserve(id.size() * 2);
     for (unsigned char c : id) {
         path += hex[c >> 4];
         path += hex[c & 15];
     }
-    return path + extension;
+    return path;
+}
+
+std::string AudioStore::file(const std::string &id, const char *extension) const {
+    return directory_ + '/' + track_file_stem(id) + extension;
 }
 
 bool AudioStore::init() {

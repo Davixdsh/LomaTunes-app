@@ -295,10 +295,11 @@ export async function addToPlaylist(userId, playlistId, trackData) {
   }
 }
 
-export async function getPlaylistTracks(userId, playlistId) {
+export async function getPlaylistTracks(userId, playlistId, maxResults) {
   try {
     const tracksRef = collection(getDb(), 'users', userId, 'Playlists', playlistId, 'Tracks');
-    const snapshot = await getDocs(query(tracksRef, orderBy('addedAt', 'asc')));
+    const byDate = orderBy('addedAt', 'asc');
+    const snapshot = await getDocs(maxResults ? query(tracksRef, byDate, limit(maxResults)) : query(tracksRef, byDate));
     return { tracks: snapshot.docs.map(item => ({ ...item.data(), id: item.id })) };
   } catch (error) {
     return { tracks: [], error: error.message || 'Não foi possível abrir a playlist.' };
@@ -308,11 +309,11 @@ export async function getPlaylistTracks(userId, playlistId) {
 /**
  * Lista todas as playlists do usuário.
  */
-export async function getPlaylists(userId) {
+export async function getPlaylists(userId, maxResults) {
   try {
     const db = getDb();
     const colRef = collection(db, 'users', userId, 'Playlists');
-    const snapshot = await getDocs(colRef);
+    const snapshot = await getDocs(maxResults ? query(colRef, limit(maxResults)) : colRef);
     const playlists = [];
 
     snapshot.forEach((docSnap) => {

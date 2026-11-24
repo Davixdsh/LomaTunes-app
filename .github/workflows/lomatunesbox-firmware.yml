@@ -5,8 +5,7 @@ on:
     branches: [LomaTunesBox]
     paths:
       - 'Firmware/esp32s3/**'
-      - 'app/src/services/boxCompanion.js'
-      - 'app/tests/box-companion.test.cjs'
+      - 'app/**'
       - '.github/workflows/lomatunesbox-firmware.yml'
   workflow_dispatch:
 
@@ -82,3 +81,40 @@ jobs:
             Firmware/esp32s3/qemu/qemu-original.bin
             Firmware/esp32s3/qemu/qemu-*.log
             Firmware/esp32s3/qemu/qemu-*.ppm
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      EXPO_PUBLIC_FIREBASE_API_KEY: ${{ vars.EXPO_PUBLIC_FIREBASE_API_KEY }}
+      EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
+      EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
+      EXPO_PUBLIC_FIREBASE_APP_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_APP_ID }}
+      EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET: ${{ vars.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET }}
+      EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Instalar ferramentas Android
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+      - name: Instalar dependências do LomaTunes
+        working-directory: app
+        run: npm ci
+      - name: Compilar o APK Android
+        working-directory: app/android
+        run: ./gradlew :app:assembleRelease -PlomaKiosk=false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LomaTunes-Android-Box
+          path: app/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error

@@ -1,5 +1,5 @@
 #pragma once
-#include "audio_store.hpp"
+#include "content_store.hpp"
 #include <mutex>
 
 namespace box {
@@ -30,6 +30,7 @@ struct Runtime {
     Runtime();
     std::mutex mutex;
     AudioStore store;
+    ContentStore content;
     Request request;
     std::vector<Track> results;
     uint32_t results_version{};
@@ -41,6 +42,8 @@ struct Runtime {
     bool audio_test{};
     int volume = 55;
     Player player;
+    std::shared_ptr<const Lyrics> active_lyrics;
+    bool lyrics_unavailable{};
     std::string autoplay_id;
     bool live() const;
     void queue_search(std::string query);

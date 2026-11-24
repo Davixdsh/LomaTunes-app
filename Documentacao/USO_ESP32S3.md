@@ -1,55 +1,110 @@
 # Instalação e uso do LomaTunesBox
 
-## Preparar a caixa
+O Box tem uma interface própria para ESP32-S3 e tela Kingtech PV05034H0140F-CT de 800 × 480. O LomaTunes no Android sincroniza a página inicial, a biblioteca e o perfil pela rede local. Ele também busca músicas, prepara o áudio e encontra a letra quando a caixa pede.
 
-1. Monte as peças de acordo com [o perfil da placa](PLACA_ESP32S3.md). Use um microSD FAT32 e insira o cartão antes de ligar.
-2. Abra o terminal do ESP-IDF 5.4.x e execute os [comandos de gravação](../Firmware/esp32s3/README.md).
-3. Abra **Configurações** na tela da caixa. Preencha o nome e a senha de uma rede Wi-Fi de 2,4 GHz e toque em **Conectar ao Wi-Fi**.
-4. Quando o IP aparecer, toque em **Parear celular** para abrir o código de seis dígitos.
+## Escolher o que instalar no Windows
 
-## Preparar o Android
+| O que você quer fazer | Instale | Espaço livre recomendado no PC |
+| --- | --- | --- |
+| Rodar a caixa virtual e instalar o APK já compilado no Android | Python 3 e QEMU da Espressif | 2 GB |
+| Compilar o APK no PC e usar a caixa virtual pronta | Git, Node.js 22, JDK 17, SDK Android, NDK e Python 3.10 | 25 GB |
+| Compilar e gravar o firmware da caixa física | Git e ESP-IDF 5.4.2 com ferramentas para ESP32-S3 | 15 GB |
+| Compilar APK, firmware e rodar QEMU no mesmo PC | Todas as ferramentas acima | 40 GB |
 
-Use uma instalação Android de `app/`, com os módulos nativos Chaquopy e LomaTunesBox. Os requisitos gerais para compilar o Android estão em [Android/README.md](../Android/README.md).
+Os números são estimativas com folga para baixar dependências, compilar e manter os caches. Use o celular Android físico, conectado por Wi-Fi, no lugar do emulador Android. Reserve **1 GB livre** no celular para instalar o APK e trabalhar com o cache de áudio. Para o Box físico, comece com um **microSD de 16 GB ou 32 GB em FAT32**. WAV de 44,1 kHz, 16 bits e estéreo ocupa cerca de **10 MiB por minuto**.
 
-Na pasta `app`, rode `npm ci`. Em seguida, rode um destes comandos na pasta `app/android`.
+No [GitHub Actions da branch LomaTunesBox](https://github.com/Davixdsh/LomaTunes-app/actions?query=branch%3ALomaTunesBox), abra uma execução bem-sucedida de **LomaTunesBox firmware**. Em **Artifacts**, baixe **LomaTunesBox-QEMU** para a caixa virtual e **LomaTunes-Android-Box** para o celular. A etapa de compilação de Android no GitHub usa a configuração pública do Firebase disponível nas variáveis do repositório. Configure essa integração se também quiser testar o conteúdo da sua conta.
 
-- Windows: `gradlew.bat :app:assembleRelease`
-- Linux ou macOS: `./gradlew :app:assembleRelease`
+## Instalar o LomaTunes no celular
 
-Use o modo padrão, com `lomaKiosk=false`. O APK do celular fica em `app/android/app/build/outputs/apk/release/app-release.apk`. Se o Android já tiver o LomaTunes instalado, a atualização precisa de uma assinatura e um código de versão compatíveis.
+Use Android 7.0 ou mais recente. Copie `app-release.apk` para o telefone, abra o arquivo e autorize a instalação pelo aplicativo que o abriu. Para instalar pelo PC, habilite **Depuração USB** no Android, conecte um cabo de dados e confirme a autorização no aparelho. No PowerShell, com o Android SDK Platform-Tools no PATH, rode:
 
-O celular e a caixa precisam alcançar um ao outro na rede Wi-Fi. O celular usa Internet para obter faixas novas. No app, abra **Perfil → LomaTunesBox**, informe o IP e o código que a caixa mostra, e toque em **Parear**. Mantenha o LomaTunes aberto no celular para atender novas buscas e envios. Se o roteador mudar o IP da caixa, use o novo endereço e faça outro pareamento.
+```powershell
+adb devices
+adb install -r "C:\caminho\para\app-release.apk"
+```
 
-## Buscar e tocar
+O APK de teste usa uma chave de depuração. O Gradle usa `app/android/app/debug.keystore` quando presente ou gera a chave local padrão. Se o Android informar conflito de assinatura ou versão com a instalação existente, use um telefone de teste ou compile com a assinatura e um código de versão compatíveis com o app instalado.
 
-- Na caixa, abra **Buscar**, digite o nome da faixa e escolha o resultado do YouTube Music. Também é possível iniciar um envio no menu **LomaTunesBox** no celular.
-- A caixa começa a tocar após receber alguns segundos de áudio. Ela grava o áudio como WAV no microSD durante o recebimento.
-- Em **Salvas**, é possível tocar uma faixa finalizada mesmo depois de fechar o app, desligar o Wi‑Fi do celular ou reiniciar a caixa.
-- Se o celular ficar indisponível, a caixa mostra “Celular indisponível. Conecte o celular para continuar.” A reprodução de arquivos completos no microSD continua.
-- Para liberar espaço, abra **Salvas**, mantenha uma faixa pressionada e confirme em **Apagar**.
+### Compilar o APK localmente
 
-## Comandos entre o Box e o app
+1. Instale Git, Node.js 22 LTS, JDK 17 e Python 3.10. Inclua `git`, `node`, `java` e o lançador `py` no PATH. Confira o Python com `py -3.10 --version`.
+2. No Android Studio, abra o **SDK Manager**. Instale **Android 14 (API 34)**, **Build-Tools 34.0.0**, **Platform-Tools** e **NDK (Side by side) 26.1.10909125**. Em **Show Package Details**, escolha as versões exatas. Defina `JAVA_HOME` para o JDK 17. Defina `ANDROID_HOME` para a pasta mostrada pelo SDK Manager. O projeto baixa seu próprio Gradle.
+3. Abra o PowerShell e rode:
 
-| Início do pedido | Como o outro lado recebe |
+```powershell
+git clone --branch LomaTunesBox --single-branch https://github.com/Davixdsh/LomaTunes-app.git
+cd LomaTunes-app\app
+npm ci
+Copy-Item .env.example .env.local
+```
+
+4. Para sincronizar seu perfil, histórico e playlists, preencha no `.env.local` os campos `EXPO_PUBLIC_FIREBASE_API_KEY`, `EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN`, `EXPO_PUBLIC_FIREBASE_PROJECT_ID` e `EXPO_PUBLIC_FIREBASE_APP_ID` com os valores da aplicação Web no Firebase. O Console do Firebase também permite ativar o login anônimo para visitantes. Use seu projeto de teste ou a configuração pública do LomaTunes que você já usa. Busca, áudio e cache local podem ser testados com o perfil de convidado quando a configuração estiver vazia.
+5. Compile por PowerShell, a partir de `app`:
+
+```powershell
+cd android
+.\gradlew.bat :app:assembleRelease -PlomaKiosk=false
+```
+
+O arquivo sai em `app/android/app/build/outputs/apk/release/app-release.apk`. Para liberar espaço no PC, você pode compilar apenas para a arquitetura do seu celular. Confira com `adb shell getprop ro.product.cpu.abilist` e, para um aparelho `arm64-v8a`, acrescente `-PreactNativeArchitectures=arm64-v8a` ao comando Gradle.
+
+## Rodar a caixa virtual
+
+Siga o [guia do ESP32-S3 virtual](../Firmware/esp32s3/qemu/README.md) para instalar a versão certa do QEMU, abrir o arquivo de flash e permitir que o Android alcance o PC. No teste com o celular, informe **o IPv4 do PC** no pareamento e use a porta 80. O FAT virtual tem cerca de 13 MiB. Teste com uma faixa de até um minuto em estéreo ou mais curta se já houver arquivos na imagem.
+
+## Rodar a caixa física
+
+1. Monte as peças conforme o [perfil da placa](PLACA_ESP32S3.md) e insira o microSD FAT32 antes de ligar.
+2. Instale [ESP-IDF 5.4.2 para Windows](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/get-started/windows-setup.html). Abra o terminal ESP-IDF, entre no diretório clonado e rode:
+
+```powershell
+cd Firmware\esp32s3
+idf.py set-target esp32s3
+idf.py build
+idf.py -p COM5 flash monitor
+```
+
+Troque `COM5` pela porta que aparece no Gerenciador de Dispositivos. Para gravar, use o projeto físico `Firmware/esp32s3`. Se a placa ainda não aceitar a gravação, mantenha **BOOT**, pulse **RESET** e solte **BOOT**. Feche o monitor com `Ctrl+]`.
+
+3. Na caixa, abra **Perfil → Rede, pareamento e diagnóstico**. Preencha nome e senha do Wi-Fi de 2,4 GHz, toque em **Conectar ao Wi-Fi** e aguarde o endereço IP.
+
+## Parear e usar
+
+1. Ponha a caixa e o Android na mesma rede Wi-Fi privada. Na caixa, em **Perfil → Rede, pareamento e diagnóstico**, toque em **Parear celular** e anote IP e PIN de seis dígitos. No QEMU, use o IP do PC com o mesmo PIN.
+2. No LomaTunes, abra **Perfil → LomaTunesBox**, digite IP e PIN e toque em **Parear**.
+3. No Android, toque em **Ativar segundo plano**. Permita a notificação no Android 13 ou mais recente para ver o serviço ativo e poder desativá-lo pela própria notificação. Você pode agora sair da tela do app ou apagar a tela do telefone.
+4. Faça uma busca inédita em **Busca**, escolha a faixa e abra a letra no player. O Android precisa de internet para buscar conteúdo novo. Se o Android tiver sido reiniciado ou o serviço encerrado, reabra o app e ative o segundo plano. Se o IP do Box mudar, refaça o pareamento.
+
+| Tela da caixa | O que aparece |
 | --- | --- |
-| Você digita uma busca no Box | O Box põe a consulta na fila local. O app Android em primeiro plano consulta `/v1/state` em intervalos de 1,5 s, faz a busca de música e devolve a lista em `/v1/results`. |
-| Você escolhe uma faixa no Box | Uma faixa salva toca direto do microSD. Para uma faixa nova, o app recebe o pedido pela mesma consulta, prepara o áudio e o envia em blocos PCM. |
-| Você toca em **Tocar na caixa** no app | O celular pede a reprodução da faixa salva. Para uma faixa nova, envia o áudio em blocos e o Box gera o WAV no microSD. |
-| Você pausa, para ou muda o volume na tela do Box | O player do próprio Box responde a esses controles. |
+| **Início** | Mais ouvidas, tocadas recentemente e artistas da conta. Deslize para ver mais. |
+| **Busca** | Faixas do YouTube Music. As 24 buscas mais recentes resolvidas com sucesso são mantidas no cartão. Variações de caixa e de espaços reaproveitam a mesma consulta. |
+| **Biblioteca** | Faixas do microSD, histórico e playlists sincronizadas. A tela traz até 16 itens de histórico e até 12 playlists com 15 faixas cada. |
+| **Perfil** | Nome da conta ou convidado, estado da sincronização, configuração de rede e diagnóstico. |
+| **Tocando agora** | Reprodução, pausa, volume e letra. Quando há marcações de tempo, o Box avança pela letra conforme a faixa toca. |
 
-O código de seis dígitos inicia o pareamento pela rede local. O teste de protocolo e o teste no ESP32-S3 virtual exercitam a comunicação. O procedimento em bancada é feito com o APK Android padrão da branch e a tela física.
+O Box consulta primeiro seus arquivos locais ao pesquisar ou tocar. Uma pesquisa salva mostra os resultados mesmo quando o Android estiver indisponível. Para tocar uma faixa offline, ela precisa ter concluído o envio e aparecer em **Biblioteca → No microSD**. O histórico e as playlists armazenam a lista de faixas. O áudio de cada faixa entra no cartão na primeira reprodução concluída.
 
-## Teste de bancada
+Para uma faixa nova, o Box começa a tocar após receber alguns segundos de áudio e continua enquanto houver dados recebidos, mesmo durante uma queda breve de rede. O WAV, a letra disponível, as pesquisas e o catálogo persistem após reiniciar a caixa. A primeira sincronização ocorre depois do pareamento. O Android consulta o catálogo a cada cinco minutos e só o envia quando a revisão muda ou o Box pede uma cópia. Use **Sincronizar telas** no Android para atualizar antes.
 
-| Teste | Resultado esperado |
+Para apagar um WAV e a letra dele, abra **Biblioteca → No microSD**, mantenha a faixa pressionada e confirme **Apagar**.
+
+## Testar
+
+| Teste | Como conferir |
 | --- | --- |
-| Tela e toque | Em **Configurações → Teste de tela e som**, as barras aparecem em vermelho, verde, azul, branco e preto. O toque abre e fecha o teste. |
-| Saída de áudio | Com o player parado, o teste toca um tom curto e baixo no alto-falante. |
-| Cartão | O painel mostra **microSD OK**. A caixa monta o cartão sem formatá-lo. |
-| Pareamento | O celular informa que está conectado e a caixa mostra **Celular conectado**. |
-| Busca | O resultado aparece na caixa. Selecionar a faixa inicia o envio pelo Android. |
-| Queda durante o envio | O player segue enquanto houver áudio recebido. Com o retorno da rede, o app tenta enviar novamente o bloco pendente. |
-| Modo offline | Depois que a faixa aparecer em **Salvas**, desligue o Wi-Fi do celular e toque a faixa completa. Reinicie a caixa e confira se ela ainda está listada. |
-| Bateria | Teste alimentação, carga e troca entre USB e bateria de acordo com o módulo de energia escolhido. |
+| Telas e scroll | Abra as quatro abas. Após sincronizar uma conta com dados, deslize a tela inicial e confira o histórico, uma playlist e o nome do perfil. |
+| Celular em segundo plano | Ative o serviço, bloqueie o telefone e faça uma busca inédita pelo Box. Selecione uma faixa e verifique o início do áudio e a letra. |
+| Queda durante o envio | Interrompa o Wi-Fi do telefone por alguns segundos. O player segue enquanto houver áudio recebido. Ao reconectar, o envio pode retomar do último bloco gravado. |
+| Cache depois de reiniciar | Espere o WAV aparecer no microSD e a letra carregar. Desconecte o telefone, reinicie a caixa, repita a busca e toque a faixa. Faça uma busca inédita e confira o aviso de celular indisponível. |
+| Tela, toque e alto-falante | Com o player parado, abra **Perfil → Rede, pareamento e diagnóstico → Teste de tela e som**. Verifique as barras de cor e ouça o tom curto. |
+| Cartão e alimentação | O diagnóstico mostra **microSD OK**. Confira a alimentação, a carga e a troca entre USB e bateria em bancada. |
 
-A recepção usa HTTP na rede local. Faça o pareamento numa rede privada e mantenha a caixa acessível somente nessa rede. A versão atual implementa áudio com Android, reprodução WAV no cartão e uma interface em português no ESP32.
+Os [testes automatizados](../Firmware/esp32s3/qemu/README.md) exercitam pareamento, conteúdo do catálogo, toque, busca e leitura offline no ESP32-S3 virtual. O telefone físico valida a integração com os serviços de música e o modo em segundo plano. A bancada física valida o painel Kingtech, o microSD, o Wi-Fi, a bateria e o caminho elétrico do alto-falante.
+
+Use o pareamento por HTTP somente numa rede local privada.
+
+- [Requisitos do Android Studio e do SDK](https://developer.android.com/studio/install)
+- [Tipos de serviço em primeiro plano do Android](https://developer.android.com/develop/background-work/services/fgs/service-types)
+- [Documentação do ESP-IDF 5.4.2](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/get-started/index.html)

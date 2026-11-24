@@ -1,6 +1,8 @@
 import React, { useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { boxState, forgetBox, pairBox, searchBoxMusic, sendTrackToBox, subscribeBox } from '../services/boxCompanion';
+import { ActivityIndicator, PermissionsAndroid, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  boxState, forgetBox, pairBox, refreshBoxCatalog, searchBoxMusic, sendTrackToBox, setBoxBackground, subscribeBox,
+} from '../services/boxCompanion';
 
 function Action({ label, onPress, disabled }) {
   return (
@@ -31,6 +33,16 @@ export default function BoxCompanionScreen() {
     finally { setPairing(false); }
   }
 
+  async function toggleBackground() {
+    setStatus('');
+    try {
+      if (!box.background && Platform.Version >= 33) {
+        await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+      }
+      await setBoxBackground(!box.background);
+    } catch (error) { setStatus(error.message); }
+  }
+
   async function search() {
     const term = query.trim();
     if (!term || searching) return;
@@ -59,7 +71,7 @@ export default function BoxCompanionScreen() {
 
       <View style={styles.card}>
         <Text style={styles.label}>Parear celular</Text>
-        <Text style={styles.text}>Na caixa, abra Configurações → Parear celular. Use o IP e o código exibidos.</Text>
+        <Text style={styles.text}>Na caixa, abra Perfil → Rede, pareamento e diagnóstico → Parear celular. Use o IP e o código exibidos.</Text>
         <TextInput accessibilityLabel="IP da caixa" value={address}
           style={styles.input} placeholder={box.address || 'IP da caixa'}
           keyboardType="decimal-pad" maxLength={15} autoCorrect={false} placeholderTextColor="#9fb8ac"
@@ -76,6 +88,19 @@ export default function BoxCompanionScreen() {
           </Pressable>
         )}
       </View>
+
+      {!!box.address && (
+        <View style={styles.card}>
+          <Text style={styles.label}>Conexão em segundo plano</Text>
+          <Text style={styles.text}>
+            Ative para a caixa continuar recebendo buscas, músicas e letras quando você sair desta tela ou apagar a tela do celular.
+          </Text>
+          <Action label={box.background ? 'Desativar segundo plano' : 'Ativar segundo plano'} onPress={toggleBackground} />
+          <Action label={box.syncing ? 'Sincronizando…' : 'Sincronizar telas'} onPress={refreshBoxCatalog}
+            disabled={!box.online || box.syncing} />
+          {!!box.contentError && <Text style={styles.status}>{box.contentError}</Text>}
+        </View>
+      )}
 
       <View style={styles.card}>
         <Text style={styles.label}>Buscar música</Text>

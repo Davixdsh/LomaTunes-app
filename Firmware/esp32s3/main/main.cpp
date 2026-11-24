@@ -15,7 +15,10 @@ extern "C" void app_main() {
         if (nvs_flash_erase() == ESP_OK) nvs = nvs_flash_init();
     }
     if (nvs != ESP_OK) ESP_LOGE("loma", "Falha no armazenamento de configuração.");
-    if (box::mount_card() && !box.store.init()) ESP_LOGE("loma", "Falha na pasta de músicas.");
+    if (box::mount_card()) {
+        if (!box.store.init()) ESP_LOGE("loma", "Falha na pasta de músicas.");
+        if (!box.content.init()) ESP_LOGE("loma", "Falha no cache de conteúdo.");
+    }
     box.audio_ready = box::init_audio();
     bool network_ready = box::init_network();
     box.sequence = esp_random() & 0x7fffffffU;
