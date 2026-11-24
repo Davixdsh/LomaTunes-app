@@ -8,7 +8,10 @@ A versão atual usa **ESP32-S3, tela touch RGB e microSD**. O LomaTunes no celul
 | [Placa e montagem](Documentacao/PLACA_ESP32S3.md) | Pinagem, peças, alimentação e preparação |
 | [Instalação e uso](Documentacao/USO_ESP32S3.md) | Como gravar o ESP32-S3, instalar o app Android e fazer o primeiro teste |
 | [app](app) | App Android, com **Perfil → LomaTunesBox** para pareamento, busca e envio |
-| [Simulador no Windows](Simulador/Windows) | Testar o app Android real com uma caixa virtual no mesmo Wi-Fi |\n| [Validação](Firmware/esp32s3/tests) | Teste da gravação WAV no cartão e do ciclo de um envio |
+| [ESP32-S3 virtual com QEMU](Firmware/esp32s3/qemu) | Executar o firmware Xtensa em um ESP32-S3 virtual |
+| [Peças e custos](Documentacao/BOM_ESP32S3.md) | BOM atual e estimativa de lote de 100 caixas |
+| [Simulador no Windows](Simulador/Windows) | Testar o app Android real com uma interface de referência em Node.js no mesmo Wi-Fi |
+| [Validação](Firmware/esp32s3/tests) | Teste da gravação WAV no cartão e do ciclo de um envio |
 
 A [Rev H](Documentacao/REV_H_ANDROID.md) documenta a configuração anterior com a Radxa ROCK 2F. O app em `app/` continua oferecendo o modo quiosque dessa revisão quando compilado com `-PlomaKiosk=true`.
 

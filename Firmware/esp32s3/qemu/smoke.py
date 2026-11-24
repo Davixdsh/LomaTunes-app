@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from threading import Thread
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from run_qemu import command
@@ -36,7 +36,10 @@ class Box:
         self.console("status")
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            line = self.lines.get(timeout=max(0.01, deadline - time.monotonic()))
+            try:
+                line = self.lines.get(timeout=max(0.01, deadline - time.monotonic()))
+            except queue.Empty:
+                break
             if "QEMU_STATE " in line:
                 return dict(field.split("=", 1) for field in line.split("QEMU_STATE ", 1)[1].split())
         raise TimeoutError("O console do ESP32-S3 virtual não respondeu")
@@ -121,7 +124,7 @@ def wait_for(check, timeout, process, interval=0.3):
             answer = check()
             if answer:
                 return answer
-        except (URLError, TimeoutError):
+        except OSError:
             pass
         time.sleep(interval)
     raise TimeoutError(f"Condição não atingida em {timeout} segundos")
@@ -139,6 +142,20 @@ def check_screen(box, path):
                                     b"\xff\xff\xff", b"\x00\x00\x00")):
         offset = 3 * (160 * number + 80 + 800 * 150)
         assert pixels[offset:offset + 3] == color, (number, pixels[offset:offset + 3])
+
+
+def request_audio(box):
+    box.tap(300, 84)
+    box.tap(70, 155)  # Campo de busca.
+    box.tap(115, 289)  # Q no teclado virtual.
+    box.tap(650, 156)  # Buscar.
+    search = box.http("/state")["request"]
+    assert search and search["type"] == "search" and search["query"].lower() == "q", search
+    box.http("/results", {"seq": search["seq"], "tracks": [TRACK]})
+    time.sleep(0.6)
+    box.tap(144, 248)
+    play = box.http("/state")["request"]
+    assert play and play["type"] == "play" and play["track"] == TRACK, play
 
 
 def play_and_save(box):
@@ -192,6 +209,8 @@ def main():
             box.http("/pair", {"pin": ("0" if pin[0] != "0" else "1") + pin[1:]}, status=403)
             box.key = box.http("/pair", {"pin": pin})["key"]
             print("Pareamento e autenticação HTTP OK", flush=True)
+            request_audio(box)
+            print("Busca e seleção pela interface com a API do celular OK", flush=True)
             expected = play_and_save(box)
             key = box.key
             print("Envio parcial, retomada, áudio PCM e persistência WAV OK", flush=True)

@@ -12,7 +12,8 @@ Os comandos são executados nesta pasta, no terminal configurado pelo ESP-IDF. E
 
 - [Peças, pinagem e configuração da tela](../../Documentacao/PLACA_ESP32S3.md)
 - [App, Wi-Fi e testes de bancada](../../Documentacao/USO_ESP32S3.md)
-- [Teste no computador](tests/README.md)
+- [Firmware Xtensa no ESP32-S3 virtual (QEMU)](qemu/README.md)
+- [Testes de unidade no computador](tests/README.md)
 
 ## Troca de dados com o celular
 

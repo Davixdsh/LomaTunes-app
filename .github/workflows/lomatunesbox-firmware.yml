@@ -53,8 +53,10 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           apt-get update -qq
           apt-get install -y -qq libgcrypt20 libglib2.0-0 libpixman-1-0 libsdl2-2.0-0 libslirp0
-          . /opt/esp/idf/export.sh
-          python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
+          curl -fsSL https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20250817/qemu-xtensa-softmmu-esp_develop_9.2.2_20250817-x86_64-linux-gnu.tar.xz -o /tmp/loma-qemu.tar.xz
+          echo '588bfaccd0f929650655d10a580f020c6ba9c131712d8fa519280081b8d126eb  /tmp/loma-qemu.tar.xz' | sha256sum -c
+          tar -xJf /tmp/loma-qemu.tar.xz -C /tmp
+          echo /tmp/qemu/bin >> "$GITHUB_PATH"
       - name: Compilar e gerar a imagem para QEMU
         run: |
           . /opt/esp/idf/export.sh
@@ -63,13 +65,26 @@ jobs:
           mv build/merged-binary.bin qemu-original.bin
       - name: Executar os testes no ESP32-S3 virtual
         run: |
-          . /opt/esp/idf/export.sh
-          python smoke.py qemu-original.bin
+          qemu-system-xtensa --version
+          python3 smoke.py qemu-original.bin
+      - name: Mostrar o console do ESP32-S3 virtual
+        if: failure()
+        run: |
+          for log in qemu-*.log; do
+            if [ -f "$log" ]; then tail -n 100 "$log"; fi
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: LomaTunesBox-QEMU
           path: |
+            Firmware/esp32s3/qemu/run_qemu.py
             Firmware/esp32s3/qemu/qemu-original.bin
             Firmware/esp32s3/qemu/qemu-*.log
             Firmware/esp32s3/qemu/qemu-*.ppm
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: QEMU-Linux-depuracao
+          path: /tmp/loma-qemu.tar.xz
+          retention-days: 1

@@ -48,3 +48,44 @@ A tela RGB e o MAX98357A são configurados pelo firmware com o perfil da placa. 
 - [Requisitos de pull-up do cartão SD](https://docs.espressif.com/projects/esp-idf/en/release-v5.4/esp32s3/api-reference/peripherals/sd_pullup_requirements.html)
 - [Periférico RGB do ESP32-S3](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32s3/api-reference/peripherals/lcd/rgb_lcd.html)
 - [MAX98357A](https://www.analog.com/en/products/max98357a.html) e [BQ24074](https://www.ti.com/product/BQ24074)
+
+## Alimentação, conexões e pontos de teste
+
+O ESP32-S3-WROOM-1-N16R8 já reúne processador, flash, PSRAM e antena Wi-Fi. A placa principal reúne reguladores, carregador e proteção USB, soquete microSD, TCA9534, conectores da tela, driver da luz de fundo e MAX98357A. A tela com GT911, alto-falante, bateria e chicotes se conectam à placa. O Android no celular faz a busca e a extração do áudio. A caixa recebe PCM e guarda WAV.
+
+| Circuito | Implementação a conferir no esquema |
+| --- | --- |
+| Alimentação | USB-C de 5 V, detecção de corrente anunciada em CC e carregador BQ24074 com power-path. Dimensionar corrente de entrada e carga conforme a fonte e o pack. Medir a temperatura com a carcaça fechada. |
+| 3,3 V | TPS63070 como referência buck-boost para ESP32-S3, LCD, toque e cartão. Calcular o pico agregado. O guia da Espressif pede capacidade mínima de 500 mA só para a alimentação do chip. |
+| 5 V do áudio | TPS61023 como referência para o MAX98357A. Usar o ganho e o modo SD_MODE definidos no circuito. Ligar o alto-falante entre OUT+ e OUT− e medir a saída diferencial. |
+| Backlight | O Kingtech de referência especifica 18 V típicos com 60 mA. Usar driver de corrente dimensionado à amostra. O GPIO44 aciona CTRL em 3,3 V, com estado apagado durante o boot. |
+| Toque | GT911 em 0x5D e TCA9534PWR em 0x20, com A0/A1/A2 em GND. Usar pull-ups externos em SDA/SCL. P0 e P1 gerenciam reset e INT. |
+| microSD | 1 bit em CLK, CMD e D0. Usar 10 kΩ em CMD e DAT0 a DAT3 no lado do soquete. DAT1 a DAT3 ficam sem conexão ao ESP32. |
+| USB nativa | D− e D+ nos GPIOs 19/20, com ESD e par diferencial de 90 Ω. Colocar a antena na borda e preservar a zona livre indicada pela Espressif. |
+
+O pico das três cargas é cumulativo. Como exemplo de dimensionamento, lógica a 3,3 V × 0,70 A e 90% de eficiência, áudio a 3,2 W e 85% × 90%, e luz de fundo a 18 V × 60 mA e 85% somam cerca de **8,0 W em VSYS**. Isso equivale a aproximadamente **2,4 A em 3,3 V**. É um cenário ilustrativo de pico. Confirme a corrente contínua e de pico do pack, circuito de proteção, conectores, limites térmicos e capacidade da fonte. O BQ24074 pode priorizar a carga do sistema e reduzir a corrente de recarga. Verifique o comportamento com bateria fraca e USB ligado e desligado.
+
+| Pontos de teste | O que medir |
+| --- | --- |
+| GND, VBUS, VBAT, VSYS, 3V3, 5V_AMP, LEDA/LEDK | Tensão, queda de carga e consumo. Reservar pontos para sonda e shunts ou pontes de 0 Ω nas alimentações relevantes. |
+| GPIO0, EN, USB | Modo de gravação, reset, enumeração e log de boot. Encaminhar USB ao conector e manter os pontos de depuração acessíveis. |
+| SDA, SCL, TP_RST e TP_INT | Reconhecer 0x20 e 0x5D e medir o reset do toque. |
+| PCLK, DE e DISP | Verificar frequência, polaridade, sequência e faixas de imagem. |
+| BCLK, LRCLK, DIN e OUT+/OUT− | Conferir I²S em 44,1 e 48 kHz, tom e distorção. Usar sonda diferencial ou técnica apropriada para a saída em ponte. |
+| SD_CLK, SD_CMD, SD_D0 e detecção do soquete se disponível | Inicialização, integridade de sinal e gravação. Usar pads compactos e evitar derivações longas. |
+
+Para o primeiro lote, colocar pads de teste acessíveis no mesmo lado, par de pontos GND e referências mecânicas para um gabarito de pinos de mola. Um ESP32 extra é dispensável. Para ensaiar com DevKitC-1, conferir a revisão antes de ligar periféricos. O LED RGB e o conversor USB–UART da placa de desenvolvimento podem compartilhar GPIOs atribuídos ao Box.
+
+- [Layout, USB e folga da antena](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/pcb-layout-design.html)
+- [GPIOs do DevKitC-1](https://docs.espressif.com/projects/esp-idf/en/v5.3.1/esp32s3/hw-reference/esp32s3/user-guide-devkitc-1.html)
+- [TPS63070](https://www.ti.com/product/TPS63070), [TPS61023](https://www.ti.com/product/TPS61023), [TPS61165](https://www.ti.com/product/TPS61165) e [TUSB320LAI](https://www.ti.com/product/TUSB320LAI)
+- [Peças e custo unitário](BOM_ESP32S3.md)
+
+## Validação do lote piloto
+
+1. Rode o [firmware em QEMU](../Firmware/esp32s3/qemu/README.md) e o teste de integração com o app Android na rede local.
+2. Confira esquema, lista de conexões, footprints, ERC e DRC no KiCad. O perfil de GPIO e a maquete do Canva servem de entrada para o esquema e o layout.
+3. Monte de três a cinco pilotos. Confira as tensões e o consumo com fonte de bancada e limite de corrente antes de conectar a bateria. Grave o firmware via USB e salve o log por placa.
+4. Em cada piloto, execute o teste de cor e som em **Configurações**. Confira também os quatro cantos e o centro do toque, Wi-Fi com a carcaça fechada e leitura/gravação no cartão FAT32.
+5. Com Android real, pesquise uma faixa, toque durante o envio, interrompa a rede, retome o envio e termine o WAV. Reinicie a caixa e reproduza a faixa pelo menu **Salvas** com o telefone desconectado.
+6. Faça a transição entre bateria e USB com a tela ligada e áudio em reprodução. Registre corrente, aquecimento, reinicializações e autonomia sob a carga definida. Faça a inspeção mecânica, elétrica e do conjunto de áudio antes de aprovar o lote.
