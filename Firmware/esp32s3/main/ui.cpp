@@ -177,6 +177,7 @@ void add_track_row(lv_obj_t *list, const Track &track, size_t index, lv_event_cb
                    bool card = false) {
     auto *row = lv_btn_create(list);
     lv_obj_set_size(row, card ? 224 : LV_PCT(98), card ? 98 : 55);
+    if (!card) lv_obj_set_style_pad_ver(row, 5, 0);
     lv_obj_set_style_radius(row, 8, 0);
     lv_obj_set_style_shadow_width(row, 0, 0);
     lv_obj_set_style_bg_color(row, lv_color_hex(card ? card_surface : surface), 0);
