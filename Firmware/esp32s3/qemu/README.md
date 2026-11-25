@@ -13,13 +13,35 @@ O QEMU da Espressif inicia uma imagem de flash com bootloader, tabela de partiç
 
 ## Abrir no Windows
 
-Baixe o artefato `LomaTunesBox-QEMU` da [execução do GitHub Actions](https://github.com/Davixdsh/LomaTunes-app/actions?query=branch%3ALomaTunesBox). Ele vem com `qemu-original.bin` e `run_qemu.py`. Para rodar esse build pronto, use Python 3 e o [QEMU para Windows x64 da Espressif](https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20250817/qemu-xtensa-softmmu-esp_develop_9.2.2_20250817-x86_64-w64-mingw32.tar.xz), extraído com as DLLs e as pastas do pacote. A versão 9.2.2 de 17 de agosto de 2025 oferece PSRAM octal. Execute os comandos na pasta do artefato no PowerShell.
+Baixe o artefato `LomaTunesBox-QEMU` da [execução do GitHub Actions](https://github.com/Davixdsh/LomaTunes-app/actions?query=branch%3ALomaTunesBox). Ele vem com `qemu-original.bin` e `run_qemu.py`. Para rodar esse build pronto, use o  [QEMU para Windows x64 da Espressif](https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20250817/qemu-xtensa-softmmu-esp_develop_9.2.2_20250817-x86_64-w64-mingw32.tar.xz), extraído com as pastas do pacote. A versão 9.2.2 de 17 de agosto de 2025 oferece PSRAM octal.
+
+### Instalar a DLL do QEMU
+
+O executável dessa versão depende de `libiconv-2.dll`. O pacote para Windows não inclui essa biblioteca e o Windows pode encerrar o QEMU com `0xC0000135`. O pacote [libiconv para MinGW64 do MSYS2](https://packages.msys2.org/packages/mingw-w64-x86_64-libiconv) fornece a DLL. Use Python 3.14 ou posterior para extrair o `.tar.zst` e ajuste `$qemuBin` para a pasta que contém `qemu-system-xtensa.exe`.
 
 ```powershell
-$env:Path = "C:\caminho\para\qemu\bin;$env:Path"
+$qemuBin = "C:\caminho\para\qemu\bin"
+$pacote = Join-Path $env:TEMP "loma-libiconv-1.19.1-1.tar.zst"
+$destino = Join-Path $env:TEMP "loma-libiconv-1.19.1-1"
+$url = "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst"
+Invoke-WebRequest -UseBasicParsing $url -OutFile $pacote -ErrorAction Stop
+if ((Get-FileHash $pacote -Algorithm SHA256).Hash -ne "50e915aa36fdbe6c84acc8954e939275609ba051cdb4eeeff3884453c28efde0") {
+    throw "O arquivo baixado é diferente do publicado pelo MSYS2."
+}
+py -3 -m tarfile -e $pacote $destino
+if ($LASTEXITCODE -ne 0) { throw "Falha ao extrair o pacote do MSYS2." }
+Copy-Item (Join-Path $destino "mingw64\bin\libiconv-2.dll") $qemuBin -ErrorAction Stop
+```
+
+Na mesma janela do PowerShell, entre na pasta do artefato e confirme a versão do QEMU antes de iniciar.
+
+```powershell
+$env:Path = "$qemuBin;$env:Path"
 qemu-system-xtensa --version
-Copy-Item qemu-original.bin qemu-teste.bin
-python run_qemu.py qemu-teste.bin --bind 0.0.0.0 --port 80
+if (!(Test-Path .\qemu-teste.bin)) {
+    Copy-Item .\qemu-original.bin .\qemu-teste.bin
+}
+py -3 .\run_qemu.py .\qemu-teste.bin --bind 0.0.0.0 --port 80
 ```
 
 A cópia gravável mantém o pareamento, o catálogo, as buscas, os WAVs e as letras. Preserve a imagem original para repetir o teste do zero.
