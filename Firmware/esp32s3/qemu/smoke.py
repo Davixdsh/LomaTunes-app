@@ -162,20 +162,23 @@ def check_cover(box, path):
     box.screenshot(path)
     magic, size, depth, pixels = path.read_bytes().split(b"\n", 3)
     assert magic == b"P6" and size.split() == [b"800", b"480"] and depth == b"255"
-    offset = 3 * (136 + 800 * 180)
-    assert pixels[offset:offset + 3] == b"\xff\x00\x00", pixels[offset:offset + 3]
+    for x, y in ((45, 90), (136, 180), (225, 272)):
+        offset = 3 * (x + 800 * y)
+        assert pixels[offset:offset + 3] == b"\xff\x00\x00", (x, y, pixels[offset:offset + 3])
 
 
-def search_from_screen(box):
+def search_from_screen(box, *, capture=False):
     box.tap(300, 84)
     box.tap(70, 155)  # Campo de busca.
+    if capture:
+        box.screenshot(Path("qemu-teclado.ppm").resolve())
     box.tap(115, 289)  # Q no teclado virtual.
     box.tap(650, 156)  # Buscar.
 
 
 def request_audio(box):
     assert box.http("/state")["audio"]
-    search_from_screen(box)
+    search_from_screen(box, capture=True)
     search = box.http("/state")["request"]
     assert search and search["type"] == "search" and search["query"].lower() == "q", search
     box.http("/results", {"seq": search["seq"], "tracks": [TRACK]})
@@ -253,6 +256,7 @@ def main():
             assert box.http("/catalog", CATALOG)["ok"]
             assert box.http("/state")["catalogRevision"] == CATALOG["revision"]
             box.tap(714, 73)
+            box.screenshot(Path("qemu-perfil.ppm").resolve())
             box.tap(100, 84)
             box.screenshot(Path("qemu-inicio.ppm").resolve())
             request_audio(box)

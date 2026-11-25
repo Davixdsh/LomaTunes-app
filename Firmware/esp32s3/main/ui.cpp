@@ -250,7 +250,6 @@ void setup_now(lv_obj_t *tab) {
     cover_placeholder = label(art, LV_SYMBOL_AUDIO, &font_36, muted);
     lv_obj_center(cover_placeholder);
     cover_image = lv_img_create(art);
-    lv_img_set_pivot(cover_image, 0, 0);
     lv_img_set_zoom(cover_image, 512);
     lv_obj_add_flag(cover_image, LV_OBJ_FLAG_HIDDEN);
 
@@ -278,6 +277,7 @@ void setup_now(lv_obj_t *tab) {
     lv_obj_set_pos(progress, right + 53, 133);
     lv_obj_set_size(progress, column - 118, 7);
     lv_obj_set_style_bg_color(progress, lv_color_hex(0x3d3d3d), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(progress, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(progress, lv_color_hex(accent), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(progress, lv_color_hex(accent), LV_PART_KNOB);
     lv_obj_set_style_pad_all(progress, 4, LV_PART_KNOB);
@@ -309,6 +309,10 @@ void setup_now(lv_obj_t *tab) {
             play_queued(play_queue_index + 1);
     });
     lv_obj_set_pos(next_track, right + 218, 165);
+    for (auto *control : {previous_track, next_track}) {
+        lv_obj_set_style_bg_color(control, lv_color_hex(surface), LV_STATE_DISABLED);
+        lv_obj_set_style_opa(control, LV_OPA_40, LV_STATE_DISABLED);
+    }
     auto *stop = button(tab, LV_SYMBOL_STOP, 64, [](lv_event_t *) {
         auto &box = runtime();
         std::lock_guard lock(box.mutex);
@@ -324,6 +328,7 @@ void setup_now(lv_obj_t *tab) {
     lv_obj_set_size(volume, 203, 6);
     lv_slider_set_value(volume, 55, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(volume, lv_color_hex(0x3d3d3d), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(volume, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(volume, lv_color_hex(accent), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(volume, lv_color_hex(accent), LV_PART_KNOB);
     lv_obj_set_style_pad_all(volume, 4, LV_PART_KNOB);
@@ -692,6 +697,7 @@ void refresh() {
             cover_descriptor.data_size = sizeof(Cover);
             cover_descriptor.data = reinterpret_cast<const uint8_t *>(shown_cover->data());
             lv_img_set_src(cover_image, &cover_descriptor);
+            lv_img_set_pivot(cover_image, 0, 0);
             lv_obj_invalidate(cover_image);
             lv_obj_clear_flag(cover_image, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(cover_placeholder, LV_OBJ_FLAG_HIDDEN);
