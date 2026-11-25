@@ -583,7 +583,7 @@ void refresh_networks() {
         for (size_t i = 0; i < nearby_networks.size(); ++i) {
             const auto &network = nearby_networks[i];
             const char *security = network.supported ? (network.secured ? "Protegida" : "Aberta") : "Não compatível";
-            const std::string title = std::string(network.secured ? LV_SYMBOL_LOCK : LV_SYMBOL_WIFI) + "   " +
+            const std::string title = std::string(LV_SYMBOL_WIFI "   ") +
                 clean_text(network.ssid, 32);
             const std::string description = std::string(security) + "   ·   " + std::to_string(network.rssi) + " dBm";
             add_track_row(networks_list, {"", title, description}, i, [](lv_event_t *event) {
