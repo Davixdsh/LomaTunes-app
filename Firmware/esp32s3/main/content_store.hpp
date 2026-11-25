@@ -9,6 +9,10 @@ namespace box {
 constexpr size_t max_catalog_json = 64 * 1024;
 constexpr size_t max_lyrics_json = 32 * 1024;
 
+constexpr size_t cover_side = 112;
+using Cover = std::array<uint16_t, cover_side * cover_side>;
+constexpr size_t max_cover_json = 36 * 1024;
+
 struct Playlist {
     std::string name;
     std::vector<Track> tracks;
@@ -17,6 +21,8 @@ struct Playlist {
 struct Catalog {
     std::string revision, name;
     bool guest = true;
+    // -1 indica um catálogo antigo, anterior à sincronização dos contadores.
+    int plays = -1, most_played_count = -1, history_count = -1;
     std::vector<Track> most_played, history;
     std::vector<std::string> mix;
     std::vector<Playlist> playlists;
@@ -51,6 +57,9 @@ public:
     std::shared_ptr<const Lyrics> lyrics(const std::string &id) const;
     bool save_lyrics(const std::string &id, const cJSON *packet);
     void erase_lyrics(const std::string &id);
+    std::shared_ptr<const Cover> cover(const std::string &id) const;
+    bool save_cover(const std::string &id, const Cover &image);
+    void erase_cover(const std::string &id);
 private:
     struct Search {
         std::string key;

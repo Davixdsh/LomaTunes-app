@@ -58,10 +58,10 @@ export async function loadBoxCatalog(previous) {
   if (session.uid !== user.uid) return null;
   const retained = previous?.uid === user.uid ? previous : null;
   const [mostResult, historyResult, playlistResult] = await Promise.all([
-    getMostPlayed(user.uid, 10), getHistory(user.uid, 16), getPlaylists(user.uid, 12),
+    getMostPlayed(user.uid), getHistory(user.uid), getPlaylists(user.uid, 12),
   ]);
-  const mostPlayed = mostResult.error ? retained?.data.mostPlayed ?? [] : tracksForBox(mostResult.tracks);
-  const history = historyResult.error ? retained?.data.history ?? [] : tracksForBox(historyResult.history);
+  const mostPlayed = mostResult.error ? retained?.data.mostPlayed ?? [] : tracksForBox(mostResult.tracks?.slice(0, 10));
+  const history = historyResult.error ? retained?.data.history ?? [] : tracksForBox(historyResult.history?.slice(0, 16));
   const mix = [...new Set([...mostPlayed, ...history].map(track => track.artist).filter(Boolean))].slice(0, 8);
   let playlists = retained?.playlists ?? [];
   let complete = !(mostResult.error || historyResult.error || playlistResult.error);
@@ -79,7 +79,15 @@ export async function loadBoxCatalog(previous) {
   }
   if (auth.currentUser?.uid !== user.uid) return null;
   const data = {
-    profile: { name: user.isAnonymous ? 'Convidado' : compact(user.displayName, 72) || 'Usuário', guest: user.isAnonymous },
+    profile: {
+      name: user.isAnonymous ? 'Convidado' : compact(user.displayName, 72) || 'Usuário',
+      guest: user.isAnonymous,
+      plays: mostResult.error ? retained?.data.profile.plays : mostResult.tracks?.reduce(
+        (total, track) => total + (Number(track.count) || 0), 0,
+      ),
+      mostPlayedCount: mostResult.error ? retained?.data.profile.mostPlayedCount : mostResult.count,
+      historyCount: historyResult.error ? retained?.data.profile.historyCount : historyResult.count,
+    },
     mostPlayed,
     history,
     mix,

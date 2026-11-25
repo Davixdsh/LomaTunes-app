@@ -20,6 +20,8 @@ let catalogFlight;
 let catalogRefreshAt = 0;
 let catalogRetryAt = 0;
 let lyricsFlight;
+let coverFlight;
+let coverAttempt = { id: '', at: 0 };
 let lyricsAttempt = { id: '', at: 0 };
 let busyPolling = false;
 let pendingRequest = null;
@@ -74,7 +76,8 @@ function changeSession(next) {
   native.cancelAudio();
   session = next;
   pendingRequest = pendingReply = sending = null;
-  catalog = catalogFlight = lyricsFlight = null;
+  catalog = catalogFlight = lyricsFlight = coverFlight = null;
+  coverAttempt = { id: '', at: 0 };
   catalogRefreshAt = catalogRetryAt = 0;
   lyricsAttempt = { id: '', at: 0 };
   update({
@@ -185,6 +188,19 @@ async function processRequest(request, device) {
   if (session === device) pendingReply = reply;
 }
 
+function syncCover(device, id, now) {
+  if (!native.sendCover || !/^[A-Za-z0-9_-]{11}$/.test(id ?? '') ||
+      coverFlight || (coverAttempt.id === id && now < coverAttempt.at)) return;
+  const active = {};
+  coverFlight = active;
+  coverAttempt = { id, at: now + 60000 };
+  void call(device, 'sendCover', id).catch(() => {
+    // A capa é opcional e pode ser recuperada numa próxima tentativa.
+  }).finally(() => {
+    if (coverFlight === active) coverFlight = null;
+  });
+}
+
 function syncContent(device, state) {
   if (state.content !== 1 || !native.publishContent) return;
   const now = Date.now();
@@ -223,6 +239,7 @@ function syncContent(device, state) {
     })();
   }
 
+  syncCover(device, state.coverFor, now);
   const track = toBoxTrack(state.lyricsFor);
   if (!track || lyricsFlight || (lyricsAttempt.id === track.id && now < lyricsAttempt.at)) return;
   const active = {};

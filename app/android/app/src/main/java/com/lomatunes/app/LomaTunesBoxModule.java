@@ -2,6 +2,12 @@ package com.lomatunes.app;
 
 import android.content.Intent;
 import android.os.Build;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.util.Base64;
 
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
@@ -11,9 +17,12 @@ import com.facebook.react.bridge.ReadableMap;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.URL;
+import java.net.HttpURLConnection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -24,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class LomaTunesBoxModule extends ReactContextBaseJavaModule {
     private final ExecutorService control = Executors.newSingleThreadExecutor();
     private final ExecutorService content = Executors.newSingleThreadExecutor();
+    private final ExecutorService covers = Executors.newSingleThreadExecutor();
     private final ExecutorService audio = Executors.newSingleThreadExecutor();
     private final AtomicLong audioGeneration = new AtomicLong();
 
@@ -93,6 +103,65 @@ public final class LomaTunesBoxModule extends ReactContextBaseJavaModule {
     }
 
     @ReactMethod
+    public void sendCover(String address, String key, String id, Promise promise) {
+        if (!id.matches("[A-Za-z0-9_-]{11}")) {
+            promise.reject("BOX_CONTENT", "Faixa inválida.");
+            return;
+        }
+        run(covers, promise, () -> {
+            JSONObject packet = new JSONObject().put("id", id).put("rgb", trackCover(id));
+            try (LocalBoxHttp box = new LocalBoxHttp(address, key)) {
+                return box.post("/v1/cover", packet);
+            }
+        });
+    }
+
+    private static String trackCover(String id) throws IOException {
+        final int side = 112;
+        final int limit = 512 * 1024;
+        HttpURLConnection request = (HttpURLConnection) new URL(
+                "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg").openConnection();
+        request.setInstanceFollowRedirects(false);
+        request.setConnectTimeout(3000);
+        request.setReadTimeout(3000);
+        byte[] jpeg;
+        try (InputStream in = request.getInputStream();
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] chunk = new byte[4096];
+            for (int size; (size = in.read(chunk)) != -1;) {
+                if (out.size() + size > limit) throw new IOException("Capa muito grande.");
+                out.write(chunk, 0, size);
+            }
+            jpeg = out.toByteArray();
+        } finally {
+            request.disconnect();
+        }
+        Bitmap image = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+        if (image == null) throw new IOException("Capa indisponível.");
+        Bitmap thumbnail = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+        try {
+            int size = Math.min(image.getWidth(), image.getHeight());
+            int x = (image.getWidth() - size) / 2;
+            int y = (image.getHeight() - size) / 2;
+            new Canvas(thumbnail).drawBitmap(image, new Rect(x, y, x + size, y + size),
+                    new Rect(0, 0, side, side), new Paint(Paint.FILTER_BITMAP_FLAG));
+            int[] pixels = new int[side * side];
+            thumbnail.getPixels(pixels, 0, side, 0, 0, side, side);
+            byte[] rgb = new byte[pixels.length * 2];
+            for (int i = 0; i < pixels.length; i++) {
+                int color = pixels[i];
+                int value = ((color >>> 8) & 0xf800) | ((color >>> 5) & 0x07e0) | ((color >>> 3) & 0x001f);
+                rgb[i * 2] = (byte) value;
+                rgb[i * 2 + 1] = (byte) (value >>> 8);
+            }
+            return Base64.encodeToString(rgb, Base64.NO_WRAP);
+        } finally {
+            thumbnail.recycle();
+            image.recycle();
+        }
+    }
+
+    @ReactMethod
     public void setBackground(boolean enabled, Promise promise) {
         ReactApplicationContext context = getReactApplicationContext();
         Intent intent = new Intent(context, LomaTunesBoxService.class);
@@ -147,6 +216,7 @@ public final class LomaTunesBoxModule extends ReactContextBaseJavaModule {
         cancelAudio();
         control.shutdownNow();
         content.shutdownNow();
+        covers.shutdownNow();
         audio.shutdownNow();
         super.invalidate();
     }

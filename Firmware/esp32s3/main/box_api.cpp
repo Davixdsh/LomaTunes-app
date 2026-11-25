@@ -16,6 +16,7 @@
 #include "esp_http_server.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "mbedtls/base64.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -49,26 +50,36 @@ void Runtime::queue_search(std::string query) {
     ++results_version;
     notice = "Buscando no celular...";
 }
-void Runtime::queue_track(const Track &track) {
+bool Runtime::queue_track(const Track &track) {
     if (const auto *cached = store.find(track.id)) {
         autoplay_id.clear();
         play(*cached, false);
-        return;
+        return audio_ready;
     }
-    if (!live()) { notice = phone_unavailable; return; }
+    if (!live()) { notice = phone_unavailable; return false; }
     if (request.type != RequestType::none || store.upload().active) {
-        notice = "Aguarde o envio atual."; return;
+        notice = "Aguarde o envio atual."; return false;
     }
     if (++sequence > 0x7fffffffU) sequence = 1;
     request = {RequestType::play, sequence, track, {}};
     request_started = now_ms();
     notice = "Preparando o áudio no celular...";
+    return true;
+}
+void Runtime::seek(unsigned percent) {
+    const auto *cached = player.incoming ? nullptr : store.find(player.track.id);
+    const size_t frame = player.format.frame_bytes();
+    if (!cached || !frame || cached->bytes < frame) return;
+    const size_t position = cached->bytes * uint64_t(std::min(percent, 100U)) / 100U / frame * frame;
+    player.position = std::min(position, cached->bytes - frame);
+    ++player.generation;  // Descarte a atualização de posição do bloco I²S anterior.
 }
 void Runtime::stop(bool cancel_autoplay) {
     const uint32_t generation = player.generation + 1;
     player = {};
     player.generation = generation;
     active_lyrics.reset();
+    active_cover.reset();
     lyrics_unavailable = false;
     if (cancel_autoplay) autoplay_id.clear();
 }
@@ -76,6 +87,7 @@ void Runtime::play(const StoredTrack &item, bool incoming) {
     if (!audio_ready) { notice = "Saída de áudio indisponível."; return; }
     if (player.track.id != item.track.id) {
         active_lyrics = content.lyrics(item.track.id);
+        active_cover = content.cover(item.track.id);
         lyrics_unavailable = false;
     }
     player = {item.track, item.format, player.generation + 1, 0, incoming, false, false};
@@ -242,6 +254,8 @@ esp_err_t state(httpd_req_t *req) {
         if (!box.player.track.id.empty() && !box.active_lyrics && !box.lyrics_unavailable) {
             cJSON_AddItemToObject(answer.get(), "lyricsFor", track_to_json(box.player.track));
         }
+        if (!box.player.track.id.empty() && !box.active_cover)
+            cJSON_AddStringToObject(answer.get(), "coverFor", box.player.track.id.c_str());
         cJSON_AddBoolToObject(answer.get(), "sd", box.store.ready());
         cJSON_AddBoolToObject(answer.get(), "audio", box.audio_ready);
         cJSON_AddStringToObject(answer.get(), "notice", box.notice.c_str());
@@ -387,7 +401,10 @@ esp_err_t finish(httpd_req_t *req, cJSON *payload) {
         } else if (box.store.upload().active && box.store.upload().media.track.id == id) {
             result = box.store.finish(bytes);
             if (result == StoreError::none) {
-                if (box.player.track.id == id && box.player.incoming) box.player.incoming = false;
+                if (box.player.track.id == id && box.player.incoming) {
+                    box.player.incoming = false;
+                    if (box.active_cover) box.content.save_cover(id, *box.active_cover);
+                }
                 if (box.autoplay_id == id) box.play(*box.store.find(id), false);
                 box.autoplay_id.clear();
                 box.notice = "Faixa salva no microSD.";
@@ -426,6 +443,23 @@ esp_err_t lyrics_update(httpd_req_t *req, cJSON *payload) {
     return ok(req);
 }
 
+esp_err_t cover_update(httpd_req_t *req, cJSON *payload) {
+    const auto id = str(payload, "id");
+    const char *encoded = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(payload, "rgb"));
+    if (!valid_id(id) || !encoded) return error(req, "400 Bad Request", "Capa inválida.");
+    auto image = std::make_shared<Cover>();
+    size_t written{};
+    if (mbedtls_base64_decode(reinterpret_cast<uint8_t *>(image->data()), sizeof(Cover), &written,
+                             reinterpret_cast<const uint8_t *>(encoded), strlen(encoded)) != 0 ||
+        written != sizeof(Cover)) return error(req, "400 Bad Request", "Capa inválida.");
+
+    auto &box = runtime();
+    std::lock_guard lock(box.mutex);
+    if (box.player.track.id == id) box.active_cover = image;
+    if (box.store.find(id) && !box.content.save_cover(id, *image)) return store_error(req, StoreError::io);
+    return ok(req);
+}
+
 esp_err_t post(httpd_req_t *req) {
     if (!strcmp(req->uri, "/v1/pair")) return pair(req);
     if (!authorize(req)) return error(req, "401 Unauthorized", "Pareie o celular com a caixa.", true);
@@ -433,10 +467,12 @@ esp_err_t post(httpd_req_t *req) {
     const char *uri = req->uri;
     const bool catalog = !strcmp(uri, "/v1/catalog");
     const bool lyrics = !strcmp(uri, "/v1/lyrics");
-    auto payload = body_json(req, catalog ? max_catalog_json : lyrics ? max_lyrics_json : 8192);
+    const bool cover = !strcmp(uri, "/v1/cover");
+    auto payload = body_json(req, catalog ? max_catalog_json : lyrics ? max_lyrics_json : cover ? max_cover_json : 8192);
     if (!payload) return error(req, "400 Bad Request", "Corpo JSON inválido.", true);
     if (catalog) return catalog_update(req, payload.get());
     if (lyrics) return lyrics_update(req, payload.get());
+    if (cover) return cover_update(req, payload.get());
     if (!strcmp(uri, "/v1/results")) return complete_request(req, payload.get());
     if (!strcmp(uri, "/v1/play")) return play_local(req, payload.get());
     if (!strcmp(uri, "/v1/audio/begin")) return begin(req, payload.get());
@@ -525,7 +561,7 @@ bool start_api() {
     if (httpd_start(&server, &cfg) != ESP_OK) return false;
     const httpd_uri_t status{.uri = "/v1/state", .method = HTTP_GET, .handler = get, .user_ctx = nullptr};
     if (httpd_register_uri_handler(server, &status) != ESP_OK) { httpd_stop(server); return false; }
-    for (const char *uri : {"/v1/pair", "/v1/results", "/v1/play", "/v1/audio/begin", "/v1/audio/chunk", "/v1/audio/end", "/v1/catalog", "/v1/lyrics"}) {
+    for (const char *uri : {"/v1/pair", "/v1/results", "/v1/play", "/v1/audio/begin", "/v1/audio/chunk", "/v1/audio/end", "/v1/catalog", "/v1/lyrics", "/v1/cover"}) {
         const httpd_uri_t route{.uri = uri, .method = HTTP_POST, .handler = post, .user_ctx = nullptr};
         if (httpd_register_uri_handler(server, &route) != ESP_OK) { httpd_stop(server); return false; }
     }

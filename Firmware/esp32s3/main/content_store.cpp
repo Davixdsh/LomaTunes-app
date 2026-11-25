@@ -145,6 +145,13 @@ std::shared_ptr<const Catalog> ContentStore::read_catalog(const cJSON *value) co
     out->revision = revision;
     out->name = clean_text(string(profile, "name"), 80);
     out->guest = cJSON_IsTrue(member(profile, "guest"));
+    const auto counter = [&](const char *key) {
+        const double n = cJSON_GetNumberValue(member(profile, key));
+        return n >= 0 && n <= INT32_MAX && std::floor(n) == n ? static_cast<int>(n) : -1;
+    };
+    out->plays = counter("plays");
+    out->most_played_count = counter("mostPlayedCount");
+    out->history_count = counter("historyCount");
     out->most_played = read_tracks(member(value, "mostPlayed"), 10);
     out->history = read_tracks(member(value, "history"), 16);
     for (auto *name = member(value, "mix")->child; name && out->mix.size() < 8; name = name->next) {
@@ -229,4 +236,33 @@ bool ContentStore::save_lyrics(const std::string &id, const cJSON *packet) {
 void ContentStore::erase_lyrics(const std::string &id) {
     if (mounted_) erase_json(directory_ + "/" + track_file_stem(id) + ".lrc.json");
 }
+std::shared_ptr<const Cover> ContentStore::cover(const std::string &id) const {
+    if (!mounted_ || !valid_id(id)) return {};
+    const std::string path = directory_ + "/" + track_file_stem(id) + ".rgb";
+    FILE *file = fopen(path.c_str(), "rb");
+    if (!file) return {};
+    auto image = std::make_shared<Cover>();
+    const bool ok = fread(image->data(), sizeof(uint16_t), image->size(), file) == image->size();
+    fclose(file);
+    return ok ? image : nullptr;
+}
+
+bool ContentStore::save_cover(const std::string &id, const Cover &image) {
+    if (!mounted_ || !valid_id(id)) return false;
+    const std::string path = directory_ + "/" + track_file_stem(id) + ".rgb";
+    const std::string partial = path + ".tmp";
+    FILE *file = fopen(partial.c_str(), "wb");
+    if (!file) return false;
+    const bool written = fwrite(image.data(), sizeof(uint16_t), image.size(), file) == image.size();
+    const bool closed = fclose(file) == 0;
+    if (written && closed && rename(partial.c_str(), path.c_str()) == 0) return true;
+    unlink(partial.c_str());
+    return false;
+}
+
+void ContentStore::erase_cover(const std::string &id) {
+    if (!mounted_ || !valid_id(id)) return;
+    unlink((directory_ + "/" + track_file_stem(id) + ".rgb").c_str());
+}
+
 } // namespace box

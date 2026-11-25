@@ -8,6 +8,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 
 
 def command(flash, bind, port, display, qmp_port=None):
@@ -23,7 +24,7 @@ def command(flash, bind, port, display, qmp_port=None):
     return args
 
 
-def display_frames(listener, filename, frames, stopped, errors):
+def display_frames(listener, filename, frames, stopped, errors, wake):
     """Lê a tela pelo QMP sem interromper os eventos da janela."""
     try:
         connection, _ = listener.accept()
@@ -45,11 +46,19 @@ def display_frames(listener, filename, frames, stopped, errors):
 
             if "error" in request("qmp_capabilities"):
                 raise RuntimeError("O QEMU recusou a inicialização do monitor.")
+            previous = None
+            interactive_until = 0.0
             while not stopped.is_set():
+                if wake.is_set():
+                    wake.clear()
+                    interactive_until = time.monotonic() + 0.4
                 answer = request("screendump", {"filename": str(filename)})
                 if "return" in answer:
-                    frames.append(filename.read_bytes())
-                stopped.wait(0.15)
+                    frame = filename.read_bytes()
+                    if frame != previous:
+                        frames.append(frame)
+                        previous = frame
+                wake.wait(0.05 if time.monotonic() < interactive_until else 0.17)
             request("quit")
     except (OSError, ValueError, RuntimeError) as error:
         if not stopped.is_set():
@@ -77,7 +86,7 @@ def run_with_mouse(flash, bind, port, environment):
     info = screen.create_text(width // 2, height // 2, text="Iniciando o LomaTunesBox…", fill="white")
     frames, errors = deque(maxlen=1), deque(maxlen=1)
     stopped = threading.Event()
-    previous = None
+    wake = threading.Event()
     photo = None
 
     try:
@@ -90,26 +99,23 @@ def run_with_mouse(flash, bind, port, environment):
             environment["SDL_VIDEODRIVER"] = "dummy"
             with subprocess.Popen(args, stdin=subprocess.PIPE, env=environment) as process:
                 worker = threading.Thread(target=display_frames, args=(
-                    listener, Path(folder) / "lcd.ppm", frames, stopped, errors,
+                    listener, Path(folder) / "lcd.ppm", frames, stopped, errors, wake,
                 ), daemon=True)
                 worker.start()
 
                 def refresh():
-                    nonlocal previous, photo
+                    nonlocal photo
                     if frames:
-                        frame = frames.popleft()
-                        if frame != previous:
-                            image = tk.PhotoImage(data=frame, format="ppm")
-                            screen.itemconfigure(picture, image=image)
-                            photo = image
-                            previous = frame
-                            screen.itemconfigure(info, text="")
+                        image = tk.PhotoImage(data=frames.popleft(), format="ppm")
+                        screen.itemconfigure(picture, image=image)
+                        photo = image
+                        screen.itemconfigure(info, text="")
                     if process.poll() is not None or errors:
                         message = errors.pop() if errors else f"O QEMU encerrou com código {process.returncode}."
                         screen.itemconfigure(picture, image="")
                         screen.itemconfigure(info, text=message, width=width - 40)
                         return
-                    window.after(50, refresh)
+                    window.after(30, refresh)
 
                 def tap(event):
                     if photo is None or photo.width() != width or photo.height() != height:
@@ -118,6 +124,7 @@ def run_with_mouse(flash, bind, port, environment):
                         try:
                             process.stdin.write(f"tap {event.x} {event.y}\n".encode("ascii"))
                             process.stdin.flush()
+                            wake.set()
                         except OSError as error:
                             errors.append(str(error))
 
@@ -127,6 +134,7 @@ def run_with_mouse(flash, bind, port, environment):
                     window.mainloop()
                 finally:
                     stopped.set()
+                    wake.set()
                     try:
                         process.wait(timeout=5)
                     except subprocess.TimeoutExpired:

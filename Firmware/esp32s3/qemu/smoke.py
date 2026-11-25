@@ -1,5 +1,6 @@
 """Exercita o firmware Xtensa da Box por UART e HTTP no QEMU."""
 import argparse
+import base64
 from contextlib import contextmanager
 import json
 import os
@@ -20,7 +21,7 @@ from run_qemu import command
 TRACK = {"id": "e4mULaQ198a", "title": "Faixa de teste", "artist": "LomaTunes"}
 CATALOG = {
     "revision": "ba5e-1",
-    "profile": {"name": "Pessoa de teste", "guest": False},
+    "profile": {"name": "Pessoa de teste", "guest": False, "plays": 12, "mostPlayedCount": 1, "historyCount": 1},
     "mostPlayed": [TRACK], "history": [TRACK], "mix": ["LomaTunes"],
     "playlists": [{"name": "Minha playlist", "tracks": [TRACK]}],
 }
@@ -157,6 +158,14 @@ def check_screen(box, path):
         assert pixels[offset:offset + 3] == color, (number, pixels[offset:offset + 3])
 
 
+def check_cover(box, path):
+    box.screenshot(path)
+    magic, size, depth, pixels = path.read_bytes().split(b"\n", 3)
+    assert magic == b"P6" and size.split() == [b"800", b"480"] and depth == b"255"
+    offset = 3 * (136 + 800 * 180)
+    assert pixels[offset:offset + 3] == b"\xff\x00\x00", pixels[offset:offset + 3]
+
+
 def search_from_screen(box):
     box.tap(300, 84)
     box.tap(70, 155)  # Campo de busca.
@@ -194,12 +203,18 @@ def play_and_save(box):
     assert send(0)["offset"] == offset  # Uma repetição não acrescenta dados.
     # O celular pausa o envio. O box continua consumindo o que já chegou.
     first = wait_for(lambda: frames(box), 12, box.process)
-    assert box.http("/state")["lyricsFor"] == TRACK
+    state = box.http("/state")
+    assert state["lyricsFor"] == TRACK and state["coverFor"] == TRACK["id"], state
+    assert box.http("/cover", {"id": TRACK["id"], "rgb": "AAA="}, status=400)["error"]
     assert box.http("/lyrics", LYRICS)["ok"]
     assert box.snapshot()["lyrics"] == "2"
     assert "lyricsFor" not in box.http("/state")
-    box.screenshot(Path("qemu-letra.ppm").resolve())
-    time.sleep(0.6)
+    rgb = base64.b64encode(struct.pack("<H", 0xf800) * (112 * 112)).decode()
+    assert box.http("/cover", {"id": TRACK["id"], "rgb": rgb})["ok"]
+    assert "coverFor" not in box.http("/state")
+    time.sleep(0.45)
+    check_cover(box, Path("qemu-letra.ppm").resolve())
+    time.sleep(0.15)
     assert frames(box) > first
     assert box.http("/audio/begin", parameters)["offset"] == offset
     offset = send(offset)["offset"]
@@ -226,7 +241,7 @@ def main():
             wait_for(lambda: box.snapshot()["ip"] != "-", 20, box.process)
             box.screenshot(Path("qemu-interface.ppm").resolve())
             box.tap(700, 84)
-            box.tap(200, 268)
+            box.tap(200, 380)
             box.tap(115, 291)
             pin = box.snapshot()["pin"]
             assert pin.isdigit() and len(pin) == 6, pin
@@ -254,6 +269,7 @@ def main():
             assert cached["live"] == "0" and cached["pending"] == "0" and cached["results"] == "1", cached
             box.tap(144, 248)
             wait_for(lambda: box.snapshot()["lyrics"] == "2", 5, box.process)
+            check_cover(box, Path("qemu-capa-offline.ppm").resolve())
             wait_for(lambda: frames(box) >= expected, 20, box.process)
             assert box.snapshot()["live"] == "0"
             box.tap(710, 44)
@@ -267,7 +283,7 @@ def main():
             print("Catálogo, busca, áudio e letra disponíveis sem celular após reinício OK", flush=True)
             box.tap(710, 44)
             box.tap(700, 84)
-            box.tap(200, 268)
+            box.tap(200, 380)
             box.tap(120, 393)
             time.sleep(0.5)
             check_screen(box, Path("qemu-cores.ppm").resolve())

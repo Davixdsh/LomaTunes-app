@@ -26,6 +26,7 @@ A caixa atua como servidora HTTP local. O app abre a conexão por IPv4 privado d
 | `POST /v1/results` | Responde ao pedido identificado por `seq`, com `tracks` ou `error`. |
 | `POST /v1/catalog` | Guarda a revisão, o perfil, as seções de Início e as playlists no microSD. |
 | `POST /v1/lyrics` | Guarda letra legível ou sincronizada (`ms` e `text`) para a faixa e atualiza o player. |
+| `POST /v1/cover` | Recebe `id` e `rgb` em Base64, com 112 × 112 pixels RGB565 little-endian. O estado anuncia a faixa em `coverFor`. A capa de uma faixa salva fica no microSD. |
 | `POST /v1/play` | Toca a faixa salva para o `id` dado. Retorna `cached` para o app decidir se precisa extrair o áudio. |
 | `POST /v1/audio/begin` | Recebe `id`, `title`, `artist`, `rate` e `channels`. Retorna `offset` de retomada ou `cached`. |
 | `POST /v1/audio/chunk` | Recebe até 64 KiB de PCM. Os cabeçalhos `X-Track` e `X-Offset` identificam a faixa e a posição. Responde com a posição de gravação. |

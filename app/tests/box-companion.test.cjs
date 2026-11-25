@@ -199,7 +199,7 @@ test('catálogo preserva a revisão e a biblioteca após falha transitória; a l
   assert.equal(parsed.mostPlayed.length, 1);
   assert.equal(parsed.history[0].id, id);
   assert.equal(parsed.playlists[0].tracks[0].id, id);
-  assert.deepEqual(parsed.profile, { name: 'Davi', guest: false });
+  assert.deepEqual(parsed.profile, { name: 'Davi', guest: false, plays: 0 });
 
   fail = true;
   const retained = await app.loadBoxCatalog(first);

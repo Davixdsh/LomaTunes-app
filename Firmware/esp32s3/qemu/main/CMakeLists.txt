@@ -5,5 +5,5 @@ idf_component_register(
          "hardware_qemu.cpp"
     INCLUDE_DIRS "${box_main}"
     PRIV_REQUIRES esp_driver_uart esp_eth esp_netif esp_event esp_lcd
-                  fatfs wear_levelling esp_http_server esp_timer nvs_flash json
+                  fatfs wear_levelling esp_http_server esp_timer nvs_flash json mbedtls
 )

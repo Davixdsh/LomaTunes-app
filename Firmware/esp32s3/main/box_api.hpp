@@ -44,10 +44,12 @@ struct Runtime {
     Player player;
     std::shared_ptr<const Lyrics> active_lyrics;
     bool lyrics_unavailable{};
+    std::shared_ptr<const Cover> active_cover;
     std::string autoplay_id;
     bool live() const;
     void queue_search(std::string query);
-    void queue_track(const Track &track);
+    bool queue_track(const Track &track);
+    void seek(unsigned percent);
     void stop(bool cancel_autoplay = true);
     void play(const StoredTrack &item, bool incoming);
     void recycle_transfer();

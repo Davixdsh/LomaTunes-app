@@ -4,6 +4,7 @@
 #include "hardware.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <string>
 #include <vector>
 #include "esp_heap_caps.h"
@@ -18,12 +19,19 @@ namespace box {
 namespace {
 constexpr uint32_t ink = 0x121212, surface = 0x222222, edge = 0x333333;
 constexpr uint32_t accent = 0x1db954, light = 0xf5f5f5, muted = 0xb3b3b3;
-constexpr uint32_t warm = 0xf2bb78;
+constexpr uint32_t warm = 0xf2bb78, card_surface = 0x282828;
 lv_font_t font_14, font_20, font_28, font_36;
 constexpr int width = board::lcd_width, height = board::lcd_height;
 esp_lcd_panel_handle_t panel;
 bool touch_ready;
 lv_obj_t *screen, *tabs, *phone_status, *now_title, *now_artist, *now_status, *progress;
+lv_obj_t *play_elapsed, *play_duration, *cover_image, *cover_placeholder;
+lv_obj_t *profile_initial, *profile_counts[3], *previous_track, *next_track;
+lv_obj_t *player_queue_list;
+std::shared_ptr<const Cover> shown_cover;
+lv_img_dsc_t cover_descriptor{};
+std::vector<Track> play_queue;
+size_t play_queue_index = SIZE_MAX;
 lv_obj_t *pause_label, *volume_label, *results_list, *library_list, *query, *keyboard, *search_status;
 lv_obj_t *ssid_field, *pass_field, *network_status, *pair_status, *hardware_status, *library_caption;
 lv_obj_t *home, *profile_name, *profile_status, *settings, *player_panel, *mini_title;
@@ -131,7 +139,7 @@ void add_track_row(lv_obj_t *list, const Track &track, size_t index, lv_event_cb
     lv_obj_set_size(row, card ? 224 : LV_PCT(98), card ? 98 : 55);
     lv_obj_set_style_radius(row, 8, 0);
     lv_obj_set_style_shadow_width(row, 0, 0);
-    lv_obj_set_style_bg_color(row, lv_color_hex(surface), 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(card ? card_surface : surface), 0);
     auto *title = label(row, track.title.c_str(), &font_20, light);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     lv_obj_set_width(title, LV_PCT(95));
@@ -156,33 +164,47 @@ void show_player() {
     lv_obj_move_foreground(player_panel);
 }
 
-void request_track(const Track &track) {
+void play_queued(size_t index) {
+    if (index >= play_queue.size()) return;
     auto &box = runtime();
     std::lock_guard lock(box.mutex);
-    box.queue_track(track);
+    if (box.queue_track(play_queue[index])) play_queue_index = index;
+}
+
+void load_player_queue(std::vector<Track> tracks, size_t index) {
+    if (index >= tracks.size()) return;
+    {
+        auto &box = runtime();
+        std::lock_guard lock(box.mutex);
+        if (box.queue_track(tracks[index])) {
+            play_queue = std::move(tracks);
+            play_queue_index = index;
+        }
+    }
+    lv_obj_clean(player_queue_list);
+    for (size_t i = 0; i < play_queue.size(); ++i) {
+        add_track_row(player_queue_list, play_queue[i], i, [](lv_event_t *event) {
+            play_queued(index_of(event));
+        });
+    }
     show_player();
 }
-void play_result(lv_event_t *e) {
-    const auto index = index_of(e);
-    if (index < rendered_tracks.size()) request_track(rendered_tracks[index]);
-}
-void play_home(lv_event_t *e) {
-    const auto index = index_of(e);
-    if (index < rendered_home.size()) request_track(rendered_home[index]);
-}
-void play_catalog(lv_event_t *e) {
-    const auto index = index_of(e);
-    if (index < rendered_catalog_tracks.size()) request_track(rendered_catalog_tracks[index]);
-}
+void play_result(lv_event_t *e) { load_player_queue(rendered_tracks, index_of(e)); }
+void play_home(lv_event_t *e) { load_player_queue(rendered_home, index_of(e)); }
+void play_catalog(lv_event_t *e) { load_player_queue(rendered_catalog_tracks, index_of(e)); }
 void play_saved(lv_event_t *e) {
     const auto index = index_of(e);
     if (index >= rendered_library.size()) return;
-    auto &box = runtime();
-    std::lock_guard lock(box.mutex);
-    if (const auto *item = box.store.find(rendered_library[index])) {
-        box.queue_track(item->track);
-        show_player();
+    std::vector<Track> tracks;
+    {
+        auto &box = runtime();
+        std::lock_guard lock(box.mutex);
+        const auto &library = box.store.library();
+        const size_t first = library_page * tracks_per_page;
+        for (size_t i = first; i < library.size() && i < first + tracks_per_page; ++i)
+            tracks.push_back(library[i].track);
     }
+    load_player_queue(std::move(tracks), index);
 }
 void confirm_erase(lv_event_t *e) {
     const auto index = index_of(e);
@@ -198,67 +220,146 @@ void confirm_erase(lv_event_t *e) {
             auto &box = runtime();
             std::lock_guard lock(box.mutex);
             if (box.player.track.id == pending_removal) box.stop();
-            if (box.store.erase(pending_removal)) box.content.erase_lyrics(pending_removal);
+            if (box.store.erase(pending_removal)) {
+                box.content.erase_lyrics(pending_removal);
+                box.content.erase_cover(pending_removal);
+            }
         }
         pending_removal.clear();
         lv_msgbox_close_async(box_dialog);
     }, LV_EVENT_VALUE_CHANGED, dialog);
 }
 
+lv_obj_t *card(lv_obj_t *parent, int x, int y, int w, int h) {
+    auto *object = lv_obj_create(parent);
+    lv_obj_set_pos(object, x, y);
+    lv_obj_set_size(object, w, h);
+    lv_obj_set_style_bg_color(object, lv_color_hex(card_surface), 0);
+    lv_obj_set_style_border_width(object, 0, 0);
+    lv_obj_set_style_radius(object, 14, 0);
+    lv_obj_set_style_pad_all(object, 0, 0);
+    lv_obj_clear_flag(object, LV_OBJ_FLAG_SCROLLABLE);
+    return object;
+}
+
 void setup_now(lv_obj_t *tab) {
-    now_title = label(tab, "Escolha uma música", &font_36, light);
-    lv_obj_set_width(now_title, 602);
+    constexpr int right = 258;
+    constexpr int column = 494;
+    auto *art = card(tab, 0, 46, 224, 224);
+    lv_obj_set_style_clip_corner(art, true, 0);
+    cover_placeholder = label(art, LV_SYMBOL_AUDIO, &font_36, muted);
+    lv_obj_center(cover_placeholder);
+    cover_image = lv_img_create(art);
+    lv_img_set_pivot(cover_image, 0, 0);
+    lv_img_set_zoom(cover_image, 512);
+    lv_obj_add_flag(cover_image, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_set_pos(label(tab, "TOCANDO AGORA", &font_14, accent), 0, 13);
+    lv_obj_set_pos(button(tab, LV_SYMBOL_LEFT "  Voltar", 114, [](lv_event_t *) {
+        lv_obj_add_flag(player_panel, LV_OBJ_FLAG_HIDDEN);
+    }), 636, 0);
+
+    now_title = label(tab, "Escolha uma música", &font_28, light);
+    lv_obj_set_pos(now_title, right, 50);
+    lv_obj_set_width(now_title, column);
     lv_label_set_long_mode(now_title, LV_LABEL_LONG_DOT);
     now_artist = label(tab, "", &font_20, muted);
-    lv_obj_set_pos(now_artist, 0, 46);
-    lv_obj_set_width(now_artist, 720);
+    lv_obj_set_pos(now_artist, right, 91);
+    lv_obj_set_width(now_artist, column);
     lv_label_set_long_mode(now_artist, LV_LABEL_LONG_DOT);
-    now_status = label(tab, "", &font_20, warm);
-    lv_obj_set_pos(now_status, 0, 80);
-    lv_obj_set_width(now_status, 734);
-    lv_label_set_long_mode(now_status, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(button(tab, "Voltar", 124, [](lv_event_t *) {
-        lv_obj_add_flag(player_panel, LV_OBJ_FLAG_HIDDEN);
-    }), 626, 0);
-    progress = lv_bar_create(tab);
-    lv_obj_set_pos(progress, 0, 111);
-    lv_obj_set_size(progress, 750, 6);
-    lv_obj_set_style_bg_color(progress, lv_color_hex(edge), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(progress, lv_color_hex(accent), LV_PART_INDICATOR);
 
-    auto *pause = button(tab, "Pausar", 140, [](lv_event_t *) {
+    play_elapsed = label(tab, "0:00", &font_14, muted);
+    lv_obj_set_pos(play_elapsed, right, 127);
+    play_duration = label(tab, "—", &font_14, muted);
+    lv_obj_set_width(play_duration, 53);
+    lv_obj_set_style_text_align(play_duration, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(play_duration, 699, 127);
+    progress = lv_slider_create(tab);
+    lv_obj_set_pos(progress, right + 53, 133);
+    lv_obj_set_size(progress, column - 118, 7);
+    lv_obj_set_style_bg_color(progress, lv_color_hex(0x3d3d3d), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(progress, lv_color_hex(accent), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(progress, lv_color_hex(accent), LV_PART_KNOB);
+    lv_obj_set_style_pad_all(progress, 4, LV_PART_KNOB);
+    lv_obj_set_ext_click_area(progress, 8);
+    lv_obj_add_event_cb(progress, [](lv_event_t *e) {
+        auto &box = runtime();
+        std::lock_guard lock(box.mutex);
+        box.seek(lv_slider_get_value(lv_event_get_target(e)));
+    }, LV_EVENT_RELEASED, nullptr);
+
+    previous_track = button(tab, LV_SYMBOL_PREV, 64, [](lv_event_t *) {
+        if (play_queue_index != 0 && play_queue_index < play_queue.size()) play_queued(play_queue_index - 1);
+    });
+    lv_obj_set_pos(previous_track, right + 56, 165);
+    auto *pause = button(tab, LV_SYMBOL_PLAY, 66, [](lv_event_t *) {
         auto &box = runtime();
         std::lock_guard lock(box.mutex);
         if (!box.player.track.id.empty()) box.player.paused = !box.player.paused;
+        else if (box.request.type == RequestType::none && play_queue_index < play_queue.size())
+            box.queue_track(play_queue[play_queue_index]);
     }, nullptr, true);
     pause_label = lv_obj_get_child(pause, 0);
-    lv_obj_set_pos(pause, 0, 132);
-    auto *stop = button(tab, "Parar", 115, [](lv_event_t *) {
+    lv_obj_set_style_text_font(pause_label, &font_28, 0);
+    lv_obj_set_height(pause, 66);
+    lv_obj_set_style_radius(pause, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_pos(pause, right + 136, 154);
+    next_track = button(tab, LV_SYMBOL_NEXT, 64, [](lv_event_t *) {
+        if (play_queue_index < play_queue.size() && play_queue_index + 1 < play_queue.size())
+            play_queued(play_queue_index + 1);
+    });
+    lv_obj_set_pos(next_track, right + 218, 165);
+    auto *stop = button(tab, LV_SYMBOL_STOP, 64, [](lv_event_t *) {
         auto &box = runtime();
         std::lock_guard lock(box.mutex);
         box.stop();
         box.notice.clear();
     });
-    lv_obj_set_pos(stop, 154, 132);
-    volume_label = label(tab, "Volume 55%", &font_20, light);
-    lv_obj_set_pos(volume_label, 401, 125);
+    lv_obj_set_pos(stop, right + 298, 165);
+
+    volume_label = label(tab, LV_SYMBOL_VOLUME_MAX "  Volume 55%", &font_14, muted);
+    lv_obj_set_pos(volume_label, 0, 293);
     auto *volume = lv_slider_create(tab);
-    lv_obj_set_pos(volume, 402, 165);
-    lv_obj_set_size(volume, 302, 8);
+    lv_obj_set_pos(volume, 9, 327);
+    lv_obj_set_size(volume, 203, 6);
     lv_slider_set_value(volume, 55, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(volume, lv_color_hex(0x3d3d3d), LV_PART_MAIN);
     lv_obj_set_style_bg_color(volume, lv_color_hex(accent), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(volume, lv_color_hex(accent), LV_PART_KNOB);
+    lv_obj_set_style_pad_all(volume, 4, LV_PART_KNOB);
+    lv_obj_set_ext_click_area(volume, 8);
     lv_obj_add_event_cb(volume, [](lv_event_t *e) {
         const auto value = lv_slider_get_value(lv_event_get_target(e));
         auto &box = runtime();
         std::lock_guard lock(box.mutex);
         box.volume = value;
-        set_text(volume_label, "Volume " + std::to_string(value) + "%");
+        set_text(volume_label, LV_SYMBOL_VOLUME_MAX "  Volume " + std::to_string(value) + "%");
     }, LV_EVENT_VALUE_CHANGED, nullptr);
-    lv_obj_set_pos(label(tab, "Letra", &font_28, light), 0, 193);
-    lyrics_hint = label(tab, "", &font_14, muted);
-    lv_obj_set_pos(lyrics_hint, 100, 203);
-    lyrics_list = new_list(tab, 236, 195);
+
+    auto *details = card(tab, right, 233, column, 174);
+    lv_obj_set_pos(button(details, "Letra", 102, [](lv_event_t *) {
+        lv_obj_clear_flag(lyrics_list, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(lyrics_hint, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(player_queue_list, LV_OBJ_FLAG_HIDDEN);
+    }), 10, 8);
+    lv_obj_set_pos(button(details, "Fila", 102, [](lv_event_t *) {
+        lv_obj_add_flag(lyrics_list, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lyrics_hint, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(player_queue_list, LV_OBJ_FLAG_HIDDEN);
+    }), 120, 8);
+    lyrics_hint = label(details, "", &font_14, accent);
+    lv_obj_set_pos(lyrics_hint, 235, 23);
+    lyrics_list = new_list(details, 58, 108);
+    lv_obj_set_x(lyrics_list, 13);
+    lv_obj_set_width(lyrics_list, column - 26);
+    player_queue_list = new_list(details, 58, 108);
+    lv_obj_set_x(player_queue_list, 13);
+    lv_obj_set_width(player_queue_list, column - 26);
+    lv_obj_add_flag(player_queue_list, LV_OBJ_FLAG_HIDDEN);
+    now_status = label(tab, "", &font_14, warm);
+    lv_obj_set_pos(now_status, 0, 418);
+    lv_obj_set_width(now_status, 750);
+    lv_label_set_long_mode(now_status, LV_LABEL_LONG_DOT);
 }
 
 void setup_search(lv_obj_t *tab) {
@@ -300,19 +401,35 @@ void setup_library(lv_obj_t *tab) {
 }
 
 void setup_profile(lv_obj_t *tab) {
-    auto *badge = label(tab, LV_SYMBOL_IMAGE, &font_36, accent);
-    lv_obj_set_pos(badge, 0, 7);
-    profile_name = label(tab, "Perfil", &font_36, light);
-    lv_obj_set_width(profile_name, 662);
+    auto *badge = card(tab, 338, 0, 76, 76);
+    lv_obj_set_style_bg_color(badge, lv_color_hex(accent), 0);
+    lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+    profile_initial = label(badge, "L", &font_36, light);
+    lv_obj_center(profile_initial);
+    profile_name = label(tab, "Perfil", &font_28, light);
+    lv_obj_set_width(profile_name, 752);
+    lv_obj_set_style_text_align(profile_name, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(profile_name, LV_LABEL_LONG_DOT);
-    lv_obj_set_pos(profile_name, 72, 0);
-    profile_status = label(tab, "", &font_20, muted);
-    lv_obj_set_pos(profile_status, 72, 50);
-    auto *config = button(tab, "Rede, pareamento e diagnóstico", 412, [](lv_event_t *) {
+    lv_obj_set_pos(profile_name, 0, 83);
+    profile_status = label(tab, "", &font_14, muted);
+    lv_obj_set_width(profile_status, 752);
+    lv_obj_set_style_text_align(profile_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(profile_status, 0, 117);
+
+    auto *statistics = card(tab, 0, 146, 752, 70);
+    const char *names[] = {"Reproduções", "Mais tocadas", "No histórico"};
+    for (int i = 0; i < 3; ++i) {
+        auto *column = card(statistics, i * 250, 0, 250, 70);
+        profile_counts[i] = label(column, "—", &font_28, accent);
+        lv_obj_align(profile_counts[i], LV_ALIGN_TOP_MID, 0, 6);
+        lv_obj_align(label(column, names[i], &font_14, muted), LV_ALIGN_BOTTOM_MID, 0, -11);
+    }
+    auto *config = button(tab, "Rede, pareamento e diagnóstico", 752, [](lv_event_t *) {
         lv_obj_clear_flag(settings, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(settings);
-    });
-    lv_obj_set_pos(config, 0, 112);
+    }, nullptr, true);
+    lv_obj_set_style_radius(config, 22, 0);
+    lv_obj_set_pos(config, 0, 227);
 }
 
 void setup_settings(lv_obj_t *tab) {
@@ -377,8 +494,11 @@ void render_home() {
     lv_obj_scroll_to_y(home, 0, LV_ANIM_OFF);
     rendered_home.clear();
     const auto &catalog = current_catalog;
-    label(home, catalog && !catalog->name.empty() && !catalog->guest
-        ? ("Olá, " + catalog->name).c_str() : "Sua música, na caixa", &font_28, light);
+    auto *greeting = label(home, catalog && !catalog->name.empty() && !catalog->guest
+        ? ("Olá, " + catalog->name + ".").c_str() : "Sua música, na caixa", &font_36, light);
+    lv_obj_set_width(greeting, LV_PCT(98));
+    lv_label_set_long_mode(greeting, LV_LABEL_LONG_DOT);
+    label(home, "Descubra sua música.", &font_14, muted);
     if (!catalog) {
         label(home, "Pareie o Android para carregar a página inicial.", &font_20, muted);
         return;
@@ -402,10 +522,10 @@ void render_home() {
             rendered_home.push_back(track);
         }
     };
-    tracks_section("Mais ouvidas", catalog->most_played);
+    tracks_section("Suas mais tocadas", catalog->most_played);
     tracks_section("Tocadas recentemente", catalog->history);
     if (!catalog->mix.empty()) {
-        label(home, "Artistas que você ouve", &font_20, light);
+        label(home, "Meu mix", &font_20, light);
         for (const auto &name : catalog->mix) {
             auto *artist = label(home, name.c_str(), &font_20, muted);
             lv_obj_set_width(artist, LV_PCT(98));
@@ -495,10 +615,11 @@ void refresh() {
     bool live, mounted, audio, paused, no_lyrics;
     uint32_t version;
     int percent = 0;
-    uint64_t played_ms = 0;
+    uint64_t played_ms = 0, duration_ms = 0;
     std::string title, artist, notice, pair_code;
     std::vector<Track> results, saved;
     std::vector<std::string> ids;
+    std::shared_ptr<const Cover> cover;
     std::shared_ptr<const Catalog> catalog;
     std::shared_ptr<const Lyrics> lyrics;
     {
@@ -514,7 +635,11 @@ void refresh() {
         const auto *item = box.store.find(box.player.track.id);
         if (item && item->bytes) percent = static_cast<int>(100ULL * box.player.position / item->bytes);
         const auto bytes_per_second = box.player.format.frame_bytes() * box.player.format.rate;
-        if (bytes_per_second) played_ms = 1000ULL * box.player.position / bytes_per_second;
+        if (bytes_per_second) {
+            played_ms = 1000ULL * box.player.position / bytes_per_second;
+            if (item) duration_ms = 1000ULL * item->bytes / bytes_per_second;
+        }
+        cover = box.active_cover;
         if (now_ms() < box.pin_until && box.pin_attempts < 5) pair_code = box.pin;
         version = box.results_version;
         if (version != rendered_results) results = box.results;
@@ -532,14 +657,49 @@ void refresh() {
     }
     const std::string ip = local_ip();
     set_text(phone_status, live ? "Celular conectado" : "Celular indisponível");
-    lv_obj_set_style_text_color(phone_status, lv_color_hex(live ? accent : warm), 0);
+    const auto connection_color = lv_color_hex(live ? accent : warm);
+    if (lv_obj_get_style_text_color(phone_status, LV_PART_MAIN).full != connection_color.full)
+        lv_obj_set_style_text_color(phone_status, connection_color, LV_PART_MAIN);
     set_text(now_title, title.empty() ? "Escolha uma música" : title);
     set_text(now_artist, artist);
     set_text(mini_title, title.empty() ? "Tocando agora" : artist.empty() ? title : title + "  ·  " + artist);
     set_text(now_status, notice.empty() && title.empty() && !live ? phone_unavailable : notice);
     set_text(search_status, notice.empty() && !live ? phone_unavailable : notice);
-    set_text(pause_label, paused ? "Continuar" : "Pausar");
-    lv_bar_set_value(progress, std::clamp(percent, 0, 100), LV_ANIM_OFF);
+    set_text(pause_label, paused || title.empty() ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE);
+    const auto set_enabled = [](lv_obj_t *object, bool enabled) {
+        if (enabled && lv_obj_has_state(object, LV_STATE_DISABLED)) lv_obj_clear_state(object, LV_STATE_DISABLED);
+        else if (!enabled && !lv_obj_has_state(object, LV_STATE_DISABLED)) lv_obj_add_state(object, LV_STATE_DISABLED);
+    };
+    set_enabled(previous_track, play_queue_index > 0 && play_queue_index < play_queue.size());
+    set_enabled(next_track, play_queue_index < play_queue.size() && play_queue_index + 1 < play_queue.size());
+    set_enabled(progress, duration_ms != 0);
+    if (!lv_obj_has_state(progress, LV_STATE_PRESSED))
+        lv_slider_set_value(progress, std::clamp(percent, 0, 100), LV_ANIM_OFF);
+    const auto clock = [](uint64_t ms) {
+        char value[18];
+        const auto seconds = static_cast<unsigned>(ms / 1000);
+        std::snprintf(value, sizeof(value), "%u:%02u", seconds / 60, seconds % 60);
+        return std::string(value);
+    };
+    set_text(play_elapsed, clock(played_ms));
+    set_text(play_duration, duration_ms ? clock(duration_ms) : "—");
+    if (cover != shown_cover) {
+        lv_img_cache_invalidate_src(&cover_descriptor);
+        shown_cover = std::move(cover);
+        if (shown_cover) {
+            cover_descriptor.header.cf = LV_IMG_CF_TRUE_COLOR;
+            cover_descriptor.header.w = cover_descriptor.header.h = cover_side;
+            cover_descriptor.data_size = sizeof(Cover);
+            cover_descriptor.data = reinterpret_cast<const uint8_t *>(shown_cover->data());
+            lv_img_set_src(cover_image, &cover_descriptor);
+            lv_obj_invalidate(cover_image);
+            lv_obj_clear_flag(cover_image, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(cover_placeholder, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(cover_image, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(cover_placeholder, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
     set_text(lyrics_hint, lyrics ? (lyrics->timed ? "Sincronizada" : "Texto completo") : title.empty()
         ? "" : no_lyrics ? "Letra indisponível" : live ? "Buscando no celular..." : "Letra ainda não salva");
     refresh_lyrics(std::move(lyrics), played_ms);
@@ -561,9 +721,23 @@ void refresh() {
         if (playlist_index != SIZE_MAX) playlist_index = SIZE_MAX;
         reload_library = true;
         render_home();
-        set_text(profile_name, current_catalog ? (current_catalog->guest ? "Convidado" : current_catalog->name) : "Perfil");
+        const std::string name = current_catalog
+            ? (current_catalog->guest ? "Convidado" : current_catalog->name) : "Perfil";
+        set_text(profile_name, name);
+        const auto first = !name.empty() ? static_cast<unsigned char>(name.front()) : 'L';
+        const size_t initial_bytes = first < 0x80 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+        auto initial = name.empty() ? "L" : name.substr(0, initial_bytes);
+        if (first >= 'a' && first <= 'z') initial.front() = char(first - 'a' + 'A');
+        set_text(profile_initial, initial);
+        const int counters[] = {current_catalog ? current_catalog->plays : -1,
+                                current_catalog ? current_catalog->most_played_count : -1,
+                                current_catalog ? current_catalog->history_count : -1};
+        for (int i = 0; i < 3; ++i)
+            set_text(profile_counts[i], counters[i] >= 0 ? std::to_string(counters[i]) : "—");
     }
-    set_text(profile_status, current_catalog ? (live ? "Perfil sincronizado" : "Perfil salvo no Box") : "Aguardando o Android");
+    set_text(profile_status, current_catalog
+        ? (current_catalog->guest ? "Anônimo" : live ? "Conta LomaTunes" : "Conta LomaTunes · salva no Box")
+        : "Aguardando o Android");
     if (reload_library || ids != rendered_library) {
         rendered_library = std::move(ids);
         render_library(saved);
@@ -679,6 +853,17 @@ bool init_ui() {
     lv_label_set_long_mode(mini_title, LV_LABEL_LONG_DOT);
     lv_obj_align(label(mini, LV_SYMBOL_AUDIO, &font_20, accent), LV_ALIGN_LEFT_MID, 0, 0);
     keyboard = lv_keyboard_create(lv_layer_top());
+    lv_obj_set_style_bg_color(keyboard, lv_color_hex(ink), LV_PART_MAIN);
+    lv_obj_set_style_border_width(keyboard, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(keyboard, LV_OPA_COVER, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(keyboard, lv_color_hex(surface), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(keyboard, lv_color_hex(accent), LV_PART_ITEMS);
+    lv_obj_set_style_text_font(keyboard, &font_20, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(keyboard, 0, LV_PART_ITEMS);
+    lv_obj_set_style_radius(keyboard, 7, LV_PART_ITEMS);
+    constexpr auto pressed_key = lv_style_selector_t(LV_PART_ITEMS) | lv_style_selector_t(LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(keyboard, lv_color_hex(accent), pressed_key);
+    lv_obj_set_style_text_color(keyboard, lv_color_hex(ink), pressed_key);
     lv_obj_set_size(keyboard, width, 218);
     lv_obj_align(keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
