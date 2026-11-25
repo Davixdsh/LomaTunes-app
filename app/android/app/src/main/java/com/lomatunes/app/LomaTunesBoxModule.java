@@ -111,7 +111,8 @@ public final class LomaTunesBoxModule extends ReactContextBaseJavaModule {
         run(covers, promise, () -> {
             JSONObject packet = new JSONObject().put("id", id).put("rgb", trackCover(id));
             try (LocalBoxHttp box = new LocalBoxHttp(address, key)) {
-                return box.post("/v1/cover", packet);
+                // O JSON do Android pode escapar "/" do Base64 e quase dobrar o pacote.
+                return box.postJson("/v1/cover", packet.toString().replace("\\/", "/"));
             }
         });
     }
