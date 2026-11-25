@@ -867,9 +867,15 @@ bool init_ui() {
     lv_obj_set_style_text_font(keyboard, &font_20, LV_PART_ITEMS);
     lv_obj_set_style_border_width(keyboard, 0, LV_PART_ITEMS);
     lv_obj_set_style_radius(keyboard, 7, LV_PART_ITEMS);
+    constexpr auto checked_key = lv_style_selector_t(LV_PART_ITEMS) | lv_style_selector_t(LV_STATE_CHECKED);
     constexpr auto pressed_key = lv_style_selector_t(LV_PART_ITEMS) | lv_style_selector_t(LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(keyboard, lv_color_hex(accent), pressed_key);
-    lv_obj_set_style_text_color(keyboard, lv_color_hex(ink), pressed_key);
+    // O teclado marca as teclas de função como checked no mapa de botões.
+    lv_obj_set_style_bg_color(keyboard, lv_color_hex(surface), checked_key);
+    lv_obj_set_style_text_color(keyboard, lv_color_hex(accent), checked_key);
+    for (const auto state : {pressed_key, lv_style_selector_t(pressed_key | checked_key)}) {
+        lv_obj_set_style_bg_color(keyboard, lv_color_hex(accent), state);
+        lv_obj_set_style_text_color(keyboard, lv_color_hex(ink), state);
+    }
     lv_obj_set_size(keyboard, width, 218);
     lv_obj_align(keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);

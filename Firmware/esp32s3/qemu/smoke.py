@@ -171,7 +171,13 @@ def search_from_screen(box, *, capture=False):
     box.tap(300, 84)
     box.tap(70, 155)  # Campo de busca.
     if capture:
-        box.screenshot(Path("qemu-teclado.ppm").resolve())
+        path = Path("qemu-teclado.ppm").resolve()
+        box.screenshot(path)
+        pixels = path.read_bytes().split(b"\n", 3)[3]
+        def pixel(x, y):
+            offset = 3 * (x + 800 * y)
+            return pixels[offset:offset + 3]
+        assert pixel(20, 280) == pixel(95, 280) != pixel(80, 280)  # Teclas especial e comum.
     box.tap(115, 289)  # Q no teclado virtual.
     box.tap(650, 156)  # Buscar.
 
