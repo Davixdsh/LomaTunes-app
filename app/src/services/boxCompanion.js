@@ -3,7 +3,7 @@ import { AppState, NativeModules } from 'react-native';
 import * as YtDlp from '../native/YtDlpBridge';
 import { normalizePlayerHeaders } from '../utils/streamMetadata';
 import { searchTracks } from './searchService';
-import { catalogPacket, loadBoxCatalog, loadBoxLyrics, toBoxTrack } from './boxContent';
+import { catalogPacket, loadBoxCatalog, loadBoxLyrics, loadBoxRecommendations, toBoxTrack } from './boxContent';
 
 const BOX_SETTINGS = 'lomatunes:box-connection:v1';
 const native = NativeModules.LomaTunesBox;
@@ -21,6 +21,8 @@ let catalogRefreshAt = 0;
 let catalogRetryAt = 0;
 let lyricsFlight;
 let coverFlight;
+let recommendationsFlight;
+let recommendationAttempt = { id: '', at: 0 };
 let coverAttempt = { id: '', at: 0 };
 let lyricsAttempt = { id: '', at: 0 };
 let busyPolling = false;
@@ -76,7 +78,8 @@ function changeSession(next) {
   native.cancelAudio();
   session = next;
   pendingRequest = pendingReply = sending = null;
-  catalog = catalogFlight = lyricsFlight = coverFlight = null;
+  catalog = catalogFlight = lyricsFlight = coverFlight = recommendationsFlight = null;
+  recommendationAttempt = { id: '', at: 0 };
   coverAttempt = { id: '', at: 0 };
   catalogRefreshAt = catalogRetryAt = 0;
   lyricsAttempt = { id: '', at: 0 };
@@ -201,6 +204,24 @@ function syncCover(device, id, now) {
   });
 }
 
+function syncRecommendations(device, seed, now) {
+  const track = toBoxTrack(seed);
+  if (!track || recommendationsFlight || (recommendationAttempt.id === track.id && now < recommendationAttempt.at)) return;
+  const active = {};
+  recommendationsFlight = active;
+  recommendationAttempt = { id: track.id, at: now + retryInterval };
+  void (async () => {
+    try {
+      const tracks = await loadBoxRecommendations(track, catalog?.uid);
+      if (session === device) await call(device, 'publishContent', 'recommendations', JSON.stringify({ id: track.id, tracks }));
+    } catch {
+      // Tente novamente após o intervalo se a consulta ou o envio falhar.
+    } finally {
+      if (recommendationsFlight === active) recommendationsFlight = null;
+    }
+  })();
+}
+
 function syncContent(device, state) {
   if (state.content !== 1 || !native.publishContent) return;
   const now = Date.now();
@@ -240,6 +261,7 @@ function syncContent(device, state) {
   }
 
   syncCover(device, state.coverFor, now);
+  syncRecommendations(device, state.recommendationsFor, now);
   const track = toBoxTrack(state.lyricsFor);
   if (!track || lyricsFlight || (lyricsAttempt.id === track.id && now < lyricsAttempt.at)) return;
   const active = {};

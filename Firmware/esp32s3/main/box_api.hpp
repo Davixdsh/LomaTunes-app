@@ -45,6 +45,7 @@ struct Runtime {
     std::shared_ptr<const Lyrics> active_lyrics;
     bool lyrics_unavailable{};
     std::shared_ptr<const Cover> active_cover;
+    std::shared_ptr<const std::vector<Track>> active_recommendations;
     std::string autoplay_id;
     bool live() const;
     void queue_search(std::string query);

@@ -91,7 +91,7 @@ public final class LomaTunesBoxModule extends ReactContextBaseJavaModule {
 
     @ReactMethod
     public void publishContent(String address, String key, String kind, String json, Promise promise) {
-        if (!kind.equals("catalog") && !kind.equals("lyrics")) {
+        if (!kind.equals("catalog") && !kind.equals("lyrics") && !kind.equals("recommendations")) {
             promise.reject("BOX_CONTENT", "Tipo de conteúdo inválido.");
             return;
         }

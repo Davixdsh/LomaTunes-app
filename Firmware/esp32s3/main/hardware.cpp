@@ -36,10 +36,13 @@ uint8_t expander_outputs;
 esp_netif_t *station;
 std::atomic<bool> have_credentials, has_ip;
 bool wifi_started;
+bool scanning;
+std::atomic<bool> scan_finished;
 
 uint64_t millis() { return uint64_t(esp_timer_get_time()) / 1000; }
 
 void wifi_event(void *, esp_event_base_t event, int32_t id, void *) {
+    if (event == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) scan_finished = true;
     if ((event == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) ||
         (event == IP_EVENT && id == IP_EVENT_STA_LOST_IP)) has_ip = false;
     if (event == IP_EVENT && id == IP_EVENT_STA_GOT_IP) has_ip = true;
@@ -304,8 +307,45 @@ bool init_network() {
     return true;
 }
 
+bool start_wifi_scan() {
+    if (!wifi_started) return false;
+    if (scanning) return true;
+    scan_finished = false;
+    wifi_scan_config_t scan{};
+    scan.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    scan.scan_time.active.min = 40;
+    scan.scan_time.active.max = 120;
+    scanning = esp_wifi_scan_start(&scan, false) == ESP_OK;
+    return scanning;
+}
+
+WifiScan wifi_scan_result(std::vector<WifiNetwork> &results) {
+    if (!scanning || !scan_finished.exchange(false)) return WifiScan::pending;
+    scanning = false;
+    std::array<wifi_ap_record_t, 20> nearby{};
+    uint16_t count = nearby.size();
+    if (esp_wifi_scan_get_ap_records(&count, nearby.data()) != ESP_OK) {
+        esp_wifi_clear_ap_list();
+        return WifiScan::failed;
+    }
+    for (uint16_t i = 0; i < count; ++i) {
+        const auto &ap = nearby[i];
+        const auto *name = reinterpret_cast<const char *>(ap.ssid);
+        std::string ssid(name, strnlen(name, sizeof(ap.ssid)));
+        if (ssid.empty() || std::any_of(results.begin(), results.end(), [&](const WifiNetwork &network) {
+            return network.ssid == ssid;
+        })) continue;
+        const bool secured = ap.authmode != WIFI_AUTH_OPEN;
+        const bool supported = !secured || ap.authmode == WIFI_AUTH_WPA2_PSK ||
+            ap.authmode == WIFI_AUTH_WPA_WPA2_PSK || ap.authmode == WIFI_AUTH_WPA3_PSK ||
+            ap.authmode == WIFI_AUTH_WPA2_WPA3_PSK;
+        results.push_back({std::move(ssid), ap.rssi, secured, supported});
+    }
+    return WifiScan::ready;
+}
+
 bool save_network(const std::string &ssid, const std::string &password) {
-    if (!configure_station(ssid, password)) return false;
+    if (scanning || !configure_station(ssid, password)) return false;
     nvs_handle_t nvs;
     if (nvs_open("loma_box", NVS_READWRITE, &nvs) != ESP_OK) return false;
     const bool saved = nvs_set_str(nvs, "ssid", ssid.c_str()) == ESP_OK &&
@@ -317,7 +357,7 @@ bool save_network(const std::string &ssid, const std::string &password) {
 void tick_network() {
     static uint64_t next_try;
     const uint64_t now = millis();
-    if (!wifi_started || !have_credentials || has_ip || now < next_try) return;
+    if (!wifi_started || scanning || !have_credentials || has_ip || now < next_try) return;
     next_try = now + 15000;
     wifi_ap_record_t associated;
     if (esp_wifi_sta_get_ap_info(&associated) != ESP_OK) esp_wifi_connect();

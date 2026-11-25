@@ -3,6 +3,7 @@ import { getVideoId } from './artistService';
 import { fetchLyricsForTrack, romanizeLyricsData } from './lyricsService';
 import { getHistory, getMostPlayed, getPlaylists, getPlaylistTracks } from './musicService';
 import { getCurrentUser } from './userService';
+import { buildAutomaticQueue } from './recommendationService';
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
@@ -106,6 +107,13 @@ export async function loadBoxCatalog(previous) {
 
 export function catalogPacket(catalog) {
   return JSON.stringify({ revision: catalog.revision, ...catalog.data });
+}
+
+export async function loadBoxRecommendations(track, userId) {
+  const result = await buildAutomaticQueue({
+    ...track, videoId: track.id, uri: `https://www.youtube.com/watch?v=${track.id}`,
+  }, { userId, maxResults: 10 });
+  return tracksForBox(result.tracks).filter(item => item.id !== track.id).slice(0, 10);
 }
 
 export async function loadBoxLyrics(track) {

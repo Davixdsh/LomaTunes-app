@@ -67,7 +67,7 @@ idf.py -p COM5 flash monitor
 
 Troque `COM5` pela porta que aparece no Gerenciador de Dispositivos. Para gravar, use o projeto físico `Firmware/esp32s3`. Se a placa ainda não aceitar a gravação, mantenha **BOOT**, pulse **RESET** e solte **BOOT**. Feche o monitor com `Ctrl+]`.
 
-3. Na caixa, abra **Perfil → Rede, pareamento e diagnóstico**. Preencha nome e senha do Wi-Fi de 2,4 GHz, toque em **Conectar ao Wi-Fi** e aguarde o endereço IP.
+3. Na caixa, abra **Perfil → Rede, pareamento e diagnóstico**. Toque em **Redes Wi-Fi** e escolha uma rede de 2,4 GHz da lista. Para rede protegida, digite a senha e toque em **Conectar**. Redes abertas entram direto. Volte ao painel de rede para ver o IP da caixa.
 
 ## Parear e usar
 
@@ -82,7 +82,9 @@ Troque `COM5` pela porta que aparece no Gerenciador de Dispositivos. Para gravar
 | **Busca** | Faixas do YouTube Music. As 24 buscas mais recentes resolvidas com sucesso são mantidas no cartão. Variações de caixa e de espaços reaproveitam a mesma consulta. |
 | **Biblioteca** | Faixas do microSD, histórico e playlists sincronizadas. A tela traz até 16 itens de histórico e até 12 playlists com 15 faixas cada. |
 | **Perfil** | Nome da conta ou convidado, estado da sincronização, configuração de rede e diagnóstico. |
-| **Tocando agora** | Reprodução, pausa, volume e letra. Quando há marcações de tempo, o Box avança pela letra conforme a faixa toca. O Android romaniza letras em alfabetos que a fonte da caixa não cobre, como coreano, japonês e chinês. |
+| **Tocando agora** | Reprodução, pausa, volume, letra, fila e recomendações. Quando há marcações de tempo, o Box avança pela letra conforme a faixa toca. O Android romaniza letras em alfabetos que a fonte da caixa não cobre, como coreano, japonês e chinês. |
+
+Após três segundos de reprodução sem interação, os controles dão espaço para a letra. Toque na tela para trazê-los de volta. Abra **Recomendações** para ver sugestões calculadas pelo Android com o mesmo serviço do Player do app. A lista fica no cartão quando a faixa é salva. Para tocar uma recomendação offline, o áudio dela também precisa estar no cartão. Tocar fora do teclado o recolhe.
 
 O Box consulta primeiro seus arquivos locais ao pesquisar ou tocar. Uma pesquisa salva mostra os resultados mesmo quando o Android estiver indisponível. Para tocar uma faixa offline, ela precisa ter concluído o envio e aparecer em **Biblioteca → No microSD**. O histórico e as playlists armazenam a lista de faixas. O áudio de cada faixa entra no cartão na primeira reprodução concluída.
 

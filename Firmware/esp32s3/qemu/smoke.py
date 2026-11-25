@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 from run_qemu import command
 
 TRACK = {"id": "e4mULaQ198a", "title": "Faixa de teste", "artist": "LomaTunes"}
+RELATED = {"id": "d3lHjaP74Ks", "title": "Outra música", "artist": "LomaTunes"}
 CATALOG = {
     "revision": "ba5e-1",
     "profile": {"name": "Pessoa de teste", "guest": False, "plays": 12, "mostPlayedCount": 1, "historyCount": 1},
@@ -167,6 +168,31 @@ def check_cover(box, path):
         assert pixels[offset:offset + 3] == b"\xff\x00\x00", (x, y, pixels[offset:offset + 3])
 
 
+def screen_pixel(box, x, y):
+    path = Path("qemu-test-frame.ppm").resolve()
+    box.screenshot(path)
+    try:
+        pixels = path.read_bytes().split(b"\n", 3)[3]
+        offset = 3 * (x + 800 * y)
+        return pixels[offset:offset + 3]
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def check_wifi_screen(box):
+    box.tap(140, 180)  # Redes Wi-Fi.
+    box.screenshot(Path("qemu-wifi.ppm").resolve())
+    box.tap(140, 157)  # Rede protegida.
+    assert screen_pixel(box, 595, 142) == b"\x18\xba\x52", "A rede protegida deve pedir a senha"
+    box.screenshot(Path("qemu-wifi-senha.ppm").resolve())
+    box.tap(94, 147)  # Campo senha.
+    assert screen_pixel(box, 95, 280) == b"\x21\x20\x21"
+    box.tap(450, 228)
+    assert screen_pixel(box, 95, 280) != b"\x21\x20\x21"
+    box.tap(712, 44)  # Fechar senha.
+    box.tap(712, 44)  # Voltar das redes.
+
+
 def search_from_screen(box, *, capture=False):
     box.tap(300, 84)
     box.tap(70, 155)  # Campo de busca.
@@ -178,6 +204,9 @@ def search_from_screen(box, *, capture=False):
             offset = 3 * (x + 800 * y)
             return pixels[offset:offset + 3]
         assert pixel(20, 280) == pixel(95, 280) != pixel(80, 280)  # Teclas especial e comum.
+        box.tap(400, 210)
+        assert screen_pixel(box, 95, 280) != pixel(95, 280), "Teclado continua aberto após toque fora"
+        box.tap(70, 155)
     box.tap(115, 289)  # Q no teclado virtual.
     box.tap(650, 156)  # Buscar.
 
@@ -214,6 +243,9 @@ def play_and_save(box):
     first = wait_for(lambda: frames(box), 12, box.process)
     state = box.http("/state")
     assert state["lyricsFor"] == TRACK and state["coverFor"] == TRACK["id"], state
+    assert state["recommendationsFor"] == TRACK
+    assert box.http("/recommendations", {"id": TRACK["id"], "tracks": [TRACK, RELATED, RELATED]})["ok"]
+    assert "recommendationsFor" not in box.http("/state")
     assert box.http("/cover", {"id": TRACK["id"], "rgb": "AAA="}, status=400)["error"]
     assert box.http("/lyrics", LYRICS)["ok"]
     assert box.snapshot()["lyrics"] == "2"
@@ -226,10 +258,18 @@ def play_and_save(box):
     time.sleep(0.15)
     assert frames(box) > first
     assert box.http("/audio/begin", parameters)["offset"] == offset
-    offset = send(offset)["offset"]
+    for _ in range(15):
+        offset = send(offset)["offset"]
     box.http("/audio/end", {"id": TRACK["id"], "bytes": offset - len(frame)}, status=409)
     box.http("/audio/end", {"id": TRACK["id"], "bytes": offset})
     expect = offset // len(frame)
+    play_button_green = b"\x18\xba\x52"
+    wait_for(lambda: screen_pixel(box, 445, 190) != play_button_green, 9, box.process)
+    box.screenshot(Path("qemu-letra-expandida.ppm").resolve())
+    box.tap(75, 304)
+    assert screen_pixel(box, 445, 190) == play_button_green, "Controle do player não voltou ao tocar"
+    box.tap(270 + 176 + 24, 275)
+    box.screenshot(Path("qemu-recomendacoes.ppm").resolve())
     wait_for(lambda: frames(box) >= expect, 20, box.process)
     pcm = box.snapshot()
     assert int(pcm["frames"]) == expect
@@ -251,6 +291,7 @@ def main():
             box.screenshot(Path("qemu-interface.ppm").resolve())
             box.tap(700, 84)
             box.tap(200, 380)
+            check_wifi_screen(box)
             box.tap(115, 291)
             pin = box.snapshot()["pin"]
             assert pin.isdigit() and len(pin) == 6, pin
@@ -279,6 +320,7 @@ def main():
             assert cached["live"] == "0" and cached["pending"] == "0" and cached["results"] == "1", cached
             box.tap(144, 248)
             wait_for(lambda: box.snapshot()["lyrics"] == "2", 5, box.process)
+            assert box.snapshot()["recommendations"] == "1"
             check_cover(box, Path("qemu-capa-offline.ppm").resolve())
             wait_for(lambda: frames(box) >= expected, 20, box.process)
             assert box.snapshot()["live"] == "0"

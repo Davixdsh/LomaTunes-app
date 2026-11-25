@@ -59,6 +59,9 @@ public:
     void erase_lyrics(const std::string &id);
     std::shared_ptr<const Cover> cover(const std::string &id) const;
     bool save_cover(const std::string &id, const Cover &image);
+    std::shared_ptr<const std::vector<Track>> recommendations(const std::string &id) const;
+    bool save_recommendations(const std::string &id, const std::vector<Track> &tracks);
+    void erase_recommendations(const std::string &id);
     void erase_cover(const std::string &id);
 private:
     struct Search {
@@ -71,5 +74,6 @@ private:
     std::vector<Search> searches_;
 };
 
+std::vector<Track> recommendations_from_json(const cJSON *array, const std::string &id);
 std::shared_ptr<const Lyrics> lyrics_from_json(const cJSON *value);
 }

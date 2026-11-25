@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include "esp_heap_caps.h"
@@ -27,13 +28,24 @@ bool touch_ready;
 lv_obj_t *screen, *tabs, *phone_status, *now_title, *now_artist, *now_status, *progress;
 lv_obj_t *play_elapsed, *play_duration, *cover_image, *cover_placeholder;
 lv_obj_t *profile_initial, *profile_counts[3], *previous_track, *next_track;
-lv_obj_t *player_queue_list;
+lv_obj_t *player_queue_list, *suggestion_list, *suggestion_hint, *player_details;
+lv_obj_t *controls_to_hide[12];
+std::shared_ptr<const std::vector<Track>> shown_recommendations;
+enum class PlayerView { lyrics, queue, recommendations };
+PlayerView player_view = PlayerView::lyrics;
+bool lyrics_focus, reveal_requested, keyboard_dismissed;
+uint64_t controls_touched, playback_started;
+uint32_t playback_generation;
+lv_obj_t *networks_panel, *networks_list, *scan_message, *password_panel, *password_network, *password_error;
+bool waiting_scan, virtual_wifi;
+std::vector<WifiNetwork> nearby_networks;
+std::string selected_network;
 std::shared_ptr<const Cover> shown_cover;
 lv_img_dsc_t cover_descriptor{};
 std::vector<Track> play_queue;
 size_t play_queue_index = SIZE_MAX;
 lv_obj_t *pause_label, *volume_label, *results_list, *library_list, *query, *keyboard, *search_status;
-lv_obj_t *ssid_field, *pass_field, *network_status, *pair_status, *hardware_status, *library_caption;
+lv_obj_t *pass_field, *network_status, *pair_status, *hardware_status, *library_caption;
 lv_obj_t *home, *profile_name, *profile_status, *settings, *player_panel, *mini_title;
 lv_obj_t *lyrics_list, *lyrics_hint, *library_previous, *library_next;
 std::shared_ptr<const Catalog> current_catalog;
@@ -83,11 +95,38 @@ void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *colors) {
     lv_disp_flush_ready(driver);
 }
 
+void hide_keyboard();
+void set_lyrics_focus(bool focus);
+
 void pointer(lv_indev_drv_t *, lv_indev_data_t *data) {
+    static bool was_down;
+    static int first_x, first_y, last_x, last_y;
     int x{}, y{};
     const bool down = touch_position(x, y);
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-    if (down) { data->point.x = x; data->point.y = y; }
+    if (down) {
+        data->point.x = last_x = x;
+        data->point.y = last_y = y;
+        if (!was_down) {
+            first_x = x;
+            first_y = y;
+            keyboard_dismissed = false;
+            if (keyboard && !lv_obj_has_flag(keyboard, LV_OBJ_FLAG_HIDDEN)) {
+                lv_area_t bounds{};
+                lv_obj_get_coords(keyboard, &bounds);
+                if (x < bounds.x1 || x > bounds.x2 || y < bounds.y1 || y > bounds.y2) {
+                    keyboard_dismissed = true;
+                    hide_keyboard();
+                }
+            }
+            if (player_panel && !lv_obj_has_flag(player_panel, LV_OBJ_FLAG_HIDDEN))
+                controls_touched = now_ms();
+        }
+    } else if (was_down && lyrics_focus && !lv_obj_has_flag(player_panel, LV_OBJ_FLAG_HIDDEN) &&
+               std::abs(last_x - first_x) < 12 && std::abs(last_y - first_y) < 12) {
+        reveal_requested = true;
+    }
+    was_down = down;
 }
 
 void hide_keyboard() {
@@ -107,6 +146,7 @@ lv_obj_t *field(lv_obj_t *parent, const char *placeholder, int x, int y, int w, 
     lv_textarea_set_password_mode(object, password);
     lv_textarea_set_placeholder_text(object, placeholder);
     lv_obj_add_event_cb(object, [](lv_event_t *e) {
+        if (keyboard_dismissed) return;
         lv_keyboard_set_textarea(keyboard, lv_event_get_target(e));
         lv_obj_clear_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(keyboard);
@@ -160,6 +200,8 @@ size_t index_of(lv_event_t *event) {
 }
 
 void show_player() {
+    controls_touched = now_ms();
+    set_lyrics_focus(false);
     lv_obj_clear_flag(player_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(player_panel);
 }
@@ -223,6 +265,7 @@ void confirm_erase(lv_event_t *e) {
             if (box.store.erase(pending_removal)) {
                 box.content.erase_lyrics(pending_removal);
                 box.content.erase_cover(pending_removal);
+                box.content.erase_recommendations(pending_removal);
             }
         }
         pending_removal.clear();
@@ -240,6 +283,42 @@ lv_obj_t *card(lv_obj_t *parent, int x, int y, int w, int h) {
     lv_obj_set_style_pad_all(object, 0, 0);
     lv_obj_clear_flag(object, LV_OBJ_FLAG_SCROLLABLE);
     return object;
+}
+
+void set_player_view(PlayerView view) {
+    player_view = view;
+    lv_obj_add_flag(lyrics_list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lyrics_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(player_queue_list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(suggestion_list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(suggestion_hint, LV_OBJ_FLAG_HIDDEN);
+    if (lyrics_focus || view == PlayerView::lyrics) {
+        lv_obj_clear_flag(lyrics_list, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(lyrics_hint, LV_OBJ_FLAG_HIDDEN);
+    } else if (view == PlayerView::queue) lv_obj_clear_flag(player_queue_list, LV_OBJ_FLAG_HIDDEN);
+    else {
+        lv_obj_clear_flag(suggestion_list, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(suggestion_hint, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void set_lyrics_focus(bool focus) {
+    if (lyrics_focus == focus) return;
+    lyrics_focus = focus;
+    for (auto *control : controls_to_hide) {
+        if (focus) lv_obj_add_flag(control, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(control, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_set_y(player_details, focus ? 127 : 233);
+    lv_obj_set_height(player_details, focus ? 287 : 174);
+    lv_obj_set_y(lyrics_list, focus ? 37 : 58);
+    lv_obj_set_height(lyrics_list, focus ? 243 : 108);
+    lv_obj_set_pos(lyrics_hint, focus ? 14 : 359, focus ? 12 : 19);
+    for (auto *verse : lyric_labels) {
+        lv_obj_set_style_text_font(verse, focus ? &font_28 : &font_20, 0);
+    }
+    set_player_view(player_view);
+    if (highlighted_lyric >= 0) lv_obj_scroll_to_view(lyric_labels[highlighted_lyric], LV_ANIM_OFF);
 }
 
 void setup_now(lv_obj_t *tab) {
@@ -341,26 +420,36 @@ void setup_now(lv_obj_t *tab) {
         set_text(volume_label, LV_SYMBOL_VOLUME_MAX "  Volume " + std::to_string(value) + "%");
     }, LV_EVENT_VALUE_CHANGED, nullptr);
 
-    auto *details = card(tab, right, 233, column, 174);
-    lv_obj_set_pos(button(details, "Letra", 102, [](lv_event_t *) {
-        lv_obj_clear_flag(lyrics_list, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(lyrics_hint, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(player_queue_list, LV_OBJ_FLAG_HIDDEN);
-    }), 10, 8);
-    lv_obj_set_pos(button(details, "Fila", 102, [](lv_event_t *) {
-        lv_obj_add_flag(lyrics_list, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(lyrics_hint, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(player_queue_list, LV_OBJ_FLAG_HIDDEN);
-    }), 120, 8);
-    lyrics_hint = label(details, "", &font_14, accent);
-    lv_obj_set_pos(lyrics_hint, 235, 23);
-    lyrics_list = new_list(details, 58, 108);
-    lv_obj_set_x(lyrics_list, 13);
-    lv_obj_set_width(lyrics_list, column - 26);
-    player_queue_list = new_list(details, 58, 108);
-    lv_obj_set_x(player_queue_list, 13);
-    lv_obj_set_width(player_queue_list, column - 26);
-    lv_obj_add_flag(player_queue_list, LV_OBJ_FLAG_HIDDEN);
+    player_details = card(tab, right, 233, column, 174);
+    auto *lyrics_button = button(player_details, "Letra", 80, [](lv_event_t *) {
+        set_player_view(PlayerView::lyrics);
+    });
+    lv_obj_set_pos(lyrics_button, 10, 6);
+    auto *queue_button = button(player_details, "Fila", 70, [](lv_event_t *) {
+        set_player_view(PlayerView::queue);
+    });
+    lv_obj_set_pos(queue_button, 98, 6);
+    auto *recommendations_button = button(player_details, "Recomendações", 174, [](lv_event_t *) {
+        set_player_view(PlayerView::recommendations);
+    });
+    lv_obj_set_pos(recommendations_button, 176, 6);
+    lyrics_hint = label(player_details, "", &font_14, accent);
+    lv_obj_set_pos(lyrics_hint, 359, 19);
+    lyrics_list = new_list(player_details, 58, 108);
+    player_queue_list = new_list(player_details, 58, 108);
+    suggestion_list = new_list(player_details, 58, 108);
+    for (auto *list : {lyrics_list, player_queue_list, suggestion_list}) {
+        lv_obj_set_x(list, 13);
+        lv_obj_set_width(list, column - 26);
+    }
+    suggestion_hint = label(player_details, "", &font_14, muted);
+    lv_obj_set_width(suggestion_hint, column - 26);
+    lv_label_set_long_mode(suggestion_hint, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(suggestion_hint, 13, 60);
+    const std::array items{play_elapsed, play_duration, progress, previous_track, pause, next_track,
+                          stop, volume_label, volume, lyrics_button, queue_button, recommendations_button};
+    std::copy(items.begin(), items.end(), controls_to_hide);
+    set_player_view(PlayerView::lyrics);
     now_status = label(tab, "", &font_14, warm);
     lv_obj_set_pos(now_status, 0, 418);
     lv_obj_set_width(now_status, 750);
@@ -437,21 +526,111 @@ void setup_profile(lv_obj_t *tab) {
     lv_obj_set_pos(config, 0, 227);
 }
 
-void setup_settings(lv_obj_t *tab) {
-    ssid_field = field(tab, "Nome da rede Wi-Fi", 0, 0, 345, 32);
-    pass_field = field(tab, "Senha da rede Wi-Fi", 360, 0, 355, 63, true);
-    auto *join = button(tab, "Conectar ao Wi-Fi", 220, [](lv_event_t *) {
+void scan_networks() {
+    lv_obj_clean(networks_list);
+    nearby_networks.clear();
+    waiting_scan = start_wifi_scan();
+    set_text(scan_message, waiting_scan ? "Procurando redes próximas..." : "Wi-Fi ocupado. Toque em Atualizar.");
+}
+
+void choose_network(size_t index) {
+    if (index >= nearby_networks.size()) return;
+    const auto &network = nearby_networks[index];
+    if (!network.supported) {
+        set_text(scan_message, "Esta rede exige um tipo de autenticação que o Box não aceita.");
+        return;
+    }
+    if (!network.secured) {
+        if (virtual_wifi) set_text(scan_message, "Rede aberta de teste selecionada. O QEMU usa a rede do PC.");
+        else set_text(scan_message, save_network(network.ssid, "") ? "Conectando..." : "Não foi possível conectar.");
+        return;
+    }
+    selected_network = network.ssid;
+    set_text(password_network, clean_text(selected_network, 32));
+    set_text(password_error, "");
+    lv_textarea_set_text(pass_field, "");
+    lv_obj_clear_flag(password_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(password_panel);
+}
+
+void refresh_networks() {
+    if (waiting_scan) {
+        std::vector<WifiNetwork> results;
+        const auto state = wifi_scan_result(results);
+        if (state == WifiScan::pending) return;
+        waiting_scan = false;
+        virtual_wifi = state == WifiScan::virtual_network;
+        nearby_networks = std::move(results);
+        set_text(scan_message, state == WifiScan::failed ? "Falha na busca. Toque em Atualizar."
+            : virtual_wifi ? "Redes de teste · o QEMU usa a rede do PC."
+            : nearby_networks.empty() ? "Nenhuma rede encontrada." : "Escolha uma rede de 2,4 GHz.");
+        for (size_t i = 0; i < nearby_networks.size(); ++i) {
+            const auto &network = nearby_networks[i];
+            const char *security = network.supported ? (network.secured ? "Protegida" : "Aberta") : "Não compatível";
+            const std::string title = std::string(network.secured ? LV_SYMBOL_LOCK : LV_SYMBOL_WIFI) + "   " +
+                clean_text(network.ssid, 32);
+            const std::string description = std::string(security) + "   ·   " + std::to_string(network.rssi) + " dBm";
+            add_track_row(networks_list, {"", title, description}, i, [](lv_event_t *event) {
+                choose_network(index_of(event));
+            });
+        }
+    }
+}
+
+void setup_networks(lv_obj_t *panel) {
+    lv_obj_set_pos(label(panel, "Redes Wi-Fi", &font_28, light), 0, 6);
+    lv_obj_set_pos(button(panel, LV_SYMBOL_REFRESH "  Atualizar", 152, [](lv_event_t *) {
+        scan_networks();
+    }), 459, 0);
+    lv_obj_set_pos(button(panel, "Voltar", 125, [](lv_event_t *) {
+        lv_obj_add_flag(networks_panel, LV_OBJ_FLAG_HIDDEN);
+    }), 627, 0);
+    scan_message = label(panel, "", &font_20, muted);
+    lv_obj_set_pos(scan_message, 0, 61);
+    lv_obj_set_width(scan_message, 752);
+    lv_label_set_long_mode(scan_message, LV_LABEL_LONG_DOT);
+    networks_list = new_list(panel, 105, 320);
+}
+
+void setup_password(lv_obj_t *panel) {
+    lv_obj_set_pos(label(panel, "Conectar ao Wi-Fi", &font_28, light), 0, 6);
+    lv_obj_set_pos(button(panel, "Voltar", 125, [](lv_event_t *) {
         hide_keyboard();
-        const bool saved = save_network(lv_textarea_get_text(ssid_field), lv_textarea_get_text(pass_field));
-        const auto message = saved ? "Conectando ao Wi-Fi..." : "Confira o nome e a senha do Wi-Fi.";
-        auto &box = runtime();
-        std::lock_guard lock(box.mutex);
-        box.notice = message;
-        if (saved) lv_textarea_set_text(pass_field, "");
-    }, nullptr, true);
-    lv_obj_set_pos(join, 0, 70);
+        lv_textarea_set_text(pass_field, "");
+        lv_obj_add_flag(password_panel, LV_OBJ_FLAG_HIDDEN);
+    }), 627, 0);
+    password_network = label(panel, "", &font_20, accent);
+    lv_obj_set_pos(password_network, 0, 63);
+    lv_obj_set_width(password_network, 752);
+    lv_label_set_long_mode(password_network, LV_LABEL_LONG_DOT);
+    pass_field = field(panel, "Senha da rede", 0, 101, 541, 63, true);
+    lv_obj_set_pos(button(panel, "Conectar", 182, [](lv_event_t *) {
+        hide_keyboard();
+        const std::string password = lv_textarea_get_text(pass_field);
+        if (password.size() < 8 || password.size() > 63) {
+            set_text(password_error, "Digite uma senha de 8 a 63 caracteres.");
+            return;
+        }
+        if (!virtual_wifi && !save_network(selected_network, password)) {
+            set_text(password_error, "Não foi possível conectar. Confira a senha e tente novamente.");
+            return;
+        }
+        lv_textarea_set_text(pass_field, "");
+        set_text(scan_message, virtual_wifi ? "Senha de teste recebida. O QEMU segue na rede do PC." : "Conectando...");
+        lv_obj_add_flag(password_panel, LV_OBJ_FLAG_HIDDEN);
+    }, nullptr, true), 565, 106);
+    password_error = label(panel, "", &font_14, warm);
+    lv_obj_set_pos(password_error, 0, 172);
+}
+
+void setup_settings(lv_obj_t *tab) {
+    lv_obj_set_pos(button(tab, LV_SYMBOL_WIFI "  Redes Wi-Fi", 220, [](lv_event_t *) {
+        lv_obj_clear_flag(networks_panel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(networks_panel);
+        scan_networks();
+    }, nullptr, true), 0, 27);
     network_status = label(tab, "", &font_20, muted);
-    lv_obj_set_pos(network_status, 240, 80);
+    lv_obj_set_pos(network_status, 240, 38);
     lv_obj_set_width(network_status, 476);
     auto *pair = button(tab, "Parear celular", 220, [](lv_event_t *) {
         auto &box = runtime();
@@ -594,7 +773,7 @@ void refresh_lyrics(std::shared_ptr<const Lyrics> lyrics, uint64_t ms) {
         highlighted_lyric = -1;
         rendered_lyrics = std::move(lyrics);
         if (rendered_lyrics) for (const auto &line : rendered_lyrics->lines) {
-            auto *verse = label(lyrics_list, line.text.c_str(), &font_20, rendered_lyrics->timed ? muted : light);
+            auto *verse = label(lyrics_list, line.text.c_str(), lyrics_focus ? &font_28 : &font_20, rendered_lyrics->timed ? muted : light);
             lv_obj_set_width(verse, LV_PCT(98));
             lyric_labels.push_back(verse);
         }
@@ -617,7 +796,9 @@ void refresh_lyrics(std::shared_ptr<const Lyrics> lyrics, uint64_t ms) {
 
 void refresh() {
     auto &box = runtime();
-    bool live, mounted, audio, paused, no_lyrics;
+    bool live, mounted, audio, paused, no_lyrics, playing;
+    uint32_t generation;
+    std::shared_ptr<const std::vector<Track>> recommendations;
     uint32_t version;
     int percent = 0;
     uint64_t played_ms = 0, duration_ms = 0;
@@ -634,6 +815,9 @@ void refresh() {
         audio = box.audio_ready;
         notice = box.notice;
         paused = box.player.paused;
+        generation = box.player.generation;
+        playing = !paused && !box.player.buffering && !box.player.track.id.empty() && box.player.position != 0;
+        recommendations = box.active_recommendations;
         if (box.player.buffering && notice.empty()) notice = "Aguardando mais áudio do celular...";
         title = box.player.track.title;
         artist = box.player.track.artist;
@@ -660,6 +844,31 @@ void refresh() {
         if (reload_library || ids != rendered_library || current_catalog != catalog)
             for (size_t i = first; i < end; ++i) saved.push_back(all[i].track);
     }
+    const uint64_t now = now_ms();
+    if (!playing || generation != playback_generation) {
+        playback_generation = generation;
+        playback_started = playing ? now : 0;
+        set_lyrics_focus(false);
+    }
+    if (playing) {
+        if (!playback_started) playback_started = now;
+        if (now - std::max(controls_touched, playback_started) >= 3000)
+            set_lyrics_focus(true);
+    }
+    if (recommendations != shown_recommendations) {
+        shown_recommendations = std::move(recommendations);
+        lv_obj_clean(suggestion_list);
+        lv_obj_scroll_to_y(suggestion_list, 0, LV_ANIM_OFF);
+        if (shown_recommendations) for (size_t i = 0; i < shown_recommendations->size(); ++i) {
+            add_track_row(suggestion_list, (*shown_recommendations)[i], i, [](lv_event_t *event) {
+                if (shown_recommendations) load_player_queue(*shown_recommendations, index_of(event));
+            });
+        }
+    }
+    set_text(suggestion_hint, shown_recommendations
+        ? (shown_recommendations->empty() ? "Nenhuma recomendação disponível." : "")
+        : title.empty() ? "Escolha uma música." : live
+          ? "Buscando recomendações no celular..." : "Conecte o celular para buscar recomendações.");
     const std::string ip = local_ip();
     set_text(phone_status, live ? "Celular conectado" : "Celular indisponível");
     const auto connection_color = lv_color_hex(live ? accent : warm);
@@ -850,6 +1059,10 @@ bool init_ui() {
     lv_obj_set_style_pad_all(controls, 0, 0);
     lv_obj_clear_flag(controls, LV_OBJ_FLAG_SCROLLABLE);
     setup_settings(controls);
+    networks_panel = overlay();
+    setup_networks(networks_panel);
+    password_panel = overlay();
+    setup_password(password_panel);
 
     auto *mini = button(screen, "", 752, [](lv_event_t *) { show_player(); });
     lv_obj_set_pos(mini, 24, 428);
@@ -892,7 +1105,16 @@ void tick_ui() {
     const uint64_t now = now_ms();
     lv_tick_inc(now - last);
     last = now;
-    if (now >= refresh_at) { refresh(); refresh_at = now + 300; }
+    if (now >= refresh_at) {
+        refresh();
+        refresh_networks();
+        refresh_at = now + 200;
+    }
     lv_timer_handler();
+    if (reveal_requested) {
+        reveal_requested = false;
+        controls_touched = now;
+        set_lyrics_focus(false);
+    }
 }
 } // namespace box

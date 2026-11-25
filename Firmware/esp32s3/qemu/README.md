@@ -7,7 +7,7 @@ O QEMU da Espressif inicia uma imagem de flash com bootloader, tabela de partiç
 | LCD 800 × 480 | Interface LVGL em RGB565, convertida para o framebuffer virtual | Clock, DE, FPC, iluminação e cores no painel comprado |
 | Toque | Toques por coordenada injetados pela UART virtual | GT911, TCA9534, orientação e toda a área de toque |
 | microSD | Volume FAT gravado na flash virtual | Soquete, SDMMC, pull-ups e desempenho real |
-| Wi-Fi | Ethernet virtual e encaminhamento TCP para a API do Box | Antena, conexão e alcance Wi-Fi |
+| Wi-Fi | Ethernet virtual, encaminhamento TCP para a API e lista Wi-Fi de teste | Antena, conexão e alcance Wi-Fi |
 | Áudio | Conta frames e examina o PCM na entrada da saída virtual | I²S, amplificador, alto-falante e som audível |
 | Bateria e USB | Bancada física | Potência, temperatura, consumo e conexão USB |
 

@@ -48,12 +48,13 @@ void status() {
     const auto &catalog = box.content.catalog();
     const auto lyric_count = box.active_lyrics ? box.active_lyrics->lines.size() : 0;
     std::printf("QEMU_STATE ip=%s pin=%s live=%d sd=%d saved=%zu frames=%llu sum=%lld rate=%lu mono=%d touch=%d"
-                " catalog=%s results=%zu lyrics=%zu pending=%d\n",
+                " catalog=%s results=%zu lyrics=%zu pending=%d recommendations=%zu\n",
                 ip.empty() ? "-" : ip.c_str(), pin, box.live(), box.store.ready(), box.store.library().size(),
                 static_cast<unsigned long long>(stats.frames), static_cast<long long>(stats.total),
                 static_cast<unsigned long>(stats.rate), stats.dual_mono, touch != Touch::idle,
                 catalog ? catalog->revision.c_str() : "-", box.results.size(), lyric_count,
-                box.request.type != RequestType::none);
+                box.request.type != RequestType::none,
+                box.active_recommendations ? box.active_recommendations->size() : 0);
     std::fflush(stdout);
 }
 
@@ -169,6 +170,13 @@ bool init_network() {
     const auto err = start_ethernet();
     if (err != ESP_OK) ESP_LOGE(tag, "Ethernet virtual: %s", esp_err_to_name(err));
     return err == ESP_OK;
+}
+
+bool start_wifi_scan() { return true; }
+
+WifiScan wifi_scan_result(std::vector<WifiNetwork> &results) {
+    results = {{"Wi-Fi de teste", -41, true, true}, {"Rede aberta de teste", -63, false, true}};
+    return WifiScan::virtual_network;
 }
 
 bool save_network(const std::string &, const std::string &) { return false; }

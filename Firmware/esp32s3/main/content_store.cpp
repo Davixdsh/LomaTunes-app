@@ -265,4 +265,32 @@ void ContentStore::erase_cover(const std::string &id) {
     unlink((directory_ + "/" + track_file_stem(id) + ".rgb").c_str());
 }
 
+std::vector<Track> recommendations_from_json(const cJSON *items, const std::string &id) {
+    auto tracks = read_tracks(items, 10);
+    std::vector<Track> unique;
+    for (auto &track : tracks) {
+        if (track.id != id && std::none_of(unique.begin(), unique.end(), [&](const Track &previous) {
+            return previous.id == track.id;
+        })) unique.push_back(std::move(track));
+    }
+    return unique;
+}
+
+std::shared_ptr<const std::vector<Track>> ContentStore::recommendations(const std::string &id) const {
+    if (!mounted_ || !valid_id(id)) return {};
+    auto value = read_json(directory_ + "/" + track_file_stem(id) + ".mix.json", 8192);
+    if (!cJSON_IsArray(value.get())) return {};
+    return std::make_shared<std::vector<Track>>(recommendations_from_json(value.get(), id));
+}
+
+bool ContentStore::save_recommendations(const std::string &id, const std::vector<Track> &tracks) {
+    if (!mounted_ || !valid_id(id)) return false;
+    Json value(write_tracks(tracks), cJSON_Delete);
+    return value && write_json(directory_ + "/" + track_file_stem(id) + ".mix.json", value.get());
+}
+
+void ContentStore::erase_recommendations(const std::string &id) {
+    if (mounted_ && valid_id(id)) erase_json(directory_ + "/" + track_file_stem(id) + ".mix.json");
+}
+
 } // namespace box

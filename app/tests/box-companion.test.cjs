@@ -102,6 +102,7 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
       toBoxTrack: (item) => item ? { id: item.videoId || item.id, title: item.title, artist: item.artist || '' } : null,
       loadBoxCatalog: async () => { catalogLoads += 1; return { revision: 'a1-12' }; },
       catalogPacket: JSON.stringify,
+      loadBoxRecommendations: async () => [],
       loadBoxLyrics: async ({ id }) => ({ id, timed: true, lines: [{ ms: 1250, text: 'Letra' }] }),
     },
     './searchService': {
@@ -191,8 +192,17 @@ test('catálogo preserva a revisão e a biblioteca após falha transitória; a l
       getPlaylistTracks: async () => fail ? { error: 'Rede' } : { tracks: [track] },
     },
     './userService': { getCurrentUser: async () => user },
+    './recommendationService': {
+      buildAutomaticQueue: async (seed, options) => {
+        assert.equal(seed.videoId, id);
+        assert.equal(options.userId, uid);
+        return { tracks: [track, { id: 'AcCd1234_-a', title: 'Relacionada' }] };
+      },
+    },
   });
   const first = await app.loadBoxCatalog();
+  const recommendations = await app.loadBoxRecommendations({ id }, uid);
+  assert.equal(recommendations.map(item => item.id).join(','), 'AcCd1234_-a');
   const raw = app.catalogPacket(first);
   const parsed = JSON.parse(raw);
   assert.doesNotMatch(raw, /private-|example.test/);
