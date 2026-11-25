@@ -180,6 +180,7 @@ WifiScan wifi_scan_result(std::vector<WifiNetwork> &results) {
 }
 
 bool save_network(const std::string &, const std::string &) { return false; }
+WifiJoin wifi_join_state() { return WifiJoin::idle; }
 
 void tick_network() {
     if (!console_ready) return;

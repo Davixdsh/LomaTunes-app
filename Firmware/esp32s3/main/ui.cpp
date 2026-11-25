@@ -28,7 +28,7 @@ bool touch_ready;
 lv_obj_t *screen, *tabs, *phone_status, *now_title, *now_artist, *now_status, *progress;
 lv_obj_t *play_elapsed, *play_duration, *cover_image, *cover_placeholder;
 lv_obj_t *profile_initial, *profile_counts[3], *previous_track, *next_track;
-lv_obj_t *player_queue_list, *suggestion_list, *suggestion_hint, *player_details;
+lv_obj_t *player_queue_list, *suggestion_list, *suggestion_hint, *player_details, *lyrics_touch_hint;
 lv_obj_t *controls_to_hide[12];
 std::shared_ptr<const std::vector<Track>> shown_recommendations;
 enum class PlayerView { lyrics, queue, recommendations };
@@ -37,7 +37,7 @@ bool lyrics_focus, reveal_requested, keyboard_dismissed;
 uint64_t controls_touched, playback_started;
 uint32_t playback_generation;
 lv_obj_t *networks_panel, *networks_list, *scan_message, *password_panel, *password_network, *password_error;
-bool waiting_scan, virtual_wifi;
+bool waiting_scan, virtual_wifi, waiting_join;
 std::vector<WifiNetwork> nearby_networks;
 std::string selected_network;
 std::shared_ptr<const Cover> shown_cover;
@@ -305,6 +305,8 @@ void set_player_view(PlayerView view) {
 void set_lyrics_focus(bool focus) {
     if (lyrics_focus == focus) return;
     lyrics_focus = focus;
+    if (focus) lv_obj_clear_flag(lyrics_touch_hint, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(lyrics_touch_hint, LV_OBJ_FLAG_HIDDEN);
     for (auto *control : controls_to_hide) {
         if (focus) lv_obj_add_flag(control, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_clear_flag(control, LV_OBJ_FLAG_HIDDEN);
@@ -446,6 +448,9 @@ void setup_now(lv_obj_t *tab) {
     lv_obj_set_width(suggestion_hint, column - 26);
     lv_label_set_long_mode(suggestion_hint, LV_LABEL_LONG_DOT);
     lv_obj_set_pos(suggestion_hint, 13, 60);
+    lyrics_touch_hint = label(tab, "Toque para mostrar os controles", &font_14, muted);
+    lv_obj_set_pos(lyrics_touch_hint, 258, 421);
+    lv_obj_add_flag(lyrics_touch_hint, LV_OBJ_FLAG_HIDDEN);
     const std::array items{play_elapsed, play_duration, progress, previous_track, pause, next_track,
                           stop, volume_label, volume, lyrics_button, queue_button, recommendations_button};
     std::copy(items.begin(), items.end(), controls_to_hide);
@@ -527,6 +532,7 @@ void setup_profile(lv_obj_t *tab) {
 }
 
 void scan_networks() {
+    if (waiting_join) return;
     lv_obj_clean(networks_list);
     nearby_networks.clear();
     waiting_scan = start_wifi_scan();
@@ -534,7 +540,7 @@ void scan_networks() {
 }
 
 void choose_network(size_t index) {
-    if (index >= nearby_networks.size()) return;
+    if (waiting_join || index >= nearby_networks.size()) return;
     const auto &network = nearby_networks[index];
     if (!network.supported) {
         set_text(scan_message, "Esta rede exige um tipo de autenticação que o Box não aceita.");
@@ -542,7 +548,10 @@ void choose_network(size_t index) {
     }
     if (!network.secured) {
         if (virtual_wifi) set_text(scan_message, "Rede aberta de teste selecionada. O QEMU usa a rede do PC.");
-        else set_text(scan_message, save_network(network.ssid, "") ? "Conectando..." : "Não foi possível conectar.");
+        else {
+            waiting_join = save_network(network.ssid, "");
+            set_text(scan_message, waiting_join ? "Conectando..." : "Não foi possível conectar.");
+        }
         return;
     }
     selected_network = network.ssid;
@@ -554,6 +563,13 @@ void choose_network(size_t index) {
 }
 
 void refresh_networks() {
+    if (waiting_join) {
+        const auto state = wifi_join_state();
+        if (state == WifiJoin::connecting) return;
+        waiting_join = false;
+        set_text(scan_message, state == WifiJoin::connected ? "Wi-Fi conectado."
+            : "A conexão não foi confirmada. Confira a rede e a senha.");
+    }
     if (waiting_scan) {
         std::vector<WifiNetwork> results;
         const auto state = wifi_scan_result(results);
@@ -615,6 +631,7 @@ void setup_password(lv_obj_t *panel) {
             set_text(password_error, "Não foi possível conectar. Confira a senha e tente novamente.");
             return;
         }
+        waiting_join = !virtual_wifi;
         lv_textarea_set_text(pass_field, "");
         set_text(scan_message, virtual_wifi ? "Senha de teste recebida. O QEMU segue na rede do PC." : "Conectando...");
         lv_obj_add_flag(password_panel, LV_OBJ_FLAG_HIDDEN);
@@ -877,7 +894,7 @@ void refresh() {
     set_text(now_title, title.empty() ? "Escolha uma música" : title);
     set_text(now_artist, artist);
     set_text(mini_title, title.empty() ? "Tocando agora" : artist.empty() ? title : title + "  ·  " + artist);
-    set_text(now_status, notice.empty() && title.empty() && !live ? phone_unavailable : notice);
+    set_text(now_status, lyrics_focus ? "" : notice.empty() && title.empty() && !live ? phone_unavailable : notice);
     set_text(search_status, notice.empty() && !live ? phone_unavailable : notice);
     set_text(pause_label, paused || title.empty() ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE);
     const auto set_enabled = [](lv_obj_t *object, bool enabled) {

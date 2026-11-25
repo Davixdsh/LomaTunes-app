@@ -38,6 +38,9 @@ std::atomic<bool> have_credentials, has_ip;
 bool wifi_started;
 bool scanning;
 std::atomic<bool> scan_finished;
+WifiJoin join_state;
+std::string pending_ssid, pending_password;
+uint64_t join_deadline;
 
 uint64_t millis() { return uint64_t(esp_timer_get_time()) / 1000; }
 
@@ -308,7 +311,7 @@ bool init_network() {
 }
 
 bool start_wifi_scan() {
-    if (!wifi_started) return false;
+    if (!wifi_started || join_state == WifiJoin::connecting) return false;
     if (scanning) return true;
     scan_finished = false;
     wifi_scan_config_t scan{};
@@ -322,7 +325,7 @@ bool start_wifi_scan() {
 WifiScan wifi_scan_result(std::vector<WifiNetwork> &results) {
     if (!scanning || !scan_finished.exchange(false)) return WifiScan::pending;
     scanning = false;
-    std::array<wifi_ap_record_t, 20> nearby{};
+    static std::array<wifi_ap_record_t, 20> nearby{};
     uint16_t count = nearby.size();
     if (esp_wifi_scan_get_ap_records(&count, nearby.data()) != ESP_OK) {
         esp_wifi_clear_ap_list();
@@ -344,8 +347,7 @@ WifiScan wifi_scan_result(std::vector<WifiNetwork> &results) {
     return WifiScan::ready;
 }
 
-bool save_network(const std::string &ssid, const std::string &password) {
-    if (scanning || !configure_station(ssid, password)) return false;
+bool persist_network(const std::string &ssid, const std::string &password) {
     nvs_handle_t nvs;
     if (nvs_open("loma_box", NVS_READWRITE, &nvs) != ESP_OK) return false;
     const bool saved = nvs_set_str(nvs, "ssid", ssid.c_str()) == ESP_OK &&
@@ -354,9 +356,40 @@ bool save_network(const std::string &ssid, const std::string &password) {
     return saved;
 }
 
+bool save_network(const std::string &ssid, const std::string &password) {
+    if (scanning || join_state == WifiJoin::connecting || !configure_station(ssid, password)) return false;
+    pending_ssid = ssid;
+    pending_password = password;
+    join_deadline = millis() + 16000;
+    join_state = WifiJoin::connecting;
+    return true;
+}
+
+WifiJoin wifi_join_state() { return join_state; }
+
 void tick_network() {
     static uint64_t next_try;
     const uint64_t now = millis();
+    if (join_state == WifiJoin::connecting) {
+        wifi_ap_record_t current{};
+        const auto *connected_ssid = reinterpret_cast<const char *>(current.ssid);
+        if (has_ip && esp_wifi_sta_get_ap_info(&current) == ESP_OK &&
+            pending_ssid.compare(0, pending_ssid.size(), connected_ssid,
+                                 strnlen(connected_ssid, sizeof(current.ssid))) == 0) {
+            join_state = persist_network(pending_ssid, pending_password) ? WifiJoin::connected : WifiJoin::failed;
+        } else if (now >= join_deadline) {
+            join_state = WifiJoin::failed;
+            have_credentials = false;
+            esp_wifi_disconnect();
+            const auto restored = nvs_string("ssid", 33);
+            if (!restored.empty()) configure_station(restored, nvs_string("wifi_pass", 64));
+        }
+        if (join_state != WifiJoin::connecting) {
+            pending_ssid.clear();
+            pending_password.clear();
+        }
+        return;
+    }
     if (!wifi_started || scanning || !have_credentials || has_ip || now < next_try) return;
     next_try = now + 15000;
     wifi_ap_record_t associated;

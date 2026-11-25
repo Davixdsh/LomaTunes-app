@@ -20,10 +20,12 @@ struct WifiNetwork {
     bool supported;
 };
 enum class WifiScan { pending, ready, failed, virtual_network };
+enum class WifiJoin { idle, connecting, connected, failed };
 bool init_network();
 bool start_wifi_scan();
 WifiScan wifi_scan_result(std::vector<WifiNetwork> &results);
 bool save_network(const std::string &ssid, const std::string &password);
+WifiJoin wifi_join_state();
 void tick_network();
 std::string local_ip();
 std::string saved_token();
