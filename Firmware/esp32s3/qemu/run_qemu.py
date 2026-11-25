@@ -1,8 +1,13 @@
 """Abre a imagem de flash da Box na máquina ESP32-S3 do QEMU da Espressif."""
 import argparse
+from collections import deque
+import json
 import os
 from pathlib import Path
+import socket
 import subprocess
+import tempfile
+import threading
 
 
 def command(flash, bind, port, display, qmp_port=None):
@@ -18,12 +23,129 @@ def command(flash, bind, port, display, qmp_port=None):
     return args
 
 
+def display_frames(listener, filename, frames, stopped, errors):
+    """Lê a tela pelo QMP sem interromper os eventos da janela."""
+    try:
+        connection, _ = listener.accept()
+        with connection, connection.makefile("rb") as replies:
+            connection.settimeout(4)
+            if "QMP" not in json.loads(replies.readline()):
+                raise RuntimeError("O monitor do QEMU não respondeu.")
+
+            def request(operation, arguments=None):
+                packet = {"execute": operation}
+                if arguments:
+                    packet["arguments"] = arguments
+                connection.sendall(json.dumps(packet).encode("utf-8") + b"\n")
+                while line := replies.readline():
+                    answer = json.loads(line)
+                    if "return" in answer or "error" in answer:
+                        return answer
+                raise RuntimeError("A conexão com o QEMU foi encerrada.")
+
+            if "error" in request("qmp_capabilities"):
+                raise RuntimeError("O QEMU recusou a inicialização do monitor.")
+            while not stopped.is_set():
+                answer = request("screendump", {"filename": str(filename)})
+                if "return" in answer:
+                    frames.append(filename.read_bytes())
+                stopped.wait(0.15)
+            request("quit")
+    except (OSError, ValueError, RuntimeError) as error:
+        if not stopped.is_set():
+            errors.append(str(error))
+
+
+def run_with_mouse(flash, bind, port, environment):
+    try:
+        import tkinter as tk
+    except ImportError as error:
+        raise RuntimeError("O Python precisa do Tcl/Tk. Verifique com py -3 -m tkinter.") from error
+
+    try:
+        window = tk.Tk()
+    except tk.TclError as error:
+        raise RuntimeError(f"Não foi possível abrir a janela do Box. {error}") from error
+
+    width, height = 800, 480
+    window.title("LomaTunesBox")
+    window.protocol("WM_DELETE_WINDOW", window.quit)
+    window.resizable(False, False)
+    screen = tk.Canvas(window, width=width, height=height, bg="#121212", highlightthickness=0)
+    screen.pack()
+    picture = screen.create_image(0, 0, anchor="nw")
+    info = screen.create_text(width // 2, height // 2, text="Iniciando o LomaTunesBox…", fill="white")
+    frames, errors = deque(maxlen=1), deque(maxlen=1)
+    stopped = threading.Event()
+    previous = None
+    photo = None
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="loma-qemu-") as folder, socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(12)
+            args = command(flash, bind, port, "sdl")
+            args += ["-qmp", f"tcp:127.0.0.1:{listener.getsockname()[1]},server=off"]
+            environment["SDL_VIDEODRIVER"] = "dummy"
+            with subprocess.Popen(args, stdin=subprocess.PIPE, env=environment) as process:
+                worker = threading.Thread(target=display_frames, args=(
+                    listener, Path(folder) / "lcd.ppm", frames, stopped, errors,
+                ), daemon=True)
+                worker.start()
+
+                def refresh():
+                    nonlocal previous, photo
+                    if frames:
+                        frame = frames.popleft()
+                        if frame != previous:
+                            image = tk.PhotoImage(data=frame, format="ppm")
+                            screen.itemconfigure(picture, image=image)
+                            photo = image
+                            previous = frame
+                            screen.itemconfigure(info, text="")
+                    if process.poll() is not None or errors:
+                        message = errors.pop() if errors else f"O QEMU encerrou com código {process.returncode}."
+                        screen.itemconfigure(picture, image="")
+                        screen.itemconfigure(info, text=message, width=width - 40)
+                        return
+                    window.after(50, refresh)
+
+                def tap(event):
+                    if photo is None or photo.width() != width or photo.height() != height:
+                        return
+                    if 0 <= event.x < width and 0 <= event.y < height and process.poll() is None:
+                        try:
+                            process.stdin.write(f"tap {event.x} {event.y}\n".encode("ascii"))
+                            process.stdin.flush()
+                        except OSError as error:
+                            errors.append(str(error))
+
+                screen.bind("<ButtonRelease-1>", tap)
+                try:
+                    refresh()
+                    window.mainloop()
+                finally:
+                    stopped.set()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    worker.join(timeout=1)
+                return process.returncode
+    finally:
+        window.destroy()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("flash", type=Path)
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18080)
-    parser.add_argument("--headless", action="store_true")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--headless", action="store_true")
+    display.add_argument("--mouse", action="store_true", help="abre a tela do Box com cliques do mouse")
     options = parser.parse_args()
     if not options.flash.is_file() or options.flash.stat().st_size != 16 * 1024 * 1024:
         parser.error("use uma imagem de flash QEMU de 16 MiB")
@@ -32,10 +154,14 @@ def main():
         # O framebuffer virtual precisa de um consumidor de vídeo para concluir os flushes.
         environment["SDL_VIDEODRIVER"] = "dummy"
     try:
+        if options.mouse:
+            return run_with_mouse(options.flash.resolve(), options.bind, options.port, environment)
         return subprocess.call(command(options.flash.resolve(), options.bind, options.port, "sdl"),
                                env=environment)
     except FileNotFoundError:
         parser.error("qemu-system-xtensa da Espressif não está no PATH")
+    except RuntimeError as error:
+        parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":

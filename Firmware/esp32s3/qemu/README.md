@@ -46,6 +46,20 @@ py -3 .\run_qemu.py .\qemu-teste.bin --bind 0.0.0.0 --port 80
 
 A cópia gravável mantém o pareamento, o catálogo, as buscas, os WAVs e as letras. Preserve a imagem original para repetir o teste do zero.
 
+### Clicar na tela do Box
+
+Se você já baixou a imagem do QEMU, atualize apenas o [run_qemu.py](run_qemu.py). Abra o arquivo no GitHub, use **Download raw file** e salve o script na pasta que contém `qemu-teste.bin`. Com o QEMU anterior fechado, execute o novo script no PowerShell.
+
+```powershell
+py -3 .\run_qemu.py .\qemu-teste.bin --mouse
+```
+
+A janela **LomaTunesBox** mostra a tela renderizada pelo firmware. Clique nos botões e nas teclas do teclado virtual. Para parear com o Android, acrescente `--bind 0.0.0.0 --port 80` ao comando. Se o Python informar que precisa do Tcl/Tk, confira a instalação com `py -3 -m tkinter`.
+
+### Controle pelo terminal
+
+Ao abrir sem `--mouse`, use a janela do PowerShell que iniciou o QEMU. O que você digita pode ficar invisível até apertar Enter.
+
 No terminal de execução, digite `tap X Y` para tocar em coordenadas da tela de 800 × 480 e `status` para ver o estado. Para gerar o código, digite `tap 700 84` para abrir **Perfil**, `tap 200 268` para **Rede, pareamento e diagnóstico** e `tap 115 291` para **Parear celular**. O PIN aparece na tela e no comando `status`.
 
 1. Conecte PC e Android à mesma rede privada. Permita `qemu-system-xtensa` no Firewall do Windows para a rede privada. A porta 80 do PC precisa estar disponível.
