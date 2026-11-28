@@ -4,7 +4,7 @@
 #
 # Fonte: github.com/Khang-NT/ffmpeg-binary-android
 #   Binários estáticos (linkados apenas com libdl/libm/libz do
-#   sistema) por ABI: arm64-v8a, armeabi-v7a (armv7-a), x86_64.
+#   sistema) por ABI: arm64-v8a, armeabi-v7a (armv7-a).
 #   Necessários para o yt-dlp local fazer o MUX (bestvideo+bestaudio)
 #   em um único MP4 tocável pelo expo-av/ExoPlayer.
 # ==========================================================

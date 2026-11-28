@@ -79,11 +79,9 @@ android {
         versionCode 63
         versionName "1.0.61"
 
-        // Chaquopy 17 with Python 3.10 supports 32-bit and 64-bit Android ABIs.
-        // Keep the 32-bit ABI required by Android TV devices while preserving
-        // arm64-v8a and x86_64 support.
+        // Celulares e TVs Android usam as versões ARM de 32 e 64 bits.
         ndk {
-            abiFilters "armeabi-v7a", "arm64-v8a", "x86_64"
+            abiFilters "armeabi-v7a", "arm64-v8a"
         }
     }
     signingConfigs {

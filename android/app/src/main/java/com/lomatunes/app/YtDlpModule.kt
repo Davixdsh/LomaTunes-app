@@ -162,7 +162,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
      */
     private fun ensureFfmpegBinary(): String? {
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: return null
-        val supported = setOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        val supported = setOf("arm64-v8a", "armeabi-v7a")
         if (abi !in supported) return null
         val asset = "ffmpeg/$abi/ffmpeg"
         val target = File(context.filesDir, "ffmpeg/ffmpeg")
