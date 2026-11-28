@@ -79,14 +79,9 @@ android {
         versionCode 64
         versionName "1.0.62"
 
-        // A variante dedicada suporta as duas ABIs ARM. A ROM da placa
-        // determina qual delas pode executar.
+        // As versões para celular, TV e quiosque usam as duas ABIs ARM.
         ndk {
-            if (lomaKiosk) {
-                abiFilters "armeabi-v7a", "arm64-v8a"
-            } else {
-                abiFilters "armeabi-v7a", "arm64-v8a", "x86_64"
-            }
+            abiFilters "armeabi-v7a", "arm64-v8a"
         }
     }
     signingConfigs {
