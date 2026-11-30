@@ -7,6 +7,7 @@ import {
   ScrollView,
   ActivityIndicator,
   Animated,
+  Image,
   useWindowDimensions,
 } from 'react-native';
 import { Video } from 'expo-av';
@@ -1666,6 +1667,7 @@ export default function PlayerScreen({ route, navigation }) {
       onFocus={touchVisibleControls}
     >
       <LyricsView
+        key={lyricsKeyNow || 'no-track'}
         ref={lyricsViewRef}
         data={lyricsDataNow}
         status={lyricsStatusNow}
@@ -1677,8 +1679,10 @@ export default function PlayerScreen({ route, navigation }) {
     </Focusable>
   );
 
-  const autoLyrics = <View style={[styles.autoLyrics, { height: Math.max(120, Math.min(340, screenHeight * 0.42)) }]}>{lyricsScrollBlock}<Text style={styles.autoLyricsHint}>Toque ou pressione OK para mostrar os controles</Text></View>;
-  const videoLyricsPanel = <View style={styles.lyricsVideoPanel}>{autoLyrics}</View>;
+  const audioLyricsMode = lyricsVisible && !controlsVisible && mediaType !== 'video';
+  const lyricsHint = <Text style={styles.autoLyricsHint}>Toque ou pressione OK para mostrar os controles</Text>;
+  const autoLyrics = <View style={[styles.autoLyrics, { height: isTVLayout ? Math.max(150, screenHeight * 0.75) : Math.max(140, screenHeight * 0.44) }]}>{lyricsScrollBlock}{lyricsHint}</View>;
+  const videoLyricsPanel = <View style={styles.lyricsVideoPanel}><View style={[styles.autoLyrics, { height: Math.max(120, Math.min(300, screenHeight * 0.38)) }]}>{lyricsScrollBlock}{lyricsHint}</View></View>;
 
   if (isLoading && !currentTrack) {
     return (
@@ -1787,17 +1791,24 @@ export default function PlayerScreen({ route, navigation }) {
 
   return (
     <View style={styles.container} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
+      {audioLyricsMode && lyricsDisplay.contrast !== 'high' && typeof currentTrack?.artworkUrl === 'string' && /^https?:\/\//i.test(currentTrack.artworkUrl) && (
+        <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
+          <Image source={{ uri: currentTrack.artworkUrl }} style={StyleSheet.absoluteFillObject} resizeMode="cover" blurRadius={24} fadeDuration={300} />
+          <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint]} />
+        </View>
+      )}
       {(
       <ScrollView
         ref={pageScrollRef}
-        contentContainerStyle={[styles.content, isTVLayout && styles.contentTV]}
+        contentContainerStyle={[styles.content, isTVLayout && styles.contentTV, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
         onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
         scrollEventThrottle={16}
         nestedScrollEnabled
         keyboardShouldPersistTaps="handled"
       >
-        <View style={[styles.audioLayout, isTVLayout && styles.audioLayoutTV]}>
-          <View style={[styles.artworkContainer, artworkBounds]}>
+        <View style={[styles.audioLayout, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
+          <View style={audioLyricsMode && isTVLayout ? styles.lyricsArtworkColumn : undefined}>
+          <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork]}>
             {/* Capa sempre ocupa o espaço reservado (stretch), com fallback de
                 URLs e placeholder se nada carregar. */}
             <TrackArtwork
@@ -1809,12 +1820,19 @@ export default function PlayerScreen({ route, navigation }) {
               placeholderText="♪"
             />
           </View>
-
-          <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV]}>
-            <View style={[styles.trackInfo, isTVLayout && styles.trackInfoTV]}>
-              <Text style={styles.title} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
+          {audioLyricsMode && isTVLayout && (
+            <View style={[styles.trackInfo, styles.trackInfoTV, { width: artworkDisplayWidth }]}>
+              <Text style={[styles.title, styles.lyricsTrackTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
               <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
             </View>
+          )}
+          </View>
+
+          <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV, audioLyricsMode && isTVLayout && styles.lyricsPanelTV]}>
+            {!(audioLyricsMode && isTVLayout) && <View style={[styles.trackInfo, isTVLayout && styles.trackInfoTV]}>
+              <Text style={styles.title} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
+              <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
+            </View>}
 
             {lyricsVisible && !controlsVisible && autoLyrics}
             {controlsVisible && (
@@ -1865,7 +1883,14 @@ export default function PlayerScreen({ route, navigation }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212' },
-  autoLyrics: { height: 340, maxHeight: '100%', width: '100%' },
+  autoLyrics: { width: '100%', overflow: 'hidden' },
+  lyricsBackdropTint: { backgroundColor: 'rgba(12,12,15,0.76)' },
+  lyricsContentTV: { flexGrow: 1, justifyContent: 'center', paddingBottom: 24 },
+  lyricsLayoutTV: { alignItems: 'center', gap: 48 },
+  lyricsArtworkColumn: { flexShrink: 0, alignItems: 'flex-start' },
+  lyricsArtwork: { borderRadius: 8, marginBottom: 16 },
+  lyricsTrackTitle: { textAlign: 'left' },
+  lyricsPanelTV: { paddingTop: 0, minWidth: 0 },
   autoLyricsHint: { color: '#999', fontSize: 12, textAlign: 'center', paddingTop: 8 },
   content: { padding: 20, paddingBottom: 46, alignItems: 'center' },
   contentTV: { paddingHorizontal: 34, paddingTop: 30, width: '100%', maxWidth: 1700, alignSelf: 'center' },
