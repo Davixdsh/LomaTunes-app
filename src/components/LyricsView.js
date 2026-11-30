@@ -30,6 +30,9 @@ import {
   ScrollView,
   StyleSheet,
   ActivityIndicator,
+  Animated,
+  Easing,
+  AccessibilityInfo,
   useWindowDimensions,
 } from 'react-native';
 
@@ -40,25 +43,28 @@ import { romanizeLyricsData } from '../services/lyricsService';
 const RETRY_CENTER_ATTEMPTS = 5;
 const RETRY_CENTER_DELAY_MS = 60;
 
-const LineRow = React.memo(function LineRow({ text, romanized, script, active, tone, fontSize, highContrast, onLayout }) {
+// Mesmo tamanho e peso em todas as linhas: destacar não altera a geometria.
+const LineRow = React.memo(function LineRow({ text, romanized, script, active, fontSize, highContrast, reduceMotion, leftAligned, onLayout }) {
+  const target = active || highContrast ? 1 : 0.30;
+  const opacity = useRef(new Animated.Value(target)).current;
+  useEffect(() => {
+    if (reduceMotion || highContrast) { opacity.setValue(target); return undefined; }
+    const animation = Animated.timing(opacity, { toValue: target, duration: 300, easing: Easing.bezier(0.26, 0.86, 0.44, 0.985), useNativeDriver: true, isInteraction: false });
+    animation.start();
+    return () => animation.stop();
+  }, [target, opacity, reduceMotion, highContrast]);
+  const alignment = leftAligned ? 'left' : 'center';
+  const color = highContrast && active ? '#fff500' : '#ffffff';
   return (
     <View style={styles.lineWrap} onLayout={onLayout}>
-      <Text
-        style={[
-          styles.line,
-          { fontSize },
-          active
-            ? styles.lineActive
-            : tone === 'past'
-              ? styles.linePast
-              : styles.lineFuture,
-          { lineHeight: Math.round(fontSize * 1.45) },
-          highContrast && { color: active ? '#fff500' : '#ffffff', textShadowRadius: 0 },
-        ]}
-      >
-        {script === 'romanized' && romanized ? romanized : text}
-      </Text>
-      {script === 'both' && romanized && romanized !== text && <Text style={{ color: highContrast ? '#ffffff' : '#b3b3b3', fontSize: Math.round(fontSize * 0.8), lineHeight: Math.round(fontSize * 1.2), textAlign: 'center' }}>{romanized}</Text>}
+      <Animated.View style={{ opacity }}>
+        <Text style={[styles.line, { fontSize, lineHeight: Math.round(fontSize * 1.38), textAlign: alignment, color }]}>
+          {script === 'romanized' && romanized ? romanized : text}
+        </Text>
+        {script === 'both' && romanized && romanized !== text && (
+          <Text style={{ color, fontSize: Math.round(fontSize * 0.67), lineHeight: Math.round(fontSize * 0.95), textAlign: alignment, marginTop: 4 }}>{romanized}</Text>
+        )}
+      </Animated.View>
     </View>
   );
 });
@@ -77,6 +83,15 @@ const LyricsView = forwardRef(function LyricsView(
   const { width, height } = useWindowDimensions();
   const isTV = width >= 800 && width > height;
   const scrollRef = useRef(null);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const manualUntilRef = useRef(0);
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled().then(value => { if (mounted) setReduceMotion(value); }).catch(() => {});
+    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
+    return () => { mounted = false; sub.remove(); };
+  }, []);
   const offsetRef = useRef(0);
   const viewportRef = useRef(0);
   const contentHeightRef = useRef(0);
@@ -93,7 +108,9 @@ const LyricsView = forwardRef(function LyricsView(
   const highContrast = display.contrast === 'high';
   const surfaceStyle = [(status === 'loading' || status === 'unavailable' || status === 'error') ? styles.centerState : styles.scroll, highContrast && { backgroundColor: '#000000' }, style];
   const onSurfaceLayout = useFocusTarget(surfaceStyle, (event) => {
-    viewportRef.current = event.nativeEvent.layout.height;
+    const h = event.nativeEvent.layout.height;
+    viewportRef.current = h;
+    setViewportHeight(previous => Math.abs(previous - h) > 1 ? h : previous);
   });
 
   const synced = !!(data && data.synced === true && Array.isArray(data.lines));
@@ -111,8 +128,7 @@ const LyricsView = forwardRef(function LyricsView(
     return index;
   }, [synced, lines, positionMs]);
 
-  const baseFont = Math.round((isTV ? 21 : 18) * display.fontScale);
-  const activeFont = Math.round((isTV ? 27 : 22) * display.fontScale);
+  const baseFont = Math.round((isTV ? Math.max(24, Math.min(42, width * 0.035)) : Math.max(21, Math.min(28, width * 0.065))) * display.fontScale);
 
   // -------------------------------------------------------------------------
   // Medição das linhas (para centralizar a linha ativa com precisão)
@@ -126,13 +142,13 @@ const LyricsView = forwardRef(function LyricsView(
 
   // Reseta o cache de métricas quando a música/letra muda.
   useEffect(() => {
-    lineMetricsRef.current = new Map();
     activeRef.current = -1;
+    manualUntilRef.current = 0;
     if (scrollRef.current?.scrollTo) {
       offsetRef.current = 0;
       scrollRef.current.scrollTo({ y: 0, animated: false });
     }
-  }, [data, display.fontScale, display.contrast, display.script, romanized]);
+  }, [data]);
 
   // -------------------------------------------------------------------------
   // Rolagem automática — somente quando a linha ATIVA muda
@@ -149,21 +165,21 @@ const LyricsView = forwardRef(function LyricsView(
     const targetCenter = line.y + line.height / 2;
     const desired = Math.min(maxOffset, Math.max(0, targetCenter - viewport * 0.5));
     if (Math.abs(desired - offsetRef.current) < 2) return true;
-    scroll.scrollTo({ y: desired, animated: true });
+    scroll.scrollTo({ y: desired, animated: !reduceMotion });
     offsetRef.current = desired;
     return true;
-  }, [activeIndex, synced, display.fontScale, display.contrast, display.script, romanized]);
+  }, [activeIndex, synced, display.fontScale, display.contrast, display.script, romanized, reduceMotion, viewportHeight]);
 
   useEffect(() => {
     if (!synced || activeIndex < 0) return;
-    if (activeRef.current === activeIndex) return;
-    activeRef.current = activeIndex;
 
     let attempts = 0;
     let timer = null;
     const attempt = () => {
+      const remaining = manualUntilRef.current - Date.now();
+      if (remaining > 0) { timer = setTimeout(attempt, remaining + 20); return; }
       attempts += 1;
-      if (centerActiveLine()) return;
+      if (centerActiveLine()) { activeRef.current = activeIndex; return; }
       if (attempts < RETRY_CENTER_ATTEMPTS) {
         timer = setTimeout(attempt, RETRY_CENTER_DELAY_MS);
       }
@@ -192,10 +208,11 @@ const LyricsView = forwardRef(function LyricsView(
       ? Math.min(maxOffset, current + step)
       : Math.max(0, current - step);
     if (Math.abs(next - current) < 2) return false;
-    scroll.scrollTo({ y: next, animated: true });
+    manualUntilRef.current = Date.now() + 5000;
+    scroll.scrollTo({ y: next, animated: !reduceMotion });
     offsetRef.current = next;
     return true;
-  }, []);
+  }, [reduceMotion]);
 
   useImperativeHandle(ref, () => ({
     scrollPage,
@@ -280,7 +297,8 @@ const LyricsView = forwardRef(function LyricsView(
     <ScrollView
       ref={scrollRef}
       style={surfaceStyle}
-      contentContainerStyle={styles.syncedContent}
+      contentContainerStyle={[styles.syncedContent, { paddingVertical: viewportHeight / 2 }]}
+      onScrollBeginDrag={() => { manualUntilRef.current = Date.now() + 5000; }}
       onLayout={onSurfaceLayout}
       onContentSizeChange={(contentWidth, contentHeight) => {
         contentHeightRef.current = contentHeight;
@@ -290,13 +308,11 @@ const LyricsView = forwardRef(function LyricsView(
       }}
       scrollEventThrottle={16}
       nestedScrollEnabled
-      showsVerticalScrollIndicator
-      persistentScrollbar
+      showsVerticalScrollIndicator={false}
     >
       {romanized?.success === false && <Text style={styles.stateText}>Romanização indisponível · exibindo o original</Text>}
       {lines.map((line, index) => {
         const isActive = index === activeIndex;
-        const tone = index < activeIndex ? 'past' : 'future';
         return (
           <LineRow
             key={`${index}-${line.time}`}
@@ -304,15 +320,14 @@ const LyricsView = forwardRef(function LyricsView(
             romanized={romanized?.success ? romanized.lines[index] : null}
             script={display.script}
             active={isActive}
-            tone={tone}
-            fontSize={isActive ? activeFont : baseFont}
+            fontSize={baseFont}
+            leftAligned={isTV}
+            reduceMotion={reduceMotion}
             highContrast={highContrast}
             onLayout={(event) => captureLineMetrics(index, event)}
           />
         );
       })}
-      {/* Espaço final para a última linha poder centralizar. */}
-      <View style={{ height: Math.min(160, Math.max(0, viewportRef.current * 0.3)) }} />
     </ScrollView>
   );
 });
@@ -349,24 +364,14 @@ const styles = StyleSheet.create({
     paddingVertical: 0,
   },
   lineWrap: {
-    paddingVertical: 7,
-    paddingHorizontal: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
   },
   line: {
     lineHeight: 30,
     textAlign: 'center',
-  },
-  lineActive: {
-    color: '#fff',
     fontWeight: '800',
-    textShadowColor: 'rgba(29,185,84,0.55)',
-    textShadowRadius: 12,
-  },
-  linePast: {
-    color: '#8f8f8f',
-  },
-  lineFuture: {
-    color: '#5c5c5c',
+    color: '#fff',
   },
   plainContent: {
     paddingVertical: 12,
