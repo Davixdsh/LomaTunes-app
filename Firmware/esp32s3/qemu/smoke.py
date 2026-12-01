@@ -336,7 +336,7 @@ def main():
             box.tap(710, 44)
             box.tap(700, 84)
             box.tap(200, 380)
-            box.tap(120, 393)
+            box.tap(120, 430)
             time.sleep(0.5)
             check_screen(box, Path("qemu-cores.ppm").resolve())
             wait_for(lambda: frames(box) >= expected * 2 + 30 * 480, 10, box.process)
