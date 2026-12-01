@@ -46,6 +46,7 @@ std::vector<Track> play_queue;
 size_t play_queue_index = SIZE_MAX;
 lv_obj_t *pause_label, *volume_label, *results_list, *library_list, *query, *keyboard, *search_status;
 lv_obj_t *pass_field, *network_status, *pair_status, *hardware_status, *library_caption;
+lv_obj_t *phone_pin_field, *phone_pair_button;
 lv_obj_t *home, *profile_name, *profile_status, *settings, *player_panel, *mini_title;
 lv_obj_t *lyrics_list, *lyrics_hint, *library_previous, *library_next;
 std::shared_ptr<const Catalog> current_catalog;
@@ -654,13 +655,26 @@ void setup_settings(lv_obj_t *tab) {
         auto &box = runtime();
         std::lock_guard lock(box.mutex);
         if (!local_ip().empty()) box.open_pairing();
+        lv_textarea_set_text(phone_pin_field, "");
     });
     lv_obj_set_pos(pair, 0, 136);
     pair_status = label(tab, "", &font_20, accent);
     lv_obj_set_pos(pair_status, 240, 147);
     lv_obj_set_width(pair_status, 476);
+    phone_pin_field = field(tab, "Código do app", 240, 175, 214, 6);
+    lv_textarea_set_accepted_chars(phone_pin_field, "0123456789");
+    phone_pair_button = button(tab, "Confirmar", 178, [](lv_event_t *) {
+        const std::string code = lv_textarea_get_text(phone_pin_field);
+        if (code.size() != 6) return;
+        hide_keyboard();
+        lv_textarea_set_text(phone_pin_field, "");
+        runtime().confirm_phone_pairing(code);
+    });
+    lv_obj_set_pos(phone_pair_button, 472, 175);
+    lv_obj_add_flag(phone_pin_field, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(phone_pair_button, LV_OBJ_FLAG_HIDDEN);
     hardware_status = label(tab, "", &font_14, muted);
-    lv_obj_set_pos(hardware_status, 0, 205);
+    lv_obj_set_pos(hardware_status, 0, 245);
     lv_obj_set_width(hardware_status, 714);
     auto *test = button(tab, "Teste de tela e som", 245, [](lv_event_t *) {
         {
@@ -688,7 +702,7 @@ void setup_settings(lv_obj_t *tab) {
         }, preview);
         lv_obj_align(close, LV_ALIGN_BOTTOM_MID, 0, -8);
     });
-    lv_obj_set_pos(test, 0, 238);
+    lv_obj_set_pos(test, 0, 275);
 }
 
 void render_home() {
@@ -821,6 +835,8 @@ void refresh() {
     int percent = 0;
     uint64_t played_ms = 0, duration_ms = 0;
     std::string title, artist, notice, pair_code;
+    bool phone_pending = false, phone_confirmed = false;
+    unsigned phone_attempts = 0;
     std::vector<Track> results, saved;
     std::vector<std::string> ids;
     std::shared_ptr<const Cover> cover;
@@ -847,7 +863,12 @@ void refresh() {
             if (item) duration_ms = 1000ULL * item->bytes / bytes_per_second;
         }
         cover = box.active_cover;
-        if (now_ms() < box.pin_until && box.pin_attempts < 5) pair_code = box.pin;
+        if (now_ms() < box.pin_until && box.pin_attempts < 5) {
+            pair_code = box.pin;
+            phone_pending = !box.phone_pin.empty();
+            phone_attempts = box.pin_attempts;
+        }
+        phone_confirmed = now_ms() < box.phone_pair_until;
         version = box.results_version;
         if (version != rendered_results) results = box.results;
         catalog = box.content.catalog();
@@ -937,7 +958,17 @@ void refresh() {
         ? "" : no_lyrics ? "Letra indisponível" : live ? "Buscando no celular..." : "Letra ainda não salva");
     refresh_lyrics(std::move(lyrics), played_ms);
     set_text(network_status, ip.empty() ? "Wi-Fi sem endereço. Confira a rede." : "IP da caixa  " + ip);
-    set_text(pair_status, pair_code.empty() ? "Abra um código para o app Android." : "Código  " + pair_code);
+    set_text(pair_status, phone_confirmed ? "Código confirmado." : phone_pending
+        ? phone_attempts ? "Código incorreto. Confira no app." : "Digite o código gerado no app."
+        : pair_code.empty() ? "Abra o pareamento para usar o app Android." : "Código da caixa  " + pair_code);
+    if (phone_pending) {
+        lv_obj_clear_flag(phone_pin_field, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(phone_pair_button, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        if (lv_keyboard_get_textarea(keyboard) == phone_pin_field) hide_keyboard();
+        lv_obj_add_flag(phone_pin_field, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(phone_pair_button, LV_OBJ_FLAG_HIDDEN);
+    }
     set_text(hardware_status, std::string(mounted ? "microSD OK" : "microSD ausente ou inválido") +
         (touch_ready ? "    |    Toque detectado" : "    |    Toque indisponível") +
         (audio ? "    |    I²S inicializado" : "    |    I²S indisponível"));

@@ -118,6 +118,10 @@ void Runtime::open_pairing() {
     pin = buffer;
     pin_until = now_ms() + 120000;
     pin_attempts = 0;
+    phone_pin.clear();
+    phone_ticket.clear();
+    phone_pair_key.clear();
+    phone_pair_until = 0;
 }
 
 namespace {
@@ -204,44 +208,67 @@ bool authorize(httpd_req_t *req) {
     return true;
 }
 
+std::string save_pairing(Runtime &box) {
+    uint8_t bytes[16];
+    esp_fill_random(bytes, sizeof(bytes));
+    char text[33]{};
+    for (size_t i = 0; i < sizeof(bytes); ++i) snprintf(text + 2 * i, 3, "%02x", bytes[i]);
+    const std::string key(text);
+    if (!save_token(key)) return {};
+    box.token = key;
+    box.content.clear_catalog();
+    box.request = {};
+    box.store.discard();
+    if (box.player.incoming) box.stop();
+    box.autoplay_id.clear();
+    box.pin.clear();
+    box.pin_until = 0;
+    box.last_phone = now_ms();
+    return key;
+}
+
 esp_err_t pair(httpd_req_t *req) {
-    auto json = body_json(req, 96);
+    auto json = body_json(req, 160);
     if (!json) return error(req, "400 Bad Request", "Código inválido.", true);
+    const auto mode = str(json.get(), "mode");
     const auto pin = str(json.get(), "pin");
+    const auto ticket = str(json.get(), "ticket");
     auto &box = runtime();
-    std::string token;
+    auto answer = object();
+    std::string key;
+    bool pending = false;
     bool allowed = false;
-    bool saved = false;
     {
         std::lock_guard lock(box.mutex);
-        if (now_ms() < box.pin_until && box.pin_attempts < 5) {
+        const auto now = now_ms();
+        const bool window = now < box.pin_until && box.pin_attempts < 5;
+        if (mode == "status") {
+            if (secure_equal(box.phone_ticket, ticket.c_str()) && !box.phone_ticket.empty()) {
+                pending = window && !box.phone_pin.empty();
+                if (now < box.phone_pair_until) key = box.phone_pair_key;
+            }
+        } else if (mode == "phone") {
+            if (window && box.phone_ticket.empty() && pin.size() == 6 &&
+                pin.find_first_not_of("0123456789") == std::string::npos &&
+                ticket.size() == 32 && ticket.find_first_not_of("0123456789abcdef") == std::string::npos) {
+                box.phone_pin = pin;
+                box.phone_ticket = ticket;
+                pending = true;
+            }
+        } else if (mode.empty() && window && box.phone_ticket.empty()) {
             ++box.pin_attempts;
             allowed = secure_equal(box.pin, pin.c_str());
-            if (allowed) {
-                uint8_t bytes[16];
-                esp_fill_random(bytes, sizeof(bytes));
-                char text[33]{};
-                for (size_t i = 0; i < sizeof(bytes); ++i) snprintf(text + 2 * i, 3, "%02x", bytes[i]);
-                token = text;
-                saved = save_token(token);
-                if (saved) {
-                    box.token = token;
-                    box.content.clear_catalog();
-                    box.request = {};
-                    box.store.discard();
-                    if (box.player.incoming) box.stop();
-                    box.autoplay_id.clear();
-                    box.pin.clear();
-                    box.pin_until = 0;
-                    box.last_phone = now_ms();
-                }
-            }
+            if (allowed) key = save_pairing(box);
         }
     }
-    if (!allowed) return error(req, "403 Forbidden", "Código incorreto ou expirado. Abra um novo código na caixa.");
-    if (!saved) return error(req, "500 Internal Server Error", "A caixa não salvou o pareamento.");
-    auto answer = object();
-    cJSON_AddStringToObject(answer.get(), "key", token.c_str());
+    if (mode == "status" || (mode == "phone" && pending)) {
+        cJSON_AddBoolToObject(answer.get(), "pending", pending);
+    } else if (!allowed) {
+        return error(req, "403 Forbidden", "Abra um novo pareamento na caixa e confira o código.");
+    } else if (key.empty()) {
+        return error(req, "500 Internal Server Error", "A caixa não salvou o pareamento.");
+    }
+    if (!key.empty()) cJSON_AddStringToObject(answer.get(), "key", key.c_str());
     return respond(req, std::move(answer));
 }
 esp_err_t state(httpd_req_t *req) {
@@ -568,6 +595,18 @@ void audio_task(void *) {
     }
 }
 } // namespace
+
+bool Runtime::confirm_phone_pairing(const std::string &code) {
+    std::lock_guard lock(mutex);
+    if (phone_pin.empty() || now_ms() >= pin_until || pin_attempts >= 5) return false;
+    ++pin_attempts;
+    if (!secure_equal(phone_pin, code.c_str())) return false;
+    phone_pair_key = save_pairing(*this);
+    if (phone_pair_key.empty()) return false;
+    phone_pin.clear();
+    phone_pair_until = now_ms() + 30000;
+    return true;
+}
 
 bool start_audio_task() { return xTaskCreate(audio_task, "loma_audio", 6144, nullptr, 7, nullptr) == pdPASS; }
 bool start_api() {

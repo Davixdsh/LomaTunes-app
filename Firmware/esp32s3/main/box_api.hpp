@@ -36,6 +36,8 @@ struct Runtime {
     uint32_t results_version{};
     std::string notice;
     std::string pin, token;
+    std::string phone_pin, phone_ticket, phone_pair_key;
+    uint64_t phone_pair_until{};
     uint64_t pin_until{}, last_phone{}, request_started{};
     unsigned pin_attempts{};
     bool audio_ready{};
@@ -55,6 +57,7 @@ struct Runtime {
     void play(const StoredTrack &item, bool incoming);
     void recycle_transfer();
     void open_pairing();
+    bool confirm_phone_pairing(const std::string &code);
     uint32_t sequence{};
 };
 
