@@ -22,9 +22,11 @@ function harness() {
     register:(id, config)=>registered.set(id,config), unregister:id=>registered.delete(id),
     updateLayout(){}, on:()=>()=>{},
   };
-  class Value { constructor(value) { this.value = value; } }
+  class Value { constructor(value) { this.value = value; } setValue(value) { this.value = value; } stopAnimation() {} }
   const rn = {StyleSheet:{create:x=>x,flatten},
-    Animated:{Value,View:'AnimatedView',timing:(value,config)=>({start:()=>{value.value=config.toValue;}})},
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Easing: { bezier: () => value => value },
+    Animated:{Value,View:'AnimatedView',timing:(value,config)=>({start:()=>{value.value=config.toValue;},stop(){}})},
     useWindowDimensions:()=>({width:1280,height:720})};
   for (const n of ['View','Text','TextInput','TouchableOpacity','ScrollView','ActivityIndicator']) rn[n]=n;
   function load(file) {

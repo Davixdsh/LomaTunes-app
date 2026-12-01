@@ -80,7 +80,7 @@ await test('a delayed preference lookup cannot show approved lyrics from an acco
 await test('lyrics picker previews alternatives, ignores stale queries, approves and changes appearance',async()=>{
  const e=environment(),waiting=[];
  e.h.mocks['./Focusable']=props=>React.createElement('FocusButton',props,props.children);
- e.h.mocks['../native/FocusManager']={setActiveGroups(){},focus(){}};
+ e.h.mocks['../native/FocusManager']={setActiveGroups(){},focus(){},pushBackHandler:()=>()=>{}};
  e.h.mocks['../services/musicPreferencesService']=e.prefs;
  e.h.mocks['../services/searchService']={searchTracks:async()=>({tracks:[]})};
  e.h.mocks['../services/lyricsService']={searchLyricsVersions:(_song,options)=>new Promise(resolve=>waiting.push({query:options.query,resolve}))};
@@ -103,15 +103,39 @@ await test('lyrics picker previews alternatives, ignores stale queries, approves
  assert.ok((await e.prefs.getPlayerPreferences()).lyricsDisplay.fontScale>1);assert.equal((await e.prefs.getPlayerPreferences()).lyricsDisplay.contrast,'high');
  renderer.act(()=>tree.unmount());
 });
+await test('profile changes default lyric appearance without a playing track', async () => {
+  const e = environment();
+  const groups = [];
+  e.h.mocks['./Focusable'] = props => React.createElement('FocusButton', props, props.children);
+  e.h.mocks['../native/FocusManager'] = {
+    setActiveGroups: (_groups, active) => groups.push(active),
+    focus() {},
+    pushBackHandler: () => () => {},
+  };
+  e.h.mocks['../services/musicPreferencesService'] = e.prefs;
+  e.h.mocks['../services/lyricsService'] = { searchLyricsVersions: () => assert.fail('No lookup without a track') };
+  const Picker = e.h.load('src/components/LyricsPickerModal.js').default;
+  let tree;
+  await renderer.act(async () => {
+    tree = renderer.create(React.createElement(Picker, { visible: true, returnGroup: 'profile', onClose() {} }));
+    await tick();
+  });
+  assert.equal(tree.root.findAllByType('TextInput').length, 0);
+  const contrast = tree.root.findAllByType('FocusButton').find(node => node.props.id === 'lyrics-picker-contrast');
+  await renderer.act(async () => { await contrast.props.onPress(); });
+  assert.equal((await e.prefs.getPlayerPreferences()).lyricsDisplay.contrast, 'high');
+  renderer.act(() => tree.unmount());
+  assert.deepEqual(groups, ['lyrics-picker', 'profile']);
+});
 await test('mounted LyricsView applies font scale and high contrast to synced and plain lyrics',async()=>{
  const e=environment();e.h.mocks['./Focusable']={__esModule:true,default:props=>React.createElement('FocusButton',props,props.children),useFocusTarget:(_style,handler)=>handler};
  e.h.mocks['react-native'].useWindowDimensions=()=>({width:1280,height:720});
  const C=e.h.load('src/components/LyricsView.js').default;let tree;
  renderer.act(()=>{tree=renderer.create(React.createElement(C,{status:'ready',positionMs:1000,displayPreferences:{fontScale:1.5,contrast:'high'},data:{synced:true,lines:[{time:0,text:'Active'}]}}));});
  const text=tree.root.findAllByType('Text').find(node=>node.props.children==='Active');const flatten=style=>Object.assign({},...style.filter(Boolean));
- assert.equal(flatten(text.props.style).fontSize,41);assert.equal(flatten(text.props.style).color,'#fff500');
+ assert.equal(flatten(text.props.style).fontSize,63);assert.equal(flatten(text.props.style).color,'#fff500');
  renderer.act(()=>tree.update(React.createElement(C,{status:'ready',displayPreferences:{fontScale:1.5,contrast:'high'},data:{synced:false,plainText:'Plain'}})));
- const plain=tree.root.findAllByType('Text').find(node=>node.props.children==='Plain');assert.equal(flatten(plain.props.style).fontSize,32);assert.equal(flatten(plain.props.style).color,'#ffffff');renderer.act(()=>tree.unmount());
+ const plain=tree.root.findAllByType('Text').find(node=>node.props.children==='Plain');assert.equal(flatten(plain.props.style).fontSize,63);assert.equal(flatten(plain.props.style).color,'#ffffff');renderer.act(()=>tree.unmount());
 });
 await test('mounted Player keeps audio on failed native clip load and switches only after native success',async()=>{
  const e=environment(),calls=[];let active=song(),status={isLoaded:true,isPlaying:true,position:30000},statusCallback,lyricsRequests=0;

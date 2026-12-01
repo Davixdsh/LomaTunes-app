@@ -126,7 +126,7 @@ await test('opening the manager migrates queued visitor choices after signing in
 });
 await test('twenty lyric alternatives stay within their own scrolling viewport',async()=>{
  const e=environment();e.h.mocks['./Focusable']=props=>React.createElement('FocusButton',props,props.children);
- e.h.mocks['../native/FocusManager']={setActiveGroups(){},focus(){}};
+ e.h.mocks['../native/FocusManager']={setActiveGroups(){},focus(){},pushBackHandler:()=>()=>{}};
  e.h.mocks['../services/musicPreferencesService']=e.prefs;
  e.h.mocks['../services/lyricsService']={searchLyricsVersions:async()=>({ok:true,records:Array.from({length:20},(_,i)=>({id:i+1,title:'Version '+(i+1),artist:'BTS',plainText:'Example',lines:[]}))})};
  let tree;const C=e.h.load('src/components/LyricsPickerModal.js').default;

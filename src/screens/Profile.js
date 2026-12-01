@@ -35,6 +35,7 @@ import {
 import { getMostPlayed, getHistory } from '../services/musicService';
 import Focusable from '../components/Focusable';
 import ApprovedChoicesModal from '../components/ApprovedChoicesModal';
+import LyricsPickerModal from '../components/LyricsPickerModal';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   DIAGNOSTIC_CATEGORIES,
@@ -87,6 +88,7 @@ async function copyText(text) {
 export default function ProfileScreen({ navigation }) {
   const [user, setUser] = useState(null);
   const [approvalsVisible, setApprovalsVisible] = useState(false);
+  const [lyricsSettingsVisible, setLyricsSettingsVisible] = useState(false);
   const [stats, setStats] = useState({
     totalPlays: 0,
     mostPlayedCount: 0,
@@ -152,12 +154,16 @@ export default function ProfileScreen({ navigation }) {
     setPerformanceSummary(getPerformanceSummary());
   }, [logCategory]);
 
-  // Atualiza quando o filtro muda e sempre que o serviço registra algo novo.
-  useEffect(() => {
+  // Agrupa atualizações de diagnóstico enquanto o Perfil estiver em foco.
+  useFocusEffect(useCallback(() => {
     refreshLogs();
-  }, [refreshLogs]);
-
-  useEffect(() => onDiagnosticsChange(() => refreshLogs()), [refreshLogs]);
+    let pending = null;
+    const unsubscribe = onDiagnosticsChange(() => {
+      if (pending !== null) return;
+      pending = setTimeout(() => { pending = null; refreshLogs(); }, 200);
+    });
+    return () => { clearTimeout(pending); unsubscribe(); };
+  }, [refreshLogs]));
 
   const handleCopyLogs = useCallback(async () => {
     const text = getLogsText({ category: logCategory });
@@ -201,8 +207,7 @@ export default function ProfileScreen({ navigation }) {
   useFocusEffect(
     useCallback(() => {
       loadUserData();
-      refreshLogs();
-    }, [loadUserData, refreshLogs])
+    }, [loadUserData])
   );
 
   // A tela de login agora é uma rota própria do Stack. "Fazer Login" navega
@@ -254,7 +259,7 @@ export default function ProfileScreen({ navigation }) {
       ref={pageScrollRef}
       style={styles.container}
       contentContainerStyle={styles.content}
-      onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      onScroll={event => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
       showsVerticalScrollIndicator
@@ -313,6 +318,10 @@ export default function ProfileScreen({ navigation }) {
 
       <Focusable id="profile-approvals" group="profile" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setApprovalsVisible(true)}>
         <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => setApprovalsVisible(true)}><Text style={styles.loginButtonText}>Gerenciar letras e versões aprovadas</Text></TouchableOpacity>
+      </Focusable>
+
+      <Focusable id="profile-lyrics-settings" group="profile" order={2} style={{ width: '100%', marginVertical: 16 }} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setLyricsSettingsVisible(true)}>
+        <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => setLyricsSettingsVisible(true)}><Text style={styles.loginButtonText}>Configurar letras</Text></TouchableOpacity>
       </Focusable>
 
       {/* Informações */}
@@ -484,6 +493,7 @@ export default function ProfileScreen({ navigation }) {
       </View>
     </ScrollView>
     <ApprovedChoicesModal visible={approvalsVisible} onClose={() => setApprovalsVisible(false)} />
+    <LyricsPickerModal visible={lyricsSettingsVisible} returnGroup="profile" returnFocusId="profile-lyrics-settings" onClose={() => setLyricsSettingsVisible(false)} />
     </View>
   );
 }

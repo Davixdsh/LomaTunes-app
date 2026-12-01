@@ -23,6 +23,13 @@ function harness(extra = {}) {
   let remote = async () => ({ tracks: [{id:'abcdefghijk', resultType:'song', title:'Dynamite', artist:'BTS', channel:'BTS – Topic', duration:199, url:'https://www.youtube.com/watch?v=abcdefghijk'}] });
   const rn = {StyleSheet:{create:x=>x}, useWindowDimensions:()=>({width:1000}), Keyboard:{dismiss(){}}, Platform:{OS:'android'}, NativeModules:{}};
   rn.BackHandler={addEventListener:()=>({remove(){}})};
+  rn.AccessibilityInfo = { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) };
+  rn.Easing = { bezier: () => value => value, out: easing => easing, in: easing => easing, cubic: value => value, quad: value => value };
+  rn.Animated = {
+    Value: class { constructor(value) { this.value = value; } setValue(value) { this.value = value; } stopAnimation() {} },
+    View: 'AnimatedView',
+    timing: (value, config) => ({ start(callback) { value.setValue(config.toValue); callback?.({ finished: true }); }, stop() {} }),
+  };
   for(const n of ['View','Text','TextInput','FlatList','TouchableOpacity','ActivityIndicator','ScrollView','Image']) rn[n]=n;
   const mocks = {'react':React, 'react-native':rn, '@react-native-async-storage/async-storage':storage,
     '@react-navigation/native':{useFocusEffect: cb => React.useEffect(cb,[cb])},

@@ -1,12 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { View, Text, TextInput, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TextInput, ScrollView, TouchableOpacity, StyleSheet, BackHandler } from 'react-native';
 import Focusable from './Focusable';
 import FocusManager from '../native/FocusManager';
 import { searchLyricsVersions } from '../services/lyricsService';
 import { approveLyricsVersion, clearApprovedLyrics, getPlayerPreferences, getPreferenceScope, setLyricsDisplay } from '../services/musicPreferencesService';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 
-export default function LyricsPickerModal({ visible, track, currentLyrics, onClose, onChanged }) {
+export default function LyricsPickerModal({ visible, track, currentLyrics, onClose, onChanged, returnGroup = 'player', returnFocusId = 'player-lyrics-toggle' }) {
   const [openedTrack, setOpenedTrack] = useState(null), [query, setQuery] = useState('');
   const [records, setRecords] = useState([]), [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(false), [saving, setSaving] = useState(false), [message, setMessage] = useState('');
@@ -23,11 +23,16 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     const text = `${track?.artist || ''} ${track?.title || ''}`.trim(); setQuery(text);
     FocusManager.setActiveGroups(['lyrics-picker'], 'lyrics-picker');
     getPlayerPreferences().then(value => { if (session.current === currentSession) setDisplay(normalizeLyricsDisplay(value.lyricsDisplay)); }).catch(error => { if (session.current === currentSession) setMessage(error.message); });
-    search(text, track);
+    if (track) search(text, track);
+    else setLoading(false);
+    const close = () => { onClose(); return true; };
+    const removeBack = FocusManager.pushBackHandler(close);
+    const hardwareBack = BackHandler.addEventListener('hardwareBackPress', close);
     return () => {
       session.current++; generation.current++;
-      FocusManager.setActiveGroups(['player'], 'player');
-      setTimeout(() => FocusManager.focus('player-lyrics-toggle'), 0);
+      removeBack(); hardwareBack.remove();
+      FocusManager.setActiveGroups(returnGroup === 'player' ? ['player'] : [returnGroup, 'default'], returnGroup);
+      setTimeout(() => FocusManager.focus(returnFocusId), 0);
     };
   }, [visible]);
   async function search(text = query, song = openedTrack) {
@@ -58,13 +63,14 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     const value = normalizeLyricsDisplay({ ...display, ...patch });
     const result = await setLyricsDisplay(value); setDisplay(value); return result;
   }, 'display');
-  if (!visible || !openedTrack) return null;
+  if (!visible) return null;
   let order = 0;
   const button = (id, text, action, disabled = false, inList = false) => <Focusable key={id} id={`lyrics-picker-${id}`} group="lyrics-picker" order={order++} scrollRef={inList ? versions : scroll} scrollOffsetRef={inList ? versionsOffset : offset} scrollRefs={inList ? [{ ref: scroll, offsetRef: offset }] : []} focusable={!saving && !disabled} onPress={action}>
     <TouchableOpacity focusable={false} disabled={saving || disabled} onPress={action} style={[styles.button, (saving || disabled) && { opacity: 0.4 }]}><Text style={styles.text}>{text}</Text></TouchableOpacity>
   </Focusable>;
   return <View style={styles.overlay}><ScrollView ref={scroll} style={styles.panel} contentContainerStyle={styles.content} onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16}>
-    <Text style={styles.title}>Escolher letra e aparência</Text>
+    <Text style={styles.title}>Configurar letras</Text>
+    {track && openedTrack ? <>
     <Text style={styles.text}>{openedTrack.artist} — {openedTrack.title}</Text>
     <Text style={styles.hint}>Pesquise pelo título, artista ou álbum. A busca do LRCLIB não pesquisa trechos do texto da letra.</Text>
     <Focusable id="lyrics-picker-query" group="lyrics-picker" order={order++} scrollRef={scroll} scrollOffsetRef={offset} onPress={() => input.current?.focus()}>
@@ -92,6 +98,7 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
       {button('approve', 'Aprovar esta letra para esta música', () => save(() => approveLyricsVersion(openedTrack, selected)), !selected.id)}
     </>}
     {button('automatic', 'Remover aprovação e usar seleção automática', () => save(() => clearApprovedLyrics(openedTrack)))}
+    </> : <Text style={styles.hint}>Estas opções de aparência valem para todas as músicas. Para escolher ou aprovar uma letra, use as opções de letra no player.</Text>}
     <Text style={styles.text}>Tamanho: {Math.round(display.fontScale * 100)}% · Contraste: {display.contrast === 'high' ? 'alto' : 'normal'}</Text>
     {button('smaller', 'A− Diminuir letra', () => changeDisplay({ fontScale: display.fontScale - 0.1 }), display.fontScale <= 0.75)}
     {button('larger', 'A+ Aumentar letra', () => changeDisplay({ fontScale: display.fontScale + 0.1 }), display.fontScale >= 1.8)}
