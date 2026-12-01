@@ -98,7 +98,7 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
       {button('approve', 'Aprovar esta letra para esta música', () => save(() => approveLyricsVersion(openedTrack, selected)), !selected.id)}
     </>}
     {button('automatic', 'Remover aprovação e usar seleção automática', () => save(() => clearApprovedLyrics(openedTrack)))}
-    </> : <Text style={styles.hint}>Estas opções de aparência valem para todas as músicas. Para escolher ou aprovar uma letra, use as opções de letra no player.</Text>}
+    </> : <Text style={styles.hint}>Estas opções de aparência valem para todas as músicas. Depois de tocar uma faixa, abra esta tela novamente para escolher ou aprovar a letra dela.</Text>}
     <Text style={styles.text}>Tamanho: {Math.round(display.fontScale * 100)}% · Contraste: {display.contrast === 'high' ? 'alto' : 'normal'}</Text>
     {button('smaller', 'A− Diminuir letra', () => changeDisplay({ fontScale: display.fontScale - 0.1 }), display.fontScale <= 0.75)}
     {button('larger', 'A+ Aumentar letra', () => changeDisplay({ fontScale: display.fontScale + 0.1 }), display.fontScale >= 1.8)}

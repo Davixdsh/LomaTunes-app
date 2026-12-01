@@ -340,6 +340,11 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
     result.push(...others);
   }
 
+  if (maxResults > 3 && result.length < maxResults) {
+    const fallback = await runFallbackSearches(seedTrack, artistName, seen, maxResults - result.length);
+    result.push(...fallback);
+  }
+
   logEvent('PREFETCH', 'Músicas relacionadas selecionadas', { detail: { count: result.length, artistName } });
   return {
     tracks: result.slice(0, maxResults),

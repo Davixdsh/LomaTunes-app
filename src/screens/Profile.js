@@ -36,6 +36,8 @@ import { getMostPlayed, getHistory } from '../services/musicService';
 import Focusable from '../components/Focusable';
 import ApprovedChoicesModal from '../components/ApprovedChoicesModal';
 import LyricsPickerModal from '../components/LyricsPickerModal';
+import { checkFirebaseConnection } from '../config/firebase';
+import { getCurrentTrack, getLastPlaybackTrack } from '../services/mediaService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   DIAGNOSTIC_CATEGORIES,
@@ -89,6 +91,26 @@ export default function ProfileScreen({ navigation }) {
   const [user, setUser] = useState(null);
   const [approvalsVisible, setApprovalsVisible] = useState(false);
   const [lyricsSettingsVisible, setLyricsSettingsVisible] = useState(false);
+  const [lyricsTrack, setLyricsTrack] = useState(null);
+  const [firebaseStatus, setFirebaseStatus] = useState('');
+  const [checkingFirebase, setCheckingFirebase] = useState(false);
+  const probeFirebase = async () => {
+    if (checkingFirebase) return;
+    setCheckingFirebase(true);
+    setFirebaseStatus('Verificando conexão…');
+    try {
+      await checkFirebaseConnection();
+      setFirebaseStatus('Firebase conectado');
+    } catch (error) {
+      setFirebaseStatus(error.code ? `Firebase: ${error.code}` : 'Firebase indisponível. Confira a configuração do APK.');
+    } finally {
+      setCheckingFirebase(false);
+    }
+  };
+  const openLyricsSettings = () => {
+    setLyricsTrack(getCurrentTrack() || getLastPlaybackTrack());
+    setLyricsSettingsVisible(true);
+  };
   const [stats, setStats] = useState({
     totalPlays: 0,
     mostPlayedCount: 0,
@@ -320,9 +342,26 @@ export default function ProfileScreen({ navigation }) {
         <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => setApprovalsVisible(true)}><Text style={styles.loginButtonText}>Gerenciar letras e versões aprovadas</Text></TouchableOpacity>
       </Focusable>
 
-      <Focusable id="profile-lyrics-settings" group="profile" order={2} style={{ width: '100%', marginVertical: 16 }} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setLyricsSettingsVisible(true)}>
-        <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => setLyricsSettingsVisible(true)}><Text style={styles.loginButtonText}>Configurar letras</Text></TouchableOpacity>
+      <Focusable id="profile-lyrics-settings" group="profile" order={2} style={{ width: '100%', marginVertical: 16 }} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={openLyricsSettings}>
+        <TouchableOpacity focusable={false} style={styles.loginButton} onPress={openLyricsSettings}><Text style={styles.loginButtonText}>Configurar letras</Text></TouchableOpacity>
       </Focusable>
+
+      {NativeModules.LomaTunesBox && (
+        <Focusable id="profile-box-companion" group="profile" order={3} scrollRef={pageScrollRef}
+          scrollOffsetRef={pageOffsetRef} onPress={() => navigation.navigate('BoxCompanion')}>
+          <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => navigation.navigate('BoxCompanion')}>
+            <Text style={styles.loginButtonText}>Configurar LomaTunesBox</Text>
+          </TouchableOpacity>
+        </Focusable>
+      )}
+
+      <Focusable id="profile-firebase-check" group="profile" order={4} scrollRef={pageScrollRef}
+        scrollOffsetRef={pageOffsetRef} onPress={probeFirebase}>
+        <TouchableOpacity focusable={false} style={styles.loginButton} onPress={probeFirebase} disabled={checkingFirebase}>
+          <Text style={styles.loginButtonText}>Testar Firebase</Text>
+        </TouchableOpacity>
+      </Focusable>
+      {!!firebaseStatus && <Text accessibilityLiveRegion="polite" style={styles.infoText}>{firebaseStatus}</Text>}
 
       {/* Informações */}
       <View style={styles.infoSection}>
@@ -493,7 +532,7 @@ export default function ProfileScreen({ navigation }) {
       </View>
     </ScrollView>
     <ApprovedChoicesModal visible={approvalsVisible} onClose={() => setApprovalsVisible(false)} />
-    <LyricsPickerModal visible={lyricsSettingsVisible} returnGroup="profile" returnFocusId="profile-lyrics-settings" onClose={() => setLyricsSettingsVisible(false)} />
+    <LyricsPickerModal visible={lyricsSettingsVisible} track={lyricsTrack} returnGroup="profile" returnFocusId="profile-lyrics-settings" onClose={() => setLyricsSettingsVisible(false)} />
     </View>
   );
 }

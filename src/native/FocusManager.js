@@ -25,6 +25,10 @@ class FocusManagerClass {
     this._listeners = {};
     this._backHandlers = [];
     this._isEnabled = true;
+    this._scrollRevision = 0;
+    this._scrollTimer = null;
+    this._scrollOffsets = new WeakMap();
+    this._scrollDestinations = new WeakMap();
     // A deduplicação pertence à ponte KeyEvent (DOWN/UP/repeatCount). O
     // gerenciador de foco não deve descartar duas pressões físicas rápidas.
   }
@@ -135,6 +139,8 @@ class FocusManagerClass {
   }
 
   blurAll() {
+    this._scrollRevision++;
+    clearTimeout(this._scrollTimer);
     const current = this._currentFocusId
       ? this._registeredElements.get(this._currentFocusId)
       : null;
@@ -283,6 +289,8 @@ class FocusManagerClass {
     const offset = Number(target.offsetRef?.current) || 0;
     if (offset <= 2) return false;
     const { rawScroll, scroll } = target;
+    const previous = this._scrollDestinations.get(rawScroll);
+    if (previous?.offset === 0 && Date.now() < previous.until) return true;
     const scrollTo = (options) => {
       if (typeof rawScroll?.scrollTo === 'function') rawScroll.scrollTo(options);
       else if (typeof rawScroll?.scrollToOffset === 'function') {
@@ -294,7 +302,7 @@ class FocusManagerClass {
     } catch (_) {
       return false;
     }
-    if (target.offsetRef) target.offsetRef.current = 0;
+    this._scrollDestinations.set(rawScroll, { axis: 'y', offset: 0, until: Date.now() + 600 });
     return true;
   }
 
@@ -302,6 +310,8 @@ class FocusManagerClass {
   _scrollVerticalToTop(element) {
     const targets = this._verticalScrollTargets(element);
     if (!targets.length) return false;
+    this._scrollRevision++;
+    clearTimeout(this._scrollTimer);
     let didScroll = false;
     targets.forEach((target) => {
       if (this._scrollVerticalTargetToTop(target)) didScroll = true;
@@ -366,63 +376,86 @@ class FocusManagerClass {
     const element = id ? this._registeredElements.get(id) : null;
     const target = element?.viewRef?.current || element?.viewRef;
     if (!target || typeof target.measureInWindow !== 'function') return false;
-
-    const scrollTargets = [
-      ...(element?.scrollRefs || []),
-      ...(element?.scrollRef ? [{
-        ref: element.scrollRef,
-        offsetRef: element.scrollOffsetRef,
-        direction: element.scrollDirection,
-      }] : []),
+    // The inner list scrolls first; its parent follows only the visible area.
+    const configs = [
+      ...(element.scrollRef ? [{ ref: element.scrollRef, offsetRef: element.scrollOffsetRef, direction: element.scrollDirection }] : []),
+      ...(element.scrollRefs || []),
     ];
-    if (!scrollTargets.length) return false;
-
-    let measured = false;
-    scrollTargets.forEach((targetConfig) => {
-      const rawScroll = targetConfig.ref?.current || targetConfig.ref;
-      const scroll = rawScroll?.measureInWindow
-        ? rawScroll
-        : rawScroll?.getScrollRef?.() || rawScroll?.getNativeScrollRef?.() || null;
-      const scrollTo = (options) => {
-        if (typeof rawScroll?.scrollTo === 'function') rawScroll.scrollTo(options);
-        else if (typeof rawScroll?.scrollToOffset === 'function') {
-          rawScroll.scrollToOffset({ offset: options.x ?? options.y ?? 0, animated: options.animated });
-        } else if (typeof scroll?.scrollTo === 'function') scroll.scrollTo(options);
-      };
-      if (!scroll || typeof scroll.measureInWindow !== 'function' ||
-          (typeof rawScroll?.scrollTo !== 'function' && typeof rawScroll?.scrollToOffset !== 'function' &&
-           typeof scroll?.scrollTo !== 'function')) return;
-      const direction = targetConfig.direction || 'vertical';
-      const offsetRef = targetConfig.offsetRef;
-      const currentOffset = Number(offsetRef?.current) || 0;
-      const padding = 28;
-
+    if (!configs.length) return false;
+    clearTimeout(this._scrollTimer);
+    const revision = ++this._scrollRevision;
+    const current = () => revision === this._scrollRevision && this._currentFocusId === id;
+    this._scrollTimer = setTimeout(() => {
+      if (!current()) return;
       try {
-        target.measureInWindow((targetX, targetY, targetWidth, targetHeight) => {
-          scroll.measureInWindow((scrollX, scrollY, scrollWidth, scrollHeight) => {
-            if (!scrollWidth || !scrollHeight) return;
-            let delta = 0;
-            if (direction === 'horizontal') {
-              if (targetX < scrollX + padding) delta = targetX - (scrollX + padding);
-              else if (targetX + targetWidth > scrollX + scrollWidth - padding) {
-                delta = targetX + targetWidth - (scrollX + scrollWidth - padding);
-              }
-              if (delta) scrollTo({ x: Math.max(0, currentOffset + delta), animated: true });
-            } else {
-              if (targetY < scrollY + padding) delta = targetY - (scrollY + padding);
-              else if (targetY + targetHeight > scrollY + scrollHeight - padding) {
-                delta = targetY + targetHeight - (scrollY + scrollHeight - padding);
-              }
-              if (delta) scrollTo({ y: Math.max(0, currentOffset + delta), animated: true });
-            }
-          });
+        target.measureInWindow((x, y, width, height) => {
+          const rect = { x, y, width, height }, seen = new Set();
+          const visit = index => {
+            if (!current() || index >= configs.length) return;
+            const config = configs[index];
+            const raw = config.ref?.current || config.ref;
+            const scroll = raw?.measureInWindow ? raw : raw?.getScrollRef?.() || raw?.getNativeScrollRef?.();
+            if (!scroll?.measureInWindow || seen.has(raw)) { visit(index + 1); return; }
+            seen.add(raw);
+            const scrollTo = options => {
+              if (raw?.scrollTo) raw.scrollTo(options);
+              else if (raw?.scrollToOffset) raw.scrollToOffset({ offset: options.y ?? options.x ?? 0, animated: true });
+              else scroll.scrollTo?.(options);
+            };
+            try {
+              scroll.measureInWindow((sx, sy, sw, sh) => {
+                if (!current()) return;
+                const horizontal = config.direction === 'horizontal';
+                const axis = horizontal ? 'x' : 'y', size = horizontal ? 'width' : 'height';
+                const start = horizontal ? sx : sy, length = horizontal ? sw : sh;
+                if (!length) { visit(index + 1); return; }
+                const padding = Math.min(28, length * 0.12);
+                const offset = Number(config.offsetRef?.current) || 0;
+                // Oversized rows align at their beginning instead of bouncing
+                // between two mutually exclusive edge corrections.
+                const visibleSize = Math.min(rect[size], length - padding * 2);
+                const delta = rect[axis] < start + padding ? rect[axis] - start - padding
+                  : Math.max(0, rect[axis] + visibleSize - start - length + padding);
+                const destination = Math.max(0, offset + delta);
+                const previous = this._scrollDestinations.get(raw);
+                if (Math.abs(destination - offset) > 2 &&
+                    (!previous || Date.now() >= previous.until || previous.axis !== axis || Math.abs(previous.offset - destination) > 2)) {
+                  scrollTo({ [axis]: destination, animated: true });
+                  this._scrollDestinations.set(raw, { axis, offset: destination, until: Date.now() + 600 });
+                }
+                rect[axis] = Math.max(start, Math.min(rect[axis] - (destination - offset), start + length - visibleSize));
+                rect[size] = visibleSize;
+                visit(index + 1);
+              });
+            } catch (_) { visit(index + 1); } // The native view may have unmounted.
+          };
+          visit(0);
         });
-        measured = true;
-      } catch (_) {
-        // A view can be unmounted while a route/list is changing.
-      }
-    });
-    return measured;
+      } catch (_) { /* Route unmounted before the native measurement. */ }
+    }, 16);
+    return true;
+  }
+
+  /** Keep cached geometry in sync with native scrolling, without remeasuring
+   * every button on each focus change or setting React state per frame. */
+  trackScroll(ref, offsetRef, event, direction = 'vertical') {
+    const scroll = ref?.current || ref;
+    const axis = direction === 'horizontal' ? 'x' : 'y';
+    const next = Math.max(0, Number(event?.nativeEvent?.contentOffset?.[axis]) || 0);
+    const previous = scroll ? (this._scrollOffsets.get(scroll) ?? (Number(offsetRef?.current) || 0)) : 0;
+    if (offsetRef) offsetRef.current = next;
+    if (!scroll) return;
+    this._scrollOffsets.set(scroll, next);
+    const delta = next - previous;
+    if (Math.abs(delta) < 0.1) return;
+    const destination = this._scrollDestinations.get(scroll);
+    if (destination && Math.abs(next - destination.offset) <= 2) this._scrollDestinations.delete(scroll);
+    for (const element of this._registeredElements.values()) {
+      if (!element.layout) continue;
+      const belongs = [element.scrollRef, ...(element.scrollRefs || []).map(item => item.ref)]
+        .some(item => (item?.current || item) === scroll);
+      if (belongs) element.layout[axis === 'x' ? 'pageX' : 'pageY'] -= delta;
+    }
   }
 
   selectFocused() {

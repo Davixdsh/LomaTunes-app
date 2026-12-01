@@ -7,7 +7,6 @@ import {
   ScrollView,
   ActivityIndicator,
   Animated,
-  Image,
   useWindowDimensions,
 } from 'react-native';
 import { Video } from 'expo-av';
@@ -23,7 +22,6 @@ import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
 import AddToPlaylistModal from '../components/AddToPlaylistModal';
 import LyricsView from '../components/LyricsView';
-import LyricsPickerModal from '../components/LyricsPickerModal';
 import FocusManager from '../native/FocusManager';
 import {
   parseArtistFromTrack,
@@ -57,6 +55,7 @@ import {
   onPlaybackStatusChange,
   getPlaybackStatus,
   getCurrentTrack,
+  rememberPlaybackTrack,
   getActiveMediaFilePath,
   getActiveAudioSource,
   getCurrentStreamDiagnostics,
@@ -75,8 +74,9 @@ import {
 } from '../utils/errors';
 
 const HUD_TIMEOUT_MS = 3500;
-const QUEUE_EXTEND_THRESHOLD = 4;
-const INITIAL_QUEUE_LIMIT = 3;
+const QUEUE_PAGE_SIZE = 10;
+const QUEUE_PAGE_TRIGGER = 7;
+const QUEUE_EXTEND_THRESHOLD = QUEUE_PAGE_SIZE - QUEUE_PAGE_TRIGGER + 1;
 // Passo mínimo e granularidade da barra de progresso ao usar o D-pad.
 const SEEK_MIN_STEP_MS = 5000;
 
@@ -129,7 +129,6 @@ export default function PlayerScreen({ route, navigation }) {
   // Letras sincronizadas (LRCLIB): { status, key, data }.
   const [lyrics, setLyrics] = useState(null);
   const [lyricsVisible, setLyricsVisible] = useState(false);
-  const [lyricsPickerVisible, setLyricsPickerVisible] = useState(false);
   const [lyricsDisplay, setLyricsDisplay] = useState({ fontScale: 1, contrast: 'normal' });
   // Pré-visualização de seek (posição escolhida com ← → antes do OK).
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
@@ -154,7 +153,6 @@ export default function PlayerScreen({ route, navigation }) {
   const showMusicPreferencesRef = useRef(false);
   const pendingVideoLoadRef = useRef(null);
   const lyricsVisibleRef = useRef(false);
-  const lyricsPickerVisibleRef = useRef(false);
   // Identificador da requisição de letras: respostas atrasadas de uma música
   // anterior nunca substituem a letra da música atual.
   const lyricsReqIdRef = useRef(0);
@@ -187,6 +185,7 @@ export default function PlayerScreen({ route, navigation }) {
   const queueBuildingRef = useRef(false);
   const queueExtendPromiseRef = useRef(null);
   const queueExtendAttemptedRef = useRef(-1);
+  const queueBrowseThroughRef = useRef(0);
   const hudOpacity = useRef(new Animated.Value(1)).current;
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
@@ -216,20 +215,25 @@ export default function PlayerScreen({ route, navigation }) {
   }, []);
 
   const hideControls = useCallback(() => {
-    if (isLoadingRef.current || showMusicPreferencesRef.current || lyricsPickerVisibleRef.current || showAddToPlaylistRef.current) return;
+    if (isLoadingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
     controlsVisibleRef.current = false;
     Animated.timing(hudOpacity, {
       toValue: 0,
       duration: 180,
       useNativeDriver: true,
     }).start(({ finished }) => {
-      if (finished && !controlsVisibleRef.current) { setControlsVisible(false); lyricsVisibleRef.current = true; setLyricsVisible(true); }
+      if (finished && !controlsVisibleRef.current) {
+        setControlsVisible(false);
+        const showLyrics = mediaTypeRef.current !== 'video';
+        lyricsVisibleRef.current = showLyrics;
+        setLyricsVisible(showLyrics);
+      }
     });
   }, [hudOpacity]);
 
   const restartControlsTimer = useCallback(() => {
     clearControlsTimer();
-    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || lyricsPickerVisibleRef.current || showAddToPlaylistRef.current) return;
+    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
     controlsTimerRef.current = setTimeout(hideControls, HUD_TIMEOUT_MS);
   }, [clearControlsTimer, hideControls]);
 
@@ -329,8 +333,6 @@ export default function PlayerScreen({ route, navigation }) {
     // Os controles voltam com o foco restaurado (play/pause).
     showControls();
   }, [showControls]);
-  const closeLyricsPicker = useCallback(() => { lyricsPickerVisibleRef.current = false; setLyricsPickerVisible(false); showControls(); }, [showControls]);
-
   // Ao trocar de música — ou quando a identificação (MusicBrainz/parse)
   // atualiza o artista/título — (re)busca a letra em segundo plano. Nunca
   // bloqueia o início da reprodução.
@@ -342,7 +344,6 @@ export default function PlayerScreen({ route, navigation }) {
   // Consumido pelo RemoteControlProvider no BACK: fecha apenas a janela/modo
   // interno do Player (playlist → letras) sem sair da tela.
   const requestBack = useCallback(() => {
-    if (lyricsPickerVisibleRef.current) { closeLyricsPicker(); return true; }
     if (showMusicPreferencesRef.current) { closeMusicPreferences(); return true; }
     if (showAddToPlaylistRef.current) {
       closeAddToPlaylist();
@@ -353,7 +354,7 @@ export default function PlayerScreen({ route, navigation }) {
       return true;
     }
     return false;
-  }, [closeAddToPlaylist, closeLyrics, closeMusicPreferences, closeLyricsPicker]);
+  }, [closeAddToPlaylist, closeLyrics, closeMusicPreferences]);
 
   // ---------------------------------------------------------------------------
   // Identificação automática do artista (sem bloquear a reprodução)
@@ -437,7 +438,7 @@ export default function PlayerScreen({ route, navigation }) {
     queueBuildingRef.current = true;
     const build = await buildRelatedQueue(seedTrack, {
       userId: userIdRef.current,
-      maxResults: INITIAL_QUEUE_LIMIT,
+      maxResults: QUEUE_PAGE_SIZE,
       usedVariants: [],
       blockedKeys,
     }).catch(error => { logEvent('PREFETCH', 'Construção da fila falhou', { level: 'error', detail: { error: error.message } }); return { tracks: [], usedVariants: [] }; });
@@ -497,7 +498,7 @@ export default function PlayerScreen({ route, navigation }) {
           userId: userIdRef.current,
           existingTracks: queueList,
           usedVariants: meta.usedVariants,
-          maxResults: Math.max(1, 3 - (queueList.length - index - 1)),
+          maxResults: QUEUE_PAGE_SIZE,
           blockedKeys: computeBlockedKeys(),
         }).catch(error => { logEvent('PREFETCH', 'Extensão da fila falhou', { level: 'error', detail: { error: error.message } }); return { tracks: [], usedVariants: meta.usedVariants }; });
         if (queueMetaRef.current.generation !== generation) return 0;
@@ -579,7 +580,7 @@ export default function PlayerScreen({ route, navigation }) {
   }, [queueIndex, queue, mediaType, isLoading, isPlaying, scheduleQueuePrefetch, maybeExtendQueue, runCacheMaintenance]);
 
   useEffect(() => {
-    if (isLoading || queue.length - queueIndex >= 4) return undefined;
+    if (isLoading || queue.length - queueIndex >= QUEUE_EXTEND_THRESHOLD) return undefined;
     const timer = setTimeout(() => {
       maybeExtendQueue({ force: true }).catch(error => logEvent('PREFETCH', 'Nova tentativa de fila falhou', { level: 'warn', detail: { error: error.message } }));
     }, 8000);
@@ -817,6 +818,7 @@ export default function PlayerScreen({ route, navigation }) {
       }
 
       setCurrentTrack(track);
+      rememberPlaybackTrack(track);
       // NOTA: setMediaType é chamado por handleMediaTypeChange após o
       // sucesso do loadAndPlay. Aqui só atualizamos o ref para uso interno.
       mediaTypeRef.current = requestedMediaType;
@@ -825,7 +827,17 @@ export default function PlayerScreen({ route, navigation }) {
       modeSwitchSeekRef.current = null;
       setIsPlaying(shouldPlay);
       isPlayingRef.current = shouldPlay;
-      restartControlsTimer();
+      if (requestedMediaType === 'video') {
+        clearControlsTimer();
+        hudOpacity.stopAnimation();
+        hudOpacity.setValue(0);
+        controlsVisibleRef.current = false;
+        setControlsVisible(false);
+        lyricsVisibleRef.current = false;
+        setLyricsVisible(false);
+      } else {
+        restartControlsTimer();
+      }
       // Faixa nova: zera a pré-visualização da barra de progresso.
       seekPreviewRef.current = null;
       setSeekPreviewMs(null);
@@ -1484,35 +1496,12 @@ export default function PlayerScreen({ route, navigation }) {
       const future = await personalizeQueue(queueRef.current.slice(queueIndexRef.current + 1));
       queueRef.current = [...prefix, ...future]; setQueue(queueRef.current);
       queueExtendAttemptedRef.current = -1;
+      queueBrowseThroughRef.current = 0;
     }
     scheduleQueuePrefetch();
   };
   const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} />;
   const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
-  const lyricsPicker = <LyricsPickerModal visible={lyricsPickerVisible} track={currentTrack} currentLyrics={lyrics?.data} onClose={closeLyricsPicker} onChanged={async (changedTrack, event) => {
-    const settings = await getPlayerPreferences({ cloud: false }); setLyricsDisplay(settings.lyricsDisplay);
-    if (event?.type !== 'display' && sameTrack(changedTrack, currentTrackRef.current)) await requestLyrics(currentTrackRef.current, { force: true });
-  }} />;
-
-  const lyricsControl = (
-    <Focusable
-      id="player-lyrics-toggle"
-      group="player"
-      order={6}
-      {...scrollProps}
-      onPress={() => { clearControlsTimer(); lyricsPickerVisibleRef.current = true; setLyricsPickerVisible(true); }}
-    >
-      <TouchableOpacity
-        focusable={false}
-        onPress={() => { clearControlsTimer(); lyricsPickerVisibleRef.current = true; setLyricsPickerVisible(true); }}
-        style={styles.lyricsButton}
-        accessibilityLabel="Configurar letras"
-      >
-        <Text style={styles.lyricsButtonText}>CONFIGURAR LETRAS</Text>
-      </TouchableOpacity>
-    </Focusable>
-  );
-
   // Reforço do "foco segue visível": quando uma linha da fila recebe foco, o
   // FocusManager já tenta rolar; esta segunda passada cobre o caso de o layout
   // ainda não ter sido medido no instante exato do foco (linha recebeu o foco
@@ -1526,6 +1515,23 @@ export default function PlayerScreen({ route, navigation }) {
     }, 60);
   }, []);
 
+  const browseQueueFrom = (index) => {
+    const currentIndex = queueIndexRef.current;
+    const page = Math.floor((index - currentIndex) / QUEUE_PAGE_TRIGGER);
+    const through = currentIndex + page * QUEUE_PAGE_TRIGGER;
+    if (page < 1 || through <= queueBrowseThroughRef.current || queueExtendingRef.current || queueBuildingRef.current) return;
+    queueBrowseThroughRef.current = through;
+    void maybeExtendQueue({ force: true });
+  };
+  const onQueueScroll = (event, scrollRef, offsetRef) => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    FocusManager.trackScroll(scrollRef, offsetRef, event);
+    if (contentOffset.y > 0 && contentSize && layoutMeasurement &&
+        contentSize.height - contentOffset.y - layoutMeasurement.height < 200) {
+      touchVisibleControls();
+      browseQueueFrom(queueRef.current.length - QUEUE_EXTEND_THRESHOLD);
+    }
+  };
   const renderQueueItem = (track, index, queueScroll = scrollProps) => (
     <Focusable
       key={track.id || index}
@@ -1533,7 +1539,11 @@ export default function PlayerScreen({ route, navigation }) {
       group="player"
       order={10 + index}
       {...queueScroll}
-      onFocus={() => ensureRowVisible(`queue-item-${index}`)}
+      onFocus={() => {
+        touchVisibleControls();
+        ensureRowVisible(`queue-item-${index}`);
+        browseQueueFrom(index);
+      }}
       onPress={() => playQueueTrack(track, index)}
     >
       <TouchableOpacity
@@ -1550,7 +1560,8 @@ export default function PlayerScreen({ route, navigation }) {
   );
 
   // Lista de próximas músicas gerada automaticamente (parte do Player).
-  const queueContent = queue.length > 1 ? (
+  const upcomingQueue = queue.slice(queueIndex + 1);
+  const queueContent = upcomingQueue.length ? (
     <View style={styles.queueSection}>
       <View style={styles.queueHeader}>
         <Text style={styles.queueTitle}>Próximas músicas</Text>
@@ -1563,7 +1574,7 @@ export default function PlayerScreen({ route, navigation }) {
       {/* IMPORTANTE: passar (track, index) explicitamente. `map(renderQueueItem)`
           passava o ARRAY como terceiro argumento (scrollProps), então a fila de
           áudio ficava sem scrollRef e o foco não rolava a tela. */}
-      {queue.slice(0, 50).map((track, index) => renderQueueItem(track, index))}
+      {upcomingQueue.map((track, index) => renderQueueItem(track, queueIndex + 1 + index))}
     </View>
   ) : null;
 
@@ -1680,9 +1691,7 @@ export default function PlayerScreen({ route, navigation }) {
   );
 
   const audioLyricsMode = lyricsVisible && !controlsVisible && mediaType !== 'video';
-  const lyricsHint = <Text style={styles.autoLyricsHint}>Toque ou pressione OK para mostrar os controles</Text>;
-  const autoLyrics = <View style={[styles.autoLyrics, { height: isTVLayout ? Math.max(150, screenHeight * 0.75) : Math.max(140, screenHeight * 0.44) }]}>{lyricsScrollBlock}{lyricsHint}</View>;
-  const videoLyricsPanel = <View style={styles.lyricsVideoPanel}><View style={[styles.autoLyrics, { height: Math.max(120, Math.min(300, screenHeight * 0.38)) }]}>{lyricsScrollBlock}{lyricsHint}</View></View>;
+  const autoLyrics = <View style={[styles.autoLyrics, { height: isTVLayout ? Math.max(150, screenHeight * 0.75) : Math.max(140, screenHeight * 0.44) }]}>{lyricsScrollBlock}</View>;
 
   if (isLoading && !currentTrack) {
     return (
@@ -1723,29 +1732,24 @@ export default function PlayerScreen({ route, navigation }) {
             if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
           }}
         />
-        {lyricsVisible ? (
-          <View style={styles.lyricsVideoOverlay}>{videoLyricsPanel}</View>
-        ) : (
-          controlsVisible && (
+        {controlsVisible && (
             <Animated.View style={[styles.videoHud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
               {/* Área flexível (topo do painel): a fila rola/encolhe quando a
                   tela é baixa; os controles fixos abaixo nunca saem da tela. */}
-              {(playbackErrorPanel || queue.length > 1) && (
+              {(playbackErrorPanel || upcomingQueue.length > 0) && (
                 <View style={styles.videoQueueArea}>
                   {playbackErrorPanel || (
                     <ScrollView
                       ref={videoQueueRef}
                       style={styles.videoQueueScroll}
                       contentContainerStyle={styles.videoQueueContent}
-                      onScroll={(event) => {
-                        videoQueueOffsetRef.current = event.nativeEvent.contentOffset.y;
-                      }}
+                      onScroll={event => onQueueScroll(event, videoQueueRef, videoQueueOffsetRef)}
                       scrollEventThrottle={16}
                       nestedScrollEnabled
                       keyboardShouldPersistTaps="handled"
                     >
                       <Text style={styles.queueTitleVideo}>Próximas músicas</Text>
-                      {queue.slice(0, 6).map((track, index) => renderQueueItem(track, index, videoQueueScrollProps))}
+                      {upcomingQueue.map((track, index) => renderQueueItem(track, queueIndex + 1 + index, videoQueueScrollProps))}
                     </ScrollView>
                   )}
                 </View>
@@ -1772,14 +1776,11 @@ export default function PlayerScreen({ route, navigation }) {
               />
               <View style={[styles.bottomControls, styles.bottomControlsVideo]}>
                 {addToPlaylistControl}
-                {lyricsControl}
                 {musicPreferencesControl}
               </View>
             </Animated.View>
-          )
         )}
         {preferencesModal}
-        {lyricsPicker}
         <AddToPlaylistModal
           visible={showAddToPlaylist}
           track={currentTrack}
@@ -1791,9 +1792,10 @@ export default function PlayerScreen({ route, navigation }) {
 
   return (
     <View style={styles.container} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
-      {audioLyricsMode && lyricsDisplay.contrast !== 'high' && typeof currentTrack?.artworkUrl === 'string' && /^https?:\/\//i.test(currentTrack.artworkUrl) && (
+      {currentTrack && (
         <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
-          <Image source={{ uri: currentTrack.artworkUrl }} style={StyleSheet.absoluteFillObject} resizeMode="cover" blurRadius={24} fadeDuration={300} />
+          <TrackArtwork uri={currentTrack.artworkUrl} videoId={currentTrack.videoId || currentTrack.id}
+            highResolution blurRadius={24} resizeMode="cover" placeholderText="" />
           <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint]} />
         </View>
       )}
@@ -1801,7 +1803,7 @@ export default function PlayerScreen({ route, navigation }) {
       <ScrollView
         ref={pageScrollRef}
         contentContainerStyle={[styles.content, isTVLayout && styles.contentTV, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
-        onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+        onScroll={event => onQueueScroll(event, pageScrollRef, pageOffsetRef)}
         scrollEventThrottle={16}
         nestedScrollEnabled
         keyboardShouldPersistTaps="handled"
@@ -1813,7 +1815,8 @@ export default function PlayerScreen({ route, navigation }) {
                 URLs e placeholder se nada carregar. */}
             <TrackArtwork
               uri={currentTrack?.artworkUrl}
-              videoId={currentTrack?.id || currentTrack?.videoId}
+              videoId={currentTrack?.videoId || currentTrack?.id}
+              highResolution
               style={styles.artwork}
               resizeMode="contain"
               onAspectRatio={setArtworkRatio}
@@ -1859,8 +1862,7 @@ export default function PlayerScreen({ route, navigation }) {
                 />
                 <View style={styles.bottomControls}>
                   {addToPlaylistControl}
-                  {lyricsControl}
-                  {musicPreferencesControl}
+                    {musicPreferencesControl}
                 </View>
                 {queueContent}
                 {playbackErrorPanel}
@@ -1871,7 +1873,6 @@ export default function PlayerScreen({ route, navigation }) {
       </ScrollView>
       )}
       {preferencesModal}
-      {lyricsPicker}
       <AddToPlaylistModal
         visible={showAddToPlaylist}
         track={currentTrack}
@@ -1891,7 +1892,6 @@ const styles = StyleSheet.create({
   lyricsArtwork: { borderRadius: 8, marginBottom: 16 },
   lyricsTrackTitle: { textAlign: 'left' },
   lyricsPanelTV: { paddingTop: 0, minWidth: 0 },
-  autoLyricsHint: { color: '#999', fontSize: 12, textAlign: 'center', paddingTop: 8 },
   content: { padding: 20, paddingBottom: 46, alignItems: 'center' },
   contentTV: { paddingHorizontal: 34, paddingTop: 30, width: '100%', maxWidth: 1700, alignSelf: 'center' },
   audioLayout: { width: '100%', alignItems: 'center' },
@@ -1971,31 +1971,11 @@ const styles = StyleSheet.create({
   lyricsHeaderArtist: { color: '#9b9b9b', fontSize: 14, marginTop: 2 },
   lyricsHeaderBadge: { color: '#1DB954', fontSize: 13, fontWeight: '800', letterSpacing: 1 },
   lyricsScrollFocusable: { flex: 1 },
-  lyricsScrollFocusStyle: { borderColor: '#1DB954' },
+  lyricsScrollFocusStyle: { borderColor: 'transparent', borderWidth: 0 },
   lyricsViewFill: { flex: 1 },
   lyricsFooter: { alignItems: 'center', paddingTop: 8 },
   lyricsFooterText: { color: '#5c5c5c', fontSize: 12 },
   // Modo Letras — sobre o vídeo
-  lyricsVideoOverlay: {
-    position: 'absolute',
-    left: 18,
-    right: 18,
-    bottom: 18,
-    backgroundColor: 'transparent',
-    zIndex: 100,
-    padding: 18,
-    justifyContent: 'center',
-  },
-  lyricsVideoPanel: {
-    width: '100%',
-    maxWidth: 1100,
-    alignSelf: 'center',
-    backgroundColor: 'rgba(0,0,0,0.70)',
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#3d3d3d',
-    padding: 18,
-  },
   // Botão LETRAS (ao lado de "Adicionar à playlist")
   lyricsButton: {
     minWidth: 96,

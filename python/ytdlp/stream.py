@@ -201,24 +201,33 @@ def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
     # One playable source: progressive MP4 or muxed HLS. Never return a
     # video-only DASH URL to expo-av. Prefer HD, then an available lower
     # resolution instead of making a clip unplayable solely for its height.
-    progressive = (
-        f"best[ext=mp4][vcodec^=avc1][height>=720][height<={max_height}][acodec!=none]/"
-        f"best[protocol^=m3u8][vcodec^=avc1][height>=720][height<={max_height}][acodec!=none]/"
-        f"best[ext=mp4][vcodec^=avc1][height<={max_height}][acodec!=none]/"
-        f"best[protocol^=m3u8][vcodec^=avc1][height<={max_height}][acodec!=none]/"
-        f"best[protocol^=m3u8][height<={max_height}][acodec!=none][vcodec!=none]/"
-        f"best[ext=mp4][height<={max_height}][acodec!=none][vcodec!=none]/"
-        f"best[height<={max_height}][acodec!=none][vcodec!=none]"
-    )
+    muxed = f"[height<={max_height}][acodec!=none][vcodec!=none]"
+    hd = []
+    for floor in (1080, 720):
+        if floor <= max_height:
+            for container in ("[protocol^=m3u8]", "[ext=mp4]"):
+                hd.append(f"best{container}[vcodec^=avc1][height>={floor}]{muxed}")
+    progressive = "/".join([
+        *hd,
+        f"best[protocol^=m3u8][vcodec^=avc1]{muxed}",
+        f"best[ext=mp4][vcodec^=avc1]{muxed}",
+        f"best[protocol^=m3u8]{muxed}",
+        f"best[ext=mp4]{muxed}",
+        f"best{muxed}",
+    ])
     result = _extract(url, progressive, "video")
-    if result.get("success") or result.get("code") != "YTDLP_FORMAT_NOT_FOUND":
+    height = result.get("height") or 0
+    missing = result.get("code") == "YTDLP_FORMAT_NOT_FOUND"
+    below_hd = result.get("success") and max_height >= 720 and 0 < height < 720
+    if not (missing or below_hd):
         return result
-    # A format absent from one public client may exist in another. This is
-    # one bounded retry, only for missing formats; private/auth/removed-video
-    # errors are returned unchanged. Both paths extract URLs without media
-    # downloads and still require one source containing video AND audio.
-    print("[LomaTunesStream] stage=VIDEO_CLIENT_RETRY client=android reason=format-not-found", flush=True)
+    # Try another client once before accepting an SD source. Preserve the
+    # playable first source if the alternate offers no improvement.
+    reason = "format-not-found" if missing else "below-hd"
+    print(f"[LomaTunesStream] stage=VIDEO_CLIENT_RETRY client=android reason={reason}", flush=True)
     alternate = _extract(url, progressive, "video", player_client="android")
+    if below_hd and (not alternate.get("success") or (alternate.get("height") or 0) <= height):
+        return result
     alternate["extraction_attempts"] = [
         {"client": "default", "code": result.get("code"), "ms": result.get("extraction_ms")},
         {"client": "android", "code": alternate.get("code"), "success": alternate.get("success", False), "ms": alternate.get("extraction_ms")},

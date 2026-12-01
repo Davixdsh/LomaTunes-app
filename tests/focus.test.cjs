@@ -37,6 +37,7 @@ function harness() {
     const req=id=>{
       if(id==='react')return React;
       if(id==='../services/lyricsService')return {romanizeLyricsData:async()=>({success:false})};
+      if(id==='../services/diagnosticsService')return {monotonicNowMs:()=>0};
       if(id==='react-native')return rn;
       if(id.endsWith('/FocusManager'))return {__esModule:true,default:manager,FOCUS_EVENTS:{FOCUS_CHANGE:'change'}};
       if(id==='./TrackArtwork')return ()=>React.createElement('Artwork');

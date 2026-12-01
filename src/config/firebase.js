@@ -9,7 +9,8 @@
  */
 
 import { getApp, getApps, initializeApp } from 'firebase/app';
-import { getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
+import { Platform } from 'react-native';
 import {
   getAuth,
   initializeAuth,
@@ -24,14 +25,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // O authDomain permite apenas um fallback determinístico para projectId quando
 // o nome explícito não foi incluído no .env; o valor recomendado continua sendo
 // configurar EXPO_PUBLIC_FIREBASE_PROJECT_ID diretamente.
-const authDomain = process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN;
-const derivedProjectId = authDomain?.endsWith('.firebaseapp.com')
-  ? authDomain.slice(0, -'.firebaseapp.com'.length)
-  : undefined;
+const configuredDomain = process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim();
+const derivedProjectId = configuredDomain?.match(/^([a-z0-9-]+)\.(?:firebaseapp\.com|web\.app)$/i)?.[1];
+const projectId = process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID?.trim() || derivedProjectId;
+const authDomain = configuredDomain || (projectId ? `${projectId}.firebaseapp.com` : undefined);
 const firebaseConfig = {
   apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY,
   authDomain,
-  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID || derivedProjectId,
+  projectId,
   // Aceitar temporariamente o nome antigo com typo evita invalidar builds já
   // distribuídos; o nome correto continua sendo STORAGE_BUCKET.
   storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET
@@ -90,7 +91,12 @@ export function initializeFirebase() {
   try {
     // Reutilizar o app padrão evita múltiplas instâncias em reloads do bundle.
     firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-    db = getFirestore(firebaseApp);
+    if (Platform.OS === 'android' && Platform.isTV) {
+      // Algumas TVs antigas não mantêm a conexão de streaming do WebChannel.
+      db = initializeFirestore(firebaseApp, { experimentalForceLongPolling: true });
+    } else {
+      db = getFirestore(firebaseApp);
+    }
     // O Auth web usa memória no React Native se nenhuma persistência for
     // informada. A persistência nativa mantém a sessão após reiniciar a TV.
     try {
@@ -124,6 +130,7 @@ export function initializeFirebase() {
  * Retorna a instância do Firestore.
  */
 export function getDb() {
+  if (!db) initializeFirebase();
   if (!db) {
     throw new Error(
       'Firebase não inicializado. Chame initializeFirebase() primeiro.'
@@ -137,6 +144,7 @@ export function getDb() {
  * Retorna a instância do Auth.
  */
 export function getFirebaseAuth() {
+  if (!auth) initializeFirebase();
   if (!auth) {
     throw new Error(
       'Firebase não inicializado. Chame initializeFirebase() primeiro.'
@@ -161,6 +169,11 @@ export async function ensurePreferencesSession() {
   if (currentAuth.currentUser) return currentAuth.currentUser;
   if (!anonymousSession) anonymousSession = signInAnonymously(currentAuth).then(result => result.user).finally(() => { anonymousSession = null; });
   return anonymousSession;
+}
+
+export async function checkFirebaseConnection() {
+  const user = await ensurePreferencesSession();
+  await getDocFromServer(doc(getDb(), 'users', user.uid, 'MusicPreferences', 'player_settings'));
 }
 
 export default {

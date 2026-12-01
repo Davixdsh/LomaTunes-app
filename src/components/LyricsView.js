@@ -39,6 +39,7 @@ import {
 import Focusable, { useFocusTarget } from './Focusable';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 import { romanizeLyricsData } from '../services/lyricsService';
+import { monotonicNowMs } from '../services/diagnosticsService';
 
 const RETRY_CENTER_ATTEMPTS = 5;
 const RETRY_CENTER_DELAY_MS = 60;
@@ -96,7 +97,15 @@ const LyricsView = forwardRef(function LyricsView(
   const viewportRef = useRef(0);
   const contentHeightRef = useRef(0);
   const lineMetricsRef = useRef(new Map());
-  const activeRef = useRef(-1);
+  const animationRef = useRef(null);
+  const stopScrollAnimation = useCallback(() => {
+    const running = animationRef.current;
+    if (!running) return;
+    animationRef.current = null;
+    running.position.removeListener(running.listener);
+    running.animation.stop();
+  }, []);
+  useEffect(() => stopScrollAnimation, [stopScrollAnimation]);
   const display = normalizeLyricsDisplay(displayPreferences);
   const [romanized, setRomanized] = useState(null);
   useEffect(() => {
@@ -142,13 +151,13 @@ const LyricsView = forwardRef(function LyricsView(
 
   // Reseta o cache de métricas quando a música/letra muda.
   useEffect(() => {
-    activeRef.current = -1;
+    stopScrollAnimation();
     manualUntilRef.current = 0;
     if (scrollRef.current?.scrollTo) {
       offsetRef.current = 0;
       scrollRef.current.scrollTo({ y: 0, animated: false });
     }
-  }, [data]);
+  }, [data, stopScrollAnimation]);
 
   // -------------------------------------------------------------------------
   // Rolagem automática — somente quando a linha ATIVA muda
@@ -164,11 +173,32 @@ const LyricsView = forwardRef(function LyricsView(
     const maxOffset = Math.max(0, contentHeight - viewport);
     const targetCenter = line.y + line.height / 2;
     const desired = Math.min(maxOffset, Math.max(0, targetCenter - viewport * 0.5));
+    if (animationRef.current?.target === desired) return true;
+    stopScrollAnimation();
     if (Math.abs(desired - offsetRef.current) < 2) return true;
-    scroll.scrollTo({ y: desired, animated: !reduceMotion });
-    offsetRef.current = desired;
+    if (reduceMotion) {
+      scroll.scrollTo({ y: desired, animated: false });
+      offsetRef.current = desired;
+      return true;
+    }
+    const position = new Animated.Value(offsetRef.current);
+    const listener = position.addListener(({ value }) => {
+      offsetRef.current = value;
+      scroll.scrollTo({ y: value, animated: false });
+    });
+    const animation = Animated.timing(position, {
+      toValue: desired, duration: 380, easing: Easing.bezier(0.22, 0.61, 0.36, 1),
+      useNativeDriver: false, isInteraction: false,
+    });
+    const running = { position, listener, animation, target: desired };
+    animationRef.current = running;
+    animation.start(() => {
+      if (animationRef.current !== running) return;
+      position.removeListener(listener);
+      animationRef.current = null;
+    });
     return true;
-  }, [activeIndex, synced, display.fontScale, display.contrast, display.script, romanized, reduceMotion, viewportHeight]);
+  }, [activeIndex, synced, display.fontScale, display.contrast, display.script, romanized, reduceMotion, viewportHeight, stopScrollAnimation]);
 
   useEffect(() => {
     if (!synced || activeIndex < 0) return;
@@ -176,10 +206,10 @@ const LyricsView = forwardRef(function LyricsView(
     let attempts = 0;
     let timer = null;
     const attempt = () => {
-      const remaining = manualUntilRef.current - Date.now();
+      const remaining = manualUntilRef.current - monotonicNowMs();
       if (remaining > 0) { timer = setTimeout(attempt, remaining + 20); return; }
       attempts += 1;
-      if (centerActiveLine()) { activeRef.current = activeIndex; return; }
+      if (centerActiveLine()) return;
       if (attempts < RETRY_CENTER_ATTEMPTS) {
         timer = setTimeout(attempt, RETRY_CENTER_DELAY_MS);
       }
@@ -208,11 +238,12 @@ const LyricsView = forwardRef(function LyricsView(
       ? Math.min(maxOffset, current + step)
       : Math.max(0, current - step);
     if (Math.abs(next - current) < 2) return false;
-    manualUntilRef.current = Date.now() + 5000;
+    stopScrollAnimation();
+    manualUntilRef.current = monotonicNowMs() + 5000;
     scroll.scrollTo({ y: next, animated: !reduceMotion });
     offsetRef.current = next;
     return true;
-  }, [reduceMotion]);
+  }, [reduceMotion, stopScrollAnimation]);
 
   useImperativeHandle(ref, () => ({
     scrollPage,
@@ -297,8 +328,8 @@ const LyricsView = forwardRef(function LyricsView(
     <ScrollView
       ref={scrollRef}
       style={surfaceStyle}
-      contentContainerStyle={[styles.syncedContent, { paddingVertical: viewportHeight / 2 }]}
-      onScrollBeginDrag={() => { manualUntilRef.current = Date.now() + 5000; }}
+      contentContainerStyle={[styles.syncedContent, { paddingBottom: viewportHeight / 2 }]}
+      onScrollBeginDrag={() => { stopScrollAnimation(); manualUntilRef.current = monotonicNowMs() + 5000; }}
       onLayout={onSurfaceLayout}
       onContentSizeChange={(contentWidth, contentHeight) => {
         contentHeightRef.current = contentHeight;

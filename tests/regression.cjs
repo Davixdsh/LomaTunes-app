@@ -26,7 +26,13 @@ function harness(extra = {}) {
   rn.AccessibilityInfo = { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) };
   rn.Easing = { bezier: () => value => value, out: easing => easing, in: easing => easing, cubic: value => value, quad: value => value };
   rn.Animated = {
-    Value: class { constructor(value) { this.value = value; } setValue(value) { this.value = value; } stopAnimation() {} },
+    Value: class {
+      constructor(value) { this.value = value; this.listeners = new Set(); }
+      setValue(value) { this.value = value; this.listeners.forEach(listener => listener({ value })); }
+      addListener(listener) { this.listeners.add(listener); return listener; }
+      removeListener(listener) { this.listeners.delete(listener); }
+      stopAnimation() {}
+    },
     View: 'AnimatedView',
     timing: (value, config) => ({ start(callback) { value.setValue(config.toValue); callback?.({ finished: true }); }, stop() {} }),
   };

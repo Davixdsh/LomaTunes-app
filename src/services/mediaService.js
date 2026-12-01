@@ -56,6 +56,9 @@ async function fetchRemoteJson(url) {
 
 let currentSound = null;
 let currentTrack = null;
+let lastPlaybackTrack = null;
+export function rememberPlaybackTrack(track) { lastPlaybackTrack = track ? { ...track } : null; }
+export function getLastPlaybackTrack() { return lastPlaybackTrack; }
 let currentMediaType = 'audio';
 let playbackStatus = { isLoaded: false, isPlaying: false, position: 0, duration: 0, rate: 1.0, shouldCorrectPitch: true, volume: 1.0, isMuted: false, didJustFinish: false, error: null, diagnostic: null };
 let statusCallbacks = [];

@@ -106,6 +106,19 @@ class StreamContracts(unittest.TestCase):
         self.assertEqual(len(result['extraction_attempts']), 2)
         self.assertIn('extraction_ms', result)
 
+    def test_sd_clip_retries_once_and_prefers_muxed_hd_if_available(self):
+        from unittest.mock import patch
+        sd = {'success': True, 'url': 'https://media.test/sd', 'height': 360}
+        hd = {'success': True, 'url': 'https://media.test/hd', 'height': 1080}
+        with patch.object(stream, '_extract', side_effect=[sd, hd]) as extract:
+            result = stream.get_video_stream_url('https://media.test/source')
+        self.assertEqual(result['height'], 1080)
+        self.assertIn('height>=1080', extract.call_args_list[0].args[1].split('/')[0])
+        self.assertEqual(extract.call_args_list[1].kwargs['player_client'], 'android')
+        with patch.object(stream, '_extract', side_effect=[sd, {'success': False}]) as extract:
+            self.assertEqual(stream.get_video_stream_url('https://media.test/source'), sd)
+            self.assertEqual(extract.call_count, 2)
+
     def test_real_unavailability_or_auth_errors_are_not_retried_as_missing_formats(self):
         for message in ['Private video', 'Video unavailable', 'Sign in to confirm your age']:
             with patch.object(stream, '_extract', return_value=stream._error(message)) as extract:

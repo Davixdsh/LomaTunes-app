@@ -138,7 +138,7 @@ await test('mounted LyricsView applies font scale and high contrast to synced an
  const plain=tree.root.findAllByType('Text').find(node=>node.props.children==='Plain');assert.equal(flatten(plain.props.style).fontSize,63);assert.equal(flatten(plain.props.style).color,'#ffffff');renderer.act(()=>tree.unmount());
 });
 await test('mounted Player keeps audio on failed native clip load and switches only after native success',async()=>{
- const e=environment(),calls=[];let active=song(),status={isLoaded:true,isPlaying:true,position:30000},statusCallback,lyricsRequests=0;
+ const e=environment(),calls=[];let active=song(),status={isLoaded:true,isPlaying:true,position:30000},statusCallback;
  const rn=e.h.mocks['react-native'];class Value{setValue(){}stopAnimation(){}};
  rn.Animated={Value,View:'AnimatedView',timing:()=>({start(callback){callback?.({finished:true});}})};rn.useWindowDimensions=()=>({width:1280,height:720});
  const video=React.forwardRef((props,ref)=>{React.useImperativeHandle(ref,()=>({setStatusAsync:async value=>{calls.push(['video-status',value]);},unloadAsync:async()=>{}}));return React.createElement('NativeVideo',props);});
@@ -146,15 +146,20 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  e.h.mocks['../components/Focusable']=props=>React.createElement('FocusButton',props,props.children);
  e.h.mocks['../components/PlayerControls']=props=>React.createElement('PlayerControls',props);
  for(const component of ['PlaybackReadiness','MusicPreferencesModal','AddToPlaylistModal','LyricsPickerModal'])e.h.mocks['../components/'+component]=()=>null;
- e.h.mocks['../components/LyricsPickerModal']=props=>props.visible?React.createElement('LyricsSettings',props):null;
+ e.h.mocks['../components/TrackArtwork']=props=>React.createElement('TrackArtwork',props);
  e.h.mocks['../components/LyricsView']=React.forwardRef(()=>null);
  e.h.mocks['../native/FocusManager']={getGroup:()=> 'player',focus(){},getFocusedId:()=>null,ensureVisible(){}};
  e.h.mocks['../native/YtDlpBridge']={cancelCurrentRequest:async()=>{},isAvailable:()=>true};
  const artists=e.h.load('src/services/artistService.js');e.h.mocks['../services/artistService']={...artists,startTrackIdentification:()=>()=>{}};
  e.h.mocks['../services/trackIdentificationService']={identify:async()=>({})};
- e.h.mocks['../services/recommendationService']={buildAutomaticQueue:async()=>({tracks:[]}),extendAutomaticQueue:async()=>({tracks:[]}),appendUniqueToQueue:q=>q,trackIdentityKey:t=>t?.uri};
+ const queueTracks = offset => Array.from({length:10}, (_, i) => song(`queue${String(offset+i).padStart(6,'0')}`, `Queue ${offset+i}`));
+ e.h.mocks['../services/recommendationService']={
+   buildAutomaticQueue:async(_track,{maxResults})=>{assert.equal(maxResults,10);return {tracks:queueTracks(0)};},
+   extendAutomaticQueue:async(_track,{maxResults})=>{calls.push(['queue-extend']);assert.equal(maxResults,10);return {tracks:queueTracks(calls.filter(call=>call[0]==='queue-extend').length*10)};},
+   appendUniqueToQueue:(q,tracks)=>q.concat(tracks),trackIdentityKey:t=>t?.uri,
+ };
  e.h.mocks['../services/prefetchService']={schedulePrefetch(){},cancelPrefetch(){},getPrefetchStates:()=>({}),getPrefetchedStream:()=>null,setPrefetchDataSaver(){}};
- e.h.mocks['../services/lyricsService']={fetchLyricsForTrack:async()=>{lyricsRequests++;return {ok:false,status:'unavailable'};}};
+ e.h.mocks['../services/lyricsService']={fetchLyricsForTrack:async()=>({ok:false,status:'unavailable'})};
  e.h.mocks['../services/cacheMaintenanceService']={runCacheCleanup:async()=>({}),releaseInUse:async()=>{}};
  e.h.mocks['../services/userService']={getUserId:async()=> 'user-A'};e.h.mocks['../services/musicService']={reportPlay:async()=>{}};
  e.h.mocks['../services/musicPreferencesService']=e.prefs;
@@ -163,25 +168,29 @@ await test('mounted Player keeps audio on failed native clip load and switches o
    if (options.excludedVideoId) {calls.push(['excluded-clip', options.excludedVideoId]);return {uri:null,fallback:true};}
    return {uri:'https://youtube.com/watch?v=bcdefghijkl',videoId:'bcdefghijkl',fallback:false};
  },getSelectedAudioSource:()=>studio,getCachedVideoSource:()=>null};
- e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async(_uri,_type,options)=>{
+ e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,rememberPlaybackTrack(){},getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async(_uri,_type,options)=>{
    if (options.preferRemote) {calls.push(['remote-video']);return {success:false,code:'REMOTE_STREAM_ERROR'};}
    return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'local-ytdlp'};
  }};
  const C=e.h.load('src/screens/Player.js').default;let tree;
  await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{route:{params:{track:song()}},navigation:{goBack(){}}}));for(let i=0;i<10;i++)await tick();});
  assert.equal(calls.filter(call=>call[0]==='video-lookup').length,0,'opening the selected track starts audio only');
+ const rows = () => tree.root.findAllByType('FocusButton').filter(node=>node.props.id?.startsWith('queue-item-'));
+ assert.equal(rows().length,10);
+ assert.ok(tree.root.findAllByType('TrackArtwork').some(node=>node.props.blurRadius===24 && node.props.highResolution));
+ await renderer.act(async()=>{rows()[6].props.onFocus();await tick();});
+ assert.equal(rows().length,20);
+ await renderer.act(async()=>{rows()[6].props.onFocus();await tick();});
+ assert.equal(rows().length,20,'reopening an already visited page does not append another batch');
+ await renderer.act(async()=>{rows()[13].props.onFocus();await tick();});
+ assert.equal(rows().length,30);
  renderer.act(()=>statusCallback(status));
  renderer.act(()=>{assert.equal(e.h.runTimer(3500),true);});
  assert.equal(tree.root.findAllByType('PlayerControls').length,0,'idle controls become automatic lyrics');
- assert.ok(tree.root.findAllByType('Text').some(node=>String(node.props.children).includes('Toque ou pressione OK')));
+ assert.ok(tree.root.findAllByType('FocusButton').some(node=>node.props.id==='player-lyrics-scroll'));
  renderer.act(()=>tree.root.findAllByType('View').find(node=>node.props.onTouchEnd).props.onTouchEnd());
  assert.equal(tree.root.findAllByType('PlayerControls').length,1,'touch restores controls');
- renderer.act(()=>tree.root.findAllByType('FocusButton').find(node=>node.props.id==='player-lyrics-toggle').props.onPress());
- assert.equal(tree.root.findByType('LyricsSettings').props.visible,true);
- const beforeDisplay=lyricsRequests;
- await renderer.act(async()=>{await tree.root.findByType('LyricsSettings').props.onChanged(song(),{type:'display'});});
- assert.equal(lyricsRequests,beforeDisplay,'appearance changes do not fetch the lyrics again');
- renderer.act(()=>tree.root.findByType('LyricsSettings').props.onClose());
+ assert.ok(!tree.root.findAllByType('FocusButton').some(node=>node.props.id==='player-lyrics-toggle'));
  let change;renderer.act(()=>{change=tree.root.findByType('PlayerControls').props.onMediaTypeChange('video');});
  await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
  let native=tree.root.findByType('NativeVideo');assert.equal(native.props.source.overrideFileExtensionAndroid,'m3u8');assert.equal(calls.filter(c=>c[0]==='stop-audio').length,0);
@@ -191,9 +200,27 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  renderer.act(()=>{change=tree.root.findByType('PlayerControls').props.onMediaTypeChange('video');});
  await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
  native=tree.root.findByType('NativeVideo');await renderer.act(async()=>{native.props.onLoad({isLoaded:true});await change;});
- assert.equal(calls.filter(c=>c[0]==='stop-audio').length,1);assert.equal(tree.root.findByType('PlayerControls').props.mediaType,'video');assert.equal(calls.find(c=>c[0]==='video-status')[1].shouldPlay,true);
+ assert.equal(calls.filter(c=>c[0]==='stop-audio').length,1);
+ assert.equal(tree.root.findAllByType('PlayerControls').length,0,'the clip opens without an overlay');
+ assert.equal(calls.find(c=>c[0]==='video-status')[1].shouldPlay,true);
+ renderer.act(()=>tree.root.findAllByType('View').find(node=>node.props.onTouchEnd).props.onTouchEnd());
+ assert.equal(tree.root.findByType('PlayerControls').props.mediaType,'video');
+ renderer.act(()=>{assert.equal(e.h.runTimer(3500),true);});
+ assert.equal(tree.root.findAllByType('PlayerControls').length,0);
+ assert.equal(tree.root.findAllByType('NativeVideo').length,1);
+ assert.ok(!tree.root.findAllByType('FocusButton').some(node=>node.props.id==='player-lyrics-scroll'));
+ renderer.act(()=>tree.root.findAllByType('View').find(node=>node.props.onTouchEnd).props.onTouchEnd());
+ assert.equal(tree.root.findAllByType('PlayerControls').length,1);
  await renderer.act(async()=>{tree.root.findByType('NativeVideo').props.onError('decoder failed after load');await tick();});
  assert.ok(JSON.stringify(tree.toJSON()).includes('decoder failed after load'),'runtime video errors still reach the existing diagnostics');
+ renderer.act(()=>tree.unmount());
+ await renderer.act(async()=>{
+   tree=renderer.create(React.createElement(C,{route:{params:{track:song()}},navigation:{goBack(){}}}));
+   for(let i=0;i<10;i++)await tick();
+ });
+ const unloadedChoice = rows()[8];
+ await renderer.act(async()=>{await unloadedChoice.props.onPress();});
+ assert.equal(active.title,'Queue 8','a choice outside the prefetch window still plays');
  renderer.act(()=>tree.unmount());
 });
 console.log(`${count} playback/lyrics regression groups passed`);

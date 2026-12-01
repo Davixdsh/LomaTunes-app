@@ -108,11 +108,12 @@ await test('lyric scrolling follows active timestamps and respects manual scroll
   const data = { synced: true, lines: Array.from({ length: 30 }, (_, i) => ({ time: i, text: 'Line ' + i })) };
   const props = { ref, data, status: 'ready', displayPreferences: { script: 'original' }, positionMs: 4000 }; let tree;
   renderer.act(() => { tree = renderer.create(React.createElement(Lyrics, props), { createNodeMock: () => ({ scrollTo: options => calls.push(options) }) }); });
-  let scroll = tree.root.findByType('ScrollView');
+  const scroll = tree.root.findByType('ScrollView');
+  assert.ok(!scroll.props.contentContainerStyle.some(style => style.paddingTop || style.paddingVertical));
   renderer.act(() => { scroll.props.onLayout({ nativeEvent: { layout: { height: 300 } } }); scroll.props.onContentSizeChange(500, 1500); });
-  const rows = tree.root.findAllByType('View').filter(node => node.props.onLayout && node.props.style?.paddingVertical === 7);
+  const rows = tree.root.findAllByType('View').filter(node => node.props.onLayout && node.props.children?.type === 'AnimatedView');
   assert.equal(rows.length, 30);
-  renderer.act(() => { rows.forEach((row, index) => row.props.onLayout({ nativeEvent: { layout: { y: index * 50, height: 50 } } })); e.h.runTimer(16); });
+  renderer.act(() => { rows.forEach((row, index) => row.props.onLayout({ nativeEvent: { layout: { y: index * 50, height: 50 } } })); e.h.runTimer(60); });
   assert.equal(calls.at(-1).y, 75);
   renderer.act(() => { assert.equal(ref.current.scrollPage('DOWN'), true); });
   const afterManual = calls.length;

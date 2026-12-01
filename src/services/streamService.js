@@ -166,7 +166,7 @@ export async function getAudioStream(input, options = {}) {
  * normal (resolveVideoSource) e só então a URL de streaming é extraída.
  */
 export async function getVideoStream(input, options = {}) {
-  const { quality = '720p', useCache = true, trackMeta = null } = options;
+  const { quality = '1080p', useCache = true, trackMeta = null } = options;
   const operation = startOperation('STREAMING', 'Extraindo stream de vídeo');
   const track = toTrack(input, trackMeta);
   const resolved = await resolveVideoSource(track, { allowLocalSearch: true });
