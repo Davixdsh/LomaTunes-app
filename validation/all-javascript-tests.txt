@@ -1,0 +1,114 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm.
+
+> test
+> node audit.cjs && node regression.cjs && node focus.test.cjs && node music-queue.test.cjs && node preferences.test.cjs && node playback-lyrics.test.cjs && node shared-sources.test.cjs && node scroll-video.test.cjs
+
+[]
+  47 source files checked
+PASS static: all JS/JSX parse and relative imports resolve
+PASS remote default, metadata preserved, cold/cache/second cold and refresh replacement
+PASS remote rejects error envelopes and invalid arrays; Lavalink metadata normalizes
+PASS local remains manually selectable and isolated from remote cache
+PASS Studio Topic variants accepted in one search, positive cache, original Topic reused
+PASS Topic channel used as artist metadata is normalized before identification
+PASS Studio rejects live/cover/remix/instrumental, wrong channel and bad duration
+PASS video resolver uses normal YouTube and never accepts Topic as a clip
+PASS mounted Search: cold → cache → another cold immediately updates FlatList
+PASS mounted Search: stale response during debounce cannot replace current results
+PASS media URL renewal replaces cache and propagates to audio player, bypassing prefetch
+PASS diagnostics preserve pending logs on reload and redact URL parameters
+12 regression groups passed
+PASS square, rounded rectangle, pill and circle use the native button border box
+PASS layout/size changes and corner-only changes update an existing focused control
+PASS per-corner/RTL styles retained; focusStyle cannot distort measured geometry
+PASS onLayout, action, input ref, directional handling and scroll configuration survive
+PASS MusicCard and PlaylistItem report their internal surface, excluding their margins
+PASS PlayerControls covers all five buttons in normal and compact layouts
+PASS lyrics surfaces and nested retry get independent contours; viewport layout still works
+PASS disabled controls keep layout but never register or paint a focus indicator
+  50 focus sites and 47 clickable/input sites audited
+PASS all focus surfaces and clickable elements in every screen/component are covered
+9 focus regression groups passed
+PASS search prioritizes music without discarding unknown or ordinary videos
+PASS simultaneous identical remote queries share one network request
+PASS official music video cannot replace studio audio; Topic is selected instead
+PASS an audio fallback without playback permission fails before extraction
+PASS verified official audio reuses the original without another search
+PASS three related Topic songs arrive after one search without seed/duplicate/nonmusic
+PASS prefetch resolves serial native URLs in current pair then next three pairs
+PASS cancelled prefetch cannot start native extraction after late remote identification
+PASS studio failure is not negatively cached after a transient search error
+PASS an older pending search cannot overwrite an explicit refresh cache
+PASS one failed prefetch does not prevent the following two audio songs
+PASS a cold search with no music metadata still appears and stays unverified in cache
+PASS music appearing beyond the old slice is promoted before limiting results
+PASS recommendations allow incomplete metadata while avoiding obvious talk videos
+PASS shared expiry and playback header utilities preserve cache/player contracts
+PASS both current sources start resolving together; native URL extraction stays serial
+PASS exact Topic is preferred over a higher-scoring official audio in the same response
+PASS real song name containing Live is accepted, but its live performance is rejected
+PASS loose title containment is rejected despite a correct Topic channel
+PASS a long clip introduction does not reject an otherwise exact Topic recording
+PASS changed song identity does not reuse the old source cache
+21 music/queue regression groups passed
+PASS approval saves canonical video link in the shared Firebase catalog
+PASS rejecting a recording excludes only Studio audio, not the same official clip
+PASS rejecting an approved source clears approval and cannot survive via source cache
+PASS visitor decisions synchronize anonymously and can be read from another account
+PASS offline decisions are applied locally and retried into a Firebase transaction
+PASS concurrent approve/reject operations keep the final decision and pending state consistent
+PASS local preferences survive restart and a storage error rolls back the new decision
+PASS liked songs rank first, blocked songs leave recommendations but manual search stays available
+PASS manual alignment is pair-specific, bidirectional, bounded and optional
+PASS data saver preserves next audio tracks and does not prepare clips until chosen
+PASS readiness labels distinguish a reusable URL from an unavailable source
+PASS late prefetch extraction cannot resurrect a rejected Studio version
+PASS cancelling a prefetch releases preparing states so the next window can run
+PASS player exposes the source actually loaded and refuses a rejection received during extraction
+PASS preferences screen approves only the heard recording and preserves an unsaved alignment draft
+PASS performance summary separates completed stages and never counts failures as successful timing
+16 preference regression groups passed
+PASS no Studio match plays original audio without claiming confirmation
+PASS a user-rejected original is never used as fallback audio
+PASS HLS container metadata survives extraction and the audio player receives m3u8
+PASS remote and prefetched HLS keep their manifest type without relying on the URL extension
+PASS video load gate requires native load, rejects errors/timeouts and settles only once
+PASS lyrics search offers multiple versions, IDs and explicit queries without auto-approving them
+PASS approved lyrics override automatic cache and remain usable offline after restart
+PASS approving lyrics during an automatic lookup prevents the old result from replacing the choice
+PASS lyrics display settings are bounded and shared through the existing Firebase preferences
+PASS malformed stored lyric rows do not crash playback preference reads
+PASS a delayed preference lookup cannot show approved lyrics from an account that was left
+PASS lyrics picker previews alternatives, ignores stale queries, approves and changes appearance
+PASS mounted LyricsView applies font scale and high contrast to synced and plain lyrics
+PASS mounted Player keeps audio on failed native clip load and switches only after native success
+14 playback/lyrics regression groups passed
+PASS Korean/Japanese names, quoted apostrophes and bilingual titles retain their identity
+PASS company music videos are selected and an enriched original clip needs no new search
+PASS remote object metadata is normalized and official publishers outrank fan uploads
+PASS enrichment preserves studio and clip evidence instead of replacing the channel/title
+PASS a structured YouTube Music song is accepted as studio without inventing a Topic channel
+PASS normal music video wins over official audio and structured art tracks
+PASS missing flat Studio evidence can be enriched remotely without executing local search or metadata
+PASS history, playlists and most-played retain source evidence after saving a cleaned title
+PASS guest offline decisions reach the shared catalog on retry and another device can reuse them
+PASS the existing Firebase configuration initializes and deduplicates anonymous authentication without showing a logged-in profile
+PASS manager lists shared approvals and clearing them cannot resurrect old per-user copies
+PASS shared choices do not turn personal recommendation feedback into global blocks
+PASS opening the manager migrates queued visitor choices after signing in
+PASS twenty lyric alternatives stay within their own scrolling viewport
+PASS manager UI removes a selected approval and restores focus on close
+PASS artwork reports the real aspect ratio and exhausts bad thumbnails into a placeholder
+PASS romanization coalesces requests and preserves line order and original timestamps
+PASS LyricsView can show original and romanization together without changing synchronization
+18 shared-source/UX regression groups passed
+PASS rapid focus changes coalesce and scroll only the latest row once
+PASS late native measurement cannot move the viewport back to a stale focus
+PASS scroll updates cached row geometry without moving fixed menu geometry
+PASS nested scroll lists adjust the inner list before its parent
+PASS a failed local video extraction uses the existing remote streaming API
+PASS cancellation never launches a remote extraction, and remote retry bypasses local cache
+PASS invalid remote sources and error envelopes never enter the stream cache
+PASS lyric scrolling follows active timestamps and respects manual scrolling before resuming
+PASS Profile edits appearance without playback and can reopen the last video lyric context
+9 scroll/video regression groups passed

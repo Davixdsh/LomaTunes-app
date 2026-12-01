@@ -1,0 +1,8 @@
+Verificação externa em 2026-11-08
+Endpoint padrão do código: https://lavalink-do-bot-discord-crbo.onrender.com/api/stream
+Solicitação: vídeo gdZLi9oWNZg, type=video, quality=1440p.
+Resultado observado: HTTP 500 Internal Server Error.
+URL de mídia não validada. Esta verificação não determina o EXPO_PUBLIC_API_URL usado no APK do usuário.
+Dispositivo: adb ausente, emulador ausente.
+yt-dlp nativo/Chaquopy: execução real não disponível neste ambiente.
+Nenhuma URL assinada, cookie ou credencial foi armazenado.
