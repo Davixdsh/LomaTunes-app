@@ -26,7 +26,7 @@ import {
 
 import { useFocusEffect } from '@react-navigation/native';
 
-import { searchTracks } from '../services/searchService';
+import { searchTracks, getSearchSuggestions } from '../services/searchService';
 import { onIdentified, sameTrack } from '../services/artistService';
 import {
   logEvent,
@@ -35,11 +35,14 @@ import {
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
 
-const SEARCH_DEBOUNCE_MS = 325;
+const SEARCH_DEBOUNCE_MS = 600;
+const SUGGESTION_DEBOUNCE_MS = 180;
 
 export default function SearchScreen({ navigation, route }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
+  const [suggestions, setSuggestions] = useState([]);
+  const [suggestionsVisible, setSuggestionsVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
@@ -49,6 +52,8 @@ export default function SearchScreen({ navigation, route }) {
   const listOffsetRef = useRef(0);
   // Debounce timer - usar ref para evitar memory leak
   const searchTimeoutRef = useRef(null);
+  const suggestionTimeoutRef = useRef(null);
+  const suggestionRequestRef = useRef(0);
   const searchInputRef = useRef(null);
   const searchRequestRef = useRef(0);
   const mountedRef = useRef(true);
@@ -150,6 +155,10 @@ export default function SearchScreen({ navigation, route }) {
   useEffect(() => {
     if (!suggestedQuery) return;
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+    if (suggestionTimeoutRef.current) clearTimeout(suggestionTimeoutRef.current);
+    suggestionRequestRef.current += 1;
+    setSuggestions([]);
+    setSuggestionsVisible(false);
     setQuery(suggestedQuery);
     handleSearch(suggestedQuery);
     navigation.setParams?.({ query: undefined });
@@ -184,20 +193,77 @@ export default function SearchScreen({ navigation, route }) {
     pendingPresentationRef.current = null;
     setQuery(text);
     queryRef.current = text.trim();
+    setSuggestionsVisible(true);
+    setSuggestions([]);
 
     if (searchTimeoutRef.current) {
       clearTimeout(searchTimeoutRef.current);
       searchTimeoutRef.current = null;
     }
+    if (suggestionTimeoutRef.current) {
+      clearTimeout(suggestionTimeoutRef.current);
+      suggestionTimeoutRef.current = null;
+    }
+    const suggestionRequestId = ++suggestionRequestRef.current;
+
     if (!queryRef.current) {
+      setSuggestionsVisible(false);
       handleSearch('');
       return;
+    }
+
+    if (queryRef.current.length >= 2) {
+      suggestionTimeoutRef.current = setTimeout(async () => {
+        suggestionTimeoutRef.current = null;
+        try {
+          const nextSuggestions = await getSearchSuggestions(queryRef.current);
+          if (
+            mountedRef.current &&
+            suggestionRequestId === suggestionRequestRef.current &&
+            queryRef.current === text.trim()
+          ) {
+            setSuggestions(nextSuggestions.slice(0, 6));
+          }
+        } catch (_) {
+          // Sugestões são complementares: falhas não interrompem a busca normal.
+        }
+      }, SUGGESTION_DEBOUNCE_MS);
     }
 
     searchTimeoutRef.current = setTimeout(() => {
       searchTimeoutRef.current = null;
       handleSearch(text);
     }, SEARCH_DEBOUNCE_MS);
+  };
+
+  const handleSuggestionSelect = (suggestion) => {
+    if (!suggestion) return;
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+    if (suggestionTimeoutRef.current) clearTimeout(suggestionTimeoutRef.current);
+    suggestionRequestRef.current += 1;
+    setSuggestions([]);
+    setSuggestionsVisible(false);
+    setQuery(suggestion);
+    queryRef.current = suggestion.trim();
+    Keyboard.dismiss();
+    handleSearch(suggestion);
+  };
+
+  const clearSearch = () => {
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+    if (suggestionTimeoutRef.current) clearTimeout(suggestionTimeoutRef.current);
+    suggestionRequestRef.current += 1;
+    searchRequestRef.current += 1;
+    pendingPresentationRef.current = null;
+    queryRef.current = '';
+    latestResultRef.current = null;
+    setQuery('');
+    setSuggestions([]);
+    setSuggestionsVisible(false);
+    setResults([]);
+    setError('');
+    setSearched(false);
+    setLoading(false);
   };
 
   /**
@@ -310,7 +376,9 @@ export default function SearchScreen({ navigation, route }) {
     return () => {
       mountedRef.current = false;
       searchRequestRef.current += 1;
+      suggestionRequestRef.current += 1;
       if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+      if (suggestionTimeoutRef.current) clearTimeout(suggestionTimeoutRef.current);
     };
   }, []);
 
@@ -362,6 +430,10 @@ export default function SearchScreen({ navigation, route }) {
               onChangeText={handleQueryChange}
               onSubmitEditing={() => {
                 if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+                if (suggestionTimeoutRef.current) clearTimeout(suggestionTimeoutRef.current);
+                suggestionRequestRef.current += 1;
+                setSuggestions([]);
+                setSuggestionsVisible(false);
                 Keyboard.dismiss();
                 handleSearch(query);
               }}
@@ -382,32 +454,12 @@ export default function SearchScreen({ navigation, route }) {
               id="search-clear"
               group="search"
               order={0}
-              onPress={() => {
-                if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
-                searchRequestRef.current += 1;
-                queryRef.current = '';
-                latestResultRef.current = null;
-                setQuery('');
-                setResults([]);
-                setError('');
-                setSearched(false);
-                setLoading(false);
-              }}
+              onPress={clearSearch}
             >
               <TouchableOpacity
                 style={styles.clearButton}
                 focusable={false}
-                onPress={() => {
-                  if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
-                  searchRequestRef.current += 1;
-                  queryRef.current = '';
-                  latestResultRef.current = null;
-                  setQuery('');
-                  setResults([]);
-                  setError('');
-                  setSearched(false);
-                  setLoading(false);
-                }}
+                onPress={clearSearch}
               >
                 <Text style={styles.clearButtonText}>✕</Text>
               </TouchableOpacity>
@@ -415,6 +467,30 @@ export default function SearchScreen({ navigation, route }) {
           )}
         </View>
       </View>
+
+      {suggestionsVisible && suggestions.length > 0 && (
+        <View style={[styles.suggestionsContainer, isTVLayout && styles.suggestionsContainerTV]}>
+          {suggestions.map((suggestion, index) => (
+            <Focusable
+              key={`search-suggestion-${index}-${suggestion}`}
+              id={`search-suggestion-${index}`}
+              group="search"
+              order={index + 1}
+              onPress={() => handleSuggestionSelect(suggestion)}
+            >
+              <TouchableOpacity
+                style={styles.suggestionItem}
+                focusable={false}
+                activeOpacity={0.75}
+                onPress={() => handleSuggestionSelect(suggestion)}
+              >
+                <Text style={styles.suggestionIcon}>↗</Text>
+                <Text style={styles.suggestionText} numberOfLines={1}>{suggestion}</Text>
+              </TouchableOpacity>
+            </Focusable>
+          ))}
+        </View>
+      )}
 
       {/* Lista de resultados */}
       <FlatList
@@ -492,6 +568,41 @@ const styles = StyleSheet.create({
   },
   searchFocusable: {
     flex: 1,
+  },
+  suggestionsContainer: {
+    marginHorizontal: 20,
+    marginTop: -7,
+    marginBottom: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    backgroundColor: '#202020',
+    borderRadius: 10,
+    overflow: 'hidden',
+  },
+  suggestionsContainerTV: {
+    width: '100%',
+    maxWidth: 1200,
+    alignSelf: 'center',
+    marginHorizontal: 0,
+    paddingHorizontal: 18,
+  },
+  suggestionItem: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#303030',
+  },
+  suggestionIcon: {
+    width: 30,
+    color: '#A7A7A7',
+    fontSize: 17,
+  },
+  suggestionText: {
+    flex: 1,
+    color: '#EAEAEA',
+    fontSize: 15,
   },
   searchField: {
     flex: 1,
