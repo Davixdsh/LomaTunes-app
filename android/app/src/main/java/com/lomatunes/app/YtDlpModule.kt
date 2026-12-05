@@ -71,6 +71,10 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     @ReactMethod
+    fun getSearchSuggestions(query: String, promise: Promise) =
+        request("search_suggestions", mapOf("query" to query, "limit" to 6), promise)
+
+    @ReactMethod
     fun importPlaylist(provider: String, id: String, promise: Promise) =
         request("import_playlist", mapOf("provider" to provider, "id" to id), promise)
 
@@ -249,7 +253,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
             jsonToWritable(JSONTokener(result).nextValue())
         }
         when {
-            action == "import_playlist" || (action == "search" && values["type"] == "music") -> runQueuedPython(promise, catalogExecutor, work)
+            action == "import_playlist" || action == "search_suggestions" || (action == "search" && values["type"] == "music") -> runQueuedPython(promise, catalogExecutor, work)
             action == "status" -> runQueuedPython(promise, work = work)
             else -> runPython(promise, work)
         }
