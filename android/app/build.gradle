@@ -76,8 +76,8 @@ android {
         minSdkVersion (lomaKiosk ? 30 : rootProject.ext.minSdkVersion)
         buildConfigField "boolean", "LOMA_KIOSK", lomaKiosk.toString()
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 63
-        versionName "1.0.61"
+        versionCode 67
+        versionName "1.0.65"
 
         // Celulares e TVs Android usam as versões ARM de 32 e 64 bits.
         ndk {
