@@ -122,10 +122,6 @@ export default function LibraryScreen({ navigation }) {
   }
 
   async function openPlaylist(playlist) {
-    if (!playlist.importSource) {
-      Alert.alert(playlist.name, playlist.description || 'Playlist sem descrição');
-      return;
-    }
     if (expandedId.current === playlist.id) {
       expandedId.current = null;
       setExpanded(null);
@@ -230,6 +226,24 @@ export default function LibraryScreen({ navigation }) {
               {expanded?.id === playlist.id && (
                 <View style={styles.importedTracks}>
                   {expanded.loading && <ActivityIndicator color="#1DB954" />}
+                  {!expanded.loading && expanded.tracks.length > 0 && (
+                    <Focusable id={`library-play-all-${index}`} group="library"
+                      order={10 + index + 0.01} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+                      onPress={() => navigation.navigate('Player', {
+                        track: expanded.tracks[0],
+                        queue: expanded.tracks,
+                        playlistName: playlist.name,
+                      })}>
+                      <TouchableOpacity focusable={false} style={styles.playAllButton}
+                        onPress={() => navigation.navigate('Player', {
+                          track: expanded.tracks[0],
+                          queue: expanded.tracks,
+                          playlistName: playlist.name,
+                        })}>
+                        <Text style={styles.playAllButtonText}>▶ Reproduzir playlist inteira</Text>
+                      </TouchableOpacity>
+                    </Focusable>
+                  )}
                   {expanded.tracks.slice(0, visibleTracks).map((track, i) => (
                     <Focusable key={i} id={`library-import-track-${i}`} group="library"
                       order={10 + index + (i + 1) / (visibleTracks + 2)}
@@ -322,6 +336,8 @@ const styles = StyleSheet.create({
     marginBottom: 30,
   },
   importedTracks: { paddingHorizontal: 12, marginBottom: 12 },
+  playAllButton: { backgroundColor: '#1DB954', borderRadius: 8, paddingVertical: 12, paddingHorizontal: 16, marginBottom: 10, alignItems: 'center' },
+  playAllButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   sectionHeader: {
     flexDirection: 'row',
     flexWrap: 'wrap',
