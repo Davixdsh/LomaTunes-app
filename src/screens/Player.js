@@ -9,6 +9,7 @@ import {
   Animated,
 } from 'react-native';
 import { Video } from 'expo-av';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import useAppLayout, { getArtworkBounds } from '../layout/useAppLayout';
 
 import PlaybackReadiness from '../components/PlaybackReadiness';
@@ -1515,6 +1516,7 @@ export default function PlayerScreen({ route, navigation }) {
   const addToPlaylistControl = (
     <Focusable
       id="player-add-playlist"
+      accessibilityLabel="Adicionar à playlist"
       group="player"
       order={5}
       {...scrollProps}
@@ -1523,18 +1525,15 @@ export default function PlayerScreen({ route, navigation }) {
       <TouchableOpacity
         focusable={false}
         onPress={openAddToPlaylist}
-        style={styles.muteButton}
-        accessibilityLabel="Adicionar à playlist"
+        style={styles.addToPlaylistButton}
       >
-        <Text style={styles.muteButtonText}>＋</Text>
+        <MaterialIcons name="playlist-add" size={isTV ? 32 : 28} color="#fff" />
       </TouchableOpacity>
     </Focusable>
   );
 
-  // Botão "LETRAS": abre o modo de letras sincronizadas sobre o Player (a
-  // música continua tocando normalmente). Funciona por toque e D-pad/OK.
   const musicPreferencesControl = (
-    <Focusable id="player-music-preferences" group="player" order={8} {...scrollProps} onPress={openMusicPreferences}>
+    <Focusable id="player-music-preferences" group="player" order={8} accessibilityLabel="Letras e versões" {...scrollProps} onPress={openMusicPreferences}>
       <TouchableOpacity focusable={false} style={styles.lyricsButton} onPress={openMusicPreferences}>
         <Text style={styles.lyricsButtonText}>Letras e versões</Text>
       </TouchableOpacity>
@@ -1891,8 +1890,7 @@ export default function PlayerScreen({ route, navigation }) {
                 {isLoading && mediaType === 'audio' && (
                   <Text style={styles.preparingText}>Preparando URL do áudio…</Text>
                 )}
-                {readiness}
-              {progressBar}
+                {progressBar}
                 <PlayerControls
                   isPlaying={isPlaying}
                   onBack={() => navigation.goBack()}
@@ -1907,8 +1905,9 @@ export default function PlayerScreen({ route, navigation }) {
                 />
                 <View style={styles.bottomControls}>
                   {addToPlaylistControl}
-                    {musicPreferencesControl}
+                  {musicPreferencesControl}
                 </View>
+                {readiness}
                 {queueContent}
                 {playbackErrorPanel}
               </Animated.View>
@@ -1961,12 +1960,11 @@ const styles = StyleSheet.create({
   progressBar: { height: 5, backgroundColor: '#3d3d3d', borderRadius: 3, overflow: 'hidden', width: '100%' },
   progressFill: { height: '100%', backgroundColor: '#1DB954', borderRadius: 3 },
   bottomControls: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 22, marginBottom: 24 },
-  muteButton: { width: 58, height: 50, justifyContent: 'center', alignItems: 'center' },
-  muteButtonText: { fontSize: 26, color: '#fff' },
+  addToPlaylistButton: { width: 52, height: 50, justifyContent: 'center', alignItems: 'center', borderRadius: 25, backgroundColor: '#282828' },
   queueSection: { width: '100%', marginTop: 14 },
   queueHeader: { marginBottom: 10 },
   queueTitle: { fontSize: 20, fontWeight: 'bold', color: '#fff' },
-  queueSubtitle: { color: '#727272', fontSize: 13, marginTop: 3, fontStyle: 'italic' },
+  queueSubtitle: { color: '#aaa', fontSize: 13, marginTop: 3, fontStyle: 'italic' },
   queueTitleVideo: { fontSize: 17, fontWeight: 'bold', color: '#fff', marginBottom: 8 },
   queueItem: { padding: 14, borderBottomWidth: 1, borderBottomColor: '#282828' },
   queueItemActive: { backgroundColor: '#1a1a1a', borderLeftWidth: 3, borderLeftColor: '#1DB954' },
@@ -1974,7 +1972,7 @@ const styles = StyleSheet.create({
   queueItemTitleTV: { fontSize: 20 },
   queueItemArtistTV: { fontSize: 16, color: '#b3b3b3' },
   queueItemTitleActive: { color: '#1DB954' },
-  queueItemArtist: { color: '#727272', fontSize: 13 },
+  queueItemArtist: { color: '#aaa', fontSize: 13 },
   diagnosticFocusTarget: { width: '100%' },
   diagnosticFocusStyle: { borderColor: '#1DB954' },
   errorContainer: { backgroundColor: '#3d1f1f', padding: 15, borderRadius: 8, marginTop: 20, width: '100%' },

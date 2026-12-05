@@ -30,7 +30,8 @@ export function getArtworkBounds(layout, aspectRatio, readingLyrics) {
   const { splitPlayer, contentWidth, height, verticalInset } = layout;
   const usableHeight = Math.max(0, height - 2 * verticalInset);
   const maxWidth = splitPlayer ? Math.min(contentWidth * 0.35, 480) : Math.min(contentWidth, 380);
-  const maxHeight = usableHeight * (splitPlayer ? 0.62 : readingLyrics ? 0.19 : 0.36);
+  const portraitCoverFraction = usableHeight < 640 ? 0.28 : 0.36;
+  const maxHeight = usableHeight * (splitPlayer ? 0.62 : readingLyrics ? 0.19 : portraitCoverFraction);
   const ratio = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1;
   const width = Math.min(maxWidth, maxHeight * ratio);
   return { width, height: width / ratio };
