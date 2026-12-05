@@ -25,6 +25,32 @@ def _music_client():
     return client
 
 
+def get_search_suggestions(query: str, limit: int = 6) -> List[str]:
+    """Return clean YouTube Music search suggestions for the live search box."""
+    normalized = (query or "").strip()
+    if len(normalized) < 2:
+        return []
+
+    safe_limit = max(1, min(int(limit or 6), 10))
+    raw_suggestions = _music_client().get_search_suggestions(
+        normalized, detailed_runs=False
+    )
+    suggestions = []
+    seen = set()
+    for value in raw_suggestions or []:
+        if not isinstance(value, str):
+            continue
+        text = " ".join(value.split()).strip()
+        key = text.casefold()
+        if not text or key in seen:
+            continue
+        seen.add(key)
+        suggestions.append(text)
+        if len(suggestions) >= safe_limit:
+            break
+    return suggestions
+
+
 def _enrich_search_result(ydl, item: Dict) -> Dict:
     """
     Completa os metadados de um resultado de busca.
