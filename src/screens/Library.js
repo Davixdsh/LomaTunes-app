@@ -23,13 +23,16 @@ import {
   Alert,
 } from 'react-native';
 
+import PlaylistImporter from '../components/PlaylistImporter';
+import FocusManager from '../native/FocusManager';
 import PlaylistItem from '../components/PlaylistItem';
 import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
 import { onIdentified, sameTrack } from '../services/artistService';
 import { 
   getPlaylists, 
-  createPlaylist, 
+  createPlaylist,
+  getPlaylistTracks,
   getHistory 
 } from '../services/musicService';
 
@@ -40,14 +43,18 @@ export default function LibraryScreen({ navigation }) {
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
   const [userId, setUserId] = useState(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [expanded, setExpanded] = useState(null);
+  const [visibleTracks, setVisibleTracks] = useState(20);
+  const expandedId = useRef(null);
   const playlistInputRef = useRef(null);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
   // Carregar dados
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (showLoading = true) => {
     try {
-      setLoading(true);
+      if (showLoading) setLoading(true);
       const uid = await getUserId();
       setUserId(uid);
 
@@ -101,6 +108,43 @@ export default function LibraryScreen({ navigation }) {
     }
   };
 
+  function closeImport() {
+    setImportOpen(false);
+    setTimeout(() => FocusManager.focus('library-import-playlist'), 0);
+  }
+
+  async function imported(result) {
+    closeImport();
+    await loadData(false);
+    const title = result.existing ? 'Playlist já importada' : 'Playlist importada';
+    const skipped = result.skipped ? `\n${result.skipped} ${result.skipped === 1 ? 'faixa ficou de fora' : 'faixas ficaram de fora'} por indisponibilidade ou falta de correspondência.` : '';
+    Alert.alert(title, `${result.name} · ${result.count} ${result.count === 1 ? 'faixa' : 'faixas'}.${skipped}`);
+  }
+
+  async function openPlaylist(playlist) {
+    if (!playlist.importSource) {
+      Alert.alert(playlist.name, playlist.description || 'Playlist sem descrição');
+      return;
+    }
+    if (expandedId.current === playlist.id) {
+      expandedId.current = null;
+      setExpanded(null);
+      return;
+    }
+    expandedId.current = playlist.id;
+    setVisibleTracks(20);
+    setExpanded({ id: playlist.id, loading: true, tracks: [] });
+    const result = await getPlaylistTracks(userId, playlist.id);
+    if (expandedId.current !== playlist.id) return;
+    if (result.error) {
+      expandedId.current = null;
+      setExpanded(null);
+      Alert.alert('Falha ao abrir a playlist', result.error);
+    } else {
+      setExpanded({ id: playlist.id, tracks: result.tracks });
+    }
+  }
+
   // Navegar para player com música do histórico
   const playTrack = (track) => {
     navigation.navigate('Player', { track });
@@ -128,20 +172,31 @@ export default function LibraryScreen({ navigation }) {
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Playlists</Text>
-          <Focusable id="library-new-playlist" group="library" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setShowCreateInput(!showCreateInput)}>
+          <Focusable id="library-new-playlist" group="library" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => { setImportOpen(false); setShowCreateInput(!showCreateInput); }}>
             <TouchableOpacity
               focusable={false}
-              onPress={() => setShowCreateInput(!showCreateInput)}
+              onPress={() => { setImportOpen(false); setShowCreateInput(!showCreateInput); }}
             >
               <Text style={styles.addButton}>+ Nova</Text>
             </TouchableOpacity>
           </Focusable>
+          <Focusable id="library-import-playlist" group="library" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+            onPress={() => { setShowCreateInput(false); setImportOpen(true); }}>
+            <TouchableOpacity accessibilityRole="button" focusable={false} onPress={() => { setShowCreateInput(false); setImportOpen(true); }}>
+              <Text style={styles.addButton}>Importar playlist</Text>
+            </TouchableOpacity>
+          </Focusable>
         </View>
+
+        {importOpen && (
+          <PlaylistImporter onDone={imported} onClose={closeImport}
+            scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} />
+        )}
 
         {/* Input de criação */}
         {showCreateInput && (
           <View style={styles.createInputContainer}>
-            <Focusable id="library-playlist-input" group="library" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playlistInputRef.current?.focus()}>
+            <Focusable id="library-playlist-input" group="library" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playlistInputRef.current?.focus()}>
               <TextInput
                 ref={playlistInputRef}
                 style={styles.createInput}
@@ -152,7 +207,7 @@ export default function LibraryScreen({ navigation }) {
                 onSubmitEditing={handleCreatePlaylist}
               />
             </Focusable>
-            <Focusable id="library-create-btn" group="library" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleCreatePlaylist}>
+            <Focusable id="library-create-btn" group="library" order={3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleCreatePlaylist}>
               <TouchableOpacity
                 style={styles.createButton}
                 onPress={handleCreatePlaylist}
@@ -167,24 +222,36 @@ export default function LibraryScreen({ navigation }) {
         {/* Lista de playlists */}
         {playlists.length > 0 ? (
           playlists.map((playlist, index) => (
-            <Focusable
-              key={playlist.id}
-              id={`library-playlist-${index}`}
-              group="library"
-              order={10 + index}
-              scrollRef={pageScrollRef}
-              scrollOffsetRef={pageOffsetRef}
-              onPress={() => {
-                Alert.alert(playlist.name, playlist.description || 'Playlist sem descrição');
-              }}
-            >
-              <PlaylistItem
-                playlist={playlist}
-                onPress={() => {
-                  Alert.alert(playlist.name, playlist.description || 'Playlist sem descrição');
-                }}
-              />
-            </Focusable>
+            <View key={playlist.id}>
+              <Focusable id={`library-playlist-${index}`} group="library" order={10 + index}
+                scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => openPlaylist(playlist)}>
+                <PlaylistItem playlist={playlist} onPress={() => openPlaylist(playlist)} />
+              </Focusable>
+              {expanded?.id === playlist.id && (
+                <View style={styles.importedTracks}>
+                  {expanded.loading && <ActivityIndicator color="#1DB954" />}
+                  {expanded.tracks.slice(0, visibleTracks).map((track, i) => (
+                    <Focusable key={i} id={`library-import-track-${i}`} group="library"
+                      order={10 + index + (i + 1) / (visibleTracks + 2)}
+                      scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playTrack(track)}>
+                      <TouchableOpacity focusable={false} onPress={() => playTrack(track)} style={styles.historyItem}>
+                        <Text numberOfLines={1} style={styles.historyTitle}>{i + 1}. {track.title}</Text>
+                        <Text numberOfLines={1} style={styles.historyArtist}>{track.artist}</Text>
+                      </TouchableOpacity>
+                    </Focusable>
+                  ))}
+                  {expanded.tracks.length > visibleTracks && (
+                    <Focusable id="library-import-more" group="library" order={10 + index + (visibleTracks + 1) / (visibleTracks + 2)}
+                      scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+                      onPress={() => setVisibleTracks(n => n + 20)}>
+                      <TouchableOpacity focusable={false} onPress={() => setVisibleTracks(n => n + 20)}>
+                        <Text style={styles.addButton}>Mostrar mais faixas</Text>
+                      </TouchableOpacity>
+                    </Focusable>
+                  )}
+                </View>
+              )}
+            </View>
           ))
         ) : (
           <Text style={styles.emptyText}>
@@ -202,7 +269,7 @@ export default function LibraryScreen({ navigation }) {
               key={item.id || `history-${index}`}
               id={`history-${index}`}
               group="library"
-              order={50 + index}
+              order={Math.max(50, 10 + playlists.length) + index}
               scrollRef={pageScrollRef}
               scrollOffsetRef={pageOffsetRef}
               onPress={() => playTrack(item)}
@@ -254,8 +321,11 @@ const styles = StyleSheet.create({
   section: {
     marginBottom: 30,
   },
+  importedTracks: { paddingHorizontal: 12, marginBottom: 12 },
   sectionHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 15,

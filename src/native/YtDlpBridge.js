@@ -104,6 +104,20 @@ export async function search(query, maxResults = 15, type = 'music') {
   };
 }
 
+export async function readPublicPlaylist(provider, id) {
+  if (!isNativeAvailable || typeof YtDlpModule.importPlaylist !== 'function') {
+    throw new Error('Atualize o aplicativo Android para importar playlists neste aparelho.');
+  }
+  const result = await call('importPlaylist', provider, id);
+  if (!result.success) {
+    if (['YTDLP_AUTH_REQUIRED', 'YTDLP_VIDEO_UNAVAILABLE'].includes(result.code)) {
+      throw new Error('Confira o ID e a visibilidade da playlist. Ela precisa abrir sem entrar na conta de origem.');
+    }
+    throw new Error(result.error || 'Não foi possível ler a playlist.');
+  }
+  return result;
+}
+
 export async function extractInfo(url) {
   const result = await call('extractInfo', url);
   return result.success ? { success: true, info: result.info || {} } : result;

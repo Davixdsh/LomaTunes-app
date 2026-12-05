@@ -302,8 +302,10 @@ export async function getPlaylists(userId) {
 
     snapshot.forEach((docSnap) => {
       const data = docSnap.data();
+      if (data.importPending) return;
       playlists.push({
         id: docSnap.id,
+        importSource: data.importSource || null,
         name: data.name,
         description: data.description || '',
         artworkUrl: data.artworkUrl || '',
@@ -316,6 +318,22 @@ export async function getPlaylists(userId) {
   } catch (error) {
     console.error('Erro ao buscar playlists:', error);
     return { playlists: [], count: 0 };
+  }
+}
+
+/** Read imported and manually added tracks using the same library documents. */
+export async function getPlaylistTracks(userId, playlistId, maxResults) {
+  try {
+    const ref = collection(getDb(), 'users', userId, 'Playlists', playlistId, 'Tracks');
+    const snapshot = await getDocs(ref);
+    const tracks = snapshot.docs.map(row => ({ id: row.id, ...row.data() }));
+    tracks.sort((a, b) => {
+      const position = (a.importPosition ?? Number.MAX_SAFE_INTEGER) - (b.importPosition ?? Number.MAX_SAFE_INTEGER);
+      return position || (a.addedAt?.toMillis?.() || 0) - (b.addedAt?.toMillis?.() || 0);
+    });
+    return { tracks: Number.isInteger(maxResults) ? tracks.slice(0, maxResults) : tracks };
+  } catch (error) {
+    return { tracks: [], error: error.message || 'Não foi possível carregar as faixas.' };
   }
 }
 

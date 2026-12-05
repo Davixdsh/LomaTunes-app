@@ -85,6 +85,10 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "status":
             return {"success": True, **get_info(), "dependencies": check_dependencies()}
 
+        if action == "import_playlist":
+            from .playlists import read_playlist
+            return read_playlist(str(payload.get("provider", "")), str(payload.get("id", "")).strip())
+
         if action == "search":
             query = str(payload.get("query", "")).strip()
             max_results = max(1, min(int(payload.get("maxResults", 15)), 50))
