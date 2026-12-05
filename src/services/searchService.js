@@ -153,6 +153,17 @@ function normalizeTracks(data, maxResults, type) {
   return [...songs.values()];
 }
 
+export async function getSearchSuggestions(query) {
+  const normalized = typeof query === 'string' ? query.trim() : '';
+  if (normalized.length < 2 || !useLocalYtDlp) return [];
+  try {
+    return await YtDlpBridge.getSearchSuggestions(normalized);
+  } catch (error) {
+    console.warn('[SearchService] Sugestões indisponíveis:', error?.code || error?.name || 'ERROR');
+    return [];
+  }
+}
+
 export function isLocalYtDlpAvailable() {
   return useLocalYtDlp;
 }
