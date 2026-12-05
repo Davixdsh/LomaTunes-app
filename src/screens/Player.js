@@ -1020,6 +1020,14 @@ export default function PlayerScreen({ route, navigation }) {
     let idx = queueIndexRef.current;
     let q = queueRef.current;
     if (idx >= q.length - 1) {
+      // Uma playlist termina exatamente na última faixa, sem acrescentar
+      // recomendações externas nem exibir erro de fila vazia.
+      if (playlistQueueRef.current) {
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+        clearControlsTimer();
+        return;
+      }
       // Fila no fim: gerar novas recomendações ANTES de parar — o Player nunca
       // congela apenas porque a fila acabou.
       const added = await maybeExtendQueue({ force: true });
