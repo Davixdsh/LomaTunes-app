@@ -106,7 +106,9 @@ export default function PlayerScreen({ route, navigation }) {
   const artworkDisplayWidth = Math.min(artworkWidth, screenHeight * 0.62 * Math.max(0.4, artworkRatio));
   const artworkBounds = { width: artworkDisplayWidth, height: artworkDisplayWidth / Math.max(0.4, artworkRatio), flexShrink: 0 };
 
-  const initialTrack = route.params?.track || null;
+  const initialQueue = Array.isArray(route.params?.queue) ? route.params.queue.filter(Boolean) : [];
+  const isPlaylistQueue = Array.isArray(route.params?.queue);
+  const initialTrack = route.params?.track || initialQueue[0] || null;
 
   const [videoSource, setVideoSource] = useState(null);
   const videoRef = useRef(null);
@@ -114,7 +116,7 @@ export default function PlayerScreen({ route, navigation }) {
   // URL de mídia usada no modo VÍDEO (pode diferir do track.uri); invalida no 403.
   const videoStreamMediaUrlRef = useRef(null);
   const [currentTrack, setCurrentTrack] = useState(initialTrack);
-  const [queue, setQueue] = useState(initialTrack ? [initialTrack] : []);
+  const [queue, setQueue] = useState(initialQueue.length ? initialQueue : (initialTrack ? [initialTrack] : []));
   const [queueIndex, setQueueIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [position, setPosition] = useState(0);
@@ -182,6 +184,7 @@ export default function PlayerScreen({ route, navigation }) {
     generation: 0,
   });
   const queueExtendingRef = useRef(false);
+  const playlistQueueRef = useRef(isPlaylistQueue);
   const queueBuildingRef = useRef(false);
   const queueExtendPromiseRef = useRef(null);
   const queueExtendAttemptedRef = useRef(-1);
@@ -460,6 +463,9 @@ export default function PlayerScreen({ route, navigation }) {
   // Retorna a quantidade de músicas adicionadas; com force=true ignora os
   // limites de região para o Player nunca ficar parado no fim da fila.
   const maybeExtendQueue = useCallback((options = {}) => {
+    // Playlists são filas fechadas: ao terminar a última faixa, não misturar
+    // recomendações automáticas nem alterar a ordem definida pelo usuário.
+    if (playlistQueueRef.current) return Promise.resolve(0);
     const force = options && options.force === true;
     if (force) queueExtendAttemptedRef.current = -1;
 
@@ -1146,16 +1152,15 @@ export default function PlayerScreen({ route, navigation }) {
     });
 
     if (initialTrack) {
-      // A música toca imediatamente; a fila automática (mesmo artista) e o
-      // prefetch das próximas 3 mídias acontecem em segundo plano, sem esperar
-      // nada do usuário.
-      const seedQueue = [initialTrack];
+      // Quando a navegação veio de uma playlist, preservar integralmente sua
+      // ordem e reproduzir todas as faixas; não construir fila automática.
+      const seedQueue = initialQueue.length ? initialQueue : [initialTrack];
       setQueue(seedQueue);
       setQueueIndex(0);
       queueRef.current = seedQueue;
       queueIndexRef.current = 0;
       const kickOff = async () => {
-        const queueBuild = rebuildQueueAround(initialTrack, 1);
+        const queueBuild = initialQueue.length ? Promise.resolve() : rebuildQueueAround(initialTrack, 1);
         await loadAndPlay(initialTrack);
         await queueBuild;
         scheduleQueuePrefetch();
