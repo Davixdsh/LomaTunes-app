@@ -93,19 +93,14 @@ export default function RemoteControlProvider({ navigation, routeName }) {
     }
   }, [getPlayerControls, routeName]);
 
-  const handlePlayPause = useCallback(() => {
+  const handlePlayback = useCallback(desired => {
     const controls = getPlayerControls();
-    if (controls.togglePlayPause) {
-      controls.togglePlayPause();
-      return;
-    }
-    // Sem a tela Player montada (áudio tocando em segundo plano), controlar a
-    // instância global de áudio diretamente.
+    if (desired === undefined && controls.togglePlayPause) return controls.togglePlayPause();
+    if (desired !== undefined && controls.setPlaybackActive) return controls.setPlaybackActive(desired);
     const status = getPlaybackStatus();
-    if (status.isLoaded) {
-      if (status.isPlaying) pauseAudio();
-      else resumeAudio();
-    }
+    if (!status.isLoaded) return;
+    const shouldPlay = desired ?? !status.isPlaying;
+    if (shouldPlay !== status.isPlaying) return shouldPlay ? resumeAudio() : pauseAudio();
   }, [getPlayerControls]);
 
   const handleNext = useCallback(() => {
@@ -121,7 +116,6 @@ export default function RemoteControlProvider({ navigation, routeName }) {
   const handleStop = useCallback(() => {
     const controls = getPlayerControls();
     if (controls.stop) controls.stop();
-    else if (controls.togglePlayPause) controls.togglePlayPause();
     else stopAudio();
   }, [getPlayerControls]);
 
@@ -136,9 +130,9 @@ export default function RemoteControlProvider({ navigation, routeName }) {
       RemoteControlManager.on('RIGHT', handleRight),
       RemoteControlManager.on('OK', handleOk),
       RemoteControlManager.on('BACK', handleBack),
-      RemoteControlManager.on('PLAY_PAUSE', handlePlayPause),
-      RemoteControlManager.on('PLAY', handlePlayPause),
-      RemoteControlManager.on('PAUSE', handlePlayPause),
+      RemoteControlManager.on('PLAY_PAUSE', () => handlePlayback()),
+      RemoteControlManager.on('PLAY', () => handlePlayback(true)),
+      RemoteControlManager.on('PAUSE', () => handlePlayback(false)),
       RemoteControlManager.on('NEXT', handleNext),
       RemoteControlManager.on('PREVIOUS', handlePrevious),
       RemoteControlManager.on('STOP', handleStop),
@@ -152,7 +146,7 @@ export default function RemoteControlProvider({ navigation, routeName }) {
     handleRight,
     handleOk,
     handleBack,
-    handlePlayPause,
+    handlePlayback,
     handleNext,
     handlePrevious,
     handleStop,

@@ -21,8 +21,8 @@ import {
   StyleSheet,
   ActivityIndicator,
   Keyboard,
-  useWindowDimensions,
 } from 'react-native';
+import useAppLayout from '../layout/useAppLayout';
 
 import { useFocusEffect } from '@react-navigation/native';
 
@@ -43,8 +43,7 @@ export default function SearchScreen({ navigation, route }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
-  const { width } = useWindowDimensions();
-  const isTVLayout = width >= 800;
+  const { isTV, short, pageStyle } = useAppLayout();
   const listRef = useRef(null);
   const listOffsetRef = useRef(0);
   // Debounce timer - usar ref para evitar memory leak
@@ -234,7 +233,7 @@ export default function SearchScreen({ navigation, route }) {
         />
         
         <View style={styles.trackInfo}>
-          <Text style={styles.trackTitle} numberOfLines={1}>
+          <Text style={[styles.trackTitle, isTV && styles.trackTitleTV]} numberOfLines={2}>
             {item.title}
           </Text>
           <Text style={styles.trackArtist} numberOfLines={1}>
@@ -343,13 +342,13 @@ export default function SearchScreen({ navigation, route }) {
   return (
     <View style={styles.container}>
       {/* Header */}
-      <View style={[styles.header, isTVLayout && styles.headerTV]}>
-        <Text style={[styles.headerTitle, isTVLayout && styles.headerTitleTV]}>Pesquisar</Text>
+      <View style={[styles.header, pageStyle, short && styles.shortHeader]}>
+        <Text style={[styles.headerTitle, isTV && styles.headerTitleTV]}>Pesquisar</Text>
       </View>
 
       {/* Campo de busca */}
-      <View style={[styles.searchContainer, isTVLayout && styles.searchContainerTV]}>
-        <View style={[styles.searchInputContainer, isTVLayout && styles.searchInputContainerTV]}>
+      <View style={[styles.searchContainer, pageStyle]}>
+        <View style={[styles.searchInputContainer, isTV && styles.searchInputContainerTV]}>
           <Focusable id="search-input" group="search" order={-1} style={styles.searchFocusable} onPress={() => searchInputRef.current?.focus()}>
             <View style={styles.searchField}>
               <Text style={styles.searchIcon}>🔍</Text>
@@ -395,6 +394,7 @@ export default function SearchScreen({ navigation, route }) {
               }}
             >
               <TouchableOpacity
+                accessibilityLabel="Limpar busca"
                 style={styles.clearButton}
                 focusable={false}
                 onPress={() => {
@@ -434,7 +434,7 @@ export default function SearchScreen({ navigation, route }) {
         windowSize={21}
         ListEmptyComponent={renderEmptyState}
         contentContainerStyle={
-          results.length === 0 ? styles.emptyList : styles.listContent
+          [pageStyle, results.length === 0 ? styles.emptyList : styles.listContent]
         }
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
@@ -450,14 +450,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
   },
   header: {
-    paddingHorizontal: 20,
     paddingBottom: 8,
     backgroundColor: '#121212',
   },
-  headerTV: {
-    paddingHorizontal: 34,
-    paddingBottom: 14,
-  },
+  shortHeader: { paddingBottom: 2 },
   headerTitle: {
     fontSize: 28,
     fontWeight: 'bold',
@@ -467,13 +463,7 @@ const styles = StyleSheet.create({
     fontSize: 36,
   },
   searchContainer: {
-    paddingHorizontal: 20,
     paddingBottom: 15,
-  },
-  searchContainerTV: {
-    paddingHorizontal: 34,
-    paddingBottom: 22,
-    alignItems: 'center',
   },
   searchInputContainer: {
     flexDirection: 'row',
@@ -481,12 +471,12 @@ const styles = StyleSheet.create({
     backgroundColor: '#282828',
     borderRadius: 12,
     paddingHorizontal: 15,
-    height: 50,
+    minHeight: 50,
     width: '100%',
   },
   searchInputContainerTV: {
     maxWidth: 1200,
-    height: 66,
+    minHeight: 60,
     borderRadius: 16,
     paddingHorizontal: 22,
   },
@@ -508,21 +498,19 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   clearButton: {
-    padding: 5,
+    minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center',
   },
   clearButtonText: {
     fontSize: 16,
     color: '#727272',
   },
   listContent: {
-    paddingHorizontal: 20,
     paddingBottom: 20,
     width: '100%',
-    maxWidth: 1400,
     alignSelf: 'center',
   },
   emptyList: {
-    flex: 1,
+    flexGrow: 1,
   },
   trackItem: {
     flexDirection: 'row',
@@ -557,6 +545,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     marginBottom: 4,
   },
+  trackTitleTV: { fontSize: 20 },
   trackArtist: {
     fontSize: 14,
     color: '#B3B3B3',

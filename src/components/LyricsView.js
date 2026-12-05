@@ -33,8 +33,8 @@ import {
   Animated,
   Easing,
   AccessibilityInfo,
-  useWindowDimensions,
 } from 'react-native';
+import useAppLayout from '../layout/useAppLayout';
 
 import Focusable, { useFocusTarget } from './Focusable';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
@@ -81,8 +81,7 @@ const LyricsView = forwardRef(function LyricsView(
   },
   ref
 ) {
-  const { width, height } = useWindowDimensions();
-  const isTV = width >= 800 && width > height;
+  const { width, isTV, splitPlayer } = useAppLayout();
   const scrollRef = useRef(null);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -352,7 +351,7 @@ const LyricsView = forwardRef(function LyricsView(
             script={display.script}
             active={isActive}
             fontSize={baseFont}
-            leftAligned={isTV}
+            leftAligned={splitPlayer}
             reduceMotion={reduceMotion}
             highContrast={highContrast}
             onLayout={(event) => captureLineMetrics(index, event)}

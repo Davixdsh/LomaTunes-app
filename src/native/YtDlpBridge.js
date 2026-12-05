@@ -106,7 +106,8 @@ export async function search(query, maxResults = 15, type = 'music') {
 
 export async function readPublicPlaylist(provider, id) {
   if (!isNativeAvailable || typeof YtDlpModule.importPlaylist !== 'function') {
-    throw new Error('Atualize o aplicativo Android para importar playlists neste aparelho.');
+    throw new Error(Platform.OS === 'android' ? 'Atualize o aplicativo Android para importar playlists neste aparelho.'
+      : 'A importação de playlists está disponível na versão Android do LomaTunes.');
   }
   const result = await call('importPlaylist', provider, id);
   if (!result.success) {

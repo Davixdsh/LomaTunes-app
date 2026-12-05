@@ -42,7 +42,7 @@ export default function PlaylistImporter({ onDone, onClose, scrollRef, scrollOff
   const focus = { group: 'library', scrollRef, scrollOffsetRef };
   function button(key, label, action, order) {
     return (
-      <Focusable key={key} {...focus} id={key} order={order} focusable={!busy} onPress={action}>
+      <Focusable key={key} {...focus} id={key} order={order} accessibilityLabel={label} focusable={!busy} onPress={action}>
         <TouchableOpacity accessibilityRole="button" disabled={busy} focusable={false} onPress={action} style={styles.button}>
           <Text style={styles.buttonText}>{label}</Text>
         </TouchableOpacity>
@@ -83,7 +83,7 @@ const styles = StyleSheet.create({
   text: { color: '#ddd' },
   prefix: { color: '#b3b3b3', fontSize: 15 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  button: { paddingHorizontal: 13, paddingVertical: 10, borderRadius: 6, backgroundColor: '#303030' },
+  button: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 13, paddingVertical: 10, borderRadius: 6, backgroundColor: '#303030' },
   buttonText: { color: '#fff', fontWeight: '600' },
-  input: { color: '#fff', borderRadius: 6, padding: 10, backgroundColor: '#303030' },
+  input: { minHeight: 48, color: '#fff', borderRadius: 6, padding: 10, backgroundColor: '#303030' },
 });

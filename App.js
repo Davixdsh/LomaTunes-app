@@ -23,7 +23,7 @@ import {
 import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { initializeFirebase } from './src/config/firebase';
 import { startupCacheCheck } from './src/services/cacheMaintenanceService';
@@ -41,45 +41,43 @@ import { runBoxBackground, startBoxCompanion } from './src/services/boxCompanion
 
 // Remote Control
 import RemoteControlProvider from './src/components/RemoteControlProvider';
-import TopTabBar, {
-  MAIN_NAV_HEIGHT,
-} from './src/components/TopTabBar';
+import TopTabBar from './src/components/TopTabBar';
+import useAppLayout from './src/layout/useAppLayout';
 
 // Navigators
 if (NativeModules.LomaTunesBox) AppRegistry.registerHeadlessTask('LomaTunesBoxBackground', () => runBoxBackground);
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 
-// Tab Navigator principal com barra superior
 function MainTabs() {
+  const layout = useAppLayout();
   return (
-    <Tab.Navigator
-      tabBar={(props) => <TopTabBar {...props} />}
-      screenOptions={{
-        headerShown: false,
-        // O slot padrão do bottom-tabs vira uma camada transparente de tela
-        // inteira; TopTabBar desenha o menu no topo.
-        tabBarStyle: styles.tabBarSlot,
-      }}
-      sceneContainerStyle={styles.mainScene}
-    >
-      <Tab.Screen
-        name="Home"
-        component={HomeScreen}
-      />
-      <Tab.Screen
-        name="Search"
-        component={SearchScreen}
-      />
-      <Tab.Screen
-        name="Library"
-        component={LibraryScreen}
-      />
-      <Tab.Screen
-        name="Profile"
-        component={ProfileScreen}
-      />
-    </Tab.Navigator>
+    <SafeAreaView style={styles.frame}>
+      <View style={[styles.frame, { paddingVertical: layout.verticalInset }]}>
+        <Tab.Navigator
+          tabBar={(props) => <TopTabBar {...props} layout={layout} />}
+          screenOptions={{ headerShown: false }}
+          sceneContainerStyle={{ paddingTop: layout.topTabs ? layout.navHeight : 0 }}
+        >
+          <Tab.Screen
+            name="Home"
+            component={HomeScreen}
+          />
+          <Tab.Screen
+            name="Search"
+            component={SearchScreen}
+          />
+          <Tab.Screen
+            name="Library"
+            component={LibraryScreen}
+          />
+          <Tab.Screen
+            name="Profile"
+            component={ProfileScreen}
+          />
+        </Tab.Navigator>
+      </View>
+    </SafeAreaView>
   );
 }
 
@@ -114,30 +112,34 @@ function AppNavigator() {
         {NativeModules.LomaKioskWifi && (
           <Stack.Screen
             name="KioskWifi"
-            component={KioskWifiScreen}
             options={{ headerShown: true, title: 'Internet' }}
-          />
+          >
+            {props => <SafeAreaView style={styles.frame} edges={['left', 'right', 'bottom']}><KioskWifiScreen {...props} /></SafeAreaView>}
+          </Stack.Screen>
         )}
         {NativeModules.LomaTunesBox && (
-          <Stack.Screen name="BoxCompanion" component={BoxCompanionScreen}
-            options={{ headerShown: true, title: 'LomaTunesBox' }} />
+          <Stack.Screen name="BoxCompanion" options={{ headerShown: true, title: 'LomaTunesBox' }}>
+            {props => <SafeAreaView style={styles.frame} edges={['left', 'right', 'bottom']}><BoxCompanionScreen {...props} /></SafeAreaView>}
+          </Stack.Screen>
         )}
         <Stack.Screen
           name="Player"
-          component={PlayerScreen}
           options={{
             presentation: 'modal',
             animation: 'slide_from_bottom',
           }}
-        />
+        >
+          {props => <SafeAreaView style={styles.frame}><PlayerScreen {...props} /></SafeAreaView>}
+        </Stack.Screen>
         <Stack.Screen
           name="Auth"
-          component={AuthScreen}
           options={{
             presentation: 'modal',
             animation: 'slide_from_bottom',
           }}
-        />
+        >
+          {props => <SafeAreaView style={styles.frame}><AuthScreen {...props} /></SafeAreaView>}
+        </Stack.Screen>
       </Stack.Navigator>
     </NavigationContainer>
   );
@@ -191,15 +193,5 @@ const darkTheme = {
 };
 
 const styles = StyleSheet.create({
-  tabBarSlot: {
-    position: 'absolute',
-    height: 0,
-    backgroundColor: 'transparent',
-    borderTopWidth: 0,
-    elevation: 0,
-  },
-  mainScene: {
-    paddingTop: MAIN_NAV_HEIGHT + 8,
-    backgroundColor: '#121212',
-  },
+  frame: { flex: 1, backgroundColor: '#121212' },
 });

@@ -43,6 +43,7 @@ export async function getPlaylistsSorted(userId) {
   const uid = userId || (await getUserId().catch(() => null));
   if (!uid) return { playlists: [], count: 0 };
   const result = await getPlaylists(uid);
+  if (result.error) return result;
   const sorted = (result.playlists || []).slice().sort((a, b) => {
     const nameA = String(a.name || '');
     const nameB = String(b.name || '');

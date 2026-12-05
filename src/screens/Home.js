@@ -22,8 +22,8 @@ import {
   RefreshControl,
   ActivityIndicator,
   FlatList,
-  useWindowDimensions,
 } from 'react-native';
+import useAppLayout from '../layout/useAppLayout';
 
 import MusicCard from '../components/MusicCard';
 import TrackArtwork from '../components/TrackArtwork';
@@ -54,8 +54,7 @@ export default function HomeScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
-  const { width } = useWindowDimensions();
-  const isTVLayout = width >= 800;
+  const { isTV, cardSize, pageStyle } = useAppLayout();
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
   const mostPlayedRef = useRef(null);
@@ -150,7 +149,7 @@ export default function HomeScreen({ navigation }) {
     <ScrollView
       ref={pageScrollRef}
       style={styles.container}
-      contentContainerStyle={[styles.contentContainer, isTVLayout && styles.contentContainerTV]}
+      contentContainerStyle={[styles.contentContainer, pageStyle]}
       onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
@@ -160,7 +159,7 @@ export default function HomeScreen({ navigation }) {
     >
       {/* Saudação */}
       <View style={styles.greetingSection}>
-        <Text style={styles.greeting}>
+        <Text style={[styles.greeting, isTV && styles.greetingTV]}>
           {getGreeting()}<Text style={styles.dot}>.</Text>
         </Text>
         <Text style={styles.subtitle}>Descubra sua música.</Text>
@@ -180,7 +179,7 @@ export default function HomeScreen({ navigation }) {
 
       {/* Most Played */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Suas Mais Tocadas</Text>
+        <Text style={[styles.sectionTitle, isTV && styles.sectionTitleTV]}>Suas Mais Tocadas</Text>
         {mostPlayed.length > 0 ? (
           <FlatList
             ref={mostPlayedRef}
@@ -224,7 +223,7 @@ export default function HomeScreen({ navigation }) {
 
       {/* Meu Mix */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Meu Mix</Text>
+        <Text style={[styles.sectionTitle, isTV && styles.sectionTitleTV]}>Meu Mix</Text>
         {myMix.length > 0 ? (
           <FlatList
             ref={myMixRef}
@@ -253,17 +252,17 @@ export default function HomeScreen({ navigation }) {
               >
                 <TouchableOpacity
                   focusable={false}
-                  style={styles.mixCard}
+                  style={[styles.mixCard, { width: cardSize }]}
                   onPress={() => searchArtist(item)}
                 >
-                  <View style={styles.mixImage}>
+                  <View style={[styles.mixImage, { height: cardSize }]}>
                     <TrackArtwork
                       uri={item.artworkUrl}
-                      style={styles.mixImage}
+                      style={styles.mixArtwork}
                       placeholderText="♪"
                     />
                   </View>
-                  <Text style={styles.mixArtist} numberOfLines={1}>
+                  <Text style={[styles.mixArtist, isTV && styles.mixArtistTV]} numberOfLines={1}>
                     {item.artist}
                   </Text>
                   <Text style={styles.mixInfo}>
@@ -289,17 +288,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
   },
   contentContainer: {
-    paddingHorizontal: 24,
     paddingTop: 20,
     paddingBottom: 30,
-  },
-  contentContainerTV: {
-    paddingHorizontal: 34,
-    paddingTop: 28,
-    paddingBottom: 46,
-    width: '100%',
-    maxWidth: 1600,
-    alignSelf: 'center',
   },
   loadingContainer: {
     flex: 1,
@@ -346,17 +336,19 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
   },
   mixCard: {
-    width: 160,
     marginRight: 16,
   },
   mixImage: {
-    width: 160,
-    height: 160,
+    width: '100%',
     borderRadius: 8,
     backgroundColor: '#282828',
     justifyContent: 'center',
     alignItems: 'center',
   },
+  mixArtwork: { width: '100%', height: '100%' },
+  greetingTV: { fontSize: 38 },
+  sectionTitleTV: { fontSize: 26 },
+  mixArtistTV: { fontSize: 18 },
   mixPlaceholder: {
     fontSize: 40,
     color: '#b3b3b3',

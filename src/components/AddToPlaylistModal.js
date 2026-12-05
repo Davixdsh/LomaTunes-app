@@ -19,8 +19,8 @@ import {
   ActivityIndicator,
   TextInput,
   ScrollView,
-  useWindowDimensions,
 } from 'react-native';
+import useAppLayout from '../layout/useAppLayout';
 
 import Focusable from './Focusable';
 import FocusManager from '../native/FocusManager';
@@ -36,8 +36,7 @@ const PLAYER_FOCUS_GROUP = 'player';
 const MODAL_FOCUS_GROUP = 'playlist-modal';
 
 export default function AddToPlaylistModal({ visible, track, onClose }) {
-  const { width, height } = useWindowDimensions();
-  const isTVLayout = width >= 800 && width > height;
+  const { isTV, short } = useAppLayout();
   const [playlists, setPlaylists] = useState([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -99,6 +98,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
       setUserId(uid);
       const result = await getPlaylistsSorted(uid);
       if (!mountedRef.current) return;
+      if (result.error) setLoadError(result.error);
       setPlaylists(result.playlists || []);
     } catch (error) {
       if (mountedRef.current) {
@@ -194,10 +194,12 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
       : styles.feedbackInfo;
 
   return (
-    <View style={styles.overlay} pointerEvents="box-none">
-      <View
-        style={[styles.panel, isTVLayout && styles.panelTV]}
-        accessible
+    <View style={styles.overlay}>
+      <ScrollView ref={listScrollRef}
+        style={[styles.panel, isTV && styles.panelTV, short && styles.shortPanel]}
+        contentContainerStyle={[styles.panelContent, short && styles.shortContent]}
+        onScroll={event => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+        scrollEventThrottle={16} keyboardShouldPersistTaps="handled"
       >
         <Text style={styles.title}>Adicionar à playlist</Text>
 
@@ -207,6 +209,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
             <Focusable
               id="playlist-modal-name-input"
               group={MODAL_FOCUS_GROUP}
+              scrollRef={listScrollRef} scrollOffsetRef={listOffsetRef}
               order={0}
               onPress={() => createInputRef.current?.focus()}
             >
@@ -226,6 +229,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
               <Focusable
                 id="playlist-modal-create-confirm"
                 group={MODAL_FOCUS_GROUP}
+                scrollRef={listScrollRef} scrollOffsetRef={listOffsetRef}
                 order={1}
                 focusable={!busy}
                 onPress={handleCreateAndAdd}
@@ -246,6 +250,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
               <Focusable
                 id="playlist-modal-create-cancel"
                 group={MODAL_FOCUS_GROUP}
+                scrollRef={listScrollRef} scrollOffsetRef={listOffsetRef}
                 order={2}
                 focusable={!busy}
                 onPress={cancelCreate}
@@ -262,15 +267,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
             </View>
           </View>
         ) : (
-          <ScrollView
-            ref={listScrollRef}
-            style={styles.list}
-            contentContainerStyle={styles.listContent}
-            onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }}
-            scrollEventThrottle={16}
-            nestedScrollEnabled
-            keyboardShouldPersistTaps="handled"
-          >
+          <View>
             {loading && (
               <View style={styles.statusRow}>
                 <ActivityIndicator size="small" color="#1DB954" />
@@ -293,10 +290,9 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
                 key={playlist.id || index}
                 id={`playlist-modal-item-${index}`}
                 group={MODAL_FOCUS_GROUP}
+                scrollRef={listScrollRef} scrollOffsetRef={listOffsetRef}
                 order={index}
                 focusable={!busy}
-                scrollRef={listScrollRef}
-                scrollOffsetRef={listOffsetRef}
                 onPress={() => handleSelectPlaylist(playlist)}
               >
                 <TouchableOpacity
@@ -327,10 +323,9 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
               <Focusable
                 id="playlist-modal-create"
                 group={MODAL_FOCUS_GROUP}
+                scrollRef={listScrollRef} scrollOffsetRef={listOffsetRef}
                 order={playlists.length}
                 focusable={!busy}
-                scrollRef={listScrollRef}
-                scrollOffsetRef={listOffsetRef}
                 onPress={openCreateView}
               >
                 <TouchableOpacity
@@ -344,7 +339,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
                 </TouchableOpacity>
               </Focusable>
             )}
-          </ScrollView>
+          </View>
         )}
 
         {feedback && (
@@ -358,6 +353,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
             <Focusable
               id="playlist-modal-close"
               group={MODAL_FOCUS_GROUP}
+              scrollRef={listScrollRef} scrollOffsetRef={listOffsetRef}
               order={100000}
               focusable={!busy}
               onPress={onClose}
@@ -373,7 +369,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
             </Focusable>
           </View>
         )}
-      </View>
+      </ScrollView>
     </View>
   );
 }
@@ -394,17 +390,19 @@ const styles = StyleSheet.create({
   panel: {
     width: '100%',
     maxWidth: 560,
-    maxHeight: '82%',
+    maxHeight: '94%',
+    flexGrow: 0,
     backgroundColor: '#1e1e1e',
     borderRadius: 18,
     borderWidth: 1,
     borderColor: '#3d3d3d',
-    padding: 22,
   },
+  panelContent: { padding: 18 },
+  shortContent: { paddingVertical: 10 },
+  shortPanel: { maxHeight: '100%' },
   panelTV: {
     maxWidth: 680,
     maxHeight: '78%',
-    padding: 30,
   },
   title: {
     color: '#fff',
@@ -416,9 +414,6 @@ const styles = StyleSheet.create({
   list: {
     flexGrow: 0,
     maxHeight: 420,
-  },
-  listContent: {
-    paddingBottom: 6,
   },
   statusRow: {
     flexDirection: 'row',
@@ -530,12 +525,15 @@ const styles = StyleSheet.create({
   },
   createActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     gap: 12,
     marginTop: 16,
   },
   confirmButton: {
-    flex: 1,
+    minHeight: 48,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
     backgroundColor: '#1DB954',
     borderRadius: 24,
     paddingVertical: 13,
@@ -547,7 +545,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   cancelButton: {
-    flex: 1,
+    minHeight: 48,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: '#3d3d3d',
     borderRadius: 24,

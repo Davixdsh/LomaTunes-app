@@ -22,6 +22,8 @@ import {
   TextInput,
   Alert,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import useAppLayout from '../layout/useAppLayout';
 
 import PlaylistImporter from '../components/PlaylistImporter';
 import FocusManager from '../native/FocusManager';
@@ -37,6 +39,7 @@ import {
 } from '../services/musicService';
 
 export default function LibraryScreen({ navigation }) {
+  const { pageStyle, isTV } = useAppLayout();
   const [playlists, setPlaylists] = useState([]);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -47,34 +50,58 @@ export default function LibraryScreen({ navigation }) {
   const [expanded, setExpanded] = useState(null);
   const [visibleTracks, setVisibleTracks] = useState(20);
   const expandedId = useRef(null);
+  const libraryRequest = useRef(0);
+  const tracksRequest = useRef(0);
+  const currentUserId = useRef(null);
+  const [readError, setReadError] = useState('');
   const playlistInputRef = useRef(null);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
-  // Carregar dados
-  const loadData = useCallback(async (showLoading = true) => {
-    try {
-      if (showLoading) setLoading(true);
-      const uid = await getUserId();
-      setUserId(uid);
-
-      const [playlistsResult, historyResult] = await Promise.all([
-        getPlaylists(uid),
-        getHistory(uid),
-      ]);
-
-      setPlaylists(playlistsResult.playlists);
-      setHistory(historyResult.history);
-    } catch (err) {
-      console.error('Erro ao carregar biblioteca:', err);
-    } finally {
-      setLoading(false);
+  const loadExpandedTracks = useCallback(async (uid, playlistId) => {
+    const request = ++tracksRequest.current;
+    const result = await getPlaylistTracks(uid, playlistId);
+    if (request !== tracksRequest.current || expandedId.current !== playlistId) return;
+    if (result.error) {
+      expandedId.current = null;
+      setExpanded(null);
+      Alert.alert('Falha ao abrir a playlist', result.error);
+    } else {
+      setExpanded({ id: playlistId, tracks: result.tracks });
     }
   }, []);
 
-  useEffect(() => {
+  const loadData = useCallback(async (showLoading = false) => {
+    const request = ++libraryRequest.current;
+    if (showLoading) setLoading(true);
+    try {
+      const uid = await getUserId();
+      if (request !== libraryRequest.current) return;
+      if (currentUserId.current !== uid) {
+        currentUserId.current = uid;
+        expandedId.current = null;
+        setExpanded(null);
+        setPlaylists([]);
+        setHistory([]);
+      }
+      setUserId(uid);
+      const [lists, recent] = await Promise.all([getPlaylists(uid), getHistory(uid)]);
+      if (request !== libraryRequest.current) return;
+      setReadError(lists.error || recent.error || '');
+      if (!lists.error) setPlaylists(lists.playlists);
+      if (!recent.error) setHistory(recent.history);
+      if (expandedId.current) await loadExpandedTracks(uid, expandedId.current);
+    } catch (err) {
+      if (request === libraryRequest.current) setReadError(err.message || 'Falha ao carregar a biblioteca.');
+    } finally {
+      if (request === libraryRequest.current) setLoading(false);
+    }
+  }, [loadExpandedTracks]);
+
+  useFocusEffect(useCallback(() => {
     loadData();
-  }, [loadData]);
+    return () => { libraryRequest.current++; tracksRequest.current++; };
+  }, [loadData]));
 
   // Artista confirmado em segundo plano (MusicBrainz) reflete no histórico sem
   // precisar recarregar a biblioteca.
@@ -102,6 +129,8 @@ export default function LibraryScreen({ navigation }) {
         setShowCreateInput(false);
         loadData(); // Recarregar lista
         Alert.alert('Sucesso', 'Playlist criada!');
+      } else {
+        Alert.alert('Falha ao criar a playlist', result.error || 'Tente novamente.');
       }
     } catch (err) {
       Alert.alert('Erro', 'Não foi possível criar a playlist');
@@ -122,10 +151,6 @@ export default function LibraryScreen({ navigation }) {
   }
 
   async function openPlaylist(playlist) {
-    if (!playlist.importSource) {
-      Alert.alert(playlist.name, playlist.description || 'Playlist sem descrição');
-      return;
-    }
     if (expandedId.current === playlist.id) {
       expandedId.current = null;
       setExpanded(null);
@@ -134,15 +159,7 @@ export default function LibraryScreen({ navigation }) {
     expandedId.current = playlist.id;
     setVisibleTracks(20);
     setExpanded({ id: playlist.id, loading: true, tracks: [] });
-    const result = await getPlaylistTracks(userId, playlist.id);
-    if (expandedId.current !== playlist.id) return;
-    if (result.error) {
-      expandedId.current = null;
-      setExpanded(null);
-      Alert.alert('Falha ao abrir a playlist', result.error);
-    } else {
-      setExpanded({ id: playlist.id, tracks: result.tracks });
-    }
+    await loadExpandedTracks(userId, playlist.id);
   }
 
   // Navegar para player com música do histórico
@@ -162,18 +179,29 @@ export default function LibraryScreen({ navigation }) {
     <ScrollView
       ref={pageScrollRef}
       style={styles.container}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, pageStyle]}
       onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
       keyboardShouldPersistTaps="handled"
     >
+      {!!readError && (
+        <View>
+          <Text style={styles.readError}>Não foi possível atualizar a biblioteca.</Text>
+          <Focusable id="library-retry" group="library" order={-1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => loadData()}>
+            <TouchableOpacity style={styles.textAction} focusable={false} onPress={() => loadData()}>
+              <Text style={styles.addButton}>Tentar novamente</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </View>
+      )}
       {/* Seção Playlists */}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Playlists</Text>
+          <Text style={[styles.sectionTitle, isTV && styles.sectionTitleTV]}>Playlists</Text>
           <Focusable id="library-new-playlist" group="library" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => { setImportOpen(false); setShowCreateInput(!showCreateInput); }}>
             <TouchableOpacity
+              style={styles.textAction}
               focusable={false}
               onPress={() => { setImportOpen(false); setShowCreateInput(!showCreateInput); }}
             >
@@ -182,7 +210,7 @@ export default function LibraryScreen({ navigation }) {
           </Focusable>
           <Focusable id="library-import-playlist" group="library" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
             onPress={() => { setShowCreateInput(false); setImportOpen(true); }}>
-            <TouchableOpacity accessibilityRole="button" focusable={false} onPress={() => { setShowCreateInput(false); setImportOpen(true); }}>
+            <TouchableOpacity style={styles.textAction} accessibilityRole="button" focusable={false} onPress={() => { setShowCreateInput(false); setImportOpen(true); }}>
               <Text style={styles.addButton}>Importar playlist</Text>
             </TouchableOpacity>
           </Focusable>
@@ -196,7 +224,7 @@ export default function LibraryScreen({ navigation }) {
         {/* Input de criação */}
         {showCreateInput && (
           <View style={styles.createInputContainer}>
-            <Focusable id="library-playlist-input" group="library" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playlistInputRef.current?.focus()}>
+            <Focusable style={styles.inputTarget} id="library-playlist-input" group="library" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playlistInputRef.current?.focus()}>
               <TextInput
                 ref={playlistInputRef}
                 style={styles.createInput}
@@ -230,12 +258,13 @@ export default function LibraryScreen({ navigation }) {
               {expanded?.id === playlist.id && (
                 <View style={styles.importedTracks}>
                   {expanded.loading && <ActivityIndicator color="#1DB954" />}
+                  {!expanded.loading && !expanded.tracks.length && <Text style={styles.emptyText}>Esta playlist ainda está vazia.</Text>}
                   {expanded.tracks.slice(0, visibleTracks).map((track, i) => (
                     <Focusable key={i} id={`library-import-track-${i}`} group="library"
                       order={10 + index + (i + 1) / (visibleTracks + 2)}
                       scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playTrack(track)}>
                       <TouchableOpacity focusable={false} onPress={() => playTrack(track)} style={styles.historyItem}>
-                        <Text numberOfLines={1} style={styles.historyTitle}>{i + 1}. {track.title}</Text>
+                        <Text numberOfLines={1} style={[styles.historyTitle, isTV && styles.historyTitleTV]}>{i + 1}. {track.title}</Text>
                         <Text numberOfLines={1} style={styles.historyArtist}>{track.artist}</Text>
                       </TouchableOpacity>
                     </Focusable>
@@ -244,7 +273,7 @@ export default function LibraryScreen({ navigation }) {
                     <Focusable id="library-import-more" group="library" order={10 + index + (visibleTracks + 1) / (visibleTracks + 2)}
                       scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
                       onPress={() => setVisibleTracks(n => n + 20)}>
-                      <TouchableOpacity focusable={false} onPress={() => setVisibleTracks(n => n + 20)}>
+                      <TouchableOpacity style={styles.textAction} focusable={false} onPress={() => setVisibleTracks(n => n + 20)}>
                         <Text style={styles.addButton}>Mostrar mais faixas</Text>
                       </TouchableOpacity>
                     </Focusable>
@@ -253,7 +282,7 @@ export default function LibraryScreen({ navigation }) {
               )}
             </View>
           ))
-        ) : (
+        ) : !readError && (
           <Text style={styles.emptyText}>
             Nenhuma playlist ainda. Crie uma para organizar suas músicas!
           </Text>
@@ -262,7 +291,7 @@ export default function LibraryScreen({ navigation }) {
 
       {/* Seção Histórico */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Histórico</Text>
+        <Text style={[styles.sectionTitle, isTV && styles.sectionTitleTV]}>Histórico</Text>
         {history.length > 0 ? (
           history.slice(0, 50).map((item, index) => (
             <Focusable
@@ -280,7 +309,7 @@ export default function LibraryScreen({ navigation }) {
                 onPress={() => playTrack(item)}
               >
                 <View style={styles.historyInfo}>
-                  <Text style={styles.historyTitle} numberOfLines={1}>
+                  <Text style={[styles.historyTitle, isTV && styles.historyTitleTV]} numberOfLines={1}>
                     {item.title}
                   </Text>
                   <Text style={styles.historyArtist} numberOfLines={1}>
@@ -290,7 +319,7 @@ export default function LibraryScreen({ navigation }) {
               </TouchableOpacity>
             </Focusable>
           ))
-        ) : (
+        ) : !readError && (
           <Text style={styles.emptyText}>
             Suas músicas tocadas aparecerão aqui.
           </Text>
@@ -306,11 +335,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
   },
   content: {
-    padding: 20,
-    paddingBottom: 46,
-    width: '100%',
-    maxWidth: 1500,
-    alignSelf: 'center',
+    paddingVertical: 20,
+    paddingBottom: 40,
   },
   loadingContainer: {
     flex: 1,
@@ -347,14 +373,20 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   createInput: {
-    flex: 1,
+    minHeight: 48,
     backgroundColor: '#282828',
     borderRadius: 8,
     padding: 12,
     color: '#fff',
     fontSize: 16,
   },
+  readError: { color: '#ffc3bf', fontSize: 16 },
+  inputTarget: { flex: 1, minWidth: 0 },
+  textAction: { minHeight: 48, paddingHorizontal: 8, justifyContent: 'center' },
+  sectionTitleTV: { fontSize: 26 },
+  historyTitleTV: { fontSize: 19 },
   createButton: {
+    minHeight: 48,
     backgroundColor: '#1DB954',
     borderRadius: 8,
     paddingHorizontal: 20,

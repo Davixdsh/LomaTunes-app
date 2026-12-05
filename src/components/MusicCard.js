@@ -19,19 +19,16 @@ import {
   Text,
   TouchableOpacity,
   StyleSheet,
-  useWindowDimensions,
 } from 'react-native';
+import useAppLayout from '../layout/useAppLayout';
 
 import TrackArtwork from './TrackArtwork';
 import { useFocusTarget } from './Focusable';
 
 export default function MusicCard({ track, onPress, variant = 'full' }) {
   const isCompact = variant === 'compact';
-  const { width, height } = useWindowDimensions();
-  const isTVLayout = isCompact && width >= 800 && width > height;
-  const compactSize = isTVLayout ? Math.max(180, Math.min(250, width / 7)) : 150;
-
-  const surfaceStyle = [styles.container, isCompact && styles.containerCompact, isTVLayout && { width: compactSize }];
+  const { isTV, cardSize } = useAppLayout();
+  const surfaceStyle = [styles.container, isCompact && [styles.containerCompact, { width: cardSize }]];
   const onSurfaceLayout = useFocusTarget(surfaceStyle);
 
   return (
@@ -44,7 +41,7 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
     >
       {/* Capa da música: preenche o espaço reservado mesmo em formatos
           diferentes do espaço (usa stretch + fallback de URLs). */}
-      <View style={[styles.artwork, isCompact && styles.artworkCompact, isTVLayout && { width: compactSize, height: compactSize }]}>
+      <View style={[styles.artwork, isCompact && [styles.artworkCompact, { height: cardSize }]]}>
         <TrackArtwork
           uri={track.artworkUrl}
           videoId={track.id || track.videoId}
@@ -56,7 +53,7 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
       {/* Informações da música */}
       <View style={[styles.info, isCompact && styles.infoCompact]}>
         <Text
-          style={[styles.title, isCompact && styles.titleCompact, isTVLayout && styles.titleTV]}
+          style={[styles.title, isCompact && styles.titleCompact, isTV && styles.titleTV]}
           numberOfLines={1}
         >
           {track.title || 'Sem título'}
@@ -85,7 +82,6 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   containerCompact: {
-    width: 150,
     marginRight: 15,
     flexDirection: 'column',
     alignItems: 'flex-start',
@@ -100,7 +96,6 @@ const styles = StyleSheet.create({
   },
   artworkCompact: {
     width: '100%',
-    height: 150,
     marginRight: 0,
     marginBottom: 8,
   },
@@ -123,6 +118,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   infoCompact: {
+    paddingHorizontal: 8,
+    paddingBottom: 6,
     width: '100%',
   },
   title: {

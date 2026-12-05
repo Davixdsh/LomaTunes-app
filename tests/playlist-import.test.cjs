@@ -63,14 +63,14 @@ test('large import resumes at its committed cursor; order, repeats and reimport 
   assert.equal(docs.size, 406);
 });
 
-test('Library opens the platform chooser, submits only the ID, and plays an imported track', async () => {
+test('Library plays manual and imported tracks, and submits only the ID to import', async () => {
   const React = require('react');
   const { act, create } = require('react-test-renderer');
   const { harness } = require('./regression.cjs');
   const { sources } = await fixture();
   const focusable = ({ children, ...props }) => React.createElement('Focusable', props, children);
   const tracks = [{ id: 'abcdefghijk', title: 'Canção', artist: 'Artista' }];
-  const calls = [], navigated = [], alerts = [], playlists = [];
+  const calls = [], navigated = [], alerts = [], playlists = [{ id: 'manual', name: 'Criada no app' }];
   const h = harness({
     './Focusable': focusable, '../components/Focusable': focusable,
     '../components/PlaylistItem': () => null,
@@ -98,6 +98,10 @@ test('Library opens the platform chooser, submits only the ID, and plays an impo
   const byId = id => tree.root.findAllByType('Focusable').find(node => node.props.id === id);
   const press = id => act(async () => { await byId(id).props.onPress(); });
   const textIncludes = expected => tree.root.findAllByType('Text').some(node => node.children.join('').includes(expected));
+  await press('library-playlist-0');
+  assert.ok(textIncludes('1. Canção'));
+  await press('library-import-track-0');
+  assert.equal(navigated.pop()[1].track.id, 'abcdefghijk');
   await press('library-import-playlist');
   assert.ok(textIncludes('pública ou não listada'));
   for (const source of sources) assert.ok(byId('import-' + source.key));
@@ -112,7 +116,7 @@ test('Library opens the platform chooser, submits only the ID, and plays an impo
   await press('import-submit');
   assert.deepEqual(calls, [['deezer', ''], ['deezer', '42']]);
   assert.match(alerts[0][1], /1 faixa ficou de fora/);
-  await press('library-playlist-0');
+  await press('library-playlist-1');
   assert.ok(textIncludes('1. Canção'));
   await press('library-import-track-0');
   assert.equal(navigated[0][0], 'Player');

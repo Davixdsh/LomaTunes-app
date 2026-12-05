@@ -23,7 +23,7 @@ function harness() {
     updateLayout(){}, on:()=>()=>{},
   };
   class Value { constructor(value) { this.value = value; } setValue(value) { this.value = value; } stopAnimation() {} }
-  const rn = {StyleSheet:{create:x=>x,flatten},
+  const rn = {Platform:{OS:'android',isTV:true},StyleSheet:{create:x=>x,flatten},
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     Easing: { bezier: () => value => value },
     Animated:{Value,View:'AnimatedView',timing:(value,config)=>({start:()=>{value.value=config.toValue;},stop(){}})},
@@ -36,9 +36,11 @@ function harness() {
       plugins:[path.join(deps,'@babel/plugin-transform-modules-commonjs'),[path.join(deps,'@babel/plugin-transform-react-jsx'),{runtime:'classic'}]]}).code;
     const req=id=>{
       if(id==='react')return React;
+      if(id==='@expo/vector-icons/MaterialIcons')return 'MaterialIcon';
       if(id==='../services/lyricsService')return {romanizeLyricsData:async()=>({success:false})};
       if(id==='../services/diagnosticsService')return {monotonicNowMs:()=>0};
       if(id==='react-native')return rn;
+      if(id==='react-native-safe-area-context')return {useSafeAreaInsets:()=>({top:0,left:0,bottom:0,right:0})};
       if(id.endsWith('/FocusManager'))return {__esModule:true,default:manager,FOCUS_EVENTS:{FOCUS_CHANGE:'change'}};
       if(id==='./TrackArtwork')return ()=>React.createElement('Artwork');
       if(id.startsWith('.'))return load(path.resolve(path.dirname(file),id.endsWith('.js')?id:`${id}.js`));

@@ -1,164 +1,65 @@
 import React from 'react';
-import {
-  View,
-  Text,
-  TouchableOpacity,
-  StyleSheet,
-  ActivityIndicator,
-} from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import Focusable from './Focusable';
-
-const BackIcon = () => <Text style={styles.iconText}>‹</Text>;
-const PlayIcon = () => <Text style={styles.iconText}>▶</Text>;
-const PauseIcon = () => <Text style={styles.iconText}>⏸</Text>;
-const NextIcon = () => <Text style={styles.iconText}>⏭</Text>;
-const PreviousIcon = () => <Text style={styles.iconText}>⏮</Text>;
+import useAppLayout from '../layout/useAppLayout';
 
 export default function PlayerControls({
-  isPlaying = false,
-  onBack,
-  onPlayPause,
-  onNext,
-  onPrevious,
-  onMediaTypeChange,
-  mediaType = 'audio',
-  isLoading = false,
-  disabled = false,
-  group = 'player',
-  scrollRef,
-  scrollOffsetRef,
-  onInteraction,
-  // Versão compacta usada no HUD do vídeo: menos margens/altura para os
-  // controles nunca ficarem fora da área visível em telas baixas.
-  compact = false,
+  isPlaying = false, onBack, onPlayPause, onNext, onPrevious, onMediaTypeChange,
+  mediaType = 'audio', isLoading = false, disabled = false, group = 'player',
+  scrollRef, scrollOffsetRef, onInteraction, compact = false,
 }) {
-  // O estado de carregamento NÃO remove os controles da árvore de foco nem
-  // desabilita as ações: cada callback trata internamente o caso de a mídia
-  // ainda não estar pronta. Só a prop `disabled` (ex.: modal aberto) bloqueia.
-  const handlePress = (action) => {
-    if (!disabled) action?.();
-  };
-
+  const { isTV } = useAppLayout();
+  const large = isTV && !compact;
   const controls = [
-    { id: 'player-back', order: 0, action: onBack, style: styles.button, compactStyle: styles.buttonCompact, content: <BackIcon /> },
-    { id: 'player-previous', order: 1, action: onPrevious, style: styles.button, compactStyle: styles.buttonCompact, content: <PreviousIcon /> },
-    {
-      id: 'player-play-pause',
-      order: 2,
-      action: onPlayPause,
-      style: styles.playButton,
-      compactStyle: styles.playButtonCompact,
-      content: isLoading
-        ? <ActivityIndicator size="large" color="#fff" />
-        : isPlaying ? <PauseIcon /> : <PlayIcon />,
-    },
-    { id: 'player-next', order: 3, action: onNext, style: styles.button, compactStyle: styles.buttonCompact, content: <NextIcon /> },
+    ['player-back', 'Voltar', 'chevron-left', onBack],
+    ['player-previous', 'Música anterior', 'skip-previous', onPrevious],
+    ['player-play-pause', isPlaying ? 'Pausar' : 'Reproduzir', isPlaying ? 'pause' : 'play-arrow', onPlayPause],
+    ['player-next', 'Próxima música', 'skip-next', onNext],
   ];
+  const target = mediaType === 'audio' ? 'video' : 'audio';
+  const modeLabel = target === 'video' ? 'Ver videoclipe' : 'Voltar ao áudio';
 
-  if (onMediaTypeChange) {
-    controls.push({
-      id: 'player-media-toggle',
-      order: 4,
-      action: () => onMediaTypeChange(mediaType === 'audio' ? 'video' : 'audio'),
-      style: styles.mediaButton,
-      compactStyle: styles.mediaButtonCompact,
-      content: <Text style={styles.mediaButtonText}>{mediaType === 'audio' ? 'Ver videoclipe' : 'Voltar ao áudio'}</Text>,
-    });
+  function button(id, order, label, action, style, content) {
+    const press = () => { if (!disabled) { onInteraction?.(); action?.(); } };
+    return (
+      <Focusable key={id} id={id} order={order} group={group} focusable={!disabled}
+        accessibilityLabel={label} scrollRef={scrollRef} scrollOffsetRef={scrollOffsetRef}
+        onFocus={onInteraction} onPress={press}>
+        <TouchableOpacity style={[styles.button, style, disabled && styles.disabled]}
+          onPress={press} disabled={disabled} focusable={false} activeOpacity={0.7}>
+          {content}
+        </TouchableOpacity>
+      </Focusable>
+    );
   }
 
   return (
-    <View style={[styles.container, compact && styles.containerCompact]}>
-      {controls.map((control) => (
-        <Focusable
-          key={control.id}
-          id={control.id}
-          group={group}
-          order={control.order}
-          focusable={!disabled}
-          scrollRef={scrollRef}
-          scrollOffsetRef={scrollOffsetRef}
-          onFocus={onInteraction}
-          onPress={() => {
-            onInteraction?.();
-            handlePress(control.action);
-          }}
-        >
-          <TouchableOpacity
-            style={[control.style, compact && control.compactStyle, disabled && styles.buttonDisabled]}
-            onPress={() => {
-              onInteraction?.();
-              handlePress(control.action);
-            }}
-            disabled={disabled}
-            focusable={false}
-            activeOpacity={0.7}
-          >
-            {control.content}
-          </TouchableOpacity>
-        </Focusable>
-      ))}
+    <View style={[styles.container, compact && styles.compact]}>
+      <View style={[styles.transport, large && styles.transportTV]}>
+        {controls.map(([id, label, icon, action], index) => {
+          const play = id === 'player-play-pause';
+          const size = play ? (large ? 76 : 60) : (large ? 58 : 48);
+          return button(id, index, label, action, [
+            { width: size, height: size, borderRadius: size / 2 }, play && styles.play,
+          ], play && isLoading ? <ActivityIndicator color="#fff" /> : <MaterialIcons name={icon} size={large ? 34 : 28} color="#fff" />);
+        })}
+      </View>
+      {onMediaTypeChange && button('player-media-toggle', 4, modeLabel, () => onMediaTypeChange(target),
+        styles.mode, <Text style={[styles.modeText, large && styles.modeTextTV]}>{modeLabel}</Text>)}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 22,
-    marginBottom: 20,
-  },
-  containerCompact: {
-    gap: 12,
-    marginBottom: 10,
-  },
-  button: {
-    width: 64,
-    height: 64,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  buttonCompact: {
-    width: 54,
-    height: 54,
-  },
-  buttonDisabled: {
-    opacity: 0.4,
-  },
-  playButton: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: '#1DB954',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  playButtonCompact: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-  },
-  mediaButton: {
-    minWidth: 118,
-    minHeight: 58,
-    paddingHorizontal: 16,
-    borderRadius: 29,
-    backgroundColor: '#282828',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  mediaButtonCompact: {
-    minHeight: 50,
-  },
-  mediaButtonText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  iconText: {
-    fontSize: 28,
-    color: '#fff',
-  },
+  container: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 12, marginBottom: 16 },
+  compact: { gap: 6, marginBottom: 6 },
+  transport: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', columnGap: 4, maxWidth: '100%' },
+  transportTV: { columnGap: 12 },
+  button: { alignItems: 'center', justifyContent: 'center' },
+  play: { backgroundColor: '#1DB954' },
+  mode: { minHeight: 48, borderRadius: 24, paddingHorizontal: 16, backgroundColor: '#303030' },
+  modeText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  modeTextTV: { fontSize: 18 },
+  disabled: { opacity: 0.4 },
 });

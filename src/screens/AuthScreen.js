@@ -25,12 +25,14 @@ import {
   ActivityIndicator,
   StatusBar,
 } from 'react-native';
+import useAppLayout from '../layout/useAppLayout';
 
 import { loginUser, registerUser } from '../services/userService';
 import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
 
 export default function AuthScreen({ navigation }) {
+  const { gutter, short, verticalInset } = useAppLayout();
   // Modo: 'login' ou 'register'
   const [mode, setMode] = useState('login');
   
@@ -189,14 +191,14 @@ export default function AuthScreen({ navigation }) {
       
       <ScrollView
         ref={pageScrollRef}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { paddingHorizontal: gutter, paddingVertical: short ? 16 : 32 + verticalInset }]}
         keyboardShouldPersistTaps="handled"
         onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
         scrollEventThrottle={16}
         nestedScrollEnabled
       >
         {/* Logo e Título */}
-        <View style={styles.header}>
+        <View style={[styles.header, short && styles.shortHeader]}>
           <View style={styles.logo}>
             <Text style={styles.logoText}>♪</Text>
           </View>
@@ -362,6 +364,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 40,
   },
+  shortHeader: { marginBottom: 16 },
   logo: {
     width: 80,
     height: 80,

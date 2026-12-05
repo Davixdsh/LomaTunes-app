@@ -29,6 +29,7 @@ import {
   cleanTitleText,
   parseArtistFromTrack,
   getChannelName,
+  getVideoId,
 } from './artistService';
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
 import { getSongPreferences, getPreferenceScope } from './musicPreferencesService';
@@ -161,6 +162,23 @@ export function lyricsCacheKeyForTrack(track) {
   const { artist, title } = resolveQuery(track);
   if (!title) return null;
   return `lrc:${normalizeName(artist || 'unknown')}::${normalizeName(title)}`;
+}
+
+// A playback choice belongs to this listener and recording. A later change to the
+// shared approval invalidates a choice made against the previous approval.
+function playbackChoiceKey(track, scope) {
+  const id = getVideoId(track) || lyricsCacheKeyForTrack(track);
+  return id ? `playback:${scope}:${id}` : null;
+}
+
+function preferredLyrics(key, approved) {
+  const choice = key && readCache(key)?.value;
+  if (choice?.lyrics) {
+    if (choice.approvedId === (approved?.id ?? null)) return choice.lyrics;
+    delete memoryCache[key];
+    persistCache().catch(() => {});
+  }
+  return approved ? { ...approved, userApproved: true } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -547,9 +565,11 @@ export async function fetchLyricsForTrack(track, options = {}) {
   const scope = getPreferenceScope();
   const policy = await getSongPreferences(track);
   if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
-  if (policy.approvedLyrics) return { ok: true, data: { ...policy.approvedLyrics, userApproved: true } };
   await loadCache();
   if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
+  const choiceKey = playbackChoiceKey(track, scope);
+  const selected = preferredLyrics(choiceKey, policy.approvedLyrics);
+  if (selected) return { ok: true, data: selected };
   const { artist, title, rawArtist, rawTitle } = resolveQuery(track);
   const queryArtist = artist || rawArtist || '';
   const queryTitle = title || rawTitle || '';
@@ -579,7 +599,8 @@ export async function fetchLyricsForTrack(track, options = {}) {
     });
     const latest = await getSongPreferences(track, { cloud: false });
     if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
-    if (latest.approvedLyrics) return { ok: true, data: { ...latest.approvedLyrics, userApproved: true } };
+    const latestChoice = preferredLyrics(choiceKey, latest.approvedLyrics);
+    if (latestChoice) return { ok: true, data: latestChoice };
 
     if (result.httpError) {
       return { ok: false, status: 'error', code: String(result.httpError) };
@@ -619,11 +640,53 @@ export async function searchLyricsVersions(track, options = {}) {
     return { ok: false, records: [], error: `Não foi possível consultar as letras (${response.httpError || 'resposta inválida'}).` };
   }
   const seen = new Set();
-  const records = response.data.filter(isUsableRecord).map(record => ({ ...normalizeRecord(record), confidence: recordConfidence(record, query) }))
+  const records = response.data.filter(isUsableRecord)
+    .filter(record => !options.sameSong || (textSimilarity(record.trackName || record.name, query.title) >= 0.45
+      && (!query.artist || !record.artistName || textSimilarity(record.artistName, query.artist) > 0)))
+    .map(record => ({ ...normalizeRecord(record), confidence: recordConfidence(record, query) }))
     .filter(record => record.id && (record.lines.length || record.plainText) && !seen.has(record.id) && seen.add(record.id))
     .sort((a, b) => b.confidence - a.confidence || Number(b.synced) - Number(a.synced));
   operation.success('Versões de letra recebidas e normalizadas', { count: records.length });
   return { ok: true, records };
+}
+
+// The same text with different timestamps is a useful alternative for playback.
+function lyricsContentKey(record) {
+  return record.synced && record.lines?.length
+    ? JSON.stringify(record.lines.map(line => [line.time, line.text.trim()]))
+    : String(record.plainText || '').trim().replace(/\r\n/g, '\n');
+}
+
+export async function changePlaybackLyrics(track, { records, getCurrent, isCurrent }) {
+  const scope = getPreferenceScope();
+  const [versions, policy] = await Promise.all([
+    records ? { ok: true, records } : searchLyricsVersions(track, { sameSong: true }),
+    getSongPreferences(track, { cloud: false }),
+    loadCache(),
+  ]);
+  if (!isCurrent() || scope !== getPreferenceScope()) return { cancelled: true };
+  if (!versions.ok) return { message: versions.error };
+  const key = playbackChoiceKey(track, scope);
+  const current = getCurrent() || preferredLyrics(key, policy.approvedLyrics) || readCache(lyricsCacheKeyForTrack(track))?.value;
+  const alternatives = [];
+  const ids = new Set();
+  const byContent = new Map();
+  for (const record of [...versions.records, ...(current ? [current] : [])]) {
+    const content = lyricsContentKey(record);
+    if (!content || ids.has(record.id) || byContent.has(content)) continue;
+    byContent.set(content, alternatives.length);
+    ids.add(record.id);
+    alternatives.push(record);
+  }
+  if (!alternatives.length || (current && alternatives.length === 1)) {
+    return { message: 'Nenhuma outra letra disponível para esta música.' };
+  }
+  const byId = current?.id ? alternatives.findIndex(record => record.id === current.id) : -1;
+  const previous = byId >= 0 ? byId : (current && byContent.get(lyricsContentKey(current))) ?? -1;
+  const index = (previous + 1) % alternatives.length;
+  const data = alternatives[index];
+  if (key) writeCache(key, { lyrics: data, approvedId: policy.approvedLyrics?.id ?? null }, true);
+  return { data, records: alternatives, message: `Letra ${index + 1} de ${alternatives.length} · ${data.synced ? 'sincronizada' : 'texto simples'}` };
 }
 
 export async function prefetchLyricsForTrack(track) {
@@ -664,6 +727,7 @@ export function invalidateLyricsCache(track) {
 export default {
   fetchLyricsForTrack,
   searchLyricsVersions,
+  changePlaybackLyrics,
   prefetchLyricsForTrack,
   lyricsCacheKeyForTrack,
   parseLrc,

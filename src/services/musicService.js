@@ -253,7 +253,7 @@ export async function getHistory(userId, maxResults = 50) {
     return { history, count: history.length };
   } catch (error) {
     console.error('Erro ao buscar histórico:', error);
-    return { history: [], count: 0 };
+    return { history: [], count: 0, error: error.message || 'Falha ao carregar o histórico.' };
   }
 }
 
@@ -317,7 +317,7 @@ export async function getPlaylists(userId) {
     return { playlists, count: playlists.length };
   } catch (error) {
     console.error('Erro ao buscar playlists:', error);
-    return { playlists: [], count: 0 };
+    return { playlists: [], count: 0, error: error.message || 'Falha ao carregar as playlists.' };
   }
 }
 

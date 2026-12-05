@@ -47,6 +47,9 @@ export default function Focusable({
   group,
   order = 0,
   focusable = true,
+  accessibilityRole = 'button',
+  accessibilityLabel,
+  accessibilityState,
   focusStyle,
   style,
   scrollRef,
@@ -142,8 +145,14 @@ export default function Focusable({
       collapsable={false}
       focusable
       accessible
-      accessibilityRole="button"
-      accessibilityState={{ focused: isFocused }}
+      accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ ...accessibilityState, focused: isFocused }}
+      onAccessibilityTap={onPress}
+      accessibilityActions={onPress ? [{ name: 'activate' }] : undefined}
+      onAccessibilityAction={event => {
+        if (event.nativeEvent.actionName === 'activate') onPressRef.current?.();
+      }}
       style={[styles.container, style]}
       onLayout={measureLayout}
     >

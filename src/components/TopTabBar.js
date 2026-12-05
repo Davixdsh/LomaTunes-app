@@ -1,130 +1,66 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Image,
-  Text,
-  TouchableOpacity,
-  View,
-  StyleSheet,
-  useWindowDimensions,
-} from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Image, Keyboard, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import Focusable from './Focusable';
 import { getCurrentUser, onAuthChange } from '../services/userService';
 
-export const MAIN_NAV_HEIGHT = 82;
+const labels = { Home: 'Início', Search: 'Pesquisar', Library: 'Biblioteca', Profile: 'Perfil' };
+const icons = { Home: 'home', Search: 'search', Library: 'library-music', Profile: 'person' };
 
-const labels = {
-  Home: 'Home',
-  Search: 'Pesquisar',
-  Library: 'Biblioteca',
-  Profile: 'Perfil',
-};
-
-const icons = {
-  Home: '⌂',
-  Search: '⌕',
-  Library: '▤',
-  Profile: '●',
-};
-
-/**
- * Shell de navegação usado pelo BottomTabNavigator, renderizado no topo por
- * causa do slot customizado do navigator. O slot ocupa a tela inteira, mas
- * pointerEvents="box-none" deixa o conteúdo abaixo normalmente interativo.
- */
-export default function TopTabBar({ state, navigation }) {
-  const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
-  const isTVLayout = width >= 800;
+export default function TopTabBar({ state, navigation, layout }) {
+  const { topTabs, showBrand, navHeight, isTV, gutter, short } = layout;
   const [user, setUser] = useState(null);
-  const headerHeight = isTVLayout ? 92 : MAIN_NAV_HEIGHT;
+  const [keyboardOpen, setKeyboardOpen] = useState(() => Keyboard.isVisible());
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
-
     const refresh = () => {
-      getCurrentUser()
-        .then((currentUser) => {
-          if (mounted) setUser(currentUser);
-        })
-        .catch(() => {});
+      getCurrentUser().then(value => { if (mounted) setUser(value); }).catch(() => {});
     };
-
     refresh();
-
-    // O avatar/ícone da aba Perfil deve refletir login/logout mesmo sem a
-    // barra ser remontada (o navigator de tabs permanece montado).
-    const unsubscribe = onAuthChange(() => refresh());
-
-    return () => {
-      mounted = false;
-      unsubscribe();
-    };
+    const unsubscribe = onAuthChange(refresh);
+    return () => { mounted = false; unsubscribe(); };
   }, []);
 
+  if (!topTabs && keyboardOpen) return null;
   return (
-    <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-      <View
-        style={[
-          styles.header,
-          {
-            height: headerHeight + insets.top,
-            paddingTop: insets.top,
-            paddingHorizontal: isTVLayout ? 34 : 12,
-          },
-        ]}
-      >
-        <View style={styles.brand}>
-          <View style={[styles.logo, isTVLayout && styles.logoTV]}>
-            <Text style={[styles.logoText, isTVLayout && styles.logoTextTV]}>♪</Text>
+    <View style={[styles.bar, topTabs ? [styles.top, { height: navHeight }] : styles.bottom]}>
+      <View style={[styles.row, { paddingHorizontal: topTabs ? gutter : 4 }]}>
+        {showBrand && (
+          <View style={styles.brand}>
+            <MaterialIcons name="music-note" size={28} color="#1ed760" />
+            <Text numberOfLines={1} style={[styles.name, isTV && styles.nameTV]}>LomaTunes</Text>
           </View>
-          <Text style={[styles.brandName, isTVLayout && styles.brandNameTV]}>LomaTunes</Text>
-        </View>
-
+        )}
         <View style={styles.tabs}>
           {state.routes.map((route, index) => {
-            const isFocused = state.index === index;
+            const selected = state.index === index;
+            const label = labels[route.name] || route.name;
             const onPress = () => {
-              const event = navigation.emit({
-                type: 'tabPress',
-                target: route.key,
-                canPreventDefault: true,
-              });
-              if (!isFocused && !event.defaultPrevented) navigation.navigate(route.name);
+              const event = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+              if (!selected && !event.defaultPrevented) navigation.navigate(route.name);
             };
-
             return (
-              <Focusable
-                key={route.key}
-                id={`tab-${route.name}`}
-                group="default"
-                order={index}
-                style={styles.tabFocusTarget}
-                onPress={onPress}
-              >
-                <TouchableOpacity
-                  focusable={false}
-                  onPress={onPress}
-                  activeOpacity={0.75}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: isFocused }}
-                  style={[
-                    styles.tab,
-                    isTVLayout && styles.tabTV,
-                    isFocused && styles.tabActive,
-                  ]}
-                >
+              <Focusable key={route.key} id={`tab-${route.name}`} group="default" order={index}
+                style={[styles.target, topTabs && styles.topTarget]} onPress={onPress}
+                accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected }}>
+                <TouchableOpacity focusable={false} onPress={onPress} activeOpacity={0.75}
+                  style={[styles.tab, topTabs && styles.inline, !topTabs && short && styles.shortTab, selected && styles.selected]}>
                   {route.name === 'Profile' && user?.photoURL ? (
-                    <Image source={{ uri: user.photoURL }} style={styles.profileImage} />
+                    <Image source={{ uri: user.photoURL }} style={styles.avatar} />
                   ) : (
-                    <Text style={[styles.tabIcon, isTVLayout && styles.tabIconTV]}>
-                      {route.name === 'Profile' ? (user?.displayName || 'U').charAt(0).toUpperCase() : icons[route.name]}
-                    </Text>
+                    <MaterialIcons name={icons[route.name]} size={isTV ? 26 : 23} color={selected ? '#64e98c' : '#bdbdbd'} />
                   )}
-                  <Text style={[styles.tabLabel, isTVLayout && styles.tabLabelTV, isFocused && styles.tabLabelActive]}>
-                    {labels[route.name] || route.name}
+                  <Text numberOfLines={1} maxFontSizeMultiplier={1.5} adjustsFontSizeToFit
+                    style={[styles.label, topTabs && styles.inlineLabel, isTV && styles.tvLabel, selected && styles.activeText]}>
+                    {label}
                   </Text>
-                  {isFocused && <View style={styles.activeIndicator} />}
                 </TouchableOpacity>
               </Focusable>
             );
@@ -136,117 +72,23 @@ export default function TopTabBar({ state, navigation }) {
 }
 
 const styles = StyleSheet.create({
-  header: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    zIndex: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#171717',
-    borderBottomWidth: 1,
-    borderBottomColor: '#303030',
-  },
-  brand: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minWidth: 170,
-    marginRight: 20,
-  },
-  logo: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#1DB954',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 10,
-  },
-  logoTV: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-  },
-  logoText: {
-    color: '#fff',
-    fontSize: 24,
-  },
-  logoTextTV: {
-    fontSize: 30,
-  },
-  brandName: {
-    color: '#fff',
-    fontSize: 20,
-    fontWeight: '800',
-  },
-  brandNameTV: {
-    fontSize: 25,
-  },
-  tabs: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    height: '100%',
-  },
-  tabFocusTarget: {
-    flex: 1,
-    maxWidth: 190,
-    minWidth: 74,
-  },
-  tab: {
-    minHeight: 56,
-    minWidth: 74,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  tabTV: {
-    minHeight: 68,
-    paddingHorizontal: 18,
-  },
-  tabActive: {
-    backgroundColor: '#232323',
-  },
-  tabIcon: {
-    color: '#b3b3b3',
-    fontSize: 22,
-    lineHeight: 24,
-    fontWeight: '700',
-  },
-  tabIconTV: {
-    fontSize: 28,
-    lineHeight: 30,
-  },
-  profileImage: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-  },
-  tabLabel: {
-    color: '#b3b3b3',
-    fontSize: 12,
-    fontWeight: '700',
-    marginTop: 3,
-  },
-  tabLabelTV: {
-    fontSize: 16,
-    marginTop: 5,
-  },
-  tabLabelActive: {
-    color: '#1DB954',
-  },
-  activeIndicator: {
-    position: 'absolute',
-    left: 18,
-    right: 18,
-    bottom: 1,
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: '#1DB954',
-  },
+  bar: { backgroundColor: '#171717', justifyContent: 'center', borderColor: '#343434' },
+  top: { position: 'absolute', top: 0, left: 0, right: 0, borderBottomWidth: 1 },
+  bottom: { paddingVertical: 4, borderTopWidth: 1 },
+  row: { width: '100%', maxWidth: 1520, alignSelf: 'center', flexDirection: 'row', alignItems: 'center' },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 9, marginRight: 16 },
+  name: { color: '#fff', fontSize: 20, fontWeight: '800' },
+  nameTV: { fontSize: 24 },
+  tabs: { flex: 1, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 2 },
+  target: { flex: 1, minWidth: 0 },
+  topTarget: { maxWidth: 176 },
+  tab: { alignItems: 'center', justifyContent: 'center', minHeight: 52, paddingHorizontal: 2, paddingVertical: 3, borderRadius: 10 },
+  inline: { flexDirection: 'row', gap: 6, minHeight: 48 },
+  shortTab: { minHeight: 48 },
+  selected: { backgroundColor: '#203429' },
+  label: { color: '#bdbdbd', fontSize: 12, fontWeight: '600', flexShrink: 1 },
+  inlineLabel: { fontSize: 15 },
+  tvLabel: { fontSize: 18 },
+  activeText: { color: '#64e98c' },
+  avatar: { width: 24, height: 24, borderRadius: 12 },
 });

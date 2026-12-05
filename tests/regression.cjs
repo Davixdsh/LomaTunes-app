@@ -21,7 +21,7 @@ function harness(extra = {}) {
     return { success: true, ...result };
   }, getAudioStream: async () => ({success:true,url:'https://media.test/audio?expire=9999999999',ext:'m4a'})};
   let remote = async () => ({ tracks: [{id:'abcdefghijk', resultType:'song', title:'Dynamite', artist:'BTS', channel:'BTS – Topic', duration:199, url:'https://www.youtube.com/watch?v=abcdefghijk'}] });
-  const rn = {StyleSheet:{create:x=>x}, useWindowDimensions:()=>({width:1000}), Keyboard:{dismiss(){}}, Platform:{OS:'android'}, NativeModules:{}};
+  const rn = {StyleSheet:{create:x=>x}, useWindowDimensions:()=>({width:1000,height:700,fontScale:1}), Keyboard:{dismiss(){}}, Platform:{OS:'android'}, NativeModules:{}};
   rn.BackHandler={addEventListener:()=>({remove(){}})};
   rn.AccessibilityInfo = { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) };
   rn.Easing = { bezier: () => value => value, out: easing => easing, in: easing => easing, cubic: value => value, quad: value => value };
@@ -37,7 +37,7 @@ function harness(extra = {}) {
     timing: (value, config) => ({ start(callback) { value.setValue(config.toValue); callback?.({ finished: true }); }, stop() {} }),
   };
   for(const n of ['View','Text','TextInput','FlatList','TouchableOpacity','ActivityIndicator','ScrollView','Image']) rn[n]=n;
-  const mocks = {'react':React, 'react-native':rn, '@react-native-async-storage/async-storage':storage,
+  const mocks = {'@expo/vector-icons/MaterialIcons':'MaterialIcon','react-native-safe-area-context':{useSafeAreaInsets:()=>({top:0,left:0,bottom:0,right:0})}, 'react':React, 'react-native':rn, '@react-native-async-storage/async-storage':storage,
     '@react-navigation/native':{useFocusEffect: cb => React.useEffect(cb,[cb])},
     '../native/YtDlpBridge':bridge,
     '../components/Focusable':({children})=>React.createElement('Focusable',null,children),

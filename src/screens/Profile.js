@@ -26,6 +26,7 @@ import {
   Image,
   Share,
 } from 'react-native';
+import useAppLayout from '../layout/useAppLayout';
 import { useFocusEffect } from '@react-navigation/native';
 
 import {
@@ -88,6 +89,7 @@ async function copyText(text) {
 }
 
 export default function ProfileScreen({ navigation }) {
+  const { pageStyle, isTV } = useAppLayout();
   const [user, setUser] = useState(null);
   const [approvalsVisible, setApprovalsVisible] = useState(false);
   const [lyricsSettingsVisible, setLyricsSettingsVisible] = useState(false);
@@ -280,7 +282,7 @@ export default function ProfileScreen({ navigation }) {
     <ScrollView
       ref={pageScrollRef}
       style={styles.container}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, pageStyle, { maxWidth: isTV ? 1040 : 760 }]}
       onScroll={event => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
@@ -591,6 +593,7 @@ const styles = StyleSheet.create({
     color: '#727272',
   },
   statsContainer: {
+    gap: 12,
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'space-around',
@@ -624,6 +627,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   loginButtonText: {
+    textAlign: 'center',
     color: '#fff',
     fontSize: 16,
     fontWeight: '600',
@@ -695,6 +699,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   filterChip: {
+    minHeight: 48, justifyContent: 'center',
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 16,
@@ -722,6 +727,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   logActionButton: {
+    minHeight: 48, justifyContent: 'center',
     paddingHorizontal: 14,
     paddingVertical: 9,
     borderRadius: 8,

@@ -46,6 +46,58 @@ await test('lyrics search offers multiple versions, IDs and explicit queries wit
  assert.equal(result.ok,true);assert.equal(result.records.length,2);assert.equal(result.records[0].id,1);assert.equal(result.records[0].synced,true);assert.ok(urls[0].includes('q=BTS%20album%20%26%20title'));
  assert.equal((await e.prefs.getSongPreferences(song())).approvedLyrics,null);
 });
+await test('one-button lyric cycling wraps distinct versions, survives restart and keeps approvals independent', async () => {
+  const e = environment(), track = song();
+  const helper = e.h.load('src/services/lyricsService.js');
+  const response = [record(1), record(2), { ...record(3), syncedLyrics: '[00:05.00] A different timing' },
+    { ...record(4), syncedLyrics: '', plainLyrics: 'A plain alternative' },
+    { ...record(5, 'Unrelated title'), plainLyrics: 'Different track', syncedLyrics: '' },
+    { ...record(6), artistName: 'Unrelated artist', plainLyrics: 'Different recording', syncedLyrics: '' }];
+  let searches = 0;
+  e.h.remote(async url => {
+    if (url.includes('/api/search')) { searches++; return response; }
+    return record(1);
+  });
+  let current = (await helper.fetchLyricsForTrack(track)).data, records;
+  for (const expected of [3, 4, 1, 3]) {
+    const result = await helper.changePlaybackLyrics(track, { records, getCurrent: () => current, isCurrent: () => true });
+    assert.equal(result.data.id, expected);
+    current = result.data;
+    records = result.records;
+  }
+  assert.equal(searches, 1);
+  assert.equal((await e.prefs.getSongPreferences(track)).approvedLyrics, null);
+  const restarted = environment();
+  for (const [key, value] of e.h.stored) restarted.h.stored.set(key, value);
+  restarted.offline();
+  assert.equal((await restarted.h.load('src/services/lyricsService.js').fetchLyricsForTrack(track)).data.id, 3);
+  await e.prefs.approveLyricsVersion(track, { id: 9, plainText: 'Approved later' });
+  assert.equal((await helper.fetchLyricsForTrack(track)).data.id, 9);
+  await e.prefs.clearApprovedLyrics(track);
+  assert.equal((await helper.fetchLyricsForTrack(track)).data.id, 1);
+});
+await test('lyric switching handles no alternative, network failure and leaving a track during lookup', async () => {
+  const e = environment(), track = song(), helper = e.h.load('src/services/lyricsService.js');
+  e.h.remote(async () => record(1));
+  const current = (await helper.fetchLyricsForTrack(track)).data;
+  const options = { getCurrent: () => current, isCurrent: () => true };
+  for (const found of [[], [record(1), record(2)]]) {
+    e.h.remote(async () => found);
+    const result = await helper.changePlaybackLyrics(track, options);
+    assert.match(result.message, /Nenhuma outra letra/);
+    assert.equal(result.data, undefined);
+  }
+  e.h.remote(async () => { throw Error('offline'); });
+  assert.match((await helper.changePlaybackLyrics(track, options)).message, /consultar/);
+  let respond, open = true;
+  e.h.remote(() => new Promise(resolve => { respond = resolve; }));
+  const pending = helper.changePlaybackLyrics(track, { ...options, isCurrent: () => open });
+  while (!respond) await tick();
+  open = false;
+  respond([{ ...record(5), syncedLyrics: '', plainLyrics: 'Unused' }]);
+  assert.equal((await pending).cancelled, true);
+  assert.equal((await helper.fetchLyricsForTrack(track)).data.id, current.id);
+});
 await test('approved lyrics override automatic cache and remain usable offline after restart',async()=>{
  const e=environment();e.h.remote(async()=>record(1));const lyrics=e.h.load('src/services/lyricsService.js');const automatic=await lyrics.fetchLyricsForTrack(song());assert.equal(automatic.data.id,1);
  await e.prefs.approveLyricsVersion(song(),{id:2,title:'Correct',artist:'BTS',plainText:'Chosen test text'});e.h.remote(async()=>{throw Error('Must use approved choice');});
@@ -129,6 +181,7 @@ await test('profile changes default lyric appearance without a playing track', a
 });
 await test('mounted LyricsView applies font scale and high contrast to synced and plain lyrics',async()=>{
  const e=environment();e.h.mocks['./Focusable']={__esModule:true,default:props=>React.createElement('FocusButton',props,props.children),useFocusTarget:(_style,handler)=>handler};
+ e.h.mocks['react-native'].Platform.isTV=true;
  e.h.mocks['react-native'].useWindowDimensions=()=>({width:1280,height:720});
  const C=e.h.load('src/components/LyricsView.js').default;let tree;
  renderer.act(()=>{tree=renderer.create(React.createElement(C,{status:'ready',positionMs:1000,displayPreferences:{fontScale:1.5,contrast:'high'},data:{synced:true,lines:[{time:0,text:'Active'}]}}));});
@@ -145,10 +198,11 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  e.h.mocks['expo-av']={Video:video};
  e.h.mocks['../components/Focusable']=props=>React.createElement('FocusButton',props,props.children);
  e.h.mocks['../components/PlayerControls']=props=>React.createElement('PlayerControls',props);
- for(const component of ['PlaybackReadiness','MusicPreferencesModal','AddToPlaylistModal','LyricsPickerModal'])e.h.mocks['../components/'+component]=()=>null;
+ for(const component of ['PlaybackReadiness','AddToPlaylistModal','LyricsPickerModal'])e.h.mocks['../components/'+component]=()=>null;
  e.h.mocks['../components/TrackArtwork']=props=>React.createElement('TrackArtwork',props);
- e.h.mocks['../components/LyricsView']=React.forwardRef(()=>null);
- e.h.mocks['../native/FocusManager']={getGroup:()=> 'player',focus(){},getFocusedId:()=>null,ensureVisible(){}};
+ e.h.mocks['./Focusable'] = e.h.mocks['../components/Focusable'];
+ e.h.mocks['../components/LyricsView']=React.forwardRef((props, ref) => React.createElement('DisplayedLyrics', { ...props, ref }));
+ e.h.mocks['../native/FocusManager']={setActiveGroups(){},getGroup:()=> 'player',focus(){},getFocusedId:()=>null,ensureVisible(){}};
  e.h.mocks['../native/YtDlpBridge']={cancelCurrentRequest:async()=>{},isAvailable:()=>true};
  const artists=e.h.load('src/services/artistService.js');e.h.mocks['../services/artistService']={...artists,startTrackIdentification:()=>()=>{}};
  e.h.mocks['../services/trackIdentificationService']={identify:async()=>({})};
@@ -158,8 +212,9 @@ await test('mounted Player keeps audio on failed native clip load and switches o
    extendAutomaticQueue:async(_track,{maxResults})=>{calls.push(['queue-extend']);assert.equal(maxResults,10);return {tracks:queueTracks(calls.filter(call=>call[0]==='queue-extend').length*10)};},
    appendUniqueToQueue:(q,tracks)=>q.concat(tracks),trackIdentityKey:t=>t?.uri,
  };
- e.h.mocks['../services/prefetchService']={schedulePrefetch(){},cancelPrefetch(){},getPrefetchStates:()=>({}),getPrefetchedStream:()=>null,setPrefetchDataSaver(){}};
- e.h.mocks['../services/lyricsService']={fetchLyricsForTrack:async()=>({ok:false,status:'unavailable'})};
+ e.h.mocks['../services/prefetchService']={onPrefetchChange:()=>()=>{},schedulePrefetch(){},cancelPrefetch(){},getPrefetchStates:()=>({}),getPrefetchedStream:()=>null,setPrefetchDataSaver(){}};
+ e.h.mocks['../services/lyricsService']=e.h.load('src/services/lyricsService.js');
+ e.h.remote(async url => url.includes('/api/search') ? [record(1), { ...record(2), syncedLyrics: '[00:01.50] Selected lyric' }] : record(1));
  e.h.mocks['../services/cacheMaintenanceService']={runCacheCleanup:async()=>({}),releaseInUse:async()=>{}};
  e.h.mocks['../services/userService']={getUserId:async()=> 'user-A'};e.h.mocks['../services/musicService']={reportPlay:async()=>{}};
  e.h.mocks['../services/musicPreferencesService']=e.prefs;
@@ -167,7 +222,7 @@ await test('mounted Player keeps audio on failed native clip load and switches o
    calls.push(['video-lookup']);
    if (options.excludedVideoId) {calls.push(['excluded-clip', options.excludedVideoId]);return {uri:null,fallback:true};}
    return {uri:'https://youtube.com/watch?v=bcdefghijkl',videoId:'bcdefghijkl',fallback:false};
- },getSelectedAudioSource:()=>studio,getCachedVideoSource:()=>null};
+ },getSelectedAudioSource:()=>studio,getCachedAudioSource:()=>studio,getCachedVideoSource:()=>null};
  e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,rememberPlaybackTrack(){},getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async(_uri,_type,options)=>{
    if (options.preferRemote) {calls.push(['remote-video']);return {success:false,code:'REMOTE_STREAM_ERROR'};}
    return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'local-ytdlp'};
@@ -188,9 +243,29 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  renderer.act(()=>{assert.equal(e.h.runTimer(3500),true);});
  assert.equal(tree.root.findAllByType('PlayerControls').length,0,'idle controls become automatic lyrics');
  assert.ok(tree.root.findAllByType('FocusButton').some(node=>node.props.id==='player-lyrics-scroll'));
- renderer.act(()=>tree.root.findAllByType('View').find(node=>node.props.onTouchEnd).props.onTouchEnd());
+ const touchHud = (swipe = false) => renderer.act(() => {
+   const panel = tree.root.findAllByType('View').find(node => node.props.onTouchEnd).props;
+   panel.onTouchStart({ nativeEvent: { pageX: 100, pageY: 200 } });
+   if (swipe) panel.onTouchMove({ nativeEvent: { pageX: 100, pageY: 130 } });
+   panel.onTouchEnd();
+ });
+ touchHud(true);
+ assert.equal(tree.root.findAllByType('PlayerControls').length, 0, 'scrolling the lyrics leaves the reader open');
+ touchHud();
  assert.equal(tree.root.findAllByType('PlayerControls').length,1,'touch restores controls');
  assert.ok(!tree.root.findAllByType('FocusButton').some(node=>node.props.id==='player-lyrics-toggle'));
+ const byId = id => tree.root.findAllByType('FocusButton').find(node => node.props.id === id);
+ await renderer.act(async () => { byId('player-music-preferences').props.onPress(); await tick(); });
+ const switchButton = byId('music-pref-change-lyrics');
+ assert.equal(tree.root.findAllByType('Text').filter(node => node.props.children === 'Trocar de letra').length, 1);
+ const playsBefore = calls.filter(call => call[0] === 'play-audio').length;
+ await renderer.act(async () => { await switchButton.findByType('TouchableOpacity').props.onPress(); });
+ assert.ok(tree.root.findAllByType('Text').some(node => String(node.props.children).includes('Letra 2 de 2')));
+ renderer.act(() => byId('music-pref-close').props.onPress());
+ assert.equal(tree.root.findByType('DisplayedLyrics').props.data.id, 2);
+ assert.equal(tree.root.findByType('DisplayedLyrics').props.positionMs, 30000);
+ assert.equal(calls.filter(call => call[0] === 'play-audio').length, playsBefore);
+ touchHud();
  let change;renderer.act(()=>{change=tree.root.findByType('PlayerControls').props.onMediaTypeChange('video');});
  await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
  let native=tree.root.findByType('NativeVideo');assert.equal(native.props.source.overrideFileExtensionAndroid,'m3u8');assert.equal(calls.filter(c=>c[0]==='stop-audio').length,0);
@@ -203,13 +278,13 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  assert.equal(calls.filter(c=>c[0]==='stop-audio').length,1);
  assert.equal(tree.root.findAllByType('PlayerControls').length,0,'the clip opens without an overlay');
  assert.equal(calls.find(c=>c[0]==='video-status')[1].shouldPlay,true);
- renderer.act(()=>tree.root.findAllByType('View').find(node=>node.props.onTouchEnd).props.onTouchEnd());
+ touchHud();
  assert.equal(tree.root.findByType('PlayerControls').props.mediaType,'video');
  renderer.act(()=>{assert.equal(e.h.runTimer(3500),true);});
  assert.equal(tree.root.findAllByType('PlayerControls').length,0);
  assert.equal(tree.root.findAllByType('NativeVideo').length,1);
  assert.ok(!tree.root.findAllByType('FocusButton').some(node=>node.props.id==='player-lyrics-scroll'));
- renderer.act(()=>tree.root.findAllByType('View').find(node=>node.props.onTouchEnd).props.onTouchEnd());
+ touchHud();
  assert.equal(tree.root.findAllByType('PlayerControls').length,1);
  await renderer.act(async()=>{tree.root.findByType('NativeVideo').props.onError('decoder failed after load');await tick();});
  assert.ok(JSON.stringify(tree.toJSON()).includes('decoder failed after load'),'runtime video errors still reach the existing diagnostics');

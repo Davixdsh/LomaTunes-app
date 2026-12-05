@@ -7,16 +7,16 @@ import {
   ScrollView,
   ActivityIndicator,
   Animated,
-  useWindowDimensions,
 } from 'react-native';
 import { Video } from 'expo-av';
+import useAppLayout, { getArtworkBounds } from '../layout/useAppLayout';
 
 import PlaybackReadiness from '../components/PlaybackReadiness';
 import MusicPreferencesModal from '../components/MusicPreferencesModal';
 import { alignedPlaybackPosition } from '../utils/playbackAlignment';
 import { createPlaybackSource } from '../utils/streamMetadata';
 import { createVideoLoadGate } from '../utils/videoLoadGate';
-import { getSongPreferences, getPlayerPreferences, sourcePairKey, personalizeQueue, onMusicPreferencesChange } from '../services/musicPreferencesService';
+import { getSongPreferences, getPlayerPreferences, getPreferenceScope, sourcePairKey, personalizeQueue, onMusicPreferencesChange } from '../services/musicPreferencesService';
 import PlayerControls from '../components/PlayerControls';
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
@@ -41,7 +41,7 @@ import {
   cancelPrefetch,
   getPrefetchStates,
 } from '../services/prefetchService';
-import { fetchLyricsForTrack } from '../services/lyricsService';
+import { fetchLyricsForTrack, changePlaybackLyrics } from '../services/lyricsService';
 import * as cacheMaintenance from '../services/cacheMaintenanceService';
 import { getUserId } from '../services/userService';
 import { reportPlay } from '../services/musicService';
@@ -91,20 +91,11 @@ function trackKeyOf(track) {
 }
 
 export default function PlayerScreen({ route, navigation }) {
-  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const layout = useAppLayout();
+  const { height: screenHeight, splitPlayer, isTV, short, gutter, verticalInset } = layout;
   const [artworkRatio, setArtworkRatio] = useState(1);
-  const isTVLayout = screenWidth >= 800 && screenWidth > screenHeight;
-  const artworkSize = isTVLayout
-    ? Math.min(520, Math.max(220, screenHeight * 0.68), screenWidth * 0.38)
-    : Math.min(520, Math.max(160, screenWidth - 80), Math.max(160, screenHeight * 0.62));
-  // Altura máxima do painel de controles sobre o vídeo: ancorado embaixo, o
-  // painel nunca ultrapassa a área visível (a fila rola/encolhe antes de os
-  // controles saírem da tela).
-  const videoHudMaxHeight = Math.max(240, screenHeight - 56);
-
-  const artworkWidth = isTVLayout ? Math.min(artworkSize, Math.max(160, screenWidth - 68 - 44 - 540)) : artworkSize;
-  const artworkDisplayWidth = Math.min(artworkWidth, screenHeight * 0.62 * Math.max(0.4, artworkRatio));
-  const artworkBounds = { width: artworkDisplayWidth, height: artworkDisplayWidth / Math.max(0.4, artworkRatio), flexShrink: 0 };
+  const hudBottom = Math.max(8, verticalInset);
+  const videoHudMaxHeight = Math.min(screenHeight - 2 * hudBottom, Math.round(screenHeight * (short ? 0.9 : 0.68)));
 
   const initialTrack = route.params?.track || null;
 
@@ -149,6 +140,7 @@ export default function PlayerScreen({ route, navigation }) {
   const hasRetriedRef = useRef(false);
   const controlsVisibleRef = useRef(true);
   const controlsTimerRef = useRef(null);
+  const tapStart = useRef(null);
   const showAddToPlaylistRef = useRef(false);
   const showMusicPreferencesRef = useRef(false);
   const pendingVideoLoadRef = useRef(null);
@@ -158,6 +150,11 @@ export default function PlayerScreen({ route, navigation }) {
   const lyricsReqIdRef = useRef(0);
   const lyricsQuerySigRef = useRef('');
   const lyricsViewRef = useRef(null);
+  const currentLyricsRef = useRef(null);
+  const lyricVersionsRef = useRef(null);
+  const lyricsMenuSession = useRef(0);
+  const changedLyricsKey = useRef(null);
+  useEffect(() => { currentLyricsRef.current = lyrics; }, [lyrics]);
   // Rolagem da fila dentro do HUD de vídeo (a área pode encolher/rolar para os
   // controles nunca saírem da área visível).
   const videoQueueRef = useRef(null);
@@ -281,9 +278,22 @@ export default function PlayerScreen({ route, navigation }) {
   const closeMusicPreferences = useCallback(() => {
     showMusicPreferencesRef.current = false;
     setShowMusicPreferences(false);
-    showControls();
-  }, [showControls]);
+    lyricsMenuSession.current++;
+    if (changedLyricsKey.current && mediaTypeRef.current === 'audio' && changedLyricsKey.current === trackKeyOf(currentTrackRef.current)) {
+      clearControlsTimer();
+      controlsVisibleRef.current = false;
+      setControlsVisible(false);
+      lyricsVisibleRef.current = true;
+      setLyricsVisible(true);
+      hudOpacity.setValue(0);
+    } else {
+      showControls();
+    }
+    changedLyricsKey.current = null;
+  }, [showControls, clearControlsTimer, hudOpacity]);
   const openMusicPreferences = useCallback(() => {
+    lyricsMenuSession.current++;
+    changedLyricsKey.current = null;
     clearControlsTimer();
     showMusicPreferencesRef.current = true;
     setShowMusicPreferences(true);
@@ -324,6 +334,31 @@ export default function PlayerScreen({ route, navigation }) {
     if (result.ok) setLyrics({ status: 'ready', key, data: result.data });
     else if (result.status === 'unavailable') setLyrics({ status: 'unavailable', key, data: null });
     else setLyrics({ status: 'error', key, data: null });
+  }, []);
+
+  const switchLyrics = useCallback(async track => {
+    const key = trackKeyOf(track);
+    const scope = getPreferenceScope();
+    const session = lyricsMenuSession.current;
+    const isCurrent = () => showMusicPreferencesRef.current && session === lyricsMenuSession.current
+      && key === trackKeyOf(currentTrackRef.current) && scope === getPreferenceScope();
+    if (!key || !isCurrent()) return { cancelled: true };
+    const cached = lyricVersionsRef.current;
+    const result = await changePlaybackLyrics(track, {
+      records: cached?.key === key && cached.scope === scope ? cached.records : null,
+      getCurrent: () => currentLyricsRef.current?.key === key ? currentLyricsRef.current.data : null,
+      isCurrent,
+    });
+    if (!isCurrent()) return { cancelled: true };
+    if (result.data) {
+      lyricsReqIdRef.current++;
+      lyricVersionsRef.current = { key, scope, records: result.records };
+      changedLyricsKey.current = key;
+      const selection = { status: 'ready', key, data: result.data };
+      currentLyricsRef.current = selection;
+      setLyrics(selection);
+    }
+    return result;
   }, []);
 
   const closeLyrics = useCallback(() => {
@@ -957,7 +992,7 @@ export default function PlayerScreen({ route, navigation }) {
 
   // Controles chamados pelo RemoteControlProvider. A visibilidade é exposta
   // por ref para que OK revele o HUD sem depender de um render intermediário.
-  const togglePlayPause = useCallback(async () => {
+  const setPlaybackActive = useCallback(async (shouldPlay) => {
     touchVisibleControls();
     // Durante o carregamento/preparação a mídia ainda não está pronta para
     // alternar play/pause; o botão continua FOCÁVEL, mas a ação é segura.
@@ -965,7 +1000,7 @@ export default function PlayerScreen({ route, navigation }) {
     if (mediaTypeRef.current === 'video') {
       const currentVideo = videoRef.current;
       try {
-        if (isPlayingRef.current) {
+        if (!shouldPlay) {
           if (currentVideo) await currentVideo.pauseAsync();
         } else if (currentVideo) {
           await currentVideo.playAsync();
@@ -979,7 +1014,7 @@ export default function PlayerScreen({ route, navigation }) {
           range: null,
         }));
       }
-    } else if (isPlayingRef.current) {
+    } else if (!shouldPlay) {
       const pauseResult = await pauseAudio();
       if (!pauseResult?.success) showPlaybackDiagnostic(pauseResult.diagnostic);
     } else {
@@ -1008,6 +1043,18 @@ export default function PlayerScreen({ route, navigation }) {
       }
     }
   }, [touchVisibleControls, showPlaybackDiagnostic]);
+
+  const togglePlayPause = useCallback(() => setPlaybackActive(!isPlayingRef.current), [setPlaybackActive]);
+  const stopPlayback = useCallback(async () => {
+    if (isLoadingRef.current) return;
+    if (mediaTypeRef.current === 'video') {
+      try { await videoRef.current?.stopAsync(); }
+      catch (error) { showPlaybackDiagnostic(createStreamDiagnostic(error, { stage: 'PLAYER_STOP', mediaType: 'video' })); }
+    } else {
+      await setPlaybackActive(false);
+      await seekTo(0);
+    }
+  }, [setPlaybackActive, showPlaybackDiagnostic]);
 
   const next = useCallback(async () => {
     touchVisibleControls();
@@ -1109,6 +1156,8 @@ export default function PlayerScreen({ route, navigation }) {
   useEffect(() => {
     global.__playerControls = {
       togglePlayPause,
+      setPlaybackActive,
+      stop: stopPlayback,
       next,
       previous,
       revealControls: showControls,
@@ -1120,7 +1169,7 @@ export default function PlayerScreen({ route, navigation }) {
     return () => {
       delete global.__playerControls;
     };
-  }, [togglePlayPause, next, previous, showControls, touchVisibleControls, requestBack]);
+  }, [togglePlayPause, setPlaybackActive, stopPlayback, next, previous, showControls, touchVisibleControls, requestBack]);
 
   useEffect(() => {
     setupAudioMode();
@@ -1198,6 +1247,8 @@ export default function PlayerScreen({ route, navigation }) {
       identifyKeyRef.current = null;
       // Respostas de letras atrasadas não podem vazar para a próxima visita.
       lyricsReqIdRef.current += 1;
+      lyricsMenuSession.current++;
+      showMusicPreferencesRef.current = false;
       lyricsVisibleRef.current = false;
       lyricsQuerySigRef.current = '';
       YtDlpBridge.cancelCurrentRequest();
@@ -1415,10 +1466,9 @@ export default function PlayerScreen({ route, navigation }) {
   const displayPercent = duration > 0
     ? Math.min(100, Math.max(0, (displayMs / duration) * 100))
     : progressPercent;
-  const scrollProps = {
-    scrollRef: pageScrollRef,
-    scrollOffsetRef: pageOffsetRef,
-  };
+  const scrollProps = mediaType === 'video' && videoSource
+    ? { scrollRef: videoQueueRef, scrollOffsetRef: videoQueueOffsetRef }
+    : { scrollRef: pageScrollRef, scrollOffsetRef: pageOffsetRef };
 
   // A barra permanece na árvore (e focável) mesmo durante o carregamento;
   // só executa o seek quando a duração já é conhecida.
@@ -1486,7 +1536,7 @@ export default function PlayerScreen({ route, navigation }) {
   const musicPreferencesControl = (
     <Focusable id="player-music-preferences" group="player" order={8} {...scrollProps} onPress={openMusicPreferences}>
       <TouchableOpacity focusable={false} style={styles.lyricsButton} onPress={openMusicPreferences}>
-        <Text style={styles.lyricsButtonText}>VERSÕES / GOSTOS</Text>
+        <Text style={styles.lyricsButtonText}>Letras e versões</Text>
       </TouchableOpacity>
     </Focusable>
   );
@@ -1501,7 +1551,7 @@ export default function PlayerScreen({ route, navigation }) {
     scheduleQueuePrefetch();
   };
   const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} />;
-  const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
+  const preferencesModal = <MusicPreferencesModal key={trackKeyOf(currentTrack)} onChangeLyrics={switchLyrics} visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
   // Reforço do "foco segue visível": quando uma linha da fila recebe foco, o
   // FocusManager já tenta rolar; esta segunda passada cobre o caso de o layout
   // ainda não ter sido medido no instante exato do foco (linha recebeu o foco
@@ -1532,13 +1582,13 @@ export default function PlayerScreen({ route, navigation }) {
       browseQueueFrom(queueRef.current.length - QUEUE_EXTEND_THRESHOLD);
     }
   };
-  const renderQueueItem = (track, index, queueScroll = scrollProps) => (
+  const renderQueueItem = (track, index) => (
     <Focusable
-      key={track.id || index}
+      key={`${track.id || track.uri}-${index}`}
       id={`queue-item-${index}`}
       group="player"
       order={10 + index}
-      {...queueScroll}
+      {...scrollProps}
       onFocus={() => {
         touchVisibleControls();
         ensureRowVisible(`queue-item-${index}`);
@@ -1551,10 +1601,10 @@ export default function PlayerScreen({ route, navigation }) {
         style={[styles.queueItem, index === queueIndex && styles.queueItemActive]}
         onPress={() => playQueueTrack(track, index)}
       >
-        <Text style={[styles.queueItemTitle, index === queueIndex && styles.queueItemTitleActive]} numberOfLines={1}>
+        <Text style={[styles.queueItemTitle, isTV && styles.queueItemTitleTV, index === queueIndex && styles.queueItemTitleActive]} numberOfLines={1}>
           {track.title}
         </Text>
-        <Text style={styles.queueItemArtist} numberOfLines={1}>{track.artist}</Text>
+        <Text style={[styles.queueItemArtist, isTV && styles.queueItemArtistTV]} numberOfLines={1}>{track.artist}</Text>
       </TouchableOpacity>
     </Focusable>
   );
@@ -1571,20 +1621,9 @@ export default function PlayerScreen({ route, navigation }) {
           </Text>
         ) : null}
       </View>
-      {/* IMPORTANTE: passar (track, index) explicitamente. `map(renderQueueItem)`
-          passava o ARRAY como terceiro argumento (scrollProps), então a fila de
-          áudio ficava sem scrollRef e o foco não rolava a tela. */}
       {upcomingQueue.map((track, index) => renderQueueItem(track, queueIndex + 1 + index))}
     </View>
   ) : null;
-
-  // Rolagem própria da fila dentro do HUD de vídeo: quando a tela é baixa, a
-  // lista encolhe e rola internamente para os controles nunca ficarem fora da
-  // área visível (o foco e a rolagem continuam sincronizados pelo FocusManager).
-  const videoQueueScrollProps = {
-    scrollRef: videoQueueRef,
-    scrollOffsetRef: videoQueueOffsetRef,
-  };
 
   const hasDiagnosticScroll = diagnosticScrollInfo.contentHeight > diagnosticScrollInfo.viewportHeight + 2;
   const canScrollDiagnosticDown = diagnosticScrollInfo.offset < Math.max(
@@ -1678,7 +1717,7 @@ export default function PlayerScreen({ route, navigation }) {
       onFocus={touchVisibleControls}
     >
       <LyricsView
-        key={lyricsKeyNow || 'no-track'}
+        key={`${lyricsKeyNow || 'no-track'}:${lyricsDataNow?.id || 'auto'}`}
         ref={lyricsViewRef}
         data={lyricsDataNow}
         status={lyricsStatusNow}
@@ -1690,8 +1729,34 @@ export default function PlayerScreen({ route, navigation }) {
     </Focusable>
   );
 
+  // A swipe through the lyrics or the queue must finish without opening the HUD.
+  const touchHandlers = {
+    onTouchStart: ({ nativeEvent }) => {
+      tapStart.current = { x: nativeEvent.pageX, y: nativeEvent.pageY };
+      clearControlsTimer();
+    },
+    onTouchMove: ({ nativeEvent }) => {
+      const start = tapStart.current;
+      if (start && (Math.abs(nativeEvent.pageX - start.x) > 10 || Math.abs(nativeEvent.pageY - start.y) > 10)) {
+        tapStart.current = null;
+      }
+    },
+    onTouchEnd: () => {
+      if (tapStart.current && !controlsVisibleRef.current) showControls();
+      else if (controlsVisibleRef.current) restartControlsTimer();
+      tapStart.current = null;
+    },
+    onTouchCancel: () => {
+      tapStart.current = null;
+      if (controlsVisibleRef.current) restartControlsTimer();
+    },
+  };
+
   const audioLyricsMode = lyricsVisible && !controlsVisible && mediaType !== 'video';
-  const autoLyrics = <View style={[styles.autoLyrics, { height: isTVLayout ? Math.max(150, screenHeight * 0.75) : Math.max(140, screenHeight * 0.44) }]}>{lyricsScrollBlock}</View>;
+  const artworkBounds = getArtworkBounds(layout, artworkRatio, audioLyricsMode);
+  const lyricsHeight = Math.round((screenHeight - 2 * verticalInset) * (splitPlayer ? 0.76 : 0.52));
+  const autoLyrics = <View style={[styles.autoLyrics, { height: lyricsHeight }]}>{lyricsScrollBlock}</View>;
+
 
   if (isLoading && !currentTrack) {
     return (
@@ -1704,7 +1769,7 @@ export default function PlayerScreen({ route, navigation }) {
 
   if (mediaType === 'video' && videoSource) {
     return (
-      <View style={styles.videoContainer} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
+      <View style={styles.videoContainer} {...touchHandlers}>
         <Video
           key={videoSource.loadGeneration}
           ref={videoRef}
@@ -1733,52 +1798,33 @@ export default function PlayerScreen({ route, navigation }) {
           }}
         />
         {controlsVisible && (
+          <View pointerEvents="box-none" style={[styles.hudFrame, { left: gutter, right: gutter, bottom: hudBottom }]}>
             <Animated.View style={[styles.videoHud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
-              {/* Área flexível (topo do painel): a fila rola/encolhe quando a
-                  tela é baixa; os controles fixos abaixo nunca saem da tela. */}
-              {(playbackErrorPanel || upcomingQueue.length > 0) && (
-                <View style={styles.videoQueueArea}>
-                  {playbackErrorPanel || (
-                    <ScrollView
-                      ref={videoQueueRef}
-                      style={styles.videoQueueScroll}
-                      contentContainerStyle={styles.videoQueueContent}
-                      onScroll={event => onQueueScroll(event, videoQueueRef, videoQueueOffsetRef)}
-                      scrollEventThrottle={16}
-                      nestedScrollEnabled
-                      keyboardShouldPersistTaps="handled"
-                    >
-                      <Text style={styles.queueTitleVideo}>Próximas músicas</Text>
-                      {upcomingQueue.map((track, index) => renderQueueItem(track, queueIndex + 1 + index, videoQueueScrollProps))}
-                    </ScrollView>
-                  )}
-                </View>
-              )}
-              {screenHeight >= 470 && (
-                <View style={styles.videoTrackInfo}>
-                  <Text style={styles.videoTitle} numberOfLines={1}>{currentTrack?.title || '—'}</Text>
-                  <Text style={styles.videoArtist} numberOfLines={1}>{currentTrack?.artist || 'Desconhecido'}</Text>
-                </View>
-              )}
-              {readiness}
+              <ScrollView ref={videoQueueRef} style={styles.hudScroll}
+                contentContainerStyle={[styles.hudContent, short && styles.hudContentShort]}
+                onScroll={event => onQueueScroll(event, videoQueueRef, videoQueueOffsetRef)}
+                scrollEventThrottle={16} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                {!short && (
+                  <View style={styles.videoTrackInfo}>
+                    <Text style={styles.videoTitle} numberOfLines={1}>{currentTrack?.title || '—'}</Text>
+                    <Text style={styles.videoArtist} numberOfLines={1}>{currentTrack?.artist || 'Desconhecido'}</Text>
+                  </View>
+                )}
                 {progressBar}
-              <PlayerControls
-                isPlaying={isPlaying}
-                onBack={() => navigation.goBack()}
-                onPlayPause={togglePlayPause}
-                onNext={next}
-                onPrevious={previous}
-                onMediaTypeChange={handleMediaTypeChange}
-                mediaType={mediaType}
-                isLoading={isLoading}
-                compact
-                onInteraction={touchVisibleControls}
-              />
-              <View style={[styles.bottomControls, styles.bottomControlsVideo]}>
-                {addToPlaylistControl}
-                {musicPreferencesControl}
-              </View>
+                <PlayerControls isPlaying={isPlaying} onBack={() => navigation.goBack()}
+                  onPlayPause={togglePlayPause} onNext={next} onPrevious={previous}
+                  onMediaTypeChange={handleMediaTypeChange} mediaType={mediaType} isLoading={isLoading}
+                  {...scrollProps} compact onInteraction={touchVisibleControls} />
+                <View style={[styles.bottomControls, styles.bottomControlsVideo]}>
+                  {addToPlaylistControl}
+                  {musicPreferencesControl}
+                </View>
+                {readiness}
+                {playbackErrorPanel}
+                {queueContent}
+              </ScrollView>
             </Animated.View>
+          </View>
         )}
         {preferencesModal}
         <AddToPlaylistModal
@@ -1791,7 +1837,7 @@ export default function PlayerScreen({ route, navigation }) {
   }
 
   return (
-    <View style={styles.container} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
+    <View style={styles.container} {...touchHandlers}>
       {currentTrack && (
         <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
           <TrackArtwork uri={currentTrack.artworkUrl} videoId={currentTrack.videoId || currentTrack.id}
@@ -1799,18 +1845,17 @@ export default function PlayerScreen({ route, navigation }) {
           <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint]} />
         </View>
       )}
-      {(
       <ScrollView
         ref={pageScrollRef}
-        contentContainerStyle={[styles.content, isTVLayout && styles.contentTV, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
+        contentContainerStyle={[styles.content, layout.pageStyle, { paddingVertical: Math.max(16, verticalInset) }, audioLyricsMode && styles.lyricsContent]}
         onScroll={event => onQueueScroll(event, pageScrollRef, pageOffsetRef)}
         scrollEventThrottle={16}
         nestedScrollEnabled
         keyboardShouldPersistTaps="handled"
       >
-        <View style={[styles.audioLayout, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
-          <View style={audioLyricsMode && isTVLayout ? styles.lyricsArtworkColumn : undefined}>
-          <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork]}>
+        <View style={[styles.audioLayout, splitPlayer && [styles.audioLayoutSplit, { gap: layout.gap }], audioLyricsMode && splitPlayer && styles.lyricsLayoutSplit]}>
+          <View style={audioLyricsMode && splitPlayer ? styles.lyricsArtworkColumn : undefined}>
+          <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && splitPlayer && styles.lyricsArtwork]}>
             {/* Capa sempre ocupa o espaço reservado (stretch), com fallback de
                 URLs e placeholder se nada carregar. */}
             <TrackArtwork
@@ -1823,17 +1868,17 @@ export default function PlayerScreen({ route, navigation }) {
               placeholderText="♪"
             />
           </View>
-          {audioLyricsMode && isTVLayout && (
-            <View style={[styles.trackInfo, styles.trackInfoTV, { width: artworkDisplayWidth }]}>
-              <Text style={[styles.title, styles.lyricsTrackTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
+          {audioLyricsMode && splitPlayer && (
+            <View style={[styles.trackInfo, styles.trackInfoSplit, { width: artworkBounds.width }]}>
+              <Text style={[styles.title, styles.lyricsTrackTitle, isTV && styles.titleTV]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
               <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
             </View>
           )}
           </View>
 
-          <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV, audioLyricsMode && isTVLayout && styles.lyricsPanelTV]}>
-            {!(audioLyricsMode && isTVLayout) && <View style={[styles.trackInfo, isTVLayout && styles.trackInfoTV]}>
-              <Text style={styles.title} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
+          <View style={[styles.audioPanel, splitPlayer && styles.audioPanelSplit, audioLyricsMode && splitPlayer && styles.lyricsPanelSplit]}>
+            {!(audioLyricsMode && splitPlayer) && <View style={[styles.trackInfo, splitPlayer && styles.trackInfoSplit]}>
+              <Text style={[styles.title, splitPlayer && styles.lyricsTrackTitle, isTV && styles.titleTV]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
               <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
             </View>}
 
@@ -1871,7 +1916,6 @@ export default function PlayerScreen({ route, navigation }) {
           </View>
         </View>
       </ScrollView>
-      )}
       {preferencesModal}
       <AddToPlaylistModal
         visible={showAddToPlaylist}
@@ -1886,18 +1930,17 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212' },
   autoLyrics: { width: '100%', overflow: 'hidden' },
   lyricsBackdropTint: { backgroundColor: 'rgba(12,12,15,0.76)' },
-  lyricsContentTV: { flexGrow: 1, justifyContent: 'center', paddingBottom: 24 },
-  lyricsLayoutTV: { alignItems: 'center', gap: 48 },
+  lyricsContent: { flexGrow: 1, justifyContent: 'center' },
+  lyricsLayoutSplit: { alignItems: 'center' },
   lyricsArtworkColumn: { flexShrink: 0, alignItems: 'flex-start' },
   lyricsArtwork: { borderRadius: 8, marginBottom: 16 },
   lyricsTrackTitle: { textAlign: 'left' },
-  lyricsPanelTV: { paddingTop: 0, minWidth: 0 },
-  content: { padding: 20, paddingBottom: 46, alignItems: 'center' },
-  contentTV: { paddingHorizontal: 34, paddingTop: 30, width: '100%', maxWidth: 1700, alignSelf: 'center' },
+  lyricsPanelSplit: { paddingTop: 0, minWidth: 0 },
+  content: { alignItems: 'center' },
   audioLayout: { width: '100%', alignItems: 'center' },
-  audioLayoutTV: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', gap: 44 },
-  audioPanel: { width: '100%', alignItems: 'center' },
-  audioPanelTV: { flex: 1, maxWidth: 980, alignItems: 'stretch', paddingTop: 28 },
+  audioLayoutSplit: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center' },
+  audioPanel: { width: '100%', maxWidth: 620, alignItems: 'stretch' },
+  audioPanelSplit: { flex: 1, minWidth: 0, width: 'auto', maxWidth: 980 },
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#121212' },
   loadingText: { color: '#fff', marginTop: 10, fontSize: 16 },
   artworkContainer: { borderRadius: 16, overflow: 'hidden', marginBottom: 28, maxWidth: '100%', backgroundColor: '#282828' },
@@ -1905,20 +1948,21 @@ const styles = StyleSheet.create({
   artworkPlaceholder: { width: '100%', height: '100%', backgroundColor: '#282828', justifyContent: 'center', alignItems: 'center' },
   artworkPlaceholderText: { fontSize: 80, color: '#b3b3b3' },
   trackInfo: { alignItems: 'center', marginBottom: 25, width: '100%' },
-  trackInfoTV: { alignItems: 'flex-start' },
+  trackInfoSplit: { alignItems: 'flex-start' },
   title: { fontSize: 26, fontWeight: 'bold', color: '#fff', textAlign: 'center', marginBottom: 7 },
+  titleTV: { fontSize: 32 },
   artist: { fontSize: 19, color: '#b3b3b3', textAlign: 'center' },
-  progressContainer: { flexDirection: 'row', alignItems: 'center', width: '100%', marginBottom: 20 },
+  progressContainer: { flexDirection: 'row', alignItems: 'center', width: '100%', marginBottom: 6 },
   preparingText: { color: '#ffd1d1', fontSize: 14, textAlign: 'center', marginBottom: 14 },
   time: { color: '#b3b3b3', fontSize: 13, width: 48, textAlign: 'center' },
   seekFocusable: { flex: 1, marginHorizontal: 10, justifyContent: 'center' },
   seekFocusStyle: { borderColor: '#1DB954' },
-  progressTouch: { justifyContent: 'center', height: 26, width: '100%' },
+  progressTouch: { justifyContent: 'center', height: 48, width: '100%' },
   progressBar: { height: 5, backgroundColor: '#3d3d3d', borderRadius: 3, overflow: 'hidden', width: '100%' },
   progressFill: { height: '100%', backgroundColor: '#1DB954', borderRadius: 3 },
-  bottomControls: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 22, marginBottom: 24 },
+  bottomControls: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 22, marginBottom: 24 },
   muteButton: { width: 58, height: 50, justifyContent: 'center', alignItems: 'center' },
-  muteButtonText: { fontSize: 24 },
+  muteButtonText: { fontSize: 26, color: '#fff' },
   queueSection: { width: '100%', marginTop: 14 },
   queueHeader: { marginBottom: 10 },
   queueTitle: { fontSize: 20, fontWeight: 'bold', color: '#fff' },
@@ -1927,6 +1971,8 @@ const styles = StyleSheet.create({
   queueItem: { padding: 14, borderBottomWidth: 1, borderBottomColor: '#282828' },
   queueItemActive: { backgroundColor: '#1a1a1a', borderLeftWidth: 3, borderLeftColor: '#1DB954' },
   queueItemTitle: { color: '#fff', fontSize: 15, marginBottom: 3 },
+  queueItemTitleTV: { fontSize: 20 },
+  queueItemArtistTV: { fontSize: 16, color: '#b3b3b3' },
   queueItemTitleActive: { color: '#1DB954' },
   queueItemArtist: { color: '#727272', fontSize: 13 },
   diagnosticFocusTarget: { width: '100%' },
@@ -1938,10 +1984,11 @@ const styles = StyleSheet.create({
   debugErrorText: { color: '#ffd1d1', fontSize: 12, lineHeight: 17, marginTop: 12, fontFamily: 'monospace' },
   diagnosticScrollIndicator: { color: '#ffd1d1', fontSize: 14, lineHeight: 18, textAlign: 'center', marginTop: 2 },
   videoContainer: { flex: 1, backgroundColor: '#000' },
-  videoHud: { position: 'absolute', left: 24, right: 24, bottom: 26, maxWidth: 1200, alignSelf: 'center', padding: 18, paddingBottom: 14, borderRadius: 16, backgroundColor: 'rgba(18,18,18,0.94)' },
-  videoQueueArea: { flexShrink: 1, minHeight: 0, width: '100%', overflow: 'hidden', marginBottom: 8 },
-  videoQueueScroll: { flex: 1, width: '100%' },
-  videoQueueContent: { paddingBottom: 6 },
+  hudFrame: { position: 'absolute', alignItems: 'center' },
+  videoHud: { width: '100%', maxWidth: 1100, borderRadius: 16, overflow: 'hidden', backgroundColor: 'rgba(18,18,18,0.94)' },
+  hudScroll: { flexGrow: 0 },
+  hudContent: { padding: 16 },
+  hudContentShort: { paddingVertical: 6 },
   videoTrackInfo: { alignItems: 'flex-start', marginBottom: 10 },
   videoTitle: { color: '#fff', fontSize: 22, fontWeight: '700', marginBottom: 4 },
   videoArtist: { color: '#b3b3b3', fontSize: 16 },
