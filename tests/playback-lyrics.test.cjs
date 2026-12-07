@@ -177,7 +177,7 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  }};
  // Refatoração refactor/split-lomatunes: usePlayerQueue (src/screens/player/)
  // importa os mesmos módulos com o especificador '../../...'.
- for (const key of ['../services/recommendationService','../services/prefetchService','../services/cacheMaintenanceService','../services/mediaService','../services/musicPreferencesService','../components/Focusable','../services/audioSourceService','../services/artistService','../services/trackIdentificationService','../native/YtDlpBridge','../services/musicService']) e.h.mocks['../'+key]=e.h.mocks[key];
+ for (const key of ['../services/recommendationService','../services/prefetchService','../services/cacheMaintenanceService','../services/mediaService','../services/musicPreferencesService','../components/Focusable','../services/audioSourceService','../services/artistService','../services/trackIdentificationService','../native/YtDlpBridge','../services/musicService','../components/PlayerControls','../components/TrackArtwork','../components/AddToPlaylistModal','../components/LyricsView']) e.h.mocks['../'+key]=e.h.mocks[key];
  const C=e.h.load('src/screens/Player.js').default;let tree;
  await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{route:{params:{track:song()}},navigation:{goBack(){}}}));for(let i=0;i<10;i++)await tick();});
  assert.equal(calls.filter(call=>call[0]==='video-lookup').length,0,'opening the selected track starts audio only');

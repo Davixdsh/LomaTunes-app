@@ -2,27 +2,24 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
-  Animated,
   useWindowDimensions,
 } from 'react-native';
-import { Video } from 'expo-av';
 import styles from './player/Player.styles';
 import usePlayerControls from './player/usePlayerControls';
 import usePlayerQueue from './player/usePlayerQueue';
 import usePlayerPlayback from './player/usePlayerPlayback';
+import PlayerVideoView from './player/PlayerVideoView';
+import PlayerAudioView from './player/PlayerAudioView';
+import PlayerQueueList from './player/PlayerQueueList';
+import PlayerLyricsPanel from './player/PlayerLyricsPanel';
 
 import PlaybackReadiness from '../components/PlaybackReadiness';
 import MusicPreferencesModal from '../components/MusicPreferencesModal';
 import { getPlayerPreferences, onMusicPreferencesChange } from '../services/musicPreferencesService';
-import PlayerControls from '../components/PlayerControls';
 import Focusable from '../components/Focusable';
-import TrackArtwork from '../components/TrackArtwork';
-import AddToPlaylistModal from '../components/AddToPlaylistModal';
-import LyricsView from '../components/LyricsView';
 import {
   trackIdentityKey,
 } from '../services/recommendationService';
@@ -597,30 +594,31 @@ export default function PlayerScreen({ route, navigation }) {
 
   // Lista de próximas músicas gerada automaticamente (parte do Player).
   const upcomingQueue = queue.slice(queueIndex + 1);
-  const queueContent = upcomingQueue.length ? (
-    <View style={styles.queueSection}>
-      <View style={styles.queueHeader}>
-        <Text style={styles.queueTitle}>Próximas músicas</Text>
-        {queueMetaRef.current.seedTrack?.artist ? (
-          <Text style={styles.queueSubtitle} numberOfLines={1}>
-            relacionadas a {queueMetaRef.current.seedTrack.artist}
-          </Text>
-        ) : null}
-      </View>
-      {/* IMPORTANTE: passar (track, index) explicitamente. `map(renderQueueItem)`
-          passava o ARRAY como terceiro argumento (scrollProps), então a fila de
-          áudio ficava sem scrollRef e o foco não rolava a tela. */}
-      {upcomingQueue.map((track, index) => renderQueueItem(track, queueIndex + 1 + index))}
-    </View>
-  ) : null;
+  const queueContent = (
+    <PlayerQueueList
+      variant="audio"
+      upcomingQueue={upcomingQueue}
+      queueIndex={queueIndex}
+      seedArtist={queueMetaRef.current.seedTrack?.artist}
+      renderQueueItem={renderQueueItem}
+    />
+  );
+  const videoQueueList = (
+    <PlayerQueueList
+      variant="video"
+      upcomingQueue={upcomingQueue}
+      queueIndex={queueIndex}
+      renderQueueItem={renderQueueItem}
+      videoQueueRef={videoQueueRef}
+      videoQueueOffsetRef={videoQueueOffsetRef}
+      onQueueScroll={onQueueScroll}
+    />
+  );
+  const audioLyricsMode = lyricsVisible && !controlsVisible && mediaType !== 'video';
 
   // Rolagem própria da fila dentro do HUD de vídeo: quando a tela é baixa, a
   // lista encolhe e rola internamente para os controles nunca ficarem fora da
   // área visível (o foco e a rolagem continuam sincronizados pelo FocusManager).
-  const videoQueueScrollProps = {
-    scrollRef: videoQueueRef,
-    scrollOffsetRef: videoQueueOffsetRef,
-  };
 
   const hasDiagnosticScroll = diagnosticScrollInfo.contentHeight > diagnosticScrollInfo.viewportHeight + 2;
   const canScrollDiagnosticDown = diagnosticScrollInfo.offset < Math.max(
@@ -700,34 +698,20 @@ export default function PlayerScreen({ route, navigation }) {
     : (lyricsKeyNow ? 'loading' : 'unavailable');
   const lyricsDataNow = lyricsReadyForCurrent ? lyrics.data : null;
 
-  const lyricsScrollBlock = (
-    <Focusable
-      id="player-lyrics-scroll"
-      group="player"
-      order={3}
-      style={styles.lyricsScrollFocusable}
-      focusStyle={styles.lyricsScrollFocusStyle}
-      onDirection={(direction) => {
-        const handled = lyricsViewRef.current?.scrollPage(direction) === true;
-        return handled;
-      }}
+  const autoLyrics = (
+    <PlayerLyricsPanel
+      height={isTVLayout ? Math.max(150, screenHeight * 0.75) : Math.max(140, screenHeight * 0.44)}
+      lyricsKey={lyricsKeyNow}
+      lyricsData={lyricsDataNow}
+      lyricsStatus={lyricsStatusNow}
+      positionMs={position}
+      lyricsDisplay={lyricsDisplay}
+      lyricsViewRef={lyricsViewRef}
+      onRetry={() => requestLyrics(currentTrack, { force: true })}
       onFocus={touchVisibleControls}
-    >
-      <LyricsView
-        key={lyricsKeyNow || 'no-track'}
-        ref={lyricsViewRef}
-        data={lyricsDataNow}
-        status={lyricsStatusNow}
-        positionMs={position}
-        style={styles.lyricsViewFill}
-        onPressRetry={() => requestLyrics(currentTrack, { force: true })}
-        displayPreferences={lyricsDisplay}
-      />
-    </Focusable>
+    />
   );
 
-  const audioLyricsMode = lyricsVisible && !controlsVisible && mediaType !== 'video';
-  const autoLyrics = <View style={[styles.autoLyrics, { height: isTVLayout ? Math.max(150, screenHeight * 0.75) : Math.max(140, screenHeight * 0.44) }]}>{lyricsScrollBlock}</View>;
 
   if (isLoading && !currentTrack) {
     return (
@@ -740,181 +724,80 @@ export default function PlayerScreen({ route, navigation }) {
 
   if (mediaType === 'video' && videoSource) {
     return (
-      <View style={styles.videoContainer} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
-        <Video
-          key={videoSource.loadGeneration}
-          ref={videoRef}
-          source={videoSource}
-          style={StyleSheet.absoluteFillObject}
-          shouldPlay={false}
-          useNativeControls={false}
-          resizeMode="contain"
-          onLoad={status => {
-            const pending = pendingVideoLoadRef.current;
-            if (pending?.generation === videoSource.loadGeneration) pending.resolve(status);
-          }}
-          onError={message => {
-            const pending = pendingVideoLoadRef.current;
-            if (pending?.generation === videoSource.loadGeneration) pending.reject(Object.assign(new Error(String(message)), { code: 'PLAYER_LOAD_ERROR' }));
-            else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current({ isLoaded: false, error: String(message) });
-          }}
-          onPlaybackStatusUpdate={status => {
-            const pending = pendingVideoLoadRef.current;
-            if (pending?.generation === videoSource.loadGeneration) {
-              if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: 'PLAYER_LOAD_ERROR' }));
-              else if (status.isLoaded) pending.resolve(status);
-              return;
-            }
-            if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
-          }}
-        />
-        {controlsVisible && (
-            <Animated.View style={[styles.videoHud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
-              {/* Área flexível (topo do painel): a fila rola/encolhe quando a
-                  tela é baixa; os controles fixos abaixo nunca saem da tela. */}
-              {(playbackErrorPanel || upcomingQueue.length > 0) && (
-                <View style={styles.videoQueueArea}>
-                  {playbackErrorPanel || (
-                    <ScrollView
-                      ref={videoQueueRef}
-                      style={styles.videoQueueScroll}
-                      contentContainerStyle={styles.videoQueueContent}
-                      onScroll={event => onQueueScroll(event, videoQueueRef, videoQueueOffsetRef)}
-                      scrollEventThrottle={16}
-                      nestedScrollEnabled
-                      keyboardShouldPersistTaps="handled"
-                    >
-                      <Text style={styles.queueTitleVideo}>Próximas músicas</Text>
-                      {upcomingQueue.map((track, index) => renderQueueItem(track, queueIndex + 1 + index, videoQueueScrollProps))}
-                    </ScrollView>
-                  )}
-                </View>
-              )}
-              {screenHeight >= 470 && (
-                <View style={styles.videoTrackInfo}>
-                  <Text style={styles.videoTitle} numberOfLines={1}>{currentTrack?.title || '—'}</Text>
-                  <Text style={styles.videoArtist} numberOfLines={1}>{currentTrack?.artist || 'Desconhecido'}</Text>
-                </View>
-              )}
-              {readiness}
-                {progressBar}
-              <PlayerControls
-                isPlaying={isPlaying}
-                onBack={() => navigation.goBack()}
-                onPlayPause={togglePlayPause}
-                onNext={next}
-                onPrevious={previous}
-                onMediaTypeChange={handleMediaTypeChange}
-                mediaType={mediaType}
-                isLoading={isLoading}
-                compact
-                onInteraction={touchVisibleControls}
-              />
-              <View style={[styles.bottomControls, styles.bottomControlsVideo]}>
-                {addToPlaylistControl}
-                {musicPreferencesControl}
-              </View>
-            </Animated.View>
-        )}
-        {preferencesModal}
-        <AddToPlaylistModal
-          visible={showAddToPlaylist}
-          track={currentTrack}
-          onClose={closeAddToPlaylist}
-        />
-      </View>
+      <PlayerVideoView
+        videoSource={videoSource}
+        videoRef={videoRef}
+        pendingVideoLoadRef={pendingVideoLoadRef}
+        loadGenerationRef={loadGenerationRef}
+        statusHandlerRef={statusHandlerRef}
+        controlsVisible={controlsVisible}
+        controlsVisibleRef={controlsVisibleRef}
+        showControls={showControls}
+        hudOpacity={hudOpacity}
+        videoHudMaxHeight={videoHudMaxHeight}
+        screenHeight={screenHeight}
+        currentTrack={currentTrack}
+        playbackErrorPanel={playbackErrorPanel}
+        upcomingQueue={upcomingQueue}
+        videoQueueList={videoQueueList}
+        readiness={readiness}
+        progressBar={progressBar}
+        isPlaying={isPlaying}
+        togglePlayPause={togglePlayPause}
+        next={next}
+        previous={previous}
+        handleMediaTypeChange={handleMediaTypeChange}
+        mediaType={mediaType}
+        isLoading={isLoading}
+        touchVisibleControls={touchVisibleControls}
+        addToPlaylistControl={addToPlaylistControl}
+        musicPreferencesControl={musicPreferencesControl}
+        preferencesModal={preferencesModal}
+        showAddToPlaylist={showAddToPlaylist}
+        closeAddToPlaylist={closeAddToPlaylist}
+        navigation={navigation}
+      />
     );
   }
 
   return (
-    <View style={styles.container} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
-      {currentTrack && (
-        <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
-          <TrackArtwork uri={currentTrack.artworkUrl} videoId={currentTrack.videoId || currentTrack.id}
-            highResolution blurRadius={24} resizeMode="cover" placeholderText="" />
-          <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint]} />
-        </View>
-      )}
-      {(
-      <ScrollView
-        ref={pageScrollRef}
-        contentContainerStyle={[styles.content, isTVLayout && styles.contentTV, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
-        onScroll={event => onQueueScroll(event, pageScrollRef, pageOffsetRef)}
-        scrollEventThrottle={16}
-        nestedScrollEnabled
-        keyboardShouldPersistTaps="handled"
-      >
-        <View style={[styles.audioLayout, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
-          <View style={audioLyricsMode && isTVLayout ? styles.lyricsArtworkColumn : undefined}>
-          <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork]}>
-            {/* Capa sempre ocupa o espaço reservado (stretch), com fallback de
-                URLs e placeholder se nada carregar. */}
-            <TrackArtwork
-              uri={currentTrack?.artworkUrl}
-              videoId={currentTrack?.videoId || currentTrack?.id}
-              highResolution
-              style={styles.artwork}
-              resizeMode="contain"
-              onAspectRatio={setArtworkRatio}
-              placeholderText="♪"
-            />
-          </View>
-          {audioLyricsMode && isTVLayout && (
-            <View style={[styles.trackInfo, styles.trackInfoTV, { width: artworkDisplayWidth }]}>
-              <Text style={[styles.title, styles.lyricsTrackTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-              <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
-            </View>
-          )}
-          </View>
-
-          <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV, audioLyricsMode && isTVLayout && styles.lyricsPanelTV]}>
-            {!(audioLyricsMode && isTVLayout) && <View style={[styles.trackInfo, isTVLayout && styles.trackInfoTV]}>
-              <Text style={styles.title} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-              <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
-            </View>}
-
-            {lyricsVisible && !controlsVisible && autoLyrics}
-            {controlsVisible && (
-              <Animated.View style={{ opacity: hudOpacity }}>
-                {isLoading && mediaType === 'video' && (
-                  <Text style={styles.preparingText}>Preparando URL do clipe…</Text>
-                )}
-                {isLoading && mediaType === 'audio' && (
-                  <Text style={styles.preparingText}>Preparando URL do áudio…</Text>
-                )}
-                {readiness}
-              {progressBar}
-                <PlayerControls
-                  isPlaying={isPlaying}
-                  onBack={() => navigation.goBack()}
-                  onPlayPause={togglePlayPause}
-                  onNext={next}
-                  onPrevious={previous}
-                  onMediaTypeChange={handleMediaTypeChange}
-                  mediaType={mediaType}
-                  isLoading={isLoading}
-                  {...scrollProps}
-                  onInteraction={touchVisibleControls}
-                />
-                <View style={styles.bottomControls}>
-                  {addToPlaylistControl}
-                    {musicPreferencesControl}
-                </View>
-                {queueContent}
-                {playbackErrorPanel}
-              </Animated.View>
-            )}
-          </View>
-        </View>
-      </ScrollView>
-      )}
-      {preferencesModal}
-      <AddToPlaylistModal
-        visible={showAddToPlaylist}
-        track={currentTrack}
-        onClose={closeAddToPlaylist}
-      />
-    </View>
+    <PlayerAudioView
+      currentTrack={currentTrack}
+      artworkBounds={artworkBounds}
+      artworkDisplayWidth={artworkDisplayWidth}
+      isTVLayout={isTVLayout}
+      screenHeight={screenHeight}
+      audioLyricsMode={audioLyricsMode}
+      lyricsVisible={lyricsVisible}
+      controlsVisible={controlsVisible}
+      controlsVisibleRef={controlsVisibleRef}
+      showControls={showControls}
+      hudOpacity={hudOpacity}
+      pageScrollRef={pageScrollRef}
+      pageOffsetRef={pageOffsetRef}
+      onQueueScroll={onQueueScroll}
+      setArtworkRatio={setArtworkRatio}
+      readiness={readiness}
+      progressBar={progressBar}
+      isPlaying={isPlaying}
+      togglePlayPause={togglePlayPause}
+      next={next}
+      previous={previous}
+      handleMediaTypeChange={handleMediaTypeChange}
+      mediaType={mediaType}
+      isLoading={isLoading}
+      touchVisibleControls={touchVisibleControls}
+      scrollProps={scrollProps}
+      addToPlaylistControl={addToPlaylistControl}
+      musicPreferencesControl={musicPreferencesControl}
+      queueContent={queueContent}
+      playbackErrorPanel={playbackErrorPanel}
+      preferencesModal={preferencesModal}
+      showAddToPlaylist={showAddToPlaylist}
+      closeAddToPlaylist={closeAddToPlaylist}
+      autoLyrics={autoLyrics}
+      navigation={navigation}
+    />
   );
 }
 
