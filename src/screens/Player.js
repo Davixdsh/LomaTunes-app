@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { Video } from 'expo-av';
 import styles from './player/Player.styles';
+import usePlayerControls from './player/usePlayerControls';
 
 import PlaybackReadiness from '../components/PlaybackReadiness';
 import MusicPreferencesModal from '../components/MusicPreferencesModal';
@@ -74,7 +75,6 @@ import {
   withRetryContext,
 } from '../utils/errors';
 
-const HUD_TIMEOUT_MS = 3500;
 const QUEUE_PAGE_SIZE = 10;
 const QUEUE_PAGE_TRIGGER = 7;
 const QUEUE_EXTEND_THRESHOLD = QUEUE_PAGE_SIZE - QUEUE_PAGE_TRIGGER + 1;
@@ -126,12 +126,8 @@ export default function PlayerScreen({ route, navigation }) {
   const [error, setError] = useState(null);
   const [errorDiagnostic, setErrorDiagnostic] = useState(null);
   const [mediaType, setMediaType] = useState('audio');
-  const [controlsVisible, setControlsVisible] = useState(true);
-  const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
-  const [showMusicPreferences, setShowMusicPreferences] = useState(false);
   // Letras sincronizadas (LRCLIB): { status, key, data }.
   const [lyrics, setLyrics] = useState(null);
-  const [lyricsVisible, setLyricsVisible] = useState(false);
   const [lyricsDisplay, setLyricsDisplay] = useState({ fontScale: 1, contrast: 'normal' });
   // Pré-visualização de seek (posição escolhida com ← → antes do OK).
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
@@ -150,12 +146,7 @@ export default function PlayerScreen({ route, navigation }) {
   const isLoadingRef = useRef(false);
   const loadGenerationRef = useRef(0);
   const hasRetriedRef = useRef(false);
-  const controlsVisibleRef = useRef(true);
-  const controlsTimerRef = useRef(null);
-  const showAddToPlaylistRef = useRef(false);
-  const showMusicPreferencesRef = useRef(false);
   const pendingVideoLoadRef = useRef(null);
-  const lyricsVisibleRef = useRef(false);
   // Identificador da requisição de letras: respostas atrasadas de uma música
   // anterior nunca substituem a letra da música atual.
   const lyricsReqIdRef = useRef(0);
@@ -190,7 +181,6 @@ export default function PlayerScreen({ route, navigation }) {
   const queueExtendPromiseRef = useRef(null);
   const queueExtendAttemptedRef = useRef(-1);
   const queueBrowseThroughRef = useRef(0);
-  const hudOpacity = useRef(new Animated.Value(1)).current;
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
   const diagnosticScrollRef = useRef(null);
@@ -203,6 +193,27 @@ export default function PlayerScreen({ route, navigation }) {
     viewportHeight: 0,
   });
 
+  const {
+    controlsVisible,
+    setControlsVisible,
+    controlsVisibleRef,
+    hudOpacity,
+    showAddToPlaylist,
+    showMusicPreferences,
+    lyricsVisible,
+    setLyricsVisible,
+    lyricsVisibleRef,
+    clearControlsTimer,
+    restartControlsTimer,
+    showControls,
+    touchVisibleControls,
+    openAddToPlaylist,
+    closeAddToPlaylist,
+    openMusicPreferences,
+    closeMusicPreferences,
+    requestBack,
+  } = usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying });
+
   useEffect(() => {
     isPlayingRef.current = isPlaying;
     queueRef.current = queue;
@@ -211,87 +222,13 @@ export default function PlayerScreen({ route, navigation }) {
     mediaTypeRef.current = mediaType;
   }, [isPlaying, queue, queueIndex, position, mediaType]);
 
-  const clearControlsTimer = useCallback(() => {
-    if (controlsTimerRef.current) {
-      clearTimeout(controlsTimerRef.current);
-      controlsTimerRef.current = null;
-    }
-  }, []);
 
-  const hideControls = useCallback(() => {
-    if (isLoadingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
-    controlsVisibleRef.current = false;
-    Animated.timing(hudOpacity, {
-      toValue: 0,
-      duration: 180,
-      useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (finished && !controlsVisibleRef.current) {
-        setControlsVisible(false);
-        const showLyrics = mediaTypeRef.current !== 'video';
-        lyricsVisibleRef.current = showLyrics;
-        setLyricsVisible(showLyrics);
-      }
-    });
-  }, [hudOpacity]);
 
-  const restartControlsTimer = useCallback(() => {
-    clearControlsTimer();
-    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
-    controlsTimerRef.current = setTimeout(hideControls, HUD_TIMEOUT_MS);
-  }, [clearControlsTimer, hideControls]);
 
-  const showControls = useCallback(() => {
-    clearControlsTimer();
-    lyricsVisibleRef.current = false; setLyricsVisible(false);
-    controlsVisibleRef.current = true;
-    setControlsVisible(true);
-    hudOpacity.stopAnimation();
-    hudOpacity.setValue(0);
-    Animated.timing(hudOpacity, {
-      toValue: 1,
-      duration: 180,
-      useNativeDriver: true,
-    }).start();
-    restartControlsTimer();
-  }, [clearControlsTimer, hudOpacity, restartControlsTimer]);
 
-  useEffect(() => {
-    if (isPlaying && controlsVisible) restartControlsTimer();
-    else if (!isPlaying) clearControlsTimer();
-  }, [isPlaying, controlsVisible, restartControlsTimer, clearControlsTimer]);
 
-  const touchVisibleControls = useCallback(() => {
-    if (controlsVisibleRef.current) restartControlsTimer();
-  }, [restartControlsTimer]);
 
   // ---------------------------------------------------------------------------
-  // Janela "Adicionar à playlist" (substitui o botão de mudo)
-  // ---------------------------------------------------------------------------
-
-  const closeAddToPlaylist = useCallback(() => {
-    showAddToPlaylistRef.current = false;
-    setShowAddToPlaylist(false);
-    // Garante que os controles apareçam para receber o foco de volta.
-    showControls();
-  }, [showControls]);
-
-  const openAddToPlaylist = useCallback(() => {
-    touchVisibleControls();
-    showAddToPlaylistRef.current = true;
-    setShowAddToPlaylist(true);
-  }, [touchVisibleControls]);
-
-  const closeMusicPreferences = useCallback(() => {
-    showMusicPreferencesRef.current = false;
-    setShowMusicPreferences(false);
-    showControls();
-  }, [showControls]);
-  const openMusicPreferences = useCallback(() => {
-    clearControlsTimer();
-    showMusicPreferencesRef.current = true;
-    setShowMusicPreferences(true);
-  }, [clearControlsTimer]);
 
   // Oculta imediatamente os controles (sem animação): usado ao entrar no modo
   // Letras para liberar espaço e liberar o foco para os elementos da letra.
@@ -330,13 +267,6 @@ export default function PlayerScreen({ route, navigation }) {
     else setLyrics({ status: 'error', key, data: null });
   }, []);
 
-  const closeLyrics = useCallback(() => {
-    if (!lyricsVisibleRef.current) return;
-    lyricsVisibleRef.current = false;
-    setLyricsVisible(false);
-    // Os controles voltam com o foco restaurado (play/pause).
-    showControls();
-  }, [showControls]);
   // Ao trocar de música — ou quando a identificação (MusicBrainz/parse)
   // atualiza o artista/título — (re)busca a letra em segundo plano. Nunca
   // bloqueia o início da reprodução.
@@ -345,20 +275,6 @@ export default function PlayerScreen({ route, navigation }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTrack, requestLyrics]);
 
-  // Consumido pelo RemoteControlProvider no BACK: fecha apenas a janela/modo
-  // interno do Player (playlist → letras) sem sair da tela.
-  const requestBack = useCallback(() => {
-    if (showMusicPreferencesRef.current) { closeMusicPreferences(); return true; }
-    if (showAddToPlaylistRef.current) {
-      closeAddToPlaylist();
-      return true;
-    }
-    if (lyricsVisibleRef.current) {
-      closeLyrics();
-      return true;
-    }
-    return false;
-  }, [closeAddToPlaylist, closeLyrics, closeMusicPreferences]);
 
   // ---------------------------------------------------------------------------
   // Identificação automática do artista (sem bloquear a reprodução)
@@ -1237,13 +1153,6 @@ export default function PlayerScreen({ route, navigation }) {
     return clearControlsTimer;
   }, [currentTrack, isPlaying, restartControlsTimer, clearControlsTimer]);
 
-  useEffect(() => {
-    if (!controlsVisible) return undefined;
-    const timer = setTimeout(() => {
-      if (FocusManager.getGroup() === 'player') FocusManager.focus('player-play-pause');
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [controlsVisible]);
 
   const handleMediaTypeChange = async (nextType) => {
     if (nextType === mediaType || !currentTrackRef.current) return;

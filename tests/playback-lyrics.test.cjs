@@ -149,6 +149,9 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  e.h.mocks['../components/TrackArtwork']=props=>React.createElement('TrackArtwork',props);
  e.h.mocks['../components/LyricsView']=React.forwardRef(()=>null);
  e.h.mocks['../native/FocusManager']={getGroup:()=> 'player',focus(){},getFocusedId:()=>null,ensureVisible(){}};
+ // Refatoração refactor/split-lomatunes: usePlayerControls (src/screens/player/)
+ // importa o FocusManager com o especificador '../../...'.
+ e.h.mocks['../../native/FocusManager']=e.h.mocks['../native/FocusManager'];
  e.h.mocks['../native/YtDlpBridge']={cancelCurrentRequest:async()=>{},isAvailable:()=>true};
  const artists=e.h.load('src/services/artistService.js');e.h.mocks['../services/artistService']={...artists,startTrackIdentification:()=>()=>{}};
  e.h.mocks['../services/trackIdentificationService']={identify:async()=>({})};
