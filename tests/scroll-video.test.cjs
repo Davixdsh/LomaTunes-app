@@ -130,10 +130,18 @@ await test('Profile edits appearance without playback and can reopen the last vi
   const e = environment(), groups = [], back = []; let lastSong = null, searches = 0;
   e.h.mocks['../services/userService'] = { getCurrentUser: async () => ({ isAnonymous: true }), logoutUser: async () => {} };
   e.h.mocks['../services/musicService'] = { getMostPlayed: async () => ({ tracks: [], count: 0 }), getHistory: async () => ({ tracks: [], count: 0 }) };
+  // Refatoração refactor/split-lomatunes: o Perfil foi dividido em
+  // src/screens/profile/; os módulos movidos importam os mesmos serviços com
+  // o especificador '../../...', então os mocks precisam das duas chaves.
+  e.h.mocks['../../services/userService'] = e.h.mocks['../services/userService'];
+  e.h.mocks['../../services/musicService'] = e.h.mocks['../services/musicService'];
+  e.h.mocks['../../config/firebase'] = { ...e.h.mocks['../config/firebase'], checkFirebaseConnection: async () => {} };
   e.h.mocks['../services/mediaService'] = { getCurrentTrack: () => null, getLastPlaybackTrack: () => lastSong };
   e.h.mocks['../native/YtDlpBridge'] = { getPythonStatus: async () => ({ available: false }) };
+  e.h.mocks['../../native/YtDlpBridge'] = e.h.mocks['../native/YtDlpBridge'];
   e.h.mocks['../native/FocusManager'] = { setActiveGroups: value => groups.push(value.join(',')), focus(){}, trackScroll(){}, pushBackHandler: handler => { back.push(handler); return () => back.splice(back.indexOf(handler), 1); } };
   e.h.mocks['../components/Focusable'] = e.h.mocks['./Focusable'] = props => React.createElement('FocusButton', props, props.children);
+  e.h.mocks['../../components/Focusable'] = e.h.mocks['../components/Focusable'];
   e.h.mocks['../services/musicPreferencesService'] = e.prefs;
   e.h.mocks['../services/lyricsService'] = { searchLyricsVersions: async () => { searches++; return { ok: true, records: [] }; } };
   const Profile = e.h.load('src/screens/Profile.js').default; let tree;

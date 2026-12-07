@@ -1,0 +1,272 @@
+import { StyleSheet } from 'react-native';
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#121212',
+  },
+  content: {
+    padding: 20,
+    paddingBottom: 80,
+    alignItems: 'center',
+    width: '100%',
+    maxWidth: 1200,
+    alignSelf: 'center',
+  },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#121212',
+  },
+  header: {
+    alignItems: 'center',
+    marginBottom: 30,
+  },
+  avatar: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    marginBottom: 15,
+  },
+  avatarPlaceholder: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: '#1DB954',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 15,
+  },
+  avatarText: {
+    fontSize: 40,
+    fontWeight: 'bold',
+    color: '#fff',
+  },
+  name: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#fff',
+    marginBottom: 5,
+  },
+  email: {
+    fontSize: 16,
+    color: '#727272',
+  },
+  statsContainer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-around',
+    width: '100%',
+    backgroundColor: '#282828',
+    borderRadius: 12,
+    padding: 20,
+    marginBottom: 30,
+  },
+  statItem: {
+    alignItems: 'center',
+  },
+  statNumber: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#1DB954',
+  },
+  statLabel: {
+    fontSize: 12,
+    color: '#b3b3b3',
+    marginTop: 5,
+  },
+  actions: {
+    width: '100%',
+    marginBottom: 30,
+  },
+  loginButton: {
+    backgroundColor: '#1DB954',
+    padding: 15,
+    borderRadius: 25,
+    alignItems: 'center',
+  },
+  loginButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  logoutButton: {
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: '#ff6b6b',
+    padding: 15,
+    borderRadius: 25,
+    alignItems: 'center',
+  },
+  logoutButtonText: {
+    color: '#ff6b6b',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  infoSection: {
+    width: '100%',
+    backgroundColor: '#282828',
+    borderRadius: 12,
+    padding: 20,
+    marginBottom: 30,
+  },
+  infoTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#fff',
+    marginBottom: 10,
+  },
+  infoText: {
+    fontSize: 14,
+    color: '#727272',
+    lineHeight: 20,
+  },
+  logsSection: {
+    width: '100%',
+    backgroundColor: '#1c1c1c',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2e2e2e',
+    padding: 16,
+  },
+  logsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  logsTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#fff',
+  },
+  logsCount: {
+    color: '#1DB954',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  logsHint: {
+    color: '#727272',
+    fontSize: 12,
+    lineHeight: 17,
+    marginBottom: 12,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginBottom: 10,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: '#282828',
+    borderWidth: 1,
+    borderColor: '#333',
+    marginRight: 8,
+    marginBottom: 8,
+  },
+  filterChipActive: {
+    backgroundColor: '#1DB954',
+    borderColor: '#1DB954',
+  },
+  filterChipText: {
+    color: '#b3b3b3',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  filterChipTextActive: {
+    color: '#08140c',
+  },
+  logActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginBottom: 12,
+  },
+  logActionButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 8,
+    backgroundColor: '#282828',
+    borderWidth: 1,
+    borderColor: '#3a3a3a',
+    marginRight: 8,
+    marginBottom: 8,
+  },
+  logActionDanger: {
+    borderColor: '#ff6b6b',
+  },
+  logActionText: {
+    color: '#e6e6e6',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  logActionDangerText: {
+    color: '#ff6b6b',
+  },
+  logsEmpty: {
+    color: '#727272',
+    fontSize: 13,
+    fontStyle: 'italic',
+    paddingVertical: 14,
+  },
+  logRow: {
+    width: '100%',
+    borderTopWidth: 1,
+    borderTopColor: '#2a2a2a',
+    paddingVertical: 10,
+  },
+  logRowHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 3,
+  },
+  logCategory: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  logTime: {
+    color: '#727272',
+    fontSize: 11,
+    marginLeft: 8,
+  },
+  logDuration: {
+    color: '#9a9a9a',
+    fontSize: 11,
+    marginLeft: 8,
+  },
+  logLevel: {
+    fontSize: 10,
+    fontWeight: '700',
+    marginLeft: 'auto',
+  },
+  logMessage: {
+    color: '#d6d6d6',
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  logDetail: {
+    color: '#9fe0b5',
+    fontSize: 11,
+    lineHeight: 16,
+    fontFamily: 'monospace',
+    backgroundColor: '#121212',
+    borderRadius: 6,
+    padding: 8,
+    marginTop: 6,
+  },
+  logDetailMuted: {
+    color: '#727272',
+    fontSize: 11,
+    marginTop: 4,
+  },
+  logsFooter: {
+    color: '#727272',
+    fontSize: 11,
+    marginTop: 10,
+  },
+});
+
+export default styles;
