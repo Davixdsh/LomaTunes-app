@@ -1,15 +1,15 @@
 diff --git a/node_modules/@react-native-async-storage/async-storage/windows/ReactNativeAsyncStorage/ReactNativeAsyncStorage.vcxproj b/node_modules/@react-native-async-storage/async-storage/windows/ReactNativeAsyncStorage/ReactNativeAsyncStorage.vcxproj
-index 9b23b29..21ddbf9 100644
+index 9b23b29..42b0d48 100644
 --- a/node_modules/@react-native-async-storage/async-storage/windows/ReactNativeAsyncStorage/ReactNativeAsyncStorage.vcxproj
 +++ b/node_modules/@react-native-async-storage/async-storage/windows/ReactNativeAsyncStorage/ReactNativeAsyncStorage.vcxproj
-@@ -6,6 +6,7 @@
-     <When Condition="'$(UseFabric)'=='true'">
-       <PropertyGroup Label="Globals">
-         <CppWinRTOptimized>true</CppWinRTOptimized>
+@@ -36,6 +36,7 @@
+   <PropertyGroup Label="ReactNativeWindowsProps">
+     <ReactNativeWindowsDir Condition="'$(ReactNativeWindowsDir)' == ''">$([MSBuild]::GetDirectoryNameOfFileAbove($(SolutionDir), 'node_modules\react-native-windows\package.json'))\node_modules\react-native-windows\</ReactNativeWindowsDir>
+     <RunAutolinkCheck>false</RunAutolinkCheck>
 +    <RunCodegenWindows>false</RunCodegenWindows>
-         <MinimalCoreWin>true</MinimalCoreWin>
-         <ProjectGuid>{4855D892-E16C-404D-8286-0089E0F7F9C4}</ProjectGuid>
-         <ProjectName>ReactNativeAsyncStorage</ProjectName>
+   </PropertyGroup>
+   <Import Project="$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.WindowsSdk.Default.props" Condition="Exists('$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.WindowsSdk.Default.props')"/>
+   <Import Project="$(ReactNativeWindowsDir)\PropertySheets\Generated\PackageVersion.g.props" Condition="Exists('$(ReactNativeWindowsDir)\PropertySheets\Generated\PackageVersion.g.props')"/>
 diff --git a/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl b/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl
 index 9727500..93785c0 100644
 --- a/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl
