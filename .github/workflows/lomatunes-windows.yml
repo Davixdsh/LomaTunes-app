@@ -13,7 +13,7 @@ on:
         default: debug
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: lomatunes-windows-${{ github.ref }}
@@ -169,17 +169,29 @@ jobs:
           Write-Host "DLLs in MSIX: $($dlls.Count)"
           $dlls | ForEach-Object Name | Sort-Object
 
-      - name: Upload MSIX artifact
+      # Binaries go to GitHub Releases (prerelease per commit), not Actions
+      # artifacts, whose account storage quota is exhausted.
+      - name: Publish MSIX to GitHub Release
         id: upload_msix
-        if: always() && (inputs.target == 'msix' || inputs.target == 'all')
-        continue-on-error: true
-        uses: actions/upload-artifact@v7
-        with:
-          name: lomatunes-windows-msix-${{ github.sha }}
-          path: ${{ runner.temp }}/AppPackages/**
-          if-no-files-found: ignore
-          retention-days: 7
-          compression-level: 0
+        if: success() && (inputs.target == 'msix' || inputs.target == 'all')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $msix = Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Include *.msix,*.appx | Select-Object -First 1
+          if (-not $msix) { throw 'No MSIX to publish' }
+          $zip = "$env:RUNNER_TEMP\LomaTunes-Windows-MSIX.zip"
+          Compress-Archive -Path "$env:RUNNER_TEMP\AppPackages\*" -DestinationPath $zip -Force
+          $short = '${{ github.sha }}'.Substring(0,7)
+          $tag = "windows-build-$short"
+          gh release view $tag --repo '${{ github.repository }}' *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo '${{ github.repository }}' --prerelease --target '${{ github.sha }}' --title "LomaTunes Windows build $short" --notes "MSIX dev-signed (sideload) do commit ${{ github.sha }}. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release upload $tag $msix.FullName $zip --repo '${{ github.repository }}' --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$tag" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload binlogs
         id: upload_binlogs
@@ -197,5 +209,5 @@ jobs:
         if: always() && (steps.upload_msix.outcome == 'failure' || steps.upload_binlogs.outcome == 'failure')
         shell: pwsh
         run: |
-          Write-Host "::warning::Artifact upload failed (storage quota?). Build result above stands; artifacts were not published."
-          "Artifact upload failed (storage quota?). Build result stands; artifacts were not published." >> $env:GITHUB_STEP_SUMMARY
+          Write-Host "::warning::Binlog artifact upload failed (storage quota?). Build result above stands; binlogs were not published."
+          "Binlog artifact upload failed (storage quota?). Build result stands; binlogs were not published." >> $env:GITHUB_STEP_SUMMARY
