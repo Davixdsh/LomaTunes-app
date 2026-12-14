@@ -179,10 +179,21 @@ jobs:
           }
           Write-Host "Identity: $($identity.Name) $($identity.Version) Publisher=$($identity.Publisher)"
           $sig = Get-AuthenticodeSignature $msix.FullName
-          Write-Host "Signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
+          Write-Host "Signature: $($sig.Status) $($sig.SignerCertificate.Subject) - $($sig.StatusMessage)"
           # Self-signed dev cert is untrusted by design; require a signer whose
           # subject matches the manifest Publisher (CN=root, template identity).
           if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -ne $identity.Publisher) { throw "MSIX signer mismatch: $($sig.Status)" }
+          # Checking the signer alone is not cryptographic validation: a package
+          # tampered with after signing keeps the same signer but reports
+          # HashMismatch. An intact self-signed signature reports Valid (trusted
+          # root), NotTrusted, or UnknownError with the untrusted-root message;
+          # every other status, and UnknownError for any other reason, fails
+          # inspection, which also blocks the Release publish step (success()).
+          $status = $sig.Status.ToString()
+          $untrustedRoot = $sig.StatusMessage -match 'root certificate which is not trusted'
+          if ($status -notin @('Valid', 'NotTrusted') -and -not ($status -eq 'UnknownError' -and $untrustedRoot)) {
+            throw "MSIX signature status not acceptable: $status - $($sig.StatusMessage)"
+          }
           Get-ChildItem $dest -Recurse -File | ForEach-Object { $_.FullName.Replace($dest,'') } | Sort-Object | Select-Object -First 200
           foreach ($must in @(
             'LomaTunesWindows.exe',
