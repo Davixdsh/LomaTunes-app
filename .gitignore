@@ -7,7 +7,7 @@ yarn-error.*
 # ==================== Expo ====================
 .expo/
 dist/
-builds/*.apk
+LomaTunes-app-for-Android/builds/*.apk
 expo-env.d.ts
 
 # ==================== Environment Variables ====================
@@ -18,15 +18,15 @@ expo-env.d.ts
 .env.staging
 
 # ==================== Native Builds ====================
-android/app/build/
-android/build/
-android/.gradle/
-android/local.properties
-android/app/debug/
-android/app/release/
-android/.idea/
-android/*.iml
-android/captures/
+LomaTunes-app-for-Android/android/app/build/
+LomaTunes-app-for-Android/android/build/
+LomaTunes-app-for-Android/android/.gradle/
+LomaTunes-app-for-Android/android/local.properties
+LomaTunes-app-for-Android/android/app/debug/
+LomaTunes-app-for-Android/android/app/release/
+LomaTunes-app-for-Android/android/.idea/
+LomaTunes-app-for-Android/android/*.iml
+LomaTunes-app-for-Android/android/captures/
 
 # Build artifacts
 *.ap_
@@ -34,11 +34,11 @@ android/captures/
 *.keystore
 .google-token.json
 # ==================== iOS (if applicable) ====================
-ios/
+LomaTunes-app-for-Android/ios/
 *.xcworkspace
 *.xcodeproj
 DerivedData/
-ios/Pods/
+LomaTunes-app-for-Android/ios/Pods/
 
 # ==================== Metro Bundler ====================
 .metro-health-check*
@@ -94,9 +94,9 @@ coverage.xml
 .python-version
 
 # ==================== Chaquopy Build Artifacts ====================
-python/build/
-python/dist/
-python/*.egg-info/
+LomaTunes-app-for-Android/python/build/
+LomaTunes-app-for-Android/python/dist/
+LomaTunes-app-for-Android/python/*.egg-info/
 
 # ==================== Build Outputs ====================
 *.jsbundle
@@ -131,4 +131,4 @@ google-services.json
 firebase-debug.log
 
 # ==================== EAS Build ====================
- eas.json
+eas.json
