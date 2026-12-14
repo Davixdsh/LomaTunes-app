@@ -157,20 +157,32 @@ jobs:
         shell: pwsh
         run: |
           # AppPackages also holds Microsoft dependency packages under
-          # Dependencies\, signed by Microsoft. Select only the app package.
-          $msix = Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
+          # Dependencies\, signed by Microsoft. Deterministically select the
+          # single app package: exact name pattern, outside Dependencies.
+          $candidates = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
             Where-Object { $_.FullName -notmatch '\\Dependencies\\' } |
-            Select-Object -First 1
-          if (-not $msix -or $msix.Length -le 0) { throw 'No non-empty LomaTunes MSIX produced' }
-          $sig = Get-AuthenticodeSignature $msix.FullName
-          Write-Host "Signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
-          # Self-signed dev cert is untrusted by design; require a signer whose
-          # subject matches the manifest Publisher (CN=root, template identity).
-          if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -ne 'CN=root') { throw "MSIX signer mismatch: $($sig.Status)" }
+            Sort-Object FullName)
+          if ($candidates.Count -ne 1) { throw "Expected exactly 1 LomaTunes MSIX, found $($candidates.Count)" }
+          $msix = $candidates[0]
+          if ($msix.Length -le 0) { throw 'LomaTunes MSIX is empty' }
           Write-Host "MSIX: $($msix.FullName) ($($msix.Length) bytes)"
           $dest = "$env:RUNNER_TEMP\msix-inspect"
           Copy-Item $msix.FullName "$env:RUNNER_TEMP\pkg.zip"
           Expand-Archive "$env:RUNNER_TEMP\pkg.zip" -DestinationPath $dest -Force
+          # Validate the package identity from its own manifest BEFORE any
+          # signature check, so a dependency package can never be inspected
+          # or published as if it were the app.
+          [xml]$manifest = Get-Content "$dest\AppxManifest.xml"
+          $identity = $manifest.Package.Identity
+          if ($identity.Name -ne 'LomaTunesWindows' -or $identity.Publisher -ne 'CN=root') {
+            throw "MSIX identity mismatch: Name=$($identity.Name) Publisher=$($identity.Publisher)"
+          }
+          Write-Host "Identity: $($identity.Name) $($identity.Version) Publisher=$($identity.Publisher)"
+          $sig = Get-AuthenticodeSignature $msix.FullName
+          Write-Host "Signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
+          # Self-signed dev cert is untrusted by design; require a signer whose
+          # subject matches the manifest Publisher (CN=root, template identity).
+          if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -ne $identity.Publisher) { throw "MSIX signer mismatch: $($sig.Status)" }
           Get-ChildItem $dest -Recurse -File | ForEach-Object { $_.FullName.Replace($dest,'') } | Sort-Object | Select-Object -First 200
           foreach ($must in @(
             'LomaTunesWindows.exe',
@@ -194,10 +206,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $msix = Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
+          $candidates = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
             Where-Object { $_.FullName -notmatch '\\Dependencies\\' } |
-            Select-Object -First 1
-          if (-not $msix) { throw 'No LomaTunes MSIX to publish' }
+            Sort-Object FullName)
+          if ($candidates.Count -ne 1) { throw "Expected exactly 1 LomaTunes MSIX to publish, found $($candidates.Count)" }
+          $msix = $candidates[0]
           $zip = "$env:RUNNER_TEMP\LomaTunes-Windows-MSIX.zip"
           Compress-Archive -Path "$env:RUNNER_TEMP\AppPackages\*" -DestinationPath $zip -Force
           $short = '${{ github.sha }}'.Substring(0,7)
