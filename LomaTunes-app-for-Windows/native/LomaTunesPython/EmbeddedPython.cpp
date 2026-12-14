@@ -1,8 +1,15 @@
 #include "EmbeddedPython.h"
 
 #define PY_SSIZE_T_CLEAN
-#define Py_NO_LINK_LIB  // python312.lib is linked explicitly; no _d variant ships
+// CPython ships Release only: pyconfig.h would autolink python312_d.lib
+// in Debug builds. Hide _DEBUG while including Python.h.
+#if defined(_DEBUG)
+#undef _DEBUG
 #include <Python.h>
+#define _DEBUG 1
+#else
+#include <Python.h>
+#endif
 
 #include <utility>
 
