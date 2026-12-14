@@ -60,6 +60,28 @@
     <Content Include="Images\StoreLogo.png" />
     <Content Include="Images\Wide310x150Logo.scale-200.png" />
   </ItemGroup>
+  <!-- Embedded CPython runtime + shared Python package, prepared by
+       scripts/prepare-python-runtime.ps1 into runtime\ (gitignored).
+       Copying them to the entry-point project's OutDir is NOT enough:
+       the .wapproj only packages declared Content, which is why the
+       2026-12-14 MSIX validation produced a package without Python.
+       The entry-point executable lands in LomaTunesWindows\ inside the
+       package, so the runtime is linked beside it, where
+       LomaTunesPythonModule looks for python\ and python-app\.
+       include\ and libs\ are build-time only (headers/import library)
+       and stay out of the package. -->
+  <ItemGroup>
+    <Content Include="..\..\runtime\python\**\*"
+             Exclude="..\..\runtime\python\include\**\*;..\..\runtime\python\libs\**\*;..\..\runtime\python\**\__pycache__\**\*">
+      <Link>LomaTunesWindows\python\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\..\runtime\python-app\**\*"
+             Exclude="..\..\runtime\python-app\**\__pycache__\**\*">
+      <Link>LomaTunesWindows\python-app\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\LomaTunesWindows\LomaTunesWindows.vcxproj">
       <SkipGetTargetFrameworkProperties>True</SkipGetTargetFrameworkProperties>
@@ -69,6 +91,12 @@
   <ImportGroup Label="ReactNativeWindowsTargets">
     <Import Project="$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.Composition.Package.targets" Condition="Exists('$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.Composition.Package.targets')" />
   </ImportGroup>
+  <Target Name="EnsureEmbeddedPythonRuntime" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)..\..\runtime\python\python312.dll')"
+           Text="Embedded CPython runtime missing: run scripts\prepare-python-runtime.ps1 before packaging, otherwise the MSIX would ship without Python." />
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)..\..\runtime\python-app\ytdlp\main.py')"
+           Text="Shared Python package missing: run scripts\prepare-python-runtime.ps1 before packaging, otherwise the MSIX would ship without python-app." />
+  </Target>
   <Target Name="EnsureReactNativeWindowsTargets" BeforeTargets="PrepareForBuild">
     <PropertyGroup>
       <ErrorText>This project references targets in your node_modules\react-native-windows folder that are missing. The missing file is {0}.</ErrorText>

@@ -133,6 +133,10 @@ jobs:
             -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
           $pfx = "$env:RUNNER_TEMP\dev.pfx"
           Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pwd | Out-Null
+          # Public certificate only, published next to the MSIX so the
+          # sideload machine can trust this run's self-signed signer.
+          # The private key/PFX never leaves the runner.
+          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\LomaTunes-dev.cer" | Out-Null
           # Build through the solution: RNW RequireSolution.targets needs
           # SolutionPath (and SolutionDir/Name/Ext), which MSBuild only
           # supplies in solution context. The .wapproj is marked Build.0
@@ -195,14 +199,28 @@ jobs:
             throw "MSIX signature status not acceptable: $status - $($sig.StatusMessage)"
           }
           Get-ChildItem $dest -Recurse -File | ForEach-Object { $_.FullName.Replace($dest,'') } | Sort-Object | Select-Object -First 200
+          # The entry-point executable is NOT at the package root: the
+          # .wapproj places it in LomaTunesWindows\, and the final
+          # manifest says so. Derive the app folder from the manifest
+          # instead of hardcoding a root path, and require the bundle
+          # and the embedded Python runtime beside the executable,
+          # which is where the app looks for them at runtime.
+          $executable = $manifest.Package.Applications.Application.Executable
+          if (-not $executable) { throw 'MSIX manifest has no Application Executable' }
+          $appDir = Split-Path $executable -Parent
+          Write-Host "Executable: $executable"
           foreach ($must in @(
-            'LomaTunesWindows.exe',
-            'Bundle\index.windows.bundle',
-            'python\python312.dll',
-            'python\vcruntime140.dll',
-            'python\Lib\site-packages\yt_dlp\__init__.py',
-            'python-app\ytdlp\main.py')) {
+            $executable,
+            "$appDir\Bundle\index.windows.bundle",
+            "$appDir\python\python312.dll",
+            "$appDir\python\vcruntime140.dll",
+            "$appDir\python\Lib\site-packages\yt_dlp\__init__.py",
+            "$appDir\python-app\ytdlp\main.py")) {
             if (-not (Test-Path "$dest\$must")) { throw "MSIX missing $must" }
+          }
+          # Build-time-only Python files must not ship in the package.
+          foreach ($never in @("$appDir\python\include", "$appDir\python\libs")) {
+            if (Test-Path "$dest\$never") { throw "MSIX must not contain $never" }
           }
           $dlls = Get-ChildItem $dest -Recurse -Filter *.dll
           Write-Host "DLLs in MSIX: $($dlls.Count)"
@@ -224,14 +242,16 @@ jobs:
           $msix = $candidates[0]
           $zip = "$env:RUNNER_TEMP\LomaTunes-Windows-MSIX.zip"
           Compress-Archive -Path "$env:RUNNER_TEMP\AppPackages\*" -DestinationPath $zip -Force
+          $cer = "$env:RUNNER_TEMP\LomaTunes-dev.cer"
+          if (-not (Test-Path $cer)) { throw "Public dev certificate missing: $cer" }
           $short = '${{ github.sha }}'.Substring(0,7)
           $tag = "windows-build-$short"
           gh release view $tag --repo '${{ github.repository }}' *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --repo '${{ github.repository }}' --prerelease --target '${{ github.sha }}' --title "LomaTunes Windows build $short" --notes "MSIX dev-signed (sideload) do commit ${{ github.sha }}. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            gh release create $tag --repo '${{ github.repository }}' --prerelease --target '${{ github.sha }}' --title "LomaTunes Windows build $short" --notes "MSIX dev-signed (sideload) do commit ${{ github.sha }}. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. Instalacao: 1) instale LomaTunes-dev.cer em Autoridades de Certificacao Raiz Confiaveis (Computador local); 2) se o Windows pedir, instale as dependencias da pasta Dependencies do ZIP; 3) instale o .msix. O certificado e gerado a cada build, use o .cer desta mesma Release."
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          gh release upload $tag $msix.FullName $zip --repo '${{ github.repository }}' --clobber
+          gh release upload $tag $msix.FullName $zip $cer --repo '${{ github.repository }}' --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "Release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$tag" >> $env:GITHUB_STEP_SUMMARY
 

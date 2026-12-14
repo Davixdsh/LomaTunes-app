@@ -7,8 +7,11 @@
 #include "JSValue.h"
 #include "NativeModules.h"
 
+#include <windows.h>
+
 #include <filesystem>
 #include <string>
+#include <vector>
 
 using namespace winrt::Microsoft::ReactNative;
 
@@ -24,7 +27,25 @@ struct LomaTunesPythonModule {
     //   python/            embeddable CPython 3.12 x64 (python312.dll, ...)
     //   python/Lib/site-packages/   yt-dlp, ytmusicapi, romanization deps
     //   python-app/        copy of LomaTunes-app-for-Android/python (ytdlp/)
-    auto exeDir = std::filesystem::current_path();
+    // Beside the executable, NOT the current directory: inside the MSIX
+    // the exe lives in LomaTunesWindows\ and the process working
+    // directory is not guaranteed to be that folder.
+    std::vector<wchar_t> exePath(MAX_PATH);
+    DWORD exePathLen = 0;
+    for (;;) {
+      exePathLen = GetModuleFileNameW(
+          nullptr, exePath.data(), static_cast<DWORD>(exePath.size()));
+      if (exePathLen == 0 ||
+          exePathLen < static_cast<DWORD>(exePath.size())) {
+        break;
+      }
+      // Truncated (long install path): grow instead of silently
+      // falling back to the working directory.
+      exePath.resize(exePath.size() * 2);
+    }
+    auto exeDir = exePathLen > 0
+        ? std::filesystem::path(exePath.data()).parent_path()
+        : std::filesystem::current_path();
     lomatunes::EmbeddedPythonConfig config;
     config.pythonHome = (exeDir / L"python").wstring();
     config.moduleSearchPaths = {
