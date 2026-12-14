@@ -10,6 +10,8 @@
       See https://microsoft.github.io/react-native-windows/docs/new-architecture
     -->
     <RnwNewArch>true</RnwNewArch>
+    <!-- Library projects (AsyncStorage) branch on UseFabric at import time, before RNW props derive it from RnwNewArch. -->
+    <UseFabric>true</UseFabric>
 
     <!--
       Changes compilation to assume use of Microsoft.ReactNative NuGet packages
