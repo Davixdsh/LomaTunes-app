@@ -133,8 +133,11 @@ jobs:
             -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
           $pfx = "$env:RUNNER_TEMP\dev.pfx"
           Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pwd | Out-Null
+          # SolutionDir is undefined when building the .wapproj directly;
+          # AsyncStorage/RNW props resolve paths from it.
           msbuild /restore windows\LomaTunesWindows.Package\LomaTunesWindows.Package.wapproj `
             /p:Configuration=Release /p:Platform=x64 /m /v:minimal `
+            /p:SolutionDir="$PWD\windows\" `
             /p:AppxPackageSigningEnabled=true `
             /p:PackageCertificateKeyFile=$pfx `
             /p:PackageCertificatePassword=$password `
