@@ -74,14 +74,14 @@ jobs:
       - name: Build Debug x64
         shell: pwsh
         run: |
-          msbuild windows\LomaTunesWindows.sln /p:Configuration=Debug /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /m /v:minimal /bl:debug.binlog
+          msbuild windows\LomaTunesWindows.sln /p:Configuration=Debug /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:PlatformToolset=v145 /m /v:minimal /bl:debug.binlog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | ForEach-Object FullName
 
       - name: Build Release x64
         shell: pwsh
         run: |
-          msbuild windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /m /v:minimal /bl:release.binlog
+          msbuild windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:PlatformToolset=v145 /m /v:minimal /bl:release.binlog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | ForEach-Object FullName
 
@@ -96,7 +96,7 @@ jobs:
           $pfx = "$env:RUNNER_TEMP\dev.pfx"
           Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pwd | Out-Null
           msbuild windows\LomaTunesWindows.Package\LomaTunesWindows.Package.wapproj `
-            /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /m /v:minimal `
+            /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:PlatformToolset=v145 /m /v:minimal `
             /p:AppxPackageSigningEnabled=true `
             /p:PackageCertificateKeyFile=$pfx `
             /p:PackageCertificatePassword=lomatunes-dev `
