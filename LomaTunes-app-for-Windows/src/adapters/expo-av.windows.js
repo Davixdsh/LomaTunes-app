@@ -14,10 +14,12 @@ import React, {forwardRef, useEffect, useImperativeHandle, useRef} from 'react';
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import LomaTunesVideoView from '../specs/LomaTunesVideoViewNativeComponent';
 import {buildLoadRequest, normalizeStatus, statusError} from './playerLogic.cjs';
+import {createSession, beginLoad, applyNativeStatus, acceptMediaButton} from '../player/playerSession.cjs';
 
 export const ResizeMode = {CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch'};
 
 let owner = null; // {onStatus} currently receiving playback events
+const session = createSession(); // single central state/generation guard
 let pollTimer = null;
 const mediaButtonListeners = new Set();
 
@@ -35,9 +37,13 @@ async function call(method, ...args) {
   return normalizeStatus(await native()[method](...args));
 }
 
-function dispatch(status) {
+function dispatch(status, generation = session.generation) {
+  // Late native/poll events from a previous track never reach the UI.
+  if (!applyNativeStatus(session, generation, status)) return false;
   owner?.onStatus?.(status);
+  return true;
 }
+export function getPlayerSession() { return session; }
 
 function ensureEventBridge() {
   if (ensureEventBridge.done || !NativeLomaTunesPlayer) return;
@@ -55,7 +61,7 @@ function ensureEventBridge() {
   subscribe('onMediaButton', raw => {
     let button = null;
     try { button = JSON.parse(raw)?.button; } catch (_) {}
-    if (button) mediaButtonListeners.forEach(cb => cb(button));
+    if (button && acceptMediaButton(session, button)) mediaButtonListeners.forEach(cb => cb(button));
   });
 }
 
@@ -72,7 +78,8 @@ function startPolling() {
   // smooth exactly like expo-av status updates did on Android.
   pollTimer = setInterval(async () => {
     if (!owner) return;
-    try { dispatch(await call('getStatus')); } catch (_) {}
+    const generation = session.generation;
+    try { dispatch(await call('getStatus'), generation); } catch (_) {}
   }, 250);
 }
 
@@ -87,11 +94,13 @@ class PlaybackHandle {
     ensureEventBridge();
     if (onStatus) this.onStatus = onStatus;
     owner = this;
+    const generation = beginLoad(session, source, null, -1, this.mediaType);
+    this.generation = generation;
     startPolling();
     const request = buildLoadRequest(source, initialStatus, this.mediaType);
     const status = await call('load', JSON.stringify(request));
     this.loaded = status.isLoaded;
-    dispatch(status);
+    dispatch(status, generation);
     const error = statusError(status);
     if (error && !status.isLoaded) throw error;
     return status;
@@ -102,6 +111,7 @@ class PlaybackHandle {
   async stopAsync() { return call('stop'); }
   async unloadAsync() {
     if (owner === this) owner = null;
+    if (!owner && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     this.loaded = false;
     return call('unload');
   }

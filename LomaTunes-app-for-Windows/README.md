@@ -25,7 +25,13 @@ Sem Electron, sem Tauri, sem C#/WinUI, sem sidecar/subprocesso Python.
   progressivo via stream HTTP com Range. SMTC com next/previous para a fila
   JS. Comparação com libmpv, limitações e checklist em
   `docs/player-etapa3.md`. Build/validação real dependem do Windows.
-- Etapas 4–7 (serviços, letras, interface, distribuição): pendentes.
+- **Etapa 4 — integração**: busca desktop abrindo o `PlayerScreen`
+  compartilhado (fila/letras/troca áudio-vídeo reaproveitados), Metro
+  redirecionando `native/YtDlpBridge` para o adaptador CPython, estado
+  central com geração anti-evento-atrasado em `src/player/`. Detalhes,
+  testes e checklist em `docs/etapa4-integracao.md`.
+- Etapas 5–7 (letras detalhadas, interface completa, distribuição):
+  pendentes.
 
 ## Rodar (Windows)
 

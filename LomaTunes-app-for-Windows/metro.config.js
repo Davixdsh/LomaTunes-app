@@ -58,6 +58,16 @@ const config = {
       'expo-av': path.resolve(projectRoot, 'src/adapters/expo-av.windows.js'),
     },
     platforms: ['windows', 'native', 'ios', 'android'],
+    // Shared services import ../native/YtDlpBridge (Chaquopy on Android).
+    // On Windows that relative import must land on the embedded-CPython
+    // adapter, preserving every shared contract without editing Android.
+    resolveRequest: (context, moduleName, platform) => {
+      if (/(^|\/)native\/YtDlpBridge(\.js)?$/.test(moduleName)) {
+        return {type: 'sourceFile',
+          filePath: path.resolve(projectRoot, 'src/adapters/YtDlpBridge.windows.js')};
+      }
+      return context.resolveRequest(context, moduleName, platform);
+    },
   },
   transformer: {
     getTransformOptions: async () => ({
