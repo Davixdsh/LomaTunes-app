@@ -114,7 +114,7 @@ test('workflow installs through the selector, never raw Dependencies', () => {
 });
 
 test('caches cover downloads only, keyed by version and hashes', () => {
-  assert.match(workflow, /actions\/cache@v4/);
+  assert.match(workflow, /actions\/cache\/(restore|save)@v4/);
   assert.match(workflow, /windows-x64-cpython-3\.12\.10/);
   assert.match(workflow, /windows-x64-pip-py3\.12\.10-\$\{\{ hashFiles/);
   assert.match(workflow, /windows-x64-nuget-\$\{\{ hashFiles/);
