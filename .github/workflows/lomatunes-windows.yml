@@ -68,14 +68,14 @@ jobs:
       # the exact CPython version the prepare script verifies.
       - name: Cache CPython downloads
         id: cache_cpython
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\lomatunes-python-prep-3.12.10
           key: windows-x64-cpython-3.12.10-v1
 
       - name: Cache pip downloads
         id: cache_pip
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~\AppData\Local\pip\Cache
           key: windows-x64-pip-py3.12.10-${{ hashFiles('LomaTunes-app-for-Android/python/requirements.txt') }}
@@ -84,7 +84,7 @@ jobs:
 
       - name: Cache NuGet packages
         id: cache_nuget
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~\.nuget\packages
           key: windows-x64-nuget-${{ hashFiles('LomaTunes-app-for-Windows/package-lock.json', 'LomaTunes-app-for-Windows/windows/**/*.vcxproj', 'LomaTunes-app-for-Windows/windows/**/*.wapproj') }}
@@ -111,6 +111,23 @@ jobs:
         run: |
           .\scripts\prepare-python-runtime.ps1
           .\scripts\workflow-timing.ps1 mark deps_prep_end
+
+      # Save download caches right after preparation (not in a post step,
+      # which is skipped when a later step fails), so the next run is warm
+      # even if packaging/installation fails.
+      - name: Save CPython download cache
+        if: steps.cache_cpython.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\lomatunes-python-prep-3.12.10
+          key: windows-x64-cpython-3.12.10-v1
+
+      - name: Save pip download cache
+        if: steps.cache_pip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: windows-x64-pip-py3.12.10-${{ hashFiles('LomaTunes-app-for-Android/python/requirements.txt') }}
 
       - name: Codegen
         shell: pwsh
@@ -211,6 +228,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\workflow-timing.ps1 mark msbuild_end
           Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse | ForEach-Object FullName
+
+      - name: Save NuGet package cache
+        if: always() && steps.cache_nuget.outputs.cache-hit != 'true' && (inputs.target == 'msix' || inputs.target == 'all' || inputs.target == 'debug' || inputs.target == 'release')
+        uses: actions/cache/save@v4
+        with:
+          path: ~\.nuget\packages
+          key: windows-x64-nuget-${{ hashFiles('LomaTunes-app-for-Windows/package-lock.json', 'LomaTunes-app-for-Windows/windows/**/*.vcxproj', 'LomaTunes-app-for-Windows/windows/**/*.wapproj') }}
 
       - name: Inspect MSIX contents
         if: inputs.target == 'msix' || inputs.target == 'all'

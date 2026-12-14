@@ -20,9 +20,25 @@ function Get-MsixDependencyInfo {
   $parts = $name -split '_'
   # Appx file names: Name_Version_Architecture[_ResourceId]_PublisherId
   # (resource packages use ..._neutral_split.scale-100_...).
+  # Real packaging output puts the architecture in the FOLDER:
+  # Dependencies\x64\Microsoft.WindowsAppRuntime.1.8.msix,
+  # Dependencies\x86\..., Dependencies\ARM64\..., Dependencies\win32\...
+  # File names there carry no architecture token, so the folder wins;
+  # the file-name token is the fallback for flat layouts.
   $arch = $null
-  foreach ($part in $parts) {
-    if ($part -in @('x64', 'x86', 'arm', 'arm64', 'neutral')) { $arch = $part; break }
+  $segments = $Path -split '[\\/]'
+  for ($i = 0; $i -lt $segments.Count - 1; $i++) {
+    if ($segments[$i] -eq 'Dependencies') {
+      $folder = $segments[$i + 1].ToLowerInvariant()
+      if ($folder -in @('x64', 'x86', 'arm', 'arm64', 'neutral')) { $arch = $folder }
+      elseif ($folder -eq 'win32') { $arch = 'x86' }
+      break
+    }
+  }
+  if (-not $arch) {
+    foreach ($part in $parts) {
+      if ($part -in @('x64', 'x86', 'arm', 'arm64', 'neutral')) { $arch = $part; break }
+    }
   }
   $version = $null
   if ($parts.Count -ge 2) {
@@ -30,7 +46,10 @@ function Get-MsixDependencyInfo {
   }
   [pscustomobject]@{
     Path    = $Path
-    Name    = $parts[0]
+    # Flat appx names are Name_Version_Arch_Publisher; the folder layout
+    # uses plain names (Microsoft.VCLibs.x64.14.00.Desktop), whose whole
+    # base name is the identity for de-duplication.
+    Name    = if ($name -match '_') { $parts[0] } else { $name }
     Version = $version
     Arch    = $arch
   }

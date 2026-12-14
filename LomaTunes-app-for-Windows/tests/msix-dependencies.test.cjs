@@ -21,12 +21,22 @@ const selector = fs.readFileSync(
 function select(files) {
   const usable = [];
   for (const file of files) {
-    const base = path.basename(file).replace(/\.(msix|appx)$/i, '');
+    const base = file.split(/[\\/]/).pop().replace(/\.(msix|appx)$/i, '');
     const parts = base.split('_');
-    const arch = parts.find(p =>
-      ['x64', 'x86', 'arm', 'arm64', 'neutral'].includes(p));
+    const segments = file.split(/[\\/]/);
+    let arch = null;
+    const depIndex = segments.indexOf('Dependencies');
+    if (depIndex >= 0 && depIndex + 1 < segments.length) {
+      const folder = segments[depIndex + 1].toLowerCase();
+      if (['x64', 'x86', 'arm', 'arm64', 'neutral'].includes(folder)) arch = folder;
+      else if (folder === 'win32') arch = 'x86';
+    }
+    if (!arch) {
+      arch = parts.find(p =>
+        ['x64', 'x86', 'arm', 'arm64', 'neutral'].includes(p));
+    }
     if (arch === 'x64' || arch === 'neutral') {
-      usable.push({ file, name: parts[0], version: parts[1], arch });
+      usable.push({ file, name: base.includes('_') ? parts[0] : base, version: parts[1], arch });
     }
   }
   if (usable.length === 0) throw new Error('no usable dependencies');
@@ -53,6 +63,22 @@ test('only x64 dependencies are selected, x86 variants dropped', () => {
   const selected = select(deps);
   assert.equal(selected.length, 3);
   assert.ok(selected.every(f => f.includes('_x64__')));
+});
+
+test('real packaging layout: architecture folder selects x64 only', () => {
+  const real = [
+    'AppPackages\\LomaTunesWindows.Package_1.0.0.0_x64_Test\\Dependencies\\ARM64\\Microsoft.VCLibs.ARM64.14.00.appx',
+    'AppPackages\\LomaTunesWindows.Package_1.0.0.0_x64_Test\\Dependencies\\ARM64\\Microsoft.WindowsAppRuntime.1.8.msix',
+    'AppPackages\\LomaTunesWindows.Package_1.0.0.0_x64_Test\\Dependencies\\win32\\Microsoft.WindowsAppRuntime.1.8.msix',
+    'AppPackages\\LomaTunesWindows.Package_1.0.0.0_x64_Test\\Dependencies\\x64\\Microsoft.VCLibs.x64.14.00.appx',
+    'AppPackages\\LomaTunesWindows.Package_1.0.0.0_x64_Test\\Dependencies\\x64\\Microsoft.VCLibs.x64.14.00.Desktop.appx',
+    'AppPackages\\LomaTunesWindows.Package_1.0.0.0_x64_Test\\Dependencies\\x64\\Microsoft.WindowsAppRuntime.1.8.msix',
+    'AppPackages\\LomaTunesWindows.Package_1.0.0.0_x64_Test\\Dependencies\\x86\\Microsoft.VCLibs.x86.14.00.appx',
+    'AppPackages\\LomaTunesWindows.Package_1.0.0.0_x64_Test\\Dependencies\\x86\\Microsoft.WindowsAppRuntime.1.8.msix',
+  ];
+  const selected = select(real);
+  assert.equal(selected.length, 3);
+  assert.ok(selected.every(f => f.includes('\\Dependencies\\x64\\')));
 });
 
 test('architecture-neutral dependencies are kept', () => {
