@@ -301,14 +301,14 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
   return out.str();
 }
 
-IAsyncOperation<std::string> PlayerEngine::LoadAsync(std::string requestJson) {
+IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson) {
   EnsurePlayer();
   JsonObject request;
   try {
     request = JsonObject::Parse(winrt::to_hstring(requestJson));
   } catch (...) {
     Fail("PLAYER_INVALID_REQUEST", "Requisicao de reproducao invalida.");
-    co_return StatusJson();
+    co_return winrt::to_hstring(StatusJson());
   }
   auto uriText = GetString(request, L"uri");
   auto mediaType = GetString(request, L"mediaType");
@@ -329,7 +329,7 @@ IAsyncOperation<std::string> PlayerEngine::LoadAsync(std::string requestJson) {
             std::chrono::milliseconds(static_cast<int64_t>(positionMs)));
       }
       if (shouldPlay) m_player.Play(); else m_player.Pause();
-      co_return StatusJson();
+      co_return winrt::to_hstring(StatusJson());
     }
     generation = ++m_generation;
     m_uri = uriText;
@@ -343,7 +343,7 @@ IAsyncOperation<std::string> PlayerEngine::LoadAsync(std::string requestJson) {
   }
   if (uriText.empty()) {
     Fail("STREAM_INVALID_MEDIA_URL", "A extracao nao retornou URL de midia.");
-    co_return StatusJson();
+    co_return winrt::to_hstring(StatusJson());
   }
   m_player.Volume(std::clamp(GetNumber(request, L"volume", m_player.Volume()),
                              0.0, 1.0));
@@ -389,7 +389,7 @@ IAsyncOperation<std::string> PlayerEngine::LoadAsync(std::string requestJson) {
       if (result.Status() != AdaptiveMediaSourceCreationStatus::Success) {
         Fail("PLAYER_LOAD_ERROR",
              "Nao foi possivel abrir o stream adaptativo (HLS/DASH).");
-        co_return StatusJson();
+        co_return winrt::to_hstring(StatusJson());
       }
       source = MediaSource::CreateFromAdaptiveMediaSource(result.MediaSource());
     } else if (!headers.empty()) {
@@ -408,12 +408,12 @@ IAsyncOperation<std::string> PlayerEngine::LoadAsync(std::string requestJson) {
     }
     {
       std::lock_guard lock(m_mutex);
-      if (generation != m_generation) co_return StatusJson();  // superseded
+      if (generation != m_generation) co_return winrt::to_hstring(StatusJson());  // superseded
       m_source = source;
     }
     m_player.Source(source);
     EmitStatus();
-    co_return StatusJson();
+    co_return winrt::to_hstring(StatusJson());
   } catch (winrt::hresult_error const& error) {
     int http = HttpStatusFrom(error);
     Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
@@ -422,10 +422,10 @@ IAsyncOperation<std::string> PlayerEngine::LoadAsync(std::string requestJson) {
              ? "A URL temporaria expirou; extraia novamente."
              : "Falha de rede ao abrir a fonte de midia.",
          http);
-    co_return StatusJson();
+    co_return winrt::to_hstring(StatusJson());
   } catch (...) {
     Fail("PLAYER_LOAD_ERROR", "Falha ao abrir a fonte de midia.");
-    co_return StatusJson();
+    co_return winrt::to_hstring(StatusJson());
   }
 }
 

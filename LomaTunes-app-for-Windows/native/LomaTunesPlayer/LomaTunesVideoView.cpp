@@ -7,7 +7,7 @@ namespace winrt::LomaTunesWindows::implementation {
 void RegisterLomaTunesVideoViewNativeComponent(
     winrt::Microsoft::ReactNative::IReactPackageBuilder const& packageBuilder) noexcept {
 #ifdef RNW_NEW_ARCH
-  LomaTunesWindows::RegisterLomaTunesVideoViewNativeComponent<
+  ::LomaTunesWindows::RegisterLomaTunesVideoViewNativeComponent<
       LomaTunesVideoViewComponentView>(
       packageBuilder,
       [](winrt::Microsoft::ReactNative::Composition::

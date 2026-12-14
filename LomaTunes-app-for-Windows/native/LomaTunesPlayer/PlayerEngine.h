@@ -27,7 +27,7 @@ class PlayerEngine {
   //   shouldPlay, positionMs, volume, rate, muted,
   //   title, artist, album, artworkUrl}
   // Resolves with status JSON once opened, or status JSON with error set.
-  winrt::Windows::Foundation::IAsyncOperation<std::string> LoadAsync(
+  winrt::Windows::Foundation::IAsyncOperation<winrt::hstring> LoadAsync(
       std::string requestJson);
   std::string Play();
   std::string Pause();

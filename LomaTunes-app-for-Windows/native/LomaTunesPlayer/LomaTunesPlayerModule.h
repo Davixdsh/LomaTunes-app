@@ -51,7 +51,7 @@ struct LomaTunesPlayerModule {
       // LoadAsync only awaits network probes; MediaPlayer itself is agile.
       auto status =
           lomatunes::PlayerEngine::Instance().LoadAsync(requestJson).get();
-      promise.Resolve(status);
+      promise.Resolve(winrt::to_string(status));
     }).detach();
   }
   REACT_METHOD(play)
