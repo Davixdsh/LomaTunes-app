@@ -26,7 +26,16 @@ $minor = ($PythonVersion -split '\.')[0..1] -join ''
 $work = Join-Path $env:TEMP "lomatunes-python-prep-$PythonVersion"
 New-Item -ItemType Directory -Force $work, $OutDir | Out-Null
 function Get-File($url, $dest) {
-  if (-not (Test-Path $dest)) { Invoke-WebRequest $url -OutFile $dest }
+  # Reuse the Actions cache when present; either way record the SHA-256
+  # so a corrupt cached download is visible in the log, and extraction
+  # plus the interpreter version/architecture checks below fail closed.
+  if (Test-Path $dest) {
+    Write-Host "Reusing cached download: $dest"
+  } else {
+    Write-Host "Downloading: $url"
+    Invoke-WebRequest $url -OutFile $dest
+  }
+  Write-Host "SHA256 $(Split-Path $dest -Leaf): $((Get-FileHash $dest -Algorithm SHA256).Hash)"
 }
 
 # 1. Embeddable distribution -> runtime/python
