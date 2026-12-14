@@ -9,7 +9,7 @@
 | HLS/DASH | Nativo (`AdaptiveMediaSource`) | Nativo (ffmpeg) |
 | Seek/buffering | `MediaPlaybackSession`, eventos de buffering | Sim |
 | Codecs | Sistema (H.264/AAC/MP4/M4A; VP9/AV1/HEVC dependem de extensões) | Embutidos, quase tudo |
-| Superfície na árvore RN | `GetSurface(compositor)` → brush de Composition, integra ao Fabric | Render próprio (D3D/GL), integração manual |
+| Superfície na árvore RN | `GetSurface` só aceita `Windows.UI.Composition`; Fabric usa `Microsoft.UI.Composition` — interop pendente, brush atual é stub vazio | Render próprio (D3D/GL), integração manual |
 | SMTC/teclas de mídia | Nativo | Manual |
 | Tamanho/licença | Zero bytes extras, parte do Windows | Dezenas de MB, LGPL/GPL conforme build |
 | Manutenção | API estável do SO | Binário próprio para atualizar |
@@ -40,7 +40,7 @@ mudariam, só o motor C++ atrás deles.
   seek/volume/mute/rate/metadata/status, eventos de status e botão SMTC.
 - `native/LomaTunesPlayer/LomaTunesVideoView.{h,cpp}` — componente Fabric
   (spec `src/specs/LomaTunesVideoViewNativeComponent.ts`): `SpriteVisual`
-  com brush da superfície do MediaPlayer, `resizeMode` via
+  com brush (stub até o interop de superfície), `resizeMode` via
   `CompositionStretch` (contain/cover/stretch), tamanho pelo layout.
 - `src/adapters/expo-av.windows.js` — mesma superfície que o código
   compartilhado usa no Android: `Audio.Sound.createAsync`, métodos

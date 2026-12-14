@@ -1,27 +1,35 @@
 name: LomaTunes Windows build
 
+# Manual dispatch only during build recovery: each dispatch is one counted
+# attempt for the selected target (debug / release / msix). Pushes do not
+# burn attempts.
 on:
   workflow_dispatch:
-  push:
-    branches: [windows-desktop, 'ci/windows-*']
-    paths:
-      - 'LomaTunes-app-for-Windows/**'
-      - 'LomaTunes-app-for-Android/src/**'
-      - 'LomaTunes-app-for-Android/python/**'
-      - '.github/workflows/lomatunes-windows.yml'
+    inputs:
+      target:
+        description: Build target for this attempt
+        type: choice
+        options: [debug, release, msix, all]
+        default: debug
 
 permissions:
   contents: read
 
+concurrency:
+  group: lomatunes-windows-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     timeout-minutes: 90
     defaults:
       run:
         working-directory: LomaTunes-app-for-Windows
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Environment versions
         shell: pwsh
@@ -31,9 +39,11 @@ jobs:
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           & $vswhere -latest -products * -property installationVersion
           & $vswhere -latest -products * -property displayName
+          & $vswhere -latest -products * -property installationPath
           Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name
+          Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -53,42 +63,70 @@ jobs:
         run: .\scripts\prepare-python-runtime.ps1
 
       - name: Codegen
-        run: npx react-native codegen-windows
+        shell: pwsh
+        run: |
+          npx react-native codegen-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Autolink
-        run: npx react-native autolink-windows
+        shell: pwsh
+        run: |
+          npx react-native autolink-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Show generated diffs (autolink/codegen)
         shell: pwsh
         working-directory: .
-        run: git diff -- LomaTunes-app-for-Windows/windows
+        run: git diff --stat -- LomaTunes-app-for-Windows/windows
 
-      - name: Tests and bundle
+      - name: Tests
+        shell: pwsh
         run: |
           npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Bundle
+        shell: pwsh
+        run: |
           npm run bundle:windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@v3
 
+      # /restore is mandatory: without it the CppWinRT/WindowsAppSDK targets
+      # never load and .idl files fall back to classic MIDL (MIDL2025).
+      # SDK 26100 / toolset v145 / WinAppSDK verify are set in the projects
+      # themselves (app vcxproj, wapproj, AsyncStorage patch), not globally.
       - name: Build Debug x64
+        if: inputs.target == 'debug' || inputs.target == 'all'
         shell: pwsh
         run: |
-          msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Debug /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:PlatformToolset=v145 /p:WindowsAppSDKVerifyTransitiveDependencies=false /m /v:minimal /bl:debug.binlog
+          msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Debug /p:Platform=x64 /m /v:minimal /bl:debug.binlog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | ForEach-Object FullName
+          $exe = Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | Select-Object -First 1
+          if (-not $exe) { throw 'Debug build produced no LomaTunesWindows.exe' }
+          $exe.FullName
 
       - name: Build Release x64
+        if: inputs.target == 'release' || inputs.target == 'all'
         shell: pwsh
         run: |
-          msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:PlatformToolset=v145 /p:WindowsAppSDKVerifyTransitiveDependencies=false /m /v:minimal /bl:release.binlog
+          msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal /bl:release.binlog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | ForEach-Object FullName
+          $exe = Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | Select-Object -First 1
+          if (-not $exe) { throw 'Release build produced no LomaTunesWindows.exe' }
+          $exe.FullName
+          $bundle = 'windows\LomaTunesWindows\Bundle\index.windows.bundle'
+          if (-not (Test-Path $bundle)) { throw "Release bundle missing: $bundle" }
+          Get-Item $bundle | ForEach-Object { "$($_.FullName) $($_.Length) bytes" }
 
       - name: Package MSIX (dev-signed, sideload)
+        if: inputs.target == 'msix' || inputs.target == 'all'
         shell: pwsh
         run: |
-          $pwd = ConvertTo-SecureString 'lomatunes-dev' -AsPlainText -Force
+          $password = [guid]::NewGuid().ToString('N')
+          $pwd = ConvertTo-SecureString $password -AsPlainText -Force
           $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=root' `
             -KeyUsage DigitalSignature -FriendlyName 'LomaTunes dev' `
             -CertStoreLocation 'Cert:\CurrentUser\My' `
@@ -96,10 +134,10 @@ jobs:
           $pfx = "$env:RUNNER_TEMP\dev.pfx"
           Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pwd | Out-Null
           msbuild /restore windows\LomaTunesWindows.Package\LomaTunesWindows.Package.wapproj `
-            /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:PlatformToolset=v145 /p:WindowsAppSDKVerifyTransitiveDependencies=false /m /v:minimal `
+            /p:Configuration=Release /p:Platform=x64 /m /v:minimal `
             /p:AppxPackageSigningEnabled=true `
             /p:PackageCertificateKeyFile=$pfx `
-            /p:PackageCertificatePassword=lomatunes-dev `
+            /p:PackageCertificatePassword=$password `
             /p:UapAppxPackageBuildMode=SideloadOnly `
             /p:AppxBundle=Never `
             /p:AppxPackageDir="$env:RUNNER_TEMP\AppPackages\\" `
@@ -108,6 +146,7 @@ jobs:
           Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse | ForEach-Object FullName
 
       - name: Inspect MSIX contents
+        if: inputs.target == 'msix' || inputs.target == 'all'
         shell: pwsh
         run: |
           $msix = Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Include *.msix,*.appx | Select-Object -First 1
@@ -117,20 +156,46 @@ jobs:
           Copy-Item $msix.FullName "$env:RUNNER_TEMP\pkg.zip"
           Expand-Archive "$env:RUNNER_TEMP\pkg.zip" -DestinationPath $dest -Force
           Get-ChildItem $dest -Recurse -File | ForEach-Object { $_.FullName.Replace($dest,'') } | Sort-Object | Select-Object -First 200
-          foreach ($must in @('LomaTunesWindows.exe','python\python312.dll','python-app\ytdlp\main.py')) {
+          foreach ($must in @(
+            'LomaTunesWindows.exe',
+            'Bundle\index.windows.bundle',
+            'python\python312.dll',
+            'python\vcruntime140.dll',
+            'python\Lib\site-packages\yt_dlp\__init__.py',
+            'python-app\ytdlp\main.py')) {
             if (-not (Test-Path "$dest\$must")) { throw "MSIX missing $must" }
           }
-          $bundle = Get-ChildItem $dest -Recurse -Include *.bundle,*.jsbundle -ErrorAction SilentlyContinue
-          Write-Host "Bundles in MSIX: $($bundle.Count)"
+          $dlls = Get-ChildItem $dest -Recurse -Filter *.dll
+          Write-Host "DLLs in MSIX: $($dlls.Count)"
+          $dlls | ForEach-Object Name | Sort-Object
 
-      - name: Upload artifacts
+      - name: Upload MSIX artifact
+        id: upload_msix
+        if: always() && (inputs.target == 'msix' || inputs.target == 'all')
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: lomatunes-windows-msix-${{ github.sha }}
+          path: ${{ runner.temp }}/AppPackages/**
+          if-no-files-found: ignore
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload binlogs
+        id: upload_binlogs
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: lomatunes-windows-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/AppPackages/**
-            LomaTunes-app-for-Windows/*.binlog
+          name: lomatunes-windows-binlogs-${{ github.sha }}
+          path: LomaTunes-app-for-Windows/*.binlog
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 3
+          compression-level: 0
+
+      - name: Warn on artifact upload failure
+        if: always() && (steps.upload_msix.outcome == 'failure' || steps.upload_binlogs.outcome == 'failure')
+        shell: pwsh
+        run: |
+          Write-Host "::warning::Artifact upload failed (storage quota?). Build result above stands; artifacts were not published."
+          "Artifact upload failed (storage quota?). Build result stands; artifacts were not published." >> $env:GITHUB_STEP_SUMMARY

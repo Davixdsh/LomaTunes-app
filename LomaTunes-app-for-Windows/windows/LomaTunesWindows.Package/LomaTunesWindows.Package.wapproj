@@ -4,6 +4,7 @@
   <PropertyGroup>
     <ProjectGuid>{60a0f746-de6b-4c24-a50d-c1e74a5f9b04}</ProjectGuid>
     <DefaultLanguage>en-US</DefaultLanguage>
+    <TargetPlatformVersion>10.0.26100.0</TargetPlatformVersion>
     <EntryPointProjectUniqueName>..\LomaTunesWindows\LomaTunesWindows.vcxproj</EntryPointProjectUniqueName>
     <DebuggerType>NativeOnly</DebuggerType>
     <BackgroundTaskDebugEngines>NativeOnly</BackgroundTaskDebugEngines>

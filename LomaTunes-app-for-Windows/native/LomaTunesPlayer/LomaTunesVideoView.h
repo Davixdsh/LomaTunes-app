@@ -1,7 +1,8 @@
 #pragma once
 // Fabric native component hosting the MediaPlayer composition surface.
 // JS spec: src/specs/LomaTunesVideoViewNativeComponent.ts.
-// The visual is a SpriteVisual brushed with MediaPlayer.GetSurface(), so
+// The visual is a SpriteVisual; MediaPlayer.GetSurface() interop with
+// Microsoft.UI.Composition is still pending (see PlayerEngine::CreateBrush), so
 // video renders inside the RN tree (resize/aspect via CompositionStretch)
 // while the single PlayerEngine keeps audio and video in sync.
 #include "pch.h"

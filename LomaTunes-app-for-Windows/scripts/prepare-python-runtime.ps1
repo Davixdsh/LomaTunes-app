@@ -88,12 +88,10 @@ if (-not $VcRedistDir) {
   if (Test-Path $vswhere) {
     $vsPath = & $vswhere -latest -products * -property installationPath
     if ($vsPath) {
-      $candidate = Get-ChildItem "$vsPath\VC\Redist\MSVC" -Directory -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending | Select-Object -First 1
-      if ($candidate) {
-        $crt = Get-ChildItem "$($candidate.FullName)\x64" -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($crt) { $VcRedistDir = $crt.FullName }
-      }
+      $crtDll = Get-ChildItem "$vsPath\VC\Redist" -Recurse -Filter 'vcruntime140.dll' -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\x64\\' } |
+        Sort-Object FullName -Descending | Select-Object -First 1
+      if ($crtDll) { $VcRedistDir = $crtDll.DirectoryName }
     }
   }
 }

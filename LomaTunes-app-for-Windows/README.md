@@ -30,19 +30,22 @@ Sem Electron, sem Tauri, sem C#/WinUI, sem sidecar/subprocesso Python.
   redirecionando `native/YtDlpBridge` para o adaptador CPython, estado
   central com geração anti-evento-atrasado em `src/player/`. Detalhes,
   testes e checklist em `docs/etapa4-integracao.md`.
-- Etapas 5–7 (letras detalhadas, interface completa, distribuição):
-  pendentes.
+- **Fase 5 — build**: pipeline Windows no GitHub Actions
+  (`.github/workflows/lomatunes-windows.yml`, dispatch manual por alvo
+  debug/release/msix no runner `windows-2025-vs2026`). Recuperação dos
+  builds e evidências em `docs/recuperacao-builds.md`.
 
 ## Rodar (Windows)
 
-Pré-requisitos: Visual Studio 2026, .NET 10, Windows App SDK 1.8,
-Windows SDK 10.0.22621+, Node >= 20, Developer Mode.
+Pré-requisitos: Visual Studio 2026 (MSVC v145), .NET 10, Windows App SDK 1.8,
+Windows SDK 10.0.26100.0, Node >= 20, Developer Mode.
 
 ```powershell
-npm install
-.\scripts\prepare-python-runtime.ps1   # CPython 3.12 embeddable + deps + python-app
+npm ci
+.\scripts\prepare-python-runtime.ps1   # CPython 3.12.10 embeddable + headers/lib oficiais + deps + python-app
+npx react-native codegen-windows
 npx react-native autolink-windows
-npx react-native run-windows
+npx react-native run-windows --arch x64
 ```
 
 Os módulos nativos (Python e player) já estão incluídos no

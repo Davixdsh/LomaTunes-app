@@ -14,7 +14,7 @@ React Native Windows.
 | @react-native/metro-config, babel-preset, typescript-config, eslint-config | 0.85.3 | Acompanham o RN |
 | Hermes | embutido no RNW 0.85 | Template `cpp-app` = C++/Win32/Hermes/Fabric |
 | TurboModules + Codegen | RN 0.85 | Spec em `src/specs/NativeLomaTunesPython.ts`, `codegenConfig` no package.json |
-| @react-native-async-storage/async-storage | 2.2.0 | Suporte Windows + New Arch; mesma API do Android (1.23.1 lá, intocado) |
+| @react-native-async-storage/async-storage | **3.1.1 exato** + patch-package | 2.2.0 pedia SDK 22621/toolset v143 UWP; 3.1.1 patchado para Fabric/v145/SDK 26100 (ver `patches/`) |
 | @react-navigation/native + native-stack | ^7 | Peer react >=18.2; Android segue na v6, sem atualização forçada |
 | react-native-screens / safe-area-context | ^4.11 / ^5.4 | Dependências da navegação v7 |
 | firebase (JS SDK) | ^10.12.2 | Mesma major do Android; compatibilidade real no Windows a provar na Etapa 4 |
@@ -25,7 +25,7 @@ React Native Windows.
 - **Visual Studio 2026** (obrigatório no RNW 0.85)
 - **.NET 10**
 - **Windows App SDK 1.8** (`Microsoft.WindowsAppSDK` 1.8.260508005)
-- Windows SDK 10.0.22621+, Developer Mode, long paths
+- Windows SDK **10.0.26100.0** (único no runner VS2026; projetos fixados nele), Developer Mode, long paths
 - Node >= 20
 
 Fonte: notas de release do RNW 0.85 (Microsoft, 2026-10-21).

@@ -62,11 +62,19 @@ test('native engine covers SMTC, adaptive, range headers, no url logging', () =>
   const range = read('native/LomaTunesPlayer/HttpRangeStream.cpp');
   for (const needle of ['SystemMediaTransportControls', 'ButtonPressed',
     'AdaptiveMediaSource::CreateFromUriAsync', 'MediaOpened', 'MediaEnded',
-    'MediaFailed', 'GetSurface', 'DisplayUpdater']) {
+    'MediaFailed', 'DisplayUpdater']) {
     assert.ok(engine.includes(needle), `engine missing ${needle}`);
   }
-  assert.ok(range.includes('HttpRangeHeaderValue'));
-  assert.ok(range.includes('TryAppendWithoutValidation'));
+  // WinRT HttpHeaders has no typed Range/ContentRange accessors: the
+  // contract is manual Range via TryAppendWithoutValidation (preserves
+  // yt-dlp User-Agent/Referer/custom values verbatim) + manual
+  // Content-Range parsing + expired-url status mapping.
+  assert.ok(!range.includes('HttpRangeHeaderValue'));
+  assert.ok(range.includes('TryAppendWithoutValidation(name, value)'));
+  assert.ok(range.includes('L"Range", L"bytes=0-0"'));
+  assert.ok(range.includes('Lookup(L"Content-Range")'));
+  assert.ok(range.includes('status == 403 || status == 410'));
+  assert.ok(engine.includes('TryAppendWithoutValidation(name, value)'));
   assert.ok(!/\bprintf|OutputDebugString|std::cout/.test(engine + range),
     'native player must not log urls/headers');
 });
