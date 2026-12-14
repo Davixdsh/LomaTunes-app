@@ -19,15 +19,15 @@ void RegisterLomaTunesVideoViewNativeComponent(
 #ifdef RNW_NEW_ARCH
 struct LomaTunesVideoViewComponentView
     : winrt::implements<LomaTunesVideoViewComponentView, winrt::IInspectable>,
-      LomaTunesWindows::BaseLomaTunesVideoView<LomaTunesVideoViewComponentView> {
+      ::LomaTunesWindows::BaseLomaTunesVideoView<LomaTunesVideoViewComponentView> {
   winrt::Microsoft::UI::Composition::Visual CreateVisual(
       winrt::Microsoft::ReactNative::ComponentView const& view) noexcept override;
   void Initialize(
       winrt::Microsoft::ReactNative::ComponentView const& view) noexcept override;
   void UpdateProps(
       winrt::Microsoft::ReactNative::ComponentView const& view,
-      winrt::com_ptr<LomaTunesWindows::LomaTunesVideoViewProps> const& newProps,
-      winrt::com_ptr<LomaTunesWindows::LomaTunesVideoViewProps> const& oldProps) noexcept override;
+      winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& newProps,
+      winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& oldProps) noexcept override;
   void UpdateLayoutMetrics(
       winrt::Microsoft::ReactNative::ComponentView const& view,
       winrt::Microsoft::ReactNative::LayoutMetrics const& newLayoutMetrics,

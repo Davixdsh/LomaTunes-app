@@ -50,8 +50,8 @@ void LomaTunesVideoViewComponentView::ApplyProps() {
 
 void LomaTunesVideoViewComponentView::UpdateProps(
     winrt::Microsoft::ReactNative::ComponentView const& view,
-    winrt::com_ptr<LomaTunesWindows::LomaTunesVideoViewProps> const& newProps,
-    winrt::com_ptr<LomaTunesWindows::LomaTunesVideoViewProps> const& oldProps) noexcept {
+    winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& newProps,
+    winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& oldProps) noexcept {
   BaseLomaTunesVideoView::UpdateProps(view, newProps, oldProps);
   ApplyProps();
 }

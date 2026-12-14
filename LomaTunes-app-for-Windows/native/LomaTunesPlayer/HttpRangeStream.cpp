@@ -49,16 +49,27 @@ void CopyInto(IBuffer const& target, IBuffer const& source, uint32_t length) {
 IAsyncAction HttpRangeStream::ProbeAsync(std::shared_ptr<HttpRangeState> state) {
   auto client = MakeClient(*state);
   HttpRequestMessage request(HttpMethod::Get(), state->uri);
-  request.Headers().Range(HttpRangeHeaderValue(0, 0));
+  request.Headers().TryAppendWithoutValidation(L"Range", L"bytes=0-0");
   auto response = co_await client.SendRequestAsync(
       request, HttpCompletionOption::ResponseHeadersRead);
   auto status = static_cast<int>(response.StatusCode());
   state->lastHttpStatus = status;
   if (status != 206 && status != 200) throw HttpError(status);
-  if (auto range = response.Headers().ContentRange(); range && range.Length()) {
-    state->size = *range.Length();
-  } else if (auto length = response.Content().Headers().ContentLength()) {
-    state->size = *length;
+  if (auto length = response.Content().Headers().ContentLength()) {
+    state->size = length.Value();
+  }
+  if (state->size == 0) {
+    // Parse "bytes 0-0/<total>" from Content-Range manually: the WinRT
+    // header collection has no typed Range/ContentRange accessors.
+    try {
+      auto value = std::wstring(response.Headers().Lookup(L"Content-Range"));
+      auto slash = value.rfind(L'/');
+      if (slash != std::wstring::npos && slash + 1 < value.size() &&
+          value[slash + 1] != L'*') {
+        state->size = std::stoull(value.substr(slash + 1));
+      }
+    } catch (...) {
+    }
   }
   if (auto type = response.Content().Headers().ContentType()) {
     state->contentType = type.MediaType();
@@ -122,9 +133,10 @@ IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
     try {
       auto client = MakeClient(*state);
       HttpRequestMessage request(HttpMethod::Get(), state->uri);
-      request.Headers().Range(
-          HttpRangeHeaderValue(static_cast<int64_t>(start),
-                               static_cast<int64_t>(start + wanted - 1)));
+      request.Headers().TryAppendWithoutValidation(
+          L"Range",
+          winrt::hstring(L"bytes=" + std::to_wstring(start) + L"-" +
+                         std::to_wstring(start + wanted - 1)));
       auto response = co_await client.SendRequestAsync(
           request, HttpCompletionOption::ResponseHeadersRead);
       auto status = static_cast<int>(response.StatusCode());

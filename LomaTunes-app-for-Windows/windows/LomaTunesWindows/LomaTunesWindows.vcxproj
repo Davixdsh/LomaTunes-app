@@ -122,7 +122,9 @@
   <ItemGroup>
     <ClCompile Include="LomaTunesWindows.cpp" />
     <ClCompile Include="AutolinkedNativeModules.g.cpp" />
-    <ClCompile Include="..\..\native\LomaTunesPython\EmbeddedPython.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesPython\EmbeddedPython.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\..\native\LomaTunesPlayer\HttpRangeStream.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\PlayerEngine.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.cpp" />

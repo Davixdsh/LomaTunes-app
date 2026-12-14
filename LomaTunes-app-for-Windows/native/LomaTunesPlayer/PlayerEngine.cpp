@@ -518,8 +518,13 @@ winrt::Microsoft::UI::Composition::CompositionSurfaceBrush
 PlayerEngine::CreateBrush(
     winrt::Microsoft::UI::Composition::Compositor const& compositor) {
   EnsurePlayer();
-  auto surface = m_player.GetSurface(compositor);
-  auto brush = compositor.CreateSurfaceBrush(surface.CompositionSurface());
+  // LIMITATION (Fase 5 build): Windows.Media.Playback.MediaPlayer.GetSurface
+  // only accepts a Windows.UI.Composition.Compositor, while RNW Fabric
+  // visuals live in Microsoft.UI.Composition. There is no supported direct
+  // conversion; video surface interop (MediaEngine swapchain or XAML
+  // MediaPlayerElement hosting) is pending validation on Windows.
+  // Audio playback is unaffected.
+  auto brush = compositor.CreateSurfaceBrush();
   brush.Stretch(winrt::Microsoft::UI::Composition::CompositionStretch::Uniform);
   return brush;
 }

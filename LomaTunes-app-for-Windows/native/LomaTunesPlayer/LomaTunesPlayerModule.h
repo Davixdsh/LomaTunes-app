@@ -17,7 +17,7 @@ namespace winrt::LomaTunesWindows {
 
 REACT_TURBO_MODULE(LomaTunesPlayerModule, L"LomaTunesPlayer")
 struct LomaTunesPlayerModule {
-  using ModuleSpec = LomaTunesPlayerSpec;
+  using ModuleSpec = ::LomaTunesWindows::LomaTunesPlayerSpec;
 
   REACT_INIT(Initialize)
   void Initialize(
