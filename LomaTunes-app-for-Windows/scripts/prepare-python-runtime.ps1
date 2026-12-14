@@ -1,26 +1,117 @@
 # Prepares the embedded CPython runtime for the Windows package.
 # Run on Windows (or CI windows-latest) BEFORE building the .sln.
-# The embeddable distribution has no pip: dependencies are installed into
-# Lib/site-packages here, at build time, exactly as the spec requires.
+#
+# Audit notes (Fase 5):
+# - The embeddable zip has NO pip, NO headers (Python.h) and NO import
+#   library (python312.lib). The old script used whatever `python` was on
+#   PATH, which could be any version/architecture.
+# - This script downloads two official artifacts for the exact same
+#   CPython version:
+#     1. python-<ver>-embed-amd64.zip (python.org) -> runtime/python
+#     2. NuGet package "python" <ver> (Python Software Foundation)
+#        -> preparation interpreter + include/ + libs/
+# - The preparation interpreter is invoked by explicit path, version and
+#   architecture are verified, pip installs ONLY into
+#   runtime/python/Lib/site-packages. Global Python is never touched.
+# - VC++ runtime DLLs are copied next to python312.dll when a VS
+#   redistributable folder is found.
 param(
   [string]$PythonVersion = "3.12.10",
-  [string]$OutDir = "$PSScriptRoot\..\runtime\python"
+  [string]$OutDir = "$PSScriptRoot\..\runtime\python",
+  [string]$VcRedistDir = ""
 )
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+$minor = ($PythonVersion -split '\.')[0..1] -join ''
+$work = Join-Path $env:TEMP "lomatunes-python-prep-$PythonVersion"
+New-Item -ItemType Directory -Force $work, $OutDir | Out-Null
+function Get-File($url, $dest) {
+  if (-not (Test-Path $dest)) { Invoke-WebRequest $url -OutFile $dest }
+}
+
+# 1. Embeddable distribution -> runtime/python
 $zip = "python-$PythonVersion-embed-amd64.zip"
-$url = "https://www.python.org/ftp/python/$PythonVersion/$zip"
-New-Item -ItemType Directory -Force $OutDir | Out-Null
-Invoke-WebRequest $url -OutFile "$env:TEMP\$zip"
-Expand-Archive "$env:TEMP\$zip" -DestinationPath $OutDir -Force
-# Enable site-packages in the embeddable ._pth (uncomment import site).
+Get-File "https://www.python.org/ftp/python/$PythonVersion/$zip" "$work\$zip"
+Expand-Archive "$work\$zip" -DestinationPath $OutDir -Force
+if (-not (Test-Path "$OutDir\python$minor.dll")) { throw "python$minor.dll missing after extracting $zip" }
 $pth = Get-ChildItem $OutDir -Filter "python*._pth" | Select-Object -First 1
-(Get-Content $pth.FullName) -replace '^#import site', 'import site' |
-  Set-Content $pth.FullName
-Add-Content $pth.FullName "Lib\site-packages"
-# Dependencies: same pins as Android (python/requirements.txt), win_amd64.
+$lines = (Get-Content $pth.FullName) -replace '^#import site', 'import site'
+if ($lines -notcontains 'Lib\site-packages') { $lines += 'Lib\site-packages' }
+Set-Content $pth.FullName $lines
+
+# 2. Official NuGet python package: prep interpreter + headers/libs
+$nupkg = "$work\python.$PythonVersion.nupkg"
+Get-File "https://www.nuget.org/api/v2/package/python/$PythonVersion" $nupkg
+$nugetDir = "$work\nuget"
+if (Test-Path $nugetDir) { Remove-Item $nugetDir -Recurse -Force }
+Expand-Archive $nupkg -DestinationPath $nugetDir -Force
+$tools = "$nugetDir\tools"
+$prepPython = "$tools\python.exe"
+if (-not (Test-Path $prepPython)) { throw "Preparation interpreter not found: $prepPython" }
+foreach ($needed in @("$tools\include\Python.h", "$tools\libs\python$minor.lib")) {
+  if (-not (Test-Path $needed)) { throw "Official package is missing $needed" }
+}
+$probe = & $prepPython -c "import sys,platform;print(sys.version_info[0],sys.version_info[1],sys.version_info[2],platform.machine())"
+if ($LASTEXITCODE -ne 0) { throw "Preparation interpreter failed to run" }
+$parts = $probe.Trim() -split '\s+'
+$expected = $PythonVersion -split '\.'
+if ($parts[0] -ne $expected[0] -or $parts[1] -ne $expected[1] -or $parts[2] -ne $expected[2]) {
+  throw "Preparation interpreter is $($parts[0]).$($parts[1]).$($parts[2]), expected $PythonVersion"
+}
+if ($parts[3] -ne 'AMD64') { throw "Preparation interpreter architecture is $($parts[3]), expected AMD64" }
+Write-Host "Preparation interpreter: CPython $PythonVersion AMD64 ($prepPython)"
+Copy-Item "$tools\include" "$OutDir\include" -Recurse -Force
+New-Item -ItemType Directory -Force "$OutDir\libs" | Out-Null
+Copy-Item "$tools\libs\python$minor.lib" "$OutDir\libs\" -Force
+if (-not (Test-Path "$OutDir\libs\python$minor.lib")) { throw "python$minor.lib not in place" }
+
+# 3. Dependencies into runtime site-packages only
+& $prepPython -m pip --version *> $null
+if ($LASTEXITCODE -ne 0) {
+  & $prepPython -m ensurepip --default-pip
+  if ($LASTEXITCODE -ne 0) { throw "ensurepip failed for preparation interpreter" }
+}
 $req = "$PSScriptRoot\..\..\LomaTunes-app-for-Android\python\requirements.txt"
-python -m pip install --target "$OutDir\Lib\site-packages" -r $req
-# Shared Python package: copied at build time, never duplicated in git.
-Copy-Item "$PSScriptRoot\..\..\LomaTunes-app-for-Android\python" `
-  "$PSScriptRoot\..\runtime\python-app" -Recurse -Force
+$sitePackages = "$OutDir\Lib\site-packages"
+New-Item -ItemType Directory -Force $sitePackages | Out-Null
+& $prepPython -m pip install --no-warn-script-location --target $sitePackages -r $req
+if ($LASTEXITCODE -ne 0) { throw "pip install of $req failed" }
+
+# 4. Shared Python package (build-time copy, never duplicated in git)
+$appDir = "$PSScriptRoot\..\runtime\python-app"
+if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
+Copy-Item "$PSScriptRoot\..\..\LomaTunes-app-for-Android\python" $appDir -Recurse -Force
+
+# 5. VC++ runtime DLLs next to python312.dll
+if (-not $VcRedistDir) {
+  $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+  if (Test-Path $vswhere) {
+    $vsPath = & $vswhere -latest -products * -property installationPath
+    if ($vsPath) {
+      $candidate = Get-ChildItem "$vsPath\VC\Redist\MSVC" -Directory -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | Select-Object -First 1
+      if ($candidate) {
+        $crt = Get-ChildItem "$($candidate.FullName)\x64" -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($crt) { $VcRedistDir = $crt.FullName }
+      }
+    }
+  }
+}
+$vcCopied = @()
+if ($VcRedistDir -and (Test-Path $VcRedistDir)) {
+  foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
+    if (Test-Path "$VcRedistDir\$dll") { Copy-Item "$VcRedistDir\$dll" "$OutDir\$dll" -Force; $vcCopied += $dll }
+  }
+}
+if ($vcCopied.Count -eq 0) {
+  Write-Warning "VC++ runtime DLLs not copied (no redist folder found). Target machine will need VC++ 2015-2022 x64 redistributable."
+} else { Write-Host "VC++ runtime copied: $($vcCopied -join ', ')" }
+
+# 6. Verify with the embeddable interpreter itself (.pyd load check)
+$embedPython = "$OutDir\python.exe"
+$verify = "import sys; sys.path.insert(0, r'$appDir'); import yt_dlp, ytmusicapi, pykakasi, pypinyin, hangul_romanize, jaconv, unidecode; from ytdlp import main; print('embed-ok', sys.version.split()[0])"
+& $embedPython -c $verify
+if ($LASTEXITCODE -ne 0) { throw "Embedded runtime verification failed (imports/.pyd)" }
+$pyd = Get-ChildItem $sitePackages -Recurse -Filter '*.pyd' -ErrorAction SilentlyContinue
+Write-Host "Native modules (.pyd) in site-packages: $($pyd.Count)"
 Write-Host "Embedded CPython $PythonVersion ready in $OutDir"

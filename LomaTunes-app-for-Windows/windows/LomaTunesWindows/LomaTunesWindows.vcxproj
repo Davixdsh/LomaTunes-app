@@ -81,6 +81,7 @@
         $(MSBuildThisFileDirectory);
         $(MSBuildThisFileDirectory)..\..\native\LomaTunesPython;
         $(MSBuildThisFileDirectory)..\..\native\LomaTunesPlayer;
+        $(MSBuildThisFileDirectory)..\..\runtime\python\include;
         %(AdditionalIncludeDirectories)
       </AdditionalIncludeDirectories>
     </ClCompile>

@@ -1,0 +1,135 @@
+name: LomaTunes Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-desktop, 'ci/windows-*']
+    paths:
+      - 'LomaTunes-app-for-Windows/**'
+      - 'LomaTunes-app-for-Android/src/**'
+      - 'LomaTunes-app-for-Android/python/**'
+      - '.github/workflows/lomatunes-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: LomaTunes-app-for-Windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Environment versions
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          node --version; npm --version; dotnet --version
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -products * -property installationVersion
+          & $vswhere -latest -products * -property displayName
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: LomaTunes-app-for-Windows/package-lock.json
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Check single React
+        shell: pwsh
+        run: |
+          npm ls react react-native react-native-windows
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Prepare embedded CPython runtime
+        shell: pwsh
+        run: .\scripts\prepare-python-runtime.ps1
+
+      - name: Codegen
+        run: npx react-native codegen-windows
+
+      - name: Autolink
+        run: npx react-native autolink-windows
+
+      - name: Show generated diffs (autolink/codegen)
+        shell: pwsh
+        working-directory: .
+        run: git status --short; git diff --stat
+
+      - name: Tests and bundle
+        run: |
+          npm test
+          npm run bundle:windows
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build Debug x64
+        shell: pwsh
+        run: |
+          msbuild windows\LomaTunesWindows.sln /p:Configuration=Debug /p:Platform=x64 /m /v:minimal /bl:debug.binlog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | ForEach-Object FullName
+
+      - name: Build Release x64
+        shell: pwsh
+        run: |
+          msbuild windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal /bl:release.binlog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | ForEach-Object FullName
+
+      - name: Package MSIX (dev-signed, sideload)
+        shell: pwsh
+        run: |
+          $pwd = ConvertTo-SecureString 'lomatunes-dev' -AsPlainText -Force
+          $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=root' `
+            -KeyUsage DigitalSignature -FriendlyName 'LomaTunes dev' `
+            -CertStoreLocation 'Cert:\CurrentUser\My' `
+            -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          $pfx = "$env:RUNNER_TEMP\dev.pfx"
+          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pwd | Out-Null
+          msbuild windows\LomaTunesWindows.Package\LomaTunesWindows.Package.wapproj `
+            /p:Configuration=Release /p:Platform=x64 /m /v:minimal `
+            /p:AppxPackageSigningEnabled=true `
+            /p:PackageCertificateKeyFile=$pfx `
+            /p:PackageCertificatePassword=lomatunes-dev `
+            /p:UapAppxPackageBuildMode=SideloadOnly `
+            /p:AppxBundle=Never `
+            /p:AppxPackageDir="$env:RUNNER_TEMP\AppPackages\\" `
+            /bl:msix.binlog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse | ForEach-Object FullName
+
+      - name: Inspect MSIX contents
+        shell: pwsh
+        run: |
+          $msix = Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Include *.msix,*.appx | Select-Object -First 1
+          if (-not $msix) { throw 'No MSIX produced' }
+          Write-Host "MSIX: $($msix.FullName) ($($msix.Length) bytes)"
+          $dest = "$env:RUNNER_TEMP\msix-inspect"
+          Copy-Item $msix.FullName "$env:RUNNER_TEMP\pkg.zip"
+          Expand-Archive "$env:RUNNER_TEMP\pkg.zip" -DestinationPath $dest -Force
+          Get-ChildItem $dest -Recurse -File | ForEach-Object { $_.FullName.Replace($dest,'') } | Sort-Object | Select-Object -First 200
+          foreach ($must in @('LomaTunesWindows.exe','python\python312.dll','python-app\ytdlp\main.py')) {
+            if (-not (Test-Path "$dest\$must")) { throw "MSIX missing $must" }
+          }
+          $bundle = Get-ChildItem $dest -Recurse -Include *.bundle,*.jsbundle -ErrorAction SilentlyContinue
+          Write-Host "Bundles in MSIX: $($bundle.Count)"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lomatunes-windows-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/AppPackages/**
+            LomaTunes-app-for-Windows/*.binlog
+          if-no-files-found: ignore
+          retention-days: 14
