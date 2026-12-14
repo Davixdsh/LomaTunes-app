@@ -1,0 +1,5 @@
+{
+  "extends": "@react-native/typescript-config",
+  "include": ["src", "index.js", "../LomaTunes-app-for-Android/src"],
+  "exclude": ["node_modules", "windows", "build"]
+}
