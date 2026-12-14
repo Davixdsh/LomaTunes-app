@@ -226,6 +226,59 @@ jobs:
           Write-Host "DLLs in MSIX: $($dlls.Count)"
           $dlls | ForEach-Object Name | Sort-Object
 
+      # Real sideload test on the runner before publishing: trust this
+      # run's public .cer, install the package with its dependencies,
+      # confirm the embedded Python landed in the install location and
+      # that the app process starts and stays alive. This does not prove
+      # interactive UI/search/playback, which need a human on Windows.
+      - name: Install and launch MSIX (sideload test)
+        if: success() && (inputs.target == 'msix' || inputs.target == 'all')
+        shell: pwsh
+        run: |
+          $candidates = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
+            Where-Object { $_.FullName -notmatch '\\Dependencies\\' } |
+            Sort-Object FullName)
+          if ($candidates.Count -ne 1) { throw "Expected exactly 1 LomaTunes MSIX to install, found $($candidates.Count)" }
+          $msix = $candidates[0]
+          $cer = "$env:RUNNER_TEMP\LomaTunes-dev.cer"
+          if (-not (Test-Path $cer)) { throw "Public dev certificate missing: $cer" }
+          Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+          $deps = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Include *.appx, *.msix |
+            Where-Object { $_.FullName -match '\\Dependencies\\' } |
+            ForEach-Object FullName)
+          Write-Host "Dependency packages: $($deps.Count)"
+          if ($deps.Count -gt 0) {
+            Add-AppxPackage -Path $msix.FullName -DependencyPath $deps -ForceApplicationShutdown
+          } else {
+            Add-AppxPackage -Path $msix.FullName -ForceApplicationShutdown
+          }
+          $pkg = Get-AppxPackage -Name 'LomaTunesWindows'
+          if (-not $pkg) { throw 'LomaTunesWindows package not installed' }
+          Write-Host "Installed: $($pkg.PackageFullName) at $($pkg.InstallLocation)"
+          foreach ($must in @(
+            'LomaTunesWindows\LomaTunesWindows.exe',
+            'LomaTunesWindows\Bundle\index.windows.bundle',
+            'LomaTunesWindows\python\python312.dll',
+            'LomaTunesWindows\python\Lib\site-packages\yt_dlp\__init__.py',
+            'LomaTunesWindows\python-app\ytdlp\main.py')) {
+            if (-not (Test-Path (Join-Path $pkg.InstallLocation $must))) {
+              throw "Installed package missing $must"
+            }
+          }
+          Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!App"
+          $proc = $null
+          foreach ($i in 1..20) {
+            Start-Sleep -Seconds 1
+            $proc = Get-Process -Name 'LomaTunesWindows' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($proc) { break }
+          }
+          if (-not $proc) { throw 'LomaTunesWindows process did not start' }
+          Start-Sleep -Seconds 15
+          $proc.Refresh()
+          if ($proc.HasExited) { throw "LomaTunesWindows exited early with code $($proc.ExitCode)" }
+          Write-Host "App process alive after launch: PID $($proc.Id)"
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+
       # Binaries go to GitHub Releases (prerelease per commit), not Actions
       # artifacts, whose account storage quota is exhausted.
       - name: Publish MSIX to GitHub Release
@@ -254,6 +307,43 @@ jobs:
           gh release upload $tag $msix.FullName $zip $cer --repo '${{ github.repository }}' --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "Release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$tag" >> $env:GITHUB_STEP_SUMMARY
+
+      # Download the published MSIX back from the Release and revalidate
+      # hash, identity and cryptographic signature on the downloaded copy.
+      - name: Revalidate downloaded Release MSIX
+        if: success() && (inputs.target == 'msix' || inputs.target == 'all')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $candidates = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
+            Where-Object { $_.FullName -notmatch '\\Dependencies\\' } |
+            Sort-Object FullName)
+          if ($candidates.Count -ne 1) { throw "Expected exactly 1 built MSIX, found $($candidates.Count)" }
+          $built = $candidates[0]
+          $short = '${{ github.sha }}'.Substring(0,7)
+          $tag = "windows-build-$short"
+          $dl = "$env:RUNNER_TEMP\release-download"
+          New-Item -ItemType Directory -Force $dl | Out-Null
+          gh release download $tag --repo '${{ github.repository }}' --pattern $built.Name --dir $dl --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $downloaded = Join-Path $dl $built.Name
+          if (-not (Test-Path $downloaded)) { throw "Downloaded MSIX missing: $downloaded" }
+          $builtHash = (Get-FileHash $built.FullName -Algorithm SHA256).Hash
+          $dlHash = (Get-FileHash $downloaded -Algorithm SHA256).Hash
+          Write-Host "Built SHA256:     $builtHash"
+          Write-Host "Downloaded SHA256: $dlHash"
+          if ($builtHash -ne $dlHash) { throw 'Downloaded MSIX hash differs from built MSIX' }
+          $sig = Get-AuthenticodeSignature $downloaded
+          Write-Host "Downloaded signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
+          if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -ne 'CN=root') {
+            throw "Downloaded MSIX signer mismatch: $($sig.Status)"
+          }
+          $status = $sig.Status.ToString()
+          $untrustedRoot = $sig.StatusMessage -match 'root certificate which is not trusted'
+          if ($status -notin @('Valid', 'NotTrusted') -and -not ($status -eq 'UnknownError' -and $untrustedRoot)) {
+            throw "Downloaded MSIX signature status not acceptable: $status - $($sig.StatusMessage)"
+          }
 
       - name: Upload binlogs
         id: upload_binlogs
