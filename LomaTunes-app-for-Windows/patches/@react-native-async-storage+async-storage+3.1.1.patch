@@ -1,3 +1,15 @@
+diff --git a/node_modules/@react-native-async-storage/async-storage/windows/ReactNativeAsyncStorage/ReactNativeAsyncStorage.vcxproj b/node_modules/@react-native-async-storage/async-storage/windows/ReactNativeAsyncStorage/ReactNativeAsyncStorage.vcxproj
+index 9b23b29..21ddbf9 100644
+--- a/node_modules/@react-native-async-storage/async-storage/windows/ReactNativeAsyncStorage/ReactNativeAsyncStorage.vcxproj
++++ b/node_modules/@react-native-async-storage/async-storage/windows/ReactNativeAsyncStorage/ReactNativeAsyncStorage.vcxproj
+@@ -6,6 +6,7 @@
+     <When Condition="'$(UseFabric)'=='true'">
+       <PropertyGroup Label="Globals">
+         <CppWinRTOptimized>true</CppWinRTOptimized>
++    <RunCodegenWindows>false</RunCodegenWindows>
+         <MinimalCoreWin>true</MinimalCoreWin>
+         <ProjectGuid>{4855D892-E16C-404D-8286-0089E0F7F9C4}</ProjectGuid>
+         <ProjectName>ReactNativeAsyncStorage</ProjectName>
 diff --git a/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl b/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl
 index 9727500..93785c0 100644
 --- a/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl
