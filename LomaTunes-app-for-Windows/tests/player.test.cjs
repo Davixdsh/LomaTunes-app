@@ -1,0 +1,82 @@
+// Etapa 3 player contracts: pure JS logic + adapter/native surface checks.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const {buildLoadRequest, normalizeStatus, statusError} =
+  require('../src/adapters/playerLogic.cjs');
+
+const read = p => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+
+test('load request preserves yt-dlp url, headers and aligned position', () => {
+  const req = buildLoadRequest(
+    {uri: 'https://cdn.example/v.mp4?expire=1', headers: {Referer: 'https://x/'},
+     overrideFileExtensionAndroid: 'mp4', title: 'T', artist: 'A'},
+    {shouldPlay: true, positionMillis: 95000, volume: 0.5}, 'video');
+  assert.equal(req.mediaType, 'video');
+  assert.equal(req.positionMs, 95000);
+  assert.equal(req.headers.Referer, 'https://x/');
+  assert.equal(req.ext, 'mp4');
+  assert.equal(req.volume, 0.5);
+});
+
+test('hls source keeps protocol/mime for adaptive path', () => {
+  const req = buildLoadRequest(
+    {uri: 'https://cdn.example/manifest.m3u8', protocol: 'm3u8_native',
+     mime_type: 'application/vnd.apple.mpegurl'}, {}, 'video');
+  assert.equal(req.protocol, 'm3u8_native');
+  assert.match(req.mimeType, /mpegurl/);
+});
+
+test('status normalization matches expo-av shape', () => {
+  const s = normalizeStatus(JSON.stringify({
+    isLoaded: true, isPlaying: true, positionMillis: 1000,
+    durationMillis: 200000, didJustFinish: false, error: null}));
+  assert.equal(s.isLoaded, true);
+  assert.equal(s.positionMillis, 1000);
+  assert.equal(s.error, null);
+  assert.equal(statusError(s), null);
+});
+
+test('expired url error carries code and http status', () => {
+  const s = normalizeStatus({isLoaded: false, error: 'expirou',
+    errorCode: 'STREAM_URL_EXPIRED', httpStatus: 403});
+  const e = statusError(s);
+  assert.equal(e.code, 'STREAM_URL_EXPIRED');
+  assert.equal(e.httpStatus, 403);
+});
+
+test('adapter exposes expo-av surface used by shared code', () => {
+  const src = read('src/adapters/expo-av.windows.js');
+  for (const name of ['createAsync', 'loadAsync', 'playAsync', 'pauseAsync',
+    'stopAsync', 'unloadAsync', 'setPositionAsync', 'setVolumeAsync',
+    'setIsMutedAsync', 'setRateAsync', 'setStatusAsync', 'getStatusAsync',
+    'setOnPlaybackStatusUpdate', 'ResizeMode', 'onMediaButton']) {
+    assert.ok(src.includes(name), `missing ${name}`);
+  }
+  assert.ok(!src.includes('console.log'), 'adapter must not log stream data');
+});
+
+test('native engine covers SMTC, adaptive, range headers, no url logging', () => {
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  const range = read('native/LomaTunesPlayer/HttpRangeStream.cpp');
+  for (const needle of ['SystemMediaTransportControls', 'ButtonPressed',
+    'AdaptiveMediaSource::CreateFromUriAsync', 'MediaOpened', 'MediaEnded',
+    'MediaFailed', 'GetSurface', 'DisplayUpdater']) {
+    assert.ok(engine.includes(needle), `engine missing ${needle}`);
+  }
+  assert.ok(range.includes('HttpRangeHeaderValue'));
+  assert.ok(range.includes('TryAppendWithoutValidation'));
+  assert.ok(!/\bprintf|OutputDebugString|std::cout/.test(engine + range),
+    'native player must not log urls/headers');
+});
+
+test('fabric video component registered and codegen present', () => {
+  const view = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
+  assert.ok(view.includes('CompositionStretch::UniformToFill'));
+  assert.ok(view.includes('UpdateLayoutMetrics'));
+  assert.ok(fs.existsSync(path.join(__dirname,
+    '../windows/LomaTunesWindows/codegen/react/components/LomaTunesWindowsSpec/LomaTunesVideoView.g.h')));
+  assert.ok(fs.existsSync(path.join(__dirname,
+    '../windows/LomaTunesWindows/codegen/NativeLomaTunesPlayerSpec.g.h')));
+});

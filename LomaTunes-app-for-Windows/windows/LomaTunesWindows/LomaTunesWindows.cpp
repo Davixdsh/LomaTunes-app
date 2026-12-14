@@ -8,12 +8,18 @@
 
 #include "NativeModules.h"
 
+// Etapa 2/3 native modules defined in this app project.
+#include "../../native/LomaTunesPython/LomaTunesPythonModule.h"
+#include "../../native/LomaTunesPlayer/LomaTunesPlayerModule.h"
+#include "../../native/LomaTunesPlayer/LomaTunesVideoView.h"
+
 // A PackageProvider containing any turbo modules you define within this app project
 struct CompReactPackageProvider
     : winrt::implements<CompReactPackageProvider, winrt::Microsoft::ReactNative::IReactPackageProvider> {
  public: // IReactPackageProvider
   void CreatePackage(winrt::Microsoft::ReactNative::IReactPackageBuilder const &packageBuilder) noexcept {
     AddAttributedModules(packageBuilder, true);
+    winrt::LomaTunesWindows::implementation::RegisterLomaTunesVideoViewNativeComponent(packageBuilder);
   }
 };
 

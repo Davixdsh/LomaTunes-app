@@ -1,0 +1,78 @@
+#pragma once
+// Seekable HTTP stream for progressive yt-dlp URLs.
+//
+// MediaSource::CreateFromUri has no way to attach the HTTP headers yt-dlp
+// returns. AdaptiveMediaSource accepts an HttpClient (HLS/DASH), but a
+// progressive MP4/M4A does not, so this IRandomAccessStream issues ranged
+// GETs through Windows.Web.Http with exactly those headers. The URL and
+// header values are held in memory only and are never logged.
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Web.Http.h>
+#include <winrt/Windows.Web.Http.Headers.h>
+
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace lomatunes {
+
+struct HttpRangeState {
+  winrt::Windows::Foundation::Uri uri{nullptr};
+  std::vector<std::pair<std::wstring, std::wstring>> headers;
+  uint64_t size = 0;
+  std::wstring contentType;
+  std::mutex mutex;
+  uint64_t position = 0;
+  bool closed = false;
+  int lastHttpStatus = 0;
+};
+
+struct HttpRangeStream
+    : winrt::implements<HttpRangeStream,
+                        winrt::Windows::Storage::Streams::IRandomAccessStream,
+                        winrt::Windows::Storage::Streams::IContentTypeProvider> {
+  explicit HttpRangeStream(std::shared_ptr<HttpRangeState> state)
+      : m_state(std::move(state)) {}
+
+  // Probes size/content-type with a 1-byte ranged GET. Throws
+  // winrt::hresult_error carrying the HTTP status in the message code path
+  // (callers classify 403/410 as an expired URL) without exposing the URL.
+  static winrt::Windows::Foundation::IAsyncAction ProbeAsync(
+      std::shared_ptr<HttpRangeState> state);
+
+  uint64_t Size() const;
+  void Size(uint64_t) const { throw winrt::hresult_not_implemented(); }
+  uint64_t Position() const;
+  bool CanRead() const { return true; }
+  bool CanWrite() const { return false; }
+  winrt::hstring ContentType() const;
+  void Seek(uint64_t position) const;
+  winrt::Windows::Storage::Streams::IInputStream GetInputStreamAt(
+      uint64_t position) const;
+  winrt::Windows::Storage::Streams::IOutputStream GetOutputStreamAt(
+      uint64_t) const {
+    throw winrt::hresult_not_implemented();
+  }
+  winrt::Windows::Storage::Streams::IRandomAccessStream CloneStream() const;
+  winrt::Windows::Foundation::IAsyncOperationWithProgress<
+      winrt::Windows::Storage::Streams::IBuffer, uint32_t>
+  ReadAsync(winrt::Windows::Storage::Streams::IBuffer buffer, uint32_t count,
+            winrt::Windows::Storage::Streams::InputStreamOptions options) const;
+  winrt::Windows::Foundation::IAsyncOperationWithProgress<uint32_t, uint32_t>
+  WriteAsync(winrt::Windows::Storage::Streams::IBuffer) const {
+    throw winrt::hresult_not_implemented();
+  }
+  winrt::Windows::Foundation::IAsyncOperation<bool> FlushAsync() const {
+    throw winrt::hresult_not_implemented();
+  }
+  void Close() const;
+
+ private:
+  std::shared_ptr<HttpRangeState> m_state;
+};
+
+}  // namespace lomatunes

@@ -79,11 +79,14 @@
       <DisableSpecificWarnings>4453;28204</DisableSpecificWarnings>
       <AdditionalIncludeDirectories>
         $(MSBuildThisFileDirectory);
+        $(MSBuildThisFileDirectory)..\..\native\LomaTunesPython;
+        $(MSBuildThisFileDirectory)..\..\native\LomaTunesPlayer;
         %(AdditionalIncludeDirectories)
       </AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>shell32.lib;user32.lib;windowsapp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>shell32.lib;user32.lib;windowsapp.lib;python312.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\..\runtime\python\libs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
@@ -105,10 +108,23 @@
     <ClInclude Include="AutolinkedNativeModules.g.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="targetver.h" />
+    <ClInclude Include="..\..\native\LomaTunesPython\EmbeddedPython.h" />
+    <ClInclude Include="..\..\native\LomaTunesPython\LomaTunesPythonModule.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\HttpRangeStream.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\PlayerEngine.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesPlayerModule.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.h" />
+    <ClInclude Include="codegen\NativeLomaTunesPythonSpec.g.h" />
+    <ClInclude Include="codegen\NativeLomaTunesPlayerSpec.g.h" />
+    <ClInclude Include="codegen\react\components\LomaTunesWindowsSpec\LomaTunesVideoView.g.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="LomaTunesWindows.cpp" />
     <ClCompile Include="AutolinkedNativeModules.g.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesPython\EmbeddedPython.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesPlayer\HttpRangeStream.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesPlayer\PlayerEngine.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.cpp" />
     <ClCompile Include="pch.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
@@ -131,6 +147,10 @@
   </ImportGroup>
   <ItemGroup>
   </ItemGroup>
+  <!-- Embedded CPython runtime prepared by scripts/prepare-python-runtime.ps1 -->
+  <Target Name="CopyEmbeddedPythonRuntime" AfterTargets="Build" Condition="Exists('$(MSBuildThisFileDirectory)..\..\runtime\python\python312.dll')">
+    <Exec Command="xcopy /E /I /Y /Q &quot;$(MSBuildThisFileDirectory)..\..\runtime\python&quot; &quot;$(OutDir)python\&quot; &amp;&amp; xcopy /E /I /Y /Q &quot;$(MSBuildThisFileDirectory)..\..\runtime\python-app&quot; &quot;$(OutDir)python-app\&quot;" />
+  </Target>
   <Target Name="EnsureReactNativeWindowsTargets" BeforeTargets="PrepareForBuild">
     <PropertyGroup>
       <ErrorText>This project references targets in your node_modules\react-native-windows folder. The missing file is {0}.</ErrorText>

@@ -39,11 +39,16 @@
   },
   "codegenConfig": {
     "name": "LomaTunesWindowsSpec",
-    "type": "modules",
+    "type": "all",
     "jsSrcsDir": "src/specs",
     "windows": {
       "namespace": "LomaTunesWindows",
-      "outputDirectory": "windows/LomaTunesWindows/codegen"
+      "outputDirectory": "windows/LomaTunesWindows/codegen",
+      "generators": [
+        "modulesWindows",
+        "componentsWindows"
+      ],
+      "separateDataTypes": true
     }
   },
   "react-native-windows": {

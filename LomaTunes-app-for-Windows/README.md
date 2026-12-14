@@ -18,7 +18,14 @@ Sem Electron, sem Tauri, sem C#/WinUI, sem sidecar/subprocesso Python.
   `src/specs/NativeLomaTunesPython.ts` + adaptador JS com os mesmos exports
   do `YtDlpBridge.js` do Android. Contrato Python preservado:
   `ytdlp.main.request_json(action, payloadJson)`.
-- Etapas 3–7 (player, serviços, letras, interface, distribuição): pendentes.
+- **Etapa 3 — player nativo**: `MediaPlayer` WinRT atrás de TurboModule
+  (`native/LomaTunesPlayer/`) + componente Fabric de vídeo com superfície
+  de Composition; adaptador `expo-av.windows.js` com a mesma superfície do
+  Android. Headers do yt-dlp: HLS/DASH via `AdaptiveMediaSource`+`HttpClient`,
+  progressivo via stream HTTP com Range. SMTC com next/previous para a fila
+  JS. Comparação com libmpv, limitações e checklist em
+  `docs/player-etapa3.md`. Build/validação real dependem do Windows.
+- Etapas 4–7 (serviços, letras, interface, distribuição): pendentes.
 
 ## Rodar (Windows)
 
@@ -32,10 +39,9 @@ npx react-native autolink-windows
 npx react-native run-windows
 ```
 
-Passo manual pendente no VS: incluir `native/LomaTunesPython/*.cpp|h` no
-projeto `windows/LomaTunesWindows`, linkar `python312.lib` do runtime
-preparado, copiar `runtime/python` e `runtime/python-app` para a saída e
-registrar `LomaTunesPythonModule` no package provider.
+Os módulos nativos (Python e player) já estão incluídos no
+`windows/LomaTunesWindows/LomaTunesWindows.vcxproj`, com link de
+`python312.lib` e cópia do runtime para a saída após o build.
 
 ## Provas neste ambiente (Linux)
 
