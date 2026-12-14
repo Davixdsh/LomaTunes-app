@@ -1,0 +1,11 @@
+diff --git a/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl b/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl
+index 9727500..93785c0 100644
+--- a/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl
++++ b/node_modules/@react-native-async-storage/async-storage/windows/code/ReactPackageProvider.idl
+@@ -1,4 +1,5 @@
+-namespace ReactNativeAsyncStorage{
++namespace ReactNativeAsyncStorage
++{
+ [webhosthidden]
+ [default_interface]
+ runtimeclass ReactPackageProvider : Microsoft.ReactNative.IReactPackageProvider {
