@@ -103,6 +103,12 @@ if ($VcRedistDir -and (Test-Path $VcRedistDir)) {
     if (Test-Path "$VcRedistDir\$dll") { Copy-Item "$VcRedistDir\$dll" "$OutDir\$dll" -Force; $vcCopied += $dll }
   }
 }
+if ($vcCopied.Count -eq 0 -and (Test-Path "$env:SystemRoot\System32\vcruntime140.dll")) {
+  foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
+    if (Test-Path "$env:SystemRoot\System32\$dll") { Copy-Item "$env:SystemRoot\System32\$dll" "$OutDir\$dll" -Force; $vcCopied += $dll }
+  }
+  if ($vcCopied.Count -gt 0) { Write-Host "VC++ runtime copied from System32: $($vcCopied -join ', ')" }
+}
 if ($vcCopied.Count -eq 0) {
   Write-Warning "VC++ runtime DLLs not copied (no redist folder found). Target machine will need VC++ 2015-2022 x64 redistributable."
 } else { Write-Host "VC++ runtime copied: $($vcCopied -join ', ')" }
