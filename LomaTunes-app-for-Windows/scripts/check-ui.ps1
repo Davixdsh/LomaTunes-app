@@ -57,14 +57,36 @@ while ((Get-Date) -lt $deadline) {
         $vp = $found.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         $vp.SetValue($SearchQuery)
       } catch { Write-Host "search: ValuePattern failed: $($_.Exception.Message)"; exit 1 }
-      $btnCond = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, 'Buscar')
-      $btn = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+      # Pressable may expose the label as a Text element without
+      # InvokePattern; prefer the real Button, fall back to keyboard.
+      $btn = $null
+      $allEls = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+      foreach ($el in $allEls) {
+        if ($el.Current.Name -eq 'Buscar' -and
+            $el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+          $btn = $el; break
+        }
+      }
+      if (-not $btn) {
+        foreach ($el in $allEls) {
+          if ($el.Current.Name -eq 'Buscar') { $btn = $el; break }
+        }
+      }
       if (-not $btn) { Write-Host 'search: Buscar button not found'; exit 1 }
+      $invoked = $false
       try {
         $ip = $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-        $ip.Invoke()
-      } catch { Write-Host "search: Invoke failed: $($_.Exception.Message)"; exit 1 }
+        $ip.Invoke(); $invoked = $true
+      } catch { Write-Host "search: InvokePattern unsupported, using keyboard" }
+      if (-not $invoked) {
+        try {
+          $btn.SetFocus()
+          Start-Sleep -Milliseconds 500
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        } catch { Write-Host "search: keyboard invoke failed: $($_.Exception.Message)"; exit 1 }
+      }
       $searchDeadline = (Get-Date).AddSeconds(90)
       while ((Get-Date) -lt $searchDeadline) {
         $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
