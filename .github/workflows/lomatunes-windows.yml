@@ -329,7 +329,13 @@ jobs:
             if ($logText -notmatch 'Search evidence: source=') {
               throw 'No search evidence in startup.log'
             }
-            Write-Host 'Embedded Python search-ready and real search evidenced in startup.log'
+            if ($logText -notmatch 'mediaOpened generation=') {
+              throw 'No mediaOpened evidence in startup.log'
+            }
+            if ($logText -notmatch 'firstPlaying generation=') {
+              throw 'No firstPlaying evidence in startup.log'
+            }
+            Write-Host 'Embedded Python search, mediaOpened and firstPlaying evidenced in startup.log'
           }
           Write-Host "Interface mounted: '$expected' found via UI Automation"
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue

@@ -94,7 +94,60 @@ while ((Get-Date) -lt $deadline) {
         foreach ($el in $all) {
           if ($el.Current.Name -like 'Reproduzir *') {
             Write-Host "UI Automation search result: $($el.Current.Name)"
+            # Drive REAL playback: open the first result, then require
+            # the player time text to advance while sampling process CPU.
+            $procBefore = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $procBefore) { Write-Host 'playback: app process missing'; exit 1 }
+            $cpuBefore = $procBefore.TotalProcessorTime.TotalMilliseconds
+            $wallBefore = Get-Date
+            $opened = $false
+            try {
+              $ip2 = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+              $ip2.Invoke(); $opened = $true
+            } catch { Write-Host 'playback: InvokePattern unsupported, using focus+Enter' }
+            if (-not $opened) {
+              try {
+                $el.SetFocus(); Start-Sleep -Milliseconds 500
+                Add-Type -AssemblyName System.Windows.Forms
+                [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+              } catch { Write-Host "playback: open result failed: $($_.Exception.Message)"; exit 1 }
+            }
+            $playDeadline = (Get-Date).AddSeconds(120)
+            $firstPos = $null; $maxPos = 0; $duration = 0; $controlsSeen = $false
+            while ((Get-Date) -lt $playDeadline) {
+              $els = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition)
+              $times = @()
+              foreach ($e in $els) {
+                if ($e.Current.Name -match '^(\d+):([0-5]\d)$') {
+                  $times += ([int]$Matches[1] * 60 + [int]$Matches[2])
+                }
+              }
+              if ($times.Count -ge 2) {
+                $controlsSeen = $true
+                $pos = ($times | Measure-Object -Minimum).Minimum
+                $dur = ($times | Measure-Object -Maximum).Maximum
+                if ($dur -gt $duration) { $duration = $dur }
+                if ($null -eq $firstPos) { $firstPos = $pos }
+                if ($pos -gt $maxPos) { $maxPos = $pos }
+                Write-Host "playback sample: position=${pos}s duration=${dur}s"
+                if ($maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) { break }
+              }
+              Start-Sleep -Seconds 1
+            }
+            $procAfter = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $procAfter) { Write-Host 'playback: app exited during playback'; exit 1 }
+            $wallMs = ((Get-Date) - $wallBefore).TotalMilliseconds
+            $cpuMs = $procAfter.TotalProcessorTime.TotalMilliseconds - $cpuBefore
+            $cores = [Environment]::ProcessorCount
+            $cpuOneCore = if ($wallMs -gt 0) { [math]::Round(100 * $cpuMs / $wallMs, 1) } else { 0 }
+            $cpuTotal = if ($wallMs -gt 0) { [math]::Round(100 * $cpuMs / ($wallMs * $cores), 1) } else { 0 }
+            Write-Host "playback evidence: controls=$controlsSeen first=${firstPos}s max=${maxPos}s duration=${duration}s cpuMs=$([math]::Round($cpuMs)) wallMs=$([math]::Round($wallMs)) cpuOneCore=${cpuOneCore}% cpuTotal=${cpuTotal}% cores=$cores"
             Save-AppScreenshot
+            if (-not $controlsSeen -or $maxPos -lt 3 -or ($maxPos - $firstPos) -lt 2) {
+              Write-Host 'playback: position did not advance enough'
+              exit 1
+            }
             exit 0
           }
         }
