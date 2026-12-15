@@ -172,7 +172,25 @@ def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
             "bestaudio"
         ),
     }
-    return _extract(url, quality_map.get(quality, quality_map["high"]) + '/best[acodec!=none]', "audio")
+    format_spec = quality_map.get(quality, quality_map["high"]) + '/best[acodec!=none]'
+    result = _extract(url, format_spec, "audio")
+    # Datacenter / restricted networks: the default web client can hit
+    # "Sign in to confirm you're not a bot" while the Android app client
+    # is still accepted (same retry the video-file path already uses).
+    if result.get("success") or result.get("code") not in (
+            "YTDLP_AUTH_REQUIRED", "YTDLP_PROVIDER_BLOCKED"):
+        return result
+    print("[LomaTunesStream] stage=AUDIO_CLIENT_RETRY client=android "
+          f"reason={result.get('code')}", flush=True)
+    alternate = _extract(url, format_spec, "audio", player_client="android")
+    alternate["extraction_attempts"] = [
+        {"client": "default", "code": result.get("code"),
+         "ms": result.get("extraction_ms")},
+        {"client": "android", "code": alternate.get("code"),
+         "success": alternate.get("success", False),
+         "ms": alternate.get("extraction_ms")},
+    ]
+    return alternate
 
 
 # ---------------------------------------------------------------------------
