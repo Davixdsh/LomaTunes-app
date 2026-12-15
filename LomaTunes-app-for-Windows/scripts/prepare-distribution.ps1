@@ -71,6 +71,14 @@ foreach ($never in @('python\include', 'python\libs')) {
 Get-ChildItem $DistributionDir -Recurse -Directory -Filter '__pycache__' |
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
+# LomaTunes.exe links python312.lib, so the loader needs python312.dll
+# (and its VC runtime) next to the executable at process start, in
+# addition to the embedded runtime tree under python\.
+foreach ($dll in @('python312.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+  $srcDll = Join-Path $DistributionDir "python\$dll"
+  if (Test-Path $srcDll) { Copy-Item $srcDll (Join-Path $DistributionDir $dll) -Force }
+}
+
 # Required files, at the exact paths the native code resolves.
 $required = @(
   'LomaTunes.exe',
@@ -116,7 +124,10 @@ if ($dumpbin) {
   Write-Host "LomaTunes.exe imports: $($imports -join ', ')"
   foreach ($dll in $imports) {
     $local = Test-Path (Join-Path $DistributionDir $dll)
-    $system = Test-Path (Join-Path $env:SystemRoot "System32\$dll")
+    # api-ms-win-*/ext-ms-* are API-set contracts resolved by the OS
+    # loader (and the VC redistributable), not physical DLL files.
+    $system = ($dll -match '^(api-ms-win-|ext-ms-)') -or
+      (Test-Path (Join-Path $env:SystemRoot "System32\$dll"))
     if (-not $local -and -not $system) {
       throw "Imported DLL neither in distribution nor in System32: $dll"
     }
