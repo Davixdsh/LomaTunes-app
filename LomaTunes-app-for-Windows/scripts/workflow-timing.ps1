@@ -45,7 +45,8 @@ $phases = @(
   @('Install test', 'installer_end', 'install_end'),
   @('Launch test', 'install_end', 'launch_end'),
   @('Uninstall test', 'launch_end', 'uninstall_end'),
-  @('Reinstall + second uninstall test', 'uninstall_end', 'reinstall_end')
+  @('Reinstall + second uninstall test', 'uninstall_end', 'reinstall_end'),
+  @('Release publication', 'reinstall_end', 'publish_end')
 )
 $lines = @('## Build timing (measured)', '', '| Phase | Duration |', '|---|---:|')
 foreach ($phase in $phases) {

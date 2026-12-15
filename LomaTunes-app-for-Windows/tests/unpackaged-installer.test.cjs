@@ -109,6 +109,8 @@ test('workflow builds installer, tests install/uninstall, uploads Setup artifact
   assert.match(workflow, /ISCC\.exe/);
   assert.match(workflow, /LomaTunes-Setup\.exe/);
   assert.match(workflow, /actions\/upload-artifact/);
-  // No Release publishing in this pipeline.
-  assert.doesNotMatch(workflow, /gh release/);
+  // Prerelease publishing happens only in the installer target, after
+  // the install test step (success() gate), with the Setup as asset.
+  assert.match(workflow, /gh release create/);
+  assert.match(workflow, /--prerelease/);
 });

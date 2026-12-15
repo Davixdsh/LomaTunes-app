@@ -14,7 +14,7 @@ on:
         default: debug
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: lomatunes-windows-${{ github.ref }}
@@ -303,8 +303,47 @@ jobs:
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by second uninstall' }
           .\scripts\workflow-timing.ps1 mark reinstall_end
 
+      # Publish only after build + distribution + install/launch/
+      # uninstall/reinstall tests all passed. The Setup is the main
+      # Release asset; a SHA256 file accompanies it. No MSIX/.cer/.pfx.
+      - name: Publish prerelease with installer
+        if: success() && (inputs.target == 'installer' || inputs.target == 'all')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = 'installer\Output\LomaTunes-Setup.exe'
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          "$hash  LomaTunes-Setup.exe" | Set-Content 'installer\Output\LomaTunes-Setup.exe.sha256'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $short = $env:GITHUB_SHA.Substring(0,7)
+          $tag = "windows-setup-$short"
+          $notes = @"
+          LomaTunes for Windows $version (unpackaged Win32 + Inno Setup installer).
+
+          Download LomaTunes-Setup.exe and run it. It installs per-user to
+          %LOCALAPPDATA%\Programs\LomaTunes, creates a Start Menu shortcut,
+          optionally a desktop shortcut, and automatically installs the
+          official Microsoft prerequisites when missing (Windows App SDK
+          Runtime 1.8 x64 and Visual C++ Redistributable x64, embedded in
+          the setup). No MSIX, no certificate to install by hand, no Python
+          to install: CPython 3.12 x64 is embedded in the app.
+
+          Requirements: Windows 10 version 1809 (build 17763) or later, x64.
+          The installer is unsigned (no commercial code-signing certificate),
+          so Windows SmartScreen may warn on first run.
+
+          SHA-256: $hash
+          Commit: $env:GITHUB_SHA
+          "@
+          gh release create $tag $setup 'installer\Output\LomaTunes-Setup.exe.sha256' --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "LomaTunes Windows $version (Setup $short)" --notes $notes --prerelease
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Published prerelease $tag"
+          .\scripts\workflow-timing.ps1 mark publish_end
+
       - name: Upload installer artifact
         if: success() && (inputs.target == 'installer' || inputs.target == 'all')
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: LomaTunes-Setup-${{ github.sha }}
