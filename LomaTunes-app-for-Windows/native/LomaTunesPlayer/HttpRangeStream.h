@@ -11,6 +11,7 @@
 #include <winrt/Windows.Web.Http.h>
 #include <winrt/Windows.Web.Http.Headers.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -36,8 +37,6 @@ struct HttpRangeState {
   uint64_t networkBytes = 0;
   uint64_t cacheHits = 0;
   std::mutex mutex;
-  uint64_t position = 0;
-  bool closed = false;
   int lastHttpStatus = 0;
 };
 
@@ -45,8 +44,9 @@ struct HttpRangeStream
     : winrt::implements<HttpRangeStream,
                         winrt::Windows::Storage::Streams::IRandomAccessStream,
                         winrt::Windows::Storage::Streams::IContentTypeProvider> {
-  explicit HttpRangeStream(std::shared_ptr<HttpRangeState> state)
-      : m_state(std::move(state)) {}
+  explicit HttpRangeStream(std::shared_ptr<HttpRangeState> state,
+                           uint64_t position = 0)
+      : m_state(std::move(state)), m_position(position) {}
 
   // Probes size/content-type with a 1-byte ranged GET. Throws
   // winrt::hresult_error carrying the HTTP status in the message code path
@@ -83,6 +83,11 @@ struct HttpRangeStream
 
  private:
   std::shared_ptr<HttpRangeState> m_state;
+  // Position/closed belong to this stream instance, not the shared cache:
+  // Media Foundation clones streams for probing/seeking, and a clone seek
+  // must not move the reader that is actually playing.
+  mutable std::atomic<uint64_t> m_position;
+  mutable std::atomic<bool> m_closed{false};
 };
 
 }  // namespace lomatunes

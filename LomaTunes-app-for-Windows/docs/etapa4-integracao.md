@@ -71,3 +71,31 @@ npx react-native run-windows --arch x64
 Checklist manual: buscar → tocar áudio → letras acompanham/pausam/seek →
 trocar videoclipe na mesma posição → voltar áudio → next/previous fila →
 volume/mute → SMTC → redimensionar → fechar sem processo residual.
+
+## Atualização — player Windows seguindo o Android
+
+O Android é a referência oficial: o Windows importa diretamente
+`screens/Player.js`, `PlayerAudioView`, `PlayerVideoView`, fila, letras,
+`PlayerControls`, `TrackArtwork`, hooks de reprodução/fila e serviços
+compartilhados. Não existe player Windows simplificado. As adaptações ficam
+atrás dos contratos: Metro redireciona `expo-av`, `YtDlpBridge`,
+`streamMetadata` e `usePlayerControls`; o shell Windows ativa o grupo de
+foco exclusivo `player`, traduz teclado/mouse/SMTC para os controles
+compartilhados e o motor continua sendo um único `MediaPlayer` nativo.
+
+Controles só somem depois de reprodução real confirmada: estado nativo
+`playing`, mesma geração e posição avançando. Loading, buffering, pausa e
+erro mantêm capa, progresso e controles visíveis/acessíveis. `loadAsync`
+só confirma após `MediaOpened` da fonte pendente exata; eventos de fonte
+substituída são descartados nos lados C++ e JS, status idênticos não são
+reemitidos e a espera de abertura usa condition variable, sem polling.
+O stream progressivo com headers usa posição/fechamento por instância,
+leitura limitada ao bloco pedido e validação do `Content-Range`.
+
+Limitação que continua: `MediaPlayer.GetSurface()` só aceita
+`Windows.UI.Composition.Compositor`, enquanto o Fabric usa
+`Microsoft.UI.Composition`; a imagem do videoclipe ainda depende de
+interop validado em build Windows real (XAML island ou swapchain), sem
+API inventada. Áudio, estado, fila e controles usam o mesmo motor.
+Reprodução real também não é provada no runner por antibot do YouTube;
+a prova é o teste manual no PC após build autorizado separadamente.

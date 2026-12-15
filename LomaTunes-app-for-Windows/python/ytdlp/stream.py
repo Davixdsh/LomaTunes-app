@@ -139,6 +139,36 @@ def _base_opts(format_spec: str, player_client: Optional[str] = None) -> Dict[st
     return options
 
 
+
+# Clients that, in local tests, extracted where the default/android/ios
+# clients hit "Sign in to confirm you're not a bot". Only tried after an
+# auth/provider block, in this order, stopping at the first success.
+_AUTH_RETRY_CLIENTS = ("android_music", "ios_music", "tv_embedded", "android")
+
+
+def _retry_after_block(url, format_spec, media_type, first_result):
+    attempts = [{
+        "client": "default", "code": first_result.get("code"),
+        "success": False, "ms": first_result.get("extraction_ms"),
+    }]
+    alternate = first_result
+    for client in _AUTH_RETRY_CLIENTS:
+        print(f"[LomaTunesStream] stage={media_type.upper()}_CLIENT_RETRY "
+              f"client={client} reason={alternate.get('code')}", flush=True)
+        alternate = _extract(url, format_spec, media_type, player_client=client)
+        attempts.append({
+            "client": client, "code": alternate.get("code"),
+            "success": alternate.get("success", False),
+            "ms": alternate.get("extraction_ms"),
+        })
+        if alternate.get("success"):
+            break
+        if alternate.get("code") not in (
+                "YTDLP_AUTH_REQUIRED", "YTDLP_PROVIDER_BLOCKED"):
+            break
+    alternate["extraction_attempts"] = attempts
+    return alternate
+
 # ---------------------------------------------------------------------------
 # Audio stream extraction
 # ---------------------------------------------------------------------------
@@ -180,17 +210,7 @@ def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
     if result.get("success") or result.get("code") not in (
             "YTDLP_AUTH_REQUIRED", "YTDLP_PROVIDER_BLOCKED"):
         return result
-    print("[LomaTunesStream] stage=AUDIO_CLIENT_RETRY client=android "
-          f"reason={result.get('code')}", flush=True)
-    alternate = _extract(url, format_spec, "audio", player_client="android")
-    alternate["extraction_attempts"] = [
-        {"client": "default", "code": result.get("code"),
-         "ms": result.get("extraction_ms")},
-        {"client": "android", "code": alternate.get("code"),
-         "success": alternate.get("success", False),
-         "ms": alternate.get("extraction_ms")},
-    ]
-    return alternate
+    return _retry_after_block(url, format_spec, "audio", result)
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +254,9 @@ def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
         f"best{muxed}",
     ])
     result = _extract(url, progressive, "video")
+    if not result.get("success") and result.get("code") in (
+            "YTDLP_AUTH_REQUIRED", "YTDLP_PROVIDER_BLOCKED"):
+        return _retry_after_block(url, progressive, "video", result)
     height = result.get("height") or 0
     missing = result.get("code") == "YTDLP_FORMAT_NOT_FOUND"
     below_hd = result.get("success") and max_height >= 720 and 0 < height < 720

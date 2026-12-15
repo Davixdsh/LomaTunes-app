@@ -98,43 +98,34 @@ IAsyncAction HttpRangeStream::ProbeAsync(std::shared_ptr<HttpRangeState> state) 
 
 uint64_t HttpRangeStream::Size() const { return m_state->size; }
 
-uint64_t HttpRangeStream::Position() const {
-  std::lock_guard lock(m_state->mutex);
-  return m_state->position;
-}
+uint64_t HttpRangeStream::Position() const { return m_position.load(); }
 
 winrt::hstring HttpRangeStream::ContentType() const {
   return winrt::hstring(m_state->contentType);
 }
 
 void HttpRangeStream::Seek(uint64_t position) const {
-  std::lock_guard lock(m_state->mutex);
-  m_state->position = m_state->sizeKnown ? std::min(position, m_state->size) : position;
+  m_position.store(m_state->sizeKnown ? std::min(position, m_state->size)
+                                      : position);
 }
 
 IInputStream HttpRangeStream::GetInputStreamAt(uint64_t position) const {
-  auto clone = winrt::make<HttpRangeStream>(m_state);
-  clone.as<HttpRangeStream>()->Seek(position);
-  return clone;
+  return winrt::make<HttpRangeStream>(m_state, position);
 }
 
 IRandomAccessStream HttpRangeStream::CloneStream() const {
-  return winrt::make<HttpRangeStream>(m_state);
+  return winrt::make<HttpRangeStream>(m_state, m_position.load());
 }
 
-void HttpRangeStream::Close() const {
-  std::lock_guard lock(m_state->mutex);
-  m_state->closed = true;
-}
+void HttpRangeStream::Close() const { m_closed.store(true); }
 
 IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
     IBuffer buffer, uint32_t count, InputStreamOptions) const {
   auto state = m_state;
-  uint64_t start = 0;
+  if (m_closed.load()) throw winrt::hresult_illegal_state_change();
+  uint64_t start = m_position.load();
   {
     std::lock_guard lock(state->mutex);
-    if (state->closed) throw winrt::hresult_illegal_state_change();
-    start = state->position;
     state->readRequests += 1;
     // Serve from the cached block when possible.
     if (count > 0 && start >= state->cacheStart &&
@@ -144,7 +135,7 @@ IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
           count, state->cache.size() - offset));
       if (buffer.Capacity() < length) buffer = Buffer(length);
       CopyInto(buffer, state->cache.data() + offset, length);
-      state->position = start + length;
+      m_position.store(start + length);
       state->cacheHits += 1;
       co_return buffer;
     }
@@ -188,31 +179,62 @@ IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
         // playback. yt-dlp CDNs honour Range; anything else is unsupported.
         throw winrt::hresult_not_implemented();
       }
-      if (status == 206 && !state->sizeKnown) {
+      uint64_t responseBytes = fetchWanted;
+      if (status == 206) {
+        // The returned slice must start exactly where we asked; accepting
+        // a different range would silently corrupt the media timeline.
+        uint64_t rangeStart = 0, rangeEnd = 0, total = 0;
+        bool unknown = false;
+        bool parsed = false;
         try {
           auto value = std::wstring(response.Headers().Lookup(L"Content-Range"));
-          uint64_t total = 0;
-          bool unknown = false;
-          if (http_range::ParseContentRange(value, total, unknown) && !unknown) {
-            state->size = total;
-            state->sizeKnown = true;
-          }
+          parsed = http_range::ParseContentRangeFull(
+              value, rangeStart, rangeEnd, total, unknown);
         } catch (...) {
         }
+        if (!parsed || rangeStart != start || rangeEnd < rangeStart) {
+          throw winrt::hresult_error(
+              static_cast<winrt::hresult>(0x80070000u | 416u),
+              L"HTTP range response did not match the request");
+        }
+        responseBytes = std::min<uint64_t>(fetchWanted, rangeEnd - rangeStart + 1);
+        if (!unknown) {
+          std::lock_guard lock(state->mutex);
+          state->size = total;
+          state->sizeKnown = true;
+        }
       }
-      auto bytes = co_await response.Content().ReadAsBufferAsync();
-      uint32_t fetched = static_cast<uint32_t>(
-          std::min<uint64_t>(bytes.Length(), fetchWanted));
+      // Read at most the requested block. ReadAsBufferAsync would download
+      // the whole file when a server answers 200/ignores the range end,
+      // which is exactly the CPU/memory spike this stream exists to avoid.
+      auto input = co_await response.Content().ReadAsInputStreamAsync();
+      std::vector<uint8_t> fetchedBytes;
+      fetchedBytes.reserve(static_cast<size_t>(responseBytes));
+      while (fetchedBytes.size() < responseBytes) {
+        uint32_t chunkWanted = static_cast<uint32_t>(std::min<uint64_t>(
+            responseBytes - fetchedBytes.size(), 256u * 1024u));
+        Buffer chunk(chunkWanted);
+        auto read = co_await input.ReadAsync(
+            chunk, chunkWanted, InputStreamOptions::Partial);
+        if (read.Length() == 0) break;
+        auto const* bytes = BufferBytes(read);
+        fetchedBytes.insert(fetchedBytes.end(), bytes, bytes + read.Length());
+      }
+      input.Close();
+      uint32_t fetched = static_cast<uint32_t>(fetchedBytes.size());
       uint32_t length = std::min<uint32_t>(fetched, count);
       if (buffer.Capacity() < length) buffer = Buffer(length);
-      CopyInto(buffer, BufferBytes(bytes), length);
+      if (length) CopyInto(buffer, fetchedBytes.data(), length);
+      else buffer.Length(0);
       {
         std::lock_guard lock(state->mutex);
-        state->cache.assign(BufferBytes(bytes), BufferBytes(bytes) + fetched);
+        state->cache = fetchedBytes;
         state->cacheStart = start;
         state->networkBytes += fetched;
-        state->position = start + length;
       }
+      // A seek during the network read wins over this read's advance.
+      uint64_t expected = start;
+      m_position.compare_exchange_strong(expected, start + length);
       co_return buffer;
     } catch (winrt::hresult_error const& error) {
       auto code = static_cast<uint32_t>(error.code());

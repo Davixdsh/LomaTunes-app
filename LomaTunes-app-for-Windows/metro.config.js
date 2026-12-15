@@ -91,6 +91,13 @@ const config = {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/streamMetadata.windows.js')};
       }
+      // Same Android HUD/lyrics/modal logic, with a Windows guard: controls
+      // auto-hide only after native MediaPlayer is really playing and the
+      // position advanced (never during loading/buffering/pause/error).
+      if (/(^|\/)player\/usePlayerControls(\.js)?$/.test(moduleName)) {
+        return {type: 'sourceFile',
+          filePath: path.resolve(projectRoot, 'src/adapters/usePlayerControls.windows.js')};
+      }
       return context.resolveRequest(context, moduleName, platform);
     },
   },

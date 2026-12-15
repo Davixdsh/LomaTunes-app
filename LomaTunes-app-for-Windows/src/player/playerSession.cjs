@@ -21,6 +21,11 @@ function beginLoad(session,track,queue,index,mode='audio'){
   return session.generation;
 }
 function isCurrent(session,generation){return generation===session.generation;}
+function invalidateSession(session){
+  session.generation+=1;session.state='idle';session.track=null;
+  session.positionMs=0;session.durationMs=0;session.error=null;
+  return session.generation;
+}
 function applyNativeStatus(session,generation,status={}){
   if(!isCurrent(session,generation))return false;
   if(Number.isFinite(status.positionMillis))session.positionMs=Math.max(0,status.positionMillis);
@@ -29,9 +34,14 @@ function applyNativeStatus(session,generation,status={}){
   if(typeof status.isMuted==='boolean')session.muted=status.isMuted;
   if(status.error){session.state='error';session.error=friendlyError(status);}
   else if(status.didJustFinish){session.state='ended';}
-  else if(status.isBuffering){session.state='buffering';}
-  else if(status.isPlaying){session.state='playing';session.error=null;}
-  else if(status.isLoaded){session.state='paused';}
+  else if(status.isLoaded&&status.isPlaying){session.state='playing';session.error=null;}
+  else if(status.isBuffering||status.isLoading){session.state=status.isLoaded?'buffering':'loading';}
+  else if(status.isLoaded){session.state='paused';session.error=null;}
+  else if(session.state==='playing'||session.state==='paused'||session.state==='buffering'){
+    // A non-loaded status without an error is a transition, never proof of
+    // continued playback. Controls must stay visible until MediaOpened.
+    session.state='loading';
+  }
   return true;
 }
 function friendlyError(status={}){
@@ -102,6 +112,6 @@ function clampSeek(positionMs,durationMs){
   const p=Math.max(0,Number(positionMs)||0);
   return durationMs>0?Math.min(p,durationMs):p;
 }
-module.exports={STATES,createSession,beginLoad,isCurrent,applyNativeStatus,friendlyError,
+module.exports={STATES,createSession,beginLoad,isCurrent,invalidateSession,applyNativeStatus,friendlyError,
  shouldRenew,queueMove,previousAction,setVolume,toggleMute,acceptMediaButton,
  normalizeLyrics,activeLyricIndex,clampSeek,trackKey};

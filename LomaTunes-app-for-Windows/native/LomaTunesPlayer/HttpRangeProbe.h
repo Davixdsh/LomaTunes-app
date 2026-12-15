@@ -43,9 +43,12 @@ inline std::wstring Trim(std::wstring const& text) {
 // Parses `bytes <start>-<end>/<total|*>`. Returns false when malformed.
 // On success, `unknown` is true for `*`; otherwise total is set and must
 // exceed `end` (a total that does not cover the slice is invalid).
-inline bool ParseContentRange(std::wstring const& raw, uint64_t& total,
-                              bool& unknown) {
+inline bool ParseContentRangeFull(std::wstring const& raw, uint64_t& start,
+                                  uint64_t& end, uint64_t& total,
+                                  bool& unknown) {
   unknown = false;
+  start = 0;
+  end = 0;
   total = 0;
   std::wstring value = Trim(raw);
   if (value.rfind(L"bytes ", 0) != 0) return false;
@@ -56,7 +59,6 @@ inline bool ParseContentRange(std::wstring const& raw, uint64_t& total,
       slash <= dash) {
     return false;
   }
-  uint64_t start = 0, end = 0;
   if (!ParseUint64(Trim(value.substr(0, dash)), start) ||
       !ParseUint64(Trim(value.substr(dash + 1, slash - dash - 1)), end) ||
       end < start) {
@@ -71,6 +73,12 @@ inline bool ParseContentRange(std::wstring const& raw, uint64_t& total,
     return false;
   }
   return true;
+}
+
+inline bool ParseContentRange(std::wstring const& raw, uint64_t& total,
+                              bool& unknown) {
+  uint64_t start = 0, end = 0;
+  return ParseContentRangeFull(raw, start, end, total, unknown);
 }
 
 inline ProbeSize ResolveProbeSize(

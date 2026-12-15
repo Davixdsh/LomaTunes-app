@@ -14,7 +14,7 @@ import React, {forwardRef, useEffect, useImperativeHandle, useRef} from 'react';
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import LomaTunesVideoView from '../specs/LomaTunesVideoViewNativeComponent';
 import {buildLoadRequest, normalizeStatus, statusError, loadingStatus} from './playerLogic.cjs';
-import {createSession, beginLoad, applyNativeStatus, acceptMediaButton} from '../player/playerSession.cjs';
+import {createSession, beginLoad, invalidateSession, applyNativeStatus, acceptMediaButton} from '../player/playerSession.cjs';
 
 export const ResizeMode = {CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch'};
 
@@ -40,9 +40,11 @@ async function call(method, ...args) {
   return normalizeStatus(await native()[method](...args));
 }
 
-function dispatch(status, generation = session.generation) {
-  // Late native events from a previous track never reach the UI.
+function dispatch(status, generation = status?.generation || session.generation, force = false) {
+  // Native status echoes the JS generation supplied in the load request.
+  // Late events from a previous track (or after unload) never reach the UI.
   if (!applyNativeStatus(session, generation, status)) return false;
+  if (owner && owner.generation !== generation) return false;
   // Native PositionChanged already arrives ~4x/s; identical repeats only
   // re-render the whole player (lyrics, queue, HUD) for nothing.
   const signature = [
@@ -50,7 +52,7 @@ function dispatch(status, generation = session.generation) {
     status.positionMillis, status.durationMillis, status.didJustFinish,
     status.errorCode || '',
   ].join('|');
-  if (signature === lastDispatchedSignature) return true;
+  if (!force && signature === lastDispatchedSignature) return true;
   lastDispatchedSignature = signature;
   owner?.onStatus?.(status);
   return true;
@@ -59,7 +61,38 @@ function dispatch(status, generation = session.generation) {
 function stopPolling() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
+
+// Shared mediaService still applies a few optimistic values after awaiting
+// expo-av (for example isPlaying=true right after createAsync). Re-apply the
+// native truth on the next tick so loading/buffering/paused/error can never
+// be overwritten by that optimistic state. This is a one-shot correction
+// after a command, not polling.
+function scheduleNativeCorrection(generation = session.generation) {
+  setTimeout(async () => {
+    if (generation !== session.generation || !owner) return;
+    try {
+      const status = await call('getStatus');
+      if (generation === session.generation) dispatch(status, generation, true);
+    } catch (_) {}
+  }, 0);
+}
 export function getPlayerSession() { return session; }
+
+/** Volume/mute for keyboard + SMTC-style control in both audio/video modes. */
+export async function setPlayerVolume(volume) {
+  ensureEventBridge();
+  const generation = session.generation;
+  const status = await call('setVolume', Math.max(0, Math.min(1, volume)));
+  if (generation === session.generation) dispatch(status, generation, true);
+  return status;
+}
+export async function togglePlayerMute() {
+  ensureEventBridge();
+  const generation = session.generation;
+  const status = await call('setMuted', !session.muted);
+  if (generation === session.generation) dispatch(status, generation, true);
+  return status;
+}
 
 function ensureEventBridge() {
   if (ensureEventBridge.done || !NativeLomaTunesPlayer) return eventBridgeSubscribed;
@@ -130,21 +163,42 @@ class PlaybackHandle {
     // can mistake this for playing before native MediaOpened.
     dispatch(loadingStatus(this.mediaType, generation), generation);
     startPolling();
-    const request = buildLoadRequest(source, initialStatus, this.mediaType);
+    const request = {...buildLoadRequest(source, initialStatus, this.mediaType), generation};
     let timeoutTimer = null;
-    const status = await Promise.race([
-      call('load', JSON.stringify(request)),
-      new Promise((_, reject) => {
-        timeoutTimer = setTimeout(() => reject(Object.assign(
-          new Error('O player nativo demorou demais para abrir a mídia.'),
-          {code: 'PLAYER_LOAD_TIMEOUT'},
-        )), LOAD_TIMEOUT_MS);
-      }),
-    ]).finally(() => { if (timeoutTimer) clearTimeout(timeoutTimer); });
+    let status;
+    try {
+      status = await Promise.race([
+        call('load', JSON.stringify(request)),
+        new Promise((_, reject) => {
+          timeoutTimer = setTimeout(() => reject(Object.assign(
+            new Error('O player nativo demorou demais para abrir a mídia.'),
+            {code: 'PLAYER_LOAD_TIMEOUT'},
+          )), LOAD_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (error) {
+      if (generation === session.generation) {
+        dispatch(normalizeStatus({
+          isLoaded: false, isPlaying: false, isBuffering: false,
+          mediaType: this.mediaType, generation,
+          error: error?.message || String(error),
+          errorCode: error?.code || 'PLAYER_LOAD_ERROR',
+        }), generation, true);
+        // A timed-out native load must not open later behind an error UI.
+        invalidateSession(session);
+        if (owner === this) owner = null;
+        stopPolling();
+        call('unload').catch(() => {});
+      }
+      throw error;
+    } finally {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+    }
     // A newer track superseded this load while it was opening.
     if (generation !== session.generation) return status;
     this.loaded = status.isLoaded;
-    dispatch(status, generation);
+    dispatch(status, generation, true);
+    scheduleNativeCorrection(generation);
     const error = statusError(status);
     if (error && !status.isLoaded) { stopPolling(); throw error; }
     if (!status.isLoaded) {
@@ -156,24 +210,49 @@ class PlaybackHandle {
     }
     return status;
   }
-  async getStatusAsync() { return call('getStatus'); }
-  async playAsync() { owner = this; return call('play'); }
-  async pauseAsync() { return call('pause'); }
-  async stopAsync() { return call('stop'); }
+  async command(method, ...args) {
+    const generation = this.generation || session.generation;
+    const status = await call(method, ...args);
+    if (generation === session.generation) {
+      dispatch(status, generation, true);
+      scheduleNativeCorrection(generation);
+    }
+    return status;
+  }
+  async getStatusAsync() {
+    const status = await call('getStatus');
+    const generation = this.generation || session.generation;
+    if (generation === session.generation) dispatch(status, generation);
+    return status;
+  }
+  async playAsync() {
+    if (!this.generation || this.generation === session.generation) owner = this;
+    return this.command('play');
+  }
+  async pauseAsync() { return this.command('pause'); }
+  async stopAsync() { return this.command('stop'); }
   async unloadAsync() {
-    if (owner === this) owner = null;
+    const wasOwner = owner === this;
+    if (wasOwner) owner = null;
     stopPolling();
     this.loaded = false;
     lastDispatchedSignature = '';
+    // Invalidate before the native call: any queued MediaOpened/status event
+    // for the old source is stale by the time it reaches JS.
+    if (wasOwner && this.generation === session.generation) invalidateSession(session);
     return call('unload');
   }
-  async setPositionAsync(positionMillis) { return call('seekTo', positionMillis); }
-  async setVolumeAsync(volume) { return call('setVolume', volume); }
-  async setIsMutedAsync(muted) { return call('setMuted', muted); }
-  async setRateAsync(rate) { return call('setRate', rate); }
+  async setPositionAsync(positionMillis) { return this.command('seekTo', positionMillis); }
+  async setVolumeAsync(volume) { return this.command('setVolume', volume); }
+  async setIsMutedAsync(muted) { return this.command('setMuted', muted); }
+  async setRateAsync(rate) { return this.command('setRate', rate); }
   async replayAsync() { await this.setPositionAsync(0); return this.playAsync(); }
   async setStatusAsync(status = {}) {
+    // Pause first when requested, seek while still, then play last. The
+    // shared audio<->video switch relies on this ordering to preserve the
+    // aligned position without a burst of audio from the old position.
     let result = await this.getStatusAsync();
+    if (status.shouldPlay === false) result = await this.pauseAsync();
     if (Number.isFinite(status.positionMillis)) {
       result = await this.setPositionAsync(status.positionMillis);
     }
@@ -181,7 +260,6 @@ class PlaybackHandle {
     if (typeof status.isMuted === 'boolean') result = await this.setIsMutedAsync(status.isMuted);
     if (Number.isFinite(status.rate)) result = await this.setRateAsync(status.rate);
     if (status.shouldPlay === true) result = await this.playAsync();
-    else if (status.shouldPlay === false) result = await this.pauseAsync();
     return result;
   }
 }
@@ -217,8 +295,8 @@ export const Video = forwardRef(function Video(props, ref) {
     let alive = true;
     handle.onStatus = status => {
       if (!alive) return;
+      onPlaybackStatusUpdate?.(status);
       if (status.error && !status.isLoaded) onError?.(status.error);
-      else onPlaybackStatusUpdate?.(status);
     };
     if (source?.uri) {
       handle

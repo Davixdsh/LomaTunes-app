@@ -8,6 +8,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Playback.h>
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -51,6 +52,7 @@ class PlayerEngine {
  private:
   PlayerEngine() = default;
   void EnsurePlayer();
+  bool IsCurrentSource();
   void ApplyMetadata(std::wstring const& title, std::wstring const& artist,
                      std::wstring const& album, std::wstring const& artworkUrl);
   void UpdateTransportControls();
@@ -59,8 +61,12 @@ class PlayerEngine {
             uint64_t generation = 0);
 
   std::mutex m_mutex;
+  std::recursive_mutex m_playerMutex;  // SMTC handlers re-enter EnsurePlayer
+  std::condition_variable m_loadCv;
   winrt::Windows::Media::Playback::MediaPlayer m_player{nullptr};
   winrt::Windows::Media::Core::MediaSource m_source{nullptr};
+  winrt::Windows::Media::Core::MediaSource m_pendingSource{nullptr};
+  winrt::Windows::Media::Core::MediaSource m_loadedSource{nullptr};
   std::function<void(std::string)> m_onStatus;
   std::function<void(std::string)> m_onMediaButton;
   std::string m_uri;
@@ -74,6 +80,8 @@ class PlayerEngine {
   uint64_t m_generation = 0;
   uint64_t m_pendingGeneration = 0;
   uint64_t m_loadedGeneration = 0;
+  uint64_t m_clientGeneration = 0;
+  std::string m_lastEmittedStatus;
   int64_t m_lastEmitMs = 0;
   int64_t m_loadStartedMs = 0;
   int64_t m_loadCpuMs = 0;

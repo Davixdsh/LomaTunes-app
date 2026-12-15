@@ -3,13 +3,14 @@ import {
   ActivityIndicator, FlatList, Image, Pressable, StyleSheet, Text,
   TextInput, useWindowDimensions, View,
 } from 'react-native';
-// Shared Android screens/services are imported directly; no copied player,
-// queue or lyrics logic lives in the Windows project.
+// Shared Android Player screen/components/hooks/services are imported
+// directly. Windows-only adapters sit behind Metro/expo-av contracts.
 import PlayerScreen from '../../LomaTunes-app-for-Android/src/screens/Player';
 import {searchTracks} from '../../LomaTunes-app-for-Android/src/services/searchService';
 import {isAvailable, getPythonStatus} from './adapters/YtDlpBridge.windows';
 const REMOTE_SEARCH_URL = 'https://lavalink-do-bot-discord-crbo.onrender.com';
-import {onMediaButton} from './adapters/expo-av.windows';
+import {getPlayerSession, onMediaButton, setPlayerVolume, togglePlayerMute} from './adapters/expo-av.windows';
+import FocusManager from '../../LomaTunes-app-for-Android/src/native/FocusManager';
 
 export default function App() {
   const {width} = useWindowDimensions();
@@ -35,10 +36,13 @@ export default function App() {
           : `Python indisponível (${s?.stage ?? 'desconhecido'}): ${s?.error ?? 'sem detalhe'}`);
       })
       .catch(e => alive && setPython(`Python indisponível (status-call): ${e?.message ?? e}`));
-    // SMTC next/previous are delivered to the shared queue inside Player;
-    // this subscription only proves the bridge is alive at app level and is
-    // removed on unmount. The adapter de-duplicates repeated button events.
-    const off = onMediaButton(() => {});
+    // SMTC next/previous go to the same shared queue controls Android's
+    // RemoteControlProvider drives. The adapter de-duplicates repeats.
+    const off = onMediaButton(button => {
+      const controls = global.__playerControls;
+      if (button === 'next') controls?.next?.();
+      else if (button === 'previous') controls?.previous?.();
+    });
     return () => { alive = false; off(); };
   }, []);
 
@@ -91,13 +95,91 @@ export default function App() {
     navigate: () => {},
   }), []);
 
+  // Android mounts Player in an exclusive 'player' focus group through
+  // RemoteControlProvider. Windows has no such provider in this shell, so
+  // activate the same group here; otherwise shared Focusable controls never
+  // receive initial keyboard/D-pad focus.
+  useEffect(() => {
+    if (!selected) return undefined;
+    const timer = setTimeout(() => {
+      FocusManager.setActiveGroups(['player'], 'player');
+      FocusManager.focus('player-play-pause');
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      FocusManager.setActiveGroups(['default'], 'default');
+    };
+  }, [selected]);
+
+  const handlePlayerKeyDown = useCallback(event => {
+    const key = String(event?.nativeEvent?.key || '');
+    const controls = global.__playerControls;
+    const revealIfHidden = () => {
+      if (controls?.isControlsVisible && !controls.isControlsVisible()) {
+        controls.revealControls?.();
+        return true;
+      }
+      controls?.touchControls?.();
+      return false;
+    };
+    const direction = {
+      ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+    }[key];
+    if (direction) {
+      if (!revealIfHidden()) FocusManager.moveFocus(direction);
+      return;
+    }
+    if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+      if (!revealIfHidden()) FocusManager.selectFocused();
+    } else if (key === 'Escape' || key === 'Backspace' || key === 'BrowserBack') {
+      if (!controls?.requestBack?.()) navigation.goBack();
+    } else if (key === 'MediaPlayPause' || key.toLowerCase() === 'k') {
+      revealIfHidden();
+      controls?.togglePlayPause?.();
+    } else if (key === 'MediaTrackNext' || key.toLowerCase() === 'n') {
+      revealIfHidden();
+      controls?.next?.();
+    } else if (key === 'MediaTrackPrevious' || key.toLowerCase() === 'p') {
+      revealIfHidden();
+      controls?.previous?.();
+    } else if (key === '+' || key === '=' || key === 'AudioVolumeUp') {
+      setPlayerVolume(Math.min(1, getPlayerSession().volume + 0.1)).catch(() => {});
+      revealIfHidden();
+    } else if (key.toLowerCase() === 'm' || key === 'AudioVolumeMute') {
+      togglePlayerMute().catch(() => {});
+      revealIfHidden();
+    } else if (key === '-' || key === '_' || key === 'AudioVolumeDown') {
+      setPlayerVolume(Math.max(0, getPlayerSession().volume - 0.1)).catch(() => {});
+      revealIfHidden();
+    }
+  }, [navigation]);
+
+  const handlePlayerPointerMove = useCallback(() => {
+    const controls = global.__playerControls;
+    if (controls?.isControlsVisible && !controls.isControlsVisible()) {
+      controls.revealControls?.();
+    }
+  }, []);
+
   if (selected) {
     return (
-      <PlayerScreen
-        route={{params: {track: selected.track, queue: selected.queue,
-          initialIndex: selected.index}}}
-        navigation={navigation}
-      />
+      <View
+        style={styles.playerShell}
+        focusable
+        onKeyDown={handlePlayerKeyDown}
+        keyDownEvents={[
+          {key: 'ArrowUp'}, {key: 'ArrowDown'}, {key: 'ArrowLeft'},
+          {key: 'ArrowRight'}, {key: 'Enter'}, {key: ' '},
+          {key: 'Escape'}, {key: 'Backspace'}, {key: 'MediaPlayPause'},
+          {key: 'MediaTrackNext'}, {key: 'MediaTrackPrevious'},
+        ]}
+        onPointerMove={handlePlayerPointerMove}>
+        <PlayerScreen
+          route={{params: {track: selected.track, queue: selected.queue,
+            initialIndex: selected.index}}}
+          navigation={navigation}
+        />
+      </View>
     );
   }
 
@@ -162,6 +244,7 @@ export default function App() {
 
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: '#0f0f0f', padding: 28},
+  playerShell: {flex: 1, backgroundColor: '#121212'},
   title: {color: '#fff', fontSize: 36, fontWeight: '700'},
   sub: {color: '#aaa', marginTop: 6, marginBottom: 20},
   searchRow: {flexDirection: 'row', gap: 12, marginBottom: 16},

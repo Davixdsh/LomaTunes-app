@@ -124,7 +124,8 @@ test('native load waits for MediaOpened/MediaFailed with timeout+generation', ()
   assert.ok(engine.includes('m_loadedGeneration == generation'));
   assert.ok(engine.includes('kLoadTimeoutMs = 30000'));
   assert.ok(engine.includes('PLAYER_LOAD_TIMEOUT'));
-  assert.ok(engine.includes('winrt::resume_after'));
+  assert.ok(engine.includes('m_loadCv.wait_for'), 'load waits on MediaOpened/MediaFailed, no polling');
+  assert.ok(!engine.includes('winrt::resume_after'));
   assert.ok(engine.includes('generation != m_generation'));
   assert.ok(engine.includes('"mediaOpened generation="'));
   assert.ok(engine.includes('"firstPlaying generation="'));
