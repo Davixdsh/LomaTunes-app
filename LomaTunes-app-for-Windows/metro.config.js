@@ -106,6 +106,13 @@ const config = {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/PlayerAudioView.windows.js')};
       }
+      // Same Android video player view, with explicit RNW layering: the
+      // absolute native video surface must stay behind the HUD/modals,
+      // mirroring the PlayerAudioView backdrop fix above.
+      if (/(^|\/)player\/PlayerVideoView(\.js)?$/.test(moduleName)) {
+        return {type: 'sourceFile',
+          filePath: path.resolve(projectRoot, 'src/adapters/PlayerVideoView.windows.js')};
+      }
       return context.resolveRequest(context, moduleName, platform);
     },
   },

@@ -200,3 +200,16 @@ test('player audio view layers backdrop behind full-height content on Windows', 
   assert.match(checkUi, /brightRatio/);
   assert.match(checkUi, /player visual gate FAILED/);
 });
+
+test('player video view layers HUD above the native surface on Windows', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const view = fs.readFileSync(path.join(__dirname, '..', 'src/adapters/PlayerVideoView.windows.js'), 'utf8');
+  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro.config.js'), 'utf8');
+  // Same Android components/styles, explicit RNW stacking.
+  assert.match(view, /PlayerControls/);
+  assert.match(view, /surface: \{zIndex: 0/);
+  assert.match(view, /hud: \{zIndex: 1/);
+  assert.match(view, /modals: \{zIndex: 2/);
+  assert.match(metro, /PlayerVideoView\.windows\.js/);
+});
