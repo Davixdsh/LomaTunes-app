@@ -305,7 +305,7 @@ jobs:
 
       # Publish only after build + distribution + install/launch/
       # uninstall/reinstall tests all passed. The Setup is the main
-      # Release asset; a SHA256 file accompanies it. No MSIX/.cer/.pfx.
+      # Release asset; a SHA256 file accompanies it.
       - name: Publish prerelease with installer
         if: success() && (inputs.target == 'installer' || inputs.target == 'all')
         shell: pwsh
