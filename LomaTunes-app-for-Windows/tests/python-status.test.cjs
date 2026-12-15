@@ -48,3 +48,18 @@ test('ci drives real search and gates on python status', () => {
   const ui = read('scripts/check-ui.ps1');
   assert.match(ui, /Reproduzir/);
 });
+
+test('ci playback is diagnostic, anti-bot does not gate publication', () => {
+  const wf = fs.readFileSync(path.join(__dirname, '../../.github/workflows/lomatunes-windows.yml'), 'utf8');
+  // Python/search stay hard gates; mediaOpened/firstPlaying do not.
+  assert.match(wf, /Embedded Python not search-ready/);
+  assert.match(wf, /No search evidence/);
+  assert.doesNotMatch(wf, /throw 'No mediaOpened/);
+  assert.doesNotMatch(wf, /throw 'No firstPlaying/);
+  assert.match(wf, /Playback diagnostic: NOT evidenced in CI/);
+  const ui = read('scripts/check-ui.ps1');
+  assert.match(ui, /YTDLP_AUTH_REQUIRED/);
+  assert.match(ui, /anti-bot blocked extraction on the runner/);
+  assert.match(ui, /manual playback test required/);
+  assert.doesNotMatch(ui, /position did not advance enough'\s*\n\s*exit 1/);
+});
