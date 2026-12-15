@@ -44,7 +44,8 @@ $phases = @(
   @('Inno Setup installer build', 'distribution_end', 'installer_end'),
   @('Install test', 'installer_end', 'install_end'),
   @('Launch test', 'install_end', 'launch_end'),
-  @('Uninstall test', 'launch_end', 'uninstall_end')
+  @('Uninstall test', 'launch_end', 'uninstall_end'),
+  @('Reinstall + second uninstall test', 'uninstall_end', 'reinstall_end')
 )
 $lines = @('## Build timing (measured)', '', '| Phase | Duration |', '|---|---:|')
 foreach ($phase in $phases) {

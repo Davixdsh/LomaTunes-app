@@ -127,6 +127,10 @@ if ($dumpbin) {
 
 $files = Get-ChildItem $DistributionDir -Recurse -File
 $total = ($files | Measure-Object Length -Sum).Sum
+$exeItem = Get-Item (Join-Path $DistributionDir 'LomaTunes.exe')
+$exeHash = (Get-FileHash $exeItem.FullName -Algorithm SHA256).Hash
+Write-Host "LomaTunes.exe: $($exeItem.Length) bytes SHA256 $exeHash"
+if ($env:GITHUB_STEP_SUMMARY) { "LomaTunes.exe: $($exeItem.Length) bytes, SHA256 $exeHash" >> $env:GITHUB_STEP_SUMMARY }
 Write-Host "Distribution ready: $($files.Count) files, $total bytes"
 $files | ForEach-Object { $_.FullName.Substring($DistributionDir.Length).TrimStart('\') } |
   Sort-Object | Select-Object -First 60

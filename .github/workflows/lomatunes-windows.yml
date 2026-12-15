@@ -286,6 +286,22 @@ jobs:
           if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by uninstall' }
           .\scripts\workflow-timing.ps1 mark uninstall_end
+          # Reinstall (update path) with the desktop task selected: the
+          # shortcut must appear only now, data must still be there, and
+          # a second uninstall must clean up again.
+          $proc2 = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon','/LOG=setup2.log' -Wait -PassThru
+          if ($proc2.ExitCode -ne 0) { Get-Content setup2.log -Tail 60; throw "Reinstall failed: $($proc2.ExitCode)" }
+          if (-not (Test-Path (Join-Path $appDir 'LomaTunes.exe'))) { throw 'Reinstall missing LomaTunes.exe' }
+          if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing after reinstall' }
+          if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing after selecting task' }
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data lost on reinstall' }
+          Write-Host 'Reinstall with desktopicon task OK'
+          $uninstaller2 = Get-ChildItem $appDir -Filter 'unins*.exe' | Select-Object -First 1
+          $un2 = Start-Process $uninstaller2.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($un2.ExitCode -ne 0) { throw "Second uninstall failed: $($un2.ExitCode)" }
+          if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after second uninstall' }
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by second uninstall' }
+          .\scripts\workflow-timing.ps1 mark reinstall_end
 
       - name: Upload installer artifact
         if: success() && (inputs.target == 'installer' || inputs.target == 'all')
