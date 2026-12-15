@@ -114,3 +114,32 @@ test('workflow builds installer, tests install/uninstall, uploads Setup artifact
   assert.match(workflow, /gh release create/);
   assert.match(workflow, /--prerelease/);
 });
+
+test('Release defines BUNDLE so installed app never waits for Metro', () => {
+  const vcxproj = read('windows/LomaTunesWindows/LomaTunesWindows.vcxproj');
+  assert.match(vcxproj, /NDEBUG;BUNDLE;/);
+  const cpp = read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
+  assert.match(cpp, /#if BUNDLE[\s\S]{0,120}settings\.UseFastRefresh\(false\)/);
+  assert.match(cpp, /startup\.log/);
+  assert.match(cpp, /InstanceLoaded/);
+  assert.match(cpp, /NativeLogger/);
+});
+
+test('installer mirrors LomaTube: per-user, nine languages, welcome/dir/tasks flow', () => {
+  const iss = read('installer/LomaTunes.iss');
+  assert.match(iss, /AppPublisher=ThisIsLoma/);
+  assert.match(iss, /DisableWelcomePage=no/);
+  for (const lang of ['BrazilianPortuguese','Spanish','French','German','Italian','Japanese','Korean','ChineseSimplified']) {
+    assert.ok(iss.includes(lang + '.isl'), `missing language ${lang}`);
+  }
+  assert.match(iss, /desktopicon.*unchecked/s);
+});
+
+test('CI verifies mounted interface via UI Automation, publish is opt-in', () => {
+  const workflow = read('../.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /check-ui\.ps1/);
+  assert.match(workflow, /inputs\.publish/);
+  assert.match(workflow, /ui_variant/);
+  assert.ok(exists('index.minimal.js'));
+  assert.match(read('index.minimal.js'), /LOMATUNES_JS_ROOT_OK/);
+});

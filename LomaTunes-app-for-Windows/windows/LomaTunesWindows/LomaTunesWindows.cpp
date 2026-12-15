@@ -14,6 +14,8 @@
 #include <MddBootstrap.h>
 #include <WindowsAppSDK-VersionInfo.h>
 #include <shlobj.h>
+#include <cstdio>
+#include <mutex>
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.Foundation.Collections.h>
 
@@ -33,6 +35,40 @@ struct CompReactPackageProvider
     winrt::LomaTunesWindows::implementation::RegisterLomaTunesVideoViewNativeComponent(packageBuilder);
   }
 };
+
+
+// Startup diagnostics: %LOCALAPPDATA%\LomaTunes\logs\startup.log
+// Records each initialization stage so a white screen is diagnosable
+// from the installed app alone. No tokens/cookies/headers are logged.
+namespace {
+std::mutex g_logMutex;
+std::wstring StartupLogPath() {
+  PWSTR localAppData = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData))) {
+    return L"";
+  }
+  std::wstring dir{localAppData};
+  CoTaskMemFree(localAppData);
+  dir += L"\\LomaTunes";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  dir += L"\\logs";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir + L"\\startup.log";
+}
+void StartupLog(std::wstring const &message) {
+  std::lock_guard<std::mutex> lock(g_logMutex);
+  std::wstring path = StartupLogPath();
+  if (path.empty()) return;
+  FILE *file = nullptr;
+  if (_wfopen_s(&file, path.c_str(), L"a, ccs=UTF-8") != 0 || !file) return;
+  SYSTEMTIME now{};
+  GetLocalTime(&now);
+  fwprintf(file, L"%04d-%02d-%02d %02d:%02d:%02d.%03d %s\n", now.wYear, now.wMonth,
+           now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
+           message.c_str());
+  fclose(file);
+}
+} // namespace
 
 namespace {
 // AsyncStorage's Windows implementation falls back to
@@ -57,6 +93,12 @@ void ConfigureAsyncStoragePath() {
 // The entry point of the Win32 application
 _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR /* commandLine */, int showCmd) {
   // COM must be initialized on this thread before the Bootstrapper call.
+  StartupLog(L"process start");
+#ifdef BUNDLE
+  StartupLog(L"BUNDLE macro: defined (load bundle file from disk)");
+#else
+  StartupLog(L"BUNDLE macro: NOT defined (Metro dev server expected)");
+#endif
   winrt::init_apartment(winrt::apartment_type::single_threaded);
 
   // Join the Windows App SDK Framework package (1.8) to this process.
@@ -66,6 +108,8 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   const HRESULT bootstrapHr = MddBootstrapInitialize2(
       WINDOWSAPPSDK_RELEASE_MAJORMINOR, WINDOWSAPPSDK_RELEASE_VERSION_TAG_W,
       PACKAGE_VERSION{WINDOWSAPPSDK_RUNTIME_VERSION_UINT64}, MddBootstrapInitializeOptions_None);
+  StartupLog(L"Windows App SDK Bootstrapper HRESULT=0x" +
+             std::to_wstring(static_cast<unsigned long>(bootstrapHr)));
   if (FAILED(bootstrapHr)) {
     MessageBoxW(nullptr,
                 L"O LomaTunes nao conseguiu inicializar o Windows App SDK 1.8. "
@@ -100,6 +144,35 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   // Set the name of the bundle file (without the .bundle extension)
   settings.JavaScriptBundleFile(L"index.windows");
+  {
+    std::wstring bundlePath =
+        std::wstring(appDirectory) + L"\\Bundle\\index.windows.bundle";
+    WIN32_FILE_ATTRIBUTE_DATA attrs{};
+    bool exists = GetFileAttributesExW(bundlePath.c_str(), GetFileExInfoStandard, &attrs);
+    long long size = exists ? (static_cast<long long>(attrs.nFileSizeHigh) << 32) +
+                                  attrs.nFileSizeLow
+                            : -1;
+    StartupLog(L"exe directory: " + std::wstring(appDirectory));
+    StartupLog(L"BundleRootPath: " + std::wstring(settings.BundleRootPath()));
+    StartupLog(L"JavaScriptBundleFile: index.windows");
+    StartupLog(L"bundle file: " + bundlePath + L" exists=" +
+               (exists ? L"yes" : L"NO") + L" size=" + std::to_wstring(size));
+    StartupLog(L"component: LomaTunesWindows");
+  }
+  settings.NativeLogger([](winrt::Microsoft::ReactNative::LogLevel level,
+                           winrt::hstring const &message) {
+    StartupLog(L"JS log level=" + std::to_wstring(static_cast<int>(level)) + L": " +
+               std::wstring(message));
+  });
+  settings.InstanceCreated([](winrt::Windows::Foundation::IInspectable const &,
+                              winrt::Microsoft::ReactNative::InstanceCreatedEventArgs const &) {
+    StartupLog(L"React instance created (Hermes up, JS not loaded yet)");
+  });
+  settings.InstanceLoaded([](winrt::Windows::Foundation::IInspectable const &,
+                             winrt::Microsoft::ReactNative::InstanceLoadedEventArgs const &args) {
+    StartupLog(args.Failed() ? L"JS bundle load FAILED"
+                             : L"JS bundle loaded successfully");
+  });
 
   // JS Entry file to use when loading from Metro:
   settings.DebugBundlePath(L"index");
@@ -107,9 +180,11 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 #if BUNDLE
   // Disable hot reload - bundle will be loaded from prebuilt bundle file.
   settings.UseFastRefresh(false);
+  StartupLog(L"UseFastRefresh=false (offline bundle)");
 #else
   // Enable hot reload - load the JS bundle from Metro
   settings.UseFastRefresh(true);
+  StartupLog(L"UseFastRefresh=true (Metro)");
 #endif
 #if _DEBUG
   // For Debug builds
@@ -134,8 +209,9 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   auto viewOptions{reactNativeWin32App.ReactViewOptions()};
   viewOptions.ComponentName(L"LomaTunesWindows");
 
-  // Start the app
+  StartupLog(L"starting ReactNativeWin32App");
   reactNativeWin32App.Start();
+  StartupLog(L"ReactNativeWin32App exited");
 
   MddBootstrapShutdown();
   return 0;

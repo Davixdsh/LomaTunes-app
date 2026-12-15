@@ -110,7 +110,12 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
     <ClCompile>
-      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- BUNDLE: Release loads Bundle\index.windows.bundle from disk, never Metro.
+         Bundle.props (which normally defines this) is not imported by the
+         Composition CppApp props, so without this define UseFastRefresh
+         stayed true in Release and the installed app showed a white
+         screen waiting for a dev server. -->
+      <PreprocessorDefinitions>NDEBUG;BUNDLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
   <PropertyGroup Label="UserMacros" />

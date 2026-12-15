@@ -12,6 +12,15 @@ on:
         type: choice
         options: [debug, release, installer, all]
         default: debug
+      ui_variant:
+        description: JS root to bundle (minimal = white-screen diagnostic)
+        type: choice
+        options: [original, minimal]
+        default: original
+      publish:
+        description: Publish prerelease after all tests pass
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -156,7 +165,11 @@ jobs:
       - name: Bundle
         shell: pwsh
         run: |
-          npm run bundle:windows
+          if ('${{ inputs.ui_variant }}' -eq 'minimal') {
+            npx react-native bundle --platform windows --dev false --entry-file index.minimal.js --bundle-output build/index.windows.bundle --assets-dest build/assets
+          } else {
+            npm run bundle:windows
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Mark prebuild end
@@ -269,10 +282,19 @@ jobs:
             if ($app) { break }
           }
           if (-not $app) { throw 'LomaTunes process did not start' }
-          Start-Sleep -Seconds 15
+          Start-Sleep -Seconds 5
           $app.Refresh()
           if ($app.HasExited) { throw "LomaTunes exited early with code $($app.ExitCode)" }
           Write-Host "App process alive after launch: PID $($app.Id)"
+          # Interface must actually mount (UI Automation on the installed
+          # exe), not just keep a process alive.
+          $expected = if ('${{ inputs.ui_variant }}' -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Buscar música ou artista' }
+          & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60
+          $uiOk = ($LASTEXITCODE -eq 0)
+          $log = "$env:LOCALAPPDATA\LomaTunes\logs\startup.log"
+          if (Test-Path $log) { Write-Host '--- startup.log ---'; Get-Content $log }
+          if (-not $uiOk) { throw "Interface did not mount: element '$expected' not found" }
+          Write-Host "Interface mounted: '$expected' found via UI Automation"
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
           .\scripts\workflow-timing.ps1 mark launch_end
           # User data must survive uninstall by default.
@@ -307,7 +329,7 @@ jobs:
       # uninstall/reinstall tests all passed. The Setup is the main
       # Release asset; a SHA256 file accompanies it.
       - name: Publish prerelease with installer
-        if: success() && (inputs.target == 'installer' || inputs.target == 'all')
+        if: success() && inputs.publish && inputs.ui_variant == 'original' && (inputs.target == 'installer' || inputs.target == 'all')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -351,6 +373,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+      - name: Upload startup log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: lomatunes-startup-log-${{ github.sha }}
+          path: ~\AppData\Local\LomaTunes\logs\startup.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Timing report
         if: always()

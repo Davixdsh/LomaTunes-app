@@ -25,9 +25,17 @@
 AppId={{8E6DA7C8-BCAF-483E-950A-65857E33A297}
 AppName=LomaTunes
 AppVersion={#AppVersion}
-AppPublisher=LomaTunes
+AppPublisher=ThisIsLoma
+AppPublisherURL=https://github.com/Davixdsh/LomaTunes-app
+AppSupportURL=https://github.com/Davixdsh/LomaTunes-app/issues
+VersionInfoCompany=ThisIsLoma
+VersionInfoProductName=LomaTunes
+VersionInfoVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\LomaTunes
 DisableProgramGroupPage=yes
+DisableWelcomePage=no
+DisableDirPage=no
+ShowLanguageDialog=auto
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -42,9 +50,17 @@ SetupIconFile=..\windows\LomaTunesWindows\LomaTunesWindows.ico
 CloseApplications=yes
 RestartApplications=no
 
+; Same nine languages as the LomaTube installer, English fallback.
 [Languages]
-Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
