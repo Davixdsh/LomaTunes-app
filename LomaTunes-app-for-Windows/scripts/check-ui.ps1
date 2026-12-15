@@ -15,6 +15,8 @@ Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
 
 $script:brightRatio = $null
+$script:lastShotHash = $null
+$script:shotHash = $null
 
 function Get-AppWindow {
   $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -122,7 +124,7 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
     Add-Type -AssemblyName System.Drawing
     $proc = Bring-AppForward
     if (-not $proc) { Write-Host 'screenshot: no LomaTunes window'; return }
-    Start-Sleep -Milliseconds 600
+    Start-Sleep -Milliseconds 1200
     $rect = New-Object LomaTunesCI.U32+RECT
     if (-not [LomaTunesCI.U32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
       Write-Host 'screenshot: GetWindowRect failed'; return
@@ -134,6 +136,7 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
     $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
     $out = Join-Path (Get-Location) "$Name.png"
     $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+    $script:shotHash = (Get-FileHash $out -Algorithm SHA256).Hash
     # Visual evidence, not just UIA tree presence: a dark-gray player
     # (backdrop painted over the content) still exposes every element
     # to UI Automation. Sample pixels: every real screen has white
@@ -157,6 +160,18 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
 
 function Assert-Bright([string]$Label, [string]$ShotName) {
   Save-AppScreenshot $ShotName
+  if ($script:shotHash -and $script:shotHash -eq $script:lastShotHash) {
+    # Identical frame to the previous screen: compositor capture may
+    # be stale. Wait and recapture once before trusting the gate.
+    Write-Host "$Label screenshot identical to previous screen; recapturing after settle"
+    Start-Sleep -Seconds 2
+    Save-AppScreenshot $ShotName
+    if ($script:shotHash -eq $script:lastShotHash) {
+      Write-Host "$Label visual gate FAILED: screenshot frame identical to previous screen"
+      return $false
+    }
+  }
+  $script:lastShotHash = $script:shotHash
   if ($null -eq $script:brightRatio -or $script:brightRatio -lt 0.001) {
     Write-Host "$Label visual gate FAILED: screenshot has no bright title/label pixels (blank or dark-gray screen)"
     return $false
