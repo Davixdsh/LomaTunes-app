@@ -1,5 +1,8 @@
 # Recuperação dos builds — auditoria e evidências
 
+> Registro histórico da era MSIX. A distribuição atual é o instalador
+> EXE unpackaged (`installer/LomaTunes.iss`); ver README.
+
 Auditoria de 2026-12-14 sobre os logs completos das 14 runs Windows
 (`49352507963`–`49370560625`, branch temporária `ci/windows-fase5`) e da
 run Android do PR #5 (`49351939041`). Nenhum build novo foi disparado

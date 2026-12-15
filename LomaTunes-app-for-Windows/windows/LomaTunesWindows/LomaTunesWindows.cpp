@@ -6,6 +6,17 @@
 
 #include "AutolinkedNativeModules.g.h"
 
+// Windows App SDK Bootstrapper (unpackaged, framework-dependent): the
+// Framework package must join the process package graph before any WinUI 3
+// API is touched. Auto-initialization is disabled in the .vcxproj
+// (WindowsAppSdkBootstrapInitialize=false) so this explicit call is the
+// single initialization point, with real error handling.
+#include <MddBootstrap.h>
+#include <WindowsAppSDK-VersionInfo.h>
+#include <shlobj.h>
+#include <winrt/Windows.ApplicationModel.Core.h>
+#include <winrt/Windows.Foundation.Collections.h>
+
 #include "NativeModules.h"
 
 // Etapa 2/3 native modules defined in this app project.
@@ -23,10 +34,47 @@ struct CompReactPackageProvider
   }
 };
 
+namespace {
+// AsyncStorage's Windows implementation falls back to
+// ApplicationData::Current().LocalFolder(), which throws without package
+// identity. Point it at %LOCALAPPDATA%\LomaTunes (mutable user data,
+// outside the install directory) through its documented property instead.
+void ConfigureAsyncStoragePath() {
+  PWSTR localAppData = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData))) {
+    return;
+  }
+  std::wstring dir{localAppData};
+  CoTaskMemFree(localAppData);
+  dir += L"\\LomaTunes";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  auto properties = winrt::Windows::ApplicationModel::Core::CoreApplication::Properties();
+  properties.Insert(L"React-Native-Community-Async-Storage-Database-Path",
+                    winrt::box_value(winrt::hstring{dir + L"\\AsyncStorage.db"}));
+}
+} // namespace
+
 // The entry point of the Win32 application
 _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR /* commandLine */, int showCmd) {
-  // Initialize WinRT
+  // COM must be initialized on this thread before the Bootstrapper call.
   winrt::init_apartment(winrt::apartment_type::single_threaded);
+
+  // Join the Windows App SDK Framework package (1.8) to this process.
+  // The runtime itself is installed by LomaTunes-Setup.exe; if it is
+  // missing or incompatible, fail with a clear message instead of a
+  // class-not-registered crash deep inside WinUI.
+  const HRESULT bootstrapHr = MddBootstrapInitialize2(
+      WINDOWSAPPSDK_RELEASE_MAJORMINOR, WINDOWSAPPSDK_RELEASE_VERSION_TAG_W,
+      PACKAGE_VERSION{WINDOWSAPPSDK_RUNTIME_VERSION_UINT64}, MddBootstrapInitializeOptions_None);
+  if (FAILED(bootstrapHr)) {
+    MessageBoxW(nullptr,
+                L"O LomaTunes nao conseguiu inicializar o Windows App SDK 1.8. "
+                L"Reinstale o LomaTunes para reparar as dependencias.",
+                L"LomaTunes", MB_OK | MB_ICONERROR);
+    return static_cast<int>(bootstrapHr);
+  }
+
+  ConfigureAsyncStoragePath();
 
   // Enable per monitor DPI scaling
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -79,7 +127,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   // Get the AppWindow so we can configure its initial title and size
   auto appWindow{reactNativeWin32App.AppWindow()};
-  appWindow.Title(L"LomaTunesWindows");
+  appWindow.Title(L"LomaTunes");
   appWindow.Resize({1000, 1000});
 
   // Get the ReactViewOptions so we can set the initial RN component to load
@@ -88,4 +136,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   // Start the app
   reactNativeWin32App.Start();
+
+  MddBootstrapShutdown();
+  return 0;
 }

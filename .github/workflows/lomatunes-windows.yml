@@ -1,19 +1,20 @@
 name: LomaTunes Windows build
 
-# Manual dispatch only during build recovery: each dispatch is one counted
-# attempt for the selected target (debug / release / msix). Pushes do not
-# burn attempts.
+# Manual dispatch only: each dispatch is one counted attempt for the
+# selected target (debug / release / installer). Pushes do not burn
+# attempts. Distribution is an unpackaged Win32 app installed by
+# LomaTunes-Setup.exe (Inno Setup), unpackaged Win32.
 on:
   workflow_dispatch:
     inputs:
       target:
         description: Build target for this attempt
         type: choice
-        options: [debug, release, msix, all]
+        options: [debug, release, installer, all]
         default: debug
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: lomatunes-windows-${{ github.ref }}
@@ -62,8 +63,8 @@ jobs:
           cache: npm
           cache-dependency-path: LomaTunes-app-for-Windows/package-lock.json
 
-      # Cache only downloaded inputs, never build outputs, certificates
-      # or an old MSIX: compilation always runs on the current code.
+      # Cache only downloaded inputs, never build outputs or an old
+      # installer: compilation always runs on the current code.
       # CPython embeddable zip + official NuGet python package, keyed by
       # the exact CPython version the prepare script verifies.
       - name: Cache CPython downloads
@@ -87,7 +88,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~\.nuget\packages
-          key: windows-x64-nuget-${{ hashFiles('LomaTunes-app-for-Windows/package-lock.json', 'LomaTunes-app-for-Windows/windows/**/*.vcxproj', 'LomaTunes-app-for-Windows/windows/**/*.wapproj') }}
+          key: windows-x64-nuget-${{ hashFiles('LomaTunes-app-for-Windows/package-lock.json', 'LomaTunes-app-for-Windows/windows/**/*.vcxproj') }}
           restore-keys: |
             windows-x64-nuget-
 
@@ -167,276 +168,134 @@ jobs:
 
       # /restore is mandatory: without it the CppWinRT/WindowsAppSDK targets
       # never load and .idl files fall back to classic MIDL (MIDL2025).
-      # SDK 26100 / toolset v145 / WinAppSDK verify are set in the projects
-      # themselves (app vcxproj, wapproj, AsyncStorage patch), not globally.
+      # SDK 26100 / toolset v145 are set in the projects themselves.
       - name: Build Debug x64
         if: inputs.target == 'debug' || inputs.target == 'all'
         shell: pwsh
         run: |
           msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Debug /p:Platform=x64 /m /v:minimal /bl:debug.binlog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | Select-Object -First 1
-          if (-not $exe) { throw 'Debug build produced no LomaTunesWindows.exe' }
+          $exe = Get-ChildItem windows -Recurse -Filter LomaTunes.exe | Select-Object -First 1
+          if (-not $exe) { throw 'Debug build produced no LomaTunes.exe' }
           $exe.FullName
 
+      # Release x64 is also the native build the installer packages.
       - name: Build Release x64
-        if: inputs.target == 'release' || inputs.target == 'all'
-        shell: pwsh
-        run: |
-          msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal /bl:release.binlog
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = Get-ChildItem windows -Recurse -Filter LomaTunesWindows.exe | Select-Object -First 1
-          if (-not $exe) { throw 'Release build produced no LomaTunesWindows.exe' }
-          $exe.FullName
-          $bundle = 'windows\LomaTunesWindows\Bundle\index.windows.bundle'
-          if (-not (Test-Path $bundle)) { throw "Release bundle missing: $bundle" }
-          Get-Item $bundle | ForEach-Object { "$($_.FullName) $($_.Length) bytes" }
-
-      - name: Package MSIX (dev-signed, sideload)
-        if: inputs.target == 'msix' || inputs.target == 'all'
+        if: inputs.target == 'release' || inputs.target == 'installer' || inputs.target == 'all'
         shell: pwsh
         run: |
           .\scripts\workflow-timing.ps1 mark msbuild_start
-          $password = [guid]::NewGuid().ToString('N')
-          $pwd = ConvertTo-SecureString $password -AsPlainText -Force
-          $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=root' `
-            -KeyUsage DigitalSignature -FriendlyName 'LomaTunes dev' `
-            -CertStoreLocation 'Cert:\CurrentUser\My' `
-            -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
-          $pfx = "$env:RUNNER_TEMP\dev.pfx"
-          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $pwd | Out-Null
-          # Public certificate only, published next to the MSIX so the
-          # sideload machine can trust this run's self-signed signer.
-          # The private key/PFX never leaves the runner.
-          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\LomaTunes-dev.cer" | Out-Null
-          # Build through the solution: RNW RequireSolution.targets needs
-          # SolutionPath (and SolutionDir/Name/Ext), which MSBuild only
-          # supplies in solution context. The .wapproj is marked Build.0
-          # for Release|x64 in the .sln, so packaging runs with its
-          # entry-point project dependency.
-          Remove-Item "$env:RUNNER_TEMP\AppPackages" -Recurse -Force -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\AppPackages" | Out-Null
-          msbuild /restore windows\LomaTunesWindows.sln `
-            /p:Configuration=Release /p:Platform=x64 /m /v:minimal `
-            /p:AppxPackageSigningEnabled=true `
-            /p:PackageCertificateKeyFile=$pfx `
-            /p:PackageCertificatePassword=$password `
-            /p:UapAppxPackageBuildMode=SideloadOnly `
-            /p:AppxBundle=Never `
-            /p:AppxPackageDir="$env:RUNNER_TEMP\AppPackages\\" `
-            /bl:msix.binlog
+          msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal /bl:release.binlog
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\workflow-timing.ps1 mark msbuild_end
-          Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse | ForEach-Object FullName
+          $exe = Get-ChildItem windows -Recurse -Filter LomaTunes.exe |
+            Where-Object { $_.FullName -match '\\x64\\Release\\' } | Select-Object -First 1
+          if (-not $exe) { throw 'Release build produced no LomaTunes.exe' }
+          $exe.FullName
 
       - name: Save NuGet package cache
-        if: always() && steps.cache_nuget.outputs.cache-hit != 'true' && (inputs.target == 'msix' || inputs.target == 'all' || inputs.target == 'debug' || inputs.target == 'release')
+        if: always() && steps.cache_nuget.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~\.nuget\packages
-          key: windows-x64-nuget-${{ hashFiles('LomaTunes-app-for-Windows/package-lock.json', 'LomaTunes-app-for-Windows/windows/**/*.vcxproj', 'LomaTunes-app-for-Windows/windows/**/*.wapproj') }}
+          key: windows-x64-nuget-${{ hashFiles('LomaTunes-app-for-Windows/package-lock.json', 'LomaTunes-app-for-Windows/windows/**/*.vcxproj') }}
 
-      - name: Inspect MSIX contents
-        if: inputs.target == 'msix' || inputs.target == 'all'
+      - name: Prepare distribution folder
+        if: inputs.target == 'installer' || inputs.target == 'all'
         shell: pwsh
         run: |
-          # AppPackages also holds Microsoft dependency packages under
-          # Dependencies\, signed by Microsoft. Deterministically select the
-          # single app package: exact name pattern, outside Dependencies.
-          $candidates = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
-            Where-Object { $_.FullName -notmatch '\\Dependencies\\' } |
-            Sort-Object FullName)
-          if ($candidates.Count -ne 1) { throw "Expected exactly 1 LomaTunes MSIX, found $($candidates.Count)" }
-          $msix = $candidates[0]
-          if ($msix.Length -le 0) { throw 'LomaTunes MSIX is empty' }
-          Write-Host "MSIX: $($msix.FullName) ($($msix.Length) bytes)"
-          $dest = "$env:RUNNER_TEMP\msix-inspect"
-          Copy-Item $msix.FullName "$env:RUNNER_TEMP\pkg.zip"
-          Expand-Archive "$env:RUNNER_TEMP\pkg.zip" -DestinationPath $dest -Force
-          # Validate the package identity from its own manifest BEFORE any
-          # signature check, so a dependency package can never be inspected
-          # or published as if it were the app.
-          [xml]$manifest = Get-Content "$dest\AppxManifest.xml"
-          $identity = $manifest.Package.Identity
-          if ($identity.Name -ne 'LomaTunesWindows' -or $identity.Publisher -ne 'CN=root') {
-            throw "MSIX identity mismatch: Name=$($identity.Name) Publisher=$($identity.Publisher)"
-          }
-          Write-Host "Identity: $($identity.Name) $($identity.Version) Publisher=$($identity.Publisher)"
-          $sig = Get-AuthenticodeSignature $msix.FullName
-          Write-Host "Signature: $($sig.Status) $($sig.SignerCertificate.Subject) - $($sig.StatusMessage)"
-          # Self-signed dev cert is untrusted by design; require a signer whose
-          # subject matches the manifest Publisher (CN=root, template identity).
-          if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -ne $identity.Publisher) { throw "MSIX signer mismatch: $($sig.Status)" }
-          # Checking the signer alone is not cryptographic validation: a package
-          # tampered with after signing keeps the same signer but reports
-          # HashMismatch. An intact self-signed signature reports Valid (trusted
-          # root), NotTrusted, or UnknownError with the untrusted-root message;
-          # every other status, and UnknownError for any other reason, fails
-          # inspection, which also blocks the Release publish step (success()).
-          $status = $sig.Status.ToString()
-          $untrustedRoot = $sig.StatusMessage -match 'root certificate which is not trusted'
-          if ($status -notin @('Valid', 'NotTrusted') -and -not ($status -eq 'UnknownError' -and $untrustedRoot)) {
-            throw "MSIX signature status not acceptable: $status - $($sig.StatusMessage)"
-          }
-          Get-ChildItem $dest -Recurse -File | ForEach-Object { $_.FullName.Replace($dest,'') } | Sort-Object | Select-Object -First 200
-          # The entry-point executable is NOT at the package root: the
-          # .wapproj places it in LomaTunesWindows\, and the final
-          # manifest says so. Derive the app folder from the manifest
-          # instead of hardcoding a root path, and require the bundle
-          # and the embedded Python runtime beside the executable,
-          # which is where the app looks for them at runtime.
-          $executable = $manifest.Package.Applications.Application.Executable
-          if (-not $executable) { throw 'MSIX manifest has no Application Executable' }
-          $appDir = Split-Path $executable -Parent
-          Write-Host "Executable: $executable"
-          foreach ($must in @(
-            $executable,
-            "$appDir\Bundle\index.windows.bundle",
-            "$appDir\python\python312.dll",
-            "$appDir\python\vcruntime140.dll",
-            "$appDir\python\Lib\site-packages\yt_dlp\__init__.py",
-            "$appDir\python-app\ytdlp\main.py")) {
-            if (-not (Test-Path "$dest\$must")) { throw "MSIX missing $must" }
-          }
-          # Build-time-only Python files must not ship in the package.
-          foreach ($never in @("$appDir\python\include", "$appDir\python\libs")) {
-            if (Test-Path "$dest\$never") { throw "MSIX must not contain $never" }
-          }
-          $dlls = Get-ChildItem $dest -Recurse -Filter *.dll
-          Write-Host "DLLs in MSIX: $($dlls.Count)"
-          $dlls | ForEach-Object Name | Sort-Object
-          $hash = (Get-FileHash $msix.FullName -Algorithm SHA256).Hash
-          Write-Host "MSIX SHA256: $hash"
-          "MSIX SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
-          .\scripts\workflow-timing.ps1 mark inspect_end
+          .\scripts\prepare-distribution.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\scripts\workflow-timing.ps1 mark distribution_end
 
-      # Real sideload test on the runner before publishing: trust this
-      # run's public .cer, install the package with its dependencies,
-      # confirm the embedded Python landed in the install location and
-      # that the app process starts and stays alive. This does not prove
-      # interactive UI/search/playback, which need a human on Windows.
-      - name: Install and launch MSIX (sideload test)
-        if: success() && (inputs.target == 'msix' || inputs.target == 'all')
+      # Official Microsoft prerequisites embedded in the setup so the
+      # end user downloads nothing extra; signatures verified here.
+      - name: Download official prerequisites
+        if: inputs.target == 'installer' || inputs.target == 'all'
         shell: pwsh
         run: |
-          $candidates = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
-            Where-Object { $_.FullName -notmatch '\\Dependencies\\' } |
-            Sort-Object FullName)
-          if ($candidates.Count -ne 1) { throw "Expected exactly 1 LomaTunes MSIX to install, found $($candidates.Count)" }
-          $msix = $candidates[0]
-          $cer = "$env:RUNNER_TEMP\LomaTunes-dev.cer"
-          if (-not (Test-Path $cer)) { throw "Public dev certificate missing: $cer" }
-          Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
-          . .\scripts\msix-dependencies.ps1
-          $depFiles = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Include *.appx, *.msix |
-            Where-Object { $_.FullName -match '\\Dependencies\\' } |
-            ForEach-Object FullName)
-          # Dependencies holds x86 AND x64 variants of the same framework
-          # packages; passing all of them fails with 0x80073CF9 (same
-          # package specified multiple times). Keep only x64/neutral,
-          # de-duplicated by identity.
-          $deps = @(Select-MsixDependencies -Files $depFiles)
-          Write-Host "Dependency packages found: $($depFiles.Count); selected x64/neutral: $($deps.Count)"
-          $deps | ForEach-Object { Write-Host "  dep: $(Split-Path $_ -Leaf)" }
-          if ($deps.Count -gt 0) {
-            Add-AppxPackage -Path $msix.FullName -DependencyPath $deps -ForceApplicationShutdown
-          } else {
-            Add-AppxPackage -Path $msix.FullName -ForceApplicationShutdown
+          .\scripts\download-prereqs.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Inno Setup installer
+        if: inputs.target == 'installer' || inputs.target == 'all'
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = Get-Item $candidate }
           }
-          $pkg = Get-AppxPackage -Name 'LomaTunesWindows'
-          if (-not $pkg) { throw 'LomaTunesWindows package not installed' }
-          Write-Host "Installed: $($pkg.PackageFullName) at $($pkg.InstallLocation)"
-          foreach ($must in @(
-            'LomaTunesWindows\LomaTunesWindows.exe',
-            'LomaTunesWindows\Bundle\index.windows.bundle',
-            'LomaTunesWindows\python\python312.dll',
-            'LomaTunesWindows\python\Lib\site-packages\yt_dlp\__init__.py',
-            'LomaTunesWindows\python-app\ytdlp\main.py')) {
-            if (-not (Test-Path (Join-Path $pkg.InstallLocation $must))) {
-              throw "Installed package missing $must"
-            }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = Get-Item "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           }
-          Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!App"
-          $proc = $null
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          & $iscc.Source "/DAppVersion=$version" installer\LomaTunes.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = 'installer\Output\LomaTunes-Setup.exe'
+          if (-not (Test-Path $setup)) { throw "Installer not produced: $setup" }
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          Write-Host "LomaTunes-Setup.exe SHA256: $hash"
+          "LomaTunes-Setup.exe SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
+          .\scripts\workflow-timing.ps1 mark installer_end
+
+      # Real per-user install test on the runner: silent setup, Start
+      # Menu shortcut, no desktop shortcut unless selected, app process
+      # starts and stays alive, silent uninstall removes the app and
+      # preserves user data. Interactive UI/search/playback still need
+      # a human on Windows.
+      - name: Install, launch and uninstall test
+        if: success() && (inputs.target == 'installer' || inputs.target == 'all')
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path 'installer\Output\LomaTunes-Setup.exe').Path
+          $proc = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=setup.log' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { Get-Content setup.log -Tail 60; throw "Setup failed: $($proc.ExitCode)" }
+          $appDir = "$env:LOCALAPPDATA\Programs\LomaTunes"
+          foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python\Lib\site-packages\yt_dlp\__init__.py','python-app\ytdlp\main.py')) {
+            if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
+          }
+          $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LomaTunes.lnk"
+          if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing' }
+          if (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk") { throw 'Desktop shortcut created without selection' }
+          .\scripts\workflow-timing.ps1 mark install_end
+          Start-Process (Join-Path $appDir 'LomaTunes.exe') -WorkingDirectory $appDir
+          $app = $null
           foreach ($i in 1..20) {
             Start-Sleep -Seconds 1
-            $proc = Get-Process -Name 'LomaTunesWindows' -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($proc) { break }
+            $app = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($app) { break }
           }
-          if (-not $proc) { throw 'LomaTunesWindows process did not start' }
+          if (-not $app) { throw 'LomaTunes process did not start' }
           Start-Sleep -Seconds 15
-          $proc.Refresh()
-          if ($proc.HasExited) { throw "LomaTunesWindows exited early with code $($proc.ExitCode)" }
-          Write-Host "App process alive after launch: PID $($proc.Id)"
-          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-          .\scripts\workflow-timing.ps1 mark install_end
+          $app.Refresh()
+          if ($app.HasExited) { throw "LomaTunes exited early with code $($app.ExitCode)" }
+          Write-Host "App process alive after launch: PID $($app.Id)"
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          .\scripts\workflow-timing.ps1 mark launch_end
+          # User data must survive uninstall by default.
+          $dataDir = "$env:LOCALAPPDATA\LomaTunes"
+          New-Item -ItemType Directory -Force $dataDir | Out-Null
+          Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
+          $uninstaller = Get-ChildItem $appDir -Filter 'unins*.exe' | Select-Object -First 1
+          if (-not $uninstaller) { throw 'Uninstaller missing' }
+          $un = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($un.ExitCode -ne 0) { throw "Uninstall failed: $($un.ExitCode)" }
+          if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after uninstall' }
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by uninstall' }
+          .\scripts\workflow-timing.ps1 mark uninstall_end
 
-      # Binaries go to GitHub Releases (prerelease per commit), not Actions
-      # artifacts, whose account storage quota is exhausted.
-      - name: Publish MSIX to GitHub Release
-        id: upload_msix
-        if: success() && (inputs.target == 'msix' || inputs.target == 'all')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $candidates = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
-            Where-Object { $_.FullName -notmatch '\\Dependencies\\' } |
-            Sort-Object FullName)
-          if ($candidates.Count -ne 1) { throw "Expected exactly 1 LomaTunes MSIX to publish, found $($candidates.Count)" }
-          $msix = $candidates[0]
-          $zip = "$env:RUNNER_TEMP\LomaTunes-Windows-MSIX.zip"
-          Compress-Archive -Path "$env:RUNNER_TEMP\AppPackages\*" -DestinationPath $zip -Force
-          $cer = "$env:RUNNER_TEMP\LomaTunes-dev.cer"
-          if (-not (Test-Path $cer)) { throw "Public dev certificate missing: $cer" }
-          $short = '${{ github.sha }}'.Substring(0,7)
-          $tag = "windows-build-$short"
-          gh release view $tag --repo '${{ github.repository }}' *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --repo '${{ github.repository }}' --prerelease --target '${{ github.sha }}' --title "LomaTunes Windows build $short" --notes "MSIX dev-signed (sideload) do commit ${{ github.sha }}. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. Instalacao: 1) instale LomaTunes-dev.cer em Autoridades de Certificacao Raiz Confiaveis (Computador local); 2) se o Windows pedir, instale somente as dependencias x64 (e neutras, se houver) da pasta Dependencies do ZIP, nunca as x86; 3) instale o .msix. O certificado e gerado a cada build, use o .cer desta mesma Release."
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          gh release upload $tag $msix.FullName $zip $cer --repo '${{ github.repository }}' --clobber
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "Release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$tag" >> $env:GITHUB_STEP_SUMMARY
-
-      # Download the published MSIX back from the Release and revalidate
-      # hash, identity and cryptographic signature on the downloaded copy.
-      - name: Revalidate downloaded Release MSIX
-        if: success() && (inputs.target == 'msix' || inputs.target == 'all')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $candidates = @(Get-ChildItem "$env:RUNNER_TEMP\AppPackages" -Recurse -Filter 'LomaTunesWindows.Package_*.msix' |
-            Where-Object { $_.FullName -notmatch '\\Dependencies\\' } |
-            Sort-Object FullName)
-          if ($candidates.Count -ne 1) { throw "Expected exactly 1 built MSIX, found $($candidates.Count)" }
-          $built = $candidates[0]
-          $short = '${{ github.sha }}'.Substring(0,7)
-          $tag = "windows-build-$short"
-          $dl = "$env:RUNNER_TEMP\release-download"
-          New-Item -ItemType Directory -Force $dl | Out-Null
-          gh release download $tag --repo '${{ github.repository }}' --pattern $built.Name --dir $dl --clobber
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $downloaded = Join-Path $dl $built.Name
-          if (-not (Test-Path $downloaded)) { throw "Downloaded MSIX missing: $downloaded" }
-          $builtHash = (Get-FileHash $built.FullName -Algorithm SHA256).Hash
-          $dlHash = (Get-FileHash $downloaded -Algorithm SHA256).Hash
-          Write-Host "Built SHA256:     $builtHash"
-          Write-Host "Downloaded SHA256: $dlHash"
-          if ($builtHash -ne $dlHash) { throw 'Downloaded MSIX hash differs from built MSIX' }
-          $sig = Get-AuthenticodeSignature $downloaded
-          Write-Host "Downloaded signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
-          if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -ne 'CN=root') {
-            throw "Downloaded MSIX signer mismatch: $($sig.Status)"
-          }
-          $status = $sig.Status.ToString()
-          $untrustedRoot = $sig.StatusMessage -match 'root certificate which is not trusted'
-          if ($status -notin @('Valid', 'NotTrusted') -and -not ($status -eq 'UnknownError' -and $untrustedRoot)) {
-            throw "Downloaded MSIX signature status not acceptable: $status - $($sig.StatusMessage)"
-          }
-          .\scripts\workflow-timing.ps1 mark publish_end
+      - name: Upload installer artifact
+        if: success() && (inputs.target == 'installer' || inputs.target == 'all')
+        uses: actions/upload-artifact@v7
+        with:
+          name: LomaTunes-Setup-${{ github.sha }}
+          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes-Setup.exe
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
       - name: Timing report
         if: always()
@@ -450,7 +309,6 @@ jobs:
           if (Test-Path .\scripts\workflow-timing.ps1) { .\scripts\workflow-timing.ps1 report }
 
       - name: Upload binlogs
-        id: upload_binlogs
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@v7
@@ -460,10 +318,3 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
           compression-level: 0
-
-      - name: Warn on artifact upload failure
-        if: always() && (steps.upload_msix.outcome == 'failure' || steps.upload_binlogs.outcome == 'failure')
-        shell: pwsh
-        run: |
-          Write-Host "::warning::MSIX Release publish or binlog upload failed. Build result above stands; check which step failed."
-          "MSIX Release publish or binlog upload failed. Build result stands; check which step failed." >> $env:GITHUB_STEP_SUMMARY

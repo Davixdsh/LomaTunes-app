@@ -1,0 +1,132 @@
+# Assemble and validate the unpackaged Release distribution folder that the
+# Inno Setup script packages into LomaTunes-Setup.exe.
+#
+# Layout (everything the app resolves relative to LomaTunes.exe):
+#   LomaTunes.exe
+#   Bundle\index.windows.bundle
+#   python\          embedded CPython 3.12 x64 (no include\, no libs\)
+#   python-app\      shared Python code from LomaTunes-app-for-Android
+#   *.dll            native dependencies copied by the build (RNW/Hermes/
+#                    AsyncStorage/WindowsAppRuntime Bootstrap/VC runtime)
+#
+# The script fails closed: any missing required file, any build-only file
+# leaking in, or any non-system DLL the executable imports that is not in
+# the folder aborts packaging instead of shipping a broken installer.
+[CmdletBinding()]
+param(
+  [string]$BuildOutputDir = '',
+  [string]$DistributionDir = (Join-Path $PSScriptRoot '..\dist\LomaTunes'),
+  [string]$BundleFile = (Join-Path $PSScriptRoot '..\build\index.windows.bundle')
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+
+if (-not $BuildOutputDir) {
+  $candidates = @(Get-ChildItem (Join-Path $root 'windows') -Recurse -Filter 'LomaTunes.exe' -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\x64\\Release\\' } | Sort-Object FullName)
+  if ($candidates.Count -ne 1) {
+    throw "Expected exactly 1 Release x64 LomaTunes.exe under windows\, found $($candidates.Count). Build Release x64 first."
+  }
+  $BuildOutputDir = $candidates[0].DirectoryName
+}
+Write-Host "Build output: $BuildOutputDir"
+Write-Host "Distribution: $DistributionDir"
+
+if (Test-Path $DistributionDir) { Remove-Item $DistributionDir -Recurse -Force }
+New-Item -ItemType Directory -Force $DistributionDir | Out-Null
+
+# Copy the build output, dropping build-only artifacts. python\ and
+# python-app\ are re-copied from runtime\ below so the shipped tree is
+# exactly the prepared runtime, stripped of headers/import libraries.
+$excludeExt = @('.pdb', '.lib', '.exp', '.ipdb', '.iobj', '.ilk', '.obj', '.binlog', '.log')
+Get-ChildItem $BuildOutputDir -Recurse -File | ForEach-Object {
+  $rel = $_.FullName.Substring($BuildOutputDir.Length).TrimStart('\')
+  if ($rel -match '^(python|python-app)\\') { return }
+  if ($excludeExt -contains $_.Extension.ToLowerInvariant()) { return }
+  if ($rel -match '__pycache__') { return }
+  $dest = Join-Path $DistributionDir $rel
+  New-Item -ItemType Directory -Force (Split-Path $dest -Parent) | Out-Null
+  Copy-Item $_.FullName $dest -Force
+}
+
+# Bundle: the RNW build normally copies Bundle\ next to the exe; fall back
+# to the Metro bundle produced by `npm run bundle:windows`.
+$bundleDest = Join-Path $DistributionDir 'Bundle\index.windows.bundle'
+if (-not (Test-Path $bundleDest)) {
+  if (-not (Test-Path $BundleFile)) { throw "JS bundle missing: neither $bundleDest nor $BundleFile exists" }
+  New-Item -ItemType Directory -Force (Split-Path $bundleDest -Parent) | Out-Null
+  Copy-Item $BundleFile $bundleDest -Force
+}
+
+# Embedded CPython + shared Python code, minus build-time-only parts.
+foreach ($tree in @('python', 'python-app')) {
+  $src = Join-Path $root "runtime\$tree"
+  if (-not (Test-Path $src)) { throw "Prepared runtime missing: $src (run scripts\prepare-python-runtime.ps1)" }
+  Copy-Item $src (Join-Path $DistributionDir $tree) -Recurse -Force
+}
+foreach ($never in @('python\include', 'python\libs')) {
+  $p = Join-Path $DistributionDir $never
+  if (Test-Path $p) { Remove-Item $p -Recurse -Force }
+}
+Get-ChildItem $DistributionDir -Recurse -Directory -Filter '__pycache__' |
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+# Required files, at the exact paths the native code resolves.
+$required = @(
+  'LomaTunes.exe',
+  'Bundle\index.windows.bundle',
+  'Microsoft.WindowsAppRuntime.Bootstrap.dll',
+  'python\python312.dll',
+  'python\vcruntime140.dll',
+  'python\Lib\site-packages\yt_dlp\__init__.py',
+  'python-app\ytdlp\main.py'
+)
+foreach ($must in $required) {
+  if (-not (Test-Path (Join-Path $DistributionDir $must))) {
+    throw "Distribution missing required file: $must"
+  }
+}
+# Exactly one main executable.
+$exes = @(Get-ChildItem $DistributionDir -Filter '*.exe' -File)
+if ($exes.Count -ne 1 -or $exes[0].Name -ne 'LomaTunes.exe') {
+  throw "Distribution must contain exactly LomaTunes.exe, found: $($exes.Name -join ', ')"
+}
+# No build-only files may ship.
+$leaked = @(Get-ChildItem $DistributionDir -Recurse -File |
+  Where-Object { $excludeExt -contains $_.Extension.ToLowerInvariant() -or $_.Name -eq 'Python.h' })
+if ($leaked.Count -gt 0) { throw "Build-only files leaked into distribution: $($leaked.FullName -join ', ')" }
+
+# PE dependency audit: every DLL LomaTunes.exe imports must be either in
+# the distribution folder or a Windows system DLL. Uses dumpbin from the
+# VS installation when available; absence is reported, not silently ok.
+$dumpbin = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
+if (-not $dumpbin) {
+  $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+  if (Test-Path $vswhere) {
+    $vsPath = & $vswhere -latest -products * -property installationPath
+    $found = Get-ChildItem "$vsPath\VC\Tools\MSVC" -Recurse -Filter 'dumpbin.exe' -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+    if ($found) { $dumpbin = $found }
+  }
+}
+if ($dumpbin) {
+  $imports = & $dumpbin.Source /dependents (Join-Path $DistributionDir 'LomaTunes.exe') |
+    Select-String -Pattern '^\s+(\S+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+  Write-Host "LomaTunes.exe imports: $($imports -join ', ')"
+  foreach ($dll in $imports) {
+    $local = Test-Path (Join-Path $DistributionDir $dll)
+    $system = Test-Path (Join-Path $env:SystemRoot "System32\$dll")
+    if (-not $local -and -not $system) {
+      throw "Imported DLL neither in distribution nor in System32: $dll"
+    }
+    Write-Host "  $dll -> $(if ($local) { 'distribution' } else { 'System32' })"
+  }
+} else {
+  Write-Host '::warning::dumpbin.exe not found; PE dependency audit skipped'
+}
+
+$files = Get-ChildItem $DistributionDir -Recurse -File
+$total = ($files | Measure-Object Length -Sum).Sum
+Write-Host "Distribution ready: $($files.Count) files, $total bytes"
+$files | ForEach-Object { $_.FullName.Substring($DistributionDir.Length).TrimStart('\') } |
+  Sort-Object | Select-Object -First 60

@@ -15,6 +15,14 @@
     <DefaultLanguage>en-US</DefaultLanguage>
     <MinimumVisualStudioVersion>17.0</MinimumVisualStudioVersion>
     <AppxPackage>false</AppxPackage>
+    <!-- Unpackaged Win32 app: no package identity. WindowsPackageType=None
+         makes the Windows App SDK NuGet deploy framework-dependent; the
+         Bootstrapper is initialized explicitly in WinMain (auto-initializer
+         disabled to avoid double initialization with RNW props). -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <TargetName>LomaTunes</TargetName>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="ReactNativeWindowsProps">
@@ -86,7 +94,7 @@
       </AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>shell32.lib;user32.lib;windowsapp.lib;python312.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>shell32.lib;user32.lib;windowsapp.lib;Microsoft.WindowsAppRuntime.Bootstrap.lib;python312.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\..\runtime\python\libs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -152,7 +160,7 @@
   </ItemGroup>
   <!-- Embedded CPython runtime prepared by scripts/prepare-python-runtime.ps1 -->
   <Target Name="CopyEmbeddedPythonRuntime" AfterTargets="Build" Condition="Exists('$(MSBuildThisFileDirectory)..\..\runtime\python\python312.dll')">
-    <Exec Command="xcopy /E /I /Y /Q &quot;$(MSBuildThisFileDirectory)..\..\runtime\python&quot; &quot;$(OutDir)python\&quot; &amp;&amp; xcopy /E /I /Y /Q &quot;$(MSBuildThisFileDirectory)..\..\runtime\python-app&quot; &quot;$(OutDir)python-app\&quot;" />
+    <Exec Command="xcopy /E /I /Y /Q &quot;$(MSBuildThisFileDirectory)..\..\runtime\python&quot; &quot;$(OutDir)python\&quot; &amp;&amp; xcopy /E /I /Y /Q &quot;$(MSBuildThisFileDirectory)..\..\runtime\python-app&quot; &quot;$(OutDir)python-app\&quot; &amp;&amp; if exist &quot;$(OutDir)python\include&quot; rmdir /S /Q &quot;$(OutDir)python\include&quot; &amp;&amp; if exist &quot;$(OutDir)python\libs&quot; rmdir /S /Q &quot;$(OutDir)python\libs&quot;" />
   </Target>
   <Target Name="EnsureReactNativeWindowsTargets" BeforeTargets="PrepareForBuild">
     <PropertyGroup>

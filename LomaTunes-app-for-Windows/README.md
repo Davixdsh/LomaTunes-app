@@ -32,8 +32,21 @@ Sem Electron, sem Tauri, sem C#/WinUI, sem sidecar/subprocesso Python.
   testes e checklist em `docs/etapa4-integracao.md`.
 - **Fase 5 — build**: pipeline Windows no GitHub Actions
   (`.github/workflows/lomatunes-windows.yml`, dispatch manual por alvo
-  debug/release/msix no runner `windows-2025-vs2026`). Recuperação dos
-  builds e evidências em `docs/recuperacao-builds.md`.
+  debug/release/installer no runner `windows-2025-vs2026`). Recuperação
+  dos builds e evidências em `docs/recuperacao-builds.md`.
+- **Distribuição atual — instalador EXE**: aplicativo Win32 unpackaged
+  (sem identidade de pacote), framework-dependent do Windows App SDK
+  1.8 inicializado explicitamente via Bootstrapper no `WinMain`.
+  `LomaTunes-Setup.exe` (Inno Setup, `installer/LomaTunes.iss`) instala
+  por usuário em `%LOCALAPPDATA%\Programs\LomaTunes`, cria atalho no
+  Menu Iniciar (Área de Trabalho opcional, desmarcado), instala
+  silenciosamente os pré-requisitos oficiais embutidos quando ausentes
+  (Windows App SDK Runtime 1.8 x64 e Visual C++ Redistributable x64;
+  elevação só nessa etapa) e traz desinstalador próprio. Dados do
+  usuário ficam em `%LOCALAPPDATA%\LomaTunes` e sobrevivem a
+  atualização/reinstalação e, por padrão, à desinstalação. O instalador
+  não tem assinatura comercial. A Release histórica do formato
+  anterior (`windows-build-f314730`) fica como registro.
 
 ## Rodar (Windows)
 
@@ -51,6 +64,26 @@ npx react-native run-windows --arch x64
 Os módulos nativos (Python e player) já estão incluídos no
 `windows/LomaTunesWindows/LomaTunesWindows.vcxproj`, com link de
 `python312.lib` e cópia do runtime para a saída após o build.
+
+## Gerar o instalador (Windows)
+
+```powershell
+npm ci
+.\scripts\prepare-python-runtime.ps1
+npx react-native codegen-windows
+npx react-native autolink-windows
+npm test
+npm run bundle:windows
+msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m
+.\scripts\prepare-distribution.ps1   # dist\LomaTunes validada
+.\scripts\download-prereqs.ps1       # pré-requisitos oficiais Microsoft
+ISCC.exe /DAppVersion=1.0.0 installer\LomaTunes.iss
+# -> installer\Output\LomaTunes-Setup.exe
+```
+
+O workflow faz o mesmo no alvo `installer`, testa instalação,
+inicialização e desinstalação no runner e disponibiliza
+`LomaTunes-Setup.exe` como artefato (sem publicar Release).
 
 ## Provas neste ambiente (Linux)
 

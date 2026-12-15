@@ -1,0 +1,114 @@
+// Static contract tests for the unpackaged Win32 distribution and the
+// Inno Setup installer that replaced the MSIX. These prove the project
+// is configured correctly; only a real Windows build + install run
+// (workflow target "installer") proves it end to end.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.join(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const exists = (rel) => fs.existsSync(path.join(root, rel));
+
+test('app project is unpackaged and produces LomaTunes.exe', () => {
+  const vcxproj = read('windows/LomaTunesWindows/LomaTunesWindows.vcxproj');
+  assert.match(vcxproj, /<AppxPackage>false<\/AppxPackage>/);
+  assert.match(vcxproj, /<WindowsPackageType>None<\/WindowsPackageType>/);
+  assert.match(vcxproj, /<WindowsAppSDKSelfContained>false<\/WindowsAppSDKSelfContained>/);
+  assert.match(vcxproj, /<TargetName>LomaTunes<\/TargetName>/);
+  // Explicit Bootstrapper call in WinMain: auto-initializer must be off
+  // so initialization happens exactly once, with error handling.
+  assert.match(vcxproj, /<WindowsAppSdkBootstrapInitialize>false<\/WindowsAppSdkBootstrapInitialize>/);
+});
+
+test('WinMain initializes Bootstrapper and AsyncStorage path without package identity', () => {
+  const cpp = read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
+  assert.match(cpp, /MddBootstrapInitialize2\(/);
+  assert.match(cpp, /WINDOWSAPPSDK_RELEASE_MAJORMINOR/);
+  assert.match(cpp, /MddBootstrapShutdown\(\)/);
+  // COM initialized before the Bootstrapper call (documented requirement).
+  assert.ok(cpp.indexOf('init_apartment') < cpp.indexOf('MddBootstrapInitialize2'));
+  // AsyncStorage must not fall back to ApplicationData::Current().
+  assert.match(cpp, /React-Native-Community-Async-Storage-Database-Path/);
+  assert.match(cpp, /FOLDERID_LocalAppData/);
+  assert.doesNotMatch(cpp, /Package\.Current|ms-appx:/);
+});
+
+test('no MSIX packaging infrastructure remains', () => {
+  assert.equal(exists('windows/LomaTunesWindows.Package'), false);
+  assert.equal(exists('scripts/msix-dependencies.ps1'), false);
+  const sln = read('windows/LomaTunesWindows.sln');
+  assert.doesNotMatch(sln, /wapproj|LomaTunesWindows\.Package/);
+  assert.match(sln, /LomaTunesWindows\.vcxproj/);
+  assert.match(sln, /ReactNativeAsyncStorage\.vcxproj/);
+  const workflow = read('../.github/workflows/lomatunes-windows.yml');
+  assert.doesNotMatch(workflow, /Add-AppxPackage|AppxPackage|dev\.pfx|LomaTunes-dev\.cer|msix/i);
+});
+
+test('distribution script validates required files and rejects build artifacts', () => {
+  const script = read('scripts/prepare-distribution.ps1');
+  for (const must of [
+    'LomaTunes.exe',
+    'Bundle\\index.windows.bundle',
+    'Microsoft.WindowsAppRuntime.Bootstrap.dll',
+    'python\\python312.dll',
+    'python\\vcruntime140.dll',
+    'yt_dlp\\__init__.py',
+    'python-app\\ytdlp\\main.py',
+  ]) {
+    assert.ok(script.includes(must), `distribution script must require ${must}`);
+  }
+  assert.match(script, /python\\include/);
+  assert.match(script, /python\\libs/);
+  assert.match(script, /dumpbin/);
+  assert.match(script, /exactly LomaTunes\.exe/);
+});
+
+test('prerequisites come only from official Microsoft sources, signature-checked', () => {
+  const script = read('scripts/download-prereqs.ps1');
+  assert.match(script, /https:\/\/aka\.ms\/windowsappsdk\/1\.8\/latest\/windowsappruntimeinstall-x64\.exe/);
+  assert.match(script, /https:\/\/aka\.ms\/vc14\/vc_redist\.x64\.exe/);
+  assert.match(script, /Get-AuthenticodeSignature/);
+  assert.match(script, /Microsoft Corporation/);
+  // WebView2 was audited as not needed; it must not sneak back in.
+  assert.doesNotMatch(script, /WebView2.*\.exe|MicrosoftEdgeWebview2Setup/i);
+});
+
+test('Inno Setup script: per-user install, shortcuts, prerequisites, data preserved', () => {
+  const iss = read('installer/LomaTunes.iss');
+  assert.match(iss, /OutputBaseFilename=LomaTunes-Setup/);
+  assert.match(iss, /DefaultDirName=\{localappdata\}\\Programs\\LomaTunes/);
+  assert.match(iss, /PrivilegesRequired=lowest/);
+  assert.match(iss, /ArchitecturesAllowed=x64compatible/);
+  // Start Menu shortcut always; desktop shortcut opt-in, unchecked.
+  assert.match(iss, /\{userprograms\}\\LomaTunes/);
+  assert.match(iss, /Name: "desktopicon"[^]*Flags: unchecked/);
+  assert.match(iss, /\{userdesktop\}\\LomaTunes[^]*Tasks: desktopicon/);
+  // Embedded prerequisites with detection and elevation only for them.
+  assert.match(iss, /windowsappruntimeinstall-x64\.exe"; Flags: dontcopy/);
+  assert.match(iss, /vc_redist\.x64\.exe"; Flags: dontcopy/);
+  assert.match(iss, /WinAppRuntime18Installed/);
+  assert.match(iss, /Microsoft\.WindowsAppRuntime\.1\.8_/);
+  assert.match(iss, /VCRedistInstalled/);
+  assert.match(iss, /VC\\Runtimes\\x64/);
+  assert.match(iss, /ShellExec\('runas'/);
+  assert.match(iss, /--quiet/);
+  assert.match(iss, /\/install \/quiet \/norestart/);
+  // Uninstaller exists (Inno default) and user data survives by default.
+  assert.match(iss, /UninstallDisplayName=LomaTunes/);
+  assert.match(iss, /CurUninstallStepChanged/);
+  assert.match(iss, /MB_DEFBUTTON2/);
+});
+
+test('workflow builds installer, tests install/uninstall, uploads Setup artifact', () => {
+  const workflow = read('../.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /options: \[debug, release, installer, all\]/);
+  assert.match(workflow, /prepare-distribution\.ps1/);
+  assert.match(workflow, /download-prereqs\.ps1/);
+  assert.match(workflow, /ISCC\.exe/);
+  assert.match(workflow, /LomaTunes-Setup\.exe/);
+  assert.match(workflow, /actions\/upload-artifact/);
+  // No Release publishing in this pipeline.
+  assert.doesNotMatch(workflow, /gh release/);
+});

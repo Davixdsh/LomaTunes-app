@@ -27,9 +27,9 @@ struct LomaTunesPythonModule {
     //   python/            embeddable CPython 3.12 x64 (python312.dll, ...)
     //   python/Lib/site-packages/   yt-dlp, ytmusicapi, romanization deps
     //   python-app/        copy of LomaTunes-app-for-Android/python (ytdlp/)
-    // Beside the executable, NOT the current directory: inside the MSIX
-    // the exe lives in LomaTunesWindows\ and the process working
-    // directory is not guaranteed to be that folder.
+    // Beside the executable, NOT the current directory: the installed
+    // layout puts python\ and python-app\ next to LomaTunes.exe, and
+    // the process working directory is not guaranteed to be that folder.
     std::vector<wchar_t> exePath(MAX_PATH);
     DWORD exePathLen = 0;
     for (;;) {

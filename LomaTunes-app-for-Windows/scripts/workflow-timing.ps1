@@ -39,10 +39,12 @@ $phases = @(
   @('Cache restore (npm/CPython/pip/NuGet)', 'cache_restore_start', 'cache_restore_end'),
   @('Downloads and dependency preparation (npm ci + CPython)', 'cache_restore_end', 'deps_prep_end'),
   @('Codegen/autolink/tests/bundle', 'deps_prep_end', 'prebuild_end'),
-  @('MSBuild + MSIX packaging (includes NuGet restore)', 'msbuild_start', 'msbuild_end'),
-  @('MSIX inspection', 'msbuild_end', 'inspect_end'),
-  @('Sideload install and launch test', 'inspect_end', 'install_end'),
-  @('Release publish and download revalidation', 'install_end', 'publish_end')
+  @('Native Release build (MSBuild, includes NuGet restore)', 'msbuild_start', 'msbuild_end'),
+  @('Distribution folder preparation', 'msbuild_end', 'distribution_end'),
+  @('Inno Setup installer build', 'distribution_end', 'installer_end'),
+  @('Install test', 'installer_end', 'install_end'),
+  @('Launch test', 'install_end', 'launch_end'),
+  @('Uninstall test', 'launch_end', 'uninstall_end')
 )
 $lines = @('## Build timing (measured)', '', '| Phase | Duration |', '|---|---:|')
 foreach ($phase in $phases) {
