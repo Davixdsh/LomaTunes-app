@@ -22,5 +22,14 @@ Write-Host "UI Automation did NOT find element: $ExpectedName"
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children,
   [System.Windows.Automation.Condition]::TrueCondition)
-foreach ($win in $windows) { Write-Host "window: $($win.Current.Name)" }
+foreach ($win in $windows) {
+  Write-Host "window: $($win.Current.Name)"
+  if ($win.Current.Name -eq 'LomaTunes') {
+    $els = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($el in $els) {
+      if ($el.Current.Name) { Write-Host "  element: [$($el.Current.ControlType.ProgrammaticName)] $($el.Current.Name)" }
+    }
+  }
+}
 exit 1

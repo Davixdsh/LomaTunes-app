@@ -52,11 +52,13 @@ Get-ChildItem $BuildOutputDir -Recurse -File | ForEach-Object {
 # Bundle: the RNW build normally copies Bundle\ next to the exe; fall back
 # to the Metro bundle produced by `npm run bundle:windows`.
 $bundleDest = Join-Path $DistributionDir 'Bundle\index.windows.bundle'
-if (-not (Test-Path $bundleDest)) {
-  if (-not (Test-Path $BundleFile)) { throw "JS bundle missing: neither $bundleDest nor $BundleFile exists" }
-  New-Item -ItemType Directory -Force (Split-Path $bundleDest -Parent) | Out-Null
-  Copy-Item $BundleFile $bundleDest -Force
-}
+# Always ship the workflow-produced bundle: MSBuild also generates one
+# next to the exe (entry index.js), which would silently override the
+# variant the workflow bundled (e.g. the minimal diagnostic root).
+if (-not (Test-Path $BundleFile)) { throw "JS bundle missing: $BundleFile" }
+New-Item -ItemType Directory -Force (Split-Path $bundleDest -Parent) | Out-Null
+Copy-Item $BundleFile $bundleDest -Force
+Write-Host "Bundle shipped: $BundleFile -> $bundleDest ($((Get-Item $bundleDest).Length) bytes)" 
 
 # Embedded CPython + shared Python code, minus build-time-only parts.
 foreach ($tree in @('python', 'python-app')) {
