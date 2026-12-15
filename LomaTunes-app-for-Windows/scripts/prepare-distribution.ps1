@@ -99,18 +99,19 @@ if ($leaked.Count -gt 0) { throw "Build-only files leaked into distribution: $($
 # PE dependency audit: every DLL LomaTunes.exe imports must be either in
 # the distribution folder or a Windows system DLL. Uses dumpbin from the
 # VS installation when available; absence is reported, not silently ok.
-$dumpbin = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
+$dumpbinCmd = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
+$dumpbin = if ($dumpbinCmd) { $dumpbinCmd.Source } else { $null }
 if (-not $dumpbin) {
   $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
   if (Test-Path $vswhere) {
     $vsPath = & $vswhere -latest -products * -property installationPath
     $found = Get-ChildItem "$vsPath\VC\Tools\MSVC" -Recurse -Filter 'dumpbin.exe' -ErrorAction SilentlyContinue |
       Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
-    if ($found) { $dumpbin = $found }
+    if ($found) { $dumpbin = $found.FullName }
   }
 }
 if ($dumpbin) {
-  $imports = & $dumpbin.Source /dependents (Join-Path $DistributionDir 'LomaTunes.exe') |
+  $imports = & $dumpbin /dependents (Join-Path $DistributionDir 'LomaTunes.exe') |
     Select-String -Pattern '^\s+(\S+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value }
   Write-Host "LomaTunes.exe imports: $($imports -join ', ')"
   foreach ($dll in $imports) {
