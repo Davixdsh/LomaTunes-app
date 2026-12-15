@@ -38,6 +38,12 @@ struct HttpRangeState {
   uint64_t cacheHits = 0;
   std::mutex mutex;
   int lastHttpStatus = 0;
+  uint64_t generation = 0;
+  // Explicit engine cancellation (supersede/unload/load timeout). Clone
+  // Close() does not set this: Media Foundation clones streams and closing
+  // one clone must not kill reads serving the playing clone.
+  std::atomic<bool> cancelled{false};
+  void Cancel() { cancelled.store(true); }
 };
 
 struct HttpRangeStream

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <chrono>
 #include <optional>
 
 using namespace winrt::Windows::Foundation;
@@ -51,14 +52,92 @@ uint8_t const* BufferBytes(IBuffer const& buffer) {
   return bytes;
 }
 
+
+constexpr int64_t kHttpTimeoutMs = 15000;
+
+winrt::hresult_error HttpTimeoutError() {
+  return winrt::hresult_error(
+      static_cast<winrt::hresult>(0x80070000u | 408u),
+      L"HTTP stream request timed out");
+}
+
+IAsyncOperationWithProgress<HttpResponseMessage, HttpProgress>
+HttpResponseTimer(int64_t delayMs) {
+  (co_await winrt::get_cancellation_token()).enable_propagation();
+  co_await winrt::resume_after(std::chrono::milliseconds(delayMs));
+  co_return nullptr;
+}
+
+// Windows.Web.Http has no Timeout property: race the operation against a
+// timer and Cancel() the loser. Cancellation is cooperative, but the
+// caller is released at the deadline instead of hanging indefinitely.
+IAsyncOperationWithProgress<HttpResponseMessage, HttpProgress>
+SendWithTimeout(HttpClient client, HttpRequestMessage request,
+                std::shared_ptr<HttpRangeState> state) {
+  if (state->cancelled.load()) throw winrt::hresult_canceled();
+  auto operation = client.SendRequestAsync(
+      request, HttpCompletionOption::ResponseHeadersRead);
+  auto timer = HttpResponseTimer(kHttpTimeoutMs);
+  try {
+    auto response = co_await winrt::when_any(operation, timer);
+    bool timedOut = timer.Status() == AsyncStatus::Completed;
+    operation.Cancel();
+    timer.Cancel();
+    if (state->cancelled.load()) throw winrt::hresult_canceled();
+    if (timedOut) throw HttpTimeoutError();
+    co_return response;
+  } catch (...) {
+    operation.Cancel();
+    timer.Cancel();
+    throw;
+  }
+}
+
+IAsyncOperationWithProgress<IBuffer, uint32_t> BufferTimer(int64_t delayMs) {
+  (co_await winrt::get_cancellation_token()).enable_propagation();
+  co_await winrt::resume_after(std::chrono::milliseconds(delayMs));
+  co_return nullptr;
+}
+
+IAsyncOperationWithProgress<IBuffer, uint32_t> ReadChunkWithTimeout(
+    IInputStream input, Buffer chunk, uint32_t wanted,
+    std::shared_ptr<HttpRangeState> state) {
+  if (state->cancelled.load()) throw winrt::hresult_canceled();
+  auto operation = input.ReadAsync(chunk, wanted, InputStreamOptions::Partial);
+  auto timer = BufferTimer(kHttpTimeoutMs);
+  try {
+    auto read = co_await winrt::when_any(operation, timer);
+    bool timedOut = timer.Status() == AsyncStatus::Completed;
+    operation.Cancel();
+    timer.Cancel();
+    if (state->cancelled.load()) throw winrt::hresult_canceled();
+    if (timedOut) throw HttpTimeoutError();
+    co_return read;
+  } catch (...) {
+    operation.Cancel();
+    timer.Cancel();
+    throw;
+  }
+}
 }  // namespace
 
 IAsyncAction HttpRangeStream::ProbeAsync(std::shared_ptr<HttpRangeState> state) {
   auto client = MakeClient(*state);
   HttpRequestMessage request(HttpMethod::Get(), state->uri);
   request.Headers().TryAppendWithoutValidation(L"Range", L"bytes=0-0");
-  auto response = co_await client.SendRequestAsync(
-      request, HttpCompletionOption::ResponseHeadersRead);
+  auto probeStartedMs = player_log::NowMs();
+  player_log::Write("probe_begin generation=" +
+                    std::to_string(state->generation));
+  HttpResponseMessage response{nullptr};
+  try {
+    response = co_await SendWithTimeout(client, request, state);
+  } catch (...) {
+    player_log::Write("probe_end generation=" +
+                      std::to_string(state->generation) +
+                      " outcome=error elapsedMs=" +
+                      std::to_string(player_log::NowMs() - probeStartedMs));
+    throw;
+  }
   auto status = static_cast<int>(response.StatusCode());
   state->lastHttpStatus = status;
   std::optional<uint64_t> contentLength;
@@ -79,7 +158,9 @@ IAsyncAction HttpRangeStream::ProbeAsync(std::shared_ptr<HttpRangeState> state) 
   // 200: Content-Length is the total. Unknown/invalid stay explicit.
   auto resolved = http_range::ResolveProbeSize(status, contentLength, contentRange);
   player_log::Write(
-      "probe status=" + std::to_string(status) +
+      "probe_end generation=" + std::to_string(state->generation) +
+      " elapsedMs=" + std::to_string(player_log::NowMs() - probeStartedMs) +
+      " status=" + std::to_string(status) +
       " partialBytes=" +
       (contentLength ? std::to_string(*contentLength) : std::string("none")) +
       " totalBytes=" +
@@ -165,8 +246,7 @@ IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
         std::lock_guard lock(state->mutex);
         state->networkRequests += 1;
       }
-      auto response = co_await client.SendRequestAsync(
-          request, HttpCompletionOption::ResponseHeadersRead);
+      auto response = co_await SendWithTimeout(client, request, state);
       auto status = static_cast<int>(response.StatusCode());
       state->lastHttpStatus = status;
       if (status == 403 || status == 410) throw HttpError(status);
@@ -214,8 +294,8 @@ IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
         uint32_t chunkWanted = static_cast<uint32_t>(std::min<uint64_t>(
             responseBytes - fetchedBytes.size(), 256u * 1024u));
         Buffer chunk(chunkWanted);
-        auto read = co_await input.ReadAsync(
-            chunk, chunkWanted, InputStreamOptions::Partial);
+        auto read = co_await ReadChunkWithTimeout(
+            input, chunk, chunkWanted, state);
         if (read.Length() == 0) break;
         auto const* bytes = BufferBytes(read);
         fetchedBytes.insert(fetchedBytes.end(), bytes, bytes + read.Length());
@@ -241,7 +321,8 @@ IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
       int status = (code & 0xFFFF0000u) == 0x80070000u
                        ? static_cast<int>(code & 0xFFFFu)
                        : 0;
-      if (attempt == 0 && status != 403 && status != 410) continue;
+      if (state->cancelled.load()) throw;
+      if (attempt == 0 && status != 403 && status != 410 && status != 408) continue;
       throw;
     }
   }

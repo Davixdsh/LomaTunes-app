@@ -116,6 +116,10 @@ const config = {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/PlayerVideoView.windows.js')};
       }
+      if (/(^|\/)profile\/useProfileData(\.js)?$/.test(moduleName)) {
+        return {type: 'sourceFile',
+          filePath: path.resolve(projectRoot, 'src/adapters/useProfileData.windows.js')};
+      }
       return context.resolveRequest(context, moduleName, platform);
     },
   },

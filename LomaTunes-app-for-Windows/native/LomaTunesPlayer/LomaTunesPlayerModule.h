@@ -47,11 +47,33 @@ struct LomaTunesPlayerModule {
   void load(std::string requestJson,
             ::React::ReactPromise<std::string>&& result) noexcept {
     auto promise = result;
+    // LoadAsync blocks this worker on MediaOpened; it must not block JS.
+    // The worker owns its own MTA apartment (std::thread does not inherit
+    // COM/WinRT initialization) and releases every WinRT object before
+    // uninitializing. Exceptions resolve as player error JSON instead of
+    // terminating the process from a detached thread.
     std::thread([requestJson = std::move(requestJson), promise]() mutable {
-      // LoadAsync only awaits network probes; MediaPlayer itself is agile.
-      auto status =
-          lomatunes::PlayerEngine::Instance().LoadAsync(requestJson).get();
-      promise.Resolve(winrt::to_string(status));
+      std::string statusJson;
+      try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        try {
+          auto status =
+              lomatunes::PlayerEngine::Instance().LoadAsync(requestJson).get();
+          statusJson = winrt::to_string(status);
+        } catch (...) {
+          statusJson =
+              "{\"isLoaded\":false,\"isPlaying\":false,\"isLoading\":false,"
+              "\"error\":\"Falha nativa ao abrir a midia.\","
+              "\"errorCode\":\"PLAYER_LOAD_ERROR\"}";
+        }
+        winrt::uninit_apartment();
+      } catch (...) {
+        statusJson =
+            "{\"isLoaded\":false,\"isPlaying\":false,\"isLoading\":false,"
+            "\"error\":\"Falha ao inicializar WinRT do player.\","
+            "\"errorCode\":\"PLAYER_WINRT_ERROR\"}";
+      }
+      promise.Resolve(statusJson);
     }).detach();
   }
   REACT_METHOD(play)

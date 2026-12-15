@@ -39,21 +39,43 @@ function unavailable() {
     message: 'CPython incorporado indisponível neste build Windows.'};
 }
 
+// Identical in-flight requests share one native/Python execution. Native
+// lanes already separate playback/catalog/lyrics; this also prevents the
+// user search and recommendation builder from duplicating the same query.
+const inFlightRequests = new Map();
+let suggestionSequence = 0;
+function logTiming(result) {
+  const t = result?._timing;
+  if (t) console.info(`[python] lane=${t.lane} action=${t.action} queueMs=${t.queueMs} execMs=${t.execMs} totalMs=${t.totalMs} outcome=${t.outcome}`);
+  return result;
+}
 async function request(action, payload = {}) {
   if (!isAvailable()) return unavailable();
-  try {
-    const json = await NativeLomaTunesPython.request(action, JSON.stringify(payload ?? {}));
-    return JSON.parse(json);
-  } catch (e) {
-    return {success: false, code: 'PYTHON_ERROR', stage: 'PYTHON',
-      error: String(e?.message ?? e), message: String(e?.message ?? e)};
-  }
+  const payloadJson = JSON.stringify(payload ?? {});
+  const key = `${action}:${payloadJson}`;
+  const existing = inFlightRequests.get(key);
+  if (existing) return existing;
+  const pending = (async () => {
+    try {
+      return logTiming(JSON.parse(await NativeLomaTunesPython.request(action, payloadJson)));
+    } catch (e) {
+      return {success: false, code: 'PYTHON_ERROR', stage: 'PYTHON',
+        error: String(e?.message ?? e), message: String(e?.message ?? e)};
+    } finally {
+      if (inFlightRequests.get(key) === pending) inFlightRequests.delete(key);
+    }
+  })();
+  inFlightRequests.set(key, pending);
+  return pending;
 }
 
 export async function getSearchSuggestions(query) {
   const q = typeof query === 'string' ? query.trim() : '';
   if (q.length < 2) return [];
+  const sequence = ++suggestionSequence;
   const r = await request('search_suggestions', {query: q});
+  // A slower answer for an older query must never replace newer typing.
+  if (sequence !== suggestionSequence) return [];
   return r?.success && Array.isArray(r.suggestions) ? r.suggestions.slice(0, 6) : [];
 }
 export async function search(query, maxResults = 15, type = 'music') {
@@ -81,7 +103,7 @@ export async function getAudioStream(url, quality = 'high') { return request('au
 export async function getVideoStream(url, quality = '720p') { return request('video_stream', {url, quality}); }
 export async function romanizeLyrics(lines, language = 'auto') {
   if (!isAvailable()) return unavailable();
-  try { return JSON.parse(await NativeLomaTunesPython.romanize(JSON.stringify({lines, language}))); }
+  try { return logTiming(JSON.parse(await NativeLomaTunesPython.romanize(JSON.stringify({lines, language})))); }
   catch (e) { return {success: false, code: 'PYTHON_ERROR', error: String(e?.message ?? e)}; }
 }
 export async function getVideoFile(url, quality = '720p') { return request('video_file', {url, quality}); }

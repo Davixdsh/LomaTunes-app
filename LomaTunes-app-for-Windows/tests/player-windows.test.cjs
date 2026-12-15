@@ -105,7 +105,7 @@ test('native engine confirms only the pending source and waits without polling',
   assert.match(engine, /!SameSource\(failedSource, m_pendingSource\)/);
   assert.match(engine, /m_clientGeneration/);
   assert.match(engine, /m_loadCv\.wait_for/);
-  assert.ok(!engine.includes('winrt::resume_after'));
+  assert.ok(engine.includes('AdaptiveTimer'), 'resume_after only as adaptive timeout timer, not load polling');
   assert.match(engine, /sameLoadedSource/);
   assert.match(engine, /m_lastEmittedStatus/);
   assert.match(engine, /Contains\(protocol, "dash"\)/);

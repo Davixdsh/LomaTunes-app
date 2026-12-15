@@ -33,6 +33,16 @@ jobs:
   build:
     runs-on: windows-2025-vs2026
     timeout-minutes: 90
+    # Public Firebase client config supplied by Davi as GitHub variables
+    # or secrets. Values are consumed only by the Metro/Babel bundle step
+    # and are never printed. Empty values are valid: the build must not
+    # fail before the keys are registered; the app then reports Firebase
+    # as not configured instead of initializing with fake credentials.
+    env:
+      EXPO_PUBLIC_FIREBASE_API_KEY: ${{ vars.EXPO_PUBLIC_FIREBASE_API_KEY || secrets.EXPO_PUBLIC_FIREBASE_API_KEY }}
+      EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || secrets.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
+      EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_PROJECT_ID || secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
+      EXPO_PUBLIC_FIREBASE_APP_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_APP_ID || secrets.EXPO_PUBLIC_FIREBASE_APP_ID }}
     defaults:
       run:
         working-directory: LomaTunes-app-for-Windows
@@ -165,8 +175,10 @@ jobs:
       - name: Bundle
         shell: pwsh
         run: |
+          $firebaseConfigured = [bool]($env:EXPO_PUBLIC_FIREBASE_API_KEY -and $env:EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN -and $env:EXPO_PUBLIC_FIREBASE_PROJECT_ID -and $env:EXPO_PUBLIC_FIREBASE_APP_ID)
+          Write-Host "Firebase public config present: $firebaseConfigured (values not printed; absence does not fail the build)"
           if ('${{ inputs.ui_variant }}' -eq 'minimal') {
-            npx react-native bundle --platform windows --dev false --entry-file index.minimal.js --bundle-output build/index.windows.bundle --assets-dest build/assets
+            npx react-native bundle --platform windows --dev false --entry-file index.minimal.js --bundle-output build/index.windows.bundle --assets-dest build/assets --reset-cache
           } else {
             npm run bundle:windows
           }

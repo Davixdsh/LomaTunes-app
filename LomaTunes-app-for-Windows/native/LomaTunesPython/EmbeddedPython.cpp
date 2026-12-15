@@ -11,6 +11,8 @@
 #include <Python.h>
 #endif
 
+#include <algorithm>
+#include <cstdio>
 #include <utility>
 
 namespace lomatunes {
@@ -130,24 +132,203 @@ bool EmbeddedPython::initialize(const EmbeddedPythonConfig& config,
       if (status.func) initError_ += std::string(" (") + status.func + ")";
       return;
     }
-    // Release the GIL held by the initializing thread; the worker thread
-    // acquires it per call. The main thread state is kept for shutdown.
+    // When pythonHome is empty (test harness / system CPython), explicit
+    // module paths were not part of PyConfig; append them to sys.path
+    // while this thread still holds the GIL. With a bundled home they are
+    // already present and appending duplicates is harmless.
+    if (PyObject* sysPath = PySys_GetObject("path")) {
+      for (const auto& path : config.moduleSearchPaths) {
+        if (PyObject* entry = PyUnicode_FromWideChar(path.c_str(), -1)) {
+          PyList_Append(sysPath, entry);
+          Py_DECREF(entry);
+        }
+      }
+    }
+    PyErr_Clear();
+    // Release the GIL held by the initializing thread; worker threads
+    // acquire it per call. The main thread state is kept for shutdown.
     PyEval_SaveThread();
     initialized_ = true;
     initStage_ = "ready";
     initError_.clear();
-    worker_ = std::thread(&EmbeddedPython::workerLoop, this);
+    // Playback gets a dedicated worker; catalog gets two (network waits
+    // release the GIL, clients are thread-local); lyrics is isolated so
+    // romanization never delays extraction or search.
+    workers_.emplace_back(&EmbeddedPython::workerLoop, this, Lane::Playback);
+    workers_.emplace_back(&EmbeddedPython::workerLoop, this, Lane::Catalog);
+    workers_.emplace_back(&EmbeddedPython::workerLoop, this, Lane::Catalog);
+    workers_.emplace_back(&EmbeddedPython::workerLoop, this, Lane::Lyrics);
   });
   error = initError_;
   return initialized_;
 }
 
-std::future<std::string> EmbeddedPython::status() {
-  Job job;
-  job.function = "status";
-  auto future = job.result.get_future();
+namespace {
+
+bool IsPlaybackAction(const std::string& action) {
+  return action == "stream_url" || action == "audio_stream" ||
+         action == "video_stream" || action == "stream_info" ||
+         action == "audio_formats" || action == "video_formats" ||
+         action == "audio_file" || action == "video_file" ||
+         action == "info";
+}
+
+int PriorityFor(const std::string& function, const std::string& action) {
+  if (function == "status") return 100;
+  if (IsPlaybackAction(action)) return 100;
+  if (action == "search") return 50;
+  if (action == "import_playlist") return 40;
+  if (action == "search_suggestions") return 10;
+  if (function == "romanize_json") return 50;
+  return 20;
+}
+
+const char* LaneName(int lane) {
+  return lane == 0 ? "playback" : lane == 1 ? "catalog" : "lyrics";
+}
+
+std::string WithTiming(std::string output, const char* lane,
+                       const std::string& action, long long queueMs,
+                       long long execMs, const char* outcome) {
+  // Timing travels with the result so JS diagnostics can separate queue
+  // wait from Python/network execution. Never includes payload/URL/query.
+  std::string timing = ",\"_timing\":{\"lane\":\"" + std::string(lane) +
+      "\",\"action\":\"" + action + "\",\"queueMs\":" +
+      std::to_string(queueMs) + ",\"execMs\":" + std::to_string(execMs) +
+      ",\"totalMs\":" + std::to_string(queueMs + execMs) +
+      ",\"outcome\":\"" + outcome + "\"}";
+  if (!output.empty() && output.back() == '}') {
+    output.insert(output.size() - 1, timing);
+  }
+  std::fprintf(stderr,
+               "[python] lane=%s action=%s queueMs=%lld execMs=%lld "
+               "totalMs=%lld outcome=%s\n",
+               lane, action.c_str(), queueMs, execMs, queueMs + execMs,
+               outcome);
+  return output;
+}
+
+}  // namespace
+
+void EmbeddedPython::cancelQueuedLocked(
+    Lane lane, const std::string& onlyAction,
+    std::vector<std::shared_ptr<Job>>& cancelled) {
+  auto& queue = queues_[static_cast<size_t>(lane)];
+  for (auto it = queue.begin(); it != queue.end();) {
+    if (onlyAction.empty() || (*it)->action == onlyAction) {
+      (*it)->cancelled = true;
+      inFlight_.erase((*it)->key);
+      cancelled.push_back(*it);
+      it = queue.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void EmbeddedPython::finishJob(const std::shared_ptr<Job>& job,
+                               std::string output, const char* outcome) {
+  auto now = std::chrono::steady_clock::now();
+  long long totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          now - job->enqueuedAt)
+                          .count();
+  // finishJob is also used for queued cancellations (execMs=0); workerLoop
+  // passes already-timed output for executed jobs via outcome="executed".
+  std::string finalOutput =
+      std::string(outcome) == "executed"
+          ? std::move(output)
+          : WithTiming(std::move(output),
+                       LaneName(static_cast<int>(job->lane)),
+                       job->action.empty() ? job->function : job->action,
+                       totalMs, 0, outcome);
+  for (auto& waiter : job->waiters) waiter.set_value(finalOutput);
+  job->waiters.clear();
+}
+
+std::future<std::string> EmbeddedPython::enqueue(std::shared_ptr<Job> job) {
+  std::promise<std::string> promise;
+  auto future = promise.get_future();
   if (!initialized_) {
-    job.result.set_value(
+    promise.set_value(errorJson(
+        "PYTHON_INIT_FAILED",
+        initError_.empty() ? "CPython incorporado nao inicializado."
+                           : initError_,
+        initStage_));
+    return future;
+  }
+  std::vector<std::shared_ptr<Job>> cancelled;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) {
+      promise.set_value(errorJson("CANCELLED", "Python encerrando."));
+      return future;
+    }
+    // Dedupe identical in-flight work: repeated searches/extractions and
+    // recommendation/user overlap share one Python execution.
+    auto existing = inFlight_.find(job->key);
+    if (existing != inFlight_.end()) {
+      if (auto alive = existing->second.lock()) {
+        if (!alive->cancelled) {
+          alive->waiters.push_back(std::move(promise));
+          return future;
+        }
+      }
+      inFlight_.erase(existing);
+    }
+    // Latest wins for work that is only useful while current: queued
+    // suggestions for an older query, and queued extraction of the same
+    // media type superseded by a newer track/mode request. Running jobs
+    // are not interrupted here; cancelCurrent() owns that decision.
+    if (job->action == "search_suggestions") {
+      cancelQueuedLocked(Lane::Catalog, "search_suggestions", cancelled);
+    } else if (job->lane == Lane::Playback) {
+      cancelQueuedLocked(Lane::Playback, job->action, cancelled);
+    }
+    job->sequence = ++nextSequence_;
+    job->enqueuedAt = std::chrono::steady_clock::now();
+    job->waiters.push_back(std::move(promise));
+    auto& queue = queues_[static_cast<size_t>(job->lane)];
+    // Priority insertion, FIFO within the same priority. Catalog is
+    // bounded: stale low-priority work is dropped instead of accumulating
+    // behind typing/recommendations.
+    if (job->lane == Lane::Catalog && queue.size() >= 16) {
+      auto victim = std::min_element(
+          queue.begin(), queue.end(), [](const auto& a, const auto& b) {
+            return a->priority != b->priority ? a->priority < b->priority
+                                              : a->sequence < b->sequence;
+          });
+      if (victim != queue.end() && (*victim)->priority <= job->priority) {
+        (*victim)->cancelled = true;
+        inFlight_.erase((*victim)->key);
+        cancelled.push_back(*victim);
+        queue.erase(victim);
+      }
+    }
+    auto pos = std::find_if(queue.begin(), queue.end(), [&](const auto& queued) {
+      return queued->priority < job->priority;
+    });
+    queue.insert(pos, job);
+    inFlight_[job->key] = job;
+  }
+  for (auto& stale : cancelled) {
+    finishJob(stale, errorJson("CANCELLED", "Requisicao substituida."),
+              "cancelled-queued");
+  }
+  laneCv_[static_cast<size_t>(job->lane)].notify_one();
+  return future;
+}
+
+std::future<std::string> EmbeddedPython::status() {
+  auto job = std::make_shared<Job>();
+  job->function = "status";
+  job->action = "status";
+  job->lane = Lane::Catalog;
+  job->priority = PriorityFor(job->function, job->action);
+  job->key = "status";
+  if (!initialized_) {
+    std::promise<std::string> promise;
+    auto future = promise.get_future();
+    promise.set_value(
         "{\"success\":false,\"module_registered\":true,"
         "\"python_initialized\":false,\"dependencies_ready\":false,"
         "\"search_ready\":false,\"stage\":\"" + initStage_ +
@@ -157,84 +338,69 @@ std::future<std::string> EmbeddedPython::status() {
         "\"}");
     return future;
   }
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    queue_.push_back(std::move(job));
-  }
-  cv_.notify_one();
-  return future;
+  return enqueue(std::move(job));
 }
 
 std::future<std::string> EmbeddedPython::request(std::string action,
                                                  std::string payloadJson) {
-  Job job;
-  job.function = "request_json";
-  job.action = std::move(action);
-  job.payloadJson = std::move(payloadJson);
-  auto future = job.result.get_future();
-  if (!initialized_) {
-    job.result.set_value(errorJson(
-        "PYTHON_INIT_FAILED",
-        initError_.empty() ? "CPython incorporado nao inicializado."
-                           : initError_,
-        initStage_));
-    return future;
-  }
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    queue_.push_back(std::move(job));
-  }
-  cv_.notify_one();
-  return future;
+  auto job = std::make_shared<Job>();
+  job->function = "request_json";
+  job->action = action;
+  job->payloadJson = payloadJson;
+  job->lane = IsPlaybackAction(action) ? Lane::Playback : Lane::Catalog;
+  job->priority = PriorityFor(job->function, action);
+  job->key = job->function + ":" + action + ":" + payloadJson;
+  return enqueue(std::move(job));
 }
 
 std::future<std::string> EmbeddedPython::romanize(std::string payloadJson) {
-  Job job;
-  job.function = "romanize_json";
-  job.payloadJson = std::move(payloadJson);
-  auto future = job.result.get_future();
-  if (!initialized_) {
-    job.result.set_value(errorJson(
-        "PYTHON_INIT_FAILED",
-        initError_.empty() ? "CPython incorporado nao inicializado."
-                           : initError_,
-        initStage_));
-    return future;
-  }
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    queue_.push_back(std::move(job));
-  }
-  cv_.notify_one();
-  return future;
+  auto job = std::make_shared<Job>();
+  job->function = "romanize_json";
+  job->action = "romanize";
+  job->payloadJson = payloadJson;
+  job->lane = Lane::Lyrics;
+  job->priority = PriorityFor(job->function, job->action);
+  job->key = job->function + ":" + payloadJson;
+  return enqueue(std::move(job));
 }
 
 void EmbeddedPython::cancelCurrent() {
-  unsigned long tid = 0;
+  std::vector<std::shared_ptr<Job>> cancelled;
+  std::vector<unsigned long> running;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    // Drop queued work; the running job gets an async exception.
-    while (!queue_.empty()) {
-      queue_.front().result.set_value(
-          errorJson("CANCELLED", "Requisicao cancelada."));
-      queue_.pop_front();
+    cancelQueuedLocked(Lane::Playback, "", cancelled);
+    cancelQueuedLocked(Lane::Lyrics, "", cancelled);
+    for (auto lane : {Lane::Playback, Lane::Lyrics}) {
+      for (auto tid : runningThreadIds_[static_cast<size_t>(lane)]) {
+        running.push_back(tid);
+      }
     }
-    if (jobRunning_) tid = workerThreadId_;
   }
-  if (tid && initialized_) {
+  for (auto& job : cancelled) {
+    finishJob(job, errorJson("CANCELLED", "Requisicao cancelada."),
+              "cancelled-queued");
+  }
+  if (!running.empty() && initialized_) {
     PyGILState_STATE gil = PyGILState_Ensure();
-    PyThreadState_SetAsyncExc(tid, PyExc_KeyboardInterrupt);
+    for (auto tid : running) {
+      PyThreadState_SetAsyncExc(tid, PyExc_KeyboardInterrupt);
+    }
     PyGILState_Release(gil);
   }
 }
 
 std::string EmbeddedPython::callPython(Job& job) {
   PyGILState_STATE gil = PyGILState_Ensure();
+  unsigned long pythonTid = PyThreadState_Get()->thread_id;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    workerThreadId_ = PyThreadState_Get()->thread_id;
-    jobRunning_ = true;
+    runningThreadIds_[static_cast<size_t>(job.lane)].insert(pythonTid);
   }
+  auto clearRunning = [&] {
+    std::lock_guard<std::mutex> lock(mutex_);
+    runningThreadIds_[static_cast<size_t>(job.lane)].erase(pythonTid);
+  };
   std::string output;
   if (job.function == "status") {
     // Import checks on the worker thread: proves stdlib, site-packages
@@ -290,10 +456,7 @@ std::string EmbeddedPython::callPython(Job& job) {
         (ready ? "" : ",\"code\":\"PYTHON_IMPORT_FAILED\",\"error\":\"" +
                           jsonEscape(importError) + "\"") +
         "}";
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      jobRunning_ = false;
-    }
+    clearRunning();
     PyGILState_Release(gil);
     return output;
   }
@@ -325,43 +488,95 @@ std::string EmbeddedPython::callPython(Job& job) {
     Py_XDECREF(fn);
     Py_DECREF(module);
   }
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    jobRunning_ = false;
-  }
+  clearRunning();
   PyGILState_Release(gil);
   return output;
 }
 
-void EmbeddedPython::workerLoop() {
+void EmbeddedPython::workerLoop(Lane lane) {
+  const size_t laneIndex = static_cast<size_t>(lane);
   for (;;) {
-    Job job;
+    std::shared_ptr<Job> job;
     {
       std::unique_lock<std::mutex> lock(mutex_);
-      cv_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
-      if (queue_.empty()) {
+      laneCv_[laneIndex].wait(
+          lock, [&] { return stopping_ || !queues_[laneIndex].empty(); });
+      if (queues_[laneIndex].empty()) {
         if (stopping_) return;
         continue;
       }
-      job = std::move(queue_.front());
-      queue_.pop_front();
+      job = queues_[laneIndex].front();
+      queues_[laneIndex].pop_front();
     }
-    job.result.set_value(callPython(job));
+    auto startedAt = std::chrono::steady_clock::now();
+    long long queueMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            startedAt - job->enqueuedAt)
+                            .count();
+    std::string output;
+    const char* outcome = "success";
+    try {
+      output = callPython(*job);
+      if (output.find("\"success\":false") != std::string::npos) {
+        outcome = "error";
+      }
+    } catch (...) {
+      output = errorJson("PYTHON_ERROR", "Excecao nativa no worker Python.");
+      outcome = "error";
+    }
+    long long execMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - startedAt)
+                           .count();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = inFlight_.find(job->key);
+      if (it != inFlight_.end() && it->second.lock() == job) {
+        inFlight_.erase(it);
+      }
+    }
+    finishJob(job,
+              WithTiming(std::move(output), LaneName(static_cast<int>(lane)),
+                         job->action.empty() ? job->function : job->action,
+                         queueMs, execMs, outcome),
+              "executed");
   }
 }
 
 void EmbeddedPython::shutdown() {
-  if (!initialized_) return;
+  if (!initialized_ && workers_.empty()) return;
+  std::vector<std::shared_ptr<Job>> cancelled;
+  std::vector<unsigned long> running;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return;
     stopping_ = true;
+    for (auto lane : {Lane::Playback, Lane::Catalog, Lane::Lyrics}) {
+      cancelQueuedLocked(lane, "", cancelled);
+      for (auto tid : runningThreadIds_[static_cast<size_t>(lane)]) {
+        running.push_back(tid);
+      }
+    }
   }
-  cv_.notify_all();
-  if (worker_.joinable()) worker_.join();
-  // Re-acquire the GIL on this thread for a clean finalize (exit only).
-  PyGILState_Ensure();
-  Py_FinalizeEx();
-  initialized_ = false;
+  for (auto& job : cancelled) {
+    finishJob(job, errorJson("CANCELLED", "Python encerrando."),
+              "cancelled-queued");
+  }
+  for (auto& cv : laneCv_) cv.notify_all();
+  if (!running.empty() && initialized_) {
+    PyGILState_STATE gil = PyGILState_Ensure();
+    for (auto tid : running) {
+      PyThreadState_SetAsyncExc(tid, PyExc_KeyboardInterrupt);
+    }
+    PyGILState_Release(gil);
+  }
+  for (auto& worker : workers_) {
+    if (worker.joinable()) worker.join();
+  }
+  workers_.clear();
+  if (initialized_) {
+    PyGILState_Ensure();
+    Py_FinalizeEx();
+    initialized_ = false;
+  }
 }
 
 }  // namespace lomatunes

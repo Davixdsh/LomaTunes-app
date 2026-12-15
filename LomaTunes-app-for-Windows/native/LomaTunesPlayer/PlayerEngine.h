@@ -7,6 +7,7 @@
 #include <winrt/Microsoft.UI.Composition.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Playback.h>
+#include <winrt/Windows.Media.Streaming.Adaptive.h>
 
 #include <condition_variable>
 #include <cstdint>
@@ -89,6 +90,8 @@ class PlayerEngine {
   uint64_t m_statusEmitCount = 0;
   uint64_t m_positionEventCount = 0;
   std::shared_ptr<HttpRangeState> m_rangeState;
+  winrt::Windows::Media::Streaming::Adaptive::AdaptiveMediaSource
+      m_adaptiveSource{nullptr};
   // Revokers keep event subscriptions alive exactly as long as the player.
   winrt::Windows::Media::Playback::MediaPlayer::MediaOpened_revoker m_opened;
   winrt::Windows::Media::Playback::MediaPlayer::MediaEnded_revoker m_ended;

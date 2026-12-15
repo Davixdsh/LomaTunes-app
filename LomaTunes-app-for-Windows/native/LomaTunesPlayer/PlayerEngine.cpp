@@ -69,6 +69,34 @@ int HttpStatusFrom(winrt::hresult_error const& error) {
              ? static_cast<int>(code & 0xFFFFu)
              : 0;
 }
+IAsyncOperation<AdaptiveMediaSourceCreationResult> AdaptiveTimer() {
+  (co_await winrt::get_cancellation_token()).enable_propagation();
+  co_await winrt::resume_after(std::chrono::milliseconds(15000));
+  co_return nullptr;
+}
+
+IAsyncOperation<AdaptiveMediaSourceCreationResult> CreateAdaptiveWithTimeout(
+    Uri uri, HttpClient client) {
+  auto operation = AdaptiveMediaSource::CreateFromUriAsync(uri, client);
+  auto timer = AdaptiveTimer();
+  try {
+    auto result = co_await winrt::when_any(operation, timer);
+    bool timedOut = timer.Status() == AsyncStatus::Completed;
+    operation.Cancel();
+    timer.Cancel();
+    if (timedOut) {
+      throw winrt::hresult_error(
+          static_cast<winrt::hresult>(0x80070000u | 408u),
+          L"Adaptive stream creation timed out");
+    }
+    co_return result;
+  } catch (...) {
+    operation.Cancel();
+    timer.Cancel();
+    throw;
+  }
+}
+
 std::string GetString(JsonObject const& object, const wchar_t* key) {
   return object.HasKey(key) && object.GetNamedValue(key).ValueType() ==
                                    JsonValueType::String
@@ -427,6 +455,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       std::max(0.0, GetNumber(request, L"generation", 0)));
   uint64_t generation;
   bool sameLoadedSource = false;
+  AdaptiveMediaSource supersededAdaptive{nullptr};
   {
     std::lock_guard lock(m_mutex);
     // Same source already loaded (e.g. audio->video toggle landing on the
@@ -447,7 +476,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_loadStartedMs = player_log::NowMs();
       m_loadCpuMs = player_log::ProcessCpuMs();
       m_firstPlayingLogged = false;
+      if (m_rangeState) m_rangeState->Cancel();
       m_rangeState.reset();
+      supersededAdaptive = m_adaptiveSource;
+      m_adaptiveSource = nullptr;
       m_uri = uriText;
       m_mediaType = mediaType;
       m_shouldPlay = shouldPlay;
@@ -461,7 +493,11 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_httpStatus = 0;
     }
   }
+  if (supersededAdaptive) supersededAdaptive.Close();
   m_loadCv.notify_all();
+  player_log::Write("load_begin generation=" + std::to_string(generation) +
+                    " mediaType=" + mediaType +
+                    " sameSource=" + (sameLoadedSource ? "true" : "false"));
   if (sameLoadedSource) {
     if (positionMs >= 0) {
       m_player.PlaybackSession().Position(
@@ -525,13 +561,17 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       for (auto const& [name, value] : headers) {
         client.DefaultRequestHeaders().TryAppendWithoutValidation(name, value);
       }
-      auto result = co_await AdaptiveMediaSource::CreateFromUriAsync(
+      auto result = co_await CreateAdaptiveWithTimeout(
           Uri(Widen(uriText)), client);
       if (result.Status() != AdaptiveMediaSourceCreationStatus::Success) {
         Fail("PLAYER_LOAD_ERROR",
              "Nao foi possivel abrir o stream adaptativo (HLS/DASH).", 0,
              generation);
         co_return winrt::to_hstring(StatusJson());
+      }
+      {
+        std::lock_guard lock(m_mutex);
+        if (generation == m_generation) m_adaptiveSource = result.MediaSource();
       }
       source = MediaSource::CreateFromAdaptiveMediaSource(result.MediaSource());
     } else if (!headers.empty()) {
@@ -540,6 +580,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       state->uri = Uri(Widen(uriText));
       state->headers = headers;
       state->contentType = Widen(mime);
+      state->generation = generation;
       co_await HttpRangeStream::ProbeAsync(state);
       {
         std::lock_guard lock(m_mutex);
@@ -550,6 +591,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           state->contentType == L"application/octet-stream" ||
           state->contentType == L"binary/octet-stream")) {
         state->contentType = Widen(mime);
+      state->generation = generation;
       }
       auto stream = winrt::make<HttpRangeStream>(state);
       source = MediaSource::CreateFromStream(
@@ -567,7 +609,11 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
         m_pendingGeneration = generation;
       }
     }
-    if (superseded) co_return winrt::to_hstring(StatusJson());
+    if (superseded) {
+      player_log::Write("load_cancelled generation=" +
+                        std::to_string(generation) + " reason=superseded");
+      co_return winrt::to_hstring(StatusJson());
+    }
     // Header names only (never values/URL): proves UA/Referer/Origin were
     // forwarded to the native reader.
     std::string headerNames;
@@ -582,6 +628,8 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
         " adaptive=" + (adaptive ? "true" : "false") +
         " headers=" + headerNames);
     m_player.Source(source);
+    player_log::Write("media_source_set generation=" +
+                      std::to_string(generation));
     EmitStatus();
     // expo-av contract: loadAsync resolves only after MediaOpened, or
     // with the MediaFailed error. Returning right after Source() was the
@@ -602,6 +650,18 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           });
     }
     if (timedOut) {
+      AdaptiveMediaSource timedOutAdaptive{nullptr};
+      {
+        std::lock_guard lock(m_mutex);
+        if (generation == m_generation) {
+          if (m_rangeState) m_rangeState->Cancel();
+          timedOutAdaptive = m_adaptiveSource;
+          m_adaptiveSource = nullptr;
+          m_pendingSource = nullptr;
+        }
+      }
+      if (timedOutAdaptive) timedOutAdaptive.Close();
+      if (generation == m_generation) m_player.Source(nullptr);
       player_log::Write("loadTimeout generation=" +
                         std::to_string(generation) + " cpuMs=" +
                         std::to_string(player_log::ProcessCpuMs() -
@@ -670,6 +730,7 @@ std::string PlayerEngine::Stop() {
 }
 std::string PlayerEngine::Unload() {
   EnsurePlayer();
+  AdaptiveMediaSource unloadingAdaptive{nullptr};
   {
     std::lock_guard lock(m_mutex);
     ++m_generation;
@@ -683,6 +744,7 @@ std::string PlayerEngine::Unload() {
     m_uri.clear();
     m_pendingPositionMs = -1;
     if (m_rangeState) {
+      m_rangeState->Cancel();
       player_log::Write(
           "unload readRequests=" + std::to_string(m_rangeState->readRequests) +
           " networkRequests=" + std::to_string(m_rangeState->networkRequests) +
@@ -692,7 +754,11 @@ std::string PlayerEngine::Unload() {
           " positionEvents=" + std::to_string(m_positionEventCount));
       m_rangeState.reset();
     }
+    unloadingAdaptive = m_adaptiveSource;
+    m_adaptiveSource = nullptr;
   }
+  if (unloadingAdaptive) unloadingAdaptive.Close();
+  player_log::Write("load_cancelled reason=unload");
   m_loadCv.notify_all();
   m_player.Pause();
   m_player.Source(nullptr);

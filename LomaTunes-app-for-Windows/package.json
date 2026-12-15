@@ -6,7 +6,7 @@
   "scripts": {
     "start": "react-native start",
     "windows": "npx @react-native-community/cli run-windows",
-    "bundle:windows": "react-native bundle --platform windows --dev false --entry-file index.js --bundle-output build/index.windows.bundle --assets-dest build/assets",
+    "bundle:windows": "react-native bundle --platform windows --dev false --entry-file index.js --bundle-output build/index.windows.bundle --assets-dest build/assets --reset-cache",
     "test": "node --test tests/*.test.cjs",
     "test:windows": "jest --config jest.config.windows.js",
     "postinstall": "patch-package"
