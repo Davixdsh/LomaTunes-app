@@ -19,7 +19,7 @@ function Save-AppScreenshot {
     $sig = '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);' +
            '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);' +
            '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }'
-    $u32 = Add-Type -MemberDefinition $sig -Name 'U32' -Namespace 'LomaTunesCI' -PassThru
+    $u32 = (Add-Type -MemberDefinition $sig -Name 'U32' -Namespace 'LomaTunesCI' -PassThru)[0]
     [void]$u32::SetForegroundWindow($proc.MainWindowHandle)
     Start-Sleep -Milliseconds 800
     $rect = New-Object LomaTunesCI.U32+RECT
