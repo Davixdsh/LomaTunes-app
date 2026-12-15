@@ -33,16 +33,6 @@ jobs:
   build:
     runs-on: windows-2025-vs2026
     timeout-minutes: 90
-    # Public Firebase client config supplied by Davi as GitHub variables
-    # or secrets. Values are consumed only by the Metro/Babel bundle step
-    # and are never printed. Empty values are valid: the build must not
-    # fail before the keys are registered; the app then reports Firebase
-    # as not configured instead of initializing with fake credentials.
-    env:
-      EXPO_PUBLIC_FIREBASE_API_KEY: ${{ vars.EXPO_PUBLIC_FIREBASE_API_KEY || secrets.EXPO_PUBLIC_FIREBASE_API_KEY }}
-      EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || secrets.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
-      EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_PROJECT_ID || secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
-      EXPO_PUBLIC_FIREBASE_APP_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_APP_ID || secrets.EXPO_PUBLIC_FIREBASE_APP_ID }}
     defaults:
       run:
         working-directory: LomaTunes-app-for-Windows
@@ -172,8 +162,16 @@ jobs:
           npm test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Public Firebase client config from GitHub variables or secrets.
+      # Step-level env only (secrets context is invalid at job level);
+      # values are never printed and empty values must not fail the build.
       - name: Bundle
         shell: pwsh
+        env: &firebase-env
+          EXPO_PUBLIC_FIREBASE_API_KEY: ${{ vars.EXPO_PUBLIC_FIREBASE_API_KEY || secrets.EXPO_PUBLIC_FIREBASE_API_KEY }}
+          EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || secrets.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
+          EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_PROJECT_ID || secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
+          EXPO_PUBLIC_FIREBASE_APP_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_APP_ID || secrets.EXPO_PUBLIC_FIREBASE_APP_ID }}
         run: |
           $firebaseConfigured = [bool]($env:EXPO_PUBLIC_FIREBASE_API_KEY -and $env:EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN -and $env:EXPO_PUBLIC_FIREBASE_PROJECT_ID -and $env:EXPO_PUBLIC_FIREBASE_APP_ID)
           Write-Host "Firebase public config present: $firebaseConfigured (values not printed; absence does not fail the build)"
@@ -208,6 +206,7 @@ jobs:
       - name: Build Release x64
         if: inputs.target == 'release' || inputs.target == 'installer' || inputs.target == 'all'
         shell: pwsh
+        env: *firebase-env
         run: |
           .\scripts\workflow-timing.ps1 mark msbuild_start
           msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal /bl:release.binlog
