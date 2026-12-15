@@ -34,6 +34,20 @@ function Save-AppScreenshot {
     $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
     $out = Join-Path (Get-Location) 'ui-screenshot.png'
     $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+    # Visual evidence, not just UIA tree presence: a dark-gray player
+    # (backdrop painted over the content) still exposes every element to
+    # UI Automation. Sample pixels: the real player has a white title and
+    # white controls, so a measurable share of bright pixels must exist.
+    $bright = 0; $sampled = 0
+    for ($y = 0; $y -lt $h; $y += 4) {
+      for ($x = 0; $x -lt $w; $x += 4) {
+        $c = $bmp.GetPixel($x, $y)
+        $sampled++
+        if ((0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B) -gt 170) { $bright++ }
+      }
+    }
+    $script:brightRatio = if ($sampled) { $bright / $sampled } else { 0 }
+    Write-Host ("screenshot pixels: brightRatio={0:P3} sampled={1}" -f $script:brightRatio, $sampled)
     $g.Dispose(); $bmp.Dispose()
     Write-Host "screenshot saved: $out (${w}x${h})"
   } catch {
@@ -163,6 +177,11 @@ while ((Get-Date) -lt $deadline) {
             $cpuTotal = if ($wallMs -gt 0) { [math]::Round(100 * $cpuMs / ($wallMs * $cores), 1) } else { 0 }
             Write-Host "playback evidence: controls=$controlsSeen first=${firstPos}s max=${maxPos}s duration=${duration}s cpuMs=$([math]::Round($cpuMs)) wallMs=$([math]::Round($wallMs)) cpuOneCore=${cpuOneCore}% cpuTotal=${cpuTotal}% cores=$cores"
             Save-AppScreenshot
+            if ($null -eq $script:brightRatio -or $script:brightRatio -lt 0.001) {
+              Write-Host "player visual gate FAILED: screenshot has no bright title/controls pixels (dark-gray player screen)"
+              exit 1
+            }
+            Write-Host 'player visual gate: title/controls pixels visible'
             if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
               Write-Host 'playback diagnostic: position advanced in CI'
             } elseif ($antibotBlocked) {

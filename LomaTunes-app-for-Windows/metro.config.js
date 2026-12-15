@@ -98,6 +98,14 @@ const config = {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/usePlayerControls.windows.js')};
       }
+      // Same Android audio player view, with explicit RNW layering: the
+      // absolute blurred backdrop + dark tint painted over the scrollable
+      // content on Windows (dark-gray screen, controls in the UIA tree
+      // but invisible). Sibling order alone is enough on Android.
+      if (/(^|\/)player\/PlayerAudioView(\.js)?$/.test(moduleName)) {
+        return {type: 'sourceFile',
+          filePath: path.resolve(projectRoot, 'src/adapters/PlayerAudioView.windows.js')};
+      }
       return context.resolveRequest(context, moduleName, platform);
     },
   },

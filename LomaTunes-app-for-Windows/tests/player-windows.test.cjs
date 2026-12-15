@@ -178,3 +178,25 @@ print('retry-ok')
 `);
   assert.match(execFileSync('python3', [script], {encoding: 'utf8'}), /retry-ok/);
 });
+
+test('player audio view layers backdrop behind full-height content on Windows', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const view = fs.readFileSync(path.join(__dirname, '..', 'src/adapters/PlayerAudioView.windows.js'), 'utf8');
+  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro.config.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'src/App.js'), 'utf8');
+  const checkUi = fs.readFileSync(path.join(__dirname, '..', 'scripts/check-ui.ps1'), 'utf8');
+  // Same Android components/styles, explicit RNW stacking.
+  assert.match(view, /TrackArtwork/);
+  assert.match(view, /PlayerControls/);
+  assert.match(view, /backdrop: \{zIndex: 0/);
+  assert.match(view, /scroll: \{flex: 1, zIndex: 1/);
+  assert.match(view, /modals: \{zIndex: 2/);
+  assert.match(metro, /PlayerAudioView\.windows\.js/);
+  // Render errors surface instead of a blank/gray screen.
+  assert.match(app, /PlayerErrorBoundary/);
+  assert.match(app, /PlayerScreen render error/);
+  // CI proves visible pixels, not only UIA tree presence.
+  assert.match(checkUi, /brightRatio/);
+  assert.match(checkUi, /player visual gate FAILED/);
+});

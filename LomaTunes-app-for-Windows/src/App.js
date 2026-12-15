@@ -12,6 +12,31 @@ const REMOTE_SEARCH_URL = 'https://lavalink-do-bot-discord-crbo.onrender.com';
 import {getPlayerSession, onMediaButton, setPlayerVolume, togglePlayerMute} from './adapters/expo-av.windows';
 import FocusManager from '../../LomaTunes-app-for-Android/src/native/FocusManager';
 
+// A render error inside the shared Player must never strand the user on
+// a blank/gray screen: log it (startup.log via NativeLogger) and show the
+// track + error with a way back. The player itself stays the Android one.
+class PlayerErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = {error: null}; }
+  static getDerivedStateFromError(error) { return {error}; }
+  componentDidCatch(error, info) {
+    console.log(`PlayerScreen render error: ${error?.message ?? error} ${info?.componentStack ?? ''}`);
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <View style={styles.playerError}>
+        <Text style={styles.title}>{this.props.track?.title || 'LomaTunes'}</Text>
+        <Text style={styles.artist}>{this.props.track?.artist || ''}</Text>
+        <Text style={styles.error}>{String(this.state.error?.message ?? this.state.error)}</Text>
+        <Pressable onPress={this.props.onBack} accessibilityRole="button"
+          accessibilityLabel="Voltar" style={styles.button}>
+          <Text style={styles.buttonText}>Voltar</Text>
+        </Pressable>
+      </View>
+    );
+  }
+}
+
 export default function App() {
   const {width} = useWindowDimensions();
   const [query, setQuery] = useState('');
@@ -101,6 +126,7 @@ export default function App() {
   // receive initial keyboard/D-pad focus.
   useEffect(() => {
     if (!selected) return undefined;
+    console.log(`PlayerScreen opening track=${selected.track?.title ?? ''} artist=${selected.track?.artist ?? ''}`);
     const timer = setTimeout(() => {
       FocusManager.setActiveGroups(['player'], 'player');
       FocusManager.focus('player-play-pause');
@@ -174,11 +200,13 @@ export default function App() {
           {key: 'MediaTrackNext'}, {key: 'MediaTrackPrevious'},
         ]}
         onPointerMove={handlePlayerPointerMove}>
-        <PlayerScreen
-          route={{params: {track: selected.track, queue: selected.queue,
-            initialIndex: selected.index}}}
-          navigation={navigation}
-        />
+        <PlayerErrorBoundary track={selected.track} onBack={navigation.goBack}>
+          <PlayerScreen
+            route={{params: {track: selected.track, queue: selected.queue,
+              initialIndex: selected.index}}}
+            navigation={navigation}
+          />
+        </PlayerErrorBoundary>
       </View>
     );
   }
@@ -245,6 +273,7 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: '#0f0f0f', padding: 28},
   playerShell: {flex: 1, backgroundColor: '#121212'},
+  playerError: {flex: 1, backgroundColor: '#121212', padding: 28, gap: 12, alignItems: 'flex-start'},
   title: {color: '#fff', fontSize: 36, fontWeight: '700'},
   sub: {color: '#aaa', marginTop: 6, marginBottom: 20},
   searchRow: {flexDirection: 'row', gap: 12, marginBottom: 16},
