@@ -8,9 +8,17 @@ import {AppRegistry, StyleSheet, Text, View} from 'react-native';
 import {name as appName} from './app.json';
 
 function MinimalRoot() {
+  React.useEffect(() => {
+    // Goes to the native logger -> startup.log: proves the root mounted,
+    // not just that the bundle loaded.
+    console.log('LOMATUNES_JS_ROOT_OK mounted');
+  }, []);
   return (
-    <View style={styles.root}>
-      <Text style={styles.title} accessibilityRole="header">
+    <View style={styles.root} accessible accessibilityLabel="LOMATUNES_JS_ROOT_OK">
+      <Text
+        style={styles.title}
+        accessibilityRole="header"
+        accessibilityLabel="LOMATUNES_JS_ROOT_OK">
         LOMATUNES_JS_ROOT_OK
       </Text>
       <Text style={styles.sub}>React Native Windows inicializado</Text>

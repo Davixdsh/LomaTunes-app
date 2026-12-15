@@ -21,6 +21,8 @@ export default function App() {
   const searchGeneration = useRef(0);
 
   useEffect(() => {
+    // Native logger -> startup.log: proves the real interface mounted.
+    console.log('LomaTunes interface mounted');
     let alive = true;
     getPythonStatus()
       .then(s => alive && setPython(s?.success
@@ -72,7 +74,7 @@ export default function App() {
   const columns = width >= 1100 ? 2 : 1;
   return (
     <View style={styles.root}>
-      <Text style={styles.title} accessibilityRole="header">LomaTunes</Text>
+      <Text style={styles.title} accessibilityRole="header" accessibilityLabel="LomaTunes">LomaTunes</Text>
       <Text style={styles.sub}>
         {isAvailable() ? python : 'Módulo nativo ainda não registrado neste build'}
       </Text>

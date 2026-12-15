@@ -380,7 +380,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: lomatunes-startup-log-${{ github.sha }}
-          path: ~\AppData\Local\LomaTunes\logs\startup.log
+          path: |
+            ~\AppData\Local\LomaTunes\logs\startup.log
+            LomaTunes-app-for-Windows/ui-screenshot.png
           if-no-files-found: ignore
           retention-days: 14
 
