@@ -1,0 +1,50 @@
+// Functional stabilization contracts: embedded CPython must initialize
+// deterministically and report its real state; search must not pretend
+// the module being registered means Python is ready.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const read = p => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+
+test('embedded python sets explicit module search paths', () => {
+  const cpp = read('native/LomaTunesPython/EmbeddedPython.cpp');
+  assert.match(cpp, /module_search_paths_set = 1/);
+  assert.match(cpp, /python312\.zip/);
+  assert.match(cpp, /Lib\\\\site-packages/);
+  assert.match(cpp, /initStage_/);
+  assert.match(cpp, /PYTHON_INIT_FAILED/);
+  assert.match(cpp, /ytmusicapi/);
+  assert.match(cpp, /search_ready/);
+});
+
+test('module keeps initialize result and native detailed status', () => {
+  const h = read('native/LomaTunesPython/LomaTunesPythonModule.h');
+  assert.match(h, /m_pythonReady =\s*\n?\s*lomatunes::EmbeddedPython::instance\(\)\.initialize/);
+  assert.match(h, /EmbeddedPython::instance\(\)\.status\(\)/);
+  assert.doesNotMatch(h, /request\("status"/);
+});
+
+test('adapter separates module, python and search readiness', () => {
+  const js = read('src/adapters/YtDlpBridge.windows.js');
+  assert.match(js, /isModuleRegistered/);
+  assert.match(js, /isPythonReady/);
+  assert.match(js, /search_ready/);
+  assert.match(js, /source: 'local-python'/);
+});
+
+test('app shows real python state and explicit remote fallback', () => {
+  const app = read('src/App.js');
+  assert.match(app, /Python status:/);
+  assert.match(app, /servidor remoto/);
+  assert.match(app, /Search evidence:/);
+  assert.doesNotMatch(app, /indisponível neste build/);
+});
+
+test('ci drives real search and gates on python status', () => {
+  const wf = fs.readFileSync(path.join(__dirname, '../../.github/workflows/lomatunes-windows.yml'), 'utf8');
+  assert.match(wf, /SearchQuery/);
+  assert.match(wf, /search_ready/);
+  const ui = read('scripts/check-ui.ps1');
+  assert.match(ui, /Reproduzir/);
+});

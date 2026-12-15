@@ -4,7 +4,8 @@
 # always saves a screenshot of the app window as visual evidence
 # (ui-screenshot.png next to the working directory).
 param([Parameter(Mandatory = $true)][string]$ExpectedName,
-      [int]$TimeoutSeconds = 60)
+      [int]$TimeoutSeconds = 60,
+      [string]$SearchQuery = '')
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
@@ -48,6 +49,39 @@ while ((Get-Date) -lt $deadline) {
   $found = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
   if ($found) {
     Write-Host "UI Automation found element: $ExpectedName"
+    if ($SearchQuery) {
+      # Drive a REAL search in the installed app: type into the field,
+      # invoke Buscar, wait for a result row (Reproduzir ...). Proves
+      # Python/search end to end, not just a mounted interface.
+      try {
+        $vp = $found.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $vp.SetValue($SearchQuery)
+      } catch { Write-Host "search: ValuePattern failed: $($_.Exception.Message)"; exit 1 }
+      $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'Buscar')
+      $btn = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+      if (-not $btn) { Write-Host 'search: Buscar button not found'; exit 1 }
+      try {
+        $ip = $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $ip.Invoke()
+      } catch { Write-Host "search: Invoke failed: $($_.Exception.Message)"; exit 1 }
+      $searchDeadline = (Get-Date).AddSeconds(90)
+      while ((Get-Date) -lt $searchDeadline) {
+        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+          [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($el in $all) {
+          if ($el.Current.Name -like 'Reproduzir *') {
+            Write-Host "UI Automation search result: $($el.Current.Name)"
+            Save-AppScreenshot
+            exit 0
+          }
+        }
+        Start-Sleep -Seconds 3
+      }
+      Write-Host 'search: no result row appeared in 90s'
+      Save-AppScreenshot
+      exit 1
+    }
     Save-AppScreenshot
     exit 0
   }

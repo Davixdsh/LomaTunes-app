@@ -315,11 +315,22 @@ jobs:
           # Interface must actually mount (UI Automation on the installed
           # exe), not just keep a process alive.
           $expected = if ('${{ inputs.ui_variant }}' -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Buscar música ou artista' }
-          & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60
+          $searchQuery = if ('${{ inputs.ui_variant }}' -eq 'minimal') { '' } else { 'lofi beats' }
+          & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery
           $uiOk = ($LASTEXITCODE -eq 0)
           $log = "$env:LOCALAPPDATA\LomaTunes\logs\startup.log"
           if (Test-Path $log) { Write-Host '--- startup.log ---'; Get-Content $log }
-          if (-not $uiOk) { throw "Interface did not mount: element '$expected' not found" }
+          if (-not $uiOk) { throw "Interface/search check failed: element '$expected' or search result not found" }
+          if ('${{ inputs.ui_variant }}' -ne 'minimal') {
+            $logText = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+            if ($logText -notmatch 'Python status:.*"search_ready":true') {
+              throw 'Embedded Python not search-ready in installed app (see startup.log above)'
+            }
+            if ($logText -notmatch 'Search evidence: source=') {
+              throw 'No search evidence in startup.log'
+            }
+            Write-Host 'Embedded Python search-ready and real search evidenced in startup.log'
+          }
           Write-Host "Interface mounted: '$expected' found via UI Automation"
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
           .\scripts\workflow-timing.ps1 mark launch_end

@@ -53,9 +53,12 @@ struct LomaTunesPythonModule {
         (exeDir / L"python" / L"Lib" / L"site-packages").wstring(),
     };
     std::string error;
-    lomatunes::EmbeddedPython::instance().initialize(config, error);
-    // Failure is surfaced per-call as the Android-shaped error JSON;
-    // the app window must still open without the Python runtime.
+    // Result is kept in the singleton (stage + real CPython error) and
+    // surfaced through getStatus()/per-call errors; the app window must
+    // still open without the Python runtime.
+    m_pythonReady =
+        lomatunes::EmbeddedPython::instance().initialize(config, error);
+    m_pythonInitError = error;
   }
 
   REACT_METHOD(request)
@@ -86,11 +89,18 @@ struct LomaTunesPythonModule {
 
   REACT_METHOD(getStatus)
   void getStatus(ReactPromise<std::string> promise) noexcept {
-    request("status", "{}", promise);
+    // Native detailed status (initialized/imports/versions/stage/error),
+    // NOT ytdlp.main "status": that import is itself part of the check.
+    auto future = lomatunes::EmbeddedPython::instance().status();
+    std::thread([future = std::move(future), promise]() mutable {
+      promise.Resolve(future.get());
+    }).detach();
   }
 
  private:
   ReactContext m_reactContext{nullptr};
+  bool m_pythonReady = false;
+  std::string m_pythonInitError;
 };
 
 }  // namespace winrt::LomaTunesWindows

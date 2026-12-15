@@ -7,7 +7,31 @@
  */
 import NativeLomaTunesPython from '../specs/NativeLomaTunesPython';
 
+// Module registration only proves the TurboModule exists. CPython being
+// initialized, dependencies importing and search being ready are separate
+// states reported by getPythonStatus() (native detailed status).
 export function isAvailable() { return NativeLomaTunesPython != null; }
+export function isModuleRegistered() { return isAvailable(); }
+let statusCache = null;
+export async function getPythonStatus() {
+  if (!isAvailable()) return {success: false, module_registered: false,
+    python_initialized: false, dependencies_ready: false, search_ready: false,
+    stage: 'module-registration',
+    error: 'TurboModule LomaTunesPython não registrado neste build.'};
+  try {
+    const s = JSON.parse(await NativeLomaTunesPython.getStatus());
+    statusCache = s;
+    return s;
+  } catch (e) {
+    return {success: false, module_registered: true, python_initialized: false,
+      dependencies_ready: false, search_ready: false, stage: 'status-call',
+      error: String(e?.message ?? e)};
+  }
+}
+export async function isPythonReady() {
+  const s = statusCache?.search_ready ? statusCache : await getPythonStatus();
+  return s?.search_ready === true;
+}
 
 function unavailable() {
   return {success: false, code: 'NATIVE_MODULE_ERROR', stage: 'NATIVE_MODULE',
@@ -26,7 +50,6 @@ async function request(action, payload = {}) {
   }
 }
 
-export async function getPythonStatus() { return request('status'); }
 export async function getSearchSuggestions(query) {
   const q = typeof query === 'string' ? query.trim() : '';
   if (q.length < 2) return [];
@@ -38,7 +61,8 @@ export async function search(query, maxResults = 15, type = 'music') {
   const raw = r.tracks || r.results || [];
   const tracks = raw.map(t => ({...t, id: t.id || t.video_id, uri: t.uri || t.url || t.webpage_url,
     artworkUrl: t.artworkUrl || t.thumbnail || null, duration: t.duration || 0, sourceName: t.sourceName || 'youtube'}));
-  return {...r, tracks, count: r.count || tracks.length, query: r.query || query, source: 'local-ytdlp'};
+  if (!r.success) return {...r, tracks: [], count: 0, query, source: 'local-python'};
+  return {...r, tracks, count: r.count || tracks.length, query: r.query || query, source: 'local-python'};
 }
 export async function readPublicPlaylist(provider, id) {
   const r = await request('import_playlist', {provider, id});

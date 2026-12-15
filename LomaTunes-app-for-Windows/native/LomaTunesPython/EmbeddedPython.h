@@ -44,6 +44,13 @@ class EmbeddedPython {
   // instead of crashing the app when the runtime is missing/broken.
   bool initialize(const EmbeddedPythonConfig& config, std::string& error);
   bool initialized() const { return initialized_; }
+  // Stage where initialization stopped ("ready" on success) and the real
+  // CPython error text, so the UI never shows a generic unavailable note.
+  std::string initStage() const { return initStage_; }
+  std::string initError() const { return initError_; }
+  // Detailed status JSON: module/initialized/imports/versions/stage/error.
+  // Runs import checks (yt_dlp, ytmusicapi, ytdlp.main) on the worker.
+  std::future<std::string> status();
 
   // Async: queued on the Python worker thread. Resolves with the JSON
   // string returned by ytdlp.main.request_json / romanize_json, or a
@@ -76,7 +83,9 @@ class EmbeddedPython {
 
   std::once_flag initOnce_;
   bool initialized_ = false;
+  std::string initStage_ = "not-started";
   std::string initError_;
+  std::wstring pythonHome_;
   std::thread worker_;
   std::mutex mutex_;
   std::condition_variable cv_;

@@ -8,6 +8,7 @@ import {
 import PlayerScreen from '../../LomaTunes-app-for-Android/src/screens/Player';
 import {searchTracks} from '../../LomaTunes-app-for-Android/src/services/searchService';
 import {isAvailable, getPythonStatus} from './adapters/YtDlpBridge.windows';
+const REMOTE_SEARCH_URL = 'https://lavalink-do-bot-discord-crbo.onrender.com';
 import {onMediaButton} from './adapters/expo-av.windows';
 
 export default function App() {
@@ -25,10 +26,15 @@ export default function App() {
     console.log('LomaTunes interface mounted');
     let alive = true;
     getPythonStatus()
-      .then(s => alive && setPython(s?.success
-        ? `CPython ${s.python_version ?? ''} · yt-dlp ${s.yt_dlp_version ?? '?'}`
-        : 'Python incorporado indisponível neste build'))
-      .catch(() => alive && setPython('Python incorporado indisponível neste build'));
+      .then(s => {
+        // Evidence in startup.log (NativeLogger), no secrets involved.
+        console.log(`Python status: ${JSON.stringify(s)}`);
+        if (!alive) return;
+        setPython(s?.search_ready
+          ? `CPython ${(s.python_version || '').split(' ')[0]} · yt-dlp ${s.yt_dlp_version ?? '?'} · busca local pronta`
+          : `Python indisponível (${s?.stage ?? 'desconhecido'}): ${s?.error ?? 'sem detalhe'}`);
+      })
+      .catch(e => alive && setPython(`Python indisponível (status-call): ${e?.message ?? e}`));
     // SMTC next/previous are delivered to the shared queue inside Player;
     // this subscription only proves the bridge is alive at app level and is
     // removed on unmount. The adapter de-duplicates repeated button events.
@@ -42,11 +48,35 @@ export default function App() {
     const generation = ++searchGeneration.current;
     setBusy(true); setError(null);
     try {
-      const result = await searchTracks(q);
+      const status = await getPythonStatus();
+      let result;
+      let note = null;
+      if (status?.search_ready) {
+        result = await searchTracks(q);
+        if (!result?.success) {
+          note = `Busca local falhou (${result?.stage ?? result?.code ?? 'erro'}): ${result?.error ?? ''} Mostrando resultados do servidor remoto.`;
+          result = null;
+        }
+      } else {
+        note = `Python local indisponível (${status?.stage ?? 'erro'}): ${status?.error ?? ''} Mostrando resultados do servidor remoto.`;
+      }
+      if (!result) {
+        // Remote fallback is explicit and never masks the local failure.
+        const resp = await fetch(`${REMOTE_SEARCH_URL}/api/search?q=${encodeURIComponent(q)}&type=music`);
+        const data = await resp.json();
+        const raw = data?.tracks || data?.results || [];
+        result = {success: resp.ok, tracks: raw.map(t => ({
+          ...t, id: t.id || t.video_id || t.videoId,
+          uri: t.uri || t.url || (t.video_id ? `https://www.youtube.com/watch?v=${t.video_id}` : null),
+          artworkUrl: t.artworkUrl || t.thumbnail || null,
+        })).filter(t => t.uri), source: 'remote-server'};
+      }
       if (generation !== searchGeneration.current) return; // stale search
       const found = result?.tracks || result?.results || [];
+      console.log(`Search evidence: source=${result?.source ?? 'local'} count=${found.length}`);
       setTracks(found);
-      if (!found.length) setError('Nenhuma música encontrada para essa busca.');
+      if (note) setError(note);
+      else if (!found.length) setError('Nenhuma música encontrada para essa busca.');
     } catch (_) {
       if (generation === searchGeneration.current) {
         setError('Não foi possível buscar agora. Verifique a conexão e tente novamente.');
