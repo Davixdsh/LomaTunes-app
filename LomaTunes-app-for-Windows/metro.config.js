@@ -84,6 +84,13 @@ const config = {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/YtDlpBridge.windows.js')};
       }
+      // Shared streamMetadata strips User-Agent for the Android player and
+      // drops mime/protocol/ext. Windows must keep the yt-dlp headers and
+      // metadata for its native HTTP reader, without editing Android.
+      if (/(^|\/)utils\/streamMetadata(\.js)?$/.test(moduleName)) {
+        return {type: 'sourceFile',
+          filePath: path.resolve(projectRoot, 'src/adapters/streamMetadata.windows.js')};
+      }
       return context.resolveRequest(context, moduleName, platform);
     },
   },

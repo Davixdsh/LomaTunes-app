@@ -80,16 +80,17 @@ if ($LASTEXITCODE -ne 0) {
   & $prepPython -m ensurepip --default-pip
   if ($LASTEXITCODE -ne 0) { throw "ensurepip failed for preparation interpreter" }
 }
-$req = "$PSScriptRoot\..\..\LomaTunes-app-for-Android\python\requirements.txt"
+$req = "$PSScriptRoot\..\python\requirements.txt"
 $sitePackages = "$OutDir\Lib\site-packages"
 New-Item -ItemType Directory -Force $sitePackages | Out-Null
 & $prepPython -m pip install --no-warn-script-location --target $sitePackages -r $req
 if ($LASTEXITCODE -ne 0) { throw "pip install of $req failed" }
 
-# 4. Shared Python package (build-time copy, never duplicated in git)
+# 4. Windows-owned Python package -> runtime/python-app
 $appDir = "$PSScriptRoot\..\runtime\python-app"
 if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
-Copy-Item "$PSScriptRoot\..\..\LomaTunes-app-for-Android\python" $appDir -Recurse -Force
+Copy-Item "$PSScriptRoot\..\python" $appDir -Recurse -Force
+Get-ChildItem $appDir -Recurse -Directory -Filter __pycache__ -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 
 # 5. VC++ runtime DLLs next to python312.dll
 if (-not $VcRedistDir) {

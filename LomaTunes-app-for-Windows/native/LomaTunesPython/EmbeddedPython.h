@@ -14,7 +14,7 @@
 //      ytdlp.main.request_json(action, payloadJson) -> JSON string
 //      ytdlp.main.romanize_json(payloadJson)        -> JSON string
 //    The shared Python package is used as-is from
-//    LomaTunes-app-for-Android/python (copied into the app package at
+//    LomaTunes-app-for-Windows/python (copied into the app package at
 //    build time by scripts/prepare-python-runtime.ps1, never duplicated
 //    in source control).
 #include <condition_variable>

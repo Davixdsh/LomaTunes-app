@@ -61,6 +61,11 @@ npx react-native autolink-windows
 npx react-native run-windows --arch x64
 ```
 
+O código Python do Windows é próprio e independente, em `python/`
+(`requirements.txt` + pacote `ytdlp/`); o script de preparação instala as
+dependências dele e copia essa pasta para `runtime/python-app`, sem ler a
+pasta Python do Android.
+
 Os módulos nativos (Python e player) já estão incluídos no
 `windows/LomaTunesWindows/LomaTunesWindows.vcxproj`, com link de
 `python312.lib` e cópia do runtime para a saída após o build.

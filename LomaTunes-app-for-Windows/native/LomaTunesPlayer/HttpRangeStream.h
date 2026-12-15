@@ -24,7 +24,17 @@ struct HttpRangeState {
   winrt::Windows::Foundation::Uri uri{nullptr};
   std::vector<std::pair<std::wstring, std::wstring>> headers;
   uint64_t size = 0;
+  bool sizeKnown = false;
   std::wstring contentType;
+  // One fetched block is cached and served in slices: Media Foundation
+  // issues many small reads, and a ranged GET (new HttpClient, TLS) per
+  // read was needless network/CPU work.
+  std::vector<uint8_t> cache;
+  uint64_t cacheStart = 0;
+  uint64_t readRequests = 0;
+  uint64_t networkRequests = 0;
+  uint64_t networkBytes = 0;
+  uint64_t cacheHits = 0;
   std::mutex mutex;
   uint64_t position = 0;
   bool closed = false;

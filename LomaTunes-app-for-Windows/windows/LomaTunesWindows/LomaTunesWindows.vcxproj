@@ -127,7 +127,9 @@
     <ClInclude Include="targetver.h" />
     <ClInclude Include="..\..\native\LomaTunesPython\EmbeddedPython.h" />
     <ClInclude Include="..\..\native\LomaTunesPython\LomaTunesPythonModule.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\HttpRangeProbe.h" />
     <ClInclude Include="..\..\native\LomaTunesPlayer\HttpRangeStream.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\PlayerLog.h" />
     <ClInclude Include="..\..\native\LomaTunesPlayer\PlayerEngine.h" />
     <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesPlayerModule.h" />
     <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.h" />

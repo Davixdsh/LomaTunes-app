@@ -8,11 +8,15 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Playback.h>
 
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 
 namespace lomatunes {
+
+struct HttpRangeState;
 
 class PlayerEngine {
  public:
@@ -51,7 +55,8 @@ class PlayerEngine {
                      std::wstring const& album, std::wstring const& artworkUrl);
   void UpdateTransportControls();
   void EmitStatus(bool didJustFinish = false);
-  void Fail(std::string code, std::string message, int httpStatus = 0);
+  void Fail(std::string code, std::string message, int httpStatus = 0,
+            uint64_t generation = 0);
 
   std::mutex m_mutex;
   winrt::Windows::Media::Playback::MediaPlayer m_player{nullptr};
@@ -67,7 +72,15 @@ class PlayerEngine {
   bool m_shouldPlay = false;
   double m_pendingPositionMs = -1;
   uint64_t m_generation = 0;
+  uint64_t m_pendingGeneration = 0;
+  uint64_t m_loadedGeneration = 0;
   int64_t m_lastEmitMs = 0;
+  int64_t m_loadStartedMs = 0;
+  int64_t m_loadCpuMs = 0;
+  bool m_firstPlayingLogged = false;
+  uint64_t m_statusEmitCount = 0;
+  uint64_t m_positionEventCount = 0;
+  std::shared_ptr<HttpRangeState> m_rangeState;
   // Revokers keep event subscriptions alive exactly as long as the player.
   winrt::Windows::Media::Playback::MediaPlayer::MediaOpened_revoker m_opened;
   winrt::Windows::Media::Playback::MediaPlayer::MediaEnded_revoker m_ended;

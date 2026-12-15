@@ -13,7 +13,7 @@
 import React, {forwardRef, useEffect, useImperativeHandle, useRef} from 'react';
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import LomaTunesVideoView from '../specs/LomaTunesVideoViewNativeComponent';
-import {buildLoadRequest, normalizeStatus, statusError} from './playerLogic.cjs';
+import {buildLoadRequest, normalizeStatus, statusError, loadingStatus} from './playerLogic.cjs';
 import {createSession, beginLoad, applyNativeStatus, acceptMediaButton} from '../player/playerSession.cjs';
 
 export const ResizeMode = {CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch'};
@@ -21,7 +21,10 @@ export const ResizeMode = {CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch
 let owner = null; // {onStatus} currently receiving playback events
 const session = createSession(); // single central state/generation guard
 let pollTimer = null;
+let eventBridgeSubscribed = false;
+let lastDispatchedSignature = '';
 const mediaButtonListeners = new Set();
+const LOAD_TIMEOUT_MS = 35000; // native timeout is 30s; this only guards a dead bridge
 
 function native() {
   if (!NativeLomaTunesPlayer) {
@@ -38,31 +41,50 @@ async function call(method, ...args) {
 }
 
 function dispatch(status, generation = session.generation) {
-  // Late native/poll events from a previous track never reach the UI.
+  // Late native events from a previous track never reach the UI.
   if (!applyNativeStatus(session, generation, status)) return false;
+  // Native PositionChanged already arrives ~4x/s; identical repeats only
+  // re-render the whole player (lyrics, queue, HUD) for nothing.
+  const signature = [
+    generation, status.isLoaded, status.isPlaying, status.isBuffering,
+    status.positionMillis, status.durationMillis, status.didJustFinish,
+    status.errorCode || '',
+  ].join('|');
+  if (signature === lastDispatchedSignature) return true;
+  lastDispatchedSignature = signature;
   owner?.onStatus?.(status);
   return true;
+}
+
+function stopPolling() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
 export function getPlayerSession() { return session; }
 
 function ensureEventBridge() {
-  if (ensureEventBridge.done || !NativeLomaTunesPlayer) return;
+  if (ensureEventBridge.done || !NativeLomaTunesPlayer) return eventBridgeSubscribed;
   ensureEventBridge.done = true;
   const subscribe = (event, handler) => {
     // Codegen EventEmitters are exposed directly on the TurboModule.
     const emitter = NativeLomaTunesPlayer[event];
     if (emitter && typeof emitter.addListener === 'function') {
       emitter.addListener(handler);
-    } else if (typeof NativeLomaTunesPlayer.addListener === 'function') {
-      NativeLomaTunesPlayer.addListener(event, handler);
+      return true;
     }
+    if (typeof NativeLomaTunesPlayer.addListener === 'function') {
+      NativeLomaTunesPlayer.addListener(event, handler);
+      return true;
+    }
+    return false;
   };
-  subscribe('onPlaybackStatus', raw => dispatch(normalizeStatus(raw)));
+  eventBridgeSubscribed = subscribe('onPlaybackStatus',
+    raw => dispatch(normalizeStatus(raw)));
   subscribe('onMediaButton', raw => {
     let button = null;
     try { button = JSON.parse(raw)?.button; } catch (_) {}
     if (button && acceptMediaButton(session, button)) mediaButtonListeners.forEach(cb => cb(button));
   });
+  return eventBridgeSubscribed;
 }
 
 /** SMTC next/previous: the shared JS queue decides what plays next. */
@@ -73,14 +95,20 @@ export function onMediaButton(callback) {
 }
 
 function startPolling() {
-  if (pollTimer) return;
-  // Position events from native are throttled; polling keeps lyrics/progress
-  // smooth exactly like expo-av status updates did on Android.
+  // Native events (PositionChanged/PlaybackStateChanged/MediaOpened/
+  // MediaFailed) are the source of truth. Polling on top of them doubled
+  // every status update and re-rendered the player ~8x/s. Only fall back
+  // to a slow poll if the event bridge could not subscribe at all.
+  if (pollTimer || eventBridgeSubscribed) return;
   pollTimer = setInterval(async () => {
-    if (!owner) return;
+    if (!owner) { stopPolling(); return; }
     const generation = session.generation;
-    try { dispatch(await call('getStatus'), generation); } catch (_) {}
-  }, 250);
+    try {
+      const status = await call('getStatus');
+      dispatch(status, generation);
+      if (status.error && !status.isLoaded) stopPolling();
+    } catch (_) { stopPolling(); }
+  }, 1000);
 }
 
 class PlaybackHandle {
@@ -96,13 +124,36 @@ class PlaybackHandle {
     owner = this;
     const generation = beginLoad(session, source, null, -1, this.mediaType);
     this.generation = generation;
+    this.loaded = false;
+    lastDispatchedSignature = '';
+    // Honest loading state first: controls stay visible and no code path
+    // can mistake this for playing before native MediaOpened.
+    dispatch(loadingStatus(this.mediaType, generation), generation);
     startPolling();
     const request = buildLoadRequest(source, initialStatus, this.mediaType);
-    const status = await call('load', JSON.stringify(request));
+    let timeoutTimer = null;
+    const status = await Promise.race([
+      call('load', JSON.stringify(request)),
+      new Promise((_, reject) => {
+        timeoutTimer = setTimeout(() => reject(Object.assign(
+          new Error('O player nativo demorou demais para abrir a mídia.'),
+          {code: 'PLAYER_LOAD_TIMEOUT'},
+        )), LOAD_TIMEOUT_MS);
+      }),
+    ]).finally(() => { if (timeoutTimer) clearTimeout(timeoutTimer); });
+    // A newer track superseded this load while it was opening.
+    if (generation !== session.generation) return status;
     this.loaded = status.isLoaded;
     dispatch(status, generation);
     const error = statusError(status);
-    if (error && !status.isLoaded) throw error;
+    if (error && !status.isLoaded) { stopPolling(); throw error; }
+    if (!status.isLoaded) {
+      stopPolling();
+      throw Object.assign(
+        new Error('O player nativo não confirmou a abertura da mídia.'),
+        {code: 'PLAYER_LOAD_ERROR'},
+      );
+    }
     return status;
   }
   async getStatusAsync() { return call('getStatus'); }
@@ -111,8 +162,9 @@ class PlaybackHandle {
   async stopAsync() { return call('stop'); }
   async unloadAsync() {
     if (owner === this) owner = null;
-    if (!owner && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    stopPolling();
     this.loaded = false;
+    lastDispatchedSignature = '';
     return call('unload');
   }
   async setPositionAsync(positionMillis) { return call('seekTo', positionMillis); }

@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "PlayerEngine.h"
 #include "HttpRangeStream.h"
+#include "PlayerLog.h"
 
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Media.Core.h>
@@ -110,19 +111,34 @@ void PlayerEngine::EnsurePlayer() {
   m_player.CommandManager().IsEnabled(false);
   auto session = m_player.PlaybackSession();
   m_opened = m_player.MediaOpened(winrt::auto_revoke, [this](auto&&, auto&&) {
+    int64_t elapsedMs = 0;
+    uint64_t generation = 0;
+    double pendingPositionMs = -1;
+    bool shouldPlay = false;
     {
       std::lock_guard lock(m_mutex);
+      generation = m_pendingGeneration;
+      if (generation != m_generation) return;  // superseded source
       m_loaded = true;
+      m_loadedGeneration = generation;
+      elapsedMs = player_log::NowMs() - m_loadStartedMs;
       m_error.clear();
       m_errorCode.clear();
       m_httpStatus = 0;
-      if (m_pendingPositionMs >= 0) {
-        m_player.PlaybackSession().Position(
-            std::chrono::milliseconds(static_cast<int64_t>(m_pendingPositionMs)));
-        m_pendingPositionMs = -1;
-      }
-      if (m_shouldPlay) m_player.Play();
+      pendingPositionMs = m_pendingPositionMs;
+      m_pendingPositionMs = -1;
+      shouldPlay = m_shouldPlay;
     }
+    // Outside the lock: Play/Position can raise state events synchronously.
+    if (pendingPositionMs >= 0) {
+      m_player.PlaybackSession().Position(
+          std::chrono::milliseconds(static_cast<int64_t>(pendingPositionMs)));
+    }
+    if (shouldPlay) m_player.Play();
+    player_log::Write("mediaOpened generation=" + std::to_string(generation) +
+                      " elapsedMs=" + std::to_string(elapsedMs) +
+                      " cpuMs=" +
+                      std::to_string(player_log::ProcessCpuMs() - m_loadCpuMs));
     UpdateTransportControls();
     EmitStatus();
   });
@@ -139,17 +155,50 @@ void PlayerEngine::EnsurePlayer() {
           http = static_cast<int>(extended & 0xFFFFu);
         }
         // ErrorMessage can embed the signed URL: never forward it.
+        uint64_t generation = 0;
+        {
+          std::lock_guard lock(m_mutex);
+          generation = m_pendingGeneration;
+        }
+        player_log::Write(
+            "mediaFailed generation=" + std::to_string(generation) +
+            " httpStatus=" + std::to_string(http) +
+            " elapsedMs=" +
+            std::to_string(player_log::NowMs() - m_loadStartedMs));
         Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
                                         : "PLAYER_LOAD_ERROR",
-             "O player nativo nao conseguiu reproduzir a fonte.", http);
+             "O player nativo nao conseguiu reproduzir a fonte.", http,
+             generation);
       });
   m_stateChanged = session.PlaybackStateChanged(
       winrt::auto_revoke, [this](auto&&, auto&&) {
+        if (m_player.PlaybackSession().PlaybackState() ==
+            MediaPlaybackState::Playing) {
+          bool first = false;
+          uint64_t generation = 0;
+          {
+            std::lock_guard lock(m_mutex);
+            first = m_loaded && !m_firstPlayingLogged;
+            if (first) m_firstPlayingLogged = true;
+            generation = m_loadedGeneration;
+          }
+          if (first) {
+            player_log::Write(
+                "firstPlaying generation=" + std::to_string(generation) +
+                " elapsedMs=" +
+                std::to_string(player_log::NowMs() - m_loadStartedMs) +
+                " cpuMs=" +
+                std::to_string(player_log::ProcessCpuMs() - m_loadCpuMs) +
+                " statusEmits=" + std::to_string(m_statusEmitCount) +
+                " positionEvents=" + std::to_string(m_positionEventCount));
+          }
+        }
         UpdateTransportControls();
         EmitStatus();
       });
   m_positionChanged = session.PositionChanged(
       winrt::auto_revoke, [this](auto&&, auto&&) {
+        m_positionEventCount += 1;
         auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::steady_clock::now().time_since_epoch())
                        .count();
@@ -230,9 +279,11 @@ void PlayerEngine::UpdateTransportControls() {
                       : MediaPlaybackStatus::Stopped);
 }
 
-void PlayerEngine::Fail(std::string code, std::string message, int httpStatus) {
+void PlayerEngine::Fail(std::string code, std::string message, int httpStatus,
+                        uint64_t generation) {
   {
     std::lock_guard lock(m_mutex);
+    if (generation != 0 && generation != m_generation) return;  // stale
     m_loaded = false;
     m_errorCode = std::move(code);
     m_error = std::move(message);
@@ -243,6 +294,7 @@ void PlayerEngine::Fail(std::string code, std::string message, int httpStatus) {
 }
 
 void PlayerEngine::EmitStatus(bool didJustFinish) {
+  m_statusEmitCount += 1;
   std::function<void(std::string)> callback;
   {
     std::lock_guard lock(m_mutex);
@@ -258,13 +310,17 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
   bool loaded;
   std::string error, code, mediaType;
   int http;
+  uint64_t generation = 0;
+  bool pending = false;
   {
     std::lock_guard lock(m_mutex);
-    loaded = m_loaded;
+    loaded = m_loaded && m_loadedGeneration == m_generation;
     error = m_error;
     code = m_errorCode;
     http = m_httpStatus;
     mediaType = m_mediaType;
+    generation = m_generation;
+    pending = !m_uri.empty() && m_pendingGeneration == m_generation;
   }
   auto positionMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                         session.Position())
@@ -273,8 +329,12 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
                         session.NaturalDuration())
                         .count();
   std::ostringstream out;
+  bool loading = !loaded && error.empty() && pending;
   out << "{\"isLoaded\":" << (loaded ? "true" : "false")
-      << ",\"isPlaying\":" << (state == MediaPlaybackState::Playing ? "true" : "false")
+      << ",\"isPlaying\":"
+      << (loaded && state == MediaPlaybackState::Playing ? "true" : "false")
+      << ",\"isLoading\":" << (loading ? "true" : "false")
+      << ",\"generation\":" << generation
       << ",\"isBuffering\":"
       << (state == MediaPlaybackState::Buffering ||
                   state == MediaPlaybackState::Opening
@@ -332,6 +392,11 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       co_return winrt::to_hstring(StatusJson());
     }
     generation = ++m_generation;
+    m_pendingGeneration = generation;
+    m_loadStartedMs = player_log::NowMs();
+    m_loadCpuMs = player_log::ProcessCpuMs();
+    m_firstPlayingLogged = false;
+    m_rangeState.reset();
     m_uri = uriText;
     m_mediaType = mediaType;
     m_shouldPlay = shouldPlay;
@@ -342,7 +407,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     m_httpStatus = 0;
   }
   if (uriText.empty()) {
-    Fail("STREAM_INVALID_MEDIA_URL", "A extracao nao retornou URL de midia.");
+    Fail("STREAM_INVALID_MEDIA_URL", "A extracao nao retornou URL de midia.", 0, generation);
     co_return winrt::to_hstring(StatusJson());
   }
   m_player.Volume(std::clamp(GetNumber(request, L"volume", m_player.Volume()),
@@ -388,7 +453,8 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           Uri(Widen(uriText)), client);
       if (result.Status() != AdaptiveMediaSourceCreationStatus::Success) {
         Fail("PLAYER_LOAD_ERROR",
-             "Nao foi possivel abrir o stream adaptativo (HLS/DASH).");
+             "Nao foi possivel abrir o stream adaptativo (HLS/DASH).", 0,
+             generation);
         co_return winrt::to_hstring(StatusJson());
       }
       source = MediaSource::CreateFromAdaptiveMediaSource(result.MediaSource());
@@ -399,6 +465,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       state->headers = headers;
       state->contentType = Widen(mime);
       co_await HttpRangeStream::ProbeAsync(state);
+      {
+        std::lock_guard lock(m_mutex);
+        if (generation == m_generation) m_rangeState = state;
+      }
       if (state->contentType.empty()) state->contentType = Widen(mime);
       auto stream = winrt::make<HttpRangeStream>(state);
       source = MediaSource::CreateFromStream(
@@ -410,9 +480,50 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       std::lock_guard lock(m_mutex);
       if (generation != m_generation) co_return winrt::to_hstring(StatusJson());  // superseded
       m_source = source;
+      m_pendingGeneration = generation;
     }
+    // Header names only (never values/URL): proves UA/Referer/Origin were
+    // forwarded to the native reader.
+    std::string headerNames;
+    for (auto const& [name, value] : headers) {
+      if (!headerNames.empty()) headerNames += ",";
+      headerNames += Narrow(winrt::hstring(name));
+    }
+    player_log::Write(
+        "load generation=" + std::to_string(generation) +
+        " mediaType=" + mediaType + " protocol=" + protocol +
+        " mime=" + mime + " ext=" + ext +
+        " adaptive=" + (adaptive ? "true" : "false") +
+        " headers=" + headerNames);
     m_player.Source(source);
     EmitStatus();
+    // expo-av contract: loadAsync resolves only after MediaOpened, or
+    // with the MediaFailed error. Returning right after Source() was the
+    // false confirmation that hid controls over a stream that never
+    // opened. Poll the generation state (load-time only, 50 ms) instead
+    // of inventing a delay: MediaOpened/MediaFailed set it.
+    constexpr int64_t kLoadTimeoutMs = 30000;
+    while (true) {
+      bool current = false, loaded = false, failed = false;
+      {
+        std::lock_guard lock(m_mutex);
+        current = generation == m_generation;
+        loaded = current && m_loaded && m_loadedGeneration == generation;
+        failed = current && !m_error.empty();
+      }
+      if (!current || loaded || failed) break;
+      if (player_log::NowMs() - m_loadStartedMs >= kLoadTimeoutMs) {
+        player_log::Write("loadTimeout generation=" +
+                          std::to_string(generation) + " cpuMs=" +
+                          std::to_string(player_log::ProcessCpuMs() -
+                                         m_loadCpuMs));
+        Fail("PLAYER_LOAD_TIMEOUT",
+             "O player nativo demorou demais para abrir a midia.", 0,
+             generation);
+        break;
+      }
+      co_await winrt::resume_after(std::chrono::milliseconds(50));
+    }
     co_return winrt::to_hstring(StatusJson());
   } catch (winrt::hresult_error const& error) {
     int http = HttpStatusFrom(error);
@@ -421,10 +532,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
          http == 403 || http == 410
              ? "A URL temporaria expirou; extraia novamente."
              : "Falha de rede ao abrir a fonte de midia.",
-         http);
+         http, generation);
     co_return winrt::to_hstring(StatusJson());
   } catch (...) {
-    Fail("PLAYER_LOAD_ERROR", "Falha ao abrir a fonte de midia.");
+    Fail("PLAYER_LOAD_ERROR", "Falha ao abrir a fonte de midia.", 0, generation);
     co_return winrt::to_hstring(StatusJson());
   }
 }
@@ -456,10 +567,21 @@ std::string PlayerEngine::Unload() {
   {
     std::lock_guard lock(m_mutex);
     ++m_generation;
+    m_pendingGeneration = m_generation;
     m_loaded = false;
     m_shouldPlay = false;
     m_uri.clear();
     m_pendingPositionMs = -1;
+    if (m_rangeState) {
+      player_log::Write(
+          "unload readRequests=" + std::to_string(m_rangeState->readRequests) +
+          " networkRequests=" + std::to_string(m_rangeState->networkRequests) +
+          " networkBytes=" + std::to_string(m_rangeState->networkBytes) +
+          " cacheHits=" + std::to_string(m_rangeState->cacheHits) +
+          " statusEmits=" + std::to_string(m_statusEmitCount) +
+          " positionEvents=" + std::to_string(m_positionEventCount));
+      m_rangeState.reset();
+    }
   }
   m_player.Pause();
   m_player.Source(nullptr);
@@ -473,6 +595,13 @@ std::string PlayerEngine::Unload() {
 }
 std::string PlayerEngine::SeekTo(double positionMs) {
   EnsurePlayer();
+  bool loaded = false;
+  {
+    std::lock_guard lock(m_mutex);
+    loaded = m_loaded;
+    if (!loaded) m_pendingPositionMs = positionMs;  // applied on open
+  }
+  if (!loaded) return StatusJson();
   auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
                       m_player.PlaybackSession().NaturalDuration())
                       .count();
