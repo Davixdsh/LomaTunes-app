@@ -314,7 +314,7 @@ jobs:
           Write-Host "App process alive after launch: PID $($app.Id)"
           # Interface must actually mount (UI Automation on the installed
           # exe), not just keep a process alive.
-          $expected = if ('${{ inputs.ui_variant }}' -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Buscar música ou artista' }
+          $expected = if ('${{ inputs.ui_variant }}' -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Biblioteca' }
           $searchQuery = if ('${{ inputs.ui_variant }}' -eq 'minimal') { '' } else { 'lofi beats' }
           & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery
           $uiOk = ($LASTEXITCODE -eq 0)
@@ -326,7 +326,7 @@ jobs:
             if ($logText -notmatch 'Python status:.*"search_ready":true') {
               throw 'Embedded Python not search-ready in installed app (see startup.log above)'
             }
-            if ($logText -notmatch 'Search evidence: source=') {
+            if ($logText -notmatch '\[SEARCH\] type=music .*success=true') {
               throw 'No search evidence in startup.log'
             }
             # Playback is diagnostic only in CI: YouTube anti-bot
@@ -432,7 +432,7 @@ jobs:
           name: lomatunes-startup-log-${{ github.sha }}
           path: |
             ~\AppData\Local\LomaTunes\logs\startup.log
-            LomaTunes-app-for-Windows/ui-screenshot.png
+            LomaTunes-app-for-Windows/ui-screenshot*.png
           if-no-files-found: ignore
           retention-days: 14
 

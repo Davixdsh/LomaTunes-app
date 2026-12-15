@@ -34,6 +34,18 @@ Sem Electron, sem Tauri, sem C#/WinUI, sem sidecar/subprocesso Python.
   (`.github/workflows/lomatunes-windows.yml`, dispatch manual por alvo
   debug/release/installer no runner `windows-2025-vs2026`). Recuperação
   dos builds e evidências em `docs/recuperacao-builds.md`.
+- **Interface completa do Android**: `src/App.js` espelha a estrutura do
+  `App.js` Android — Home/Search/Library/Profile com a `TopTabBar`
+  original e Player/Auth como modais — importando telas, componentes,
+  estilos e hooks direto de `../LomaTunes-app-for-Android/src` pelo
+  Metro (fonte única, sem cópia física). A navegação é JS própria
+  (`src/navigation/WindowsNavigators.js`, Tab/Stack routers do núcleo
+  do React Navigation) porque o `native-stack` depende do
+  `react-native-screens`, incompatível com RNW 0.85 New
+  Architecture/Win32; contratos `navigate/goBack/params/useFocusEffect`
+  preservados. BoxCompanion/KioskWifi são integrações nativas Android
+  e não são registrados no Windows. Teclado/mouse alimentam o
+  `FocusManager` compartilhado.
 - **Distribuição atual — instalador EXE**: aplicativo Win32 unpackaged
   (sem identidade de pacote), framework-dependent do Windows App SDK
   1.8 inicializado explicitamente via Bootstrapper no `WinMain`.

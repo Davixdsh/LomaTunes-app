@@ -1,30 +1,130 @@
-# UI Automation check: the installed app must mount its real interface,
-# not merely keep a process alive. Searches the desktop element tree for
-# an accessible element whose Name matches the expected marker, and
-# always saves a screenshot of the app window as visual evidence
-# (ui-screenshot.png next to the working directory).
+# UI Automation check: the installed app must mount its real full
+# Android interface (Home/Search/Library/Profile + TopTabBar, Player
+# and Auth modals), not merely keep a process alive. Drives the real
+# navigation by mouse coordinates (the shared TouchableOpacity
+# components), runs a real local search, opens the Player, returns,
+# visits Library/Profile/Auth, and saves a screenshot per screen as
+# visual evidence with a bright-pixel gate (a dark-gray screen still
+# exposes every element to UI Automation, so tree presence alone is
+# not proof of visibility).
 param([Parameter(Mandatory = $true)][string]$ExpectedName,
       [int]$TimeoutSeconds = 60,
       [string]$SearchQuery = '')
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
 
-function Save-AppScreenshot {
-  try {
-    Add-Type -AssemblyName System.Drawing
-    Add-Type -AssemblyName System.Windows.Forms
-    $proc = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue |
-      Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-    if (-not $proc) { Write-Host 'screenshot: no LomaTunes window'; return }
-    # Bring the window forward so the capture shows the app, not the desktop.
+$script:brightRatio = $null
+
+function Get-AppWindow {
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children,
+    [System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($win in $windows) {
+    if ($win.Current.Name -eq 'LomaTunes') { return $win }
+  }
+  return $null
+}
+
+function Find-ByName([string]$Name) {
+  $win = Get-AppWindow
+  if (-not $win) { return $null }
+  $cond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+  return $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+}
+
+function Find-AllByName([string]$Name) {
+  $win = Get-AppWindow
+  if (-not $win) { return @() }
+  $cond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+  $found = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  $list = @()
+  foreach ($el in $found) { $list += $el }
+  return $list
+}
+
+function Wait-ByName([string]$Name, [int]$Seconds = 30) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $deadline) {
+    $el = Find-ByName $Name
+    if ($el) { return $el }
+    Start-Sleep -Milliseconds 700
+  }
+  return $null
+}
+
+function Bring-AppForward {
+  $proc = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue |
+    Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if (-not $proc) { return $null }
+  if (-not ('LomaTunesCI.U32' -as [type])) {
     $sig = '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);' +
            '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);' +
+           '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);' +
+           '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extra);' +
            '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }'
-    $u32 = (Add-Type -MemberDefinition $sig -Name 'U32' -Namespace 'LomaTunesCI' -PassThru)[0]
-    [void]$u32::SetForegroundWindow($proc.MainWindowHandle)
-    Start-Sleep -Milliseconds 800
+    Add-Type -MemberDefinition $sig -Name 'U32' -Namespace 'LomaTunesCI' | Out-Null
+  }
+  [void][LomaTunesCI.U32]::SetForegroundWindow($proc.MainWindowHandle)
+  Start-Sleep -Milliseconds 500
+  return $proc
+}
+
+function Click-Element($El, [string]$Label) {
+  if (-not $El) { Write-Host "click: element missing for $Label"; return $false }
+  try {
+    $ip = $El.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $ip.Invoke()
+    Write-Host "clicked (invoke): $Label"
+    Start-Sleep -Milliseconds 900
+    return $true
+  } catch {
+    # Text labels inside TouchableOpacity expose no InvokePattern;
+    # click their center with the real mouse instead.
+  }
+  try {
+    [void](Bring-AppForward)
+    $rect = $El.Current.BoundingRectangle
+    if ($rect.Width -le 0 -or $rect.Height -le 0) {
+      Write-Host "click: empty bounding rect for $Label"; return $false
+    }
+    $x = [int]($rect.X + $rect.Width / 2)
+    $y = [int]($rect.Y + $rect.Height / 2)
+    [void][LomaTunesCI.U32]::SetCursorPos($x, $y)
+    Start-Sleep -Milliseconds 250
+    [LomaTunesCI.U32]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 120
+    [LomaTunesCI.U32]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)
+    Write-Host "clicked (mouse ${x},${y}): $Label"
+    Start-Sleep -Milliseconds 900
+    return $true
+  } catch {
+    Write-Host "click failed for ${Label}: $($_.Exception.Message)"
+    return $false
+  }
+}
+
+function Click-Tab([string]$Label) {
+  # The TopTabBar sits at the top of the window; the same label can
+  # also appear as a screen header, so pick the topmost element.
+  $candidates = Find-AllByName $Label | Where-Object {
+    $_.Current.BoundingRectangle.Height -gt 0
+  } | Sort-Object { $_.Current.BoundingRectangle.Y }
+  if (-not $candidates) { Write-Host "tab not found: $Label"; return $false }
+  return (Click-Element $candidates[0] "tab $Label")
+}
+
+function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
+  $script:brightRatio = $null
+  try {
+    Add-Type -AssemblyName System.Drawing
+    $proc = Bring-AppForward
+    if (-not $proc) { Write-Host 'screenshot: no LomaTunes window'; return }
+    Start-Sleep -Milliseconds 600
     $rect = New-Object LomaTunesCI.U32+RECT
-    if (-not $u32::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
+    if (-not [LomaTunesCI.U32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
       Write-Host 'screenshot: GetWindowRect failed'; return
     }
     $w = $rect.Right - $rect.Left; $h = $rect.Bottom - $rect.Top
@@ -32,12 +132,12 @@ function Save-AppScreenshot {
     $bmp = New-Object System.Drawing.Bitmap($w, $h)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
-    $out = Join-Path (Get-Location) 'ui-screenshot.png'
+    $out = Join-Path (Get-Location) "$Name.png"
     $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
     # Visual evidence, not just UIA tree presence: a dark-gray player
-    # (backdrop painted over the content) still exposes every element to
-    # UI Automation. Sample pixels: the real player has a white title and
-    # white controls, so a measurable share of bright pixels must exist.
+    # (backdrop painted over the content) still exposes every element
+    # to UI Automation. Sample pixels: every real screen has white
+    # titles/labels, so a measurable share of bright pixels must exist.
     $bright = 0; $sampled = 0
     for ($y = 0; $y -lt $h; $y += 4) {
       for ($x = 0; $x -lt $w; $x += 4) {
@@ -47,7 +147,7 @@ function Save-AppScreenshot {
       }
     }
     $script:brightRatio = if ($sampled) { $bright / $sampled } else { 0 }
-    Write-Host ("screenshot pixels: brightRatio={0:P3} sampled={1}" -f $script:brightRatio, $sampled)
+    Write-Host ("screenshot {0} pixels: brightRatio={1:P3} sampled={2}" -f $Name, $script:brightRatio, $sampled)
     $g.Dispose(); $bmp.Dispose()
     Write-Host "screenshot saved: $out (${w}x${h})"
   } catch {
@@ -55,169 +155,208 @@ function Save-AppScreenshot {
   }
 }
 
-$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-while ((Get-Date) -lt $deadline) {
-  $root = [System.Windows.Automation.AutomationElement]::RootElement
-  $cond = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::NameProperty, $ExpectedName)
-  $found = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-  if ($found) {
-    Write-Host "UI Automation found element: $ExpectedName"
-    if ($SearchQuery) {
-      # Drive a REAL search in the installed app: type into the field,
-      # invoke Buscar, wait for a result row (Reproduzir ...). Proves
-      # Python/search end to end, not just a mounted interface.
-      try {
-        $vp = $found.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        $vp.SetValue($SearchQuery)
-      } catch { Write-Host "search: ValuePattern failed: $($_.Exception.Message)"; exit 1 }
-      # Pressable may expose the label as a Text element without
-      # InvokePattern; prefer the real Button, fall back to keyboard.
-      $btn = $null
-      $allEls = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-        [System.Windows.Automation.Condition]::TrueCondition)
-      foreach ($el in $allEls) {
-        if ($el.Current.Name -eq 'Buscar' -and
-            $el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
-          $btn = $el; break
-        }
-      }
-      if (-not $btn) {
-        foreach ($el in $allEls) {
-          if ($el.Current.Name -eq 'Buscar') { $btn = $el; break }
-        }
-      }
-      if (-not $btn) { Write-Host 'search: Buscar button not found'; exit 1 }
-      $invoked = $false
-      try {
-        $ip = $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-        $ip.Invoke(); $invoked = $true
-      } catch { Write-Host "search: InvokePattern unsupported, using keyboard" }
-      if (-not $invoked) {
-        try {
-          $btn.SetFocus()
-          Start-Sleep -Milliseconds 500
-          Add-Type -AssemblyName System.Windows.Forms
-          [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-        } catch { Write-Host "search: keyboard invoke failed: $($_.Exception.Message)"; exit 1 }
-      }
-      $searchDeadline = (Get-Date).AddSeconds(90)
-      while ((Get-Date) -lt $searchDeadline) {
-        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-          [System.Windows.Automation.Condition]::TrueCondition)
-        foreach ($el in $all) {
-          if ($el.Current.Name -like 'Reproduzir *') {
-            Write-Host "UI Automation search result: $($el.Current.Name)"
-            # Drive a REAL playback attempt: open the first result and
-            # sample the player time text and process CPU. Playback is
-            # diagnostic in CI, not a publication gate: YouTube's
-            # anti-bot check routinely blocks yt-dlp extraction from
-            # GitHub runner IPs (YTDLP_AUTH_REQUIRED), which says
-            # nothing about playback on a user's machine. Interface,
-            # embedded Python and search above remain hard gates; real
-            # audio is validated manually by Davi.
-            $procBefore = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $procBefore) { Write-Host 'playback: app process missing'; exit 1 }
-            $cpuBefore = $procBefore.TotalProcessorTime.TotalMilliseconds
-            $wallBefore = Get-Date
-            $opened = $false
-            try {
-              $ip2 = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-              $ip2.Invoke(); $opened = $true
-            } catch { Write-Host 'playback: InvokePattern unsupported, using focus+Enter' }
-            if (-not $opened) {
-              try {
-                $el.SetFocus(); Start-Sleep -Milliseconds 500
-                Add-Type -AssemblyName System.Windows.Forms
-                [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-              } catch { Write-Host "playback: open result failed: $($_.Exception.Message)"; exit 1 }
-            }
-            $playDeadline = (Get-Date).AddSeconds(90)
-            $firstPos = $null; $maxPos = 0; $duration = 0; $controlsSeen = $false
-            $antibotBlocked = $false; $lastLoggedPos = $null
-            $startupLog = "$env:LOCALAPPDATA\LomaTunes\logs\startup.log"
-            while ((Get-Date) -lt $playDeadline) {
-              if (Test-Path $startupLog) {
-                $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
-                if ($logNow -match 'YTDLP_AUTH_REQUIRED|Sign in to confirm.*not a bot') {
-                  $antibotBlocked = $true
-                  Write-Host 'playback diagnostic: YouTube anti-bot blocked extraction on the runner (YTDLP_AUTH_REQUIRED); stopping playback wait'
-                  break
-                }
-              }
-              $els = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-                [System.Windows.Automation.Condition]::TrueCondition)
-              $times = @()
-              foreach ($e in $els) {
-                if ($e.Current.Name -match '^(\d+):([0-5]\d)$') {
-                  $times += ([int]$Matches[1] * 60 + [int]$Matches[2])
-                }
-              }
-              if ($times.Count -ge 2) {
-                $controlsSeen = $true
-                $pos = ($times | Measure-Object -Minimum).Minimum
-                $dur = ($times | Measure-Object -Maximum).Maximum
-                if ($dur -gt $duration) { $duration = $dur }
-                if ($null -eq $firstPos) { $firstPos = $pos }
-                if ($pos -gt $maxPos) { $maxPos = $pos }
-                if ($pos -ne $lastLoggedPos) {
-                  Write-Host "playback sample: position=${pos}s duration=${dur}s"
-                  $lastLoggedPos = $pos
-                }
-                if ($maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) { break }
-              }
-              Start-Sleep -Seconds 1
-            }
-            $procAfter = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $procAfter) { Write-Host 'playback: app exited during playback'; exit 1 }
-            $wallMs = ((Get-Date) - $wallBefore).TotalMilliseconds
-            $cpuMs = $procAfter.TotalProcessorTime.TotalMilliseconds - $cpuBefore
-            $cores = [Environment]::ProcessorCount
-            $cpuOneCore = if ($wallMs -gt 0) { [math]::Round(100 * $cpuMs / $wallMs, 1) } else { 0 }
-            $cpuTotal = if ($wallMs -gt 0) { [math]::Round(100 * $cpuMs / ($wallMs * $cores), 1) } else { 0 }
-            Write-Host "playback evidence: controls=$controlsSeen first=${firstPos}s max=${maxPos}s duration=${duration}s cpuMs=$([math]::Round($cpuMs)) wallMs=$([math]::Round($wallMs)) cpuOneCore=${cpuOneCore}% cpuTotal=${cpuTotal}% cores=$cores"
-            Save-AppScreenshot
-            if ($null -eq $script:brightRatio -or $script:brightRatio -lt 0.001) {
-              Write-Host "player visual gate FAILED: screenshot has no bright title/controls pixels (dark-gray player screen)"
-              exit 1
-            }
-            Write-Host 'player visual gate: title/controls pixels visible'
-            if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
-              Write-Host 'playback diagnostic: position advanced in CI'
-            } elseif ($antibotBlocked) {
-              Write-Host 'playback diagnostic: NOT evidenced in CI (anti-bot block on runner); manual playback test required'
-            } else {
-              Write-Host 'playback diagnostic: NOT evidenced in CI (position did not advance); manual playback test required'
-            }
-            exit 0
-          }
-        }
-        Start-Sleep -Seconds 3
-      }
-      Write-Host 'search: no result row appeared in 90s'
-      Save-AppScreenshot
-      exit 1
-    }
-    Save-AppScreenshot
-    exit 0
+function Assert-Bright([string]$Label, [string]$ShotName) {
+  Save-AppScreenshot $ShotName
+  if ($null -eq $script:brightRatio -or $script:brightRatio -lt 0.001) {
+    Write-Host "$Label visual gate FAILED: screenshot has no bright title/label pixels (blank or dark-gray screen)"
+    return $false
   }
-  Start-Sleep -Seconds 2
+  Write-Host "$Label visual gate: title/label pixels visible"
+  return $true
 }
-Write-Host "UI Automation did NOT find element: $ExpectedName"
-# Dump the app window's element tree for diagnosis.
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children,
-  [System.Windows.Automation.Condition]::TrueCondition)
-foreach ($win in $windows) {
-  Write-Host "window: $($win.Current.Name)"
-  if ($win.Current.Name -eq 'LomaTunes') {
+
+function Dump-Tree {
+  $win = Get-AppWindow
+  if (-not $win) { Write-Host 'dump: no LomaTunes window'; return }
+  $els = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+    [System.Windows.Automation.Condition]::TrueCondition)
+  Write-Host "  descendant elements: $($els.Count)"
+  foreach ($el in $els) {
+    Write-Host "  element: [$($el.Current.ControlType.ProgrammaticName)] name='$($el.Current.Name)' class='$($el.Current.ClassName)'"
+  }
+}
+
+# --- Interface mount gate (Home + TopTabBar on the original variant) ---
+$found = Wait-ByName $ExpectedName $TimeoutSeconds
+if (-not $found) {
+  Write-Host "UI Automation did NOT find element: $ExpectedName"
+  Dump-Tree
+  Save-AppScreenshot
+  exit 1
+}
+Write-Host "UI Automation found element: $ExpectedName"
+
+if (-not $SearchQuery) {
+  Save-AppScreenshot
+  exit 0
+}
+
+# Home is the first screen, with the original TopTabBar on top.
+if (-not (Assert-Bright 'home' 'ui-screenshot-home')) { Dump-Tree; exit 1 }
+
+# --- Search tab: real local search through the shared Search screen ---
+if (-not (Click-Tab 'Pesquisar')) { Dump-Tree; exit 1 }
+$edit = $null
+$editDeadline = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $editDeadline -and -not $edit) {
+  $win = Get-AppWindow
+  if ($win) {
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Edit)
+    $edit = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  }
+  if (-not $edit) { Start-Sleep -Milliseconds 700 }
+}
+if (-not $edit) {
+  Write-Host 'search: text field (Edit) not found on Search screen'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-search'; exit 1
+}
+try {
+  $vp = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+  $vp.SetValue($SearchQuery)
+  Write-Host "search: query set to '$SearchQuery' (shared screen debounces and searches)"
+} catch {
+  Write-Host "search: ValuePattern failed: $($_.Exception.Message)"
+  Dump-Tree; exit 1
+}
+if (-not (Assert-Bright 'search' 'ui-screenshot-search')) { Dump-Tree; exit 1 }
+
+# Wait for a result row (play glyph) — proves Python/search end to end.
+$result = $null
+$searchDeadline = (Get-Date).AddSeconds(90)
+while ((Get-Date) -lt $searchDeadline -and -not $result) {
+  $rows = Find-AllByName '▶' | Where-Object {
+    $_.Current.BoundingRectangle.Height -gt 0 -and $_.Current.BoundingRectangle.Y -gt 150
+  }
+  if ($rows) { $result = $rows[0] }
+  if (-not $result) { Start-Sleep -Seconds 2 }
+}
+if (-not $result) {
+  Write-Host 'search: no result row appeared in 90s'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-search'; exit 1
+}
+Write-Host 'UI Automation search result row found'
+
+# --- Player modal: open the first result ---
+# Playback is diagnostic in CI, not a publication gate: YouTube's
+# anti-bot check routinely blocks yt-dlp extraction from GitHub
+# runner IPs (YTDLP_AUTH_REQUIRED), which says nothing about
+# playback on a user's machine. Interface, embedded Python and
+# search remain hard gates; real audio is validated manually.
+$procBefore = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $procBefore) { Write-Host 'playback: app process missing'; exit 1 }
+$cpuBefore = $procBefore.TotalProcessorTime.TotalMilliseconds
+$wallBefore = Get-Date
+if (-not (Click-Element $result 'first search result')) { Dump-Tree; exit 1 }
+
+$playDeadline = (Get-Date).AddSeconds(90)
+$firstPos = $null; $maxPos = 0; $duration = 0; $controlsSeen = $false
+$antibotBlocked = $false; $lastLoggedPos = $null
+$startupLog = "$env:LOCALAPPDATA\LomaTunes\logs\startup.log"
+while ((Get-Date) -lt $playDeadline) {
+  if (Test-Path $startupLog) {
+    $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+    if ($logNow -match 'YTDLP_AUTH_REQUIRED|Sign in to confirm.*not a bot') {
+      $antibotBlocked = $true
+      Write-Host 'playback diagnostic: YouTube anti-bot blocked extraction on the runner (YTDLP_AUTH_REQUIRED); stopping playback wait'
+      break
+    }
+  }
+  $win = Get-AppWindow
+  $times = @()
+  if ($win) {
     $els = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,
       [System.Windows.Automation.Condition]::TrueCondition)
-    Write-Host "  descendant elements: $($els.Count)"
-    foreach ($el in $els) {
-      Write-Host "  element: [$($el.Current.ControlType.ProgrammaticName)] name='$($el.Current.Name)' class='$($el.Current.ClassName)'"
+    foreach ($e in $els) {
+      if ($e.Current.Name -match '^(\d+):([0-5]\d)$') {
+        $times += ([int]$Matches[1] * 60 + [int]$Matches[2])
+      }
     }
   }
+  if ($times.Count -ge 2) {
+    $controlsSeen = $true
+    $pos = ($times | Measure-Object -Minimum).Minimum
+    $dur = ($times | Measure-Object -Maximum).Maximum
+    if ($dur -gt $duration) { $duration = $dur }
+    if ($null -eq $firstPos) { $firstPos = $pos }
+    if ($pos -gt $maxPos) { $maxPos = $pos }
+    if ($pos -ne $lastLoggedPos) {
+      Write-Host "playback sample: position=${pos}s duration=${dur}s"
+      $lastLoggedPos = $pos
+    }
+    if ($maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) { break }
+  }
+  Start-Sleep -Seconds 1
 }
-Save-AppScreenshot
-exit 1
+$procAfter = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $procAfter) { Write-Host 'playback: app exited during playback'; exit 1 }
+$wallMs = ((Get-Date) - $wallBefore).TotalMilliseconds
+$cpuMs = $procAfter.TotalProcessorTime.TotalMilliseconds - $cpuBefore
+$cores = [Environment]::ProcessorCount
+$cpuOneCore = if ($wallMs -gt 0) { [math]::Round(100 * $cpuMs / $wallMs, 1) } else { 0 }
+$cpuTotal = if ($wallMs -gt 0) { [math]::Round(100 * $cpuMs / ($wallMs * $cores), 1) } else { 0 }
+Write-Host "playback evidence: controls=$controlsSeen first=${firstPos}s max=${maxPos}s duration=${duration}s cpuMs=$([math]::Round($cpuMs)) wallMs=$([math]::Round($wallMs)) cpuOneCore=${cpuOneCore}% cpuTotal=${cpuTotal}% cores=$cores"
+if (-not (Assert-Bright 'player' 'ui-screenshot')) { Dump-Tree; exit 1 }
+if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
+  Write-Host 'playback diagnostic: position advanced in CI'
+} elseif ($antibotBlocked) {
+  Write-Host 'playback diagnostic: NOT evidenced in CI (anti-bot block on runner); manual playback test required'
+} else {
+  Write-Host 'playback diagnostic: NOT evidenced in CI (position did not advance); manual playback test required'
+}
+
+# --- Return from Player, then Library / Profile / Auth ---
+[void](Bring-AppForward)
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+Start-Sleep -Seconds 2
+if (-not (Wait-ByName 'Pesquisar' 20)) {
+  Write-Host 'navigation: did not return from Player to Main (Pesquisar tab missing)'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-return'; exit 1
+}
+Write-Host 'navigation: returned from Player to Main'
+
+if (-not (Click-Tab 'Biblioteca')) { Dump-Tree; exit 1 }
+if (-not (Wait-ByName 'Playlists' 45)) {
+  Write-Host 'library: Playlists section did not appear'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-library'; exit 1
+}
+if (-not (Assert-Bright 'library' 'ui-screenshot-library')) { Dump-Tree; exit 1 }
+Write-Host 'library screen visible'
+
+if (-not (Click-Tab 'Perfil')) { Dump-Tree; exit 1 }
+$profileMarker = $null
+foreach ($marker in @('Fazer Login', 'Sair da Conta', 'Sobre o LomaTunes')) {
+  $profileMarker = Wait-ByName $marker 15
+  if ($profileMarker) { break }
+}
+if (-not $profileMarker) {
+  Write-Host 'profile: no profile marker appeared'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-profile'; exit 1
+}
+if (-not (Assert-Bright 'profile' 'ui-screenshot-profile')) { Dump-Tree; exit 1 }
+Write-Host 'profile screen visible'
+
+$login = Find-ByName 'Fazer Login'
+if ($login) {
+  if (-not (Click-Element $login 'Fazer Login')) { Dump-Tree; exit 1 }
+  if (-not (Wait-ByName 'Continuar como visitante' 30)) {
+    Write-Host 'auth: guest option did not appear'
+    Dump-Tree; Save-AppScreenshot 'ui-screenshot-auth'; exit 1
+  }
+  if (-not (Assert-Bright 'auth' 'ui-screenshot-auth')) { Dump-Tree; exit 1 }
+  Write-Host 'auth screen visible'
+  [void](Bring-AppForward)
+  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  Start-Sleep -Seconds 2
+  if (-not (Wait-ByName 'Perfil' 20)) {
+    Write-Host 'navigation: did not return from Auth to Main (Perfil tab missing)'
+    Dump-Tree; exit 1
+  }
+  Write-Host 'navigation: returned from Auth to Main'
+} else {
+  Write-Host 'auth: login entry not present (already signed in?); skipping Auth visit'
+}
+
+Write-Host 'full interface check passed: Home/Search/Player/Library/Profile/Auth'
+exit 0

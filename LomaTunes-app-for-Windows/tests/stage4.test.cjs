@@ -88,7 +88,9 @@ test('lyric sync follows real position incl. pause/seek positions', () => {
 test('app reuses shared Player/search and metro redirects python bridge', () => {
   const app = read('src/App.js');
   assert.match(app, /LomaTunes-app-for-Android\/src\/screens\/Player/);
-  assert.match(app, /searchTracks/);
+  // Full Android interface: Search is the shared screen, not a
+  // Windows-only search shell calling searchTracks directly.
+  assert.match(app, /LomaTunes-app-for-Android\/src\/screens\/Search/);
   assert.match(app, /accessibilityLabel/);
   const metro = read('metro.config.js');
   assert.match(metro, /native\\\/YtDlpBridge/);

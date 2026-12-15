@@ -33,12 +33,17 @@ test('adapter separates module, python and search readiness', () => {
   assert.match(js, /source: 'local-python'/);
 });
 
-test('app shows real python state and explicit remote fallback', () => {
+test('app logs real python state; shared search keeps explicit remote fallback', () => {
   const app = read('src/App.js');
   assert.match(app, /Python status:/);
-  assert.match(app, /servidor remoto/);
-  assert.match(app, /Search evidence:/);
   assert.doesNotMatch(app, /indisponível neste build/);
+  // The full Android interface replaced the Windows-only search shell:
+  // search evidence now comes from the shared searchService log line,
+  // and its local->remote fallback stays explicit in shared code.
+  const search = fs.readFileSync(path.join(__dirname, '../../LomaTunes-app-for-Android/src/services/searchService.js'), 'utf8');
+  assert.match(search, /\[SEARCH\] type=/);
+  assert.match(search, /searchRemote/);
+  assert.match(search, /source: type === 'music' \? 'youtube-music'/);
 });
 
 test('ci drives real search and gates on python status', () => {
@@ -46,7 +51,8 @@ test('ci drives real search and gates on python status', () => {
   assert.match(wf, /SearchQuery/);
   assert.match(wf, /search_ready/);
   const ui = read('scripts/check-ui.ps1');
-  assert.match(ui, /Reproduzir/);
+  assert.match(ui, /Pesquisar/);
+  assert.match(ui, /visual gate FAILED/);
 });
 
 test('ci playback is diagnostic, anti-bot does not gate publication', () => {

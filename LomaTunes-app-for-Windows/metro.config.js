@@ -57,6 +57,9 @@ const config = {
       'react-native-windows': path.resolve(projectRoot, 'node_modules/react-native-windows'),
       '@react-native-async-storage/async-storage': path.resolve(projectRoot, 'node_modules/@react-native-async-storage/async-storage'),
       '@react-navigation/native': path.resolve(projectRoot, 'node_modules/@react-navigation/native'),
+      // Shared TopTabBar/App use safe-area insets; the Windows build of
+      // the package is a JS compat provider (zero insets on desktop).
+      'react-native-safe-area-context': path.resolve(projectRoot, 'node_modules/react-native-safe-area-context'),
       firebase: path.resolve(projectRoot, 'node_modules/firebase'),
       // expo-av has no Windows build; shared player code gets the Windows adapter.
       'expo-av': path.resolve(projectRoot, 'src/adapters/expo-av.windows.js'),

@@ -66,11 +66,17 @@ test('controls auto-hide only on real advancing playback', () => {
 
 test('windows shell activates player focus, keyboard, mouse and SMTC queue', () => {
   const app = read('src/App.js');
-  assert.match(app, /setActiveGroups\(\['player'\], 'player'\)/);
+  // Exclusive 'player' focus group comes from the shared Android
+  // RemoteControlProvider driven by the current route name.
+  assert.match(app, /RemoteControlProvider/);
+  assert.match(app, /routeName=\{currentRoute\}/);
+  const provider = readAndroid('src/components/RemoteControlProvider.js');
+  assert.match(provider, /isExclusiveFocusRoute/);
   assert.match(app, /FocusManager\.focus\('player-play-pause'\)/);
-  assert.match(app, /onKeyDown=\{handlePlayerKeyDown\}/);
+  assert.match(app, /onKeyDown=\{handleKeyDown\}/);
   assert.match(app, /keyDownEvents=/);
-  assert.match(app, /onPointerMove=\{handlePlayerPointerMove\}/);
+  assert.match(app, /\{code: 'ArrowUp'\}/);
+  assert.match(app, /onPointerMove=\{handlePointerMove\}/);
   assert.match(app, /controls\?\.next\?\.\(\)/);
   assert.match(app, /controls\?\.previous\?\.\(\)/);
   assert.match(app, /setPlayerVolume/);
@@ -198,7 +204,7 @@ test('player audio view layers backdrop behind full-height content on Windows', 
   assert.match(app, /PlayerScreen render error/);
   // CI proves visible pixels, not only UIA tree presence.
   assert.match(checkUi, /brightRatio/);
-  assert.match(checkUi, /player visual gate FAILED/);
+  assert.match(checkUi, /visual gate FAILED/);
 });
 
 test('player video view layers HUD above the native surface on Windows', () => {
