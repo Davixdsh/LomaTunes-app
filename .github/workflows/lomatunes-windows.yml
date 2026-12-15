@@ -223,12 +223,38 @@ jobs:
 
       # Official Microsoft prerequisites embedded in the setup so the
       # end user downloads nothing extra; signatures verified here.
+      # Cached like the other downloads, keyed by month so the 'latest'
+      # aka.ms installers still refresh regularly instead of freezing.
+      - name: Prerequisite cache key
+        id: prereq_key
+        if: inputs.target == 'installer' || inputs.target == 'all'
+        shell: pwsh
+        run: |
+          $month = [DateTime]::UtcNow.ToString('yyyy-MM')
+          "month=$month" >> $env:GITHUB_OUTPUT
+
+      - name: Cache official prerequisites
+        id: cache_prereqs
+        if: inputs.target == 'installer' || inputs.target == 'all'
+        uses: actions/cache/restore@v4
+        with:
+          path: LomaTunes-app-for-Windows/installer/prereqs
+          key: windows-x64-prereqs-${{ steps.prereq_key.outputs.month }}-${{ hashFiles('LomaTunes-app-for-Windows/scripts/download-prereqs.ps1') }}
+
       - name: Download official prerequisites
         if: inputs.target == 'installer' || inputs.target == 'all'
         shell: pwsh
         run: |
+          Write-Host "Prerequisite cache hit: ${{ steps.cache_prereqs.outputs.cache-hit }}"
           .\scripts\download-prereqs.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Save prerequisite cache
+        if: (inputs.target == 'installer' || inputs.target == 'all') && steps.cache_prereqs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: LomaTunes-app-for-Windows/installer/prereqs
+          key: windows-x64-prereqs-${{ steps.prereq_key.outputs.month }}-${{ hashFiles('LomaTunes-app-for-Windows/scripts/download-prereqs.ps1') }}
 
       - name: Build Inno Setup installer
         if: inputs.target == 'installer' || inputs.target == 'all'

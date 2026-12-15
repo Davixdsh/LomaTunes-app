@@ -29,8 +29,14 @@ $prereqs = @(
 
 foreach ($p in $prereqs) {
   $dest = Join-Path $DestinationDir $p.Name
-  Write-Host "Downloading $($p.Url)"
-  Invoke-WebRequest -Uri $p.Url -OutFile $dest
+  if (Test-Path $dest) {
+    # Restored from the Actions cache; the Authenticode check below
+    # still runs, so a stale or tampered file never ships.
+    Write-Host "Reusing cached $($p.Name)"
+  } else {
+    Write-Host "Downloading $($p.Url)"
+    Invoke-WebRequest -Uri $p.Url -OutFile $dest
+  }
   $sig = Get-AuthenticodeSignature $dest
   Write-Host "$($p.Name): signature $($sig.Status) $($sig.SignerCertificate.Subject)"
   if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
