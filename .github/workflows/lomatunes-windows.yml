@@ -326,7 +326,7 @@ jobs:
           optionally a desktop shortcut, and automatically installs the
           official Microsoft prerequisites when missing (Windows App SDK
           Runtime 1.8 x64 and Visual C++ Redistributable x64, embedded in
-          the setup). No MSIX, no certificate to install by hand, no Python
+          the setup). No certificate to install by hand, no Python
           to install: CPython 3.12 x64 is embedded in the app.
 
           Requirements: Windows 10 version 1809 (build 17763) or later, x64.
