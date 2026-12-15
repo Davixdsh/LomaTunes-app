@@ -49,7 +49,11 @@ const config = {
     // Pin shared-code imports to THIS project's copies: never a second React.
     extraNodeModules: {
       react: path.resolve(projectRoot, 'node_modules/react'),
-      'react-native': path.resolve(projectRoot, 'node_modules/react-native'),
+      // NOTE: do NOT pin 'react-native' here. The community CLI platform
+      // resolver rewrites react-native -> react-native-windows for the
+      // windows platform; pinning it to RN core bypassed that rewrite,
+      // so Platform.js self-imported circularly (undefined) and the
+      // installed app crashed at boot with a white screen.
       'react-native-windows': path.resolve(projectRoot, 'node_modules/react-native-windows'),
       '@react-native-async-storage/async-storage': path.resolve(projectRoot, 'node_modules/@react-native-async-storage/async-storage'),
       '@react-navigation/native': path.resolve(projectRoot, 'node_modules/@react-navigation/native'),
@@ -62,6 +66,20 @@ const config = {
     // On Windows that relative import must land on the embedded-CPython
     // adapter, preserving every shared contract without editing Android.
     resolveRequest: (context, moduleName, platform) => {
+      // Re-apply the community CLI platform resolver that this custom
+      // resolveRequest would otherwise replace: for windows, bare
+      // 'react-native' (and subpaths) must resolve to
+      // 'react-native-windows', whose Libraries/ overrides (e.g.
+      // Platform.windows.js) replace RN core files. Without this,
+      // Platform.js self-imports circularly, is undefined, and the
+      // installed app crashes at boot (white screen).
+      if (platform === 'windows') {
+        if (moduleName === 'react-native') {
+          moduleName = 'react-native-windows';
+        } else if (moduleName.startsWith('react-native/')) {
+          moduleName = 'react-native-windows/' + moduleName.slice('react-native/'.length);
+        }
+      }
       if (/(^|\/)native\/YtDlpBridge(\.js)?$/.test(moduleName)) {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/YtDlpBridge.windows.js')};

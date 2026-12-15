@@ -143,3 +143,9 @@ test('CI verifies mounted interface via UI Automation, publish is opt-in', () =>
   assert.ok(exists('index.minimal.js'));
   assert.match(read('index.minimal.js'), /LOMATUNES_JS_ROOT_OK/);
 });
+
+test('metro resolver rewrites react-native to react-native-windows', () => {
+  const metro = read('metro.config.js');
+  assert.match(metro, /moduleName = 'react-native-windows'/);
+  assert.doesNotMatch(metro, /'react-native': path\.resolve/);
+});
