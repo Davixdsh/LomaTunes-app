@@ -2,7 +2,9 @@
  * MusicService - LomaTunes Mobile
  * 
  * Song, playlist and history management service.
- * Integrates directly with Firestore for read/write operations.
+ * History/most-played integrate directly with Firestore; playlists are
+ * offline-first in the local playlist store (Firebase only migrates and
+ * syncs them in the background).
  * 
  * Features:
  * - Most Played (most played songs)
@@ -30,6 +32,13 @@ import {
 import { isMusicContent } from './musicContentPolicy';
 import { getDb } from '../config/firebase';
 import { getChannelName } from './artistService';
+import {
+  addTrackToLocalPlaylist,
+  createLocalPlaylist,
+  deleteLocalPlaylist,
+  getLocalPlaylistTracks,
+  listLocalPlaylists,
+} from './playlistStore';
 
 function sourceMetadata(track) {
   return { channel: getChannelName(track), originalTitle: track.originalTitle || track.title || '', duration: track.duration || '00:00',
@@ -258,32 +267,23 @@ export async function getHistory(userId, maxResults = 50) {
 }
 
 /**
- * Add a song to a user playlist.
+ * Add a song to a user playlist (local, offline-first).
  */
 export async function addToPlaylist(userId, playlistId, trackData) {
   try {
-    const db = getDb();
-    const trackRef = doc(
-      db, 
-      'users', 
-      userId, 
-      'Playlists', 
-      playlistId, 
-      'Tracks', 
-      trackData.id || trackData.uri
-    );
-
-    await setDoc(trackRef, {
+    const docId = trackData.id || trackData.uri;
+    if (!docId) return { success: false, error: 'Música inválida.' };
+    return await addTrackToLocalPlaylist(userId, playlistId, {
+      docId: String(docId),
+      id: trackData.id || docId,
+      videoId: trackData.videoId || null,
       title: trackData.title,
       artist: trackData.artist || trackData.author || '',
       artworkUrl: trackData.artworkUrl || '',
       uri: trackData.uri,
       isMusicTrack: isMusicContent(trackData),
       ...sourceMetadata(trackData),
-      addedAt: serverTimestamp(),
     });
-
-    return { success: true };
   } catch (error) {
     console.error('Erro ao adicionar à playlist:', error);
     return { success: false, error: error.message };
@@ -291,69 +291,35 @@ export async function addToPlaylist(userId, playlistId, trackData) {
 }
 
 /**
- * List all of the user's playlists.
+ * List all of the user's playlists from local storage. Existing cloud
+ * playlists migrate in once when a Firebase session is available.
  */
-export async function getPlaylists(userId) {
+export async function getPlaylists(userId, maxResults) {
   try {
-    const db = getDb();
-    const colRef = collection(db, 'users', userId, 'Playlists');
-    const snapshot = await getDocs(colRef);
-    const playlists = [];
-
-    snapshot.forEach((docSnap) => {
-      const data = docSnap.data();
-      if (data.importPending) return;
-      playlists.push({
-        id: docSnap.id,
-        importSource: data.importSource || null,
-        name: data.name,
-        description: data.description || '',
-        artworkUrl: data.artworkUrl || '',
-        trackCount: data.trackCount || 0,
-        createdAt: data.createdAt,
-      });
-    });
-
-    return { playlists, count: playlists.length };
+    const { playlists } = await listLocalPlaylists(userId);
+    const limited = Number.isInteger(maxResults) ? playlists.slice(0, maxResults) : playlists;
+    return { playlists: limited, count: limited.length };
   } catch (error) {
     console.error('Erro ao buscar playlists:', error);
     return { playlists: [], count: 0 };
   }
 }
 
-/** Read imported and manually added tracks using the same library documents. */
+/** Read imported and manually added tracks from the local record. */
 export async function getPlaylistTracks(userId, playlistId, maxResults) {
   try {
-    const ref = collection(getDb(), 'users', userId, 'Playlists', playlistId, 'Tracks');
-    const snapshot = await getDocs(ref);
-    const tracks = snapshot.docs.map(row => ({ id: row.id, ...row.data() }));
-    tracks.sort((a, b) => {
-      const position = (a.importPosition ?? Number.MAX_SAFE_INTEGER) - (b.importPosition ?? Number.MAX_SAFE_INTEGER);
-      return position || (a.addedAt?.toMillis?.() || 0) - (b.addedAt?.toMillis?.() || 0);
-    });
-    return { tracks: Number.isInteger(maxResults) ? tracks.slice(0, maxResults) : tracks };
+    return await getLocalPlaylistTracks(userId, playlistId, maxResults);
   } catch (error) {
     return { tracks: [], error: error.message || 'Não foi possível carregar as faixas.' };
   }
 }
 
 /**
- * Create a new playlist.
+ * Create a new local playlist.
  */
 export async function createPlaylist(userId, name, description = '') {
   try {
-    const db = getDb();
-    const playlistRef = doc(collection(db, 'users', userId, 'Playlists'));
-
-    await setDoc(playlistRef, {
-      name,
-      description,
-      artworkUrl: '',
-      trackCount: 0,
-      createdAt: serverTimestamp(),
-    });
-
-    return { success: true, playlistId: playlistRef.id };
+    return await createLocalPlaylist(userId, name, description);
   } catch (error) {
     console.error('Erro ao criar playlist:', error);
     return { success: false, error: error.message };
@@ -361,13 +327,12 @@ export async function createPlaylist(userId, name, description = '') {
 }
 
 /**
- * Remove a playlist.
+ * Remove a playlist locally; the cloud copy is deleted by background
+ * sync through the store's tombstone.
  */
 export async function deletePlaylist(userId, playlistId) {
   try {
-    const db = getDb();
-    await deleteDoc(doc(db, 'users', userId, 'Playlists', playlistId));
-    return { success: true };
+    return await deleteLocalPlaylist(userId, playlistId);
   } catch (error) {
     console.error('Erro ao deletar playlist:', error);
     return { success: false, error: error.message };
@@ -381,6 +346,7 @@ export default {
   getHistory,
   addToPlaylist,
   getPlaylists,
+  getPlaylistTracks,
   createPlaylist,
   deletePlaylist,
 };

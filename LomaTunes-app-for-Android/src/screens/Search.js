@@ -46,6 +46,8 @@ export default function SearchScreen({ navigation, route }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
+  // 'music' = YouTube Music catalog (songs only); 'video' = regular YouTube clips.
+  const [searchMode, setSearchMode] = useState('music');
   const { width } = useWindowDimensions();
   const isTVLayout = width >= 800;
   const listRef = useRef(null);
@@ -62,6 +64,7 @@ export default function SearchScreen({ navigation, route }) {
   // arrived while the screen was frozen in the background).
   const latestResultRef = useRef(null);
   const queryRef = useRef('');
+  const searchModeRef = useRef('music');
   const focusedRef = useRef(false);
   const pendingPresentationRef = useRef(null);
 
@@ -71,6 +74,7 @@ export default function SearchScreen({ navigation, route }) {
   const handleSearch = useCallback(async (searchQuery, options = {}) => {
     const requestId = ++searchRequestRef.current;
     const trimmedQuery = searchQuery?.trim() || '';
+    const mode = options.mode === 'video' || options.mode === 'music' ? options.mode : searchModeRef.current;
     queryRef.current = trimmedQuery;
 
     if (!trimmedQuery) {
@@ -90,7 +94,12 @@ export default function SearchScreen({ navigation, route }) {
     // response arrives, without flashing empty mid-search.
 
     try {
-      const result = await searchTracks(trimmedQuery, { maxResults: 20, useCache: !options.refresh, refresh: options.refresh, operationId: operation.id });
+      // Clips come from regular YouTube through the local bridge; the music
+      // catalog keeps its exact previous call (songs only, OMV filtered out).
+      const result = await searchTracks(trimmedQuery, {
+        maxResults: 20, useCache: !options.refresh, refresh: options.refresh, operationId: operation.id,
+        ...(mode === 'video' ? { type: 'video', forceLocal: true } : {}),
+      });
       if (!mountedRef.current || requestId !== searchRequestRef.current) {
         operation.warn('Resposta descartada', { reason: mountedRef.current ? 'superseded' : 'unmounted', requestId });
         return;
@@ -100,6 +109,7 @@ export default function SearchScreen({ navigation, route }) {
         const message = result.error || 'Não foi possível concluir a busca.';
         latestResultRef.current = {
           query: trimmedQuery,
+          mode,
           tracks: [],
           error: message,
           searched: true,
@@ -116,6 +126,7 @@ export default function SearchScreen({ navigation, route }) {
         // returns — without leaving and re-entering the tab.
         latestResultRef.current = {
           query: trimmedQuery,
+          mode,
           tracks,
           error: '',
           searched: true,
@@ -135,6 +146,7 @@ export default function SearchScreen({ navigation, route }) {
       const message = err.message || 'Falha ao realizar busca.';
       latestResultRef.current = {
         query: trimmedQuery,
+        mode,
         tracks: [],
         error: message,
         searched: true,
@@ -159,6 +171,9 @@ export default function SearchScreen({ navigation, route }) {
     suggestionRequestRef.current += 1;
     setSuggestions([]);
     setSuggestionsVisible(false);
+    // A suggested query (e.g. an artist from Home) searches songs.
+    searchModeRef.current = 'music';
+    setSearchMode('music');
     setQuery(suggestedQuery);
     handleSearch(suggestedQuery);
     navigation.setParams?.({ query: undefined });
@@ -175,7 +190,7 @@ export default function SearchScreen({ navigation, route }) {
       logEvent('UI', 'Busca em foco');
       const latest = latestResultRef.current;
       const cleanup = () => { focusedRef.current = false; logEvent('UI', 'Busca fora de foco'); };
-      if (!latest || latest.query !== queryRef.current) return cleanup;
+      if (!latest || latest.query !== queryRef.current || latest.mode !== searchModeRef.current) return cleanup;
       if (latest.requestId !== searchRequestRef.current) return cleanup;
       setResults(latest.tracks);
       setError(latest.error);
@@ -193,7 +208,7 @@ export default function SearchScreen({ navigation, route }) {
     pendingPresentationRef.current = null;
     setQuery(text);
     queryRef.current = text.trim();
-    setSuggestionsVisible(true);
+    setSuggestionsVisible(searchModeRef.current === 'music');
     setSuggestions([]);
 
     if (searchTimeoutRef.current) {
@@ -212,7 +227,7 @@ export default function SearchScreen({ navigation, route }) {
       return;
     }
 
-    if (queryRef.current.length >= 2) {
+    if (searchModeRef.current === 'music' && queryRef.current.length >= 2) {
       suggestionTimeoutRef.current = setTimeout(async () => {
         suggestionTimeoutRef.current = null;
         try {
@@ -266,12 +281,36 @@ export default function SearchScreen({ navigation, route }) {
     setLoading(false);
   };
 
+  const handleModeChange = (mode) => {
+    if (mode === searchModeRef.current) return;
+    searchModeRef.current = mode;
+    setSearchMode(mode);
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+    if (suggestionTimeoutRef.current) clearTimeout(suggestionTimeoutRef.current);
+    suggestionRequestRef.current += 1;
+    setSuggestions([]);
+    setSuggestionsVisible(false);
+    // Results of the other mode must never be shown (or opened) under this
+    // tab: clear them, then re-run the current query in the new mode.
+    latestResultRef.current = null;
+    setResults([]);
+    setError('');
+    setSearched(false);
+    if (queryRef.current) handleSearch(queryRef.current, { mode });
+    else { searchRequestRef.current += 1; setLoading(false); }
+  };
+
   /**
-   * Play a song
+   * Play a song (or, in clip mode, open the picked clip in video mode)
    */
   const handlePlayTrack = (track) => {
-    // Navigate to the Player that manages audio (avoids duplication with mediaService)
-    navigation.navigate('Player', { track });
+    // Navigate to the Player that manages audio (avoids duplication with mediaService).
+    // A picked clip opens straight in video mode, playing that exact video.
+    if (searchModeRef.current === 'video') {
+      navigation.navigate('Player', { track, initialMediaType: 'video' });
+    } else {
+      navigation.navigate('Player', { track });
+    }
   };
 
   /**
@@ -295,22 +334,26 @@ export default function SearchScreen({ navigation, route }) {
         <TrackArtwork
           uri={item.artworkUrl}
           videoId={item.id || item.videoId}
-          style={styles.trackImage}
+          style={searchMode === 'video' ? styles.clipImage : styles.trackImage}
           placeholderText="🎵"
         />
-        
+
         <View style={styles.trackInfo}>
-          <Text style={styles.trackTitle} numberOfLines={1}>
+          <Text style={styles.trackTitle} numberOfLines={searchMode === 'video' ? 2 : 1}>
             {item.title}
           </Text>
           <Text style={styles.trackArtist} numberOfLines={1}>
-            {item.artist}
+            {searchMode === 'video' ? (item.channel || item.artist) : item.artist}
           </Text>
-          {(item.album || (item.duration && item.duration !== '00:00')) && (
-            <Text style={styles.trackDuration} numberOfLines={1}>
-              {[item.album, item.duration !== '00:00' ? item.duration : null].filter(Boolean).join(' · ')}
-            </Text>
-          )}
+          {searchMode === 'video'
+            ? (item.duration && item.duration !== '00:00' && (
+              <Text style={styles.trackDuration} numberOfLines={1}>{item.duration}</Text>
+            ))
+            : ((item.album || (item.duration && item.duration !== '00:00')) && (
+              <Text style={styles.trackDuration} numberOfLines={1}>
+                {[item.album, item.duration !== '00:00' ? item.duration : null].filter(Boolean).join(' · ')}
+              </Text>
+            ))}
         </View>
 
         <View style={styles.playButton}>
@@ -364,8 +407,8 @@ export default function SearchScreen({ navigation, route }) {
     return (
       <View style={styles.emptyContainer}>
         <Text style={styles.emptyEmoji}>🎵</Text>
-        <Text style={styles.emptyText}>Busque por músicas</Text>
-        <Text style={styles.emptySubtext}>Digite o nome da faixa e escolha a versão que quer ouvir.</Text>
+        <Text style={styles.emptyText}>{searchMode === 'video' ? 'Busque por clipes' : 'Busque por músicas'}</Text>
+        <Text style={styles.emptySubtext}>{searchMode === 'video' ? 'Digite o nome da faixa e escolha o videoclipe que quer assistir.' : 'Digite o nome da faixa e escolha a versão que quer ouvir.'}</Text>
       </View>
     );
   };
@@ -424,7 +467,7 @@ export default function SearchScreen({ navigation, route }) {
               <TextInput
                 ref={searchInputRef}
                 style={styles.searchInput}
-              placeholder="Buscar músicas..."
+              placeholder={searchMode === 'video' ? 'Buscar clipes...' : 'Buscar músicas...'}
               placeholderTextColor="#727272"
               value={query}
               onChangeText={handleQueryChange}
@@ -468,7 +511,30 @@ export default function SearchScreen({ navigation, route }) {
         </View>
       </View>
 
-      {suggestionsVisible && suggestions.length > 0 && (
+      {/* Mode toggle: songs (music catalog) or clips (regular YouTube) */}
+      <View style={[styles.modeContainer, isTVLayout && styles.modeContainerTV]}>
+        {[{ mode: 'music', label: 'Músicas' }, { mode: 'video', label: 'Clipes' }].map(({ mode, label }, index) => (
+          <Focusable
+            key={`search-mode-${mode}`}
+            id={`search-mode-${mode}`}
+            group="search"
+            order={-0.4 + index * 0.05}
+            onPress={() => handleModeChange(mode)}
+          >
+            <TouchableOpacity
+              style={[styles.modeButton, searchMode === mode && styles.modeButtonActive]}
+              focusable={false}
+              activeOpacity={0.75}
+              accessibilityLabel={label}
+              onPress={() => handleModeChange(mode)}
+            >
+              <Text style={[styles.modeButtonText, searchMode === mode && styles.modeButtonTextActive]}>{label}</Text>
+            </TouchableOpacity>
+          </Focusable>
+        ))}
+      </View>
+
+      {suggestionsVisible && suggestions.length > 0 && searchMode === 'music' && (
         <View style={[styles.suggestionsContainer, isTVLayout && styles.suggestionsContainerTV]}>
           {suggestions.map((suggestion, index) => (
             <Focusable
@@ -646,6 +712,42 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 8,
+  },
+  clipImage: {
+    width: 96,
+    height: 54,
+    borderRadius: 8,
+  },
+  modeContainer: {
+    flexDirection: 'row',
+    gap: 10,
+    marginHorizontal: 20,
+    marginBottom: 12,
+  },
+  modeContainerTV: {
+    width: '100%',
+    maxWidth: 1200,
+    alignSelf: 'center',
+    marginHorizontal: 0,
+  },
+  modeButton: {
+    paddingHorizontal: 20,
+    paddingVertical: 9,
+    borderRadius: 20,
+    backgroundColor: '#282828',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  modeButtonActive: {
+    backgroundColor: '#1DB954',
+  },
+  modeButtonText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#B3B3B3',
+  },
+  modeButtonTextActive: {
+    color: '#FFFFFF',
   },
   trackImagePlaceholder: {
     width: 56,

@@ -81,11 +81,19 @@ await test('foreground video search recovers from an empty remote catalog withou
 await test('history, playlists and most-played retain source evidence after saving a cleaned title',async()=>{
  const writes=[];const firestore={doc:(...parts)=>parts.slice(1).join('/'),collection:(...parts)=>parts.slice(1).join('/'),getDoc:async()=>({exists:()=>false}),
   setDoc:async(path,data)=>writes.push([path,data]),serverTimestamp:()=>0,where:()=>null,orderBy:()=>null,limit:()=>null,query:value=>value,
+  writeBatch:()=>({set:()=>{},delete:()=>{},commit:async()=>{}}),deleteDoc:async()=>{},
   getDocs:async()=>({docs:[],forEach:fn=>{for(const [path,data] of writes.filter(([path])=>path.includes('Most played songs')))fn({id:'track',data:()=>data});}})};
- const h=harness({'firebase/firestore':firestore,'../config/firebase':{getDb:()=>({})}});const service=h.load('src/services/musicService.js');
+ const h=harness({'firebase/firestore':firestore,'../config/firebase':{getDb:()=>({}),getFirebaseAuth:()=>({currentUser:null})},
+  './userService':{getUserId:async()=>'user'}});const service=h.load('src/services/musicService.js');
  const track={...song('abcdefghijk'),title:'Dynamite',originalTitle:'BTS - Dynamite (Official MV)',videoType:'MUSIC_VIDEO_TYPE_OMV'};
- await service.reportPlay('user',track);await service.addToPlaylist('user','list',track);
- assert.ok(writes.length>=3);assert.ok(writes.every(([,data])=>data.originalTitle===track.originalTitle));
+ await service.reportPlay('user',track);
+ const created=await service.createPlaylist('user','Lista');await service.addToPlaylist('user',created.playlistId,track);
+ assert.ok(writes.length>=2);assert.ok(writes.every(([,data])=>data.originalTitle===track.originalTitle));
+ // Playlists are offline-first: the track evidence lives in local storage.
+ const local=[...h.stored.values()].join(' ');assert.ok(local.includes(track.originalTitle));
+ const playlistTracks=await service.getPlaylistTracks('user',created.playlistId);
+ assert.equal(playlistTracks.tracks[0].originalTitle,track.originalTitle);
+ assert.equal(playlistTracks.tracks[0].videoType,'MUSIC_VIDEO_TYPE_OMV');
  const result=await service.getMostPlayed('user');assert.equal(result.tracks[0].originalTitle,track.originalTitle);assert.equal(result.tracks[0].videoType,'MUSIC_VIDEO_TYPE_OMV');
 });
 await test('guest offline decisions reach the shared catalog on retry and another device can reuse them',async()=>{

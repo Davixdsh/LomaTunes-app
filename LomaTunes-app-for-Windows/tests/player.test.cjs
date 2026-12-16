@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const {buildLoadRequest, normalizeStatus, statusError} =
+const {buildLoadRequest, normalizeStatus, statusError, upgradeArtworkUrl} =
   require('../src/adapters/playerLogic.cjs');
 
 const read = p => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
@@ -92,4 +92,20 @@ test('fabric video component registered and codegen present', () => {
     '../windows/LomaTunesWindows/codegen/react/components/LomaTunesWindowsSpec/LomaTunesVideoView.g.h')));
   assert.ok(fs.existsSync(path.join(__dirname,
     '../windows/LomaTunesWindows/codegen/NativeLomaTunesPlayerSpec.g.h')));
+});
+
+test('SMTC artwork upgrades Google thumbnails to a moderate size', () => {
+  assert.equal(
+    upgradeArtworkUrl('https://yt3.ggpht.com/abc=s176-c-k-c0x00ffffff-no-rj'),
+    'https://yt3.ggpht.com/abc=s512-c-k-c0x00ffffff-no-rj');
+  assert.equal(
+    buildLoadRequest({uri: 'https://cdn.example/v.mp4',
+      artworkUrl: 'https://lh3.googleusercontent.com/abc=w120-h90'}).artworkUrl,
+    'https://lh3.googleusercontent.com/abc=w512-h384');
+  assert.equal(
+    upgradeArtworkUrl('https://lh3.googleusercontent.com/abc=s0'),
+    'https://lh3.googleusercontent.com/abc=s0');
+  assert.equal(
+    upgradeArtworkUrl('https://example.com/abc=s120'),
+    'https://example.com/abc=s120');
 });

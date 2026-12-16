@@ -17,6 +17,58 @@ FORMATS = {"youtube": YOUTUBE_LIST, "youtubeMusic": YOUTUBE_LIST,
 ACCESS = "Confira o ID. A playlist precisa ser pública ou não listada, quando a plataforma permitir."
 
 
+def _url_area(url):
+    pair = re.search(r"[=-]w(\d+)-h(\d+)(?=[-&#?]|$)", url)
+    if pair:
+        return int(pair.group(1)) * int(pair.group(2))
+    single = re.search(r"[=-][sw](\d+)(?=[-&#?]|$)", url)
+    if single:
+        return int(single.group(1)) ** 2
+    youtube = re.search(r"/(maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg(?:\?|$)", url, re.I)
+    if youtube:
+        return {"maxresdefault": 1280 * 720, "sddefault": 640 * 480,
+                "hqdefault": 480 * 360, "mqdefault": 320 * 180,
+                "default": 120 * 90}[youtube.group(1).lower()]
+    return 0
+
+
+def _largest_thumbnail(source):
+    """Largest artwork by pixel area from a track/playlist payload.
+
+    Provider thumbnail lists carry explicit width/height; single URLs
+    fall back to their size tokens. Unknown-area URLs keep provider
+    preference order (picture_xl first for Deezer-style payloads).
+    """
+    candidates = []
+
+    def add(url, width=None, height=None):
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            return
+        area = width * height if isinstance(width, (int, float)) and isinstance(height, (int, float)) \
+            and width > 0 and height > 0 else _url_area(url)
+        candidates.append((area, -len(candidates), url))
+
+    if isinstance(source, dict):
+        for thumb in source.get("thumbnails") or []:
+            if isinstance(thumb, dict):
+                add(thumb.get("url"), thumb.get("width"), thumb.get("height"))
+            else:
+                add(thumb)
+        for key in ("picture_xl", "cover_xl", "artworkUrl", "thumbnail",
+                    "picture_big", "cover_big", "picture_medium", "picture"):
+            add(source.get(key))
+    elif isinstance(source, list):
+        for thumb in source:
+            if isinstance(thumb, dict):
+                add(thumb.get("url"), thumb.get("width"), thumb.get("height"))
+            else:
+                add(thumb)
+    if not candidates:
+        return ""
+    best = max(candidates)
+    return best[2] if best[0] > 0 else candidates[0][2]
+
+
 def _names(track):
     return [a["name"] for a in track.get("artists") or [] if isinstance(a, dict) and a.get("name")]
 
@@ -32,7 +84,7 @@ def _playable(track):
     artist = track.get("artist") or ", ".join(artists) or track.get("uploader") or track.get("channel") or ""
     return {"id": video, "title": title, "artist": artist, "artists": artists,
             "uri": f"https://www.youtube.com/watch?v={video}",
-            "artworkUrl": f"https://i.ytimg.com/vi/{video}/hqdefault.jpg",
+            "artworkUrl": _largest_thumbnail(track) or f"https://i.ytimg.com/vi/{video}/hqdefault.jpg",
             "duration": track.get("duration_seconds") or track.get("duration") or 0}
 
 
@@ -55,7 +107,7 @@ def _youtube(provider, identifier):
     rows = [_playable(t) if isinstance(t, dict) else None for t in entries]
     total = info.get("trackCount") if provider == "youtubeMusic" else info.get("playlist_count")
     omitted = max(0, total - len(rows)) if isinstance(total, int) else 0
-    return info.get("title"), rows, omitted
+    return info.get("title"), rows, omitted, _largest_thumbnail(info)
 
 
 def _public_json(url, **params):
@@ -80,7 +132,7 @@ def _deezer(identifier):
             raise ValueError("O Deezer não retornou todas as faixas. Tente novamente.")
         entries.extend((t.get("title") or "", (t.get("artist") or {}).get("name") or "") for t in batch)
         if not page.get("next"):
-            return info.get("title"), entries
+            return info.get("title"), entries, _largest_thumbnail(info)
         index += len(batch)
 
 
@@ -89,7 +141,7 @@ def _listenbrainz(identifier):
     metadata = (info.get("extension") or {}).get("https://musicbrainz.org/doc/jspf#playlist") or {}
     if metadata.get("public") is False or not isinstance(info.get("track"), list):
         raise ValueError(ACCESS)
-    return info.get("title"), [(t.get("title") or "", t.get("creator") or "") for t in info["track"]]
+    return info.get("title"), [(t.get("title") or "", t.get("creator") or "") for t in info["track"]], _largest_thumbnail(info)
 
 
 def _key(value):
@@ -113,10 +165,11 @@ def read_playlist(provider, identifier):
     if provider not in FORMATS or not FORMATS[provider].fullmatch(identifier):
         raise ValueError("Informe apenas o ID da playlist da plataforma escolhida.")
     omitted = 0
+    cover = ""
     if provider in ("youtube", "youtubeMusic"):
-        name, rows, omitted = _youtube(provider, identifier)
+        name, rows, omitted, cover = _youtube(provider, identifier)
     else:
-        name, entries = (_deezer if provider == "deezer" else _listenbrainz)(identifier)
+        name, entries, cover = (_deezer if provider == "deezer" else _listenbrainz)(identifier)
         unique = list(dict.fromkeys(entries))
         with ThreadPoolExecutor(max_workers=3) as workers:
             matches = dict(zip(unique, workers.map(_match_track, unique)))
@@ -126,4 +179,5 @@ def read_playlist(provider, identifier):
         raise ValueError("A playlist está vazia ou nenhuma faixa disponível foi encontrada no catálogo.")
     snapshot = hashlib.sha256("\n".join(t["id"] for t in tracks).encode()).hexdigest()
     return {"success": True, "name": name or "Playlist importada", "tracks": tracks,
+            "artworkUrl": cover or tracks[0]["artworkUrl"],
             "skipped": omitted + len(rows) - len(tracks), "snapshot": snapshot}

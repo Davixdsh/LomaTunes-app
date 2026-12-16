@@ -5,33 +5,59 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-async function fixture() {
-  const docs = new Map();
-  const data = { success: true, name: 'Uma lista', skipped: 2, snapshot: 'a'.repeat(64), tracks: [] };
-  for (let i = 0; i < 405; i++) data.tracks.push({ id: String(i % 400).padStart(11, '0'), title: 'Faixa ' + i });
-  const db = { failAt: 200, loads: 0 };
-  const ref = (...parts) => parts.filter(p => p !== db).join('/');
-  const api = {
-    'firebase/firestore': {
-      doc: ref, serverTimestamp: () => 1,
-      runTransaction: async (_, run) => {
-        const staged = new Map();
-        const result = await run({ get: async key => ({ data: () => docs.get(key), exists: () => docs.has(key) }),
-          set: (key, value) => staged.set(key, { ...docs.get(key), ...value }) });
-        if (db.failAt && result.count > db.failAt) throw new Error('conexão interrompida');
-        for (const [key, value] of staged) docs.set(key, value);
-        return result;
-      },
-    },
-    '../config/firebase': { getDb: () => db, ensurePreferencesSession: async () => ({ uid: 'uid' }) },
-    '../native/YtDlpBridge': { readPublicPlaylist: async () => { db.loads++; return data; } },
-  };
-  const module = new vm.SourceTextModule(readFileSync(path.join(__dirname, '../src/services/playlistImport.js'), 'utf8'));
-  await module.link(async name => new vm.SyntheticModule(Object.keys(api[name]), function() {
-    for (const [key, value] of Object.entries(api[name])) this.setExport(key, value);
-  }));
+async function loadModule(file, mocks) {
+  const module = new vm.SourceTextModule(readFileSync(path.join(__dirname, '..', file), 'utf8'));
+  await module.link(async name => {
+    if (!(name in mocks)) throw new Error(`Unmocked import ${name} from ${file}`);
+    const values = mocks[name];
+    return new vm.SyntheticModule(Object.keys(values), function () {
+      for (const [key, value] of Object.entries(values)) this.setExport(key, value);
+    });
+  });
   await module.evaluate();
-  return { docs, db, service: module.namespace.importPlaylist, sources: module.namespace.playlistSources };
+  return module.namespace;
+}
+
+async function fixture() {
+  // Real playlistStore + playlistImport over in-memory AsyncStorage.
+  // Firebase doubles record any touch: import must not need them.
+  const stored = new Map();
+  const data = { success: true, name: 'Uma lista', skipped: 2, snapshot: 'a'.repeat(64),
+    artworkUrl: 'https://lh3.googleusercontent.com/cover=w544-h544', tracks: [] };
+  for (let i = 0; i < 405; i++) data.tracks.push({ id: String(i % 400).padStart(11, '0'), title: 'Faixa ' + i });
+  const db = { loads: 0, firebaseTouches: 0, failNextRecordWrite: false };
+  const storage = {
+    getItem: async key => stored.get(key) ?? null,
+    setItem: async (key, value) => {
+      if (db.failNextRecordWrite && key.includes('/playlist/')) {
+        db.failNextRecordWrite = false;
+        throw new Error('armazenamento interrompido');
+      }
+      stored.set(key, value);
+    },
+    removeItem: async key => stored.delete(key),
+    getAllKeys: async () => [...stored.keys()],
+  };
+  const store = await loadModule('src/services/playlistStore.js', {
+    '@react-native-async-storage/async-storage': { default: storage },
+    'firebase/firestore': {
+      collection: () => { db.firebaseTouches++; },
+      doc: () => { db.firebaseTouches++; },
+      getDocs: async () => { db.firebaseTouches++; throw new Error('offline'); },
+      writeBatch: () => { db.firebaseTouches++; throw new Error('offline'); },
+      deleteDoc: async () => { db.firebaseTouches++; },
+    },
+    '../config/firebase': {
+      getDb: () => { db.firebaseTouches++; return {}; },
+      getFirebaseAuth: () => ({ currentUser: null }),
+    },
+    './userService': { getUserId: async () => 'usr_guestlocal' },
+  });
+  const service = await loadModule('src/services/playlistImport.js', {
+    '../native/YtDlpBridge': { readPublicPlaylist: async () => { db.loads++; return data; } },
+    './playlistStore': store,
+  });
+  return { stored, db, store, service: service.importPlaylist, sources: service.playlistSources };
 }
 
 test('all sources use just the ID, with no network read for malformed input', async () => {
@@ -43,24 +69,29 @@ test('all sources use just the ID, with no network read for malformed input', as
   assert.equal(db.loads, 0);
 });
 
-test('large import resumes at its committed cursor; order, repeats and reimport are preserved', async () => {
-  const { db, docs, service } = await fixture();
+test('large import saves locally without Firebase; order, repeats and reimport are preserved', async () => {
+  const { db, store, service } = await fixture();
   const run = () => service('youtube', 'PL01234567890');
-  await assert.rejects(run(), /interrompida/);
-  const parent = [...docs.keys()].find(key => !key.includes('/Tracks/'));
-  assert.equal(docs.get(parent).importPending, true);
-  assert.equal(docs.get(parent).trackCount, 200);
-  db.failAt = 0;
+  db.failNextRecordWrite = true;
+  await assert.rejects(run(), /interrompido/);
+  assert.equal((await store.listLocalPlaylists('usr_guestlocal')).count, 0,
+    'a failed local save leaves no partial playlist behind');
   const result = await run();
   assert.equal(result.count, 405);
   assert.equal(result.skipped, 2);
-  assert.equal(docs.get(parent).importPending, false);
-  assert.equal(docs.size, 406);
-  const duplicate = docs.get(parent + '/Tracks/00000000000-400');
-  assert.equal(duplicate.videoId, '00000000000');
-  assert.equal(duplicate.importPosition, 400);
-  assert.equal((await run()).existing, true);
-  assert.equal(docs.size, 406);
+  assert.equal(result.existing, false);
+  assert.equal(db.firebaseTouches, 0, 'import never touches Firebase');
+  const { playlists } = await store.listLocalPlaylists('usr_guestlocal');
+  assert.equal(playlists.length, 1);
+  assert.equal(playlists[0].trackCount, 405);
+  assert.equal(playlists[0].artworkUrl, 'https://lh3.googleusercontent.com/cover=w544-h544');
+  const { tracks } = await store.getLocalPlaylistTracks('usr_guestlocal', result.playlistId);
+  assert.equal(tracks.length, 405);
+  assert.equal(tracks[400].id, '00000000000');
+  assert.equal(tracks[400].videoId, '00000000000');
+  assert.equal(tracks[400].importPosition, 400);
+  assert.equal((await run()).existing, true, 'same snapshot dedupes instead of duplicating');
+  assert.equal((await store.listLocalPlaylists('usr_guestlocal')).count, 1);
 });
 
 test('Library opens the platform chooser, submits only the ID, and plays an imported track', async () => {

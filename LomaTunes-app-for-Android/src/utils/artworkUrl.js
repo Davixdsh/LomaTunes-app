@@ -1,0 +1,148 @@
+/**
+ * Artwork URL helpers.
+ *
+ * Google-hosted artwork (lh*.googleusercontent.com, yt*.ggpht.com and
+ * other *.ggpht.com hosts) encodes the served size in the URL itself
+ * (=s120, =w120-h90, -s176-c-k-...). Rewriting those tokens asks the
+ * same CDN for a larger rendition of the same image; the original URL
+ * always stays as the fallback candidate when the upgrade fails.
+ */
+
+const GOOGLE_ARTWORK_HOST = /^https:\/\/(?:lh\d+\.googleusercontent\.com|googleusercontent\.com|[a-z0-9-]+\.ggpht\.com)\//i;
+
+export const PLAYER_ARTWORK_TARGET = 1080;
+export const LIST_ARTWORK_TARGET = 512;
+
+/**
+ * Return the same Google artwork URL at (at least) the target size, or
+ * null when the URL is not Google-hosted, has no size token, already
+ * meets the target, or requests the original size (=s0).
+ * Width/height pairs scale proportionally so the aspect ratio is kept.
+ */
+export function upgradeArtworkUrl(uri, target = LIST_ARTWORK_TARGET) {
+  if (typeof uri !== 'string' || !GOOGLE_ARTWORK_HOST.test(uri)) return null;
+  const goal = Math.max(1, Math.round(Number(target) || LIST_ARTWORK_TARGET));
+  let changed = false;
+  const upgraded = uri.replace(
+    /([=-])w(\d+)-h(\d+)(?=[-&#?]|$)|([=-])([swh])(\d+)(?=[-&#?]|$)/g,
+    (part, pairPrefix, width, height, singlePrefix, dimension, pixels) => {
+      if (pairPrefix) {
+        const w = Number(width);
+        const h = Number(height);
+        if (!w || !h || Math.max(w, h) >= goal) return part;
+        const scale = goal / Math.max(w, h);
+        changed = true;
+        return `${pairPrefix}w${Math.max(1, Math.round(w * scale))}-h${Math.max(1, Math.round(h * scale))}`;
+      }
+      const value = Number(pixels);
+      if (!value || value >= goal) return part;
+      changed = true;
+      return `${singlePrefix}${dimension}${goal}`;
+    },
+  );
+  return changed ? upgraded : null;
+}
+
+function isHttpUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
+
+/**
+ * Ordered artwork candidates for TrackArtwork: the upgraded Google
+ * rendition first (1080 in the player, a moderate 512 in lists), then
+ * the original URL as fallback, then any extras, then YouTube's own
+ * thumbnails for the video id.
+ */
+export function buildArtworkCandidates(uri, videoId, extraUris, highResolution) {
+  const target = highResolution ? PLAYER_ARTWORK_TARGET : LIST_ARTWORK_TARGET;
+  const list = [];
+  const push = (value) => {
+    if (isHttpUrl(value) && !list.includes(value)) list.push(value);
+  };
+  const pushWithUpgrade = (value) => {
+    push(upgradeArtworkUrl(value, target));
+    push(value);
+  };
+  const id = String(videoId || '');
+  const youtubeId = /^[A-Za-z0-9_-]{11}$/.test(id);
+  if (highResolution) {
+    push(upgradeArtworkUrl(uri, target));
+    // A small YouTube thumbnail must not shadow maxres/sd; it still
+    // appears below as the last-resort fallback.
+    if (typeof uri === 'string' && !/\/(?:default|mqdefault|hqdefault)\.jpg(?:\?|$)/i.test(uri)) push(uri);
+    if (youtubeId) {
+      push(`https://i.ytimg.com/vi/${id}/maxresdefault.jpg`);
+      push(`https://i.ytimg.com/vi/${id}/sddefault.jpg`);
+      push(`https://i.ytimg.com/vi/${id}/hqdefault.jpg`);
+    }
+  } else {
+    pushWithUpgrade(uri);
+  }
+  if (Array.isArray(extraUris)) extraUris.forEach(pushWithUpgrade);
+  else pushWithUpgrade(extraUris);
+  push(uri);
+  if (youtubeId) {
+    push(`https://i.ytimg.com/vi/${id}/hqdefault.jpg`);
+    push(`https://i.ytimg.com/vi/${id}/mqdefault.jpg`);
+  }
+  return list;
+}
+
+/** Estimated pixel area of an artwork URL from its size tokens. */
+export function artworkUrlArea(uri) {
+  if (typeof uri !== 'string') return 0;
+  const pair = uri.match(/[=-]w(\d+)-h(\d+)(?=[-&#?]|$)/);
+  if (pair) return Number(pair[1]) * Number(pair[2]);
+  const single = uri.match(/[=-]s(\d+)(?=[-&#?]|$)/);
+  if (single) return Number(single[1]) * Number(single[1]);
+  const width = uri.match(/[=-]w(\d+)(?=[-&#?]|$)/);
+  if (width) return Number(width[1]) * Number(width[1]);
+  const youtube = uri.match(/\/(maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg(?:\?|$)/i);
+  if (youtube) {
+    return {
+      maxresdefault: 1280 * 720,
+      sddefault: 640 * 480,
+      hqdefault: 480 * 360,
+      mqdefault: 320 * 180,
+      default: 120 * 90,
+    }[youtube[1].toLowerCase()] || 0;
+  }
+  return 0;
+}
+
+/**
+ * Pick the largest artwork a track carries, by pixel area: explicit
+ * thumbnail dimensions first, size tokens in the URL second. When no
+ * area is known at all, keep the previous preference order
+ * (artworkUrl, thumbnail, last thumbnail).
+ */
+export function pickLargestArtworkUrl(track) {
+  if (!track || typeof track !== 'object') return null;
+  const candidates = [];
+  const add = (url, width, height) => {
+    if (!isHttpUrl(url)) return;
+    const area = Number(width) > 0 && Number(height) > 0
+      ? Number(width) * Number(height)
+      : artworkUrlArea(url);
+    candidates.push({ url, area });
+  };
+  if (Array.isArray(track.thumbnails)) {
+    for (const thumbnail of track.thumbnails) {
+      if (typeof thumbnail === 'string') add(thumbnail);
+      else add(thumbnail?.url, thumbnail?.width, thumbnail?.height);
+    }
+  }
+  add(track.artworkUrl);
+  add(track.thumbnail);
+  const best = candidates.reduce(
+    (winner, candidate) => (candidate.area > (winner?.area || 0) ? candidate : winner),
+    null,
+  );
+  if (best && best.area > 0) return best.url;
+  const lastThumbnail = Array.isArray(track.thumbnails)
+    ? track.thumbnails[track.thumbnails.length - 1]
+    : null;
+  return track.artworkUrl || track.thumbnail
+    || (typeof lastThumbnail === 'string' ? lastThumbnail : lastThumbnail?.url)
+    || null;
+}

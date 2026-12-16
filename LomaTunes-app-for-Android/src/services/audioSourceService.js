@@ -154,38 +154,45 @@ function titleAlternatives(value) {
   return [clean, clean.replace(/\([^)]*\)/g, ' ').trim(), ...[...clean.matchAll(/\(([^)]+)\)/g)].map(match => match[1])].filter(Boolean);
 }
 
-function evaluateClip(candidate, { artist, title, durationSec, excludedVideoId }) {
+// Same acceptance filter as always (no cover/live/variant loosening); the
+// detailed form only names WHY a candidate was rejected, for counting.
+function evaluateClipDetailed(candidate, { artist, title, durationSec, excludedVideoId }) {
   const videoId = getVideoId(candidate);
-  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || '') || videoId === excludedVideoId) return null;
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || '') || videoId === excludedVideoId) return { rejected: 'invalid-or-excluded-id' };
   const videoType = candidate.videoType || candidate.video_type;
   const rawTitle = candidate.originalTitle || candidate.rawTitle || candidate.title || '';
   const isCatalogAudio = videoType === 'MUSIC_VIDEO_TYPE_ATV' || (candidate.resultType || candidate.result_type) === 'song';
   if (isCatalogAudio || AUDIO_ONLY_TITLE.test(rawTitle) || candidate.is_live ||
-      ['is_live', 'is_upcoming', 'was_live'].includes(candidate.live_status)) return null;
-  if (videoType !== 'MUSIC_VIDEO_TYPE_OMV' && !CLIP_TITLE.test(rawTitle)) return null;
-  if (findBlockedVariants(rawTitle, title).length) return null;
+      ['is_live', 'is_upcoming', 'was_live'].includes(candidate.live_status)) return { rejected: 'catalog-audio-only-or-live' };
+  if (videoType !== 'MUSIC_VIDEO_TYPE_OMV' && !CLIP_TITLE.test(rawTitle)) return { rejected: 'not-a-clip-title' };
+  const blockedVariants = findBlockedVariants(rawTitle, title);
+  if (blockedVariants.length) return { rejected: `blocked-variant:${blockedVariants[0]}` };
 
   const publisher = publisherEvidence(candidate, artist);
   const publisherScore = { vevo: 34, official: 32, artist: 30, label: 26 }[publisher.kind];
-  if (!publisherScore) return null;
+  if (!publisherScore) return { rejected: 'publisher' };
   const parsed = parseArtistFromTrack({ ...candidate, title: rawTitle });
   const parsedArtistMatches = sameArtist(parsed?.artist, artist);
   const prefix = `${normalizeName(artist)} `;
   const candidateTitle = parsedArtistMatches ? parsed.title : rawTitle;
   if (!publisher.artistMatches && !parsedArtistMatches && !sameArtist(candidate.artist, artist) &&
-      !normalizeName(rawTitle).startsWith(prefix)) return null;
+      !normalizeName(rawTitle).startsWith(prefix)) return { rejected: 'artist-mismatch' };
 
   const names = titleAlternatives(candidateTitle).map(name => {
     const normalized = normalizeName(name);
     return normalized.startsWith(prefix) ? normalized.slice(prefix.length) : name;
   });
   const similarity = Math.max(0, ...names.flatMap(name => titleAlternatives(title).map(expected => textSimilarity(name, expected))));
-  if (similarity < 0.8) return null;
+  if (similarity < 0.8) return { rejected: 'title-similarity' };
   const duration = parseDurationToSec(candidate.duration);
   const difference = duration && durationSec ? Math.abs(duration - durationSec) : 0;
-  if (difference > 90) return null;
+  if (difference > 90) return { rejected: 'duration' };
   const score = Math.round(similarity * 50 + publisherScore + 10 - Math.min(difference / 4, 20));
-  return { candidate, videoId, channel: publisher.channel, kind: publisher.kind, score, similarity };
+  return { selection: { candidate, videoId, channel: publisher.channel, kind: publisher.kind, score, similarity } };
+}
+
+function evaluateClip(candidate, context) {
+  return evaluateClipDetailed(candidate, context).selection || null;
 }
 
 async function searchClips(context) {
@@ -193,26 +200,54 @@ async function searchClips(context) {
   const query = `${context.artist} ${title}`;
   const started = monotonicNowMs();
   let best = null;
+
+  // One attempt: counts returned/accepted/rejected-by-reason for the
+  // diagnostics log. Never logs the query, titles or URLs.
+  const attempt = async (engine, suffix, maxResults, timeoutMs) => {
+    const result = await searchTracks(`${query} ${suffix}`, {
+      type: 'video', maxResults, useCache: !context.force,
+      ...(engine === 'local' ? { forceLocal: true } : { timeoutMs }),
+      operationId: context.operationId,
+    });
+    const tracks = result.tracks || [];
+    const rejected = {};
+    let accepted = 0;
+    for (const track of tracks) {
+      const { selection, rejected: reason } = evaluateClipDetailed(track, context);
+      if (selection) {
+        accepted += 1;
+        if (!best || selection.score > best.score) best = selection;
+      } else {
+        rejected[reason] = (rejected[reason] || 0) + 1;
+      }
+    }
+    logEvent('IDENTIFICATION', 'Busca de clipe: tentativa', {
+      detail: {
+        operationId: context.operationId || null,
+        engine,
+        suffix,
+        success: result.success !== false,
+        code: result.code || null,
+        returned: tracks.length,
+        accepted,
+        rejected,
+      },
+    });
+    return best;
+  };
+
+  // Local first when the caller allows it and the bridge exists (the
+  // foreground player/stream paths): on-device yt-dlp sees regular YouTube
+  // directly. Remote is only the fallback when local accepted nothing.
+  if (context.allowLocalSearch && isLocalYtDlpAvailable()) {
+    await attempt('local', 'official music video', 15);
+    if (best) return best;
+  }
   for (const suffix of ['official music video', 'M/V']) {
     const remainingMs = 10000 - elapsedSince(started);
     if (remainingMs < 1000) break;
-    const result = await searchTracks(`${query} ${suffix}`, {
-      type: 'video', maxResults: 15, useCache: !context.force,
-      timeoutMs: Math.min(4000, remainingMs), operationId: context.operationId,
-    });
-    for (const track of result.tracks || []) {
-      const selection = evaluateClip(track, context);
-      if (selection && (!best || selection.score > best.score)) best = selection;
-    }
+    await attempt('remote', suffix, 15, Math.min(4000, remainingMs));
     if (best?.similarity >= 0.95) return best;
-  }
-  if (best || !context.allowLocalSearch || !isLocalYtDlpAvailable()) return best;
-  const local = await searchTracks(`${query} official music video`, {
-    type: 'video', maxResults: 12, useCache: !context.force, forceLocal: true, operationId: context.operationId,
-  });
-  for (const track of local.tracks || []) {
-    const selection = evaluateClip(track, context);
-    if (selection && (!best || selection.score > best.score)) best = selection;
   }
   return best;
 }

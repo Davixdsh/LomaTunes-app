@@ -8,11 +8,38 @@ import {
 } from 'react-native';
 import Focusable from './Focusable';
 
-const BackIcon = () => <Text style={styles.iconText}>‹</Text>;
-const PlayIcon = () => <Text style={styles.iconText}>▶</Text>;
-const PauseIcon = () => <Text style={styles.iconText}>⏸</Text>;
-const NextIcon = () => <Text style={styles.iconText}>⏭</Text>;
-const PreviousIcon = () => <Text style={styles.iconText}>⏮</Text>;
+// Icons are drawn with Views, never Unicode glyphs: glyph shapes depend on
+// the platform font (Android vs Windows rendered them differently). Every
+// drawing fits the same 28x28 box the 28pt glyphs occupied, in white.
+const BackIcon = () => (
+  <View style={styles.iconBox}>
+    <View style={[styles.chevronBar, styles.chevronBarTop]} />
+    <View style={[styles.chevronBar, styles.chevronBarBottom]} />
+  </View>
+);
+const PlayIcon = () => (
+  <View style={styles.iconBox}>
+    <View style={styles.playTriangle} />
+  </View>
+);
+const PauseIcon = () => (
+  <View style={[styles.iconBox, styles.iconRow]}>
+    <View style={styles.pauseBar} />
+    <View style={styles.pauseBar} />
+  </View>
+);
+const NextIcon = () => (
+  <View style={[styles.iconBox, styles.iconRow]}>
+    <View style={styles.skipTriangleNext} />
+    <View style={styles.skipBar} />
+  </View>
+);
+const PreviousIcon = () => (
+  <View style={[styles.iconBox, styles.iconRow]}>
+    <View style={styles.skipBar} />
+    <View style={styles.skipTrianglePrevious} />
+  </View>
+);
 
 export default function PlayerControls({
   isPlaying = false,
@@ -157,8 +184,71 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
   },
-  iconText: {
-    fontSize: 28,
-    color: '#fff',
+  iconBox: {
+    width: 28,
+    height: 28,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  iconRow: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  playTriangle: {
+    width: 0,
+    height: 0,
+    marginLeft: 4,
+    borderTopWidth: 13,
+    borderBottomWidth: 13,
+    borderLeftWidth: 22,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderLeftColor: '#fff',
+  },
+  pauseBar: {
+    width: 8,
+    height: 26,
+    backgroundColor: '#fff',
+  },
+  skipTriangleNext: {
+    width: 0,
+    height: 0,
+    borderTopWidth: 11,
+    borderBottomWidth: 11,
+    borderLeftWidth: 17,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderLeftColor: '#fff',
+  },
+  skipTrianglePrevious: {
+    width: 0,
+    height: 0,
+    borderTopWidth: 11,
+    borderBottomWidth: 11,
+    borderRightWidth: 17,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderRightColor: '#fff',
+  },
+  skipBar: {
+    width: 5,
+    height: 22,
+    backgroundColor: '#fff',
+  },
+  chevronBar: {
+    position: 'absolute',
+    left: 5,
+    width: 18,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#fff',
+  },
+  chevronBarTop: {
+    top: 6,
+    transform: [{ rotate: '-45deg' }],
+  },
+  chevronBarBottom: {
+    top: 18,
+    transform: [{ rotate: '45deg' }],
   },
 });

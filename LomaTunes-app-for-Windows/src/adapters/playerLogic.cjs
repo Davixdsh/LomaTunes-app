@@ -22,6 +22,36 @@ function sanitizeWindowsHeaders(headers) {
   );
 }
 
+const GOOGLE_ARTWORK_HOST = /^https:\/\/(?:lh\d+\.googleusercontent\.com|googleusercontent\.com|[a-z0-9-]+\.ggpht\.com)\//i;
+
+/**
+ * SMTC artwork: ask Google's CDN for a moderate 512px rendition of the
+ * same image (mirrors the shared artworkUrl util); anything else, an
+ * already-large URL, or an original-size (=s0) request stays untouched.
+ */
+function upgradeArtworkUrl(uri, target = 512) {
+  if (typeof uri !== 'string' || !GOOGLE_ARTWORK_HOST.test(uri)) return uri || '';
+  let changed = false;
+  const upgraded = uri.replace(
+    /([=-])w(\d+)-h(\d+)(?=[-&#?]|$)|([=-])([swh])(\d+)(?=[-&#?]|$)/g,
+    (part, pairPrefix, width, height, singlePrefix, dimension, pixels) => {
+      if (pairPrefix) {
+        const w = Number(width);
+        const h = Number(height);
+        if (!w || !h || Math.max(w, h) >= target) return part;
+        const scale = target / Math.max(w, h);
+        changed = true;
+        return `${pairPrefix}w${Math.max(1, Math.round(w * scale))}-h${Math.max(1, Math.round(h * scale))}`;
+      }
+      const value = Number(pixels);
+      if (!value || value >= target) return part;
+      changed = true;
+      return `${singlePrefix}${dimension}${target}`;
+    },
+  );
+  return changed ? upgraded : uri;
+}
+
 function extensionOf(source) {
   if (!source || typeof source !== 'object') return '';
   if (source.ext) return String(source.ext).toLowerCase();
@@ -66,7 +96,7 @@ function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
     title: source?.title || initialStatus.title || '',
     artist: source?.artist || initialStatus.artist || '',
     album: source?.album || initialStatus.album || '',
-    artworkUrl: source?.artworkUrl || source?.thumbnail || initialStatus.artworkUrl || '',
+    artworkUrl: upgradeArtworkUrl(source?.artworkUrl || source?.thumbnail || initialStatus.artworkUrl || ''),
   };
 }
 
@@ -115,5 +145,5 @@ function statusError(status) {
 
 module.exports = {
   buildLoadRequest, normalizeStatus, statusError, extensionOf,
-  sanitizeWindowsHeaders, loadingStatus,
+  sanitizeWindowsHeaders, loadingStatus, upgradeArtworkUrl,
 };
