@@ -108,6 +108,27 @@ test('metro keeps single source of truth and windows adapters', () => {
   }
 });
 
+test('player return is proven by UIA tree, capture renders window content', () => {
+  const ui = read('scripts/check-ui.ps1');
+  // Main is display:none under the modal: back glyph gone + Main
+  // element on screen proves the modal closed, independent of a
+  // stale screenshot frame on the runner.
+  assert.match(ui, /function Test-PlayerClosed/);
+  assert.match(ui, /Test-OnScreenByName 'Pesquisar'/);
+  // Capture asks the window to render current content instead of
+  // copying a possibly stale desktop surface.
+  assert.match(ui, /PrintWindow\(\$proc\.MainWindowHandle, \$hdc, 2\)/);
+  // Keys go to an explicitly focused app window.
+  assert.match(ui, /function Focus-AppWindow/);
+  assert.match(ui, /\$win\.SetFocus\(\)/);
+  // App root takes native focus when the Player opens and logs
+  // route/back-key evidence for startup.log diagnosis.
+  const app = read('src/App.js');
+  assert.match(app, /rootRef\.current\?\.focus\?\.\(\)/);
+  assert.match(app, /Navigation route:/);
+  assert.match(app, /Back key received:/);
+});
+
 test('ci gates on full interface screens, not only search shell', () => {
   const ui = read('scripts/check-ui.ps1');
   for (const marker of ['Biblioteca', 'Pesquisar', 'Perfil', 'Fazer Login',

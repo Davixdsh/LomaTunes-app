@@ -150,14 +150,29 @@ const TEXT_INPUT_FOCUS_IDS = new Set([
 
 function AppNavigator() {
   const navigationRef = useNavigationContainerRef();
+  const rootRef = useRef(null);
   const [currentRoute, setCurrentRoute] = useState(null);
   const routeRef = useRef(null);
 
   const updateCurrentRoute = useCallback(() => {
     const name = navigationRef.getCurrentRoute()?.name || null;
+    if (routeRef.current !== name) {
+      console.log(`Navigation route: ${routeRef.current ?? 'none'} -> ${name ?? 'none'}`);
+    }
     routeRef.current = name;
     setCurrentRoute(name);
   }, [navigationRef]);
+
+  // The keyboard shell lives on the root View, so the root must hold
+  // native focus for Escape/Backspace to reach it after a mouse click
+  // opens the Player (the click can leave focus on the search field
+  // underneath the modal). Focus only on route changes into Player;
+  // text fields in Auth/Search keep focus when the user clicks them.
+  useEffect(() => {
+    if (currentRoute !== 'Player') return;
+    const timer = setTimeout(() => rootRef.current?.focus?.(), 50);
+    return () => clearTimeout(timer);
+  }, [currentRoute]);
 
   // Windows keyboard shell: there is no Bluetooth remote module, so
   // physical keys feed the same shared FocusManager/player controls
@@ -190,6 +205,7 @@ function AppNavigator() {
       if (editingText) return; // Enter submits the field; Space types.
       if (!revealIfHidden()) FocusManager.selectFocused();
     } else if (key === 'Escape' || key === 'Backspace' || key === 'BrowserBack') {
+      console.log(`Back key received: key=${key} route=${routeName ?? 'none'} editingText=${editingText}`);
       if (editingText && key === 'Backspace') return;
       if (FocusManager.requestBack?.()) return;
       if (routeName === 'Player' && controls?.requestBack?.()) return;
@@ -234,6 +250,7 @@ function AppNavigator() {
 
   return (
     <View
+      ref={rootRef}
       style={styles.root}
       focusable
       onKeyDown={handleKeyDown}

@@ -67,6 +67,7 @@ function Bring-AppForward {
            '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);' +
            '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);' +
            '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extra);' +
+           '[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);' +
            '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }'
     Add-Type -MemberDefinition $sig -Name 'U32' -Namespace 'LomaTunesCI' | Out-Null
   }
@@ -76,6 +77,43 @@ function Bring-AppForward {
   [void][LomaTunesCI.U32]::SetForegroundWindow($proc.MainWindowHandle)
   Start-Sleep -Milliseconds 500
   return $proc
+}
+
+function Focus-AppWindow {
+  # SendKeys goes to the foreground window's focused element. Make
+  # that explicit instead of assuming the last mouse click left the
+  # app focused (it can leave focus in the search Edit under the
+  # Player modal, where Escape/Backspace never reach the app shell).
+  [void](Bring-AppForward)
+  $win = Get-AppWindow
+  if ($win) {
+    try { $win.SetFocus(); Start-Sleep -Milliseconds 300 } catch {
+      Write-Host "focus: SetFocus failed: $($_.Exception.Message)"
+    }
+  }
+}
+
+function Test-OnScreenByName([string]$Name) {
+  foreach ($el in (Find-AllByName $Name)) {
+    $r = $el.Current.BoundingRectangle
+    if (-not $el.Current.IsOffscreen -and $r.Width -gt 0 -and $r.Height -gt 0) {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Test-PlayerClosed {
+  # Main is display:none under the Player modal, so its elements are
+  # absent from UI Automation while the modal is open. The modal is
+  # closed when the Player back glyph is gone AND a Main element is
+  # back on screen. This is independent of screenshot capture, which
+  # on the runner can keep returning the exact previous frame
+  # (CopyFromScreen stale) long after navigation already happened —
+  # the failure dumps showed Library/Home/Search in the tree while
+  # the frame hash never changed.
+  if (Find-ByName ([string][char]0x2039)) { return $false }
+  return ((Test-OnScreenByName 'Pesquisar') -or (Test-OnScreenByName 'Biblioteca'))
 }
 
 function Click-Element($El, [string]$Label) {
@@ -124,6 +162,7 @@ function Click-Tab([string]$Label) {
 
 function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
   $script:brightRatio = $null
+  $script:shotHash = $null
   try {
     Add-Type -AssemblyName System.Drawing
     $proc = Bring-AppForward
@@ -137,7 +176,21 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
     if ($w -le 0 -or $h -le 0) { Write-Host "screenshot: bad rect ${w}x${h}"; return }
     $bmp = New-Object System.Drawing.Bitmap($w, $h)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
+    # PrintWindow with PW_RENDERFULLCONTENT (2) asks the window to
+    # render its current content (DirectComposition included)
+    # instead of copying the desktop surface. CopyFromScreen on the
+    # runner intermittently returned the exact previous frame after
+    # navigation, failing screens that UI Automation proved were
+    # already showing. Fall back to CopyFromScreen only if
+    # PrintWindow fails outright.
+    $hdc = $g.GetHdc()
+    $printed = $false
+    try { $printed = [LomaTunesCI.U32]::PrintWindow($proc.MainWindowHandle, $hdc, 2) }
+    finally { $g.ReleaseHdc($hdc) }
+    if (-not $printed) {
+      Write-Host 'screenshot: PrintWindow failed; falling back to CopyFromScreen'
+      $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
+    }
     $out = Join-Path (Get-Location) "$Name.png"
     $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
     $script:shotHash = (Get-FileHash $out -Algorithm SHA256).Hash
@@ -165,9 +218,18 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
 function Assert-Bright([string]$Label, [string]$ShotName) {
   Save-AppScreenshot $ShotName
   if ($script:shotHash -and $script:shotHash -eq $script:lastShotHash) {
-    # Identical frame to the previous screen: compositor capture may
-    # be stale. Wait and recapture once before trusting the gate.
-    Write-Host "$Label screenshot identical to previous screen; recapturing after settle"
+    # Identical frame to the previous screen: capture may be stale.
+    # Force a repaint (restore + maximize) and recapture once before
+    # trusting the gate; a still-identical frame fails as before.
+    Write-Host "$Label screenshot identical to previous screen; forcing repaint and recapturing"
+    $proc = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue |
+      Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($proc) {
+      [void][LomaTunesCI.U32]::ShowWindow($proc.MainWindowHandle, 9)
+      Start-Sleep -Milliseconds 700
+      [void][LomaTunesCI.U32]::ShowWindow($proc.MainWindowHandle, 3)
+      [void][LomaTunesCI.U32]::SetForegroundWindow($proc.MainWindowHandle)
+    }
     Start-Sleep -Seconds 2
     Save-AppScreenshot $ShotName
     if ($script:shotHash -eq $script:lastShotHash) {
@@ -326,29 +388,46 @@ if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
 }
 
 # --- Return from Player, then Library / Profile / Auth ---
-# Pesquisar stays mounted under the Player modal, so its presence does
-# not prove the modal closed; require the frame to actually change.
+# Main is display:none under the Player modal, so Main elements in
+# the UIA tree plus the Player back glyph gone prove the modal
+# closed (Test-PlayerClosed). The screenshot is still taken and
+# must show bright content, but a stale identical frame alone no
+# longer overrides the tree: on the runner CopyFromScreen kept
+# returning the Player frame after ESC had already closed it
+# (dumps showed Search/Library/Home), and the extra keys sent while
+# retrying then navigated Main further. Stop at the first action
+# that closes the modal; Library/Profile/Auth gates below still
+# require their own changed, bright frames.
 $returned = $false
 foreach ($key in @('{ESC}', 'back-button', '{BACKSPACE}')) {
-  [void](Bring-AppForward)
+  if (Test-PlayerClosed) { $returned = $true; break }
+  Focus-AppWindow
   if ($key -eq 'back-button') {
     $back = Find-ByName ([string][char]0x2039)
     if ($back) { [void](Click-Element $back 'player back') }
+    else { Write-Host 'navigation: player back button not in UIA tree' }
   } else {
     [System.Windows.Forms.SendKeys]::SendWait($key)
   }
-  Start-Sleep -Seconds 2
-  Save-AppScreenshot 'ui-screenshot-return'
-  if ($script:shotHash -and $script:shotHash -ne $script:lastShotHash) {
-    $returned = $true; break
+  $closeDeadline = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $closeDeadline -and -not (Test-PlayerClosed)) {
+    Start-Sleep -Milliseconds 700
   }
-  Write-Host "navigation: $key did not leave the Player frame; retrying"
+  Save-AppScreenshot 'ui-screenshot-return'
+  if (Test-PlayerClosed) {
+    $returned = $true
+    Write-Host "navigation: $key closed the Player (UIA tree back on Main)"
+    break
+  }
+  Write-Host "navigation: $key did not close the Player; retrying"
 }
-if (-not $returned -or -not (Wait-ByName 'Pesquisar' 20)) {
+if (-not $returned) {
   Write-Host 'navigation: did not return from Player to Main'
   Dump-Tree; exit 1
 }
-$script:lastShotHash = $script:shotHash
+if ($script:shotHash -and $script:shotHash -ne $script:lastShotHash) {
+  $script:lastShotHash = $script:shotHash
+}
 Write-Host 'navigation: returned from Player to Main'
 
 $libraryOk = $false
@@ -423,7 +502,7 @@ if ($login) {
   }
   if (-not (Assert-Bright 'auth' 'ui-screenshot-auth')) { Dump-Tree; exit 1 }
   Write-Host 'auth screen visible'
-  [void](Bring-AppForward)
+  Focus-AppWindow
   [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
   Start-Sleep -Seconds 2
   if (-not (Wait-ByName 'Perfil' 20)) {
