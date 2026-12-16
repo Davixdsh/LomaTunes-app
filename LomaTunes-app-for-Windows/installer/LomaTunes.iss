@@ -188,7 +188,7 @@ end;
   Microsoft Corporation before it is ever executed. }
 function DownloadMicrosoftPrerequisite(const Url, FileName, DisplayName: String): String;
 var
-  Dest: String;
+  Dest, Diag: String;
 begin
   Result := '';
   Dest := ExpandConstant('{tmp}\') + FileName;
@@ -198,11 +198,22 @@ begin
       'Invoke-WebRequest -Uri ' + '''' + Url + '''' + ' -OutFile ' + '''' + Dest + '''' + ' -UseBasicParsing') then
     Result := 'Nao foi possivel baixar ' + DisplayName +
       ' do site oficial da Microsoft. Verifique a conexao com a internet e tente novamente.'
-  else if not RunPowerShell(
+  else
+  begin
+    { Record what verification actually saw in the setup log, so a
+      failure is diagnosable instead of a bare refusal. }
+    RunPowerShell(
       '$s=Get-AuthenticodeSignature ' + '''' + Dest + '''' + '; ' +
-      'if($s.Status -ne ' + '''' + 'Valid' + '''' + ' -or $s.SignerCertificate.Subject -notmatch ' + '''' + 'Microsoft Corporation' + '''' + '){exit 1}') then
-    Result := 'A assinatura digital de ' + DisplayName +
-      ' nao pode ser confirmada. O LomaTunes nao foi instalado.';
+      '''' + 'status=' + '''' + '+$s.Status+' + '''' + ' subject=' + '''' + '+$s.SignerCertificate.Subject+' + '''' + ' size=' + '''' + '+(Get-Item ' + '''' + Dest + '''' + ').Length | ' +
+      'Set-Content ' + '''' + ExpandConstant('{tmp}\sig-diagnostic.txt') + '''');
+    if LoadStringFromFile(ExpandConstant('{tmp}\sig-diagnostic.txt'), Diag) then
+      Log('Prerequisite signature diagnostic: ' + Diag);
+    if not RunPowerShell(
+        '$s=Get-AuthenticodeSignature ' + '''' + Dest + '''' + '; ' +
+        'if($s.Status -ne ' + '''' + 'Valid' + '''' + ' -or $s.SignerCertificate.Subject -notmatch ' + '''' + 'Microsoft Corporation' + '''' + '){exit 1}') then
+      Result := 'A assinatura digital de ' + DisplayName +
+        ' nao pode ser confirmada. O LomaTunes nao foi instalado.';
+  end;
 end;
 
 { Download the embedded-Python payload (CPython + Python libraries;
