@@ -63,12 +63,16 @@ function Bring-AppForward {
   if (-not $proc) { return $null }
   if (-not ('LomaTunesCI.U32' -as [type])) {
     $sig = '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);' +
+           '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);' +
            '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);' +
            '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);' +
            '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extra);' +
            '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }'
     Add-Type -MemberDefinition $sig -Name 'U32' -Namespace 'LomaTunesCI' | Out-Null
   }
+  # Maximize first: runner window position/size varies between runs,
+  # which made mouse clicks miss and screenshots capture a sliver.
+  [void][LomaTunesCI.U32]::ShowWindow($proc.MainWindowHandle, 3)
   [void][LomaTunesCI.U32]::SetForegroundWindow($proc.MainWindowHandle)
   Start-Sleep -Milliseconds 500
   return $proc
