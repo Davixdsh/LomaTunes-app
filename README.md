@@ -6,3 +6,7 @@ Repositório do LomaTunes, organizado por plataforma:
 - [`LomaTunes-app-for-Windows/`](LomaTunes-app-for-Windows/) — reservado para a futura versão Windows do LomaTunes. Ainda não há implementação nesta pasta.
 
 Os workflows do GitHub Actions ficam na raiz, em [`.github/workflows/`](.github/workflows/), e apontam para o projeto Android dentro de `LomaTunes-app-for-Android/`.
+
+## Language support
+
+LomaTunes currently supports Portuguese only.
