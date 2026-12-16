@@ -6,6 +6,7 @@
  */
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import { pickLargestArtworkUrl } from '../utils/artworkUrl';
 import {
   startOperation,
   logEvent,
@@ -119,7 +120,7 @@ function normalizeTrack(track) {
     album: textValue(track.album),
     duration: formatDuration(track.duration_seconds || track.duration),
     uri,
-    artworkUrl: track.artworkUrl || track.thumbnail || track.thumbnails?.[track.thumbnails.length - 1]?.url || null,
+    artworkUrl: pickLargestArtworkUrl(track),
     sourceName: track.sourceName || 'youtube',
     isMusicTrack: track.isMusicTrack || false,
   };

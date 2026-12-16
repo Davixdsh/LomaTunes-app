@@ -40,6 +40,55 @@ class PublicLists(unittest.TestCase):
         self.assertEqual(result["tracks"][0]["artist"], "Artista")
         self.assertEqual(result["skipped"], 1)
 
+    def test_largest_thumbnail_and_playlist_cover_are_preserved(self):
+        client = Mock()
+        client.get_playlist.return_value = {
+            "privacy": "PUBLIC", "title": "Músicas",
+            "thumbnails": [
+                {"url": "https://lh3.googleusercontent.com/cover=s120", "width": 120, "height": 120},
+                {"url": "https://lh3.googleusercontent.com/cover=w544-h544", "width": 544, "height": 544},
+            ],
+            "tracks": [{
+                "videoId": "abcdefghijk", "title": "Faixa",
+                "artists": [{"name": "Artista"}],
+                "thumbnails": [
+                    {"url": "https://lh3.googleusercontent.com/a=s60", "width": 60, "height": 60},
+                    {"url": "https://lh3.googleusercontent.com/b=w320-h180", "width": 320, "height": 180},
+                    {"url": "https://lh3.googleusercontent.com/c=s300", "width": 300, "height": 300},
+                ],
+            }, {
+                "videoId": "bbbbbbbbbbb", "title": "Sem capa", "artists": [{"name": "Artista"}],
+            }],
+        }
+        with patch.object(playlists, "_music_client", return_value=client):
+            result = playlists.read_playlist("youtubeMusic", "PLabcde123456")
+        self.assertEqual(result["artworkUrl"],
+                         "https://lh3.googleusercontent.com/cover=w544-h544")
+        # Largest by area: 300x300 beats 320x180.
+        self.assertEqual(result["tracks"][0]["artworkUrl"],
+                         "https://lh3.googleusercontent.com/c=s300")
+        self.assertEqual(result["tracks"][1]["artworkUrl"],
+                         "https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg")
+
+    def test_deezer_cover_and_android_windows_copies_match(self):
+        replies = [{"id": 42, "public": True, "title": "Teste",
+                    "picture_medium": "https://cdn.example/medium.jpg",
+                    "picture_xl": "https://cdn.example/xl.jpg"},
+                   {"data": [{"title": "Canção", "artist": {"name": "A"}}]}]
+        candidate = {"videoId": "abcdefghijk", "title": "Cancao",
+                     "artists": [{"name": "A"}],
+                     "thumbnails": [{"url": "https://lh3.googleusercontent.com/a=s544",
+                                     "width": 544, "height": 544}]}
+        with patch.object(playlists, "_public_json", side_effect=replies), \
+             patch.object(playlists, "_search_music", return_value=[candidate]):
+            result = playlists.read_playlist("deezer", "42")
+        self.assertEqual(result["artworkUrl"], "https://cdn.example/xl.jpg")
+        self.assertEqual(result["tracks"][0]["artworkUrl"],
+                         "https://lh3.googleusercontent.com/a=s544")
+        android = (folder / "playlists.py").read_bytes()
+        windows = (folder.parents[2] / "LomaTunes-app-for-Windows/python/ytdlp/playlists.py").read_bytes()
+        self.assertEqual(android, windows, "both playlists.py copies must stay identical")
+
     def test_deezer_pagination_and_catalog_matches(self):
         def item(title, artist):
             return {"title": title, "artist": {"name": artist}}

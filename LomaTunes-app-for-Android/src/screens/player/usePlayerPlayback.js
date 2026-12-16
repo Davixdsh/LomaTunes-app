@@ -257,8 +257,14 @@ export default function usePlayerPlayback({
         const previousAudioPosition = getCurrentTrack()?.uri === track?.uri ? getPlaybackStatus().position || 0 : null;
 
         // VIDEO: resolve the OFFICIAL CLIP on regular YouTube. Never reuse the
-        // YouTube Music result (Topic channel = static audio video).
-        videoResolution = await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
+        // YouTube Music result (Topic channel = static audio video). The one
+        // exception is a clip the user picked explicitly in clip search
+        // (directVideo): that exact video plays, with the same extraction
+        // below; if it fails, the excludedVideoId retry drops directVideo
+        // and searches for another clip as before.
+        videoResolution = opts.directVideo === true && !opts.excludedVideoId && track?.uri
+          ? { uri: track.uri, videoId: track.videoId || track.id || null, kind: 'selected', fallback: false }
+          : await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
         if (generation !== loadGenerationRef.current) return;
         if (!videoResolution?.uri || videoResolution.fallback) {
           const error = new Error('Nenhum videoclipe foi encontrado para esta música. O áudio pode continuar tocando.');

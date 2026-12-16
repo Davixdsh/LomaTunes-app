@@ -51,6 +51,17 @@ function trackKeyOf(track) {
   return trackIdentityKey(track) || track.uri || (track.title ? `t:${String(track.title)}` : null);
 }
 
+// Drawn with Views, never the fullwidth-plus glyph: glyph shapes depend on
+// the platform font, so Android and Windows rendered it differently.
+function PlusIcon() {
+  return (
+    <View style={{ width: 24, height: 24, justifyContent: 'center', alignItems: 'center' }}>
+      <View style={{ position: 'absolute', width: 20, height: 4, borderRadius: 2, backgroundColor: '#fff' }} />
+      <View style={{ position: 'absolute', width: 4, height: 20, borderRadius: 2, backgroundColor: '#fff' }} />
+    </View>
+  );
+}
+
 export default function PlayerScreen({ route, navigation }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const [artworkRatio, setArtworkRatio] = useState(1);
@@ -70,6 +81,7 @@ export default function PlayerScreen({ route, navigation }) {
   const initialQueue = Array.isArray(route.params?.queue) ? route.params.queue.filter(Boolean) : [];
   const isPlaylistQueue = Array.isArray(route.params?.queue);
   const initialTrack = route.params?.track || initialQueue[0] || null;
+  const initialMediaType = route.params?.initialMediaType === 'video' ? 'video' : 'audio';
 
   const [videoSource, setVideoSource] = useState(null);
   const videoRef = useRef(null);
@@ -83,14 +95,14 @@ export default function PlayerScreen({ route, navigation }) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   const [errorDiagnostic, setErrorDiagnostic] = useState(null);
-  const [mediaType, setMediaType] = useState('audio');
+  const [mediaType, setMediaType] = useState(initialMediaType);
   // Synchronized lyrics (LRCLIB): { status, key, data }.
   const [lyrics, setLyrics] = useState(null);
   const [lyricsDisplay, setLyricsDisplay] = useState({ fontScale: 1, contrast: 'normal' });
   // Seek preview (position chosen with ← → before OK).
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
 
-  const mediaTypeRef = useRef('audio');
+  const mediaTypeRef = useRef(initialMediaType);
   const seekPreviewRef = useRef(null);
   const seekBarWidthRef = useRef(0);
   // IDs already played in this Player session (to never re-recommend).
@@ -425,7 +437,7 @@ export default function PlayerScreen({ route, navigation }) {
       queueIndexRef.current = 0;
       const kickOff = async () => {
         const queueBuild = initialQueue.length ? Promise.resolve() : rebuildQueueAround(initialTrack, 1);
-        await loadAndPlay(initialTrack);
+        await loadAndPlay(initialTrack, initialMediaType, { directVideo: initialMediaType === 'video' });
         await queueBuild;
         scheduleQueuePrefetch();
       };
@@ -574,7 +586,7 @@ export default function PlayerScreen({ route, navigation }) {
         style={styles.muteButton}
         accessibilityLabel="Adicionar à playlist"
       >
-        <Text style={styles.muteButtonText}>＋</Text>
+        <PlusIcon />
       </TouchableOpacity>
     </Focusable>
   );

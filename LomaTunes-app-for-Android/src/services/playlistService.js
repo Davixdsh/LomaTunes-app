@@ -2,23 +2,16 @@
  * PlaylistService - LomaTunes Mobile
  *
  * Layer centralizing the playlist operations used by the Player
- * ("Adicionar à playlist"), reusing the existing MusicService/Firestore
- * architecture and adding:
+ * ("Adicionar à playlist"), delegating to the offline-first local
+ * playlist store through MusicService and adding:
  *  - alphabetical listing (locale-aware);
  *  - duplicate checking by song/video ID;
- *  - playlist song counter updates;
  *  - playlist creation with automatic addition of the current song.
+ *
+ * The store keeps each playlist's trackCount in sync with its tracks,
+ * so no separate counter update is needed here.
  */
 
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  updateDoc,
-  increment,
-} from 'firebase/firestore';
-import { getDb } from '../config/firebase';
 import { getUserId } from './userService';
 import {
   getPlaylists,
@@ -26,6 +19,10 @@ import {
   addToPlaylist,
 } from './musicService';
 import { getVideoId } from './artistService';
+import {
+  getLocalPlaylistTrackCount,
+  hasTrackInLocalPlaylist,
+} from './playlistStore';
 
 /** Same document key used by MusicService for tracks. */
 export function getTrackDocId(track) {
@@ -61,15 +58,18 @@ export async function getPlaylistsSorted(userId) {
  */
 export async function isTrackInPlaylist(userId, playlistId, trackData) {
   const trackDocId = getTrackDocId(trackData);
-  if (!userId || !playlistId || !trackDocId) return false;
+  if (!playlistId || !trackDocId) return false;
   try {
-    const db = getDb();
-    const trackRef = doc(db, 'users', userId, 'Playlists', playlistId, 'Tracks', trackDocId);
-    const snapshot = await getDoc(trackRef);
-    return snapshot.exists();
+    return await hasTrackInLocalPlaylist(userId, playlistId, [
+      trackDocId,
+      trackData.id,
+      trackData.videoId,
+      getVideoId(trackData),
+      trackData.uri,
+    ]);
   } catch (error) {
     console.warn('[PlaylistService] Falha ao verificar duplicata:', error?.message);
-    // When in doubt, do not block adding: the doc has a fixed ID and setDoc is idempotent.
+    // When in doubt, do not block adding: the store dedupes by track key.
     return false;
   }
 }
@@ -90,18 +90,7 @@ export async function addTrackToPlaylist(userId, playlistId, trackData) {
   const result = await addToPlaylist(userId, playlistId, trackData);
   if (!result.success) return result;
 
-  // Update the counter shown in the library.
-  try {
-    const db = getDb();
-    await updateDoc(doc(db, 'users', userId, 'Playlists', playlistId), {
-      trackCount: increment(1),
-    });
-  } catch (error) {
-    // The counter is informational; the song has already been added.
-    console.warn('[PlaylistService] Falha ao atualizar contador:', error?.message);
-  }
-
-  return { success: true, duplicated: false, playlistId };
+  return { success: true, duplicated: result.duplicated === true, playlistId };
 }
 
 /**
@@ -126,14 +115,10 @@ export async function createPlaylistAndAddTrack(userId, name, trackData) {
   };
 }
 
-/** Return a playlist's total tracks (Tracks subcollection). */
+/** Return a playlist's total tracks (local index summary). */
 export async function getPlaylistTrackCount(userId, playlistId) {
   try {
-    const db = getDb();
-    const snapshot = await getDocs(
-      collection(db, 'users', userId, 'Playlists', playlistId, 'Tracks')
-    );
-    return snapshot.size;
+    return await getLocalPlaylistTrackCount(userId, playlistId);
   } catch (error) {
     console.warn('[PlaylistService] Falha ao contar faixas:', error?.message);
     return 0;
