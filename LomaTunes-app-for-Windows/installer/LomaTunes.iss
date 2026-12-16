@@ -206,8 +206,9 @@ begin
     { Record what verification actually saw in the setup log, so a
       failure is diagnosable instead of a bare refusal. }
     RunPowerShell(
-      '$s=Get-AuthenticodeSignature ' + Q + Dest + Q + '; ' +
-      Q + 'status=' + Q + '+$s.Status+' + Q + ' subject=' + Q + '+$s.SignerCertificate.Subject+' + Q + ' size=' + Q + '+(Get-Item ' + Q + Dest + Q + ').Length | ' +
+      'try { $s=Get-AuthenticodeSignature ' + Q + Dest + Q + '; ' +
+      Q + 'status=[' + Q + '+$s.Status+' + Q + '] subject=[' + Q + '+$s.SignerCertificate.Subject+' + Q + '] size=' + Q + '+(Get-Item ' + Q + Dest + Q + ').Length } ' +
+      'catch { ' + Q + 'error: ' + Q + '+$_.Exception.Message } | ' +
       'Set-Content ' + Q + DiagPath + Q);
     if LoadStringFromFile(DiagPath, Diag) then
       Log('Prerequisite signature diagnostic: ' + Diag);
