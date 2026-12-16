@@ -149,8 +149,8 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  e.h.mocks['../components/TrackArtwork']=props=>React.createElement('TrackArtwork',props);
  e.h.mocks['../components/LyricsView']=React.forwardRef(()=>null);
  e.h.mocks['../native/FocusManager']={getGroup:()=> 'player',focus(){},getFocusedId:()=>null,ensureVisible(){}};
- // Refatoração refactor/split-lomatunes: usePlayerControls (src/screens/player/)
- // importa o FocusManager com o especificador '../../...'.
+ // Refactor refactor/split-lomatunes: usePlayerControls (src/screens/player/)
+ // imports FocusManager with the '../../...' specifier.
  e.h.mocks['../../native/FocusManager']=e.h.mocks['../native/FocusManager'];
  e.h.mocks['../native/YtDlpBridge']={cancelCurrentRequest:async()=>{},isAvailable:()=>true};
  const artists=e.h.load('src/services/artistService.js');e.h.mocks['../services/artistService']={...artists,startTrackIdentification:()=>()=>{}};
@@ -175,8 +175,8 @@ await test('mounted Player keeps audio on failed native clip load and switches o
    if (options.preferRemote) {calls.push(['remote-video']);return {success:false,code:'REMOTE_STREAM_ERROR'};}
    return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'local-ytdlp'};
  }};
- // Refatoração refactor/split-lomatunes: usePlayerQueue (src/screens/player/)
- // importa os mesmos módulos com o especificador '../../...'.
+ // Refactor refactor/split-lomatunes: usePlayerQueue (src/screens/player/)
+ // imports the same modules with the '../../...' specifier.
  for (const key of ['../services/recommendationService','../services/prefetchService','../services/cacheMaintenanceService','../services/mediaService','../services/musicPreferencesService','../components/Focusable','../services/audioSourceService','../services/artistService','../services/trackIdentificationService','../native/YtDlpBridge','../services/musicService','../components/PlayerControls','../components/TrackArtwork','../components/AddToPlaylistModal','../components/LyricsView']) e.h.mocks['../'+key]=e.h.mocks[key];
  const C=e.h.load('src/screens/Player.js').default;let tree;
  await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{route:{params:{track:song()}},navigation:{goBack(){}}}));for(let i=0;i<10;i++)await tick();});

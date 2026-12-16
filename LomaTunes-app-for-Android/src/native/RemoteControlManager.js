@@ -1,44 +1,44 @@
 /**
- * RemoteControlManager.js - Gerenciador de Controle Remoto Bluetooth
+ * RemoteControlManager.js - Bluetooth Remote Control Manager
  *
- * Fornece uma camada JavaScript para receber e normalizar eventos
- * de controles remotos Bluetooth enviados pelo módulo nativo Android.
+ * Provides a JavaScript layer to receive and normalize events
+ * from Bluetooth remote controls sent by the native Android module.
  *
- * Funcionalidades:
- * - Mapeamento de KeyCodes para nomes legíveis
- * - Normalização de eventos de diferentes fabricantes
- * - Sistema de eventos (EventEmitter pattern)
- * - Debounce automático
- * - Fallback para HardwareKeyboard API do React Native
+ * Features:
+ * - KeyCode mapping to readable names
+ * - Event normalization across manufacturers
+ * - Event system (EventEmitter pattern)
+ * - Automatic debounce
+ * - Fallback to React Native's HardwareKeyboard API
  *
- * Eventos suportados:
- * - UP, DOWN, LEFT, RIGHT: Navegação direcional
- * - OK: Seleção/Enter
- * - BACK: Voltar
+ * Supported events:
+ * - UP, DOWN, LEFT, RIGHT: Directional navigation
+ * - OK: Select/Enter
+ * - BACK: Back
  * - PLAY_PAUSE: Play/Pause toggle
- * - NEXT: Próxima faixa
- * - PREVIOUS: Faixa anterior
- * - STOP, PLAY, PAUSE: Controles de mídia
+ * - NEXT: Next track
+ * - PREVIOUS: Previous track
+ * - STOP, PLAY, PAUSE: Media controls
  * - VOLUME_UP, VOLUME_DOWN: Volume
- * - MENU, GUIDE, INFO: Extras do controle
+ * - MENU, GUIDE, INFO: Remote extras
  */
 
 import { NativeModules, DeviceEventEmitter, Platform } from 'react-native';
 
 const { RemoteControlModule } = NativeModules;
 
-// Event emitter do módulo nativo
+// Native module event emitter
 let nativeEmitter = null;
 if (RemoteControlModule && Platform.OS === 'android') {
-  // O módulo Kotlin emite por RCTDeviceEventEmitter. Escutar diretamente
-  // neste emitter evita depender do lifecycle do NativeEventEmitter quando a
-  // Activity é recriada pela rotação da TV.
+  // The Kotlin module emits via RCTDeviceEventEmitter. Listening directly
+  // on this emitter avoids depending on the NativeEventEmitter lifecycle when
+  // the Activity is recreated by TV rotation.
   nativeEmitter = DeviceEventEmitter;
 }
 
 /**
- * Classe principal do RemoteControlManager
- * Implementa o padrão EventEmitter para escutar eventos do controle remoto.
+ * Main RemoteControlManager class
+ * Implements the EventEmitter pattern to listen for remote control events.
  */
 class RemoteControlManagerClass {
   constructor() {
@@ -53,19 +53,19 @@ class RemoteControlManagerClass {
     this._lastRepeatTime = new Map();
   }
 
-  // ==================== INICIALIZAÇÃO ====================
+  // ==================== INITIALIZATION ====================
 
   /**
-   * Inicializa o RemoteControlManager.
-   * Registra listeners nativos e fallbacks.
+   * Initialize the RemoteControlManager.
+   * Register native listeners and fallbacks.
    */
   init() {
     if (this._isInitialized) return;
 
-    // Limpar subscriptions anteriores se existirem (prevenir duplicatas)
+    // Clear previous subscriptions if any (prevent duplicates)
     this._cleanupSubscriptions();
 
-    // Registrar listener nativo (Android Bluetooth Remote)
+    // Register native listener (Android Bluetooth Remote)
     if (nativeEmitter) {
       this._nativeSubscription = nativeEmitter.addListener(
         'remoteKeyPressed',
@@ -92,8 +92,8 @@ class RemoteControlManagerClass {
       }
     }
 
-    // Fallback: Hardware Keyboard API (funciona com muitos controles Bluetooth
-    // que são reconhecidos como teclados pelo Android)
+    // Fallback: Hardware Keyboard API (works with many Bluetooth remotes
+    // that Android recognizes as keyboards)
     if (Platform.OS === 'android') {
       this._setupHardwareKeyboardFallback();
     }
@@ -106,7 +106,7 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Limpa subscriptions nativas para evitar duplicatas.
+   * Clear native subscriptions to avoid duplicates.
    */
   _cleanupSubscriptions() {
     if (this._nativeSubscription) {
@@ -120,20 +120,20 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Configura o fallback via HardwareKeyboard API do React Native.
-   * Alguns controles Bluetooth enviam eventos de teclado.
+   * Set up the fallback via React Native's HardwareKeyboard API.
+   * Some Bluetooth remotes send keyboard events.
    */
   _setupHardwareKeyboardFallback() {
-    // Nota: A API Keyboard do React Native não captura KeyEvents de DPAD diretamente.
-    // O módulo nativo (RemoteControlModule.kt) é o método principal para capturar
-    // eventos de controles remotos Bluetooth. Este fallback é mantido para compatibilidade
-    // futura caso seja necessário suportar controles que enviam eventos de teclado.
+    // Note: React Native's Keyboard API does not capture DPAD KeyEvents directly.
+    // The native module (RemoteControlModule.kt) is the main method for capturing
+    // Bluetooth remote events. This fallback is kept for future compatibility
+    // in case remotes that send keyboard events need support.
   }
 
-  // ==================== HANDLER PRINCIPAL ====================
+  // ==================== MAIN HANDLER ====================
 
   /**
-   * Processa um evento de tecla normalizado e emite para listeners.
+   * Process a normalized key event and emit it to listeners.
    */
   _handleKey(key, keyCode, action = 'DOWN', repeatCount = 0) {
     if (!this._isEnabled) return;
@@ -141,10 +141,10 @@ class RemoteControlManagerClass {
     const normalizedKey = this._normalizeKey(key);
     if (!normalizedKey) return;
 
-    // O DOWN inicial é delimitado pelo par DOWN/UP. Assim, duas pressões
-    // físicas rápidas continuam sendo duas ações, mas um DOWN duplicado sem
-    // UP não move o foco duas vezes. Repeats do Android são aceitos em ritmo
-    // controlado para manter o comportamento de tecla segurada.
+    // The initial DOWN is bounded by the DOWN/UP pair. That way, two fast
+    // physical presses remain two actions, but a duplicate DOWN without
+    // UP does not move focus twice. Android repeats are accepted at a controlled
+    // rate to keep held-key behavior.
     const now = Date.now();
     if (action === 'DOWN') {
       const alreadyPressed = this._pressedKeys.has(normalizedKey);
@@ -166,14 +166,14 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Normaliza nomes de teclas para formato padrão.
-   * @param {string} key - Nome da tecla do evento nativo
-   * @returns {string|null} - Nome normalizado ou null se não reconhecido
+   * Normalize key names to the standard format.
+   * @param {string} key - Key name from the native event
+   * @returns {string|null} - Normalized name or null if unrecognized
    */
   _normalizeKey(key) {
     if (!key) return null;
     
-    // Mapeamento de variações para nomes padrão
+    // Mapping of variants to standard names
     const keyMap = {
       'UP': 'UP', 'DPAD_UP': 'UP', 'KEY_UP': 'UP',
       'DOWN': 'DOWN', 'DPAD_DOWN': 'DOWN', 'KEY_DOWN': 'DOWN',
@@ -194,13 +194,13 @@ class RemoteControlManagerClass {
     return keyMap[key.toUpperCase()] || null;
   }
 
-  // ==================== SISTEMA DE EVENTOS ====================
+  // ==================== EVENT SYSTEM ====================
 
   /**
-   * Registra um listener para um evento.
-   * @param {string} event - Nome do evento (UP, DOWN, OK, BACK, etc.)
-   * @param {function} callback - Função chamada quando o evento ocorre
-   * @returns {function} Função para remover o listener
+   * Register a listener for an event.
+   * @param {string} event - Event name (UP, DOWN, OK, BACK, etc.)
+   * @param {function} callback - Function called when the event occurs
+   * @returns {function} Function to remove the listener
    */
   on(event, callback) {
     if (!this._listeners[event]) {
@@ -208,7 +208,7 @@ class RemoteControlManagerClass {
     }
     this._listeners[event].push(callback);
 
-    // Auto-init se ainda não foi inicializado
+    // Auto-init if not initialized yet
     if (!this._isInitialized) {
       this.init();
     }
@@ -217,10 +217,10 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Registra um listener que é chamado apenas uma vez.
-   * @param {string} event - Nome do evento
-   * @param {function} callback - Função chamada uma única vez
-   * @returns {function} Função para remover o listener
+   * Register a listener that is called only once.
+   * @param {string} event - Event name
+   * @param {function} callback - Function called a single time
+   * @returns {function} Function to remove the listener
    */
   once(event, callback) {
     const wrapper = (data) => {
@@ -231,9 +231,9 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Remove um listener específico.
-   * @param {string} event - Nome do evento
-   * @param {function} callback - Listener para remover
+   * Remove a specific listener.
+   * @param {string} event - Event name
+   * @param {function} callback - Listener to remove
    */
   off(event, callback) {
     if (this._listeners[event]) {
@@ -242,8 +242,8 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Remove todos os listeners de um evento.
-   * @param {string} event - Nome do evento
+   * Remove all listeners for an event.
+   * @param {string} event - Event name
    */
   removeAllListeners(event) {
     if (event) {
@@ -254,7 +254,7 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Emite um evento para todos os listeners registrados.
+   * Emit an event to all registered listeners.
    */
   _emit(event, data) {
     if (this._listeners[event]) {
@@ -268,10 +268,10 @@ class RemoteControlManagerClass {
     }
   }
 
-  // ==================== CONTROLE ====================
+  // ==================== CONTROL ====================
 
   /**
-   * Habilita/desabilita o processamento de eventos.
+   * Enable/disable event processing.
    * @param {boolean} enabled
    */
   setEnabled(enabled) {
@@ -279,7 +279,7 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Retorna se o gerenciador está habilitado.
+   * Return whether the manager is enabled.
    * @returns {boolean}
    */
   isEnabled() {
@@ -287,7 +287,7 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Ativa/desativa modo debug (logs no console).
+   * Enable/disable debug mode (console logs).
    * @param {boolean} debug
    */
   setDebug(debug) {
@@ -295,7 +295,7 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Verifica se o módulo nativo está disponível.
+   * Check whether the native module is available.
    * @returns {boolean}
    */
   isNativeAvailable() {
@@ -303,8 +303,8 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Limpa todos os listeners e subscriptions.
-   * Chamar ao desmontar componentes principais.
+   * Clear all listeners and subscriptions.
+   * Call when unmounting main components.
    */
   destroy() {
     this._cleanupSubscriptions();
@@ -315,25 +315,25 @@ class RemoteControlManagerClass {
   }
 
   /**
-   * Re-inicializa o manager (útil após navegação entre telas).
+   * Re-initialize the manager (useful after navigating between screens).
    */
   reinit() {
-    // Compatibilidade para chamadas antigas: reinicializa apenas a ponte
-    // nativa. Listeners JS pertencem aos componentes e não são duplicados.
+    // Compatibility for old calls: reinitializes only the native
+    // bridge. JS listeners belong to the components and are not duplicated.
     this._cleanupSubscriptions();
     this._isInitialized = false;
     this.init();
   }
 }
 
-// Instância singleton
+// Singleton instance
 const RemoteControlManager = new RemoteControlManagerClass();
 
 export default RemoteControlManager;
 
 /**
- * Mapeamento de nomes de teclas para helpers legíveis.
- * Útil para testes e logging.
+ * Mapping of key names to readable helpers.
+ * Useful for tests and logging.
  */
 export const KEY_NAMES = {
   UP: 'Seta para cima',
@@ -356,6 +356,6 @@ export const KEY_NAMES = {
 };
 
 /**
- * Lista de todas as teclas suportadas.
+ * List of all supported keys.
  */
 export const SUPPORTED_KEYS = Object.keys(KEY_NAMES);

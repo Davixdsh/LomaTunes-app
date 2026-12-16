@@ -115,13 +115,13 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
   }, [restartControlsTimer]);
 
   // ---------------------------------------------------------------------------
-  // Janela "Adicionar à playlist" (substitui o botão de mudo)
+  // "Add to playlist" window (replaces the mute button)
   // ---------------------------------------------------------------------------
 
   const closeAddToPlaylist = useCallback(() => {
     showAddToPlaylistRef.current = false;
     setShowAddToPlaylist(false);
-    // Garante que os controles apareçam para receber o foco de volta.
+    // Ensure the controls appear so they can receive focus back.
     showControls();
   }, [showControls]);
 
@@ -146,12 +146,12 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
     if (!lyricsVisibleRef.current) return;
     lyricsVisibleRef.current = false;
     setLyricsVisible(false);
-    // Os controles voltam com o foco restaurado (play/pause).
+    // The controls come back with focus restored (play/pause).
     showControls();
   }, [showControls]);
 
-  // Consumido pelo RemoteControlProvider no BACK: fecha apenas a janela/modo
-  // interno do Player (playlist → letras) sem sair da tela.
+  // Consumed by RemoteControlProvider on BACK: closes only the Player's
+  // internal window/mode (playlist → lyrics) without leaving the screen.
   const requestBack = useCallback(() => {
     if (showMusicPreferencesRef.current) { closeMusicPreferences(); return true; }
     if (showAddToPlaylistRef.current) {

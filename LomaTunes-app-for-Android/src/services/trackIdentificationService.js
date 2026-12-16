@@ -1,26 +1,26 @@
 /**
  * TrackIdentificationService - LomaTunes Mobile
  *
- * Identificação centralizada da música: UMA única consulta define artista +
- * título, e o resultado é compartilhado entre áudio, vídeo, letras,
- * pré-carregamento e Player.
+ * Centralized song identification: ONE single query defines artist +
+ * title, and the result is shared between audio, video, lyrics,
+ * preloading and Player.
  *
- * Fluxo:
- *  1. Player/prefetch chama identify(track).
- *  2. Serviço faz parse local imediato (palpite rápido para a UI).
- *  3. Em background, consulta MusicBrainz para confirmar.
- *  4. Resultado confirmado → armazenado em cache (memória + AsyncStorage
+ * Flow:
+ *  1. Player/prefetch calls identify(track).
+ *  2. The service does an immediate local parse (quick guess for the UI).
+ *  3. In the background, it queries MusicBrainz to confirm.
+ *  4. Confirmed result → stored in cache (memory + AsyncStorage
  *     via artistService).
- *  5. Qualquer consumidor (audioSource, lyrics, prefetch) obtém o resultado
- *     com getIdentification(track) — nunca re-parseia o título por conta
- *     própria.
+ *  5. Any consumer (audioSource, lyrics, prefetch) gets the result
+ *     with getIdentification(track) — never re-parses the title on its
+ *     own.
  *
- * Regra principal:
- *  - Artista + título vêm de UMA identificação.
- *  - Áudio usa esse resultado + "Topic" para pesquisar a versão de áudio.
- *  - Vídeo usa o resultado para pesquisar a versão de vídeo.
- *  - Letras usam o resultado para pesquisar no LRCLIB.
- *  - Nenhum serviço deve chamar parseArtistFromTrack() independentemente.
+ * Main rule:
+ *  - Artist + title come from ONE identification.
+ *  - Audio uses that result + "Topic" to search for the audio version.
+ *  - Video uses the result to search for the video version.
+ *  - Lyrics use the result to search LRCLIB.
+ *  - No service should call parseArtistFromTrack() independently.
  */
 
 import {
@@ -35,14 +35,14 @@ import {
 } from './artistService';
 
 // ---------------------------------------------------------------------------
-// Cache em memória: trackKey -> { artist, title, confidence, verified, ... }
+// In-memory cache: trackKey -> { artist, title, confidence, verified, ... }
 // ---------------------------------------------------------------------------
 
 const identificationCache = new Map();
 const inFlight = new Map(); // trackKey -> Promise
 const listeners = new Set();
 
-// TTL do cache em memória (30 min; persistência fica no artistService)
+// In-memory cache TTL (30 min; persistence lives in artistService)
 const MEMORY_TTL_MS = 30 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
@@ -69,15 +69,15 @@ function notifyListeners(track, identification) {
 }
 
 // ---------------------------------------------------------------------------
-// Identificação
+// Identification
 // ---------------------------------------------------------------------------
 
 /**
- * Identifica uma música (parse + MusicBrainz) e armazena o resultado.
- * Deduplica chamadas simultâneas para a mesma faixa.
+ * Identify a song (parse + MusicBrainz) and store the result.
+ * Deduplicates simultaneous calls for the same track.
  *
- * Retorna o resultado da identificação (nunca lança).
- * O resultado é o MESMO objeto usado por áudio, vídeo e letras.
+ * Returns the identification result (never throws).
+ * The result is the SAME object used by audio, video and lyrics.
  */
 export async function identify(track) {
   if (!track) {
@@ -86,7 +86,7 @@ export async function identify(track) {
 
   const key = cacheKey(track);
   if (!key) {
-    // Sem chave estável: retorna parse local imediato.
+    // No stable key: return the immediate local parse.
     const parsed = parseArtistFromTrack(track);
     return {
       artist: parsed.artist,
@@ -98,20 +98,20 @@ export async function identify(track) {
     };
   }
 
-  // Cache hit válido?
+  // Valid cache hit?
   const cached = identificationCache.get(key);
   if (cached && isCacheValid(cached)) {
     console.log(`[TrackId] CACHE HIT → ${cached.artist || '?'} - ${cached.title || '?'} (${cached.confidence}%)`);
     return cached.identification;
   }
 
-  // Já em andamento? Reutilizar.
+  // Already in progress? Reuse it.
   const existing = inFlight.get(key);
   if (existing) return existing;
 
   const promise = (async () => {
     try {
-      // 1) Parse local imediato (palpite rápido).
+      // 1) Immediate local parse (quick guess).
       const parsed = parseArtistFromTrack(track);
       const provisional = {
         artist: parsed.artist,
@@ -122,7 +122,7 @@ export async function identify(track) {
         source: 'title-parse',
       };
 
-      // 2) MusicBrainz em background.
+      // 2) MusicBrainz in the background.
       const result = await identifyTrack(track);
       const identification = {
         artist: result?.artist || provisional.artist,
@@ -134,7 +134,7 @@ export async function identify(track) {
         musicbrainzId: result?.musicbrainzId || null,
       };
 
-      // Armazenar em cache.
+      // Store in cache.
       identificationCache.set(key, {
         timestamp: Date.now(),
         identification,
@@ -146,7 +146,7 @@ export async function identify(track) {
       return identification;
     } catch (error) {
       console.warn('[TrackId] Erro na identificação:', error?.message);
-      // Fallback: parse local.
+      // Fallback: local parse.
       const parsed = parseArtistFromTrack(track);
       return {
         artist: parsed.artist,
@@ -166,30 +166,30 @@ export async function identify(track) {
 }
 
 /**
- * Retorna a melhor identificação disponível para uma faixa.
- * Se já houver cache (memória ou artistService), retorna imediatamente.
- * Caso contrário, retorna o parse local síncrono (palpite rápido).
+ * Return the best identification available for a track.
+ * If there is already a cache (memory or artistService), return immediately.
+ * Otherwise, return the synchronous local parse (quick guess).
  *
- * NÃO dispara MusicBrainz — use identify() para isso.
- * Esta função é síncrona e segura para uso em hot paths.
+ * Does NOT trigger MusicBrainz — use identify() for that.
+ * This function is synchronous and safe for hot paths.
  */
 export function getIdentification(track) {
   if (!track) return null;
 
   const key = cacheKey(track);
   if (key) {
-    // Cache em memória.
+    // In-memory cache.
     const cached = identificationCache.get(key);
     if (cached && isCacheValid(cached)) {
       return cached.identification;
     }
 
-    // Cache persistido (artistService).
-    // Não await — retorna null se não estiver pronto, e o consumidor
-    // deve usar o parse local como fallback.
+    // Persisted cache (artistService).
+    // No await — returns null if not ready, and the consumer
+    // should use the local parse as fallback.
   }
 
-  // Parse local síncrono (palpite rápido).
+  // Synchronous local parse (quick guess).
   const parsed = parseArtistFromTrack(track);
   return {
     artist: parsed.artist,
@@ -202,8 +202,8 @@ export function getIdentification(track) {
 }
 
 /**
- * Retorna a identificação em cache (síncrono, sem disparar nova consulta).
- * Retorna null se não houver cache válido.
+ * Return the cached identification (synchronous, without a new query).
+ * Returns null if there is no valid cache.
  */
 export function getCached(track) {
   if (!track) return null;
@@ -215,9 +215,9 @@ export function getCached(track) {
 }
 
 /**
- * Busca a identificação persistida no artistService (AsyncStorage).
- * Retorna Promise — use quando precisar da melhor identificação disponível
- * e não puder chamar identify() (ex.: prefetch sem bloquear).
+ * Fetch the persisted identification from artistService (AsyncStorage).
+ * Returns a Promise — use it when you need the best identification available
+ * and cannot call identify() (e.g. prefetch without blocking).
  */
 export async function getPersistentIdentification(track) {
   if (!track) return null;
@@ -225,14 +225,14 @@ export async function getPersistentIdentification(track) {
     const cached = await getCachedIdentification(track);
     if (cached?.artist) return cached;
   } catch (error) {
-    // Silencioso: cache nunca derruba o app.
+    // Silent: the cache never crashes the app.
   }
   return null;
 }
 
 /**
- * Enriquece uma faixa com os campos padronizados de identificação.
- * Usa o cache central; se não houver, faz parse local.
+ * Enrich a track with the standard identification fields.
+ * Uses the central cache; if there is none, does a local parse.
  */
 export function enrichWithIdentification(track) {
   if (!track) return track;
@@ -241,12 +241,12 @@ export function enrichWithIdentification(track) {
 }
 
 // ---------------------------------------------------------------------------
-// Normalização de consulta (para áudio, vídeo, letras)
+// Query normalization (for audio, video, lyrics)
 // ---------------------------------------------------------------------------
 
 /**
- * Retorna os dados normalizados de consulta a partir da identificação central.
- * Todos os serviços devem usar esta função em vez de parseArtistFromTrack.
+ * Return the normalized query data from the central identification.
+ * Every service should use this function instead of parseArtistFromTrack.
  *
  * @returns {{ artist, title, artistTopic, artistVideo, titleClean, channel, videoId, duration }}
  */
@@ -260,10 +260,10 @@ export function getQueryData(track) {
   const title = id?.title || track?.title || '';
   const titleClean = cleanTitleText(title) || title;
 
-  // Para busca de áudio: "Artista Música "Topic""
+  // For audio search: "Artist Song "Topic""
   const artistTopic = artist ? `${artist} "${titleClean}" "Topic"` : '';
 
-  // Para busca de vídeo: "Artista Música"
+  // For video search: "Artist Song"
   const artistVideo = artist ? `${artist} ${titleClean}` : titleClean;
 
   return {
@@ -283,13 +283,13 @@ export function getQueryData(track) {
 }
 
 // ---------------------------------------------------------------------------
-// Listeners (Player pode reagir a identificações confirmadas)
+// Listeners (the Player can react to confirmed identifications)
 // ---------------------------------------------------------------------------
 
 /**
- * Registra um listener chamado quando uma identificação é confirmada.
+ * Register a listener called when an identification is confirmed.
  * @param {(track, identification) => void} callback
- * @returns {() => void} Função de cancelamento.
+ * @returns {() => void} Cancellation function.
  */
 export function onIdentified(callback) {
   if (typeof callback === 'function') listeners.add(callback);
@@ -297,7 +297,7 @@ export function onIdentified(callback) {
 }
 
 // ---------------------------------------------------------------------------
-// Limpeza
+// Cleanup
 // ---------------------------------------------------------------------------
 
 export function clearCache() {

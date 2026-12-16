@@ -8,8 +8,8 @@ import LyricsView from '../../components/LyricsView';
 import styles from './Player.styles';
 
 /**
- * Modo Letras sobre o Player: letra sincronizada (ou estado de carga/erro)
- * da música ATUAL, dentro de um painel com altura limitada.
+ * Lyrics Mode over the Player: synchronized lyrics (or loading/error state)
+ * for the CURRENT song, inside a height-limited panel.
  */
 export default function PlayerLyricsPanel({
   height,

@@ -1,12 +1,12 @@
 #!/bin/bash
 # ==========================================================
-# LomaTunes - Baixa os binários ffmpeg para Android
+# LomaTunes - Downloads the ffmpeg binaries for Android
 #
-# Fonte: github.com/Khang-NT/ffmpeg-binary-android
-#   Binários estáticos (linkados apenas com libdl/libm/libz do
-#   sistema) por ABI: arm64-v8a, armeabi-v7a (armv7-a).
-#   Necessários para o yt-dlp local fazer o MUX (bestvideo+bestaudio)
-#   em um único MP4 tocável pelo expo-av/ExoPlayer.
+# Source: github.com/Khang-NT/ffmpeg-binary-android
+#   Static binaries (linked only against libdl/libm/libz from the
+#   system) per ABI: arm64-v8a, armeabi-v7a (armv7-a).
+#   Needed for local yt-dlp to MUX (bestvideo+bestaudio)
+#   into a single MP4 playable by expo-av/ExoPlayer.
 # ==========================================================
 
 set -e
@@ -14,7 +14,7 @@ set -e
 BASE_URL="https://github.com/Khang-NT/ffmpeg-binary-android/releases/download/2018-07-31"
 DEST="android/app/src/main/assets/ffmpeg"
 
-# abi-android -> asset no release
+# abi-android -> release asset
 ABIS=(
   "arm64-v8a:arm64-v8a-full"
   "armeabi-v7a:armv7-a-full"

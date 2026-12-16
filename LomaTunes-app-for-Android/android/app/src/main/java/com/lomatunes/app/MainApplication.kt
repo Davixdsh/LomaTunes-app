@@ -23,7 +23,7 @@ class MainApplication : Application(), ReactApplication {
           override fun getPackages(): List<ReactPackage> {
             val packages = PackageList(this).packages.toMutableList()
 
-            // Registrar pacotes nativos customizados
+            // Register custom native packages
             packages.add(LomaTunesPackage())
 
             return packages

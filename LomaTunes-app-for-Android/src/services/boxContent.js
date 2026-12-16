@@ -125,7 +125,7 @@ export async function loadBoxLyrics(track) {
   const data = result.data;
   const timed = !!(data.synced && data.lines?.length);
   const source = timed ? data.lines : String(data.plainText ?? '').split(/\r?\n/).map(text => ({ text }));
-  // A fonte da caixa tem caracteres latinos. O app conserva a letra original.
+  // The box source has Latin characters. The app keeps the original lyrics.
   const romanized = await romanizeLyricsData(data);
   const lines = [];
   let bytes = 96;

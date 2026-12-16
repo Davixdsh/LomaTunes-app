@@ -113,15 +113,15 @@ function PlayerRoute({navigation, route}) {
   );
 }
 
-// Tab Navigator principal com barra superior (mesma estrutura do Android)
+// Main Tab Navigator with a top bar (same structure as Android)
 function MainTabs() {
   return (
     <Tab.Navigator
       tabBar={props => <TopTabBar {...props} />}
       screenOptions={{
         headerShown: false,
-        // O slot padrão do bottom-tabs vira uma camada transparente de tela
-        // inteira; TopTabBar desenha o menu no topo.
+        // The default bottom-tabs slot becomes a transparent full-screen
+        // layer; TopTabBar draws the menu at the top.
         tabBarStyle: styles.tabBarSlot,
       }}
       sceneContainerStyle={styles.mainScene}>
@@ -254,7 +254,7 @@ function AppNavigator() {
         onStateChange={updateCurrentRoute}>
         <StatusBar barStyle="light-content" backgroundColor="#121212" />
 
-        {/* RemoteControlProvider: conecta teclas físicas com navegação e player */}
+        {/* RemoteControlProvider: connects physical keys to navigation and the player */}
         <RemoteControlProvider
           navigation={navigationRef}
           routeName={currentRoute}
@@ -285,12 +285,12 @@ function AppNavigator() {
 }
 
 export default function App() {
-  // O Firebase é inicializado de forma síncrona no primeiro render, antes de
-  // qualquer tela montar e chamar getCurrentUser(). O app não fica bloqueado
-  // atrás de uma tela de login: a Home é a primeira página exibida. Sem a
-  // configuração EXPO_PUBLIC_* no bundle Windows, initializeFirebase
-  // degrada para o modo visitante e as telas mostram seus estados de
-  // erro/vazio reais — nenhuma tela é bloqueada por backend indisponível.
+  // Firebase is initialized synchronously on the first render, before
+  // any screen mounts and calls getCurrentUser(). The app is not blocked
+  // behind a login screen: Home is the first page shown. Without the
+  // EXPO_PUBLIC_* configuration in the Windows bundle, initializeFirebase
+  // degrades to guest mode and the screens show their real
+  // error/empty states — no screen is blocked by an unavailable backend.
   const [firebaseReady] = useState(() => {
     initializeFirebase();
     return true;
@@ -316,9 +316,9 @@ export default function App() {
     return off;
   }, []);
 
-  // Verificação rápida do cache ao abrir o aplicativo: remove em segundo plano
-  // arquivos de mídia com mais de 3 dias sem uso. Nunca bloqueia a abertura nem
-  // atrasa o início da reprodução.
+  // Quick cache check when opening the app: removes in the background
+  // media files unused for more than 3 days. It never blocks opening or
+  // delays the start of playback.
   useEffect(() => {
     const timer = setTimeout(() => {
       startupCacheCheck().catch(() => {});
@@ -337,8 +337,8 @@ export default function App() {
   );
 }
 
-// Tema escuro para o React Navigation (mesmas cores do Android; a base
-// DarkTheme fornece os campos extras que a v7 espera, ex. fonts).
+// Dark theme for React Navigation (same colors as Android; the
+// DarkTheme base provides the extra fields v7 expects, e.g. fonts).
 const darkTheme = {
   ...DarkTheme,
   dark: true,

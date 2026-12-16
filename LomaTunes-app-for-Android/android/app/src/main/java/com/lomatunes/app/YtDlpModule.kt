@@ -46,8 +46,8 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun isInitialized(promise: Promise) {
-        // "status" retorna também version, python_version e dependencies
-        // (yt_dlp installed/version) com dados 100% seguros para diagnóstico.
+        // "status" also returns version, python_version and dependencies
+        // (yt_dlp installed/version) with 100% diagnostics-safe data.
         request("status", emptyMap(), promise)
     }
 
@@ -57,9 +57,9 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     /**
-     * Busca com o TIPO de mídia: "music" (YouTube Music, padrão de áudio) ou
-     * "video" (YouTube normal). Mantida separada de `search` para continuar
-     * compatível com bundles JS antigos.
+     * Search with the media TYPE: "music" (YouTube Music, audio default) or
+     * "video" (regular YouTube). Kept separate from `search` to stay
+     * compatible with old JS bundles.
      */
     @ReactMethod
     fun searchTyped(query: String, maxResults: Int, type: String, promise: Promise) {
@@ -164,9 +164,9 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     /**
-     * Extrai o binário ffmpeg do ABIs correto de assets para filesDir e o torna
-     * executável. O yt-dlp (Chaquopy, mesmo UID do app) usa este executável para
-     * fazer o merge bestvideo+bestaudio em um único MP4.
+     * Extract the ffmpeg binary for the correct ABI from assets to filesDir and make it
+     * executable. yt-dlp (Chaquopy, same app UID) uses this executable to
+     * merge bestvideo+bestaudio into a single MP4.
      */
     private fun ensureFfmpegBinary(): String? {
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: return null
@@ -223,9 +223,9 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     /**
-     * Remove arquivos do cache de mídia (audio_cache/video_cache) sem cancelar
-     * o download/preparação em andamento. A tarefa entra na MESMA fila do
-     * executor único, então roda DEPOIS da operação atual — nunca a interrompe.
+     * Remove media cache files (audio_cache/video_cache) without cancelling
+     * the in-progress download/preparation. The task enters the SAME queue of the
+     * single executor, so it runs AFTER the current operation — it never interrupts it.
      * payloadJson: { "files": ["/data/.../files/audio_cache/<id>.m4a", ...] }
      */
     @ReactMethod
@@ -260,9 +260,9 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     /**
-     * Executa uma operação Python na fila do executor ÚNICO, sem cancelar a
-     * requisição em andamento. Usada por tarefas de manutenção (limpeza de
-     * cache) que nunca podem interromper um download/extração ativa.
+     * Run a Python operation on the SINGLE executor queue, without cancelling the
+     * in-progress request. Used by maintenance tasks (cache
+     * cleanup) that must never interrupt an active download/extraction.
      */
     private fun runQueuedPython(promise: Promise, worker: ExecutorService = executor, work: (Python) -> Any?) {
         val state = RequestState(promise)

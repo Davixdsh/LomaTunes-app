@@ -34,8 +34,8 @@ def get_info() -> Dict[str, Any]:
         "modules": {"search": True, "stream": True, "download": True},
         "platform": sys.platform,
     }
-    # Versão real do yt-dlp empacotado no runtime (diagnóstico seguro; não expõe
-    # URL, credenciais ou tokens).
+    # Real version of the yt-dlp bundled in the runtime (safe diagnostics; does not expose
+    # URL, credentials or tokens).
     try:
         import yt_dlp
         info["yt_dlp_version"] = yt_dlp.version.__version__
@@ -94,7 +94,7 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             max_results = max(1, min(int(payload.get("maxResults", 15)), 50))
             if not query:
                 return {"success": False, "code": "INVALID_QUERY", "error": "Informe o nome da música."}
-            # "music" (padrão de áudio → YouTube Music) ou "video" (YouTube normal).
+            # "music" (audio default → YouTube Music) or "video" (regular YouTube).
             search_type = "video" if str(payload.get("type", "music")) == "video" else "music"
             tracks = search_api.search_youtube(query, max_results, search_type)
             return {"success": True, "results": tracks, "tracks": tracks, "count": len(tracks), "query": query}
@@ -164,9 +164,9 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
 def request_json(action: str, payload_json: str = "{}") -> str:
     """JSON transport boundary for Kotlin/React Native.
 
-    Também imprime o tempo gasto dentro do Python/yt-dlp, separado por etapa
-    ([SEARCH] para busca e [EXTRACT] para obtenção de info/URL direta), para
-    que o gargalo (pesquisa x extração x rede x player) fique explícito.
+    Also prints the time spent inside Python/yt-dlp, split by stage
+    ([SEARCH] for search and [EXTRACT] for info/direct-URL retrieval), so
+    the bottleneck (search vs extraction vs network vs player) is explicit.
     """
     started = time.monotonic()
     result = request(action, payload_json)

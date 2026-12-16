@@ -7,7 +7,7 @@
  * 'expo-av' here, so Player.js / mediaService.js bundle unchanged.
  *
  * One native engine backs both Audio.Sound and Video: switching
- * audio<->videoclipe only swaps the source at the aligned position the
+ * audio<->music-video only swaps the source at the aligned position the
  * shared playbackAlignment logic computed, keeping queue and position.
  */
 import React, {forwardRef, useEffect, useImperativeHandle, useRef} from 'react';

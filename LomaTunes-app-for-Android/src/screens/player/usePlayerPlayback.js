@@ -46,15 +46,15 @@ function isForbiddenPlayerError(error) {
 }
 
 /**
- * Reprodução do Player: carregar/tocar (áudio e vídeo), play/pause,
- * anterior/próximo, troca áudio-vídeo, seek, identificação da faixa e
- * diagnóstico de reprodução.
+ * Player playback: load/play (audio and video), play/pause,
+ * previous/next, audio-video switching, seek, track identification and
+ * playback diagnostics.
  *
- * Hook de lógica: o estado e seus refs continuam no Player (que os usa
- * também no mount, no render e nas letras) e chegam aqui como parâmetros
- * — os callbacks mantêm as mesmas dependências do original. Funções
- * chamadas por outros hooks (next, playQueueTrack) resolvem suas
- * dependências em tempo de chamada, como no arquivo original.
+ * Logic hook: the state and its refs stay in the Player (which also uses
+ * them on mount, in render and in the lyrics) and arrive here as parameters
+ * — the callbacks keep the same dependencies as the original. Functions
+ * called by other hooks (next, playQueueTrack) resolve their
+ * dependencies at call time, as in the original file.
  */
 export default function usePlayerPlayback({
   videoSource,
@@ -169,8 +169,8 @@ export default function usePlayerPlayback({
   }, [diagnosticMaxHeight]);
 
   useEffect(() => {
-    // Cada erro começa no topo, sem reaproveitar a posição de um diagnóstico
-    // anterior que já foi desmontado.
+    // Each error starts at the top, without reusing the position of a previous
+    // diagnostics view that has already unmounted.
     diagnosticOffsetRef.current = 0;
     diagnosticContentHeightRef.current = 0;
     diagnosticViewportHeightRef.current = 0;
@@ -184,34 +184,34 @@ export default function usePlayerPlayback({
   }, []);
 
   /**
-   * Carrega e reproduz uma faixa. Para áudio, delega à instância global do
-   * MediaService (sobrevive à desmontagem da tela); para vídeo, usa o player
-   * local ligado à tela.
+   * Load and play a track. For audio, delegate to the global MediaService
+   * instance (survives screen unmounting); for video, use the local player
+   * tied to the screen.
    */
   const loadAndPlay = async (track, requestedMediaType = 'audio', opts = {}) => {
     const isRetry = opts.retry === true;
     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
     const desiredPlayback = modeSwitchSeekRef.current?.shouldPlay ?? true;
-    // Marco do tempo total até começar a tocar (diagnóstico [TOTAL]).
+    // Milestone of the total time until playback starts ([TOTAL] diagnostics).
     const loadStartedAtMono = monotonicNowMs();
     if (!isRetry) hasRetriedRef.current = false;
 
-    // Identificação central: UMA consulta define artista + título para
-    // áudio, vídeo e letras. O parse local dá o palpite imediato para a UI;
-    // MusicBrainz confirma em background e atualiza cache.
+    // Central identification: ONE query defines artist + title for
+    // audio, video and lyrics. The local parse gives the immediate guess for
+    // the UI; MusicBrainz confirms in the background and updates the cache.
     if (track && track.resultType !== 'song' && !track.verified) {
       const enrichedTrack = enrichTrack(track, parseArtistFromTrack(track));
       if (enrichedTrack?.uri) track = enrichedTrack;
     }
-    // Dispara identificação central (MusicBrainz) em background.
-    // O resultado é compartilhado entre audioSource, lyrics e prefetch.
+    // Trigger central identification (MusicBrainz) in the background.
+    // The result is shared between audioSource, lyrics and prefetch.
     identifyTrackCentral(track).catch(() => {});
 
-    // Prioridade absoluta da mídia atual: interromper a janela de pré-carga
-    // em segundo plano ANTES de iniciar este carregamento. O módulo nativo
-    // executa UMA requisição yt-dlp por vez (uma nova substitui/cancela a
-    // anterior); se o prefetch continuasse disparando tarefas, a próxima
-    // tarefa da janela cancelaria este carregamento no meio do download.
+    // Absolute priority for the current media: interrupt the background
+    // preload window BEFORE starting this load. The native module
+    // runs ONE yt-dlp request at a time (a new one replaces/cancels the
+    // previous one); if prefetch kept firing tasks, the next window
+    // task would cancel this load mid-download.
     cancelPrefetch();
     if (isLoadingRef.current) {
       await YtDlpBridge.cancelCurrentRequest();
@@ -235,8 +235,8 @@ export default function usePlayerPlayback({
       hudOpacity.setValue(1);
       console.log(`[PLAYER] carregar modo=${requestedMediaType} id=${track?.id || track?.videoId || ''} retry=${retryAttempt}`);
 
-      // Limpar qualquer vídeo anterior (o vídeo é ligado à tela). O arquivo
-      // deixa de estar em reprodução e perde a proteção contra a limpeza.
+      // Clear any previous video (video is tied to the screen). The file
+      // stops playing and loses its protection against cleanup.
       if (videoFilePathRef.current) {
         cacheMaintenance.releaseInUse({ filePath: videoFilePathRef.current }).catch(() => {});
         videoFilePathRef.current = null;
@@ -248,16 +248,16 @@ export default function usePlayerPlayback({
       }
 
       if (requestedMediaType === 'video') {
-        // Vídeo requer a tela; mantém o áudio até confirmar o carregamento. O yt-dlp local
-        // extrai apenas a URL direta do MP4 progressivo (720p–2K) e o
-        // ExoPlayer reproduz por STREAMING — sem baixar/mergear arquivo.
+        // Video requires the screen; keep the audio until loading is confirmed. Local
+        // yt-dlp extracts only the direct progressive MP4 URL (720p–2K) and
+        // ExoPlayer plays it by STREAMING — without downloading/merging a file.
         console.log(`[MODE SWITCH] Preparing video...`);
         console.log(`[MODE SWITCH] URL: ${redactUrl(track.uri)}`);
         const videoStartedMono = monotonicNowMs();
         const previousAudioPosition = getCurrentTrack()?.uri === track?.uri ? getPlaybackStatus().position || 0 : null;
 
-        // VÍDEO: resolve o CLIPE OFICIAL no YouTube normal. Nunca reutiliza o
-        // resultado do YouTube Music (canal Topic = vídeo estático do áudio).
+        // VIDEO: resolve the OFFICIAL CLIP on regular YouTube. Never reuse the
+        // YouTube Music result (Topic channel = static audio video).
         videoResolution = await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
         if (generation !== loadGenerationRef.current) return;
         if (!videoResolution?.uri || videoResolution.fallback) {
@@ -319,7 +319,7 @@ export default function usePlayerPlayback({
         await stopAudio();
         logEvent('PLAYER', 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', videoId: videoResolution.videoId, sourceType: videoPayload.overrideFileExtensionAndroid } });
       } else {
-        // Áudio usa a instância global e continua ao sair do Player.
+        // Audio uses the global instance and continues when leaving the Player.
         console.log(`[MODE SWITCH] Preparing audio...`);
         console.log(`[MODE SWITCH] URL: ${redactUrl(track.uri)}`);
         const result = await playAudio(track, null, isRetry ? 'initial-retry' : 'initial', {
@@ -339,9 +339,9 @@ export default function usePlayerPlayback({
         if (generation !== loadGenerationRef.current) return;
         setVideoSource(null);
 
-        // Sincronização de posição: aplicar seek imediatamente após o áudio
-        // estar pronto (áudio é síncrono aqui — createAsync retorna quando
-        // o som está carregado).
+        // Position synchronization: apply the seek immediately after the audio
+        // is ready (audio is synchronous here — createAsync returns when
+        // the sound is loaded).
         const pendingSeek = modeSwitchSeekRef.current;
         if (pendingSeek) {
           modeSwitchSeekRef.current = null;
@@ -360,8 +360,8 @@ export default function usePlayerPlayback({
 
       setCurrentTrack(track);
       rememberPlaybackTrack(track);
-      // NOTA: setMediaType é chamado por handleMediaTypeChange após o
-      // sucesso do loadAndPlay. Aqui só atualizamos o ref para uso interno.
+      // NOTE: setMediaType is called by handleMediaTypeChange after
+      // loadAndPlay succeeds. Here we only update the ref for internal use.
       mediaTypeRef.current = requestedMediaType;
       setMediaType(requestedMediaType);
       const shouldPlay = desiredPlayback;
@@ -379,14 +379,14 @@ export default function usePlayerPlayback({
       } else {
         restartControlsTimer();
       }
-      // Faixa nova: zera a pré-visualização da barra de progresso.
+      // New track: reset the progress bar preview.
       seekPreviewRef.current = null;
       setSeekPreviewMs(null);
-      // Registra a faixa como já reproduzida nesta sessão (regra anti-repetição).
+      // Record the track as already played in this session (anti-repeat rule).
       markTrackPlayed(track);
 
-      // Nova consulta de confirmação do artista em segundo plano — a reprodução
-      // já começou e não espera por ela.
+      // New background artist-confirmation query — playback
+      // has already started and does not wait for it.
       beginIdentification(track);
       console.log(`[PLAYER] pronto modo=${requestedMediaType} id=${track?.id || track?.videoId || ''}`);
       console.log(`[TOTAL] type=${requestedMediaType} ms=${elapsedSince(loadStartedAtMono)}`);
@@ -422,12 +422,12 @@ export default function usePlayerPlayback({
       }
 
       if (requestedMediaType === 'audio' && isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current && track?.uri) {
-        // A abertura inicial pode rejeitar a Promise sem emitir status.error.
-        // Preservar a primeira tentativa, invalidar o cache e tentar somente uma vez.
+        // The initial open can reject the Promise without emitting status.error.
+        // Keep the first attempt, invalidate the cache and try only once.
         hasRetriedRef.current = true;
         invalidateStreamCache(track.uri, requestedMediaType);
-        // A URL realmente tocada pode ser outra (ex.: áudio Topic) — invalidar
-        // também ela para que a reextração não devolva a URL expirada.
+        // The URL actually played may be a different one (e.g. Topic audio) —
+        // invalidate it too so re-extraction does not return the expired URL.
         invalidateActiveStream('audio');
         return await loadAndPlay(track, requestedMediaType, {
           retry: true,
@@ -437,8 +437,8 @@ export default function usePlayerPlayback({
         });
       }
 
-      // FALLBACK: Se a troca para VÍDEO falhou, tentar voltar para ÁUDIO.
-      // Isso evita deixar o Player sem mídia quando o vídeo não é encontrado.
+      // FALLBACK: If switching to VIDEO failed, try going back to AUDIO.
+      // This avoids leaving the Player without media when the video is not found.
       if (requestedMediaType === 'video' && getCurrentTrack()?.uri === track?.uri && getPlaybackStatus().isLoaded) {
         modeSwitchSeekRef.current = null;
         setVideoSource(null); setMediaType('audio'); mediaTypeRef.current = 'audio';
@@ -481,8 +481,8 @@ export default function usePlayerPlayback({
         },
       });
       showPlaybackDiagnostic(finalDiagnostic);
-      // Se o carregamento falhou, limpar o seek pendente da troca de modo
-      // para não ser aplicado em um carregamento futuro não relacionado.
+      // If loading failed, clear the pending mode-switch seek
+      // so it is not applied to a future unrelated load.
       if (modeSwitchSeekRef.current && generation === loadGenerationRef.current) {
         console.log('[MODE SWITCH] Load failed — clearing pending seek');
         modeSwitchSeekRef.current = null;
@@ -496,12 +496,12 @@ export default function usePlayerPlayback({
     }
   };
 
-  // Controles chamados pelo RemoteControlProvider. A visibilidade é exposta
-  // por ref para que OK revele o HUD sem depender de um render intermediário.
+  // Controls called by RemoteControlProvider. Visibility is exposed
+  // by ref so OK reveals the HUD without depending on an intermediate render.
   const togglePlayPause = useCallback(async () => {
     touchVisibleControls();
-    // Durante o carregamento/preparação a mídia ainda não está pronta para
-    // alternar play/pause; o botão continua FOCÁVEL, mas a ação é segura.
+    // During loading/preparation the media is not ready to
+    // toggle play/pause; the button stays FOCUSABLE, but the action is safe.
     if (isLoadingRef.current) return;
     if (mediaTypeRef.current === 'video') {
       const currentVideo = videoRef.current;
@@ -532,8 +532,8 @@ export default function usePlayerPlayback({
           mediaType: 'audio',
         });
         if (isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current && currentTrackRef.current?.uri) {
-          // playAsync() pode falhar após pausa longa. Preservar a tentativa,
-          // invalidar o cache e reextrair no máximo uma vez.
+          // playAsync() can fail after a long pause. Keep the attempt,
+          // invalidate the cache and re-extract at most once.
           hasRetriedRef.current = true;
           invalidateStreamCache(currentTrackRef.current.uri, 'audio');
           invalidateActiveStream('audio');
@@ -555,20 +555,20 @@ export default function usePlayerPlayback({
     let idx = queueIndexRef.current;
     let q = queueRef.current;
     if (idx >= q.length - 1) {
-      // Uma playlist termina exatamente na última faixa, sem acrescentar
-      // recomendações externas nem exibir erro de fila vazia.
+      // A playlist ends exactly at the last track, without adding
+      // external recommendations or showing an empty-queue error.
       if (playlistQueueRef.current) {
         isPlayingRef.current = false;
         setIsPlaying(false);
         clearControlsTimer();
         return;
       }
-      // Fila no fim: gerar novas recomendações ANTES de parar — o Player nunca
-      // congela apenas porque a fila acabou.
+      // Queue at the end: generate new recommendations BEFORE stopping — the
+      // Player never freezes just because the queue ended.
       const added = await maybeExtendQueue({ force: true });
       q = queueRef.current;
       if (added <= 0 && queueIndexRef.current >= q.length - 1) {
-        // Segunda tentativa cobre fontes que ainda não tinham sido usadas.
+        // A second attempt covers sources that had not been used yet.
         const second = await maybeExtendQueue({ force: true });
         q = queueRef.current;
         if (second <= 0 && queueIndexRef.current >= q.length - 1) {
@@ -656,21 +656,21 @@ export default function usePlayerPlayback({
   const handleMediaTypeChange = async (nextType) => {
     if (nextType === mediaType || !currentTrackRef.current) return;
 
-    // Proteção contra trocas concorrentes: se já existe uma troca em
-    // andamento, ignorar a nova solicitação.
+    // Protection against concurrent switches: if a switch is already in
+    // progress, ignore the new request.
     if (modeSwitchingRef.current) {
       console.log(`[MODE SWITCH] already switching — ignoring duplicate request`);
       return;
     }
 
-    // Marcar que uma troca está em andamento.
+    // Mark that a switch is in progress.
     modeSwitchingRef.current = true;
 
-    // Capturar a posição REAL imediatamente antes da troca de modo.
-    // Usar positionRef (atualizado a cada status update) em vez do state
-    // position que pode estar defasado por alguns milissegundos.
+    // Capture the REAL position immediately before the mode switch.
+    // Use positionRef (updated on every status update) instead of the position
+    // state, which may lag by a few milliseconds.
     const currentPositionMs = Math.max(0, positionRef.current || 0);
-    const SEEK_OFFSET_MS = 2000; // 2 segundos de margem para trás
+    const SEEK_OFFSET_MS = 2000; // 2-second margin backwards
     let targetPositionMs = Math.max(0, currentPositionMs - SEEK_OFFSET_MS);
     const wasPlaying = isPlayingRef.current;
     const previousType = mediaTypeRef.current;
@@ -705,16 +705,16 @@ export default function usePlayerPlayback({
       seekPreviewRef.current = null;
       setSeekPreviewMs(null);
 
-      // Carregar a nova mídia. NÃO atualizar o state mediaType antes do
-      // carregamento completar — se falhar, o Player continua no modo atual.
+      // Load the new media. Do NOT update the mediaType state before
+      // loading completes — if it fails, the Player stays in the current mode.
       const loaded = await loadAndPlay(currentTrackRef.current, nextType);
       if (!loaded?.success || loaded.mediaType !== nextType) {
         logEvent('PLAYER', 'Modo solicitado não foi carregado', { level: 'warn', detail: { requested: nextType, actual: loaded?.mediaType } });
         return;
       }
 
-      // Se loadAndPlay não lançou exceção, a troca foi bem-sucedida.
-      // Atualizar o state mediaType agora.
+      // If loadAndPlay did not throw, the switch succeeded.
+      // Update the mediaType state now.
       setMediaType(nextType);
       mediaTypeRef.current = nextType;
       console.log(`[MODE SWITCH] ${previousType.toUpperCase()} → ${nextType.toUpperCase()} SUCCESS`);
@@ -731,11 +731,11 @@ export default function usePlayerPlayback({
       console.error(`[MODE SWITCH] ERROR: ${previousType.toUpperCase()} → ${nextType.toUpperCase()}`);
       console.error(`[MODE SWITCH] Step: loadAndPlay`);
       console.error(`[MODE SWITCH] Error: ${error?.message || error}`);
-      // Manter o modo atual funcionando. Limpar o seek pendente.
+      // Keep the current mode working. Clear the pending seek.
       modeSwitchSeekRef.current = null;
       console.log(`[MODE SWITCH] Keeping current media (${previousType.toUpperCase()})`);
     } finally {
-      // Liberar a proteção contra trocas concorrentes.
+      // Release the concurrent-switch protection.
       modeSwitchingRef.current = false;
     }
   };
@@ -745,14 +745,14 @@ export default function usePlayerPlayback({
     queueIndexRef.current = index;
     setQueueIndex(index);
 
-    // Ao selecionar um item da fila, mantém o histórico anterior (para voltar
-    // com o botão Anterior) e renova o restante da fila caso o artista mude.
+    // When selecting a queue item, keep the previous history (to go back
+    // with the Previous button) and renew the rest of the queue if the artist changes.
     const meta = queueMetaRef.current;
     const seedKey = trackIdentityKey(track) || track.uri || null;
     const differentArtist = !!(meta.seedKey && seedKey && meta.seedKey !== seedKey);
 
-    // Sequencial: a faixa escolhida toca primeiro (download), depois a fila é
-    // reconstruída (busca) e só então o prefetch é agendado.
+    // Sequential: the chosen track plays first (download), then the queue is
+    // rebuilt (search) and only then is prefetch scheduled.
     await loadAndPlay(track);
     if (differentArtist) {
       await rebuildQueueAround(track, index + 1);
@@ -803,7 +803,7 @@ export default function usePlayerPlayback({
     if (direction !== 'LEFT' && direction !== 'RIGHT') return false;
     if (!(duration > 0)) return false;
     const base = seekPreviewRef.current != null ? seekPreviewRef.current : positionRef.current;
-    // Passos proporcionais à duração (mínimo 5s) para busca confortável.
+    // Steps proportional to the duration (minimum 5s) for comfortable seeking.
     const step = Math.max(SEEK_MIN_STEP_MS, Math.round(duration / 80));
     const nextPosition = Math.min(duration, Math.max(0, base + (direction === 'RIGHT' ? step : -step)));
     if (nextPosition === base) return false;

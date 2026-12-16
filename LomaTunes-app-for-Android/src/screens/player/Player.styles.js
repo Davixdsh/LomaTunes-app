@@ -64,7 +64,7 @@ const styles = StyleSheet.create({
   videoTitle: { color: '#fff', fontSize: 22, fontWeight: '700', marginBottom: 4 },
   videoArtist: { color: '#b3b3b3', fontSize: 16 },
   bottomControlsVideo: { marginBottom: 6, marginTop: 0 },
-  // Modo Letras — layout de áudio
+  // Lyrics Mode — audio layout
   lyricsPage: { flex: 1, width: '100%', paddingHorizontal: 18, paddingTop: 14, paddingBottom: 12 },
   lyricsHeader: {
     flexDirection: 'row',
@@ -93,8 +93,8 @@ const styles = StyleSheet.create({
   lyricsViewFill: { flex: 1 },
   lyricsFooter: { alignItems: 'center', paddingTop: 8 },
   lyricsFooterText: { color: '#5c5c5c', fontSize: 12 },
-  // Modo Letras — sobre o vídeo
-  // Botão LETRAS (ao lado de "Adicionar à playlist")
+  // Lyrics Mode — over the video
+  // LETRAS button (next to "Adicionar à playlist")
   lyricsButton: {
     minWidth: 96,
     height: 50,

@@ -232,7 +232,7 @@ final class BoxPcmSender {
         int end = decoded + fill;
         if (end > MAX_AUDIO_BYTES) throw new SourceError("A faixa ultrapassa o limite de 128 MiB em WAV.");
         if (end > sent) {
-            // Uma retomada pode cair no meio do bloco decodificado pelo Android.
+            // A resume can land in the middle of the block decoded by Android.
             int skip = Math.max(0, sent - decoded);
             if (skip > 0) System.arraycopy(block, skip, block, 0, fill - skip);
             int offset = decoded + skip;

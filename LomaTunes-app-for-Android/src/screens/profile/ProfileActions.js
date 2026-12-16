@@ -10,8 +10,8 @@ import Focusable from '../../components/Focusable';
 import styles from './Profile.styles';
 
 /**
- * Atalho para Internet / Wi-Fi (modo quiosque). Também usado pelo estado de
- * carregamento do Perfil, por isso é um export nomeado.
+ * Internet / Wi-Fi shortcut (kiosk mode). Also used by the Profile loading
+ * state, which is why it is a named export.
  */
 export function WifiEntry({ navigation, pageScrollRef, pageOffsetRef }) {
   if (!NativeModules.LomaKioskWifi) return null;
@@ -26,8 +26,8 @@ export function WifiEntry({ navigation, pageScrollRef, pageOffsetRef }) {
 }
 
 /**
- * Botões de ação do Perfil: login/logout, letras aprovadas, configurar
- * letras, LomaTunesBox, testar Firebase e Wi-Fi.
+ * Profile action buttons: login/logout, approved lyrics, configure
+ * lyrics, LomaTunesBox, test Firebase and Wi-Fi.
  */
 export default function ProfileActions({
   user,
@@ -44,7 +44,7 @@ export default function ProfileActions({
 }) {
   return (
     <>
-      {/* Botões de Ação */}
+      {/* Action Buttons */}
       <View style={styles.actions}>
         {user?.isAnonymous ? (
           <Focusable id="profile-login" group="profile" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={openLogin}>

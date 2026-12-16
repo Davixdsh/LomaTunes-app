@@ -1,7 +1,7 @@
 # Prepares the embedded CPython runtime for the Windows package.
 # Run on Windows (or CI windows-latest) BEFORE building the .sln.
 #
-# Audit notes (Fase 5):
+# Audit notes (Phase 5):
 # - The embeddable zip has NO pip, NO headers (Python.h) and NO import
 #   library (python312.lib). The old script used whatever `python` was on
 #   PATH, which could be any version/architecture.

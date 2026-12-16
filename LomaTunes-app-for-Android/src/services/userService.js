@@ -1,13 +1,13 @@
 /**
  * UserService - LomaTunes Mobile
  * 
- * Gerencia autenticação e identificação de usuários.
- * Cada usuário recebe um ID único salvo no AsyncStorage (substituto do localStorage mobile).
+ * Manages user authentication and identification.
+ * Each user gets a unique ID saved in AsyncStorage (mobile localStorage substitute).
  * 
- * Funcionalidades:
- * - Gerar/recuperar ID de usuário único
- * - Login/Registro via Firebase Auth
- * - Gerenciamento de sessão
+ * Features:
+ * - Generate/retrieve a unique user ID
+ * - Login/Register via Firebase Auth
+ * - Session management
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -20,13 +20,13 @@ import {
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { getDb, getFirebaseAuth } from '../config/firebase';
 
-// Chave de armazenamento local
+// Local storage key
 const USER_ID_KEY = '@loma_user_id';
 const USER_DATA_KEY = '@loma_user_data';
 
 /**
- * Gera um ID único para o usuário (quando não está logado).
- * Formato: usr_xxxxxxxx
+ * Generate a unique ID for the user (when not logged in).
+ * Format: usr_xxxxxxxx
  */
 function generateAnonymousId() {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -38,30 +38,30 @@ function generateAnonymousId() {
 }
 
 /**
- * Obtém ou cria o ID do usuário.
- * Prioriza: Firebase Auth > AsyncStorage > Novo ID
+ * Get or create the user ID.
+ * Priority: Firebase Auth > AsyncStorage > New ID
  */
 export async function getUserId() {
   try {
-    // 1. Verificar se há usuário logado no Firebase
+    // 1. Check whether a user is logged in to Firebase
     const auth = getFirebaseAuth();
     if (auth.currentUser) {
       return auth.currentUser.uid;
     }
 
-    // 2. Verificar AsyncStorage
+    // 2. Check AsyncStorage
     const storedId = await AsyncStorage.getItem(USER_ID_KEY);
     if (storedId) {
       return storedId;
     }
 
-    // 3. Gerar novo ID anônimo
+    // 3. Generate a new anonymous ID
     const newId = generateAnonymousId();
     await AsyncStorage.setItem(USER_ID_KEY, newId);
     return newId;
   } catch (error) {
-    // O Firebase pode estar indisponível no modo visitante. Ainda assim, o ID
-    // precisa ser persistido para não mudar a cada chamada.
+    // Firebase may be unavailable in guest mode. Even so, the ID
+    // must be persisted so it does not change on every call.
     try {
       const storedId = await AsyncStorage.getItem(USER_ID_KEY);
       if (storedId) return storedId;
@@ -77,7 +77,7 @@ export async function getUserId() {
 }
 
 /**
- * Registra um novo usuário com email e senha.
+ * Register a new user with email and password.
  */
 export async function registerUser(email, password, displayName = '') {
   try {
@@ -85,8 +85,8 @@ export async function registerUser(email, password, displayName = '') {
     const userCredential = await createUserWithEmailAndPassword(auth, email, password);
     const user = userCredential.user;
 
-    // O Auth é a fonte da verdade do login. Se a regra do Firestore estiver
-    // incompleta, não transformar um cadastro autenticado em falso erro.
+    // Auth is the login source of truth. If the Firestore rule is
+    // incomplete, do not turn an authenticated sign-up into a false error.
     try {
       const db = getDb();
       await setDoc(doc(db, 'users', user.uid), {
@@ -99,7 +99,7 @@ export async function registerUser(email, password, displayName = '') {
       console.warn('[Auth] Cadastro autenticado; perfil Firestore pendente:', profileError.message);
     }
 
-    // Salvar ID localmente
+    // Save the ID locally
     await AsyncStorage.setItem(USER_ID_KEY, user.uid);
 
     return { 
@@ -117,7 +117,7 @@ export async function registerUser(email, password, displayName = '') {
 }
 
 /**
- * Faz login com email e senha.
+ * Log in with email and password.
  */
 export async function loginUser(email, password) {
   try {
@@ -125,11 +125,11 @@ export async function loginUser(email, password) {
     const userCredential = await signInWithEmailAndPassword(auth, email, password);
     const user = userCredential.user;
 
-    // Salvar ID localmente
+    // Save the ID locally
     await AsyncStorage.setItem(USER_ID_KEY, user.uid);
 
-    // O login não depende de uma leitura adicional do perfil. Isso evita
-    // mostrar erro de autenticação quando apenas a regra do Firestore falha.
+    // Login does not depend on an extra profile read. This avoids
+    // showing an authentication error when only the Firestore rule fails.
     let userData = {};
     try {
       const db = getDb();
@@ -155,13 +155,13 @@ export async function loginUser(email, password) {
 }
 
 /**
- * Faz logout do usuário.
+ * Log the user out.
  */
 export async function logoutUser() {
   try {
     const auth = getFirebaseAuth();
     await firebaseSignOut(auth);
-    // Nunca reutilizar o UID autenticado como identidade de visitante.
+    // Never reuse the authenticated UID as a guest identity.
     await AsyncStorage.multiRemove([USER_ID_KEY, USER_DATA_KEY]);
     return { success: true };
   } catch (error) {
@@ -171,7 +171,7 @@ export async function logoutUser() {
 }
 
 /**
- * Obtém os dados do usuário atual.
+ * Get the current user's data.
  */
 export async function getCurrentUser() {
   try {
@@ -197,7 +197,7 @@ export async function getCurrentUser() {
       };
     }
 
-    // Usuário anônimo
+    // Anonymous user
     const anonymousId = await getUserId();
     return {
       uid: anonymousId,
@@ -220,8 +220,8 @@ export async function getCurrentUser() {
 }
 
 /**
- * Escuta mudanças no estado de autenticação.
- * Retorna uma função para cancelar a escuta.
+ * Listen for authentication state changes.
+ * Returns a function to cancel listening.
  */
 export function onAuthChange(callback) {
   let auth;
@@ -229,8 +229,8 @@ export function onAuthChange(callback) {
   try {
     auth = getFirebaseAuth();
   } catch (error) {
-    // Firebase é opcional para o modo visitante. Quando não há configuração,
-    // sinalizar o usuário anônimo e continuar o boot sem lançar no JS.
+    // Firebase is optional for guest mode. When there is no configuration,
+    // signal the anonymous user and continue boot without throwing in JS.
     console.warn('[Auth] Firebase indisponível; usando modo visitante.');
     getUserId().then((anonymousId) => {
       callback({
@@ -247,8 +247,8 @@ export function onAuthChange(callback) {
       const userData = await getCurrentUser();
       callback(userData);
     } else {
-      // Sem sessão: o app permanece em modo visitante; a tela de login é uma
-      // rota opcional aberta pelo usuário no Perfil.
+      // No session: the app stays in guest mode; the login screen is an
+      // optional route opened by the user in Profile.
       callback(null);
     }
   });

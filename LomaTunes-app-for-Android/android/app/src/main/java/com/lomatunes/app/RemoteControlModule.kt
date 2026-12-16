@@ -11,16 +11,16 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 
 /**
- * RemoteControlModule - Módulo nativo Android para capturar KeyEvents
- * de controles remotos Bluetooth e enviar para React Native.
+ * RemoteControlModule - Android native module for capturing KeyEvents
+ * from Bluetooth remote controls and sending them to React Native.
  *
- * Mapeamento de KeyCodes Android:
- * - KEYCODE_DPAD_UP/DOWN/LEFT/RIGHT: Navegação direcional
- * - KEYCODE_DPAD_CENTER / KEYCODE_ENTER: Seleção/OK
- * - KEYCODE_BACK: Voltar
+ * Android KeyCode mapping:
+ * - KEYCODE_DPAD_UP/DOWN/LEFT/RIGHT: Directional navigation
+ * - KEYCODE_DPAD_CENTER / KEYCODE_ENTER: Select/OK
+ * - KEYCODE_BACK: Back
  * - KEYCODE_MEDIA_PLAY_PAUSE: Play/Pause
- * - KEYCODE_MEDIA_NEXT: Próxima faixa
- * - KEYCODE_MEDIA_PREVIOUS: Faixa anterior
+ * - KEYCODE_MEDIA_NEXT: Next track
+ * - KEYCODE_MEDIA_PREVIOUS: Previous track
  */
 class RemoteControlModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -55,9 +55,9 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
         const val EVENT_KEY_PRESSED = "remoteKeyPressed"
         const val EVENT_KEY_RELEASED = "remoteKeyReleased"
 
-        // Auto-repeat do Android pode produzir vários DOWN enquanto a tecla
-        // permanece pressionada. A primeira pressão é controlada pelo par
-        // DOWN/UP; somente os repeats recebem um intervalo mínimo.
+        // Android auto-repeat can produce several DOWN events while the key
+        // stays pressed. The first press is controlled by the
+        // DOWN/UP pair; only repeats get a minimum interval.
         private const val REPEAT_DEBOUNCE_MS = 90L
 
         @Volatile
@@ -83,21 +83,21 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
     }
 
     /**
-     * Processa um KeyEvent recebido do Activity/View
-     * Chamado externamente quando o Activity intercepta KeyEvents.
+     * Process a KeyEvent received from the Activity/View
+     * Called externally when the Activity intercepts KeyEvents.
      */
     fun handleKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
         val action = event.action
         val currentTime = System.currentTimeMillis()
 
-        // Teclas de volume: NÃO consumir - permitir que o Android
-        // gerencie o volume do sistema nativamente
+        // Volume keys: do NOT consume - let Android
+        // manage the system volume natively
         if (keyCode == KEYCODE_VOLUME_UP || keyCode == KEYCODE_VOLUME_DOWN) {
             return false
         }
 
-        // Normalizar a chave
+        // Normalize the key
         val normalizedKey = normalizeKeyCode(keyCode) ?: return false
 
         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
@@ -108,8 +108,8 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
             val alreadyPressed = pressedKeys.contains(keyCode)
             val isAndroidRepeat = event.repeatCount > 0 || alreadyPressed
 
-            // Um segundo DOWN sem UP é duplicação do mesmo toque. Um DOWN com
-            // repeatCount > 0 é auto-repeat legítimo enquanto a tecla está presa.
+            // A second DOWN without UP is a duplicate of the same press. A DOWN with
+            // repeatCount > 0 is legitimate auto-repeat while the key is held.
             if (alreadyPressed && event.repeatCount == 0) return true
             if (!alreadyPressed) pressedKeys.add(keyCode)
 
@@ -123,7 +123,7 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
             lastRepeatDispatchTime.remove(keyCode)
         }
 
-        // Criar mapa de dados do evento
+        // Create the event data map
         val params = Arguments.createMap().apply {
             putInt("keyCode", keyCode)
             putString("key", normalizedKey)
@@ -135,7 +135,7 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
             putInt("repeatCount", event.repeatCount)
         }
 
-        // Enviar evento para JavaScript
+        // Send event to JavaScript
         val eventName = if (action == KeyEvent.ACTION_DOWN) {
             EVENT_KEY_PRESSED
         } else {
@@ -147,12 +147,12 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
     }
 
     /**
-     * Normaliza o keyCode Android para um nome de chave legível.
-     * Retorna null se a chave não for reconhecida (eventos ignorados).
+     * Normalize the Android keyCode to a readable key name.
+     * Return null if the key is not recognized (ignored events).
      */
     private fun normalizeKeyCode(keyCode: Int): String? {
         return when (keyCode) {
-            // D-pad / Navegação
+            // D-pad / Navigation
             KEYCODE_DPAD_UP -> "UP"
             KEYCODE_DPAD_DOWN -> "DOWN"
             KEYCODE_DPAD_LEFT -> "LEFT"
@@ -160,10 +160,10 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
             KEYCODE_DPAD_CENTER -> "OK"
             KEYCODE_ENTER -> "OK"
             
-            // Botão Voltar
+            // Back button
             KEYCODE_BACK -> "BACK"
             
-            // Controles de Mídia
+            // Media controls
             KEYCODE_MEDIA_PLAY_PAUSE, KEYCODE_TV_MEDIA -> "PLAY_PAUSE"
             KEYCODE_MEDIA_PLAY -> "PLAY"
             KEYCODE_MEDIA_PAUSE -> "PAUSE"
@@ -175,32 +175,32 @@ class RemoteControlModule(reactContext: ReactApplicationContext) :
             KEYCODE_VOLUME_UP -> "VOLUME_UP"
             KEYCODE_VOLUME_DOWN -> "VOLUME_DOWN"
             
-            // Extras do Controle
+            // Remote extras
             KEYCODE_MENU -> "MENU"
             KEYCODE_GUIDE -> "GUIDE"
             KEYCODE_INFO -> "INFO"
             
-            // Teclas numéricas
+            // Numeric keys
             in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> "KEY_${keyCode - KeyEvent.KEYCODE_0}"
             
-            // Outros códigos comuns de controles remotos
+            // Other common remote-control codes
             171 -> "MENU" // KEYCODE_TV_NETWORK on some remotes
             173 -> "BACK" // KEYCODE_BACK on some remotes
             176 -> "PLAY_PAUSE" // KEYCODE_TV_POWER on some remotes
-            187 -> null // KEYCODE_APP_SWITCH - ignorar
+            187 -> null // KEYCODE_APP_SWITCH - ignore
             
             else -> {
-                // Log para desenvolvimento - identificar códigos desconhecidos
+                // Development log - identify unknown codes
                 if (BuildConfig.DEBUG) {
                     android.util.Log.d("RemoteControl", "Key code desconhecido: $keyCode")
                 }
-                null // Ignorar códigos não mapeados
+                null // Ignore unmapped codes
             }
         }
     }
 
     /**
-     * Envia um evento para JavaScript.
+     * Send an event to JavaScript.
      */
    
 private fun sendEvent(eventName: String, params: WritableMap) {
@@ -209,19 +209,19 @@ private fun sendEvent(eventName: String, params: WritableMap) {
             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
             .emit(eventName, params)
     } catch (e: Exception) {
-        // Silenciar erros quando o bridge não está disponível
+        // Silence errors when the bridge is not available
     }
 }
     /**
-     * Método exposto ao JavaScript para verificar se o módulo está ativo.
+     * Method exposed to JavaScript to check whether the module is active.
      */
     @ReactMethod
     fun addListener(eventName: String) {
-        // Requerido pelo React Native para Event Emitter
+        // Required by React Native for the Event Emitter
     }
 
     @ReactMethod
     fun removeListeners(count: Int) {
-        // Requerido pelo React Native para Event Emitter
+        // Required by React Native for the Event Emitter
     }
 }

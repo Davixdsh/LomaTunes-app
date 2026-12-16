@@ -34,9 +34,9 @@ function FocusSurface({ children }) {
 }
 
 /**
- * Wrapper para qualquer ação acessível pelo D-pad.
- * O contorno é uma camada absoluta: não participa do layout e só existe no
- * elemento que o FocusManager marcou como atual.
+ * Wrapper for any D-pad-accessible action.
+ * The outline is an absolute layer: it does not take part in layout and only
+ * exists on the element the FocusManager marked as current.
  */
 export default function Focusable({
   id,
@@ -90,8 +90,8 @@ export default function Focusable({
     FocusManager.register(id, {
       group,
       order,
-      // Guardar os objetos ref, não apenas current, para sobreviver a
-      // re-render e permitir que o foco controle a rolagem da lista.
+      // Keep the ref objects, not just current, to survive
+      // re-renders and let focus control list scrolling.
       viewRef,
       scrollRef,
       scrollOffsetRef,

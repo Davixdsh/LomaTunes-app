@@ -1,8 +1,8 @@
 import { onMusicPreferencesChange, getPreferenceScope } from './musicPreferencesService';
 import { getUrlExpiryMs } from '../utils/streamMetadata';
 /**
- * Prepara as URLs de áudio das próximas três faixas da fila.
- * A busca de videoclipes começa a partir do controle de vídeo do Player.
+ * Prepare the audio URLs for the next three queue tracks.
+ * Music video search starts from the Player's video control.
  */
 
 import { getStreamUrl } from './mediaService';
@@ -17,14 +17,14 @@ import {
 } from './diagnosticsService';
 
 const MAX_AHEAD_TRACKS = 3;
-// Mantido por compatibilidade: o prefetch de URL não acumula bytes de mídia.
+// Kept for compatibility: URL prefetch does not accumulate media bytes.
 const MAX_CACHE_BYTES = 512 * 1024 * 1024;
 const AUDIO_QUALITY = 'high';
-// Margem de segurança antes da expiração da URL assinada do provedor.
+// Safety margin before the provider's signed URL expires.
 const URL_SAFETY_MS = 60 * 1000;
-// Idade máxima aceitável de uma URL pré-buscada (mesmo sem `expire` na URL).
+// Maximum acceptable age of a prefetched URL (even without `expire` in the URL).
 const PREFETCHED_URL_MAX_AGE_MS = 20 * 60 * 1000;
-// Reagendamento após cancelamento/erro (o módulo nativo ficou ocupado).
+// Rescheduling after cancellation/error (the native module was busy).
 const RETRY_DELAY_MS = 4000;
 const MAX_RETRY_ATTEMPTS = 3;
 const MAX_CONSECUTIVE_ERRORS = 2;
@@ -77,7 +77,7 @@ function notify() {
     try {
       listener(snapshot);
     } catch (_) {
-      // Um listener com erro não pode interromper o prefetch.
+      // A failing listener must not interrupt prefetch.
     }
   });
 }
@@ -105,8 +105,8 @@ export function isPrefetched(track, mediaType = 'audio') {
 }
 
 /**
- * URL de streaming pré-buscada e ainda válida (ou null). O player usa isso
- * como atalho; a URL continua sendo revalidada pelo cache do serviço de mídia.
+ * Prefetched streaming URL that is still valid (or null). The player uses it
+ * as a shortcut; the URL is still revalidated by the media service cache.
  */
 export function getPrefetchedStream(track, mediaType = 'audio') {
   const state = getPrefetchState(track, mediaType);
@@ -130,7 +130,7 @@ export function getPrefetchedStream(track, mediaType = 'audio') {
 
 
 
-/** URL pré-buscada ainda pode ser reutilizada? (Não é permanente.) */
+/** Can a prefetched URL still be reused? (It is not permanent.) */
 function isStreamExpired(state) {
   if (!state || !state.streamUrl) return true;
   if (state.expiresAt && Date.now() + URL_SAFETY_MS >= state.expiresAt) return true;
@@ -203,8 +203,8 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
     logEvent('PREFETCH', 'Falha ao identificar fonte', { level: 'error', detail: { error: error.message } });
     return 'error';
   }
-  // A busca remota pode ter terminado depois que o usuário trocou de faixa.
-  // Nunca iniciar extração nativa de uma janela já cancelada.
+  // The remote search may have finished after the user changed tracks.
+  // Never start native extraction for an already-canceled window.
   if (session !== activeSession || !enabled || pendingWindow) return 'cancelled';
   if (!resolvedSource?.uri) {
     setState(originalKey, { key: originalKey, type: mediaType, status: 'error', title: track?.title || '', error: 'Sem endereço para a faixa selecionada' });
@@ -238,8 +238,8 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
       latencyMs: null,
     });
 
-    // STREAMING: pré-busca apenas a URL direta + metadados. Nenhum arquivo é
-    // baixado; o ExoPlayer busca os bytes sob demanda.
+    // STREAMING: prefetch only the direct URL + metadata. No file is
+    // downloaded; ExoPlayer fetches the bytes on demand.
     const result = await getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track });
 
     if (session !== activeSession || !enabled) {
@@ -336,9 +336,9 @@ async function runWindow(session, tasks, payload) {
   }
 
   if (cancelled) {
-    // O módulo nativo foi tomado por outra operação (busca/troca de faixa).
-    // Reagenda em vez de desistir: é isso que garante que a PRÓXIMA música
-    // esteja pronta antes de a atual terminar.
+    // The native module was taken by another operation (search/track change).
+    // Reschedule instead of giving up: that is what ensures the NEXT song
+    // is ready before the current one ends.
     scheduleRetry(payload);
   } else if (hadError || consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
     scheduleRetry(payload, RETRY_DELAY_MS * 3);
@@ -381,8 +381,8 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
   if (retryTimer && retryPayload?.key === key && !options.isRetry) return;
 
   if (!options.isRetry) {
-    // Um novo agendamento explícito é uma tentativa limpa: nunca deixar o
-    // prefetch desativado para sempre por erros antigos.
+    // A new explicit scheduling is a clean attempt: never leave
+    // prefetch disabled forever because of old errors.
     consecutiveErrors = 0;
     retryAttempts = 0;
     retryPayload = null;

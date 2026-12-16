@@ -91,9 +91,9 @@ export async function getSearchSuggestions(query) {
 }
 
 export async function search(query, maxResults = 15, type = 'music') {
-  // `searchTyped` (native mais novo) leva o tipo da busca ao Python: 'music' →
-  // YouTube Music; 'video' → YouTube normal. Em builds antigos, cai no
-  // `search` de 2 argumentos para não quebrar a busca.
+  // `searchTyped` (newer native) carries the search type to Python: 'music' →
+  // YouTube Music; 'video' → regular YouTube. On old builds, it falls back to
+  // the 2-argument `search` so search does not break.
   const typed = isNativeAvailable && typeof YtDlpModule.searchTyped === 'function';
   const result = typed
     ? await call('searchTyped', query, maxResults, type === 'video' ? 'video' : 'music')
@@ -186,9 +186,9 @@ export async function cancelCurrentRequest() {
 }
 
 /**
- * Remove arquivos do cache de mídia (audio_cache/video_cache). Nunca cancela
- * a requisição em andamento: a tarefa entra na fila do executor nativo.
- * @param {string[]} files - Caminhos absolutos dos arquivos a remover.
+ * Remove media cache files (audio_cache/video_cache). Never cancels
+ * the in-flight request: the task joins the native executor queue.
+ * @param {string[]} files - Absolute paths of the files to remove.
  */
 export async function cleanupCacheFiles(files = []) {
   const paths = Array.isArray(files) ? files.filter((path) => typeof path === 'string') : [];
@@ -208,7 +208,7 @@ export function logStreamEvent({ stage = 'STREAM', status = 0, domain = '', form
   try {
     YtDlpModule.logStreamEvent(stage, Number(status) || 0, String(domain), String(format), String(protocol), !!fromCache, Number(retryAttempt) || 1, String(range));
   } catch (_) {
-    // O diagnóstico nunca pode interromper a reprodução.
+    // Diagnostics must never interrupt playback.
   }
 }
 

@@ -6,7 +6,7 @@
 // (Microsoft.ReactNative.Uwp) and fails with RnwNewArch=true on
 // RNW 0.85, so it is excluded from Windows autolinking. The JS package
 // stays installed for shared code; the Windows app does not use
-// native-stack yet (Etapa 6 will pick a Windows-compatible navigator).
+// native-stack yet (Stage 6 will pick a Windows-compatible navigator).
 module.exports = {
   dependencies: {
     'react-native-screens': { platforms: { windows: null } },

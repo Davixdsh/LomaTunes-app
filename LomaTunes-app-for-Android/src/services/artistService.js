@@ -1,19 +1,19 @@
 /**
  * ArtistService - LomaTunes Mobile
  *
- * Identificação automática do artista de uma música, independentemente do
- * canal que publicou o vídeo no YouTube (gravadora, distribuidora, canal
- * oficial ou canal de terceiros).
+ * Automatic identification of a song's artist, regardless of the
+ * channel that published the video on YouTube (record label, distributor,
+ * official channel or third-party channel).
  *
- * Fluxo:
- *  1. Parse local e síncrono do título (ARTISTA - MÚSICA, ARTISTA | MÚSICA,
- *     "ARTISTA 'Música' Official MV", feat./ft., etc.) para um palpite rápido.
- *  2. Consulta em segundo plano à API pública do MusicBrainz para confirmar.
- *  3. Resultado confirmado atualiza a interface (via eventos) e o cache.
- *  4. Se a API estiver indisponível, o cache persistido serve de fallback.
+ * Flow:
+ *  1. Local synchronous title parse (ARTIST - SONG, ARTIST | SONG,
+ *     "ARTIST 'Song' Official MV", feat./ft., etc.) for a quick guess.
+ *  2. Background query to the public MusicBrainz API to confirm.
+ *  3. A confirmed result updates the UI (via events) and the cache.
+ *  4. If the API is unavailable, the persisted cache serves as fallback.
  *
- * O serviço nunca inventa um artista: sem evidência suficiente o artista
- * permanece nulo/desconhecido com verified=false.
+ * The service never invents an artist: without enough evidence the artist
+ * stays null/unknown with verified=false.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -21,15 +21,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // Old parser results could contain truncated quoted titles or lose Hangul.
 // Invalidate only inferred identities; explicit approvals use their own store.
 const STORAGE_KEY = '@loma_artist_identification_v2';
-const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 dias como fallback offline
+const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days as offline fallback
 const MUSICBRAINZ_API = 'https://musicbrainz.org/ws/2';
 const REQUEST_TIMEOUT_MS = 9000;
 
-// Marcas típicas de canais que NÃO são o artista (gravadora/empresa/etc.).
+// Typical marks of channels that are NOT the artist (label/company/etc.).
 const CHANNEL_ORGANIZATION_HINTS = /(labels?|records?|entertainment|company|distribut|network|productions?|studios?|corp|inc|tv|vevo|media|official)\b/i;
 
-// Marcadores comuns presentes em títulos do YouTube que não fazem parte do
-// nome da música.
+// Common markers in YouTube titles that are not part of the
+// song name.
 const TITLE_ARTIFACTS = [
   'videoclipe oficial',
   'clipe oficial',
@@ -54,15 +54,15 @@ const TITLE_ARTIFACTS = [
 
 const listeners = new Set();
 
-// Cache em memória (chave -> resultado). Persistido de forma assíncrona.
+// In-memory cache (key -> result). Persisted asynchronously.
 let memoryCache = null;
 let loadPromise = null;
 
 // ---------------------------------------------------------------------------
-// Helpers de normalização
+// Normalization helpers
 // ---------------------------------------------------------------------------
 
-/** Extrai o ID do vídeo (YouTube) de um objeto de faixa ou URL. */
+/** Extract the video ID (YouTube) from a track object or URL. */
 export function getVideoId(trackOrUrl) {
   if (!trackOrUrl) return null;
   if (typeof trackOrUrl === 'string') {
@@ -72,8 +72,8 @@ export function getVideoId(trackOrUrl) {
   const track = trackOrUrl;
   const rawId = track.id || track.videoId || track.video_id;
   if (rawId && typeof rawId === 'string' && /^[A-Za-z0-9_-]{6,}$/.test(rawId)) {
-    // IDs do Lavalink (encoded) podem conter caracteres fora do padrão do
-    // YouTube; nesse caso a URL é a fonte mais confiável.
+    // Lavalink IDs (encoded) may contain characters outside the YouTube
+    // pattern; in that case the URL is the most reliable source.
     if (/^[A-Za-z0-9_-]{11}$/.test(rawId)) return rawId;
   }
   if (track.uri) {
@@ -83,7 +83,7 @@ export function getVideoId(trackOrUrl) {
   return (rawId && typeof rawId === 'string') ? rawId : null;
 }
 
-/** Retorna uma chave estável para cachear a identificação de uma faixa. */
+/** Return a stable key for caching a track's identification. */
 export function getTrackKey(track) {
   if (!track) return null;
   const videoId = getVideoId(track);
@@ -101,7 +101,7 @@ export function getChannelName(track) {
   return '';
 }
 
-/** Compara nomes ignorando acentos/caixa/pontuação. */
+/** Compare names ignoring accents/case/punctuation. */
 export function normalizeName(name) {
   return String(name || '')
     .toLowerCase()
@@ -114,11 +114,11 @@ export function normalizeName(name) {
     .replace(/\s+/g, ' ');
 }
 
-/** Remove marcadores comuns de vídeo (MV, Official, etc.) de um texto. */
+/** Remove common video markers (MV, Official, etc.) from a text. */
 export function cleanTitleText(raw) {
   let text = String(raw || '').trim();
   if (!text) return '';
-  // Remove anexos "[...]" e "(...)" que sejam apenas marcadores.
+  // Remove "[...]" and "(...)" attachments that are only markers.
   text = text
     .replace(/\[(official\s*)?(music\s*video|mv|lyric\s*video|audio|video)\]/gi, '')
     .replace(/\((official\s*)?(music\s*video|mv|lyric\s*video|audio|video)\)/gi, '');
@@ -137,8 +137,8 @@ export function cleanTitleText(raw) {
 function looksLikeOrganization(name) {
   const value = normalizeName(name);
   if (!value) return false;
-  // Uma organização costuma ter nome curto demais para ser um artista real?
-  // Aqui apenas usamos os marcadores conhecidos de selo/canal corporativo.
+  // An organization usually has too short a name to be a real artist?
+  // Here we only use the known label/corporate channel markers.
   if (CHANNEL_ORGANIZATION_HINTS.test(String(name || ''))) return true;
   return /^(vevo|official|topic|label)/i.test(String(name || '').trim());
 }
@@ -151,16 +151,16 @@ function splitFeaturing(segment) {
 }
 
 /**
- * Parse local e síncrono do título do vídeo.
+ * Local synchronous parse of the video title.
  *
- * Reconhece:
- *  - ARTISTA - MÚSICA / ARTISTA – MÚSICA / ARTISTA | MÚSICA
- *  - MÚSICA - ARTISTA (quando o sufixo coincide com o canal)
- *  - ARTISTA feat./ft. ARTISTA - MÚSICA
- *  - ARTISTA (apelido) 'Música' Official MV
+ * Recognizes:
+ *  - ARTIST - SONG / ARTIST – SONG / ARTIST | SONG
+ *  - SONG - ARTIST (when the suffix matches the channel)
+ *  - ARTIST feat./ft. ARTIST - SONG
+ *  - ARTIST (nickname) 'Song' Official MV
  *
- * Retorna um resultado parcial (verified=false) usado para exibição imediata
- * e como ponto de partida para a consulta externa.
+ * Returns a partial result (verified=false) used for immediate display
+ * and as a starting point for the external query.
  */
 export function parseArtistFromTrack(track) {
   const channel = getChannelName(track);
@@ -187,7 +187,7 @@ export function parseArtistFromTrack(track) {
     if (!artist) {
       return { ...noResult, title: title || rawTitle };
     }
-    // Nome com apelido em parênteses, ex.: "ILLIT (아일릿)" -> "ILLIT".
+    // Name with a nickname in parentheses, e.g.: "ILLIT (아일릿)" -> "ILLIT".
     const mainArtist = artist.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
     const artistList = artists.map((item) => item.replace(/\s*\([^)]*\)\s*/g, ' ').trim());
     const artistMain = mainArtist || artistList[0];
@@ -203,10 +203,10 @@ export function parseArtistFromTrack(track) {
     };
   };
 
-  // Forma "ARTISTA (alias) 'MÚSICA' Official MV" — sem separador.
+  // Form "ARTIST (alias) 'SONG' Official MV" — no separator.
   if (quoted) {
     const artistPart = quoted[1].trim();
-    // O artista não pode ser apenas o canal (ex.: "HYBE LABELS 'Magnetic'").
+    // The artist cannot be just the channel (e.g.: "HYBE LABELS 'Magnetic'").
     const candidate = build(artistPart, quoted[2]);
     if (candidate.artist && !looksLikeOrganization(candidate.artist)) {
       return candidate;
@@ -224,19 +224,19 @@ export function parseArtistFromTrack(track) {
       return build(left, right);
     }
 
-    // Forma invertida "MÚSICA - ARTISTA": o sufixo costuma coincidir com o
-    // canal/uploader quando o vídeo é do artista ou o título vem primeiro.
+    // Inverted form "SONG - ARTIST": the suffix usually matches the
+    // channel/uploader when the video is by the artist or the title comes first.
     const rightClean = cleanTitleText(right);
     const rightArtists = splitFeaturing(rightClean);
     if (rightArtists.length && looksLikeOrganization(left)) {
-      // Ex.: "New Song (Official Video) - ARTISTA Official"
+      // E.g.: "New Song (Official Video) - ARTIST Official"
       return build(right, left);
     }
     const leftClean = cleanTitleText(left);
     if (rightArtists.length && channel && normalizeName(rightArtists[0]) === normalizeName(channel)) {
       return build(right, leftClean || left);
     }
-    // Fallback: manter a ordem usual artista - música.
+    // Fallback: keep the usual artist - song order.
     return build(left, right);
   }
 
@@ -273,7 +273,7 @@ async function persistCache() {
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(memoryCache));
     }
   } catch (error) {
-    // Cache nunca pode derrubar a reprodução.
+    // The cache must never crash playback.
     console.warn('[ArtistService] Falha ao gravar cache local:', error?.message);
   }
 }
@@ -293,8 +293,8 @@ async function saveIdentification(track, result) {
   if (!key || !result) return;
   await loadCache();
   const previous = memoryCache[key];
-  // Resultados confirmados (MusicBrainz) sempre substituem; resultados apenas
-  // parciais só são gravados quando ainda não há nada melhor no cache.
+  // Confirmed results (MusicBrainz) always replace; partial-only results
+  // are only saved when there is nothing better in the cache yet.
   if (previous?.result?.verified && !result.verified) return;
   memoryCache[key] = {
     timestamp: Date.now(),
@@ -317,7 +317,7 @@ async function fetchMusicBrainz(query) {
         method: 'GET',
         headers: {
           Accept: 'application/json',
-          // O MusicBrainz exige um User-Agent que identifique a aplicação.
+          // MusicBrainz requires a User-Agent identifying the app.
           'User-Agent': 'LomaTunes/1.0 (https://github.com/lomatunes)',
         },
         signal: controller.signal,
@@ -353,7 +353,7 @@ function recordingArtistNames(recording) {
   const names = credits
     .map((credit) => (credit?.name || credit?.artist?.name || '').trim())
     .filter(Boolean);
-  // Join com " / " para duplas tipo "A & B".
+  // Join with " / " for duos like "A & B".
   return {
     joined: names.join(' / '),
     names,
@@ -373,8 +373,8 @@ function nameMatches(candidate, referenceList) {
 }
 
 /**
- * Consulta o MusicBrainz tentando confirmar o artista.
- * Retorna null quando não há confiança suficiente (nunca inventa).
+ * Query MusicBrainz trying to confirm the artist.
+ * Returns null when there is not enough confidence (never invents).
  */
 export async function queryMusicBrainz({ title, artistHint, channelName }) {
   const cleanTitle = cleanTitleText(title);
@@ -408,7 +408,7 @@ export async function queryMusicBrainz({ title, artistHint, channelName }) {
           (recordingTitle.includes(expectedTitle) || expectedTitle.includes(recordingTitle)));
     });
 
-    // 1) Título E artista batem -> confiança alta.
+    // 1) Title AND artist match -> high confidence.
     if (titleMatches.length) {
       const withArtist = titleMatches.find((recording) => {
         const { joined, names } = recordingArtistNames(recording);
@@ -433,7 +433,7 @@ export async function queryMusicBrainz({ title, artistHint, channelName }) {
       };
     }
 
-    // 2) Sem match de título: não inventar.
+    // 2) No title match: do not invent.
     continue;
   }
 
@@ -441,7 +441,7 @@ export async function queryMusicBrainz({ title, artistHint, channelName }) {
 }
 
 // ---------------------------------------------------------------------------
-// API principal
+// Main API
 // ---------------------------------------------------------------------------
 
 function emitIdentified(enrichedTrack) {
@@ -455,8 +455,8 @@ function emitIdentified(enrichedTrack) {
 }
 
 /**
- * Identificação completa (parse local + MusicBrainz + cache de fallback).
- * Nunca bloqueia a reprodução: use em segundo plano.
+ * Full identification (local parse + MusicBrainz + fallback cache).
+ * Never blocks playback: use in the background.
  */
 export async function identifyTrack(track, options = {}) {
   const provisional = parseArtistFromTrack(track);
@@ -486,8 +486,8 @@ export async function identifyTrack(track, options = {}) {
       return result;
     }
 
-    // MusicBrainz não confirmou (ou não há dados). O cache serve como fallback
-    // apenas quando a consulta externa falhou/ficou indisponível.
+    // MusicBrainz did not confirm (or there is no data). The cache serves as
+    // fallback only when the external query failed/was unavailable.
     if (!mbResult.success && !mbResult.noMatch) {
       const cached = await getCachedIdentification(track);
       if (cached?.verified && cached.artist) {
@@ -497,8 +497,8 @@ export async function identifyTrack(track, options = {}) {
       }
     }
 
-    // Nada confirmado: persiste o palpite parcial como fallback futuro (somente
-    // se não houver algo melhor já gravado).
+    // Nothing confirmed: persist the partial guess as a future fallback (only
+    // if there is nothing better already saved).
     await saveIdentification(track, {
       artist: enrichedProvisional.artist,
       artists: enrichedProvisional.artists,
@@ -517,7 +517,7 @@ export async function identifyTrack(track, options = {}) {
 }
 
 /**
- * Normaliza um objeto de faixa com os campos padronizados de identificação.
+ * Normalize a track object with the standard identification fields.
  */
 export function enrichTrack(track, identification = null) {
   const base = track && typeof track === 'object' ? { ...track } : { title: '' };
@@ -531,8 +531,8 @@ export function enrichTrack(track, identification = null) {
     originalTitle: base.originalTitle || base.title || '',
     channel: base.channel || base.channelTitle || base.uploader || base.author || originalArtist,
     title: (id?.title && id.title !== base.title) ? id.title : (base.title || ''),
-    // Nunca substituir um canal confiável por nada; apenas aplicar artista com
-    // evidência (parse ou MusicBrainz).
+    // Never replace a trusted channel with nothing; only apply an artist with
+    // evidence (parse or MusicBrainz).
     artist: hasArtistEvidence ? id.artist : (provisional?.artist || originalArtist || 'Desconhecido'),
     artists: Array.isArray(id?.artists) && id.artists.length
       ? id.artists
@@ -545,16 +545,16 @@ export function enrichTrack(track, identification = null) {
 }
 
 /**
- * Identificação assíncrona completa usada pelo Player, sem bloquear a UI.
- * O callback é chamado quando o resultado (confirmado ou fallback) chega.
- * Retorna uma função de cancelamento da identificação.
+ * Full asynchronous identification used by the Player, without blocking the UI.
+ * The callback is called when the result (confirmed or fallback) arrives.
+ * Returns an identification cancellation function.
  */
 export function startTrackIdentification(track, onUpdate = null) {
   if (!track) return () => {};
   let cancelled = false;
 
   const run = async () => {
-    // Entrega imediata do palpite local (sem rede) para a interface.
+    // Immediate delivery of the local guess (no network) to the UI.
     if (!cancelled) {
       const merged = enrichTrack(track, parseArtistFromTrack(track));
       if (merged.artist && !merged.verified && onUpdate) {
@@ -569,7 +569,7 @@ export function startTrackIdentification(track, onUpdate = null) {
     }
   };
 
-  // Nunca deixar uma consulta lenta travar ou atrasar a reprodução.
+  // Never let a slow query stall or delay playback.
   run().catch((error) => {
     console.warn('[ArtistService] Falha no startTrackIdentification:', error?.message);
   });
@@ -579,13 +579,13 @@ export function startTrackIdentification(track, onUpdate = null) {
   };
 }
 
-/** Registra um listener para quando um artista for identificado/confirmado. */
+/** Register a listener for when an artist is identified/confirmed. */
 export function onIdentified(callback) {
   if (typeof callback === 'function') listeners.add(callback);
   return () => listeners.delete(callback);
 }
 
-/** Retorna imediatamente uma identificação em cache (memória) se existir. */
+/** Immediately return a cached (memory) identification if one exists. */
 export function getIdentifiedSnapshot(track) {
   if (!track || !memoryCache) return null;
   const key = getTrackKey(track);
@@ -594,7 +594,7 @@ export function getIdentifiedSnapshot(track) {
   return entry?.result || null;
 }
 
-/** Verifica se dois objetos descrevem o mesmo vídeo/música. */
+/** Check whether two objects describe the same video/song. */
 export function sameTrack(a, b) {
   if (!a || !b) return false;
   const keyA = getTrackKey(a);

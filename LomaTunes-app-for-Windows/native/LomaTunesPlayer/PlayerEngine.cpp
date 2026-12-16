@@ -824,7 +824,7 @@ winrt::Microsoft::UI::Composition::CompositionSurfaceBrush
 PlayerEngine::CreateBrush(
     winrt::Microsoft::UI::Composition::Compositor const& compositor) {
   EnsurePlayer();
-  // LIMITATION (Fase 5 build): Windows.Media.Playback.MediaPlayer.GetSurface
+  // LIMITATION (Phase 5 build): Windows.Media.Playback.MediaPlayer.GetSurface
   // only accepts a Windows.UI.Composition.Compositor, while RNW Fabric
   // visuals live in Microsoft.UI.Composition. There is no supported direct
   // conversion; video surface interop (MediaEngine swapchain or XAML

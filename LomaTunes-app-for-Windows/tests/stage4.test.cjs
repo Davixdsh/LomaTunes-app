@@ -1,4 +1,4 @@
-// Etapa 4: central session, queue, lyrics granularity, stale-event guards.
+// Stage 4: central session, queue, lyrics granularity, stale-event guards.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

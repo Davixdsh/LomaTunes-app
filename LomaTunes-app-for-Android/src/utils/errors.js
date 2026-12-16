@@ -1,9 +1,9 @@
 /**
  * Errors Utility - LomaTunes Mobile
  *
- * Traduções de erros da aplicação e diagnóstico estruturado de stream.
- * O diagnóstico preserva a causa original de forma segura: queries, tokens,
- * cookies e assinaturas nunca são mantidos na mensagem exibível ou no log.
+ * App error translations and structured stream diagnostics.
+ * The diagnostics preserve the original cause safely: queries, tokens,
+ * cookies and signatures are never kept in the displayable message or log.
  */
 
 const HTTP_STATUS_CODES = new Set([400, 401, 403, 404, 408, 416, 429, 500, 502, 503]);
@@ -69,7 +69,7 @@ export function safeUrlParts(url) {
   }
 }
 
-/** Redige URLs e parâmetros sensíveis preservando somente contexto seguro. */
+/** Redact URLs and sensitive parameters keeping only safe context. */
 export function safeErrorText(value, maxLength = 2000) {
   let text = asText(value);
   if (!text) return '';
@@ -198,7 +198,7 @@ function rangeLabel(range) {
   return 'NÃO OBSERVÁVEL NESTA CAMADA';
 }
 
-/** Cria um objeto de erro seguro, preservando a exceção e o contexto disponível. */
+/** Create a safe error object, preserving the exception and available context. */
 export function createStreamDiagnostic(input = {}, context = {}) {
   const error = input instanceof Error ? input : (input || {});
   const stage = inferStage(error, context);
@@ -265,7 +265,7 @@ export function createStreamDiagnostic(input = {}, context = {}) {
   return diagnostic;
 }
 
-/** Acrescenta histórico de tentativas sem descartar o diagnóstico original. */
+/** Append attempt history without discarding the original diagnostics. */
 export function withRetryContext(diagnostic, context = {}) {
   const merged = {
     ...diagnostic,
@@ -353,7 +353,7 @@ export function formatStreamDebug(diagnostic) {
 }
 
 /**
- * Traduz erros do Firebase para mensagens amigáveis em português.
+ * Translate Firebase errors into friendly Portuguese messages.
  */
 export function translateFirebaseError(firebaseError) {
   if (!firebaseError) return 'Erro desconhecido';

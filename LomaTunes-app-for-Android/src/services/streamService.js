@@ -130,7 +130,7 @@ export function isLocalStreamAvailable() {
   return YtDlpBridge.isAvailable();
 }
 
-/** Aceita tanto uma faixa completa quanto uma URL/URI simples. */
+/** Accept either a full track or a simple URL/URI. */
 function toTrack(input, trackMeta) {
   if (!input) return null;
   if (typeof input === 'string') {
@@ -162,8 +162,8 @@ export async function getAudioStream(input, options = {}) {
 }
 
 /**
- * Vídeo NUNCA usa a resolução de áudio: o clipe oficial é buscado no YouTube
- * normal (resolveVideoSource) e só então a URL de streaming é extraída.
+ * Video NEVER uses audio resolution: the official clip is searched on regular
+ * YouTube (resolveVideoSource) and only then is the streaming URL extracted.
  */
 export async function getVideoStream(input, options = {}) {
   const { quality = '1080p', useCache = true, trackMeta = null } = options;

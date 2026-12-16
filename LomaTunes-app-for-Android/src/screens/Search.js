@@ -1,14 +1,14 @@
 /**
- * Search.js - Tela de Busca do LomaTunes
+ * Search.js - LomaTunes Search Screen
  * 
- * Funcionalidades:
- * - Campo de busca com debounce
- * - Exibição de resultados em lista
- * - Reprodução ao tocar em um resultado
- * - Adicionar à playlist
- * - Indicador de carregamento
- * - Mensagens de erro
- * - Suporte a navegação por foco (controle remoto Bluetooth)
+ * Features:
+ * - Search field with debounce
+ * - Results shown in a list
+ * - Playback when tapping a result
+ * - Add to playlist
+ * - Loading indicator
+ * - Error messages
+ * - Focus navigation support (Bluetooth remote control)
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -50,23 +50,23 @@ export default function SearchScreen({ navigation, route }) {
   const isTVLayout = width >= 800;
   const listRef = useRef(null);
   const listOffsetRef = useRef(0);
-  // Debounce timer - usar ref para evitar memory leak
+  // Debounce timer - use a ref to avoid a memory leak
   const searchTimeoutRef = useRef(null);
   const suggestionTimeoutRef = useRef(null);
   const suggestionRequestRef = useRef(0);
   const searchInputRef = useRef(null);
   const searchRequestRef = useRef(0);
   const mountedRef = useRef(true);
-  // Último resultado efetivamente recebido + consulta correspondente. Usado
-  // para reaplicar a lista quando a tela volta ao foco (a resposta pode ter
-  // chegado com a tela congelada em segundo plano).
+  // Last result actually received + matching query. Used
+  // to reapply the list when the screen regains focus (the response may have
+  // arrived while the screen was frozen in the background).
   const latestResultRef = useRef(null);
   const queryRef = useRef('');
   const focusedRef = useRef(false);
   const pendingPresentationRef = useRef(null);
 
   /**
-   * Realiza uma busca sem permitir que uma resposta antiga sobrescreva a nova.
+   * Run a search without letting an old response overwrite the new one.
    */
   const handleSearch = useCallback(async (searchQuery, options = {}) => {
     const requestId = ++searchRequestRef.current;
@@ -85,9 +85,9 @@ export default function SearchScreen({ navigation, route }) {
     const operation = startOperation(options.refresh ? 'REFRESH' : 'UI', `Busca: "${trimmedQuery}"`);
     setLoading(true);
     setError('');
-    // Não fecha o teclado (o debounce pode disparar durante a digitação) e
-    // NÃO apaga os resultados anteriores: a lista é substituída assim que a
-    // resposta chega, sem piscar vazia no meio da busca.
+    // Do not close the keyboard (debounce may fire while typing) and
+    // do NOT clear the previous results: the list is replaced as soon as the
+    // response arrives, without flashing empty mid-search.
 
     try {
       const result = await searchTracks(trimmedQuery, { maxResults: 20, useCache: !options.refresh, refresh: options.refresh, operationId: operation.id });
@@ -111,9 +111,9 @@ export default function SearchScreen({ navigation, route }) {
         operation.fail(message);
       } else {
         const tracks = (result.tracks || []).map(track => ({ ...track }));
-        // Guarda o resultado aplicável: se a tela estiver congelada quando a
-        // resposta chega (react-native-screens), ele é reaplicado ao voltar o
-        // foco — sem precisar sair e entrar na aba.
+        // Keep the applicable result: if the screen is frozen when the
+        // response arrives (react-native-screens), it is reapplied when focus
+        // returns — without leaving and re-entering the tab.
         latestResultRef.current = {
           query: trimmedQuery,
           tracks,
@@ -164,11 +164,11 @@ export default function SearchScreen({ navigation, route }) {
     navigation.setParams?.({ query: undefined });
   }, [suggestedQuery, handleSearch, navigation]);
 
-  // Reaplica o último resultado recebido sempre que a tela recupera o foco.
-  // Corrige o caso clássico de "os resultados só aparecem ao sair e voltar":
-  // a atualização de estado chegou enquanto a tela estava congelada/fora de
-  // foco. Não remonta a tela, não refaz a busca e não sobrescreve uma busca
-  // mais nova (requestId diferente).
+  // Reapply the last received result whenever the screen regains focus.
+  // Fixes the classic "results only appear after leaving and coming back":
+  // the state update arrived while the screen was frozen/out of
+  // focus. Does not remount the screen, redo the search, or overwrite a newer
+  // search (different requestId).
   useFocusEffect(
     useCallback(() => {
       focusedRef.current = true;
@@ -186,7 +186,7 @@ export default function SearchScreen({ navigation, route }) {
   );
 
   /**
-   * Handler de mudança no campo de busca com debounce
+   * Search field change handler with debounce
    */
   const handleQueryChange = (text) => {
     searchRequestRef.current += 1;
@@ -225,7 +225,7 @@ export default function SearchScreen({ navigation, route }) {
             setSuggestions(nextSuggestions.slice(0, 6));
           }
         } catch (_) {
-          // Sugestões são complementares: falhas não interrompem a busca normal.
+          // Suggestions are complementary: failures do not interrupt the normal search.
         }
       }, SUGGESTION_DEBOUNCE_MS);
     }
@@ -267,15 +267,15 @@ export default function SearchScreen({ navigation, route }) {
   };
 
   /**
-   * Reproduz uma música
+   * Play a song
    */
   const handlePlayTrack = (track) => {
-    // Navegar para Player que gerencia o áudio (evita duplicação com mediaService)
+    // Navigate to the Player that manages audio (avoids duplication with mediaService)
     navigation.navigate('Player', { track });
   };
 
   /**
-   * Renderiza um item da lista
+   * Render a list item
    */
   const renderTrackItem = ({ item, index }) => (
     <Focusable
@@ -321,7 +321,7 @@ export default function SearchScreen({ navigation, route }) {
   );
 
   /**
-   * Renderiza o estado vazio
+   * Render the empty state
    */
   const renderEmptyState = () => {
     if (loading) {
@@ -370,7 +370,7 @@ export default function SearchScreen({ navigation, route }) {
     );
   };
 
-  // Cleanup do timeout
+  // Timeout cleanup
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -382,8 +382,8 @@ export default function SearchScreen({ navigation, route }) {
     };
   }, []);
 
-  // Artista confirmado em segundo plano (MusicBrainz) atualiza a linha do
-  // resultado correspondente na lista de busca, sem nova consulta ao servidor.
+  // An artist confirmed in the background (MusicBrainz) updates the matching
+  // result row in the search list, without a new server query.
   useEffect(() => {
     return onIdentified((enrichedTrack) => {
       if (!enrichedTrack?.uri) return;
@@ -415,7 +415,7 @@ export default function SearchScreen({ navigation, route }) {
         <Text style={[styles.headerTitle, isTVLayout && styles.headerTitleTV]}>Pesquisar</Text>
       </View>
 
-      {/* Campo de busca */}
+      {/* Search field */}
       <View style={[styles.searchContainer, isTVLayout && styles.searchContainerTV]}>
         <View style={[styles.searchInputContainer, isTVLayout && styles.searchInputContainerTV]}>
           <Focusable id="search-input" group="search" order={-1} style={styles.searchFocusable} onPress={() => searchInputRef.current?.focus()}>
@@ -492,7 +492,7 @@ export default function SearchScreen({ navigation, route }) {
         </View>
       )}
 
-      {/* Lista de resultados */}
+      {/* Results list */}
       <FlatList
         ref={listRef}
         data={results}

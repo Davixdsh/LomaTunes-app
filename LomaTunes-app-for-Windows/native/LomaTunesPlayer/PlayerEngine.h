@@ -1,7 +1,7 @@
 #pragma once
 // Single native playback engine shared by the TurboModule (audio + control)
 // and the Fabric video component (surface). One MediaPlayer for both modes
-// is what makes audio<->videoclipe switching keep queue and position: only
+// is what makes audio<->music-video switching keep queue and position: only
 // the source changes, at the aligned position computed by shared JS
 // (utils/playbackAlignment), never the player instance.
 #include <winrt/Microsoft.UI.Composition.h>

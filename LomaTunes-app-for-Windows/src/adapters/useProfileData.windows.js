@@ -13,8 +13,8 @@ import { checkFirebaseConnection } from '../../../LomaTunes-app-for-Android/src/
 import * as YtDlpBridge from '../../../LomaTunes-app-for-Android/src/native/YtDlpBridge';
 
 /**
- * Estado e lógica de dados do Perfil: usuário, estatísticas, runtime
- * (yt-dlp/Python), Firebase e login/logout. Não renderiza nada.
+ * Profile data state and logic: user, statistics, runtime
+ * (yt-dlp/Python), Firebase and login/logout. Renders nothing.
  */
 export default function useProfileData(navigation) {
   const [user, setUser] = useState(null);
@@ -41,8 +41,8 @@ export default function useProfileData(navigation) {
   const [loading, setLoading] = useState(true);
   const [runtimeInfo, setRuntimeInfo] = useState(null);
 
-  // Diagnóstico seguro do processamento local (sem credenciais/URLs): mostra
-  // se o yt-dlp/Chaquopy está ativo na build e as versões reais em runtime.
+  // Safe local-processing diagnostics (no credentials/URLs): shows
+  // whether yt-dlp/Chaquopy is active in the build and the real runtime versions.
   useEffect(() => {
     let active = true;
     YtDlpBridge.getPythonStatus().then((result) => {
@@ -53,7 +53,7 @@ export default function useProfileData(navigation) {
     return () => { active = false; };
   }, []);
 
-  // Carregar dados do usuário
+  // Load user data
   const loadUserData = useCallback(async () => {
     try {
       setLoading(true);
@@ -61,7 +61,7 @@ export default function useProfileData(navigation) {
       const currentUser = await getCurrentUser();
       setUser(currentUser);
 
-      // Carregar estatísticas
+      // Load statistics
       if (currentUser.uid) {
         const [mostPlayed, history] = await Promise.all([
           getMostPlayed(currentUser.uid),
@@ -81,16 +81,16 @@ export default function useProfileData(navigation) {
     }
   }, []);
 
-  // Recarregar sempre que a tela ganhar foco: cobre o retorno da tela de login
-  // (após login/cadastro) e o logout, sem depender de remontagem da tab.
+  // Reload whenever the screen gains focus: covers returning from the login screen
+  // (after login/sign-up) and logout, without depending on the tab remounting.
   useFocusEffect(
     useCallback(() => {
       loadUserData();
     }, [loadUserData])
   );
 
-  // A tela de login agora é uma rota própria do Stack. "Fazer Login" navega
-  // para ela; o usuário volta ao Perfil após concluir ou cancelar.
+  // The login screen is now its own Stack route. "Log In" navigates
+  // to it; the user returns to Profile after finishing or cancelling.
   const openLogin = () => {
     navigation.navigate('Auth');
   };

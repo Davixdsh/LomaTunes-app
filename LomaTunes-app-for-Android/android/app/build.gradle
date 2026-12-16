@@ -79,7 +79,7 @@ android {
         versionCode 67
         versionName "1.0.65"
 
-        // Celulares e TVs Android usam as versões ARM de 32 e 64 bits.
+        // Android phones and TVs use the 32- and 64-bit ARM versions.
         ndk {
             abiFilters "armeabi-v7a", "arm64-v8a"
         }

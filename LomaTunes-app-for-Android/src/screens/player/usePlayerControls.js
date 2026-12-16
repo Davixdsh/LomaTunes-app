@@ -6,13 +6,13 @@ import FocusManager from '../../native/FocusManager';
 const HUD_TIMEOUT_MS = 3500;
 
 /**
- * Controles/HUD do Player: visibilidade dos controles com timer de
- * esconder automático, janelas "Adicionar à playlist" e preferências,
- * visibilidade do modo letras e BACK interno (RemoteControlProvider).
+ * Player controls/HUD: control visibility with an auto-hide timer,
+ * "Adicionar à playlist" and preferences windows, lyrics mode
+ * visibility and internal BACK (RemoteControlProvider).
  *
- * O estado e seus refs espelhados vivem juntos aqui (ex.: controlsVisible
- * e controlsVisibleRef). Recebe apenas refs estáveis e o valor isPlaying,
- * para os callbacks manterem a mesma identidade/dependências do original.
+ * The state and its mirrored refs live together here (e.g. controlsVisible
+ * and controlsVisibleRef). It receives only stable refs and the isPlaying
+ * value, so the callbacks keep the same identity/dependencies as the original.
  */
 export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying }) {
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -81,13 +81,13 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
   }, [restartControlsTimer]);
 
   // ---------------------------------------------------------------------------
-  // Janela "Adicionar à playlist" (substitui o botão de mudo)
+  // "Adicionar à playlist" window (replaces the mute button)
   // ---------------------------------------------------------------------------
 
   const closeAddToPlaylist = useCallback(() => {
     showAddToPlaylistRef.current = false;
     setShowAddToPlaylist(false);
-    // Garante que os controles apareçam para receber o foco de volta.
+    // Ensure the controls appear to receive focus back.
     showControls();
   }, [showControls]);
 
@@ -112,12 +112,12 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
     if (!lyricsVisibleRef.current) return;
     lyricsVisibleRef.current = false;
     setLyricsVisible(false);
-    // Os controles voltam com o foco restaurado (play/pause).
+    // The controls return with focus restored (play/pause).
     showControls();
   }, [showControls]);
 
-  // Consumido pelo RemoteControlProvider no BACK: fecha apenas a janela/modo
-  // interno do Player (playlist → letras) sem sair da tela.
+  // Consumed by RemoteControlProvider on BACK: closes only the Player's
+  // internal window/mode (playlist → lyrics) without leaving the screen.
   const requestBack = useCallback(() => {
     if (showMusicPreferencesRef.current) { closeMusicPreferences(); return true; }
     if (showAddToPlaylistRef.current) {

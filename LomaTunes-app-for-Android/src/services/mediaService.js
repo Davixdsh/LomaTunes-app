@@ -2,18 +2,18 @@ import { getUrlExpiryMs, normalizePlayerHeaders, createPlaybackSource } from '..
 /**
  * MediaService - LomaTunes Mobile  
  * 
- * Serviço de mídia e streaming com suporte a:
- * 1. yt-dlp local via módulo nativo Android (preferido)
- * 2. Servidor remoto como fallback
+ * Media and streaming service with support for:
+ * 1. Local yt-dlp via the native Android module (preferred)
+ * 2. Remote server as fallback
  * 
- * Funcionalidades:
- * - Streaming de áudio/vídeo
- * - Reprodução centralizada em UMA instância global de áudio (sobrevive à
- *   desmontagem da tela Player)
- * - Cache curto de URLs de stream para reduzir re-extrações no YouTube
- * - Downloads com progresso
- * - Gerenciamento de arquivo local
- * - Controles de reprodução
+ * Features:
+ * - Audio/video streaming
+ * - Playback centralized in ONE global audio instance (survives
+ *   Player screen unmounting)
+ * - Short stream URL cache to reduce YouTube re-extractions
+ * - Downloads with progress
+ * - Local file management
+ * - Playback controls
  */
 import { Audio } from 'expo-av';
 import * as YtDlpBridge from '../native/YtDlpBridge';
@@ -67,7 +67,7 @@ let currentStreamDiagnostics = null;
 let lastStreamRequestType = 'initial';
 let playGeneration = 0;
 let activeAudioFilePath = null;
-// URL de streaming em reprodução (usada para renovar após expiração/403).
+// Streaming URL playing (used to renew after expiration/403).
 let activeAudioStream = null;
 const pendingFileRequests = new Map();
 
@@ -134,9 +134,9 @@ function getCachedStream(key) {
 }
 
 /**
- * CACHE DE URL/METADADOS de streaming (in-memory): guarda a URL assinada,
- * quando foi obtida e quando expira. NÃO é cache de arquivo de mídia — o
- * ExoPlayer busca os bytes sob demanda e nada é gravado no armazenamento.
+ * Streaming URL/METADATA CACHE (in-memory): stores the signed URL,
+ * when it was obtained and when it expires. It is NOT a media file cache —
+ * ExoPlayer fetches the bytes on demand and nothing is written to storage.
  */
 function cacheStream(key, data) {
   if (data?.success && data?.url) {
@@ -151,7 +151,7 @@ function cacheStream(key, data) {
   return data;
 }
 
-/** Entrada de cache (URL + metadados) para inspeção/diagnóstico, sem extrair. */
+/** Cache entry (URL + metadata) for inspection/diagnostics, without extracting. */
 export function getCachedStreamEntry(mediaUrl, type = 'audio', quality) {
   const resolvedQuality = quality || (type === 'audio' ? 'high' : '1080p');
   const lookup = getCachedStream(`${type}:${mediaUrl}:${resolvedQuality}`);
@@ -372,8 +372,8 @@ export function invalidateStreamCache(mediaUrl, type = 'audio') {
 }
 
 /**
- * Invalida a URL realmente em reprodução (pode ser o vídeo Topic resolvido,
- * não o `track.uri` original). Usado quando o player reporta 403.
+ * Invalidate the URL actually playing (it may be the resolved Topic video,
+ * not the original `track.uri`). Used when the player reports 403.
  */
 export function invalidateActiveStream(type = 'audio') {
   if (!activeAudioStream || activeAudioStream.type !== type) return false;
@@ -402,8 +402,8 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     const prefetched = diagnosticOptions.cacheInvalidated ? null : getPrefetchedStream(track, 'audio');
     if (prefetched?.url && prefetched.mediaUrl === effectiveUri) prefetchedStream = prefetched;
 
-    // STREAMING: obtém a URL direta (yt-dlp, sem download) e entrega ao player.
-    // Nunca baixa o arquivo da música antes de tocar.
+    // STREAMING: get the direct URL (yt-dlp, no download) and hand it to the player.
+    // Never download the song file before playing.
     const quality = diagnosticOptions.quality || 'high';
     const urlStartMono = monotonicNowMs();
     let streamResult = prefetchedStream
@@ -428,7 +428,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       });
     if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
     if (!streamResult?.success && streamResult?.code !== 'CANCELLED' && !PERMANENT_AUDIO_ERRORS.has(streamResult?.code)) {
-      // Renovação ÚNICA: a URL em cache pode ter expirado (403).
+      // SINGLE renewal: the cached URL may have expired (403).
       console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
       streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true });
     }

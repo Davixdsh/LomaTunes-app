@@ -1,4 +1,4 @@
-// Etapa 3 player contracts: pure JS logic + adapter/native surface checks.
+// Stage 3 player contracts: pure JS logic + adapter/native surface checks.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

@@ -12,7 +12,7 @@ _catalog_worker = local()
 
 
 def _music_client():
-    """Cada worker reutiliza a própria sessão HTTP do catálogo."""
+    """Each worker reuses its own catalog HTTP session."""
     client = getattr(_catalog_worker, "client", None)
     if client is None:
         from requests import Session
@@ -53,11 +53,11 @@ def get_search_suggestions(query: str, limit: int = 6) -> List[str]:
 
 def _enrich_search_result(ydl, item: Dict) -> Dict:
     """
-    Completa os metadados de um resultado de busca.
+    Fill in the metadata of a search result.
 
-    A busca usa extract_flat=True para ser rápida, mas os resultados flat
-    podem não conter channel/uploader corretamente. Por isso fazemos
-    extract_info() apenas no vídeo candidato.
+    Search uses extract_flat=True to be fast, but flat results
+    may not contain channel/uploader correctly. That is why we run
+    extract_info() only on the candidate video.
     """
     started = time.monotonic()
     video_id = item.get("id") or ""
@@ -86,14 +86,14 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
         "upload_date": item.get("upload_date") or "",
     }
 
-    # Primeiro tenta usar os dados que já vieram no resultado flat.
+    # First try to use the data already present in the flat result.
     channel = (
         item.get("channel")
         or item.get("uploader")
         or ""
     )
 
-    # Se o nome do canal não veio, busca os metadados completos.
+    # If the channel name is missing, fetch the full metadata.
     if video_id and not channel:
         try:
             video_url = f"https://www.youtube.com/watch?v={video_id}"
@@ -133,11 +133,11 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
                 f"{video_id}: {type(exc).__name__}"
             )
 
-    # IMPORTANTE: artist representa o nome do canal/artista identificado,
-    # nunca channel_id/uploader_id.
+    # IMPORTANT: artist is the identified channel/artist name,
+    # never channel_id/uploader_id.
     result["artist"] = result["artist"] or channel
 
-    # Nunca transformar IDs em nomes.
+    # Never turn IDs into names.
     if result["artist"] in (
         result["channel_id"],
         result["uploader_id"],
@@ -200,10 +200,10 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
             if not entry:
                 continue
             
-            # Enriquece os dados do vídeo usando a função auxiliar
+            # Enrich the video data using the helper function
             track = _enrich_search_result(ydl, entry)
             
-            # Formata a duração e garante valores padrão amigáveis
+            # Format the duration and ensure friendly default values
             track["duration"] = format_duration(track.get("duration"))
             if not track.get("artist"):
                 track["artist"] = "Desconhecido"

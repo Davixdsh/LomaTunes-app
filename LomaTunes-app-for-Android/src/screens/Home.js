@@ -1,15 +1,15 @@
 /**
  * Home Screen - LomaTunes Mobile
  * 
- * Tela principal do aplicativo.
- * Exibe saudação horária, músicas mais tocadas e "Meu Mix".
+ * The app's main screen.
+ * Shows a time-based greeting, most played songs and "Meu Mix".
  * 
- * Funcionalidades:
- * - Saudação personalizada (Bom dia/Boa tarde/Boa noite)
- * - Lista de "Most Played" (músicas com 3+ plays)
- * - Lista de "Meu Mix" (artistas aleatórios)
- * - Busca rápida
- * - Suporte a navegação por foco (controle remoto Bluetooth)
+ * Features:
+ * - Personalized greeting (Bom dia/Boa tarde/Boa noite)
+ * - "Most Played" list (songs with 3+ plays)
+ * - "Meu Mix" list (random artists)
+ * - Quick search
+ * - Focus navigation support (Bluetooth remote control)
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -33,7 +33,7 @@ import { getMostPlayed, getMyMix } from '../services/musicService';
 import { startOperation } from '../services/diagnosticsService';
 import { onIdentified, sameTrack } from '../services/artistService';
 
-// Saudação baseada no horário
+// Time-based greeting
 function getGreeting() {
   const hour = new Date().getHours();
   
@@ -63,17 +63,17 @@ export default function HomeScreen({ navigation }) {
   const myMixRef = useRef(null);
   const myMixOffsetRef = useRef(0);
 
-  // Carregar dados do usuário e músicas
+  // Load user data and songs
   const homeRefreshRef = useRef(null);
   const loadData = useCallback(async () => {
     const operation = startOperation('REFRESH', 'Home: carregamento iniciado', { detail: { type: 'home', source: 'firestore' } });
     try {
       setError(null);
       
-      // Obter usuário
+      // Get user
       const currentUser = await getCurrentUser();
 
-      // Carregar dados em paralelo
+      // Load data in parallel
       const [mostPlayedResult, myMixResult] = await Promise.all([
         getMostPlayed(currentUser.uid),
         getMyMix(currentUser.uid),
@@ -105,8 +105,8 @@ export default function HomeScreen({ navigation }) {
     loadData();
   }, [loadData]);
 
-  // Artista confirmado em segundo plano (MusicBrainz) reflete na lista das
-  // mais tocadas sem recarregar a tela inteira.
+  // An artist confirmed in the background (MusicBrainz) is reflected in the
+  // most-played list without reloading the whole screen.
   useEffect(() => {
     return onIdentified((enrichedTrack) => {
       if (!enrichedTrack?.uri) return;
@@ -122,7 +122,7 @@ export default function HomeScreen({ navigation }) {
     loadData();
   }, [loadData]);
 
-  // Navegar para o player com uma música
+  // Navigate to the player with a song
   const playTrack = useCallback((track) => {
     navigation.navigate('Player', {
       track: {
@@ -132,7 +132,7 @@ export default function HomeScreen({ navigation }) {
     });
   }, [navigation]);
 
-  // Navegar para busca de artista
+  // Navigate to artist search
   const searchArtist = useCallback((artist) => {
     navigation.navigate('Search', { query: artist.artist });
   }, [navigation]);
@@ -158,7 +158,7 @@ export default function HomeScreen({ navigation }) {
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
       }
     >
-      {/* Saudação */}
+      {/* Greeting */}
       <View style={styles.greetingSection}>
         <Text style={styles.greeting}>
           {getGreeting()}<Text style={styles.dot}>.</Text>
@@ -166,7 +166,7 @@ export default function HomeScreen({ navigation }) {
         <Text style={styles.subtitle}>Descubra sua música.</Text>
       </View>
 
-      {/* Erro */}
+      {/* Error */}
       {error && (
         <View style={styles.errorContainer}>
           <Text style={styles.errorText}>{error}</Text>

@@ -82,8 +82,8 @@ export default function PlayerAudioView({
       <View style={[styles.audioLayout, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
         <View style={audioLyricsMode && isTVLayout ? styles.lyricsArtworkColumn : undefined}>
         <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork]}>
-          {/* Capa sempre ocupa o espaço reservado (stretch), com fallback de
-              URLs e placeholder se nada carregar. */}
+          {/* Cover always fills the reserved space (stretch), with URL
+              fallbacks and a placeholder if nothing loads. */}
           <TrackArtwork
             uri={currentTrack?.artworkUrl}
             videoId={currentTrack?.videoId || currentTrack?.id}

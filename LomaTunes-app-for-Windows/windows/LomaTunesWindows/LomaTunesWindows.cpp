@@ -21,7 +21,7 @@
 
 #include "NativeModules.h"
 
-// Etapa 2/3 native modules defined in this app project.
+// Stage 2/3 native modules defined in this app project.
 #include "../../native/LomaTunesPython/LomaTunesPythonModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesPlayerModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesVideoView.h"

@@ -1,10 +1,10 @@
 """
-download.py - Módulo de download usando yt-dlp
+download.py - Download module using yt-dlp
 
-Este módulo gerencia downloads de áudio/vídeo usando yt-dlp,
-com suporte a progresso, cancelamento e tratamento de erros.
+This module manages audio/video downloads using yt-dlp,
+with support for progress, cancellation and error handling.
 
-Uso:
+Usage:
     import download
     download.start_download(url, output_path, format_id, "audio", "download_123", context)
 """
@@ -13,22 +13,22 @@ import yt_dlp
 import threading
 from typing import Optional, Dict, Any
 
-# Armazenamento global de downloads ativos
+# Global storage of active downloads
 active_downloads: Dict[str, Dict[str, Any]] = {}
 download_lock = threading.Lock()
 
 
 def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
     """
-    Hook de progresso chamado pelo yt-dlp durante o download.
+    Progress hook called by yt-dlp during the download.
     
     Args:
-        d: Dicionário com informações de progresso
-        download_id: ID único do download
-        context: Contexto do React Native para enviar eventos
+        d: Dictionary with progress information
+        download_id: Unique download ID
+        context: React Native context for sending events
     """
     if d.get('status') == 'downloading':
-        # Calcular progresso
+        # Calculate progress
         total = d.get('total_bytes') or d.get('total_bytes_estimate', 0)
         downloaded = d.get('downloaded_bytes', 0)
         
@@ -37,15 +37,15 @@ def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
         else:
             progress = 0
         
-        # Atualizar status global
+        # Update global status
         with download_lock:
             if download_id in active_downloads:
                 active_downloads[download_id]['progress'] = progress
                 active_downloads[download_id]['status'] = 'downloading'
         
-        # Enviar evento de progresso (via callback ou log)
-        # Nota: O módulo Python é server-side. Para integrar com React Native,
-        # use um endpoint HTTP ou WebSocket em vez de RCTDeviceEventEmitter.
+        # Send progress event (via callback or log)
+        # Note: The Python module is server-side. To integrate with React Native,
+        # use an HTTP endpoint or WebSocket instead of RCTDeviceEventEmitter.
         if context and hasattr(context, 'emit'):
             try:
                 params = {
@@ -60,11 +60,11 @@ def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
             except Exception as e:
                 print(f"Erro ao enviar progresso: {e}")
         else:
-            # Log para debug quando context não está disponível
+            # Debug log when context is not available
             print(f"[Download {download_id}] Progresso: {progress:.1f}%")
     
     elif d.get('status') == 'finished':
-        # Download concluído
+        # Download completed
         filename = d.get('filename', '')
         
         with download_lock:
@@ -73,7 +73,7 @@ def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
                 active_downloads[download_id]['status'] = 'completed'
                 active_downloads[download_id]['filename'] = filename
         
-        # Enviar evento de conclusão
+        # Send completion event
         if context and hasattr(context, 'emit'):
             try:
                 params = {
@@ -89,7 +89,7 @@ def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
             print(f"[Download {download_id}] Concluído: {filename}")
     
     elif d.get('status') == 'error':
-        # Erro no download
+        # Download error
         error_msg = str(d.get('error', 'Erro desconhecido'))
         
         with download_lock:
@@ -97,7 +97,7 @@ def progress_hook(d: Dict[str, Any], download_id: str, context: Any) -> None:
                 active_downloads[download_id]['status'] = 'error'
                 active_downloads[download_id]['error'] = error_msg
         
-        # Enviar evento de erro
+        # Send error event
         if context and hasattr(context, 'emit'):
             try:
                 params = {
@@ -121,17 +121,17 @@ def start_download(
     context: Any
 ) -> None:
     """
-    Inicia um download usando yt-dlp.
+    Start a download using yt-dlp.
     
     Args:
-        url: URL do vídeo
-        output_path: Caminho de saída (sem extensão)
-        format_id: ID do formato específico (opcional)
-        download_type: Tipo de download ('audio' ou 'video')
-        download_id: ID único do download
-        context: Contexto do React Native
+        url: Video URL
+        output_path: Output path (without extension)
+        format_id: Specific format ID (optional)
+        download_type: Download type ('audio' or 'video')
+        download_id: Unique download ID
+        context: React Native context
     """
-    # Registrar download como ativo
+    # Register download as active
     with download_lock:
         active_downloads[download_id] = {
             'id': download_id,
@@ -145,7 +145,7 @@ def start_download(
             'error': None,
         }
     
-    # Configurar opções do yt-dlp baseado no tipo
+    # Configure yt-dlp options based on the type
     if download_type == 'audio':
         ydl_opts = {
             'format': format_id or 'bestaudio/best',
@@ -176,21 +176,21 @@ def start_download(
         }
     
     try:
-        # Atualizar status para downloading
+        # Update status to downloading
         with download_lock:
             active_downloads[download_id]['status'] = 'downloading'
         
-        # Executar download
+        # Run download
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
         
-        # Verificar se foi cancelado durante o download
+        # Check whether it was cancelled during the download
         with download_lock:
             if download_id in active_downloads and active_downloads[download_id].get('is_cancelled'):
                 active_downloads[download_id]['status'] = 'cancelled'
                 return
         
-        # Sucesso
+        # Success
         with download_lock:
             if download_id in active_downloads:
                 active_downloads[download_id]['status'] = 'completed'
@@ -207,7 +207,7 @@ def start_download(
                 active_downloads[download_id]['status'] = 'error'
                 active_downloads[download_id]['error'] = error_msg
         
-        # Enviar evento de erro (usando API correta de contexto)
+        # Send error event (using the correct context API)
         if context and hasattr(context, 'emit'):
             try:
                 params = {
@@ -230,7 +230,7 @@ def start_download(
                 active_downloads[download_id]['status'] = 'error'
                 active_downloads[download_id]['error'] = error_msg
         
-        # Enviar evento de erro (usando API correta de contexto)
+        # Send error event (using the correct context API)
         if context and hasattr(context, 'emit'):
             try:
                 params = {
@@ -247,13 +247,13 @@ def start_download(
 
 def cancel_download(download_id: str) -> bool:
     """
-    Cancela um download em andamento.
+    Cancel a download in progress.
     
     Args:
-        download_id: ID do download a ser cancelado
+        download_id: ID of the download to cancel
     
     Returns:
-        True se o download foi cancelado, False caso contrário
+        True if the download was cancelled, False otherwise
     """
     with download_lock:
         if download_id in active_downloads:
@@ -266,13 +266,13 @@ def cancel_download(download_id: str) -> bool:
 
 def get_download_status(download_id: str) -> Optional[Dict[str, Any]]:
     """
-    Retorna o status de um download.
+    Return the status of a download.
     
     Args:
-        download_id: ID do download
+        download_id: Download ID
     
     Returns:
-        Dicionário com informações do download ou None
+        Dictionary with download information or None
     """
     with download_lock:
         return active_downloads.get(download_id)
@@ -280,17 +280,17 @@ def get_download_status(download_id: str) -> Optional[Dict[str, Any]]:
 
 def get_all_downloads() -> Dict[str, Dict[str, Any]]:
     """
-    Retorna todos os downloads ativos.
+    Return all active downloads.
     
     Returns:
-        Dicionário com todos os downloads
+        Dictionary with all downloads
     """
     with download_lock:
         return active_downloads.copy()
 
 
 def cleanup_completed_downloads() -> None:
-    """Remove downloads concluídos ou com erro da memória"""
+    """Remove completed or failed downloads from memory"""
     with download_lock:
         to_remove = [
             did for did, info in active_downloads.items()
@@ -303,15 +303,15 @@ def cleanup_completed_downloads() -> None:
             print(f"🧹 Limpos {len(to_remove)} downloads concluídos")
 
 
-# Funções de conveniência
+# Convenience functions
 def is_downloading(download_id: str) -> bool:
-    """Verifica se um download está em andamento"""
+    """Check whether a download is in progress"""
     status = get_download_status(download_id)
     return status is not None and status['status'] == 'downloading'
 
 
 def get_progress(download_id: str) -> float:
-    """Retorna o progresso de um download (0-100)"""
+    """Return a download's progress (0-100)"""
     status = get_download_status(download_id)
     if status:
         return status.get('progress', 0.0)

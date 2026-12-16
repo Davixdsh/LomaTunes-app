@@ -12,7 +12,7 @@ import AddToPlaylistModal from '../../components/AddToPlaylistModal';
 import styles from './Player.styles';
 
 /**
- * Ramo de vídeo do Player: player nativo + HUD (fila, faixa, controles).
+ * Player video branch: native player + HUD (queue, track, controls).
  */
 export default function PlayerVideoView({
   videoSource,
@@ -78,8 +78,8 @@ export default function PlayerVideoView({
       />
       {controlsVisible && (
           <Animated.View style={[styles.videoHud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
-            {/* Área flexível (topo do painel): a fila rola/encolhe quando a
-                tela é baixa; os controles fixos abaixo nunca saem da tela. */}
+            {/* Flexible area (top of the panel): the queue scrolls/shrinks when the
+                screen is short; the fixed controls below never leave the screen. */}
             {(playbackErrorPanel || upcomingQueue.length > 0) && (
               <View style={styles.videoQueueArea}>
                 {playbackErrorPanel || videoQueueList}

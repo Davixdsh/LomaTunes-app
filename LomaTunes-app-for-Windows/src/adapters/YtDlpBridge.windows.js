@@ -120,7 +120,7 @@ export async function cancelCurrentRequest() {
 export async function cleanupCacheFiles(files = []) {
   return request('cache_cleanup', {files: Array.isArray(files) ? files : []});
 }
-export function logStreamEvent() { /* diagnostics hook; native logging lands with Etapa 3 player */ }
+export function logStreamEvent() { /* diagnostics hook; native logging lands with Stage 3 player */ }
 export async function downloadAudio() { return {success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Download local ainda não habilitado.'}; }
 export async function download() { return downloadAudio(); }
 export async function downloadVideo() { return downloadAudio(); }

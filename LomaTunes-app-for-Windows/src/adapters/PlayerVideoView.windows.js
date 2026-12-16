@@ -85,8 +85,8 @@ export default function PlayerVideoView({
       />
       {controlsVisible && (
           <Animated.View style={[styles.videoHud, layerStyles.hud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
-            {/* Área flexível (topo do painel): a fila rola/encolhe quando a
-                tela é baixa; os controles fixos abaixo nunca saem da tela. */}
+            {/* Flexible area (top of the panel): the queue scrolls/shrinks when the
+                screen is short; the fixed controls below never leave the screen. */}
             {(playbackErrorPanel || upcomingQueue.length > 0) && (
               <View style={styles.videoQueueArea}>
                 {playbackErrorPanel || videoQueueList}
