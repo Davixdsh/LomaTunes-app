@@ -62,7 +62,7 @@ test('http probe/read and adaptive creation have timeout + cancellation', () => 
   assert.match(engine, /media_source_set/);
   assert.match(engine, /load_cancelled/);
   assert.match(engine, /m_rangeState->Cancel\(\)/);
-  assert.match(engine, /m_adaptiveSource\.Close\(\)/);
+  assert.match(engine, /(?:superseded|timedOut|unloading)Adaptive\.Close\(\)/);
 });
 
 test('firebase env inlines only allowlisted public keys, absence is safe', () => {
