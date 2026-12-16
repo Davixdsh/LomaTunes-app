@@ -188,14 +188,16 @@ end;
   Microsoft Corporation before it is ever executed. }
 function DownloadMicrosoftPrerequisite(const Url, FileName, DisplayName: String): String;
 var
-  Dest, Diag: String;
+  Dest, Diag, DiagPath, Q: String;
 begin
   Result := '';
+  Q := Chr(39);
+  DiagPath := ExpandConstant('{tmp}\sig-diagnostic.txt');
   Dest := ExpandConstant('{tmp}\') + FileName;
   Log('Downloading prerequisite from official Microsoft link: ' + DisplayName);
   if not RunPowerShell(
       '[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; ' +
-      'Invoke-WebRequest -Uri ' + '''' + Url + '''' + ' -OutFile ' + '''' + Dest + '''' + ' -UseBasicParsing') then
+      'Invoke-WebRequest -Uri ' + Q + Url + Q + ' -OutFile ' + Q + Dest + Q + ' -UseBasicParsing') then
     Result := 'Nao foi possivel baixar ' + DisplayName +
       ' do site oficial da Microsoft. Verifique a conexao com a internet e tente novamente.'
   else
@@ -203,14 +205,14 @@ begin
     { Record what verification actually saw in the setup log, so a
       failure is diagnosable instead of a bare refusal. }
     RunPowerShell(
-      '$s=Get-AuthenticodeSignature ' + '''' + Dest + '''' + '; ' +
-      '''' + 'status=' + '''' + '+$s.Status+' + '''' + ' subject=' + '''' + '+$s.SignerCertificate.Subject+' + '''' + ' size=' + '''' + '+(Get-Item ' + '''' + Dest + '''' + ').Length | ' +
-      'Set-Content ' + '''' + ExpandConstant('{tmp}\sig-diagnostic.txt') + '''');
-    if LoadStringFromFile(ExpandConstant('{tmp}\sig-diagnostic.txt'), Diag) then
+      '$s=Get-AuthenticodeSignature ' + Q + Dest + Q + '; ' +
+      Q + 'status=' + Q + '+$s.Status+' + Q + ' subject=' + Q + '+$s.SignerCertificate.Subject+' + Q + ' size=' + Q + '+(Get-Item ' + Q + Dest + Q + ').Length | ' +
+      'Set-Content ' + Q + DiagPath + Q);
+    if LoadStringFromFile(DiagPath, Diag) then
       Log('Prerequisite signature diagnostic: ' + Diag);
     if not RunPowerShell(
-        '$s=Get-AuthenticodeSignature ' + '''' + Dest + '''' + '; ' +
-        'if($s.Status -ne ' + '''' + 'Valid' + '''' + ' -or $s.SignerCertificate.Subject -notmatch ' + '''' + 'Microsoft Corporation' + '''' + '){exit 1}') then
+        '$s=Get-AuthenticodeSignature ' + Q + Dest + Q + '; ' +
+        'if($s.Status -ne ' + Q + 'Valid' + Q + ' -or $s.SignerCertificate.Subject -notmatch ' + Q + 'Microsoft Corporation' + Q + '){exit 1}') then
       Result := 'A assinatura digital de ' + DisplayName +
         ' nao pode ser confirmada. O LomaTunes nao foi instalado.';
   end;
@@ -223,22 +225,23 @@ end;
   LomaTunes.exe, exactly where the offline distribution puts them. }
 function InstallPythonPayload: String;
 var
-  ZipPath, AppDir: String;
+  ZipPath, AppDir, Q: String;
 begin
   Result := '';
+  Q := Chr(39);
   ZipPath := ExpandConstant('{tmp}\lomatunes-python-payload.zip');
   AppDir := ExpandConstant('{app}');
   Log('Downloading Python payload: {#PythonPayloadUrl}');
   if not RunPowerShell(
       '[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; ' +
-      'Invoke-WebRequest -Uri ' + '''' + '{#PythonPayloadUrl}' + '''' + ' -OutFile ' + '''' + ZipPath + '''' + ' -UseBasicParsing') then
+      'Invoke-WebRequest -Uri ' + Q + '{#PythonPayloadUrl}' + Q + ' -OutFile ' + Q + ZipPath + Q + ' -UseBasicParsing') then
   begin
     Result := 'Nao foi possivel baixar os componentes do Python. ' +
       'Verifique a conexao com a internet e tente novamente.';
     Exit;
   end;
   if not RunPowerShell(
-      'if((Get-FileHash ' + '''' + ZipPath + '''' + ' -Algorithm SHA256).Hash -ne ' + '''' + '{#PythonPayloadSha256}' + '''' + '){exit 1}') then
+      'if((Get-FileHash ' + Q + ZipPath + Q + ' -Algorithm SHA256).Hash -ne ' + Q + '{#PythonPayloadSha256}' + Q + '){exit 1}') then
   begin
     Result := 'A verificacao de integridade (SHA-256) dos componentes do Python falhou. ' +
       'O LomaTunes nao foi instalado.';
@@ -253,7 +256,7 @@ begin
     site-packages from an older payload never survive. }
   DelTree(AppDir + '\python', True, True, True);
   if not RunPowerShell(
-      'Expand-Archive -LiteralPath ' + '''' + ZipPath + '''' + ' -DestinationPath ' + '''' + AppDir + '''' + ' -Force') then
+      'Expand-Archive -LiteralPath ' + Q + ZipPath + Q + ' -DestinationPath ' + Q + AppDir + Q + ' -Force') then
   begin
     Result := 'Nao foi possivel extrair os componentes do Python.';
     Exit;

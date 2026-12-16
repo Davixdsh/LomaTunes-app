@@ -101,7 +101,7 @@ test('Inno Setup script: per-user install, shortcuts, prerequisites, data preser
   assert.match(iss, /Get-FileHash/);
   assert.match(iss, /Expand-Archive/);
   assert.match(iss, /LomaTunes-Python-dependances/);
-  assert.doesNotMatch(iss, / \+ Q \+ /);
+  assert.match(iss, /Q := Chr\(39\);/);
   const payload = JSON.parse(read('installer/python-payload.json'));
   assert.match(payload.url, /^https:\/\/github\.com\/Davixdsh\/LomaTunes-Python-dependances\/releases\/download\//);
   assert.match(payload.sha256, /^[0-9A-Fa-f]{64}$/);
