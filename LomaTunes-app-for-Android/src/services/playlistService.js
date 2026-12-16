@@ -1,13 +1,13 @@
 /**
  * PlaylistService - LomaTunes Mobile
  *
- * Camada que centraliza as operações de playlist usadas pelo Player
- * ("Adicionar à playlist"), reaproveitando a arquitetura existente do
- * MusicService/Firestore e adicionando:
- *  - listagem em ordem alfabética (locale-aware);
- *  - verificação de duplicatas pelo ID da música/vídeo;
- *  - atualização do contador de músicas da playlist;
- *  - criação de playlist com adição automática da música atual.
+ * Layer centralizing the playlist operations used by the Player
+ * ("Adicionar à playlist"), reusing the existing MusicService/Firestore
+ * architecture and adding:
+ *  - alphabetical listing (locale-aware);
+ *  - duplicate checking by song/video ID;
+ *  - playlist song counter updates;
+ *  - playlist creation with automatic addition of the current song.
  */
 
 import {
@@ -27,7 +27,7 @@ import {
 } from './musicService';
 import { getVideoId } from './artistService';
 
-/** Mesma chave de documento usada pelo MusicService para as faixas. */
+/** Same document key used by MusicService for tracks. */
 export function getTrackDocId(track) {
   if (!track) return null;
   const videoId = getVideoId(track);
@@ -36,8 +36,8 @@ export function getTrackDocId(track) {
 }
 
 /**
- * Lista as playlists do usuário em ordem alfabética, ignorando caixa e
- * acentos (ordenação estável e previsível para a interface).
+ * List the user's playlists in alphabetical order, ignoring case and
+ * accents (stable, predictable ordering for the UI).
  */
 export async function getPlaylistsSorted(userId) {
   const uid = userId || (await getUserId().catch(() => null));
@@ -57,7 +57,7 @@ export async function getPlaylistsSorted(userId) {
 }
 
 /**
- * Verifica se a música já existe em uma playlist (sem duplicar).
+ * Check whether the song already exists in a playlist (without duplicating).
  */
 export async function isTrackInPlaylist(userId, playlistId, trackData) {
   const trackDocId = getTrackDocId(trackData);
@@ -69,14 +69,14 @@ export async function isTrackInPlaylist(userId, playlistId, trackData) {
     return snapshot.exists();
   } catch (error) {
     console.warn('[PlaylistService] Falha ao verificar duplicata:', error?.message);
-    // Na dúvida, não bloqueia a adição: o doc tem ID fixo e setDoc é idempotente.
+    // When in doubt, do not block adding: the doc has a fixed ID and setDoc is idempotent.
     return false;
   }
 }
 
 /**
- * Adiciona a música atual a uma playlist existente.
- * Retorna { duplicated: true } quando a música já está na playlist.
+ * Add the current song to an existing playlist.
+ * Returns { duplicated: true } when the song is already in the playlist.
  */
 export async function addTrackToPlaylist(userId, playlistId, trackData) {
   if (!playlistId || !trackData) {
@@ -90,14 +90,14 @@ export async function addTrackToPlaylist(userId, playlistId, trackData) {
   const result = await addToPlaylist(userId, playlistId, trackData);
   if (!result.success) return result;
 
-  // Atualiza o contador exibido na biblioteca.
+  // Update the counter shown in the library.
   try {
     const db = getDb();
     await updateDoc(doc(db, 'users', userId, 'Playlists', playlistId), {
       trackCount: increment(1),
     });
   } catch (error) {
-    // O contador é informativo; a música já foi adicionada.
+    // The counter is informational; the song has already been added.
     console.warn('[PlaylistService] Falha ao atualizar contador:', error?.message);
   }
 
@@ -105,8 +105,8 @@ export async function addTrackToPlaylist(userId, playlistId, trackData) {
 }
 
 /**
- * Cria uma playlist e adiciona automaticamente a música atual (fluxo usado
- * pelo botão "＋ Criar nova playlist" dentro da janela do Player).
+ * Create a playlist and automatically add the current song (flow used
+ * by the "＋ Criar nova playlist" button inside the Player window).
  */
 export async function createPlaylistAndAddTrack(userId, name, trackData) {
   const cleanName = String(name || '').trim();
@@ -126,7 +126,7 @@ export async function createPlaylistAndAddTrack(userId, name, trackData) {
   };
 }
 
-/** Retorna o total de faixas de uma playlist (subcoleção Tracks). */
+/** Return a playlist's total tracks (Tracks subcollection). */
 export async function getPlaylistTrackCount(userId, playlistId) {
   try {
     const db = getDb();

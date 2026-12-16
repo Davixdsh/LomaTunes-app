@@ -1,12 +1,12 @@
 /**
  * PlaylistItem Component - LomaTunes Mobile
  * 
- * Componente para exibir um item de playlist na lista.
+ * Component for showing a playlist item in the list.
  * 
  * Props:
- * - playlist: Objeto com dados da playlist (name, trackCount, artworkUrl, etc.)
- * - onPress: Função chamada ao tocar no item
- * - onLongPress: Função chamada ao pressionar longamente (opcional)
+ * - playlist: Object with the playlist data (name, trackCount, artworkUrl, etc.)
+ * - onPress: Function called when tapping the item
+ * - onLongPress: Function called on long press (optional)
  */
 
 import React from 'react';
@@ -35,8 +35,8 @@ export default function PlaylistItem({
       onLongPress={() => onLongPress?.(playlist)}
       activeOpacity={0.7}
     >
-      {/* Capa da playlist: preenche o espaço mesmo em formatos diferentes
-          (stretch + fallback de URLs em caso de falha). */}
+      {/* Playlist artwork: fills the space even in different formats
+          (stretch + URL fallback on failure). */}
       <View style={styles.artwork}>
         <TrackArtwork
           uri={playlist.artworkUrl}
@@ -45,7 +45,7 @@ export default function PlaylistItem({
         />
       </View>
 
-      {/* Informações da playlist */}
+      {/* Playlist information */}
       <View style={styles.info}>
         <Text style={styles.name} numberOfLines={1}>
           {playlist.name || 'Sem nome'}
@@ -60,7 +60,7 @@ export default function PlaylistItem({
         </Text>
       </View>
 
-      {/* Ícone de seta */}
+      {/* Arrow icon */}
       <View style={styles.arrow}>
         <Text style={styles.arrowText}>›</Text>
       </View>

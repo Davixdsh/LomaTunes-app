@@ -8,12 +8,12 @@ import {
 import styles from './Profile.styles';
 
 /**
- * Avatar, nome, e-mail e estatísticas de uso do Perfil.
+ * Profile avatar, name, email and usage statistics.
  */
 export default function ProfileHeader({ user, stats }) {
   return (
     <>
-      {/* Avatar e Nome */}
+      {/* Avatar and Name */}
       <View style={styles.header}>
         {user?.photoURL ? (
           <Image source={{ uri: user.photoURL }} style={styles.avatar} />
@@ -28,7 +28,7 @@ export default function ProfileHeader({ user, stats }) {
         <Text style={styles.email}>{user?.email || 'Anônimo'}</Text>
       </View>
 
-      {/* Estatísticas */}
+      {/* Statistics */}
       <View style={styles.statsContainer}>
         <View style={styles.statItem}>
           <Text style={styles.statNumber}>{stats.totalPlays}</Text>

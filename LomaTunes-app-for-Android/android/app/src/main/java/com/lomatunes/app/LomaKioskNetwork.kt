@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets
 
 internal enum class LomaNetworkSecurity { OPEN, WPA2, WPA3 }
 
-/** Valores já validados, prontos para WifiConfiguration. Não expõe senhas em logs. */
+/** Already-validated values, ready for WifiConfiguration. Does not expose passwords in logs. */
 internal class LomaKioskNetwork(
     val quotedSsid: String,
     val hexSsid: String,

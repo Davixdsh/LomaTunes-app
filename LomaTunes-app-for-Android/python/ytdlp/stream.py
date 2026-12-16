@@ -255,17 +255,17 @@ def _video_file_opts(
     ffmpeg_dir: Optional[str],
     player_client: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Opções para baixar vídeo+áudio e unir em UM arquivo MP4 com ffmpeg.
+    """Options for downloading video+audio and merging into ONE MP4 file with ffmpeg.
 
-    Prefere H.264 (avc1) em MP4 + AAC (m4a): máxima compatibilidade com o
-    MediaCodec/ExoPlayer dos aparelhos. Respeita o limite de resolução
-    informado (720p–1440p). Cai para mp4 genérico, depois para formato
-    progressivo único e, por último, qualquer combinável.
+    Prefer H.264 (avc1) in MP4 + AAC (m4a): maximum compatibility with the
+    devices' MediaCodec/ExoPlayer. Respect the requested resolution
+    limit (720p–1440p). Fall back to generic mp4, then to a single
+    progressive format and, finally, anything combinable.
 
-    `player_client` restringe o cliente do YouTube (ex.: "android") usado na
-    extração/download. Em várias redes o cliente web/tv é restringido para
-    downloads DASH grandes (403/sign-in/bot), enquanto o contexto de app
-    Android continua liberado — sem reduzir a resolução escolhida.
+    `player_client` restricts the YouTube client (e.g. "android") used for
+    extraction/download. On many networks the web/tv client is restricted for
+    large DASH downloads (403/sign-in/bot), while the Android app
+    context remains allowed — without lowering the chosen resolution.
     """
     fmt = (
         f"bestvideo[ext=mp4][vcodec^=avc1][height<={height}]+bestaudio[ext=m4a]/"
@@ -303,7 +303,7 @@ def _video_file_opts(
 
 
 def _looks_blocked(text: str) -> bool:
-    """Detecta bloqueio/negação do provedor (403, bot, captcha, etc.)."""
+    """Detect provider blocking/denial (403, bot, captcha, etc.)."""
     lowered = (text or "").lower()
     return any(
         marker in lowered
@@ -322,7 +322,7 @@ def _looks_blocked(text: str) -> bool:
 
 
 def _download_video(url: str, opts: Dict[str, Any], download_dir: str):
-    """Baixa e devolve (caminho do MP4, erro). `path` é None em falha."""
+    """Download and return (MP4 path, error). `path` is None on failure."""
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
@@ -339,12 +339,12 @@ def _download_video(url: str, opts: Dict[str, Any], download_dir: str):
 
 
 def _progressive_opts(download_dir: str) -> Dict[str, Any]:
-    """Fallback: MP4 progressivo (áudio+vídeo num arquivo) via cliente android.
+    """Fallback: progressive MP4 (audio+video in one file) via the android client.
 
-    O cliente android entrega o formato 18 (h264 360p + AAC) em um único
-    arquivo, sem DASH/HLS e sem merge — o mesmo contexto de app móvel que um
-    dispositivo Android real usa. Em redes onde o YouTube restringe o cliente
-    web/tv_embedded (HTTP 403 no download), esse contexto costuma ser aceito.
+    The android client delivers format 18 (h264 360p + AAC) in a single
+    file, without DASH/HLS or merge — the same mobile-app context a
+    real Android device uses. On networks where YouTube restricts the
+    web/tv_embedded client (HTTP 403 on download), this context is usually accepted.
     """
     return {
         "format": "best[ext=mp4][acodec!=none]/best[ext=mp4]/best",
@@ -375,13 +375,13 @@ def _video_id(url: str) -> str:
 
 
 def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] = None, ffmpeg_dir: Optional[str] = None) -> Dict[str, Any]:
-    """Baixa o vídeo (bestvideo+bestaudio) e entrega um MP4 único com áudio.
+    """Download the video (bestvideo+bestaudio) and deliver a single MP4 with audio.
 
-    Sem ffmpeg, o YouTube moderno não oferece MP4 progressivo (áudio+vídeo num
-    arquivo só); o APK agora embarca o binário e o merge acontece localmente.
-    O arquivo pronto fica no cache do app e é reutilizado em replays.
+    Without ffmpeg, modern YouTube offers no progressive MP4 (audio+video in a
+    single file); the APK now bundles the binary and the merge happens locally.
+    The finished file stays in the app cache and is reused on replays.
 
-    Resolução: 720p–1440p (sem limite artificial abaixo de 720p).
+    Resolution: 720p–1440p (no artificial limit below 720p).
     """
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
@@ -399,19 +399,19 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
             result["fromCache"] = True
             return result
 
-    # Arquivo parcial/interrompido (ex.: merge cancelado) não pode ser usado
-    # como cache: descartar e baixar de novo em vez de tocar um MP4 quebrado.
+    # A partial/interrupted file (e.g. cancelled merge) cannot be used
+    # as cache: discard it and download again instead of playing a broken MP4.
     if os.path.isfile(expected):
         try:
             os.remove(expected)
         except OSError:
             pass
 
-    # Limpeza leve: rede de segurança para sobras antigas (7 dias — a política
-    # de 3 dias sem uso / versão nunca usada é do CacheMaintenanceService, que
-    # roda em segundo plano e conhece a janela de reprodução). Também remove os
-    # .part/.ytdl do próprio vídeo (cancelados em tentativas anteriores) para o
-    # yt-dlp começar limpo.
+    # Light cleanup: safety net for old leftovers (7 days — the policy
+    # of 3 days unused / never-used version belongs to CacheMaintenanceService, which
+    # runs in the background and knows the playback window). It also removes the
+    # .part/.ytdl files for this video (cancelled in previous attempts) so
+    # yt-dlp starts clean.
     video_id = _video_id(url)
     _remove_stale_video_partials(download_dir, video_id)
     try:
@@ -428,8 +428,8 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
     except OSError:
         pass
 
-    # 1) Alta qualidade: bestvideo (h264, 720p–1440p) + bestaudio (m4a) -> merge
-    #    com ffmpeg, usando o cliente padrão do yt-dlp.
+    # 1) High quality: bestvideo (h264, 720p–1440p) + bestaudio (m4a) -> merge
+    #    with ffmpeg, using yt-dlp's default client.
     path, error = _download_video(url, _video_file_opts(height, download_dir, ffmpeg_dir), download_dir)
     if path:
         return _video_file_result(path, url)
@@ -437,15 +437,15 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
     first_message = (error or {}).get("exceptionMessage", "") or ""
     print(f"[LomaTunesStream] video_file merge default-client falhou: {first_message[:200]}")
 
-    # Erros irreversíveis (vídeo removido/privado/URL inválida) não mudam de
-    # cliente: retornar logo com a mensagem correta, sem tentativas extras.
+    # Irreversible errors (removed/private video/invalid URL) do not change with
+    # the client: return right away with the correct message, with no extra attempts.
     if _is_fatal_video_error(first_message):
         return error or _error(first_message or "Não foi possível gerar o arquivo de vídeo")
 
-    # 2) Mesmo merge (mesma resolução 720p–1440p), agora forçando o cliente
-    #    'android'. Em várias redes o cliente web/tv é restringido para o
-    #    download DASH completo (HTTP 403 / "Sign in to confirm you're not a
-    #    bot"), enquanto o contexto de aplicativo Android continua aceito.
+    # 2) Same merge (same 720p–1440p resolution), now forcing the
+    #    'android' client. On many networks the web/tv client is restricted for
+    #    full DASH downloads (HTTP 403 / "Sign in to confirm you're not a
+    #    bot"), while the Android app context is still accepted.
     android_opts = _video_file_opts(height, download_dir, ffmpeg_dir, player_client="android")
     path, android_error = _download_video(url, android_opts, download_dir)
     if path:
@@ -454,10 +454,10 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
     android_message = (android_error or {}).get("exceptionMessage", "") or ""
     print(f"[LomaTunesStream] video_file merge android-client falhou: {android_message[:200]}")
 
-    # 3) Último recurso: arquivo único progressivo (áudio+vídeo no mesmo
-    #    arquivo, sem DASH/HLS e sem merge) via cliente android. É tentado para
-    #    QUALQUER falha do merge — a prioridade é o vídeo tocar (imagem+áudio),
-    #    mesmo que em resolução menor do que a preferida.
+    # 3) Last resort: a single progressive file (audio+video in the same
+    #    file, without DASH/HLS or merge) via the android client. It is tried for
+    #    ANY merge failure — the priority is that the video plays (picture+audio),
+    #    even at a lower resolution than preferred.
     path, fallback_error = _download_video(url, _progressive_opts(download_dir), download_dir)
     if path:
         return _video_file_result(path, url)
@@ -465,7 +465,7 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
     fallback_message = (fallback_error or {}).get("exceptionMessage", "") or ""
     print(f"[LomaTunesStream] video_file fallback progressivo falhou: {fallback_message[:200]}")
 
-    # Preferir a mensagem mais informativa (a primeira, quando houver).
+    # Prefer the most informative message (the first one, when available).
     final_error = android_error or error or fallback_error
     final_message = (final_error or {}).get("exceptionMessage", "") or ""
     if not final_message:
@@ -474,7 +474,7 @@ def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] 
 
 
 def _is_fatal_video_error(message: str) -> bool:
-    """Erros que nenhuma troca de cliente resolve: vídeo removido/privado/URL inválida."""
+    """Errors no client switch can fix: removed/private video/invalid URL."""
     lowered = (message or "").lower()
     markers = (
         "video unavailable",
@@ -489,14 +489,14 @@ def _is_fatal_video_error(message: str) -> bool:
 
 
 def _mp4_looks_complete(path: str, min_bytes: int = 256 * 1024) -> bool:
-    """Validação leve de um MP4 antes de usá-lo como cache.
+    """Light validation of an MP4 before using it as cache.
 
-    Um merge (ffmpeg) cancelado no meio do processo pode deixar um arquivo
-    `<id>.mp4` parcial/não finalizado, que o ExoPlayer não consegue reproduzir.
-    Um MP4 finalizado tem a caixa 'ftyp' no início e a caixa 'moov'
-    (escrita por último pelo ffmpeg no merge, sem faststart) no fim do
-    arquivo; um arquivo truncado/interrompido não satisfaz essa verificação e
-    é descartado (re-download em vez de tocar um arquivo quebrado).
+    A merge (ffmpeg) cancelled mid-process can leave a partial/
+    unfinished `<id>.mp4` file, which ExoPlayer cannot play.
+    A finished MP4 has the 'ftyp' box at the start and the 'moov' box
+    (written last by ffmpeg during the merge, without faststart) at the end of the
+    file; a truncated/interrupted file does not pass this check and
+    is discarded (re-download instead of playing a broken file).
     """
     try:
         size = os.path.getsize(path)
@@ -506,7 +506,7 @@ def _mp4_looks_complete(path: str, min_bytes: int = 256 * 1024) -> bool:
             head = fh.read(16)
             if b"ftyp" not in head[:12]:
                 return False
-            # moov no início (faststart/progressivo) ou no fim (merge padrão).
+            # moov at the start (faststart/progressive) or at the end (default merge).
             if b"moov" in head[:16]:
                 return True
             tail_len = min(4 * 1024 * 1024, size)
@@ -517,11 +517,11 @@ def _mp4_looks_complete(path: str, min_bytes: int = 256 * 1024) -> bool:
 
 
 def _remove_stale_video_partials(download_dir: str, video_id: str) -> None:
-    """Remove sobras (.part/.ytdl) de downloads cancelados do mesmo vídeo.
+    """Remove leftovers (.part/.ytdl) from cancelled downloads of the same video.
 
-    Um cancelamento no meio do download DASH deixa `<id>.<fmt>.part`; se o
-    arquivo final não existe, o yt-dlp poderia tentar retomar/sobrescrever de
-    forma inconsistente. Sempre limpar antes de baixar de novo.
+    A cancellation mid-DASH-download leaves `<id>.<fmt>.part`; if the
+    final file does not exist, yt-dlp might try to resume/overwrite
+    inconsistently. Always clean up before downloading again.
     """
     try:
         for name in os.listdir(download_dir):
@@ -560,12 +560,12 @@ _AUDIO_EXTS = (".m4a", ".mp4", ".webm", ".opus", ".aac")
 
 
 def _audio_file_opts(download_dir: str, fmt: str) -> Dict[str, Any]:
-    """Opções para baixar UMA stream de áudio (m4a/AAC preferido).
+    """Options for downloading ONE audio stream (m4a/AAC preferred).
 
-    Não usa ffmpeg: o áudio é um arquivo único. yt-dlp baixa com os headers
-    corretos do cliente (User-Agent, etc.) que ele mesmo usou na extração,
-    eliminando o HTTP 403 que o ExoPlayer recebe ao buscar a URL assinada com
-    um User-Agent genérico.
+    Does not use ffmpeg: the audio is a single file. yt-dlp downloads with the
+    correct client headers (User-Agent, etc.) it used during extraction,
+    eliminating the HTTP 403 ExoPlayer gets when fetching the signed URL with
+    a generic User-Agent.
     """
     return {
         "format": fmt,
@@ -582,7 +582,7 @@ def _audio_file_opts(download_dir: str, fmt: str) -> Dict[str, Any]:
         "geo_bypass": True,
         "concurrent_fragment_downloads": 4,
         "restrictfilenames": True,
-        # Nunca converter/re-extrair o áudio; mantém o container original m4a.
+        # Never convert/re-extract the audio; keep the original m4a container.
         "postprocessors": [],
     }
 
@@ -603,15 +603,15 @@ def _audio_file_result(path: str, url: str, from_cache: bool = False) -> Dict[st
 
 
 def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] = None) -> Dict[str, Any]:
-    """Baixa a stream de áudio e entrega um arquivo local reproduzível.
+    """Download the audio stream and deliver a playable local file.
 
-    O ExoPlayer do expo-av força um User-Agent genérico ao buscar a URL
-    assinada do googlevideo, o que o CDN rejeita com HTTP 403 em algumas redes.
-    Baixar o arquivo pelo próprio yt-dlp (que usa o User-Agent correto do
-    cliente) remove essa dependência e entrega um arquivo local estável.
+    expo-av's ExoPlayer forces a generic User-Agent when fetching the
+    signed googlevideo URL, which the CDN rejects with HTTP 403 on some networks.
+    Downloading the file through yt-dlp itself (which uses the correct
+    client User-Agent) removes that dependency and delivers a stable local file.
 
-    Formato selecionado: m4a (AAC) preferido, fallback para mp4/webm.
-    Qualidade mínima garantida por floor de bitrate.
+    Selected format: m4a (AAC) preferred, fallback to mp4/webm.
+    Minimum quality guaranteed by a bitrate floor.
     """
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
@@ -644,8 +644,8 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
         if os.path.isfile(cached) and os.path.getsize(cached) > 0:
             return _audio_file_result(cached, url, from_cache=True)
 
-    # Limpeza leve: rede de segurança para sobras antigas (7 dias — a política
-    # de 3 dias sem uso é do CacheMaintenanceService, em segundo plano).
+    # Light cleanup: safety net for old leftovers (7 days — the policy
+    # of 3 days unused belongs to CacheMaintenanceService, in the background).
     try:
         now = __import__("time").time()
         for name in os.listdir(download_dir):
@@ -684,7 +684,7 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
             else:
                 return _error("Não foi possível baixar o arquivo de áudio")
 
-        # Normalizar o nome para a chave determinística do cache.
+        # Normalize the name for the deterministic cache key.
         canonical = base + os.path.splitext(path)[1]
         if path != canonical:
             try:
@@ -698,12 +698,12 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
 
         result = _audio_file_result(path, url)
 
-        # Enriquecer o resultado com informações de diagnóstico.
+        # Enrich the result with diagnostic information.
         if info:
             for key in ("acodec", "abr", "ext", "container", "mime_type"):
                 if key in info:
                     result[key] = info[key]
-            # MIME type correto para ExoPlayer.
+            # Correct MIME type for ExoPlayer.
             result["mime_type"] = _detect_mime_type(result.get("ext", "m4a"), "audio")
             result["acodec"] = info.get("acodec", _acodec_for_ext(result.get("ext", "m4a")))
 
@@ -789,8 +789,8 @@ def _extract(url: str, format_spec: str, media_type: str, player_client: Optiona
                 f"height={height} abr={info.get('abr', 0)}"
             )
 
-            # Tempo gasto no yt-dlp (uma única chamada já resolve info + URL
-            # direta: `skip_download=True`, sem baixar bytes de mídia).
+            # Time spent in yt-dlp (a single call already resolves info + direct
+            # URL: `skip_download=True`, without downloading media bytes).
             elapsed_ms = int((time.monotonic() - started) * 1000)
             result["extraction_ms"] = elapsed_ms
             print(

@@ -28,13 +28,13 @@ export default function PlayerControls({
   scrollRef,
   scrollOffsetRef,
   onInteraction,
-  // Versão compacta usada no HUD do vídeo: menos margens/altura para os
-  // controles nunca ficarem fora da área visível em telas baixas.
+  // Compact version used in the video HUD: smaller margins/height so the
+  // controls never fall outside the visible area on short screens.
   compact = false,
 }) {
-  // O estado de carregamento NÃO remove os controles da árvore de foco nem
-  // desabilita as ações: cada callback trata internamente o caso de a mídia
-  // ainda não estar pronta. Só a prop `disabled` (ex.: modal aberto) bloqueia.
+  // The loading state does NOT remove the controls from the focus tree or
+  // disable the actions: each callback handles internally the case where the
+  // media is not ready yet. Only the `disabled` prop (e.g. modal open) blocks.
   const handlePress = (action) => {
     if (!disabled) action?.();
   };

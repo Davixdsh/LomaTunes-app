@@ -224,7 +224,7 @@ function syncCover(device, id, now) {
   coverFlight = active;
   coverAttempt = { id, at: now + 60000 };
   void call(device, 'sendCover', id).catch(() => {
-    // A capa é opcional e pode ser recuperada numa próxima tentativa.
+    // Artwork is optional and can be recovered on a next attempt.
   }).finally(() => {
     if (coverFlight === active) coverFlight = null;
   });
@@ -241,7 +241,7 @@ function syncRecommendations(device, seed, now) {
       const tracks = await loadBoxRecommendations(track, catalog?.uid);
       if (session === device) await call(device, 'publishContent', 'recommendations', JSON.stringify({ id: track.id, tracks }));
     } catch {
-      // Tente novamente após o intervalo se a consulta ou o envio falhar.
+      // Retry after the interval if the query or sending fails.
     } finally {
       if (recommendationsFlight === active) recommendationsFlight = null;
     }
@@ -300,7 +300,7 @@ function syncContent(device, state) {
         await call(device, 'publishContent', 'lyrics', JSON.stringify(lyrics));
       }
     } catch {
-      // Falhas de rede não viram ausência de letra. A próxima tentativa pode completar.
+      // Network failures do not become missing lyrics. The next attempt can complete it.
     } finally {
       if (lyricsFlight === active) lyricsFlight = null;
     }
@@ -322,7 +322,7 @@ async function poll() {
     const request = response.request;
     if (pendingReply) {
       const reply = pendingReply;
-      // A caixa pode já ter recebido a resposta antes da conexão cair.
+      // The box may already have received the response before the connection dropped.
       if (request?.seq === reply.seq) await call(device, 'reply', JSON.stringify(reply));
       if (currentGeneration !== generation) return;
       if (pendingReply === reply) pendingReply = null;

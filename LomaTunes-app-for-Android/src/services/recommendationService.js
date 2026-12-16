@@ -2,19 +2,19 @@ import { personalizeQueue } from './musicPreferencesService';
 /**
  * RecommendationService - LomaTunes Mobile
  *
- * Gera e mantém a fila automática de músicas relacionadas, combinando:
- *  1. Músicas do mesmo artista que o usuário já ouviu (histórico / mais tocadas)
- *  2. Resultados de busca pelo artista (relevância/popularidade atual)
- *  3. Expansão gradual quando o artista tem poucas músicas (outros artistas do
- *     gosto do usuário, buscas ampliadas)
+ * Generates and maintains the automatic queue of related songs, combining:
+ *  1. Songs by the same artist the user has already heard (history / most played)
+ *  2. Artist search results (current relevance/popularity)
+ *  3. Gradual expansion when the artist has few songs (other artists the
+ *     user likes, broader searches)
  *
- * REGRA PRINCIPAL (fila atual): uma mesma música não pode aparecer duas vezes
- * na mesma fila. A deduplicação é feita em DOIS níveis:
- *  - vídeo (videoId/URI), identidade confiável da mídia;
- *  - música (artista + título normalizados), para não empilhar versões do
- *    mesmo hit (official, audio, lyric) lado a lado.
+ * MAIN RULE (current queue): the same song cannot appear twice
+ * in the same queue. Deduplication is done at TWO levels:
+ *  - video (videoId/URI), the media's reliable identity;
+ *  - song (normalized artist + title), so versions of the same
+ *    hit (official, audio, lyric) do not stack side by side.
  *
- * A fila nunca bloqueia a reprodução: é construída/estendida em segundo plano.
+ * The queue never blocks playback: it is built/extended in the background.
  */
 
 import { getMostPlayed, getHistory } from './musicService';
@@ -29,8 +29,8 @@ import {
   sameTrack,
 } from './artistService';
 
-// Variações de consulta para encontrar mais músicas do mesmo artista. A
-// primeira é a mais direta; as demais são usadas em extensões da fila.
+// Query variations to find more songs by the same artist. The
+// first is the most direct; the others are used in queue extensions.
 const QUERY_VARIANTS = [
   (artist) => artist,
   (artist) => `${artist} música`,
@@ -39,8 +39,8 @@ const QUERY_VARIANTS = [
   (artist) => `${artist} lyrics`,
 ];
 
-// Últimas variações usadas somente quando as buscas diretas pelo artista se
-// esgotam e a fila ainda precisa de conteúdo.
+// Last variations used only when direct artist searches are
+// exhausted and the queue still needs content.
 const FALLBACK_QUERIES = [
   (artist) => `${artist} top hits`,
   (artist) => `${artist} playlist`,
@@ -58,8 +58,8 @@ export function trackIdentityKey(track) {
 }
 
 /**
- * Identidade da MÚSICA (e não do vídeo): artista + título normalizados. Usada
- * para evitar que versões diferentes do mesmo hit ocupem a mesma fila.
+ * SONG identity (not video): normalized artist + title. Used
+ * to keep different versions of the same hit out of the same queue.
  */
 export function musicIdentityKey(track) {
   if (!track) return null;
@@ -73,7 +73,7 @@ export function musicIdentityKey(track) {
   return `song:${artist || '?'}::${title}`;
 }
 
-/** Remove sufixos de canal (vevo, official, topic...) antes de comparar. */
+/** Remove channel suffixes (vevo, official, topic...) before comparing. */
 export function normalizeArtistAlias(name) {
   let value = normalizeName(name);
   value = value
@@ -83,7 +83,7 @@ export function normalizeArtistAlias(name) {
 }
 
 // ---------------------------------------------------------------------------
-// Registro de IDs já utilizados (vídeo e música)
+// Registry of already-used IDs (video and song)
 // ---------------------------------------------------------------------------
 
 function createSeen(tracks = [], blockedKeys = []) {
@@ -140,10 +140,10 @@ function namesOverlap(aliasA, aliasB) {
   return false;
 }
 
-/** Diz se uma faixa candidata pertence ao artista de referência. */
+/** Tell whether a candidate track belongs to the reference artist. */
 export function belongsToArtist(candidate, referenceTrack) {
   const references = referenceArtistNames(referenceTrack);
-  if (!references.length) return true; // sem referência não há como filtrar
+  if (!references.length) return true; // without a reference there is no way to filter
 
   const candidateNames = [];
   if (candidate?.artist) candidateNames.push(candidate.artist);
@@ -161,9 +161,9 @@ export function belongsToArtist(candidate, referenceTrack) {
 }
 
 /**
- * Escolhe o melhor nome de artista para consultar o YouTube em busca de
- * músicas relacionadas. Prefere a identificação do título/MusicBrainz ao nome
- * do canal (que pode ser gravadora/distribuidora).
+ * Choose the best artist name to query YouTube for related
+ * songs. Prefers title/MusicBrainz identification over the channel name
+ * (which may be a record label/distributor).
  */
 export function pickArtistQueryName(track) {
   const parsed = parseArtistFromTrack(track);
@@ -190,7 +190,7 @@ function candidatesFromUser(userId) {
   ]).catch(() => []);
 }
 
-/** Busca no histórico do usuário as músicas do mesmo artista. */
+/** Search the user's history for songs by the same artist. */
 async function userTracksForArtist(userId, referenceTrack, seen, limit) {
   if (!userId) return [];
   const candidates = await candidatesFromUser(userId);
@@ -199,9 +199,9 @@ async function userTracksForArtist(userId, referenceTrack, seen, limit) {
 }
 
 /**
- * Expansão gradual (prioridade 3): quando o artista atual tem poucas músicas,
- * usa o histórico do usuário para trazer OUTROS artistas do gosto da pessoa —
- * sem repetir nada que já esteja na fila atual.
+ * Gradual expansion (priority 3): when the current artist has few songs,
+ * use the user's history to bring in OTHER artists the person likes —
+ * without repeating anything already in the current queue.
  */
 async function userTracksOtherArtists(userId, referenceTrack, seen, limit) {
   if (!userId) return [];
@@ -226,14 +226,14 @@ async function userTracksOtherArtists(userId, referenceTrack, seen, limit) {
 }
 
 /**
- * Executa uma busca pelo artista, aceitando resultados que pareçam do artista
- * e completando com os demais resultados da busca quando necessário.
+ * Run an artist search, accepting results that look like the artist
+ * and filling in with the other search results when needed.
  */
 async function searchArtistTracks(artistName, seen, limit, { requireRelated = true, referenceTrack = null } = {}) {
   if (!artistName) return [];
   try {
-    // Começa com uma página pequena do catálogo para encher a janela de
-    // prefetch. Só pede mais resultados se a primeira página não bastar.
+    // Start with a small catalog page to fill the prefetch window.
+    // Only request more results if the first page is not enough.
     const firstLimit = Math.max(limit, 12);
     const expandedLimit = Math.max(limit + 8, 25);
     const accepted = [];
@@ -254,7 +254,7 @@ async function searchArtistTracks(artistName, seen, limit, { requireRelated = tr
   }
 }
 
-/** Executa as variações de busca do artista que ainda não foram usadas. */
+/** Run the artist search variations that have not been used yet. */
 async function runArtistSearchVariants(artistName, seen, limit, usedVariants = [], { requireRelated = false, referenceTrack = null } = {}) {
   if (!artistName || limit <= 0) return { tracks: [], used: [] };
   const result = [];
@@ -277,7 +277,7 @@ async function runArtistSearchVariants(artistName, seen, limit, usedVariants = [
   return { tracks: result.slice(0, limit), used };
 }
 
-/** Buscas ampliadas (último recurso antes de esgotar as opções). */
+/** Broader searches (last resort before running out of options). */
 async function runFallbackSearches(seedTrack, artistName, seen, limit) {
   if (limit <= 0) return [];
   const result = [];
@@ -299,11 +299,11 @@ async function runFallbackSearches(seedTrack, artistName, seen, limit) {
 }
 
 /**
- * Monta a fila automática para uma faixa (sem incluir a própria faixa).
- * Ordem de prioridade:
- *  1. Músicas do artista que o usuário já ouviu (mais tocadas primeiro)
- *  2. Busca pelo artista (popularidade/relevância atual)
- *  3. Se o artista tiver poucas músicas, outros artistas do gosto do usuário
+ * Build the automatic queue for a track (without including the track itself).
+ * Priority order:
+ *  1. Artist songs the user has already heard (most played first)
+ *  2. Artist search (current popularity/relevance)
+ *  3. If the artist has few songs, other artists the user likes
  */
 export async function buildAutomaticQueue(seedTrack, options = {}) {
   const {
@@ -317,10 +317,10 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
   const result = [];
   const artistName = pickArtistQueryName(seedTrack) || seedTrack?.artist || null;
 
-  // 1) Histórico do usuário do mesmo artista.
+  // 1) User history for the same artist.
   const historyPromise = candidatesFromUser(userId);
 
-  // 2) Buscas pelo artista (usa a próxima variação ainda não tentada).
+  // 2) Artist searches (uses the next variation not tried yet).
   const variantSearch = await runArtistSearchVariants(
     artistName,
     seen,
@@ -334,7 +334,7 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
     const history = await historyPromise;
     result.push(...dedupeAndSlice((await personalizeQueue(history)).filter(t => belongsToArtist(t, seedTrack)), seen, maxResults - result.length));
   }
-  // 3) Artista com poucas músicas: expande para outros artistas do gosto.
+  // 3) Artist with few songs: expand to other liked artists.
   if (result.length < Math.min(8, maxResults)) {
     const others = await userTracksOtherArtists(userId, seedTrack, seen, maxResults - result.length);
     result.push(...others);
@@ -354,8 +354,8 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
 }
 
 /**
- * Estende a fila perto do fim, buscando novas músicas sem repetir as que já
- * estão na fila atual. Nunca devolve uma música já utilizada (vídeo OU música).
+ * Extend the queue near the end, fetching new songs without repeating ones
+ * already in the current queue. Never returns an already-used song (video OR song).
  */
 export async function extendAutomaticQueue(seedTrack, options = {}) {
   const {
@@ -373,11 +373,11 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
   const result = [];
   const newlyUsed = [];
 
-  // Prioridade 1 — mesmo artista do histórico do usuário.
+  // Priority 1 — same artist from the user's history.
   const fromUser = await userTracksForArtist(userId, seedTrack, seen, Math.min(5, maxResults));
   result.push(...fromUser);
 
-  // Prioridade 2 — variações de busca do artista ainda não experimentadas.
+  // Priority 2 — artist search variations not tried yet.
   const variantSearch = await runArtistSearchVariants(
     artistName,
     seen,
@@ -388,13 +388,13 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
   result.push(...variantSearch.tracks);
   newlyUsed.push(...variantSearch.used);
 
-  // Prioridade 3 — artista esgotado: outros artistas do gosto do usuário.
+  // Priority 3 — artist exhausted: other artists the user likes.
   if (result.length < maxResults) {
     const others = await userTracksOtherArtists(userId, seedTrack, seen, maxResults - result.length);
     result.push(...others);
   }
 
-  // Prioridade 4 — buscas ampliadas (músicas semelhantes/relevantes).
+  // Priority 4 — broader searches (similar/relevant songs).
   if (result.length < maxResults) {
     const fallback = await runFallbackSearches(seedTrack, artistName, seen, maxResults - result.length);
     result.push(...fallback);
@@ -407,7 +407,7 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
   };
 }
 
-/** Concatena candidatos a uma fila existente evitando duplicatas (vídeo/música). */
+/** Append candidates to an existing queue avoiding duplicates (video/song). */
 export function appendUniqueToQueue(queue, candidates) {
   if (!Array.isArray(candidates) || !candidates.length) return queue;
   const seen = createSeen(queue);

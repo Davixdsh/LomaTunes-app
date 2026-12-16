@@ -137,7 +137,7 @@ function requestedVariantKeys(text) {
   return keys;
 }
 
-/** Variações presentes no candidato que o usuário NÃO pediu na busca. */
+/** Variants present in the candidate that the user did NOT ask for. */
 function findBlockedVariants(candidateTitle, queryTitle) {
   const allowed = requestedVariantKeys(queryTitle);
   const blocked = [];
@@ -217,7 +217,7 @@ async function searchClips(context) {
   return best;
 }
 
-/** A faixa escolhida é a fonte de áudio, inclusive para itens já salvos. */
+/** The chosen track is the audio source, including for already saved items. */
 export function getSelectedAudioSource(input) {
   const track = typeof input === 'string' ? { uri: input } : input;
   const uri = track?.uri;
@@ -246,10 +246,10 @@ function isLikelyOfficialMusicVideo(track, artist) {
 }
 
 /**
- * Resolve o VIDEOCLIPE oficial de uma faixa pesquisando no YouTube normal.
- * Nunca reutiliza o resultado do YouTube Music (canal Topic = vídeo estático).
+ * Resolve the official MUSIC VIDEO for a track by searching regular YouTube.
+ * Never reuse the YouTube Music result (Topic channel = static video).
  *
- * @param {object} track - Faixa em reprodução (mesmo que seja a versão Topic)
+ * @param {object} track - Track playing (even if it is the Topic version)
  * @param {object} options - { force: boolean }
  */
 export async function resolveVideoSource(track, options = {}) {
@@ -280,9 +280,9 @@ export async function resolveVideoSource(track, options = {}) {
 
   const originalVideoId = getVideoId(track) || null;
 
-  // A faixa JÁ é um videoclipe oficial vindo do YouTube normal: reutilizar
-  // preserva a posição e evita uma extração extra. Faixas Topic nunca entram
-  // aqui (seriam o vídeo estático do áudio).
+  // The track ALREADY is an official music video from regular YouTube: reusing
+  // it preserves the position and avoids an extra extraction. Topic tracks
+  // never get here (they would be the static audio video).
   if (!force && isLikelyOfficialMusicVideo(track, query.artist)) {
     const direct = {
       uri: track.uri || (originalVideoId ? `https://www.youtube.com/watch?v=${originalVideoId}` : null),

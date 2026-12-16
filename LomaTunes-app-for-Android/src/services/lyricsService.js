@@ -1,26 +1,26 @@
 /**
  * LyricsService - LomaTunes Mobile
  *
- * Integração com a API pública do LRCLIB (https://lrclib.net) para buscar
- * letras sincronizadas (LRC) ou letras simples de uma música.
-  * Fluxo:
- *  1. Usa o título/artista identificados pelo sistema atual (MusicBrainz /
- *     parse local) para montar a consulta — nunca o canal do YouTube.
- *  2. Consulta /api/get (match exato normalizado). Se não encontrar, consulta
- *     /api/search (fuzzy) com múltiplas variações controladas.
- *  3. Cada resultado é validado por confiança (artista + título + duração).
- *  4. Normaliza a resposta para { synced, lines:[{time,text}], plainText }.
- *  5. Mantém cache local (chave artista+título) para evitar chamadas
- *     repetidas e também um cache "negativo" curto para músicas sem letra.
- *  6. Nunca lança exceção: falha/ausência retorna um status seguro para o
- *     Player apenas exibir "Letras não disponíveis".
+ * Integration with the public LRCLIB API (https://lrclib.net) to fetch
+ * synchronized lyrics (LRC) or plain lyrics for a song.
+  * Flow:
+ *  1. Uses the title/artist identified by the current system (MusicBrainz /
+ *     local parse) to build the query — never the YouTube channel.
+ *  2. Queries /api/get (normalized exact match). If not found, queries
+ *     /api/search (fuzzy) with multiple controlled variations.
+ *  3. Each result is validated by confidence (artist + title + duration).
+ *  4. Normalizes the response to { synced, lines:[{time,text}], plainText }.
+ *  5. Keeps a local cache (artist+title key) to avoid repeated
+ *     calls and also a short "negative" cache for songs without lyrics.
+ *  6. Never throws: failure/absence returns a safe status so the
+ *     Player just shows "Letras não disponíveis".
  *
- * Correções aplicadas nesta versão:
- *  - Suporte ao parâmetro `q` (Full-Text Search do LRCLIB), que resolve 90%+ das falhas de busca.
- *  - Remoção do parâmetro `duration` das chamadas de API (duração agora é usada apenas no scoring local para evitar filtros rigorosos do servidor).
- *  - Limpeza expandida de títulos do YouTube (Video Oficial, Lyric Video, Letra, Legendado, etc.).
- *  - Permite busca apenas por título quando o artista for desconhecido ou ruidoso.
- *  - Penalidade de duração mais suave para aceitar áudios com intros/outros do YouTube.
+ * Fixes applied in this version:
+ *  - Support for the `q` parameter (LRCLIB Full-Text Search), which fixes 90%+ of search failures.
+ *  - Removal of the `duration` parameter from API calls (duration is now used only in local scoring to avoid strict server filters).
+ *  - Expanded YouTube title cleanup (Video Oficial, Lyric Video, Letra, Legendado, etc.).
+ *  - Allows title-only search when the artist is unknown or noisy.
+ *  - Softer duration penalty to accept YouTube audios with intros/outros.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -40,7 +40,7 @@ const STORAGE_KEY = '@loma_lyrics_cache_v1';
 const REQUEST_TIMEOUT_MS = 10000;
 const CACHE_MAX_ENTRIES = 400;
 const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000; 
-// 1. Reduzido para 15 minutos o cache negativo (antes era muito longo)
+// 1. Negative cache reduced to 15 minutes (it was too long before)
 const MISS_TTL_MS = 15 * 60 * 1000; 
 const USER_AGENT = 'LomaTunes/1.0.61 (https://github.com/lomatunes)';
 
@@ -128,7 +128,7 @@ function writeCache(key, value, found) {
 }
 
 // ---------------------------------------------------------------------------
-// Identidade usada na consulta
+// Identity used in the query
 // ---------------------------------------------------------------------------
 
 function resolveQuery(track) {
@@ -208,7 +208,7 @@ async function fetchJson(path, params) {
 }
 
 // ---------------------------------------------------------------------------
-// Parsing / normalização
+// Parsing / normalization
 // ---------------------------------------------------------------------------
 
 function parseLrcTimestamp(token) {
@@ -281,7 +281,7 @@ function isUsableRecord(record) {
 // ---------------------------------------------------------------------------
 
 function textSimilarity(aRaw, bRaw) {
-  // 3. Remove pontuação antes para match perfeito de palavras curtas ("Don't" == "Dont")
+  // 3. Remove punctuation first for perfect short-word matching ("Don't" == "Dont")
   const stripPunct = (s) => (s || '').replace(/[.,/#!$%^&*;:{}=\-_`~()'"?]/g, '');
   const a = stripPunct(normalizeName(aRaw));
   const b = stripPunct(normalizeName(bRaw));
@@ -418,7 +418,7 @@ function stripYouTubeArtifacts(title) {
   if (!title) return '';
   let cleaned = title;
 
-  // 4. Limpeza expandida incluindo 'audio', 'video' e 'official' independentes
+  // 4. Expanded cleanup including standalone 'audio', 'video' and 'official'
   cleaned = cleaned.replace(/[\(\[]\s*(official\s*(video|mv|audio|music\s*video|lyric\s*video)|video\s*oficial|clipe\s*oficial|audio\s*oficial|lyric\s*video|lyrics|letra|legendado|traduc[aã]o|full\s*album|full\s*audio|visualizer|remastered|4k|hd|uhd|audio|video|official)\s*[\)\]]/gi, '');
   
   cleaned = cleaned.replace(/\b(official\s*(video|mv|audio)|music\s*video|video\s*oficial|clipe\s*oficial|lyric\s*video|lyrics|letra|legendado|visualizer|4k|hd|uhd)\b/gi, '');
@@ -469,7 +469,7 @@ function buildQueryAttempts({ artist, title, durationSeconds }) {
 }
 
 // ---------------------------------------------------------------------------
-// Consulta ao LRCLIB
+// LRCLIB query
 // ---------------------------------------------------------------------------
 
 async function queryLrclib({ artist, title, durationSeconds }) {
@@ -505,7 +505,7 @@ async function queryLrclib({ artist, title, durationSeconds }) {
 
     const searchResult = await fetchJson('/api/search', attemptParams);
 
-    // 2. Aborta caso tome Rate Limit (429) ou Erro de Servidor (500)
+    // 2. Abort on Rate Limit (429) or Server Error (500)
     if (searchResult.httpError && searchResult.httpError !== 'network') {
       lastHttpError = searchResult.httpError;
       if (lastHttpError === 429 || lastHttpError >= 500) break;
@@ -538,10 +538,10 @@ async function queryLrclib({ artist, title, durationSeconds }) {
 }
 
 // ---------------------------------------------------------------------------
-// API pública
+// Public API
 // ---------------------------------------------------------------------------
 
-// 5. Adicionado `options = {}` para evitar o erro "!options.force" undefined
+// 5. Added `options = {}` to avoid the "!options.force" undefined error
 export async function fetchLyricsForTrack(track, options = {}) {
   if (!track) return { ok: false, status: 'unavailable' };
   const scope = getPreferenceScope();
@@ -636,7 +636,7 @@ export async function prefetchLyricsForTrack(track) {
 }
 
 // ---------------------------------------------------------------------------
-// Eventos
+// Events
 // ---------------------------------------------------------------------------
 
 function emitLyrics(cacheKey, data) {

@@ -6,7 +6,7 @@
 
 set -e
 # ==========================================================
-# CARREGA VARIÁVEIS DO .ENV
+# LOAD VARIABLES FROM .ENV
 # ==========================================================
 
 if [ -f ".env" ]; then
@@ -23,7 +23,7 @@ echo "     LomaTunes - Google Drive Upload"
 echo "=========================================="
 
 # ==========================================================
-# CONFIGURAÇÕES
+# SETTINGS
 # ==========================================================
 
 TOKEN_FILE=".google-token.json"
@@ -33,7 +33,7 @@ OAUTH_PORT=8080
 REDIRECT_URI="https://cuddly-space-spork-g4w9vg6vg6j4hw955-8080.app.github.dev/"
 
 # ==========================================================
-# VERIFICA VARIÁVEIS OBRIGATÓRIAS
+# CHECK REQUIRED VARIABLES
 # ==========================================================
 
 REQUIRED_VARS=(
@@ -61,7 +61,7 @@ done
 echo "✅ Variáveis do .env carregadas."
 
 # ==========================================================
-# MOSTRA INFORMAÇÕES SEGURAS DO CLIENT ID
+# SHOW SAFE CLIENT ID INFORMATION
 # ==========================================================
 
 CLIENT_ID_LENGTH=${#GOOGLE_CLIENT_ID}
@@ -75,7 +75,7 @@ echo "Client Secret encontrado: SIM"
 echo "Tamanho Client Secret: $CLIENT_SECRET_LENGTH"
 
 # ==========================================================
-# VERIFICA DEPENDÊNCIAS
+# CHECK DEPENDENCIES
 # ==========================================================
 
 for COMMAND in jq curl python3; do
@@ -91,7 +91,7 @@ for COMMAND in jq curl python3; do
 done
 
 # ==========================================================
-# FUNÇÃO PARA GERAR NOVO TOKEN
+# FUNCTION TO GENERATE A NEW TOKEN
 # ==========================================================
 
 generate_google_token() {
@@ -104,7 +104,7 @@ generate_google_token() {
     rm -f "$CODE_FILE"
 
     # ------------------------------------------------------
-    # MONTA URL DE AUTORIZAÇÃO
+    # BUILD AUTHORIZATION URL
     # ------------------------------------------------------
 
     AUTH_URL="https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${REDIRECT_URI}&response_type=code&scope=https://www.googleapis.com/auth/drive&access_type=offline&prompt=consent"
@@ -115,7 +115,7 @@ generate_google_token() {
     echo ""
 
     # ------------------------------------------------------
-    # INICIA SERVIDOR LOCAL
+    # START LOCAL SERVER
     # ------------------------------------------------------
 
     python3 - "$OAUTH_PORT" "$CODE_FILE" "$AUTH_URL" <<'PYTHON' &
@@ -161,7 +161,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         )
 
         # --------------------------------------------------
-        # AUTORIZAÇÃO CONCLUÍDA
+        # AUTHORIZATION COMPLETE
         # --------------------------------------------------
 
         if "code" in query:
@@ -197,7 +197,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             return
 
         # --------------------------------------------------
-        # ERRO
+        # ERROR
         # --------------------------------------------------
 
         if "error" in query:
@@ -233,7 +233,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             return
 
         # --------------------------------------------------
-        # PÁGINA INICIAL
+        # HOME PAGE
         # --------------------------------------------------
 
         self.send_html(
@@ -300,7 +300,7 @@ PYTHON
     sleep 2
 
     # ------------------------------------------------------
-    # MOSTRA LINK
+    # SHOW LINK
     # ------------------------------------------------------
 
     echo ""
@@ -323,7 +323,7 @@ PYTHON
     echo ""
 
     # ------------------------------------------------------
-    # AGUARDA CÓDIGO
+    # WAIT FOR CODE
     # ------------------------------------------------------
 
     while true; do
@@ -343,13 +343,13 @@ PYTHON
     done
 
     # ------------------------------------------------------
-    # FINALIZA SERVIDOR
+    # STOP SERVER
     # ------------------------------------------------------
 
     kill "$OAUTH_PID" 2>/dev/null || true
 
     # ------------------------------------------------------
-    # VERIFICA ERRO
+    # CHECK FOR ERROR
     # ------------------------------------------------------
 
     if [[ "$CODE" == ERROR:* ]]; then
@@ -366,7 +366,7 @@ PYTHON
     echo "✅ Código OAuth recebido."
 
     # ======================================================
-    # TROCA CODE POR REFRESH TOKEN
+    # EXCHANGE CODE FOR REFRESH TOKEN
     # ======================================================
 
     echo ""
@@ -384,7 +384,7 @@ PYTHON
     )
 
     # ------------------------------------------------------
-    # VERIFICA RESPOSTA
+    # CHECK RESPONSE
     # ------------------------------------------------------
 
     TOKEN_ERROR=$(echo "$TOKEN_RESPONSE" | jq -r \
@@ -403,7 +403,7 @@ PYTHON
     fi
 
     # ------------------------------------------------------
-    # EXTRAI REFRESH TOKEN
+    # EXTRACT REFRESH TOKEN
     # ------------------------------------------------------
 
     GOOGLE_REFRESH_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
@@ -424,7 +424,7 @@ PYTHON
     fi
 
     # ------------------------------------------------------
-    # SALVA TOKEN
+    # SAVE TOKEN
     # ------------------------------------------------------
 
     cat > "$TOKEN_FILE" <<EOF
@@ -441,7 +441,7 @@ EOF
 }
 
 # ==========================================================
-# VERIFICA TOKEN EXISTENTE
+# CHECK EXISTING TOKEN
 # ==========================================================
 
 if [ -f "$TOKEN_FILE" ]; then
@@ -458,7 +458,7 @@ else
 fi
 
 # ==========================================================
-# SE NÃO EXISTIR TOKEN, GERA
+# IF NO TOKEN EXISTS, GENERATE ONE
 # ==========================================================
 
 if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
@@ -476,7 +476,7 @@ if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
 fi
 
 # ==========================================================
-# OBTÉM ACCESS TOKEN
+# GET ACCESS TOKEN
 # ==========================================================
 
 echo ""
@@ -497,7 +497,7 @@ GOOGLE_ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
 )
 
 # ==========================================================
-# SE REFRESH TOKEN ESTIVER INVÁLIDO
+# IF THE REFRESH TOKEN IS INVALID
 # ==========================================================
 
 if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
@@ -521,7 +521,7 @@ if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
     )
 
     # ------------------------------------------------------
-    # NOVO ACCESS TOKEN
+    # NEW ACCESS TOKEN
     # ------------------------------------------------------
 
     echo ""
@@ -544,7 +544,7 @@ if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
 fi
 
 # ==========================================================
-# VERIFICA ACCESS TOKEN
+# CHECK ACCESS TOKEN
 # ==========================================================
 
 if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
@@ -564,7 +564,7 @@ echo ""
 echo "✅ Google autenticado com sucesso."
 
 # ==========================================================
-# VERIFICA APK
+# CHECK APK
 # ==========================================================
 
 APK_FILE=$(find ./builds/ -maxdepth 1 -type f -name '*.apk' -printf '%p\n' | sort -V | tail -n 1)
@@ -589,7 +589,7 @@ if [ ! -f "$APK_FILE" ]; then
 fi
 
 # ==========================================================
-# ENVIA APK PARA GOOGLE DRIVE
+# UPLOAD APK TO GOOGLE DRIVE
 # ==========================================================
 
 echo ""
@@ -608,7 +608,7 @@ echo "Resposta do Google Drive:"
 echo "$UPLOAD_RESPONSE"
 
 # ==========================================================
-# OBTÉM ID
+# GET ID
 # ==========================================================
 
 FILE_ID=$(echo "$UPLOAD_RESPONSE" | jq -r \
@@ -634,7 +634,7 @@ echo "📦 Arquivo: LomaTunes-v${NEW_VERSION}.apk"
 echo "🆔 ID: $FILE_ID"
 
 # ==========================================================
-# TORNA ARQUIVO PÚBLICO
+# MAKE FILE PUBLIC
 # ==========================================================
 
 echo ""
@@ -670,7 +670,7 @@ if [ -n "$PERMISSION_ERROR" ]; then
 fi
 
 # ==========================================================
-# CRIA LINK
+# CREATE LINK
 # ==========================================================
 
 APK_LINK="https://drive.google.com/file/d/$FILE_ID/view"
@@ -680,7 +680,7 @@ echo "🔗 Link do APK:"
 echo "$APK_LINK"
 
 # ==========================================================
-# ENVIA LINK POR GMAIL
+# SEND LINK VIA GMAIL
 # ==========================================================
 
 echo ""
@@ -720,7 +720,7 @@ LomaTunes</p>
 EOF
 
 # ==========================================================
-# ENVIA E-MAIL
+# SEND EMAIL
 # ==========================================================
 
 if EMAIL_RESPONSE=$(curl \

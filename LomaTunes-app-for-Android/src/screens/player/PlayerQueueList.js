@@ -8,9 +8,9 @@ import {
 import styles from './Player.styles';
 
 /**
- * Lista de próximas músicas do Player, nos dois layouts:
- * - audio: seção com título/subtítulo dentro do painel de áudio.
- * - video: lista com rolagem própria dentro do HUD de vídeo.
+ * Player next-songs list, in both layouts:
+ * - audio: section with title/subtitle inside the audio panel.
+ * - video: list with its own scrolling inside the video HUD.
  */
 export default function PlayerQueueList({
   variant,
@@ -54,9 +54,9 @@ export default function PlayerQueueList({
           </Text>
         ) : null}
       </View>
-      {/* IMPORTANTE: passar (track, index) explicitamente. `map(renderQueueItem)`
-          passava o ARRAY como terceiro argumento (scrollProps), então a fila de
-          áudio ficava sem scrollRef e o foco não rolava a tela. */}
+      {/* IMPORTANT: pass (track, index) explicitly. `map(renderQueueItem)`
+          passed the ARRAY as the third argument (scrollProps), so the audio
+          queue had no scrollRef and focus did not scroll the screen. */}
       {upcomingQueue.map((track, index) => renderQueueItem(track, queueIndex + 1 + index))}
     </View>
   );

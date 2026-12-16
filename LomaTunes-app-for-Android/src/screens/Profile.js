@@ -1,20 +1,20 @@
 /**
  * Profile Screen - LomaTunes Mobile
  *
- * Tela de perfil do usuário.
+ * User profile screen.
  *
- * Funcionalidades:
- * - Exibir informações do usuário
- * - Login (navega para a tela de autenticação)
+ * Features:
+ * - Show user information
+ * - Login (navigates to the authentication screen)
  * - Logout
- * - Estatísticas de uso
- * - Diagnóstico e Logs (filtros por categoria, copiar, limpar, atualizar,
- *   detalhes) — sempre no fim da página
- * - Rolagem vertical funcional + suporte a D-pad (o foco rola a página)
+ * - Usage statistics
+ * - Diagnostics and Logs (category filters, copy, clear, refresh,
+ *   details) — always at the end of the page
+ * - Working vertical scrolling + D-pad support (focus scrolls the page)
  *
- * Composição fina: dados em ./profile/useProfileData, cabeçalho em
- * ./profile/ProfileHeader, ações em ./profile/ProfileActions, diagnóstico
- * em ./profile/ProfileDiagnostics e estilos em ./profile/Profile.styles.
+ * Thin composition: data in ./profile/useProfileData, header in
+ * ./profile/ProfileHeader, actions in ./profile/ProfileActions, diagnostics
+ * in ./profile/ProfileDiagnostics and styles in ./profile/Profile.styles.
  */
 
 import React, { useState, useRef } from 'react';
@@ -94,7 +94,7 @@ export default function ProfileScreen({ navigation }) {
         pageOffsetRef={pageOffsetRef}
       />
 
-    {/* Informações */}
+    {/* Information */}
     <View style={styles.infoSection}>
       <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
       <Text style={styles.infoText}>

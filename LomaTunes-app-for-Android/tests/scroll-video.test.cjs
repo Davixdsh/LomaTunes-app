@@ -130,9 +130,9 @@ await test('Profile edits appearance without playback and can reopen the last vi
   const e = environment(), groups = [], back = []; let lastSong = null, searches = 0;
   e.h.mocks['../services/userService'] = { getCurrentUser: async () => ({ isAnonymous: true }), logoutUser: async () => {} };
   e.h.mocks['../services/musicService'] = { getMostPlayed: async () => ({ tracks: [], count: 0 }), getHistory: async () => ({ tracks: [], count: 0 }) };
-  // Refatoração refactor/split-lomatunes: o Perfil foi dividido em
-  // src/screens/profile/; os módulos movidos importam os mesmos serviços com
-  // o especificador '../../...', então os mocks precisam das duas chaves.
+  // Refactor refactor/split-lomatunes: Profile was split into
+  // src/screens/profile/; the moved modules import the same services with
+  // the '../../...' specifier, so the mocks need both keys.
   e.h.mocks['../../services/userService'] = e.h.mocks['../services/userService'];
   e.h.mocks['../../services/musicService'] = e.h.mocks['../services/musicService'];
   e.h.mocks['../../config/firebase'] = { ...e.h.mocks['../config/firebase'], checkFirebaseConnection: async () => {} };

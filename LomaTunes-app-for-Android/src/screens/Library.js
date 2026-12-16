@@ -1,14 +1,14 @@
 /**
  * Library Screen - LomaTunes Mobile
  * 
- * Tela de biblioteca do usuário.
+ * User library screen.
  * 
- * Funcionalidades:
- * - Lista de playlists
- * - Histórico de reprodução
- * - Criar nova playlist
- * - Favoritos
- * - Suporte a navegação por foco (controle remoto Bluetooth)
+ * Features:
+ * - Playlist list
+ * - Playback history
+ * - Create a new playlist
+ * - Favorites
+ * - Focus navigation support (Bluetooth remote control)
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -51,7 +51,7 @@ export default function LibraryScreen({ navigation }) {
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
-  // Carregar dados
+  // Load data
   const loadData = useCallback(async (showLoading = true) => {
     try {
       if (showLoading) setLoading(true);
@@ -76,8 +76,8 @@ export default function LibraryScreen({ navigation }) {
     loadData();
   }, [loadData]);
 
-  // Artista confirmado em segundo plano (MusicBrainz) reflete no histórico sem
-  // precisar recarregar a biblioteca.
+  // An artist confirmed in the background (MusicBrainz) is reflected in the
+  // history without needing to reload the library.
   useEffect(() => {
     return onIdentified((enrichedTrack) => {
       if (!enrichedTrack?.uri) return;
@@ -87,7 +87,7 @@ export default function LibraryScreen({ navigation }) {
     });
   }, []);
 
-  // Criar playlist
+  // Create playlist
   const handleCreatePlaylist = async () => {
     if (!newPlaylistName.trim()) {
       Alert.alert('Erro', 'Digite um nome para a playlist');
@@ -100,7 +100,7 @@ export default function LibraryScreen({ navigation }) {
       if (result.success) {
         setNewPlaylistName('');
         setShowCreateInput(false);
-        loadData(); // Recarregar lista
+        loadData(); // Reload list
         Alert.alert('Sucesso', 'Playlist criada!');
       }
     } catch (err) {
@@ -141,7 +141,7 @@ export default function LibraryScreen({ navigation }) {
     }
   }
 
-  // Navegar para player com música do histórico
+  // Navigate to player with a history song
   const playTrack = (track) => {
     navigation.navigate('Player', { track });
   };
@@ -164,7 +164,7 @@ export default function LibraryScreen({ navigation }) {
       nestedScrollEnabled
       keyboardShouldPersistTaps="handled"
     >
-      {/* Seção Playlists */}
+      {/* Playlists Section */}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Playlists</Text>
@@ -189,7 +189,7 @@ export default function LibraryScreen({ navigation }) {
             scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} />
         )}
 
-        {/* Input de criação */}
+        {/* Creation input */}
         {showCreateInput && (
           <View style={styles.createInputContainer}>
             <Focusable id="library-playlist-input" group="library" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playlistInputRef.current?.focus()}>
@@ -215,7 +215,7 @@ export default function LibraryScreen({ navigation }) {
           </View>
         )}
 
-        {/* Lista de playlists */}
+        {/* Playlist list */}
         {playlists.length > 0 ? (
           playlists.map((playlist, index) => (
             <View key={playlist.id}>
@@ -274,7 +274,7 @@ export default function LibraryScreen({ navigation }) {
         )}
       </View>
 
-      {/* Seção Histórico */}
+      {/* History Section */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Histórico</Text>
         {history.length > 0 ? (

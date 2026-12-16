@@ -28,9 +28,9 @@ const icons = {
 };
 
 /**
- * Shell de navegação usado pelo BottomTabNavigator, renderizado no topo por
- * causa do slot customizado do navigator. O slot ocupa a tela inteira, mas
- * pointerEvents="box-none" deixa o conteúdo abaixo normalmente interativo.
+ * Navigation shell used by the BottomTabNavigator, rendered at the top
+ * because of the navigator's custom slot. The slot takes the whole screen, but
+ * pointerEvents="box-none" keeps the content below normally interactive.
  */
 export default function TopTabBar({ state, navigation }) {
   const insets = useSafeAreaInsets();
@@ -52,8 +52,8 @@ export default function TopTabBar({ state, navigation }) {
 
     refresh();
 
-    // O avatar/ícone da aba Perfil deve refletir login/logout mesmo sem a
-    // barra ser remontada (o navigator de tabs permanece montado).
+    // The Profile tab avatar/icon must reflect login/logout even without the
+    // bar being remounted (the tab navigator stays mounted).
     const unsubscribe = onAuthChange(() => refresh());
 
     return () => {

@@ -1,15 +1,15 @@
 /**
  * MusicService - LomaTunes Mobile
  * 
- * Serviço de gerenciamento de músicas, playlists e histórico.
- * Integra diretamente com o Firestore para operações de leitura/escrita.
+ * Song, playlist and history management service.
+ * Integrates directly with Firestore for read/write operations.
  * 
- * Funcionalidades:
- * - Most Played (músicas mais tocadas)
- * - Meu Mix (artistas aleatórios)
- * - Playlists do usuário
- * - Histórico de reprodução
- * - Contagem de plays
+ * Features:
+ * - Most Played (most played songs)
+ * - Meu Mix (random artists)
+ * - User playlists
+ * - Playback history
+ * - Play counting
  */
 
 import {
@@ -39,8 +39,8 @@ function sourceMetadata(track) {
 }
 
 /**
- * Registra uma reprodução de música no Firestore.
- * Incrementa o contador de plays do track.
+ * Record a song play in Firestore.
+ * Increment the track's play counter.
  */
 export async function reportPlay(userId, trackData) {
   try {
@@ -70,7 +70,7 @@ export async function reportPlay(userId, trackData) {
       });
     }
 
-    // Adicionar ao histórico
+    // Add to history
     await addToHistory(userId, trackData);
 
     return { success: true };
@@ -81,7 +81,7 @@ export async function reportPlay(userId, trackData) {
 }
 
 /**
- * Adiciona música ao histórico de reprodução.
+ * Add a song to the playback history.
  */
 async function addToHistory(userId, trackData) {
   try {
@@ -98,7 +98,7 @@ async function addToHistory(userId, trackData) {
       playedAt: serverTimestamp(),
     });
 
-    // Manter apenas os últimos 100 registros
+    // Keep only the last 100 records
     const q = query(
       collection(db, 'users', userId, 'History'),
       orderBy('playedAt', 'desc')
@@ -117,18 +117,18 @@ async function addToHistory(userId, trackData) {
 }
 
 /**
- * Busca as músicas mais tocadas do usuário.
- * Retorna tracks com count >= 3, ordenadas por contagem.
+ * Fetch the user's most played songs.
+ * Returns tracks with count >= 3, ordered by count.
  */
 export async function getMostPlayed(userId, maxResults = 20) {
   try {
     const db = getDb();
     const colRef = collection(db, 'users', userId, 'Most played songs');
-    // Nota: Esta query requer um índice composto no Firestore:
-    // Coleção: users/{uid}/Most played songs
-    // Campo 1: count (Ascending)
-    // Campo 2: count (Descending)
-    // Crie o índice no Firebase Console > Firestore > Índices
+    // Note: This query requires a composite index in Firestore:
+    // Collection: users/{uid}/Most played songs
+    // Field 1: count (Ascending)
+    // Field 2: count (Descending)
+    // Create the index in Firebase Console > Firestore > Indexes
     const q = query(
       colRef,
       where('count', '>=', 3),
@@ -162,8 +162,8 @@ export async function getMostPlayed(userId, maxResults = 20) {
 }
 
 /**
- * Gera o "Meu Mix" do usuário.
- * Retorna artistas aleatórios que o usuário já ouviu.
+ * Generate the user's "Meu Mix".
+ * Returns random artists the user has already listened to.
  */
 export async function getMyMix(userId, maxResults = 10) {
   try {
@@ -199,7 +199,7 @@ export async function getMyMix(userId, maxResults = 10) {
       entry.totalCount += data.count || 0;
     });
 
-    // Embaralhar artistas
+    // Shuffle artists
     const artists = Array.from(artistMap.values());
     for (let i = artists.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -221,7 +221,7 @@ export async function getMyMix(userId, maxResults = 10) {
 }
 
 /**
- * Obtém o histórico de reprodução do usuário.
+ * Get the user's playback history.
  */
 export async function getHistory(userId, maxResults = 50) {
   try {
@@ -258,7 +258,7 @@ export async function getHistory(userId, maxResults = 50) {
 }
 
 /**
- * Adiciona uma música a uma playlist do usuário.
+ * Add a song to a user playlist.
  */
 export async function addToPlaylist(userId, playlistId, trackData) {
   try {
@@ -291,7 +291,7 @@ export async function addToPlaylist(userId, playlistId, trackData) {
 }
 
 /**
- * Lista todas as playlists do usuário.
+ * List all of the user's playlists.
  */
 export async function getPlaylists(userId) {
   try {
@@ -338,7 +338,7 @@ export async function getPlaylistTracks(userId, playlistId, maxResults) {
 }
 
 /**
- * Cria uma nova playlist.
+ * Create a new playlist.
  */
 export async function createPlaylist(userId, name, description = '') {
   try {
@@ -361,7 +361,7 @@ export async function createPlaylist(userId, name, description = '') {
 }
 
 /**
- * Remove uma playlist.
+ * Remove a playlist.
  */
 export async function deletePlaylist(userId, playlistId) {
   try {

@@ -13,7 +13,7 @@ CODE_FILE="/tmp/lomatunes-oauth-code.txt"
 TOKEN_FILE=".google-token.json"
 
 # ==========================================================
-# CARREGA .ENV
+# LOAD .ENV
 # ==========================================================
 
 if [ -f ".env" ]; then
@@ -25,7 +25,7 @@ if [ -f ".env" ]; then
 fi
 
 # ==========================================================
-# VERIFICA VARIÁVEIS
+# CHECK VARIABLES
 # ==========================================================
 
 if [ -z "$GOOGLE_CLIENT_ID" ]; then
@@ -47,7 +47,7 @@ if [ -z "$GOOGLE_CLIENT_SECRET" ]; then
 fi
 
 # ==========================================================
-# VERIFICA DEPENDÊNCIAS
+# CHECK DEPENDENCIES
 # ==========================================================
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -78,7 +78,7 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 # ==========================================================
-# LIBERA A PORTA 8080
+# FREE PORT 8080
 # ==========================================================
 
 echo ""
@@ -93,7 +93,7 @@ fi
 sleep 1
 
 # ==========================================================
-# LIMPA CÓDIGO ANTIGO
+# CLEAN UP OLD CODE
 # ==========================================================
 
 rm -f "$CODE_FILE"
@@ -105,13 +105,13 @@ rm -f "$CODE_FILE"
 REDIRECT_URI="http://localhost:$PORT/"
 
 # ==========================================================
-# GERA LINK DE AUTORIZAÇÃO DO GOOGLE
+# GENERATE GOOGLE AUTHORIZATION LINK
 # ==========================================================
 
 AUTH_URL="https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${REDIRECT_URI}&response_type=code&scope=https://www.googleapis.com/auth/drive&access_type=offline&prompt=consent"
 
 # ==========================================================
-# INICIA O SERVIDOR
+# START THE SERVER
 # ==========================================================
 
 echo ""
@@ -125,7 +125,7 @@ import urllib.parse
 import html
 
 # ==========================================================
-# ARGUMENTOS
+# ARGUMENTS
 # ==========================================================
 
 PORT = int(sys.argv[1])
@@ -136,7 +136,7 @@ AUTH_URL = sys.argv[3]
 
 
 # ==========================================================
-# SERVIDOR
+# SERVER
 # ==========================================================
 
 class OAuthHandler(
@@ -145,7 +145,7 @@ class OAuthHandler(
 
 
     # ======================================================
-    # ENVIA HTML
+    # SEND HTML
     # ======================================================
 
     def send_html(
@@ -195,7 +195,7 @@ class OAuthHandler(
 
 
     # ======================================================
-    # RECEBE REQUEST
+    # RECEIVE REQUEST
     # ======================================================
 
     def do_GET(self):
@@ -210,7 +210,7 @@ class OAuthHandler(
 
 
         # ==================================================
-        # GOOGLE RETORNOU CÓDIGO
+        # GOOGLE RETURNED A CODE
         # ==================================================
 
         if "code" in query:
@@ -263,7 +263,7 @@ class OAuthHandler(
 
 
         # ==================================================
-        # GOOGLE RETORNOU ERRO
+        # GOOGLE RETURNED AN ERROR
         # ==================================================
 
         if "error" in query:
@@ -313,7 +313,7 @@ class OAuthHandler(
 
 
         # ==================================================
-        # RAIZ MOSTRA LINK DO GOOGLE
+        # RAIZ SHOW LINK DO GOOGLE
         # ==================================================
 
         self.send_html(
@@ -430,7 +430,7 @@ class OAuthHandler(
 
 
     # ======================================================
-    # DESABILITA LOG DO PYTHON
+    # DISABLE PYTHON LOGGING
     # ======================================================
 
     def log_message(
@@ -443,7 +443,7 @@ class OAuthHandler(
 
 
 # ==========================================================
-# INICIA SERVIDOR
+# START SERVER
 # ==========================================================
 
 server = http.server.HTTPServer(
@@ -466,7 +466,7 @@ PYTHON
 SERVER_PID=$!
 
 # ==========================================================
-# VERIFICA SE O SERVIDOR INICIOU
+# CHECK WHETHER THE SERVER STARTED
 # ==========================================================
 
 sleep 2
@@ -484,7 +484,7 @@ if ! kill -0 "$SERVER_PID" 2>/dev/null; then
 fi
 
 # ==========================================================
-# SERVIDOR INICIADO
+# SERVER STARTED
 # ==========================================================
 
 echo ""
@@ -511,7 +511,7 @@ echo ""
 echo "⏳ Aguardando autorização..."
 
 # ==========================================================
-# AGUARDA O CÓDIGO
+# WAIT FOR THE CODE
 # ==========================================================
 
 while true; do
@@ -533,7 +533,7 @@ while true; do
 done
 
 # ==========================================================
-# VERIFICA ERRO
+# CHECK FOR ERROR
 # ==========================================================
 
 if [[ "$CODE" == ERROR:* ]]; then
@@ -551,7 +551,7 @@ if [[ "$CODE" == ERROR:* ]]; then
 fi
 
 # ==========================================================
-# CÓDIGO RECEBIDO
+# CODE RECEIVED
 # ==========================================================
 
 echo ""
@@ -560,7 +560,7 @@ echo "✅ CÓDIGO OAUTH RECEBIDO!"
 echo "=========================================="
 
 # ==========================================================
-# TROCA O CÓDIGO POR TOKENS
+# EXCHANGE THE CODE FOR TOKENS
 # ==========================================================
 
 echo ""
@@ -578,7 +578,7 @@ TOKEN_RESPONSE=$(curl -sS \
 )
 
 # ==========================================================
-# VERIFICA ERRO DO GOOGLE
+# CHECK FOR GOOGLE ERROR
 # ==========================================================
 
 ERROR_MESSAGE=$(echo "$TOKEN_RESPONSE" | jq -r \
@@ -598,7 +598,7 @@ if [ -n "$ERROR_MESSAGE" ]; then
 fi
 
 # ==========================================================
-# OBTÉM REFRESH TOKEN
+# GET REFRESH TOKEN
 # ==========================================================
 
 GOOGLE_REFRESH_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
@@ -621,7 +621,7 @@ if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
 fi
 
 # ==========================================================
-# SALVA TOKEN
+# SAVE TOKEN
 # ==========================================================
 
 cat > "$TOKEN_FILE" <<EOF
@@ -633,13 +633,13 @@ EOF
 chmod 600 "$TOKEN_FILE"
 
 # ==========================================================
-# FINALIZA SERVIDOR
+# STOP SERVER
 # ==========================================================
 
 kill "$SERVER_PID" 2>/dev/null || true
 
 # ==========================================================
-# FINAL
+# END
 # ==========================================================
 
 echo ""

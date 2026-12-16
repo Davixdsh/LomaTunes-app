@@ -3,14 +3,14 @@
 set -e
 
 # ==========================================
-# CONFIGURAÇÃO
+# CONFIGURATION
 # ==========================================
 
 SOURCE="assets/icon.png"
 RES_DIR="android/app/src/main/res"
 
 # ==========================================
-# VERIFICAÇÕES
+# CHECKS
 # ==========================================
 
 if [ ! -f "$SOURCE" ]; then
@@ -29,7 +29,7 @@ echo "🔄 Atualizando ícones Android..."
 echo ""
 
 # ==========================================
-# FUNÇÃO PARA GERAR OS DOIS ÍCONES
+# FUNCTION TO GENERATE BOTH ICONS
 # ==========================================
 
 generate_icons() {
@@ -46,7 +46,7 @@ generate_icons() {
 }
 
 # ==========================================
-# GERAR ÍCONES EM TODAS AS DENSIDADES
+# GENERATE ICONS AT ALL DENSITIES
 # ==========================================
 
 generate_icons "mipmap-mdpi" "48x48"
@@ -60,7 +60,7 @@ generate_icons "mipmap-xxhdpi" "144x144"
 generate_icons "mipmap-xxxhdpi" "192x192"
 
 # ==========================================
-# FINAL
+# END
 # ==========================================
 
 echo ""

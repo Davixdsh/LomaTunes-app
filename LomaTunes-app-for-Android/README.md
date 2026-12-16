@@ -1,54 +1,39 @@
-# LomaTunes Web — Frontend
+# LomaTunes for Android
 
-Interface web do LomaTunes com página inicial e player.
+The Android version of LomaTunes — the reference implementation and
+the most complete one. The interface is currently in Portuguese only.
 
-## Arquivos
+## Stack
 
-| Arquivo | Função |
-|---------|--------|
-| `index.html` | **Página inicial** — saudação, "Most Played", "Meu Mix" |
-| `player-music.html` | **Player** — busca, fila, controles de áudio |
-| `home.js` | Lógica da página inicial (Firebase, saudação, cards) |
-| `player.js` | Lógica do player (busca, fila, stream, report de plays) |
-| `style.css` | Estilos compartilhados (tema escuro) |
-| `vercel.json` | Configuração da Vercel |
+- React Native + Expo (JavaScript interface in `src/`)
+- Kotlin/Java native modules in `android/`
+- Python services in `python/` (yt-dlp, ytmusicapi, romanization),
+  embedded in the app with Chaquopy
+- Firebase Authentication / Firestore for account and cloud sync
+- LRCLIB for synchronized lyrics
 
-## Páginas
+## Layout
 
-### `/` (index.html)
-- Saudação horária (Boa madrugada / Bom dia / Boa tarde / Boa noite)
-- **Suas mais tocadas** — músicas com mais de 3 plays (do Firebase)
-- **Meu Mix** — artistas aleatórios que você já ouviu
-- Busca rápida que redireciona para o Player
+| Path | What it is |
+| --- | --- |
+| `src/` | Screens (Home, Search, Library, Profile, Player, Auth), components, hooks, and services shared with Windows |
+| `android/` | Native Android project and Kotlin/Java modules |
+| `python/` | Python package (`ytdlp/`) for search, extraction, playlists, and romanization |
+| `tests/` | JavaScript and Python test suites |
+| `reports/` | Historical development reports (in English) |
 
-### `/player-music.html` (player-music.html)
-- Busca completa com resultados do YouTube
-- Player com play, pause, próxima, anterior, fila, volume
-- Reporta plays automaticamente para o Firebase
+## Configuration
 
-## Configurar o backend
+Firebase and other configuration values are read from environment
+variables (see `.env.example` if present) and are never committed.
+Create your own `.env` locally before building.
 
-Edite `home.js` e `player.js`, altere a linha:
+## Building
 
-```javascript
-const API_BASE = 'https://SEU-BACKEND-AQUI.com';
-```
+Release APKs are built by the maintainer with the project's own
+signing key. The GitHub Actions workflow
+(`.github/workflows/lomatunes-apk.yml`) builds a debug-signed APK for
+pull requests as a compile check.
 
-Coloque o URL do seu backend (Railway, VPS, etc.).
-
-## Deploy na Vercel
-
-```bash
-git init
-git add .
-git commit -m "LomaTunes frontend"
-git branch -M main
-git remote add origin https://github.com/SEU_USER/loma-tunes-web.git
-git push -u origin main
-```
-
-Acesse https://vercel.com/new e importe o repositório. **Framework Preset:** `Other`.
-
-## Observação
-
-Cada usuário recebe um ID único salvo no `localStorage`. O backend usa esse ID para salvar estatísticas no Firebase (`users/{userId}/Most played songs`).
+See the repository root [`README.md`](../README.md) for the project
+overview, trademark notice, and license status.

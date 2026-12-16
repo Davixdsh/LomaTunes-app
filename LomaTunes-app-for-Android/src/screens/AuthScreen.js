@@ -1,15 +1,15 @@
 /**
  * AuthScreen - LomaTunes Mobile
  * 
- * Tela de autenticação completa com Login e Registro.
+ * Full authentication screen with Login and Register.
  * 
- * Funcionalidades:
- * - Formulário de Login (email + senha)
- * - Formulário de Registro (nome + email + senha + confirmação)
- * - Validação de campos
- * - Mensagens de erro vermelhas discretas
- * - Alternância entre Login e Registro
- * - Modo anônimo (pular login)
+ * Features:
+ * - Login form (email + password)
+ * - Register form (name + email + password + confirmation)
+ * - Field validation
+ * - Discreet red error messages
+ * - Switching between Login and Register
+ * - Anonymous mode (skip login)
  */
 
 import React, { useRef, useState } from 'react';
@@ -31,16 +31,16 @@ import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
 
 export default function AuthScreen({ navigation }) {
-  // Modo: 'login' ou 'register'
+  // Mode: 'login' or 'register'
   const [mode, setMode] = useState('login');
   
-  // Dados do formulário
+  // Form data
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   
-  // Estado
+  // State
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const nameInputRef = useRef(null);
@@ -50,7 +50,7 @@ export default function AuthScreen({ navigation }) {
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
   
-  // Limpar formulário
+  // Clear form
   const clearForm = () => {
     setName('');
     setEmail('');
@@ -59,19 +59,19 @@ export default function AuthScreen({ navigation }) {
     setError('');
   };
   
-  // Alternar modo
+  // Switch mode
   const toggleMode = () => {
     clearForm();
     setMode(mode === 'login' ? 'register' : 'login');
   };
   
-  // Validar email
+  // Validate email
   const isValidEmail = (email) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     return emailRegex.test(email);
   };
   
-  // Validar formulário de login
+  // Validate login form
   const validateLoginForm = () => {
     if (!email.trim()) {
       setError('Digite seu email');
@@ -92,7 +92,7 @@ export default function AuthScreen({ navigation }) {
     return true;
   };
   
-  // Validar formulário de registro
+  // Validate register form
   const validateRegisterForm = () => {
     if (!name.trim()) {
       setError('Digite seu nome');
@@ -121,7 +121,7 @@ export default function AuthScreen({ navigation }) {
     return true;
   };
   
-  // Fazer login
+  // Log in
   const handleLogin = async () => {
     setError('');
     
@@ -132,11 +132,11 @@ export default function AuthScreen({ navigation }) {
       const result = await loginUser(email.trim(), password);
       
       if (!result.success) {
-        // Traduzir erros comuns do Firebase para mensagens amigáveis
+        // Translate common Firebase errors into friendly messages
         const errorMessage = translateFirebaseError(result.error);
         setError(errorMessage);
       } else {
-        // Login concluído: voltar para a tela anterior (Perfil).
+        // Login done: go back to the previous screen (Profile).
         navigation.goBack();
       }
     } catch (err) {
@@ -146,7 +146,7 @@ export default function AuthScreen({ navigation }) {
     }
   };
   
-  // Registrar novo usuário
+  // Register new user
   const handleRegister = async () => {
     setError('');
     
@@ -157,11 +157,11 @@ export default function AuthScreen({ navigation }) {
       const result = await registerUser(email.trim(), password, name.trim());
       
       if (!result.success) {
-        // Traduzir erros comuns do Firebase
+        // Translate common Firebase errors
         const errorMessage = translateFirebaseError(result.error);
         setError(errorMessage);
       } else {
-        // Cadastro concluído: voltar para a tela anterior (Perfil).
+        // Sign-up done: go back to the previous screen (Profile).
         navigation.goBack();
       }
     } catch (err) {
@@ -171,10 +171,10 @@ export default function AuthScreen({ navigation }) {
     }
   };
   
-  // Pular login (modo anônimo)
+  // Skip login (anonymous mode)
   const handleSkip = () => {
-    // O app já inicia em modo visitante; a tela de login é apenas uma rota.
-    // Continuar como visitante apenas volta para a tela anterior.
+    // The app already starts in guest mode; the login screen is just a route.
+    // Continuing as a guest only goes back to the previous screen.
     navigation.goBack();
   };
   
@@ -195,7 +195,7 @@ export default function AuthScreen({ navigation }) {
         scrollEventThrottle={16}
         nestedScrollEnabled
       >
-        {/* Logo e Título */}
+        {/* Logo and Title */}
         <View style={styles.header}>
           <View style={styles.logo}>
             <Text style={styles.logoText}>♪</Text>
@@ -204,16 +204,16 @@ export default function AuthScreen({ navigation }) {
           <Text style={styles.tagline}>Descubra sua música.</Text>
         </View>
         
-        {/* Mensagem de Erro */}
+        {/* Error Message */}
         {error ? (
           <View style={styles.errorContainer}>
             <Text style={styles.errorText}>{error}</Text>
           </View>
         ) : null}
         
-        {/* Formulário */}
+        {/* Form */}
         <View style={styles.form}>
-          {/* Campo Nome (apenas no registro) */}
+          {/* Name Field (register only) */}
           {mode === 'register' && (
             <View style={styles.inputGroup}>
               <Text style={styles.label}>Nome</Text>
@@ -232,7 +232,7 @@ export default function AuthScreen({ navigation }) {
             </View>
           )}
           
-          {/* Campo Email */}
+          {/* Email Field */}
           <View style={styles.inputGroup}>
             <Text style={styles.label}>Email</Text>
             <Focusable id="auth-email" group="auth" order={mode === 'register' ? 1 : 0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => emailInputRef.current?.focus()}>
@@ -250,7 +250,7 @@ export default function AuthScreen({ navigation }) {
             </Focusable>
           </View>
           
-          {/* Campo Senha */}
+          {/* Password Field */}
           <View style={styles.inputGroup}>
             <Text style={styles.label}>Senha</Text>
             <Focusable id="auth-password" group="auth" order={mode === 'register' ? 2 : 1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => passwordInputRef.current?.focus()}>
@@ -266,7 +266,7 @@ export default function AuthScreen({ navigation }) {
             </Focusable>
           </View>
           
-          {/* Campo Confirmar Senha (apenas no registro) */}
+          {/* Confirm Password Field (register only) */}
           {mode === 'register' && (
             <View style={styles.inputGroup}>
               <Text style={styles.label}>Confirmar Senha</Text>
@@ -284,7 +284,7 @@ export default function AuthScreen({ navigation }) {
             </View>
           )}
           
-          {/* Botão Principal */}
+          {/* Main Button */}
           <Focusable
             id="auth-submit"
             group="auth"
@@ -311,7 +311,7 @@ export default function AuthScreen({ navigation }) {
             </TouchableOpacity>
           </Focusable>
           
-          {/* Link alternar modo */}
+          {/* Switch-mode link */}
           <Focusable id="auth-toggle-mode" group="auth" order={mode === 'register' ? 5 : 3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={toggleMode}>
             <TouchableOpacity focusable={false} onPress={toggleMode} style={styles.toggleLink}>
             <Text style={styles.toggleText}>
@@ -322,14 +322,14 @@ export default function AuthScreen({ navigation }) {
             </TouchableOpacity>
           </Focusable>
           
-          {/* Divisor */}
+          {/* Divider */}
           <View style={styles.divider}>
             <View style={styles.dividerLine} />
             <Text style={styles.dividerText}>ou</Text>
             <View style={styles.dividerLine} />
           </View>
           
-          {/* Botão Pular */}
+          {/* Skip Button */}
           <Focusable id="auth-guest" group="auth" order={mode === 'register' ? 6 : 4} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleSkip}>
             <TouchableOpacity
               focusable={false}

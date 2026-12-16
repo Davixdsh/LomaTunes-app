@@ -1,8 +1,8 @@
 /**
  * SearchService - LomaTunes Mobile
  *
- * O catálogo de músicas do YouTube Music alimenta as listas de faixas.
- * O modo vídeo consulta o YouTube normal para identificar videoclipes.
+ * The YouTube Music song catalog feeds the track lists.
+ * Video mode queries regular YouTube to identify music videos.
  */
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
@@ -100,8 +100,8 @@ function normalizeTrack(track) {
       videoId ? `https://www.youtube.com/watch?v=${videoId}` : null
     );
 
-  // Não transformar `encoded` de Lavalink em URL: ele pode ser um identificador
-  // opaco, não um ID de vídeo. Sem uma URL navegável o resultado não é tocável.
+  // Do not turn a Lavalink `encoded` into a URL: it may be an opaque
+  // identifier, not a video ID. Without a navigable URL the result is not playable.
   if (!uri) return null;
 
   const id = String(track.id || videoId || track.encoded || uri);
@@ -243,7 +243,7 @@ export async function searchTracks(query, options = {}) {
     maxResults = 15,
     useCache = true,
     forceLocal = false,
-    type = 'music', // 'music' (YouTube Music) ou 'video' (YouTube Normal)
+    type = 'music', // 'music' (YouTube Music) or 'video' (regular YouTube)
   } = options;
 
   const trimmedQuery = typeof query === 'string' ? query.trim() : '';

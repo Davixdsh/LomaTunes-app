@@ -1,12 +1,12 @@
 /**
  * TrackArtwork - LomaTunes Mobile
  *
- * Exibição sem distorcer a proporção original. No Player, onAspectRatio
- * permite adaptar o espaço reservado ao formato real da imagem.
+ * Display without distorting the original aspect ratio. In the Player,
+ * onAspectRatio lets the reserved space adapt to the image's real format.
  *
- * Também trata URLs que falham: tenta outras capas disponíveis (thumbnail
- * normalizado a partir do videoId etc.) e, se nenhuma carregar, mostra o
- * placeholder em vez de quebrar o layout.
+ * It also handles failing URLs: tries other available artwork (thumbnail
+ * normalized from the videoId etc.) and, if none loads, shows the
+ * placeholder instead of breaking the layout.
  */
 
 import React, { useState, useEffect } from 'react';
@@ -63,8 +63,8 @@ export default function TrackArtwork({
   const candidates = buildCandidates(uri, videoId, extraUris, highResolution);
   const [index, setIndex] = useState(0);
 
-  // Ao trocar a capa (nova música/artista na mesma instância), reiniciar a
-  // tentativa a partir da primeira URL disponível.
+  // When the artwork changes (new song/artist in the same instance), restart
+  // the attempt from the first available URL.
   useEffect(() => {
     setIndex(0);
   }, [uri, videoId, highResolution]);

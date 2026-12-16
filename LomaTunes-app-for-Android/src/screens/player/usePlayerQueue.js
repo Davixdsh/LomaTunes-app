@@ -27,13 +27,13 @@ const QUEUE_PAGE_TRIGGER = 7;
 const QUEUE_EXTEND_THRESHOLD = QUEUE_PAGE_SIZE - QUEUE_PAGE_TRIGGER + 1;
 
 /**
- * Fila do Player: estado da fila e seus refs espelhados (queue/queueRef,
- * queueIndex/queueIndexRef), construção/extensão automática, pré-carga,
- * limpeza de cache e renderização dos itens da fila.
+ * Player queue: queue state and its mirrored refs (queue/queueRef,
+ * queueIndex/queueIndexRef), automatic building/extension, preloading,
+ * cache cleanup and queue item rendering.
  *
- * playQueueTrack vive no Player (depende de loadAndPlay) e chega aqui por
- * playQueueTrackRef, atribuído durante o render — o mesmo padrão que o
- * arquivo original já usa para statusHandlerRef.
+ * playQueueTrack lives in the Player (depends on loadAndPlay) and arrives
+ * here via playQueueTrackRef, assigned during render — the same pattern the
+ * original file already uses for statusHandlerRef.
  */
 export default function usePlayerQueue({
   initialQueue,
@@ -81,11 +81,11 @@ export default function usePlayerQueue({
   }, [queue, queueIndex]);
 
   // ---------------------------------------------------------------------------
-  // Fila automática + pré-carregamento das próximas mídias
+  // Automatic queue + preloading of the next media
   // ---------------------------------------------------------------------------
 
-  // IDs reproduzidos nesta sessão que não estão mais na fila atual (foram
-  // descartados em uma reconstrução) não podem voltar como recomendação.
+  // IDs played in this session that are no longer in the current queue (they
+  // were discarded in a rebuild) must not come back as recommendations.
   const computeBlockedKeys = useCallback(() => {
     const queueKeys = new Set(
       queueRef.current.map((track) => trackIdentityKey(track)).filter(Boolean)
@@ -93,20 +93,20 @@ export default function usePlayerQueue({
     return Array.from(playedKeysRef.current).filter((key) => !queueKeys.has(key));
   }, []);
 
-  // Marca uma faixa como reproduzida nesta sessão do Player (Set idempotente).
+  // Mark a track as played in this Player session (idempotent Set).
   const markTrackPlayed = useCallback((track) => {
     const key = trackIdentityKey(track);
     if (key) playedKeysRef.current.add(key);
   }, []);
 
-  // Recalcula a fila para uma faixa selecionada (mantém o histórico 0..prefix).
+  // Recalculate the queue for a selected track (keeps the 0..prefix history).
   const rebuildQueueAround = useCallback(async (seedTrack, prefixLength = 1) => {
     if (!seedTrack) return;
-    // A fila usa busca remota, portanto pode ser montada enquanto o áudio abre.
+    // The queue uses remote search, so it can be built while the audio opens.
     const seedKey = trackIdentityKey(seedTrack) || seedTrack.uri || String(seedTrack.id || seedTrack.title || '');
     const meta = queueMetaRef.current;
 
-    // Mesmo artista com fila saudável já construída: não reconstruir do zero.
+    // Same artist with a healthy queue already built: do not rebuild from scratch.
     if (meta.seedKey && meta.seedKey === seedKey &&
         queueRef.current.length - (prefixLength || 0) >= 3) {
       return;
@@ -117,8 +117,8 @@ export default function usePlayerQueue({
     meta.seedTrack = seedTrack;
     meta.usedVariants = [];
 
-    // Músicas já tocadas (que saíram da fila) não voltam; a faixa escolhida
-    // pelo usuário é a exceção e continua permitida como nova semente.
+    // Songs already played (that left the queue) do not come back; the track
+    // chosen by the user is the exception and stays allowed as a new seed.
     const queue = queueRef.current;
     const keptKeys = new Set(
       (prefixLength > 0 && prefixLength <= queue.length
@@ -138,7 +138,7 @@ export default function usePlayerQueue({
       blockedKeys,
     }).catch(error => { logEvent('PREFETCH', 'Construção da fila falhou', { level: 'error', detail: { error: error.message } }); return { tracks: [], usedVariants: [] }; });
 
-    // Somente a geração atual pode liberar a construção da fila.
+    // Only the current generation can release queue building.
     if (queueMetaRef.current.generation !== generation) return;
     queueBuildingRef.current = false;
     meta.usedVariants = Array.isArray(build.usedVariants) ? build.usedVariants : [];
@@ -151,12 +151,12 @@ export default function usePlayerQueue({
     }
   }, [computeBlockedKeys]);
 
-  // Gera novas músicas em segundo plano ao chegar perto do fim da fila.
-  // Retorna a quantidade de músicas adicionadas; com force=true ignora os
-  // limites de região para o Player nunca ficar parado no fim da fila.
+  // Generate new songs in the background when nearing the end of the queue.
+  // Returns how many songs were added; with force=true it ignores the
+  // region limits so the Player never sits idle at the end of the queue.
   const maybeExtendQueue = useCallback((options = {}) => {
-    // Playlists são filas fechadas: ao terminar a última faixa, não misturar
-    // recomendações automáticas nem alterar a ordem definida pelo usuário.
+    // Playlists are closed queues: when the last track ends, do not mix in
+    // automatic recommendations or change the user-defined order.
     if (playlistQueueRef.current) return Promise.resolve(0);
     const force = options && options.force === true;
     if (force) queueExtendAttemptedRef.current = -1;
@@ -166,17 +166,17 @@ export default function usePlayerQueue({
     if (!queueList.length || queueBuildingRef.current) return Promise.resolve(0);
 
     if (!force) {
-      // Não disputar o módulo nativo com o download/preparação da faixa atual.
+      // Do not compete for the native module with the current track's download/preparation.
       if (isLoadingRef.current) return Promise.resolve(0);
       if (queueList.length - index >= QUEUE_EXTEND_THRESHOLD) {
         queueExtendAttemptedRef.current = -1;
         return Promise.resolve(0);
       }
-      // Não repetir a extensão na mesma região se nada novo foi encontrado.
+      // Do not repeat the extension in the same region if nothing new was found.
       if (queueExtendAttemptedRef.current >= index) return Promise.resolve(0);
     }
 
-    // Já existe uma extensão em andamento: forçar aguarda a atual terminar.
+    // An extension is already in progress: forcing waits for the current one.
     if (queueExtendingRef.current) {
       return force && queueExtendPromiseRef.current
         ? queueExtendPromiseRef.current
@@ -221,8 +221,8 @@ export default function usePlayerQueue({
   }, [computeBlockedKeys]);
 
   const scheduleQueuePrefetch = useCallback(() => {
-    // A faixa atual toca primeiro; só pré-carrega quando o módulo nativo está
-    // livre (nenhum download/preparação da música atual em andamento).
+    // The current track plays first; only preload when the native module is
+    // free (no download/preparation of the current song in progress).
     if (isLoadingRef.current || !isPlayingRef.current) return;
     schedulePrefetch({
       queue: queueRef.current,
@@ -231,9 +231,9 @@ export default function usePlayerQueue({
     });
   }, []);
 
-  // Verifica/limpa o cache em segundo plano, protegendo a janela atual da fila
-  // (faixa atual + próximas 3 + anteriores), os arquivos em preparação/baixando
-  // e os arquivos em uso pelo player. Nunca interrompe a reprodução.
+  // Check/clean the cache in the background, protecting the current queue
+  // window (current track + next 3 + previous ones), files being prepared/
+  // downloaded and files in use by the player. Never interrupts playback.
   const runCacheMaintenance = useCallback(() => {
     const states = getPrefetchStates() || {};
     const readyKeys = [];
@@ -265,7 +265,7 @@ export default function usePlayerQueue({
   useEffect(() => {
     scheduleQueuePrefetch();
     if (!isLoading) runCacheMaintenance();
-    // Evita concorrer com a reconstrução inicial (fila ainda é só a semente).
+    // Avoid competing with the initial rebuild (queue is still just the seed).
     const canExtend = queueRef.current.length > 0;
     if (canExtend && queueMetaRef.current.seedKey) maybeExtendQueue().catch(error =>
       logEvent('PREFETCH', 'Extensão da fila falhou', { level: 'error', detail: { error: error.message } }));
@@ -290,11 +290,11 @@ export default function usePlayerQueue({
     scheduleQueuePrefetch();
   };
 
-  // Reforço do "foco segue visível": quando uma linha da fila recebe foco, o
-  // FocusManager já tenta rolar; esta segunda passada cobre o caso de o layout
-  // ainda não ter sido medido no instante exato do foco (linha recebeu o foco
-  // mas ficou fora da viewport). Só age quando a linha ainda está focada e o
-  // scroll é realmente necessário — nunca move a página sem motivo.
+  // Reinforce "focus stays visible": when a queue row receives focus, the
+  // FocusManager already tries to scroll; this second pass covers the case
+  // where the layout had not been measured at the exact focus moment (the row
+  // got focus but stayed outside the viewport). It only acts when the row is
+  // still focused and scrolling is really needed — never moves the page for no reason.
   const ensureRowVisible = useCallback((rowId) => {
     setTimeout(() => {
       if (FocusManager.getFocusedId() === rowId && FocusManager.getGroup() === 'player') {

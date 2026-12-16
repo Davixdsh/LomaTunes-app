@@ -1,13 +1,13 @@
 /**
  * AddToPlaylistModal - LomaTunes Mobile
  *
- * Janela totalmente interna do aplicativo para adicionar a música atual a uma
- * playlist (nada de diálogos nativos do Android). É aberta sobre o Player e:
- *  - lista as playlists do usuário em ordem alfabética;
- *  - permite criar uma nova playlist e adicionar a música automaticamente;
- *  - evita duplicatas;
- *  - prende o foco do controle remoto/D-pad dentro da janela (grupo de foco
- *    exclusivo), devolvendo o foco ao Player ao fechar.
+ * Fully in-app window for adding the current song to a
+ * playlist (no native Android dialogs). It opens over the Player and:
+ *  - lists the user's playlists in alphabetical order;
+ *  - lets the user create a new playlist and add the song automatically;
+ *  - avoids duplicates;
+ *  - traps remote control/D-pad focus inside the window (exclusive focus
+ *    group), returning focus to the Player on close.
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -45,8 +45,8 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
   const [view, setView] = useState('list'); // 'list' | 'create'
   const [createName, setCreateName] = useState('');
   const [feedback, setFeedback] = useState(null); // { type, text }
-  // Congela a música que estava tocando quando a janela abriu (não muda se o
-  // Player avançar sozinho enquanto a janela está aberta).
+  // Freeze the song that was playing when the window opened (it does not
+  // change if the Player advances on its own while the window is open).
   const [openedTrack, setOpenedTrack] = useState(null);
   const listScrollRef = useRef(null);
   const listOffsetRef = useRef(0);
@@ -54,8 +54,8 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
   const feedbackTimerRef = useRef(null);
   const mountedRef = useRef(true);
 
-  // Estados de carregamento/erro também são estados da janela (sem estados
-  // adicionais fora do modal).
+  // Loading/error states are also window states (no extra states
+  // outside the modal).
   const [loadError, setLoadError] = useState(null);
 
   useEffect(() => {
@@ -66,14 +66,14 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
     };
   }, []);
 
-  // Ao abrir, o foco fica preso dentro do modal (grupo exclusivo). Ao fechar,
-  // o comportamento normal do Player é restaurado com o foco no controle
-  // principal.
+  // On open, focus stays trapped inside the modal (exclusive group). On
+  // close, normal Player behavior is restored with focus on the main
+  // control.
   useEffect(() => {
     if (!visible) return undefined;
     FocusManager.setActiveGroups([MODAL_FOCUS_GROUP], MODAL_FOCUS_GROUP);
     return () => {
-      // Devolve o foco ao contexto exclusivo do Player ao fechar a janela.
+      // Return focus to the Player's exclusive context when closing the window.
       FocusManager.setActiveGroups([PLAYER_FOCUS_GROUP], PLAYER_FOCUS_GROUP);
       setTimeout(() => FocusManager.focus('player-play-pause'), 0);
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
@@ -133,7 +133,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
         return;
       }
       showFeedback('success', `Música adicionada à playlist ${playlist.name || ''}`);
-      // Fecha discretamente após a confirmação.
+      // Close discreetly after confirmation.
       setTimeout(() => {
         if (mountedRef.current) onClose?.();
       }, 900);
@@ -172,7 +172,7 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
         showFeedback('error', result.error || 'Erro ao criar a playlist.');
         return;
       }
-      // A música atual foi adicionada automaticamente após a criação.
+      // The current song was added automatically after creation.
       showFeedback('success', `Playlist "${name}" criada e música adicionada!`);
       setTimeout(() => {
         if (mountedRef.current) onClose?.();

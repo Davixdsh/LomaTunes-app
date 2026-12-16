@@ -1,16 +1,16 @@
 /**
  * MusicCard Component - LomaTunes Mobile
  * 
- * Componente reutilizável para exibir informações de uma música.
+ * Reusable component for showing a song's information.
  * 
- * Variantes:
- * - compact: Card menor para listas horizontais
- * - full: Card completo para listas verticais
+ * Variants:
+ * - compact: Smaller card for horizontal lists
+ * - full: Full card for vertical lists
  * 
  * Props:
- * - track: Objeto com dados da música (title, artist, artworkUrl, etc.)
- * - onPress: Função chamada ao tocar no card
- * - variant: 'compact' | 'full' (padrão: 'full')
+ * - track: Object with the song data (title, artist, artworkUrl, etc.)
+ * - onPress: Function called when tapping the card
+ * - variant: 'compact' | 'full' (default: 'full')
  */
 
 import React from 'react';
@@ -42,8 +42,8 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
       onPress={() => onPress?.(track)}
       activeOpacity={0.7}
     >
-      {/* Capa da música: preenche o espaço reservado mesmo em formatos
-          diferentes do espaço (usa stretch + fallback de URLs). */}
+      {/* Song artwork: fills the reserved space even in formats
+          different from the space (uses stretch + URL fallback). */}
       <View style={[styles.artwork, isCompact && styles.artworkCompact, isTVLayout && { width: compactSize, height: compactSize }]}>
         <TrackArtwork
           uri={track.artworkUrl}
@@ -53,7 +53,7 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
         />
       </View>
 
-      {/* Informações da música */}
+      {/* Song information */}
       <View style={[styles.info, isCompact && styles.infoCompact]}>
         <Text
           style={[styles.title, isCompact && styles.titleCompact, isTVLayout && styles.titleTV]}
@@ -149,7 +149,7 @@ const styles = StyleSheet.create({
 });
 
 /**
- * Formata duração de milissegundos para MM:SS
+ * Format a duration in milliseconds as MM:SS
  */
 export function formatDuration(ms) {
   if (!ms || !isFinite(ms)) return '0:00';

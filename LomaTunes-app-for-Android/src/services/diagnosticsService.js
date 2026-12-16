@@ -1,18 +1,18 @@
 /**
  * DiagnosticsService - LomaTunes Mobile
  *
- * Sistema único de logs/diagnóstico usado por busca, identificação de versão,
- * yt-dlp, streaming, player, prefetch e UI.
+ * Single log/diagnostics system used by search, version identification,
+ * yt-dlp, streaming, player, prefetch and UI.
  *
- * Regras:
- *  - Durações SEMPRE medidas com fonte monotônica (`performance.now()`), nunca
- *    com `Date.now()` — o relógio de parede pode mudar (NTP/fuso) e produzir
- *    tempos negativos ou inflados.
- *  - Persistência local (AsyncStorage) com rotação: mantém no máximo
- *    MAX_ENTRIES registros, descartando os mais antigos.
- *  - Nunca registra tokens, cookies, credenciais ou URLs completas: consultas,
- *    tokens e parâmetros sensíveis são removidos; URLs viram origem + caminho.
- *  - Nunca lança: um erro de log jamais pode interromper reprodução/busca.
+ * Rules:
+ *  - Durations ALWAYS measured with a monotonic source (`performance.now()`),
+ *    never with `Date.now()` — the wall clock can change (NTP/timezone) and
+ *    produce negative or inflated times.
+ *  - Local persistence (AsyncStorage) with rotation: keeps at most
+ *    MAX_ENTRIES records, discarding the oldest.
+ *  - Never logs tokens, cookies, credentials or full URLs: queries,
+ *    tokens and sensitive parameters are removed; URLs become origin + path.
+ *  - Never throws: a logging error must never interrupt playback/search.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -48,7 +48,7 @@ let entryCounter = 0;
 const listeners = new Set();
 
 // ---------------------------------------------------------------------------
-// Relógio monotônico
+// Monotonic clock
 // ---------------------------------------------------------------------------
 
 const monotonicNow = (() => {
@@ -58,20 +58,20 @@ const monotonicNow = (() => {
       return () => globalThis.performance.now();
     }
   } catch (_) {
-    // Cai no fallback abaixo.
+    // Fall through to the fallback below.
   }
-  // Fallback: Date.now() não é monotônico, mas é o único relógio disponível em
-  // runtimes muito antigos. O importante é nunca misturar as duas fontes numa
-  // mesma duração (startedAt e elapsed usam SEMPRE esta função).
+  // Fallback: Date.now() is not monotonic, but it is the only clock available
+  // in very old runtimes. What matters is never mixing the two sources in one
+  // duration (startedAt and elapsed ALWAYS use this function).
   return () => Date.now();
 })();
 
-/** Instante monotônico em ms — use para medir durações. */
+/** Monotonic instant in ms — use it to measure durations. */
 export function monotonicNowMs() {
   return monotonicNow();
 }
 
-/** Duração em ms desde um instante obtido por monotonicNowMs(). */
+/** Duration in ms since an instant obtained from monotonicNowMs(). */
 export function elapsedSince(startedAt) {
   const value = Number(startedAt);
   if (!Number.isFinite(value)) return null;
@@ -79,7 +79,7 @@ export function elapsedSince(startedAt) {
 }
 
 // ---------------------------------------------------------------------------
-// Sanitização (nunca vazar credenciais/URLs completas)
+// Sanitization (never leak credentials/full URLs)
 // ---------------------------------------------------------------------------
 
 const SENSITIVE_WORDS = [
@@ -94,7 +94,7 @@ function isSensitiveKey(key) {
   return SENSITIVE_WORDS.some((word) => lower.includes(word));
 }
 
-/** Mantém apenas origem + caminho curto da URL (sem query/hash/assinatura). */
+/** Keep only the URL origin + short path (no query/hash/signature). */
 export function redactUrl(value) {
   if (typeof value !== 'string') return value;
   const match = value.match(/^(https?:\/\/[^\s/?#]+)([^\s?#]*)/i);
@@ -138,7 +138,7 @@ function sanitizeDetail(detail, depth = 0) {
 }
 
 // ---------------------------------------------------------------------------
-// Normalização / persistência
+// Normalization / persistence
 // ---------------------------------------------------------------------------
 
 function normalizeCategory(category) {
@@ -231,19 +231,19 @@ function emitChange() {
       try {
         listener(snapshot);
       } catch (_) {
-        // Um listener com erro não pode derrubar o diagnóstico.
+        // A failing listener must not crash diagnostics.
       }
     });
   }, NOTIFY_DELAY_MS);
 }
 
 // ---------------------------------------------------------------------------
-// API pública
+// Public API
 // ---------------------------------------------------------------------------
 
 /**
- * Registra uma entrada de diagnóstico.
- * @returns {object|null} entrada registrada
+ * Record a diagnostics entry.
+ * @returns {object|null} recorded entry
  */
 export function logEvent(category, message, options = {}) {
   try {
@@ -284,11 +284,11 @@ export const logError = (category, message, detail, durationMs) =>
   logEvent(category, message, { level: 'error', detail, durationMs });
 
 /**
- * Inicia uma operação medida. Duração usa relógio monotônico.
+ * Start a measured operation. Duration uses a monotonic clock.
  *
- *   const op = startOperation('SEARCH', 'Busca "x"');
- *   op.success('resultados prontos', { count: 12 });
- *   op.fail('falhou', { code: 'YTDLP_TIMEOUT' });
+ *   const op = startOperation('SEARCH', 'Search "x"');
+ *   op.success('results ready', { count: 12 });
+ *   op.fail('failed', { code: 'YTDLP_TIMEOUT' });
  */
 export function startOperation(category, message, options = {}) {
   const startedAt = monotonicNow();
@@ -310,7 +310,7 @@ export function startOperation(category, message, options = {}) {
 
   return {
     id,
-    /** Duração parcial (ms) desde o início da operação. */
+    /** Partial duration (ms) since the operation started. */
     elapsed: () => elapsedSince(startedAt),
     info: (text, extraDetail) => logEvent(category, text, { durationMs: elapsedSince(startedAt), detail: { ...detail, ...extraDetail } }),
     success: (text, extraDetail) => finish('success', text, extraDetail),
@@ -325,7 +325,7 @@ export function onDiagnosticsChange(callback) {
   return () => listeners.delete(callback);
 }
 
-/** Logs mais recentes primeiro. */
+/** Most recent logs first. */
 export function getLogs({ category = 'ALL', level = 'ALL', limit = MAX_ENTRIES } = {}) {
   const categoryName = category && category !== 'ALL' ? normalizeCategory(category) : null;
   const filtered = entries.filter((entry) => {
@@ -381,11 +381,11 @@ export async function clearLogs() {
   try {
     await AsyncStorage.removeItem(STORAGE_KEY);
   } catch (_) {
-    // Mesmo sem storage, a lista em memória já foi limpa.
+    // Even without storage, the in-memory list has already been cleared.
   }
 }
 
-/** Recarrega do armazenamento (útil para "Atualizar" na tela de Perfil). */
+/** Reload from storage (useful for "Atualizar" on the Profile screen). */
 export async function reloadLogs() {
   loadedFromStorage = false;
   loadPromise = null;
@@ -412,7 +412,7 @@ export function formatLogLine(entry) {
   return `${head}${middle} ${entry.message}${detail}`;
 }
 
-/** Texto completo (filtrado) pronto para copiar/compartilhar. */
+/** Full (filtered) text ready to copy/share. */
 export function getLogsText({ category = 'ALL', level = 'ALL' } = {}) {
   const list = getLogs({ category, level }).slice().reverse();
   const header = [
@@ -425,8 +425,8 @@ export function getLogsText({ category = 'ALL', level = 'ALL' } = {}) {
   return `${header}${list.map(formatLogLine).join('\n')}`;
 }
 
-// Carrega os logs persistidos assim que o módulo é importado, para a seção de
-// diagnóstico do Perfil já abrir com o histórico completo.
+// Load persisted logs as soon as the module is imported, so the Profile
+// diagnostics section opens with the full history.
 ensureLoaded().catch((error) => { console.warn('[Diagnostics] Storage operation failed', error?.name || 'Error'); });
 
 export default {

@@ -1,11 +1,11 @@
 /**
  * Firebase Configuration - LomaTunes Mobile
  *
- * Configuração do Firebase usando JS SDK (compatível com Expo Go).
- * Em produção, use react-native-firebase para features nativas como push notifications.
+ * Firebase setup using the JS SDK (compatible with Expo Go).
+ * In production, use react-native-firebase for native features such as push notifications.
  *
- * Segurança: As credenciais abaixo são públicas por design (client-side).
- * A segurança real está nas Firebase Security Rules configuradas no Console.
+ * Security: The credentials below are public by design (client-side).
+ * Real security is in the Firebase Security Rules set in the Console.
  */
 
 import { getApp, getApps, initializeApp } from 'firebase/app';
@@ -20,11 +20,11 @@ import {
 } from 'firebase/auth';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// Configuração do Firebase - substitua com suas credenciais
-// IMPORTANTE: As variáveis EXPO_PUBLIC_* devem estar definidas no .env.
-// O authDomain permite apenas um fallback determinístico para projectId quando
-// o nome explícito não foi incluído no .env; o valor recomendado continua sendo
-// configurar EXPO_PUBLIC_FIREBASE_PROJECT_ID diretamente.
+// Firebase configuration - replace with your credentials
+// IMPORTANT: The EXPO_PUBLIC_* variables must be defined in .env.
+// authDomain only allows a deterministic fallback for projectId when
+// the explicit name was not included in .env; the recommended value is still
+// to set EXPO_PUBLIC_FIREBASE_PROJECT_ID directly.
 const configuredDomain = process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim();
 const derivedProjectId = configuredDomain?.match(/^([a-z0-9-]+)\.(?:firebaseapp\.com|web\.app)$/i)?.[1];
 const projectId = process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID?.trim() || derivedProjectId;
@@ -33,16 +33,16 @@ const firebaseConfig = {
   apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY,
   authDomain,
   projectId,
-  // Aceitar temporariamente o nome antigo com typo evita invalidar builds já
-  // distribuídos; o nome correto continua sendo STORAGE_BUCKET.
+  // Temporarily accepting the old misspelled name avoids invalidating builds
+  // already distributed; the correct name remains STORAGE_BUCKET.
   storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET
     || process.env.EXPO_PUBLIC_FIREBASE_STOREGE_BUCKET,
   messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
   appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID,
 };
 
-// Apenas estes campos são necessários para inicializar Auth/Firestore. Bucket e
-// messagingSenderId são usados por recursos opcionais e não devem bloquear login.
+// Only these fields are needed to initialize Auth/Firestore. Bucket and
+// messagingSenderId are used by optional features and must not block login.
 const requiredKeys = [
   'apiKey',
   'authDomain',
@@ -64,19 +64,19 @@ if (missingKeys.length > 0 && typeof __DEV__ !== 'undefined' && __DEV__) {
   );
 }
 
-// Inicializa o app Firebase (singleton)
+// Initialize the Firebase app (singleton)
 let firebaseApp = null;
 let db = null;
 let auth = null;
 let anonymousSession = null;
 
 /**
- * Inicializa o Firebase de forma segura.
- * Chame uma vez no início do app.
+ * Initialize Firebase safely.
+ * Call once at app startup.
  */
 export function initializeFirebase() {
-  // Não tente inicializar o SDK com uma configuração incompleta. Isso deixa o
-  // app sem o [DEFAULT] app e faz getAuth() falhar durante o boot.
+  // Do not try to initialize the SDK with an incomplete configuration. That
+  // leaves the app without the [DEFAULT] app and makes getAuth() fail at boot.
   if (missingKeys.length > 0) {
     console.error(
       `[Firebase] Inicialização ignorada: configuração incompleta (${missingKeys.join(', ')}).`
@@ -89,16 +89,16 @@ export function initializeFirebase() {
   }
 
   try {
-    // Reutilizar o app padrão evita múltiplas instâncias em reloads do bundle.
+    // Reusing the default app avoids multiple instances on bundle reloads.
     firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
     if (Platform.OS === 'android' && Platform.isTV) {
-      // Algumas TVs antigas não mantêm a conexão de streaming do WebChannel.
+      // Some old TVs do not keep the WebChannel streaming connection.
       db = initializeFirestore(firebaseApp, { experimentalForceLongPolling: true });
     } else {
       db = getFirestore(firebaseApp);
     }
-    // O Auth web usa memória no React Native se nenhuma persistência for
-    // informada. A persistência nativa mantém a sessão após reiniciar a TV.
+    // Web Auth uses memory in React Native if no persistence is
+    // provided. Native persistence keeps the session after restarting the TV.
     try {
       const persistence = typeof getReactNativePersistence === 'function'
         ? getReactNativePersistence(AsyncStorage)
@@ -107,12 +107,12 @@ export function initializeFirebase() {
         ? initializeAuth(firebaseApp, { persistence })
         : getAuth(firebaseApp);
     } catch (authError) {
-      // Fast refresh pode já ter criado a instância; reutilizá-la é seguro.
+      // Fast refresh may have already created the instance; reusing it is safe.
       auth = getAuth(firebaseApp);
     }
   } catch (error) {
-    // Não manter estado parcialmente inicializado: os consumidores poderão
-    // entrar no modo visitante em vez de derrubar a aplicação.
+    // Do not keep partially initialized state: consumers can
+    // enter guest mode instead of crashing the app.
     firebaseApp = null;
     db = null;
     auth = null;
@@ -127,7 +127,7 @@ export function initializeFirebase() {
 }
 
 /**
- * Retorna a instância do Firestore.
+ * Return the Firestore instance.
  */
 export function getDb() {
   if (!db) initializeFirebase();
@@ -141,7 +141,7 @@ export function getDb() {
 }
 
 /**
- * Retorna a instância do Auth.
+ * Return the Auth instance.
  */
 export function getFirebaseAuth() {
   if (!auth) initializeFirebase();

@@ -42,10 +42,10 @@ import {
   formatStreamDebug,
 } from '../utils/errors';
 
-// Passo mínimo e granularidade da barra de progresso ao usar o D-pad.
+// Minimum step and granularity of the progress bar when using the D-pad.
 
 
-/** Chave estável de uma faixa (vídeo/URI) usada pelas letras. */
+/** Stable track key (video/URI) used by the lyrics. */
 function trackKeyOf(track) {
   if (!track) return null;
   return trackIdentityKey(track) || track.uri || (track.title ? `t:${String(track.title)}` : null);
@@ -58,9 +58,9 @@ export default function PlayerScreen({ route, navigation }) {
   const artworkSize = isTVLayout
     ? Math.min(520, Math.max(220, screenHeight * 0.68), screenWidth * 0.38)
     : Math.min(520, Math.max(160, screenWidth - 80), Math.max(160, screenHeight * 0.62));
-  // Altura máxima do painel de controles sobre o vídeo: ancorado embaixo, o
-  // painel nunca ultrapassa a área visível (a fila rola/encolhe antes de os
-  // controles saírem da tela).
+  // Maximum height of the control panel over the video: anchored at the
+  // bottom, the panel never exceeds the visible area (the queue scrolls/
+  // shrinks before the controls leave the screen).
   const videoHudMaxHeight = Math.max(240, screenHeight - 56);
 
   const artworkWidth = isTVLayout ? Math.min(artworkSize, Math.max(160, screenWidth - 68 - 44 - 540)) : artworkSize;
@@ -74,7 +74,7 @@ export default function PlayerScreen({ route, navigation }) {
   const [videoSource, setVideoSource] = useState(null);
   const videoRef = useRef(null);
   const videoRefreshLoggedRef = useRef(null);
-  // URL de mídia usada no modo VÍDEO (pode diferir do track.uri); invalida no 403.
+  // Media URL used in VIDEO mode (may differ from track.uri); invalidated on 403.
   const videoStreamMediaUrlRef = useRef(null);
   const [currentTrack, setCurrentTrack] = useState(initialTrack);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -84,16 +84,16 @@ export default function PlayerScreen({ route, navigation }) {
   const [error, setError] = useState(null);
   const [errorDiagnostic, setErrorDiagnostic] = useState(null);
   const [mediaType, setMediaType] = useState('audio');
-  // Letras sincronizadas (LRCLIB): { status, key, data }.
+  // Synchronized lyrics (LRCLIB): { status, key, data }.
   const [lyrics, setLyrics] = useState(null);
   const [lyricsDisplay, setLyricsDisplay] = useState({ fontScale: 1, contrast: 'normal' });
-  // Pré-visualização de seek (posição escolhida com ← → antes do OK).
+  // Seek preview (position chosen with ← → before OK).
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
 
   const mediaTypeRef = useRef('audio');
   const seekPreviewRef = useRef(null);
   const seekBarWidthRef = useRef(0);
-  // IDs já reproduzidos nesta sessão do Player (para nunca re-recomendar).
+  // IDs already played in this Player session (to never re-recommend).
   const isPlayingRef = useRef(false);
   const positionRef = useRef(0);
   const currentTrackRef = useRef(initialTrack);
@@ -101,26 +101,26 @@ export default function PlayerScreen({ route, navigation }) {
   const loadGenerationRef = useRef(0);
   const hasRetriedRef = useRef(false);
   const pendingVideoLoadRef = useRef(null);
-  // Identificador da requisição de letras: respostas atrasadas de uma música
-  // anterior nunca substituem a letra da música atual.
+  // Lyrics request identifier: late responses from a previous song
+  // never replace the current song's lyrics.
   const lyricsReqIdRef = useRef(0);
   const lyricsQuerySigRef = useRef('');
   const lyricsViewRef = useRef(null);
-  // Rolagem da fila dentro do HUD de vídeo (a área pode encolher/rolar para os
-  // controles nunca saírem da área visível).
+  // Queue scrolling inside the video HUD (the area can shrink/scroll so the
+  // controls never leave the visible area).
   const videoQueueRef = useRef(null);
   const videoQueueOffsetRef = useRef(0);
-  // Posição de destino (ms) para sincronização quando o usuário troca entre
-  // ÁUDIO ↔ VÍDEO. Capturada antes da troca e aplicada assim que a nova mídia
-  // estiver pronta. Null = sem seek pendente (carregamento normal).
+  // Target position (ms) for synchronization when the user switches between
+  // AUDIO ↔ VIDEO. Captured before the switch and applied as soon as the new
+  // media is ready. Null = no pending seek (normal loading).
   const modeSwitchSeekRef = useRef(null);
-  // Proteção contra trocas concorrentes: quando uma troca está em andamento,
-  // novas solicitações são ignoradas até a troca atual terminar.
+  // Protection against concurrent switches: while a switch is in progress,
+  // new requests are ignored until the current switch finishes.
   const modeSwitchingRef = useRef(false);
-  // Identificação de artista em segundo plano (uma por faixa selecionada).
+  // Background artist identification (one per selected track).
   const identifyCancelRef = useRef(null);
   const identifyKeyRef = useRef(null);
-  // Metadados da fila automática (artista que originou a fila).
+  // Automatic queue metadata (artist that originated the queue).
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
   const diagnosticScrollRef = useRef(null);
@@ -154,8 +154,8 @@ export default function PlayerScreen({ route, navigation }) {
     requestBack,
   } = usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying });
 
-  // Ref para playQueueTrack (definido abaixo): o hook da fila usa-o em
-  // renderQueueItem sem criar dependência circular com loadAndPlay.
+  // Ref to playQueueTrack (defined below): the queue hook uses it in
+  // renderQueueItem without creating a circular dependency with loadAndPlay.
   const playQueueTrackRef = useRef(null);
   const {
     queue,
@@ -205,14 +205,14 @@ export default function PlayerScreen({ route, navigation }) {
 
   // ---------------------------------------------------------------------------
 
-  // Oculta imediatamente os controles (sem animação): usado ao entrar no modo
-  // Letras para liberar espaço e liberar o foco para os elementos da letra.
+  // Hide the controls immediately (no animation): used when entering Lyrics
+  // mode to free up space and release focus to the lyrics elements.
   // ---------------------------------------------------------------------------
-  // Modo Letras (LRCLIB): abre sobre o Player sem interromper a reprodução.
+  // Lyrics Mode (LRCLIB): opens over the Player without interrupting playback.
   // ---------------------------------------------------------------------------
 
-  // Busca (com cache LRCLIB) a letra da faixa em segundo plano. Respostas
-  // atrasadas de uma música anterior são descartadas pelo número da requisição.
+  // Fetch (with LRCLIB cache) the track lyrics in the background. Late
+  // responses from a previous song are discarded by request number.
   const requestLyrics = useCallback(async (track, options = {}) => {
     if (!track || (!track.title && !track.uri)) return;
     const key = trackKeyOf(track);
@@ -223,7 +223,7 @@ export default function PlayerScreen({ route, navigation }) {
     lyricsQuerySigRef.current = sig;
     const requestId = ++lyricsReqIdRef.current;
 
-    // Só altera o estado exibido quando a faixa ainda é a atual do Player.
+    // Only change the shown state when the track is still the Player's current one.
     const displayedTrack = currentTrackRef.current;
     const displayed = !!displayedTrack && key === trackKeyOf(displayedTrack);
     if (displayed) {
@@ -235,16 +235,16 @@ export default function PlayerScreen({ route, navigation }) {
     }
 
     const result = await fetchLyricsForTrack(track, { force: options.force === true });
-    // Resposta de uma requisição antiga/troca de música: nunca aplicar.
+    // Response from an old request/song change: never apply.
     if (lyricsReqIdRef.current !== requestId || !displayed) return;
     if (result.ok) setLyrics({ status: 'ready', key, data: result.data });
     else if (result.status === 'unavailable') setLyrics({ status: 'unavailable', key, data: null });
     else setLyrics({ status: 'error', key, data: null });
   }, []);
 
-  // Ao trocar de música — ou quando a identificação (MusicBrainz/parse)
-  // atualiza o artista/título — (re)busca a letra em segundo plano. Nunca
-  // bloqueia o início da reprodução.
+  // When the song changes — or when identification (MusicBrainz/parse)
+  // updates the artist/title — (re)fetch the lyrics in the background. Never
+  // blocks the start of playback.
   useEffect(() => {
     if (currentTrack) requestLyrics(currentTrack);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -252,7 +252,7 @@ export default function PlayerScreen({ route, navigation }) {
 
 
   // ---------------------------------------------------------------------------
-  // Identificação automática do artista (sem bloquear a reprodução)
+  // Automatic artist identification (without blocking playback)
   // ---------------------------------------------------------------------------
 
 
@@ -263,13 +263,13 @@ export default function PlayerScreen({ route, navigation }) {
 
 
 
-  // Limpeza periódica leve enquanto o Player está aberto (o app em uso baixa
-  // mídia apenas a partir daqui). Nunca interrompe a reprodução.
+  // Light periodic cleanup while the Player is open (the app in use downloads
+  // media only from here). Never interrupts playback.
 
-  // Toda mudança de fila/posição/tipo — e também quando a faixa atual termina
-  // de carregar (isLoading false) — recalcula a janela de pré-carga (3
-  // próximas), estende a fila quando necessário e verifica o cache em segundo
-  // plano, sempre sem bloquear nada.
+  // Every queue/position/type change — and also when the current track
+  // finishes loading (isLoading false) — recalculates the preload window (next
+  // 3), extends the queue when needed and checks the cache in the
+  // background, always without blocking anything.
 
 
   useEffect(() => onMusicPreferencesChange(event => {
@@ -277,8 +277,8 @@ export default function PlayerScreen({ route, navigation }) {
     if (event.lyricsChanged && currentTrackRef.current) requestLyrics(currentTrackRef.current, { force: true });
   }), [requestLyrics]);
 
-  // O limite acompanha o espaço disponível em portrait, landscape e TV. O
-  // diagnóstico continua completo; somente sua viewport fica limitada.
+  // The limit follows the available space in portrait, landscape and TV. The
+  // diagnostics stay complete; only their viewport is limited.
   const diagnosticMaxHeight = Math.max(1, Math.floor(screenHeight * 0.38));
 
 
@@ -374,8 +374,8 @@ export default function PlayerScreen({ route, navigation }) {
 
 
 
-  // Handler de status (áudio global e vídeo local). Normaliza os dois formatos
-  // e aplica a recuperação limitada em caso de HTTP 403.
+  // Status handler (global audio and local video). Normalizes both formats
+  // and applies the bounded recovery on HTTP 403.
   useEffect(() => {
     global.__playerControls = {
       togglePlayPause,
@@ -384,7 +384,7 @@ export default function PlayerScreen({ route, navigation }) {
       revealControls: showControls,
       touchControls: touchVisibleControls,
       isControlsVisible: () => controlsVisibleRef.current,
-      // Consumido no BACK quando uma janela interna do Player está aberta.
+      // Consumed on BACK when an internal Player window is open.
       requestBack,
     };
     return () => {
@@ -396,12 +396,12 @@ export default function PlayerScreen({ route, navigation }) {
     setupAudioMode();
     loadUserId();
 
-    // Reanexar à reprodução global em andamento (continuidade ao voltar).
+    // Reattach to the ongoing global playback (continuity when returning).
     const existingTrack = getCurrentTrack();
     const existingStatus = getPlaybackStatus();
 
-    // O áudio global usa { position, duration, error }; o handler espera o
-    // formato do expo-av. Normalizar aqui.
+    // Global audio uses { position, duration, error }; the handler expects the
+    // expo-av format. Normalize here.
     const unsubscribe = onPlaybackStatusChange((status) => {
       if (pendingVideoLoadRef.current) return;
       statusHandlerRef.current({
@@ -416,8 +416,8 @@ export default function PlayerScreen({ route, navigation }) {
     });
 
     if (initialTrack) {
-      // Quando a navegação veio de uma playlist, preservar integralmente sua
-      // ordem e reproduzir todas as faixas; não construir fila automática.
+      // When navigation came from a playlist, preserve its order in full
+      // and play every track; do not build an automatic queue.
       const seedQueue = initialQueue.length ? initialQueue : [initialTrack];
       setQueue(seedQueue);
       setQueueIndex(0);
@@ -431,7 +431,7 @@ export default function PlayerScreen({ route, navigation }) {
       };
       kickOff();
     } else if (existingTrack && existingStatus.isLoaded) {
-      // Restaurar interface com o estado da reprodução em andamento.
+      // Restore the UI with the ongoing playback state.
       currentTrackRef.current = existingTrack;
       setCurrentTrack(existingTrack);
       setMediaType('audio');
@@ -457,7 +457,7 @@ export default function PlayerScreen({ route, navigation }) {
       loadGenerationRef.current += 1;
       pendingVideoLoadRef.current?.reject(Object.assign(new Error('Tela fechada.'), { code: 'SUPERSEDED' }));
       pendingVideoLoadRef.current = null;
-      // Interrompe prefetch/identificação ainda em andamento ao sair do Player.
+      // Stop prefetch/identification still in progress when leaving the Player.
       cancelPrefetch();
       queueMetaRef.current.generation += 1;
       if (identifyCancelRef.current) {
@@ -465,14 +465,14 @@ export default function PlayerScreen({ route, navigation }) {
         identifyCancelRef.current = null;
       }
       identifyKeyRef.current = null;
-      // Respostas de letras atrasadas não podem vazar para a próxima visita.
+      // Late lyrics responses must not leak into the next visit.
       lyricsReqIdRef.current += 1;
       lyricsVisibleRef.current = false;
       lyricsQuerySigRef.current = '';
       YtDlpBridge.cancelCurrentRequest();
-      // IMPORTANTE: não descarregar o áudio global. A música deve continuar
-      // tocando quando o usuário sai do Player. Só o vídeo (ligado à tela) é
-      // liberado.
+      // IMPORTANT: do not unload the global audio. The song must keep
+      // playing when the user leaves the Player. Only the video (tied to the
+      // screen) is released.
       if (videoFilePathRef.current) {
         cacheMaintenance.releaseInUse({ filePath: videoFilePathRef.current }).catch(() => {});
         videoFilePathRef.current = null;
@@ -482,7 +482,7 @@ export default function PlayerScreen({ route, navigation }) {
         videoRef.current = null;
       }
     };
-    // A rota monta uma vez por faixa; os callbacks usam refs para o restante.
+    // The route mounts once per track; callbacks use refs for the rest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -497,15 +497,15 @@ export default function PlayerScreen({ route, navigation }) {
 
 
   // ---------------------------------------------------------------------------
-  // Barra de progresso interativa (áudio e vídeo)
+  // Interactive progress bar (audio and video)
   // ---------------------------------------------------------------------------
 
-  // Aplica um seek à mídia atualmente reproduzida.
+  // Apply a seek to the currently playing media.
 
-  // ← → na barra focada ajustam a posição; OK (onPress) confirma o seek.
+  // ← → on the focused bar adjust the position; OK (onPress) confirms the seek.
 
 
-  // Toque em uma posição da barra: converte a coordenada X em tempo e aplica.
+  // Tap on a bar position: convert the X coordinate to time and apply.
 
   const progressPercent = duration > 0 ? (position / duration) * 100 : 0;
   const previewMs = seekPreviewMs != null ? seekPreviewMs : null;
@@ -518,8 +518,8 @@ export default function PlayerScreen({ route, navigation }) {
     scrollOffsetRef: pageOffsetRef,
   };
 
-  // A barra permanece na árvore (e focável) mesmo durante o carregamento;
-  // só executa o seek quando a duração já é conhecida.
+  // The bar stays in the tree (and focusable) even while loading;
+  // it only seeks when the duration is already known.
   const progressBar = (
     <View style={styles.progressContainer}>
       <Text style={styles.time}>{formatTime(displayMs)}</Text>
@@ -531,7 +531,7 @@ export default function PlayerScreen({ route, navigation }) {
         {...scrollProps}
         focusStyle={styles.seekFocusStyle}
         onPress={() => {
-          // OK confirma a posição pré-visualizada com ← →.
+          // OK confirms the position previewed with ← →.
           const target = seekPreviewRef.current != null ? seekPreviewRef.current : positionRef.current;
           if (duration > 0) commitSeek(target);
         }}
@@ -558,8 +558,8 @@ export default function PlayerScreen({ route, navigation }) {
     </View>
   );
 
-  // Botão "Adicionar à playlist" (substitui o antigo botão de mudo). Abre uma
-  // janela 100% interna do LomaTunes, mantendo a música em reprodução.
+  // "Adicionar à playlist" button (replaces the old mute button). Opens a
+  // 100% internal LomaTunes window, keeping the song playing.
   const addToPlaylistControl = (
     <Focusable
       id="player-add-playlist"
@@ -579,8 +579,8 @@ export default function PlayerScreen({ route, navigation }) {
     </Focusable>
   );
 
-  // Botão "LETRAS": abre o modo de letras sincronizadas sobre o Player (a
-  // música continua tocando normalmente). Funciona por toque e D-pad/OK.
+  // "LETRAS" button: opens synchronized lyrics mode over the Player (the
+  // song keeps playing normally). Works by touch and D-pad/OK.
   const musicPreferencesControl = (
     <Focusable id="player-music-preferences" group="player" order={8} {...scrollProps} onPress={openMusicPreferences}>
       <TouchableOpacity focusable={false} style={styles.lyricsButton} onPress={openMusicPreferences}>
@@ -592,7 +592,7 @@ export default function PlayerScreen({ route, navigation }) {
   const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
 
 
-  // Lista de próximas músicas gerada automaticamente (parte do Player).
+  // Automatically generated next-songs list (part of the Player).
   const upcomingQueue = queue.slice(queueIndex + 1);
   const queueContent = (
     <PlayerQueueList
@@ -616,9 +616,9 @@ export default function PlayerScreen({ route, navigation }) {
   );
   const audioLyricsMode = lyricsVisible && !controlsVisible && mediaType !== 'video';
 
-  // Rolagem própria da fila dentro do HUD de vídeo: quando a tela é baixa, a
-  // lista encolhe e rola internamente para os controles nunca ficarem fora da
-  // área visível (o foco e a rolagem continuam sincronizados pelo FocusManager).
+  // The queue's own scrolling inside the video HUD: when the screen is short,
+  // the list shrinks and scrolls internally so the controls never fall
+  // outside the visible area (focus and scrolling stay in sync via FocusManager).
 
   const hasDiagnosticScroll = diagnosticScrollInfo.contentHeight > diagnosticScrollInfo.viewportHeight + 2;
   const canScrollDiagnosticDown = diagnosticScrollInfo.offset < Math.max(
@@ -687,10 +687,10 @@ export default function PlayerScreen({ route, navigation }) {
   ) : null;
 
   // ---------------------------------------------------------------------------
-  // Modo Letras — blocos reutilizados no layout de áudio e sobre o vídeo
+  // Lyrics Mode — blocks reused in the audio layout and over the video
   // ---------------------------------------------------------------------------
 
-  // Letra exibida pertence à música ATUAL (evita flash de letra anterior).
+  // Shown lyrics belong to the CURRENT song (avoids flashing previous lyrics).
   const lyricsKeyNow = trackKeyOf(currentTrack);
   const lyricsReadyForCurrent = !!(lyrics && lyricsKeyNow && lyrics.key === lyricsKeyNow);
   const lyricsStatusNow = lyricsReadyForCurrent

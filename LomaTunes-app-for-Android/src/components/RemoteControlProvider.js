@@ -8,10 +8,10 @@ function routeToFocusGroup(routeName) {
   return routeName.toLowerCase();
 }
 
-// Telas em janela/modal (Player, Auth) criam um contexto de foco EXCLUSIVO:
-// somente os elementos da própria tela podem receber foco. O menu principal
-// (grupo 'default') fica bloqueado para D-pad/teclado enquanto a tela está
-// ativa, evitando que o foco “escape” do Player para a interface de fundo.
+// Window/modal screens (Player, Auth) create an EXCLUSIVE focus context:
+// only elements on the screen itself can receive focus. The main menu
+// ('default' group) stays blocked for D-pad/keyboard while the screen is
+// active, preventing focus from “escaping” the Player to the background UI.
 function isExclusiveFocusRoute(routeName) {
   return routeName === 'Player' || routeName === 'Auth' || routeName === 'KioskWifi' || routeName === 'BoxCompanion';
 }
@@ -23,17 +23,17 @@ export default function RemoteControlProvider({ navigation, routeName }) {
     navigationRef.current = navigation;
   }, [navigation]);
 
-  // A barra superior permanece alcançável a partir das telas de aba; grupos
-  // de telas inativas ficam fora do cálculo e não causam saltos. Quando o
-  // Player (ou Auth) está ativo, o contexto é exclusivo: o menu principal e a
-  // tela anterior não recebem foco nem eventos direcionais.
+  // The top bar remains reachable from tab screens; groups from
+  // inactive screens stay out of the calculation and cause no jumps. When the
+  // Player (or Auth) is active, the context is exclusive: the main menu and
+  // the previous screen receive neither focus nor directional events.
   useEffect(() => {
     const group = routeToFocusGroup(routeName);
     const groups = isExclusiveFocusRoute(routeName)
       ? [group]
       : [group, 'default'];
-    // As telas registram seus elementos em effects. O próximo tick também
-    // cobre a troca de tab antes de o primeiro item ser medido.
+    // Screens register their elements in effects. The next tick also
+    // covers switching tabs before the first item is measured.
     const timer = setTimeout(() => FocusManager.setActiveGroups(groups, group), 0);
     return () => clearTimeout(timer);
   }, [routeName]);
@@ -78,16 +78,16 @@ export default function RemoteControlProvider({ navigation, routeName }) {
 
   const handleBack = useCallback(() => {
     if (FocusManager.requestBack?.()) return;
-    // Overlays internos do Player (ex.: janela "Adicionar à playlist") podem
-    // consumir o BACK para fechar apenas a janela, sem sair do Player.
+    // Internal Player overlays (e.g. the "Adicionar à playlist" window) can
+    // consume BACK to close only the window, without leaving the Player.
     if (routeName === 'Player') {
       const controls = getPlayerControls();
       if (typeof controls.requestBack === 'function') {
         if (controls.requestBack() === true) return;
       }
     }
-    // BACK é navegação de rota, não navegação no histórico de foco. O histórico
-    // interno é reservado para APIs explícitas e não deve consumir o comando.
+    // BACK is route navigation, not focus-history navigation. The internal
+    // history is reserved for explicit APIs and must not consume the command.
     if (navigationRef.current?.canGoBack()) {
       navigationRef.current.goBack();
     }
@@ -99,8 +99,8 @@ export default function RemoteControlProvider({ navigation, routeName }) {
       controls.togglePlayPause();
       return;
     }
-    // Sem a tela Player montada (áudio tocando em segundo plano), controlar a
-    // instância global de áudio diretamente.
+    // Without the Player screen mounted (audio playing in the background),
+    // control the global audio instance directly.
     const status = getPlaybackStatus();
     if (status.isLoaded) {
       if (status.isPlaying) pauseAudio();

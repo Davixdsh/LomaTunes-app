@@ -37,8 +37,8 @@ function logLevelColor(level) {
 }
 
 /**
- * Copia sem dependência nova: usa o Clipboard do próprio React Native quando
- * disponível e, se ele não existir no build, abre o compartilhamento.
+ * Copy without a new dependency: use React Native's own Clipboard when
+ * available and, if it does not exist in the build, open sharing.
  */
 async function copyText(text) {
   try {
@@ -48,7 +48,7 @@ async function copyText(text) {
       return 'clipboard';
     }
   } catch (_) {
-    // Segue para o compartilhamento.
+    // Fall through to sharing.
   }
   try {
     await Share.share({ message: text });
@@ -59,8 +59,8 @@ async function copyText(text) {
 }
 
 /**
- * Diagnóstico e Logs do Perfil (sempre no fim da página). Componente
- * autocontido: possui seu próprio estado, assinatura de mudanças e ações.
+ * Profile Diagnostics and Logs (always at the end of the page). Self-contained
+ * component: has its own state, change subscription and actions.
  */
 export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
   const [logCategory, setLogCategory] = useState('ALL');
@@ -75,7 +75,7 @@ export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
     setPerformanceSummary(getPerformanceSummary());
   }, [logCategory]);
 
-  // Agrupa atualizações de diagnóstico enquanto o Perfil estiver em foco.
+  // Batch diagnostics updates while the Profile is in focus.
   useFocusEffect(useCallback(() => {
     refreshLogs();
     let pending = null;
@@ -123,7 +123,7 @@ export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
     logEvent('REFRESH', 'Diagnósticos: snapshot aplicado à interface', { detail: { type: 'diagnostics', count: getLogCount() } });
   }, [refreshLogs]);
 
-  // Diagnóstico e Logs (sempre no fim da página).
+  // Diagnostics and Logs (always at the end of the page).
   return (
     <View style={styles.logsSection}>
       <View style={styles.logsHeaderRow}>
@@ -141,7 +141,7 @@ export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
         </Text>
       ))}
 
-      {/* Filtros por categoria */}
+      {/* Category filters */}
       <View style={styles.filterRow}>
         {['ALL', ...DIAGNOSTIC_CATEGORIES].map((category, index) => {
           const active = logCategory === category;
@@ -170,7 +170,7 @@ export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
         })}
       </View>
 
-      {/* Ações */}
+      {/* Actions */}
       <View style={styles.logActions}>
         <Focusable
           id="logs-refresh"
@@ -210,7 +210,7 @@ export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
         </Focusable>
       </View>
 
-      {/* Registros */}
+      {/* Records */}
       {logs.length === 0 ? (
         <Text style={styles.logsEmpty}>
           Nenhum registro{logCategory !== 'ALL' ? ` em ${logCategory}` : ''} até agora.

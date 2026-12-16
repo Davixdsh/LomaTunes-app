@@ -1,30 +1,30 @@
 /**
  * CacheMaintenanceService - LomaTunes Mobile
  *
- * Gerenciamento inteligente do armazenamento de arquivos temporários de mídia
- * (audio_cache / video_cache do app):
+ * Smart management of temporary media file storage
+ * (the app's audio_cache / video_cache):
  *
- *  - Registro de cada arquivo baixado com { videoId, type, filePath, fileSize,
+ *  - Registry of each downloaded file with { videoId, type, filePath, fileSize,
  *    dateDownload, ultimoUso, usado, emReproducao }.
- *  - Arquivos usados que ficam 3 DIAS sem novo uso são removidos.
- *  - Versões pré-carregadas e NUNCA utilizadas (ex.: vídeo baixado mas o
- *    usuário só ouviu o áudio) viram candidatas quando a faixa sai da janela
- *    atual de pré-carregamento e são removidas após um período de segurança.
- *  - NUNCA remove: arquivo em reprodução, sendo baixado/preparado, ou que
- *    pertence à janela atual (faixa atual + próximas 3 + 2 anteriores).
- *  - A limpeza roda em segundo plano e nunca interrompe a reprodução: a
- *    exclusão é feita pelo módulo nativo em uma fila que NÃO cancela o
- *    download em andamento.
+ *  - Used files that go 3 DAYS without new use are removed.
+ *  - Preloaded versions NEVER used (e.g. video downloaded but the
+ *    user only listened to the audio) become candidates when the track leaves
+ *    the current preload window and are removed after a safety period.
+ *  - NEVER removes: a file playing, being downloaded/prepared, or belonging
+ *    to the current window (current track + next 3 + previous 2).
+ *  - Cleanup runs in the background and never interrupts playback:
+ *    deletion is done by the native module in a queue that does NOT cancel
+ *    the ongoing download.
  *
- * A limpeza atinge SOMENTE o cache temporário de mídia (pastas audio_cache /
- * video_cache). Nenhum dado permanente do usuário (playlists, histórico,
- * favoritos) é tocado.
+ * Cleanup touches ONLY the temporary media cache (audio_cache /
+ * video_cache folders). No permanent user data (playlists, history,
+ * favorites) is touched.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getVideoId } from './artistService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
-// Importação lazy para proteger arquivos de áudio Topic resolvidos
+// Lazy import to protect resolved Topic audio files
 let _audioSourceCache = null;
 function getCachedAudioSourceSafe(track) {
   try {
@@ -38,13 +38,13 @@ function getCachedAudioSourceSafe(track) {
 }
 
 const REGISTRY_KEY = '@loma_cache_registry_v1';
-// Tempo máximo sem uso de um arquivo que JÁ foi utilizado (3 dias).
+// Maximum time without use for a file that HAS been used (3 days).
 const EXPIRY_MS = 3 * 24 * 60 * 60 * 1000;
-// Segurança antes de remover uma versão pré-carregada e nunca usada depois
-// que a faixa saiu da janela (evita deletar/re-baixar ao navegar rápido).
+// Safety delay before removing a preloaded, never-used version after
+// the track left the window (avoids delete/re-download on fast navigation).
 const UNUSED_GRACE_MS = 60 * 60 * 1000;
-// Sem janela conhecida (ex.: abertura do app), versões não usadas só são
-// removidas após um período bem maior — nunca atrapalham a próxima escolha.
+// With no known window (e.g. app opening), unused versions are only
+// removed after a much longer period — they never hinder the next choice.
 const UNUSED_NO_WINDOW_MS = 24 * 60 * 60 * 1000;
 const WINDOW_BACK = 2;
 const WINDOW_AHEAD = 3;
@@ -53,7 +53,7 @@ let memoryRegistry = null;
 let loadPromise = null;
 
 // ---------------------------------------------------------------------------
-// Persistência (AsyncStorage, um único bucket)
+// Persistence (AsyncStorage, a single bucket)
 // ---------------------------------------------------------------------------
 
 async function loadRegistry() {
@@ -87,10 +87,10 @@ async function persistRegistry() {
 }
 
 // ---------------------------------------------------------------------------
-// Chaves
+// Keys
 // ---------------------------------------------------------------------------
 
-/** Hash curto determinístico para URLs sem videoId (espelha o fallback Python). */
+/** Short deterministic hash for URLs without a videoId (mirrors the Python fallback). */
 function shortHash(value) {
   let hash = 0x811c9dc5;
   const text = String(value || '');
@@ -128,11 +128,11 @@ function findEntryByPath(filePath) {
 }
 
 // ---------------------------------------------------------------------------
-// API de registro / uso
+// Registry / use API
 // ---------------------------------------------------------------------------
 
 /**
- * Registra (ou atualiza) um arquivo de cache recém-preparado. Nunca lança.
+ * Register (or update) a newly prepared cache file. Never throws.
  */
 export async function registerDownloadedFile({ url, type, filePath, fileSize } = {}) {
   const mediaType = type === 'video' ? 'video' : 'audio';
@@ -147,7 +147,7 @@ export async function registerDownloadedFile({ url, type, filePath, fileSize } =
     type: mediaType,
     filePath,
     fileSize: Number(fileSize) || 0,
-    // Só a primeira vez é "download"; re-registros preservam o uso anterior.
+    // Only the first time is a "download"; re-registrations keep prior use.
     dateDownload: previous?.dateDownload || now,
     ultimoUso: previous?.usado ? (previous.ultimoUso || now) : now,
     usado: previous?.usado === true,
@@ -157,7 +157,7 @@ export async function registerDownloadedFile({ url, type, filePath, fileSize } =
   return memoryRegistry[key];
 }
 
-/** Marca o arquivo como efetivamente UTILIZADO na reprodução. */
+/** Mark the file as actually USED in playback. */
 export async function markMediaUsed({ filePath, url, type } = {}) {
   await loadRegistry();
   let entry = null;
@@ -175,7 +175,7 @@ export async function markMediaUsed({ filePath, url, type } = {}) {
   return true;
 }
 
-/** Marca um arquivo como em reprodução (protegido da limpeza). */
+/** Mark a file as playing (protected from cleanup). */
 export async function markInUse({ filePath, url, type } = {}) {
   await loadRegistry();
   let entry = null;
@@ -190,7 +190,7 @@ export async function markInUse({ filePath, url, type } = {}) {
   return true;
 }
 
-/** Libera a proteção de um arquivo que não está mais em reprodução. */
+/** Release protection for a file that is no longer playing. */
 export async function releaseInUse({ filePath, url, type } = {}) {
   await loadRegistry();
   let entry = null;
@@ -205,14 +205,14 @@ export async function releaseInUse({ filePath, url, type } = {}) {
   return true;
 }
 
-/** Remove um arquivo do registro (após confirmação de exclusão). */
+/** Remove a file from the registry (after deletion is confirmed). */
 async function dropRegistryEntry(entry) {
   if (!entry || !memoryRegistry) return;
   delete memoryRegistry[entry.key];
 }
 
 // ---------------------------------------------------------------------------
-// Limpeza
+// Cleanup
 // ---------------------------------------------------------------------------
 
 function keyForTrack(track) {
@@ -225,16 +225,16 @@ function keyForTrack(track) {
 }
 
 /**
- * Executa uma verificação/limpeza do cache em segundo plano.
+ * Run a background cache check/cleanup.
  *
  * options:
- *  - windowTracks: fila atual (para proteger faixa atual + próximas 3 + 2 anteriores)
- *  - windowIndex: índice da faixa em reprodução na fila
- *  - readyKeys / downloadingKeys: chaves de mídia prontas/sendo baixadas
- *    (ex.: estados do prefetchService — nunca remover algo em preparação)
- *  - inUsePaths: caminhos em uso pelo player neste instante
+ *  - windowTracks: current queue (to protect current track + next 3 + previous 2)
+ *  - windowIndex: index of the playing track in the queue
+ *  - readyKeys / downloadingKeys: media keys ready/being downloaded
+ *    (e.g. prefetchService states — never remove something being prepared)
+ *  - inUsePaths: paths in use by the player right now
  *
- * Retorna { removed, freedBytes }. Nunca lança.
+ * Returns { removed, freedBytes }. Never throws.
  */
 export async function runCacheCleanup(options = {}) {
   const {
@@ -253,7 +253,7 @@ export async function runCacheCleanup(options = {}) {
 
     console.log('[CACHE] Verificando arquivos antigos...');
 
-    // 1) Proteções: janela atual, estados de prefetch e arquivos em uso.
+    // 1) Protections: current window, prefetch states and files in use.
     const protectedKeys = new Set();
     (readyKeys || []).forEach((key) => key && protectedKeys.add(key));
     (downloadingKeys || []).forEach((key) => key && protectedKeys.add(key));
@@ -271,30 +271,30 @@ export async function runCacheCleanup(options = {}) {
           protectedKeys.add(keys.audio);
           protectedKeys.add(keys.video);
         }
-        // Proteger também o arquivo de ÁUDIO Topic resolvido para a faixa
-        // (quando o modo áudio usa versão oficial diferente do videoclipe).
+        // Also protect the resolved Topic AUDIO file for the track
+        // (when audio mode uses an official version different from the music video).
         try {
           const resolved = track ? getCachedAudioSourceSafe(track) : null;
           if (resolved && resolved.videoId && !resolved.fallback) {
             const topicKey = `audio:${resolved.videoId}`;
             protectedKeys.add(topicKey);
           }
-          // Fallback: se o registro já contém um arquivo para este track mas
-          // com Topic id, proteger qualquer entrada cujo filePath contenha o
-          // Topic id já registrado (evita deletar antes da janela avançar).
+          // Fallback: if the registry already contains a file for this track but
+          // with a Topic id, protect any entry whose filePath contains the
+          // already-registered Topic id (avoids deleting before the window advances).
         } catch (_) {}
       }
     }
 
     const inUse = new Set((inUsePaths || []).filter(Boolean));
 
-    // 2) Decide o que remover.
+    // 2) Decide what to remove.
     const now = Date.now();
     const unusedGrace = hasWindow ? UNUSED_GRACE_MS : UNUSED_NO_WINDOW_MS;
     const toRemove = [];
     Object.values(memoryRegistry).forEach((entry) => {
       if (!entry || !entry.key || !entry.filePath) return;
-      // Nunca remover mídia em reprodução ou que ainda será necessária.
+      // Never remove media that is playing or will still be needed.
       if (entry.emReproducao === true) return;
       if (inUse.has(entry.filePath)) return;
       if (protectedKeys.has(entry.key)) return;
@@ -304,13 +304,13 @@ export async function runCacheCleanup(options = {}) {
         : (entry.dateDownload || now);
 
       if (entry.usado === true) {
-        // Utilizado: expira após 3 dias sem uso.
+        // Used: expires after 3 days without use.
         if (now - unusedSince > EXPIRY_MS) {
           toRemove.push(entry);
           console.log(`[CACHE] Arquivo expirado (${entry.type}): ${entry.filePath}`);
         }
       } else {
-        // Pré-carregado e nunca utilizado: candidato após sair da janela.
+        // Preloaded and never used: candidate after leaving the window.
         if (now - unusedSince > unusedGrace) {
           toRemove.push(entry);
           console.log(`[CACHE] Versão não utilizada (${entry.type}): ${entry.filePath}`);
@@ -323,7 +323,7 @@ export async function runCacheCleanup(options = {}) {
       return { removed: 0, freedBytes: 0 };
     }
 
-    // 3) Exclui os arquivos pelo módulo nativo (fila que não cancela downloads).
+    // 3) Delete the files via the native module (queue that does not cancel downloads).
     if (!YtDlpBridge.isAvailable()) {
       console.log('[CACHE] Módulo local indisponível; nada foi removido.');
       return { removed: 0, freedBytes: 0 };
@@ -338,7 +338,7 @@ export async function runCacheCleanup(options = {}) {
       return { removed: 0, freedBytes: 0 };
     }
 
-    // 4) Atualiza o registro apenas para os arquivos confirmadamente removidos.
+    // 4) Update the registry only for files confirmed removed.
     let freedBytes = 0;
     const removedSet = new Set(removed);
     toRemove.forEach((entry) => {
@@ -359,7 +359,7 @@ export async function runCacheCleanup(options = {}) {
   }
 }
 
-/** Verificação rápida ao abrir o aplicativo (apenas expiração de 3 dias). */
+/** Quick check when opening the app (3-day expiration only). */
 export async function startupCacheCheck() {
   return runCacheCleanup({
     hasWindow: false,
@@ -370,7 +370,7 @@ export async function startupCacheCheck() {
   });
 }
 
-/** Remove o registro de um arquivo (chamado quando o download falha/é apagado). */
+/** Remove a file's registry entry (called when the download fails/is deleted). */
 export async function forgetDownloadedFile({ filePath } = {}) {
   if (!filePath) return false;
   await loadRegistry();

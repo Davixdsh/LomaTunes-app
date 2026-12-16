@@ -145,7 +145,7 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
     assert.equal(content.length, 1);
     await app.refreshBoxCatalog();
     assert.equal(catalogLoads, 2);
-    assert.equal(content.length, 1); // A revisão permaneceu igual.
+    assert.equal(content.length, 1); // The revision stayed the same.
 
     appState.currentState = 'background';
     const backgroundTask = app.runBoxBackground({ runId: 'background-test' });

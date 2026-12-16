@@ -47,11 +47,11 @@ class MainActivity : ReactActivity() {
   }
 
   /**
-   * Intercepta a sequência completa de KeyEvents em um único ponto.
+   * Intercept the full KeyEvent sequence at a single point.
    *
-   * Capturar em dispatchKeyEvent evita que o mesmo DOWN seja processado uma
-   * vez por dispatch e outra vez por onKeyDown/onKeyUp. O módulo nativo faz a
-   * distinção entre pressão inicial, repetição e liberação.
+   * Capturing in dispatchKeyEvent prevents the same DOWN from being processed
+   * once by dispatch and again by onKeyDown/onKeyUp. The native module
+   * distinguishes the initial press, repeats and release.
    */
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val remoteControlModule = RemoteControlModule.instance

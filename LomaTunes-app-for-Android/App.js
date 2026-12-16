@@ -1,14 +1,14 @@
 /**
  * App.js - LomaTunes Mobile
  *
- * Ponto de entrada do aplicativo React Native/Expo.
+ * Entry point of the React Native/Expo app.
  *
- * Funcionalidades:
- * - Inicialização do Firebase
- * - Configuração de navegação (tabs + stack)
- * - Tema escuro global
- * - Gerenciamento de estado global
- * - Integração com controle remoto Bluetooth (D-pad, media keys)
+ * Features:
+ * - Firebase initialization
+ * - Navigation setup (tabs + stack)
+ * - Global dark theme
+ * - Global state management
+ * - Bluetooth remote control integration (D-pad, media keys)
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -50,15 +50,15 @@ if (NativeModules.LomaTunesBox) AppRegistry.registerHeadlessTask('LomaTunesBoxBa
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 
-// Tab Navigator principal com barra superior
+// Main Tab Navigator with a top bar
 function MainTabs() {
   return (
     <Tab.Navigator
       tabBar={(props) => <TopTabBar {...props} />}
       screenOptions={{
         headerShown: false,
-        // O slot padrão do bottom-tabs vira uma camada transparente de tela
-        // inteira; TopTabBar desenha o menu no topo.
+        // The default bottom-tabs slot becomes a transparent full-screen
+        // layer; TopTabBar draws the menu at the top.
         tabBarStyle: styles.tabBarSlot,
       }}
       sceneContainerStyle={styles.mainScene}
@@ -83,9 +83,9 @@ function MainTabs() {
   );
 }
 
-// Stack Navigator principal com integração do RemoteControlProvider.
-// O aplicativo abre direto na Home (modo visitante). A tela de login só é
-// exibida quando o usuário escolhe "Fazer Login" no Perfil.
+// Main Stack Navigator with RemoteControlProvider integration.
+// The app opens straight on Home (guest mode). The login screen is only
+// shown when the user chooses "Fazer Login" in Profile.
 function AppNavigator() {
   const navigationRef = useNavigationContainerRef();
   const [currentRoute, setCurrentRoute] = useState(null);
@@ -103,7 +103,7 @@ function AppNavigator() {
     >
       <StatusBar barStyle="light-content" backgroundColor="#121212" />
 
-      {/* RemoteControlProvider: conecta teclas físicas com navegação e player */}
+      {/* RemoteControlProvider: connects physical keys to navigation and player */}
       <RemoteControlProvider
         navigation={navigationRef}
         routeName={currentRoute}
@@ -144,9 +144,9 @@ function AppNavigator() {
 }
 
 export default function App() {
-  // O Firebase é inicializado de forma síncrona no primeiro render, antes de
-  // qualquer tela montar e chamar getCurrentUser(). O app não fica bloqueado
-  // atrás de uma tela de login: a Home é a primeira página exibida.
+  // Firebase is initialized synchronously on the first render, before
+  // any screen mounts and calls getCurrentUser(). The app is not blocked
+  // behind a login screen: Home is the first page shown.
   const [firebaseReady] = useState(() => {
     initializeFirebase();
     return true;
@@ -154,9 +154,9 @@ export default function App() {
 
   useEffect(startBoxCompanion, []);
 
-  // Verificação rápida do cache ao abrir o aplicativo: remove em segundo plano
-  // arquivos de mídia com mais de 3 dias sem uso. Nunca bloqueia a abertura nem
-  // atrasa o início da reprodução.
+  // Quick cache check when opening the app: removes, in the background,
+  // media files unused for more than 3 days. It never blocks opening or
+  // delays the start of playback.
   useEffect(() => {
     const timer = setTimeout(() => {
       startupCacheCheck().catch(() => {});
@@ -164,8 +164,8 @@ export default function App() {
     return () => clearTimeout(timer);
   }, []);
 
-  // firebaseReady garante que initializeFirebase() rodou antes da renderização
-  // das telas, sem adicionar um estado de carregamento desnecessário.
+  // firebaseReady ensures initializeFirebase() ran before the screens
+  // render, without adding an unnecessary loading state.
   if (!firebaseReady) {
     return null;
   }
@@ -177,7 +177,7 @@ export default function App() {
   );
 }
 
-// Tema escuro para o React Navigation
+// Dark theme for React Navigation
 const darkTheme = {
   dark: true,
   colors: {

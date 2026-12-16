@@ -1,16 +1,16 @@
 /**
  * DownloadService - LomaTunes Mobile
   * 
- * Serviço de downloads com suporte a:
- * 1. yt-dlp local via módulo nativo Android (preferido)
- * 2. Downloads em segundo plano
- * 3. Progresso em tempo real
+ * Download service with support for:
+ * 1. Local yt-dlp via the native Android module (preferred)
+ * 2. Background downloads
+ * 3. Real-time progress
  * 
- * Funcionalidades:
- * - Download de áudio/vídeo
- * - Controle de progresso
- * - Cancelamento de downloads
- * - Gerenciamento de arquivos locais
+ * Features:
+ * - Audio/video download
+ * - Progress control
+ * - Download cancellation
+ * - Local file management
  */
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import AsyncStorage from '@react-native-async-storage/async-storage';

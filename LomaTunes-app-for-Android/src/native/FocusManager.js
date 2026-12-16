@@ -1,10 +1,10 @@
 /**
- * FocusManager - navegação por foco para D-pad/Android TV.
+ * FocusManager - focus navigation for D-pad/Android TV.
  *
- * O módulo nativo entrega as teclas ao JavaScript; este gerenciador mantém um
- * registro apenas dos elementos visíveis/ativos e escolhe o vizinho geométrico
- * mais próximo. Isso evita depender de APIs de TV que não existem em todas as
- * versões do React Native/Expo usadas pelo projeto.
+ * The native module delivers keys to JavaScript; this manager keeps a
+ * registry of only visible/active elements and picks the nearest geometric
+ * neighbor. This avoids depending on TV APIs that do not exist in every
+ * React Native/Expo version used by the project.
  */
 
 export const FOCUS_EVENTS = {
@@ -29,8 +29,8 @@ class FocusManagerClass {
     this._scrollTimer = null;
     this._scrollOffsets = new WeakMap();
     this._scrollDestinations = new WeakMap();
-    // A deduplicação pertence à ponte KeyEvent (DOWN/UP/repeatCount). O
-    // gerenciador de foco não deve descartar duas pressões físicas rápidas.
+    // Deduplication belongs to the KeyEvent bridge (DOWN/UP/repeatCount). The
+    // focus manager must not discard two fast physical presses.
   }
 
   register(id, options = {}) {
@@ -128,8 +128,8 @@ class FocusManagerClass {
     }
 
     if (element.onFocus) element.onFocus();
-    // A mudança de foco pelo D-pad também deve mover a viewport. O callback
-    // usa measureInWindow para funcionar tanto com ScrollView quanto FlatList.
+    // D-pad focus changes must also move the viewport. The callback
+    // uses measureInWindow to work with both ScrollView and FlatList.
     this.ensureVisible(id);
     this._emit(FOCUS_EVENTS.FOCUS_CHANGE, {
       focusedId: id,
@@ -164,20 +164,20 @@ class FocusManagerClass {
     const current = this.getFocusedElement();
     if (!current) return this._autoFocus();
 
-    // Um componente focado pode consumir a direção para rolar seu próprio
-    // conteúdo. Quando ele retorna false (por exemplo, no início/fim), a
-    // navegação geométrica normal entre os demais controles continua.
+    // A focused component may consume the direction to scroll its own
+    // content. When it returns false (for example, at the start/end), normal
+    // geometric navigation between the other controls continues.
     if (current.onDirection) {
       try {
         if (current.onDirection(direction)) return true;
       } catch (_) {
-        // A view pode estar desmontando durante uma troca de tela.
+        // The view may be unmounting during a screen change.
       }
     }
 
-    // Navegação para cima partindo do elemento mais acima da página: antes de
-    // entregar o foco ao menu/outro grupo, o conteúdo é alinhado ao topo
-    // (scrollY = 0) para o primeiro elemento nunca ficar parcialmente oculto.
+    // Navigating up from the topmost element on the page: before
+    // handing focus to the menu/another group, the content is aligned to the
+    // top (scrollY = 0) so the first element is never partly hidden.
     if (direction === 'UP' && this._isGroupTop(current) && this._scrollVerticalToTop(current)) {
       return true;
     }
@@ -214,9 +214,9 @@ class FocusManagerClass {
 
       if (!isForward) continue;
 
-      // O vizinho deve estar razoavelmente alinhado; o intervalo de uma
-      // coluna/linha ainda pode ser atravessado quando os cards têm tamanhos
-      // diferentes, mas um salto diagonal distante não pode vencer.
+      // The neighbor must be reasonably aligned; a column/row gap
+      // can still be crossed when cards have different sizes,
+      // but a distant diagonal jump must not win.
       const primaryDistance = Math.abs(primary);
       const perpendicularDistance = Math.abs(perpendicular);
       const maxPerpendicular = primaryDistance * 1.75 +
@@ -232,9 +232,9 @@ class FocusManagerClass {
     }
 
     if (best) {
-      // Ao alcançar (vindo de baixo) o elemento mais acima do próprio grupo,
-      // alinha o conteúdo ao topo da página — o foco é fixado e o
-      // ensureVisible apenas corrige caso o elemento precise ficar visível.
+      // On reaching (coming from below) the topmost element of its own group,
+      // align the content to the top of the page — focus is pinned and
+      // ensureVisible only corrects if the element needs to become visible.
       const arrivedAtTop = direction === 'UP' &&
         best.group === current.group &&
         best.id !== current.id &&
@@ -250,9 +250,9 @@ class FocusManagerClass {
   }
 
   // -------------------------------------------------------------------------
-  // Rolagem inteligente: quando o foco chega ao topo do conteúdo, a página
-  // acompanha o foco até scrollY = 0 (somente para scroll vertical e quando a
-  // página realmente está rolada — nunca em navegação intermediária).
+  // Smart scrolling: when focus reaches the top of the content, the page
+  // follows focus to scrollY = 0 (only for vertical scroll and when the
+  // page really is scrolled — never during intermediate navigation).
   // -------------------------------------------------------------------------
 
   _verticalScrollTargets(element) {
@@ -306,7 +306,7 @@ class FocusManagerClass {
     return true;
   }
 
-  /** Rola para o topo (y=0) os scrolls verticais ligados a um elemento. */
+  /** Scroll the vertical scrolls linked to an element to the top (y=0). */
   _scrollVerticalToTop(element) {
     const targets = this._verticalScrollTargets(element);
     if (!targets.length) return false;
@@ -320,9 +320,9 @@ class FocusManagerClass {
   }
 
   /**
-   * Diz se o elemento é o mais acima do seu grupo (navegação do conteúdo).
-   * Elementos de menus fixos (grupo 'default') não possuem scroll e nunca
-   * entram aqui — _scrollVerticalToTop retorna false para eles.
+   * Tell whether the element is the topmost in its group (content navigation).
+   * Fixed menu elements ('default' group) have no scroll and never
+   * get here — _scrollVerticalToTop returns false for them.
    */
   _isGroupTop(element) {
     if (!element || !element.layout) return false;
@@ -335,7 +335,7 @@ class FocusManagerClass {
       if (candidate.layout.pageY < minY) minY = candidate.layout.pageY;
     });
     if (minY === Infinity) return true;
-    // Tolerância para itens da mesma linha/coluna.
+    // Tolerance for items in the same row/column.
     return element.layout.pageY <= minY + 4;
   }
 
@@ -353,8 +353,8 @@ class FocusManagerClass {
   }
 
   _orderPenalty(current, candidate) {
-    // A ordem só desempata candidatos geométricos; nunca faz um elemento
-    // distante pular à frente de um vizinho alinhado.
+    // Order only breaks ties between geometric candidates; it never lets a
+    // distant element jump ahead of an aligned neighbor.
     return Math.abs((candidate.order ?? 0) - (current.order ?? 0)) * 0.01;
   }
 
@@ -368,7 +368,7 @@ class FocusManagerClass {
         this.updateLayout(id, { x, y, width, height, pageX, pageY });
       });
     } catch (_) {
-      // A view pode estar desmontando durante uma troca de tela.
+      // The view may be unmounting during a screen change.
     }
   }
 
@@ -496,8 +496,8 @@ class FocusManagerClass {
   }
 
   /**
-   * Define a tela atual e mantém a barra superior no mesmo espaço de foco.
-   * Ex.: setActiveGroups(['home', 'default'], 'home').
+   * Set the current screen and keep the top bar in the same focus space.
+   * E.g.: setActiveGroups(['home', 'default'], 'home').
    */
   setActiveGroups(groups, preferredGroup = groups?.[0] || 'default') {
     const nextGroups = Array.isArray(groups) && groups.length ? groups : ['default'];
@@ -526,7 +526,7 @@ class FocusManagerClass {
   }
 
   setScreenLayout() {
-    // Mantido por compatibilidade; a navegação usa pageX/pageY de cada view.
+    // Kept for compatibility; navigation uses each view's pageX/pageY.
   }
 
   setEnabled(enabled) {

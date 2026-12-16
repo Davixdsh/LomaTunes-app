@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - name: Obter o código do PR
+      - name: Check out the PR code
         uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -38,7 +38,7 @@ jobs:
         with:
           python-version: '3.10'
 
-      - name: Instalar dependências JavaScript
+      - name: Install JavaScript dependencies
         working-directory: LomaTunes-app-for-Android
         run: npm ci
 

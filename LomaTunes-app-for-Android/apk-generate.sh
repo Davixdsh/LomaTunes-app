@@ -1,14 +1,14 @@
 #!/bin/bash
 
 # ==========================================================
-# LomaTunes - Build automático e envio do APK
+# LomaTunes - Automatic APK build and upload
 # Gradle local + Google Drive + Gmail SMTP
 # ==========================================================
 
 set -e
 
 # ==========================================================
-# CARREGA VARIÁVEIS DO .ENV
+# LOAD VARIABLES FROM .ENV
 # ==========================================================
 
 if [ -f ".env" ]; then
@@ -22,7 +22,7 @@ echo "       LomaTunes APK Builder"
 echo "=========================================="
 
 # ==========================================================
-# CONFIGURAÇÕES
+# SETTINGS
 # ==========================================================
 
 APP_JSON="./app.json"
@@ -32,7 +32,7 @@ APK_DIR="builds"
 TOKEN_FILE=".google-token.json"
 
 # ==========================================================
-# VARIÁVEIS OBRIGATÓRIAS
+# REQUIRED VARIABLES
 # ==========================================================
 
 REQUIRED_VARS=(
@@ -54,7 +54,7 @@ for VAR_NAME in "${REQUIRED_VARS[@]}"; do
 done
 
 # ==========================================================
-# VERIFICA TOKEN GOOGLE
+# CHECK GOOGLE TOKEN
 # ==========================================================
 
 if [ ! -f "$TOKEN_FILE" ]; then
@@ -78,7 +78,7 @@ if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
 fi
 
 # ==========================================================
-# VERIFICA DEPENDÊNCIAS
+# CHECK DEPENDENCIES
 # ==========================================================
 
 for COMMAND in java jq curl npx; do
@@ -90,7 +90,7 @@ for COMMAND in java jq curl npx; do
 done
 
 # ==========================================================
-# VERIFICA BUILD GRADLE
+# CHECK GRADLE BUILD
 # ==========================================================
 
 if [ ! -f "$APP_JSON" ]; then
@@ -119,7 +119,7 @@ fi
 echo "Versão atual: $CURRENT_VERSION"
 
 # ==========================================================
-# ATUALIZA VERSÃO
+# UPDATE VERSION
 # ==========================================================
 
 IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
@@ -132,21 +132,21 @@ echo ""
 echo "🔄 Atualizando versão:"
 echo "$CURRENT_VERSION → $NEW_VERSION"
 
-# Atualiza versão em app.json
+# Update version in app.json
 jq --arg version "$NEW_VERSION" \
    '.expo.version = $version' \
    "$APP_JSON" > app.json.tmp
 
 mv app.json.tmp "$APP_JSON"
 
-# Atualiza versionName em build.gradle
+# Update versionName in build.gradle
 sed -i 's/versionName ".*"/versionName "'$NEW_VERSION'"/' "$VERSION_GRADLE"
 
-# Atualiza versão exibida no Profile.js
+# Update version shown in Profile.js
 sed -i -E "s/Versão [0-9]+\.[0-9]+\.[0-9]+/Versão $NEW_VERSION/" "$PROFILE_JS"
 
 # ==========================================================
-# ATUALIZA VERSION CODE ANDROID
+# UPDATE ANDROID VERSION CODE
 # ==========================================================
 
 CURRENT_VERSION_CODE=$(jq -r '.expo.android.versionCode // 0' "$APP_JSON")
@@ -157,18 +157,18 @@ echo ""
 echo "📱 Atualizando Android versionCode:"
 echo "$CURRENT_VERSION_CODE → $NEW_VERSION_CODE"
 
-# Atualiza versionCode em app.json
+# Update versionCode in app.json
 jq --argjson versionCode "$NEW_VERSION_CODE" \
    '.expo.android.versionCode = $versionCode' \
    "$APP_JSON" > app.json.tmp
 
 mv app.json.tmp "$APP_JSON"
 
-# Atualiza versionCode em build.gradle
+# Update versionCode in build.gradle
 sed -i 's/versionCode [0-9]*/versionCode '$NEW_VERSION_CODE'/' "$VERSION_GRADLE"
 
 # ==========================================================
-# VALIDA EXPO
+# VALIDATE EXPO
 # ==========================================================
 
 echo ""
@@ -179,13 +179,13 @@ npx expo config --json > /dev/null
 echo "✅ Configuração válida."
 
 # ==========================================================
-# CRIA PASTA DE BUILDS
+# CREATE BUILDS FOLDER
 # ==========================================================
 
 mkdir -p "$APK_DIR"
 
 # ==========================================================
-# INICIA BUILD (LOCAL - GRADLE)
+# START BUILD (LOCAL - GRADLE)
 # ==========================================================
 
 echo ""
@@ -196,14 +196,14 @@ echo "Version Code: $NEW_VERSION_CODE"
 echo ""
 
 # ==========================================================
-# FUNÇÕES AUXILIARES - PRÉ-REQUISITOS DO BUILD LOCAL
+# HELPER FUNCTIONS - LOCAL BUILD PREREQUISITES
 # ==========================================================
 
-# Encontra um JDK 17-21 (compatível com Gradle 8.8 / AGP 8.2.1)
+# Find a JDK 17-21 (compatible with Gradle 8.8 / AGP 8.2.1)
 find_compatible_java() {
     local v
 
-    # 1) JAVA_HOME já definido e compatível
+    # 1) JAVA_HOME already set and compatible
     if [ -n "$JAVA_HOME" ] && [ -x "$JAVA_HOME/bin/java" ]; then
         v=$("$JAVA_HOME/bin/java" -version 2>&1 | head -1 | sed -E 's/.*version "([0-9]+).*/\1/')
         if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -ge 17 ] && [ "$v" -le 21 ]; then
@@ -212,7 +212,7 @@ find_compatible_java() {
         fi
     fi
 
-    # 2) java disponível no PATH
+    # 2) java available on PATH
     if command -v java >/dev/null 2>&1; then
         v=$(java -version 2>&1 | head -1 | sed -E 's/.*version "([0-9]+).*/\1/')
         if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -ge 17 ] && [ "$v" -le 21 ]; then
@@ -223,7 +223,7 @@ find_compatible_java() {
         echo "⚠️  java atual é a versão $v; procurando JDK 17-21 em outros locais..."
     fi
 
-    # 3) Diretórios comuns (sdkman, /usr/lib/jvm, etc.)
+    # 3) Common directories (sdkman, /usr/lib/jvm, etc.)
     for base in /usr/local/sdkman/candidates/java /usr/lib/jvm /home/codespace/java /opt/java; do
         for d in "$base"/*; do
             [ -x "$d/bin/java" ] || continue
@@ -242,11 +242,11 @@ find_compatible_java() {
     return 1
 }
 
-# Garante Python 3.10 no PATH (exigido pelo Chaquopy para o build)
+# Ensure Python 3.10 on PATH (required by Chaquopy for the build)
 ensure_python_310() {
     local found="" dest=".build/python310" arch url
 
-    # Python 3.10 já disponível no PATH?
+    # Python 3.10 already available on PATH?
     if command -v python3.10 >/dev/null 2>&1; then
         found=$(python3.10 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || found=""
     elif command -v python3 >/dev/null 2>&1; then
@@ -258,7 +258,7 @@ ensure_python_310() {
         return 0
     fi
 
-    # Seleciona o runtime portátil (python-build-standalone) conforme a arquitetura
+    # Select the portable runtime (python-build-standalone) for the architecture
     arch=$(uname -m)
     case "$arch" in
         x86_64)
@@ -275,7 +275,7 @@ ensure_python_310() {
             ;;
     esac
 
-    # Baixa runtime portátil (sem instalar no SO)
+    # Download portable runtime (without installing on the OS)
     echo "⚠️  Python 3.10 não encontrado (atual: ${found:-nenhum})."
     echo "    Baixando runtime portátil para $dest ..."
 
@@ -305,7 +305,7 @@ ensure_python_310() {
     }
 }
 
-# Garante Android SDK (ANDROID_HOME ou android/local.properties)
+# Ensure Android SDK (ANDROID_HOME or android/local.properties)
 ensure_android_sdk() {
     local d
 
@@ -347,7 +347,7 @@ ensure_android_sdk() {
 }
 
 # ==========================================================
-# PRÉ-REQUISITOS
+# PREREQUISITES
 # ==========================================================
 
 if ! find_compatible_java; then
@@ -365,7 +365,7 @@ if ! ensure_android_sdk; then
 fi
 
 # ==========================================================
-# FFMPEG ANDROID (MUX DE VÍDEO NO YT-DLP LOCAL)
+# FFMPEG ANDROID (VIDEO MUX IN LOCAL YT-DLP)
 # ==========================================================
 
 echo ""
@@ -377,7 +377,7 @@ echo "⬇️  Verificando binários ffmpeg Android (assets)..."
 }
 
 # ==========================================================
-# EXECUTA BUILD GRADLE LOCAL
+# RUN LOCAL GRADLE BUILD
 # ==========================================================
 
 echo ""
@@ -396,7 +396,7 @@ echo ""
 echo "✅ Build concluída com sucesso!"
 
 # ==========================================================
-# COPIA APK GERADO
+# COPY GENERATED APK
 # ==========================================================
 
 LOCAL_APK="android/app/build/outputs/apk/release/app-release.apk"
@@ -430,7 +430,7 @@ echo "     LomaTunes - Google Drive Upload"
 echo "=========================================="
 
 # ==========================================================
-# CONFIGURAÇÕES
+# SETTINGS
 # ==========================================================
 
 TOKEN_FILE=".google-token.json"
@@ -440,7 +440,7 @@ OAUTH_PORT=8080
 REDIRECT_URI="https://cuddly-space-spork-g4w9vg6vg6j4hw955-8080.app.github.dev/"
 
 # ==========================================================
-# VERIFICA VARIÁVEIS OBRIGATÓRIAS
+# CHECK REQUIRED VARIABLES
 # ==========================================================
 
 REQUIRED_VARS=(
@@ -468,7 +468,7 @@ done
 echo "✅ Variáveis do .env carregadas."
 
 # ==========================================================
-# MOSTRA INFORMAÇÕES SEGURAS DO CLIENT ID
+# SHOW SAFE CLIENT ID INFORMATION
 # ==========================================================
 
 CLIENT_ID_LENGTH=${#GOOGLE_CLIENT_ID}
@@ -482,7 +482,7 @@ echo "Client Secret encontrado: SIM"
 echo "Tamanho Client Secret: $CLIENT_SECRET_LENGTH"
 
 # ==========================================================
-# VERIFICA DEPENDÊNCIAS
+# CHECK DEPENDENCIES
 # ==========================================================
 
 for COMMAND in jq curl python3; do
@@ -498,7 +498,7 @@ for COMMAND in jq curl python3; do
 done
 
 # ==========================================================
-# FUNÇÃO PARA GERAR NOVO TOKEN
+# FUNCTION TO GENERATE A NEW TOKEN
 # ==========================================================
 
 generate_google_token() {
@@ -511,7 +511,7 @@ generate_google_token() {
     rm -f "$CODE_FILE"
 
     # ------------------------------------------------------
-    # MONTA URL DE AUTORIZAÇÃO
+    # BUILD AUTHORIZATION URL
     # ------------------------------------------------------
 
     AUTH_URL="https://accounts.google.com/o/oauth2/v2/auth?client_id=${GOOGLE_CLIENT_ID}&redirect_uri=${REDIRECT_URI}&response_type=code&scope=https://www.googleapis.com/auth/drive&access_type=offline&prompt=consent"
@@ -522,7 +522,7 @@ generate_google_token() {
     echo ""
 
     # ------------------------------------------------------
-    # INICIA SERVIDOR LOCAL
+    # START LOCAL SERVER
     # ------------------------------------------------------
 
     python3 - "$OAUTH_PORT" "$CODE_FILE" "$AUTH_URL" <<'PYTHON' &
@@ -568,7 +568,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         )
 
         # --------------------------------------------------
-        # AUTORIZAÇÃO CONCLUÍDA
+        # AUTHORIZATION COMPLETE
         # --------------------------------------------------
 
         if "code" in query:
@@ -604,7 +604,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             return
 
         # --------------------------------------------------
-        # ERRO
+        # ERROR
         # --------------------------------------------------
 
         if "error" in query:
@@ -640,7 +640,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             return
 
         # --------------------------------------------------
-        # PÁGINA INICIAL
+        # HOME PAGE
         # --------------------------------------------------
 
         self.send_html(
@@ -707,7 +707,7 @@ PYTHON
     sleep 2
 
     # ------------------------------------------------------
-    # MOSTRA LINK
+    # SHOW LINK
     # ------------------------------------------------------
 
     echo ""
@@ -730,7 +730,7 @@ PYTHON
     echo ""
 
     # ------------------------------------------------------
-    # AGUARDA CÓDIGO
+    # WAIT FOR CODE
     # ------------------------------------------------------
 
     while true; do
@@ -750,13 +750,13 @@ PYTHON
     done
 
     # ------------------------------------------------------
-    # FINALIZA SERVIDOR
+    # STOP SERVER
     # ------------------------------------------------------
 
     kill "$OAUTH_PID" 2>/dev/null || true
 
     # ------------------------------------------------------
-    # VERIFICA ERRO
+    # CHECK FOR ERROR
     # ------------------------------------------------------
 
     if [[ "$CODE" == ERROR:* ]]; then
@@ -773,7 +773,7 @@ PYTHON
     echo "✅ Código OAuth recebido."
 
     # ======================================================
-    # TROCA CODE POR REFRESH TOKEN
+    # EXCHANGE CODE FOR REFRESH TOKEN
     # ======================================================
 
     echo ""
@@ -791,7 +791,7 @@ PYTHON
     )
 
     # ------------------------------------------------------
-    # VERIFICA RESPOSTA
+    # CHECK RESPONSE
     # ------------------------------------------------------
 
     TOKEN_ERROR=$(echo "$TOKEN_RESPONSE" | jq -r \
@@ -810,7 +810,7 @@ PYTHON
     fi
 
     # ------------------------------------------------------
-    # EXTRAI REFRESH TOKEN
+    # EXTRACT REFRESH TOKEN
     # ------------------------------------------------------
 
     GOOGLE_REFRESH_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
@@ -831,7 +831,7 @@ PYTHON
     fi
 
     # ------------------------------------------------------
-    # SALVA TOKEN
+    # SAVE TOKEN
     # ------------------------------------------------------
 
     cat > "$TOKEN_FILE" <<EOF
@@ -848,7 +848,7 @@ EOF
 }
 
 # ==========================================================
-# VERIFICA TOKEN EXISTENTE
+# CHECK EXISTING TOKEN
 # ==========================================================
 
 if [ -f "$TOKEN_FILE" ]; then
@@ -865,7 +865,7 @@ else
 fi
 
 # ==========================================================
-# SE NÃO EXISTIR TOKEN, GERA
+# IF NO TOKEN EXISTS, GENERATE ONE
 # ==========================================================
 
 if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
@@ -883,7 +883,7 @@ if [ -z "$GOOGLE_REFRESH_TOKEN" ]; then
 fi
 
 # ==========================================================
-# OBTÉM ACCESS TOKEN
+# GET ACCESS TOKEN
 # ==========================================================
 
 echo ""
@@ -904,7 +904,7 @@ GOOGLE_ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r \
 )
 
 # ==========================================================
-# SE REFRESH TOKEN ESTIVER INVÁLIDO
+# IF THE REFRESH TOKEN IS INVALID
 # ==========================================================
 
 if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
@@ -928,7 +928,7 @@ if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
     )
 
     # ------------------------------------------------------
-    # NOVO ACCESS TOKEN
+    # NEW ACCESS TOKEN
     # ------------------------------------------------------
 
     echo ""
@@ -951,7 +951,7 @@ if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
 fi
 
 # ==========================================================
-# VERIFICA ACCESS TOKEN
+# CHECK ACCESS TOKEN
 # ==========================================================
 
 if [ -z "$GOOGLE_ACCESS_TOKEN" ]; then
@@ -971,7 +971,7 @@ echo ""
 echo "✅ Google autenticado com sucesso."
 
 # ==========================================================
-# VERIFICA APK
+# CHECK APK
 # ==========================================================
 
 if [ -z "$APK_FILE" ]; then
@@ -998,7 +998,7 @@ if [ ! -f "$APK_FILE" ]; then
 fi
 
 # ==========================================================
-# ENVIA APK PARA GOOGLE DRIVE
+# UPLOAD APK TO GOOGLE DRIVE
 # ==========================================================
 
 echo ""
@@ -1017,7 +1017,7 @@ echo "Resposta do Google Drive:"
 echo "$UPLOAD_RESPONSE"
 
 # ==========================================================
-# OBTÉM ID
+# GET ID
 # ==========================================================
 
 FILE_ID=$(echo "$UPLOAD_RESPONSE" | jq -r \
@@ -1043,7 +1043,7 @@ echo "📦 Arquivo: LomaTunes-v${NEW_VERSION}.apk"
 echo "🆔 ID: $FILE_ID"
 
 # ==========================================================
-# TORNA ARQUIVO PÚBLICO
+# MAKE FILE PUBLIC
 # ==========================================================
 
 echo ""
@@ -1079,7 +1079,7 @@ if [ -n "$PERMISSION_ERROR" ]; then
 fi
 
 # ==========================================================
-# CRIA LINK
+# CREATE LINK
 # ==========================================================
 
 APK_LINK="https://drive.google.com/file/d/$FILE_ID/view"
@@ -1089,7 +1089,7 @@ echo "🔗 Link do APK:"
 echo "$APK_LINK"
 
 # ==========================================================
-# ENVIA LINK POR GMAIL
+# SEND LINK VIA GMAIL
 # ==========================================================
 
 echo ""
@@ -1129,7 +1129,7 @@ LomaTunes</p>
 EOF
 
 # ==========================================================
-# ENVIA E-MAIL
+# SEND EMAIL
 # ==========================================================
 
 if EMAIL_RESPONSE=$(curl \

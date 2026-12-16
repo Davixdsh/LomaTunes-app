@@ -1,18 +1,18 @@
 /**
  * LyricsView - LomaTunes Mobile
  *
- * Visualização de letras sincronizadas (LRC) do Player. A linha atual (a que
- * corresponde à posição real da mídia) fica em destaque no centro; linhas
- * passadas e futuras ficam discretas acima/abaixo; a lista rola suavemente
- * apenas quando a linha ativa muda (nunca a cada frame).
+ * Synchronized lyrics (LRC) view for the Player. The current line (the one
+ * matching the real media position) is highlighted in the center; past and
+ * future lines stay discreet above/below; the list scrolls smoothly
+ * only when the active line changes (never every frame).
  *
- * Também expõe uma API imperativa (forwardRef) para o Focusable do Player
- * rolar a lista com ↑/↓ do D-pad/controle remoto.
+ * It also exposes an imperative API (forwardRef) so the Player's Focusable
+ * can scroll the list with D-pad/remote control ↑/↓.
  *
- * Suporta:
- *  - letra sincronizada (lines com { time, text });
- *  - letra simples (plainText, synced=false) — sem timestamps inventados;
- *  - estados de carregamento / indisponível / erro.
+ * Supports:
+ *  - synchronized lyrics (lines with { time, text });
+ *  - plain lyrics (plainText, synced=false) — no invented timestamps;
+ *  - loading / unavailable / error states.
  */
 
 import React, {
@@ -44,7 +44,7 @@ import { monotonicNowMs } from '../services/diagnosticsService';
 const RETRY_CENTER_ATTEMPTS = 5;
 const RETRY_CENTER_DELAY_MS = 60;
 
-// Mesmo tamanho e peso em todas as linhas: destacar não altera a geometria.
+// Same size and weight on every line: highlighting does not change geometry.
 const LineRow = React.memo(function LineRow({ text, romanized, script, active, fontSize, highContrast, reduceMotion, leftAligned, onLayout }) {
   const target = active || highContrast ? 1 : 0.30;
   const opacity = useRef(new Animated.Value(target)).current;
@@ -125,7 +125,7 @@ const LyricsView = forwardRef(function LyricsView(
   const synced = !!(data && data.synced === true && Array.isArray(data.lines));
   const lines = synced ? data.lines : [];
 
-  // Linha ativa = última cujo timestamp já passou (referência: posição real).
+  // Active line = last one whose timestamp has passed (reference: real position).
   const activeIndex = useMemo(() => {
     if (!synced || !lines.length) return -1;
     const seconds = Math.max(0, (Number(positionMs) || 0) / 1000);
@@ -140,7 +140,7 @@ const LyricsView = forwardRef(function LyricsView(
   const baseFont = Math.round((isTV ? Math.max(24, Math.min(42, width * 0.035)) : Math.max(21, Math.min(28, width * 0.065))) * display.fontScale);
 
   // -------------------------------------------------------------------------
-  // Medição das linhas (para centralizar a linha ativa com precisão)
+  // Line measurement (to center the active line precisely)
   // -------------------------------------------------------------------------
 
   const captureLineMetrics = useCallback((index, event) => {
@@ -149,7 +149,7 @@ const LyricsView = forwardRef(function LyricsView(
     lineMetricsRef.current.set(index, { y: layout.y, height: layout.height });
   }, []);
 
-  // Reseta o cache de métricas quando a música/letra muda.
+  // Reset the metrics cache when the song/lyrics change.
   useEffect(() => {
     stopScrollAnimation();
     manualUntilRef.current = 0;
@@ -160,7 +160,7 @@ const LyricsView = forwardRef(function LyricsView(
   }, [data, stopScrollAnimation]);
 
   // -------------------------------------------------------------------------
-  // Rolagem automática — somente quando a linha ATIVA muda
+  // Automatic scrolling — only when the ACTIVE line changes
   // -------------------------------------------------------------------------
 
   const centerActiveLine = useCallback(() => {
@@ -221,7 +221,7 @@ const LyricsView = forwardRef(function LyricsView(
   }, [activeIndex, synced, centerActiveLine]);
 
   // -------------------------------------------------------------------------
-  // API imperativa: rolagem manual pelo D-pad / controle remoto
+  // Imperative API: manual scrolling via D-pad / remote control
   // -------------------------------------------------------------------------
 
   const scrollPage = useCallback((direction) => {
@@ -255,7 +255,7 @@ const LyricsView = forwardRef(function LyricsView(
   }), [scrollPage]);
 
   // -------------------------------------------------------------------------
-  // Renderização
+  // Rendering
   // -------------------------------------------------------------------------
 
   if (status === 'loading') {
@@ -290,7 +290,7 @@ const LyricsView = forwardRef(function LyricsView(
     );
   }
 
-  // Letra simples (sem timestamps): texto normal rolável.
+  // Plain lyrics (no timestamps): normal scrollable text.
   if (!synced) {
     const paragraphs = String(data?.plainText || '').trim();
     return (
