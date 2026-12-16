@@ -115,29 +115,6 @@ function Click-Tab([string]$Label) {
     $_.Current.BoundingRectangle.Height -gt 0
   } | Sort-Object { $_.Current.BoundingRectangle.Y }
   if (-not $candidates) { Write-Host "tab not found: $Label"; return $false }
-  # Prefer selecting the TabItem ancestor through UI Automation: a
-  # synthetic mouse click on the label can miss when the runner window
-  # moves, leaving the previous tab on screen.
-  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-  $node = $candidates[0]
-  while ($node) {
-    foreach ($patternId in @(
-        [System.Windows.Automation.SelectionItemPattern]::Pattern,
-        [System.Windows.Automation.InvokePattern]::Pattern)) {
-      try {
-        $pattern = $node.GetCurrentPattern($patternId)
-        if ($pattern -is [System.Windows.Automation.SelectionItemPattern]) {
-          $pattern.Select()
-        } else {
-          $pattern.Invoke()
-        }
-        Write-Host "clicked (uia pattern): tab $Label"
-        Start-Sleep -Milliseconds 900
-        return $true
-      } catch { }
-    }
-    $node = $walker.GetParent($node)
-  }
   return (Click-Element $candidates[0] "tab $Label")
 }
 
@@ -368,7 +345,16 @@ Write-Host 'library screen visible'
 # the runner when the window moves).
 $profileOk = $false
 foreach ($attempt in 1..3) {
-  if (-not (Click-Tab 'Perfil')) { Dump-Tree; exit 1 }
+  if ($attempt -eq 2) {
+    # Synthetic mouse clicks can be intercepted on the runner; the
+    # shared FocusManager moves with arrows and activates with Enter.
+    [void](Bring-AppForward)
+    [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}')
+    Start-Sleep -Milliseconds 600
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 900
+    Write-Host 'profile: keyboard Right+Enter attempt'
+  } elseif (-not (Click-Tab 'Perfil')) { Dump-Tree; exit 1 }
   $profileMarker = $null
   foreach ($marker in @('Fazer Login', 'Sair da Conta', 'Sobre o LomaTunes')) {
     $deadline = (Get-Date).AddSeconds(10)
