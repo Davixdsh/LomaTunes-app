@@ -68,6 +68,14 @@ Firebase configuration is supplied through CI variables/secrets
 when absent, the build still succeeds and the app runs in
 guest/unconfigured mode. No values are committed to the repository.
 
+## Versioning
+
+The Windows app version lives in `package.json` (currently **0.1.7**)
+and flows into the installer (`AppVersion`), the executable version
+resource, and the GitHub Release title. Each new generated Windows
+version increments the last number automatically (0.1.7, 0.1.8, ...)
+unless a specific version is named.
+
 ## Run (Windows)
 
 Prerequisites: Visual Studio 2026 (MSVC v145), .NET 10,
@@ -103,7 +111,7 @@ npm run bundle:windows
 msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m
 .\scripts\prepare-distribution.ps1
 .\scripts\download-prereqs.ps1
-ISCC.exe /DAppVersion=1.0.0 installer\LomaTunes.iss
+ISCC.exe /DAppVersion=0.1.7 installer\LomaTunes.iss
 # -> installer\Output\LomaTunes-Setup.exe
 ```
 
