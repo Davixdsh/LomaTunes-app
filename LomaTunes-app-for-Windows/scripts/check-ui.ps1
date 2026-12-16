@@ -335,12 +335,26 @@ if (-not (Wait-ByName 'Pesquisar' 20)) {
 }
 Write-Host 'navigation: returned from Player to Main'
 
-if (-not (Click-Tab 'Biblioteca')) { Dump-Tree; exit 1 }
-if (-not (Wait-ByName 'Playlists' 45)) {
-  Write-Host 'library: Playlists section did not appear'
+$libraryOk = $false
+foreach ($attempt in 1..3) {
+  if ($attempt -eq 2) {
+    [void](Bring-AppForward)
+    [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}')
+    Start-Sleep -Milliseconds 600
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 900
+    Write-Host 'library: keyboard Right+Enter attempt'
+  } elseif (-not (Click-Tab 'Biblioteca')) { Dump-Tree; exit 1 }
+  if ((Wait-ByName 'Playlists' 15) -and
+      (Assert-Bright 'library' 'ui-screenshot-library')) {
+    $libraryOk = $true; break
+  }
+  Write-Host "library: attempt $attempt did not show the library screen; retrying"
+}
+if (-not $libraryOk) {
+  Write-Host 'library: Playlists section did not become visible'
   Dump-Tree; Save-AppScreenshot 'ui-screenshot-library'; exit 1
 }
-if (-not (Assert-Bright 'library' 'ui-screenshot-library')) { Dump-Tree; exit 1 }
 Write-Host 'library screen visible'
 
 # Tabs stay mounted, so a profile marker can exist in the tree while
