@@ -104,8 +104,8 @@ function Test-OnScreenByName([string]$Name) {
 }
 
 function Test-PlayerClosed {
-  # Main is display:none under the Player modal, so its elements are
-  # absent from UI Automation while the modal is open. The modal is
+  # Main is opacity:0/accessibility-hidden under the Player modal,
+  # so its elements are absent from UI Automation while it is open. The modal is
   # closed when the Player back glyph is gone AND a Main element is
   # back on screen. This is independent of screenshot capture, which
   # on the runner can keep returning the exact previous frame
@@ -160,7 +160,7 @@ function Click-Tab([string]$Label) {
   return (Click-Element $candidates[0] "tab $Label")
 }
 
-function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
+function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = 'PrintWindow') {
   $script:brightRatio = $null
   $script:shotHash = $null
   try {
@@ -183,13 +183,17 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
     # navigation, failing screens that UI Automation proved were
     # already showing. Fall back to CopyFromScreen only if
     # PrintWindow fails outright.
-    $hdc = $g.GetHdc()
-    $printed = $false
-    try { $printed = [LomaTunesCI.U32]::PrintWindow($proc.MainWindowHandle, $hdc, 2) }
-    finally { $g.ReleaseHdc($hdc) }
-    if (-not $printed) {
-      Write-Host 'screenshot: PrintWindow failed; falling back to CopyFromScreen'
+    if ($Method -eq 'CopyFromScreen') {
       $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
+    } else {
+      $hdc = $g.GetHdc()
+      $printed = $false
+      try { $printed = [LomaTunesCI.U32]::PrintWindow($proc.MainWindowHandle, $hdc, 2) }
+      finally { $g.ReleaseHdc($hdc) }
+      if (-not $printed) {
+        Write-Host 'screenshot: PrintWindow failed; falling back to CopyFromScreen'
+        $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
+      }
     }
     $out = Join-Path (Get-Location) "$Name.png"
     $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
@@ -207,7 +211,7 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot') {
       }
     }
     $script:brightRatio = if ($sampled) { $bright / $sampled } else { 0 }
-    Write-Host ("screenshot {0} pixels: brightRatio={1:P3} sampled={2}" -f $Name, $script:brightRatio, $sampled)
+    Write-Host ("screenshot {0} via {1} pixels: brightRatio={2:P3} sampled={3} hash={4}" -f $Name, $Method, $script:brightRatio, $sampled, $script:shotHash.Substring(0, 12))
     $g.Dispose(); $bmp.Dispose()
     Write-Host "screenshot saved: $out (${w}x${h})"
   } catch {
@@ -233,11 +237,21 @@ function Assert-Bright([string]$Label, [string]$ShotName) {
     Start-Sleep -Seconds 2
     Save-AppScreenshot $ShotName
     if ($script:shotHash -eq $script:lastShotHash) {
-      Write-Host "$Label visual gate FAILED: screenshot frame identical to previous screen"
-      return $false
+      # Second capture path: desktop surface copy. Accept only if
+      # BOTH the hash and the bright-pixel share move, so a frozen
+      # frame cannot pass on capture-method noise alone.
+      Write-Host "$Label still identical via PrintWindow; trying CopyFromScreen"
+      Save-AppScreenshot $ShotName 'CopyFromScreen'
+      $ratioMoved = $null -ne $script:brightRatio -and $null -ne $script:lastBrightRatio -and
+        [Math]::Abs($script:brightRatio - $script:lastBrightRatio) -ge 0.0002
+      if ($script:shotHash -eq $script:lastShotHash -or -not $ratioMoved) {
+        Write-Host "$Label visual gate FAILED: screenshot frame identical to previous screen"
+        return $false
+      }
     }
   }
   $script:lastShotHash = $script:shotHash
+  $script:lastBrightRatio = $script:brightRatio
   if ($null -eq $script:brightRatio -or $script:brightRatio -lt 0.001) {
     Write-Host "$Label visual gate FAILED: screenshot has no bright title/label pixels (blank or dark-gray screen)"
     return $false
@@ -427,6 +441,7 @@ if (-not $returned) {
 }
 if ($script:shotHash -and $script:shotHash -ne $script:lastShotHash) {
   $script:lastShotHash = $script:shotHash
+  $script:lastBrightRatio = $script:brightRatio
 }
 Write-Host 'navigation: returned from Player to Main'
 

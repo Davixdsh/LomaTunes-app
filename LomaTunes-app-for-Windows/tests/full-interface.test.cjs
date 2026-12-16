@@ -75,7 +75,9 @@ test('tab scenes stay mounted hidden; modal covers main', () => {
   assert.match(nav, /visited\.has\(route\.key\)/);
   assert.match(nav, /setVisited/);
   // Inactive/covered scenes neither paint nor leak to UI Automation.
-  assert.match(nav, /hiddenScene: \{display: 'none'\}/);
+  assert.match(nav, /hiddenScene: \{flex: 0, opacity: 0, overflow: 'hidden'\}/);
+  assert.match(nav, /accessibilityElementsHidden=\{!focused\}/);
+  assert.match(nav, /importantForAccessibility=\{focused \? 'auto' : 'no-hide-descendants'\}/);
   assert.match(nav, /pointerEvents=\{focused \? 'auto' : 'none'\}/);
   // Modal layer above Main with slide-from-bottom entrance.
   assert.match(nav, /modalScene: \{/);

@@ -28,8 +28,9 @@ import {
  * Tab navigator mirroring bottom-tabs behavior the shared screens
  * rely on: visited tabs stay mounted (Search results, Library and
  * Profile state survive tab switches, like Android), unvisited tabs
- * mount lazily on first focus, inactive scenes are display:none so
- * they neither paint nor expose elements to UI Automation, and the
+ * mount lazily on first focus, inactive scenes are opacity:0 and
+ * accessibility-hidden so they neither paint nor expose elements
+ * to UI Automation, and the
  * custom tabBar (TopTabBar) overlays the scene container.
  */
 function TabNavigatorView({
@@ -69,7 +70,9 @@ function TabNavigatorView({
               <View
                 key={route.key}
                 style={[styles.scene, !focused && styles.hiddenScene]}
-                pointerEvents={focused ? 'auto' : 'none'}>
+                pointerEvents={focused ? 'auto' : 'none'}
+                accessibilityElementsHidden={!focused}
+                importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
                 {descriptors[route.key].render()}
               </View>
             );
@@ -90,7 +93,7 @@ export const createWindowsTabNavigator =
  * full-screen modals sliding from the bottom (Android options
  * presentation:'modal', animation:'slide_from_bottom'). Only the
  * top route is interactive; routes below keep their state and are
- * hidden from painting/UI Automation while covered. goBack pops
+ * opacity:0/accessibility-hidden while covered. goBack pops
  * back to the exact previous route with its params intact.
  */
 function StackNavigatorView({initialRouteName, children, screenOptions}) {
@@ -146,7 +149,9 @@ function ModalScene({focused, modal, height, children}) {
         !focused && styles.hiddenScene,
         modal && {transform: [{translateY}]},
       ]}
-      pointerEvents={focused ? 'auto' : 'none'}>
+      pointerEvents={focused ? 'auto' : 'none'}
+      accessibilityElementsHidden={!focused}
+      importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
       {children}
     </Animated.View>
   );
@@ -161,7 +166,11 @@ const styles = StyleSheet.create({
   // Covered/inactive scenes keep state but must not paint over the
   // active screen (the dark-gray player bug was exactly an opaque
   // layer painting above content) nor leak into UI Automation.
-  hiddenScene: {display: 'none'},
+  // Opacity, not display:'none': toggling display on the covered
+  // Main scene left the Fabric composition presenting the Player
+  // frame after the modal unmounted (UIA/route/clicks already back
+  // on Main/Library while every capture stayed the Player frame).
+  hiddenScene: {flex: 0, opacity: 0, overflow: 'hidden'},
   modalScene: {
     position: 'absolute',
     top: 0,
