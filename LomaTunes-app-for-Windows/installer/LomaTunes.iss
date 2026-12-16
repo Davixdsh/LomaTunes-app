@@ -179,7 +179,7 @@ end;
 function RunPowerShell(const Script: String): Boolean;
 var
   ResultCode: Integer;
-  ScriptPath, LogPath: String;
+  ScriptPath, LogPath, PowerShellExe: String;
   LogText: AnsiString;
 begin
   ScriptPath := ExpandConstant('{tmp}\lomatunes-setup-step.ps1');
@@ -192,7 +192,14 @@ begin
     '} catch {' + #13#10 +
     '  $_ | Out-String | Add-Content -LiteralPath ''' + LogPath + '''' + #13#10 +
     '  exit 1' + #13#10 + '}' + #13#10, False);
-  Result := Exec('powershell.exe',
+  { Setup is a 32-bit process: plain powershell.exe resolves to the
+    32-bit host, whose Microsoft.PowerShell.Security module failed to
+    load (Get-AuthenticodeSignature unavailable). Prefer the 64-bit
+    host via Sysnative when present. }
+  PowerShellExe := ExpandConstant('{win}\Sysnative\WindowsPowerShell\v1.0\powershell.exe');
+  if not FileExists(PowerShellExe) then
+    PowerShellExe := 'powershell.exe';
+  Result := Exec(PowerShellExe,
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
   if LoadStringFromFile(LogPath, LogText) then
@@ -212,6 +219,7 @@ begin
   if not RunPowerShell(
       '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
       'Invoke-WebRequest -Uri ''' + Url + ''' -OutFile ''' + Dest + ''' -UseBasicParsing' + #13#10 +
+      'Import-Module Microsoft.PowerShell.Security' + #13#10 +
       '$s = Get-AuthenticodeSignature -LiteralPath ''' + Dest + '''' + #13#10 +
       '"status=$($s.Status) subject=$($s.SignerCertificate.Subject) size=$((Get-Item -LiteralPath ''' + Dest + ''').Length)" | ' +
       'Add-Content -LiteralPath ''' + ExpandConstant('{tmp}\lomatunes-setup-step.log') + '''' + #13#10 +
