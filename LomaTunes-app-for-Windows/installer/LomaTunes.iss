@@ -188,7 +188,8 @@ end;
   Microsoft Corporation before it is ever executed. }
 function DownloadMicrosoftPrerequisite(const Url, FileName, DisplayName: String): String;
 var
-  Dest, Diag, DiagPath, Q: String;
+  Dest, DiagPath, Q: String;
+  Diag: AnsiString;
 begin
   Result := '';
   Q := Chr(39);
