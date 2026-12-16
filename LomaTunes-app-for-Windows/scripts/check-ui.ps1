@@ -115,6 +115,29 @@ function Click-Tab([string]$Label) {
     $_.Current.BoundingRectangle.Height -gt 0
   } | Sort-Object { $_.Current.BoundingRectangle.Y }
   if (-not $candidates) { Write-Host "tab not found: $Label"; return $false }
+  # Prefer selecting the TabItem ancestor through UI Automation: a
+  # synthetic mouse click on the label can miss when the runner window
+  # moves, leaving the previous tab on screen.
+  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $node = $candidates[0]
+  while ($node) {
+    foreach ($patternId in @(
+        [System.Windows.Automation.SelectionItemPattern]::Pattern,
+        [System.Windows.Automation.InvokePattern]::Pattern)) {
+      try {
+        $pattern = $node.GetCurrentPattern($patternId)
+        if ($pattern -is [System.Windows.Automation.SelectionItemPattern]) {
+          $pattern.Select()
+        } else {
+          $pattern.Invoke()
+        }
+        Write-Host "clicked (uia pattern): tab $Label"
+        Start-Sleep -Milliseconds 900
+        return $true
+      } catch { }
+    }
+    $node = $walker.GetParent($node)
+  }
   return (Click-Element $candidates[0] "tab $Label")
 }
 
