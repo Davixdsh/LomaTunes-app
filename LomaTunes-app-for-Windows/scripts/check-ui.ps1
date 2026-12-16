@@ -326,13 +326,24 @@ if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
 }
 
 # --- Return from Player, then Library / Profile / Auth ---
-[void](Bring-AppForward)
-[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-Start-Sleep -Seconds 2
-if (-not (Wait-ByName 'Pesquisar' 20)) {
-  Write-Host 'navigation: did not return from Player to Main (Pesquisar tab missing)'
-  Dump-Tree; Save-AppScreenshot 'ui-screenshot-return'; exit 1
+# Pesquisar stays mounted under the Player modal, so its presence does
+# not prove the modal closed; require the frame to actually change.
+$returned = $false
+foreach ($key in @('{ESC}', '{ESC}', '{BACKSPACE}')) {
+  [void](Bring-AppForward)
+  [System.Windows.Forms.SendKeys]::SendWait($key)
+  Start-Sleep -Seconds 2
+  Save-AppScreenshot 'ui-screenshot-return'
+  if ($script:shotHash -and $script:shotHash -ne $script:lastShotHash) {
+    $returned = $true; break
+  }
+  Write-Host "navigation: $key did not leave the Player frame; retrying"
 }
+if (-not $returned -or -not (Wait-ByName 'Pesquisar' 20)) {
+  Write-Host 'navigation: did not return from Player to Main'
+  Dump-Tree; exit 1
+}
+$script:lastShotHash = $script:shotHash
 Write-Host 'navigation: returned from Player to Main'
 
 $libraryOk = $false
