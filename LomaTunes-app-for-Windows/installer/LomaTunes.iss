@@ -188,6 +188,9 @@ begin
   SaveStringToFile(ScriptPath,
     '$ErrorActionPreference = ''Stop''' + #13#10 +
     '$ProgressPreference = ''SilentlyContinue''' + #13#10 +
+    { A PSModulePath inherited from another PowerShell edition breaks
+      5.1 module loading (Microsoft.PowerShell.Security); reset it. }
+    '$env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"' + #13#10 +
     'try {' + #13#10 + Script + #13#10 +
     '} catch {' + #13#10 +
     '  $_ | Out-String | Add-Content -LiteralPath ''' + LogPath + '''' + #13#10 +
