@@ -329,9 +329,14 @@ if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
 # Pesquisar stays mounted under the Player modal, so its presence does
 # not prove the modal closed; require the frame to actually change.
 $returned = $false
-foreach ($key in @('{ESC}', '{ESC}', '{BACKSPACE}')) {
+foreach ($key in @('{ESC}', 'back-button', '{BACKSPACE}')) {
   [void](Bring-AppForward)
-  [System.Windows.Forms.SendKeys]::SendWait($key)
+  if ($key -eq 'back-button') {
+    $back = Find-ByName ([string][char]0x2039)
+    if ($back) { [void](Click-Element $back 'player back') }
+  } else {
+    [System.Windows.Forms.SendKeys]::SendWait($key)
+  }
   Start-Sleep -Seconds 2
   Save-AppScreenshot 'ui-screenshot-return'
   if ($script:shotHash -and $script:shotHash -ne $script:lastShotHash) {
