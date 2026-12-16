@@ -195,7 +195,11 @@ test('player audio view layers backdrop behind full-height content on Windows', 
   // Same Android components/styles, explicit RNW stacking.
   assert.match(view, /TrackArtwork/);
   assert.match(view, /PlayerControls/);
-  assert.match(view, /backdrop: \{zIndex: 0/);
+  assert.match(view, /backdrop: \{position: 'absolute'[^}]*zIndex: 0/);
+  // Backdrop must live inside the ScrollView content, not as its sibling:
+  // as a sibling the Composition image painted over the XAML scroll content.
+  assert.ok(view.indexOf('<ScrollView') < view.indexOf('layerStyles.backdrop'), 'backdrop inside ScrollView');
+  assert.match(view, /translateY: scrollY/);
   assert.match(view, /scroll: \{flex: 1, zIndex: 1/);
   assert.match(view, /modals: \{zIndex: 2/);
   assert.match(metro, /PlayerAudioView\.windows\.js/);
@@ -204,6 +208,8 @@ test('player audio view layers backdrop behind full-height content on Windows', 
   assert.match(app, /PlayerScreen render error/);
   // CI proves visible pixels, not only UIA tree presence.
   assert.match(checkUi, /brightRatio/);
+  assert.match(checkUi, /nearWhiteRatio/);
+  assert.match(checkUi, /backdrop-only player/);
   assert.match(checkUi, /visual gate FAILED/);
 });
 

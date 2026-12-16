@@ -1,4 +1,4 @@
-import React from 'react';
+import React, {useRef} from 'react';
 import {
   View,
   Text,
@@ -15,13 +15,21 @@ import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player
 /**
  * Windows adaptation of the shared Android audio player view: identical
  * structure, components, styles and behaviour (cover, blurred backdrop,
- * title, progress, controls, lyrics, queue). Only the layering is made
- * explicit for React Native Windows Fabric/Composition: the absolutely
- * positioned blurred backdrop + dark tint must stay BEHIND the scrollable
- * content, and the ScrollView must own the full height. Without this the
- * backdrop painted over the whole screen on Windows (dark-gray screen,
- * elements present in the accessibility tree but invisible), even though
- * sibling order alone is enough on Android.
+ * title, progress, controls, lyrics, queue).
+ *
+ * Layering differs from Android for a proven RNW Fabric reason: the
+ * blurred backdrop Image is a Composition visual and the page content
+ * lives in a ScrollView (XAML). With the backdrop as an absolutely
+ * positioned SIBLING of the ScrollView, the image painted above the
+ * whole scroll content -- and even above its own dark tint sibling --
+ * regardless of zIndex/elevation/sibling order. On a real 1366x768
+ * maximized window the player showed only the blurred cover: no cover
+ * art, title or controls, while UI Automation still exposed every
+ * element (and a bright-pixel gate passed on the backdrop itself).
+ * The backdrop therefore lives INSIDE the ScrollView content, in the
+ * same native tree as the content that must paint over it, and is
+ * counter-translated by the scroll offset so it stays fixed exactly
+ * like the Android backdrop while the page scrolls.
  */
 export default function PlayerAudioView({
   currentTrack,
@@ -60,26 +68,35 @@ export default function PlayerAudioView({
   autoLyrics,
   navigation,
 }) {
+  const scrollY = useRef(new Animated.Value(0)).current;
   return (
   <View style={styles.container} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
-    {currentTrack && (
-      <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, layerStyles.backdrop]}>
-        <TrackArtwork uri={currentTrack.artworkUrl} videoId={currentTrack.videoId || currentTrack.id}
-          highResolution blurRadius={24} resizeMode="cover" placeholderText="" />
-        <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint]} />
-      </View>
-    )}
     {(
     <ScrollView
       style={layerStyles.scroll}
       ref={pageScrollRef}
       contentContainerStyle={[styles.content, isTVLayout && styles.contentTV, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
-      onScroll={event => onQueueScroll(event, pageScrollRef, pageOffsetRef)}
+      onScroll={event => {
+        scrollY.setValue(event.nativeEvent.contentOffset.y);
+        onQueueScroll(event, pageScrollRef, pageOffsetRef);
+      }}
       scrollEventThrottle={16}
       nestedScrollEnabled
       keyboardShouldPersistTaps="handled"
     >
-      <View style={[styles.audioLayout, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
+      {currentTrack && (
+        <Animated.View
+          pointerEvents="none"
+          collapsable={false}
+          style={[layerStyles.backdrop, {height: screenHeight + 128, transform: [{translateY: scrollY}]}]}>
+          <View style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage]} collapsable={false}>
+            <TrackArtwork uri={currentTrack.artworkUrl} videoId={currentTrack.videoId || currentTrack.id}
+              highResolution blurRadius={24} resizeMode="cover" placeholderText="" />
+          </View>
+          <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint, layerStyles.backdropTint]} collapsable={false} />
+        </Animated.View>
+      )}
+      <View collapsable={false} style={[styles.audioLayout, layerStyles.content, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
         <View style={audioLyricsMode && isTVLayout ? styles.lyricsArtworkColumn : undefined}>
         <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork]}>
           {/* Cover always fills the reserved space (stretch), with URL
@@ -156,9 +173,12 @@ export default function PlayerAudioView({
 }
 
 const layerStyles = StyleSheet.create({
-  // Explicit stacking for RNW Composition: backdrop behind, content in
-  // front and full-height, regardless of absolute positioning.
-  backdrop: {zIndex: 0, elevation: 0},
+  // Backdrop inside the scroll content (see header): absolute over the
+  // content box, one viewport tall, counter-translated on scroll.
+  backdrop: {position: 'absolute', top: -64, left: -64, right: -64, zIndex: 0, elevation: 0},
+  backdropImage: {zIndex: 0, elevation: 0},
+  backdropTint: {zIndex: 1, elevation: 1},
+  content: {position: 'relative', zIndex: 1, elevation: 1},
   scroll: {flex: 1, zIndex: 1, elevation: 1, position: 'relative'},
   modals: {zIndex: 2, elevation: 2},
 });
