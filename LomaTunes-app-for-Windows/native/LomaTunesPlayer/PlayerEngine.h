@@ -87,6 +87,7 @@ class PlayerEngine {
   int64_t m_loadStartedMs = 0;
   int64_t m_loadCpuMs = 0;
   bool m_firstPlayingLogged = false;
+  bool m_fallbackPending = false;
   uint64_t m_statusEmitCount = 0;
   uint64_t m_positionEventCount = 0;
   std::shared_ptr<HttpRangeState> m_rangeState;

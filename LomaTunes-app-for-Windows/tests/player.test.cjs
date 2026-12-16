@@ -75,6 +75,11 @@ test('native engine covers SMTC, adaptive, range headers, no url logging', () =>
   assert.ok(range.includes('Lookup(L"Content-Range")'));
   assert.ok(range.includes('status == 403 || status == 410'));
   assert.ok(engine.includes('TryAppendWithoutValidation(name, value)'));
+  // Progressive HTTP: platform Media Foundation source first (Android-like),
+  // exact-header range stream as fallback; intermediate failure is hidden.
+  assert.ok(engine.indexOf('modes.push_back("direct-uri")') < engine.indexOf('modes.push_back("range-headers")'));
+  assert.ok(engine.includes('load_fallback generation='));
+  assert.ok(engine.includes('m_fallbackPending'));
   assert.ok(!/\bprintf|OutputDebugString|std::cout/.test(engine + range),
     'native player must not log urls/headers');
 });

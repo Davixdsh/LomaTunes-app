@@ -1,7 +1,7 @@
 # Windows embedded CPython dependencies (independent from Android).
 # yt-dlp is pure Python for the extraction operations used by this app.
 # No cookies, credentials, or personal tokens are included.
-yt-dlp>=2024.1.0
+yt-dlp==2026.12.12
 ytmusicapi==1.11.5
 pykakasi==2.3.0
 pypinyin==0.55.0

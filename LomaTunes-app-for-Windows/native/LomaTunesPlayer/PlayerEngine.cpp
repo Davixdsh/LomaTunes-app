@@ -178,6 +178,7 @@ void PlayerEngine::EnsurePlayer() {
       m_error.clear();
       m_errorCode.clear();
       m_httpStatus = 0;
+      m_fallbackPending = false;
       pendingPositionMs = m_pendingPositionMs;
       m_pendingPositionMs = -1;
       shouldPlay = m_shouldPlay;
@@ -355,7 +356,12 @@ void PlayerEngine::Fail(std::string code, std::string message, int httpStatus,
   }
   m_loadCv.notify_all();
   UpdateTransportControls();
-  EmitStatus();
+  bool suppress = false;
+  {
+    std::lock_guard lock(m_mutex);
+    suppress = m_fallbackPending && generation == m_generation;
+  }
+  if (!suppress) EmitStatus();
 }
 
 void PlayerEngine::EmitStatus(bool didJustFinish) {
@@ -385,9 +391,11 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
   {
     std::lock_guard lock(m_mutex);
     loaded = m_loaded && m_loadedGeneration == m_generation;
-    error = m_error;
-    code = m_errorCode;
-    http = m_httpStatus;
+    // A failed first transport attempt is not a user-visible failure while
+    // the fallback attempt is still loading.
+    error = m_fallbackPending ? std::string{} : m_error;
+    code = m_fallbackPending ? std::string{} : m_errorCode;
+    http = m_fallbackPending ? 0 : m_httpStatus;
     mediaType = m_mediaType;
     generation = m_clientGeneration ? m_clientGeneration : m_generation;
     pending = !m_uri.empty() && m_pendingGeneration == m_generation &&
@@ -538,152 +546,260 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
                   Contains(protocol, "dash") || Contains(mime, "mpegurl") ||
                   Contains(uriText, ".m3u8") || Contains(mime, "dash+xml") ||
                   Contains(uriText, ".mpd");
-  try {
-    MediaSource source{nullptr};
-    bool windowsPath = uriText.size() >= 3 &&
-        std::isalpha(static_cast<unsigned char>(uriText[0])) &&
-        uriText[1] == ':' && (uriText[2] == '\\' || uriText[2] == '/');
-    if (StartsWith(uriText, "file://") || StartsWith(uriText, "file:") ||
-        windowsPath || StartsWith(uriText, "\\\\")) {
-      auto path = windowsPath || StartsWith(uriText, "\\\\")
-          ? Widen(uriText)
-          : std::wstring(Uri(Widen(uriText)).Path());
-      // file:///C:/... yields /C:/...; StorageFile wants C:\\...
-      if (path.size() >= 3 && path[0] == L'/' && path[2] == L':') {
-        path.erase(path.begin());
+  bool windowsPath = uriText.size() >= 3 &&
+      std::isalpha(static_cast<unsigned char>(uriText[0])) &&
+      uriText[1] == ':' && (uriText[2] == '\\' || uriText[2] == '/');
+  bool localFile = StartsWith(uriText, "file://") ||
+                   StartsWith(uriText, "file:") || windowsPath ||
+                   StartsWith(uriText, "\\\\");
+  // Progressive HTTP has two transports, tried in this order:
+  // 1. MediaSource::CreateFromUri — Media Foundation's own HTTP source,
+  //    the closest equivalent to Android's ExoPlayer path (range,
+  //    redirects, fragmented MP4 and buffering handled by the platform).
+  //    Signed googlevideo URLs do not need the yt-dlp headers.
+  // 2. HttpRangeStream with the exact yt-dlp headers, for sources that
+  //    reject the platform request (403/format) or need Referer/UA.
+  // The custom stream was previously the ONLY path and had never been
+  // proven with real playback; a failure there meant no music at all.
+  std::vector<std::string> modes;
+  if (localFile || adaptive || headers.empty()) {
+    modes.push_back("primary");
+  } else {
+    modes.push_back("direct-uri");
+    modes.push_back("range-headers");
+  }
+  auto resetForFallback = [&]() {
+    AdaptiveMediaSource staleAdaptive{nullptr};
+    {
+      std::lock_guard lock(m_mutex);
+      if (generation != m_generation) return;
+      if (m_rangeState) m_rangeState->Cancel();
+      m_rangeState.reset();
+      staleAdaptive = m_adaptiveSource;
+      m_adaptiveSource = nullptr;
+      m_pendingSource = nullptr;
+      m_loadedSource = nullptr;
+      m_loaded = false;
+      m_pendingPositionMs = positionMs;
+      m_error.clear();
+      m_errorCode.clear();
+      m_httpStatus = 0;
+      m_lastEmittedStatus.clear();
+    }
+    if (staleAdaptive) staleAdaptive.Close();
+    m_player.Source(nullptr);
+  };
+  for (size_t attempt = 0; attempt < modes.size(); ++attempt) {
+    const std::string mode = modes[attempt];
+    const bool lastAttempt = attempt + 1 == modes.size();
+    {
+      std::lock_guard lock(m_mutex);
+      if (generation == m_generation) m_fallbackPending = !lastAttempt;
+    }
+    try {
+      MediaSource source{nullptr};
+      if (localFile) {
+        auto path = windowsPath || StartsWith(uriText, "\\\\")
+            ? Widen(uriText)
+            : std::wstring(Uri(Widen(uriText)).Path());
+        // file:///C:/... yields /C:/...; StorageFile wants C:\\...
+        if (path.size() >= 3 && path[0] == L'/' && path[2] == L':') {
+          path.erase(path.begin());
+        }
+        auto file = co_await StorageFile::GetFileFromPathAsync(path);
+        source = MediaSource::CreateFromStorageFile(file);
+      } else if (adaptive) {
+        // HLS/DASH: AdaptiveMediaSource takes an HttpClient, so yt-dlp
+        // headers ride on manifest and segment requests.
+        HttpClient client;
+        for (auto const& [name, value] : headers) {
+          client.DefaultRequestHeaders().TryAppendWithoutValidation(name, value);
+        }
+        auto result = co_await CreateAdaptiveWithTimeout(
+            Uri(Widen(uriText)), client);
+        if (result.Status() != AdaptiveMediaSourceCreationStatus::Success) {
+          Fail("PLAYER_LOAD_ERROR",
+               "Nao foi possivel abrir o stream adaptativo (HLS/DASH).", 0,
+               generation);
+          co_return winrt::to_hstring(StatusJson());
+        }
+        {
+          std::lock_guard lock(m_mutex);
+          if (generation == m_generation) m_adaptiveSource = result.MediaSource();
+        }
+        source = MediaSource::CreateFromAdaptiveMediaSource(result.MediaSource());
+      } else if (mode == "range-headers") {
+        auto state = std::make_shared<HttpRangeState>();
+        state->uri = Uri(Widen(uriText));
+        state->headers = headers;
+        state->contentType = Widen(mime);
+        state->generation = generation;
+        co_await HttpRangeStream::ProbeAsync(state);
+        {
+          std::lock_guard lock(m_mutex);
+          if (generation == m_generation) m_rangeState = state;
+        }
+        // A generic CDN type must not replace yt-dlp's known media MIME.
+        if (!mime.empty() && (state->contentType.empty() ||
+            state->contentType == L"application/octet-stream" ||
+            state->contentType == L"binary/octet-stream")) {
+          state->contentType = Widen(mime);
+        }
+        auto stream = winrt::make<HttpRangeStream>(state);
+        source = MediaSource::CreateFromStream(
+            stream, winrt::hstring(state->contentType));
+      } else {
+        source = MediaSource::CreateFromUri(Uri(Widen(uriText)));
       }
-      auto file = co_await StorageFile::GetFileFromPathAsync(path);
-      source = MediaSource::CreateFromStorageFile(file);
-    } else if (adaptive) {
-      // HLS/DASH: AdaptiveMediaSource takes an HttpClient, so yt-dlp headers
-      // ride on manifest and segment requests.
-      HttpClient client;
+      bool superseded = false;
+      {
+        std::lock_guard lock(m_mutex);
+        superseded = generation != m_generation;
+        if (!superseded) {
+          m_source = source;
+          m_pendingSource = source;
+          m_pendingGeneration = generation;
+        }
+      }
+      if (superseded) {
+        player_log::Write("load_cancelled generation=" +
+                          std::to_string(generation) + " reason=superseded");
+        co_return winrt::to_hstring(StatusJson());
+      }
+      // Header names only (never values/URL).
+      std::string headerNames;
       for (auto const& [name, value] : headers) {
-        client.DefaultRequestHeaders().TryAppendWithoutValidation(name, value);
+        if (!headerNames.empty()) headerNames += ",";
+        headerNames += Narrow(winrt::hstring(name));
       }
-      auto result = co_await CreateAdaptiveWithTimeout(
-          Uri(Widen(uriText)), client);
-      if (result.Status() != AdaptiveMediaSourceCreationStatus::Success) {
-        Fail("PLAYER_LOAD_ERROR",
-             "Nao foi possivel abrir o stream adaptativo (HLS/DASH).", 0,
+      player_log::Write(
+          "load generation=" + std::to_string(generation) +
+          " attempt=" + std::to_string(attempt + 1) + " mode=" + mode +
+          " mediaType=" + mediaType + " protocol=" + protocol +
+          " mime=" + mime + " ext=" + ext +
+          " adaptive=" + (adaptive ? "true" : "false") +
+          " headers=" + headerNames);
+      m_player.Source(source);
+      player_log::Write("media_source_set generation=" +
+                        std::to_string(generation) + " mode=" + mode);
+      EmitStatus();
+      // expo-av contract: loadAsync resolves only after MediaOpened, or
+      // with the MediaFailed error. Two transport attempts share the JS
+      // 35s guard: 15s each; a single attempt keeps the full 30s.
+      const int64_t loadTimeoutMs = modes.size() > 1 ? 15000 : 30000;
+      bool timedOut = false;
+      {
+        std::unique_lock lock(m_mutex);
+        timedOut = !m_loadCv.wait_for(
+            lock, std::chrono::milliseconds(loadTimeoutMs), [&] {
+              return generation != m_generation ||
+                     (m_loaded && m_loadedGeneration == generation) ||
+                     !m_error.empty();
+            });
+      }
+      bool loaded = false;
+      bool supersededAfterWait = false;
+      std::string attemptErrorCode;
+      int attemptHttp = 0;
+      {
+        std::lock_guard lock(m_mutex);
+        loaded = m_loaded && m_loadedGeneration == generation;
+        supersededAfterWait = generation != m_generation;
+        attemptErrorCode = m_errorCode;
+        attemptHttp = m_httpStatus;
+      }
+      if (loaded || supersededAfterWait) {
+        co_return winrt::to_hstring(StatusJson());
+      }
+      if (timedOut) {
+        player_log::Write("loadTimeout generation=" +
+                          std::to_string(generation) + " mode=" + mode +
+                          " cpuMs=" +
+                          std::to_string(player_log::ProcessCpuMs() -
+                                         m_loadCpuMs));
+        if (!lastAttempt) {
+          player_log::Write("load_fallback generation=" +
+                            std::to_string(generation) + " from=" + mode +
+                            " reason=timeout");
+          resetForFallback();
+          continue;
+        }
+        resetForFallback();
+        {
+          std::lock_guard lock(m_mutex);
+          if (generation == m_generation) m_fallbackPending = false;
+        }
+        Fail("PLAYER_LOAD_TIMEOUT",
+             "O player nativo demorou demais para abrir a midia.", 0,
              generation);
         co_return winrt::to_hstring(StatusJson());
       }
+      // MediaFailed for this attempt.
+      if (!lastAttempt) {
+        player_log::Write("load_fallback generation=" +
+                          std::to_string(generation) + " from=" + mode +
+                          " reason=" + attemptErrorCode +
+                          " httpStatus=" + std::to_string(attemptHttp));
+        resetForFallback();
+        continue;
+      }
       {
         std::lock_guard lock(m_mutex);
-        if (generation == m_generation) m_adaptiveSource = result.MediaSource();
+        if (generation == m_generation) m_fallbackPending = false;
       }
-      source = MediaSource::CreateFromAdaptiveMediaSource(result.MediaSource());
-    } else if (!headers.empty()) {
-      // Progressive with headers: ranged HTTP stream (see HttpRangeStream).
-      auto state = std::make_shared<HttpRangeState>();
-      state->uri = Uri(Widen(uriText));
-      state->headers = headers;
-      state->contentType = Widen(mime);
-      state->generation = generation;
-      co_await HttpRangeStream::ProbeAsync(state);
+      EmitStatus();
+      co_return winrt::to_hstring(StatusJson());
+    } catch (winrt::hresult_error const& error) {
+      int http = HttpStatusFrom(error);
+      bool superseded = false;
       {
         std::lock_guard lock(m_mutex);
-        if (generation == m_generation) m_rangeState = state;
+        superseded = generation != m_generation;
       }
-      // A generic CDN type must not replace yt-dlp's known media MIME.
-      if (!mime.empty() && (state->contentType.empty() ||
-          state->contentType == L"application/octet-stream" ||
-          state->contentType == L"binary/octet-stream")) {
-        state->contentType = Widen(mime);
-      state->generation = generation;
+      if (superseded) co_return winrt::to_hstring(StatusJson());
+      if (!lastAttempt) {
+        player_log::Write("load_fallback generation=" +
+                          std::to_string(generation) + " from=" + mode +
+                          " reason=exception httpStatus=" +
+                          std::to_string(http));
+        resetForFallback();
+        continue;
       }
-      auto stream = winrt::make<HttpRangeStream>(state);
-      source = MediaSource::CreateFromStream(
-          stream, winrt::hstring(state->contentType));
-    } else {
-      source = MediaSource::CreateFromUri(Uri(Widen(uriText)));
-    }
-    bool superseded = false;
-    {
-      std::lock_guard lock(m_mutex);
-      superseded = generation != m_generation;
-      if (!superseded) {
-        m_source = source;
-        m_pendingSource = source;
-        m_pendingGeneration = generation;
+      {
+        std::lock_guard lock(m_mutex);
+        if (generation == m_generation) m_fallbackPending = false;
       }
-    }
-    if (superseded) {
-      player_log::Write("load_cancelled generation=" +
-                        std::to_string(generation) + " reason=superseded");
+      Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
+                                      : "PLAYER_LOAD_ERROR",
+           http == 403 || http == 410
+               ? "A URL temporaria expirou; extraia novamente."
+               : "Falha de rede ao abrir a fonte de midia.",
+           http, generation);
+      co_return winrt::to_hstring(StatusJson());
+    } catch (...) {
+      bool superseded = false;
+      {
+        std::lock_guard lock(m_mutex);
+        superseded = generation != m_generation;
+      }
+      if (superseded) co_return winrt::to_hstring(StatusJson());
+      if (!lastAttempt) {
+        player_log::Write("load_fallback generation=" +
+                          std::to_string(generation) + " from=" + mode +
+                          " reason=exception");
+        resetForFallback();
+        continue;
+      }
+      {
+        std::lock_guard lock(m_mutex);
+        if (generation == m_generation) m_fallbackPending = false;
+      }
+      Fail("PLAYER_LOAD_ERROR", "Falha ao abrir a fonte de midia.", 0,
+           generation);
       co_return winrt::to_hstring(StatusJson());
     }
-    // Header names only (never values/URL): proves UA/Referer/Origin were
-    // forwarded to the native reader.
-    std::string headerNames;
-    for (auto const& [name, value] : headers) {
-      if (!headerNames.empty()) headerNames += ",";
-      headerNames += Narrow(winrt::hstring(name));
-    }
-    player_log::Write(
-        "load generation=" + std::to_string(generation) +
-        " mediaType=" + mediaType + " protocol=" + protocol +
-        " mime=" + mime + " ext=" + ext +
-        " adaptive=" + (adaptive ? "true" : "false") +
-        " headers=" + headerNames);
-    m_player.Source(source);
-    player_log::Write("media_source_set generation=" +
-                      std::to_string(generation));
-    EmitStatus();
-    // expo-av contract: loadAsync resolves only after MediaOpened, or
-    // with the MediaFailed error. Returning right after Source() was the
-    // false confirmation that hid controls over a stream that never
-    // opened. MediaOpened/MediaFailed wake the wait below.
-    // Wait on MediaOpened/MediaFailed/supersede instead of polling. This
-    // coroutine runs on the module's detached load thread, so a condition
-    // wait does not block the UI or JS dispatcher.
-    constexpr int64_t kLoadTimeoutMs = 30000;
-    bool timedOut = false;
-    {
-      std::unique_lock lock(m_mutex);
-      timedOut = !m_loadCv.wait_for(
-          lock, std::chrono::milliseconds(kLoadTimeoutMs), [&] {
-            return generation != m_generation ||
-                   (m_loaded && m_loadedGeneration == generation) ||
-                   !m_error.empty();
-          });
-    }
-    if (timedOut) {
-      AdaptiveMediaSource timedOutAdaptive{nullptr};
-      {
-        std::lock_guard lock(m_mutex);
-        if (generation == m_generation) {
-          if (m_rangeState) m_rangeState->Cancel();
-          timedOutAdaptive = m_adaptiveSource;
-          m_adaptiveSource = nullptr;
-          m_pendingSource = nullptr;
-        }
-      }
-      if (timedOutAdaptive) timedOutAdaptive.Close();
-      if (generation == m_generation) m_player.Source(nullptr);
-      player_log::Write("loadTimeout generation=" +
-                        std::to_string(generation) + " cpuMs=" +
-                        std::to_string(player_log::ProcessCpuMs() -
-                                       m_loadCpuMs));
-      Fail("PLAYER_LOAD_TIMEOUT",
-           "O player nativo demorou demais para abrir a midia.", 0,
-           generation);
-    }
-    co_return winrt::to_hstring(StatusJson());
-  } catch (winrt::hresult_error const& error) {
-    int http = HttpStatusFrom(error);
-    Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
-                                    : "PLAYER_LOAD_ERROR",
-         http == 403 || http == 410
-             ? "A URL temporaria expirou; extraia novamente."
-             : "Falha de rede ao abrir a fonte de midia.",
-         http, generation);
-    co_return winrt::to_hstring(StatusJson());
-  } catch (...) {
-    Fail("PLAYER_LOAD_ERROR", "Falha ao abrir a fonte de midia.", 0, generation);
-    co_return winrt::to_hstring(StatusJson());
   }
+  co_return winrt::to_hstring(StatusJson());
 }
 
 std::string PlayerEngine::Play() {
@@ -740,6 +856,7 @@ std::string PlayerEngine::Unload() {
     m_loadedSource = nullptr;
     m_lastEmittedStatus.clear();
     m_loaded = false;
+    m_fallbackPending = false;
     m_shouldPlay = false;
     m_uri.clear();
     m_pendingPositionMs = -1;

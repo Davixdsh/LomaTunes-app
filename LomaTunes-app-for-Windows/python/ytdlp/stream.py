@@ -7,6 +7,8 @@ source. Legacy explicit file-download helpers remain available separately.
 import os
 import re
 import time
+import urllib.error
+import urllib.request
 from typing import Any, Dict, Optional
 
 import yt_dlp
@@ -140,19 +142,31 @@ def _base_opts(format_spec: str, player_client: Optional[str] = None) -> Dict[st
 
 
 
-# Clients that, in local tests, extracted where the default/android/ios
-# clients hit "Sign in to confirm you're not a bot". Only tried after an
-# auth/provider block, in this order, stopping at the first success.
-_AUTH_RETRY_CLIENTS = ("android_music", "ios_music", "tv_embedded", "android")
+# Retry clients must exist in the pinned yt-dlp. The old
+# The previously used music/tv client names no longer exist in yt-dlp:
+# yt-dlp silently fell back to the default client, so an auth-blocked
+# extraction repeated the same request three times and never recovered.
+# visionos still exposes the AAC/m4a audio format and android_vr exposes a
+# muxed MP4; neither currently requires a GVS PO token for these formats.
+_RETRY_CLIENTS = {
+    "audio": ("visionos", "android_vr"),
+    "video": ("android_vr", "visionos"),
+}
+_RETRYABLE_CODES = (
+    "YTDLP_AUTH_REQUIRED",
+    "YTDLP_PROVIDER_BLOCKED",
+    "YTDLP_FORMAT_NOT_FOUND",
+)
 
 
 def _retry_after_block(url, format_spec, media_type, first_result):
     attempts = [{
         "client": "default", "code": first_result.get("code"),
         "success": False, "ms": first_result.get("extraction_ms"),
+        "probe_status": first_result.get("probe_status"),
     }]
     alternate = first_result
-    for client in _AUTH_RETRY_CLIENTS:
+    for client in _RETRY_CLIENTS.get(media_type, _RETRY_CLIENTS["audio"]):
         print(f"[LomaTunesStream] stage={media_type.upper()}_CLIENT_RETRY "
               f"client={client} reason={alternate.get('code')}", flush=True)
         alternate = _extract(url, format_spec, media_type, player_client=client)
@@ -160,11 +174,11 @@ def _retry_after_block(url, format_spec, media_type, first_result):
             "client": client, "code": alternate.get("code"),
             "success": alternate.get("success", False),
             "ms": alternate.get("extraction_ms"),
+            "probe_status": alternate.get("probe_status"),
         })
         if alternate.get("success"):
             break
-        if alternate.get("code") not in (
-                "YTDLP_AUTH_REQUIRED", "YTDLP_PROVIDER_BLOCKED"):
+        if alternate.get("code") not in _RETRYABLE_CODES:
             break
     alternate["extraction_attempts"] = attempts
     return alternate
@@ -204,11 +218,11 @@ def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
     }
     format_spec = quality_map.get(quality, quality_map["high"]) + '/best[acodec!=none]'
     result = _extract(url, format_spec, "audio")
-    # Datacenter / restricted networks: the default web client can hit
-    # "Sign in to confirm you're not a bot" while the Android app client
-    # is still accepted (same retry the video-file path already uses).
-    if result.get("success") or result.get("code") not in (
-            "YTDLP_AUTH_REQUIRED", "YTDLP_PROVIDER_BLOCKED"):
+    # The default client can hit an auth/bot block, return no compatible
+    # format, or return a signed URL the CDN then rejects with 403/410
+    # (missing PO token). All three are client-dependent, so try the
+    # current alternate clients before giving up.
+    if result.get("success") or result.get("code") not in _RETRYABLE_CODES:
         return result
     return _retry_after_block(url, format_spec, "audio", result)
 
@@ -254,25 +268,19 @@ def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
         f"best{muxed}",
     ])
     result = _extract(url, progressive, "video")
-    if not result.get("success") and result.get("code") in (
-            "YTDLP_AUTH_REQUIRED", "YTDLP_PROVIDER_BLOCKED"):
+    if not result.get("success") and result.get("code") in _RETRYABLE_CODES:
         return _retry_after_block(url, progressive, "video", result)
     height = result.get("height") or 0
-    missing = result.get("code") == "YTDLP_FORMAT_NOT_FOUND"
     below_hd = result.get("success") and max_height >= 720 and 0 < height < 720
-    if not (missing or below_hd):
+    if not below_hd:
         return result
-    # Try another client once before accepting an SD source. Preserve the
-    # playable first source if the alternate offers no improvement.
-    reason = "format-not-found" if missing else "below-hd"
-    print(f"[LomaTunesStream] stage=VIDEO_CLIENT_RETRY client=android reason={reason}", flush=True)
-    alternate = _extract(url, progressive, "video", player_client="android")
-    if below_hd and (not alternate.get("success") or (alternate.get("height") or 0) <= height):
+    # Try alternate clients before accepting an SD source. Preserve the
+    # playable first source if no alternate offers an improvement.
+    alternate = _retry_after_block(
+        url, progressive, "video",
+        {**result, "success": False, "code": "YTDLP_FORMAT_NOT_FOUND"})
+    if not alternate.get("success") or (alternate.get("height") or 0) <= height:
         return result
-    alternate["extraction_attempts"] = [
-        {"client": "default", "code": result.get("code"), "ms": result.get("extraction_ms")},
-        {"client": "android", "code": alternate.get("code"), "success": alternate.get("success", False), "ms": alternate.get("extraction_ms")},
-    ]
     return alternate
 
 
@@ -757,6 +765,35 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
 # Low-level extraction
 # ---------------------------------------------------------------------------
 
+def _probe_stream_url(stream_url: str, headers: Dict[str, Any]) -> Optional[int]:
+    """Return the CDN status for a 1-byte ranged GET, or None if unknown.
+
+    Extraction success is not playback success: a client whose format URL
+    needs a PO token extracts fine and then gets HTTP 403 from the CDN.
+    Android's ExoPlayer discovers that at load time and the shared retry
+    re-extracts with the same client; on Windows we probe here so the
+    alternate-client retry can pick a URL the CDN actually accepts.
+    Only 403/410 are treated as rejection by the caller; transient network
+    errors stay unknown and the native player reports them itself.
+    """
+    probe_headers = {
+        str(name): str(value)
+        for name, value in (headers or {}).items()
+        if value is not None and str(name).lower() not in (
+            "accept-encoding", "host", "range", "content-length", "connection")
+    }
+    probe_headers["Range"] = "bytes=0-0"
+    request = urllib.request.Request(stream_url, headers=probe_headers)
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            response.read(1)
+            return int(response.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
+    except Exception:
+        return None
+
+
 def _extract(url: str, format_spec: str, media_type: str, player_client: Optional[str] = None) -> Dict[str, Any]:
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
@@ -821,6 +858,29 @@ def _extract(url: str, format_spec: str, media_type: str, player_client: Optiona
             for key in ("abr", "acodec", "height", "width", "vcodec", "fps"):
                 if key in info:
                     result[key] = info[key]
+
+            probe_status = _probe_stream_url(
+                stream_url, result["http_headers"])
+            result["probe_status"] = probe_status
+            if probe_status in (403, 410):
+                rejected = _error(
+                    f"Stream URL rejected by CDN with HTTP {probe_status}")
+                rejected.update({
+                    "code": "YTDLP_PROVIDER_BLOCKED",
+                    "player_client": player_client or "default",
+                    "format_id": result.get("format_id", ""),
+                    "ext": ext,
+                    "protocol": protocol,
+                    "probe_status": probe_status,
+                    "extraction_ms": int((time.monotonic() - started) * 1000),
+                })
+                print(
+                    f"[LomaTunesStream] stage=PROBE_REJECTED type={media_type} "
+                    f"client={player_client or 'default'} status={probe_status} "
+                    f"format_id={result.get('format_id', '')}",
+                    flush=True,
+                )
+                return rejected
 
             # Log the selected format for diagnostics.
             print(

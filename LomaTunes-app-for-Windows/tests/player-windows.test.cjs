@@ -155,9 +155,9 @@ int main() {
   assert.match(execFileSync(exe, {encoding: 'utf8'}), /range-ok/);
 });
 
-test('windows python retries music/tv clients only after auth block', () => {
+test('windows python retries current clients after auth/format/probe rejection', () => {
   const stream = read('python/ytdlp/stream.py');
-  assert.match(stream, /_AUTH_RETRY_CLIENTS = \("android_music", "ios_music", "tv_embedded", "android"\)/);
+  assert.match(stream, /"audio": \("visionos", "android_vr"\)/); assert.match(stream, /"video": \("android_vr", "visionos"\)/); assert.ok(!stream.includes('android_music')); assert.match(stream, /_probe_stream_url/); assert.match(stream, /probe_status in \(403, 410\)/);
   assert.match(stream, /def _retry_after_block/);
   assert.match(stream, /_retry_after_block\(url, format_spec, "audio", result\)/);
   assert.match(stream, /_retry_after_block\(url, progressive, "video", result\)/);
@@ -172,14 +172,14 @@ mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 calls = []
 def fake_extract(url, fmt, media_type, player_client=None):
     calls.append(player_client)
-    if player_client == 'ios_music':
+    if player_client == 'android_vr':
         return {'success': True, 'url': 'https://cdn.example/a.m4a', 'extraction_ms': 3}
     return {'success': False, 'code': 'YTDLP_AUTH_REQUIRED', 'extraction_ms': 1}
 mod._extract = fake_extract
 result = mod.get_audio_stream_url('https://www.youtube.com/watch?v=x')
 assert result['success'], result
-assert calls == [None, 'android_music', 'ios_music'], calls
-assert [a['client'] for a in result['extraction_attempts']] == ['default', 'android_music', 'ios_music']
+assert calls == [None, 'visionos', 'android_vr'], calls
+assert [a['client'] for a in result['extraction_attempts']] == ['default', 'visionos', 'android_vr']
 print('retry-ok')
 `);
   assert.match(execFileSync('python3', [script], {encoding: 'utf8'}), /retry-ok/);
