@@ -171,10 +171,10 @@ end;
 
 #ifdef OnlineInstaller
 { Run a PowerShell script hidden and wait; True on exit code 0.
-  The script is written to a .ps1 file in {tmp} and run with -File:
+  The script is written to a .ps1 file in the temp folder and run with -File:
   passing code through -Command quoting proved unreliable (the
   signature check failed without ever reporting what it saw).
-  The script logs to {tmp}\lomatunes-setup-step.log, which is copied
+  The script logs to lomatunes-setup-step.log in temp, which is copied
   into the setup log so failures are diagnosable. }
 function RunPowerShell(const Script: String): Boolean;
 var
