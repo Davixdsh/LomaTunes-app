@@ -176,3 +176,17 @@ int main() {
     path.join(root, 'native/LomaTunesPlayer'), harness, '-o', exe]);
   assert.match(execFileSync(exe, {encoding: 'utf8'}), /probe-ok/);
 });
+
+test('adapter: stale handle cannot drive the single native engine', () => {
+  const src = read('src/adapters/expo-av.windows.js');
+  // Audio<->video switch: new mode loads/starts, then shared code stops and
+  // unloads the old handle. Only the current owner may reach native calls.
+  assert.ok(src.includes('isCurrent()'));
+  assert.ok(src.includes('owner === this && this.generation === session.generation'));
+  assert.ok(src.includes('if (!this.isCurrent()) return this.staleStatus();'));
+  const unload = src.slice(src.indexOf('async unloadAsync()'));
+  assert.ok(unload.indexOf('isCurrent') < unload.indexOf("call('unload')"),
+    'stale unload returns before the native unload');
+  assert.ok(!src.includes('owner = this;\n    return this.command'),
+    'stale playAsync must not reclaim ownership');
+});

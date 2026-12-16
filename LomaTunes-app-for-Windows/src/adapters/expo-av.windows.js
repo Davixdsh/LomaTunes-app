@@ -194,8 +194,10 @@ class PlaybackHandle {
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer);
     }
-    // A newer track superseded this load while it was opening.
-    if (generation !== session.generation) return status;
+    // A newer track superseded this load while it was opening. This handle
+    // no longer owns the single native engine; shared code unloads it, and
+    // that unload must be a no-op (see isCurrent), not kill the new track.
+    if (generation !== session.generation) { this.loaded = false; return status; }
     this.loaded = status.isLoaded;
     dispatch(status, generation, true);
     scheduleNativeCorrection(generation);
@@ -210,8 +212,22 @@ class PlaybackHandle {
     }
     return status;
   }
+  // One native engine backs every handle. Only the current owner may drive
+  // it: the shared audio<->video switch loads the new mode, starts it, and
+  // only then stops/unloads the old handle — on Android those are separate
+  // players, here an unguarded stale stop/unload would kill the new mode.
+  isCurrent() {
+    return owner === this && this.generation === session.generation;
+  }
+  staleStatus() {
+    return normalizeStatus({
+      isLoaded: false, isPlaying: false, isBuffering: false,
+      mediaType: this.mediaType, generation: this.generation,
+    });
+  }
   async command(method, ...args) {
-    const generation = this.generation || session.generation;
+    if (!this.isCurrent()) return this.staleStatus();
+    const generation = this.generation;
     const status = await call(method, ...args);
     if (generation === session.generation) {
       dispatch(status, generation, true);
@@ -220,26 +236,28 @@ class PlaybackHandle {
     return status;
   }
   async getStatusAsync() {
+    if (!this.isCurrent()) return this.staleStatus();
     const status = await call('getStatus');
-    const generation = this.generation || session.generation;
-    if (generation === session.generation) dispatch(status, generation);
+    if (this.isCurrent()) dispatch(status, this.generation);
     return status;
   }
   async playAsync() {
-    if (!this.generation || this.generation === session.generation) owner = this;
+    // A stale handle must never reclaim ownership of the engine.
     return this.command('play');
   }
   async pauseAsync() { return this.command('pause'); }
   async stopAsync() { return this.command('stop'); }
   async unloadAsync() {
-    const wasOwner = owner === this;
-    if (wasOwner) owner = null;
-    stopPolling();
     this.loaded = false;
+    // Stale handle (superseded by the other mode/track): the engine now
+    // belongs to the newer load, so unloading here would silence it.
+    if (!this.isCurrent()) return this.staleStatus();
+    owner = null;
+    stopPolling();
     lastDispatchedSignature = '';
     // Invalidate before the native call: any queued MediaOpened/status event
     // for the old source is stale by the time it reaches JS.
-    if (wasOwner && this.generation === session.generation) invalidateSession(session);
+    invalidateSession(session);
     return call('unload');
   }
   async setPositionAsync(positionMillis) { return this.command('seekTo', positionMillis); }
