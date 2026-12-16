@@ -170,17 +170,33 @@ end;
 
 
 #ifdef OnlineInstaller
-{ Run a PowerShell one-liner hidden and wait; True on exit code 0.
-  Used for downloads and verification so no extra tools are embedded. }
+{ Run a PowerShell script hidden and wait; True on exit code 0.
+  The script is written to a .ps1 file in {tmp} and run with -File:
+  passing code through -Command quoting proved unreliable (the
+  signature check failed without ever reporting what it saw).
+  The script logs to {tmp}\lomatunes-setup-step.log, which is copied
+  into the setup log so failures are diagnosable. }
 function RunPowerShell(const Script: String): Boolean;
 var
   ResultCode: Integer;
+  ScriptPath, LogPath: String;
+  LogText: AnsiString;
 begin
-  { ErrorActionPreference Stop: a failed download must exit nonzero,
-    not fall through to the verification step with a missing file. }
+  ScriptPath := ExpandConstant('{tmp}\lomatunes-setup-step.ps1');
+  LogPath := ExpandConstant('{tmp}\lomatunes-setup-step.log');
+  DeleteFile(LogPath);
+  SaveStringToFile(ScriptPath,
+    '$ErrorActionPreference = ''Stop''' + #13#10 +
+    '$ProgressPreference = ''SilentlyContinue''' + #13#10 +
+    'try {' + #13#10 + Script + #13#10 +
+    '} catch {' + #13#10 +
+    '  $_ | Out-String | Add-Content -LiteralPath ''' + LogPath + '''' + #13#10 +
+    '  exit 1' + #13#10 + '}' + #13#10, False);
   Result := Exec('powershell.exe',
-    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference=''Stop''; ' + Script + '"',
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  if LoadStringFromFile(LogPath, LogText) then
+    Log('PowerShell step: ' + LogText);
 end;
 
 { Download one official Microsoft prerequisite from its aka.ms link
@@ -188,67 +204,38 @@ end;
   Microsoft Corporation before it is ever executed. }
 function DownloadMicrosoftPrerequisite(const Url, FileName, DisplayName: String): String;
 var
-  Dest, DiagPath, Q: String;
-  Diag: AnsiString;
+  Dest: String;
 begin
   Result := '';
-  Q := Chr(39);
-  DiagPath := ExpandConstant('{tmp}\sig-diagnostic.txt');
   Dest := ExpandConstant('{tmp}\') + FileName;
   Log('Downloading prerequisite from official Microsoft link: ' + DisplayName);
   if not RunPowerShell(
-      '[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; ' +
-      'Invoke-WebRequest -Uri ' + Q + Url + Q + ' -OutFile ' + Q + Dest + Q + ' -UseBasicParsing') then
-    Result := 'Nao foi possivel baixar ' + DisplayName +
-      ' do site oficial da Microsoft. Verifique a conexao com a internet e tente novamente.'
-  else
-  begin
-    { Record what verification actually saw in the setup log, so a
-      failure is diagnosable instead of a bare refusal. }
-    RunPowerShell(
-      'try { $s=Get-AuthenticodeSignature ' + Q + Dest + Q + '; ' +
-      Q + 'status=[' + Q + '+$s.Status+' + Q + '] subject=[' + Q + '+$s.SignerCertificate.Subject+' + Q + '] size=' + Q + '+(Get-Item ' + Q + Dest + Q + ').Length } ' +
-      'catch { ' + Q + 'error: ' + Q + '+$_.Exception.Message } | ' +
-      'Set-Content ' + Q + DiagPath + Q);
-    if LoadStringFromFile(DiagPath, Diag) then
-      Log('Prerequisite signature diagnostic: ' + Diag);
-    if not RunPowerShell(
-        '$s=Get-AuthenticodeSignature ' + Q + Dest + Q + '; ' +
-        'if($s.Status -ne ' + Q + 'Valid' + Q + ' -or $s.SignerCertificate.Subject -notmatch ' + Q + 'Microsoft Corporation' + Q + '){exit 1}') then
-      Result := 'A assinatura digital de ' + DisplayName +
-        ' nao pode ser confirmada. O LomaTunes nao foi instalado.';
-  end;
+      '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
+      'Invoke-WebRequest -Uri ''' + Url + ''' -OutFile ''' + Dest + ''' -UseBasicParsing' + #13#10 +
+      '$s = Get-AuthenticodeSignature -LiteralPath ''' + Dest + '''' + #13#10 +
+      '"status=$($s.Status) subject=$($s.SignerCertificate.Subject) size=$((Get-Item -LiteralPath ''' + Dest + ''').Length)" | ' +
+      'Add-Content -LiteralPath ''' + ExpandConstant('{tmp}\lomatunes-setup-step.log') + '''' + #13#10 +
+      'if ($s.Status -ne ''Valid'' -or $s.SignerCertificate.Subject -notmatch ''Microsoft Corporation'') {' + #13#10 +
+      '  throw "Authenticode verification failed: $($s.Status) $($s.SignerCertificate.Subject)"' + #13#10 +
+      '}') then
+    Result := 'Nao foi possivel baixar ou confirmar a assinatura de ' + DisplayName +
+      ' do site oficial da Microsoft. Verifique a conexao com a internet e tente novamente.';
 end;
 
 { Download the embedded-Python payload (CPython + Python libraries;
-  python-app, our own code, ships inside the setup) from the public LomaTunes-Python-dependances repository,
-  verify the SHA-256 pinned at build time, and extract it into the
-  app folder. The loader DLLs the exe links against are copied beside
-  LomaTunes.exe, exactly where the offline distribution puts them. }
+  python-app, our own code, ships inside the setup) from the public
+  LomaTunes-Python-dependances repository, verify the SHA-256 pinned
+  at build time, and extract it into the app folder. The loader DLLs
+  the exe links against are copied beside LomaTunes.exe, exactly
+  where the offline distribution puts them. }
 function InstallPythonPayload: String;
 var
-  ZipPath, AppDir, Q: String;
+  ZipPath, AppDir: String;
 begin
   Result := '';
-  Q := Chr(39);
   ZipPath := ExpandConstant('{tmp}\lomatunes-python-payload.zip');
   AppDir := ExpandConstant('{app}');
   Log('Downloading Python payload: {#PythonPayloadUrl}');
-  if not RunPowerShell(
-      '[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; ' +
-      'Invoke-WebRequest -Uri ' + Q + '{#PythonPayloadUrl}' + Q + ' -OutFile ' + Q + ZipPath + Q + ' -UseBasicParsing') then
-  begin
-    Result := 'Nao foi possivel baixar os componentes do Python. ' +
-      'Verifique a conexao com a internet e tente novamente.';
-    Exit;
-  end;
-  if not RunPowerShell(
-      'if((Get-FileHash ' + Q + ZipPath + Q + ' -Algorithm SHA256).Hash -ne ' + Q + '{#PythonPayloadSha256}' + Q + '){exit 1}') then
-  begin
-    Result := 'A verificacao de integridade (SHA-256) dos componentes do Python falhou. ' +
-      'O LomaTunes nao foi instalado.';
-    Exit;
-  end;
   if not ForceDirectories(AppDir) then
   begin
     Result := 'Nao foi possivel criar a pasta de instalacao.';
@@ -258,9 +245,16 @@ begin
     site-packages from an older payload never survive. }
   DelTree(AppDir + '\python', True, True, True);
   if not RunPowerShell(
-      'Expand-Archive -LiteralPath ' + Q + ZipPath + Q + ' -DestinationPath ' + Q + AppDir + Q + ' -Force') then
+      '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
+      'Invoke-WebRequest -Uri ''{#PythonPayloadUrl}'' -OutFile ''' + ZipPath + ''' -UseBasicParsing' + #13#10 +
+      '$hash = (Get-FileHash -LiteralPath ''' + ZipPath + ''' -Algorithm SHA256).Hash' + #13#10 +
+      '"python payload sha256=$hash size=$((Get-Item -LiteralPath ''' + ZipPath + ''').Length)" | ' +
+      'Add-Content -LiteralPath ''' + ExpandConstant('{tmp}\lomatunes-setup-step.log') + '''' + #13#10 +
+      'if ($hash -ne ''{#PythonPayloadSha256}'') { throw "Python payload SHA-256 mismatch: $hash" }' + #13#10 +
+      'Expand-Archive -LiteralPath ''' + ZipPath + ''' -DestinationPath ''' + AppDir + ''' -Force') then
   begin
-    Result := 'Nao foi possivel extrair os componentes do Python.';
+    Result := 'Nao foi possivel baixar, verificar ou extrair os componentes do Python. ' +
+      'Verifique a conexao com a internet e tente novamente.';
     Exit;
   end;
   if not (FileExists(AppDir + '\python\python312.dll') and
