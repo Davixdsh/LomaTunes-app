@@ -193,12 +193,12 @@ begin
   Log('Downloading prerequisite from official Microsoft link: ' + DisplayName);
   if not RunPowerShell(
       '[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; ' +
-      'Invoke-WebRequest -Uri ' + Q + Url + Q + ' -OutFile ' + Q + Dest + Q + ' -UseBasicParsing') then
+      'Invoke-WebRequest -Uri ' + '''' + Url + '''' + ' -OutFile ' + '''' + Dest + '''' + ' -UseBasicParsing') then
     Result := 'Nao foi possivel baixar ' + DisplayName +
       ' do site oficial da Microsoft. Verifique a conexao com a internet e tente novamente.'
   else if not RunPowerShell(
-      '$s=Get-AuthenticodeSignature ' + Q + Dest + Q + '; ' +
-      'if($s.Status -ne ' + Q + 'Valid' + Q + ' -or $s.SignerCertificate.Subject -notmatch ' + Q + 'Microsoft Corporation' + Q + '){exit 1}') then
+      '$s=Get-AuthenticodeSignature ' + '''' + Dest + '''' + '; ' +
+      'if($s.Status -ne ' + '''' + 'Valid' + '''' + ' -or $s.SignerCertificate.Subject -notmatch ' + '''' + 'Microsoft Corporation' + '''' + '){exit 1}') then
     Result := 'A assinatura digital de ' + DisplayName +
       ' nao pode ser confirmada. O LomaTunes nao foi instalado.';
 end;
@@ -218,14 +218,14 @@ begin
   Log('Downloading Python payload: {#PythonPayloadUrl}');
   if not RunPowerShell(
       '[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; ' +
-      'Invoke-WebRequest -Uri ' + Q + '{#PythonPayloadUrl}' + Q + ' -OutFile ' + Q + ZipPath + Q + ' -UseBasicParsing') then
+      'Invoke-WebRequest -Uri ' + '''' + '{#PythonPayloadUrl}' + '''' + ' -OutFile ' + '''' + ZipPath + '''' + ' -UseBasicParsing') then
   begin
     Result := 'Nao foi possivel baixar os componentes do Python. ' +
       'Verifique a conexao com a internet e tente novamente.';
     Exit;
   end;
   if not RunPowerShell(
-      'if((Get-FileHash ' + Q + ZipPath + Q + ' -Algorithm SHA256).Hash -ne ' + Q + '{#PythonPayloadSha256}' + Q + '){exit 1}') then
+      'if((Get-FileHash ' + '''' + ZipPath + '''' + ' -Algorithm SHA256).Hash -ne ' + '''' + '{#PythonPayloadSha256}' + '''' + '){exit 1}') then
   begin
     Result := 'A verificacao de integridade (SHA-256) dos componentes do Python falhou. ' +
       'O LomaTunes nao foi instalado.';
@@ -240,7 +240,7 @@ begin
     site-packages from an older payload never survive. }
   DelTree(AppDir + '\python', True, True, True);
   if not RunPowerShell(
-      'Expand-Archive -LiteralPath ' + Q + ZipPath + Q + ' -DestinationPath ' + Q + AppDir + Q + ' -Force') then
+      'Expand-Archive -LiteralPath ' + '''' + ZipPath + '''' + ' -DestinationPath ' + '''' + AppDir + '''' + ' -Force') then
   begin
     Result := 'Nao foi possivel extrair os componentes do Python.';
     Exit;
