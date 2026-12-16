@@ -21,6 +21,11 @@ on:
         description: Publish prerelease after all tests pass
         type: boolean
         default: false
+      installer_variant:
+        description: Installer variant (online = small setup downloading prerequisites/Python payload; offline = everything embedded)
+        type: choice
+        options: [online, offline]
+        default: online
 
 permissions:
   contents: write
@@ -228,17 +233,23 @@ jobs:
         if: inputs.target == 'installer' || inputs.target == 'all'
         shell: pwsh
         run: |
-          .\scripts\prepare-distribution.ps1
+          if ('${{ inputs.installer_variant }}' -eq 'online') {
+            .\scripts\prepare-distribution.ps1 -ExcludePython
+          } else {
+            .\scripts\prepare-distribution.ps1
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\workflow-timing.ps1 mark distribution_end
 
-      # Official Microsoft prerequisites embedded in the setup so the
-      # end user downloads nothing extra; signatures verified here.
-      # Cached like the other downloads, keyed by month so the 'latest'
-      # aka.ms installers still refresh regularly instead of freezing.
+      # Offline variant only: official Microsoft prerequisites embedded
+      # in the setup; signatures verified here. Cached like the other
+      # downloads, keyed by month so the 'latest' aka.ms installers
+      # still refresh regularly instead of freezing. The online
+      # variant downloads them from aka.ms at install time instead
+      # (signature verified by the setup), so no cache is needed.
       - name: Prerequisite cache key
         id: prereq_key
-        if: inputs.target == 'installer' || inputs.target == 'all'
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'offline'
         shell: pwsh
         run: |
           $month = [DateTime]::UtcNow.ToString('yyyy-MM')
@@ -246,14 +257,14 @@ jobs:
 
       - name: Cache official prerequisites
         id: cache_prereqs
-        if: inputs.target == 'installer' || inputs.target == 'all'
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'offline'
         uses: actions/cache/restore@v4
         with:
           path: LomaTunes-app-for-Windows/installer/prereqs
           key: windows-x64-prereqs-${{ steps.prereq_key.outputs.month }}-${{ hashFiles('LomaTunes-app-for-Windows/scripts/download-prereqs.ps1') }}
 
       - name: Download official prerequisites
-        if: inputs.target == 'installer' || inputs.target == 'all'
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'offline'
         shell: pwsh
         run: |
           Write-Host "Prerequisite cache hit: ${{ steps.cache_prereqs.outputs.cache-hit }}"
@@ -261,7 +272,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Save prerequisite cache
-        if: (inputs.target == 'installer' || inputs.target == 'all') && steps.cache_prereqs.outputs.cache-hit != 'true'
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'offline' && steps.cache_prereqs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: LomaTunes-app-for-Windows/installer/prereqs
@@ -282,12 +293,18 @@ jobs:
             $iscc = Get-Item "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           }
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          & $iscc.Source "/DAppVersion=$version" installer\LomaTunes.iss
+          if ('${{ inputs.installer_variant }}' -eq 'online') {
+            $payload = Get-Content installer\python-payload.json -Raw | ConvertFrom-Json
+            Write-Host "Online installer: Python payload $($payload.version) $($payload.url)"
+            & $iscc.Source "/DAppVersion=$version" /DOnlineInstaller "/DPythonPayloadUrl=$($payload.url)" "/DPythonPayloadSha256=$($payload.sha256)" installer\LomaTunes.iss
+          } else {
+            & $iscc.Source "/DAppVersion=$version" installer\LomaTunes.iss
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = 'installer\Output\LomaTunes-Setup.exe'
           if (-not (Test-Path $setup)) { throw "Installer not produced: $setup" }
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
-          Write-Host "LomaTunes-Setup.exe SHA256: $hash"
+          Write-Host "LomaTunes-Setup.exe (${{ inputs.installer_variant }}): $((Get-Item $setup).Length) bytes SHA256: $hash"
           "LomaTunes-Setup.exe SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
           .\scripts\workflow-timing.ps1 mark installer_end
 
@@ -408,9 +425,13 @@ jobs:
           %LOCALAPPDATA%\Programs\LomaTunes, creates a Start Menu shortcut,
           optionally a desktop shortcut, and automatically installs the
           official Microsoft prerequisites when missing (Windows App SDK
-          Runtime 1.8 x64 and Visual C++ Redistributable x64, embedded in
-          the setup). No certificate to install by hand, no Python
-          to install: CPython 3.12 x64 is embedded in the app.
+          Runtime 1.8 x64 and Visual C++ Redistributable x64). This is the
+          small online setup: at install time it downloads only what is
+          missing -- Microsoft prerequisites from the official aka.ms
+          links (signature verified) and the embedded CPython 3.12 x64
+          payload from the public LomaTunes-Python-dependances repository
+          (SHA-256 verified). An internet connection is required to
+          install. No certificate or Python to install by hand.
 
           Requirements: Windows 10 version 1809 (build 17763) or later, x64.
           The installer is unsigned (no commercial code-signing certificate),

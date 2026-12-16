@@ -16,7 +16,13 @@
 param(
   [string]$BuildOutputDir = '',
   [string]$DistributionDir = (Join-Path $PSScriptRoot '..\dist\LomaTunes'),
-  [string]$BundleFile = (Join-Path $PSScriptRoot '..\build\index.windows.bundle')
+  [string]$BundleFile = (Join-Path $PSScriptRoot '..\build\index.windows.bundle'),
+  # Online installer: python\ is NOT packaged (python-app\, our own
+  # code, still ships inside the setup); the
+  # setup downloads the pinned payload zip from the public
+  # LomaTunes-Python-dependances repository at install time and
+  # extracts it into the app folder (see installer\LomaTunes.iss).
+  [switch]$ExcludePython
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -61,7 +67,8 @@ Copy-Item $BundleFile $bundleDest -Force
 Write-Host "Bundle shipped: $BundleFile -> $bundleDest ($((Get-Item $bundleDest).Length) bytes)" 
 
 # Embedded CPython + shared Python code, minus build-time-only parts.
-foreach ($tree in @('python', 'python-app')) {
+# Skipped for the online installer (payload downloaded at install).
+foreach ($tree in $(if ($ExcludePython) { @('python-app') } else { @('python', 'python-app') })) {
   $src = Join-Path $root "runtime\$tree"
   if (-not (Test-Path $src)) { throw "Prepared runtime missing: $src (run scripts\prepare-python-runtime.ps1)" }
   Copy-Item $src (Join-Path $DistributionDir $tree) -Recurse -Force
@@ -76,7 +83,7 @@ Get-ChildItem $DistributionDir -Recurse -Directory -Filter '__pycache__' |
 # LomaTunes.exe links python312.lib, so the loader needs python312.dll
 # (and its VC runtime) next to the executable at process start, in
 # addition to the embedded runtime tree under python\.
-foreach ($dll in @('python312.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+foreach ($dll in $(if ($ExcludePython) { @() } else { @('python312.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') })) {
   $srcDll = Join-Path $DistributionDir "python\$dll"
   if (Test-Path $srcDll) { Copy-Item $srcDll (Join-Path $DistributionDir $dll) -Force }
 }
@@ -86,11 +93,22 @@ $required = @(
   'LomaTunes.exe',
   'Bundle\index.windows.bundle',
   'Microsoft.WindowsAppRuntime.Bootstrap.dll',
-  'python\python312.dll',
-  'python\vcruntime140.dll',
-  'python\Lib\site-packages\yt_dlp\__init__.py',
   'python-app\ytdlp\main.py'
 )
+if (-not $ExcludePython) {
+  $required += @(
+    'python\python312.dll',
+    'python\vcruntime140.dll',
+    'python\Lib\site-packages\yt_dlp\__init__.py'
+  )
+} else {
+  # The online setup must not silently ship a stale Python tree.
+  foreach ($tree in @('python')) {
+    if (Test-Path (Join-Path $DistributionDir $tree)) {
+      throw "Online distribution must not contain $tree (payload is downloaded at install)"
+    }
+  }
+}
 foreach ($must in $required) {
   if (-not (Test-Path (Join-Path $DistributionDir $must))) {
     throw "Distribution missing required file: $must"
@@ -126,6 +144,11 @@ if ($dumpbin) {
   Write-Host "LomaTunes.exe imports: $($imports -join ', ')"
   foreach ($dll in $imports) {
     $local = Test-Path (Join-Path $DistributionDir $dll)
+    if ($ExcludePython -and $dll -match '^(python312|vcruntime140(_1)?)\.dll$') {
+      # Copied beside the exe by the online installer after it
+      # extracts the verified Python payload.
+      $local = $true
+    }
     # api-ms-win-*/ext-ms-* are API-set contracts resolved by the OS
     # loader (and the VC redistributable), not physical DLL files.
     $system = ($dll -match '^(api-ms-win-|ext-ms-)') -or

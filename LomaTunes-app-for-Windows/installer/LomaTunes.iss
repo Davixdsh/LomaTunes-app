@@ -4,15 +4,28 @@
 ; no certificate to install by hand). This setup copies the distribution
 ; folder prepared by scripts\prepare-distribution.ps1 into
 ; %LOCALAPPDATA%\Programs\LomaTunes and silently installs the official
-; Microsoft prerequisites embedded below when they are missing:
+; Microsoft prerequisites when they are missing:
 ;   - Windows App SDK Runtime 1.8 x64 (framework-dependent deployment)
 ;   - Visual C++ Redistributable x64
-; Prerequisite installers are downloaded and signature-verified at build
-; time by scripts\download-prereqs.ps1 into installer\prereqs\ (never
-; committed). Elevation is requested only for a prerequisite that
-; actually needs installing; the app itself always installs per-user.
 ;
-; Build: ISCC.exe /DAppVersion=1.0.0 installer\LomaTunes.iss
+; Online build (/DOnlineInstaller, the default in CI): the small setup
+; downloads at install time only what is missing -- the Microsoft
+; prerequisites from the official aka.ms links (Authenticode signature
+; verified before running) and the embedded-Python payload zip from
+; the public Davixdsh/LomaTunes-Python-dependances repository (SHA-256
+; pinned at build time from installer\python-payload.json and verified
+; before extraction). Already-installed prerequisites are detected
+; and skipped. Microsoft binaries are never redistributed from our
+; own repository; only Python/Python libraries live there.
+;
+; Offline build (no /DOnlineInstaller): prerequisites embedded by
+; scripts\download-prereqs.ps1 and Python inside the distribution,
+; exactly as before. Elevation is requested only for a prerequisite
+; that actually needs installing; the app installs per-user.
+;
+; Build online:  ISCC.exe /DAppVersion=1.0.0 /DOnlineInstaller
+;   /DPythonPayloadUrl=<url> /DPythonPayloadSha256=<sha256> installer\LomaTunes.iss
+; Build offline: ISCC.exe /DAppVersion=1.0.0 installer\LomaTunes.iss
 ; Output: installer\Output\LomaTunes-Setup.exe
 ; The installer is unsigned (no commercial code-signing certificate).
 
@@ -20,6 +33,14 @@
   #define AppVersion "1.0.0"
 #endif
 #define DistDir "..\dist\LomaTunes"
+#ifdef OnlineInstaller
+  #ifndef PythonPayloadUrl
+    #error Online installer requires /DPythonPayloadUrl (see installer/python-payload.json)
+  #endif
+  #ifndef PythonPayloadSha256
+    #error Online installer requires /DPythonPayloadSha256 (see installer/python-payload.json)
+  #endif
+#endif
 
 [Setup]
 AppId={{8E6DA7C8-BCAF-483E-950A-65857E33A297}
@@ -68,10 +89,13 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; Whole distribution folder (exe, Bundle, python, python-app, DLLs).
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-; Embedded official prerequisites: extracted to {tmp} on demand by the
-; code below, never installed into the app folder.
+#ifndef OnlineInstaller
+; Embedded official prerequisites (offline build only): extracted to
+; {tmp} on demand by the code below, never into the app folder. The
+; online build downloads them from aka.ms instead (see [Code]).
 Source: "prereqs\windowsappruntimeinstall-x64.exe"; Flags: dontcopy
 Source: "prereqs\vc_redist.x64.exe"; Flags: dontcopy
+#endif
 
 [Icons]
 Name: "{userprograms}\LomaTunes"; Filename: "{app}\LomaTunes.exe"; WorkingDir: "{app}"
@@ -128,8 +152,13 @@ var
   Path: String;
 begin
   Result := '';
+#ifdef OnlineInstaller
+  { Downloaded and signature-verified by DownloadMicrosoftPrerequisite. }
+  Path := ExpandConstant('{tmp}\') + FileName;
+#else
   ExtractTemporaryFile(FileName);
   Path := ExpandConstant('{tmp}\') + FileName;
+#endif
   Log('Installing prerequisite: ' + DisplayName);
   if not ShellExec('runas', Path, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     Result := 'Nao foi possivel iniciar a instalacao de ' + DisplayName + '.'
@@ -139,15 +168,123 @@ begin
       IntToStr(ResultCode) + '). O LomaTunes nao foi instalado.';
 end;
 
+
+#ifdef OnlineInstaller
+{ Run a PowerShell one-liner hidden and wait; True on exit code 0.
+  Used for downloads and verification so no extra tools are embedded. }
+function RunPowerShell(const Script: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := Exec('powershell.exe',
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+end;
+
+{ Download one official Microsoft prerequisite from its aka.ms link
+  and verify its Authenticode signature is valid and issued to
+  Microsoft Corporation before it is ever executed. }
+function DownloadMicrosoftPrerequisite(const Url, FileName, DisplayName: String): String;
+var
+  Dest: String;
+begin
+  Result := '';
+  Dest := ExpandConstant('{tmp}\') + FileName;
+  Log('Downloading prerequisite from official Microsoft link: ' + DisplayName);
+  if not RunPowerShell(
+      '[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; ' +
+      'Invoke-WebRequest -Uri ' + Q + Url + Q + ' -OutFile ' + Q + Dest + Q + ' -UseBasicParsing') then
+    Result := 'Nao foi possivel baixar ' + DisplayName +
+      ' do site oficial da Microsoft. Verifique a conexao com a internet e tente novamente.'
+  else if not RunPowerShell(
+      '$s=Get-AuthenticodeSignature ' + Q + Dest + Q + '; ' +
+      'if($s.Status -ne ' + Q + 'Valid' + Q + ' -or $s.SignerCertificate.Subject -notmatch ' + Q + 'Microsoft Corporation' + Q + '){exit 1}') then
+    Result := 'A assinatura digital de ' + DisplayName +
+      ' nao pode ser confirmada. O LomaTunes nao foi instalado.';
+end;
+
+{ Download the embedded-Python payload (CPython + Python libraries;
+  python-app, our own code, ships inside the setup) from the public LomaTunes-Python-dependances repository,
+  verify the SHA-256 pinned at build time, and extract it into the
+  app folder. The loader DLLs the exe links against are copied beside
+  LomaTunes.exe, exactly where the offline distribution puts them. }
+function InstallPythonPayload: String;
+var
+  ZipPath, AppDir: String;
+begin
+  Result := '';
+  ZipPath := ExpandConstant('{tmp}\lomatunes-python-payload.zip');
+  AppDir := ExpandConstant('{app}');
+  Log('Downloading Python payload: {#PythonPayloadUrl}');
+  if not RunPowerShell(
+      '[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; ' +
+      'Invoke-WebRequest -Uri ' + Q + '{#PythonPayloadUrl}' + Q + ' -OutFile ' + Q + ZipPath + Q + ' -UseBasicParsing') then
+  begin
+    Result := 'Nao foi possivel baixar os componentes do Python. ' +
+      'Verifique a conexao com a internet e tente novamente.';
+    Exit;
+  end;
+  if not RunPowerShell(
+      'if((Get-FileHash ' + Q + ZipPath + Q + ' -Algorithm SHA256).Hash -ne ' + Q + '{#PythonPayloadSha256}' + Q + '){exit 1}') then
+  begin
+    Result := 'A verificacao de integridade (SHA-256) dos componentes do Python falhou. ' +
+      'O LomaTunes nao foi instalado.';
+    Exit;
+  end;
+  if not ForceDirectories(AppDir) then
+  begin
+    Result := 'Nao foi possivel criar a pasta de instalacao.';
+    Exit;
+  end;
+  { Update path: remove the previous Python tree first so stale
+    site-packages from an older payload never survive. }
+  DelTree(AppDir + '\python', True, True, True);
+  if not RunPowerShell(
+      'Expand-Archive -LiteralPath ' + Q + ZipPath + Q + ' -DestinationPath ' + Q + AppDir + Q + ' -Force') then
+  begin
+    Result := 'Nao foi possivel extrair os componentes do Python.';
+    Exit;
+  end;
+  if not (FileExists(AppDir + '\python\python312.dll') and
+          FileExists(AppDir + '\python\Lib\site-packages\yt_dlp\__init__.py')) then
+  begin
+    Result := 'Os componentes do Python baixados estao incompletos. O LomaTunes nao foi instalado.';
+    Exit;
+  end;
+  FileCopy(AppDir + '\python\python312.dll', AppDir + '\python312.dll', False);
+  FileCopy(AppDir + '\python\vcruntime140.dll', AppDir + '\vcruntime140.dll', False);
+  FileCopy(AppDir + '\python\vcruntime140_1.dll', AppDir + '\vcruntime140_1.dll', False);
+end;
+#endif
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+#ifdef OnlineInstaller
+  if not WinAppRuntime18Installed then
+    Result := DownloadMicrosoftPrerequisite(
+      'https://aka.ms/windowsappsdk/1.8/latest/windowsappruntimeinstall-x64.exe',
+      'windowsappruntimeinstall-x64.exe', 'Windows App SDK Runtime 1.8');
+  if (Result = '') and not WinAppRuntime18Installed then
+    Result := InstallPrerequisite('windowsappruntimeinstall-x64.exe', '--quiet',
+      'Windows App SDK Runtime 1.8');
+  if (Result = '') and not VCRedistInstalled then
+    Result := DownloadMicrosoftPrerequisite(
+      'https://aka.ms/vc14/vc_redist.x64.exe',
+      'vc_redist.x64.exe', 'Microsoft Visual C++ Redistributable');
+  if (Result = '') and not VCRedistInstalled then
+    Result := InstallPrerequisite('vc_redist.x64.exe',
+      '/install /quiet /norestart', 'Microsoft Visual C++ Redistributable');
+  if Result = '' then
+    Result := InstallPythonPayload;
+#else
   if not WinAppRuntime18Installed then
     Result := InstallPrerequisite('windowsappruntimeinstall-x64.exe', '--quiet',
       'Windows App SDK Runtime 1.8');
   if (Result = '') and not VCRedistInstalled then
     Result := InstallPrerequisite('vc_redist.x64.exe',
       '/install /quiet /norestart', 'Microsoft Visual C++ Redistributable');
+#endif
 end;
 
 { User data lives in %LOCALAPPDATA%\LomaTunes (AsyncStorage database,

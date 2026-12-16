@@ -85,9 +85,25 @@ test('Inno Setup script: per-user install, shortcuts, prerequisites, data preser
   assert.match(iss, /\{userprograms\}\\LomaTunes/);
   assert.match(iss, /Name: "desktopicon"[^]*Flags: unchecked/);
   assert.match(iss, /\{userdesktop\}\\LomaTunes[^]*Tasks: desktopicon/);
-  // Embedded prerequisites with detection and elevation only for them.
+  // Embedded prerequisites (offline build) with detection/elevation.
   assert.match(iss, /windowsappruntimeinstall-x64\.exe"; Flags: dontcopy/);
   assert.match(iss, /vc_redist\.x64\.exe"; Flags: dontcopy/);
+  // Online build: Microsoft prerequisites only from official aka.ms
+  // links with Authenticode verification, Python payload only from
+  // the public dependances repository with pinned SHA-256.
+  assert.match(iss, /OnlineInstaller/);
+  assert.match(iss, /https:\/\/aka\.ms\/windowsappsdk\/1\.8\/latest\/windowsappruntimeinstall-x64\.exe/);
+  assert.match(iss, /https:\/\/aka\.ms\/vc14\/vc_redist\.x64\.exe/);
+  assert.match(iss, /Get-AuthenticodeSignature/);
+  assert.match(iss, /Microsoft Corporation/);
+  assert.match(iss, /PythonPayloadUrl/);
+  assert.match(iss, /PythonPayloadSha256/);
+  assert.match(iss, /Get-FileHash/);
+  assert.match(iss, /Expand-Archive/);
+  assert.match(iss, /LomaTunes-Python-dependances/);
+  const payload = JSON.parse(read('installer/python-payload.json'));
+  assert.match(payload.url, /^https:\/\/github\.com\/Davixdsh\/LomaTunes-Python-dependances\/releases\/download\//);
+  assert.match(payload.sha256, /^[0-9A-Fa-f]{64}$/);
   assert.match(iss, /WinAppRuntime18Installed/);
   assert.match(iss, /Microsoft\.WindowsAppRuntime\.1\.8_/);
   assert.match(iss, /VCRedistInstalled/);
@@ -104,6 +120,9 @@ test('Inno Setup script: per-user install, shortcuts, prerequisites, data preser
 test('workflow builds installer, tests install/uninstall, uploads Setup artifact', () => {
   const workflow = read('../.github/workflows/lomatunes-windows.yml');
   assert.match(workflow, /options: \[debug, release, installer, all\]/);
+  assert.match(workflow, /options: \[online, offline\]/);
+  assert.match(workflow, /prepare-distribution\.ps1 -ExcludePython/);
+  assert.match(workflow, /python-payload\.json/);
   assert.match(workflow, /prepare-distribution\.ps1/);
   assert.match(workflow, /download-prereqs\.ps1/);
   assert.match(workflow, /ISCC\.exe/);
