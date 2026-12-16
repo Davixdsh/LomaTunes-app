@@ -176,8 +176,10 @@ function RunPowerShell(const Script: String): Boolean;
 var
   ResultCode: Integer;
 begin
+  { ErrorActionPreference Stop: a failed download must exit nonzero,
+    not fall through to the verification step with a missing file. }
   Result := Exec('powershell.exe',
-    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"',
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference=''Stop''; ' + Script + '"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
 end;
 
