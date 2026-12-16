@@ -339,17 +339,36 @@ if (-not (Wait-ByName 'Playlists' 45)) {
 if (-not (Assert-Bright 'library' 'ui-screenshot-library')) { Dump-Tree; exit 1 }
 Write-Host 'library screen visible'
 
-if (-not (Click-Tab 'Perfil')) { Dump-Tree; exit 1 }
-$profileMarker = $null
-foreach ($marker in @('Fazer Login', 'Sair da Conta', 'Sobre o LomaTunes')) {
-  $profileMarker = Wait-ByName $marker 15
-  if ($profileMarker) { break }
+# Tabs stay mounted, so a profile marker can exist in the tree while
+# another tab is visible; require an on-screen marker and a frame that
+# actually changed, retrying the tab click (mouse clicks can miss on
+# the runner when the window moves).
+$profileOk = $false
+foreach ($attempt in 1..3) {
+  if (-not (Click-Tab 'Perfil')) { Dump-Tree; exit 1 }
+  $profileMarker = $null
+  foreach ($marker in @('Fazer Login', 'Sair da Conta', 'Sobre o LomaTunes')) {
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline -and -not $profileMarker) {
+      foreach ($el in (Find-AllByName $marker)) {
+        $r = $el.Current.BoundingRectangle
+        if (-not $el.Current.IsOffscreen -and $r.Width -gt 0 -and $r.Height -gt 0) {
+          $profileMarker = $el; break
+        }
+      }
+      if (-not $profileMarker) { Start-Sleep -Milliseconds 700 }
+    }
+    if ($profileMarker) { break }
+  }
+  if ($profileMarker -and (Assert-Bright 'profile' 'ui-screenshot-profile')) {
+    $profileOk = $true; break
+  }
+  Write-Host "profile: attempt $attempt did not show the profile screen; retrying tab click"
 }
-if (-not $profileMarker) {
-  Write-Host 'profile: no profile marker appeared'
+if (-not $profileOk) {
+  Write-Host 'profile: profile screen did not become visible'
   Dump-Tree; Save-AppScreenshot 'ui-screenshot-profile'; exit 1
 }
-if (-not (Assert-Bright 'profile' 'ui-screenshot-profile')) { Dump-Tree; exit 1 }
 Write-Host 'profile screen visible'
 
 $login = Find-ByName 'Fazer Login'
