@@ -32,6 +32,7 @@ import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../../service
 import {
   createStreamDiagnostic,
   getHttpStatus,
+  isRetryablePlayerLoadError,
   withRetryContext,
 } from '../../utils/errors';
 import * as YtDlpBridge from '../../native/YtDlpBridge';
@@ -41,6 +42,10 @@ import { recordRecommendationSignal, recommendationSongKey } from '../../service
 import { cancelPrefetch } from '../../services/prefetchService';
 
 const SEEK_MIN_STEP_MS = 5000;
+// Automatic recovery ladder for a refused/expired stream URL: attempt 1 as
+// extracted, attempt 2 with a freshly extracted URL, attempt 3 forcing the
+// alternate extraction client. The user only sees an error if all fail.
+const MAX_LOAD_ATTEMPTS = 3;
 // Recommendation signal state: mode switches/retries of the same recording
 // are not new plays; finishing then hearing it again is a repeat.
 let lastSignalledSongKey = null;
@@ -201,7 +206,7 @@ export default function usePlayerPlayback({
     const desiredPlayback = modeSwitchSeekRef.current?.shouldPlay ?? true;
     // Milestone of the total time until playback starts ([TOTAL] diagnostics).
     const loadStartedAtMono = monotonicNowMs();
-    if (!isRetry) hasRetriedRef.current = false;
+    if (!isRetry) hasRetriedRef.current = 0;
 
     // Central identification: ONE query defines artist + title for
     // audio, video and lyrics. The local parse gives the immediate guess for
@@ -349,6 +354,7 @@ export default function usePlayerPlayback({
           retryAttempt,
           attempts: opts.attempts,
           cacheInvalidated: opts.cacheInvalidated,
+          alternateClient: opts.alternateClient === true,
         });
         console.log(`[MODE SWITCH] Audio result: success=${result?.success}, source=${result?.source}`);
         if (!result.success) {
@@ -453,19 +459,27 @@ export default function usePlayerPlayback({
         }
       }
 
-      if (requestedMediaType === 'audio' && isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current && track?.uri) {
-        // The initial open can reject the Promise without emitting status.error.
-        // Keep the first attempt, invalidate the cache and try only once.
-        hasRetriedRef.current = true;
+      if (requestedMediaType === 'audio' && isRetryablePlayerLoadError(diagnostic)
+          && retryAttempt < MAX_LOAD_ATTEMPTS && track?.uri) {
+        // The player refused the signed URL (often with no HTTP status at
+        // all on Windows). Recover silently: invalidate every cached copy,
+        // re-extract a fresh URL, and on the last attempt force the
+        // alternate extraction client, whose format/CDN host differ.
+        hasRetriedRef.current = retryAttempt;
         invalidateStreamCache(track.uri, requestedMediaType);
-        // The URL actually played may be a different one (e.g. Topic audio) —
-        // invalidate it too so re-extraction does not return the expired URL.
         invalidateActiveStream('audio');
+        logEvent('PLAYER', `Recuperando reprodução: tentativa ${retryAttempt + 1}/${MAX_LOAD_ATTEMPTS}`, {
+          level: 'warn',
+          detail: { code: diagnostic.code, httpStatus: getHttpStatus(diagnostic) || null, alternateClient: retryAttempt + 1 >= MAX_LOAD_ATTEMPTS },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 350 * retryAttempt));
+        if (generation !== loadGenerationRef.current) return;
         return await loadAndPlay(track, requestedMediaType, {
           retry: true,
-          retryAttempt: 2,
+          retryAttempt: retryAttempt + 1,
           attempts,
           cacheInvalidated: true,
+          alternateClient: retryAttempt + 1 >= MAX_LOAD_ATTEMPTS,
         });
       }
 
@@ -563,17 +577,18 @@ export default function usePlayerPlayback({
           source: 'EXOPLAYER_OKHTTP',
           mediaType: 'audio',
         });
-        if (isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current && currentTrackRef.current?.uri) {
-          // playAsync() can fail after a long pause. Keep the attempt,
-          // invalidate the cache and re-extract at most once.
-          hasRetriedRef.current = true;
+        if (isRetryablePlayerLoadError(diagnostic) && !(hasRetriedRef.current >= MAX_LOAD_ATTEMPTS - 1) && currentTrackRef.current?.uri) {
+          // playAsync() can fail after a long pause (URL expired while
+          // paused): re-extract through the same recovery ladder.
+          hasRetriedRef.current = (Number(hasRetriedRef.current) || 0) + 1;
           invalidateStreamCache(currentTrackRef.current.uri, 'audio');
           invalidateActiveStream('audio');
           await loadAndPlay(currentTrackRef.current, 'audio', {
             retry: true,
-            retryAttempt: 2,
+            retryAttempt: hasRetriedRef.current + 1,
             attempts: [diagnostic],
             cacheInvalidated: true,
+            alternateClient: hasRetriedRef.current + 1 >= MAX_LOAD_ATTEMPTS,
           });
         } else {
           showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts: [diagnostic] }));
@@ -678,8 +693,8 @@ export default function usePlayerPlayback({
         streamDiagnostics: getCurrentStreamDiagnostics(),
         range: null,
       });
-      if (isForbiddenPlayerError(diagnostic) && !hasRetriedRef.current) {
-        hasRetriedRef.current = true;
+      if (mediaTypeRef.current === 'audio' && isRetryablePlayerLoadError(diagnostic) && !(hasRetriedRef.current >= MAX_LOAD_ATTEMPTS - 1)) {
+        hasRetriedRef.current = (Number(hasRetriedRef.current) || 0) + 1;
         const track = currentTrackRef.current;
         const type = mediaTypeRef.current;
         if (track?.uri) {
@@ -688,9 +703,10 @@ export default function usePlayerPlayback({
           else if (videoStreamMediaUrlRef.current) invalidateStreamCache(videoStreamMediaUrlRef.current, 'video');
           loadAndPlay(track, type, {
             retry: true,
-            retryAttempt: 2,
+            retryAttempt: hasRetriedRef.current + 1,
             attempts: [diagnostic],
             cacheInvalidated: true,
+            alternateClient: hasRetriedRef.current + 1 >= MAX_LOAD_ATTEMPTS,
           });
         }
       } else {

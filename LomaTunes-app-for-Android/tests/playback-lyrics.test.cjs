@@ -229,5 +229,21 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  assert.equal(active.title,'Queue 8','a choice outside the prefetch window still plays');
  renderer.act(()=>tree.unmount());
 });
+await test('generic Windows player load failure enters the automatic recovery ladder',async()=>{
+ const errors=harness().load('src/utils/errors.js');
+ // Screenshot case: m4a googlevideo, PLAYER_LOAD_ERROR, no HTTP status.
+ assert.equal(errors.isRetryablePlayerLoadError({code:'PLAYER_LOAD_ERROR',message:'Falha de rede ao abrir a fonte de mídia.'}),true);
+ assert.equal(errors.isRetryablePlayerLoadError({code:'STREAM_HTTP_410',httpStatus:410}),true);
+ assert.equal(errors.isRetryablePlayerLoadError({code:'PLAYER_LOAD_TIMEOUT'}),true);
+ assert.equal(errors.isRetryablePlayerLoadError({code:'YTDLP_VIDEO_UNAVAILABLE'}),false);
+ assert.equal(errors.isRetryablePlayerLoadError({code:'CANCELLED'}),false);
+ const fs=require('node:fs'),path=require('node:path');
+ const hook=fs.readFileSync(path.join(__dirname,'../src/screens/player/usePlayerPlayback.js'),'utf8');
+ assert.match(hook,/MAX_LOAD_ATTEMPTS = 3/);
+ assert.match(hook,/alternateClient: retryAttempt \+ 1 >= MAX_LOAD_ATTEMPTS/);
+ const stream=fs.readFileSync(path.join(__dirname,'../../LomaTunes-app-for-Windows/python/ytdlp/stream.py'),'utf8');
+ assert.match(stream,/alternate_client: bool = False/);
+ assert.match(stream,/probe_status not in \(200, 206\)/);
+});
 console.log(`${count} playback/lyrics regression groups passed`);
 })().catch(error=>{console.error(error);process.exitCode=1;});

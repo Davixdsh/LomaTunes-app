@@ -152,7 +152,9 @@ export async function getStreamUrl(url, formatId = '', type = 'audio') {
   return call('getStreamUrl', url, formatId, type);
 }
 
-export async function getAudioStream(url, quality = 'high') {
+export async function getAudioStream(url, quality = 'high', _options = {}) {
+  // alternateClient is a Windows extraction-client rotation; Android
+  // re-extraction already returns a freshly signed URL.
   return call('getAudioStream', url, quality);
 }
 

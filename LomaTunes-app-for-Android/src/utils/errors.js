@@ -6,7 +6,7 @@
  * cookies and signatures are never kept in the displayable message or log.
  */
 
-const HTTP_STATUS_CODES = new Set([400, 401, 403, 404, 408, 416, 429, 500, 502, 503]);
+const HTTP_STATUS_CODES = new Set([400, 401, 403, 404, 408, 410, 416, 429, 500, 502, 503]);
 
 const HTTP_CODE_BY_STATUS = {
   400: 'STREAM_HTTP_400',
@@ -14,6 +14,7 @@ const HTTP_CODE_BY_STATUS = {
   403: 'STREAM_HTTP_403',
   404: 'STREAM_HTTP_404',
   408: 'STREAM_HTTP_408',
+  410: 'STREAM_HTTP_410',
   416: 'STREAM_HTTP_416',
   429: 'STREAM_HTTP_429',
   500: 'STREAM_HTTP_500',
@@ -91,8 +92,38 @@ export function getHttpStatus(error) {
   const direct = Number(error?.httpStatus ?? error?.status ?? error?.response?.status);
   if (HTTP_STATUS_CODES.has(direct)) return direct;
   const text = safeErrorText(error?.exceptionMessage || error?.message || error?.error || error);
-  const match = text.match(/\b(400|401|403|404|408|416|429|500|502|503)\b/);
+  const match = text.match(/\b(400|401|403|404|408|410|416|429|500|502|503)\b/);
   return match ? Number(match[1]) : null;
+}
+
+const PERMANENT_PLAYER_CODES = new Set([
+  'CANCELLED', 'SUPERSEDED', 'YTDLP_VIDEO_UNAVAILABLE', 'YTDLP_AUTH_REQUIRED',
+  'YTDLP_FORMAT_NOT_FOUND', 'STREAM_VIDEO_NOT_FOUND', 'INVALID_URL',
+]);
+const RETRYABLE_PLAYER_CODES = new Set([
+  'PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT', 'PLAYER_PLAY_ERROR',
+  'PLAYER_RESUME_ERROR', 'STREAM_URL_EXPIRED', 'STREAM_TIMEOUT',
+  'STREAM_CONNECTION_ERROR', 'STREAM_DNS_ERROR', 'STREAM_SSL_ERROR',
+  'YTDLP_PROVIDER_BLOCKED', 'YTDLP_TIMEOUT',
+]);
+
+/**
+ * A signed googlevideo URL can be accepted by extraction/probe and still be
+ * refused by the player (expired signature, PO-token/client mismatch, CDN
+ * node error) with NO HTTP status reaching JS — Windows MediaPlayer often
+ * surfaces only a generic network failure. That must still recover
+ * automatically (fresh URL, then alternate extraction client) instead of
+ * showing the error. Only permanent failures skip the retry ladder.
+ */
+export function isRetryablePlayerLoadError(error) {
+  if (!error) return false;
+  const code = error.code || '';
+  if (PERMANENT_PLAYER_CODES.has(code)) return false;
+  const httpStatus = getHttpStatus(error);
+  if ([403, 408, 410, 429, 500, 502, 503].includes(httpStatus)) return true;
+  if (RETRYABLE_PLAYER_CODES.has(code)) return true;
+  const text = safeErrorText(error.exceptionMessage || error.message || error.error || error);
+  return /403|410|forbidden|expired|network|connection|timeout|timed out|falha de rede/i.test(text);
 }
 
 function getExceptionClass(error) {
@@ -423,6 +454,7 @@ export default {
   getHttpStatus,
   getHeaderPresence,
   createStreamDiagnostic,
+  isRetryablePlayerLoadError,
   withRetryContext,
   formatStreamError,
   formatStreamDebug,
