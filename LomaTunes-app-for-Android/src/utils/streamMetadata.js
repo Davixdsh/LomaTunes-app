@@ -17,7 +17,7 @@ export function getUrlExpiryMs(url) {
 }
 
 /** Container extension is not the source type: HLS can carry MP4/AAC. */
-export function createPlaybackSource(stream, mediaType = 'audio') {
+export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = null) {
   const uri = stream?.url || '';
   if (!/^(https?|file):\/\//i.test(uri) || /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(uri)) {
     throw Object.assign(new Error('A extração não retornou uma URL de mídia reproduzível.'), { code: 'STREAM_INVALID_MEDIA_URL' });
@@ -35,5 +35,16 @@ export function createPlaybackSource(stream, mediaType = 'audio') {
   const source = { uri, overrideFileExtensionAndroid: extension };
   const headers = normalizePlayerHeaders(stream.headers || stream.http_headers);
   if (headers) source.headers = headers;
+  // Track identity rides along for the Windows SMTC flyout (volume menu):
+  // without it the native DisplayUpdater got empty strings and Windows
+  // fell back to showing "LomaTunes.exe". Android's expo-av ignores the
+  // extra fields. Album may arrive as a string or an {name} object.
+  const meta = trackMeta || stream.trackMeta || stream;
+  const album = typeof meta?.album === 'string' ? meta.album : meta?.album?.name;
+  if (meta?.title) source.title = String(meta.title);
+  if (meta?.artist) source.artist = String(meta.artist);
+  if (album) source.album = String(album);
+  const artwork = meta?.artworkUrl || meta?.thumbnail;
+  if (artwork) source.artworkUrl = String(artwork);
   return source;
 }
