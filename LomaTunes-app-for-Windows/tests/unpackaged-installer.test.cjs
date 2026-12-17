@@ -62,13 +62,15 @@ test('distribution script validates required files and rejects build artifacts',
   assert.match(script, /python\\include/);
   assert.match(script, /python\\libs/);
   assert.match(script, /dumpbin/);
+  assert.match(script, /App-local VC\+\+ runtime/);
+  assert.match(script, /'msvcp140\.dll'/);
   assert.match(script, /exactly LomaTunes\.exe/);
 });
 
 test('prerequisites come only from official Microsoft sources, signature-checked', () => {
   const script = read('scripts/download-prereqs.ps1');
   assert.match(script, /https:\/\/aka\.ms\/windowsappsdk\/1\.8\/latest\/windowsappruntimeinstall-x64\.exe/);
-  assert.match(script, /https:\/\/aka\.ms\/vc14\/vc_redist\.x64\.exe/);
+  assert.doesNotMatch(script, /vc_redist/);
   assert.match(script, /Get-AuthenticodeSignature/);
   assert.match(script, /Microsoft Corporation/);
   // WebView2 was audited as not needed; it must not sneak back in.
@@ -85,15 +87,14 @@ test('Inno Setup script: per-user install, shortcuts, prerequisites, data preser
   assert.match(iss, /\{userprograms\}\\LomaTunes/);
   assert.match(iss, /Name: "desktopicon"[^]*Flags: unchecked/);
   assert.match(iss, /\{userdesktop\}\\LomaTunes[^]*Tasks: desktopicon/);
-  // Embedded prerequisites (offline build) with detection/elevation.
+  // Embedded prerequisite (offline build); VC++ runtime is app-local.
   assert.match(iss, /windowsappruntimeinstall-x64\.exe"; Flags: dontcopy/);
-  assert.match(iss, /vc_redist\.x64\.exe"; Flags: dontcopy/);
+  assert.doesNotMatch(iss, /vc_redist/);
   // Online build: Microsoft prerequisites only from official aka.ms
   // links with Authenticode verification, Python payload only from
   // the public dependances repository with pinned SHA-256.
   assert.match(iss, /OnlineInstaller/);
   assert.match(iss, /https:\/\/aka\.ms\/windowsappsdk\/1\.8\/latest\/windowsappruntimeinstall-x64\.exe/);
-  assert.match(iss, /https:\/\/aka\.ms\/vc14\/vc_redist\.x64\.exe/);
   assert.match(iss, /Get-AuthenticodeSignature/);
   assert.match(iss, /Microsoft Corporation/);
   assert.match(iss, /PythonPayloadUrl/);
@@ -107,11 +108,17 @@ test('Inno Setup script: per-user install, shortcuts, prerequisites, data preser
   assert.match(payload.sha256, /^[0-9A-Fa-f]{64}$/);
   assert.match(iss, /WinAppRuntime18Installed/);
   assert.match(iss, /Microsoft\.WindowsAppRuntime\.1\.8_/);
-  assert.match(iss, /VCRedistInstalled/);
-  assert.match(iss, /VC\\Runtimes\\x64/);
-  assert.match(iss, /ShellExec\('runas'/);
+  // Per-user detection + unelevated runtime install: no UAC prompt.
+  assert.match(iss, /Get-AppxPackage -Name ''Microsoft\.WindowsAppRuntime\.1\.8''/);
+  assert.doesNotMatch(iss, /ShellExec\('runas'/);
+  assert.match(iss, /ShellExec\('open'/);
   assert.match(iss, /--quiet/);
-  assert.match(iss, /\/install \/quiet \/norestart/);
+  // Visible download progress: percent, MB downloaded/total, MB/s.
+  assert.match(iss, /DownloadTemporaryFile\(Url, FileName, RequiredSha256, @OnDownloadProgress\)/);
+  assert.match(iss, /OnDownloadProgress/);
+  assert.match(iss, /MB\/s/);
+  assert.match(iss, /ProgressGauge\.Position/);
+  assert.doesNotMatch(iss, /Invoke-WebRequest/);
   // Uninstaller exists (Inno default) and user data survives by default.
   assert.match(iss, /UninstallDisplayName=LomaTunes/);
   assert.match(iss, /CurUninstallStepChanged/);

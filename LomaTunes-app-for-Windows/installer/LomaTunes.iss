@@ -4,9 +4,11 @@
 ; no certificate to install by hand). This setup copies the distribution
 ; folder prepared by scripts\prepare-distribution.ps1 into
 ; %LOCALAPPDATA%\Programs\LomaTunes and silently installs the official
-; Microsoft prerequisites when they are missing:
-;   - Windows App SDK Runtime 1.8 x64 (framework-dependent deployment)
-;   - Visual C++ Redistributable x64
+; Microsoft prerequisite when it is missing:
+;   - Windows App SDK Runtime 1.8 x64 (framework-dependent deployment,
+;     installed for the current user only, without elevation)
+; The Visual C++ runtime DLLs ship app-locally beside LomaTunes.exe, so
+; no system-wide VC++ Redistributable install (and no UAC prompt) is needed.
 ;
 ; Online build (/DOnlineInstaller, the default in CI): the small setup
 ; downloads at install time only what is missing -- the Microsoft
@@ -18,19 +20,20 @@
 ; and skipped. Microsoft binaries are never redistributed from our
 ; own repository; only Python/Python libraries live there.
 ;
-; Offline build (no /DOnlineInstaller): prerequisites embedded by
-; scripts\download-prereqs.ps1 and Python inside the distribution,
-; exactly as before. Elevation is requested only for a prerequisite
-; that actually needs installing; the app installs per-user.
+; Offline build (no /DOnlineInstaller): the Windows App SDK runtime
+; installer embedded by scripts\download-prereqs.ps1 and Python inside
+; the distribution. Nothing in this setup requests elevation: the app
+; installs per-user and the runtime installer registers its MSIX
+; packages for the current user when run unelevated.
 ;
-; Build online:  ISCC.exe /DAppVersion=0.1.12 /DOnlineInstaller
+; Build online:  ISCC.exe /DAppVersion=0.1.13 /DOnlineInstaller
 ;   /DPythonPayloadUrl=<url> /DPythonPayloadSha256=<sha256> installer\LomaTunes.iss
-; Build offline: ISCC.exe /DAppVersion=0.1.12 installer\LomaTunes.iss
+; Build offline: ISCC.exe /DAppVersion=0.1.13 installer\LomaTunes.iss
 ; Output: installer\Output\LomaTunes-Setup.exe
 ; The installer is unsigned (no commercial code-signing certificate).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.12"
+  #define AppVersion "0.1.13"
 #endif
 #define DistDir "..\dist\LomaTunes"
 #ifdef OnlineInstaller
@@ -94,7 +97,6 @@ Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
 ; {tmp} on demand by the code below, never into the app folder. The
 ; online build downloads them from aka.ms instead (see [Code]).
 Source: "prereqs\windowsappruntimeinstall-x64.exe"; Flags: dontcopy
-Source: "prereqs\vc_redist.x64.exe"; Flags: dontcopy
 #endif
 
 [Icons]
@@ -125,27 +127,36 @@ begin
   end;
 end;
 
-{ --- Visual C++ Redistributable detection --------------------------------
-  Canonical registry location documented by Microsoft. Require at least
-  14.50 (the v145 toolset this app is built with); a newer installed
-  runtime is kept as-is, never downgraded. }
-function VCRedistInstalled: Boolean;
+
+{ Accurate per-user detection: the WindowsApps folder is not reliably
+  enumerable by a non-admin process, which made the folder check fail
+  on machines where the runtime was already installed and re-ran the
+  prerequisite (with elevation) on every install. Get-AppxPackage
+  queries the current user's package registrations directly. }
+function WinAppRuntime18RegisteredForUser: Boolean;
 var
-  Major, Minor, Bld, Installed: Cardinal;
-  Key: String;
+  ResultCode: Integer;
+  PowerShellExe: String;
 begin
-  Result := False;
-  Key := 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
-  if RegQueryDWordValue(HKLM, Key, 'Installed', Installed) and (Installed = 1) and
-     RegQueryDWordValue(HKLM, Key, 'Major', Major) and
-     RegQueryDWordValue(HKLM, Key, 'Minor', Minor) and
-     RegQueryDWordValue(HKLM, Key, 'Bld', Bld) then
-    Result := (Major > 14) or ((Major = 14) and (Minor >= 50));
+  PowerShellExe := ExpandConstant('{win}\Sysnative\WindowsPowerShell\v1.0\powershell.exe');
+  if not FileExists(PowerShellExe) then
+    PowerShellExe := 'powershell.exe';
+  Result := Exec(PowerShellExe,
+    '-NoProfile -NonInteractive -Command "if (Get-AppxPackage -Name ''Microsoft.WindowsAppRuntime.1.8'' | Where-Object { $_.Architecture -eq ''X64'' }) { exit 0 } else { exit 1 }"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  Log('Windows App SDK 1.8 registered for current user: ' + IntToStr(Ord(Result)));
 end;
 
-{ Run one embedded prerequisite elevated (only this step elevates; the
-  app install stays in the original user's profile). Returns '' on
-  success or a user-facing error message. }
+function WinAppRuntime18Ready: Boolean;
+begin
+  Result := WinAppRuntime18Installed or WinAppRuntime18RegisteredForUser;
+end;
+
+{ Run the Windows App SDK runtime installer unelevated: Microsoft's
+  installer registers the MSIX packages for the current user only
+  when it is not elevated (system-wide provisioning is what required
+  administrator rights and produced the UAC password prompt on every
+  install). Returns '' on success or a user-facing error message. }
 function InstallPrerequisite(const FileName, Params, DisplayName: String): String;
 var
   ResultCode: Integer;
@@ -160,7 +171,7 @@ begin
   Path := ExpandConstant('{tmp}\') + FileName;
 #endif
   Log('Installing prerequisite: ' + DisplayName);
-  if not ShellExec('runas', Path, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if not ShellExec('open', Path, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     Result := 'Nao foi possivel iniciar a instalacao de ' + DisplayName + '.'
   else if (ResultCode <> 0) and (ResultCode <> 1638) and (ResultCode <> 3010) then
     { 1638 = newer version already present, 3010 = success, reboot advised }
@@ -209,6 +220,91 @@ begin
     Log('PowerShell step: ' + LogText);
 end;
 
+
+{ --- Download progress ---------------------------------------------------
+  Native Inno downloads report bytes through OnDownloadProgress; the
+  callback paints percentage, downloaded/total MB and current speed on
+  the preparing page instead of a static "installing" label. }
+var
+  DownloadDisplayName: String;
+  DownloadStartTick: Cardinal;
+  DownloadLastTick: Cardinal;
+  DownloadLastBytes: Int64;
+  DownloadSpeedMBs: Double;
+
+function GetTickCount: Cardinal;
+  external 'GetTickCount@kernel32.dll stdcall';
+
+function FormatMB(const Bytes: Int64): String;
+begin
+  Result := Format('%.1f', [Bytes / 1048576.0]);
+end;
+
+function OnDownloadProgress(const Url, FileName: String;
+  const Progress, ProgressMax: Int64): Boolean;
+var
+  NowTick: Cardinal;
+  Percent: Integer;
+  Caption: String;
+begin
+  Result := True;
+  NowTick := GetTickCount;
+  if (NowTick - DownloadLastTick >= 500) and (Progress > DownloadLastBytes) then
+  begin
+    DownloadSpeedMBs := ((Progress - DownloadLastBytes) / 1048576.0) /
+      ((NowTick - DownloadLastTick) / 1000.0);
+    DownloadLastTick := NowTick;
+    DownloadLastBytes := Progress;
+  end;
+  if ProgressMax > 0 then
+    Percent := Integer((Progress * 100) div ProgressMax)
+  else
+    Percent := 0;
+  Caption := 'Baixando ' + DownloadDisplayName + ': ' + IntToStr(Percent) +
+    '% (' + FormatMB(Progress) + ' MB';
+  if ProgressMax > 0 then
+    Caption := Caption + ' de ' + FormatMB(ProgressMax) + ' MB';
+  Caption := Caption + ')';
+  if DownloadSpeedMBs > 0 then
+    Caption := Caption + ' - ' + Format('%.1f', [DownloadSpeedMBs]) + ' MB/s';
+  WizardForm.StatusLabel.Caption := Caption;
+  if ProgressMax > 0 then
+  begin
+    WizardForm.ProgressGauge.Min := 0;
+    WizardForm.ProgressGauge.Max := 1000;
+    WizardForm.ProgressGauge.Position := Integer((Progress * 1000) div ProgressMax);
+  end;
+  WizardForm.Refresh;
+end;
+
+{ Download one file into {tmp} with visible progress. RequiredSha256
+  may be empty (Microsoft prerequisites are Authenticode-verified
+  after download instead). Returns empty on success. }
+function DownloadWithProgress(const Url, FileName, DisplayName,
+  RequiredSha256: String): String;
+begin
+  Result := '';
+  DownloadDisplayName := DisplayName;
+  DownloadStartTick := GetTickCount;
+  DownloadLastTick := DownloadStartTick;
+  DownloadLastBytes := 0;
+  DownloadSpeedMBs := 0;
+  WizardForm.StatusLabel.Caption := 'Baixando ' + DisplayName + '...';
+  WizardForm.ProgressGauge.Position := 0;
+  WizardForm.Refresh;
+  Log('Downloading ' + DisplayName + ' from ' + Url);
+  try
+    DownloadTemporaryFile(Url, FileName, RequiredSha256, @OnDownloadProgress);
+  except
+    Result := 'Nao foi possivel baixar ' + DisplayName +
+      '. Verifique a conexao com a internet e tente novamente. (' +
+      GetExceptionMessage + ')';
+    Log('Download failed for ' + DisplayName + ': ' + GetExceptionMessage);
+  end;
+  if Result = '' then
+    WizardForm.StatusLabel.Caption := 'Download concluido: ' + DisplayName;
+end;
+
 { Download one official Microsoft prerequisite from its aka.ms link
   and verify its Authenticode signature is valid and issued to
   Microsoft Corporation before it is ever executed. }
@@ -216,12 +312,13 @@ function DownloadMicrosoftPrerequisite(const Url, FileName, DisplayName: String)
 var
   Dest: String;
 begin
-  Result := '';
   Dest := ExpandConstant('{tmp}\') + FileName;
-  Log('Downloading prerequisite from official Microsoft link: ' + DisplayName);
+  Result := DownloadWithProgress(Url, FileName, DisplayName, '');
+  if Result <> '' then
+    Exit;
+  WizardForm.StatusLabel.Caption := 'Verificando assinatura de ' + DisplayName + '...';
+  WizardForm.Refresh;
   if not RunPowerShell(
-      '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
-      'Invoke-WebRequest -Uri ''' + Url + ''' -OutFile ''' + Dest + ''' -UseBasicParsing' + #13#10 +
       'Import-Module Microsoft.PowerShell.Security' + #13#10 +
       '$s = Get-AuthenticodeSignature -LiteralPath ''' + Dest + '''' + #13#10 +
       '"status=$($s.Status) subject=$($s.SignerCertificate.Subject) size=$((Get-Item -LiteralPath ''' + Dest + ''').Length)" | ' +
@@ -229,8 +326,8 @@ begin
       'if ($s.Status -ne ''Valid'' -or $s.SignerCertificate.Subject -notmatch ''Microsoft Corporation'') {' + #13#10 +
       '  throw "Authenticode verification failed: $($s.Status) $($s.SignerCertificate.Subject)"' + #13#10 +
       '}') then
-    Result := 'Nao foi possivel baixar ou confirmar a assinatura de ' + DisplayName +
-      ' do site oficial da Microsoft. Verifique a conexao com a internet e tente novamente.';
+    Result := 'Nao foi possivel confirmar a assinatura de ' + DisplayName +
+      ' do site oficial da Microsoft. O LomaTunes nao foi instalado.';
 end;
 
 { Download the embedded-Python payload (CPython + Python libraries;
@@ -255,9 +352,16 @@ begin
   { Update path: remove the previous Python tree first so stale
     site-packages from an older payload never survive. }
   DelTree(AppDir + '\python', True, True, True);
+  { DownloadTemporaryFile verifies the pinned SHA-256 itself and
+    reports byte progress; PowerShell only extracts afterwards. }
+  Result := DownloadWithProgress('{#PythonPayloadUrl}',
+    'lomatunes-python-payload.zip', 'componentes do Python',
+    '{#PythonPayloadSha256}');
+  if Result <> '' then
+    Exit;
+  WizardForm.StatusLabel.Caption := 'Extraindo componentes do Python...';
+  WizardForm.Refresh;
   if not RunPowerShell(
-      '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12' + #13#10 +
-      'Invoke-WebRequest -Uri ''{#PythonPayloadUrl}'' -OutFile ''' + ZipPath + ''' -UseBasicParsing' + #13#10 +
       '$hash = (Get-FileHash -LiteralPath ''' + ZipPath + ''' -Algorithm SHA256).Hash' + #13#10 +
       '"python payload sha256=$hash size=$((Get-Item -LiteralPath ''' + ZipPath + ''').Length)" | ' +
       'Add-Content -LiteralPath ''' + ExpandConstant('{tmp}\lomatunes-setup-step.log') + '''' + #13#10 +
@@ -277,6 +381,7 @@ begin
   FileCopy(AppDir + '\python\python312.dll', AppDir + '\python312.dll', False);
   FileCopy(AppDir + '\python\vcruntime140.dll', AppDir + '\vcruntime140.dll', False);
   FileCopy(AppDir + '\python\vcruntime140_1.dll', AppDir + '\vcruntime140_1.dll', False);
+  FileCopy(AppDir + '\python\msvcp140.dll', AppDir + '\msvcp140.dll', False);
 end;
 #endif
 
@@ -284,29 +389,26 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
 #ifdef OnlineInstaller
-  if not WinAppRuntime18Installed then
+  if not WinAppRuntime18Ready then
+  begin
     Result := DownloadMicrosoftPrerequisite(
       'https://aka.ms/windowsappsdk/1.8/latest/windowsappruntimeinstall-x64.exe',
       'windowsappruntimeinstall-x64.exe', 'Windows App SDK Runtime 1.8');
-  if (Result = '') and not WinAppRuntime18Installed then
-    Result := InstallPrerequisite('windowsappruntimeinstall-x64.exe', '--quiet',
-      'Windows App SDK Runtime 1.8');
-  if (Result = '') and not VCRedistInstalled then
-    Result := DownloadMicrosoftPrerequisite(
-      'https://aka.ms/vc14/vc_redist.x64.exe',
-      'vc_redist.x64.exe', 'Microsoft Visual C++ Redistributable');
-  if (Result = '') and not VCRedistInstalled then
-    Result := InstallPrerequisite('vc_redist.x64.exe',
-      '/install /quiet /norestart', 'Microsoft Visual C++ Redistributable');
+    if Result = '' then
+    begin
+      WizardForm.StatusLabel.Caption :=
+        'Instalando Windows App SDK Runtime 1.8 para o seu usuario...';
+      WizardForm.Refresh;
+      Result := InstallPrerequisite('windowsappruntimeinstall-x64.exe', '--quiet',
+        'Windows App SDK Runtime 1.8');
+    end;
+  end;
   if Result = '' then
     Result := InstallPythonPayload;
 #else
-  if not WinAppRuntime18Installed then
+  if not WinAppRuntime18Ready then
     Result := InstallPrerequisite('windowsappruntimeinstall-x64.exe', '--quiet',
       'Windows App SDK Runtime 1.8');
-  if (Result = '') and not VCRedistInstalled then
-    Result := InstallPrerequisite('vc_redist.x64.exe',
-      '/install /quiet /norestart', 'Microsoft Visual C++ Redistributable');
 #endif
 end;
 

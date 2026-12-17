@@ -88,11 +88,32 @@ foreach ($dll in $(if ($ExcludePython) { @() } else { @('python312.dll', 'vcrunt
   if (Test-Path $srcDll) { Copy-Item $srcDll (Join-Path $DistributionDir $dll) -Force }
 }
 
+# App-local Visual C++ runtime: shipping the CRT DLLs beside the exe
+# (Microsoft-supported app-local deployment) removes the system-wide
+# VC++ Redistributable prerequisite, whose installer was the step
+# demanding administrator rights (UAC password prompt) on install.
+# Source is the prepared Python runtime tree, which already carries
+# the exact redistributable DLLs copied by prepare-python-runtime.ps1;
+# the online installer also copies msvcp140.dll from the payload.
+foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+  $destDll = Join-Path $DistributionDir $dll
+  if (Test-Path $destDll) { continue }
+  $srcDll = Join-Path $root "runtime\python\$dll"
+  if (-not (Test-Path $srcDll)) {
+    throw "App-local VC++ runtime DLL missing: $srcDll (run scripts\prepare-python-runtime.ps1)"
+  }
+  Copy-Item $srcDll $destDll -Force
+  Write-Host "App-local VC++ runtime: $dll"
+}
+
 # Required files, at the exact paths the native code resolves.
 $required = @(
   'LomaTunes.exe',
   'Bundle\index.windows.bundle',
   'Microsoft.WindowsAppRuntime.Bootstrap.dll',
+  'msvcp140.dll',
+  'vcruntime140.dll',
+  'vcruntime140_1.dll',
   'python-app\ytdlp\main.py'
 )
 if (-not $ExcludePython) {
@@ -144,7 +165,7 @@ if ($dumpbin) {
   Write-Host "LomaTunes.exe imports: $($imports -join ', ')"
   foreach ($dll in $imports) {
     $local = Test-Path (Join-Path $DistributionDir $dll)
-    if ($ExcludePython -and $dll -match '^(python312|vcruntime140(_1)?)\.dll$') {
+    if ($ExcludePython -and $dll -match '^python312\.dll$') {
       # Copied beside the exe by the online installer after it
       # extracts the verified Python payload.
       $local = $true

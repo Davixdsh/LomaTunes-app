@@ -2,7 +2,8 @@
 # LomaTunes-Setup.exe embeds, so end users never download anything extra:
 #   - Windows App SDK Runtime 1.8 x64 (framework-dependent deployment;
 #     the app initializes it through the Bootstrapper API)
-#   - Visual C++ Redistributable x64 (latest VC14)
+# The Visual C++ runtime DLLs ship app-locally beside LomaTunes.exe
+# (see prepare-distribution.ps1), so no system-wide VC++ install.
 # WebView2 is intentionally NOT included: nothing in the app or its
 # native modules references it (verified in the unpackaged audit).
 #
@@ -20,10 +21,6 @@ $prereqs = @(
   @{
     Name = 'windowsappruntimeinstall-x64.exe'
     Url  = 'https://aka.ms/windowsappsdk/1.8/latest/windowsappruntimeinstall-x64.exe'
-  },
-  @{
-    Name = 'vc_redist.x64.exe'
-    Url  = 'https://aka.ms/vc14/vc_redist.x64.exe'
   }
 )
 
