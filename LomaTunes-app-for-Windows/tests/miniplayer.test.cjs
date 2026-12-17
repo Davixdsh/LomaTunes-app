@@ -92,11 +92,16 @@ test('miniplayer keeps its own icons; original Player adopted the shapes', () =>
   assert.doesNotMatch(src, /FillEllipse\(&green, px - playRadius/);
   const controls = fs.readFileSync(path.join(root, '..',
     'LomaTunes-app-for-Android/src/components/PlayerControls.js'), 'utf8');
-  assert.match(controls, /miniplayer's drawn shapes/);
-  assert.match(controls, /playTriangle/);
+  assert.match(controls, /miniplayer's shapes/);
+  // 0.3.1: border-trick triangles painted as white rectangles on RNW;
+  // the shapes are solid glyph triangles + pause bars now.
+  assert.match(controls, /\\u25B6\\uFE0E/);
+  assert.match(controls, /\\u25C0\\uFE0E/);
   assert.match(controls, /pauseBar/);
-  assert.match(controls, /triangleLeft/);
-  assert.match(controls, /triangleRight/);
+  assert.doesNotMatch(controls, /borderLeftColor|borderRightColor/);
+  // Loading overlays the icon instead of replacing it (empty green disc).
+  assert.match(controls, /loadingSpinner/);
+  assert.doesNotMatch(controls, /isLoading\s*\?\s*<ActivityIndicator/);
   assert.match(controls, /backgroundColor: '#1DB954'/);
   assert.doesNotMatch(controls, /⏭|⏮|⏸/);
 });

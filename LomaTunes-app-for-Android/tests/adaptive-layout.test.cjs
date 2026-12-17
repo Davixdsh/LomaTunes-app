@@ -71,10 +71,10 @@ test('both player views render lyrics before bottom identity when stacked', () =
   const windowsView = readWindows('src/adapters/PlayerAudioView.windows.js');
   if (windowsView) views.push(windowsView);
   for (const view of views) {
-    assert.match(view, /stackedLyrics = audioLyricsMode && adaptiveLayout\?\.playerStacked/);
+    assert.match(view, /stackedLyrics = lyricsVisible && adaptiveLayout\?\.playerStacked/);
     assert.match(view, /styles\.identityRow/);
     assert.ok(
-      view.indexOf('{lyricsVisible && !controlsVisible && autoLyrics}') <
+      view.indexOf('{lyricsVisible && (!controlsVisible || stackedLyrics) && autoLyrics}') <
         view.indexOf('{identityRow}'),
       'lyrics render before the bottom identity row',
     );
@@ -95,4 +95,23 @@ test('home and playlist consume the shared breakpoints', () => {
   assert.match(read('src/screens/PlaylistDetail.js'), /adaptiveLayout\.playlistHeaderWide/);
   assert.match(read('src/screens/PlaylistDetail.js'), /adaptiveLayout\.playlistMosaicSize/);
   assert.match(read('src/components/MusicCard.js'), /adaptiveLayout\.cardSize/);
+});
+
+test('0.3.1 narrow window: measured size stacks, cover never fills alone', () => {
+  // Davi narrowed to ~970px then ~530px and the wide layout stayed:
+  // useWindowDimensions reported the maximized size on Windows. The
+  // screens now measure their own root view.
+  const hook = read('src/components/useMeasuredDimensions.js');
+  assert.match(hook, /onLayout/);
+  assert.match(hook, /nativeEvent\?\.layout/);
+  for (const screen of ['src/screens/Player.js', 'src/screens/Home.js', 'src/screens/PlaylistDetail.js']) {
+    assert.match(read(screen), /useMeasuredDimensions\(\)/, screen);
+    assert.match(read(screen), /onLayout=\{on\w+Layout\}/, screen);
+  }
+  for (const width of [970, 530]) {
+    const narrowed = layout.getAdaptiveLayout(width, 768);
+    assert.equal(narrowed.playerStacked, true, `${width}px stacks`);
+    assert.ok(narrowed.artworkSize <= 340, 'stacked cover capped');
+    assert.ok(narrowed.artworkSize <= width * 0.72 + 1, 'cover leaves room');
+  }
 });

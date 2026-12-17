@@ -65,6 +65,17 @@ function extensionOf(source) {
   return match ? match[1].toLowerCase() : '';
 }
 
+/**
+ * Artist line for the SMTC flyout: Davi asked for "• On LomaTunes"
+ * beside the artist name (the flyout does not show the album line in
+ * his Windows layout, so the app credit rides on the artist line).
+ */
+function formatArtistLine(artist) {
+  const name = typeof artist === 'string' ? artist.trim() : '';
+  if (!name) return 'On LomaTunes';
+  return /\u2022\s*On LomaTunes$/i.test(name) ? name : `${name} \u2022 On LomaTunes`;
+}
+
 function formatAlbumLine(album) {
   const name = typeof album === 'string' ? album.trim() : album?.name?.trim() || '';
   return name ? `${name} • LomaTunes` : 'LomaTunes';
@@ -102,7 +113,7 @@ function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
     // "Album • LomaTunes" (just "LomaTunes" when the album is unknown).
     // Title falls back to the app name so Windows never shows the exe.
     title: source?.title || initialStatus.title || 'LomaTunes',
-    artist: source?.artist || initialStatus.artist || '',
+    artist: formatArtistLine(source?.artist || initialStatus.artist || ''),
     album: formatAlbumLine(source?.album || initialStatus.album || ''),
     artworkUrl: upgradeArtworkUrl(source?.artworkUrl || source?.thumbnail || initialStatus.artworkUrl || ''),
   };
@@ -153,5 +164,5 @@ function statusError(status) {
 
 module.exports = {
   buildLoadRequest, normalizeStatus, statusError, extensionOf,
-  sanitizeWindowsHeaders, loadingStatus, upgradeArtworkUrl, formatAlbumLine,
+  sanitizeWindowsHeaders, loadingStatus, upgradeArtworkUrl, formatAlbumLine, formatArtistLine,
 };

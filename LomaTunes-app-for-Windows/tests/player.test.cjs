@@ -116,7 +116,7 @@ test('SMTC flyout metadata: song, artist, album line and cover reach native', ()
      album: 'DO IT', artworkUrl: 'https://lh3.googleusercontent.com/x=w120-h120'},
     {shouldPlay: true}, 'audio');
   assert.equal(req.title, 'DIVINE');
-  assert.equal(req.artist, 'Stray Kids');
+  assert.equal(req.artist, 'Stray Kids \u2022 On LomaTunes');
   assert.equal(req.album, 'DO IT \u2022 LomaTunes');
   assert.match(req.artworkUrl, /w512-h512/);
   // Unknown album still shows the app line; unknown title never shows exe.
@@ -125,6 +125,7 @@ test('SMTC flyout metadata: song, artist, album line and cover reach native', ()
   const bare = buildLoadRequest({uri: 'https://cdn.example/a.m4a'}, {}, 'audio');
   assert.equal(bare.title, 'LomaTunes');
   assert.equal(bare.album, 'LomaTunes');
+  assert.equal(bare.artist, 'On LomaTunes');
 });
 
 test('SMTC identity: explicit AUMID in process and installer shortcuts', () => {
@@ -159,7 +160,7 @@ test('SMTC identity survives the Windows streamMetadata adapter', () => {
   assert.equal(source.album, '★★★★★ (5-STAR)');
   const req = buildLoadRequest(source, { shouldPlay: true }, 'audio');
   assert.equal(req.title, '위인전 (Hall of Fame)');
-  assert.equal(req.artist, 'Stray Kids');
+  assert.equal(req.artist, 'Stray Kids \u2022 On LomaTunes');
   assert.equal(req.album, '★★★★★ (5-STAR) • LomaTunes');
   assert.match(req.artworkUrl, /w512-h512/);
 });

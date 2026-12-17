@@ -87,12 +87,12 @@ export default function TopTabBar({ state, navigation }) {
     while (navigator) {
       const routeNames = navigator.getState?.()?.routeNames || [];
       if (routeNames.includes('Player')) {
-        navigator.navigate('Player');
+        navigator.navigate('Player', { reattachTrackUri: nowPlaying.track?.uri || null });
         return;
       }
       navigator = navigator.getParent?.();
     }
-    navigation.navigate('Player');
+    navigation.navigate('Player', { reattachTrackUri: nowPlaying.track?.uri || null });
   };
   const headerHeight = isTVLayout ? 92 : MAIN_NAV_HEIGHT;
 

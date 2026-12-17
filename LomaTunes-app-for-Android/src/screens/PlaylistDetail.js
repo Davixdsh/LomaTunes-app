@@ -21,7 +21,6 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
-  useWindowDimensions,
 } from 'react-native';
 
 import TrackArtwork from '../components/TrackArtwork';
@@ -36,6 +35,7 @@ import {
   fileUriForPath,
 } from '../services/offlineService';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
+import useMeasuredDimensions from '../components/useMeasuredDimensions';
 
 function durationToSeconds(duration) {
   if (typeof duration === 'number' && Number.isFinite(duration)) {
@@ -66,7 +66,7 @@ function formatTotalDuration(tracks) {
 
 export default function PlaylistDetailScreen({ navigation, route }) {
   const playlist = route.params?.playlist || {};
-  const { width, height } = useWindowDimensions();
+  const { width, height, onLayout: onPlaylistLayout } = useMeasuredDimensions();
   const adaptiveLayout = getAdaptiveLayout(width, height);
   const isWide = adaptiveLayout.playlistHeaderWide;
   const [tracks, setTracks] = useState([]);
@@ -179,6 +179,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
   return (
     <ScrollView
       ref={pageScrollRef}
+      onLayout={onPlaylistLayout}
       style={styles.container}
       contentContainerStyle={[styles.content, { paddingHorizontal: adaptiveLayout.pagePadding }]}
       onScroll={event => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}

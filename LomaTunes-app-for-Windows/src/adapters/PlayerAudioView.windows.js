@@ -73,7 +73,9 @@ export default function PlayerAudioView({
   // Adaptive stacked lyrics: lyrics first at full width, then the
   // cover + title + artist identity row at the bottom. Side-by-side
   // (wide window/TV) keeps the large cover column on the left.
-  const stackedLyrics = audioLyricsMode && adaptiveLayout?.playerStacked;
+  // Stacked whenever lyrics are on in a narrow window -- even with the
+  // controls visible (Davi's ~530px window showed only a giant cover).
+  const stackedLyrics = lyricsVisible && adaptiveLayout?.playerStacked;
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
       <TrackArtwork
@@ -143,7 +145,7 @@ export default function PlayerAudioView({
             <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
           </View>}
 
-          {lyricsVisible && !controlsVisible && autoLyrics}
+          {lyricsVisible && (!controlsVisible || stackedLyrics) && autoLyrics}
           {identityRow}
           {controlsVisible && (
             <Animated.View style={{ opacity: hudOpacity }}>

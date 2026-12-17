@@ -108,8 +108,22 @@ test('TopTabBar: spinning cover + title/artist while playing, click returns to P
   assert.match(bar, /outputRange: \['0deg', '360deg'\]/);
   assert.match(bar, /nowPlaying\.track\.title/);
   assert.match(bar, /nowPlaying\.track\.artist/);
-  assert.match(bar, /navigate\('Player'\)/);
+  assert.match(bar, /navigate\('Player', \{ reattachTrackUri:/);
   // Idle brand stays exactly as before.
   assert.match(bar, />LomaTunes<\/Text>/);
   assert.match(bar, />♪<\/Text>/);
+});
+
+test('returning to Player reattaches instead of reloading from 0:00', () => {
+  // 0.3.1 recording: clicking the spinning cover remounted the Player
+  // with the route's old params, reloaded the playing track, showed
+  // 0:00 + empty green disc, then jumped to the real position.
+  const player = read('src/screens/Player.js');
+  assert.match(player, /const reattaching =/);
+  assert.match(player, /sameTrack\(initialTrack, ongoingTrack\)/);
+  assert.match(player, /useState\(reattaching \? ongoingStatus\.position \|\| 0 : 0\)/);
+  assert.match(player, /useState\(reattaching \? ongoingStatus\.isPlaying === true : false\)/);
+  const mount = player.slice(player.indexOf('if (reattaching) {'));
+  assert.ok(mount.indexOf('setPosition(existingStatus.position') <
+    mount.indexOf('loadAndPlay(initialTrack'), 'reattach branch precedes reload');
 });
