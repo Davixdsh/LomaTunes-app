@@ -23,6 +23,8 @@ import {
 } from 'react-native';
 
 import TrackArtwork from './TrackArtwork';
+import useCachedCover from './useCachedCover';
+import { sizedCoverUrl } from '../services/coverCacheService';
 import { useFocusTarget } from './Focusable';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 
@@ -32,6 +34,9 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
   const adaptiveLayout = getAdaptiveLayout(width, height);
   const isTVLayout = isCompact && adaptiveLayout.playerSideBySide;
   const compactSize = adaptiveLayout.cardSize;
+  // Home cards prefer the cached hi-res cover (LRC.RED) over the
+  // YouTube thumbnail whenever that cover is already known.
+  const cachedCoverUrl = useCachedCover(track);
 
   const surfaceStyle = [styles.container, isCompact && styles.containerCompact, isCompact && { width: compactSize }];
   const onSurfaceLayout = useFocusTarget(surfaceStyle);
@@ -48,7 +53,8 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
           different from the space (uses stretch + URL fallback). */}
       <View style={[styles.artwork, isCompact && styles.artworkCompact, isCompact && { width: compactSize, height: compactSize }]}>
         <TrackArtwork
-          uri={track.artworkUrl}
+          uri={sizedCoverUrl(cachedCoverUrl) || track.artworkUrl}
+          extraUris={cachedCoverUrl ? track.artworkUrl : undefined}
           videoId={track.id || track.videoId}
           style={styles.artworkImage}
           placeholderText="♪"
