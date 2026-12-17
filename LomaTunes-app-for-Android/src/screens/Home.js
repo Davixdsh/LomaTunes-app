@@ -66,7 +66,7 @@ export default function HomeScreen({ navigation }) {
   // Load user data and songs
   const homeRefreshRef = useRef(null);
   const loadData = useCallback(async () => {
-    const operation = startOperation('REFRESH', 'Home: carregamento iniciado', { detail: { type: 'home', source: 'firestore' } });
+    const operation = startOperation('REFRESH', 'Home: carregamento iniciado', { detail: { type: 'home', source: 'cloud-or-local' } });
     try {
       setError(null);
       
@@ -79,15 +79,32 @@ export default function HomeScreen({ navigation }) {
         getMyMix(currentUser.uid),
       ]);
 
-      if (mostPlayedResult.error || myMixResult.error) throw new Error(mostPlayedResult.error || myMixResult.error);
-      operation.info('Home: resposta recebida e processada', { tracks: mostPlayedResult.count, artists: myMixResult.count });
-      homeRefreshRef.current = { operation, tracks: mostPlayedResult.tracks, artists: myMixResult.artists };
-      setMostPlayed(mostPlayedResult.tracks);
-      setMyMix(myMixResult.artists);
+      // Guest/offline reads degrade to local data inside musicService and
+      // carry no error; a remaining error is already a friendly message.
+      // Never throw it away with the data, and never replace content that
+      // is already on screen with an empty failed refresh.
+      const loadError = mostPlayedResult.error || myMixResult.error || null;
+      operation.info('Home: resposta recebida e processada', {
+        tracks: mostPlayedResult.count,
+        artists: myMixResult.count,
+        offline: Boolean(mostPlayedResult.offline || myMixResult.offline),
+      });
+      if (!loadError) {
+        homeRefreshRef.current = { operation, tracks: mostPlayedResult.tracks, artists: myMixResult.artists };
+      } else {
+        operation.warn('Home: conteúdo local exibido; atualização pendente', { code: 'home-load-degraded' });
+      }
+      setMostPlayed((previous) =>
+        mostPlayedResult.error && previous.length ? previous : mostPlayedResult.tracks);
+      setMyMix((previous) =>
+        myMixResult.error && previous.length ? previous : myMixResult.artists);
+      setError(loadError);
     } catch (err) {
-      operation.fail('Home: atualização falhou', { error: err.message });
-      console.error('Erro ao carregar dados:', err);
-      setError(err.message);
+      // Unexpected failure: keep whatever is already on screen and show a
+      // friendly message, never the technical error.
+      operation.fail('Home: atualização falhou', { code: err.code || 'home-load-failed' });
+      console.warn('Erro ao carregar dados da Home:', err.code || err.message);
+      setError('Não foi possível carregar sua Home agora. Tente novamente.');
     } finally {
       setLoading(false);
       setRefreshing(false);

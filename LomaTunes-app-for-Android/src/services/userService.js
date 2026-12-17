@@ -18,7 +18,7 @@ import {
   onAuthStateChanged
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { getDb, getFirebaseAuth } from '../config/firebase';
+import { getDb, getFirebaseAuth, isFirebaseUnavailableError } from '../config/firebase';
 
 // Local storage key
 const USER_ID_KEY = '@loma_user_id';
@@ -207,7 +207,10 @@ export async function getCurrentUser() {
       isAnonymous: true,
     };
   } catch (error) {
-    console.error('Erro ao obter usuário:', error);
+    // No Firebase configuration means guest mode, not a failure.
+    if (!isFirebaseUnavailableError(error)) {
+      console.warn('Erro ao obter usuário; usando visitante:', error.code || error.message);
+    }
     const anonymousId = await getUserId();
     return {
       uid: anonymousId,

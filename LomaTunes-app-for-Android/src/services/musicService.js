@@ -2,9 +2,12 @@
  * MusicService - LomaTunes Mobile
  * 
  * Song, playlist and history management service.
- * History/most-played integrate directly with Firestore; playlists are
- * offline-first in the local playlist store (Firebase only migrates and
- * syncs them in the background).
+ * History/most-played sync with Firestore when Firebase is configured,
+ * but every read degrades to local data (last cloud snapshot, locally
+ * recorded plays, local playlists and the recommendation profile) when
+ * it is not — guest/offline mode never surfaces a technical Firebase
+ * error. Playlists are offline-first in the local playlist store
+ * (Firebase only migrates and syncs them in the background).
  * 
  * Features:
  * - Most Played (most played songs)
@@ -29,9 +32,15 @@ import {
   deleteDoc,
   serverTimestamp,
 } from 'firebase/firestore';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isMusicContent } from './musicContentPolicy';
-import { getRecommendationProfile, recommendationArtistKey, topProfileEntries } from './recommendationProfileService';
-import { getDb } from '../config/firebase';
+import {
+  getRecommendationProfile,
+  recommendationArtistKey,
+  recommendationSongKey,
+  topProfileEntries,
+} from './recommendationProfileService';
+import { getDb, isFirebaseUnavailableError } from '../config/firebase';
 import { getChannelName } from './artistService';
 import {
   addTrackToLocalPlaylist,
@@ -46,6 +55,232 @@ function sourceMetadata(track) {
     track: typeof track.track === 'string' ? track.track : '',
     artists: Array.isArray(track.artists) ? track.artists.map(artist => typeof artist === 'string' ? artist : artist?.name || '').filter(Boolean) : [],
     resultType: track.resultType || '', videoType: track.videoType || track.video_type || '' };
+}
+
+// ---------------------------------------------------------------------------
+// Local Home data (offline-first fallback)
+//
+// The last successful cloud snapshot of most-played / Meu Mix / history is
+// kept in AsyncStorage per user, and plays recorded without Firebase are
+// counted into the same snapshot. When Firebase is unavailable (missing
+// EXPO_PUBLIC_* variables, guest mode, SDK failure) or a cloud read fails,
+// Home is served from this snapshot merged with local playlists and the
+// recommendation profile instead of showing a technical error.
+// ---------------------------------------------------------------------------
+
+const HOME_CACHE_PREFIX = '@loma/home-cache/v1/';
+const FRIENDLY_LOAD_ERROR = 'Não foi possível carregar agora. Verifique sua conexão e tente novamente.';
+
+function homeCacheKey(kind, userId) {
+  return `${HOME_CACHE_PREFIX}${kind}/${encodeURIComponent(String(userId || 'guest'))}`;
+}
+
+function jsonSafe(value) {
+  if (value == null) return value;
+  if (typeof value?.toMillis === 'function') return value.toMillis();
+  if (value instanceof Date) return value.getTime();
+  if (Array.isArray(value)) return value.map(jsonSafe);
+  if (typeof value === 'object') {
+    const result = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry === undefined || typeof entry === 'function') continue;
+      result[key] = jsonSafe(entry);
+    }
+    return result;
+  }
+  return value;
+}
+
+async function readHomeCache(kind, userId) {
+  try {
+    const parsed = JSON.parse(await AsyncStorage.getItem(homeCacheKey(kind, userId)) || 'null');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function writeHomeCache(kind, userId, items) {
+  try {
+    await AsyncStorage.setItem(
+      homeCacheKey(kind, userId),
+      JSON.stringify(jsonSafe(items).slice(0, 100))
+    );
+  } catch (_) { /* local snapshot is best-effort */ }
+}
+
+function localTrack(track, count) {
+  const id = track?.id || track?.videoId || track?.docId || null;
+  const uri = track?.uri || (id ? `https://www.youtube.com/watch?v=${id}` : null);
+  if (!id || !uri || !track?.title) return null;
+  return {
+    id: String(id),
+    title: track.title,
+    artist: track.artist || track.author || '',
+    artworkUrl: track.artworkUrl || '',
+    uri,
+    isMusicTrack: track.isMusicTrack === true,
+    ...sourceMetadata(track),
+    count,
+  };
+}
+
+async function localPlaylistTracks(userId) {
+  try {
+    const { playlists } = await listLocalPlaylists(userId);
+    const groups = await Promise.all((playlists || []).slice(0, 12).map(playlist =>
+      getLocalPlaylistTracks(userId, playlist.id, 100)
+        .then(result => result.tracks || [])
+        .catch(() => [])
+    ));
+    return groups.flat();
+  } catch (_) {
+    return [];
+  }
+}
+
+/**
+ * Most-played from local data only: the cached snapshot (last cloud read
+ * plus locally recorded plays), topped up with local-playlist tracks the
+ * recommendation profile shows repeated engagement with. Same 3+ plays
+ * threshold as the cloud query.
+ */
+async function localMostPlayed(userId, maxResults) {
+  const [cached, playlistTracks, profile] = await Promise.all([
+    readHomeCache('most-played', userId),
+    localPlaylistTracks(userId),
+    getRecommendationProfile().catch(() => null),
+  ]);
+  const byKey = new Map();
+  const add = (track, count) => {
+    const normalized = localTrack(track, count);
+    if (!normalized) return;
+    const key = recommendationSongKey(normalized) || normalized.id;
+    const score = profile?.tracks?.[key]?.score || 0;
+    // Same 3+ plays threshold as the cloud query; a strong profile signal
+    // (e.g. favourite) also qualifies a local-playlist track.
+    if (count < 3 && score < 4.5) return;
+    const previous = byKey.get(key);
+    if (!previous || count > previous.count || (count === previous.count && score > previous.score)) {
+      byKey.set(key, { ...normalized, score });
+    }
+  };
+  cached.forEach(track => add(track, Number(track.count) || 0));
+  playlistTracks.forEach(track => {
+    const entry = profile?.tracks?.[recommendationSongKey(track)];
+    if (entry && (entry.count >= 3 || entry.score >= 4.5)) add(track, entry.count);
+  });
+  return [...byKey.values()]
+    .sort((a, b) => b.count - a.count || b.score - a.score)
+    .slice(0, maxResults)
+    .map(({ score, ...track }) => track);
+}
+
+/**
+ * Meu Mix from local data only: the cached snapshot, else the artists the
+ * recommendation profile learned (enriched with artwork/counts from local
+ * playlists and the most-played snapshot), else artists from local tracks.
+ */
+async function localMyMix(userId, maxResults) {
+  const [cached, playlistTracks, cachedMostPlayed, profile] = await Promise.all([
+    readHomeCache('my-mix', userId),
+    localPlaylistTracks(userId),
+    readHomeCache('most-played', userId),
+    getRecommendationProfile().catch(() => null),
+  ]);
+  const groups = new Map();
+  for (const track of [...cachedMostPlayed, ...playlistTracks]) {
+    const key = recommendationArtistKey(track);
+    if (!key) continue;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        artist: track.artist || track.author || key,
+        trackIds: new Set(),
+        totalPlays: 0,
+        artworkUrl: '',
+      });
+    }
+    const group = groups.get(key);
+    group.trackIds.add(String(track.id || track.videoId || track.uri || track.title));
+    group.totalPlays += Number(track.count) || 1;
+    if (!group.artworkUrl && track.artworkUrl) group.artworkUrl = track.artworkUrl;
+  }
+
+  const fromProfile = topProfileEntries(profile?.artists, maxResults).map(entry => {
+    const group = groups.get(entry.key);
+    return {
+      artist: entry.label || entry.key,
+      trackCount: group ? group.trackIds.size : entry.count,
+      totalPlays: group ? Math.max(group.totalPlays, entry.count) : entry.count,
+      artworkUrl: group?.artworkUrl || '',
+    };
+  });
+  if (cached.length) {
+    // Keep the snapshot, but let artists learned locally since then join
+    // the mix instead of being hidden by the older cloud snapshot.
+    const seen = new Set(cached.map(entry =>
+      recommendationArtistKey({ artist: entry.artist })));
+    const merged = [...cached];
+    for (const entry of fromProfile) {
+      if (merged.length >= maxResults) break;
+      const key = recommendationArtistKey({ artist: entry.artist });
+      if (key && !seen.has(key)) { seen.add(key); merged.push(entry); }
+    }
+    return merged.slice(0, maxResults);
+  }
+  if (fromProfile.length) return fromProfile;
+
+  return [...groups.values()]
+    .sort((a, b) => b.totalPlays - a.totalPlays)
+    .slice(0, maxResults)
+    .map(group => ({
+      artist: group.artist,
+      trackCount: group.trackIds.size,
+      totalPlays: group.totalPlays,
+      artworkUrl: group.artworkUrl,
+    }));
+}
+
+/** Count a play into the local snapshot so guest listening reaches Home. */
+async function recordLocalPlay(userId, trackData) {
+  try {
+    const id = trackData?.id || trackData?.videoId || trackData?.uri;
+    if (!id) return;
+    const [mostPlayed, history] = await Promise.all([
+      readHomeCache('most-played', userId),
+      readHomeCache('history', userId),
+    ]);
+    const key = recommendationSongKey(trackData) || String(id);
+    const existing = mostPlayed.find(
+      track => (recommendationSongKey(track) || String(track.id)) === key
+    );
+    const entry = localTrack({ ...trackData, id: String(id) }, (Number(existing?.count) || 0) + 1);
+    if (entry) {
+      entry.lastPlayed = Date.now();
+      const next = [entry, ...mostPlayed.filter(track => track !== existing)]
+        .sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+      await writeHomeCache('most-played', userId, next);
+    }
+    const historyEntry = localTrack({ ...trackData, id: String(id) }, 1);
+    if (historyEntry) {
+      historyEntry.playedAt = Date.now();
+      await writeHomeCache('history', userId, [historyEntry, ...history].slice(0, 100));
+    }
+  } catch (_) { /* local snapshot is best-effort */ }
+}
+
+/**
+ * Degraded read result: local data with no error when Firebase is simply
+ * unavailable (guest mode is supported, empty sections are fine) or when
+ * local data exists; a friendly, non-technical error only when a configured
+ * cloud read failed and there is nothing local to show.
+ */
+function degradedResult(items, error) {
+  const result = { count: items.length, source: 'local', offline: true };
+  if (!isFirebaseUnavailableError(error) && items.length === 0) {
+    result.error = FRIENDLY_LOAD_ERROR;
+  }
+  return result;
 }
 
 /**
@@ -83,10 +318,18 @@ export async function reportPlay(userId, trackData) {
     // Add to history
     await addToHistory(userId, trackData);
 
+    // Keep the local snapshot in step so Home stays correct if Firebase
+    // becomes unavailable later; the next cloud read remains authoritative.
+    await recordLocalPlay(userId, trackData);
     return { success: true };
   } catch (error) {
-    console.error('Erro ao reportar play:', error);
-    return { success: false, error: error.message };
+    // Without Firebase the play still counts locally (guest/offline-first).
+    await recordLocalPlay(userId, trackData);
+    if (isFirebaseUnavailableError(error)) {
+      return { success: true, offline: true, source: 'local' };
+    }
+    console.warn('[Music] Play registrado só localmente:', error.code || error.message);
+    return { success: false, offline: true, error: error.message };
   }
 }
 
@@ -164,10 +407,14 @@ export async function getMostPlayed(userId, maxResults = 20) {
       });
     });
 
-    return { tracks, count: tracks.length };
+    await writeHomeCache('most-played', userId, tracks);
+    return { tracks, count: tracks.length, source: 'cloud' };
   } catch (error) {
-    console.error('Erro ao buscar most played:', error);
-    return { tracks: [], count: 0, error: error.message || 'Falha ao carregar músicas.' };
+    if (!isFirebaseUnavailableError(error)) {
+      console.warn('[Music] Most played da nuvem falhou; usando dados locais:', error.code || error.message);
+    }
+    const tracks = await localMostPlayed(userId, maxResults).catch(() => []);
+    return { tracks, ...degradedResult(tracks, error) };
   }
 }
 
@@ -227,16 +474,14 @@ export async function getMyMix(userId, maxResults = 10) {
       artworkUrl: a.tracks[0]?.artworkUrl || '',
     }));
 
-    return { artists: result, count: result.length };
+    await writeHomeCache('my-mix', userId, result);
+    return { artists: result, count: result.length, source: 'cloud' };
   } catch (error) {
-    // Offline/guest fallback: the local profile still knows favourite artists.
-    const profile = await getRecommendationProfile().catch(() => null);
-    const artists = topProfileEntries(profile?.artists, maxResults).map(entry => ({
-      artist: entry.label || entry.key, trackCount: entry.count, totalPlays: entry.count, artworkUrl: '',
-    }));
-    if (artists.length) return { artists, count: artists.length };
-    console.error('Erro ao buscar my mix:', error);
-    return { artists: [], count: 0, error: error.message || 'Falha ao carregar mix.' };
+    if (!isFirebaseUnavailableError(error)) {
+      console.warn('[Music] Meu Mix da nuvem falhou; usando dados locais:', error.code || error.message);
+    }
+    const artists = await localMyMix(userId, maxResults).catch(() => []);
+    return { artists, ...degradedResult(artists, error) };
   }
 }
 
@@ -270,10 +515,15 @@ export async function getHistory(userId, maxResults = 50) {
       });
     });
 
-    return { history, count: history.length };
+    await writeHomeCache('history', userId, history);
+    return { history, count: history.length, source: 'cloud' };
   } catch (error) {
-    console.error('Erro ao buscar histórico:', error);
-    return { history: [], count: 0 };
+    if (!isFirebaseUnavailableError(error)) {
+      console.warn('[Music] Histórico da nuvem falhou; usando dados locais:', error.code || error.message);
+    }
+    const cached = await readHomeCache('history', userId).catch(() => []);
+    const history = cached.slice(0, maxResults);
+    return { history, count: history.length, source: 'local', offline: true };
   }
 }
 
