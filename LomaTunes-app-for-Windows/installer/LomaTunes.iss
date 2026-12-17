@@ -277,7 +277,7 @@ begin
   WizardForm.Refresh;
 end;
 
-{ Download one file into {tmp} with visible progress. RequiredSha256
+{ Download one file into the temp folder with visible progress. RequiredSha256
   may be empty (Microsoft prerequisites are Authenticode-verified
   after download instead). Returns empty on success. }
 function DownloadWithProgress(const Url, FileName, DisplayName,
