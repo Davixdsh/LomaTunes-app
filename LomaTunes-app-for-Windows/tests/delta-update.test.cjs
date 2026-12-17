@@ -1,0 +1,154 @@
+// Delta update: hash manifest, changed-files-only package, updater
+// fallback and data preservation contracts. The packaging logic runs
+// for real here; the PowerShell updater/installer parts are static
+// contracts (only a Windows build + install proves them end to end).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+
+const root = path.join(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const delta = require('../tools/delta-update.cjs');
+
+function makeDist(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loma-delta-'));
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+  return dir;
+}
+
+function unzipEntries(buffer) {
+  // Walk local file headers; enough to prove the zip round-trips.
+  const entries = {};
+  let offset = 0;
+  while (buffer.readUInt32LE(offset) === 0x04034b50) {
+    const compressedSize = buffer.readUInt32LE(offset + 18);
+    const nameLength = buffer.readUInt16LE(offset + 26);
+    const extraLength = buffer.readUInt16LE(offset + 28);
+    const name = buffer.toString('utf8', offset + 30, offset + 30 + nameLength);
+    const start = offset + 30 + nameLength + extraLength;
+    entries[name] = zlib.inflateRawSync(
+      buffer.subarray(start, start + compressedSize),
+    );
+    offset = start + compressedSize;
+  }
+  return entries;
+}
+
+test('manifest hashes every distribution file except itself', () => {
+  const dir = makeDist({
+    'LomaTunes.exe': 'exe-v1',
+    'Bundle/index.windows.bundle': 'bundle-v1',
+    'update-manifest.json': '{"stale":true}',
+  });
+  const manifest = delta.buildManifest(dir, '0.3.2', {
+    version: 'python-runtime-3.12.10-1',
+    url: 'https://example.invalid/payload.zip',
+    sha256: 'ABC123',
+    size: 21337216,
+  });
+  assert.equal(manifest.version, '0.3.2');
+  assert.deepEqual(
+    manifest.files.map((f) => f.path),
+    ['Bundle/index.windows.bundle', 'LomaTunes.exe'],
+  );
+  assert.equal(
+    manifest.files[1].sha256,
+    delta.sha256(Buffer.from('exe-v1')),
+  );
+  assert.equal(manifest.pythonPayload.sha256, 'abc123');
+  assert.equal(manifest.totalBytes, 6 + 9);
+});
+
+test('diff selects only changed/new files and lists removed ones', () => {
+  const before = delta.buildManifest(
+    makeDist({ 'a.dll': 'same', 'b.dll': 'old', 'gone.dll': 'x' }),
+    '0.3.1',
+    null,
+  );
+  const after = delta.buildManifest(
+    makeDist({ 'a.dll': 'same', 'b.dll': 'new', 'c.dll': 'added' }),
+    '0.3.2',
+    null,
+  );
+  const diff = delta.diffManifests(before, after);
+  assert.deepEqual(diff.changed, ['b.dll', 'c.dll']);
+  assert.deepEqual(diff.removed, ['gone.dll']);
+  assert.equal(diff.changedBytes, 3 + 5);
+  // No previous manifest: everything is in the delta.
+  assert.deepEqual(delta.diffManifests(null, after).changed, [
+    'a.dll',
+    'b.dll',
+    'c.dll',
+  ]);
+});
+
+test('delta zip carries only changed files plus delta.json', () => {
+  const before = delta.buildManifest(
+    makeDist({ 'LomaTunes.exe': 'exe-v1', 'keep.dll': 'same' }),
+    '0.3.1',
+    null,
+  );
+  const dir = makeDist({ 'LomaTunes.exe': 'exe-v2', 'keep.dll': 'same' });
+  const after = delta.buildManifest(dir, '0.3.2', null);
+  const { zip, meta } = delta.buildDelta(dir, after, before);
+  assert.equal(meta.fromVersion, '0.3.1');
+  assert.equal(meta.toVersion, '0.3.2');
+  const entries = unzipEntries(zip);
+  assert.deepEqual(Object.keys(entries).sort(), [
+    'LomaTunes.exe',
+    'delta.json',
+  ]);
+  assert.equal(entries['LomaTunes.exe'].toString(), 'exe-v2');
+  assert.deepEqual(JSON.parse(entries['delta.json'].toString()).files, [
+    'LomaTunes.exe',
+  ]);
+  // Deterministic: same inputs, same zip hash (published in manifest).
+  assert.equal(delta.sha256(zip), delta.sha256(delta.buildDelta(dir, after, before).zip));
+});
+
+test('installer skips the Python payload download when already current', () => {
+  const iss = read('installer/LomaTunes.iss');
+  assert.match(iss, /\.payload-sha256/);
+  assert.match(iss, /Python payload already current/);
+  assert.match(iss, /SaveStringToFile\(MarkerPath/);
+  // Disposable caches still cleared; user data still preserved.
+  assert.match(iss, /audio_cache/);
+  assert.doesNotMatch(iss, /DelTree\(DataDir \+ '\\offline'/);
+});
+
+test('updater verifies hashes, rolls back, preserves data, falls back', () => {
+  const ps1 = read('installer/LomaTunes-Update.ps1');
+  assert.match(ps1, /update-manifest-\.\+/);
+  assert.match(ps1, /delta\.sha256/);
+  assert.match(ps1, /Verification failed/);
+  assert.match(ps1, /rolling back/);
+  assert.match(ps1, /Invoke-FullSetupFallback/);
+  assert.match(ps1, /LomaTunes-Setup-\$Version\.exe/);
+  // Only disposable caches are cleared; AsyncStorage (playlists,
+  // settings, account, cover cache) and downloads are never removed.
+  assert.match(ps1, /'audio_cache', 'video_cache', 'cache'/);
+  assert.doesNotMatch(ps1, /Remove-Item.*AsyncStorage/);
+  assert.doesNotMatch(ps1, /Remove-Item.*offline/);
+  assert.doesNotMatch(ps1, /Remove-Item.*cover/i);
+  // Python payload only when its pinned identity changed.
+  assert.match(ps1, /\.payload-sha256/);
+  assert.match(ps1, /Python payload already current/);
+});
+
+test('distribution ships the updater and workflow publishes delta assets', () => {
+  const dist = read('scripts/prepare-distribution.ps1');
+  assert.match(dist, /LomaTunes-Update\.ps1/);
+  const workflow = read('../.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /tools\/delta-update\.cjs manifest/);
+  assert.match(workflow, /tools\/delta-update\.cjs.*delta|--previous/);
+  assert.match(workflow, /LomaTunes-Update-\$version\.zip/);
+  assert.match(workflow, /update-manifest-\$version\.json/);
+  assert.match(workflow, /gh release create \$tag @assets/);
+});

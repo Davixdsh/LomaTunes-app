@@ -341,17 +341,41 @@ end;
   where the offline distribution puts them. }
 function InstallPythonPayload: String;
 var
-  ZipPath, AppDir: String;
+  ZipPath, AppDir, MarkerPath, MarkerText: String;
+  Marker: AnsiString;
 begin
   Result := '';
   ZipPath := ExpandConstant('{tmp}\lomatunes-python-payload.zip');
   AppDir := ExpandConstant('{app}');
-  Log('Downloading Python payload: {#PythonPayloadUrl}');
   if not ForceDirectories(AppDir) then
   begin
     Result := 'Nao foi possivel criar a pasta de instalacao.';
     Exit;
   end;
+  { Delta update: an existing install whose Python payload marker
+    matches the pinned SHA-256 (and whose runtime files are present)
+    keeps its python tree -- updating the app no longer downloads the
+    ~21 MB payload again when it did not change. The marker is
+    written after every verified extraction below and by the delta
+    updater (installer\LomaTunes-Update.ps1). }
+  MarkerPath := AppDir + '\python\.payload-sha256';
+  if LoadStringFromFile(MarkerPath, Marker) then
+  begin
+    MarkerText := Trim(String(Marker));
+    if (Lowercase(MarkerText) = Lowercase('{#PythonPayloadSha256}')) and
+       FileExists(AppDir + '\python\python312.dll') and
+       FileExists(AppDir + '\python\Lib\site-packages\yt_dlp\__init__.py') then
+    begin
+      Log('Python payload already current (marker matches pinned SHA-256); skipping download.');
+      WizardForm.StatusLabel.Caption := 'Componentes do Python ja atualizados.';
+      FileCopy(AppDir + '\python\python312.dll', AppDir + '\python312.dll', False);
+      FileCopy(AppDir + '\python\vcruntime140.dll', AppDir + '\vcruntime140.dll', False);
+      FileCopy(AppDir + '\python\vcruntime140_1.dll', AppDir + '\vcruntime140_1.dll', False);
+      FileCopy(AppDir + '\python\msvcp140.dll', AppDir + '\msvcp140.dll', False);
+      Exit;
+    end;
+  end;
+  Log('Downloading Python payload: {#PythonPayloadUrl}');
   { Update path: remove the previous Python tree first so stale
     site-packages from an older payload never survive. }
   DelTree(AppDir + '\python', True, True, True);
@@ -385,6 +409,9 @@ begin
   FileCopy(AppDir + '\python\vcruntime140.dll', AppDir + '\vcruntime140.dll', False);
   FileCopy(AppDir + '\python\vcruntime140_1.dll', AppDir + '\vcruntime140_1.dll', False);
   FileCopy(AppDir + '\python\msvcp140.dll', AppDir + '\msvcp140.dll', False);
+  { Record which payload is installed so the next update (full setup
+    or delta updater) can skip downloading it again. }
+  SaveStringToFile(MarkerPath, Lowercase('{#PythonPayloadSha256}'), False);
 end;
 #endif
 

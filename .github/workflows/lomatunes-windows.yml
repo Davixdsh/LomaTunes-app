@@ -293,6 +293,50 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\workflow-timing.ps1 mark distribution_end
 
+      # Delta update package: hash manifest of the whole distribution
+      # (also shipped inside the app folder as update-manifest.json)
+      # plus a zip with only the files changed versus the previous
+      # published manifest. The installed LomaTunes-Update.ps1 uses
+      # them to update without reinstalling everything, falling back
+      # to the full Setup when the delta does not apply. Online
+      # variant only: the offline distribution embeds Python, whose
+      # tree is not part of the delta contract.
+      - name: Generate update manifest and delta package
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'online'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          node tools/delta-update.cjs manifest --dir dist/LomaTunes --version $version --payload-json installer/python-payload.json --out dist/LomaTunes/update-manifest.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force installer/Output | Out-Null
+          # Previous published manifest (newest release carrying one);
+          # absent on the first delta release, then the delta carries
+          # every file and the updater still verifies by hash.
+          $previous = $null
+          $releases = gh release list --repo $env:GITHUB_REPOSITORY --limit 20 --json tagName | ConvertFrom-Json
+          foreach ($rel in $releases) {
+            $assets = gh release view $rel.tagName --repo $env:GITHUB_REPOSITORY --json assets | ConvertFrom-Json
+            $manifestAsset = $assets.assets | Where-Object { $_.name -match '^update-manifest-.+\.json$' } | Select-Object -First 1
+            if ($manifestAsset) {
+              gh release download $rel.tagName --repo $env:GITHUB_REPOSITORY --pattern $manifestAsset.name --dir $env:RUNNER_TEMP --clobber
+              $previous = Join-Path $env:RUNNER_TEMP $manifestAsset.name
+              Write-Host "Previous update manifest: $($rel.tagName)/$($manifestAsset.name)"
+              break
+            }
+          }
+          $deltaArgs = @('tools/delta-update.cjs', 'delta', '--dir', 'dist/LomaTunes',
+            '--manifest', 'dist/LomaTunes/update-manifest.json',
+            '--out-zip', "installer/Output/LomaTunes-Update-$version.zip",
+            '--out-manifest', "installer/Output/update-manifest-$version.json")
+          if ($previous) { $deltaArgs += @('--previous', $previous) }
+          node @deltaArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $delta = Get-Item "installer/Output/LomaTunes-Update-$version.zip"
+          Write-Host "Delta package: $($delta.Name) $($delta.Length) bytes"
+          "Delta package $($delta.Name): $($delta.Length) bytes" >> $env:GITHUB_STEP_SUMMARY
+
       # Offline variant only: official Microsoft prerequisites embedded
       # in the setup; signatures verified here. Cached like the other
       # downloads, keyed by month so the 'latest' aka.ms installers
@@ -526,7 +570,11 @@ jobs:
 
           Installing this version clears disposable app cache only;
           playlists, favorites, history, account, settings and downloads
-          are preserved.
+          are preserved. Already-installed copies can instead run
+          LomaTunes-Update.ps1 from the app folder: it downloads only
+          the files that changed (update-manifest-$version.json +
+          LomaTunes-Update-$version.zip, SHA-256 verified) and falls
+          back to this full setup when the delta does not apply.
 
           Requirements: Windows 10 version 1809 (build 17763) or later, x64.
           The installer is unsigned (no commercial code-signing certificate),
@@ -535,7 +583,14 @@ jobs:
           SHA-256: $hash
           Commit: $env:GITHUB_SHA
           "@
-          gh release create $tag $setup "installer\Output\$setupName.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "LomaTunes Windows $version (Setup $short)" --notes $notes --prerelease
+          # Delta assets ride along when generated (online variant):
+          # the hash manifest and the changed-files-only update zip
+          # consumed by the installed LomaTunes-Update.ps1.
+          $assets = @($setup, "installer\Output\$setupName.sha256")
+          foreach ($extra in @("installer\Output\update-manifest-$version.json", "installer\Output\LomaTunes-Update-$version.zip")) {
+            if (Test-Path $extra) { $assets += $extra }
+          }
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "LomaTunes Windows $version (Setup $short)" --notes $notes --prerelease
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "Published prerelease $tag"
           .\scripts\workflow-timing.ps1 mark publish_end

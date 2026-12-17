@@ -119,6 +119,15 @@ if (-not (Test-Path $iconSrc)) { throw "App icon missing: $iconSrc" }
 Copy-Item $iconSrc (Join-Path $DistributionDir 'LomaTunes.ico') -Force
 Write-Host "Shortcut icon shipped: LomaTunes.ico ($((Get-Item $iconSrc).Length) bytes)"
 
+# Delta updater: shipped in the app folder so an installed copy can
+# update by downloading only changed files (hash manifest published
+# with each Release; see tools\delta-update.cjs). It falls back to
+# the full Setup whenever the delta does not apply.
+$updaterSrc = Join-Path $root 'installer\LomaTunes-Update.ps1'
+if (-not (Test-Path $updaterSrc)) { throw "Delta updater missing: $updaterSrc" }
+Copy-Item $updaterSrc (Join-Path $DistributionDir 'LomaTunes-Update.ps1') -Force
+Write-Host "Delta updater shipped: LomaTunes-Update.ps1 ($((Get-Item $updaterSrc).Length) bytes)"
+
 # Required files, at the exact paths the native code resolves.
 $required = @(
   'LomaTunes.exe',
@@ -128,6 +137,7 @@ $required = @(
   'msvcp140.dll',
   'vcruntime140.dll',
   'vcruntime140_1.dll',
+  'LomaTunes-Update.ps1',
   'python-app\ytdlp\main.py'
 )
 if (-not $ExcludePython) {
