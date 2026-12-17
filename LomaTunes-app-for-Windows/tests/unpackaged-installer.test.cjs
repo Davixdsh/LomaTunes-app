@@ -79,7 +79,7 @@ test('prerequisites come only from official Microsoft sources, signature-checked
 
 test('Inno Setup script: per-user install, shortcuts, prerequisites, data preserved', () => {
   const iss = read('installer/LomaTunes.iss');
-  assert.match(iss, /OutputBaseFilename=LomaTunes-Setup/);
+  assert.match(iss, /OutputBaseFilename=LomaTunes-Setup-\{#AppVersion\}/);
   assert.match(iss, /DefaultDirName=\{localappdata\}\\Programs\\LomaTunes/);
   assert.match(iss, /PrivilegesRequired=lowest/);
   assert.match(iss, /ArchitecturesAllowed=x64compatible/);
@@ -121,6 +121,8 @@ test('Inno Setup script: per-user install, shortcuts, prerequisites, data preser
   assert.doesNotMatch(iss, /Invoke-WebRequest/);
   // Uninstaller exists (Inno default) and user data survives by default.
   assert.match(iss, /UninstallDisplayName=LomaTunes/);
+  assert.match(iss, /UninstallDisplayIcon=\{app\}\\LomaTunes\.ico/);
+  assert.equal((iss.match(/IconFilename: "\{app\}\\LomaTunes\.ico"/g) || []).length, 2);
   assert.match(iss, /CurUninstallStepChanged/);
   assert.match(iss, /MB_DEFBUTTON2/);
 });
@@ -134,7 +136,8 @@ test('workflow builds installer, tests install/uninstall, uploads Setup artifact
   assert.match(workflow, /prepare-distribution\.ps1/);
   assert.match(workflow, /download-prereqs\.ps1/);
   assert.match(workflow, /ISCC\.exe/);
-  assert.match(workflow, /LomaTunes-Setup\.exe/);
+  assert.match(workflow, /LomaTunes-Setup-\$version\.exe/);
+  assert.doesNotMatch(workflow, /Output\\LomaTunes-Setup\.exe/);
   assert.match(workflow, /actions\/upload-artifact/);
   // Prerelease publishing happens only in the installer target, after
   // the install test step (success() gate), with the Setup as asset.

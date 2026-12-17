@@ -3,7 +3,7 @@ name: LomaTunes Windows build
 # Manual dispatch only: each dispatch is one counted attempt for the
 # selected target (debug / release / installer). Pushes do not burn
 # attempts. Distribution is an unpackaged Win32 app installed by
-# LomaTunes-Setup.exe (Inno Setup), unpackaged Win32.
+# LomaTunes-Setup-<version>.exe (Inno Setup), unpackaged Win32.
 on:
   workflow_dispatch:
     inputs:
@@ -353,11 +353,12 @@ jobs:
             & $iscc.Source "/DAppVersion=$version" installer\LomaTunes.iss
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setup = 'installer\Output\LomaTunes-Setup.exe'
+          $setupName = "LomaTunes-Setup-$version.exe"
+          $setup = "installer\Output\$setupName"
           if (-not (Test-Path $setup)) { throw "Installer not produced: $setup" }
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
-          Write-Host "LomaTunes-Setup.exe (${{ inputs.installer_variant }}): $((Get-Item $setup).Length) bytes SHA256: $hash"
-          "LomaTunes-Setup.exe SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
+          Write-Host "$setupName (${{ inputs.installer_variant }}): $((Get-Item $setup).Length) bytes SHA256: $hash"
+          "$setupName SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
           .\scripts\workflow-timing.ps1 mark installer_end
 
       # Real per-user install test on the runner: silent setup, Start
@@ -369,7 +370,8 @@ jobs:
         if: success() && (inputs.target == 'installer' || inputs.target == 'all')
         shell: pwsh
         run: |
-          $setup = (Resolve-Path 'installer\Output\LomaTunes-Setup.exe').Path
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setup = (Resolve-Path "installer\Output\LomaTunes-Setup-$version.exe").Path
           # Seed disposable cache + user data before installing: setup
           # must clear only cache folders and preserve user data.
           $dataDir = "$env:LOCALAPPDATA\LomaTunes"
@@ -469,6 +471,16 @@ jobs:
           if (-not (Test-Path (Join-Path $appDir 'LomaTunes.exe'))) { throw 'Reinstall missing LomaTunes.exe' }
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing after reinstall' }
           if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing after selecting task' }
+          # The desktop shortcut once rendered blank because it relied on
+          # Explorer extracting the exe's embedded icon; it must carry an
+          # explicit IconLocation to the shipped LomaTunes.ico.
+          if (-not (Test-Path (Join-Path $appDir 'LomaTunes.ico'))) { throw 'LomaTunes.ico missing from install folder' }
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($lnk in @("$env:USERPROFILE\Desktop\LomaTunes.lnk", $startMenu)) {
+            $iconLocation = $shell.CreateShortcut($lnk).IconLocation
+            if ($iconLocation -notlike "*LomaTunes.ico*") { throw "Shortcut $lnk icon is '$iconLocation', expected LomaTunes.ico" }
+          }
+          Write-Host 'Shortcut icons point at LomaTunes.ico'
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data lost on reinstall' }
           foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
             if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Reinstall did not clear $cacheDir" }
@@ -490,16 +502,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $setup = 'installer\Output\LomaTunes-Setup.exe'
-          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
-          "$hash  LomaTunes-Setup.exe" | Set-Content 'installer\Output\LomaTunes-Setup.exe.sha256'
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setupName = "LomaTunes-Setup-$version.exe"
+          $setup = "installer\Output\$setupName"
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          "$hash  $setupName" | Set-Content "installer\Output\$setupName.sha256"
           $short = $env:GITHUB_SHA.Substring(0,7)
           $tag = "windows-setup-$short"
           $notes = @"
           LomaTunes for Windows $version (unpackaged Win32 + Inno Setup installer).
 
-          Download LomaTunes-Setup.exe and run it. It installs per-user to
+          Download $setupName and run it. It installs per-user to
           %LOCALAPPDATA%\Programs\LomaTunes, creates a Start Menu shortcut,
           optionally a desktop shortcut, and automatically installs the
           official Microsoft prerequisites when missing (Windows App SDK
@@ -522,7 +535,7 @@ jobs:
           SHA-256: $hash
           Commit: $env:GITHUB_SHA
           "@
-          gh release create $tag $setup 'installer\Output\LomaTunes-Setup.exe.sha256' --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "LomaTunes Windows $version (Setup $short)" --notes $notes --prerelease
+          gh release create $tag $setup "installer\Output\$setupName.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "LomaTunes Windows $version (Setup $short)" --notes $notes --prerelease
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "Published prerelease $tag"
           .\scripts\workflow-timing.ps1 mark publish_end
@@ -533,7 +546,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: LomaTunes-Setup-${{ github.sha }}
-          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes-Setup.exe
+          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes-Setup-*.exe
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

@@ -1,5 +1,5 @@
 # Download the official Microsoft prerequisite installers that
-# LomaTunes-Setup.exe embeds, so end users never download anything extra:
+# LomaTunes-Setup-<version>.exe embeds, so end users never download anything extra:
 #   - Windows App SDK Runtime 1.8 x64 (framework-dependent deployment;
 #     the app initializes it through the Bootstrapper API)
 # The Visual C++ runtime DLLs ship app-locally beside LomaTunes.exe

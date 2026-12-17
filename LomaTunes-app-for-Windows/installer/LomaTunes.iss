@@ -29,7 +29,7 @@
 ; Build online:  ISCC.exe /DAppVersion=0.2.0 /DOnlineInstaller
 ;   /DPythonPayloadUrl=<url> /DPythonPayloadSha256=<sha256> installer\LomaTunes.iss
 ; Build offline: ISCC.exe /DAppVersion=0.2.0 installer\LomaTunes.iss
-; Output: installer\Output\LomaTunes-Setup.exe
+; Output: installer\Output\LomaTunes-Setup-<version>.exe
 ; The installer is unsigned (no commercial code-signing certificate).
 
 #ifndef AppVersion
@@ -64,12 +64,12 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output
-OutputBaseFilename=LomaTunes-Setup
+OutputBaseFilename=LomaTunes-Setup-{#AppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=LomaTunes
-UninstallDisplayIcon={app}\LomaTunes.exe
+UninstallDisplayIcon={app}\LomaTunes.ico
 SetupIconFile=..\windows\LomaTunesWindows\LomaTunesWindows.ico
 CloseApplications=yes
 RestartApplications=no
@@ -100,8 +100,11 @@ Source: "prereqs\windowsappruntimeinstall-x64.exe"; Flags: dontcopy
 #endif
 
 [Icons]
-Name: "{userprograms}\LomaTunes"; Filename: "{app}\LomaTunes.exe"; WorkingDir: "{app}"
-Name: "{userdesktop}\LomaTunes"; Filename: "{app}\LomaTunes.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+; IconFilename points at the shipped .ico, not the exe: Explorer left the
+; desktop shortcut blank when it had to extract the icon embedded in
+; LomaTunes.exe, while the runtime window/taskbar icon showed fine.
+Name: "{userprograms}\LomaTunes"; Filename: "{app}\LomaTunes.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LomaTunes.ico"
+Name: "{userdesktop}\LomaTunes"; Filename: "{app}\LomaTunes.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LomaTunes.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\LomaTunes.exe"; Description: "{cm:LaunchProgram,LomaTunes}"; Flags: nowait postinstall skipifsilent

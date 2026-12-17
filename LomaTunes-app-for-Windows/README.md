@@ -47,7 +47,7 @@ No Electron, no Tauri, no C#/WinUI, no Python sidecar or subprocess.
 - **Distribution:** unpackaged Win32 app (no package identity),
   framework-dependent on the Windows App SDK 1.8, initialized
   explicitly through the Bootstrapper in `WinMain`.
-  `LomaTunes-Setup.exe` (Inno Setup, `installer/LomaTunes.iss`)
+  `LomaTunes-Setup-<version>.exe` (Inno Setup, `installer/LomaTunes.iss`)
   installs per user into `%LOCALAPPDATA%\Programs\LomaTunes`, creates
   a Start Menu shortcut (desktop shortcut optional, unchecked),
   silently installs the embedded official prerequisites when missing
@@ -118,12 +118,12 @@ msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platfo
 .\scripts\prepare-distribution.ps1
 .\scripts\download-prereqs.ps1
 ISCC.exe /DAppVersion=0.2.0 installer\LomaTunes.iss
-# -> installer\Output\LomaTunes-Setup.exe
+# -> installer\Output\LomaTunes-Setup-<version>.exe
 ```
 
 The workflow does the same for the `installer` target, tests
 installation, startup, and uninstallation on the runner, and
-publishes `LomaTunes-Setup.exe` to a GitHub prerelease when the build
+publishes `LomaTunes-Setup-<version>.exe` to a GitHub prerelease when the build
 succeeds.
 
 See the repository root [`README.md`](../README.md) for the project

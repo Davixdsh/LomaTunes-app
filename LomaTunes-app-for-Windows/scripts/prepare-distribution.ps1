@@ -1,8 +1,10 @@
 # Assemble and validate the unpackaged Release distribution folder that the
-# Inno Setup script packages into LomaTunes-Setup.exe.
+# Inno Setup script packages into LomaTunes-Setup-<version>.exe.
 #
 # Layout (everything the app resolves relative to LomaTunes.exe):
 #   LomaTunes.exe
+#   LomaTunes.ico     shortcut/uninstall icon (Explorer does not reliably
+#                     extract the exe resource icon for the desktop shortcut)
 #   Bundle\index.windows.bundle
 #   python\          embedded CPython 3.12 x64 (no include\, no libs\)
 #   python-app\      shared Python code from LomaTunes-app-for-Android
@@ -106,9 +108,21 @@ foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
   Write-Host "App-local VC++ runtime: $dll"
 }
 
+# Shortcut icon file: the desktop/Start Menu shortcuts and the uninstall
+# entry point at this .ico explicitly (installer\LomaTunes.iss
+# IconFilename), because relying on Explorer extracting the icon embedded
+# in LomaTunes.exe left the desktop shortcut blank on a real machine even
+# though the taskbar/window icon (set at runtime) and the installer icon
+# (SetupIconFile) showed fine.
+$iconSrc = Join-Path $root 'windows\LomaTunesWindows\LomaTunesWindows.ico'
+if (-not (Test-Path $iconSrc)) { throw "App icon missing: $iconSrc" }
+Copy-Item $iconSrc (Join-Path $DistributionDir 'LomaTunes.ico') -Force
+Write-Host "Shortcut icon shipped: LomaTunes.ico ($((Get-Item $iconSrc).Length) bytes)"
+
 # Required files, at the exact paths the native code resolves.
 $required = @(
   'LomaTunes.exe',
+  'LomaTunes.ico',
   'Bundle\index.windows.bundle',
   'Microsoft.WindowsAppRuntime.Bootstrap.dll',
   'msvcp140.dll',

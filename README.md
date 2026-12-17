@@ -45,7 +45,7 @@ Each platform supplies thin native adapters:
 - **Windows:** C++ TurboModules embed CPython 3.12 in the app process
   (no subprocess, no sidecar) and drive `Windows.Media.Playback.MediaPlayer`
   for audio and video. The app is an unpackaged Win32 executable
-  distributed with a traditional `LomaTunes-Setup.exe` installer.
+  distributed with a traditional `LomaTunes-Setup-<version>.exe` installer.
 
 Lyrics come from [LRCLIB](https://lrclib.net/). Search and extraction
 use [ytmusicapi](https://github.com/sigma67/ytmusicapi) and
