@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useRef, useEffect, useCallback, useState } from 'react';
-import { View, Animated, StyleSheet } from 'react-native';
+import { View, Animated, StyleSheet, Platform } from 'react-native';
 import { surfaceCorners, focusBounds } from './focusGeometry';
 import FocusManager, { FOCUS_EVENTS } from '../native/FocusManager';
 
@@ -85,7 +85,7 @@ export default function Focusable({
   }, [id]);
 
   useEffect(() => {
-    if (!focusable) return undefined;
+    if (!focusable || Platform.OS === 'windows') return undefined;
 
     FocusManager.register(id, {
       group,
@@ -131,6 +131,22 @@ export default function Focusable({
       FocusManager.unregister(id);
     };
   }, [id, focusable, group, order, focusProgress, measureLayout, scrollRef, scrollOffsetRef, scrollDirection]);
+
+  // Windows is mouse/keyboard-shortcut driven: no remote-control focus
+  // ring, no FocusManager registration (Android/TV keeps both). The child
+  // keeps its own onPress; text inputs still report editing state so the
+  // Windows shell does not treat Backspace/Space as navigation.
+  if (Platform.OS === 'windows') {
+    const child = React.Children.only(children);
+    const isTextInput = /TextInput/.test(child.type?.displayName || child.type?.name || '');
+    const wrapped = isTextInput
+      ? React.cloneElement(child, {
+          onFocus: (event) => { global.__lomaTextInputFocused = true; child.props.onFocus?.(event); },
+          onBlur: (event) => { global.__lomaTextInputFocused = false; child.props.onBlur?.(event); },
+        })
+      : child;
+    return <View ref={viewRef} style={style}>{wrapped}</View>;
+  }
 
   if (!focusable) {
     return <View ref={viewRef} style={style}>{children}</View>;
