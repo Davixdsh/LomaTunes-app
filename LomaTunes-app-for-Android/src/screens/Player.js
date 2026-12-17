@@ -51,17 +51,6 @@ function trackKeyOf(track) {
   return trackIdentityKey(track) || track.uri || (track.title ? `t:${String(track.title)}` : null);
 }
 
-// Drawn with Views, never the fullwidth-plus glyph: glyph shapes depend on
-// the platform font, so Android and Windows rendered it differently.
-function PlusIcon() {
-  return (
-    <View style={{ width: 24, height: 24, justifyContent: 'center', alignItems: 'center' }}>
-      <View style={{ position: 'absolute', width: 20, height: 4, borderRadius: 2, backgroundColor: '#fff' }} />
-      <View style={{ position: 'absolute', width: 4, height: 20, borderRadius: 2, backgroundColor: '#fff' }} />
-    </View>
-  );
-}
-
 export default function PlayerScreen({ route, navigation }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const [artworkRatio, setArtworkRatio] = useState(1);
@@ -586,7 +575,7 @@ export default function PlayerScreen({ route, navigation }) {
         style={styles.muteButton}
         accessibilityLabel="Adicionar à playlist"
       >
-        <PlusIcon />
+        <Text style={styles.muteButtonText}>＋</Text>
       </TouchableOpacity>
     </Focusable>
   );
