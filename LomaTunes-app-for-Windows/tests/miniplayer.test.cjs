@@ -81,3 +81,12 @@ test('buttons work without hover; actions queue and drain on position tick', () 
     'LomaTunes-app-for-Android/src/screens/Player.js'), 'utf8');
   assert.match(player, /setInterval\(\(\) => \{\s+updateMiniPlayerPosition\(/);
 });
+
+test('transport icons match the original Player (green disc, white glyphs)', () => {
+  const src = cpp();
+  assert.match(src, /ORIGINAL Player icons/);
+  assert.match(src, /SolidBrush green\(Gdiplus::Color\(255, 0x1D, 0xB9, 0x54\)\)/);
+  assert.match(src, /FillEllipse\(&green, px - playRadius/);
+  assert.match(src, /DrawTriangle\(graphics, white, px/);
+  assert.doesNotMatch(src, /white disc, black glyph/);
+});

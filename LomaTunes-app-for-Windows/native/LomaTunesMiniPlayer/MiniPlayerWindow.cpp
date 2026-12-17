@@ -443,12 +443,13 @@ void Paint(HWND hwnd) {
       Gdiplus::SolidBrush overlay(Gdiplus::Color(120, 0, 0, 0));
       graphics.FillRectangle(&overlay, cx, cy, cw, ch);
       Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
-      Gdiplus::SolidBrush black(Gdiplus::Color(255, 0, 0, 0));
       auto centerOf = [](RECT const &rect) {
         return std::pair<float, float>(
             (rect.left + rect.right) / 2.0f, (rect.top + rect.bottom) / 2.0f);
       };
-      // Previous / next: bar + triangle.
+      // Previous / next / play / pause use the ORIGINAL Player icons
+      // (PlayerControls.js): white glyphs, play/pause on the green
+      // #1DB954 disc -- not the Spotify white-disc/black-glyph style.
       for (auto const &[rect, right] :
            {std::pair<RECT, bool>{layout.previousButton, false},
             std::pair<RECT, bool>{layout.nextButton, true}}) {
@@ -459,20 +460,20 @@ void Paint(HWND hwnd) {
         graphics.FillRectangle(&white, barX, by - size, 3 * layout.scale,
                                size * 2);
       }
-      // Play/pause: white disc, black glyph (Spotify reference).
       auto [px, py] = centerOf(layout.playButton);
       float playRadius = (layout.playButton.right - layout.playButton.left) / 2.0f;
-      graphics.FillEllipse(&white, px - playRadius, py - playRadius,
+      Gdiplus::SolidBrush green(Gdiplus::Color(255, 0x1D, 0xB9, 0x54));
+      graphics.FillEllipse(&green, px - playRadius, py - playRadius,
                            playRadius * 2, playRadius * 2);
       if (state->isPlaying) {
         float barW = 5 * layout.scale;
         float barH = 24 * layout.scale;
-        graphics.FillRectangle(&black, px - barW - 3 * layout.scale,
+        graphics.FillRectangle(&white, px - barW - 3 * layout.scale,
                                py - barH / 2, barW, barH);
-        graphics.FillRectangle(&black, px + 3 * layout.scale, py - barH / 2,
+        graphics.FillRectangle(&white, px + 3 * layout.scale, py - barH / 2,
                                barW, barH);
       } else {
-        DrawTriangle(graphics, black, px + 2 * layout.scale, py,
+        DrawTriangle(graphics, white, px + 2 * layout.scale, py,
                      12 * layout.scale, true);
       }
       // Close (X) and lyrics toggle (lines) at the top-right.

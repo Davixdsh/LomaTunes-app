@@ -35,6 +35,7 @@ import { getSongPreferences, getPreferenceScope } from './musicPreferencesServic
 import { startOperation } from './diagnosticsService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, webpDimensions, isValidIsrc } from './lyricsEngine';
+import { rememberCover } from './coverCacheService';
 
 const LRCLIB_BASE = 'https://lrclib.net';
 const STORAGE_KEY = '@loma_lyrics_cache_v2';
@@ -839,6 +840,9 @@ export async function fetchLyricsForTrack(track, options = {}) {
     if (cached) {
       if (cached.found === false) return { ok: false, status: 'unavailable', fromCache: true };
       console.log(`[LYRICS] cache HIT provider=${cached.value.provider} sync=${cached.value.syncLevel} source=${cached.value.attribution?.name}`);
+      // Covers live in their own cache (survives version updates and the
+      // lyrics clear); keep it fed from every cover we already know.
+      if (cached.value.coverUrl) rememberCover(track, cached.value.cover || cached.value.coverUrl, { artist: queryArtist, title: queryTitle }).catch(() => {});
       return { ok: true, data: { ...cached.value, fromCache: true } };
     }
     const active = inFlight.get(flightKey);
@@ -870,6 +874,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
         durationSeconds,
       }, { onCover: (cover) => {
         flight.cover = cover;
+        rememberCover(track, cover, { artist: queryArtist, title: queryTitle }).catch(() => {});
         flight.coverSubscribers.forEach(cb => { try { cb(cover); } catch {} });
         flight.coverSubscribers.clear();
       } });
@@ -888,6 +893,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
     const data = result.data;
     if (!data.lines?.length && !data.plainText) return { ok: false, status: 'unavailable' };
     data.fetchedAt = Date.now();
+    if (data.coverUrl) rememberCover(track, data.cover || data.coverUrl, { artist: queryArtist, title: queryTitle }).catch(() => {});
     if (cacheKey && !data.noCache) writeCache(cacheKey, data, true);
     emitLyrics(cacheKey, data);
     return { ok: true, data };

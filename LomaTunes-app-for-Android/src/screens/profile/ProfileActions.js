@@ -10,11 +10,14 @@ import Focusable from '../../components/Focusable';
 import styles from './Profile.styles';
 import { clearLyricsCache } from '../../services/lyricsService';
 import { clearMediaCache } from '../../services/cacheMaintenanceService';
+import { clearCoverCache } from '../../services/coverCacheService';
 
 const CACHE_BUTTONS = [
   { id: 'lyrics', label: 'Limpar cache de letras', run: clearLyricsCache },
   { id: 'audio', label: 'Limpar cache de músicas', run: () => clearMediaCache('audio') },
   { id: 'video', label: 'Limpar cache de videoclipes', run: () => clearMediaCache('video') },
+  // Covers survive version updates; only this button clears them.
+  { id: 'covers', label: 'Limpar cache de capas', run: clearCoverCache },
 ];
 
 function CacheButtons({ pageScrollRef, pageOffsetRef }) {
@@ -50,12 +53,12 @@ function CacheButtons({ pageScrollRef, pageOffsetRef }) {
         return (
           <View>
             <Text style={styles.infoText}>{`Apagar somente: ${button.label.replace('Limpar ', '')}? Os outros caches e seus dados permanecem.`}</Text>
-            <Focusable id="profile-clear-cache-confirm" group="profile" order={8} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => execute(button)}>
+            <Focusable id="profile-clear-cache-confirm" group="profile" order={9} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => execute(button)}>
               <TouchableOpacity focusable={false} style={styles.logoutButton} onPress={() => execute(button)}>
                 <Text style={styles.logoutButtonText}>Confirmar limpeza</Text>
               </TouchableOpacity>
             </Focusable>
-            <Focusable id="profile-clear-cache-cancel" group="profile" order={9} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setConfirming(null)}>
+            <Focusable id="profile-clear-cache-cancel" group="profile" order={10} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setConfirming(null)}>
               <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => setConfirming(null)}>
                 <Text style={styles.loginButtonText}>Cancelar</Text>
               </TouchableOpacity>

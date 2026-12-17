@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Animated,
+  Easing,
   Image,
   Text,
   TouchableOpacity,
@@ -10,6 +12,13 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Focusable from './Focusable';
 import { getCurrentUser, onAuthChange } from '../services/userService';
+import {
+  getCurrentTrack,
+  getPlaybackStatus,
+  onPlaybackStatusChange,
+} from '../services/mediaService';
+import useCachedCover from './useCachedCover';
+import { sizedCoverUrl } from '../services/coverCacheService';
 
 export const MAIN_NAV_HEIGHT = 82;
 
@@ -37,6 +46,54 @@ export default function TopTabBar({ state, navigation }) {
   const { width } = useWindowDimensions();
   const isTVLayout = width >= 800;
   const [user, setUser] = useState(null);
+  // Now playing: while a song plays outside the Player, the brand circle
+  // shows its cover spinning and the name/artist replace "LomaTunes";
+  // clicking returns to the Player (which reattaches to the playback).
+  const [nowPlaying, setNowPlaying] = useState(() => ({
+    track: getCurrentTrack(),
+    isPlaying: getPlaybackStatus()?.isPlaying === true,
+  }));
+  const cachedCoverUrl = useCachedCover(nowPlaying.track);
+  const spinValue = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => onPlaybackStatusChange((status) => {
+    const track = getCurrentTrack();
+    setNowPlaying((previous) => {
+      const next = { track, isPlaying: status?.isPlaying === true };
+      return previous.track === next.track && previous.isPlaying === next.isPlaying
+        ? previous
+        : next;
+    });
+  }), []);
+
+  useEffect(() => {
+    if (!nowPlaying.isPlaying || !nowPlaying.track) return undefined;
+    const animation = Animated.loop(
+      Animated.timing(spinValue, {
+        toValue: 1,
+        duration: 12000,
+        easing: Easing.linear,
+        // JS driver: native-driver animations can leave Fabric content
+        // invisible on Windows (same reason as the modal slide).
+        useNativeDriver: false,
+      }),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [nowPlaying.isPlaying, nowPlaying.track, spinValue]);
+
+  const openPlayer = () => {
+    let navigator = navigation;
+    while (navigator) {
+      const routeNames = navigator.getState?.()?.routeNames || [];
+      if (routeNames.includes('Player')) {
+        navigator.navigate('Player');
+        return;
+      }
+      navigator = navigator.getParent?.();
+    }
+    navigation.navigate('Player');
+  };
   const headerHeight = isTVLayout ? 92 : MAIN_NAV_HEIGHT;
 
   useEffect(() => {
@@ -74,12 +131,59 @@ export default function TopTabBar({ state, navigation }) {
           },
         ]}
       >
-        <View style={styles.brand}>
-          <View style={[styles.logo, isTVLayout && styles.logoTV]}>
-            <Text style={[styles.logoText, isTVLayout && styles.logoTextTV]}>♪</Text>
+        {nowPlaying.track ? (
+          <Focusable
+            id="tab-now-playing"
+            group="default"
+            order={-1}
+            style={styles.brandFocusTarget}
+            onPress={openPlayer}
+          >
+            <TouchableOpacity
+              focusable={false}
+              onPress={openPlayer}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel={`Voltar ao player: ${nowPlaying.track.title || ''}`}
+              style={styles.brand}
+            >
+              <View style={[styles.logo, isTVLayout && styles.logoTV]}>
+                <Animated.Image
+                  source={{ uri: sizedCoverUrl(cachedCoverUrl) || nowPlaying.track.artworkUrl }}
+                  style={[
+                    styles.logoCover,
+                    {
+                      transform: [{
+                        rotate: spinValue.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: ['0deg', '360deg'],
+                        }),
+                      }],
+                    },
+                  ]}
+                />
+              </View>
+              <View style={styles.nowPlayingInfo}>
+                <Text
+                  style={[styles.nowPlayingTitle, isTVLayout && styles.nowPlayingTitleTV]}
+                  numberOfLines={1}
+                >
+                  {nowPlaying.track.title || 'Sem título'}
+                </Text>
+                <Text style={styles.nowPlayingArtist} numberOfLines={1}>
+                  {nowPlaying.track.artist || nowPlaying.track.author || ''}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          </Focusable>
+        ) : (
+          <View style={styles.brand}>
+            <View style={[styles.logo, isTVLayout && styles.logoTV]}>
+              <Text style={[styles.logoText, isTVLayout && styles.logoTextTV]}>♪</Text>
+            </View>
+            <Text style={[styles.brandName, isTVLayout && styles.brandNameTV]}>LomaTunes</Text>
           </View>
-          <Text style={[styles.brandName, isTVLayout && styles.brandNameTV]}>LomaTunes</Text>
-        </View>
+        )}
 
         <View style={styles.tabs}>
           {state.routes.map((route, index) => {
@@ -152,7 +256,34 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     minWidth: 170,
+    maxWidth: 340,
     marginRight: 20,
+  },
+  brandFocusTarget: {
+    flexShrink: 1,
+  },
+  logoCover: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 999,
+  },
+  nowPlayingInfo: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  nowPlayingTitle: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  nowPlayingTitleTV: {
+    fontSize: 19,
+  },
+  nowPlayingArtist: {
+    color: '#b3b3b3',
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 1,
   },
   logo: {
     width: 42,
@@ -162,6 +293,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 10,
+    overflow: 'hidden',
   },
   logoTV: {
     width: 52,

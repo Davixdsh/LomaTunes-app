@@ -21,12 +21,18 @@ const CACHE_KEYS = [
   '@loma_cache_registry_v1',
 ];
 
+// Album covers are NOT disposable cache: a new version keeps them, and
+// only the explicit "Limpar cache de capas" button removes them
+// (coverCacheService, Davi 2026-12-17).
+const PRESERVED_KEYS = ['@loma_cover_cache_v1'];
+
 const CACHE_KEY_PREFIXES = [
   // Home sections cached per account/guest.
   '@loma/home-cache/v1/',
 ];
 
 function isCacheKey(key) {
+  if (PRESERVED_KEYS.includes(key)) return false;
   return CACHE_KEYS.includes(key) ||
     CACHE_KEY_PREFIXES.some(prefix => String(key).startsWith(prefix));
 }
@@ -69,6 +75,7 @@ async function clearCacheAfterInstall(storage, currentVersion) {
 
 module.exports = {
   CACHE_KEYS,
+  PRESERVED_KEYS,
   CACHE_KEY_PREFIXES,
   VERSION_MARKER_KEY,
   clearCacheAfterInstall,

@@ -32,6 +32,9 @@ const USER_DATA = {
   '@lomatunes_downloads': 'downloads',
   'firebase:authUser:example:[DEFAULT]': 'session',
   '@unknown/future-user-data': 'preserve-unknown',
+  // Album covers survive version updates; only the explicit
+  // "Limpar cache de capas" button removes them.
+  '@loma_cover_cache_v1': 'covers',
 };
 const CACHE_DATA = {
   '@loma_lyrics_cache_v1': 'old-lyrics',
