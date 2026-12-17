@@ -27,6 +27,7 @@ import {
 import { useFocusEffect } from '@react-navigation/native';
 
 import { searchTracks, getSearchSuggestions } from '../services/searchService';
+import { recordRecommendationSignal } from '../services/recommendationProfileService';
 import { onIdentified, sameTrack } from '../services/artistService';
 import {
   logEvent,
@@ -121,6 +122,7 @@ export default function SearchScreen({ navigation, route }) {
         operation.fail(message);
       } else {
         const tracks = (result.tracks || []).map(track => ({ ...track }));
+        if (tracks.length && trimmedQuery.length >= 3) recordRecommendationSignal({ type: 'search', query: trimmedQuery });
         // Keep the applicable result: if the screen is frozen when the
         // response arrives (react-native-screens), it is reapplied when focus
         // returns — without leaving and re-entering the tab.

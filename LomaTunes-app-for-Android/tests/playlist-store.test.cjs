@@ -108,6 +108,7 @@ async function fixture(options = {}) {
       },
     },
     './playlistStore': store,
+    './recommendationProfileService': { recordRecommendationSignals: async () => null },
   });
   const artwork = await loadModule('src/utils/artworkUrl.js', {});
   const indexOf = scope => JSON.parse(

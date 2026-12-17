@@ -37,9 +37,15 @@ import {
 import * as YtDlpBridge from '../../native/YtDlpBridge';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import { reportPlay } from '../../services/musicService';
+import { recordRecommendationSignal, recommendationSongKey } from '../../services/recommendationProfileService';
 import { cancelPrefetch } from '../../services/prefetchService';
 
 const SEEK_MIN_STEP_MS = 5000;
+// Recommendation signal state: mode switches/retries of the same recording
+// are not new plays; finishing then hearing it again is a repeat.
+let lastSignalledSongKey = null;
+let finishedSongKey = null;
+let lastKnownDurationMs = 0;
 
 function isForbiddenPlayerError(error) {
   return getHttpStatus(error) === 403 || /403|Forbidden|InvalidResponseCode/i.test(String(error?.message || error || ''));
@@ -403,6 +409,15 @@ export default function usePlayerPlayback({
       });
 
       if (userIdRef.current) reportPlay(userIdRef.current, track);
+      const songKey = recommendationSongKey(track);
+      if (!isRetry && songKey !== lastSignalledSongKey) {
+        recordRecommendationSignal({ type: 'play', track });
+        lastSignalledSongKey = songKey;
+        finishedSongKey = null;
+      } else if (!isRetry && songKey && songKey === finishedSongKey) {
+        recordRecommendationSignal({ type: 'repeat', track });
+        finishedSongKey = null;
+      }
       return { success: true, mediaType: requestedMediaType };
     } catch (err) {
       if (generation !== loadGenerationRef.current) return;
@@ -558,6 +573,12 @@ export default function usePlayerPlayback({
 
   const next = useCallback(async () => {
     touchVisibleControls();
+    const current = currentTrackRef.current;
+    const position = positionRef.current || 0;
+    if (current && recommendationSongKey(current) !== finishedSongKey &&
+        position < 30000 && (!lastKnownDurationMs || position < lastKnownDurationMs * 0.5)) {
+      recordRecommendationSignal({ type: 'skip', track: current });
+    }
     let idx = queueIndexRef.current;
     let q = queueRef.current;
     if (idx >= q.length - 1) {
@@ -599,6 +620,7 @@ export default function usePlayerPlayback({
     const idx = queueIndexRef.current;
     const q = queueRef.current;
     if (pos > 3000) {
+      if (currentTrackRef.current) recordRecommendationSignal({ type: 'repeat', track: currentTrackRef.current });
       if (mediaTypeRef.current === 'video') {
         if (videoRef.current) await videoRef.current.setPositionAsync(0);
       } else {
@@ -626,9 +648,17 @@ export default function usePlayerPlayback({
       }
       setPosition(status.positionMillis || 0);
       setDuration(status.durationMillis || 0);
+      lastKnownDurationMs = status.durationMillis || lastKnownDurationMs;
       setIsPlaying(status.isPlaying);
       isPlayingRef.current = status.isPlaying;
-      if (status.didJustFinish) next().catch(() => {});
+      if (status.didJustFinish) {
+        const current = currentTrackRef.current;
+        if (current && recommendationSongKey(current) !== finishedSongKey) {
+          recordRecommendationSignal({ type: 'complete', track: current });
+          finishedSongKey = recommendationSongKey(current);
+        }
+        next().catch(() => {});
+      }
     } else if (status.error || status.diagnostic) {
       const diagnostic = status.diagnostic || createStreamDiagnostic(status.error, {
         stage: 'PLAYER_LOAD',
