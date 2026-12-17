@@ -65,7 +65,7 @@ export async function loadBoxCatalog(previous) {
   const history = historyResult.error ? retained?.data.history ?? [] : tracksForBox(historyResult.history?.slice(0, 16));
   const mix = [...new Set([...mostPlayed, ...history].map(track => track.artist).filter(Boolean))].slice(0, 8);
   let playlists = retained?.playlists ?? [];
-  let complete = !(mostResult.error || historyResult.error || playlistResult.error);
+  let complete = !(mostResult.error || mostResult.offline || historyResult.error || historyResult.offline || playlistResult.error);
   if (!playlistResult.error) {
     playlists = await Promise.all(playlistResult.playlists.map(async (playlist) => {
       const { tracks, error } = await getPlaylistTracks(user.uid, playlist.id, 15);

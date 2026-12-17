@@ -69,6 +69,31 @@ let firebaseApp = null;
 let db = null;
 let auth = null;
 let anonymousSession = null;
+let unavailableLogged = false;
+
+/**
+ * Firebase is optional: without the EXPO_PUBLIC_* variables (or if the SDK
+ * fails to start) the app runs guest/offline-first on local data. Callers
+ * that can degrade must check this instead of surfacing a technical error
+ * to the user.
+ */
+export function isFirebaseConfigured() {
+  return missingKeys.length === 0;
+}
+
+export const FIREBASE_UNAVAILABLE_CODE = 'firebase/unavailable';
+
+export function isFirebaseUnavailableError(error) {
+  return error?.code === FIREBASE_UNAVAILABLE_CODE;
+}
+
+function firebaseUnavailableError() {
+  const error = new Error(
+    'Firebase não inicializado. Chame initializeFirebase() primeiro.'
+  );
+  error.code = FIREBASE_UNAVAILABLE_CODE;
+  return error;
+}
 
 /**
  * Initialize Firebase safely.
@@ -78,9 +103,14 @@ export function initializeFirebase() {
   // Do not try to initialize the SDK with an incomplete configuration. That
   // leaves the app without the [DEFAULT] app and makes getAuth() fail at boot.
   if (missingKeys.length > 0) {
-    console.error(
-      `[Firebase] Inicialização ignorada: configuração incompleta (${missingKeys.join(', ')}).`
-    );
+    // Guest/offline-first is a supported mode, not an error: warn once so
+    // every screen that probes Firebase does not spam the log.
+    if (!unavailableLogged) {
+      unavailableLogged = true;
+      console.warn(
+        `[Firebase] Sem configuração (${missingKeys.join(', ')}); usando modo visitante/offline.`
+      );
+    }
     return { app: null, db: null, auth: null };
   }
 
@@ -116,7 +146,10 @@ export function initializeFirebase() {
     firebaseApp = null;
     db = null;
     auth = null;
-    console.error('[Firebase] Erro ao inicializar:', error.message);
+    if (!unavailableLogged) {
+      unavailableLogged = true;
+      console.warn('[Firebase] Indisponível; usando modo visitante/offline:', error.message);
+    }
   }
 
   return {
@@ -131,11 +164,7 @@ export function initializeFirebase() {
  */
 export function getDb() {
   if (!db) initializeFirebase();
-  if (!db) {
-    throw new Error(
-      'Firebase não inicializado. Chame initializeFirebase() primeiro.'
-    );
-  }
+  if (!db) throw firebaseUnavailableError();
 
   return db;
 }
@@ -145,11 +174,7 @@ export function getDb() {
  */
 export function getFirebaseAuth() {
   if (!auth) initializeFirebase();
-  if (!auth) {
-    throw new Error(
-      'Firebase não inicializado. Chame initializeFirebase() primeiro.'
-    );
-  }
+  if (!auth) throw firebaseUnavailableError();
 
   return auth;
 }
@@ -180,4 +205,6 @@ export default {
   initializeFirebase,
   getDb,
   getFirebaseAuth,
+  isFirebaseConfigured,
+  isFirebaseUnavailableError,
 };
