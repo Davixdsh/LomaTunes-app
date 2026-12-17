@@ -381,7 +381,34 @@ export async function forgetDownloadedFile({ filePath } = {}) {
   return true;
 }
 
+/** Clear ONLY one media cache type ('audio' | 'video'). Registered files of
+ * that type are deleted via the native bridge; the other type, playlists,
+ * favorites, history and user downloads are untouched. */
+export async function clearMediaCache(type) {
+  const mediaType = type === 'video' ? 'video' : 'audio';
+  await loadRegistry();
+  const entries = Object.values(memoryRegistry || {}).filter(e => e?.type === mediaType && e.filePath && e.emReproducao !== true);
+  if (!entries.length) return { success: true, removed: 0, freedBytes: 0 };
+  if (!YtDlpBridge.isAvailable()) return { success: false, error: 'Limpeza indisponível neste build.' };
+  const result = await YtDlpBridge.cleanupCacheFiles(entries.map(e => e.filePath));
+  const removed = new Set(Array.isArray(result?.removed) ? result.removed : []);
+  let freedBytes = 0;
+  entries.forEach(e => { if (removed.has(e.filePath)) { freedBytes += Number(e.fileSize) || 0; delete memoryRegistry[e.key]; } });
+  await persistRegistry();
+  return { success: true, removed: removed.size, freedBytes };
+}
+
+export function mediaCacheStats() {
+  const stats = { audio: { files: 0, bytes: 0 }, video: { files: 0, bytes: 0 } };
+  Object.values(memoryRegistry || {}).forEach(e => {
+    if (stats[e?.type]) { stats[e.type].files += 1; stats[e.type].bytes += Number(e.fileSize) || 0; }
+  });
+  return stats;
+}
+
 export default {
+  clearMediaCache,
+  mediaCacheStats,
   registerDownloadedFile,
   markMediaUsed,
   markInUse,

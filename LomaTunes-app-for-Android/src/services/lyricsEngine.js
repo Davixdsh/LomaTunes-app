@@ -9,12 +9,13 @@
  * for the existing player contract.
  */
 
-export const PROVIDER_ORDER = ['lrc.red', 'liriqo', 'lyricsplus', 'betterlyrics', 'lrclib'];
+export const PROVIDER_ORDER = ['lrc.red', 'lyricsplus', 'betterlyrics', 'lrclib', 'liriqo'];
 export const SYNC_RANK = { syllable: 3, word: 2, line: 1, plain: 0 };
 
 export function rankCandidate(candidate) {
   const sync = SYNC_RANK[candidate?.syncLevel] ?? 0;
-  const provider = PROVIDER_ORDER.length - Math.max(0, PROVIDER_ORDER.indexOf(candidate?.provider));
+  const idx = PROVIDER_ORDER.indexOf(candidate?.provider);
+  const provider = idx < 0 ? 0 : PROVIDER_ORDER.length - idx;
   return sync * 100 + provider;
 }
 
@@ -66,12 +67,20 @@ export function detectScript(text) {
   return null;
 }
 
-function normalizeSyncLevel(raw, hasSegments) {
+function normalizeSyncLevel(raw, hasSegments, lines) {
   const value = String(raw || '').toLowerCase();
-  if (/syllab/.test(value)) return hasSegments ? 'syllable' : 'line';
-  if (/word/.test(value)) return hasSegments ? 'word' : 'line';
-  if (/line/.test(value)) return 'line';
-  return hasSegments ? 'word' : 'line';
+  // Real structure wins over the declared label: timed spans are kept even
+  // when a document declares Line, and word/syllable requires real coverage
+  // (at least half the lines carry timed segments with positive duration).
+  let coverage = hasSegments ? 1 : 0;
+  if (Array.isArray(lines) && lines.length) {
+    const timed = lines.filter(l => (l.segments || []).some(seg => seg.endMs > seg.startMs)).length;
+    coverage = timed / lines.length;
+  }
+  const segmented = hasSegments && coverage >= 0.5;
+  if (/syllab/.test(value)) return segmented ? 'syllable' : (hasSegments ? 'word' : 'line');
+  if (segmented) return 'word';
+  return 'line';
 }
 
 /**
@@ -137,8 +146,7 @@ export function parseTtml(xml, provider) {
   if (!lines.length) return null;
   lines.sort((a, b) => a.startMs - b.startMs);
   const hasSegments = lines.some(l => l.segments?.length);
-  const syncLevel = normalizeSyncLevel(timing, hasSegments);
-  if (syncLevel === 'line') lines.forEach(l => { delete l.segments; });
+  const syncLevel = normalizeSyncLevel(timing, hasSegments, lines);
   return {
     provider, syncLevel, byModel, timing: timing || null,
     language: detectScript(lines.map(l => l.text).join(' ')),
@@ -173,8 +181,7 @@ export function parseLyricsPlus(json) {
   }).filter(l => l.text);
   if (!lines.length) return null;
   const hasSegments = lines.some(l => l.segments?.length);
-  const syncLevel = normalizeSyncLevel(json.type, hasSegments);
-  if (syncLevel === 'line') lines.forEach(l => { delete l.segments; });
+  const syncLevel = normalizeSyncLevel(json.type, hasSegments, lines);
   const meta = json.metadata || {};
   const sourceUrl = meta.sourceUrl || null;
   const isrc = sourceUrl?.match(/lrc\.red\/s\/([A-Z0-9]{12})/i)?.[1]?.toUpperCase()
@@ -218,7 +225,7 @@ export function parseLiriQo(json) {
     const hasSegments = lines.some(l => l.segments?.length);
     candidates.push({
       provider: 'liriqo',
-      syncLevel: lines.length ? normalizeSyncLevel(entry.syncLevel, hasSegments) : 'plain',
+      syncLevel: lines.length ? normalizeSyncLevel(entry.syncLevel, hasSegments, lines) : 'plain',
       nativeWordTiming: entry.nativeWordTiming === true,
       upstreamProvider: entry.upstreamProvider || entry.provider || null,
       title: entry.title || '', artist: entry.artist || '', album: entry.album || null,

@@ -80,24 +80,31 @@ const LineRow = React.memo(function LineRow({ text, romanized, script, active, f
 // Progressive karaoke fill for word/syllable sync: each timed segment is
 // painted bright left-to-right following the REAL player position. Line
 // sync never reaches this component (current visual behavior preserved).
-const SegmentText = React.memo(function SegmentText({ segments, positionMs, fontSize, color, alignment }) {
+const SegmentWord = React.memo(function SegmentWord({ segment, positionMs, fontSize, color, trailingSpace }) {
+  const [width, setWidth] = useState(0);
+  const progress = segmentProgress(segment, positionMs);
   const lineHeight = Math.round(fontSize * 1.38);
+  const textStyle = { fontSize, lineHeight, fontWeight: '800' };
+  const label = segment.text + (trailingSpace ? ' ' : '');
+  return (
+    <View style={{ position: 'relative' }} onLayout={(e) => { const w = e.nativeEvent.layout.width; if (Math.abs(w - width) > 0.5) setWidth(w); }}>
+      <Text style={[textStyle, { color, opacity: 0.35 }]}>{label}</Text>
+      {progress > 0 && width > 0 && (
+        <View style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: Math.max(1, width * progress), overflow: 'hidden' }}>
+          <Text style={[textStyle, { color: '#1db954', width }]} numberOfLines={1}>{label}</Text>
+        </View>
+      )}
+    </View>
+  );
+});
+
+const SegmentText = React.memo(function SegmentText({ segments, positionMs, fontSize, color, alignment }) {
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: alignment === 'left' ? 'flex-start' : 'center' }}>
-      {segments.map((segment, index) => {
-        const progress = segmentProgress(segment, positionMs);
-        const textStyle = { fontSize, lineHeight, fontWeight: '800' };
-        return (
-          <View key={index} style={{ position: 'relative' }}>
-            <Text style={[textStyle, { color, opacity: 0.35 }]}>{segment.text}</Text>
-            {progress > 0 && (
-              <View style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${Math.round(progress * 1000) / 10}%`, overflow: 'hidden' }}>
-                <Text style={[textStyle, { color: '#1db954' }]} numberOfLines={1}>{segment.text}</Text>
-              </View>
-            )}
-          </View>
-        );
-      })}
+      {segments.map((segment, index) => (
+        <SegmentWord key={index} segment={segment} positionMs={positionMs} fontSize={fontSize} color={color}
+          trailingSpace={index < segments.length - 1 && !/\s$/.test(segment.text)} />
+      ))}
     </View>
   );
 });
@@ -200,7 +207,8 @@ const LyricsView = forwardRef(function LyricsView(
   const anchorRef = useRef({ pos: positionMs, at: monotonicNowMs() });
   const [, setTick] = useState(0);
   useEffect(() => { anchorRef.current = { pos: positionMs, at: monotonicNowMs() }; }, [positionMs]);
-  const karaoke = synced && (data.syncLevel === 'word' || data.syncLevel === 'syllable');
+  const karaoke = synced && (data.syncLevel === 'word' || data.syncLevel === 'syllable' || lines.some(l => l.segments?.length));
+  const attribution = data?.attribution?.name ? data.attribution : (data?.originName || data?.provider || data?.source ? { name: data.originName || ({ 'lrc.red': 'LRC.RED', lyricsplus: 'LyricsPlus', betterlyrics: 'Better Lyrics', lrclib: 'LRCLIB', liriqo: 'LiriQo' })[data.provider || data.source] || data.provider || data.source, url: null } : null);
   useEffect(() => {
     if (!karaoke || !isPlaying) return undefined;
     let frame;
@@ -347,6 +355,11 @@ const LyricsView = forwardRef(function LyricsView(
       <View style={surfaceStyle} onLayout={onSurfaceLayout}>
         <Text style={styles.stateEmoji}>🎤</Text>
         <Text style={styles.stateText}>Letras não disponíveis</Text>
+        {typeof onPressRetry === 'function' && (
+          <Focusable id="player-lyrics-retry" group="player" order={2} onPress={onPressRetry}>
+            <Text style={styles.retryText} onPress={onPressRetry}>Tentar novamente</Text>
+          </Focusable>
+        )}
       </View>
     );
   }
@@ -395,12 +408,13 @@ const LyricsView = forwardRef(function LyricsView(
             <Text style={styles.stateText}>Letras não disponíveis</Text>
           </View>
         )}
-        <CreditLine attribution={data?.attribution} />
+        <CreditLine attribution={attribution} />
       </ScrollView>
     );
   }
 
   return (
+    <View style={{ flex: 1 }}>
     <ScrollView
       ref={scrollRef}
       style={surfaceStyle}
@@ -437,8 +451,9 @@ const LyricsView = forwardRef(function LyricsView(
           />
         );
       })}
-      <CreditLine attribution={data?.attribution} />
     </ScrollView>
+    <CreditLine attribution={attribution} />
+    </View>
   );
 });
 

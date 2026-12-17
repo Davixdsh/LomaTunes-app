@@ -34,10 +34,16 @@ test('ranking: syllable beats word, LRC.RED wins ties', () => {
   assert.equal(engine.pickBestCandidate([c('betterlyrics', 'line')]).provider, 'betterlyrics');
 });
 
-test('line timing TTML never becomes word sync', () => {
+test('timed spans survive a Line declaration (real structure wins)', () => {
   const parsed = engine.parseTtml(TTML_WORD_KO.replace('timing="Word"', 'timing="Line"'), 'betterlyrics');
-  assert.equal(parsed.syncLevel, 'line');
-  assert.equal(parsed.lines[0].segments, undefined);
+  assert.equal(parsed.syncLevel, 'word');
+  assert.equal(parsed.lines[0].segments.length, 2);
+});
+
+test('provider preference: LyricsPlus beats LiriQo on ties', () => {
+  const c = (provider, syncLevel) => ({ provider, syncLevel, lines: [{ text: 'x' }] });
+  assert.equal(engine.pickBestCandidate([c('liriqo', 'word'), c('lyricsplus', 'word')]).provider, 'lyricsplus');
+  assert.equal(engine.pickBestCandidate([c('lrclib', 'line'), c('betterlyrics', 'line')]).provider, 'betterlyrics');
 });
 
 test('LyricsPlus Word with syllabus stays word; origin and ISRC extracted', () => {

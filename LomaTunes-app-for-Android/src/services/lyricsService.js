@@ -37,7 +37,7 @@ import * as YtDlpBridge from '../native/YtDlpBridge';
 import { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, webpDimensions, isValidIsrc } from './lyricsEngine';
 
 const LRCLIB_BASE = 'https://lrclib.net';
-const STORAGE_KEY = '@loma_lyrics_cache_v1';
+const STORAGE_KEY = '@loma_lyrics_cache_v2';
 const REQUEST_TIMEOUT_MS = 10000;
 const CACHE_MAX_ENTRIES = 400;
 const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000; 
@@ -114,12 +114,28 @@ async function persistCache() {
 function readCache(key) {
   const entry = memoryCache[key];
   if (!entry) return null;
-  const ttl = entry.found === false ? MISS_TTL_MS : HIT_TTL_MS;
-  if (Date.now() - (entry.savedAt || 0) > ttl) {
+  // Failures are never cached: a miss entry is stale by definition.
+  if (entry.found === false) { delete memoryCache[key]; return null; }
+  if (Date.now() - (entry.savedAt || 0) > HIT_TTL_MS) {
+    delete memoryCache[key];
+    return null;
+  }
+  // Pre-engine entries lack provider/syncLevel/attribution and hid both the
+  // source credit and karaoke segments; treat them as a miss.
+  const v = entry.value;
+  if (!v || !v.provider || !v.syncLevel || !v.attribution?.name) {
     delete memoryCache[key];
     return null;
   }
   return entry;
+}
+
+export async function clearLyricsCache() {
+  memoryCache = {};
+  romanizations.clear();
+  await AsyncStorage.removeItem(STORAGE_KEY);
+  await AsyncStorage.removeItem('@loma_lyrics_cache_v1');
+  return { success: true };
 }
 
 function writeCache(key, value, found) {
@@ -269,7 +285,9 @@ function normalizeRecord(record) {
     synced,
     lines: parsed,
     plainText: plainRaw || null,
-    source: 'lrclib',
+    source: 'lrclib', provider: 'lrclib',
+    syncLevel: synced ? 'line' : 'plain',
+    attribution: { name: 'LRCLIB', url: 'https://lrclib.net' },
   };
 }
 
@@ -542,7 +560,7 @@ async function queryLrclib({ artist, title, durationSeconds }) {
 }
 
 // ---------------------------------------------------------------------------
-// Multi-provider Lyrics Engine: LRC.RED > LiriQo > LyricsPlus > Better
+// Multi-provider Lyrics Engine: LRC.RED > LyricsPlus > Better
 // Lyrics > LRCLIB, ranked by real sync granularity first. Unison is never
 // contacted (its servers do not work). No endpoint is invented: every URL
 // below is the provider's documented/public contract from the brief.
@@ -724,7 +742,7 @@ async function queryLyricsEngine(track, query) {
     candidates.push(...liriqo, ...[lyricsplus, better].filter(Boolean));
   }
   let best = pickBestCandidate(candidates);
-  if (!best || best.syncLevel === 'plain') {
+  if (!best || best.syncLevel === 'plain' || best.syncLevel === 'line') {
     const lrclib = await queryLrclib(query);
     if (lrclib.record && isUsableRecord(lrclib.record)) {
       const data = normalizeRecord(lrclib.record);
@@ -789,6 +807,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
     const cached = readCache(cacheKey);
     if (cached) {
       if (cached.found === false) return { ok: false, status: 'unavailable', fromCache: true };
+      console.log(`[LYRICS] cache HIT provider=${cached.value.provider} sync=${cached.value.syncLevel} source=${cached.value.attribution?.name}`);
       return { ok: true, data: { ...cached.value, fromCache: true } };
     }
     const active = inFlight.get(flightKey);
@@ -799,12 +818,19 @@ export async function fetchLyricsForTrack(track, options = {}) {
   const durationParts = String(track?.duration || '').split(':').map(Number);
   const durationSeconds = durationParts.every(Number.isFinite) ? durationParts.reduce((total, value) => total * 60 + value, 0) : 0;
   const run = (async () => {
-    const result = await queryLyricsEngine(track, {
-      artist: queryArtist,
-      title: queryTitle,
-      album,
-      durationSeconds,
-    });
+    // Up to 4 full attempts with progressive backoff; failures are never
+    // written to the cache, so a later request starts fresh.
+    let result = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt > 0) await new Promise(r => setTimeout(r, 800 * attempt * attempt));
+      result = await queryLyricsEngine(track, {
+        artist: queryArtist,
+        title: queryTitle,
+        album,
+        durationSeconds,
+      });
+      if (result.data) break;
+    }
     const latest = await getSongPreferences(track, { cloud: false });
     if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
     if (latest.approvedLyrics) return { ok: true, data: { ...latest.approvedLyrics, userApproved: true } };
@@ -813,7 +839,6 @@ export async function fetchLyricsForTrack(track, options = {}) {
       return { ok: false, status: 'error', code: String(result.httpError) };
     }
     if (result.notFound || !result.data) {
-      if (cacheKey) writeCache(cacheKey, null, false);
       return { ok: false, status: 'unavailable' };
     }
     const data = result.data;
@@ -894,4 +919,5 @@ export default {
   parseLrc,
   onLyrics,
   invalidateLyricsCache,
+  clearLyricsCache,
 };
