@@ -220,7 +220,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
   const extractionStartedAt = monotonicNowMs();
   if (useLocalYtDlp && !preferRemote) {
     try {
-      const result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality) : await YtDlpBridge.getVideoStream(mediaUrl, quality);
+      const result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true }) : await YtDlpBridge.getVideoStream(mediaUrl, quality);
       if (result?.success && result.url) {
         createPlaybackSource({ ...result, format: result }, type);
         const streamData = {
@@ -419,7 +419,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       }
     } catch (_) { offlineStream = null; }
 
-    const prefetched = diagnosticOptions.cacheInvalidated ? null : getPrefetchedStream(track, 'audio');
+    const prefetched = diagnosticOptions.cacheInvalidated || diagnosticOptions.alternateClient ? null : getPrefetchedStream(track, 'audio');
     if (prefetched?.url && prefetched.mediaUrl === effectiveUri) prefetchedStream = prefetched;
 
     // STREAMING: get the direct URL (yt-dlp, no download) and hand it to the player.
@@ -445,12 +445,13 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         quality,
         trackMeta: track,
         bypassCache: diagnosticOptions.cacheInvalidated === true,
+        alternateClient: diagnosticOptions.alternateClient === true,
       }));
     if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
     if (!offlineStream && !streamResult?.success && streamResult?.code !== 'CANCELLED' && !PERMANENT_AUDIO_ERRORS.has(streamResult?.code)) {
       // SINGLE renewal: the cached URL may have expired (403).
       console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
-      streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true });
+      streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true, alternateClient: diagnosticOptions.alternateClient === true });
     }
     if (streamResult?.code === 'CANCELLED') return streamResult;
     console.log(`[URL] type=audio ms=${elapsedSince(urlStartMono)} success=${streamResult?.success === true}`);
@@ -526,7 +527,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 
     return { success: true, sound, source: streamResult.source || 'local-ytdlp' };
   } catch (error) {
-    const diagnostic = createStreamDiagnostic(error, { stage: 'PLAYER_LOAD', source: 'EXOPLAYER_OKHTTP', mediaType: 'audio' });
+    const diagnostic = createStreamDiagnostic(error, { stage: 'PLAYER_LOAD', source: 'EXOPLAYER_OKHTTP', mediaType: 'audio', streamDiagnostics: currentStreamDiagnostics, retryAttempt, retryPerformed: retryAttempt > 1 });
     return { success: false, code: diagnostic.code || 'PLAYER_ERROR', error: diagnostic.message || error.message, diagnostic };
   }
 }

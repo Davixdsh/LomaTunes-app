@@ -128,9 +128,9 @@ export function rankRecommendationCandidates(candidates, {
     const source = track.__recSource || null;
     const sourceRank = Number.isFinite(track.__recRank) ? track.__recRank : index;
     let score = Math.max(0, 12 - index * 0.35); // provider relevance
-    if (source === 'playlist') score += 18;
-    else if (source === 'artist-top') score += Math.max(0, 16 - sourceRank * 1.1);
-    else if (source === 'favourite-top') score += Math.max(0, 12 - sourceRank * 1.1);
+    if (source === 'playlist') score += 26;
+    else if (source === 'artist-top') score += Math.max(0, 22 - sourceRank * 0.9);
+    else if (source === 'favourite-top') score += Math.max(0, 16 - sourceRank * 0.9);
     else if (source === 'history') score += 8;
     const views = Number(track.viewCount || track.views || track.playCount || 0);
     if (views > 0) score += Math.min(10, Math.log10(views));

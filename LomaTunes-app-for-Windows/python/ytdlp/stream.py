@@ -187,7 +187,7 @@ def _retry_after_block(url, format_spec, media_type, first_result):
 # Audio stream extraction
 # ---------------------------------------------------------------------------
 
-def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
+def get_audio_stream_url(url: str, quality: str = "high", alternate_client: bool = False) -> Dict[str, Any]:
     """Extract a direct URL for audio streaming.
 
     Format selection priorities:
@@ -217,6 +217,13 @@ def get_audio_stream_url(url: str, quality: str = "high") -> Dict[str, Any]:
         ),
     }
     format_spec = quality_map.get(quality, quality_map["high"]) + '/best[acodec!=none]'
+    if alternate_client:
+        # The player already refused a default-client URL: go straight to
+        # the alternate clients (different format/host/signature) instead
+        # of re-extracting the same client that just failed.
+        return _retry_after_block(url, format_spec, "audio", {
+            "code": "PLAYER_LOAD_ERROR", "success": False,
+        })
     result = _extract(url, format_spec, "audio")
     # The default client can hit an auth/bot block, return no compatible
     # format, or return a signed URL the CDN then rejects with 403/410
@@ -862,7 +869,7 @@ def _extract(url: str, format_spec: str, media_type: str, player_client: Optiona
             probe_status = _probe_stream_url(
                 stream_url, result["http_headers"])
             result["probe_status"] = probe_status
-            if probe_status in (403, 410):
+            if probe_status is not None and probe_status not in (200, 206):
                 rejected = _error(
                     f"Stream URL rejected by CDN with HTTP {probe_status}")
                 rejected.update({

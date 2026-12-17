@@ -155,7 +155,7 @@ int main() {
 
 test('windows python retries current clients after auth/format/probe rejection', () => {
   const stream = read('python/ytdlp/stream.py');
-  assert.match(stream, /"audio": \("visionos", "android_vr"\)/); assert.match(stream, /"video": \("android_vr", "visionos"\)/); assert.ok(!stream.includes('android_music')); assert.match(stream, /_probe_stream_url/); assert.match(stream, /probe_status in \(403, 410\)/);
+  assert.match(stream, /"audio": \("visionos", "android_vr"\)/); assert.match(stream, /"video": \("android_vr", "visionos"\)/); assert.ok(!stream.includes('android_music')); assert.match(stream, /_probe_stream_url/); assert.match(stream, /probe_status not in \(200, 206\)/); assert.match(stream, /alternate_client: bool = False/);
   assert.match(stream, /def _retry_after_block/);
   assert.match(stream, /_retry_after_block\(url, format_spec, "audio", result\)/);
   assert.match(stream, /_retry_after_block\(url, progressive, "video", result\)/);

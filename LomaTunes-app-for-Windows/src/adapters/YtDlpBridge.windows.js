@@ -99,7 +99,7 @@ export const getVideoInfo = extractInfo;
 export async function getAudioFormats(url) { const r = await request('audio_formats', {url}); return r.success ? r : {...r, formats: []}; }
 export async function getVideoFormats(url) { const r = await request('video_formats', {url}); return r.success ? r : {...r, formats: []}; }
 export async function getStreamUrl(url, formatId = '', type = 'audio') { return request('stream_url', {url, formatId, type}); }
-export async function getAudioStream(url, quality = 'high') { return request('audio_stream', {url, quality}); }
+export async function getAudioStream(url, quality = 'high', options = {}) { return request('audio_stream', {url, quality, alternateClient: options?.alternateClient === true}); }
 export async function getVideoStream(url, quality = '720p') { return request('video_stream', {url, quality}); }
 export async function romanizeLyrics(lines, language = 'auto') {
   if (!isAvailable()) return unavailable();
