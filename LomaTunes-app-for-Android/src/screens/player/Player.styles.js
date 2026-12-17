@@ -3,7 +3,7 @@ import { StyleSheet } from 'react-native';
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212' },
   autoLyrics: { width: '100%', overflow: 'hidden' },
-  lyricsBackdropTint: { backgroundColor: 'rgba(12,12,15,0.76)' },
+  lyricsBackdropTint: { backgroundColor: 'rgba(12,12,15,0.82)' },
   lyricsContentTV: { flexGrow: 1, justifyContent: 'center', paddingBottom: 24 },
   lyricsLayoutTV: { alignItems: 'center', gap: 48 },
   lyricsArtworkColumn: { flexShrink: 0, alignItems: 'flex-start' },

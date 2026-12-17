@@ -177,8 +177,11 @@ const layerStyles = StyleSheet.create({
   // Backdrop inside the scroll content (see header): absolute over the
   // content box, one viewport tall, counter-translated on scroll.
   backdrop: {position: 'absolute', top: -64, left: -64, right: -64, zIndex: 0, elevation: 0},
-  backdropImage: {zIndex: 0, elevation: 0},
-  backdropTint: {zIndex: 1, elevation: 1},
+  // Dim the blurred cover itself: on RNW the Composition image can paint
+  // above its tint sibling, so alpha on the image over the #121212
+  // container is the reliable dark layer (blur stays visible).
+  backdropImage: {zIndex: 0, elevation: 0, opacity: 0.42},
+  backdropTint: {zIndex: 1, elevation: 1, backgroundColor: 'rgba(12,12,15,0.38)'},
   content: {position: 'relative', zIndex: 1, elevation: 1},
   scroll: {flex: 1, zIndex: 1, elevation: 1, position: 'relative'},
   modals: {zIndex: 2, elevation: 2},

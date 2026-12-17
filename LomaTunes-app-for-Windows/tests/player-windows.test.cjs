@@ -64,15 +64,11 @@ test('controls auto-hide only on real advancing playback', () => {
   assert.match(metro, /usePlayerControls\.windows\.js/);
 });
 
-test('windows shell activates player focus, keyboard, mouse and SMTC queue', () => {
+test('windows shell keyboard, mouse and SMTC queue without remote focus', () => {
   const app = read('src/App.js');
-  // Exclusive 'player' focus group comes from the shared Android
-  // RemoteControlProvider driven by the current route name.
-  assert.match(app, /RemoteControlProvider/);
-  assert.match(app, /routeName=\{currentRoute\}/);
-  const provider = readAndroid('src/components/RemoteControlProvider.js');
-  assert.match(provider, /isExclusiveFocusRoute/);
-  assert.match(app, /FocusManager\.focus\('player-play-pause'\)/);
+  assert.doesNotMatch(app, /RemoteControlProvider|moveFocus|selectFocused/);
+  const focusable = readAndroid('src/components/Focusable.js');
+  assert.match(focusable, /Platform\.OS === 'windows'/);
   assert.match(app, /onKeyDown=\{handleKeyDown\}/);
   assert.match(app, /keyDownEvents=/);
   assert.match(app, /\{code: 'ArrowUp'\}/);

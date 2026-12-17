@@ -123,7 +123,11 @@ const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSi
       <Text style={baseStyle} allowFontScaling={false}>{segment.text}</Text>
       {progress > 0 && width > 0 && (
         <View style={[styles.segmentClip, { width: Math.max(1, width * progress) }]}>
-          <Text style={fillStyle} numberOfLines={1} ellipsizeMode="clip" allowFontScaling={false}>{segment.text}</Text>
+          {/* No numberOfLines: it truncates with a tail ellipsis on Android/Windows
+              (the clip ellipsize mode is iOS-only), which is exactly the "..." seen
+              mid-word while the clip width is a fraction of the segment. The
+              fixed-width fill text is clipped by the overflow-hidden parent. */}
+          <Text style={fillStyle} allowFontScaling={false}>{segment.text}</Text>
         </View>
       )}
     </View>

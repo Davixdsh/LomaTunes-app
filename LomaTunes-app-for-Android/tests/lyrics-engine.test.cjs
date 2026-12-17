@@ -148,7 +148,8 @@ test('karaoke fill never ellipsizes segment text; cover starts in parallel', () 
   const fs = require('fs');
   const path = require('path');
   const view = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'LyricsView.js'), 'utf8');
-  assert.match(view, /ellipsizeMode="clip"/);
+  assert.doesNotMatch(view, /ellipsizeMode=/);
+  assert.doesNotMatch(view, /numberOfLines=\{1\}[^>]*segment\.text/);
   assert.match(view, /width: width \+ 4/);
   const service = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'lyricsService.js'), 'utf8');
   assert.match(service, /const coverPromise = isrc \? fetchCover\(isrc, log\)/);

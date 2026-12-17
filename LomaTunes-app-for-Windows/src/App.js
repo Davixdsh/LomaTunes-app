@@ -49,7 +49,6 @@ import LibraryScreen from '../../LomaTunes-app-for-Android/src/screens/Library';
 import ProfileScreen from '../../LomaTunes-app-for-Android/src/screens/Profile';
 
 // Remote control / focus (shared) and the original top tab bar
-import RemoteControlProvider from '../../LomaTunes-app-for-Android/src/components/RemoteControlProvider';
 import TopTabBar, {
   MAIN_NAV_HEIGHT,
 } from '../../LomaTunes-app-for-Android/src/components/TopTabBar';
@@ -102,11 +101,7 @@ function PlayerRoute({navigation, route}) {
   const track = route?.params?.track || route?.params?.queue?.[route?.params?.initialIndex || 0];
   useEffect(() => {
     console.log(`PlayerScreen opening track=${track?.title ?? ''} artist=${track?.artist ?? ''}`);
-    // Android activates the exclusive 'player' focus group through
-    // RemoteControlProvider by route name; keep the initial focus on
-    // play/pause once the shared controls register.
-    const timer = setTimeout(() => FocusManager.focus('player-play-pause'), 350);
-    return () => clearTimeout(timer);
+    // No remote-control focus on Windows (mouse + shortcuts only).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
@@ -136,21 +131,6 @@ function MainTabs() {
   );
 }
 
-// Focusable ids that wrap a TextInput in the shared screens. While one
-// of them holds the shared focus, Space/Left/Right belong to text
-// editing (caret/space), not to focus navigation; Up/Down still move
-// between fields/results like the Android D-pad flow.
-const TEXT_INPUT_FOCUS_IDS = new Set([
-  'search-input',
-  'auth-name',
-  'auth-email',
-  'auth-password',
-  'auth-confirm-password',
-  'library-playlist-input',
-  'approvals-query',
-  'lyrics-picker-query',
-]);
-
 function AppNavigator() {
   const navigationRef = useNavigationContainerRef();
   const rootRef = useRef(null);
@@ -179,7 +159,7 @@ function AppNavigator() {
 
   // Windows keyboard shell: there is no Bluetooth remote module, so
   // physical keys feed the same shared FocusManager/player controls
-  // the Android RemoteControlProvider drives. Mouse works through the
+  // the Android remote drives. Mouse works through the
   // shared TouchableOpacity/Focusable components unchanged; moving it
   // over the Player reveals hidden controls like a remote press.
   const handleKeyDown = useCallback(event => {
@@ -195,18 +175,19 @@ function AppNavigator() {
       controls?.touchControls?.();
       return false;
     };
-    const editingText = TEXT_INPUT_FOCUS_IDS.has(FocusManager.getFocusedId());
+    const editingText = global.__lomaTextInputFocused === true;
     const direction = {
       ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
     }[key];
     if (direction) {
-      if (editingText && (direction === 'LEFT' || direction === 'RIGHT')) return;
-      if (!revealIfHidden()) FocusManager.moveFocus(direction);
+      // No D-pad focus navigation on Windows; arrows only reveal the
+      // player controls (seek/volume stay on the visible controls).
+      revealIfHidden();
       return;
     }
     if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
       if (editingText) return; // Enter submits the field; Space types.
-      if (!revealIfHidden()) FocusManager.selectFocused();
+      if (routeName === 'Player' && !revealIfHidden()) controls?.togglePlayPause?.();
     } else if (key === 'Escape' || key === 'Backspace' || key === 'BrowserBack') {
       console.log(`Back key received: key=${key} route=${routeName ?? 'none'} editingText=${editingText}`);
       if (editingText && key === 'Backspace') return;
@@ -273,12 +254,6 @@ function AppNavigator() {
         onReady={updateCurrentRoute}
         onStateChange={updateCurrentRoute}>
         <StatusBar barStyle="light-content" backgroundColor="#121212" />
-
-        {/* RemoteControlProvider: connects physical keys to navigation and the player */}
-        <RemoteControlProvider
-          navigation={navigationRef}
-          routeName={currentRoute}
-        />
 
         <Stack.Navigator screenOptions={{headerShown: false}}>
           <Stack.Screen name="Main" component={MainTabs} />
@@ -352,7 +327,7 @@ export default function App() {
       .then(s => console.log(`Python status: ${JSON.stringify(s)}`))
       .catch(e => console.log(`Python status: {"success":false,"stage":"status-call","error":${JSON.stringify(String(e?.message ?? e))}}`));
     // SMTC next/previous go to the same shared queue controls Android's
-    // RemoteControlProvider drives. The adapter de-duplicates repeats.
+    // remote provider drives. The adapter de-duplicates repeats.
     const off = onMediaButton(button => {
       const controls = global.__playerControls;
       if (button === 'next') controls?.next?.();

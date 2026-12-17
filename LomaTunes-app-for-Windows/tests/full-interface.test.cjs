@@ -24,11 +24,11 @@ test('windows app mirrors Android structure with shared screens', () => {
   for (const route of ['Home', 'Search', 'Library', 'Profile', 'Main', 'Player', 'Auth']) {
     assert.match(app, new RegExp(`name="${route}"`), `route ${route} missing`);
   }
-  // Original TopTabBar and RemoteControlProvider, not a Windows menu.
+  // Original TopTabBar, not a Windows menu. No remote-control focus.
   assert.match(app, /components\/TopTabBar/);
   assert.match(app, /tabBar=\{props => <TopTabBar \{\.\.\.props\} \/>\}/);
   assert.match(app, /MAIN_NAV_HEIGHT \+ 8/);
-  assert.match(app, /components\/RemoteControlProvider/);
+  assert.doesNotMatch(app, /RemoteControlProvider/);
   // Player/Auth modal presentation like Android.
   assert.match(app, /presentation: 'modal'/);
   assert.match(app, /animation: 'slide_from_bottom'/);
@@ -85,14 +85,11 @@ test('tab scenes stay mounted hidden; modal covers main', () => {
   assert.match(nav, /translateY/);
 });
 
-test('keyboard shell feeds shared focus without breaking text editing', () => {
+test('keyboard shell has no remote focus and keeps text editing', () => {
   const app = read('src/App.js');
-  assert.match(app, /FocusManager\.moveFocus\(direction\)/);
-  assert.match(app, /FocusManager\.selectFocused\(\)/);
+  assert.doesNotMatch(app, /moveFocus|selectFocused/);
   assert.match(app, /FocusManager\.requestBack/);
-  assert.match(app, /TEXT_INPUT_FOCUS_IDS/);
-  assert.match(app, /'search-input'/);
-  assert.match(app, /'auth-email'/);
+  assert.match(app, /__lomaTextInputFocused/);
   assert.match(app, /editingText && key === 'Backspace'/);
   // RNW handled keyboard events are keyed by code, not key.
   assert.match(app, /\{code: 'Space'\}/);
