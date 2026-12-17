@@ -65,7 +65,7 @@ test('same version does not clear again; next version does', async () => {
   });
   assert.equal((await clearCacheAfterInstall(storage, '0.1.11')).cleared, false);
   assert.equal(storage.values.get('@loma_lyrics_cache_v2'), 'fresh-lyrics');
-  assert.equal((await clearCacheAfterInstall(storage, '0.3.0')).cleared, true);
+  assert.equal((await clearCacheAfterInstall(storage, '0.3.1')).cleared, true);
   assert.equal(storage.values.has('@loma_lyrics_cache_v2'), false);
 });
 
@@ -100,7 +100,7 @@ test('app clears before screens mount and version is consistent', () => {
   assert.match(app, /!firebaseReady \|\| !updateCacheReady/);
   assert.match(app, /Update cache clear:/);
   const version = JSON.parse(read('package.json')).version;
-  assert.equal(version, '0.3.0');
+  assert.equal(version, '0.3.1');
   assert.match(read('installer/LomaTunes.iss'), new RegExp(`#define AppVersion "${version}"`));
   const lock = JSON.parse(read('package-lock.json'));
   assert.equal(lock.version, version);

@@ -26,14 +26,14 @@
 ; installs per-user and the runtime installer registers its MSIX
 ; packages for the current user when run unelevated.
 ;
-; Build online:  ISCC.exe /DAppVersion=0.3.0 /DOnlineInstaller
+; Build online:  ISCC.exe /DAppVersion=0.3.1 /DOnlineInstaller
 ;   /DPythonPayloadUrl=<url> /DPythonPayloadSha256=<sha256> installer\LomaTunes.iss
-; Build offline: ISCC.exe /DAppVersion=0.3.0 installer\LomaTunes.iss
+; Build offline: ISCC.exe /DAppVersion=0.3.1 installer\LomaTunes.iss
 ; Output: installer\Output\LomaTunes-Setup-<version>.exe
 ; The installer is unsigned (no commercial code-signing certificate).
 
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "0.3.1"
 #endif
 #define DistDir "..\dist\LomaTunes"
 #ifdef OnlineInstaller

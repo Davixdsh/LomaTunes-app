@@ -70,10 +70,10 @@ guest/unconfigured mode. No values are committed to the repository.
 
 ## Versioning
 
-The Windows app version lives in `package.json` (currently **0.3.0**)
+The Windows app version lives in `package.json` (currently **0.3.1**)
 and flows into the installer (`AppVersion`), the executable version
 resource, and the GitHub Release title. Each new generated Windows
-version increments the last number automatically (0.3.0, 0.3.1, ...)
+version increments the last number automatically (0.3.1, 0.3.2, ...)
 unless a specific version is named.
 
 Installing a new version clears disposable cache only: physical
@@ -117,7 +117,7 @@ npm run bundle:windows
 msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m
 .\scripts\prepare-distribution.ps1
 .\scripts\download-prereqs.ps1
-ISCC.exe /DAppVersion=0.3.0 installer\LomaTunes.iss
+ISCC.exe /DAppVersion=0.3.1 installer\LomaTunes.iss
 # -> installer\Output\LomaTunes-Setup-<version>.exe
 ```
 
