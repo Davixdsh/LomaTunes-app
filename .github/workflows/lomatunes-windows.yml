@@ -70,12 +70,43 @@ jobs:
         shell: pwsh
         run: .\scripts\workflow-timing.ps1 mark cache_restore_start
 
+      # Dependency cache key that ignores the app version bump: the
+      # version fields in package-lock.json change on every release
+      # (0.1.7 -> 0.1.8 -> ...) without any dependency changing, and
+      # hashing the raw lockfile made npm/NuGet exact-miss every build,
+      # forcing a fresh ~1.1 GB NuGet cache save each time. Hash the
+      # lockfile with only the root version fields blanked, plus the
+      # native project files that select NuGet package versions.
+      - name: Compute dependency cache key
+        id: dep_key
+        shell: pwsh
+        run: |
+          $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json
+          $lock.version = ''
+          $lock.packages.PSObject.Properties[''].Value.version = ''
+          $material = $lock | ConvertTo-Json -Depth 100 -Compress
+          foreach ($f in (Get-ChildItem windows -Recurse -Filter *.vcxproj | Sort-Object FullName)) {
+            $material += Get-Content $f.FullName -Raw
+          }
+          if (Test-Path NuGet.config) { $material += Get-Content NuGet.config -Raw }
+          $bytes = [Text.Encoding]::UTF8.GetBytes($material)
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          "key=$hash" >> $env:GITHUB_OUTPUT
+          Write-Host "Dependency cache key: $hash"
+
       - uses: actions/setup-node@v7
-        id: setup_node
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: LomaTunes-app-for-Windows/package-lock.json
+
+      - name: Cache npm downloads
+        id: cache_npm
+        uses: actions/cache/restore@v4
+        with:
+          path: ~\AppData\Local\npm-cache
+          key: windows-x64-npm-v2-${{ steps.dep_key.outputs.key }}
+          restore-keys: |
+            windows-x64-npm-v2-
+            node-cache-Windows-x64-npm-
 
       # Cache only downloaded inputs, never build outputs or an old
       # installer: compilation always runs on the current code.
@@ -102,18 +133,26 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~\.nuget\packages
-          key: windows-x64-nuget-${{ hashFiles('LomaTunes-app-for-Windows/package-lock.json', 'LomaTunes-app-for-Windows/windows/**/*.vcxproj') }}
+          key: windows-x64-nuget-v2-${{ steps.dep_key.outputs.key }}
           restore-keys: |
+            windows-x64-nuget-v2-
             windows-x64-nuget-
 
       - name: Mark cache restore end
         shell: pwsh
         run: |
           .\scripts\workflow-timing.ps1 mark cache_restore_end
-          Write-Host "Cache hits: npm=${{ steps.setup_node.outputs.cache-hit }} cpython=${{ steps.cache_cpython.outputs.cache-hit }} pip=${{ steps.cache_pip.outputs.cache-hit }} nuget=${{ steps.cache_nuget.outputs.cache-hit }}"
+          Write-Host "Cache hits: npm=${{ steps.cache_npm.outputs.cache-hit }} cpython=${{ steps.cache_cpython.outputs.cache-hit }} pip=${{ steps.cache_pip.outputs.cache-hit }} nuget=${{ steps.cache_nuget.outputs.cache-hit }}"
 
       - name: npm ci
         run: npm ci
+
+      - name: Save npm download cache
+        if: steps.cache_npm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~\AppData\Local\npm-cache
+          key: windows-x64-npm-v2-${{ steps.dep_key.outputs.key }}
 
       - name: Check single React
         shell: pwsh
@@ -227,7 +266,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~\.nuget\packages
-          key: windows-x64-nuget-${{ hashFiles('LomaTunes-app-for-Windows/package-lock.json', 'LomaTunes-app-for-Windows/windows/**/*.vcxproj') }}
+          key: windows-x64-nuget-v2-${{ steps.dep_key.outputs.key }}
 
       - name: Prepare distribution folder
         if: inputs.target == 'installer' || inputs.target == 'all'
@@ -472,7 +511,7 @@ jobs:
         if: always()
         shell: pwsh
         env:
-          CACHE_HIT_NPM: ${{ steps.setup_node.outputs.cache-hit }}
+          CACHE_HIT_NPM: ${{ steps.cache_npm.outputs.cache-hit }}
           CACHE_HIT_CPYTHON: ${{ steps.cache_cpython.outputs.cache-hit }}
           CACHE_HIT_PIP: ${{ steps.cache_pip.outputs.cache-hit }}
           CACHE_HIT_NUGET: ${{ steps.cache_nuget.outputs.cache-hit }}
