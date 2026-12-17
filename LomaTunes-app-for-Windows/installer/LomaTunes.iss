@@ -23,14 +23,14 @@
 ; exactly as before. Elevation is requested only for a prerequisite
 ; that actually needs installing; the app installs per-user.
 ;
-; Build online:  ISCC.exe /DAppVersion=0.1.8 /DOnlineInstaller
+; Build online:  ISCC.exe /DAppVersion=0.1.9 /DOnlineInstaller
 ;   /DPythonPayloadUrl=<url> /DPythonPayloadSha256=<sha256> installer\LomaTunes.iss
-; Build offline: ISCC.exe /DAppVersion=0.1.8 installer\LomaTunes.iss
+; Build offline: ISCC.exe /DAppVersion=0.1.9 installer\LomaTunes.iss
 ; Output: installer\Output\LomaTunes-Setup.exe
 ; The installer is unsigned (no commercial code-signing certificate).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.8"
+  #define AppVersion "0.1.9"
 #endif
 #define DistDir "..\dist\LomaTunes"
 #ifdef OnlineInstaller
