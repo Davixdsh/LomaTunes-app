@@ -92,7 +92,7 @@ const SegmentText = React.memo(function SegmentText({ segments, positionMs, font
             <Text style={[textStyle, { color, opacity: 0.35 }]}>{segment.text}</Text>
             {progress > 0 && (
               <View style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${Math.round(progress * 1000) / 10}%`, overflow: 'hidden' }}>
-                <Text style={[textStyle, { color }]} numberOfLines={1}>{segment.text}</Text>
+                <Text style={[textStyle, { color: '#1db954' }]} numberOfLines={1}>{segment.text}</Text>
               </View>
             )}
           </View>
