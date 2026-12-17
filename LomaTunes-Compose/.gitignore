@@ -1,0 +1,13 @@
+# Build outputs and caches — never commit
+.gradle/
+build/
+*/build/
+local.properties
+*.apk
+*.aab
+*.ipa
+*.msi
+*.dmg
+*.deb
+__pycache__/
+*.pyc

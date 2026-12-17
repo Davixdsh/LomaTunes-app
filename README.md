@@ -31,6 +31,7 @@ Documentation and code comments are in English.
 | --- | --- |
 | [`LomaTunes-app-for-Android/`](LomaTunes-app-for-Android/) | The Android app: React Native + Expo, Kotlin/Java native modules, and Python services (yt-dlp, ytmusicapi) embedded with Chaquopy. |
 | [`LomaTunes-app-for-Windows/`](LomaTunes-app-for-Windows/) | The Windows app under development: React Native for Windows (Fabric/New Architecture, Hermes), CPython embedded in-process through a C++ TurboModule, a native MediaPlayer-based player, and an Inno Setup installer. It imports the shared interface directly from the Android `src/` folder. |
+| [`LomaTunes-Compose/`](LomaTunes-Compose/) | Experimental Kotlin + Compose Multiplatform interface (branch `experiment/compose-simpmusic-ui` only). Its visual layer is adapted from [SimpMusic](https://github.com/maxrave-dev/SimpMusic) and this tree is licensed under GPL-3.0 — see its [`NOTICE.md`](LomaTunes-Compose/NOTICE.md) and [`THIRD_PARTY_NOTICES.md`](LomaTunes-Compose/THIRD_PARTY_NOTICES.md). |
 
 GitHub Actions workflows live in [`.github/workflows/`](.github/workflows/).
 
@@ -71,11 +72,27 @@ Using third-party services through this app may be subject to those
 services' terms. You are responsible for how you use the app and for
 respecting copyright and the rights of content owners.
 
-## License
+## License and third-party credits
 
-No license has been chosen yet for the LomaTunes source code; all
-rights are reserved by the author until a license file is added.
-Third-party components keep their own licenses — for example CPython
-(PSF License) and yt-dlp (Unlicense). Microsoft runtime prerequisites
-(Windows App SDK, Visual C++ Redistributable) are redistributed only
-as part of the Windows installer, under Microsoft's terms.
+No license has been chosen yet for the LomaTunes source code outside
+`LomaTunes-Compose/`; all rights are reserved by the author until a
+license file is added for it. Third-party components keep their own
+licenses — for example CPython (PSF License) and yt-dlp (Unlicense).
+Microsoft runtime prerequisites (Windows App SDK, Visual C++
+Redistributable) are redistributed only as part of the Windows
+installer, under Microsoft's terms.
+
+Exception: the experimental [`LomaTunes-Compose/`](LomaTunes-Compose/)
+tree (branch `experiment/compose-simpmusic-ui`) is licensed as a whole
+under the **GNU General Public License v3.0**, because its visual
+layer is copied/adapted from
+[SimpMusic](https://github.com/maxrave-dev/SimpMusic) by maxrave-dev
+and contributors (commit `04b39c5f1021d53e4486c074317e1cb0448a207b`,
+GPL-3.0; its `core` submodule was not incorporated). Credits,
+modifications and the full license text are in
+[`LomaTunes-Compose/NOTICE.md`](LomaTunes-Compose/NOTICE.md),
+[`LomaTunes-Compose/THIRD_PARTY_NOTICES.md`](LomaTunes-Compose/THIRD_PARTY_NOTICES.md)
+and [`LomaTunes-Compose/LICENSE`](LomaTunes-Compose/LICENSE). This
+does not relicense the React Native Android/Windows apps, which do not
+contain that code. There is no partnership with or endorsement by the
+SimpMusic developers.
