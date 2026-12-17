@@ -1,4 +1,4 @@
-import { useEffect, useCallback } from 'react';
+import { useEffect, useCallback, useRef } from 'react';
 
 import {
   playAudio,
@@ -26,6 +26,7 @@ import { identify as identifyTrackCentral } from '../../services/trackIdentifica
 import { getSongPreferences, sourcePairKey } from '../../services/musicPreferencesService';
 import { trackIdentityKey } from '../../services/recommendationService';
 import { alignedPlaybackPosition } from '../../utils/playbackAlignment';
+import { createFinishGuard, isAtTrackEnd } from '../../utils/playbackClock';
 import { createPlaybackSource } from '../../utils/streamMetadata';
 import { createVideoLoadGate } from '../../utils/videoLoadGate';
 import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../../services/diagnosticsService';
@@ -194,6 +195,24 @@ export default function usePlayerPlayback({
     setErrorDiagnostic(diagnostic || null);
     setError(diagnostic?.message || 'Não foi possível reproduzir a mídia. Diagnóstico não disponível.');
   }, []);
+
+  // One-shot end-of-track advance. Pausing/resuming while a track is ending
+  // can re-emit didJustFinish (or restart the track on play-after-end), so
+  // the queue advances exactly once per load generation + track; duplicate
+  // finish events and toggles during the advance are ignored. Seeking back
+  // into the track clears the guard so it can finish again.
+  const finishGuardRef = useRef(createFinishGuard());
+  const finishAdvanceInFlightRef = useRef(false);
+  const finishKey = useCallback(() => {
+    const track = currentTrackRef.current;
+    const identity = track?.uri || trackIdentityKey(track) || track?.title || '';
+    return identity ? `${loadGenerationRef.current}:${mediaTypeRef.current}:${identity}` : null;
+  }, []);
+  const clearFinishGuard = useCallback(() => {
+    finishGuardRef.current.clear(finishKey());
+  }, [finishKey]);
+  // Assigned after `next` below; toggle/status call it at event time.
+  const advanceAfterFinishRef = useRef(() => false);
 
   /**
    * Load and play a track. For audio, delegate to the global MediaService
@@ -549,6 +568,26 @@ export default function usePlayerPlayback({
     // During loading/preparation the media is not ready to
     // toggle play/pause; the button stays FOCUSABLE, but the action is safe.
     if (isLoadingRef.current) return;
+    if (!isPlayingRef.current) {
+      // Resuming at the very end must advance once, never restart the
+      // finished track (native play-after-end replays from 0 on both
+      // ExoPlayer and MediaPlayer). While that advance is in flight,
+      // extra toggles are ignored instead of reviving the old track.
+      if (finishAdvanceInFlightRef.current) return;
+      if (isAtTrackEnd(positionRef.current, duration || lastKnownDurationMs)) {
+        if (advanceAfterFinishRef.current()) return;
+        // Advance already settled on this same track (playlist end or no
+        // next found): an explicit press now replays it from the start.
+        clearFinishGuard();
+        if (mediaTypeRef.current === 'video') {
+          await videoRef.current?.setPositionAsync(0).catch(() => {});
+        } else {
+          await seekTo(0).catch(() => {});
+        }
+        positionRef.current = 0;
+        setPosition(0);
+      }
+    }
     if (mediaTypeRef.current === 'video') {
       const currentVideo = videoRef.current;
       try {
@@ -595,9 +634,12 @@ export default function usePlayerPlayback({
         }
       }
     }
-  }, [touchVisibleControls, showPlaybackDiagnostic]);
+  }, [touchVisibleControls, showPlaybackDiagnostic, duration, clearFinishGuard]);
 
-  const next = useCallback(async () => {
+  const next = useCallback(async (options = {}) => {
+    // A manual next during the automatic end-of-track advance would skip
+    // two tracks; the advance itself passes { automatic: true }.
+    if (finishAdvanceInFlightRef.current && options?.automatic !== true) return;
     touchVisibleControls();
     const current = currentTrackRef.current;
     const position = positionRef.current || 0;
@@ -640,12 +682,24 @@ export default function usePlayerPlayback({
     scheduleQueuePrefetch();
   }, [touchVisibleControls, maybeExtendQueue]);
 
+  // Claim the finish exactly once, then advance. Returns false when this
+  // load already advanced (duplicate didJustFinish / pause-resume at end).
+  advanceAfterFinishRef.current = () => {
+    if (!finishGuardRef.current.claim(finishKey())) return false;
+    finishAdvanceInFlightRef.current = true;
+    next({ automatic: true })
+      .catch(() => {})
+      .finally(() => { finishAdvanceInFlightRef.current = false; });
+    return true;
+  };
+
   const previous = useCallback(async () => {
     touchVisibleControls();
     const pos = positionRef.current;
     const idx = queueIndexRef.current;
     const q = queueRef.current;
     if (pos > 3000) {
+      clearFinishGuard();
       if (currentTrackRef.current) recordRecommendationSignal({ type: 'repeat', track: currentTrackRef.current });
       if (mediaTypeRef.current === 'video') {
         if (videoRef.current) await videoRef.current.setPositionAsync(0);
@@ -664,7 +718,7 @@ export default function usePlayerPlayback({
       await loadAndPlay(q[previousIndex]);
       scheduleQueuePrefetch();
     }
-  }, [touchVisibleControls]);
+  }, [touchVisibleControls, clearFinishGuard]);
 
   statusHandlerRef.current = (status) => {
     if (status.isLoaded) {
@@ -683,7 +737,15 @@ export default function usePlayerPlayback({
           recordRecommendationSignal({ type: 'complete', track: current });
           finishedSongKey = recommendationSongKey(current);
         }
-        next().catch(() => {});
+        // Exactly one advance per finished load, even if pause/resume at
+        // the end makes the native player report the finish again.
+        setIsPlaying(false);
+        isPlayingRef.current = false;
+        if (status.durationMillis > 0) {
+          positionRef.current = status.durationMillis;
+          setPosition(status.durationMillis);
+        }
+        advanceAfterFinishRef.current();
       }
     } else if (status.error || status.diagnostic) {
       const diagnostic = status.diagnostic || createStreamDiagnostic(status.error, {
@@ -833,6 +895,8 @@ export default function usePlayerPlayback({
     if (isLoadingRef.current) return;
     const type = mediaTypeRef.current;
     const clamped = Math.max(0, Math.min(duration || 0, targetMs || 0));
+    // Seeking back into the track re-arms the one-shot finish advance.
+    if (!isAtTrackEnd(clamped, duration || lastKnownDurationMs, 1000)) clearFinishGuard();
     try {
       if (type === 'video') {
         if (videoRef.current) await videoRef.current.setPositionAsync(clamped);
@@ -860,7 +924,7 @@ export default function usePlayerPlayback({
       seekPreviewRef.current = null;
       setSeekPreviewMs(null);
     }
-  }, [duration, showPlaybackDiagnostic]);
+  }, [duration, showPlaybackDiagnostic, clearFinishGuard]);
 
   const handleSeekDirection = useCallback((direction) => {
     if (direction !== 'LEFT' && direction !== 'RIGHT') return false;

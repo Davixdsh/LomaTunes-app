@@ -40,6 +40,7 @@ import Focusable, { useFocusTarget } from './Focusable';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 import { romanizeLyricsData } from '../services/lyricsService';
 import { monotonicNowMs } from '../services/diagnosticsService';
+import { cancelFrame, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
 import { Linking } from 'react-native';
 import {
   segmentProgress,
@@ -187,14 +188,16 @@ const SegmentText = React.memo(function SegmentText({ segments, lineText, clockR
     }
     let frame;
     const loop = () => {
-      const next = karaokeDisplayPosition(clockRef.current, monotonicNowMs(), true);
-      // ~8ms of media time per update is below one 60Hz frame; on 120Hz
-      // panels this halves the work without visible stepping.
-      setDisplayMs((previous) => (Math.abs(previous - next) >= 8 ? next : previous));
-      frame = requestAnimationFrame(loop);
+      // Every display frame, like the reference player (~16-17ms between
+      // fill updates in Davi's JSON). SegmentWord's memo still skips every
+      // segment except the one being sung, and the monotonic guard keeps a
+      // late sample from stepping the green fill backwards.
+      const now = monotonicNowMs();
+      setDisplayMs((previous) => smoothDisplayPosition(previous, clockRef.current, now, true));
+      frame = requestFrame(loop);
     };
-    frame = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(frame);
+    frame = requestFrame(loop);
+    return () => cancelFrame(frame);
   }, [isPlaying, pausedPositionMs, clockRef]);
 
   const rowStyle = useMemo(
@@ -346,28 +349,40 @@ const LyricsView = forwardRef(function LyricsView(
   // line only) interpolates from this per frame.
   const clockRef = useRef({ pos: positionMs, at: monotonicNowMs() });
   useEffect(() => {
-    clockRef.current = { pos: positionMs, at: monotonicNowMs() };
+    // Re-anchor on the real sample without stepping backwards when it is
+    // slightly behind what per-frame interpolation already painted.
+    clockRef.current = reanchorPosition(clockRef.current, positionMs, monotonicNowMs(), isPlaying);
   }, [positionMs, isPlaying]);
 
   // Active line follows the SAME interpolated clock as the green fill.
   // Position samples arrive only a few times a second; deriving the active
-  // line from the raw sample made the line change (and the scroll) lag a
-  // few hundred ms behind the singing, so the green fill was already
-  // mid-line when the list finally moved. This 50ms tick re-renders only
-  // LyricsView itself: SyncedLines/LineRow are memoized and skip every row
-  // whose active state did not change, so it is not the old whole-list
+  // line from the raw sample made the line change (and the scroll) lag
+  // behind the singing, so the green fill was already mid-line when the
+  // list finally moved. This checks the interpolated clock every display
+  // frame but only re-renders when the active INDEX actually changes:
+  // SyncedLines/LineRow are memoized, so it is not the old whole-list
   // per-frame re-render that caused the ~15 FPS karaoke bottleneck.
   const [tickMs, setTickMs] = useState(positionMs);
+  const tickIndexRef = useRef(-1);
   useEffect(() => {
-    if (!isPlaying || !synced) { setTickMs(positionMs); return undefined; }
-    let timer = null;
+    if (!isPlaying || !synced) {
+      tickIndexRef.current = activeLineIndex(lines, positionMs);
+      setTickMs(positionMs);
+      return undefined;
+    }
+    let frame;
     const step = () => {
-      setTickMs(karaokeDisplayPosition(clockRef.current, monotonicNowMs(), true));
-      timer = setTimeout(step, 50);
+      const candidate = karaokeDisplayPosition(clockRef.current, monotonicNowMs(), true);
+      const index = activeLineIndex(lines, candidate);
+      if (index !== tickIndexRef.current) {
+        tickIndexRef.current = index;
+        setTickMs(candidate);
+      }
+      frame = requestFrame(step);
     };
-    step();
-    return () => { if (timer) clearTimeout(timer); };
-  }, [isPlaying, synced, positionMs]);
+    frame = requestFrame(step);
+    return () => cancelFrame(frame);
+  }, [isPlaying, synced, lines, positionMs]);
 
   // Active line = last one whose timestamp has passed (reference: real
   // position, interpolated between samples). Binary search.

@@ -512,6 +512,10 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         playbackStatus = { ...playbackStatus, isLoaded: status.isLoaded, isPlaying: status.isPlaying, position: status.positionMillis || 0, duration: status.durationMillis || 0, didJustFinish: !!status.didJustFinish, error: status.error || null };
         statusCallbacks.forEach(cb => cb(playbackStatus));
         if (onStatusChange) onStatusChange(playbackStatus);
+        // didJustFinish is an event, not state: clear it after dispatch so
+        // optimistic pause/resume/seek callbacks cannot re-report the same
+        // finish (pause/resume at the end repeated/skipped tracks).
+        if (playbackStatus.didJustFinish) playbackStatus = { ...playbackStatus, didJustFinish: false };
       }
     );
 
@@ -522,7 +526,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 
     if (streamResult.refreshOperationId) logEvent('REFRESH', 'URL renovada carregada pelo player de áudio', { level: 'success', detail: { operationId: streamResult.refreshOperationId, type: 'audio', stage: 'used' } });
     currentSound = sound; currentTrack = track; currentMediaType = 'audio';
-    playbackStatus = { ...playbackStatus, isLoaded: true, isPlaying: true, error: null };
+    playbackStatus = { ...playbackStatus, isLoaded: true, isPlaying: true, didJustFinish: false, error: null };
     statusCallbacks.forEach(cb => cb(playbackStatus));
 
     return { success: true, sound, source: streamResult.source || 'local-ytdlp' };
@@ -555,7 +559,7 @@ export async function pauseAudio() {
   try {
     if (!currentSound) return { success: true };
     await currentSound.pauseAsync();
-    playbackStatus.isPlaying = false; statusCallbacks.forEach(cb => cb(playbackStatus));
+    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: false }; statusCallbacks.forEach(cb => cb(playbackStatus));
     return { success: true };
   } catch (error) { return { success: false, error: error.message }; }
 }
@@ -565,7 +569,7 @@ export async function resumeAudio(diagnosticOptions = {}) {
     if (!currentSound) return { success: false, error: 'Nenhum áudio carregado.' };
     lastStreamRequestType = 'resume';
     await currentSound.playAsync();
-    playbackStatus.isPlaying = true; statusCallbacks.forEach(cb => cb(playbackStatus));
+    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: true }; statusCallbacks.forEach(cb => cb(playbackStatus));
     return { success: true };
   } catch (error) { return { success: false, error: error.message }; }
 }
@@ -587,7 +591,7 @@ export async function seekTo(positionMs) {
     if (!currentSound) return { success: false, error: 'Nenhum áudio carregado.' };
     lastStreamRequestType = 'seek';
     await currentSound.setPositionAsync(positionMs);
-    playbackStatus.position = positionMs; statusCallbacks.forEach(cb => cb(playbackStatus));
+    playbackStatus = { ...playbackStatus, didJustFinish: false, position: positionMs }; statusCallbacks.forEach(cb => cb(playbackStatus));
     return { success: true };
   } catch (error) { return { success: false, error: error.message }; }
 }
