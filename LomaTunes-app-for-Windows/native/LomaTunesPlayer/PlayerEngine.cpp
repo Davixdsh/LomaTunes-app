@@ -199,6 +199,11 @@ void PlayerEngine::EnsurePlayer() {
   });
   m_ended = m_player.MediaEnded(winrt::auto_revoke, [this](auto&&, auto&&) {
     if (!IsCurrentSource()) return;
+    {
+      std::lock_guard lock(m_mutex);
+      m_endedGeneration = m_generation;
+      m_shouldPlay = false;
+    }
     UpdateTransportControls();
     EmitStatus(true);
   });
@@ -493,6 +498,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_shouldPlay = shouldPlay;
       m_pendingPositionMs = positionMs;
       m_loaded = false;
+      m_endedGeneration = 0;
       m_pendingSource = nullptr;
       m_loadedSource = nullptr;
       m_lastEmittedStatus.clear();
@@ -510,10 +516,23 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     if (positionMs >= 0) {
       m_player.PlaybackSession().Position(
           std::chrono::milliseconds(static_cast<int64_t>(positionMs)));
+      auto durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            m_player.PlaybackSession().NaturalDuration())
+                            .count();
+      if (durationMs <= 0 || positionMs < durationMs - 350) {
+        std::lock_guard lock(m_mutex);
+        if (m_endedGeneration == generation) m_endedGeneration = 0;
+      }
     }
-    if (shouldPlay) m_player.Play(); else m_player.Pause();
-    EmitStatus();
-    co_return winrt::to_hstring(StatusJson());
+    bool ended = false;
+    {
+      std::lock_guard lock(m_mutex);
+      ended = m_endedGeneration == generation;
+      if (ended) m_shouldPlay = false;
+    }
+    if (shouldPlay && !ended) m_player.Play(); else m_player.Pause();
+    EmitStatus(ended && shouldPlay);  // re-report the end, never restart
+    co_return winrt::to_hstring(StatusJson(ended && shouldPlay));
   }
   if (uriText.empty()) {
     Fail("STREAM_INVALID_MEDIA_URL", "A extracao nao retornou URL de midia.", 0, generation);
@@ -805,10 +824,19 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
 std::string PlayerEngine::Play() {
   EnsurePlayer();
   bool loaded = false;
+  bool ended = false;
   {
     std::lock_guard lock(m_mutex);
-    m_shouldPlay = true;
     loaded = m_loaded && m_loadedGeneration == m_generation && m_loadedSource;
+    ended = loaded && m_endedGeneration == m_generation;
+    m_shouldPlay = !ended;
+  }
+  // MediaPlayer.Play() after MediaEnded restarts the track from 0, which
+  // is how pause/resume while ending repeated the song. Re-report the
+  // finish instead so JS advances the queue exactly once.
+  if (ended) {
+    EmitStatus(true); // re-report the end, never restart the finished track
+    return StatusJson(true);
   }
   // During loading, remember intent for MediaOpened; do not play the old
   // source that is still attached while the new one is being prepared.
@@ -835,6 +863,7 @@ std::string PlayerEngine::Stop() {
     std::lock_guard lock(m_mutex);
     m_shouldPlay = false;
     m_pendingPositionMs = 0;
+    if (m_endedGeneration == m_generation) m_endedGeneration = 0;
     loaded = m_loaded && m_loadedGeneration == m_generation && m_loadedSource;
   }
   if (loaded) {
@@ -857,6 +886,7 @@ std::string PlayerEngine::Unload() {
     m_lastEmittedStatus.clear();
     m_loaded = false;
     m_fallbackPending = false;
+    m_endedGeneration = 0;
     m_shouldPlay = false;
     m_uri.clear();
     m_pendingPositionMs = -1;
@@ -901,6 +931,14 @@ std::string PlayerEngine::SeekTo(double positionMs) {
                       .count();
   double clamped = std::max(0.0, positionMs);
   if (duration > 0) clamped = std::min(clamped, static_cast<double>(duration));
+  {
+    std::lock_guard lock(m_mutex);
+    if (duration <= 0 || clamped < duration - 350) {
+      if (m_endedGeneration == m_generation) m_endedGeneration = 0;
+    } else {
+      m_endedGeneration = m_generation;
+    }
+  }
   m_player.PlaybackSession().Position(
       std::chrono::milliseconds(static_cast<int64_t>(clamped)));
   EmitStatus();

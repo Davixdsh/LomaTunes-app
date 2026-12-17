@@ -88,6 +88,9 @@ class PlayerEngine {
   int64_t m_loadCpuMs = 0;
   bool m_firstPlayingLogged = false;
   bool m_fallbackPending = false;
+  // Generation whose MediaEnded already fired: Play() after the end must
+  // re-report the finish instead of restarting the track from 0.
+  uint64_t m_endedGeneration = 0;
   uint64_t m_statusEmitCount = 0;
   uint64_t m_positionEventCount = 0;
   std::shared_ptr<HttpRangeState> m_rangeState;

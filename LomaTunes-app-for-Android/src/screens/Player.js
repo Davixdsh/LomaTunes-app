@@ -36,7 +36,8 @@ import {
   getCurrentTrack,
   getActiveAudioSource,
 } from '../services/mediaService';
-import { logEvent } from '../services/diagnosticsService';
+import { logEvent, monotonicNowMs } from '../services/diagnosticsService';
+import { cancelFrame, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   formatStreamDebug,
@@ -49,6 +50,91 @@ import {
 function trackKeyOf(track) {
   if (!track) return null;
   return trackIdentityKey(track) || track.uri || (track.title ? `t:${String(track.title)}` : null);
+}
+
+/**
+ * Progress bar painted every display frame, like the reference player Davi
+ * recorded (fill updated ~every 16-17ms). Native status samples only arrive
+ * a few times per second, so this component interpolates from the last real
+ * sample with the shared playback clock. It is isolated on purpose: the
+ * per-frame state lives here, so only the bar re-renders per frame — never
+ * the whole Player (queue/lyrics/HUD), which was the old karaoke bottleneck.
+ * Pausing freezes at the real sample; a seek preview wins over playback.
+ */
+function SmoothProgressBar({
+  position,
+  duration,
+  isPlaying,
+  seekPreviewMs,
+  formatTime,
+  scrollProps,
+  onPressBar,
+  onDirection,
+  onFocus,
+  onBlur,
+  onTouchSeek,
+  seekBarWidthRef,
+}) {
+  const anchorRef = useRef({ pos: position || 0, at: monotonicNowMs() });
+  const [displayMs, setDisplayMs] = useState(position || 0);
+
+  // Re-anchor on every real sample without stepping backwards when the
+  // sample is slightly behind what interpolation already painted.
+  useEffect(() => {
+    const now = monotonicNowMs();
+    anchorRef.current = reanchorPosition(anchorRef.current, position || 0, now, isPlaying, duration);
+    if (!isPlaying) setDisplayMs(position || 0);
+  }, [position, isPlaying, duration]);
+
+  useEffect(() => {
+    if (!isPlaying || seekPreviewMs != null) return undefined;
+    let frame;
+    const loop = () => {
+      const now = monotonicNowMs();
+      setDisplayMs((previous) => smoothDisplayPosition(previous, anchorRef.current, now, true, duration));
+      frame = requestFrame(loop);
+    };
+    frame = requestFrame(loop);
+    return () => cancelFrame(frame);
+  }, [isPlaying, seekPreviewMs, duration]);
+
+  const shownMs = seekPreviewMs != null ? seekPreviewMs : displayMs;
+  const displayPercent = duration > 0
+    ? Math.min(100, Math.max(0, (shownMs / duration) * 100))
+    : 0;
+  return (
+    <View style={styles.progressContainer}>
+      <Text style={styles.time}>{formatTime(shownMs)}</Text>
+      <Focusable
+        id="player-seek-bar"
+        group="player"
+        order={5}
+        style={styles.seekFocusable}
+        {...scrollProps}
+        focusStyle={styles.seekFocusStyle}
+        onPress={onPressBar}
+        onDirection={onDirection}
+        onFocus={onFocus}
+        onBlur={onBlur}
+      >
+        <TouchableOpacity
+          focusable={false}
+          style={styles.progressTouch}
+          activeOpacity={0.9}
+          disabled={!(duration > 0)}
+          onPress={onTouchSeek}
+          onLayout={(event) => {
+            seekBarWidthRef.current = event.nativeEvent.layout.width;
+          }}
+        >
+          <View style={styles.progressBar}>
+            <View style={[styles.progressFill, { width: `${displayPercent}%` }]} />
+          </View>
+        </TouchableOpacity>
+      </Focusable>
+      <Text style={styles.time}>{formatTime(duration)}</Text>
+    </View>
+  );
 }
 
 export default function PlayerScreen({ route, navigation }) {
@@ -534,55 +620,33 @@ export default function PlayerScreen({ route, navigation }) {
 
   // Tap on a bar position: convert the X coordinate to time and apply.
 
-  const progressPercent = duration > 0 ? (position / duration) * 100 : 0;
-  const previewMs = seekPreviewMs != null ? seekPreviewMs : null;
-  const displayMs = previewMs != null ? previewMs : position;
-  const displayPercent = duration > 0
-    ? Math.min(100, Math.max(0, (displayMs / duration) * 100))
-    : progressPercent;
   const scrollProps = {
     scrollRef: pageScrollRef,
     scrollOffsetRef: pageOffsetRef,
   };
 
   // The bar stays in the tree (and focusable) even while loading;
-  // it only seeks when the duration is already known.
+  // it only seeks when the duration is already known. SmoothProgressBar
+  // interpolates per frame from the real position samples.
   const progressBar = (
-    <View style={styles.progressContainer}>
-      <Text style={styles.time}>{formatTime(displayMs)}</Text>
-      <Focusable
-        id="player-seek-bar"
-        group="player"
-        order={5}
-        style={styles.seekFocusable}
-        {...scrollProps}
-        focusStyle={styles.seekFocusStyle}
-        onPress={() => {
-          // OK confirms the position previewed with ← →.
-          const target = seekPreviewRef.current != null ? seekPreviewRef.current : positionRef.current;
-          if (duration > 0) commitSeek(target);
-        }}
-        onDirection={handleSeekDirection}
-        onFocus={clearSeekPreview}
-        onBlur={clearSeekPreview}
-      >
-        <TouchableOpacity
-          focusable={false}
-          style={styles.progressTouch}
-          activeOpacity={0.9}
-          disabled={!(duration > 0)}
-          onPress={handleBarTouchSeek}
-          onLayout={(event) => {
-            seekBarWidthRef.current = event.nativeEvent.layout.width;
-          }}
-        >
-          <View style={styles.progressBar}>
-            <View style={[styles.progressFill, { width: `${displayPercent}%` }]} />
-          </View>
-        </TouchableOpacity>
-      </Focusable>
-      <Text style={styles.time}>{formatTime(duration)}</Text>
-    </View>
+    <SmoothProgressBar
+      position={position}
+      duration={duration}
+      isPlaying={isPlaying}
+      seekPreviewMs={seekPreviewMs}
+      formatTime={formatTime}
+      scrollProps={scrollProps}
+      onPressBar={() => {
+        // OK confirms the position previewed with ← →.
+        const target = seekPreviewRef.current != null ? seekPreviewRef.current : positionRef.current;
+        if (duration > 0) commitSeek(target);
+      }}
+      onDirection={handleSeekDirection}
+      onFocus={clearSeekPreview}
+      onBlur={clearSeekPreview}
+      onTouchSeek={handleBarTouchSeek}
+      seekBarWidthRef={seekBarWidthRef}
+    />
   );
 
   // "Adicionar à playlist" button (replaces the old mute button). Opens a

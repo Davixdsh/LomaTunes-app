@@ -23,6 +23,7 @@ const session = createSession(); // single central state/generation guard
 let pollTimer = null;
 let eventBridgeSubscribed = false;
 let lastDispatchedSignature = '';
+let lastFinishedGeneration = null;
 const mediaButtonListeners = new Set();
 const LOAD_TIMEOUT_MS = 35000; // native timeout is 30s; this only guards a dead bridge
 
@@ -45,6 +46,16 @@ function dispatch(status, generation = status?.generation || session.generation,
   // Late events from a previous track (or after unload) never reach the UI.
   if (!applyNativeStatus(session, generation, status)) return false;
   if (owner && owner.generation !== generation) return false;
+  // didJustFinish is an event, not state: report it once per load
+  // generation. Pause/resume at the end (and the forced correction after
+  // commands) must not re-report the same finish to the shared queue.
+  if (status.didJustFinish) {
+    if (lastFinishedGeneration === generation) {
+      status = {...status, didJustFinish: false};
+    } else {
+      lastFinishedGeneration = generation;
+    }
+  }
   // Native PositionChanged already arrives ~4x/s; identical repeats only
   // re-render the whole player (lyrics, queue, HUD) for nothing.
   const signature = [
