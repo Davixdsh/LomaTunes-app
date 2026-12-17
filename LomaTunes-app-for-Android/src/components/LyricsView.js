@@ -107,7 +107,7 @@ const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSi
     setWidth((previous) => (Math.abs(previous - measured) > 0.5 ? measured : previous));
   }, []);
   const containerStyle = useMemo(
-    () => ({ position: 'relative', marginRight: segment.spaceAfter ? spaceWidth : 0 }),
+    () => ({ position: 'relative', flexShrink: 0, marginRight: segment.spaceAfter ? spaceWidth : 0 }),
     [segment.spaceAfter, spaceWidth]
   );
   const baseStyle = useMemo(
@@ -115,7 +115,7 @@ const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSi
     [fontSize, lineHeight, color]
   );
   const fillStyle = useMemo(
-    () => ({ fontSize, lineHeight, fontWeight: '800', color: '#1db954', width }),
+    () => ({ fontSize, lineHeight, fontWeight: '800', color: '#1db954', width, flexShrink: 0 }),
     [fontSize, lineHeight, width]
   );
   return (
@@ -660,6 +660,7 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     overflow: 'hidden',
+    alignItems: 'flex-start',
   },
   // Hidden space-width probe: absolute + transparent, out of flow.
   spaceProbe: {

@@ -56,7 +56,7 @@ export default function PlayerAudioView({
   <View style={styles.container} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
     {currentTrack && (
       <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
-        <TrackArtwork uri={currentTrack.artworkUrl} videoId={currentTrack.videoId || currentTrack.id}
+        <TrackArtwork uri={currentTrack.artworkUrl} extraUris={currentTrack.artworkFallbackUrl} videoId={currentTrack.videoId || currentTrack.id}
           highResolution blurRadius={24} resizeMode="cover" placeholderText="" />
         <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint]} />
       </View>
@@ -77,6 +77,7 @@ export default function PlayerAudioView({
               fallback and a placeholder if nothing loads. */}
           <TrackArtwork
             uri={currentTrack?.artworkUrl}
+            extraUris={currentTrack?.artworkFallbackUrl}
             videoId={currentTrack?.videoId || currentTrack?.id}
             highResolution
             style={styles.artwork}

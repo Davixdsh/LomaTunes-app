@@ -760,7 +760,7 @@ async function queryLyricsEngine(track, query) {
     operation.warn('Letras não encontradas em nenhum provedor', { detail: { log: log.join(' ') } });
     return { notFound: true };
   }
-  const coverIsrc = best.isrc || isrc;
+  const coverIsrc = best.isrc || candidates.find(c => c.isrc)?.isrc || isrc;
   if (coverIsrc && !best.cover) best.cover = await fetchCover(coverIsrc, log);
   if (best.cover) best.coverUrl = best.cover.url;
   best.isrc = best.isrc || isrc || null;

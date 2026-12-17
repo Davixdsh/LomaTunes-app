@@ -698,6 +698,13 @@ export default function PlayerScreen({ route, navigation }) {
     ? lyrics.status
     : (lyricsKeyNow ? 'loading' : 'unavailable');
   const lyricsDataNow = lyricsReadyForCurrent ? lyrics.data : null;
+  // LRC.RED album cover (webp?size=2000) wins over the YouTube thumbnail
+  // whenever the lyrics lookup resolved the recording ID; the original
+  // artwork stays as fallback if the cover fails to load. Without an ID
+  // (no LRC.RED lyrics) the YouTube artwork is used unchanged.
+  const displayTrack = currentTrack && lyricsDataNow?.coverUrl
+    ? { ...currentTrack, artworkUrl: lyricsDataNow.coverUrl, artworkFallbackUrl: currentTrack.artworkUrl }
+    : currentTrack;
 
   const autoLyrics = (
     <PlayerLyricsPanel
@@ -738,7 +745,7 @@ export default function PlayerScreen({ route, navigation }) {
         hudOpacity={hudOpacity}
         videoHudMaxHeight={videoHudMaxHeight}
         screenHeight={screenHeight}
-        currentTrack={currentTrack}
+        currentTrack={displayTrack}
         playbackErrorPanel={playbackErrorPanel}
         upcomingQueue={upcomingQueue}
         videoQueueList={videoQueueList}
@@ -764,7 +771,7 @@ export default function PlayerScreen({ route, navigation }) {
 
   return (
     <PlayerAudioView
-      currentTrack={currentTrack}
+      currentTrack={displayTrack}
       artworkBounds={artworkBounds}
       artworkDisplayWidth={artworkDisplayWidth}
       isTVLayout={isTVLayout}
