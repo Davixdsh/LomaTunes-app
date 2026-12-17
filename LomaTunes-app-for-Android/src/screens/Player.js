@@ -5,7 +5,6 @@ import {
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
-  useWindowDimensions,
 } from 'react-native';
 import styles from './player/Player.styles';
 import usePlayerControls from './player/usePlayerControls';
@@ -48,6 +47,8 @@ import {
 import { logEvent, monotonicNowMs } from '../services/diagnosticsService';
 import { cancelFrame, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
+import useMeasuredDimensions from '../components/useMeasuredDimensions';
+import { sameTrack } from '../services/artistService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   formatStreamDebug,
@@ -148,7 +149,10 @@ function SmoothProgressBar({
 }
 
 export default function PlayerScreen({ route, navigation }) {
-  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  // Measured container, not useWindowDimensions: on Windows the latter
+  // kept reporting the maximized size while Davi narrowed the window,
+  // so the wide layout never stacked (0.3.1 recording).
+  const { width: screenWidth, height: screenHeight, onLayout: onPlayerLayout } = useMeasuredDimensions();
   const [artworkRatio, setArtworkRatio] = useState(1);
   // Adaptive breakpoints shared with Home/Playlist: side-by-side only on a
   // genuinely wide window. Narrowing Windows (or Android portrait) stacks
@@ -175,16 +179,30 @@ export default function PlayerScreen({ route, navigation }) {
     : 0;
   const initialTrack = route.params?.track || initialQueue[initialIndex] || null;
   const initialMediaType = route.params?.initialMediaType === 'video' ? 'video' : 'audio';
+  // Returning via the now-playing brand: navigation reuses this route,
+  // so the OLD params (the track that started the session) are still
+  // here. When that track is the one already playing, this mount is a
+  // reattach, not a new play -- reloading it showed 0:00 with an empty
+  // green disc and then jumped to the real position (0.3.1 recording).
+  const ongoingTrack = getCurrentTrack();
+  const ongoingStatus = getPlaybackStatus();
+  const reattaching = !!(ongoingTrack && ongoingStatus?.isLoaded &&
+    (!initialTrack || sameTrack(initialTrack, ongoingTrack) ||
+      // Brand click after the queue advanced past the seed track: the
+      // param names the ongoing track explicitly, so a later click on
+      // a different song (params merge) never reattaches by mistake.
+      (route.params?.reattachTrackUri &&
+        ongoingTrack.uri === route.params.reattachTrackUri)));
 
   const [videoSource, setVideoSource] = useState(null);
   const videoRef = useRef(null);
   const videoRefreshLoggedRef = useRef(null);
   // Media URL used in VIDEO mode (may differ from track.uri); invalidated on 403.
   const videoStreamMediaUrlRef = useRef(null);
-  const [currentTrack, setCurrentTrack] = useState(initialTrack);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [position, setPosition] = useState(0);
-  const [duration, setDuration] = useState(0);
+  const [currentTrack, setCurrentTrack] = useState(reattaching ? ongoingTrack : initialTrack);
+  const [isPlaying, setIsPlaying] = useState(reattaching ? ongoingStatus.isPlaying === true : false);
+  const [position, setPosition] = useState(reattaching ? ongoingStatus.position || 0 : 0);
+  const [duration, setDuration] = useState(reattaching ? ongoingStatus.duration || 0 : 0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   const [errorDiagnostic, setErrorDiagnostic] = useState(null);
@@ -205,9 +223,9 @@ export default function PlayerScreen({ route, navigation }) {
   const seekPreviewRef = useRef(null);
   const seekBarWidthRef = useRef(0);
   // IDs already played in this Player session (to never re-recommend).
-  const isPlayingRef = useRef(false);
-  const positionRef = useRef(0);
-  const currentTrackRef = useRef(initialTrack);
+  const isPlayingRef = useRef(reattaching ? ongoingStatus.isPlaying === true : false);
+  const positionRef = useRef(reattaching ? ongoingStatus.position || 0 : 0);
+  const currentTrackRef = useRef(reattaching ? ongoingTrack : initialTrack);
   const isLoadingRef = useRef(false);
   const loadGenerationRef = useRef(0);
   const hasRetriedRef = useRef(false);
@@ -566,7 +584,36 @@ export default function PlayerScreen({ route, navigation }) {
       });
     });
 
-    if (initialTrack) {
+    if (reattaching) {
+      // Restore the UI around the ongoing playback WITHOUT reloading
+      // the track: position/playing were seeded in the initial state,
+      // so the first frame already shows the real time and pause icon.
+      currentTrackRef.current = existingTrack;
+      setCurrentTrack(existingTrack);
+      setMediaType('audio');
+      mediaTypeRef.current = 'audio';
+      setIsPlaying(existingStatus.isPlaying);
+      isPlayingRef.current = existingStatus.isPlaying;
+      setPosition(existingStatus.position || 0);
+      positionRef.current = existingStatus.position || 0;
+      setDuration(existingStatus.duration || 0);
+      // Keep the queue the session was playing from when it contains
+      // the ongoing track; otherwise start from the track alone.
+      const queueAt = initialQueue.findIndex((item) => sameTrack(item, existingTrack));
+      const seedQueue = queueAt >= 0 ? initialQueue : [existingTrack];
+      const seedIndex = queueAt >= 0 ? queueAt : 0;
+      setQueue(seedQueue);
+      setQueueIndex(seedIndex);
+      queueRef.current = seedQueue;
+      queueIndexRef.current = seedIndex;
+      queueMetaRef.current.seedKey = trackIdentityKey(existingTrack) || existingTrack.uri || null;
+      queueMetaRef.current.seedTrack = existingTrack;
+      queueMetaRef.current.generation += 1;
+      beginIdentification(existingTrack);
+      if (queueAt < 0 && !isPlaylistQueue) rebuildQueueAround(existingTrack, 1);
+      scheduleQueuePrefetch();
+      restartControlsTimer();
+    } else if (initialTrack) {
       // When navigation came from a playlist, preserve its order in full
       // and play every track; do not build an automatic queue.
       const seedQueue = initialQueue.length ? initialQueue : [initialTrack];
@@ -948,7 +995,7 @@ export default function PlayerScreen({ route, navigation }) {
   // Stacked lyrics mode: the cover shrinks into the bottom identity row
   // (cover + title + artist under the lyrics). Side-by-side keeps the
   // large left cover. Rectangular artwork keeps its aspect either way.
-  const stackedLyrics = audioLyricsMode && adaptiveLayout.playerStacked;
+  const stackedLyrics = lyricsVisible && adaptiveLayout.playerStacked;
   const effectiveArtworkWidth = stackedLyrics
     ? Math.min(adaptiveLayout.lyricsArtworkSize, screenHeight * 0.40 * Math.max(0.4, artworkRatio))
     : artworkDisplayWidth;
@@ -960,7 +1007,7 @@ export default function PlayerScreen({ route, navigation }) {
 
   if (isLoading && !currentTrack) {
     return (
-      <View style={styles.loadingContainer}>
+      <View style={styles.loadingContainer} onLayout={onPlayerLayout}>
         <ActivityIndicator size="large" color="#1DB954" />
         <Text style={styles.loadingText}>Carregando...</Text>
       </View>
@@ -969,6 +1016,7 @@ export default function PlayerScreen({ route, navigation }) {
 
   if (mediaType === 'video' && videoSource) {
     return (
+      <View style={styles.measuredRoot} onLayout={onPlayerLayout}>
       <PlayerVideoView
         videoSource={videoSource}
         videoRef={videoRef}
@@ -1002,10 +1050,12 @@ export default function PlayerScreen({ route, navigation }) {
         closeAddToPlaylist={closeAddToPlaylist}
         navigation={navigation}
       />
+      </View>
     );
   }
 
   return (
+    <View style={styles.measuredRoot} onLayout={onPlayerLayout}>
     <PlayerAudioView
       currentTrack={displayTrack}
       artworkBounds={effectiveArtworkBounds}
@@ -1044,6 +1094,7 @@ export default function PlayerScreen({ route, navigation }) {
       autoLyrics={autoLyrics}
       navigation={navigation}
     />
+    </View>
   );
 }
 

@@ -56,7 +56,9 @@ export function getAdaptiveLayout(width, height) {
   const pagePadding = isCompact ? 16 : breakpoint === 'medium' ? 22 : 34;
   const artworkSize = playerSideBySide
     ? clamp(Math.min(safeHeight * 0.68, safeWidth * 0.36), 220, 520)
-    : clamp(Math.min(safeWidth - pagePadding * 2, safeHeight * 0.44), 160, 420);
+    // Stacked cover never fills a narrow window on its own (the ~530px
+    // recording was cover-only): cap by width share and absolute size.
+    : clamp(Math.min(safeWidth * 0.72, safeHeight * 0.44), 160, 340);
   // In stacked lyrics mode the cover becomes a bottom identity thumbnail:
   // large enough to recognize, small enough that lyrics keep the top.
   const lyricsArtworkSize = playerSideBySide

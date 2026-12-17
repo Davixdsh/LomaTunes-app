@@ -2,6 +2,7 @@ import { StyleSheet } from 'react-native';
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212' },
+  measuredRoot: { flex: 1 },
   autoLyrics: { width: '100%', minWidth: 0, overflow: 'hidden' },
   lyricsBackdropTint: { backgroundColor: 'rgba(12,12,15,0.82)' },
   lyricsContentTV: { flexGrow: 1, justifyContent: 'center', paddingBottom: 24 },

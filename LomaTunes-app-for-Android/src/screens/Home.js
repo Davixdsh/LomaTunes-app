@@ -22,7 +22,6 @@ import {
   RefreshControl,
   ActivityIndicator,
   FlatList,
-  useWindowDimensions,
 } from 'react-native';
 
 import MusicCard from '../components/MusicCard';
@@ -34,6 +33,7 @@ import { getMostPlayed, getMyMix } from '../services/musicService';
 import { startOperation } from '../services/diagnosticsService';
 import { onIdentified, sameTrack } from '../services/artistService';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
+import useMeasuredDimensions from '../components/useMeasuredDimensions';
 
 // Time-based greeting
 function getGreeting() {
@@ -56,7 +56,7 @@ export default function HomeScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
-  const { width, height } = useWindowDimensions();
+  const { width, height, onLayout: onHomeLayout } = useMeasuredDimensions();
   const adaptiveLayout = getAdaptiveLayout(width, height);
   const isTVLayout = adaptiveLayout.breakpoint === 'wide' || adaptiveLayout.breakpoint === 'expanded';
   const pageScrollRef = useRef(null);
@@ -170,6 +170,7 @@ export default function HomeScreen({ navigation }) {
   return (
     <ScrollView
       ref={pageScrollRef}
+      onLayout={onHomeLayout}
       style={styles.container}
       contentContainerStyle={[styles.contentContainer, { paddingHorizontal: adaptiveLayout.pagePadding }, isTVLayout && styles.contentContainerTV]}
       onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}

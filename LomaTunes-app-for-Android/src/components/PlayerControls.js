@@ -10,11 +10,17 @@ import Focusable from './Focusable';
 
 const BackIcon = () => <Text style={styles.iconText}>‹</Text>;
 
-// Transport icons are the miniplayer's drawn shapes (MiniPlayerWindow.cpp):
+// Transport icons are the miniplayer's shapes (MiniPlayerWindow.cpp):
 // play is a solid triangle, pause is two bars, previous/next are a bar plus
 // a triangle. Davi asked for the miniplayer icons IN the original Player,
 // keeping the Player's colors: white shapes, play/pause on the green disc.
-const PlayIcon = () => <View style={styles.playTriangle} />;
+//
+// The triangles are text glyphs (\u25B6 / \u25C0 with the text-presentation
+// selector), NOT the CSS border trick: Davi's 0.3.1 recording showed RNW
+// Fabric painting the zero-size bordered view as a solid white rectangle
+// (previous/next were bar + rectangle, no triangle at all). The glyph is a
+// real solid triangle on Android and Windows alike.
+const PlayIcon = () => <Text style={styles.playGlyph}>{'\u25B6\uFE0E'}</Text>;
 const PauseIcon = () => (
   <View style={styles.pauseBars}>
     <View style={styles.pauseBar} />
@@ -24,12 +30,12 @@ const PauseIcon = () => (
 const PreviousIcon = () => (
   <View style={styles.skipIcon}>
     <View style={styles.skipBar} />
-    <View style={styles.triangleLeft} />
+    <Text style={styles.skipGlyph}>{'\u25C0\uFE0E'}</Text>
   </View>
 );
 const NextIcon = () => (
   <View style={styles.skipIcon}>
-    <View style={styles.triangleRight} />
+    <Text style={styles.skipGlyph}>{'\u25B6\uFE0E'}</Text>
     <View style={styles.skipBar} />
   </View>
 );
@@ -68,9 +74,18 @@ export default function PlayerControls({
       action: onPlayPause,
       style: styles.playButton,
       compactStyle: styles.playButtonCompact,
-      content: isLoading
-        ? <ActivityIndicator size="large" color="#fff" />
-        : isPlaying ? <PauseIcon /> : <PlayIcon />,
+      // Loading never replaces the icon: Davi's recording showed the
+      // green disc empty while loading (the white spinner alone is
+      // nearly invisible on it). The play/pause shape stays painted and
+      // the spinner overlays its corner.
+      content: (
+        <View style={styles.playIconWrap}>
+          {isPlaying ? <PauseIcon /> : <PlayIcon />}
+          {isLoading && (
+            <ActivityIndicator size="small" color="#fff" style={styles.loadingSpinner} />
+          )}
+        </View>
+      ),
     },
     { id: 'player-next', order: 3, action: onNext, style: styles.button, compactStyle: styles.buttonCompact, content: <NextIcon /> },
   ];
@@ -189,26 +204,29 @@ const styles = StyleSheet.create({
   // Miniplayer transport shapes, white on the Player's own colors. The
   // relative zIndex/elevation keeps them painted above the green
   // play/pause surface on Fabric/Composition.
-  playTriangle: {
-    width: 0,
-    height: 0,
-    borderTopWidth: 15,
-    borderBottomWidth: 15,
-    borderLeftWidth: 24,
-    borderTopColor: 'transparent',
-    borderBottomColor: 'transparent',
-    borderLeftColor: '#fff',
-    marginLeft: 7,
+  playIconWrap: {
+    justifyContent: 'center',
+    alignItems: 'center',
     position: 'relative',
     zIndex: 2,
     elevation: 2,
   },
+  loadingSpinner: {
+    position: 'absolute',
+    right: -22,
+    bottom: -18,
+  },
+  playGlyph: {
+    fontSize: 30,
+    lineHeight: 34,
+    textAlign: 'center',
+    color: '#fff',
+    marginLeft: 6,
+    includeFontPadding: false,
+  },
   pauseBars: {
     flexDirection: 'row',
     gap: 9,
-    position: 'relative',
-    zIndex: 2,
-    elevation: 2,
   },
   pauseBar: {
     width: 8,
@@ -218,31 +236,18 @@ const styles = StyleSheet.create({
   skipIcon: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 4,
   },
   skipBar: {
     width: 5,
     height: 28,
     backgroundColor: '#fff',
   },
-  triangleLeft: {
-    width: 0,
-    height: 0,
-    borderTopWidth: 14,
-    borderBottomWidth: 14,
-    borderRightWidth: 22,
-    borderTopColor: 'transparent',
-    borderBottomColor: 'transparent',
-    borderRightColor: '#fff',
-  },
-  triangleRight: {
-    width: 0,
-    height: 0,
-    borderTopWidth: 14,
-    borderBottomWidth: 14,
-    borderLeftWidth: 22,
-    borderTopColor: 'transparent',
-    borderBottomColor: 'transparent',
-    borderLeftColor: '#fff',
+  skipGlyph: {
+    fontSize: 26,
+    lineHeight: 30,
+    textAlign: 'center',
+    color: '#fff',
+    includeFontPadding: false,
   },
 });
