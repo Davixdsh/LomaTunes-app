@@ -6,7 +6,7 @@ const { test } = require('node:test');
 // Load the pure ESM engine without a bundler.
 const source = fs.readFileSync(path.join(__dirname, '..', 'src/services/lyricsEngine.js'), 'utf8')
   .replace(/^export\s+/gm, '');
-const engine = new Function(`${source}; return { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, segmentProgress, webpDimensions, isValidIsrc, parseTtmlTime };`)();
+const engine = new Function(`${source}; return { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, segmentProgress, layoutSegments, activeLineIndex, karaokeDisplayPosition, webpDimensions, isValidIsrc, parseTtmlTime };`)();
 
 const TTML_WORD_KO = `<tt lrc:byModel="true" xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Word" xml:lang="en"><head><metadata>
 <translations><translation type="subtitle" xml:lang="en-US"><text for="L1">Ding dong</text></translation></translations>
@@ -74,6 +74,59 @@ test('segment progress follows real position, pause/seek safe', () => {
   assert.equal(engine.segmentProgress(seg, 1500), 0.5);
   assert.equal(engine.segmentProgress(seg, 2500), 1);
   assert.equal(engine.segmentProgress(seg, 1200), 0.2); // seek back removes fill
+});
+
+test('layoutSegments: Latin word space survives as margin flag, not trailing space', () => {
+  // LiriQo-style words carry no spaces; the line text proves the boundary.
+  const words = engine.layoutSegments([
+    { text: 'Quaking', startMs: 0, endMs: 400 },
+    { text: 'reality', startMs: 400, endMs: 900 },
+  ], 'Quaking reality');
+  assert.deepEqual(words.map(s => [s.text, s.spaceAfter]), [['Quaking', true], ['reality', false]]);
+  // TTML/LyricsPlus explicit trailing space: trimmed for display, kept as gap.
+  const explicit = engine.layoutSegments([
+    { text: 'Quaking ', startMs: 0, endMs: 400 },
+    { text: 'reality', startMs: 400, endMs: 900 },
+  ], 'Quaking reality');
+  assert.deepEqual(explicit.map(s => [s.text, s.spaceAfter]), [['Quaking', true], ['reality', false]]);
+});
+
+test('layoutSegments: syllables inside a word stay joined (Latin and Korean)', () => {
+  const latin = engine.layoutSegments(
+    ['Quak', 'ing', 'real', 'i', 'ty'].map((text, i) => ({ text, startMs: i * 100, endMs: i * 100 + 100 })),
+    'Quaking reality'
+  );
+  assert.deepEqual(latin.map(s => s.spaceAfter), [false, true, false, false, false]);
+  const korean = engine.layoutSegments(
+    ['딩', '동', '댕', '아', '니', '면'].map((text, i) => ({ text, startMs: i * 100, endMs: i * 100 + 100 })),
+    '딩동댕 아니면'
+  );
+  assert.deepEqual(korean.map(s => s.spaceAfter), [false, false, true, false, false, false]);
+  // Korean word segments with explicit space keep exactly one word gap.
+  const koreanWords = engine.layoutSegments([
+    { text: '딩동댕 ', startMs: 0, endMs: 500 },
+    { text: '아니면', startMs: 500, endMs: 900 },
+  ], '딩동댕 아니면');
+  assert.deepEqual(koreanWords.map(s => [s.text, s.spaceAfter]), [['딩동댕', true], ['아니면', false]]);
+});
+
+test('activeLineIndex: binary search keeps timestamp + 50ms tolerance semantics', () => {
+  const lines = [{ time: 10 }, { time: 12 }, { time: 15 }, { time: 15.5 }];
+  assert.equal(engine.activeLineIndex(lines, 0), -1);
+  assert.equal(engine.activeLineIndex(lines, 9949), -1);
+  assert.equal(engine.activeLineIndex(lines, 9950), 0);
+  assert.equal(engine.activeLineIndex(lines, 11999), 1);
+  assert.equal(engine.activeLineIndex(lines, 15460), 3);
+  assert.equal(engine.activeLineIndex(lines, 999999), 3);
+  assert.equal(engine.activeLineIndex([], 1000), -1);
+});
+
+test('karaokeDisplayPosition: interpolates from real sample, capped, pause-safe', () => {
+  const anchor = { pos: 10000, at: 5000 };
+  assert.equal(engine.karaokeDisplayPosition(anchor, 5500, true), 10500);
+  assert.equal(engine.karaokeDisplayPosition(anchor, 9000, true), 11000); // 1s cap
+  assert.equal(engine.karaokeDisplayPosition(anchor, 9000, false), 10000); // paused
+  assert.equal(engine.karaokeDisplayPosition(anchor, 4000, true), 10000); // no rewind
 });
 
 test('webp dimensions and ISRC validation', () => {

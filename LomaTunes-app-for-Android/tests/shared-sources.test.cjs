@@ -173,5 +173,24 @@ await test('LyricsView can show original and romanization together without chang
  await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{status:'ready',positionMs:2000,displayPreferences:{script:'both'},data:{synced:true,lines:[{time:1,text:'안녕'}]}}));await tick();});
  const texts=tree.root.findAllByType('Text').map(node=>node.props.children);assert.ok(texts.includes('안녕'));assert.ok(texts.includes('annyeong'));renderer.act(()=>tree.unmount());
 });
+await test('karaoke segments: Latin word gap is a margin, Korean syllables stay joined',async()=>{
+ const e=environment();e.h.mocks['./Focusable']={__esModule:true,default:props=>React.createElement('FocusButton',props,props.children),useFocusTarget:(_style,fn)=>fn};
+ e.h.mocks['../services/lyricsService']={romanizeLyricsData:async()=>({success:false})};
+ const C=e.h.load('src/components/LyricsView.js').default;let tree;
+ const latin={synced:true,syncLevel:'word',lines:[{time:1,text:'Quaking reality',segments:[{text:'Quaking',startMs:1000,endMs:1400},{text:'reality',startMs:1400,endMs:2000}]}]};
+ renderer.act(()=>{tree=renderer.create(React.createElement(C,{status:'ready',positionMs:1500,data:latin}));});
+ const segmentViews=tree.root.findAllByType('View').filter(node=>node.props.style&&typeof node.props.style==='object'&&'marginRight' in node.props.style);
+ assert.equal(segmentViews.length,2);
+ assert.ok(segmentViews[0].props.style.marginRight>0,'word space must be a real margin, not a trimmed trailing space');
+ assert.equal(segmentViews[1].props.style.marginRight,0);
+ const latinTexts=tree.root.findAllByType('Text').map(node=>node.props.children);
+ assert.ok(latinTexts.includes('Quaking')&&latinTexts.includes('reality'));
+ assert.ok(!latinTexts.includes('Quaking '),'no trailing space encoded in segment text');
+ const korean={synced:true,syncLevel:'syllable',lines:[{time:1,text:'딩동댕 아니면',segments:['딩','동','댕','아','니','면'].map((text,i)=>({text,startMs:1000+i*100,endMs:1100+i*100}))}]};
+ renderer.act(()=>tree.update(React.createElement(C,{status:'ready',positionMs:1500,data:korean})));
+ const koreanViews=tree.root.findAllByType('View').filter(node=>node.props.style&&typeof node.props.style==='object'&&'marginRight' in node.props.style);
+ assert.deepEqual(koreanViews.map(node=>node.props.style.marginRight>0),[false,false,true,false,false,false]);
+ renderer.act(()=>tree.unmount());
+});
 console.log(`${count} shared-source/UX regression groups passed`);
 })().catch(error=>{console.error(error);process.exitCode=1;});
