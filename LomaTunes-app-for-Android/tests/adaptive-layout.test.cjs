@@ -28,7 +28,7 @@ test('wide Windows/TV keeps cover left and lyrics right', () => {
 test('narrowing the window stacks: lyrics top, identity bottom', () => {
   // Widths from Davi's recording as the window narrows: the old >=800
   // rule kept the fixed cover beside squeezed lyrics through all these.
-  for (const width of [1100, 1000, 900, 800, 700]) {
+  for (const width of [1279, 1181, 1100, 1000, 900, 800, 700]) {
     const narrowed = layout.getAdaptiveLayout(width, 768);
     assert.equal(narrowed.playerSideBySide, false, `${width}px must stack`);
     assert.equal(narrowed.stackedLyricsFirst, true);

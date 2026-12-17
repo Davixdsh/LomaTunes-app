@@ -173,3 +173,35 @@ test('karaoke fill never ellipsizes segment text; cover starts in parallel', () 
   assert.match(service, /const coverPromise = isrc \? fetchCover\(isrc, log\)/);
   assert.match(service, /options\.onCover\(cover\)/);
 });
+
+test('Hall of Fame regression: LRC.RED word lyric beats line lyric, cover kept', () => {
+  // Word-timed TTML whose segment coverage is diluted by plain lines
+  // (background/instrumental) must still classify as word when the
+  // document declares Word timing.
+  const plain = Array.from({ length: 6 }, (_, i) =>
+    `<p begin="0:${20 + i}.000" end="0:${21 + i}.000">linha ${i}</p>`).join('');
+  const ttml = `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Word"><body><div>` +
+    `<p begin="0:10.000" end="0:12.000"><span begin="0:10.000" end="0:11.000">I write</span> <span begin="0:11.000" end="0:12.000">my name</span></p>` +
+    plain + `</div></body></tt>`;
+  const lrcRed = engine.parseTtml(ttml, 'lrc.red');
+  assert.equal(lrcRed.syncLevel, 'word');
+  const withCover = {
+    ...lrcRed, provider: 'lrc.red', isrc: 'US5TA2300033',
+    coverUrl: 'https://lrc.red/s/US5TA2300033.webp?size=2000',
+  };
+  const lineOther = {
+    provider: 'lrclib', syncLevel: 'line',
+    lines: [{ time: 10, text: 'I write my name' }],
+  };
+  const best = engine.pickBestCandidate([lineOther, withCover]);
+  assert.equal(best.provider, 'lrc.red');
+  assert.equal(best.syncLevel, 'word');
+  assert.match(best.coverUrl, /size=2000/);
+  // Service guards: transient LRC.RED miss must not cache the line lyric,
+  // and a cached line lyric with known ISRC/cover is revalidated.
+  const service = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'lyricsService.js'), 'utf8');
+  assert.match(service, /best\.noCache = true/);
+  assert.match(service, /!data\.noCache\) writeCache/);
+  assert.match(service, /v\.provider !== 'lrc\.red' && \(v\.isrc \|\| v\.coverUrl\)/);
+  assert.match(service, /declared.*word|word.*declared/s);
+});

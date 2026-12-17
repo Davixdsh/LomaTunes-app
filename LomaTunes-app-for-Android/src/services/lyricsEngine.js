@@ -79,6 +79,7 @@ function normalizeSyncLevel(raw, hasSegments, lines) {
   }
   const segmented = hasSegments && coverage >= 0.5;
   if (/syllab/.test(value)) return segmented ? 'syllable' : (hasSegments ? 'word' : 'line');
+  if (/word/.test(value) && hasSegments) return 'word';
   if (segmented) return 'word';
   return 'line';
 }

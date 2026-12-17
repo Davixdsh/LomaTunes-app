@@ -59,6 +59,7 @@ struct State {
 std::mutex g_mutex;
 std::shared_ptr<State const> g_state = std::make_shared<State>();
 std::function<void(std::string)> g_actionCallback;
+std::vector<std::string> g_pendingActions;
 HWND g_hwnd = nullptr;
 std::atomic<bool> g_threadStarted{false};
 std::atomic<bool> g_visible{false};
@@ -90,6 +91,11 @@ void EmitAction(std::string const &json) {
   std::function<void(std::string)> callback;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
+    // Queue every action: Davi's 0.3.0 test showed only the native X (and
+    // the lyrics toggle) responding, while play/next/previous/seek, which
+    // depend on the JS event bridge, did nothing. JS drains this queue on
+    // its position tick, so actions survive a dead event subscription.
+    g_pendingActions.push_back(json);
     callback = g_actionCallback;
   }
   if (callback) callback(json);
@@ -603,8 +609,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
       if (point.x >= client.right - grip && point.y >= client.bottom - grip) {
         return HTBOTTOMRIGHT;
       }
-      if (g_hover &&
-          (PointIn(layout.playButton, point) ||
+      if ((PointIn(layout.playButton, point) ||
            PointIn(layout.previousButton, point) ||
            PointIn(layout.nextButton, point) ||
            PointIn(layout.closeButton, point) ||
@@ -618,18 +623,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
       POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
       Layout layout = ComputeLayout(hwnd);
       auto state = Snapshot();
-      if (g_hover && PointIn(layout.closeButton, point)) {
+      if (PointIn(layout.closeButton, point)) {
         ShowWindow(hwnd, SW_HIDE);
         g_visible = false;
         EmitAction("{\"action\":\"close\"}");
-      } else if (g_hover && PointIn(layout.lyricsButton, point)) {
+      } else if (PointIn(layout.lyricsButton, point)) {
         g_showLyrics = !g_showLyrics;
         InvalidateRect(hwnd, nullptr, FALSE);
-      } else if (g_hover && PointIn(layout.playButton, point)) {
+      } else if (PointIn(layout.playButton, point)) {
         EmitAction("{\"action\":\"toggle\"}");
-      } else if (g_hover && PointIn(layout.previousButton, point)) {
+      } else if (PointIn(layout.previousButton, point)) {
         EmitAction("{\"action\":\"previous\"}");
-      } else if (g_hover && PointIn(layout.nextButton, point)) {
+      } else if (PointIn(layout.nextButton, point)) {
         EmitAction("{\"action\":\"next\"}");
       } else if (PointIn(layout.progress, point) && state->durationMs > 0) {
         double fraction = static_cast<double>(point.x - layout.progress.left) /
@@ -783,7 +788,13 @@ std::string MiniPlayerWindow::UpdatePosition(double positionMs,
     g_state = next;
   }
   if (g_hwnd && g_visible) InvalidateRect(g_hwnd, nullptr, FALSE);
-  return g_visible ? "visible" : "hidden";
+  std::string result = g_visible ? "visible" : "hidden";
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (auto const &action : g_pendingActions) result += "|" + action;
+    g_pendingActions.clear();
+  }
+  return result;
 }
 
 std::string MiniPlayerWindow::Hide() {

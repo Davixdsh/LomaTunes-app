@@ -64,3 +64,20 @@ test('TurboModule spec, codegen header and registration agree', () => {
   assert.match(vcxproj, /MiniPlayerWindow\.cpp/);
   assert.match(vcxproj, /NativeLomaTunesMiniPlayerSpec\.g\.h/);
 });
+
+test('buttons work without hover; actions queue and drain on position tick', () => {
+  const src = cpp();
+  // 0.3.0: only the native X responded. Clicks must not be hover-gated
+  // (HTCAPTION swallows WM_LBUTTONDOWN as a drag) and JS-dependent actions
+  // must survive a dead event bridge via the drained queue.
+  assert.doesNotMatch(src, /g_hover && PointIn\(layout\./);
+  assert.match(src, /g_pendingActions\.push_back\(json\)/);
+  assert.match(src, /for \(auto const &action : g_pendingActions\) result \+= "\|" \+ action/);
+  const service = fs.readFileSync(path.join(root, '..',
+    'LomaTunes-app-for-Android/src/services/miniPlayerService.js'), 'utf8');
+  assert.match(service, /split\('\|'\)/);
+  assert.match(service, /dispatchAction\(parseMiniPlayerAction\(raw\)\)/);
+  const player = fs.readFileSync(path.join(root, '..',
+    'LomaTunes-app-for-Android/src/screens/Player.js'), 'utf8');
+  assert.match(player, /setInterval\(\(\) => \{\s+updateMiniPlayerPosition\(/);
+});

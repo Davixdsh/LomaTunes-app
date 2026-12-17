@@ -42,7 +42,7 @@ export function getUrlExpiryMs(url) {
 }
 
 /** Container extension is not the source type: HLS can carry MP4/AAC. */
-export function createPlaybackSource(stream, mediaType = 'audio') {
+export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = null) {
   const uri = stream?.url || stream?.uri || '';
   if (!/^(https?|file):\/\//i.test(uri) || /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(uri)) {
     throw Object.assign(
@@ -80,5 +80,16 @@ export function createPlaybackSource(stream, mediaType = 'audio') {
     mediaType,
   };
   if (headers) source.headers = headers;
+  // Track identity for the SMTC flyout: the shared callers pass trackMeta
+  // (usePlayerPlayback/mediaService), but this Windows adapter used to drop
+  // the third argument, so buildLoadRequest only ever saw the fallback
+  // title "LomaTunes" with no artist/album/cover (Davi's 0.3.0 test #4).
+  const meta = trackMeta || stream.trackMeta || stream;
+  const album = typeof meta?.album === 'string' ? meta.album : meta?.album?.name;
+  if (meta?.title) source.title = String(meta.title);
+  if (meta?.artist) source.artist = String(meta.artist);
+  if (album) source.album = String(album);
+  const artwork = meta?.artworkUrl || meta?.thumbnail;
+  if (artwork) source.artworkUrl = String(artwork);
   return source;
 }

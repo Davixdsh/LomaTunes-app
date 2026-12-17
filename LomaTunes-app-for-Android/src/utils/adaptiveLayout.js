@@ -19,7 +19,10 @@ export const BREAKPOINTS = {
   compact: 600,
   medium: 900,
   expanded: 1200,
-  playerSideBySide: 1120,
+  // 1280, not 1120: Davi's 0.3.0 test window was ~1181px wide and the
+  // 1120 rule still kept a ~485px cover beside squeezed lyrics. Only a
+  // near-maximized 1366px window (or TV) earns both columns.
+  playerSideBySide: 1280,
 };
 
 function dimension(value, fallback) {

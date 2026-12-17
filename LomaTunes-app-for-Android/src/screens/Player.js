@@ -890,6 +890,23 @@ export default function PlayerScreen({ route, navigation }) {
     if (miniPlayerVisible) updateMiniPlayerPosition(position, duration, isPlaying);
   }, [miniPlayerVisible, position, duration, isPlaying]);
 
+  // Steady tick while the miniplayer floats: drains queued native actions
+  // (play/next/previous/seek) and keeps its lyric line in sync even when
+  // the position state is throttled or playback is paused.
+  const miniTickRef = useRef({ duration, isPlaying });
+  miniTickRef.current = { duration, isPlaying };
+  useEffect(() => {
+    if (!miniPlayerVisible) return undefined;
+    const timer = setInterval(() => {
+      updateMiniPlayerPosition(
+        positionRef.current,
+        miniTickRef.current.duration,
+        miniTickRef.current.isPlaying,
+      );
+    }, 400);
+    return () => clearInterval(timer);
+  }, [miniPlayerVisible]);
+
   const toggleMiniPlayer = useCallback(async () => {
     if (miniPlayerVisibleRef.current) {
       await hideMiniPlayer();

@@ -127,6 +127,14 @@ function readCache(key) {
     delete memoryCache[key];
     return null;
   }
+  // A line/plain lyric cached while its LRC.RED cover/ISRC was known may be
+  // the survivor of a transient LRC.RED failure; revalidate instead of
+  // serving it for 30 days when a word/syllable lyric may exist.
+  if ((v.syncLevel === 'line' || v.syncLevel === 'plain') &&
+      v.provider !== 'lrc.red' && (v.isrc || v.coverUrl)) {
+    delete memoryCache[key];
+    return null;
+  }
   return entry;
 }
 
@@ -601,7 +609,8 @@ function candidateMatches(candidate, query) {
   const direct = textSimilarity(title, query.title) * 0.6 + textSimilarity(artist, query.artist) * 0.4;
   const swapped = textSimilarity(title, query.artist) * 0.6 + textSimilarity(artist, query.title) * 0.4;
   if (Math.max(direct, swapped) < 0.45) return false;
-  const duration = Number(candidate.duration) || 0;
+  let duration = Number(candidate.duration) || 0;
+  if (duration > 10000) duration /= 1000; // some providers report ms
   if (duration > 0 && query.durationSeconds > 0 && Math.abs(duration - query.durationSeconds) > 45) return false;
   return true;
 }
@@ -652,6 +661,13 @@ async function fetchLrcRed(isrc, query, log) {
   if (!ttmlRes.ok) { log.push(`lrc.red-ttml:${ttmlRes.error || ttmlRes.status}`); return null; }
   const parsed = parseTtml(ttmlRes.text, 'lrc.red');
   if (!parsed) { log.push('lrc.red:invalid-ttml'); return null; }
+  // The JSON metadata declares the real granularity (sync: "word"); if the
+  // TTML carries timed segments, that declaration outranks the coverage
+  // heuristic, which background/instrumental lines can dilute below 50%.
+  const declared = String(meta.sync || '').toLowerCase();
+  const hasSegments = parsed.lines.some(l => l.segments?.length);
+  if (hasSegments && /word/.test(declared) && parsed.syncLevel === 'line') parsed.syncLevel = 'word';
+  if (hasSegments && /syllab/.test(declared) && parsed.syncLevel !== 'syllable') parsed.syncLevel = 'syllable';
   return finalizeCandidate({
     ...parsed, isrc, title: meta.title || query.title, artist: meta.artist || query.artist,
     album: meta.album || null, duration: Number(meta.duration) || 0,
@@ -767,6 +783,14 @@ async function queryLyricsEngine(track, query, options = {}) {
     operation.warn('Letras não encontradas em nenhum provedor', { detail: { log: log.join(' ') } });
     return { notFound: true };
   }
+  // Cover/ISRC resolved but the LRC.RED lyric itself missing and the winner
+  // is only line/plain: a transient LRC.RED failure must not poison the
+  // 30-day cache with the inferior lyric (Hall of Fame: cover came, word
+  // lyric did not, line lyric from another provider was delivered).
+  if (isrc && !lrcRed && (best.syncLevel === 'line' || best.syncLevel === 'plain')) {
+    best.noCache = true;
+    log.push('lrc.red:missing-no-cache');
+  }
   const coverIsrc = best.isrc || candidates.find(c => c.isrc)?.isrc || isrc;
   if (coverIsrc && !best.cover) best.cover = coverPromise && coverIsrc === isrc ? await coverPromise : await fetchCover(coverIsrc, log);
   if (best.cover) best.coverUrl = best.cover.url;
@@ -864,7 +888,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
     const data = result.data;
     if (!data.lines?.length && !data.plainText) return { ok: false, status: 'unavailable' };
     data.fetchedAt = Date.now();
-    if (cacheKey) writeCache(cacheKey, data, true);
+    if (cacheKey && !data.noCache) writeCache(cacheKey, data, true);
     emitLyrics(cacheKey, data);
     return { ok: true, data };
   })();

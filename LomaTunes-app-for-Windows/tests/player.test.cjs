@@ -138,3 +138,28 @@ test('SMTC identity: explicit AUMID in process and installer shortcuts', () => {
   assert.match(engine, /UpdateTimelineProperties/);
   assert.match(engine, /updater\.ClearAll\(\)/);
 });
+
+test('SMTC identity survives the Windows streamMetadata adapter', () => {
+  // Regression (0.3.0 test #4): shared callers pass trackMeta as the third
+  // argument, but the Windows adapter dropped it, so the flyout only ever
+  // showed "LomaTunes". Load the adapter and prove identity flows through
+  // createPlaybackSource into the native load request.
+  const adapterSource = read('src/adapters/streamMetadata.windows.js')
+    .replace(/^export\s+/gm, '');
+  const adapter = new Function(
+    `${adapterSource}; return { createPlaybackSource };`)();
+  const source = adapter.createPlaybackSource(
+    { url: 'https://cdn.example/a.m4a', ext: 'm4a' },
+    'audio',
+    { title: '위인전 (Hall of Fame)', artist: 'Stray Kids',
+      album: { name: '★★★★★ (5-STAR)' },
+      artworkUrl: 'https://lh3.googleusercontent.com/x=w120-h120' });
+  assert.equal(source.title, '위인전 (Hall of Fame)');
+  assert.equal(source.artist, 'Stray Kids');
+  assert.equal(source.album, '★★★★★ (5-STAR)');
+  const req = buildLoadRequest(source, { shouldPlay: true }, 'audio');
+  assert.equal(req.title, '위인전 (Hall of Fame)');
+  assert.equal(req.artist, 'Stray Kids');
+  assert.equal(req.album, '★★★★★ (5-STAR) • LomaTunes');
+  assert.match(req.artworkUrl, /w512-h512/);
+});
