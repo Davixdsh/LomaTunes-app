@@ -70,11 +70,17 @@ guest/unconfigured mode. No values are committed to the repository.
 
 ## Versioning
 
-The Windows app version lives in `package.json` (currently **0.1.10**)
+The Windows app version lives in `package.json` (currently **0.1.11**)
 and flows into the installer (`AppVersion`), the executable version
 resource, and the GitHub Release title. Each new generated Windows
-version increments the last number automatically (0.1.10, 0.1.11, ...)
+version increments the last number automatically (0.1.11, 0.1.12, ...)
 unless a specific version is named.
+
+Installing a new version clears disposable cache only: physical
+`audio_cache`/`video_cache`/`cache` folders in the installer, plus
+allowlisted lyrics/Home/identification/media-registry records on first
+launch. Playlists, favorites, history, account, settings, downloads and
+user-approved lyrics are preserved.
 
 ## Run (Windows)
 
@@ -111,7 +117,7 @@ npm run bundle:windows
 msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m
 .\scripts\prepare-distribution.ps1
 .\scripts\download-prereqs.ps1
-ISCC.exe /DAppVersion=0.1.10 installer\LomaTunes.iss
+ISCC.exe /DAppVersion=0.1.11 installer\LomaTunes.iss
 # -> installer\Output\LomaTunes-Setup.exe
 ```
 

@@ -363,6 +363,14 @@ jobs:
         shell: pwsh
         run: |
           $setup = (Resolve-Path 'installer\Output\LomaTunes-Setup.exe').Path
+          # Seed disposable cache + user data before installing: setup
+          # must clear only cache folders and preserve user data.
+          $dataDir = "$env:LOCALAPPDATA\LomaTunes"
+          foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
+            New-Item -ItemType Directory -Force (Join-Path $dataDir $cacheDir) | Out-Null
+            Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
+          }
+          Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
           $proc = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=setup.log' -Wait -PassThru
           if ($proc.ExitCode -ne 0) { Get-Content setup.log -Tail 60; throw "Setup failed: $($proc.ExitCode)" }
           $appDir = "$env:LOCALAPPDATA\Programs\LomaTunes"
@@ -372,6 +380,14 @@ jobs:
           $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LomaTunes.lnk"
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing' }
           if (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk") { throw 'Desktop shortcut created without selection' }
+          foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
+            if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Installer did not clear $cacheDir" }
+          }
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'Installer removed user data while clearing cache' }
+          $installedVersion = Get-Content (Join-Path $dataDir 'installed-version.txt') -Raw
+          $packageVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($installedVersion.Trim() -ne $packageVersion) { throw "Installed version marker mismatch: $installedVersion vs $packageVersion" }
+          Write-Host "Installer cache clear OK; user data preserved; version $packageVersion"
           .\scripts\workflow-timing.ps1 mark install_end
           Start-Process (Join-Path $appDir 'LomaTunes.exe') -WorkingDirectory $appDir
           $app = $null
@@ -415,6 +431,9 @@ jobs:
             } else {
               Write-Host 'Playback diagnostic: NOT evidenced in CI - no mediaOpened/firstPlaying in startup.log; manual playback test required'
             }
+            if ($logText -notmatch 'Update cache clear: version=.*cleared=true') {
+              throw 'First launch did not clear AsyncStorage cache for installed version'
+            }
             Write-Host 'Embedded Python and search evidenced in startup.log'
           }
           Write-Host "Interface mounted: '$expected' found via UI Automation"
@@ -434,12 +453,19 @@ jobs:
           # Reinstall (update path) with the desktop task selected: the
           # shortcut must appear only now, data must still be there, and
           # a second uninstall must clean up again.
+          foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
+            New-Item -ItemType Directory -Force (Join-Path $dataDir $cacheDir) | Out-Null
+            Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
+          }
           $proc2 = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon','/LOG=setup2.log' -Wait -PassThru
           if ($proc2.ExitCode -ne 0) { Get-Content setup2.log -Tail 60; throw "Reinstall failed: $($proc2.ExitCode)" }
           if (-not (Test-Path (Join-Path $appDir 'LomaTunes.exe'))) { throw 'Reinstall missing LomaTunes.exe' }
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing after reinstall' }
           if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing after selecting task' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data lost on reinstall' }
+          foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
+            if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Reinstall did not clear $cacheDir" }
+          }
           Write-Host 'Reinstall with desktopicon task OK'
           $uninstaller2 = Get-ChildItem $appDir -Filter 'unins*.exe' | Select-Object -First 1
           $un2 = Start-Process $uninstaller2.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
@@ -477,6 +503,10 @@ jobs:
           payload from the public LomaTunes-Python-dependances repository
           (SHA-256 verified). An internet connection is required to
           install. No certificate or Python to install by hand.
+
+          Installing this version clears disposable app cache only;
+          playlists, favorites, history, account, settings and downloads
+          are preserved.
 
           Requirements: Windows 10 version 1809 (build 17763) or later, x64.
           The installer is unsigned (no commercial code-signing certificate),

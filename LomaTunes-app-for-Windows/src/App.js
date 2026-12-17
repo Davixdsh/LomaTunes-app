@@ -33,9 +33,12 @@ import {
   useNavigationContainerRef,
 } from '@react-navigation/native';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {initializeFirebase} from '../../LomaTunes-app-for-Android/src/config/firebase';
 import {startupCacheCheck} from '../../LomaTunes-app-for-Android/src/services/cacheMaintenanceService';
+import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
+import {version as appVersion} from '../package.json';
 
 // Screens (shared Android implementation, imported directly)
 import AuthScreen from '../../LomaTunes-app-for-Android/src/screens/AuthScreen';
@@ -312,8 +315,33 @@ export default function App() {
     initializeFirebase();
     return true;
   });
+  const [updateCacheReady, setUpdateCacheReady] = useState(false);
+
+  // A newly installed version clears disposable cache before any screen
+  // can read it. This is an allowlist (lyrics/Home/identification/media
+  // registry); playlists, favorites, history, account, settings,
+  // downloads and user-approved lyrics in AsyncStorage are preserved.
+  // If clearing fails, open normally and retry on the next launch.
+  useEffect(() => {
+    let cancelled = false;
+    clearCacheAfterInstall(AsyncStorage, appVersion)
+      .then(result => {
+        console.log(
+          `Update cache clear: version=${result.version} ` +
+          `cleared=${result.cleared} removedKeys=${result.removedKeys}`,
+        );
+      })
+      .catch(error => {
+        console.log(`Update cache clear failed: ${error?.message ?? error}`);
+      })
+      .finally(() => {
+        if (!cancelled) setUpdateCacheReady(true);
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
+    if (!updateCacheReady) return undefined;
     // Native logger -> startup.log: proves the real interface mounted.
     console.log('LomaTunes interface mounted');
     // Embedded CPython detailed status (module/Python/deps/search are
@@ -331,20 +359,21 @@ export default function App() {
       else if (button === 'previous') controls?.previous?.();
     });
     return off;
-  }, []);
+  }, [updateCacheReady]);
 
   // Quick cache check when opening the app: removes in the background
   // media files unused for more than 3 days. It never blocks opening or
   // delays the start of playback.
   useEffect(() => {
+    if (!updateCacheReady) return undefined;
     const timer = setTimeout(() => {
       startupCacheCheck().catch(() => {});
     }, 15000);
     return () => clearTimeout(timer);
-  }, []);
+  }, [updateCacheReady]);
 
-  if (!firebaseReady) {
-    return null;
+  if (!firebaseReady || !updateCacheReady) {
+    return <View style={styles.root} />;
   }
 
   return (

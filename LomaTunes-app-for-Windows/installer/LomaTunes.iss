@@ -23,14 +23,14 @@
 ; exactly as before. Elevation is requested only for a prerequisite
 ; that actually needs installing; the app installs per-user.
 ;
-; Build online:  ISCC.exe /DAppVersion=0.1.10 /DOnlineInstaller
+; Build online:  ISCC.exe /DAppVersion=0.1.11 /DOnlineInstaller
 ;   /DPythonPayloadUrl=<url> /DPythonPayloadSha256=<sha256> installer\LomaTunes.iss
-; Build offline: ISCC.exe /DAppVersion=0.1.10 installer\LomaTunes.iss
+; Build offline: ISCC.exe /DAppVersion=0.1.11 installer\LomaTunes.iss
 ; Output: installer\Output\LomaTunes-Setup.exe
 ; The installer is unsigned (no commercial code-signing certificate).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.10"
+  #define AppVersion "0.1.11"
 #endif
 #define DistDir "..\dist\LomaTunes"
 #ifdef OnlineInstaller
@@ -308,6 +308,32 @@ begin
     Result := InstallPrerequisite('vc_redist.x64.exe',
       '/install /quiet /norestart', 'Microsoft Visual C++ Redistributable');
 #endif
+end;
+
+{ Every install/update clears only disposable physical cache folders.
+  User data in %LOCALAPPDATA%\LomaTunes -- the AsyncStorage database
+  (playlists, favorites, history, account, settings, downloads and
+  user-approved lyrics), logs and downloads -- is preserved. Cache
+  records inside AsyncStorage are cleared by the app on its first launch
+  of the new version (allowlist in updateCacheClear.cjs), because the
+  installer must never delete the shared database itself. }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  DataDir: String;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    DataDir := ExpandConstant('{localappdata}\LomaTunes');
+    DelTree(DataDir + '\audio_cache', True, True, True);
+    DelTree(DataDir + '\video_cache', True, True, True);
+    DelTree(DataDir + '\cache', True, True, True);
+    DelTree(ExpandConstant('{app}\python-app\ytdlp\__pycache__'),
+      True, True, True);
+    ForceDirectories(DataDir);
+    SaveStringToFile(DataDir + '\installed-version.txt',
+      '{#AppVersion}', False);
+    Log('Cleared disposable cache folders for version {#AppVersion}; user data preserved.');
+  end;
 end;
 
 { User data lives in %LOCALAPPDATA%\LomaTunes (AsyncStorage database,
