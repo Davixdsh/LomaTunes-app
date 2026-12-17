@@ -11,6 +11,18 @@ let cachedModule;
 let moduleResolved = false;
 let actionListeners = new Set();
 let bridgeSubscribed = false;
+const recentActions = new Map();
+
+// Actions arrive twice by design (event bridge + queue drained on the
+// position tick); deliver each physical click once.
+function dispatchAction(parsed) {
+  if (!parsed) return;
+  const key = `${parsed.action}:${parsed.positionMs || ''}`;
+  const now = Date.now();
+  if (now - (recentActions.get(key) || 0) < 700) return;
+  recentActions.set(key, now);
+  actionListeners.forEach((cb) => cb(parsed));
+}
 
 function nativeModule() {
   if (Platform.OS !== 'windows') return null;
@@ -32,10 +44,7 @@ export function isMiniPlayerAvailable() {
 function ensureActionBridge() {
   const mod = nativeModule();
   if (!mod || bridgeSubscribed) return;
-  const handler = (raw) => {
-    const parsed = parseMiniPlayerAction(raw);
-    if (parsed) actionListeners.forEach((cb) => cb(parsed));
-  };
+  const handler = (raw) => dispatchAction(parseMiniPlayerAction(raw));
   // Codegen EventEmitters are exposed directly on the TurboModule (same
   // pattern as the Windows expo-av adapter).
   const emitter = mod.onMiniPlayerAction;
@@ -81,11 +90,19 @@ export async function updateMiniPlayerPosition(positionMs, durationMs, isPlaying
   const mod = nativeModule();
   if (!mod) return false;
   try {
-    return (await mod.updatePosition(
+    const result = await mod.updatePosition(
       Math.max(0, Math.round(Number(positionMs) || 0)),
       Math.max(0, Math.round(Number(durationMs) || 0)),
       isPlaying === true,
-    )) === 'visible';
+    );
+    // Native queues actions and drains them here ("visible|{...}|{...}"):
+    // play/next/previous/seek must work even if the event bridge never
+    // delivered (0.3.0: only the native X responded).
+    const parts = String(result || '').split('|');
+    for (const raw of parts.slice(1)) {
+      dispatchAction(parseMiniPlayerAction(raw));
+    }
+    return parts[0] === 'visible';
   } catch (_) {
     return false;
   }
