@@ -110,6 +110,13 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "cache_cleanup":
             return cache_api.cleanup_cache(payload.get("files"))
 
+        if action == "offline_download":
+            return download_api.download_offline_track(
+                str(payload.get("url", "")).strip(),
+                payload.get("artworkUrl"),
+                payload.get("downloadDir"),
+            )
+
         url = str(payload.get("url", "")).strip()
         if not url:
             return {"success": False, "code": "INVALID_URL", "error": "URL do vídeo não informada."}

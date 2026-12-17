@@ -38,6 +38,7 @@ const QUEUE_EXTEND_THRESHOLD = QUEUE_PAGE_SIZE - QUEUE_PAGE_TRIGGER + 1;
 export default function usePlayerQueue({
   initialQueue,
   initialTrack,
+  initialIndex = 0,
   isPlaylistQueue,
   playQueueTrackRef,
   touchVisibleControls,
@@ -51,11 +52,11 @@ export default function usePlayerQueue({
   isPlaying,
 }) {
   const [queue, setQueue] = useState(initialQueue.length ? initialQueue : (initialTrack ? [initialTrack] : []));
-  const [queueIndex, setQueueIndex] = useState(0);
+  const [queueIndex, setQueueIndex] = useState(initialIndex || 0);
   const playedKeysRef = useRef(new Set());
   const userIdRef = useRef(null);
   const queueRef = useRef([]);
-  const queueIndexRef = useRef(0);
+  const queueIndexRef = useRef(initialIndex || 0);
   const videoFilePathRef = useRef(null);
   const queueMetaRef = useRef({
     seedKey: null,
@@ -102,6 +103,9 @@ export default function usePlayerQueue({
   // Recalculate the queue for a selected track (keeps the 0..prefix history).
   const rebuildQueueAround = useCallback(async (seedTrack, prefixLength = 1) => {
     if (!seedTrack) return;
+    // Playlist queue is closed: clicking a queue track must not append
+    // recommendations after the playlist tracks.
+    if (playlistQueueRef.current) return;
     // The queue uses remote search, so it can be built while the audio opens.
     const seedKey = trackIdentityKey(seedTrack) || seedTrack.uri || String(seedTrack.id || seedTrack.title || '');
     const meta = queueMetaRef.current;

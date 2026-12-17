@@ -113,5 +113,26 @@ async function test(name, fn) { await fn(); count++; console.log(`PASS ${name}`)
     assert.ok(result.tracks.some(track => track.artist === 'New Artist'));
   });
 
+  await test('playlist songs and artist top songs lead the ranking', async () => {
+    const h = harness({ './musicService': { getMostPlayed: async () => ({ tracks: [] }), getHistory: async () => ({ history: [] }), getPlaylists: async () => ({ playlists: [] }), getPlaylistTracks: async () => ({ tracks: [] }) } });
+    const rec = h.load('src/services/recommendationService.js');
+    const candidates = [
+      song('aaaaaaaaaaa', 'Obscure', 'BTS', { __recSource: 'artist-top', __recRank: 14 }),
+      song('bbbbbbbbbbb', 'Famous', 'BTS', { __recSource: 'artist-top', __recRank: 0 }),
+      song('ccccccccccc', 'In My Playlist', 'Other Artist', { __recSource: 'playlist', __recRank: 3 }),
+      song('ddddddddddd', 'Genre Discovery', 'New Artist', { genre: 'k-pop' }),
+    ];
+    const ranked = rec.rankRecommendationCandidates(candidates, {
+      profile: { artists: {}, genres: {}, tracks: {}, recentSongs: [] },
+      seedTrack: song('seedseed123', 'Seed', 'BTS', { genre: 'k-pop' }),
+      limit: 4,
+    });
+    // Both primary sources lead, ahead of obscure/discovery candidates.
+    assert.equal(ranked.slice(0, 2).map(t => t.title).sort().join(','), 'Famous,In My Playlist');
+    assert.ok(ranked.findIndex(t => t.title === 'Obscure') > ranked.findIndex(t => t.title === 'Famous'));
+    // Internal source tags never leak into the queue tracks.
+    assert.ok(ranked.every(t => !('__recSource' in t) && !('__recRank' in t)));
+  });
+
   console.log(`${count} recommendation groups passed`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

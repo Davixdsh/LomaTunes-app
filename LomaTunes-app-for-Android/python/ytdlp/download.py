@@ -316,3 +316,84 @@ def get_progress(download_id: str) -> float:
     if status:
         return status.get('progress', 0.0)
     return 0.0
+
+
+# ---------------------------------------------------------------------------
+# Offline library downloads (playlist page "download for offline")
+# ---------------------------------------------------------------------------
+
+def _offline_dir(download_dir=None):
+    """Where offline songs live. Android passes filesDir/offline; on
+    Windows the default is %LOCALAPPDATA%/LomaTunes/offline, next to the
+    app data (never the install dir, never a cache dir the update
+    cache-clear or cache maintenance may wipe)."""
+    import os
+    if download_dir:
+        return download_dir
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        return os.path.join(local_app_data, "LomaTunes", "offline")
+    return os.path.join(os.path.expanduser("~"), ".lomatunes", "offline")
+
+
+def _download_artwork(artwork_url, base_path):
+    """Save the cover next to the audio file. Best effort: a missing
+    cover never fails the song download. Returns the path or None."""
+    import os
+    import urllib.request
+    if not artwork_url or not str(artwork_url).startswith(("https://", "http://")):
+        return None
+    for ext in (".jpg", ".png", ".webp"):
+        existing = base_path + ext
+        if os.path.isfile(existing) and os.path.getsize(existing) > 0:
+            return existing
+    try:
+        request = urllib.request.Request(
+            str(artwork_url),
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            content_type = (response.headers.get("Content-Type") or "").lower()
+            data = response.read(10 * 1024 * 1024 + 1)
+        if not data or len(data) > 10 * 1024 * 1024:
+            return None
+        if "png" in content_type:
+            ext = ".png"
+        elif "webp" in content_type:
+            ext = ".webp"
+        else:
+            ext = ".jpg"
+        path = base_path + ext
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return path
+    except Exception:
+        return None
+
+
+def download_offline_track(url, artwork_url=None, download_dir=None):
+    """Download one song for offline listening: the audio file itself
+    (m4a/mp4 as delivered, no ffmpeg transcode) plus its cover image,
+    into the offline library directory. Lyrics are stored by the JS
+    side (lyrics cache + offline registry snapshot).
+
+    cleanup=False is essential: the cache path deletes files older than
+    7 days, which must never apply to the user's offline library.
+    """
+    import os
+    from . import stream as stream_api
+
+    target_dir = _offline_dir(download_dir)
+    os.makedirs(target_dir, exist_ok=True)
+    result = stream_api.get_audio_file(url, "high", target_dir, cleanup=False)
+    if not result.get("success") or not result.get("filePath"):
+        return result
+    file_path = result["filePath"]
+    base_path = os.path.splitext(file_path)[0]
+    artwork_path = _download_artwork(artwork_url, base_path)
+    return {
+        **result,
+        "offline": True,
+        "artworkPath": artwork_path,
+        "downloadDir": target_dir,
+    }

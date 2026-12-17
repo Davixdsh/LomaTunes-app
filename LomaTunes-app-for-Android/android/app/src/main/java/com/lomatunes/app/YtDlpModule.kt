@@ -134,6 +134,25 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         )
     }
 
+    // Offline library download: audio file + cover into filesDir/offline
+    // (user data, not cache: cache maintenance and update cache-clear
+    // must never delete it). Runs on the catalog executor so a long
+    // download never blocks playback extraction.
+    @ReactMethod
+    fun downloadOffline(url: String, artworkUrl: String, promise: Promise) {
+        val downloadDir = File(context.filesDir, "offline")
+        if (!downloadDir.exists()) downloadDir.mkdirs()
+        request(
+            "offline_download",
+            mapOf(
+                "url" to url,
+                "artworkUrl" to artworkUrl,
+                "downloadDir" to downloadDir.absolutePath
+            ),
+            promise
+        )
+    }
+
     @ReactMethod
     fun getVideoFile(url: String, quality: String, promise: Promise) {
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: ""
@@ -253,7 +272,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
             jsonToWritable(JSONTokener(result).nextValue())
         }
         when {
-            action == "import_playlist" || action == "search_suggestions" || (action == "search" && values["type"] == "music") -> runQueuedPython(promise, catalogExecutor, work)
+            action == "offline_download" || action == "import_playlist" || action == "search_suggestions" || (action == "search" && values["type"] == "music") -> runQueuedPython(promise, catalogExecutor, work)
             action == "status" -> runQueuedPython(promise, work = work)
             else -> runPython(promise, work)
         }

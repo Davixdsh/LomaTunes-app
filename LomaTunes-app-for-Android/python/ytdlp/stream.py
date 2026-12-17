@@ -602,7 +602,7 @@ def _audio_file_result(path: str, url: str, from_cache: bool = False) -> Dict[st
     }
 
 
-def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] = None) -> Dict[str, Any]:
+def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] = None, cleanup: bool = True) -> Dict[str, Any]:
     """Download the audio stream and deliver a playable local file.
 
     expo-av's ExoPlayer forces a generic User-Agent when fetching the
@@ -648,7 +648,7 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
     # of 3 days unused belongs to CacheMaintenanceService, in the background).
     try:
         now = __import__("time").time()
-        for name in os.listdir(download_dir):
+        for name in (os.listdir(download_dir) if cleanup else []):
             if not name.endswith(_AUDIO_EXTS) and not name.endswith((".part", ".ytdl")):
                 continue
             path = os.path.join(download_dir, name)

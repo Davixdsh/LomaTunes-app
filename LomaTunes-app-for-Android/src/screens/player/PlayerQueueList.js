@@ -17,6 +17,7 @@ export default function PlayerQueueList({
   upcomingQueue,
   queueIndex,
   seedArtist,
+  playlistName,
   renderQueueItem,
   videoQueueRef,
   videoQueueOffsetRef,
@@ -48,7 +49,11 @@ export default function PlayerQueueList({
     <View style={styles.queueSection}>
       <View style={styles.queueHeader}>
         <Text style={styles.queueTitle}>Próximas músicas</Text>
-        {seedArtist ? (
+        {playlistName ? (
+          <Text style={styles.queueSubtitle} numberOfLines={1}>
+            da playlist {playlistName}
+          </Text>
+        ) : seedArtist ? (
           <Text style={styles.queueSubtitle} numberOfLines={1}>
             relacionadas a {seedArtist}
           </Text>

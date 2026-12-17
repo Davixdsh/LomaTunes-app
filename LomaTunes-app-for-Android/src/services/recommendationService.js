@@ -39,12 +39,15 @@ import {
 
 // Query variations to find more songs by the same artist. The
 // first is the most direct; the others are used in queue extensions.
+// Ordered so the artist's most famous songs come first: a plain artist
+// search on YouTube Music returns the top songs in popularity order, and
+// "top hits" reinforces that. Obscure variants only fill later pages.
 const QUERY_VARIANTS = [
   (artist) => artist,
-  (artist) => `${artist} música`,
+  (artist) => `${artist} top hits`,
   (artist) => `${artist} official audio`,
   (artist) => `${artist} - topic`,
-  (artist) => `${artist} lyrics`,
+  (artist) => `${artist} música`,
 ];
 
 // Last variations used only when direct artist searches are
@@ -118,7 +121,19 @@ export function rankRecommendationCandidates(candidates, {
     const songKey = recommendationSongKey(track);
     const artistProfile = profile?.artists?.[artist];
     const trackProfile = profile?.tracks?.[songKey];
+    // Source priority (Davi's rule): songs already in the user's own
+    // playlists and the artist's most famous songs lead the queue.
+    // __recRank is the position inside its source list (search results
+    // arrive in popularity order, so a low rank = a famous song).
+    const source = track.__recSource || null;
+    const sourceRank = Number.isFinite(track.__recRank) ? track.__recRank : index;
     let score = Math.max(0, 12 - index * 0.35); // provider relevance
+    if (source === 'playlist') score += 18;
+    else if (source === 'artist-top') score += Math.max(0, 16 - sourceRank * 1.1);
+    else if (source === 'favourite-top') score += Math.max(0, 12 - sourceRank * 1.1);
+    else if (source === 'history') score += 8;
+    const views = Number(track.viewCount || track.views || track.playCount || 0);
+    if (views > 0) score += Math.min(10, Math.log10(views));
     if (artist && artist === seedArtist) score += 14;
     score += genres.filter(genre => seedGenres.has(genre)).length * 5;
     score += Math.min(18, Math.max(-18, artistProfile?.score || 0));
@@ -144,7 +159,8 @@ export function rankRecommendationCandidates(candidates, {
       if (adjusted > bestAdjusted) { best = item; bestAdjusted = adjusted; }
     }
     scored.splice(scored.indexOf(best), 1);
-    selected.push(best.track);
+    const { __recSource, __recRank, ...cleanTrack } = best.track;
+    selected.push(cleanTrack);
     if (best.artist) selectedArtists.set(best.artist, (selectedArtists.get(best.artist) || 0) + 1);
     for (const genre of best.genres) selectedGenres.set(genre, (selectedGenres.get(genre) || 0) + 1);
   }
@@ -248,6 +264,37 @@ export function pickArtistQueryName(track) {
   return null;
 }
 
+/** Tag candidates with where they came from and their rank in that list. */
+function annotateSource(tracks, source) {
+  return (tracks || []).map((track, index) => ({ ...track, __recSource: source, __recRank: index }));
+}
+
+/**
+ * Merge duplicate candidates (same video or same song) keeping the
+ * strongest source tag, so a famous artist song that is ALSO in one of
+ * the user's playlists gets the playlist priority instead of whichever
+ * copy happened to be collected first.
+ */
+const SOURCE_PRIORITY = { playlist: 4, 'artist-top': 3, 'favourite-top': 2, history: 1 };
+function mergeCandidatePool(pool) {
+  const byKey = new Map();
+  const result = [];
+  for (const track of pool || []) {
+    const key = trackIdentityKey(track) || musicIdentityKey(track);
+    if (!key || !byKey.has(key)) {
+      if (key) byKey.set(key, result.length);
+      result.push(track);
+      continue;
+    }
+    const existing = result[byKey.get(key)];
+    const better = (SOURCE_PRIORITY[track.__recSource] || 0) > (SOURCE_PRIORITY[existing.__recSource] || 0)
+      || ((SOURCE_PRIORITY[track.__recSource] || 0) === (SOURCE_PRIORITY[existing.__recSource] || 0)
+        && (track.__recRank ?? 99) < (existing.__recRank ?? 99));
+    if (better) result[byKey.get(key)] = { ...existing, __recSource: track.__recSource, __recRank: track.__recRank };
+  }
+  return result;
+}
+
 async function candidatesFromPlaylists(userId) {
   try {
     const { playlists = [] } = await getPlaylists(userId);
@@ -258,16 +305,17 @@ async function candidatesFromPlaylists(userId) {
   } catch (_) { return []; }
 }
 
-function candidatesFromUser(userId) {
-  const cloud = userId ? Promise.all([
-    getMostPlayed(userId, 50).catch(() => ({ tracks: [] })),
-    getHistory(userId, 50).catch(() => ({ history: [] })),
-  ]).then(([mostPlayed, history]) => [
-    ...(mostPlayed.tracks || []),
-    ...(history.history || []),
-  ]) : Promise.resolve([]);
-  return Promise.all([cloud, candidatesFromPlaylists(userId)])
-    .then(groups => groups.flat()).catch(() => []);
+async function candidatesFromUser(userId) {
+  const [mostPlayed, history, playlistTracks] = await Promise.all([
+    userId ? getMostPlayed(userId, 50).catch(() => ({ tracks: [] })) : Promise.resolve({ tracks: [] }),
+    userId ? getHistory(userId, 50).catch(() => ({ history: [] })) : Promise.resolve({ history: [] }),
+    candidatesFromPlaylists(userId),
+  ]).catch(() => [{ tracks: [] }, { history: [] }, []]);
+  return {
+    // The user's own playlists are a first-class recommendation source.
+    playlist: annotateSource(playlistTracks, 'playlist'),
+    history: annotateSource([...(mostPlayed.tracks || []), ...(history.history || [])], 'history'),
+  };
 }
 
 /**
@@ -355,22 +403,40 @@ async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants,
   const pool = [];
   const poolLimit = Math.max(maxResults * 3, 18);
 
-  const variantSearch = await runArtistSearchVariants(
-    artistName, seen, maxResults <= 3 ? maxResults : Math.min(poolLimit, Math.max(maxResults * 2, 12)), usedVariants,
-    { referenceTrack: seedTrack, requireRelated: true }
-  );
-  pool.push(...variantSearch.tracks);
+  // Artist top songs and the user's own library are collected in
+  // parallel; neither may starve the other out of the pool.
+  // The artist search dedupes against its OWN seen registry: if it shared
+  // the main one, a song that is both a famous artist song and in the
+  // user's playlist would be marked seen as artist-top and the playlist
+  // copy (the higher-priority source) would be dropped before ranking.
+  const artistSeen = createSeen(existingTracks);
+  markSeen(artistSeen, seedTrack);
+  const [variantSearch, local] = await Promise.all([
+    runArtistSearchVariants(
+      artistName, artistSeen, maxResults <= 3 ? maxResults : Math.min(poolLimit, Math.max(maxResults * 2, 12)), usedVariants,
+      { referenceTrack: seedTrack, requireRelated: true }
+    ),
+    candidatesFromUser(userId),
+  ]);
 
-  const local = await candidatesFromUser(userId);
-  if (local.length && !Object.keys(profile?.artists || {}).length) {
+  const localAll = [...local.playlist, ...local.history];
+  if (localAll.length && !Object.keys(profile?.artists || {}).length) {
     // First run after this feature lands: learn from the library/history
     // the user already has instead of starting from an empty profile.
     profile = await recordRecommendationSignals(
-      local.slice(0, 100).map(track => ({ type: 'play', track }))
+      localAll.slice(0, 100).map(track => ({ type: 'play', track }))
     ).catch(() => profile);
   }
-  if (local.length) {
-    pool.push(...dedupeAndSlice(await personalizeQueue(local), seen, poolLimit - pool.length));
+  // Playlist songs get reserved pool room even when the artist search
+  // already filled its share; ranking decides the final order.
+  if (local.playlist.length) {
+    pool.push(...dedupeAndSlice(await personalizeQueue(local.playlist), seen, Math.max(maxResults, 12)));
+  }
+  // Artist top songs next, deduped against the main registry so playlist
+  // copies already in the pool keep their priority tag.
+  pool.push(...dedupeAndSlice(annotateSource(variantSearch.tracks, 'artist-top'), seen, poolLimit));
+  if (local.history.length && pool.length < poolLimit) {
+    pool.push(...dedupeAndSlice(await personalizeQueue(local.history), seen, poolLimit - pool.length));
   }
 
   if (maxResults > 3 && pool.length < poolLimit) {
@@ -380,7 +446,7 @@ async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants,
       .slice(0, 2);
     for (const entry of favouriteArtists) {
       if (pool.length >= poolLimit) break;
-      pool.push(...await searchArtistTracks(entry.label || entry.key, seen, 12, { requireRelated: false }));
+      pool.push(...annotateSource(await searchArtistTracks(`${entry.label || entry.key} top hits`, seen, 12, { requireRelated: false }), 'favourite-top'));
     }
     const genre = recommendationGenres(seedTrack)[0] || topProfileEntries(profile?.genres, 1)[0]?.key;
     if (genre && pool.length < poolLimit) {
@@ -392,7 +458,7 @@ async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants,
     pool.push(...await runFallbackSearches(seedTrack, artistName, seen, maxResults - pool.length));
   }
 
-  const tracks = rankRecommendationCandidates(pool, {
+  const tracks = rankRecommendationCandidates(mergeCandidatePool(pool), {
     profile, seedTrack, existingTracks, limit: maxResults,
   });
   logEvent('PREFETCH', 'Músicas relacionadas selecionadas', {

@@ -69,7 +69,12 @@ export default function PlayerScreen({ route, navigation }) {
 
   const initialQueue = Array.isArray(route.params?.queue) ? route.params.queue.filter(Boolean) : [];
   const isPlaylistQueue = Array.isArray(route.params?.queue);
-  const initialTrack = route.params?.track || initialQueue[0] || null;
+  // Playlist page: start at the chosen track; the next songs are the
+  // next playlist tracks (and previous keeps working), no recommendations.
+  const initialIndex = initialQueue.length
+    ? Math.min(Math.max(0, Number(route.params?.initialIndex) || 0), initialQueue.length - 1)
+    : 0;
+  const initialTrack = route.params?.track || initialQueue[initialIndex] || null;
   const initialMediaType = route.params?.initialMediaType === 'video' ? 'video' : 'audio';
 
   const [videoSource, setVideoSource] = useState(null);
@@ -181,6 +186,7 @@ export default function PlayerScreen({ route, navigation }) {
   } = usePlayerQueue({
     initialQueue,
     initialTrack,
+    initialIndex,
     isPlaylistQueue,
     playQueueTrackRef,
     touchVisibleControls,
@@ -247,8 +253,18 @@ export default function PlayerScreen({ route, navigation }) {
     });
     // Response from an old request/song change: never apply.
     if (lyricsReqIdRef.current !== requestId || !displayed) return;
-    if (result.ok) setLyrics({ status: 'ready', key, data: result.data });
-    else if (result.status === 'unavailable') setLyrics({ status: 'unavailable', key, data: null });
+    if (result.ok) { setLyrics({ status: 'ready', key, data: result.data }); return; }
+    // Offline download snapshot: lyrics saved with the song win over an
+    // unavailable/error state when there is no internet.
+    try {
+      const { getOfflineEntry } = await import('../services/offlineService');
+      const entry = await getOfflineEntry(track);
+      if (entry?.lyrics && lyricsReqIdRef.current === requestId) {
+        setLyrics({ status: 'ready', key, data: entry.lyrics });
+        return;
+      }
+    } catch (_) {}
+    if (result.status === 'unavailable') setLyrics({ status: 'unavailable', key, data: null });
     else setLyrics({ status: 'error', key, data: null });
   }, []);
 
@@ -431,9 +447,9 @@ export default function PlayerScreen({ route, navigation }) {
       // and play every track; do not build an automatic queue.
       const seedQueue = initialQueue.length ? initialQueue : [initialTrack];
       setQueue(seedQueue);
-      setQueueIndex(0);
+      setQueueIndex(initialIndex);
       queueRef.current = seedQueue;
-      queueIndexRef.current = 0;
+      queueIndexRef.current = initialIndex;
       const kickOff = async () => {
         const queueBuild = initialQueue.length ? Promise.resolve() : rebuildQueueAround(initialTrack, 1);
         await loadAndPlay(initialTrack, initialMediaType, { directVideo: initialMediaType === 'video' });
@@ -610,7 +626,8 @@ export default function PlayerScreen({ route, navigation }) {
       variant="audio"
       upcomingQueue={upcomingQueue}
       queueIndex={queueIndex}
-      seedArtist={queueMetaRef.current.seedTrack?.artist}
+      seedArtist={isPlaylistQueue ? null : queueMetaRef.current.seedTrack?.artist}
+      playlistName={isPlaylistQueue ? route.params?.playlistName : null}
       renderQueueItem={renderQueueItem}
     />
   );

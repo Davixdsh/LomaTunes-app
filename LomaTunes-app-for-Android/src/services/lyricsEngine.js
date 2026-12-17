@@ -288,6 +288,30 @@ export function layoutSegments(segments, lineText) {
 }
 
 /**
+ * Group laid-out segments into whole WORDS for line wrapping.
+ *
+ * A word is a run of segments with no word space between them (Latin or
+ * Korean syllables of one word, or one word segment). The renderer wraps
+ * only BETWEEN these groups: a word that does not fit the rest of the
+ * visual line moves whole to the next visual line, never split mid-word
+ * ("leg / endary") and never leaving a blank line behind. Each group
+ * keeps whether a real space follows it.
+ */
+export function groupSegmentsIntoWords(laidOutSegments) {
+  const words = [];
+  let current = [];
+  for (const segment of laidOutSegments || []) {
+    current.push(segment);
+    if (segment.spaceAfter) {
+      words.push({ segments: current, spaceAfter: true });
+      current = [];
+    }
+  }
+  if (current.length) words.push({ segments: current, spaceAfter: false });
+  return words;
+}
+
+/**
  * Active line for a real player position: the last line whose timestamp has
  * passed (50ms early tolerance, same as the previous linear scan). Binary
  * search so a position update never walks the whole lyric.
