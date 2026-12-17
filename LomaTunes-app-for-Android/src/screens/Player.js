@@ -376,6 +376,7 @@ export default function PlayerScreen({ route, navigation }) {
     hudOpacity,
     setControlsVisible,
     setLyricsVisible,
+    onTrackSelected: requestLyrics,
   });
   playQueueTrackRef.current = playQueueTrack;
 

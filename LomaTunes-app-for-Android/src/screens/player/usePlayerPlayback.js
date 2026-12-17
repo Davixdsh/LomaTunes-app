@@ -123,6 +123,7 @@ export default function usePlayerPlayback({
   hudOpacity,
   setControlsVisible,
   setLyricsVisible,
+  onTrackSelected,
 }) {
   const applyIdentifiedTrack = useCallback((identifiedTrack) => {
     if (!identifiedTrack || !identifiedTrack.uri) return;
@@ -212,6 +213,16 @@ export default function usePlayerPlayback({
     // Trigger central identification (MusicBrainz) in the background.
     // The result is shared between audioSource, lyrics and prefetch.
     identifyTrackCentral(track).catch(() => {});
+
+    // Lyrics + hi-res cover start NOW, in parallel with finding/extracting
+    // the audio or clip version below — they only need title/artist, so
+    // waiting for the version would waste the whole extraction time.
+    // Track-change cancellation lives in requestLyrics (request id), and
+    // the service dedupes identical in-flight searches.
+    if (!isRetry && track) {
+      currentTrackRef.current = track;
+      Promise.resolve(onTrackSelected?.(track)).catch(() => {});
+    }
 
     // Absolute priority for the current media: interrupt the background
     // preload window BEFORE starting this load. The native module
