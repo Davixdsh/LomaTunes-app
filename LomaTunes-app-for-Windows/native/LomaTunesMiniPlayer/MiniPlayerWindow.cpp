@@ -36,9 +36,17 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+struct LyricSegment {
+  double startMs = 0;
+  double endMs = 0;
+  std::wstring text;
+  bool spaceAfter = false;
+};
+
 struct LyricLine {
   double timeMs = 0;
   std::wstring text;
+  std::vector<LyricSegment> segments;
 };
 
 struct State {
@@ -143,6 +151,17 @@ bool ParseState(std::string const &stateJson, State &out) {
         LyricLine entry;
         entry.timeMs = line.GetNamedNumber(L"timeMs", 0);
         entry.text = std::wstring(line.GetNamedString(L"text", L""));
+        if (line.HasKey(L"segments")) {
+          for (auto const &segValue : line.GetNamedArray(L"segments")) {
+            auto seg = segValue.GetObject();
+            LyricSegment segment;
+            segment.startMs = seg.GetNamedNumber(L"startMs", 0);
+            segment.endMs = seg.GetNamedNumber(L"endMs", 0);
+            segment.text = std::wstring(seg.GetNamedString(L"text", L""));
+            segment.spaceAfter = seg.GetNamedBoolean(L"spaceAfter", false);
+            if (!segment.text.empty()) entry.segments.push_back(std::move(segment));
+          }
+        }
         out.lyricsLines.push_back(std::move(entry));
       }
     }
@@ -332,6 +351,92 @@ int ActiveLyricIndex(State const &state, double positionMs) {
   return answer;
 }
 
+// Green karaoke fill for the active line, same animation as the normal
+// Player: each timed segment fills left-to-right following the
+// interpolated position. The miniplayer only received line text before,
+// so its lyrics swapped lines with no fill animation at all.
+void PaintKaraokeLine(Gdiplus::Graphics &graphics, LyricLine const &line,
+                      Gdiplus::RectF const &area, float centerY, float scale,
+                      double positionMs) {
+  using namespace Gdiplus;
+  FontFamily family(L"Segoe UI");
+  Font font(&family, 19 * scale, FontStyleBold, UnitPixel);
+  SolidBrush baseBrush(Color(110, 255, 255, 255));
+  SolidBrush greenBrush(Color(255, 0x1D, 0xB9, 0x54));
+  StringFormat format;
+  format.SetFormatFlags(StringFormatFlagsNoWrap);
+  format.SetLineAlignment(StringAlignmentCenter);
+
+  auto measure = [&](std::wstring const &text) {
+    RectF bounds;
+    graphics.MeasureString(text.c_str(), -1, &font, PointF(0, 0), &format,
+                           &bounds);
+    return bounds.Width;
+  };
+  float spaceWidth = std::max(2.0f, measure(L"x x") - measure(L"xx"));
+  std::vector<float> widths;
+  for (auto const &segment : line.segments) widths.push_back(measure(segment.text));
+
+  // Wrap into visual lines, breaking at word boundaries (spaceAfter)
+  // whenever possible so a word never splits across lines.
+  std::vector<std::vector<int>> visual;
+  std::vector<int> current;
+  float currentWidth = 0;
+  for (int i = 0; i < static_cast<int>(line.segments.size()); ++i) {
+    float extra = widths[i] + (line.segments[i].spaceAfter ? spaceWidth : 0);
+    bool wordBoundary = current.empty() ||
+                        line.segments[current.back()].spaceAfter;
+    if (!current.empty() && currentWidth + extra > area.Width &&
+        (wordBoundary || currentWidth > area.Width)) {
+      visual.push_back(current);
+      current.clear();
+      currentWidth = 0;
+    }
+    current.push_back(i);
+    currentWidth += extra;
+  }
+  if (!current.empty()) visual.push_back(current);
+
+  float lineHeight = 27 * scale;
+  float y = centerY - lineHeight * static_cast<float>(visual.size()) / 2;
+  for (auto const &row : visual) {
+    float rowWidth = 0;
+    for (int index : row) {
+      rowWidth += widths[index] +
+                  (line.segments[index].spaceAfter ? spaceWidth : 0);
+    }
+    if (!row.empty() && line.segments[row.back()].spaceAfter) {
+      rowWidth -= spaceWidth;
+    }
+    float x = area.X + std::max(0.0f, (area.Width - rowWidth) / 2);
+    for (int index : row) {
+      auto const &segment = line.segments[index];
+      RectF rect(x, y, widths[index] + 4, lineHeight);
+      graphics.DrawString(segment.text.c_str(), -1, &font, rect, &format,
+                          &baseBrush);
+      double progress = 0;
+      if (positionMs > segment.startMs &&
+          (segment.endMs <= segment.startMs || positionMs >= segment.endMs)) {
+        progress = 1;
+      } else if (positionMs > segment.startMs) {
+        progress = (positionMs - segment.startMs) /
+                   (segment.endMs - segment.startMs);
+      }
+      if (progress > 0) {
+        GraphicsState saved = graphics.Save();
+        graphics.SetClip(RectF(x, y, widths[index] * static_cast<float>(progress),
+                               lineHeight),
+                         CombineModeIntersect);
+        graphics.DrawString(segment.text.c_str(), -1, &font, rect, &format,
+                            &greenBrush);
+        graphics.Restore(saved);
+      }
+      x += widths[index] + (segment.spaceAfter ? spaceWidth : 0);
+    }
+    y += lineHeight;
+  }
+}
+
 void PaintLyrics(Gdiplus::Graphics &graphics, State const &state,
                  Layout const &layout, double positionMs) {
   using namespace Gdiplus;
@@ -363,6 +468,11 @@ void PaintLyrics(Gdiplus::Graphics &graphics, State const &state,
       RectF lineRect(area.X, centerY + offset * lineHeight - lineHeight / 2,
                      area.Width, lineHeight);
       bool isActive = offset == 0;
+      if (isActive && !state.lyricsLines[index].segments.empty()) {
+        PaintKaraokeLine(graphics, state.lyricsLines[index], area, centerY,
+                         layout.scale, positionMs);
+        continue;
+      }
       graphics.DrawString(state.lyricsLines[index].text.c_str(), -1,
                           isActive ? &activeFont : &dimFont, lineRect, &center,
                           isActive ? &activeBrush : &dimBrush);
@@ -398,6 +508,15 @@ void Paint(HWND hwnd) {
   HGDIOBJ oldBitmap = SelectObject(memoryDc, bitmap);
   {
     Gdiplus::Graphics graphics(memoryDc);
+    // Timer ticks invalidate only the cover/progress region; clip all
+    // drawing to it so a 30fps karaoke tick does not repaint title,
+    // artist and background every frame.
+    Gdiplus::RectF invalidRect(
+        static_cast<Gdiplus::REAL>(paint.rcPaint.left),
+        static_cast<Gdiplus::REAL>(paint.rcPaint.top),
+        static_cast<Gdiplus::REAL>(paint.rcPaint.right - paint.rcPaint.left),
+        static_cast<Gdiplus::REAL>(paint.rcPaint.bottom - paint.rcPaint.top));
+    graphics.SetClip(invalidRect);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
     auto state = Snapshot();
@@ -421,7 +540,7 @@ void Paint(HWND hwnd) {
                      radius * 2, 0, 90);
     coverPath.AddArc(cx, cy + ch - radius * 2, radius * 2, radius * 2, 90, 90);
     coverPath.CloseFigure();
-    graphics.SetClip(&coverPath);
+    graphics.SetClip(&coverPath, Gdiplus::CombineModeIntersect);
     Gdiplus::SolidBrush coverFallback(Gdiplus::Color(255, 0x28, 0x28, 0x28));
     graphics.FillRectangle(&coverFallback, cx, cy, cw, ch);
     if (g_coverBitmap) {
@@ -497,6 +616,7 @@ void Paint(HWND hwnd) {
       }
     }
     graphics.ResetClip();
+    graphics.SetClip(invalidRect);
 
     // Progress at the cover bottom: thin always, thicker with times on
     // hover (Spotify reference), clickable to seek either way.
@@ -547,7 +667,10 @@ void Paint(HWND hwnd) {
                      Gdiplus::RectF(infoX, infoY + 28 * layout.scale, infoW,
                                     22 * layout.scale));
   }
-  BitBlt(dc, 0, 0, width, height, memoryDc, 0, 0, SRCCOPY);
+  BitBlt(dc, paint.rcPaint.left, paint.rcPaint.top,
+         paint.rcPaint.right - paint.rcPaint.left,
+         paint.rcPaint.bottom - paint.rcPaint.top, memoryDc,
+         paint.rcPaint.left, paint.rcPaint.top, SRCCOPY);
   SelectObject(memoryDc, oldBitmap);
   DeleteObject(bitmap);
   DeleteDC(memoryDc);
@@ -596,8 +719,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
         InvalidateRect(hwnd, nullptr, FALSE);
       } else if (g_visible) {
         auto state = Snapshot();
-        if (state->isPlaying || g_showLyrics) {
-          InvalidateRect(hwnd, nullptr, FALSE);
+        if (state->isPlaying) {
+          // Progress + karaoke fill live inside the cover rect.
+          Layout layout = ComputeLayout(hwnd);
+          InvalidateRect(hwnd, &layout.cover, FALSE);
         }
       }
       return 0;
@@ -714,7 +839,7 @@ void WindowThread() {
   DWORD cornerPreference = 2; // DWMWCP_ROUND
   DwmSetWindowAttribute(g_hwnd, static_cast<DWMWINDOWATTRIBUTE>(33),
                         &cornerPreference, sizeof(cornerPreference));
-  SetTimer(g_hwnd, kTimerId, 50, nullptr);
+  SetTimer(g_hwnd, kTimerId, 33, nullptr);
 
   MSG msg{};
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -789,7 +914,10 @@ std::string MiniPlayerWindow::UpdatePosition(double positionMs,
     next->anchoredAt = Clock::now();
     g_state = next;
   }
-  if (g_hwnd && g_visible) InvalidateRect(g_hwnd, nullptr, FALSE);
+  if (g_hwnd && g_visible) {
+    Layout layout = ComputeLayout(g_hwnd);
+    InvalidateRect(g_hwnd, &layout.cover, FALSE);
+  }
   std::string result = g_visible ? "visible" : "hidden";
   {
     std::lock_guard<std::mutex> lock(g_mutex);

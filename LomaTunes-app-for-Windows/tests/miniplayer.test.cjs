@@ -105,3 +105,19 @@ test('miniplayer keeps its own icons; original Player adopted the shapes', () =>
   assert.match(controls, /backgroundColor: '#1DB954'/);
   assert.doesNotMatch(controls, /⏭|⏮|⏸/);
 });
+
+test('miniplayer paints the karaoke fill and repaints only the cover region', () => {
+  const src = cpp();
+  assert.match(src, /PaintKaraokeLine/);
+  assert.match(src, /struct LyricSegment/);
+  assert.match(src, /GetNamedArray\(L"segments"\)/);
+  assert.match(src, /0x1D, 0xB9, 0x54/);
+  // 33ms tick invalidating only the cover rect, clipped paint + BitBlt.
+  assert.match(src, /SetTimer\(g_hwnd, kTimerId, 33, nullptr\)/);
+  assert.match(src, /InvalidateRect\(hwnd, &layout\.cover, FALSE\)/);
+  assert.match(src, /paint\.rcPaint\.left/);
+  const state = fs.readFileSync(path.join(root, '..',
+    'LomaTunes-app-for-Android/src/utils/miniPlayerState.js'), 'utf8');
+  assert.match(state, /segments:/);
+  assert.match(state, /spaceAfter/);
+});

@@ -5,6 +5,7 @@ import {
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
+  Animated,
 } from 'react-native';
 import styles from './player/Player.styles';
 import usePlayerControls from './player/usePlayerControls';
@@ -87,32 +88,56 @@ function SmoothProgressBar({
   seekBarWidthRef,
 }) {
   const anchorRef = useRef({ pos: position || 0, at: monotonicNowMs() });
-  const [displayMs, setDisplayMs] = useState(position || 0);
+  const displayMsRef = useRef(position || 0);
+  const barWidthRef = useRef(0);
+  const paintedWidthRef = useRef(-1);
+  const fillValue = useRef(new Animated.Value(0)).current;
+  // Only the elapsed-time TEXT is React state, and it changes once a
+  // second. The fill itself is an Animated width written imperatively
+  // per frame: the old per-frame setState re-rendered this subtree at
+  // 60fps on top of the karaoke fill doing the same.
+  const [shownSecondMs, setShownSecondMs] = useState(position || 0);
+
+  const paint = useCallback((ms) => {
+    displayMsRef.current = ms;
+    const width = barWidthRef.current;
+    if (width > 0 && duration > 0) {
+      const target = width * Math.min(1, Math.max(0, ms / duration));
+      if (Math.abs(paintedWidthRef.current - target) > 0.25) {
+        paintedWidthRef.current = target;
+        fillValue.setValue(target);
+      }
+    }
+    setShownSecondMs((previous) => (
+      Math.floor(previous / 1000) === Math.floor(ms / 1000) ? previous : ms
+    ));
+  }, [duration, fillValue]);
 
   // Re-anchor on every real sample without stepping backwards when the
   // sample is slightly behind what interpolation already painted.
   useEffect(() => {
     const now = monotonicNowMs();
     anchorRef.current = reanchorPosition(anchorRef.current, position || 0, now, isPlaying, duration);
-    if (!isPlaying) setDisplayMs(position || 0);
-  }, [position, isPlaying, duration]);
+    if (!isPlaying && seekPreviewMs == null) paint(position || 0);
+  }, [position, isPlaying, duration, seekPreviewMs, paint]);
 
   useEffect(() => {
-    if (!isPlaying || seekPreviewMs != null) return undefined;
+    if (seekPreviewMs != null) {
+      paint(seekPreviewMs);
+      return undefined;
+    }
+    if (!isPlaying) return undefined;
     let frame;
     const loop = () => {
       const now = monotonicNowMs();
-      setDisplayMs((previous) => smoothDisplayPosition(previous, anchorRef.current, now, true, duration));
+      paint(smoothDisplayPosition(displayMsRef.current, anchorRef.current, now, true, duration));
       frame = requestFrame(loop);
     };
     frame = requestFrame(loop);
     return () => cancelFrame(frame);
-  }, [isPlaying, seekPreviewMs, duration]);
+  }, [isPlaying, seekPreviewMs, duration, paint]);
 
-  const shownMs = seekPreviewMs != null ? seekPreviewMs : displayMs;
-  const displayPercent = duration > 0
-    ? Math.min(100, Math.max(0, (shownMs / duration) * 100))
-    : 0;
+  const shownMs = seekPreviewMs != null ? seekPreviewMs : shownSecondMs;
   return (
     <View style={styles.progressContainer}>
       <Text style={styles.time}>{formatTime(shownMs)}</Text>
@@ -135,11 +160,17 @@ function SmoothProgressBar({
           disabled={!(duration > 0)}
           onPress={onTouchSeek}
           onLayout={(event) => {
-            seekBarWidthRef.current = event.nativeEvent.layout.width;
+            const width = event.nativeEvent.layout.width;
+            seekBarWidthRef.current = width;
+            if (Math.abs(barWidthRef.current - width) > 0.5) {
+              barWidthRef.current = width;
+              paintedWidthRef.current = -1;
+              paint(displayMsRef.current);
+            }
           }}
         >
           <View style={styles.progressBar}>
-            <View style={[styles.progressFill, { width: `${displayPercent}%` }]} />
+            <Animated.View style={[styles.progressFill, { width: fillValue }]} />
           </View>
         </TouchableOpacity>
       </Focusable>
@@ -323,9 +354,8 @@ export default function PlayerScreen({ route, navigation }) {
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
-    positionRef.current = position;
     mediaTypeRef.current = mediaType;
-  }, [isPlaying, position, mediaType]);
+  }, [isPlaying, mediaType]);
 
 
 
@@ -932,10 +962,6 @@ export default function PlayerScreen({ route, navigation }) {
   }, [miniPlayerVisible, lyricsKeyNow, hiResCoverUrl, currentTrack?.title,
     currentTrack?.artist, currentTrack?.artworkUrl, isPlaying, duration,
     lyricsDataNow, lyricsStatusNow]);
-
-  useEffect(() => {
-    if (miniPlayerVisible) updateMiniPlayerPosition(position, duration, isPlaying);
-  }, [miniPlayerVisible, position, duration, isPlaying]);
 
   // Steady tick while the miniplayer floats: drains queued native actions
   // (play/next/previous/seek) and keeps its lyric line in sync even when

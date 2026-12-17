@@ -1,14 +1,17 @@
 import { onMusicPreferencesChange, getPreferenceScope } from './musicPreferencesService';
 import { getUrlExpiryMs } from '../utils/streamMetadata';
 /**
- * Prepare the audio URLs for the next three queue tracks.
- * Music video search starts from the Player's video control.
+ * Prepare the audio AND music-video URLs for the next three queue
+ * tracks, sequentially (one native extraction at a time, so prefetch
+ * never competes with playback or the karaoke animation). Clicking
+ * "ver videoclipe" on a track that was upcoming then starts from the
+ * prefetched clip instead of searching/extracting only on click.
  */
 
 import { getStreamUrl } from './mediaService';
 import { getVideoId } from './artistService';
 import { prefetchLyricsForTrack } from './lyricsService';
-import { resolveAudioSource } from './audioSourceService';
+import { resolveAudioSource, resolveVideoSource } from './audioSourceService';
 import {
   startOperation,
   logEvent,
@@ -55,6 +58,7 @@ function pruneStaleStates(queue, currentIndex) {
     const idPart = videoId || track?.id || track?.uri || null;
     if (!idPart) return;
     allowed.add(taskKey(track, 'audio'));
+    allowed.add(taskKey(track, 'video'));
   };
   for (let index = Math.max(0, currentIndex - 2);
     index <= currentIndex + MAX_AHEAD_TRACKS && index < queue.length;
@@ -197,7 +201,9 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
   let resolvedSource = null;
 
   try {
-    resolvedSource = await resolveAudioSource(track);
+    resolvedSource = mediaType === 'video'
+      ? await resolveVideoSource(track, { allowLocalSearch: true })
+      : await resolveAudioSource(track);
     if (resolvedSource?.uri) effectiveUri = resolvedSource.uri;
   } catch (error) {
     logEvent('PREFETCH', 'Falha ao identificar fonte', { level: 'error', detail: { error: error.message } });
@@ -206,13 +212,21 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
   // The remote search may have finished after the user changed tracks.
   // Never start native extraction for an already-canceled window.
   if (session !== activeSession || !enabled || pendingWindow) return 'cancelled';
-  if (!resolvedSource?.uri) {
+  if (!resolvedSource?.uri || resolvedSource.fallback) {
+    if (mediaType === 'video') {
+      // No official clip for this track: a settled answer, not an error.
+      // Retrying it every window would burn searches for nothing; the
+      // state is pruned when the track leaves the next-three window.
+      setState(originalKey, { key: originalKey, type: mediaType, status: 'unavailable', title: track?.title || '', error: null });
+      logEvent('PREFETCH', 'Clipe indisponível para a faixa (sem nova tentativa na janela)', { level: 'warn' });
+      return 'unavailable';
+    }
     setState(originalKey, { key: originalKey, type: mediaType, status: 'error', title: track?.title || '', error: 'Sem endereço para a faixa selecionada' });
     logEvent('PREFETCH', `${mediaType} ignorado: fonte oficial não confirmada`, { level: 'warn' });
     return 'error';
   }
 
-  const quality = AUDIO_QUALITY;
+  const quality = mediaType === 'video' ? '1440p' : AUDIO_QUALITY;
   const operation = startOperation(
     'PREFETCH',
     `Preparando ${mediaType} "${track?.title || ''}" (${displayRole})`,
@@ -345,21 +359,29 @@ async function runWindow(session, tasks, payload) {
   }
 
   for (const { track } of tasks) {
-    if (isPrefetched(track)) prefetchLyricsForTrack(track).catch(() => {});
+    if (isPrefetched(track, 'audio')) prefetchLyricsForTrack(track).catch(() => {});
   }
 }
 
 function buildWindowTasks(ahead, current) {
   const tasks = [];
-  const seen = new Set(current ? [taskKey(current, 'audio')] : []);
+  const seen = new Set(current
+    ? [taskKey(current, 'audio'), taskKey(current, 'video')]
+    : []);
   for (let index = 0; index < ahead.length; index += 1) {
     const track = ahead[index];
     if (!track) continue;
-    const key = taskKey(track, 'audio');
-    const state = states.get(key);
-    if (seen.has(key) || state?.status === 'downloading' || (state?.status === 'ready' && !isStreamExpired(state))) continue;
-    seen.add(key);
-    tasks.push({ track, mediaType: 'audio', offset: index + 1 });
+    // Audio first, then the clip, per track: the imminent next song is
+    // fully ready (both versions) before work starts on the one after.
+    for (const mediaType of ['audio', 'video']) {
+      const key = taskKey(track, mediaType);
+      const state = states.get(key);
+      if (seen.has(key) || state?.status === 'downloading'
+        || state?.status === 'unavailable'
+        || (state?.status === 'ready' && !isStreamExpired(state))) continue;
+      seen.add(key);
+      tasks.push({ track, mediaType, offset: index + 1 });
+    }
   }
   return tasks;
 }
@@ -371,7 +393,9 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
   const current = queue[currentIndex];
   const key = JSON.stringify([
     current ? taskKey(current, 'audio') : null,
-    ...ahead.map(track => track ? taskKey(track, 'audio') : null),
+    ...ahead.flatMap(track => (track
+      ? [taskKey(track, 'audio'), taskKey(track, 'video')]
+      : [null])),
   ]);
   const payload = { queue, currentIndex, mediaType, key };
   if (windowPromise) {

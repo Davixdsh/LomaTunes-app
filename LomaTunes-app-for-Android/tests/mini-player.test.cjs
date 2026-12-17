@@ -26,7 +26,10 @@ test('buildMiniPlayerState: cover, playback and synced lyrics in ms', () => {
     lyricsData: {
       synced: true,
       lines: [
-        { time: 1.5, text: 'line one' },
+        { time: 1.5, text: 'line one', segments: [
+          { text: 'line ', startMs: 1500, endMs: 1900 },
+          { text: 'one', startMs: 1900, endMs: 2400 },
+        ] },
         { time: 4, text: 'line two' },
         { time: 6, text: 42 },
       ],
@@ -40,9 +43,13 @@ test('buildMiniPlayerState: cover, playback and synced lyrics in ms', () => {
   assert.equal(state.isPlaying, true);
   assert.equal(state.positionMs, 50251);
   assert.equal(state.lyricsSynced, true);
+  // Segments ride along for the miniplayer karaoke fill animation.
   assert.deepEqual(state.lyricsLines, [
-    { timeMs: 1500, text: 'line one' },
-    { timeMs: 4000, text: 'line two' },
+    { timeMs: 1500, text: 'line one', segments: [
+      { text: 'line', startMs: 1500, endMs: 1900, spaceAfter: true },
+      { text: 'one', startMs: 1900, endMs: 2400, spaceAfter: false },
+    ] },
+    { timeMs: 4000, text: 'line two', segments: [] },
   ]);
 });
 
@@ -85,7 +92,10 @@ test('Player: miniplayer button beside +, Windows-gated, state synced', () => {
   assert.match(player, /controls\.commitSeek\?\.\(positionMs\)/);
   // Full state + lightweight position ticks keep the window in sync.
   assert.match(player, /updateMiniPlayer\(buildMiniPlayerState/);
-  assert.match(player, /updateMiniPlayerPosition\(position, duration, isPlaying\)/);
+  // Position ticks come from the 400ms drain interval only; a second
+  // effect on every position publish doubled bridge calls/invalidates.
+  assert.match(player, /updateMiniPlayerPosition\(\s+positionRef\.current,/);
+  assert.doesNotMatch(player, /updateMiniPlayerPosition\(position, duration, isPlaying\)/);
   // Leaving the Player closes the floating window with the session.
   assert.match(player, /hideMiniPlayer\(\);\n      clearControlsTimer/);
 });

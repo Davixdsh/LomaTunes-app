@@ -1003,19 +1003,9 @@ std::string PlayerEngine::SetMetadata(std::string metadataJson) {
   return StatusJson();
 }
 
-winrt::Microsoft::UI::Composition::CompositionSurfaceBrush
-PlayerEngine::CreateBrush(
-    winrt::Microsoft::UI::Composition::Compositor const& compositor) {
+winrt::Windows::Media::Playback::MediaPlayer PlayerEngine::Player() {
   EnsurePlayer();
-  // LIMITATION (Phase 5 build): Windows.Media.Playback.MediaPlayer.GetSurface
-  // only accepts a Windows.UI.Composition.Compositor, while RNW Fabric
-  // visuals live in Microsoft.UI.Composition. There is no supported direct
-  // conversion; video surface interop (MediaEngine swapchain or XAML
-  // MediaPlayerElement hosting) is pending validation on Windows.
-  // Audio playback is unaffected.
-  auto brush = compositor.CreateSurfaceBrush();
-  brush.Stretch(winrt::Microsoft::UI::Composition::CompositionStretch::Uniform);
-  return brush;
+  return m_player;
 }
 
 }  // namespace lomatunes

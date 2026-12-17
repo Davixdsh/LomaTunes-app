@@ -1,6 +1,10 @@
 #include "pch.h"
 #include "LomaTunesVideoView.h"
 #include "PlayerEngine.h"
+#include "PlayerLog.h"
+
+#include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.h>
 
 namespace winrt::LomaTunesWindows::implementation {
 
@@ -11,41 +15,99 @@ void RegisterLomaTunesVideoViewNativeComponent(
       LomaTunesVideoViewComponentView>(
       packageBuilder,
       [](winrt::Microsoft::ReactNative::Composition::
-             IReactCompositionViewComponentBuilder const& /*builder*/) {});
+             IReactCompositionViewComponentBuilder const& builder) {
+        // Host the surface as a ContentIsland so the XamlIsland below can
+        // connect into the Fabric tree at this component's layout frame.
+        // This replaces the codegen ViewComponentView initializer, so it
+        // must create the user data the props handlers expect.
+        builder.SetContentIslandComponentViewInitializer(
+            [](winrt::Microsoft::ReactNative::Composition::
+                   ContentIslandComponentView const& view) {
+              auto userData = winrt::make_self<LomaTunesVideoViewComponentView>();
+              userData->Initialize(view);
+              view.UserData(*userData);
+            });
+      });
 #endif
 }
 
 #ifdef RNW_NEW_ARCH
-winrt::Microsoft::UI::Composition::Visual
-LomaTunesVideoViewComponentView::CreateVisual(
+void LomaTunesVideoViewComponentView::Initialize(
     winrt::Microsoft::ReactNative::ComponentView const& view) noexcept {
-  auto compositor =
-      view.as<winrt::Microsoft::ReactNative::Composition::ComponentView>()
-          .Compositor();
-  m_visual = compositor.CreateSpriteVisual();
-  m_brush = lomatunes::PlayerEngine::Instance().CreateBrush(compositor);
-  m_visual.Brush(m_brush);
-  ApplyProps();
-  return m_visual;
+  try {
+    m_element = winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement{};
+    m_element.AreTransportControlsEnabled(false);
+    m_element.AutoPlay(false);
+    // The HUD and its touch handling are RN siblings above this surface;
+    // the element itself must never swallow pointer input.
+    m_element.IsHitTestVisible(false);
+    m_element.Background(winrt::Microsoft::UI::Xaml::Media::SolidColorBrush{
+        winrt::Windows::UI::Colors::Black()});
+    // Same MediaPlayer instance the TurboModule drives: one player for
+    // audio and clip is what preserves queue and position on switching.
+    m_element.SetMediaPlayer(lomatunes::PlayerEngine::Instance().Player());
+    ApplyProps();
+
+    m_island = winrt::Microsoft::UI::Xaml::XamlIsland{};
+    m_island.Content(m_element);
+    view.as<winrt::Microsoft::ReactNative::Composition::
+                ContentIslandComponentView>()
+        .Connect(m_island.ContentIsland());
+
+    // An orphaned island with a live element breaks input routing for the
+    // whole window, so teardown is tied to the component view's lifetime.
+    winrt::weak_ref<LomaTunesVideoViewComponentView> weak{get_weak()};
+    m_destroying = view.Destroying(
+        winrt::auto_revoke,
+        [weak](winrt::Windows::Foundation::IInspectable const&,
+               winrt::Microsoft::ReactNative::ComponentView const&) {
+          if (auto self = weak.get()) self->Teardown();
+        });
+    lomatunes::player_log::Write("video-surface island connected");
+  } catch (winrt::hresult_error const& error) {
+    // Audio must keep working even if the island cannot be created; the
+    // log line is the evidence instead of a silent grey screen.
+    lomatunes::player_log::Write(
+        "video-surface island failed hr=" +
+        std::to_string(static_cast<int64_t>(error.code())));
+    Teardown();
+  } catch (...) {
+    lomatunes::player_log::Write("video-surface island failed unknown");
+    Teardown();
+  }
 }
 
-void LomaTunesVideoViewComponentView::Initialize(
-    winrt::Microsoft::ReactNative::ComponentView const& /*view*/) noexcept {}
+void LomaTunesVideoViewComponentView::Teardown() noexcept {
+  try {
+    if (m_element) {
+      m_element.MediaPlayer(nullptr);
+      m_element = nullptr;
+    }
+    if (m_island) {
+      m_island.Content(nullptr);
+      m_island.Close();
+      m_island = nullptr;
+    }
+  } catch (...) {
+    m_element = nullptr;
+    m_island = nullptr;
+  }
+}
 
 void LomaTunesVideoViewComponentView::ApplyProps() {
-  if (!m_visual) return;
+  if (!m_element) return;
   auto props = Props();
   bool active = !props || props->active;
-  m_visual.IsVisible(active);
-  if (m_brush) {
-    auto mode = props && props->resizeMode ? *props->resizeMode : "contain";
-    m_brush.Stretch(
-        mode == "cover"
-            ? winrt::Microsoft::UI::Composition::CompositionStretch::UniformToFill
-            : mode == "stretch"
-                  ? winrt::Microsoft::UI::Composition::CompositionStretch::Fill
-                  : winrt::Microsoft::UI::Composition::CompositionStretch::Uniform);
-  }
+  m_element.Visibility(active
+                           ? winrt::Microsoft::UI::Xaml::Visibility::Visible
+                           : winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
+  auto mode = props && props->resizeMode ? *props->resizeMode : "contain";
+  m_element.Stretch(
+      mode == "cover"
+          ? winrt::Microsoft::UI::Xaml::Media::Stretch::UniformToFill
+          : mode == "stretch"
+                ? winrt::Microsoft::UI::Xaml::Media::Stretch::Fill
+                : winrt::Microsoft::UI::Xaml::Media::Stretch::Uniform);
 }
 
 void LomaTunesVideoViewComponentView::UpdateProps(
@@ -53,20 +115,10 @@ void LomaTunesVideoViewComponentView::UpdateProps(
     winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& newProps,
     winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& oldProps) noexcept {
   BaseLomaTunesVideoView::UpdateProps(view, newProps, oldProps);
-  ApplyProps();
-}
-
-void LomaTunesVideoViewComponentView::UpdateLayoutMetrics(
-    winrt::Microsoft::ReactNative::ComponentView const& /*view*/,
-    winrt::Microsoft::ReactNative::LayoutMetrics const& newLayoutMetrics,
-    winrt::Microsoft::ReactNative::LayoutMetrics const& /*oldLayoutMetrics*/) noexcept {
-  if (!m_visual) return;
-  // RNW positions the visual; we own its size so the surface brush fills the
-  // laid-out frame and CompositionStretch preserves the video aspect.
-  m_visual.Size({newLayoutMetrics.Frame.Width *
-                     newLayoutMetrics.PointScaleFactor,
-                 newLayoutMetrics.Frame.Height *
-                     newLayoutMetrics.PointScaleFactor});
+  try {
+    ApplyProps();
+  } catch (...) {
+  }
 }
 #endif
 

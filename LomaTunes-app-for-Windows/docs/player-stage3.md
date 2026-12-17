@@ -9,7 +9,7 @@
 | HLS/DASH | Native (`AdaptiveMediaSource`) | Native (ffmpeg) |
 | Seek/buffering | `MediaPlaybackSession`, buffering events | Yes |
 | Codecs | System (H.264/AAC/MP4/M4A; VP9/AV1/HEVC depend on extensions) | Embedded, almost everything |
-| Surface in the RN tree | `GetSurface` only accepts `Windows.UI.Composition`; Fabric uses `Microsoft.UI.Composition` — interop pending, current brush is an empty stub | Own rendering (D3D/GL), manual integration |
+| Surface in the RN tree | `GetSurface` only accepts `Windows.UI.Composition`; Fabric uses `Microsoft.UI.Composition`, so the surface is a WinUI `MediaPlayerElement` in a `XamlIsland` connected through RNW's `ContentIslandComponentView`, rendering the same `MediaPlayer` instance | Own rendering (D3D/GL), manual integration |
 | SMTC/media keys | Native | Manual |
 | Size/license | Zero extra bytes, part of Windows | Tens of MB, LGPL/GPL depending on build |
 | Maintenance | Stable OS API | Own binary to update |
@@ -39,9 +39,14 @@ change, only the C++ engine behind them.
   (spec `src/specs/NativeLomaTunesPlayer.ts`): load/play/pause/stop/unload/
   seek/volume/mute/rate/metadata/status, status events and SMTC button.
 - `native/LomaTunesPlayer/LomaTunesVideoView.{h,cpp}` — Fabric component
-  (spec `src/specs/LomaTunesVideoViewNativeComponent.ts`): `SpriteVisual`
-  with brush (stub until surface interop), `resizeMode` via
-  `CompositionStretch` (contain/cover/stretch), size from layout.
+  (spec `src/specs/LomaTunesVideoViewNativeComponent.ts`): a
+  `ContentIslandComponentView` hosting a WinUI `MediaPlayerElement` inside
+  a `XamlIsland`, attached to the engine's single `MediaPlayer` (the old
+  empty composition brush showed a grey screen with audio only).
+  `resizeMode` maps to the element's `Stretch` (contain/cover/stretch),
+  transport controls off, hit-testing off so the RN HUD above keeps input,
+  and the island is torn down on the component view's `Destroying` event
+  so no orphaned island breaks window input routing.
 - `src/adapters/expo-av.windows.js` — same surface that the shared
   code uses on Android: `Audio.Sound.createAsync`, `*Async` methods,
   `Video` with `source/shouldPlay/resizeMode/onLoad/onError/

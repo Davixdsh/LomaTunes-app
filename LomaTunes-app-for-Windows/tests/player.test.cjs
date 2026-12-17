@@ -86,8 +86,20 @@ test('native engine covers SMTC, adaptive, range headers, no url logging', () =>
 
 test('fabric video component registered and codegen present', () => {
   const view = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  assert.ok(view.includes('CompositionStretch::UniformToFill'));
-  assert.ok(view.includes('UpdateLayoutMetrics'));
+  // Real pixels: MediaPlayerElement in a XamlIsland connected through the
+  // ContentIslandComponentView, rendering the engine's single MediaPlayer.
+  // The old empty composition brush was the grey frozen screen.
+  assert.ok(view.includes('SetContentIslandComponentViewInitializer'));
+  assert.ok(view.includes('MediaPlayerElement'));
+  assert.ok(view.includes('XamlIsland'));
+  assert.ok(view.includes('SetMediaPlayer(lomatunes::PlayerEngine::Instance().Player())'));
+  assert.ok(view.includes('AreTransportControlsEnabled(false)'));
+  assert.ok(view.includes('IsHitTestVisible(false)'));
+  assert.ok(view.includes('Stretch::UniformToFill'));
+  assert.ok(view.includes('Destroying'), 'island teardown tied to view lifetime');
+  assert.ok(!view.includes('CreateSurfaceBrush'), 'no empty brush surface');
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.ok(!engine.includes('CreateBrush'), 'empty-brush stub removed');
   assert.ok(fs.existsSync(path.join(__dirname,
     '../windows/LomaTunesWindows/codegen/react/components/LomaTunesWindowsSpec/LomaTunesVideoView.g.h')));
   assert.ok(fs.existsSync(path.join(__dirname,

@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 
 import TrackArtwork from '../../components/TrackArtwork';
+import { backdropArtworkUrl } from '../../utils/artworkUrl';
 import PlayerControls from '../../components/PlayerControls';
 import AddToPlaylistModal from '../../components/AddToPlaylistModal';
 import styles from './Player.styles';
@@ -86,8 +87,8 @@ export default function PlayerAudioView({
   <View style={styles.container} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
     {currentTrack && (
       <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
-        <TrackArtwork uri={currentTrack.artworkUrl} extraUris={currentTrack.artworkFallbackUrl} videoId={currentTrack.videoId || currentTrack.id}
-          highResolution blurRadius={24} resizeMode="cover" placeholderText="" />
+        <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
+          blurRadius={24} resizeMode="cover" placeholderText="" />
         <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint]} />
       </View>
     )}

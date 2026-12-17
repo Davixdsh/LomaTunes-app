@@ -34,17 +34,25 @@ function prefetchHarness(overrides={}){
  return harness({'./lyricsService':{prefetchLyricsForTrack:async()=>{}},'./trackIdentificationService':{identify:async()=>({})},
  './audioSourceService':{resolveAudioSource:async t=>({uri:t.uri,kind:'topic',fallback:false}),resolveVideoSource:async t=>({uri:t.uri,kind:'official',fallback:false})},...overrides});
 }
-await test('prefetch resolves exactly the next three audio URLs in queue order',async()=>{
+await test('prefetch resolves audio and clip URLs for exactly the next three tracks, sequentially',async()=>{
  let active=0,max=0;const order=[];
  const h=prefetchHarness({'./mediaService':{getStreamUrl:async(uri,type)=>{active++;max=Math.max(max,active);order.push([uri,type]);await tick();active--;return {success:true,url:`https://media.test/${order.length}`,obtainedAt:Date.now()};}}});
  const p=h.load('src/services/prefetchService.js'),queue=[song('original123'),song('abcdefghijk'),song('bcdefghijkl'),song('cdefghijklm'),song('defghijklmn')];
  p.schedulePrefetch({queue});p.schedulePrefetch({queue});
- for(let i=0;i<35;i++)await tick();
+ for(let i=0;i<60;i++)await tick();
+ // One native extraction at a time (performance), audio then clip per
+ // track, exactly the next three — never current, never the fourth.
  assert.equal(max,1);
- assert.deepEqual(order,queue.slice(1,4).map(t=>[t.uri,'audio']));
- for(const t of queue.slice(1,4))assert.ok(p.getPrefetchedStream(t,'audio')?.url);
+ assert.deepEqual(order,queue.slice(1,4).flatMap(t=>[[t.uri,'audio'],[t.uri,'video']]));
+ for(const t of queue.slice(1,4)){
+  assert.ok(p.getPrefetchedStream(t,'audio')?.url);
+  assert.ok(p.getPrefetchedStream(t,'video')?.url);
+  assert.ok(p.getPrefetchedStream(t,'video')?.resolvedSource?.uri);
+ }
  assert.equal(p.getPrefetchedStream(queue[0]),null);
+ assert.equal(p.getPrefetchedStream(queue[0],'video'),null);
  assert.equal(p.getPrefetchedStream(queue[4]),null);
+ assert.equal(p.getPrefetchedStream(queue[4],'video'),null);
  p.cancelPrefetch();
 });
 await test('queue changes replace stale tasks and reuse the audio URL already being prepared',async()=>{
@@ -58,8 +66,8 @@ await test('queue changes replace stale tasks and reuse the audio URL already be
  const q=['original123','abcdefghijk','bcdefghijkl','cdefghijklm','defghijklmn','efghijklmno'].map(id=>song(id));
  p.schedulePrefetch({queue:q});await tick();
  p.schedulePrefetch({queue:[q[0],q[1],q[4],q[5]]});
- finish();for(let i=0;i<10;i++)await tick();
- assert.deepEqual(order,[q[1].uri,q[4].uri,q[5].uri]);
+ finish();for(let i=0;i<25;i++)await tick();
+ assert.deepEqual(order,[q[1].uri,q[1].uri,q[4].uri,q[4].uri,q[5].uri,q[5].uri]);
  p.cancelPrefetch();
 });
 await test('cancelled prefetch cannot start native extraction after late remote identification',async()=>{
@@ -84,12 +92,13 @@ await test('an older pending search cannot overwrite an explicit refresh cache',
  requests[0]({tracks:[song('abcdefghijk','Old')]});await a;await joined;
  assert.equal((await s.searchTracks('race')).tracks[0].title,'Fresh');
 });
-await test('one failed prefetch does not prevent the following two audio songs',async()=>{
+await test('one failed prefetch does not prevent the following two songs',async()=>{
  const order=[];
  const h=prefetchHarness({'./mediaService':{getStreamUrl:async(uri,type)=>{order.push([uri,type]);return uri.includes('abcdefghijk')?{success:false,code:'NETWORK_ERROR'}:{success:true,url:'https://media.test/ready',obtainedAt:Date.now()};}}});
  const p=h.load('src/services/prefetchService.js');const q=[song('original123'),song('abcdefghijk'),song('bcdefghijkl'),song('cdefghijklm')];
- p.schedulePrefetch({queue:q});for(let i=0;i<20;i++)await tick();
- assert.ok(p.getPrefetchedStream(q[2],'audio'));assert.ok(p.getPrefetchedStream(q[3],'audio'));p.cancelPrefetch();
+ p.schedulePrefetch({queue:q});for(let i=0;i<40;i++)await tick();
+ assert.ok(p.getPrefetchedStream(q[2],'audio'));assert.ok(p.getPrefetchedStream(q[3],'audio'));
+ assert.ok(p.getPrefetchedStream(q[2],'video'));assert.ok(p.getPrefetchedStream(q[3],'video'));p.cancelPrefetch();
 });
 await test('recommendations use catalog songs and exclude unrelated talk videos',async()=>{
  const h=harness({'./musicService':{getMostPlayed:async()=>({tracks:[]}),getHistory:async()=>({history:[]})}});
@@ -105,14 +114,26 @@ await test('shared expiry and playback header utilities preserve cache/player co
  const headers=u.normalizePlayerHeaders({'User-Agent':'managed','accept-encoding':'gzip',Referer:'https://youtube.com',Range:'bytes=0-'});
  assert.equal(headers['User-Agent'],undefined);assert.equal(headers.Range,'bytes=0-');assert.equal(headers.Referer,'https://youtube.com');
 });
-await test('prefetch never resolves videos, even when the current track is in video mode',async()=>{
- let videoCalls=0;const native=[];
+await test('a track without an official clip is settled unavailable, not retried, and does not block others',async()=>{
+ let videoSearches=0;const native=[];
  const h=prefetchHarness({'./audioSourceService':{
-  resolveAudioSource:async track=>({uri:track.uri,fallback:false}),resolveVideoSource:async()=>{videoCalls++;}},
-  './mediaService':{getStreamUrl:async(uri,type)=>{native.push(type);return {success:true,url:'https://media.test/'+type};}}});
- const p=h.load('src/services/prefetchService.js');p.schedulePrefetch({queue:[song('original123'),song('abcdefghijk')],mediaType:'video'});
- for(let i=0;i<8;i++)await tick();
- assert.equal(videoCalls,0);assert.equal(native.join(','),'audio');assert.equal(p.getPrefetchedStream(song('original123'),'video'),null);
+  resolveAudioSource:async track=>({uri:track.uri,fallback:false}),
+  resolveVideoSource:async track=>{videoSearches++;return track.uri.includes('abcdefghijk')
+   ?{uri:null,fallback:true,fallbackReason:'no-official-video'}
+   :{uri:track.uri,kind:'official',fallback:false};}},
+  './mediaService':{getStreamUrl:async(uri,type)=>{native.push(type);return {success:true,url:'https://media.test/'+type,obtainedAt:Date.now()};}}});
+ const p=h.load('src/services/prefetchService.js');
+ const q=[song('original123'),song('abcdefghijk'),song('bcdefghijkl')];
+ p.schedulePrefetch({queue:q,mediaType:'video'});
+ for(let i=0;i<30;i++)await tick();
+ assert.equal(p.getPrefetchState(q[1],'video')?.status,'unavailable');
+ assert.equal(p.getPrefetchedStream(q[1],'video'),null);
+ assert.ok(p.getPrefetchedStream(q[2],'video')?.url);
+ assert.ok(p.getPrefetchedStream(q[1],'audio')?.url);
+ const searchesAfterWindow=videoSearches;
+ p.schedulePrefetch({queue:q,mediaType:'video'});
+ for(let i=0;i<15;i++)await tick();
+ assert.equal(videoSearches,searchesAfterWindow);
  p.cancelPrefetch();
 });
 await test('playing the next track joins its pending prefetch without running yt-dlp twice',async()=>{

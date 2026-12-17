@@ -7,7 +7,7 @@ import { startOperation, logEvent, monotonicNowMs, elapsedSince } from './diagno
 const POSITIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 300;
 const TOPIC_CHANNEL_PATTERN = /^(.*?)\s*(?:[-–—−]\s*|\s+)topic(?:\s*\(\d+\))?\s*$/i;
-const CLIP_TITLE = /\b(?:official\s*(?:music\s*)?video|official\s*m\/?v|v[ií]deo\s*oficial|clipe\s*oficial|videoclipe|music\s*video|m\/?v)\b/i;
+const CLIP_TITLE = /\b(?:official\s*(?:music\s*)?(?:video|clip)|official\s*m\/?v|v[ií]deo\s*oficial|clipe\s*oficial|clip\s*oficial|videoclipe|music\s*(?:video|clip)|m\/?v)\b/i;
 const AUDIO_ONLY_TITLE = /\b(?:official\s*audio|[aá]udio\s*oficial|lyrics?|letra|visuali[sz]er|art\s*track|audio\s*only)\b/i;
 const videoCache = new Map();
 const videoInFlight = new Map();
@@ -169,7 +169,17 @@ function evaluateClipDetailed(candidate, { artist, title, durationSec, excludedV
   if (blockedVariants.length) return { rejected: `blocked-variant:${blockedVariants[0]}` };
 
   const publisher = publisherEvidence(candidate, artist);
-  const publisherScore = { vevo: 34, official: 32, artist: 30, label: 26 }[publisher.kind];
+  let publisherScore = { vevo: 34, official: 32, artist: 30, label: 26 }[publisher.kind];
+  // A verified channel whose name is not the artist in Latin script (label
+  // imprint, localized artist name) is still official evidence when the
+  // title itself declares a clip; the artist-in-title check below still
+  // has to pass, so a verified fan/aggregator channel cannot sneak a
+  // different artist's song in.
+  const verifiedChannel = candidate.channel_is_verified === true ||
+    candidate.channelIsVerified === true || candidate.author?.isVerified === true;
+  if (!publisherScore && verifiedChannel && (videoType === 'MUSIC_VIDEO_TYPE_OMV' || CLIP_TITLE.test(rawTitle))) {
+    publisherScore = 28;
+  }
   if (!publisherScore) return { rejected: 'publisher' };
   const parsed = parseArtistFromTrack({ ...candidate, title: rawTitle });
   const parsedArtistMatches = sameArtist(parsed?.artist, artist);
@@ -186,9 +196,14 @@ function evaluateClipDetailed(candidate, { artist, title, durationSec, excludedV
   if (similarity < 0.8) return { rejected: 'title-similarity' };
   const duration = parseDurationToSec(candidate.duration);
   const difference = duration && durationSec ? Math.abs(duration - durationSec) : 0;
-  if (difference > 90) return { rejected: 'duration' };
+  // Clips with a long intro/outro or story segment run well past the song;
+  // an exact title from a strong publisher is not a different song just
+  // for that. Weak matches keep the tight window.
+  const durationLimit = similarity >= 0.95 && publisherScore >= 30 ? 180 : 90;
+  if (difference > durationLimit) return { rejected: 'duration' };
   const score = Math.round(similarity * 50 + publisherScore + 10 - Math.min(difference / 4, 20));
-  return { selection: { candidate, videoId, channel: publisher.channel, kind: publisher.kind, score, similarity } };
+  const kind = publisher.kind === 'unknown' ? 'official' : publisher.kind;
+  return { selection: { candidate, videoId, channel: publisher.channel, kind, score, similarity } };
 }
 
 function evaluateClip(candidate, context) {
@@ -238,9 +253,16 @@ async function searchClips(context) {
 
   // Local first when the caller allows it and the bridge exists (the
   // foreground player/stream paths): on-device yt-dlp sees regular YouTube
-  // directly. Remote is only the fallback when local accepted nothing.
+  // directly. One phrasing missing the clip used to end the local search
+  // and fall to the slow remote catalog, which is how real clips came back
+  // STREAM_VIDEO_NOT_FOUND; try the other phrasings locally first and stop
+  // as soon as an exact-title clip is in hand. Remote remains the fallback
+  // when local accepted nothing strong.
   if (context.allowLocalSearch && isLocalYtDlpAvailable()) {
-    await attempt('local', 'official music video', 15);
+    for (const suffix of ['official music video', 'M/V', '']) {
+      await attempt('local', suffix, 15);
+      if (best?.similarity >= 0.95) return best;
+    }
     if (best) return best;
   }
   for (const suffix of ['official music video', 'M/V']) {

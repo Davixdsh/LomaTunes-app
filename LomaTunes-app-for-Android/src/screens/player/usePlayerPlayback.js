@@ -40,7 +40,7 @@ import * as YtDlpBridge from '../../native/YtDlpBridge';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import { reportPlay } from '../../services/musicService';
 import { recordRecommendationSignal, recommendationSongKey } from '../../services/recommendationProfileService';
-import { cancelPrefetch } from '../../services/prefetchService';
+import { cancelPrefetch, getPrefetchedStream } from '../../services/prefetchService';
 
 const SEEK_MIN_STEP_MS = 5000;
 // Automatic recovery ladder for a refused/expired stream URL: attempt 1 as
@@ -202,6 +202,7 @@ export default function usePlayerPlayback({
   // finish events and toggles during the advance are ignored. Seeking back
   // into the track clears the guard so it can finish again.
   const finishGuardRef = useRef(createFinishGuard());
+  const lastPublishedPositionRef = useRef({ at: 0, ms: 0 });
   const finishAdvanceInFlightRef = useRef(false);
   const finishKey = useCallback(() => {
     const track = currentTrackRef.current;
@@ -303,9 +304,20 @@ export default function usePlayerPlayback({
         // (directVideo): that exact video plays, with the same extraction
         // below; if it fails, the excludedVideoId retry drops directVideo
         // and searches for another clip as before.
+        // The next-three prefetch window already resolved and extracted
+        // this track's clip while it was upcoming: clicking "ver
+        // videoclipe" then starts immediately instead of searching and
+        // extracting only now. Direct picks, excluded retries and
+        // cache-invalidated reloads always resolve fresh.
+        const prefetchedVideo = opts.directVideo !== true && !opts.excludedVideoId
+          && opts.cacheInvalidated !== true
+          ? getPrefetchedStream(track, 'video')
+          : null;
         videoResolution = opts.directVideo === true && !opts.excludedVideoId && track?.uri
           ? { uri: track.uri, videoId: track.videoId || track.id || null, kind: 'selected', fallback: false }
-          : await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
+          : prefetchedVideo?.resolvedSource?.uri
+            ? prefetchedVideo.resolvedSource
+            : await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
         if (generation !== loadGenerationRef.current) return;
         if (!videoResolution?.uri || videoResolution.fallback) {
           const error = new Error('Nenhum videoclipe foi encontrado para esta música. O áudio pode continuar tocando.');
@@ -313,10 +325,23 @@ export default function usePlayerPlayback({
           throw error;
         }
         const videoUri = videoResolution.uri;
-        videoStream = await getStreamUrl(videoUri, 'video', {
-          quality: '1440p', trackMeta: track,
-          bypassCache: opts.cacheInvalidated === true, preferRemote: opts.remoteVideo === true,
-        });
+        videoStream = prefetchedVideo?.url && prefetchedVideo.mediaUrl === videoUri
+          ? {
+            success: true,
+            url: prefetchedVideo.url,
+            headers: prefetchedVideo.headers,
+            ext: prefetchedVideo.ext,
+            protocol: prefetchedVideo.protocol,
+            playback_ext: prefetchedVideo.playback_ext,
+            mimeType: prefetchedVideo.mimeType,
+            obtainedAt: prefetchedVideo.obtainedAt,
+            expiresAt: prefetchedVideo.expiresAt,
+            prefetched: true,
+          }
+          : await getStreamUrl(videoUri, 'video', {
+            quality: '1440p', trackMeta: track,
+            bypassCache: opts.cacheInvalidated === true, preferRemote: opts.remoteVideo === true,
+          });
         console.log(`[URL] type=video ms=${elapsedSince(videoStartedMono)} success=${videoStream?.success === true}`);
         logEvent('PLAYER', `URL de vídeo ${videoStream?.success ? 'recebida; aguardando player' : 'falhou'}`, {
           level: videoStream?.success ? 'info' : 'error',
@@ -726,7 +751,16 @@ export default function usePlayerPlayback({
         logEvent('REFRESH', 'URL renovada carregada pelo player de vídeo', { level: 'success', detail: { operationId: videoSource.refreshOperationId, type: 'video', stage: 'used' } });
         videoRefreshLoggedRef.current = videoSource.refreshOperationId;
       }
-      setPosition(status.positionMillis || 0);
+      const sampleMs = status.positionMillis || 0;
+      positionRef.current = sampleMs;
+      const publishNow = monotonicNowMs();
+      const lastPublished = lastPublishedPositionRef.current;
+      if (!status.isPlaying || status.didJustFinish
+        || publishNow - lastPublished.at >= 500
+        || Math.abs(sampleMs - lastPublished.ms) > 1000) {
+        lastPublishedPositionRef.current = { at: publishNow, ms: sampleMs };
+        setPosition(sampleMs);
+      }
       setDuration(status.durationMillis || 0);
       lastKnownDurationMs = status.durationMillis || lastKnownDurationMs;
       setIsPlaying(status.isPlaying);

@@ -46,9 +46,10 @@ class PlayerEngine {
   std::string SetMetadata(std::string metadataJson);
   std::string StatusJson(bool didJustFinish = false);
 
-  // Composition surface for the Fabric video view.
-  winrt::Microsoft::UI::Composition::CompositionSurfaceBrush CreateBrush(
-      winrt::Microsoft::UI::Composition::Compositor const& compositor);
+  // The one MediaPlayer, for the Fabric video view's MediaPlayerElement
+  // to render. Creates the player on first use, like every other entry
+  // point, so the element can attach before the first load.
+  winrt::Windows::Media::Playback::MediaPlayer Player();
 
  private:
   PlayerEngine() = default;

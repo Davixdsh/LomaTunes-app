@@ -78,6 +78,24 @@ await test('foreground video search recovers from an empty remote catalog withou
  assert.equal((await resolver.resolveVideoSource(track, { allowLocalSearch: true })).videoId, 'bcdefghijkl');
  assert.equal(localSearches, 1);
 });
+await test('verified channel with a non-artist name and a second local phrasing still find the clip', async () => {
+  const h = harness();
+  h.remote(async () => ({ tracks: [] }));
+  const queries = [];
+  h.bridge.search = async (query, _limit, type) => {
+    queries.push(query);
+    assert.equal(type, 'video');
+    if (!query.endsWith('M/V')) return { success: true, tracks: [] };
+    return { success: true, tracks: [
+      { ...song('bcdefghijkl', 'BTS - Dynamite (Official Clip)'), channel: '방탄소년단', channel_is_verified: true, duration: 199 },
+      { ...song('abcdefghijk', 'Outro - Dynamite (Official Video)'), channel: 'Canal Verificado', channel_is_verified: true, duration: 199 },
+    ] };
+  };
+  const resolver = h.load('src/services/audioSourceService.js');
+  const result = await resolver.resolveVideoSource({ ...song('original123'), channel: 'BTS - Topic' }, { allowLocalSearch: true });
+  assert.equal(result.videoId, 'bcdefghijkl');
+  assert.equal(queries.length, 2, 'first local phrasing missed, second found it without the remote catalog');
+});
 await test('history, playlists and most-played retain source evidence after saving a cleaned title',async()=>{
  const writes=[];const firestore={doc:(...parts)=>parts.slice(1).join('/'),collection:(...parts)=>parts.slice(1).join('/'),getDoc:async()=>({exists:()=>false}),
   setDoc:async(path,data)=>writes.push([path,data]),serverTimestamp:()=>0,where:()=>null,orderBy:()=>null,limit:()=>null,query:value=>value,

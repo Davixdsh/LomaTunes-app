@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 
 import TrackArtwork from '../../../LomaTunes-app-for-Android/src/components/TrackArtwork';
+import {backdropArtworkUrl} from '../../../LomaTunes-app-for-Android/src/utils/artworkUrl';
 import PlayerControls from '../../../LomaTunes-app-for-Android/src/components/PlayerControls';
 import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/components/AddToPlaylistModal';
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
@@ -120,8 +121,8 @@ export default function PlayerAudioView({
           collapsable={false}
           style={[layerStyles.backdrop, {height: screenHeight + 128, transform: [{translateY: scrollY}]}]}>
           <View style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage]} collapsable={false}>
-            <TrackArtwork uri={currentTrack.artworkUrl} extraUris={currentTrack.artworkFallbackUrl} videoId={currentTrack.videoId || currentTrack.id}
-              highResolution blurRadius={24} resizeMode="cover" placeholderText="" />
+            <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
+              blurRadius={24} resizeMode="cover" placeholderText="" />
           </View>
           <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint, layerStyles.backdropTint]} collapsable={false} />
         </Animated.View>
