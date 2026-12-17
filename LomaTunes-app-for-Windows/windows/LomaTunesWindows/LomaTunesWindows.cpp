@@ -18,6 +18,7 @@
 #include <mutex>
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.UI.h>
 
 #include "NativeModules.h"
 
@@ -87,6 +88,34 @@ void ConfigureAsyncStoragePath() {
   auto properties = winrt::Windows::ApplicationModel::Core::CoreApplication::Properties();
   properties.Insert(L"React-Native-Community-Async-Storage-Database-Path",
                     winrt::box_value(winrt::hstring{dir + L"\\AsyncStorage.db"}));
+}
+} // namespace
+
+namespace {
+// F11 toggles true full screen (borderless presenter) and back to the
+// overlapped window, keeping minimize/maximize/close in windowed mode.
+winrt::Microsoft::UI::Windowing::AppWindow g_appWindow{nullptr};
+HHOOK g_keyboardHook = nullptr;
+LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
+  if (code == HC_ACTION && wParam == WM_KEYDOWN && g_appWindow) {
+    auto const *info = reinterpret_cast<KBDLLHOOKSTRUCT const *>(lParam);
+    if (info && info->vkCode == VK_F11) {
+      try {
+        using namespace winrt::Microsoft::UI::Windowing;
+        if (g_appWindow.Presenter().Kind() == AppWindowPresenterKind::FullScreen) {
+          g_appWindow.SetPresenter(AppWindowPresenterKind::Overlapped);
+          if (auto overlapped = g_appWindow.Presenter().try_as<OverlappedPresenter>()) {
+            overlapped.Maximize();
+          }
+        } else {
+          g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
+        }
+      } catch (...) {
+      }
+      return 1;
+    }
+  }
+  return CallNextHookEx(g_keyboardHook, code, wParam, lParam);
 }
 } // namespace
 
@@ -203,7 +232,38 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   // Get the AppWindow so we can configure its initial title and size
   auto appWindow{reactNativeWin32App.AppWindow()};
   appWindow.Title(L"LomaTunes");
-  appWindow.Resize({1000, 1000});
+  g_appWindow = appWindow;
+  try {
+    using namespace winrt::Microsoft::UI::Windowing;
+    // Title bar integrated with the app background (#121212, same as the
+    // shared JS theme in App.js), native caption buttons preserved.
+    if (auto titleBar = appWindow.TitleBar()) {
+      winrt::Windows::UI::Color const bg{255, 0x12, 0x12, 0x12};
+      winrt::Windows::UI::Color const fg{255, 0xFF, 0xFF, 0xFF};
+      winrt::Windows::UI::Color const hover{255, 0x2A, 0x2A, 0x2A};
+      winrt::Windows::UI::Color const pressed{255, 0x3A, 0x3A, 0x3A};
+      titleBar.BackgroundColor(bg);
+      titleBar.ForegroundColor(fg);
+      titleBar.InactiveBackgroundColor(bg);
+      titleBar.InactiveForegroundColor(fg);
+      titleBar.ButtonBackgroundColor(bg);
+      titleBar.ButtonForegroundColor(fg);
+      titleBar.ButtonHoverBackgroundColor(hover);
+      titleBar.ButtonHoverForegroundColor(fg);
+      titleBar.ButtonPressedBackgroundColor(pressed);
+      titleBar.ButtonPressedForegroundColor(fg);
+      titleBar.ButtonInactiveBackgroundColor(bg);
+      titleBar.ButtonInactiveForegroundColor(fg);
+    }
+    // Start maximized (full work area) before the window is shown, so it
+    // never appears small first. Restore/minimize/close stay native.
+    if (auto overlapped = appWindow.Presenter().try_as<OverlappedPresenter>()) {
+      overlapped.Maximize();
+    }
+  } catch (...) {
+    StartupLog(L"window presenter/titlebar setup failed; continuing windowed");
+  }
+  g_keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHookProc, instance, 0);
 
   // Get the ReactViewOptions so we can set the initial RN component to load
   auto viewOptions{reactNativeWin32App.ReactViewOptions()};
@@ -211,6 +271,8 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   StartupLog(L"starting ReactNativeWin32App");
   reactNativeWin32App.Start();
+  if (g_keyboardHook) UnhookWindowsHookEx(g_keyboardHook);
+  g_appWindow = nullptr;
   StartupLog(L"ReactNativeWin32App exited");
 
   MddBootstrapShutdown();
