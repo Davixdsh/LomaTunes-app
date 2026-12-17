@@ -104,14 +104,24 @@ const SegmentText = React.memo(function SegmentText({ segments, positionMs, font
 
 const CreditLine = React.memo(function CreditLine({ attribution }) {
   if (!attribution?.name) return null;
+  const openAttribution = attribution.url
+    ? () => Linking.openURL(attribution.url).catch(() => {})
+    : undefined;
+  if (!openAttribution) {
+    return (
+      <Text style={{ color: '#8a8a8a', fontSize: 13, textAlign: 'center', marginTop: 18, marginBottom: 8 }}>
+        {'Fonte: '}
+        <Text>{attribution.name}</Text>
+      </Text>
+    );
+  }
   return (
-    <Text style={{ color: '#8a8a8a', fontSize: 13, textAlign: 'center', marginTop: 18, marginBottom: 8 }}>
-      {'Fonte: '}
-      <Text
-        style={attribution.url ? { textDecorationLine: 'underline' } : null}
-        onPress={attribution.url ? () => Linking.openURL(attribution.url).catch(() => {}) : undefined}
-      >{attribution.name}</Text>
-    </Text>
+    <Focusable id="player-lyrics-credit" group="player" order={9} onPress={openAttribution}>
+      <Text style={{ color: '#8a8a8a', fontSize: 13, textAlign: 'center', marginTop: 18, marginBottom: 8 }} onPress={openAttribution}>
+        {'Fonte: '}
+        <Text style={{ textDecorationLine: 'underline' }}>{attribution.name}</Text>
+      </Text>
+    </Focusable>
   );
 });
 
