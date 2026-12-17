@@ -13,8 +13,8 @@ export default function PlaybackReadiness({ track, mediaType, loading }) {
   if (!track) return null;
   const label = type => {
     const name = type === 'audio' ? 'Áudio' : 'Clipe';
-    if (type === 'video') return mediaType === 'video' ? 'Clipe: modo atual' : 'Clipe: sob demanda';
     const state = getPrefetchState(track, type);
+    if (type === 'video' && state?.status === 'unavailable') return 'Clipe: sem videoclipe oficial';
     if (getPrefetchedStream(track, type)) return `${name}: URL pronta${state?.latencyMs != null ? ` · ${state.latencyMs} ms` : ''}`;
     if (mediaType === type && !loading) return `${name}: modo atual`;
     if (state?.status === 'error') return `${name}: indisponível nesta tentativa`;

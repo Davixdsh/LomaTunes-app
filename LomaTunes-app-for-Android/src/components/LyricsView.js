@@ -101,14 +101,16 @@ const LineRow = React.memo(function LineRow({ text, romanized, script, active, f
 // segments whose fill state (empty / full) did not change, so per frame
 // only the one segment being sung re-renders and only its absolute overlay
 // width changes — no whole-lyric re-render, no sibling relayout.
-const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSize, color, spaceWidth }) {
+const SegmentWord = React.memo(function SegmentWord({ segment, segmentIndex, fillValue, registerWidth, fontSize, color, spaceWidth }) {
   const [width, setWidth] = useState(0);
-  const progress = segmentProgress(segment, displayMs);
   const lineHeight = Math.round(fontSize * 1.38);
   const onLayout = useCallback((event) => {
-    const measured = event.nativeEvent.layout.width;
-    setWidth((previous) => (Math.abs(previous - measured) > 0.5 ? Math.ceil(measured) : previous));
-  }, []);
+    const measured = Math.ceil(event.nativeEvent.layout.width);
+    if (measured > 0) {
+      setWidth((previous) => (Math.abs(previous - measured) > 0.5 ? measured : previous));
+      registerWidth(segmentIndex, measured);
+    }
+  }, [registerWidth, segmentIndex]);
   const containerStyle = useMemo(
     () => ({ position: 'relative', flexShrink: 0 }),
     []
@@ -124,31 +126,66 @@ const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSi
   return (
     <View style={containerStyle} onLayout={onLayout}>
       <Text style={baseStyle} allowFontScaling={false}>{segment.text}</Text>
-      {progress > 0 && width > 0 && (
-        <View style={[styles.segmentClip, { width: Math.max(1, width * progress) }]}>
-          {/* No numberOfLines: it truncates with a tail ellipsis on Android/Windows
-              (the clip ellipsize mode is iOS-only), which is exactly the "..." seen
-              mid-word while the clip width is a fraction of the segment. The
-              fixed-width fill text is clipped by the overflow-hidden parent. */}
-          <Text style={fillStyle} allowFontScaling={false}>{segment.text}</Text>
-        </View>
-      )}
+      {/* Always mounted with width 0: mounting the green overlay in the
+          middle of a sung word was a visible hitch. No numberOfLines: it
+          truncates with a tail ellipsis on Android/Windows (the clip
+          ellipsize mode is iOS-only). The fixed-width fill text is clipped
+          by the overflow-hidden Animated.View, whose width is updated
+          imperatively per frame below — no React state, no re-render of
+          the active line at 60fps (Davi's 0.3.1 recording: lyrics felt
+          like low FPS even though the fill was interpolated). */}
+      <Animated.View style={[styles.segmentClip, { width: fillValue }]}>
+        <Text style={fillStyle} allowFontScaling={false}>{segment.text}</Text>
+      </Animated.View>
     </View>
   );
-}, (previous, next) => {
-  if (previous.segment !== next.segment
-    || previous.fontSize !== next.fontSize
-    || previous.color !== next.color
-    || previous.spaceWidth !== next.spaceWidth) return false;
-  const before = segmentProgress(previous.segment, previous.displayMs);
-  const after = segmentProgress(next.segment, next.displayMs);
-  return before === after || (before === 0 && after === 0) || (before === 1 && after === 1);
 });
 
 const SegmentText = React.memo(function SegmentText({ segments, lineText, clockRef, isPlaying, pausedPositionMs, fontSize, color, alignment }) {
   const laidOut = useMemo(() => layoutSegments(segments, lineText), [segments, lineText]);
   const hasSpace = useMemo(() => laidOut.some((segment) => segment.spaceAfter), [laidOut]);
   const words = useMemo(() => groupSegmentsIntoWords(laidOut), [laidOut]);
+  const segmentIndexByObject = useMemo(
+    () => new Map(laidOut.map((segment, index) => [segment, index])),
+    [laidOut]
+  );
+  // One Animated.Value per segment clip. The rAF loop writes widths
+  // directly to these values; React never re-renders for a fill frame.
+  const fillValues = useMemo(
+    () => laidOut.map(() => new Animated.Value(0)),
+    [laidOut]
+  );
+  const widthsRef = useRef(new Map());
+  const paintedWidthsRef = useRef(new Map());
+  const displayMsRef = useRef(pausedPositionMs != null
+    ? pausedPositionMs
+    : karaokeDisplayPosition(clockRef.current, monotonicNowMs(), isPlaying));
+
+  const paintSegment = useCallback((index, displayMs) => {
+    const segment = laidOut[index];
+    const width = widthsRef.current.get(index) || 0;
+    const value = fillValues[index];
+    if (!segment || !value) return;
+    const target = width * segmentProgress(segment, displayMs);
+    if (Math.abs((paintedWidthsRef.current.get(index) || 0) - target) > 0.25) {
+      paintedWidthsRef.current.set(index, target);
+      value.setValue(target);
+    }
+  }, [laidOut, fillValues]);
+
+  const paintAll = useCallback((displayMs) => {
+    displayMsRef.current = displayMs;
+    for (let index = 0; index < laidOut.length; index += 1) {
+      paintSegment(index, displayMs);
+    }
+  }, [laidOut, paintSegment]);
+
+  const registerWidth = useCallback((index, width) => {
+    if (Math.abs((widthsRef.current.get(index) || 0) - width) <= 0.5) return;
+    widthsRef.current.set(index, width);
+    paintedWidthsRef.current.delete(index);
+    paintSegment(index, displayMsRef.current);
+  }, [paintSegment]);
 
   // Real space advance for this font size/weight, measured once from a
   // hidden "x x" vs "xx" probe (an internal space is never trimmed);
@@ -178,28 +215,34 @@ const SegmentText = React.memo(function SegmentText({ segments, lineText, clockR
 
   // The karaoke clock: anchored on real position samples (clockRef, updated
   // by LyricsView on every player status), interpolated here per frame.
-  // Only this active-line component re-renders per frame.
-  const [displayMs, setDisplayMs] = useState(() => (pausedPositionMs != null
-    ? pausedPositionMs
-    : karaokeDisplayPosition(clockRef.current, monotonicNowMs(), isPlaying)));
+  // Only Animated widths change per frame — the component tree is static
+  // while a line is sung, so the JS thread stays free for composition.
+  useEffect(() => {
+    widthsRef.current = new Map();
+    paintedWidthsRef.current = new Map();
+    paintAll(pausedPositionMs != null
+      ? pausedPositionMs
+      : karaokeDisplayPosition(clockRef.current, monotonicNowMs(), isPlaying));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [laidOut]);
+
   useEffect(() => {
     if (!isPlaying) {
-      if (pausedPositionMs != null) setDisplayMs(pausedPositionMs);
+      paintAll(pausedPositionMs != null
+        ? pausedPositionMs
+        : karaokeDisplayPosition(clockRef.current, monotonicNowMs(), false));
       return undefined;
     }
     let frame;
     const loop = () => {
-      // Every display frame, like the reference player (~16-17ms between
-      // fill updates in Davi's JSON). SegmentWord's memo still skips every
-      // segment except the one being sung, and the monotonic guard keeps a
-      // late sample from stepping the green fill backwards.
       const now = monotonicNowMs();
-      setDisplayMs((previous) => smoothDisplayPosition(previous, clockRef.current, now, true));
+      const next = smoothDisplayPosition(displayMsRef.current, clockRef.current, now, true);
+      paintAll(next);
       frame = requestFrame(loop);
     };
     frame = requestFrame(loop);
     return () => cancelFrame(frame);
-  }, [isPlaying, pausedPositionMs, clockRef]);
+  }, [isPlaying, pausedPositionMs, clockRef, paintAll]);
 
   const rowStyle = useMemo(
     () => ({ flexDirection: 'row', flexWrap: 'wrap', justifyContent: alignment === 'left' ? 'flex-start' : 'center' }),
@@ -221,16 +264,21 @@ const SegmentText = React.memo(function SegmentText({ segments, lineText, clockR
           key={`w${wordIndex}-${word.segments[0].startMs}`}
           style={{ flexDirection: 'row', flexShrink: 0, marginRight: word.spaceAfter ? spaceWidth : 0 }}
         >
-          {word.segments.map((segment, index) => (
-            <SegmentWord
-              key={`${index}-${segment.startMs}-${segment.text}-${fontSize}`}
-              segment={segment}
-              displayMs={displayMs}
-              fontSize={fontSize}
-              color={color}
-              spaceWidth={spaceWidth}
-            />
-          ))}
+          {word.segments.map((segment) => {
+            const segmentIndex = segmentIndexByObject.get(segment) || 0;
+            return (
+              <SegmentWord
+                key={`${segmentIndex}-${segment.startMs}-${segment.text}-${fontSize}`}
+                segment={segment}
+                segmentIndex={segmentIndex}
+                fillValue={fillValues[segmentIndex]}
+                registerWidth={registerWidth}
+                fontSize={fontSize}
+                color={color}
+                spaceWidth={spaceWidth}
+              />
+            );
+          })}
         </View>
       ))}
     </View>
@@ -320,15 +368,13 @@ const LyricsView = forwardRef(function LyricsView(
   const viewportRef = useRef(0);
   const contentHeightRef = useRef(0);
   const lineMetricsRef = useRef(new Map());
-  const animationRef = useRef(null);
   const stopScrollAnimation = useCallback(() => {
-    const running = animationRef.current;
-    if (!running) return;
-    animationRef.current = null;
-    running.position.removeListener(running.listener);
-    running.animation.stop();
+    // Native scroll animation: jumping to the current offset stops it.
+    // The old JS-driver Animated listener called scrollTo every frame
+    // for 300ms on every line change, exactly when the karaoke fill and
+    // line opacity also animate — a visible hitch at each line.
+    scrollRef.current?.scrollTo({ y: offsetRef.current, animated: false });
   }, []);
-  useEffect(() => stopScrollAnimation, [stopScrollAnimation]);
   const display = normalizeLyricsDisplay(displayPreferences);
   const [romanized, setRomanized] = useState(null);
   useEffect(() => {
@@ -375,18 +421,31 @@ const LyricsView = forwardRef(function LyricsView(
       setTickMs(positionMs);
       return undefined;
     }
-    let frame;
+    let timer = null;
+    let cancelled = false;
     const step = () => {
+      if (cancelled) return;
       const candidate = karaokeDisplayPosition(clockRef.current, monotonicNowMs(), true);
       const index = activeLineIndex(lines, candidate);
       if (index !== tickIndexRef.current) {
         tickIndexRef.current = index;
         setTickMs(candidate);
       }
-      frame = requestFrame(step);
+      const nextLine = lines[index + 1];
+      if (!nextLine) return;
+      // Wake at the next line boundary (activeLineIndex applies +50ms),
+      // capped at 1s because interpolation itself caps at 1s past the
+      // last real sample. No per-frame loop just to watch for a line
+      // change: three rAF loops (fill, progress, active line) plus the
+      // spinning cover were competing for the JS thread.
+      const delay = (Number(nextLine.time) || 0) * 1000 - 50 - candidate;
+      timer = setTimeout(step, Math.min(1000, Math.max(16, delay)));
     };
-    frame = requestFrame(step);
-    return () => cancelFrame(frame);
+    step();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [isPlaying, synced, lines, positionMs]);
 
   // Active line = last one whose timestamp has passed (reference: real
@@ -467,30 +526,9 @@ const LyricsView = forwardRef(function LyricsView(
     const maxOffset = Math.max(0, contentHeight - viewport);
     const targetCenter = line.y + line.height / 2;
     const desired = Math.min(maxOffset, Math.max(0, targetCenter - viewport * 0.5));
-    if (animationRef.current?.target === desired) return true;
-    stopScrollAnimation();
     if (Math.abs(desired - offsetRef.current) < 2) return true;
-    if (reduceMotion) {
-      scroll.scrollTo({ y: desired, animated: false });
-      offsetRef.current = desired;
-      return true;
-    }
-    const position = new Animated.Value(offsetRef.current);
-    const listener = position.addListener(({ value }) => {
-      offsetRef.current = value;
-      scroll.scrollTo({ y: value, animated: false });
-    });
-    const animation = Animated.timing(position, {
-      toValue: desired, duration: 300, easing: Easing.bezier(0.22, 0.61, 0.36, 1),
-      useNativeDriver: false, isInteraction: false,
-    });
-    const running = { position, listener, animation, target: desired };
-    animationRef.current = running;
-    animation.start(() => {
-      if (animationRef.current !== running) return;
-      position.removeListener(listener);
-      animationRef.current = null;
-    });
+    offsetRef.current = desired;
+    scroll.scrollTo({ y: desired, animated: !reduceMotion });
     return true;
   }, [activeIndex, synced, display.fontScale, display.contrast, display.script, romanized, reduceMotion, viewportHeight, stopScrollAnimation]);
 

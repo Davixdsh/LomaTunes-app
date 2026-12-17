@@ -146,3 +146,31 @@ export function pickLargestArtworkUrl(track) {
     || (typeof lastThumbnail === 'string' ? lastThumbnail : lastThumbnail?.url)
     || null;
 }
+
+/**
+ * Rendition for the blurred player backdrop. The backdrop is blurred and
+ * dimmed under the whole screen; feeding it the 2000px LRC.RED cover (or a
+ * 1080 Google rendition) makes composition repaint a huge blurred image
+ * whenever the karaoke fill moves. 500px blurred looks the same.
+ */
+export function backdropArtworkUrl(uri) {
+  if (typeof uri !== 'string' || !uri) return uri;
+  const sized = uri.replace(/([?&]size=)\d+/i, '$1500')
+    .replace(/\/(?:maxresdefault|sddefault)\.jpg(?=[?#]|$)/i, '/hqdefault.jpg');
+  if (sized !== uri) return sized;
+  return sized.replace(
+    /([=-])w(\d+)-h(\d+)(?=[-&#?]|$)|([=-])([swh])(\d+)(?=[-&#?]|$)/g,
+    (part, pairPrefix, width, height, singlePrefix, dimension, pixels) => {
+      if (pairPrefix) {
+        const w = Number(width);
+        const h = Number(height);
+        if (!w || !h || Math.max(w, h) <= 512) return part;
+        const scale = 512 / Math.max(w, h);
+        return `${pairPrefix}w${Math.max(1, Math.round(w * scale))}-h${Math.max(1, Math.round(h * scale))}`;
+      }
+      const value = Number(pixels);
+      if (!value || value <= 512) return part;
+      return `${singlePrefix}${dimension}512`;
+    },
+  );
+}

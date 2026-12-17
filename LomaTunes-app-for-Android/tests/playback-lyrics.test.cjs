@@ -183,7 +183,7 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  assert.equal(calls.filter(call=>call[0]==='video-lookup').length,0,'opening the selected track starts audio only');
  const rows = () => tree.root.findAllByType('FocusButton').filter(node=>node.props.id?.startsWith('queue-item-'));
  assert.equal(rows().length,10);
- assert.ok(tree.root.findAllByType('TrackArtwork').some(node=>node.props.blurRadius===24 && node.props.highResolution));
+ assert.ok(tree.root.findAllByType('TrackArtwork').some(node=>node.props.blurRadius===24 && !node.props.highResolution)); // backdrop: small rendition, blur hides it
  await renderer.act(async()=>{rows()[6].props.onFocus();await tick();});
  assert.equal(rows().length,20);
  await renderer.act(async()=>{rows()[6].props.onFocus();await tick();});

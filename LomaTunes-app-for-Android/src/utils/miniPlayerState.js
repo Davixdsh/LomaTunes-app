@@ -39,6 +39,34 @@ export function buildMiniPlayerState({
       .map((line) => ({
         timeMs: Math.max(0, Math.round((Number(line.time) || 0) * 1000)),
         text: line.text,
+        // Word/syllable segments ride along so the miniplayer paints the
+        // same green karaoke fill as the normal Player (it only had the
+        // line text before, so its lyrics changed with no animation).
+        // spaceAfter mirrors layoutSegments: provider whitespace or a
+        // space in the line text between this segment and the next.
+        segments: Array.isArray(line.segments)
+          ? line.segments
+            .map((segment, index, all) => {
+              const raw = String(segment?.text || '');
+              const text = raw.trim();
+              if (!text) return null;
+              let spaceAfter = /\s$/.test(raw)
+                || /^\s/.test(String(all[index + 1]?.text || ''));
+              if (!spaceAfter) {
+                const at = line.text.indexOf(text);
+                if (at >= 0 && /^\s/.test(line.text.slice(at + text.length))) {
+                  spaceAfter = true;
+                }
+              }
+              return {
+                text,
+                startMs: Math.max(0, Math.round(Number(segment.startMs) || 0)),
+                endMs: Math.max(0, Math.round(Number(segment.endMs) || 0)),
+                spaceAfter,
+              };
+            })
+            .filter(Boolean)
+          : [],
       }))
     : [];
   const plainText = !synced && typeof lyricsData?.plainText === 'string'

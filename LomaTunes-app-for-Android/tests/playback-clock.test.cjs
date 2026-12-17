@@ -62,19 +62,36 @@ test('isAtTrackEnd + finish guard: advance exactly once per finished load', () =
   assert.equal(guard.claim('7:audio:track-a'), true);
 });
 
-test('progress bar and lyrics paint per frame from the shared clock', () => {
+test('progress bar and lyrics paint per frame without React state per frame', () => {
   const player = read('src/screens/Player.js');
   assert.match(player, /function SmoothProgressBar/);
   assert.match(player, /requestFrame\(loop\)/);
   assert.match(player, /smoothDisplayPosition/);
   assert.match(player, /reanchorPosition/);
+  // Fill is an Animated width written imperatively; per-frame setState
+  // in the bar + karaoke was the low-FPS feel in Davi's 0.3.1 video.
+  assert.match(player, /fillValue\.setValue\(target\)/);
+  assert.doesNotMatch(player, /setDisplayMs/);
 
   const lyrics = read('src/components/LyricsView.js');
-  // Active line follows the interpolated clock per frame (index change
-  // only), not the old 50ms tick; the green fill updates every frame.
-  assert.doesNotMatch(lyrics, /setTimeout\(step, 50\)/);
-  assert.match(lyrics, /requestFrame\(step\)/);
-  assert.doesNotMatch(lyrics, />= 8 \? next : previous/);
+  assert.doesNotMatch(lyrics, /setDisplayMs/);
+  assert.match(lyrics, /value\.setValue\(target\)/);
+  // Active line wakes at the next line boundary, not every frame.
+  assert.doesNotMatch(lyrics, /requestFrame\(step\)/);
+  assert.match(lyrics, /setTimeout\(step, Math\.min\(1000/);
+  // Line scroll is the native animation, not a JS scrollTo per frame.
+  assert.match(lyrics, /scroll\.scrollTo\(\{ y: desired, animated: !reduceMotion \}\)/);
+  assert.doesNotMatch(lyrics, /position\.addListener/);
+
+  // Spinning cover pauses while the Player modal covers the bar, the
+  // backdrop uses a small rendition, and position publishes at 500ms.
+  const bar = read('src/components/TopTabBar.js');
+  assert.match(bar, /playerOpen/);
+  const audioView = read('src/screens/player/PlayerAudioView.js');
+  assert.match(audioView, /backdropArtworkUrl\(currentTrack\.artworkUrl\)/);
+  const playback = read('src/screens/player/usePlayerPlayback.js');
+  assert.match(playback, /publishNow - lastPublished\.at >= 500/);
+  assert.match(playback, /getPrefetchedStream\(track, 'video'\)/);
 });
 
 test('finish handling is one-shot in shared JS and mediaService', () => {

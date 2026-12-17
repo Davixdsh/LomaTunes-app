@@ -66,8 +66,12 @@ export default function TopTabBar({ state, navigation }) {
     });
   }), []);
 
+  // The Player is a modal over this bar: while it is open the spinning
+  // cover is invisible, but its JS-driver loop kept updating every frame
+  // and competing with the karaoke fill (low-FPS lyrics in Davi's video).
+  const playerOpen = state?.routes?.[state.index]?.name === 'Player';
   useEffect(() => {
-    if (!nowPlaying.isPlaying || !nowPlaying.track) return undefined;
+    if (playerOpen || !nowPlaying.isPlaying || !nowPlaying.track) return undefined;
     const animation = Animated.loop(
       Animated.timing(spinValue, {
         toValue: 1,
@@ -80,7 +84,7 @@ export default function TopTabBar({ state, navigation }) {
     );
     animation.start();
     return () => animation.stop();
-  }, [nowPlaying.isPlaying, nowPlaying.track, spinValue]);
+  }, [playerOpen, nowPlaying.isPlaying, nowPlaying.track, spinValue]);
 
   const openPlayer = () => {
     let navigator = navigation;
