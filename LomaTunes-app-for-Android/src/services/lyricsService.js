@@ -720,12 +720,19 @@ async function fetchCover(isrc, log) {
   return null;
 }
 
-async function queryLyricsEngine(track, query) {
+async function queryLyricsEngine(track, query, options = {}) {
   const log = [];
   const operation = startOperation('LYRICS', `Letras: ${query.artist} — ${query.title}`, { detail: { artist: query.artist, title: query.title } });
   const isrc = await resolveIsrc(track, query, log);
   const candidates = [];
   let lrcRed = null;
+  // Start the hi-res LRC.RED cover the moment the recording ID is known,
+  // in parallel with the lyrics themselves, and hand it to the Player as
+  // soon as it validates instead of after every provider has answered.
+  const coverPromise = isrc ? fetchCover(isrc, log).catch(() => null) : null;
+  if (coverPromise && options.onCover) {
+    coverPromise.then(cover => { if (cover?.url) options.onCover(cover); }).catch(() => {});
+  }
   if (isrc) {
     lrcRed = await fetchLrcRed(isrc, query, log);
     if (lrcRed) candidates.push(lrcRed);
@@ -760,8 +767,8 @@ async function queryLyricsEngine(track, query) {
     operation.warn('Letras não encontradas em nenhum provedor', { detail: { log: log.join(' ') } });
     return { notFound: true };
   }
-  const coverIsrc = best.isrc || isrc;
-  if (coverIsrc && !best.cover) best.cover = await fetchCover(coverIsrc, log);
+  const coverIsrc = best.isrc || candidates.find(c => c.isrc)?.isrc || isrc;
+  if (coverIsrc && !best.cover) best.cover = coverPromise && coverIsrc === isrc ? await coverPromise : await fetchCover(coverIsrc, log);
   if (best.cover) best.coverUrl = best.cover.url;
   best.isrc = best.isrc || isrc || null;
   best.candidates = candidates.map(c => ({ provider: c.provider, syncLevel: c.syncLevel, origin: c.originName }));
@@ -828,7 +835,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
         title: queryTitle,
         album,
         durationSeconds,
-      });
+      }, { onCover: options.onCover });
       if (result.data) break;
     }
     const latest = await getSongPreferences(track, { cloud: false });

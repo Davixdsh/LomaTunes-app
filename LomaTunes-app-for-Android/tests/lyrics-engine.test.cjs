@@ -143,3 +143,14 @@ test('webp dimensions and ISRC validation', () => {
   assert.equal(engine.isValidIsrc('videoId12345'), false);
   assert.equal(engine.parseTtmlTime('3:18.229'), 198229);
 });
+
+test('karaoke fill never ellipsizes segment text; cover starts in parallel', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const view = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'LyricsView.js'), 'utf8');
+  assert.match(view, /ellipsizeMode="clip"/);
+  assert.match(view, /width: width \+ 4/);
+  const service = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'lyricsService.js'), 'utf8');
+  assert.match(service, /const coverPromise = isrc \? fetchCover\(isrc, log\)/);
+  assert.match(service, /options\.onCover\(cover\)/);
+});

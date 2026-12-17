@@ -87,6 +87,8 @@ export default function PlayerScreen({ route, navigation }) {
   const [mediaType, setMediaType] = useState(initialMediaType);
   // Synchronized lyrics (LRCLIB): { status, key, data }.
   const [lyrics, setLyrics] = useState(null);
+  // Hi-res LRC.RED cover delivered early, before the lyrics resolve.
+  const [earlyCover, setEarlyCover] = useState(null);
   const [lyricsDisplay, setLyricsDisplay] = useState({ fontScale: 1, contrast: 'normal' });
   // Seek preview (position chosen with ← → before OK).
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
@@ -235,7 +237,14 @@ export default function PlayerScreen({ route, navigation }) {
       });
     }
 
-    const result = await fetchLyricsForTrack(track, { force: options.force === true });
+    const result = await fetchLyricsForTrack(track, {
+      force: options.force === true,
+      onCover: (cover) => {
+        if (lyricsReqIdRef.current === requestId && cover?.url) {
+          setEarlyCover({ key, url: cover.url });
+        }
+      },
+    });
     // Response from an old request/song change: never apply.
     if (lyricsReqIdRef.current !== requestId || !displayed) return;
     if (result.ok) setLyrics({ status: 'ready', key, data: result.data });
@@ -698,6 +707,15 @@ export default function PlayerScreen({ route, navigation }) {
     ? lyrics.status
     : (lyricsKeyNow ? 'loading' : 'unavailable');
   const lyricsDataNow = lyricsReadyForCurrent ? lyrics.data : null;
+  // LRC.RED album cover (webp?size=2000) wins over the YouTube thumbnail
+  // whenever the lyrics lookup resolved the recording ID; the original
+  // artwork stays as fallback if the cover fails to load. Without an ID
+  // (no LRC.RED lyrics) the YouTube artwork is used unchanged.
+  const earlyCoverUrl = earlyCover && earlyCover.key === lyricsKeyNow ? earlyCover.url : null;
+  const hiResCoverUrl = lyricsDataNow?.coverUrl || earlyCoverUrl;
+  const displayTrack = currentTrack && hiResCoverUrl
+    ? { ...currentTrack, artworkUrl: hiResCoverUrl, artworkFallbackUrl: currentTrack.artworkUrl }
+    : currentTrack;
 
   const autoLyrics = (
     <PlayerLyricsPanel
@@ -738,7 +756,7 @@ export default function PlayerScreen({ route, navigation }) {
         hudOpacity={hudOpacity}
         videoHudMaxHeight={videoHudMaxHeight}
         screenHeight={screenHeight}
-        currentTrack={currentTrack}
+        currentTrack={displayTrack}
         playbackErrorPanel={playbackErrorPanel}
         upcomingQueue={upcomingQueue}
         videoQueueList={videoQueueList}
@@ -764,7 +782,7 @@ export default function PlayerScreen({ route, navigation }) {
 
   return (
     <PlayerAudioView
-      currentTrack={currentTrack}
+      currentTrack={displayTrack}
       artworkBounds={artworkBounds}
       artworkDisplayWidth={artworkDisplayWidth}
       isTVLayout={isTVLayout}
