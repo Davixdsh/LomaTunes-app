@@ -97,7 +97,7 @@
       <!-- Microsoft.WindowsAppRuntime.Bootstrap.lib is added with its full
            NuGet path by the Windows App SDK Foundation props (AppxPackage
            != true); naming it bare here fails LNK1181. -->
-      <AdditionalDependencies>shell32.lib;user32.lib;windowsapp.lib;python312.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>shell32.lib;user32.lib;dwmapi.lib;windowsapp.lib;python312.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\..\runtime\python\libs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>

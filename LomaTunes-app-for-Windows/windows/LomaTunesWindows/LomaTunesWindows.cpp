@@ -13,6 +13,7 @@
 // single initialization point, with real error handling.
 #include <MddBootstrap.h>
 #include <WindowsAppSDK-VersionInfo.h>
+#include <dwmapi.h>
 #include <shlobj.h>
 #include <cstdio>
 #include <mutex>
@@ -92,6 +93,91 @@ void ConfigureAsyncStoragePath() {
 } // namespace
 
 namespace {
+// Window chrome: custom icon + #121212 title bar, in every presenter.
+//
+// The .ico embedded in the exe (IDI_ICON1, same artwork the installer
+// uses) is NOT picked up by the WinUI/AppWindow window on its own: the
+// window showed no icon until SetIcon is called at runtime with the
+// embedded resource. Likewise, AppWindowTitleBar colors alone left a
+// white title bar: they are ignored on Windows 10, and they were only
+// applied once before ReactNativeWin32App::Start() shows the window.
+// So ApplyWindowChrome layers every mechanism and is re-applied when
+// the window becomes visible and whenever the presenter changes
+// (maximized <-> F11 full screen), which keeps the native caption
+// buttons and the system icon/menu intact in windowed mode. In full
+// screen the presenter hides the title bar entirely; leaving it
+// re-applies the chrome to the restored overlapped window.
+HINSTANCE g_instance = nullptr;
+
+void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWindow) {
+  if (!appWindow) return;
+  using namespace winrt::Microsoft::UI::Windowing;
+  bool iconApplied = false;
+  try {
+    // System-drawn title bar (icon, title, caption buttons), never
+    // extended content: the React Native canvas stays below it.
+    if (auto titleBar = appWindow.TitleBar()) {
+      titleBar.ExtendsContentIntoTitleBar(false);
+      titleBar.IconShowOptions(IconShowOptions::ShowIconAndSystemMenu);
+      // #121212, same as the shared JS theme in App.js.
+      winrt::Windows::UI::Color const bg{255, 0x12, 0x12, 0x12};
+      winrt::Windows::UI::Color const fg{255, 0xFF, 0xFF, 0xFF};
+      winrt::Windows::UI::Color const hover{255, 0x2A, 0x2A, 0x2A};
+      winrt::Windows::UI::Color const pressed{255, 0x3A, 0x3A, 0x3A};
+      titleBar.BackgroundColor(bg);
+      titleBar.ForegroundColor(fg);
+      titleBar.InactiveBackgroundColor(bg);
+      titleBar.InactiveForegroundColor(fg);
+      titleBar.ButtonBackgroundColor(bg);
+      titleBar.ButtonForegroundColor(fg);
+      titleBar.ButtonHoverBackgroundColor(hover);
+      titleBar.ButtonHoverForegroundColor(fg);
+      titleBar.ButtonPressedBackgroundColor(pressed);
+      titleBar.ButtonPressedForegroundColor(fg);
+      titleBar.ButtonInactiveBackgroundColor(bg);
+      titleBar.ButtonInactiveForegroundColor(fg);
+    }
+    // Runtime icon from the resource embedded in this exe (no loose
+    // .ico file needs to ship next to LomaTunes.exe). LoadIcon returns
+    // a shared handle owned by the system: never DestroyIcon it.
+    if (HICON icon = LoadIconW(g_instance, MAKEINTRESOURCEW(IDI_ICON1))) {
+      appWindow.SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(icon));
+      iconApplied = true;
+      if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+      }
+    }
+  } catch (...) {
+    StartupLog(L"window chrome (title bar/icon) setup failed; continuing");
+  }
+  // DWM layer: immersive dark mode is what actually darkens the
+  // caption on Windows 10 (AppWindowTitleBar colors are ignored
+  // there); caption/text/border colors pin the exact #121212 on
+  // Windows 11. Older builds reject unknown attributes, harmlessly.
+  try {
+    if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
+      BOOL dark = TRUE;
+      if (FAILED(DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                       &dark, sizeof(dark)))) {
+        // Pre-20H1 Windows 10 used attribute 19 for the same flag.
+        DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(19),
+                              &dark, sizeof(dark));
+      }
+      COLORREF const caption = RGB(0x12, 0x12, 0x12);
+      COLORREF const text = RGB(0xFF, 0xFF, 0xFF);
+      DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+      DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, sizeof(text));
+      DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &caption, sizeof(caption));
+    }
+  } catch (...) {
+  }
+  StartupLog(std::wstring(L"window chrome applied: icon=") +
+             (iconApplied ? L"embedded IDI_ICON1" : L"FAILED") +
+             L" titlebar=#121212 customizationSupported=" +
+             (AppWindowTitleBar::IsCustomizationSupported() ? L"yes" : L"no"));
+}
+
 // F11 toggles true full screen (borderless presenter) and back to the
 // overlapped window, keeping minimize/maximize/close in windowed mode.
 winrt::Microsoft::UI::Windowing::AppWindow g_appWindow{nullptr};
@@ -110,6 +196,9 @@ LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
         } else {
           g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
         }
+        // Re-pin icon + #121212 title bar on the restored window (and
+        // harmlessly in full screen, where the bar is hidden).
+        ApplyWindowChrome(g_appWindow);
       } catch (...) {
       }
       return 1;
@@ -128,6 +217,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 #else
   StartupLog(L"BUNDLE macro: NOT defined (Metro dev server expected)");
 #endif
+  g_instance = instance;
   winrt::init_apartment(winrt::apartment_type::single_threaded);
 
   // Join the Windows App SDK Framework package (1.8) to this process.
@@ -233,28 +323,20 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   auto appWindow{reactNativeWin32App.AppWindow()};
   appWindow.Title(L"LomaTunes");
   g_appWindow = appWindow;
+  // Re-apply the chrome after Start() actually shows the window and on
+  // every presenter change (F11 full screen <-> maximized), so neither
+  // the initial show nor a presenter switch can bring back the white
+  // title bar or drop the icon. Size/position changes are ignored.
+  auto chromeChangedToken = appWindow.Changed(
+      [](winrt::Microsoft::UI::Windowing::AppWindow const &sender,
+         winrt::Microsoft::UI::Windowing::AppWindowChangedEventArgs const &args) {
+        if (args.DidPresenterChange() || args.DidVisibilityChange()) {
+          ApplyWindowChrome(sender);
+        }
+      });
   try {
     using namespace winrt::Microsoft::UI::Windowing;
-    // Title bar integrated with the app background (#121212, same as the
-    // shared JS theme in App.js), native caption buttons preserved.
-    if (auto titleBar = appWindow.TitleBar()) {
-      winrt::Windows::UI::Color const bg{255, 0x12, 0x12, 0x12};
-      winrt::Windows::UI::Color const fg{255, 0xFF, 0xFF, 0xFF};
-      winrt::Windows::UI::Color const hover{255, 0x2A, 0x2A, 0x2A};
-      winrt::Windows::UI::Color const pressed{255, 0x3A, 0x3A, 0x3A};
-      titleBar.BackgroundColor(bg);
-      titleBar.ForegroundColor(fg);
-      titleBar.InactiveBackgroundColor(bg);
-      titleBar.InactiveForegroundColor(fg);
-      titleBar.ButtonBackgroundColor(bg);
-      titleBar.ButtonForegroundColor(fg);
-      titleBar.ButtonHoverBackgroundColor(hover);
-      titleBar.ButtonHoverForegroundColor(fg);
-      titleBar.ButtonPressedBackgroundColor(pressed);
-      titleBar.ButtonPressedForegroundColor(fg);
-      titleBar.ButtonInactiveBackgroundColor(bg);
-      titleBar.ButtonInactiveForegroundColor(fg);
-    }
+    ApplyWindowChrome(appWindow);
     // Start maximized (full work area) before the window is shown, so it
     // never appears small first. Restore/minimize/close stay native.
     if (auto overlapped = appWindow.Presenter().try_as<OverlappedPresenter>()) {
@@ -271,6 +353,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   StartupLog(L"starting ReactNativeWin32App");
   reactNativeWin32App.Start();
+  appWindow.Changed(chromeChangedToken);
   if (g_keyboardHook) UnhookWindowsHookEx(g_keyboardHook);
   g_appWindow = nullptr;
   StartupLog(L"ReactNativeWin32App exited");
