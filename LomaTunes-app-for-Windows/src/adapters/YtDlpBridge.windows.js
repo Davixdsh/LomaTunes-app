@@ -121,6 +121,10 @@ export async function cleanupCacheFiles(files = []) {
   return request('cache_cleanup', {files: Array.isArray(files) ? files : []});
 }
 export function logStreamEvent() { /* diagnostics hook; native logging lands with Stage 3 player */ }
+export async function downloadOfflineTrack(url, artworkUrl = '') {
+  // Python writes to %LOCALAPPDATA%\LomaTunes\offline (user data, not cache).
+  return request('offline_download', {url, artworkUrl: artworkUrl || null});
+}
 export async function downloadAudio() { return {success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Download local ainda não habilitado.'}; }
 export async function download() { return downloadAudio(); }
 export async function downloadVideo() { return downloadAudio(); }

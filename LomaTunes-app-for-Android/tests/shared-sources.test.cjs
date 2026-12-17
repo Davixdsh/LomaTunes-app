@@ -189,7 +189,11 @@ await test('karaoke segments: Latin word gap is a margin, Korean syllables stay 
  const korean={synced:true,syncLevel:'syllable',lines:[{time:1,text:'딩동댕 아니면',segments:['딩','동','댕','아','니','면'].map((text,i)=>({text,startMs:1000+i*100,endMs:1100+i*100}))}]};
  renderer.act(()=>tree.update(React.createElement(C,{status:'ready',positionMs:1500,data:korean})));
  const koreanViews=tree.root.findAllByType('View').filter(node=>node.props.style&&typeof node.props.style==='object'&&'marginRight' in node.props.style);
- assert.deepEqual(koreanViews.map(node=>node.props.style.marginRight>0),[false,false,true,false,false,false]);
+ // Margins live on WORD groups now (wrap only between words): two Korean
+ // words, space after the first, syllables joined inside each group.
+ assert.deepEqual(koreanViews.map(node=>node.props.style.marginRight>0),[true,false]);
+ const koreanTexts=tree.root.findAllByType('Text').map(node=>node.props.children);
+ assert.ok(['딩','동','댕','아','니','면'].every(syllable=>koreanTexts.includes(syllable)));
  renderer.act(()=>tree.unmount());
 });
 console.log(`${count} shared-source/UX regression groups passed`);

@@ -75,7 +75,7 @@ export default function PlayerAudioView({
     <ScrollView
       style={layerStyles.scroll}
       ref={pageScrollRef}
-      contentContainerStyle={[styles.content, isTVLayout && styles.contentTV, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
+      contentContainerStyle={[styles.content, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
       onScroll={event => {
         scrollY.setValue(event.nativeEvent.contentOffset.y);
         onQueueScroll(event, pageScrollRef, pageOffsetRef);
@@ -174,6 +174,12 @@ export default function PlayerAudioView({
 }
 
 const layerStyles = StyleSheet.create({
+  // The shared contentTV caps the column at 1700 and centers it; the
+  // backdrop lives INSIDE this content box, so on a wider full-screen
+  // window it stopped short and left grey bars on both sides. Windows
+  // content spans the full width (the layout itself stays centered via
+  // audioLayoutTV), so the backdrop reaches both edges.
+  fullWidthContent: {maxWidth: '100%', width: '100%', alignSelf: 'stretch'},
   // Backdrop inside the scroll content (see header): absolute over the
   // content box, one viewport tall, counter-translated on scroll.
   backdrop: {position: 'absolute', top: -64, left: -64, right: -64, zIndex: 0, elevation: 0},

@@ -6,7 +6,7 @@ const { test } = require('node:test');
 // Load the pure ESM engine without a bundler.
 const source = fs.readFileSync(path.join(__dirname, '..', 'src/services/lyricsEngine.js'), 'utf8')
   .replace(/^export\s+/gm, '');
-const engine = new Function(`${source}; return { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, segmentProgress, layoutSegments, activeLineIndex, karaokeDisplayPosition, webpDimensions, isValidIsrc, parseTtmlTime };`)();
+const engine = new Function(`${source}; return { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, segmentProgress, layoutSegments, groupSegmentsIntoWords, activeLineIndex, karaokeDisplayPosition, webpDimensions, isValidIsrc, parseTtmlTime };`)();
 
 const TTML_WORD_KO = `<tt lrc:byModel="true" xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Word" xml:lang="en"><head><metadata>
 <translations><translation type="subtitle" xml:lang="en-US"><text for="L1">Ding dong</text></translation></translations>
@@ -108,6 +108,24 @@ test('layoutSegments: syllables inside a word stay joined (Latin and Korean)', (
     { text: '아니면', startMs: 500, endMs: 900 },
   ], '딩동댕 아니면');
   assert.deepEqual(koreanWords.map(s => [s.text, s.spaceAfter]), [['딩동댕', true], ['아니면', false]]);
+});
+
+test('groupSegmentsIntoWords: a long word wraps whole, never split mid-word', () => {
+  // Davi's example: Korean line ending in the long Latin word "legendary"
+  // (syllable segments). Wrapping may only happen BETWEEN word groups, so
+  // "legendary" moves whole to the next visual line: never "leg / endary"
+  // and never a blank line before it.
+  const laidOut = engine.layoutSegments(
+    ['입이', '떡', '벌어지게', '만드는', '광경', 'leg', 'end', 'a', 'ry']
+      .map((text, i) => ({ text, startMs: i * 100, endMs: i * 100 + 100 })),
+    '입이 떡 벌어지게 만드는 광경 legendary'
+  );
+  const words = engine.groupSegmentsIntoWords(laidOut);
+  assert.deepEqual(
+    words.map(word => word.segments.map(segment => segment.text).join('')),
+    ['입이', '떡', '벌어지게', '만드는', '광경', 'legendary']
+  );
+  assert.deepEqual(words.map(word => word.spaceAfter), [true, true, true, true, true, false]);
 });
 
 test('activeLineIndex: binary search keeps timestamp + 50ms tolerance semantics', () => {

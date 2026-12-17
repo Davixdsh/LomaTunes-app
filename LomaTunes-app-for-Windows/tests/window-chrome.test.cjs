@@ -63,6 +63,11 @@ test('chrome is re-applied on show and presenter change; F11 preserved', () => {
   // F11 toggles full screen and back to maximized, re-pinning chrome,
   // with the native caption buttons untouched in windowed mode.
   assert.match(src, /info->vkCode == VK_F11/);
+  // Global hook must ignore F11 when LomaTunes is minimized/background:
+  // only our foreground, visible, non-minimized window reacts.
+  assert.match(src, /GetForegroundWindow\(\) == ourHwnd/);
+  assert.match(src, /!IsIconic\(ourHwnd\)/);
+  assert.match(src, /vkCode == VK_F11 && oursForeground/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::FullScreen\)/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::Overlapped\)/);
   assert.match(src, /overlapped\.Maximize\(\)/);

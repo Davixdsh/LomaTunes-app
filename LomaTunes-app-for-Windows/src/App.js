@@ -46,6 +46,7 @@ import HomeScreen from '../../LomaTunes-app-for-Android/src/screens/Home';
 import SearchScreen from '../../LomaTunes-app-for-Android/src/screens/Search';
 import PlayerScreen from '../../LomaTunes-app-for-Android/src/screens/Player';
 import LibraryScreen from '../../LomaTunes-app-for-Android/src/screens/Library';
+import PlaylistDetailScreen from '../../LomaTunes-app-for-Android/src/screens/PlaylistDetail';
 import ProfileScreen from '../../LomaTunes-app-for-Android/src/screens/Profile';
 
 // Remote control / focus (shared) and the original top tab bar
@@ -160,8 +161,8 @@ function AppNavigator() {
   // Windows keyboard shell: there is no Bluetooth remote module, so
   // physical keys feed the same shared FocusManager/player controls
   // the Android remote drives. Mouse works through the
-  // shared TouchableOpacity/Focusable components unchanged; moving it
-  // over the Player reveals hidden controls like a remote press.
+  // shared TouchableOpacity/Focusable components unchanged; clicking
+  // over the Player reveals hidden controls, moving the mouse does not.
   const handleKeyDown = useCallback(event => {
     const key = String(event?.nativeEvent?.key || '');
     const routeName = routeRef.current;
@@ -224,7 +225,10 @@ function AppNavigator() {
     }
   }, [navigationRef]);
 
-  const handlePointerMove = useCallback(() => {
+  // Moving the mouse over the Player must NOT reveal the controls (that
+  // hid the lyrics while Davi was only moving the pointer). Only a real
+  // click brings the controls back.
+  const handlePointerDown = useCallback(() => {
     if (routeRef.current !== 'Player') return;
     const controls = global.__playerControls;
     if (controls?.isControlsVisible && !controls.isControlsVisible()) {
@@ -247,7 +251,7 @@ function AppNavigator() {
         {code: 'KeyK'}, {code: 'KeyN'}, {code: 'KeyP'}, {code: 'KeyM'},
         {code: 'Equal'}, {code: 'Minus'},
       ]}
-      onPointerMove={handlePointerMove}>
+      onPointerDown={handlePointerDown}>
       <NavigationContainer
         ref={navigationRef}
         theme={darkTheme}
@@ -257,6 +261,10 @@ function AppNavigator() {
 
         <Stack.Navigator screenOptions={{headerShown: false}}>
           <Stack.Screen name="Main" component={MainTabs} />
+          <Stack.Screen
+            name="PlaylistDetail"
+            component={PlaylistDetailScreen}
+          />
           <Stack.Screen
             name="Player"
             component={PlayerRoute}

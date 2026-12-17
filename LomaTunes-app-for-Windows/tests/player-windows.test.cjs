@@ -72,7 +72,9 @@ test('windows shell keyboard, mouse and SMTC queue without remote focus', () => 
   assert.match(app, /onKeyDown=\{handleKeyDown\}/);
   assert.match(app, /keyDownEvents=/);
   assert.match(app, /\{code: 'ArrowUp'\}/);
-  assert.match(app, /onPointerMove=\{handlePointerMove\}/);
+  // Mouse MOVE must not reveal controls/hide lyrics; only a click does.
+  assert.match(app, /onPointerDown=\{handlePointerDown\}/);
+  assert.doesNotMatch(app, /onPointerMove/);
   assert.match(app, /controls\?\.next\?\.\(\)/);
   assert.match(app, /controls\?\.previous\?\.\(\)/);
   assert.match(app, /setPlayerVolume/);

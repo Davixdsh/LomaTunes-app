@@ -168,6 +168,14 @@ export async function getVideoFile(url, quality = '720p') {
   return call('getVideoFile', url, quality);
 }
 
+/** Download one song + cover into the offline library (filesDir/offline). */
+export async function downloadOfflineTrack(url, artworkUrl = '') {
+  if (!isNativeAvailable || typeof YtDlpModule.downloadOffline !== 'function') {
+    return { success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Atualize o aplicativo para baixar músicas offline.' };
+  }
+  return call('downloadOffline', url, artworkUrl || '');
+}
+
 export async function getAudioFile(url, quality = 'high') {
   return call('getAudioFile', url, quality);
 }
@@ -264,6 +272,7 @@ export default {
   getVideoStream,
   getVideoFile,
   getAudioFile,
+  downloadOfflineTrack,
   getStreamInfo,
   cancelCurrentRequest,
   cleanupCacheFiles,

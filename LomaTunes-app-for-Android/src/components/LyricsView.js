@@ -44,6 +44,7 @@ import { Linking } from 'react-native';
 import {
   segmentProgress,
   layoutSegments,
+  groupSegmentsIntoWords,
   activeLineIndex,
   karaokeDisplayPosition,
 } from '../services/lyricsEngine';
@@ -107,8 +108,8 @@ const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSi
     setWidth((previous) => (Math.abs(previous - measured) > 0.5 ? Math.ceil(measured) : previous));
   }, []);
   const containerStyle = useMemo(
-    () => ({ position: 'relative', flexShrink: 0, marginRight: segment.spaceAfter ? spaceWidth : 0 }),
-    [segment.spaceAfter, spaceWidth]
+    () => ({ position: 'relative', flexShrink: 0 }),
+    []
   );
   const baseStyle = useMemo(
     () => ({ fontSize, lineHeight, fontWeight: '800', color, opacity: 0.35 }),
@@ -145,6 +146,7 @@ const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSi
 const SegmentText = React.memo(function SegmentText({ segments, lineText, clockRef, isPlaying, pausedPositionMs, fontSize, color, alignment }) {
   const laidOut = useMemo(() => layoutSegments(segments, lineText), [segments, lineText]);
   const hasSpace = useMemo(() => laidOut.some((segment) => segment.spaceAfter), [laidOut]);
+  const words = useMemo(() => groupSegmentsIntoWords(laidOut), [laidOut]);
 
   // Real space advance for this font size/weight, measured once from a
   // hidden "x x" vs "xx" probe (an internal space is never trimmed);
@@ -207,15 +209,25 @@ const SegmentText = React.memo(function SegmentText({ segments, lineText, clockR
           <Text style={probeStyle} onLayout={measureWithout}>xx</Text>
         </View>
       )}
-      {laidOut.map((segment, index) => (
-        <SegmentWord
-          key={`${index}-${segment.startMs}-${segment.text}-${fontSize}`}
-          segment={segment}
-          displayMs={displayMs}
-          fontSize={fontSize}
-          color={color}
-          spaceWidth={spaceWidth}
-        />
+      {words.map((word, wordIndex) => (
+        // One flex item per WORD: wrapping happens only between words, so a
+        // long word that does not fit moves whole to the next visual line
+        // instead of splitting mid-word between its syllable segments.
+        <View
+          key={`w${wordIndex}-${word.segments[0].startMs}`}
+          style={{ flexDirection: 'row', flexShrink: 0, marginRight: word.spaceAfter ? spaceWidth : 0 }}
+        >
+          {word.segments.map((segment, index) => (
+            <SegmentWord
+              key={`${index}-${segment.startMs}-${segment.text}-${fontSize}`}
+              segment={segment}
+              displayMs={displayMs}
+              fontSize={fontSize}
+              color={color}
+              spaceWidth={spaceWidth}
+            />
+          ))}
+        </View>
       ))}
     </View>
   );
@@ -330,23 +342,39 @@ const LyricsView = forwardRef(function LyricsView(
   const synced = !!(data && data.synced === true && Array.isArray(data.lines));
   const lines = synced ? data.lines : [];
 
-  // Active line = last one whose timestamp has passed (reference: real
-  // position). Binary search: position updates arrive several times a
-  // second and must not walk the whole lyric.
-  const activeIndex = useMemo(
-    () => (synced ? activeLineIndex(lines, positionMs) : -1),
-    [synced, lines, positionMs]
-  );
-
   // Karaoke clock anchor: the last REAL position sample. SegmentText (active
-  // line only) interpolates from this per frame; LyricsView itself no
-  // longer ticks/re-renders per frame — that whole-list re-render (with a
-  // fresh onLayout closure per row defeating LineRow's memo) was the
-  // ~15 FPS karaoke bottleneck.
+  // line only) interpolates from this per frame.
   const clockRef = useRef({ pos: positionMs, at: monotonicNowMs() });
   useEffect(() => {
     clockRef.current = { pos: positionMs, at: monotonicNowMs() };
   }, [positionMs, isPlaying]);
+
+  // Active line follows the SAME interpolated clock as the green fill.
+  // Position samples arrive only a few times a second; deriving the active
+  // line from the raw sample made the line change (and the scroll) lag a
+  // few hundred ms behind the singing, so the green fill was already
+  // mid-line when the list finally moved. This 50ms tick re-renders only
+  // LyricsView itself: SyncedLines/LineRow are memoized and skip every row
+  // whose active state did not change, so it is not the old whole-list
+  // per-frame re-render that caused the ~15 FPS karaoke bottleneck.
+  const [tickMs, setTickMs] = useState(positionMs);
+  useEffect(() => {
+    if (!isPlaying || !synced) { setTickMs(positionMs); return undefined; }
+    let timer = null;
+    const step = () => {
+      setTickMs(karaokeDisplayPosition(clockRef.current, monotonicNowMs(), true));
+      timer = setTimeout(step, 50);
+    };
+    step();
+    return () => { if (timer) clearTimeout(timer); };
+  }, [isPlaying, synced, positionMs]);
+
+  // Active line = last one whose timestamp has passed (reference: real
+  // position, interpolated between samples). Binary search.
+  const activeIndex = useMemo(
+    () => (synced ? activeLineIndex(lines, isPlaying ? Math.max(tickMs, positionMs) : positionMs) : -1),
+    [synced, lines, tickMs, positionMs, isPlaying]
+  );
   const karaoke = useMemo(
     () => synced && (data.syncLevel === 'word' || data.syncLevel === 'syllable' || lines.some(l => l.segments?.length)),
     [synced, data, lines]
@@ -430,7 +458,7 @@ const LyricsView = forwardRef(function LyricsView(
       scroll.scrollTo({ y: value, animated: false });
     });
     const animation = Animated.timing(position, {
-      toValue: desired, duration: 380, easing: Easing.bezier(0.22, 0.61, 0.36, 1),
+      toValue: desired, duration: 300, easing: Easing.bezier(0.22, 0.61, 0.36, 1),
       useNativeDriver: false, isInteraction: false,
     });
     const running = { position, listener, animation, target: desired };

@@ -95,7 +95,7 @@ test('large import saves locally without Firebase; order, repeats and reimport a
   assert.equal((await store.listLocalPlaylists('usr_guestlocal')).count, 1);
 });
 
-test('Library opens the platform chooser, submits only the ID, and plays an imported track', async () => {
+test('Library opens the platform chooser, submits only the ID, and opens the playlist page', async () => {
   const React = require('react');
   const { act, create } = require('react-test-renderer');
   const { harness } = require('./regression.cjs');
@@ -144,10 +144,10 @@ test('Library opens the platform chooser, submits only the ID, and plays an impo
   await press('import-submit');
   assert.deepEqual(calls, [['deezer', ''], ['deezer', '42']]);
   assert.match(alerts[0][1], /1 faixa ficou de fora/);
+  // A playlist opens on its own page now, not expanded inline.
   await press('library-playlist-0');
-  assert.ok(textIncludes('1. Canção'));
-  await press('library-import-track-0');
-  assert.equal(navigated[0][0], 'Player');
-  assert.equal(navigated[0][1].track.id, 'abcdefghijk');
+  assert.equal(navigated[0][0], 'PlaylistDetail');
+  assert.equal(navigated[0][1].playlist.id, 'import-42');
+  assert.equal(navigated[0][1].playlist.name, 'Favoritas');
   await act(async () => tree.unmount());
 });

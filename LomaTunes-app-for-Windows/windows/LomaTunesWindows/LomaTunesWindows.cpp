@@ -194,7 +194,15 @@ HHOOK g_keyboardHook = nullptr;
 LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
   if (code == HC_ACTION && wParam == WM_KEYDOWN && g_appWindow) {
     auto const *info = reinterpret_cast<KBDLLHOOKSTRUCT const *>(lParam);
-    if (info && info->vkCode == VK_F11) {
+    // This is a GLOBAL low-level hook: without a foreground check, F11
+    // pressed in another app (or while LomaTunes is minimized in the
+    // background) toggled OUR window to full screen. Only react when our
+    // window is the foreground window, visible and not minimized; in
+    // every other case the key passes through untouched.
+    HWND const ourHwnd = winrt::Microsoft::UI::GetWindowFromWindowId(g_appWindow.Id());
+    bool const oursForeground = ourHwnd && GetForegroundWindow() == ourHwnd &&
+                                IsWindowVisible(ourHwnd) && !IsIconic(ourHwnd);
+    if (info && info->vkCode == VK_F11 && oursForeground) {
       try {
         using namespace winrt::Microsoft::UI::Windowing;
         if (g_appWindow.Presenter().Kind() == AppWindowPresenterKind::FullScreen) {

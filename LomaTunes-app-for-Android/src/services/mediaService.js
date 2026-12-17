@@ -399,6 +399,26 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     if (!effectiveUri) return { success: false, code: 'INVALID_URL', error: 'A faixa selecionada não tem um endereço de áudio.' };
     if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
 
+    // Offline library: a downloaded song plays from its local file, with
+    // no extraction and no internet. Only audio; video mode still streams.
+    let offlineStream = null;
+    try {
+      const { getOfflineEntry, fileUriForPath } = await import('./offlineService');
+      const entry = track.offlineFilePath
+        ? { filePath: track.offlineFilePath, ext: track.offlineExt }
+        : await getOfflineEntry(track);
+      if (entry?.filePath) {
+        offlineStream = {
+          success: true,
+          url: fileUriForPath(entry.filePath),
+          ext: entry.ext || 'm4a',
+          protocol: 'local-file',
+          offline: true,
+          fromCache: true,
+        };
+      }
+    } catch (_) { offlineStream = null; }
+
     const prefetched = diagnosticOptions.cacheInvalidated ? null : getPrefetchedStream(track, 'audio');
     if (prefetched?.url && prefetched.mediaUrl === effectiveUri) prefetchedStream = prefetched;
 
@@ -406,7 +426,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     // Never download the song file before playing.
     const quality = diagnosticOptions.quality || 'high';
     const urlStartMono = monotonicNowMs();
-    let streamResult = prefetchedStream
+    let streamResult = offlineStream || (prefetchedStream
       ? {
         success: true,
         url: prefetchedStream.url,
@@ -425,9 +445,9 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         quality,
         trackMeta: track,
         bypassCache: diagnosticOptions.cacheInvalidated === true,
-      });
+      }));
     if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
-    if (!streamResult?.success && streamResult?.code !== 'CANCELLED' && !PERMANENT_AUDIO_ERRORS.has(streamResult?.code)) {
+    if (!offlineStream && !streamResult?.success && streamResult?.code !== 'CANCELLED' && !PERMANENT_AUDIO_ERRORS.has(streamResult?.code)) {
       // SINGLE renewal: the cached URL may have expired (403).
       console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
       streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true });
