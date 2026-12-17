@@ -104,7 +104,7 @@ const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSi
   const lineHeight = Math.round(fontSize * 1.38);
   const onLayout = useCallback((event) => {
     const measured = event.nativeEvent.layout.width;
-    setWidth((previous) => (Math.abs(previous - measured) > 0.5 ? measured : previous));
+    setWidth((previous) => (Math.abs(previous - measured) > 0.5 ? Math.ceil(measured) : previous));
   }, []);
   const containerStyle = useMemo(
     () => ({ position: 'relative', flexShrink: 0, marginRight: segment.spaceAfter ? spaceWidth : 0 }),
@@ -115,15 +115,15 @@ const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSi
     [fontSize, lineHeight, color]
   );
   const fillStyle = useMemo(
-    () => ({ fontSize, lineHeight, fontWeight: '800', color: '#1db954', width, flexShrink: 0 }),
+    () => ({ fontSize, lineHeight, fontWeight: '800', color: '#1db954', width: width + 4, flexShrink: 0 }),
     [fontSize, lineHeight, width]
   );
   return (
     <View style={containerStyle} onLayout={onLayout}>
-      <Text style={baseStyle}>{segment.text}</Text>
+      <Text style={baseStyle} allowFontScaling={false}>{segment.text}</Text>
       {progress > 0 && width > 0 && (
         <View style={[styles.segmentClip, { width: Math.max(1, width * progress) }]}>
-          <Text style={fillStyle} numberOfLines={1}>{segment.text}</Text>
+          <Text style={fillStyle} numberOfLines={1} ellipsizeMode="clip" allowFontScaling={false}>{segment.text}</Text>
         </View>
       )}
     </View>

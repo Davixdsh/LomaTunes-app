@@ -157,6 +157,14 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
   // Windows 11. Older builds reject unknown attributes, harmlessly.
   try {
     if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
+      // Dark class background: any client area the RN canvas has not
+      // repainted yet (presenter switches resize the window before the
+      // canvas follows) must erase to the app background, never white.
+      // This was the white strip on the right/bottom in full screen.
+      static HBRUSH darkBrush = CreateSolidBrush(RGB(0x12, 0x12, 0x12));
+      SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND,
+                       reinterpret_cast<LONG_PTR>(darkBrush));
+      InvalidateRect(hwnd, nullptr, TRUE);
       BOOL dark = TRUE;
       if (FAILED(DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
                                        &dark, sizeof(dark)))) {
@@ -195,6 +203,25 @@ LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
           }
         } else {
           g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
+          // The presenter resizes the window to the display, but the RN
+          // canvas can keep the old maximized bounds, exposing a white
+          // strip on the right/bottom. Force the window to the exact
+          // monitor rect and notify size so the canvas relayouts full
+          // bleed.
+          if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(g_appWindow.Id())) {
+            if (HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) {
+              MONITORINFO info{sizeof(MONITORINFO)};
+              if (GetMonitorInfoW(monitor, &info)) {
+                RECT const &r = info.rcMonitor;
+                SetWindowPos(hwnd, HWND_TOP, r.left, r.top,
+                             r.right - r.left, r.bottom - r.top,
+                             SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED,
+                             MAKELPARAM(r.right - r.left, r.bottom - r.top));
+              }
+            }
+            InvalidateRect(hwnd, nullptr, TRUE);
+          }
         }
         // Re-pin icon + #121212 title bar on the restored window (and
         // harmlessly in full screen, where the bar is hidden).

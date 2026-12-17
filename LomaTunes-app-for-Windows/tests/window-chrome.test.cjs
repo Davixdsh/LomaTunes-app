@@ -70,3 +70,12 @@ test('chrome is re-applied on show and presenter change; F11 preserved', () => {
   assert.doesNotMatch(src, /SetBorderAndTitleBar\(false/);
   assert.doesNotMatch(src, /HideIconAndSystemMenu/);
 });
+
+test('full screen erases dark and forces monitor-size relayout (no white strip)', () => {
+  const src = cpp();
+  assert.match(src, /GCLP_HBRBACKGROUND/);
+  assert.match(src, /CreateSolidBrush\(RGB\(0x12, 0x12, 0x12\)\)/);
+  assert.match(src, /GetMonitorInfoW\(monitor, &info\)/);
+  assert.match(src, /SWP_FRAMECHANGED \| SWP_SHOWWINDOW/);
+  assert.match(src, /SendMessageW\(hwnd, WM_SIZE/);
+});
