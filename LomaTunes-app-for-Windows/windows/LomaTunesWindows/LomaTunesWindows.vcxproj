@@ -135,6 +135,9 @@
     <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.h" />
     <ClInclude Include="codegen\NativeLomaTunesPythonSpec.g.h" />
     <ClInclude Include="codegen\NativeLomaTunesPlayerSpec.g.h" />
+    <ClInclude Include="..\..\native\LomaTunesMiniPlayer\MiniPlayerWindow.h" />
+    <ClInclude Include="..\..\native\LomaTunesMiniPlayer\LomaTunesMiniPlayerModule.h" />
+    <ClInclude Include="codegen\NativeLomaTunesMiniPlayerSpec.g.h" />
     <ClInclude Include="codegen\react\components\LomaTunesWindowsSpec\LomaTunesVideoView.g.h" />
   </ItemGroup>
   <ItemGroup>
@@ -146,6 +149,9 @@
     <ClCompile Include="..\..\native\LomaTunesPlayer\HttpRangeStream.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\PlayerEngine.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesMiniPlayer\MiniPlayerWindow.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="pch.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>

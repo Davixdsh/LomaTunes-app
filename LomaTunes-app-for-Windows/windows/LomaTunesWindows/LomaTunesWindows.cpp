@@ -28,6 +28,7 @@
 #include "../../native/LomaTunesPython/LomaTunesPythonModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesPlayerModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesVideoView.h"
+#include "../../native/LomaTunesMiniPlayer/LomaTunesMiniPlayerModule.h"
 
 // A PackageProvider containing any turbo modules you define within this app project
 struct CompReactPackageProvider

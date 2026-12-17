@@ -51,6 +51,9 @@ const styles = StyleSheet.create({
   bottomControls: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 22, marginBottom: 24, maxWidth: '100%' },
   muteButton: { width: 58, height: 50, justifyContent: 'center', alignItems: 'center' },
   muteButtonText: { fontSize: 24 },
+  // Windows-only floating miniplayer toggle, beside the + button.
+  miniPlayerButtonText: { fontSize: 22, color: '#fff' },
+  miniPlayerButtonTextActive: { color: '#1DB954' },
   queueSection: { width: '100%', marginTop: 14 },
   queueHeader: { marginBottom: 10 },
   queueTitle: { fontSize: 20, fontWeight: 'bold', color: '#fff' },

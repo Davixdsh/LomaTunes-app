@@ -27,6 +27,15 @@ import {
   cancelPrefetch,
 } from '../services/prefetchService';
 import { fetchLyricsForTrack } from '../services/lyricsService';
+import {
+  isMiniPlayerAvailable,
+  onMiniPlayerAction,
+  showMiniPlayer,
+  updateMiniPlayer,
+  updateMiniPlayerPosition,
+  hideMiniPlayer,
+} from '../services/miniPlayerService';
+import { buildMiniPlayerState } from '../utils/miniPlayerState';
 import * as cacheMaintenance from '../services/cacheMaintenanceService';
 import { getUserId } from '../services/userService';
 import {
@@ -187,6 +196,10 @@ export default function PlayerScreen({ route, navigation }) {
   const [lyricsDisplay, setLyricsDisplay] = useState({ fontScale: 1, contrast: 'normal' });
   // Seek preview (position chosen with ← → before OK).
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
+  // Windows-only floating miniplayer (always-on-top native window).
+  const [miniPlayerVisible, setMiniPlayerVisible] = useState(false);
+  const miniPlayerVisibleRef = useRef(false);
+  const toggleMiniPlayerRef = useRef(null);
 
   const mediaTypeRef = useRef(initialMediaType);
   const seekPreviewRef = useRef(null);
@@ -509,6 +522,27 @@ export default function PlayerScreen({ route, navigation }) {
     };
   }, [togglePlayPause, next, previous, showControls, touchVisibleControls, requestBack]);
 
+
+  // Floating miniplayer (Windows only): native window actions drive the
+  // same queue controls as the on-screen buttons; state is pushed below.
+  const miniPlayerActionsRef = useRef({});
+  miniPlayerActionsRef.current = { togglePlayPause, next, previous, commitSeek };
+  useEffect(() => {
+    if (!isMiniPlayerAvailable()) return undefined;
+    return onMiniPlayerAction(({ action, positionMs }) => {
+      const controls = miniPlayerActionsRef.current;
+      if (action === 'toggle') controls.togglePlayPause?.();
+      else if (action === 'next') controls.next?.();
+      else if (action === 'previous') controls.previous?.();
+      else if (action === 'seek') controls.commitSeek?.(positionMs);
+      else if (action === 'close') {
+        miniPlayerVisibleRef.current = false;
+        setMiniPlayerVisible(false);
+      }
+      // 'open' only brings the main window forward natively.
+    });
+  }, []);
+
   useEffect(() => {
     setupAudioMode();
     loadUserId();
@@ -570,6 +604,9 @@ export default function PlayerScreen({ route, navigation }) {
 
     return () => {
       unsubscribe();
+      // The miniplayer is bound to this Player session (queue/lyrics live
+      // here); leaving the Player closes the floating window with it.
+      hideMiniPlayer();
       clearControlsTimer();
       loadGenerationRef.current += 1;
       pendingVideoLoadRef.current?.reject(Object.assign(new Error('Tela fechada.'), { code: 'SUPERSEDED' }));
@@ -656,6 +693,7 @@ export default function PlayerScreen({ route, navigation }) {
   // "Adicionar à playlist" button (replaces the old mute button). Opens a
   // 100% internal LomaTunes window, keeping the song playing.
   const addToPlaylistControl = (
+    <>
     <Focusable
       id="player-add-playlist"
       group="player"
@@ -672,6 +710,25 @@ export default function PlayerScreen({ route, navigation }) {
         <Text style={styles.muteButtonText}>＋</Text>
       </TouchableOpacity>
     </Focusable>
+    {isMiniPlayerAvailable() && (
+      <Focusable
+        id="player-miniplayer"
+        group="player"
+        order={5}
+        {...scrollProps}
+        onPress={() => toggleMiniPlayerRef.current?.()}
+      >
+        <TouchableOpacity
+          focusable={false}
+          onPress={() => toggleMiniPlayerRef.current?.()}
+          style={styles.muteButton}
+          accessibilityLabel="Miniplayer flutuante"
+        >
+          <Text style={[styles.miniPlayerButtonText, miniPlayerVisible && styles.miniPlayerButtonTextActive]}>⧉</Text>
+        </TouchableOpacity>
+      </Focusable>
+    )}
+    </>
   );
 
   // "LETRAS" button: opens synchronized lyrics mode over the Player (the
@@ -802,6 +859,58 @@ export default function PlayerScreen({ route, navigation }) {
   const displayTrack = currentTrack && hiResCoverUrl
     ? { ...currentTrack, artworkUrl: hiResCoverUrl, artworkFallbackUrl: currentTrack.artworkUrl }
     : currentTrack;
+
+
+  // Keep the floating miniplayer in sync: full state on track/lyrics/
+  // play-state changes, lightweight position ticks in between (the native
+  // window interpolates progress and the active lyric line itself).
+  useEffect(() => {
+    if (!miniPlayerVisible) return;
+    updateMiniPlayer(buildMiniPlayerState({
+      track: displayTrack,
+      isPlaying,
+      positionMs: positionRef.current,
+      durationMs: duration,
+      lyricsData: lyricsDataNow,
+      lyricsStatus: lyricsStatusNow,
+    })).then((visible) => {
+      if (!visible && miniPlayerVisibleRef.current) {
+        miniPlayerVisibleRef.current = false;
+        setMiniPlayerVisible(false);
+      }
+    });
+    // displayTrack is rebuilt per render when a hi-res cover exists; its
+    // identity fields are the real dependencies.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [miniPlayerVisible, lyricsKeyNow, hiResCoverUrl, currentTrack?.title,
+    currentTrack?.artist, currentTrack?.artworkUrl, isPlaying, duration,
+    lyricsDataNow, lyricsStatusNow]);
+
+  useEffect(() => {
+    if (miniPlayerVisible) updateMiniPlayerPosition(position, duration, isPlaying);
+  }, [miniPlayerVisible, position, duration, isPlaying]);
+
+  const toggleMiniPlayer = useCallback(async () => {
+    if (miniPlayerVisibleRef.current) {
+      await hideMiniPlayer();
+      miniPlayerVisibleRef.current = false;
+      setMiniPlayerVisible(false);
+      return;
+    }
+    const visible = await showMiniPlayer(buildMiniPlayerState({
+      track: displayTrack,
+      isPlaying,
+      positionMs: positionRef.current,
+      durationMs: duration,
+      lyricsData: lyricsDataNow,
+      lyricsStatus: lyricsStatusNow,
+    }));
+    miniPlayerVisibleRef.current = visible;
+    setMiniPlayerVisible(visible);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lyricsKeyNow, hiResCoverUrl, currentTrack?.title, currentTrack?.artist,
+    currentTrack?.artworkUrl, isPlaying, duration, lyricsDataNow, lyricsStatusNow]);
+  toggleMiniPlayerRef.current = toggleMiniPlayer;
 
   const autoLyrics = (
     <PlayerLyricsPanel
