@@ -10,8 +10,6 @@ const clock = new Function(
   `${source}; return { interpolatedPosition, reanchorPosition, smoothDisplayPosition, isAtTrackEnd, createFinishGuard };`,
 )();
 const read = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
-const readWindows = (relative) => fs.readFileSync(
-  path.join(__dirname, '..', '..', 'LomaTunes-app-for-Windows', relative), 'utf8');
 
 test('interpolatedPosition: per-frame extrapolation from the real sample', () => {
   const anchor = { pos: 10000, at: 5000 };
@@ -79,7 +77,7 @@ test('progress bar and lyrics paint per frame from the shared clock', () => {
   assert.doesNotMatch(lyrics, />= 8 \? next : previous/);
 });
 
-test('finish handling is one-shot in shared JS, mediaService and Windows', () => {
+test('finish handling is one-shot in shared JS and mediaService', () => {
   const playback = read('src/screens/player/usePlayerPlayback.js');
   assert.match(playback, /createFinishGuard/);
   assert.match(playback, /advanceAfterFinish/);
@@ -91,11 +89,4 @@ test('finish handling is one-shot in shared JS, mediaService and Windows', () =>
   assert.match(media, /didJustFinish: false, isPlaying: false/);
   assert.match(media, /didJustFinish: false, isPlaying: true/);
 
-  const adapter = readWindows('src/adapters/expo-av.windows.js');
-  assert.match(adapter, /lastFinishedGeneration/);
-
-  const engine = readWindows('native/LomaTunesPlayer/PlayerEngine.cpp');
-  assert.match(engine, /m_endedGeneration/);
-  // Play after MediaEnded must not restart the finished track.
-  assert.match(engine, /EmitStatus\(true\); \/\/ re-report the end/);
 });

@@ -190,3 +190,12 @@ test('adapter: stale handle cannot drive the single native engine', () => {
   assert.ok(!src.includes('owner = this;\n    return this.command'),
     'stale playAsync must not reclaim ownership');
 });
+
+
+test('finish is one-shot: adapter dedupes, native play-after-end never restarts', () => {
+  const adapter = read('src/adapters/expo-av.windows.js');
+  assert.match(adapter, /lastFinishedGeneration/);
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.match(engine, /m_endedGeneration/);
+  assert.match(engine, /EmitStatus\(true\); \/\/ re-report the end/);
+});
