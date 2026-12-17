@@ -56,6 +56,7 @@ async function fixture() {
   const service = await loadModule('src/services/playlistImport.js', {
     '../native/YtDlpBridge': { readPublicPlaylist: async () => { db.loads++; return data; } },
     './playlistStore': store,
+    './recommendationProfileService': { recordRecommendationSignals: async () => null },
   });
   return { stored, db, store, service: service.importPlaylist, sources: service.playlistSources };
 }

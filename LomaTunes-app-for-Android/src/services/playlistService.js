@@ -19,6 +19,7 @@ import {
   addToPlaylist,
 } from './musicService';
 import { getVideoId } from './artistService';
+import { recordRecommendationSignal } from './recommendationProfileService';
 import {
   getLocalPlaylistTrackCount,
   hasTrackInLocalPlaylist,
@@ -88,6 +89,7 @@ export async function addTrackToPlaylist(userId, playlistId, trackData) {
   }
 
   const result = await addToPlaylist(userId, playlistId, trackData);
+  if (!result.duplicated) recordRecommendationSignal({ type: 'playlist', track: trackData });
   if (!result.success) return result;
 
   return { success: true, duplicated: result.duplicated === true, playlistId };

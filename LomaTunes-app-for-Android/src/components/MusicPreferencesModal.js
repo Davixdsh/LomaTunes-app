@@ -4,6 +4,7 @@ import Focusable from './Focusable';
 import FocusManager from '../native/FocusManager';
 import { onPrefetchChange } from '../services/prefetchService';
 import { getCachedAudioSource, getCachedVideoSource } from '../services/audioSourceService';
+import { recordRecommendationSignal } from '../services/recommendationProfileService';
 import { getSongPreferences, approveStudioVersion, rejectStudioVersion,
   allowStudioVersion, clearApprovedStudio, setSongFeedback, setPairOffset, sourcePairKey,
   retryMusicPreferenceSync, onMusicPreferencesChange } from '../services/musicPreferencesService';
@@ -85,8 +86,8 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
         {button('unpin', 'Remover aprovação de estúdio', () => perform(() => clearApprovedStudio(openedTrack), 'unpin'), !preferences?.approved)}
         {(preferences?.rejectedAudioIds || []).map(id => button(`allow-${id}`, `Permitir novamente como estúdio: ${id}`, () => perform(() => allowStudioVersion(openedTrack, id), 'allow')))}
         <Text style={styles.section}>Fila · {preferences?.feedback === 'liked' ? 'Gostei' : preferences?.feedback === 'blocked' ? 'Não recomendar' : 'Sem preferência'}</Text>
-        {button('like', 'Gostei — priorizar nas recomendações', () => perform(() => setSongFeedback(openedTrack, 'liked'), 'feedback'))}
-        {button('block', 'Não recomendar novamente', () => perform(() => setSongFeedback(openedTrack, 'blocked'), 'feedback'))}
+        {button('like', 'Gostei — priorizar nas recomendações', () => perform(async () => { const r = await setSongFeedback(openedTrack, 'liked'); recordRecommendationSignal({ type: 'favorite', track: openedTrack }); return r; }, 'feedback'))}
+        {button('block', 'Não recomendar novamente', () => perform(async () => { const r = await setSongFeedback(openedTrack, 'blocked'); recordRecommendationSignal({ type: 'blocked', track: openedTrack }); return r; }, 'feedback'))}
         {button('neutral', 'Remover preferência da fila', () => perform(() => setSongFeedback(openedTrack, 'neutral'), 'feedback'))}
         <Text style={styles.section}>Sincronização manual opcional</Text>
         <Text style={styles.text}>Clipe começa {(offset / 1000).toFixed(1)} s depois do áudio. Use valores negativos se começar antes. O ajuste vale somente para este par de vídeos.</Text>

@@ -1,4 +1,12 @@
 import { personalizeQueue } from './musicPreferencesService';
+import {
+  getRecommendationProfile,
+  recordRecommendationSignals,
+  recommendationArtistKey,
+  recommendationGenres,
+  recommendationSongKey,
+  topProfileEntries,
+} from './recommendationProfileService';
 /**
  * RecommendationService - LomaTunes Mobile
  *
@@ -17,7 +25,7 @@ import { personalizeQueue } from './musicPreferencesService';
  * The queue never blocks playback: it is built/extended in the background.
  */
 
-import { getMostPlayed, getHistory } from './musicService';
+import { getMostPlayed, getHistory, getPlaylists, getPlaylistTracks } from './musicService';
 import { isMusicCandidate } from './musicContentPolicy';
 import { logEvent } from './diagnosticsService';
 import { searchTracks } from './searchService';
@@ -62,15 +70,8 @@ export function trackIdentityKey(track) {
  * to keep different versions of the same hit out of the same queue.
  */
 export function musicIdentityKey(track) {
-  if (!track) return null;
-  const parsed = parseArtistFromTrack(track);
-  const artist = normalizeArtistAlias(
-    parsed?.artist || track.artist || track.author || track.uploader ||
-    track.channelTitle || getChannelName(track) || ''
-  );
-  const title = normalizeName(cleanTitleText(parsed?.title || track.title || ''));
-  if (!title) return null;
-  return `song:${artist || '?'}::${title}`;
+  const key = recommendationSongKey(track);
+  return key ? `song:${key}` : null;
 }
 
 /** Remove channel suffixes (vevo, official, topic...) before comparing. */
@@ -80,6 +81,74 @@ export function normalizeArtistAlias(name) {
     .replace(/\s*(vevo|official|topic|hq|channel)\s*$/g, '')
     .trim();
   return value;
+}
+
+
+/**
+ * Rank a candidate pool for the automatic queue.
+ *
+ * Score = learned preference (artist/genre/recording, including skip and
+ * block penalties) + similarity to the seed + provider relevance +
+ * discovery bonus for artists the profile does not know yet. Selection is
+ * greedy with a growing same-artist / same-genre penalty, so one favourite
+ * artist cannot fill the whole queue and related/new artists get room.
+ * Different versions of one recording share a song key and are removed by
+ * the seen-registry before ranking ever sees them.
+ */
+export function rankRecommendationCandidates(candidates, {
+  profile = null,
+  seedTrack = null,
+  existingTracks = [],
+  limit = 10,
+  now = Date.now(),
+} = {}) {
+  const seedArtist = recommendationArtistKey(seedTrack);
+  const seedGenres = new Set(recommendationGenres(seedTrack));
+  const existingArtists = new Map();
+  const existingGenres = new Map();
+  for (const track of existingTracks || []) {
+    const artist = recommendationArtistKey(track);
+    if (artist) existingArtists.set(artist, (existingArtists.get(artist) || 0) + 1);
+    for (const genre of recommendationGenres(track)) existingGenres.set(genre, (existingGenres.get(genre) || 0) + 1);
+  }
+  const recent = new Map((profile?.recentSongs || []).map((item, index) => [item.key, index]));
+  const scored = (candidates || []).map((track, index) => {
+    const artist = recommendationArtistKey(track);
+    const genres = recommendationGenres(track);
+    const songKey = recommendationSongKey(track);
+    const artistProfile = profile?.artists?.[artist];
+    const trackProfile = profile?.tracks?.[songKey];
+    let score = Math.max(0, 12 - index * 0.35); // provider relevance
+    if (artist && artist === seedArtist) score += 14;
+    score += genres.filter(genre => seedGenres.has(genre)).length * 5;
+    score += Math.min(18, Math.max(-18, artistProfile?.score || 0));
+    score += Math.min(10, Math.max(-14, trackProfile?.score || 0));
+    score += genres.reduce((sum, genre) => sum + Math.min(8, Math.max(-8, profile?.genres?.[genre]?.score || 0)), 0);
+    if (artist && !artistProfile) score += 4; // discovery
+    if (trackProfile?.count > 2) score -= Math.min(8, trackProfile.count); // avoid over-repeating favourites
+    if (recent.has(songKey)) score -= Math.max(2, 10 - recent.get(songKey) * 0.2);
+    return { track, artist, genres, score, index };
+  }).filter(item => item.score > -20);
+
+  const selected = [];
+  const selectedArtists = new Map(existingArtists);
+  const selectedGenres = new Map(existingGenres);
+  while (scored.length && selected.length < limit) {
+    let best = null;
+    let bestAdjusted = -Infinity;
+    for (const item of scored) {
+      const artistCount = selectedArtists.get(item.artist) || 0;
+      const genreCount = item.genres.reduce((sum, genre) => sum + (selectedGenres.get(genre) || 0), 0);
+      // First repeat is cheap, then diversity pressure grows quadratically.
+      const adjusted = item.score - artistCount * artistCount * 4 - genreCount * 1.5;
+      if (adjusted > bestAdjusted) { best = item; bestAdjusted = adjusted; }
+    }
+    scored.splice(scored.indexOf(best), 1);
+    selected.push(best.track);
+    if (best.artist) selectedArtists.set(best.artist, (selectedArtists.get(best.artist) || 0) + 1);
+    for (const genre of best.genres) selectedGenres.set(genre, (selectedGenres.get(genre) || 0) + 1);
+  }
+  return selected;
 }
 
 // ---------------------------------------------------------------------------
@@ -179,50 +248,26 @@ export function pickArtistQueryName(track) {
   return null;
 }
 
+async function candidatesFromPlaylists(userId) {
+  try {
+    const { playlists = [] } = await getPlaylists(userId);
+    const groups = await Promise.all(playlists.slice(0, 8).map(playlist =>
+      getPlaylistTracks(userId, playlist.id, 50).then(result => result.tracks || []).catch(() => [])
+    ));
+    return groups.flat();
+  } catch (_) { return []; }
+}
+
 function candidatesFromUser(userId) {
-  if (!userId) return Promise.resolve([]);
-  return Promise.all([
+  const cloud = userId ? Promise.all([
     getMostPlayed(userId, 50).catch(() => ({ tracks: [] })),
     getHistory(userId, 50).catch(() => ({ history: [] })),
   ]).then(([mostPlayed, history]) => [
     ...(mostPlayed.tracks || []),
     ...(history.history || []),
-  ]).catch(() => []);
-}
-
-/** Search the user's history for songs by the same artist. */
-async function userTracksForArtist(userId, referenceTrack, seen, limit) {
-  if (!userId) return [];
-  const candidates = await candidatesFromUser(userId);
-  const related = (await personalizeQueue(candidates)).filter((track) => belongsToArtist(track, referenceTrack));
-  return dedupeAndSlice(related, seen, limit);
-}
-
-/**
- * Gradual expansion (priority 3): when the current artist has few songs,
- * use the user's history to bring in OTHER artists the person likes —
- * without repeating anything already in the current queue.
- */
-async function userTracksOtherArtists(userId, referenceTrack, seen, limit) {
-  if (!userId) return [];
-  const candidates = await candidatesFromUser(userId);
-  const references = referenceArtistNames(referenceTrack);
-  const other = (await personalizeQueue(candidates)).filter((track) => {
-    const parsed = parseArtistFromTrack(track);
-    const names = [
-      track?.artist,
-      track?.author,
-      track?.uploader,
-      track?.channelTitle,
-      parsed?.artist,
-      ...(parsed?.artists || []),
-    ].map(normalizeArtistAlias).filter(Boolean);
-    if (!names.length) return false;
-    return !names.some((name) =>
-      references.some((reference) => namesOverlap(name, reference))
-    );
-  });
-  return dedupeAndSlice(other, seen, limit);
+  ]) : Promise.resolve([]);
+  return Promise.all([cloud, candidatesFromPlaylists(userId)])
+    .then(groups => groups.flat()).catch(() => []);
 }
 
 /**
@@ -299,57 +344,73 @@ async function runFallbackSearches(seedTrack, artistName, seen, limit) {
 }
 
 /**
- * Build the automatic queue for a track (without including the track itself).
- * Priority order:
- *  1. Artist songs the user has already heard (most played first)
- *  2. Artist search (current popularity/relevance)
- *  3. If the artist has few songs, other artists the user likes
+ * Collect a broad candidate pool, then rank it once. Sources: seed artist,
+ * history/most-played, local playlists, favourite profile artists and a
+ * genre discovery search. Small requests (prefetch window) keep the old
+ * single-search cost; full queue pages get the diversified pool.
  */
-export async function buildAutomaticQueue(seedTrack, options = {}) {
-  const {
-    userId = null,
-    maxResults = 3,
-    usedVariants = [],
-    blockedKeys = [],
-  } = options;
-
-  const seen = createSeen([seedTrack], blockedKeys);
-  const result = [];
+async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants, seen, existingTracks = [] }) {
   const artistName = pickArtistQueryName(seedTrack) || seedTrack?.artist || null;
+  let profile = await getRecommendationProfile().catch(() => null);
+  const pool = [];
+  const poolLimit = Math.max(maxResults * 3, 18);
 
-  // 1) User history for the same artist.
-  const historyPromise = candidatesFromUser(userId);
-
-  // 2) Artist searches (uses the next variation not tried yet).
   const variantSearch = await runArtistSearchVariants(
-    artistName,
-    seen,
-    maxResults - result.length,
-    usedVariants,
+    artistName, seen, maxResults <= 3 ? maxResults : Math.min(poolLimit, Math.max(maxResults * 2, 12)), usedVariants,
     { referenceTrack: seedTrack, requireRelated: true }
   );
-  result.push(...variantSearch.tracks);
+  pool.push(...variantSearch.tracks);
 
-  if (result.length < maxResults) {
-    const history = await historyPromise;
-    result.push(...dedupeAndSlice((await personalizeQueue(history)).filter(t => belongsToArtist(t, seedTrack)), seen, maxResults - result.length));
+  const local = await candidatesFromUser(userId);
+  if (local.length && !Object.keys(profile?.artists || {}).length) {
+    // First run after this feature lands: learn from the library/history
+    // the user already has instead of starting from an empty profile.
+    profile = await recordRecommendationSignals(
+      local.slice(0, 100).map(track => ({ type: 'play', track }))
+    ).catch(() => profile);
   }
-  // 3) Artist with few songs: expand to other liked artists.
-  if (result.length < Math.min(8, maxResults)) {
-    const others = await userTracksOtherArtists(userId, seedTrack, seen, maxResults - result.length);
-    result.push(...others);
-  }
-
-  if (maxResults > 3 && result.length < maxResults) {
-    const fallback = await runFallbackSearches(seedTrack, artistName, seen, maxResults - result.length);
-    result.push(...fallback);
+  if (local.length) {
+    pool.push(...dedupeAndSlice(await personalizeQueue(local), seen, poolLimit - pool.length));
   }
 
-  logEvent('PREFETCH', 'Músicas relacionadas selecionadas', { detail: { count: result.length, artistName } });
+  if (maxResults > 3 && pool.length < poolLimit) {
+    const seedArtist = recommendationArtistKey(seedTrack);
+    const favouriteArtists = topProfileEntries(profile?.artists, 6)
+      .filter(entry => entry.key !== seedArtist)
+      .slice(0, 2);
+    for (const entry of favouriteArtists) {
+      if (pool.length >= poolLimit) break;
+      pool.push(...await searchArtistTracks(entry.label || entry.key, seen, 12, { requireRelated: false }));
+    }
+    const genre = recommendationGenres(seedTrack)[0] || topProfileEntries(profile?.genres, 1)[0]?.key;
+    if (genre && pool.length < poolLimit) {
+      pool.push(...await searchArtistTracks(`${genre} music`, seen, 12, { requireRelated: false }));
+    }
+  }
+
+  if (pool.length < maxResults) {
+    pool.push(...await runFallbackSearches(seedTrack, artistName, seen, maxResults - pool.length));
+  }
+
+  const tracks = rankRecommendationCandidates(pool, {
+    profile, seedTrack, existingTracks, limit: maxResults,
+  });
+  logEvent('PREFETCH', 'Músicas relacionadas selecionadas', {
+    detail: { count: tracks.length, pool: pool.length, artistName, profileArtists: Object.keys(profile?.artists || {}).length },
+  });
+  return { tracks, artistName, usedVariants: variantSearch.used };
+}
+
+export async function buildAutomaticQueue(seedTrack, options = {}) {
+  const { userId = null, maxResults = 3, usedVariants = [], blockedKeys = [] } = options;
+  const seen = createSeen([seedTrack], blockedKeys);
+  const result = await collectRankedQueue(seedTrack, {
+    userId, maxResults, usedVariants, seen, existingTracks: [seedTrack],
+  });
   return {
-    tracks: result.slice(0, maxResults),
-    artistName,
-    usedVariants: Array.from(new Set([...(usedVariants || []), ...variantSearch.used])),
+    tracks: result.tracks,
+    artistName: result.artistName,
+    usedVariants: Array.from(new Set([...(usedVariants || []), ...result.usedVariants])),
   };
 }
 
@@ -359,51 +420,16 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
  */
 export async function extendAutomaticQueue(seedTrack, options = {}) {
   const {
-    userId = null,
-    existingTracks = [],
-    usedVariants = [],
-    maxResults = 3,
-    blockedKeys = [],
+    userId = null, existingTracks = [], usedVariants = [], maxResults = 3, blockedKeys = [],
   } = options;
-
   const seen = createSeen(existingTracks, blockedKeys);
   markSeen(seen, seedTrack);
-
-  const artistName = pickArtistQueryName(seedTrack) || seedTrack?.artist || null;
-  const result = [];
-  const newlyUsed = [];
-
-  // Priority 1 — same artist from the user's history.
-  const fromUser = await userTracksForArtist(userId, seedTrack, seen, Math.min(5, maxResults));
-  result.push(...fromUser);
-
-  // Priority 2 — artist search variations not tried yet.
-  const variantSearch = await runArtistSearchVariants(
-    artistName,
-    seen,
-    maxResults - result.length,
-    usedVariants,
-    { referenceTrack: seedTrack, requireRelated: true }
-  );
-  result.push(...variantSearch.tracks);
-  newlyUsed.push(...variantSearch.used);
-
-  // Priority 3 — artist exhausted: other artists the user likes.
-  if (result.length < maxResults) {
-    const others = await userTracksOtherArtists(userId, seedTrack, seen, maxResults - result.length);
-    result.push(...others);
-  }
-
-  // Priority 4 — broader searches (similar/relevant songs).
-  if (result.length < maxResults) {
-    const fallback = await runFallbackSearches(seedTrack, artistName, seen, maxResults - result.length);
-    result.push(...fallback);
-  }
-
-  logEvent('PREFETCH', 'Músicas relacionadas selecionadas', { detail: { count: result.length, artistName } });
+  const result = await collectRankedQueue(seedTrack, {
+    userId, maxResults, usedVariants, seen, existingTracks,
+  });
   return {
-    tracks: result.slice(0, maxResults),
-    usedVariants: Array.from(new Set([...(usedVariants || []), ...newlyUsed])),
+    tracks: result.tracks,
+    usedVariants: Array.from(new Set([...(usedVariants || []), ...result.usedVariants])),
   };
 }
 
@@ -429,4 +455,5 @@ export default {
   extendAutomaticQueue,
   appendUniqueToQueue,
   isSameTrack,
+  rankRecommendationCandidates,
 };

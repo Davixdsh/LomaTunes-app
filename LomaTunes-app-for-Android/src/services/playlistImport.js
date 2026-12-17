@@ -14,6 +14,7 @@
 
 import { readPublicPlaylist } from '../native/YtDlpBridge';
 import { saveImportedPlaylist } from './playlistStore';
+import { recordRecommendationSignals } from './recommendationProfileService';
 
 const youtubeId = /^[A-Za-z0-9_-]{10,128}$/;
 export const playlistSources = [
@@ -47,6 +48,7 @@ export async function importPlaylist(source, input, onSaving) {
     tracks,
     onSaving,
   });
+  if (!saved.existing) recordRecommendationSignals(tracks.map(track => ({ type: 'import', track })));
   return {
     playlistId,
     name: saved.name,

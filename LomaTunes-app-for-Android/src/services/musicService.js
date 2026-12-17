@@ -30,6 +30,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { isMusicContent } from './musicContentPolicy';
+import { getRecommendationProfile, recommendationArtistKey, topProfileEntries } from './recommendationProfileService';
 import { getDb } from '../config/firebase';
 import { getChannelName } from './artistService';
 import {
@@ -208,12 +209,16 @@ export async function getMyMix(userId, maxResults = 10) {
       entry.totalCount += data.count || 0;
     });
 
-    // Shuffle artists
-    const artists = Array.from(artistMap.values());
-    for (let i = artists.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [artists[i], artists[j]] = [artists[j], artists[i]];
-    }
+    // Rank by learned profile first (plays/completions/favourites minus
+    // skips), then play count, with a small daily rotation for discovery.
+    const profile = await getRecommendationProfile().catch(() => null);
+    const day = Math.floor(Date.now() / 86400000);
+    const artists = Array.from(artistMap.values()).sort((a, b) => {
+      const score = entry => (profile?.artists?.[recommendationArtistKey({ artist: entry.artist })]?.score || 0)
+        + Math.log1p(entry.totalCount) * 2
+        + (((day * 31 + entry.artist.length * 17) % 10) / 10);
+      return score(b) - score(a);
+    });
 
     const result = artists.slice(0, maxResults).map((a) => ({
       artist: a.artist,
@@ -224,6 +229,12 @@ export async function getMyMix(userId, maxResults = 10) {
 
     return { artists: result, count: result.length };
   } catch (error) {
+    // Offline/guest fallback: the local profile still knows favourite artists.
+    const profile = await getRecommendationProfile().catch(() => null);
+    const artists = topProfileEntries(profile?.artists, maxResults).map(entry => ({
+      artist: entry.label || entry.key, trackCount: entry.count, totalPlays: entry.count, artworkUrl: '',
+    }));
+    if (artists.length) return { artists, count: artists.length };
     console.error('Erro ao buscar my mix:', error);
     return { artists: [], count: 0, error: error.message || 'Falha ao carregar mix.' };
   }
