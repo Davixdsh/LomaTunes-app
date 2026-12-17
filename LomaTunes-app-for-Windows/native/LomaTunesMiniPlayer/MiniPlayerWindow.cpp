@@ -13,6 +13,7 @@
 #include <dwmapi.h>
 #include <gdiplus.h>
 #include <wininet.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Data.Json.h>
 
 #include <algorithm>
@@ -269,13 +270,13 @@ Layout ComputeLayout(HWND hwnd) {
   layout.playButton = RectFromCenter(centerX, centerY, playRadius);
   layout.previousButton = RectFromCenter(centerX - gap, centerY, sideRadius);
   layout.nextButton = RectFromCenter(centerX + gap, centerY, sideRadius);
-  int small = static_cast<int>(15 * layout.scale);
+  int smallRadius = static_cast<int>(15 * layout.scale);
   layout.closeButton = RectFromCenter(
       layout.cover.right - static_cast<int>(20 * layout.scale),
-      layout.cover.top + static_cast<int>(20 * layout.scale), small);
+      layout.cover.top + static_cast<int>(20 * layout.scale), smallRadius);
   layout.lyricsButton = RectFromCenter(
       layout.cover.right - static_cast<int>(56 * layout.scale),
-      layout.cover.top + static_cast<int>(20 * layout.scale), small);
+      layout.cover.top + static_cast<int>(20 * layout.scale), smallRadius);
   int progressHeight = static_cast<int>((g_hover ? 16 : 10) * layout.scale);
   layout.progress = RECT{layout.cover.left, layout.cover.bottom - progressHeight,
                          layout.cover.right, layout.cover.bottom};
@@ -422,7 +423,7 @@ void Paint(HWND hwnd) {
       float imageW = static_cast<float>(g_coverBitmap->GetWidth());
       float imageH = static_cast<float>(g_coverBitmap->GetHeight());
       float side = std::min(imageW, imageH);
-      graphics.DrawImage(g_coverBitmap, Gdiplus::RectF(cx, cy, cw, ch),
+      graphics.DrawImage(g_coverBitmap.get(), Gdiplus::RectF(cx, cy, cw, ch),
                          (imageW - side) / 2, (imageH - side) / 2, side, side,
                          Gdiplus::UnitPixel);
     }
