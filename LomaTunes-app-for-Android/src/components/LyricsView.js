@@ -41,6 +41,7 @@ import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 import { romanizeLyricsData } from '../services/lyricsService';
 import { monotonicNowMs } from '../services/diagnosticsService';
 import { cancelFrame, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
+import { getAdaptiveLayout, lyricsFontSize } from '../utils/adaptiveLayout';
 import { Linking } from 'react-native';
 import {
   segmentProgress,
@@ -302,9 +303,11 @@ const LyricsView = forwardRef(function LyricsView(
   ref
 ) {
   const { width, height } = useWindowDimensions();
-  const isTV = width >= 800 && width > height;
+  const adaptiveLayout = getAdaptiveLayout(width, height);
+  const isTV = adaptiveLayout.playerSideBySide;
   const scrollRef = useRef(null);
   const [viewportHeight, setViewportHeight] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(0);
   const [reduceMotion, setReduceMotion] = useState(false);
   const manualUntilRef = useRef(0);
   useEffect(() => {
@@ -338,8 +341,10 @@ const LyricsView = forwardRef(function LyricsView(
   const surfaceStyle = [(status === 'loading' || status === 'unavailable' || status === 'error') ? styles.centerState : styles.scroll, highContrast && { backgroundColor: '#000000' }, style];
   const onSurfaceLayout = useFocusTarget(surfaceStyle, (event) => {
     const h = event.nativeEvent.layout.height;
+    const w = event.nativeEvent.layout.width;
     viewportRef.current = h;
     setViewportHeight(previous => Math.abs(previous - h) > 1 ? h : previous);
+    setViewportWidth(previous => Math.abs(previous - w) > 1 ? w : previous);
   });
 
   const synced = !!(data && data.synced === true && Array.isArray(data.lines));
@@ -396,7 +401,10 @@ const LyricsView = forwardRef(function LyricsView(
   );
   const attribution = useMemo(() => (data?.attribution?.name ? data.attribution : (data?.originName || data?.provider || data?.source ? { name: data.originName || ({ 'lrc.red': 'LRC.RED', lyricsplus: 'LyricsPlus', betterlyrics: 'Better Lyrics', lrclib: 'LRCLIB', liriqo: 'LiriQo' })[data.provider || data.source] || data.provider || data.source, url: null } : null)), [data]);
 
-  const baseFont = Math.round((isTV ? Math.max(24, Math.min(42, width * 0.035)) : Math.max(21, Math.min(28, width * 0.065))) * display.fontScale);
+  // Font follows the measured lyrics panel, not the whole window: beside
+  // a large cover the panel is much narrower than the window, and using
+  // window width there squeezed/cut lines while resizing.
+  const baseFont = lyricsFontSize(viewportWidth || width, display.fontScale);
 
   // -------------------------------------------------------------------------
   // Line measurement (to center the active line precisely)

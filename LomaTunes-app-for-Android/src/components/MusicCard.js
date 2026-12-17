@@ -24,14 +24,16 @@ import {
 
 import TrackArtwork from './TrackArtwork';
 import { useFocusTarget } from './Focusable';
+import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 
 export default function MusicCard({ track, onPress, variant = 'full' }) {
   const isCompact = variant === 'compact';
   const { width, height } = useWindowDimensions();
-  const isTVLayout = isCompact && width >= 800 && width > height;
-  const compactSize = isTVLayout ? Math.max(180, Math.min(250, width / 7)) : 150;
+  const adaptiveLayout = getAdaptiveLayout(width, height);
+  const isTVLayout = isCompact && adaptiveLayout.playerSideBySide;
+  const compactSize = adaptiveLayout.cardSize;
 
-  const surfaceStyle = [styles.container, isCompact && styles.containerCompact, isTVLayout && { width: compactSize }];
+  const surfaceStyle = [styles.container, isCompact && styles.containerCompact, isCompact && { width: compactSize }];
   const onSurfaceLayout = useFocusTarget(surfaceStyle);
 
   return (
@@ -44,7 +46,7 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
     >
       {/* Song artwork: fills the reserved space even in formats
           different from the space (uses stretch + URL fallback). */}
-      <View style={[styles.artwork, isCompact && styles.artworkCompact, isTVLayout && { width: compactSize, height: compactSize }]}>
+      <View style={[styles.artwork, isCompact && styles.artworkCompact, isCompact && { width: compactSize, height: compactSize }]}>
         <TrackArtwork
           uri={track.artworkUrl}
           videoId={track.id || track.videoId}

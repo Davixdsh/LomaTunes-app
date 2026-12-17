@@ -33,6 +33,7 @@ import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { getMostPlayed, getMyMix } from '../services/musicService';
 import { startOperation } from '../services/diagnosticsService';
 import { onIdentified, sameTrack } from '../services/artistService';
+import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 
 // Time-based greeting
 function getGreeting() {
@@ -55,8 +56,9 @@ export default function HomeScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
-  const { width } = useWindowDimensions();
-  const isTVLayout = width >= 800;
+  const { width, height } = useWindowDimensions();
+  const adaptiveLayout = getAdaptiveLayout(width, height);
+  const isTVLayout = adaptiveLayout.breakpoint === 'wide' || adaptiveLayout.breakpoint === 'expanded';
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
   const mostPlayedRef = useRef(null);
@@ -169,7 +171,7 @@ export default function HomeScreen({ navigation }) {
     <ScrollView
       ref={pageScrollRef}
       style={styles.container}
-      contentContainerStyle={[styles.contentContainer, isTVLayout && styles.contentContainerTV]}
+      contentContainerStyle={[styles.contentContainer, { paddingHorizontal: adaptiveLayout.pagePadding }, isTVLayout && styles.contentContainerTV]}
       onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
@@ -179,7 +181,7 @@ export default function HomeScreen({ navigation }) {
     >
       {/* Greeting */}
       <View style={styles.greetingSection}>
-        <Text style={styles.greeting}>
+        <Text style={[styles.greeting, { fontSize: adaptiveLayout.greetingFontSize }]}>
           {getGreeting()}<Text style={styles.dot}>.</Text>
         </Text>
         <Text style={styles.subtitle}>Descubra sua música.</Text>
@@ -272,13 +274,13 @@ export default function HomeScreen({ navigation }) {
               >
                 <TouchableOpacity
                   focusable={false}
-                  style={styles.mixCard}
+                  style={[styles.mixCard, { width: adaptiveLayout.cardSize }]}
                   onPress={() => searchArtist(item)}
                 >
-                  <View style={styles.mixImage}>
+                  <View style={[styles.mixImage, { width: adaptiveLayout.cardSize, height: adaptiveLayout.cardSize }]}>
                     <TrackArtwork
                       uri={item.artworkUrl}
-                      style={styles.mixImage}
+                      style={[styles.mixImage, { width: adaptiveLayout.cardSize, height: adaptiveLayout.cardSize }]}
                       placeholderText="♪"
                     />
                   </View>

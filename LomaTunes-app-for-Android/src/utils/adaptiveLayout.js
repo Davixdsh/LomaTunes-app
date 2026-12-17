@@ -1,0 +1,104 @@
+/**
+ * Shared adaptive layout breakpoints (Android portrait + Windows resizing).
+ *
+ * Davi's recording showed the old player keeping a large fixed cover on the
+ * left while the Windows window narrowed: the lyrics panel was squeezed,
+ * words were cut at the right edge and the title competed with the cover.
+ * The rule now is explicit:
+ *
+ * - Side-by-side (cover left, lyrics/controls right) only when the window
+ *   is genuinely wide enough for both columns.
+ * - Below that, the player stacks: lyrics stay on top at full width and
+ *   the cover + song title + artist move to the bottom identity row.
+ *
+ * Home and Playlist use the same breakpoints for padding, card/mosaic
+ * sizes and title scale so narrowing the window never overlaps content.
+ */
+
+export const BREAKPOINTS = {
+  compact: 600,
+  medium: 900,
+  expanded: 1200,
+  playerSideBySide: 1120,
+};
+
+function dimension(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : fallback;
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+export function getAdaptiveLayout(width, height) {
+  const safeWidth = dimension(width, 390);
+  const safeHeight = dimension(height, 844);
+  const aspectRatio = safeWidth / safeHeight;
+  const breakpoint = safeWidth < BREAKPOINTS.compact
+    ? 'compact'
+    : safeWidth < BREAKPOINTS.medium
+      ? 'medium'
+      : safeWidth < BREAKPOINTS.expanded
+        ? 'expanded'
+        : 'wide';
+  const isCompact = breakpoint === 'compact';
+  const isPortrait = safeHeight >= safeWidth;
+
+  // Both columns need real room: a 900px-wide window is landscape, but a
+  // ~340px cover plus a readable lyrics column does not fit there.
+  const playerSideBySide = safeWidth >= BREAKPOINTS.playerSideBySide && aspectRatio >= 1.25;
+  const playerStacked = !playerSideBySide;
+
+  const pagePadding = isCompact ? 16 : breakpoint === 'medium' ? 22 : 34;
+  const artworkSize = playerSideBySide
+    ? clamp(Math.min(safeHeight * 0.68, safeWidth * 0.36), 220, 520)
+    : clamp(Math.min(safeWidth - pagePadding * 2, safeHeight * 0.44), 160, 420);
+  // In stacked lyrics mode the cover becomes a bottom identity thumbnail:
+  // large enough to recognize, small enough that lyrics keep the top.
+  const lyricsArtworkSize = playerSideBySide
+    ? artworkSize
+    : clamp(Math.min(safeWidth * 0.42, safeHeight * 0.30), 128, 220);
+  const lyricsHeight = playerSideBySide
+    ? Math.max(220, safeHeight * 0.75)
+    : clamp(safeHeight * 0.52, 240, 620);
+
+  const cardSize = isCompact
+    ? clamp(safeWidth * 0.42, 128, 150)
+    : breakpoint === 'medium'
+      ? 170
+      : clamp(safeWidth / 7, 180, 250);
+
+  return {
+    width: safeWidth,
+    height: safeHeight,
+    aspectRatio,
+    breakpoint,
+    isCompact,
+    isPortrait,
+    pagePadding,
+    playerSideBySide,
+    playerStacked,
+    // Stacked lyrics always come first; identity (cover/title/artist)
+    // is rendered after them, at the bottom.
+    stackedLyricsFirst: playerStacked,
+    artworkSize,
+    lyricsArtworkSize,
+    lyricsHeight,
+    cardSize,
+    greetingFontSize: isCompact ? 28 : 32,
+    playlistHeaderWide: safeWidth >= BREAKPOINTS.medium && !isPortrait,
+    playlistMosaicSize: safeWidth >= BREAKPOINTS.medium && !isPortrait
+      ? clamp(safeWidth * 0.24, 200, 232)
+      : clamp(safeWidth - pagePadding * 2, 180, 232),
+    playlistTitleFontSize: isCompact ? 36 : breakpoint === 'medium' ? 42 : 48,
+    playlistTrackArtworkSize: isCompact ? 48 : 56,
+  };
+}
+
+/** Lyrics font from the actual panel width, never the whole window. */
+export function lyricsFontSize(panelWidth, fontScale = 1) {
+  const width = dimension(panelWidth, 360);
+  const scale = dimension(fontScale, 1);
+  return Math.round(clamp(width * 0.065, 21, 42) * scale);
+}

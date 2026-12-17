@@ -38,6 +38,7 @@ import {
 } from '../services/mediaService';
 import { logEvent, monotonicNowMs } from '../services/diagnosticsService';
 import { cancelFrame, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
+import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   formatStreamDebug,
@@ -140,16 +141,19 @@ function SmoothProgressBar({
 export default function PlayerScreen({ route, navigation }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const [artworkRatio, setArtworkRatio] = useState(1);
-  const isTVLayout = screenWidth >= 800 && screenWidth > screenHeight;
-  const artworkSize = isTVLayout
-    ? Math.min(520, Math.max(220, screenHeight * 0.68), screenWidth * 0.38)
-    : Math.min(520, Math.max(160, screenWidth - 80), Math.max(160, screenHeight * 0.62));
+  // Adaptive breakpoints shared with Home/Playlist: side-by-side only on a
+  // genuinely wide window. Narrowing Windows (or Android portrait) stacks
+  // the player with lyrics on top and cover/title/artist at the bottom,
+  // instead of squeezing the lyrics beside a fixed large cover.
+  const adaptiveLayout = getAdaptiveLayout(screenWidth, screenHeight);
+  const isTVLayout = adaptiveLayout.playerSideBySide;
+  const artworkSize = adaptiveLayout.artworkSize;
   // Maximum height of the control panel over the video: anchored at the
   // bottom, the panel never exceeds the visible area (the queue scrolls/
   // shrinks before the controls leave the screen).
   const videoHudMaxHeight = Math.max(240, screenHeight - 56);
 
-  const artworkWidth = isTVLayout ? Math.min(artworkSize, Math.max(160, screenWidth - 68 - 44 - 540)) : artworkSize;
+  const artworkWidth = artworkSize;
   const artworkDisplayWidth = Math.min(artworkWidth, screenHeight * 0.62 * Math.max(0.4, artworkRatio));
   const artworkBounds = { width: artworkDisplayWidth, height: artworkDisplayWidth / Math.max(0.4, artworkRatio), flexShrink: 0 };
 
@@ -801,7 +805,7 @@ export default function PlayerScreen({ route, navigation }) {
 
   const autoLyrics = (
     <PlayerLyricsPanel
-      height={isTVLayout ? Math.max(150, screenHeight * 0.75) : Math.max(140, screenHeight * 0.44)}
+      height={adaptiveLayout.lyricsHeight}
       lyricsKey={lyricsKeyNow}
       lyricsData={lyricsDataNow}
       lyricsStatus={lyricsStatusNow}
@@ -814,6 +818,19 @@ export default function PlayerScreen({ route, navigation }) {
     />
   );
 
+
+  // Stacked lyrics mode: the cover shrinks into the bottom identity row
+  // (cover + title + artist under the lyrics). Side-by-side keeps the
+  // large left cover. Rectangular artwork keeps its aspect either way.
+  const stackedLyrics = audioLyricsMode && adaptiveLayout.playerStacked;
+  const effectiveArtworkWidth = stackedLyrics
+    ? Math.min(adaptiveLayout.lyricsArtworkSize, screenHeight * 0.40 * Math.max(0.4, artworkRatio))
+    : artworkDisplayWidth;
+  const effectiveArtworkBounds = {
+    width: effectiveArtworkWidth,
+    height: effectiveArtworkWidth / Math.max(0.4, artworkRatio),
+    flexShrink: 0,
+  };
 
   if (isLoading && !currentTrack) {
     return (
@@ -865,8 +882,9 @@ export default function PlayerScreen({ route, navigation }) {
   return (
     <PlayerAudioView
       currentTrack={displayTrack}
-      artworkBounds={artworkBounds}
-      artworkDisplayWidth={artworkDisplayWidth}
+      artworkBounds={effectiveArtworkBounds}
+      artworkDisplayWidth={effectiveArtworkWidth}
+      adaptiveLayout={adaptiveLayout}
       isTVLayout={isTVLayout}
       screenHeight={screenHeight}
       audioLyricsMode={audioLyricsMode}

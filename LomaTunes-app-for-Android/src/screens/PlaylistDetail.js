@@ -35,6 +35,7 @@ import {
   downloadTracksOffline,
   fileUriForPath,
 } from '../services/offlineService';
+import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 
 function durationToSeconds(duration) {
   if (typeof duration === 'number' && Number.isFinite(duration)) {
@@ -65,8 +66,9 @@ function formatTotalDuration(tracks) {
 
 export default function PlaylistDetailScreen({ navigation, route }) {
   const playlist = route.params?.playlist || {};
-  const { width } = useWindowDimensions();
-  const isWide = width >= 800;
+  const { width, height } = useWindowDimensions();
+  const adaptiveLayout = getAdaptiveLayout(width, height);
+  const isWide = adaptiveLayout.playlistHeaderWide;
   const [tracks, setTracks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -178,7 +180,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
     <ScrollView
       ref={pageScrollRef}
       style={styles.container}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingHorizontal: adaptiveLayout.pagePadding }]}
       onScroll={event => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
@@ -192,7 +194,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       </Focusable>
 
       <View style={[styles.header, isWide && styles.headerWide]}>
-        <View style={styles.mosaic}>
+        <View style={[styles.mosaic, { width: adaptiveLayout.playlistMosaicSize, height: adaptiveLayout.playlistMosaicSize }]}>
           {mosaic.length ? mosaic.map((track, index) => (
             <View key={index} style={styles.mosaicCell}>
               <TrackArtwork uri={track.artworkUrl || track.thumbnail} style={styles.mosaicImage} placeholderText="♫" />
@@ -203,14 +205,14 @@ export default function PlaylistDetailScreen({ navigation, route }) {
             </View>
           )}
         </View>
-        <View style={styles.headerInfo}>
+        <View style={[styles.headerInfo, isWide && styles.headerInfoWide]}>
           <Text style={styles.kind}>Playlist</Text>
-          <Text style={styles.title} numberOfLines={2}>{playlist.name || 'Sem nome'}</Text>
-          <Text style={styles.meta}>{meta}</Text>
+          <Text style={[styles.title, { fontSize: adaptiveLayout.playlistTitleFontSize }, isWide && styles.titleWide]} numberOfLines={2}>{playlist.name || 'Sem nome'}</Text>
+          <Text style={[styles.meta, isWide && styles.metaWide]}>{meta}</Text>
           {playlist.description ? (
-            <Text style={styles.description} numberOfLines={3}>{playlist.description}</Text>
+            <Text style={[styles.description, isWide && styles.metaWide]} numberOfLines={3}>{playlist.description}</Text>
           ) : null}
-          <View style={styles.actions}>
+          <View style={[styles.actions, isWide && styles.actionsWide]}>
             <Focusable id="playlist-download" group="playlist" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={downloadAll}>
               <TouchableOpacity focusable={false} style={styles.circleButton} onPress={downloadAll}
                 accessibilityLabel="Baixar playlist para ouvir offline">
@@ -265,7 +267,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
             group="playlist" order={10 + index} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
             onPress={() => playFrom(visibleTracks, index)}>
             <TouchableOpacity focusable={false} style={styles.trackRow} onPress={() => playFrom(visibleTracks, index)}>
-              <View style={styles.trackArtwork}>
+              <View style={[styles.trackArtwork, { width: adaptiveLayout.playlistTrackArtworkSize, height: adaptiveLayout.playlistTrackArtworkSize }]}>
                 <TrackArtwork
                   uri={entry?.artworkPath ? fileUriForPath(entry.artworkPath) : (track.artworkUrl || track.thumbnail)}
                   extraUris={track.artworkUrl || track.thumbnail}
@@ -312,12 +314,16 @@ const styles = StyleSheet.create({
   },
   mosaicCell: { width: '50%', height: '50%' },
   mosaicImage: { width: '100%', height: '100%' },
-  headerInfo: { flex: 1, alignItems: 'center', marginTop: 18 },
+  headerInfo: { flex: 1, minWidth: 0, alignItems: 'center', marginTop: 18 },
+  headerInfoWide: { alignItems: 'flex-start', marginTop: 0 },
+  titleWide: { textAlign: 'left' },
+  metaWide: { textAlign: 'left' },
+  actionsWide: { justifyContent: 'flex-start' },
   kind: { color: '#b3b3b3', fontSize: 14, fontWeight: '600' },
-  title: { color: '#fff', fontSize: 44, fontWeight: '800', textAlign: 'center', marginVertical: 6 },
+  title: { color: '#fff', fontSize: 44, fontWeight: '800', textAlign: 'center', marginVertical: 6, maxWidth: '100%', flexShrink: 1 },
   meta: { color: '#b3b3b3', fontSize: 14, textAlign: 'center' },
   description: { color: '#d9d9d9', fontSize: 14, textAlign: 'center', marginTop: 8 },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 18, marginTop: 20 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 18, marginTop: 20, maxWidth: '100%' },
   circleButton: {
     width: 48, height: 48, borderRadius: 24, backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center', justifyContent: 'center',
