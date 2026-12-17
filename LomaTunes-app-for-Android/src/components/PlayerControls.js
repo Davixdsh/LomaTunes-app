@@ -8,13 +8,31 @@ import {
 } from 'react-native';
 import Focusable from './Focusable';
 
-// Text-presentation selectors keep play/pause/skip as plain glyphs instead
-// of color emoji tiles that can paint over the green button surface.
 const BackIcon = () => <Text style={styles.iconText}>‹</Text>;
-const PlayIcon = () => <Text style={styles.iconText}>▶︎</Text>;
-const PauseIcon = () => <Text style={styles.iconText}>⏸︎</Text>;
-const NextIcon = () => <Text style={styles.iconText}>⏭︎</Text>;
-const PreviousIcon = () => <Text style={styles.iconText}>⏮︎</Text>;
+
+// Transport icons are the miniplayer's drawn shapes (MiniPlayerWindow.cpp):
+// play is a solid triangle, pause is two bars, previous/next are a bar plus
+// a triangle. Davi asked for the miniplayer icons IN the original Player,
+// keeping the Player's colors: white shapes, play/pause on the green disc.
+const PlayIcon = () => <View style={styles.playTriangle} />;
+const PauseIcon = () => (
+  <View style={styles.pauseBars}>
+    <View style={styles.pauseBar} />
+    <View style={styles.pauseBar} />
+  </View>
+);
+const PreviousIcon = () => (
+  <View style={styles.skipIcon}>
+    <View style={styles.skipBar} />
+    <View style={styles.triangleLeft} />
+  </View>
+);
+const NextIcon = () => (
+  <View style={styles.skipIcon}>
+    <View style={styles.triangleRight} />
+    <View style={styles.skipBar} />
+  </View>
+);
 
 export default function PlayerControls({
   isPlaying = false,
@@ -164,10 +182,67 @@ const styles = StyleSheet.create({
     lineHeight: 32,
     textAlign: 'center',
     color: '#fff',
-    // Keep the glyph painted above the green play/pause surface on
-    // Fabric/Composition, where sibling order alone is not reliable.
     position: 'relative',
     zIndex: 2,
     elevation: 2,
+  },
+  // Miniplayer transport shapes, white on the Player's own colors. The
+  // relative zIndex/elevation keeps them painted above the green
+  // play/pause surface on Fabric/Composition.
+  playTriangle: {
+    width: 0,
+    height: 0,
+    borderTopWidth: 15,
+    borderBottomWidth: 15,
+    borderLeftWidth: 24,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderLeftColor: '#fff',
+    marginLeft: 7,
+    position: 'relative',
+    zIndex: 2,
+    elevation: 2,
+  },
+  pauseBars: {
+    flexDirection: 'row',
+    gap: 9,
+    position: 'relative',
+    zIndex: 2,
+    elevation: 2,
+  },
+  pauseBar: {
+    width: 8,
+    height: 30,
+    backgroundColor: '#fff',
+  },
+  skipIcon: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  skipBar: {
+    width: 5,
+    height: 28,
+    backgroundColor: '#fff',
+  },
+  triangleLeft: {
+    width: 0,
+    height: 0,
+    borderTopWidth: 14,
+    borderBottomWidth: 14,
+    borderRightWidth: 22,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderRightColor: '#fff',
+  },
+  triangleRight: {
+    width: 0,
+    height: 0,
+    borderTopWidth: 14,
+    borderBottomWidth: 14,
+    borderLeftWidth: 22,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderLeftColor: '#fff',
   },
 });
