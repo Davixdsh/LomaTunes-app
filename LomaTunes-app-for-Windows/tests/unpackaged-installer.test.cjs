@@ -131,6 +131,8 @@ test('workflow builds installer, tests install/uninstall, uploads Setup artifact
   assert.match(workflow, /actions\/upload-artifact/);
   // Prerelease publishing happens only in the installer target, after
   // the install test step (success() gate), with the Setup as asset.
+  assert.match(workflow, /NPM_CONFIG_CACHE: \$\{\{ runner\.temp \}\}\\lomatunes-npm-cache/);
+  assert.equal((workflow.match(/runner\.temp.*lomatunes-npm-cache/g) || []).length, 3);
   assert.match(workflow, /gh release create/);
   assert.match(workflow, /--prerelease/);
 });

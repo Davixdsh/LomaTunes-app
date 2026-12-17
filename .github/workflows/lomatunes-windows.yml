@@ -41,6 +41,11 @@ jobs:
     defaults:
       run:
         working-directory: LomaTunes-app-for-Windows
+    env:
+      # Pin npm's cache to a known runner path. The default Windows
+      # profile path did not exist after npm ci on this runner image
+      # (0.1.11 run), so actions/cache could neither restore nor save it.
+      NPM_CONFIG_CACHE: ${{ runner.temp }}\lomatunes-npm-cache
     steps:
       - name: Start timing
         shell: pwsh
@@ -101,14 +106,12 @@ jobs:
         with:
           node-version: 22
 
-      # npm's cache on Windows is %AppData%\npm-cache (Roaming), not
-      # Local: the 0.1.10 run's save step warned the Local path does
-      # not exist, so nothing was saved under the v2 key.
+      # NPM_CONFIG_CACHE above pins the exact directory npm ci writes.
       - name: Cache npm downloads
         id: cache_npm
         uses: actions/cache/restore@v4
         with:
-          path: ~\AppData\Roaming\npm-cache
+          path: ${{ runner.temp }}\lomatunes-npm-cache
           key: windows-x64-npm-v2-${{ steps.dep_key.outputs.key }}
           restore-keys: |
             windows-x64-npm-v2-
@@ -157,7 +160,7 @@ jobs:
         if: steps.cache_npm.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ~\AppData\Roaming\npm-cache
+          path: ${{ runner.temp }}\lomatunes-npm-cache
           key: windows-x64-npm-v2-${{ steps.dep_key.outputs.key }}
 
       - name: Check single React
