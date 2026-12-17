@@ -10,8 +10,12 @@ const layout = new Function(
   `${source}; return { BREAKPOINTS, getAdaptiveLayout, lyricsFontSize };`,
 )();
 const read = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
-const readWindows = (relative) => fs.readFileSync(
-  path.join(__dirname, '..', '..', 'LomaTunes-app-for-Windows', relative), 'utf8');
+// The Windows project only exists on windows-desktop; on main the shared
+// Android view alone carries the contract.
+const readWindows = (relative) => {
+  const file = path.join(__dirname, '..', '..', 'LomaTunes-app-for-Windows', relative);
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+};
 
 test('wide Windows/TV keeps cover left and lyrics right', () => {
   const wide = layout.getAdaptiveLayout(1366, 768);
@@ -63,10 +67,10 @@ test('lyrics font follows panel width, not window width', () => {
 });
 
 test('both player views render lyrics before bottom identity when stacked', () => {
-  for (const view of [
-    read('src/screens/player/PlayerAudioView.js'),
-    readWindows('src/adapters/PlayerAudioView.windows.js'),
-  ]) {
+  const views = [read('src/screens/player/PlayerAudioView.js')];
+  const windowsView = readWindows('src/adapters/PlayerAudioView.windows.js');
+  if (windowsView) views.push(windowsView);
+  for (const view of views) {
     assert.match(view, /stackedLyrics = audioLyricsMode && adaptiveLayout\?\.playerStacked/);
     assert.match(view, /styles\.identityRow/);
     assert.ok(
