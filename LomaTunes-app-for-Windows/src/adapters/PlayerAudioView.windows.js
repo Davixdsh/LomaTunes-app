@@ -35,6 +35,7 @@ export default function PlayerAudioView({
   currentTrack,
   artworkBounds,
   artworkDisplayWidth,
+  adaptiveLayout,
   isTVLayout,
   screenHeight,
   audioLyricsMode,
@@ -69,13 +70,40 @@ export default function PlayerAudioView({
   navigation,
 }) {
   const scrollY = useRef(new Animated.Value(0)).current;
+  // Adaptive stacked lyrics: lyrics first at full width, then the
+  // cover + title + artist identity row at the bottom. Side-by-side
+  // (wide window/TV) keeps the large cover column on the left.
+  const stackedLyrics = audioLyricsMode && adaptiveLayout?.playerStacked;
+  const artwork = (
+    <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
+      <TrackArtwork
+        uri={currentTrack?.artworkUrl}
+        extraUris={currentTrack?.artworkFallbackUrl}
+        videoId={currentTrack?.videoId || currentTrack?.id}
+        highResolution
+        style={styles.artwork}
+        resizeMode="contain"
+        onAspectRatio={setArtworkRatio}
+        placeholderText="♪"
+      />
+    </View>
+  );
+  const identityRow = stackedLyrics ? (
+    <View style={styles.identityRow}>
+      {artwork}
+      <View style={[styles.trackInfo, styles.identityText]}>
+        <Text style={[styles.title, styles.identityTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
+        <Text style={[styles.artist, styles.identityArtist]} numberOfLines={2}>{currentTrack?.artist || 'Selecione uma música'}</Text>
+      </View>
+    </View>
+  ) : null;
   return (
   <View style={styles.container} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
     {(
     <ScrollView
       style={layerStyles.scroll}
       ref={pageScrollRef}
-      contentContainerStyle={[styles.content, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
+      contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
       onScroll={event => {
         scrollY.setValue(event.nativeEvent.contentOffset.y);
         onQueueScroll(event, pageScrollRef, pageOffsetRef);
@@ -96,22 +124,10 @@ export default function PlayerAudioView({
           <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint, layerStyles.backdropTint]} collapsable={false} />
         </Animated.View>
       )}
-      <View collapsable={false} style={[styles.audioLayout, layerStyles.content, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
-        <View style={audioLyricsMode && isTVLayout ? styles.lyricsArtworkColumn : undefined}>
-        <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork]}>
-          {/* Cover always fills the reserved space (stretch), with URL
-              fallbacks and a placeholder if nothing loads. */}
-          <TrackArtwork
-            uri={currentTrack?.artworkUrl}
-            extraUris={currentTrack?.artworkFallbackUrl}
-            videoId={currentTrack?.videoId || currentTrack?.id}
-            highResolution
-            style={styles.artwork}
-            resizeMode="contain"
-            onAspectRatio={setArtworkRatio}
-            placeholderText="♪"
-          />
-        </View>
+      <View collapsable={false} style={[styles.audioLayout, layerStyles.content, adaptiveLayout?.playerStacked && styles.audioLayoutStacked, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
+        {!stackedLyrics && (
+        <View style={audioLyricsMode && isTVLayout ? styles.lyricsArtworkColumn : adaptiveLayout?.playerStacked ? styles.artworkColumnStacked : undefined}>
+        {artwork}
         {audioLyricsMode && isTVLayout && (
           <View style={[styles.trackInfo, styles.trackInfoTV, { width: artworkDisplayWidth }]}>
             <Text style={[styles.title, styles.lyricsTrackTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
@@ -119,14 +135,16 @@ export default function PlayerAudioView({
           </View>
         )}
         </View>
+        )}
 
-        <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV, audioLyricsMode && isTVLayout && styles.lyricsPanelTV]}>
-          {!(audioLyricsMode && isTVLayout) && <View style={[styles.trackInfo, isTVLayout && styles.trackInfoTV]}>
+        <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV, audioLyricsMode && isTVLayout && styles.lyricsPanelTV, stackedLyrics && styles.lyricsPanelStacked]}>
+          {!(audioLyricsMode && isTVLayout) && !stackedLyrics && <View style={[styles.trackInfo, isTVLayout && styles.trackInfoTV]}>
             <Text style={styles.title} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
             <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
           </View>}
 
           {lyricsVisible && !controlsVisible && autoLyrics}
+          {identityRow}
           {controlsVisible && (
             <Animated.View style={{ opacity: hudOpacity }}>
               {isLoading && mediaType === 'video' && (
