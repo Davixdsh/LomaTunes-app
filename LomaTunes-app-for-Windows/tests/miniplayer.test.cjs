@@ -82,11 +82,21 @@ test('buttons work without hover; actions queue and drain on position tick', () 
   assert.match(player, /setInterval\(\(\) => \{\s+updateMiniPlayerPosition\(/);
 });
 
-test('transport icons match the original Player (green disc, white glyphs)', () => {
+test('miniplayer keeps its own icons; original Player adopted the shapes', () => {
+  // Davi corrected the direction: the miniplayer icons go INTO the
+  // original Player (keeping the Player green), not the reverse.
   const src = cpp();
-  assert.match(src, /ORIGINAL Player icons/);
-  assert.match(src, /SolidBrush green\(Gdiplus::Color\(255, 0x1D, 0xB9, 0x54\)\)/);
-  assert.match(src, /FillEllipse\(&green, px - playRadius/);
-  assert.match(src, /DrawTriangle\(graphics, white, px/);
-  assert.doesNotMatch(src, /white disc, black glyph/);
+  assert.match(src, /white disc, black glyph/);
+  assert.match(src, /FillEllipse\(&white, px - playRadius/);
+  assert.match(src, /DrawTriangle\(graphics, black, px/);
+  assert.doesNotMatch(src, /FillEllipse\(&green, px - playRadius/);
+  const controls = fs.readFileSync(path.join(root, '..',
+    'LomaTunes-app-for-Android/src/components/PlayerControls.js'), 'utf8');
+  assert.match(controls, /miniplayer's drawn shapes/);
+  assert.match(controls, /playTriangle/);
+  assert.match(controls, /pauseBar/);
+  assert.match(controls, /triangleLeft/);
+  assert.match(controls, /triangleRight/);
+  assert.match(controls, /backgroundColor: '#1DB954'/);
+  assert.doesNotMatch(controls, /⏭|⏮|⏸/);
 });
