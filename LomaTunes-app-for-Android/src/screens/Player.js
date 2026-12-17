@@ -717,6 +717,7 @@ export default function PlayerScreen({ route, navigation }) {
       lyricsData={lyricsDataNow}
       lyricsStatus={lyricsStatusNow}
       positionMs={position}
+      isPlaying={isPlaying}
       lyricsDisplay={lyricsDisplay}
       lyricsViewRef={lyricsViewRef}
       onRetry={() => requestLyrics(currentTrack, { force: true })}

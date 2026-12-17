@@ -1,0 +1,269 @@
+/**
+ * LyricsEngine (pure, shared Android + Windows).
+ *
+ * Normalizes every provider into one model and ranks by REAL sync
+ * granularity first (syllable > word > line > plain), then by provider
+ * preference (LRC.RED > LiriQo > LyricsPlus > Better Lyrics > LRCLIB).
+ * Never invents timestamps: a segment only exists when the source timed it.
+ * Internal times are integer milliseconds; `lines[].time` stays in seconds
+ * for the existing player contract.
+ */
+
+export const PROVIDER_ORDER = ['lrc.red', 'liriqo', 'lyricsplus', 'betterlyrics', 'lrclib'];
+export const SYNC_RANK = { syllable: 3, word: 2, line: 1, plain: 0 };
+
+export function rankCandidate(candidate) {
+  const sync = SYNC_RANK[candidate?.syncLevel] ?? 0;
+  const provider = PROVIDER_ORDER.length - Math.max(0, PROVIDER_ORDER.indexOf(candidate?.provider));
+  return sync * 100 + provider;
+}
+
+export function pickBestCandidate(candidates) {
+  const usable = (candidates || []).filter(c => c && (c.lines?.length || c.plainText));
+  if (!usable.length) return null;
+  return usable.slice().sort((a, b) => rankCandidate(b) - rankCandidate(a))[0];
+}
+
+/** TTML clock: "0:10.435", "1:02:03.5", "10.5s", "500ms". Returns ms or null. */
+export function parseTtmlTime(value) {
+  if (value == null) return null;
+  const text = String(value).trim();
+  let match = text.match(/^(\d+(?:\.\d+)?)ms$/);
+  if (match) return Math.round(Number(match[1]));
+  match = text.match(/^(\d+(?:\.\d+)?)s$/);
+  if (match) return Math.round(Number(match[1]) * 1000);
+  match = text.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?$/);
+  if (!match) return null;
+  const hours = Number(match[1] || 0);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3]);
+  const fraction = match[4] ? Number(`0.${match[4]}`) : 0;
+  return Math.round(((hours * 60 + minutes) * 60 + seconds + fraction) * 1000);
+}
+
+function decodeEntities(text) {
+  return String(text || '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+function stripTags(fragment) {
+  return decodeEntities(String(fragment || '').replace(/<[^>]+>/g, ''));
+}
+
+function attr(tag, name) {
+  const match = String(tag).match(new RegExp(`(?:[\\w-]+:)?${name}\\s*=\\s*"([^"]*)"`));
+  return match ? decodeEntities(match[1]) : null;
+}
+
+export function detectScript(text) {
+  const value = String(text || '');
+  if (/[\uAC00-\uD7AF\u1100-\u11FF]/.test(value)) return 'ko';
+  if (/[\u3040-\u309F\u30A0-\u30FF]/.test(value)) return 'ja';
+  if (/[\u4E00-\u9FFF]/.test(value)) return 'zh';
+  return null;
+}
+
+function normalizeSyncLevel(raw, hasSegments) {
+  const value = String(raw || '').toLowerCase();
+  if (/syllab/.test(value)) return hasSegments ? 'syllable' : 'line';
+  if (/word/.test(value)) return hasSegments ? 'word' : 'line';
+  if (/line/.test(value)) return 'line';
+  return hasSegments ? 'word' : 'line';
+}
+
+/**
+ * Parse TTML (LRC.RED / Better Lyrics / Apple style). Original text comes
+ * only from body/div/p/span; translations and transliterations in the head
+ * are kept separate, keyed by line id. xml:lang is NOT trusted for the
+ * content language (real documents ship Korean text with xml:lang="en").
+ */
+export function parseTtml(xml, provider) {
+  const source = String(xml || '');
+  if (!/<tt[\s>]/.test(source)) return null;
+  const rootTag = source.match(/<tt\b[^>]*>/)?.[0] || '';
+  const timing = attr(rootTag, 'timing');
+  const byModel = attr(rootTag, 'byModel') === 'true';
+
+  const localized = { translation: {}, transliteration: {} };
+  for (const kind of Object.keys(localized)) {
+    const block = source.match(new RegExp(`<${kind}\\b[^>]*>([\\s\\S]*?)</${kind}>`, 'i'));
+    if (!block) continue;
+    const lang = attr(block[0].match(new RegExp(`<${kind}\\b[^>]*>`, 'i'))?.[0] || '', 'lang');
+    localized[kind].lang = lang;
+    for (const m of block[1].matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/gi)) {
+      const key = attr(m[1], 'for');
+      if (key) localized[kind][key] = stripTags(m[2]).trim();
+    }
+  }
+
+  const body = source.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)?.[1] || '';
+  const lines = [];
+  for (const m of body.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi)) {
+    const beginMs = parseTtmlTime(attr(m[1], 'begin'));
+    const endMs = parseTtmlTime(attr(m[1], 'end'));
+    const key = attr(m[1], 'key') || attr(m[1], 'id');
+    const vocalist = attr(m[1], 'agent');
+    const segments = [];
+    let cursor = 0;
+    for (const s of m[2].matchAll(/<span\b([^>]*)>([\s\S]*?)<\/span>/gi)) {
+      const between = stripTags(m[2].slice(cursor, s.index));
+      if (segments.length && /\s/.test(between)) segments[segments.length - 1].text += ' ';
+      const startMs = parseTtmlTime(attr(s[1], 'begin'));
+      const segEndMs = parseTtmlTime(attr(s[1], 'end'));
+      const text = stripTags(s[2]);
+      if (text && startMs != null) {
+        segments.push({ text, startMs, endMs: segEndMs != null && segEndMs >= startMs ? segEndMs : startMs });
+      }
+      cursor = s.index + s[0].length;
+    }
+    const text = segments.length
+      ? segments.map(s => s.text).join('').trim()
+      : stripTags(m[2]).replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const startMs = beginMs ?? segments[0]?.startMs ?? null;
+    if (startMs == null) continue;
+    lines.push({
+      key, text, startMs,
+      endMs: endMs ?? segments[segments.length - 1]?.endMs ?? null,
+      time: startMs / 1000, vocalist: vocalist || null,
+      segments: segments.length ? segments : undefined,
+      romanized: key ? localized.transliteration[key] || null : null,
+      translation: key ? localized.translation[key] || null : null,
+    });
+  }
+  if (!lines.length) return null;
+  lines.sort((a, b) => a.startMs - b.startMs);
+  const hasSegments = lines.some(l => l.segments?.length);
+  const syncLevel = normalizeSyncLevel(timing, hasSegments);
+  if (syncLevel === 'line') lines.forEach(l => { delete l.segments; });
+  return {
+    provider, syncLevel, byModel, timing: timing || null,
+    language: detectScript(lines.map(l => l.text).join(' ')),
+    lines, synced: true,
+    plainText: lines.map(l => l.text).join('\n'),
+    romanization: lines.some(l => l.romanized)
+      ? { lang: localized.transliteration.lang || null, lines: lines.map(l => l.romanized) } : null,
+    translation: lines.some(l => l.translation)
+      ? { lang: localized.translation.lang || null, lines: lines.map(l => l.translation) } : null,
+  };
+}
+
+/** LyricsPlus V2 JSON. `syllabus` is only syllable sync when type says so. */
+export function parseLyricsPlus(json) {
+  if (!json || !Array.isArray(json.lyrics) || !json.lyrics.length) return null;
+  const lines = json.lyrics.map(entry => {
+    const startMs = Math.round(Number(entry.time) || 0);
+    const durationMs = Math.round(Number(entry.duration) || 0);
+    const segments = Array.isArray(entry.syllabus) && entry.syllabus.length
+      ? entry.syllabus.map(s => ({
+        text: String(s.text || ''),
+        startMs: Math.round(Number(s.time) || 0),
+        endMs: Math.round((Number(s.time) || 0) + (Number(s.duration) || 0)),
+      })).filter(s => s.text)
+      : undefined;
+    return {
+      key: entry.element?.key || null,
+      text: String(entry.text || '').trim(),
+      startMs, endMs: startMs + durationMs, time: startMs / 1000,
+      vocalist: entry.element?.singer || null, segments,
+    };
+  }).filter(l => l.text);
+  if (!lines.length) return null;
+  const hasSegments = lines.some(l => l.segments?.length);
+  const syncLevel = normalizeSyncLevel(json.type, hasSegments);
+  if (syncLevel === 'line') lines.forEach(l => { delete l.segments; });
+  const meta = json.metadata || {};
+  const sourceUrl = meta.sourceUrl || null;
+  const isrc = sourceUrl?.match(/lrc\.red\/s\/([A-Z0-9]{12})/i)?.[1]?.toUpperCase()
+    || json.processingTime?.selectedSongMetadata?.songISRC || null;
+  return {
+    provider: 'lyricsplus', syncLevel, type: json.type || null,
+    title: meta.title || '', artist: meta.artist || '', album: meta.album || null,
+    language: meta.language || detectScript(lines.map(l => l.text).join(' ')),
+    totalDuration: meta.totalDuration || null, isrc,
+    origin: meta.source || null, attributionUrl: sourceUrl,
+    lines, synced: true, plainText: lines.map(l => l.text).join('\n'),
+  };
+}
+
+/** LiriQo: candidates in primary/tracks; real granularity from structure. */
+export function parseLiriQo(json) {
+  const raw = [json?.primary, ...(Array.isArray(json?.tracks) ? json.tracks : [])].filter(Boolean);
+  const seen = new Set();
+  const candidates = [];
+  for (const entry of raw) {
+    const signature = `${entry.provider}:${entry.title}:${entry.timed?.length || 0}`;
+    if (seen.has(signature)) continue;
+    seen.add(signature);
+    const lines = (Array.isArray(entry.timed) ? entry.timed : []).map(t => {
+      const words = Array.isArray(t.words) && t.words.length
+        ? t.words.map(w => ({
+          text: String(w.text ?? w.word ?? ''),
+          startMs: Math.round(Number(w.start ?? w.startMs) || 0),
+          endMs: Math.round(Number(w.end ?? w.endMs) || 0),
+        })).filter(w => w.text)
+        : undefined;
+      return {
+        text: String(t.text || '').trim(),
+        startMs: Math.round(Number(t.start) || 0),
+        endMs: Math.round(Number(t.end) || 0),
+        time: (Number(t.start) || 0) / 1000, segments: words,
+      };
+    }).filter(l => l.text);
+    const plainText = String(entry.plain || '').trim() || null;
+    if (!lines.length && !plainText) continue;
+    const hasSegments = lines.some(l => l.segments?.length);
+    candidates.push({
+      provider: 'liriqo',
+      syncLevel: lines.length ? normalizeSyncLevel(entry.syncLevel, hasSegments) : 'plain',
+      nativeWordTiming: entry.nativeWordTiming === true,
+      upstreamProvider: entry.upstreamProvider || entry.provider || null,
+      title: entry.title || '', artist: entry.artist || '', album: entry.album || null,
+      duration: Number(entry.duration) || 0, isrc: entry.isrc || null,
+      lines, synced: lines.length > 0, plainText,
+    });
+  }
+  return candidates;
+}
+
+/** Segment fill progress from the REAL player position. 0..1, never invented. */
+export function segmentProgress(segment, positionMs) {
+  if (!segment) return 0;
+  const start = Number(segment.startMs) || 0;
+  const end = Number(segment.endMs) || start;
+  if (positionMs <= start) return 0;
+  if (end <= start || positionMs >= end) return 1;
+  return (positionMs - start) / (end - start);
+}
+
+/** Parse WebP dimensions from header bytes (VP8X / VP8L / VP8). */
+export function webpDimensions(bytes) {
+  if (!bytes || bytes.length < 30) return null;
+  const riff = String.fromCharCode(...bytes.slice(0, 4));
+  const webp = String.fromCharCode(...bytes.slice(8, 12));
+  if (riff !== 'RIFF' || webp !== 'WEBP') return null;
+  const chunk = String.fromCharCode(...bytes.slice(12, 16));
+  if (chunk === 'VP8X') {
+    const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+    const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+    return { width, height };
+  }
+  if (chunk === 'VP8L' && bytes[20] === 0x2f) {
+    const bits = bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24);
+    return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >> 14) & 0x3fff) };
+  }
+  if (chunk === 'VP8 ' && bytes.length >= 30) {
+    return {
+      width: (bytes[26] | (bytes[27] << 8)) & 0x3fff,
+      height: (bytes[28] | (bytes[29] << 8)) & 0x3fff,
+    };
+  }
+  return null;
+}
+
+export function isValidIsrc(value) {
+  return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(String(value || '').toUpperCase());
+}

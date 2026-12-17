@@ -40,12 +40,14 @@ import Focusable, { useFocusTarget } from './Focusable';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 import { romanizeLyricsData } from '../services/lyricsService';
 import { monotonicNowMs } from '../services/diagnosticsService';
+import { Linking } from 'react-native';
+import { segmentProgress } from '../services/lyricsEngine';
 
 const RETRY_CENTER_ATTEMPTS = 5;
 const RETRY_CENTER_DELAY_MS = 60;
 
 // Same size and weight on every line: highlighting does not change geometry.
-const LineRow = React.memo(function LineRow({ text, romanized, script, active, fontSize, highContrast, reduceMotion, leftAligned, onLayout }) {
+const LineRow = React.memo(function LineRow({ text, romanized, script, active, fontSize, highContrast, reduceMotion, leftAligned, onLayout, segments, positionMs }) {
   const target = active || highContrast ? 1 : 0.30;
   const opacity = useRef(new Animated.Value(target)).current;
   useEffect(() => {
@@ -59,9 +61,13 @@ const LineRow = React.memo(function LineRow({ text, romanized, script, active, f
   return (
     <View style={styles.lineWrap} onLayout={onLayout}>
       <Animated.View style={{ opacity }}>
-        <Text style={[styles.line, { fontSize, lineHeight: Math.round(fontSize * 1.38), textAlign: alignment, color }]}>
-          {script === 'romanized' && romanized ? romanized : text}
-        </Text>
+        {active && segments?.length && script !== 'romanized' ? (
+          <SegmentText segments={segments} positionMs={positionMs} fontSize={fontSize} color={color} alignment={alignment} />
+        ) : (
+          <Text style={[styles.line, { fontSize, lineHeight: Math.round(fontSize * 1.38), textAlign: alignment, color }]}>
+            {script === 'romanized' && romanized ? romanized : text}
+          </Text>
+        )}
         {script === 'both' && romanized && romanized !== text && (
           <Text style={{ color, fontSize: Math.round(fontSize * 0.67), lineHeight: Math.round(fontSize * 0.95), textAlign: alignment, marginTop: 4 }}>{romanized}</Text>
         )}
@@ -70,11 +76,51 @@ const LineRow = React.memo(function LineRow({ text, romanized, script, active, f
   );
 });
 
+
+// Progressive karaoke fill for word/syllable sync: each timed segment is
+// painted bright left-to-right following the REAL player position. Line
+// sync never reaches this component (current visual behavior preserved).
+const SegmentText = React.memo(function SegmentText({ segments, positionMs, fontSize, color, alignment }) {
+  const lineHeight = Math.round(fontSize * 1.38);
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: alignment === 'left' ? 'flex-start' : 'center' }}>
+      {segments.map((segment, index) => {
+        const progress = segmentProgress(segment, positionMs);
+        const textStyle = { fontSize, lineHeight, fontWeight: '800' };
+        return (
+          <View key={index} style={{ position: 'relative' }}>
+            <Text style={[textStyle, { color, opacity: 0.35 }]}>{segment.text}</Text>
+            {progress > 0 && (
+              <View style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${Math.round(progress * 1000) / 10}%`, overflow: 'hidden' }}>
+                <Text style={[textStyle, { color }]} numberOfLines={1}>{segment.text}</Text>
+              </View>
+            )}
+          </View>
+        );
+      })}
+    </View>
+  );
+});
+
+const CreditLine = React.memo(function CreditLine({ attribution }) {
+  if (!attribution?.name) return null;
+  return (
+    <Text style={{ color: '#8a8a8a', fontSize: 13, textAlign: 'center', marginTop: 18, marginBottom: 8 }}>
+      {'Fonte: '}
+      <Text
+        style={attribution.url ? { textDecorationLine: 'underline' } : null}
+        onPress={attribution.url ? () => Linking.openURL(attribution.url).catch(() => {}) : undefined}
+      >{attribution.name}</Text>
+    </Text>
+  );
+});
+
 const LyricsView = forwardRef(function LyricsView(
   {
     data = null,
     status = 'loading', // 'loading' | 'ready' | 'unavailable' | 'error'
     positionMs = 0,
+    isPlaying = false,
     style,
     onPressRetry,
     displayPreferences,
@@ -136,6 +182,25 @@ const LyricsView = forwardRef(function LyricsView(
     }
     return index;
   }, [synced, lines, positionMs]);
+
+
+  // Smooth clock anchored on the real position: interpolates only while
+  // playing and never more than 1s past the last real sample (buffering
+  // cannot run away); pause/seek re-anchor immediately.
+  const anchorRef = useRef({ pos: positionMs, at: monotonicNowMs() });
+  const [, setTick] = useState(0);
+  useEffect(() => { anchorRef.current = { pos: positionMs, at: monotonicNowMs() }; }, [positionMs]);
+  const karaoke = synced && (data.syncLevel === 'word' || data.syncLevel === 'syllable');
+  useEffect(() => {
+    if (!karaoke || !isPlaying) return undefined;
+    let frame;
+    const loop = () => { setTick(t => t + 1); frame = requestAnimationFrame(loop); };
+    frame = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(frame);
+  }, [karaoke, isPlaying]);
+  const displayPositionMs = karaoke && isPlaying
+    ? anchorRef.current.pos + Math.min(1000, Math.max(0, monotonicNowMs() - anchorRef.current.at))
+    : positionMs;
 
   const baseFont = Math.round((isTV ? Math.max(24, Math.min(42, width * 0.035)) : Math.max(21, Math.min(28, width * 0.065))) * display.fontScale);
 
@@ -320,6 +385,7 @@ const LyricsView = forwardRef(function LyricsView(
             <Text style={styles.stateText}>Letras não disponíveis</Text>
           </View>
         )}
+        <CreditLine attribution={data?.attribution} />
       </ScrollView>
     );
   }
@@ -348,17 +414,20 @@ const LyricsView = forwardRef(function LyricsView(
           <LineRow
             key={`${index}-${line.time}`}
             text={line.text}
-            romanized={romanized?.success ? romanized.lines[index] : null}
+            romanized={line.romanized || (romanized?.success ? romanized.lines[index] : null)}
             script={display.script}
             active={isActive}
             fontSize={baseFont}
             leftAligned={isTV}
             reduceMotion={reduceMotion}
             highContrast={highContrast}
+            segments={karaoke ? line.segments : null}
+            positionMs={isActive ? displayPositionMs : 0}
             onLayout={(event) => captureLineMetrics(index, event)}
           />
         );
       })}
+      <CreditLine attribution={data?.attribution} />
     </ScrollView>
   );
 });

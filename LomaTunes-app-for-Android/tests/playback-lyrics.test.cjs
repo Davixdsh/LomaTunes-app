@@ -55,7 +55,7 @@ await test('approved lyrics override automatic cache and remain usable offline a
  await e.prefs.clearApprovedLyrics(song());e.h.remote(async()=>record(3));assert.equal((await lyrics.fetchLyricsForTrack(song(),{force:true})).data.id,3);
 });
 await test('approving lyrics during an automatic lookup prevents the old result from replacing the choice',async()=>{
- const e=environment();let finish;e.h.remote(()=>new Promise(resolve=>{finish=resolve;}));const lyrics=e.h.load('src/services/lyricsService.js');const pending=lyrics.fetchLyricsForTrack(song());
+ const e=environment();let finish;e.h.remote(url=>String(url).includes('lrclib')?new Promise(resolve=>{finish=resolve;}):Promise.resolve({}));const lyrics=e.h.load('src/services/lyricsService.js');const pending=lyrics.fetchLyricsForTrack(song());
  for(let i=0;i<10&&!finish;i++)await tick();assert.ok(finish);await e.prefs.approveLyricsVersion(song(),{id:9,plainText:'Chosen'});finish(record(1));assert.equal((await pending).data.id,9);
 });
 await test('lyrics display settings are bounded and shared through the existing Firebase preferences',async()=>{
