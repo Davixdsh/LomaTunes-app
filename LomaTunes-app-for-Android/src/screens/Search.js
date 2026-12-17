@@ -28,6 +28,7 @@ import { useFocusEffect } from '@react-navigation/native';
 
 import { searchTracks, getSearchSuggestions } from '../services/searchService';
 import { recordRecommendationSignal } from '../services/recommendationProfileService';
+import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { onIdentified, sameTrack } from '../services/artistService';
 import {
   logEvent,
@@ -306,6 +307,9 @@ export default function SearchScreen({ navigation, route }) {
    * Play a song (or, in clip mode, open the picked clip in video mode)
    */
   const handlePlayTrack = (track) => {
+    // Lyrics + hi-res cover start at the click, in parallel with the
+    // Player finding/extracting the audio or clip version.
+    prefetchLyricsForTrack(track).catch(() => {});
     // Navigate to the Player that manages audio (avoids duplication with mediaService).
     // A picked clip opens straight in video mode, playing that exact video.
     if (searchModeRef.current === 'video') {

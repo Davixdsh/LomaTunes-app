@@ -28,6 +28,7 @@ import FocusManager from '../native/FocusManager';
 import PlaylistItem from '../components/PlaylistItem';
 import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
+import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { onIdentified, sameTrack } from '../services/artistService';
 import { 
   getPlaylists, 
@@ -143,6 +144,7 @@ export default function LibraryScreen({ navigation }) {
 
   // Navigate to player with a history song
   const playTrack = (track) => {
+    prefetchLyricsForTrack(track).catch(() => {});
     navigation.navigate('Player', { track });
   };
 
@@ -229,17 +231,17 @@ export default function LibraryScreen({ navigation }) {
                   {!expanded.loading && expanded.tracks.length > 0 && (
                     <Focusable id={`library-play-all-${index}`} group="library"
                       order={10 + index + 0.01} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
-                      onPress={() => navigation.navigate('Player', {
+                      onPress={() => { prefetchLyricsForTrack(expanded.tracks[0]).catch(() => {}); navigation.navigate('Player', {
                         track: expanded.tracks[0],
                         queue: expanded.tracks,
                         playlistName: playlist.name,
-                      })}>
+                      }); }}>
                       <TouchableOpacity focusable={false} style={styles.playAllButton}
-                        onPress={() => navigation.navigate('Player', {
+                        onPress={() => { prefetchLyricsForTrack(expanded.tracks[0]).catch(() => {}); navigation.navigate('Player', {
                           track: expanded.tracks[0],
                           queue: expanded.tracks,
                           playlistName: playlist.name,
-                        })}>
+                        }); }}>
                         <Text style={styles.playAllButtonText}>▶ Reproduzir playlist inteira</Text>
                       </TouchableOpacity>
                     </Focusable>

@@ -29,6 +29,7 @@ import MusicCard from '../components/MusicCard';
 import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
 import { getCurrentUser } from '../services/userService';
+import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { getMostPlayed, getMyMix } from '../services/musicService';
 import { startOperation } from '../services/diagnosticsService';
 import { onIdentified, sameTrack } from '../services/artistService';
@@ -141,6 +142,7 @@ export default function HomeScreen({ navigation }) {
 
   // Navigate to the player with a song
   const playTrack = useCallback((track) => {
+    prefetchLyricsForTrack(track).catch(() => {});
     navigation.navigate('Player', {
       track: {
         ...track,

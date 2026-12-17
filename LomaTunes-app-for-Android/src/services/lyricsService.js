@@ -818,12 +818,21 @@ export async function fetchLyricsForTrack(track, options = {}) {
       return { ok: true, data: { ...cached.value, fromCache: true } };
     }
     const active = inFlight.get(flightKey);
-    if (active) return active;
+    if (active) {
+      // Joining a search already started at click time: still deliver the
+      // early hi-res cover to this caller when it validates.
+      if (options.onCover) {
+        if (active.cover) options.onCover(active.cover);
+        else active.coverSubscribers.add(options.onCover);
+      }
+      return active.run;
+    }
   }
 
   const album = String(track?.album?.name || track?.album || '').trim();
   const durationParts = String(track?.duration || '').split(':').map(Number);
   const durationSeconds = durationParts.every(Number.isFinite) ? durationParts.reduce((total, value) => total * 60 + value, 0) : 0;
+  const flight = { run: null, cover: null, coverSubscribers: new Set(options.onCover ? [options.onCover] : []) };
   const run = (async () => {
     // Up to 4 full attempts with progressive backoff; failures are never
     // written to the cache, so a later request starts fresh.
@@ -835,7 +844,11 @@ export async function fetchLyricsForTrack(track, options = {}) {
         title: queryTitle,
         album,
         durationSeconds,
-      }, { onCover: options.onCover });
+      }, { onCover: (cover) => {
+        flight.cover = cover;
+        flight.coverSubscribers.forEach(cb => { try { cb(cover); } catch {} });
+        flight.coverSubscribers.clear();
+      } });
       if (result.data) break;
     }
     const latest = await getSongPreferences(track, { cloud: false });
@@ -856,11 +869,12 @@ export async function fetchLyricsForTrack(track, options = {}) {
     return { ok: true, data };
   })();
 
-  if (cacheKey) inFlight.set(flightKey, run);
+  flight.run = run;
+  if (cacheKey) inFlight.set(flightKey, flight);
   try {
     return await run;
   } finally {
-    if (cacheKey && inFlight.get(flightKey) === run) inFlight.delete(flightKey);
+    if (cacheKey && inFlight.get(flightKey) === flight) inFlight.delete(flightKey);
   }
 }
 
