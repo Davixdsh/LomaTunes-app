@@ -246,6 +246,82 @@ export function segmentProgress(segment, positionMs) {
   return (positionMs - start) / (end - start);
 }
 
+/**
+ * Display layout for timed segments: trimmed text plus whether a real word
+ * space follows it. The gap must NOT be encoded as a trailing space inside
+ * the rendered Text: React Native (Android and Windows) trims trailing
+ * whitespace when measuring, so "Quaking " + "reality" collapsed into
+ * "Quakingreality" in the karaoke overlay. The renderer turns `spaceAfter`
+ * into an explicit margin with the measured space width instead.
+ *
+ * A boundary is a word space when the provider kept whitespace there
+ * (TTML/LyricsPlus segment text ending/starting with a space) OR when the
+ * line text has whitespace between this segment and the next one (LiriQo
+ * word segments carry no spaces at all). Syllable segments inside a word —
+ * Latin or Korean — have no whitespace between them in the line text, so
+ * they stay joined exactly as before.
+ */
+export function layoutSegments(segments, lineText) {
+  const list = Array.isArray(segments) ? segments : [];
+  const line = String(lineText || '').normalize('NFC');
+  const lineLower = line.toLowerCase();
+  let cursor = 0;
+  const laidOut = [];
+  list.forEach((segment, index) => {
+    const raw = String(segment?.text || '');
+    const text = raw.trim();
+    if (!text) return;
+    let spaceAfter = /\s$/.test(raw) || /^\s/.test(String(list[index + 1]?.text || ''));
+    if (line) {
+      const needle = text.normalize('NFC');
+      let found = line.indexOf(needle, cursor);
+      if (found < 0) found = lineLower.indexOf(needle.toLowerCase(), cursor);
+      if (found >= 0) {
+        cursor = found + needle.length;
+        if (/^\s/.test(line.slice(cursor))) spaceAfter = true;
+      }
+    }
+    laidOut.push({ ...segment, text, spaceAfter });
+  });
+  if (laidOut.length) laidOut[laidOut.length - 1].spaceAfter = false;
+  return laidOut;
+}
+
+/**
+ * Active line for a real player position: the last line whose timestamp has
+ * passed (50ms early tolerance, same as the previous linear scan). Binary
+ * search so a position update never walks the whole lyric.
+ */
+export function activeLineIndex(lines, positionMs) {
+  if (!Array.isArray(lines) || !lines.length) return -1;
+  const limitSeconds = Math.max(0, Number(positionMs) || 0) / 1000 + 0.05;
+  let low = 0;
+  let high = lines.length - 1;
+  let answer = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if ((Number(lines[mid].time) || 0) <= limitSeconds) {
+      answer = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return answer;
+}
+
+/**
+ * Smooth karaoke clock anchored on the last REAL player position sample:
+ * interpolates only while playing and never more than 1s past that sample,
+ * so buffering cannot run away and pause/seek re-anchor immediately.
+ */
+export function karaokeDisplayPosition(anchor, nowMs, isPlaying) {
+  const pos = Number(anchor?.pos) || 0;
+  if (!isPlaying) return pos;
+  const elapsed = Math.min(1000, Math.max(0, (Number(nowMs) || 0) - (Number(anchor?.at) || 0)));
+  return pos + elapsed;
+}
+
 /** Parse WebP dimensions from header bytes (VP8X / VP8L / VP8). */
 export function webpDimensions(bytes) {
   if (!bytes || bytes.length < 30) return null;

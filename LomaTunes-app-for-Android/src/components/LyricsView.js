@@ -41,13 +41,20 @@ import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 import { romanizeLyricsData } from '../services/lyricsService';
 import { monotonicNowMs } from '../services/diagnosticsService';
 import { Linking } from 'react-native';
-import { segmentProgress } from '../services/lyricsEngine';
+import {
+  segmentProgress,
+  layoutSegments,
+  activeLineIndex,
+  karaokeDisplayPosition,
+} from '../services/lyricsEngine';
 
 const RETRY_CENTER_ATTEMPTS = 5;
 const RETRY_CENTER_DELAY_MS = 60;
 
 // Same size and weight on every line: highlighting does not change geometry.
-const LineRow = React.memo(function LineRow({ text, romanized, script, active, fontSize, highContrast, reduceMotion, leftAligned, onLayout, segments, positionMs }) {
+// Memoized with stable props (see SyncedLines): a position update that does
+// not change the active line re-renders no row at all.
+const LineRow = React.memo(function LineRow({ text, romanized, script, active, fontSize, highContrast, reduceMotion, leftAligned, onLayout, segments, clockRef, isPlaying, pausedPositionMs }) {
   const target = active || highContrast ? 1 : 0.30;
   const opacity = useRef(new Animated.Value(target)).current;
   useEffect(() => {
@@ -62,7 +69,7 @@ const LineRow = React.memo(function LineRow({ text, romanized, script, active, f
     <View style={styles.lineWrap} onLayout={onLayout}>
       <Animated.View style={{ opacity }}>
         {active && segments?.length && script !== 'romanized' ? (
-          <SegmentText segments={segments} positionMs={positionMs} fontSize={fontSize} color={color} alignment={alignment} />
+          <SegmentText segments={segments} lineText={text} clockRef={clockRef} isPlaying={isPlaying} pausedPositionMs={pausedPositionMs} fontSize={fontSize} color={color} alignment={alignment} />
         ) : (
           <Text style={[styles.line, { fontSize, lineHeight: Math.round(fontSize * 1.38), textAlign: alignment, color }]}>
             {script === 'romanized' && romanized ? romanized : text}
@@ -80,33 +87,164 @@ const LineRow = React.memo(function LineRow({ text, romanized, script, active, f
 // Progressive karaoke fill for word/syllable sync: each timed segment is
 // painted bright left-to-right following the REAL player position. Line
 // sync never reaches this component (current visual behavior preserved).
-const SegmentWord = React.memo(function SegmentWord({ segment, positionMs, fontSize, color, trailingSpace }) {
+//
+// Word spaces are an explicit margin (measured space width), never a
+// trailing space inside the Text: RN trims trailing whitespace when
+// measuring, which collapsed "Quaking reality" into one word. Syllable
+// segments inside a word (Latin or Korean) get no margin and stay joined.
+//
+// Rendering is isolated to the filling segment: the rAF clock lives in
+// SegmentText (active line only), and SegmentWord's memo comparator skips
+// segments whose fill state (empty / full) did not change, so per frame
+// only the one segment being sung re-renders and only its absolute overlay
+// width changes — no whole-lyric re-render, no sibling relayout.
+const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSize, color, spaceWidth }) {
   const [width, setWidth] = useState(0);
-  const progress = segmentProgress(segment, positionMs);
+  const progress = segmentProgress(segment, displayMs);
   const lineHeight = Math.round(fontSize * 1.38);
-  const textStyle = { fontSize, lineHeight, fontWeight: '800' };
-  const label = segment.text + (trailingSpace ? ' ' : '');
+  const onLayout = useCallback((event) => {
+    const measured = event.nativeEvent.layout.width;
+    setWidth((previous) => (Math.abs(previous - measured) > 0.5 ? measured : previous));
+  }, []);
+  const containerStyle = useMemo(
+    () => ({ position: 'relative', marginRight: segment.spaceAfter ? spaceWidth : 0 }),
+    [segment.spaceAfter, spaceWidth]
+  );
+  const baseStyle = useMemo(
+    () => ({ fontSize, lineHeight, fontWeight: '800', color, opacity: 0.35 }),
+    [fontSize, lineHeight, color]
+  );
+  const fillStyle = useMemo(
+    () => ({ fontSize, lineHeight, fontWeight: '800', color: '#1db954', width }),
+    [fontSize, lineHeight, width]
+  );
   return (
-    <View style={{ position: 'relative' }} onLayout={(e) => { const w = e.nativeEvent.layout.width; if (Math.abs(w - width) > 0.5) setWidth(w); }}>
-      <Text style={[textStyle, { color, opacity: 0.35 }]}>{label}</Text>
+    <View style={containerStyle} onLayout={onLayout}>
+      <Text style={baseStyle}>{segment.text}</Text>
       {progress > 0 && width > 0 && (
-        <View style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: Math.max(1, width * progress), overflow: 'hidden' }}>
-          <Text style={[textStyle, { color: '#1db954', width }]} numberOfLines={1}>{label}</Text>
+        <View style={[styles.segmentClip, { width: Math.max(1, width * progress) }]}>
+          <Text style={fillStyle} numberOfLines={1}>{segment.text}</Text>
         </View>
       )}
     </View>
   );
+}, (previous, next) => {
+  if (previous.segment !== next.segment
+    || previous.fontSize !== next.fontSize
+    || previous.color !== next.color
+    || previous.spaceWidth !== next.spaceWidth) return false;
+  const before = segmentProgress(previous.segment, previous.displayMs);
+  const after = segmentProgress(next.segment, next.displayMs);
+  return before === after || (before === 0 && after === 0) || (before === 1 && after === 1);
 });
 
-const SegmentText = React.memo(function SegmentText({ segments, positionMs, fontSize, color, alignment }) {
+const SegmentText = React.memo(function SegmentText({ segments, lineText, clockRef, isPlaying, pausedPositionMs, fontSize, color, alignment }) {
+  const laidOut = useMemo(() => layoutSegments(segments, lineText), [segments, lineText]);
+  const hasSpace = useMemo(() => laidOut.some((segment) => segment.spaceAfter), [laidOut]);
+
+  // Real space advance for this font size/weight, measured once from a
+  // hidden "x x" vs "xx" probe (an internal space is never trimmed);
+  // the 0.28em estimate only covers the first frame / a failed probe.
+  const [spaceWidth, setSpaceWidth] = useState(() => Math.round(fontSize * 0.28));
+  const probeWidthsRef = useRef({});
+  useEffect(() => {
+    probeWidthsRef.current = {};
+    setSpaceWidth(Math.round(fontSize * 0.28));
+  }, [fontSize]);
+  const measureProbe = useCallback((kind, event) => {
+    probeWidthsRef.current[kind] = event.nativeEvent.layout.width;
+    const { withSpace, without } = probeWidthsRef.current;
+    if (withSpace > 0 && without > 0) {
+      const measured = withSpace - without;
+      if (measured > 1) {
+        setSpaceWidth((previous) => (Math.abs(previous - measured) > 0.5 ? measured : previous));
+      }
+    }
+  }, []);
+  const measureWithSpace = useCallback((event) => measureProbe('withSpace', event), [measureProbe]);
+  const measureWithout = useCallback((event) => measureProbe('without', event), [measureProbe]);
+  const probeStyle = useMemo(
+    () => ({ fontSize, lineHeight: Math.round(fontSize * 1.38), fontWeight: '800' }),
+    [fontSize]
+  );
+
+  // The karaoke clock: anchored on real position samples (clockRef, updated
+  // by LyricsView on every player status), interpolated here per frame.
+  // Only this active-line component re-renders per frame.
+  const [displayMs, setDisplayMs] = useState(() => (pausedPositionMs != null
+    ? pausedPositionMs
+    : karaokeDisplayPosition(clockRef.current, monotonicNowMs(), isPlaying)));
+  useEffect(() => {
+    if (!isPlaying) {
+      if (pausedPositionMs != null) setDisplayMs(pausedPositionMs);
+      return undefined;
+    }
+    let frame;
+    const loop = () => {
+      const next = karaokeDisplayPosition(clockRef.current, monotonicNowMs(), true);
+      // ~8ms of media time per update is below one 60Hz frame; on 120Hz
+      // panels this halves the work without visible stepping.
+      setDisplayMs((previous) => (Math.abs(previous - next) >= 8 ? next : previous));
+      frame = requestAnimationFrame(loop);
+    };
+    frame = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(frame);
+  }, [isPlaying, pausedPositionMs, clockRef]);
+
+  const rowStyle = useMemo(
+    () => ({ flexDirection: 'row', flexWrap: 'wrap', justifyContent: alignment === 'left' ? 'flex-start' : 'center' }),
+    [alignment]
+  );
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: alignment === 'left' ? 'flex-start' : 'center' }}>
-      {segments.map((segment, index) => (
-        <SegmentWord key={index} segment={segment} positionMs={positionMs} fontSize={fontSize} color={color}
-          trailingSpace={index < segments.length - 1 && !/\s$/.test(segment.text)} />
+    <View style={rowStyle}>
+      {hasSpace && (
+        <View style={styles.spaceProbe} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          <Text style={probeStyle} onLayout={measureWithSpace}>x x</Text>
+          <Text style={probeStyle} onLayout={measureWithout}>xx</Text>
+        </View>
+      )}
+      {laidOut.map((segment, index) => (
+        <SegmentWord
+          key={`${index}-${segment.startMs}-${segment.text}-${fontSize}`}
+          segment={segment}
+          displayMs={displayMs}
+          fontSize={fontSize}
+          color={color}
+          spaceWidth={spaceWidth}
+        />
       ))}
     </View>
   );
+});
+
+// All synced rows. Memoized so position updates that keep the same active
+// line (the common case while playing) skip mapping the whole lyric; the
+// active row's fill is driven by SegmentText's own clock, not by props.
+const SyncedLines = React.memo(function SyncedLines({
+  lines, activeIndex, romanized, script, fontSize, leftAligned, reduceMotion,
+  highContrast, karaoke, clockRef, isPlaying, pausedPositionMs, lineLayoutHandler,
+}) {
+  return lines.map((line, index) => {
+    const isActive = index === activeIndex;
+    return (
+      <LineRow
+        key={`${index}-${line.time}`}
+        text={line.text}
+        romanized={line.romanized || (romanized?.success ? romanized.lines[index] : null)}
+        script={script}
+        active={isActive}
+        fontSize={fontSize}
+        leftAligned={leftAligned}
+        reduceMotion={reduceMotion}
+        highContrast={highContrast}
+        segments={karaoke ? line.segments : null}
+        clockRef={clockRef}
+        isPlaying={isActive && isPlaying}
+        pausedPositionMs={isActive ? pausedPositionMs : null}
+        onLayout={lineLayoutHandler(index)}
+      />
+    );
+  });
 });
 
 const CreditLine = React.memo(function CreditLine({ attribution }) {
@@ -188,37 +326,28 @@ const LyricsView = forwardRef(function LyricsView(
   const synced = !!(data && data.synced === true && Array.isArray(data.lines));
   const lines = synced ? data.lines : [];
 
-  // Active line = last one whose timestamp has passed (reference: real position).
-  const activeIndex = useMemo(() => {
-    if (!synced || !lines.length) return -1;
-    const seconds = Math.max(0, (Number(positionMs) || 0) / 1000);
-    let index = -1;
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i].time <= seconds + 0.05) index = i;
-      else break;
-    }
-    return index;
-  }, [synced, lines, positionMs]);
+  // Active line = last one whose timestamp has passed (reference: real
+  // position). Binary search: position updates arrive several times a
+  // second and must not walk the whole lyric.
+  const activeIndex = useMemo(
+    () => (synced ? activeLineIndex(lines, positionMs) : -1),
+    [synced, lines, positionMs]
+  );
 
-
-  // Smooth clock anchored on the real position: interpolates only while
-  // playing and never more than 1s past the last real sample (buffering
-  // cannot run away); pause/seek re-anchor immediately.
-  const anchorRef = useRef({ pos: positionMs, at: monotonicNowMs() });
-  const [, setTick] = useState(0);
-  useEffect(() => { anchorRef.current = { pos: positionMs, at: monotonicNowMs() }; }, [positionMs]);
-  const karaoke = synced && (data.syncLevel === 'word' || data.syncLevel === 'syllable' || lines.some(l => l.segments?.length));
-  const attribution = data?.attribution?.name ? data.attribution : (data?.originName || data?.provider || data?.source ? { name: data.originName || ({ 'lrc.red': 'LRC.RED', lyricsplus: 'LyricsPlus', betterlyrics: 'Better Lyrics', lrclib: 'LRCLIB', liriqo: 'LiriQo' })[data.provider || data.source] || data.provider || data.source, url: null } : null);
+  // Karaoke clock anchor: the last REAL position sample. SegmentText (active
+  // line only) interpolates from this per frame; LyricsView itself no
+  // longer ticks/re-renders per frame — that whole-list re-render (with a
+  // fresh onLayout closure per row defeating LineRow's memo) was the
+  // ~15 FPS karaoke bottleneck.
+  const clockRef = useRef({ pos: positionMs, at: monotonicNowMs() });
   useEffect(() => {
-    if (!karaoke || !isPlaying) return undefined;
-    let frame;
-    const loop = () => { setTick(t => t + 1); frame = requestAnimationFrame(loop); };
-    frame = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(frame);
-  }, [karaoke, isPlaying]);
-  const displayPositionMs = karaoke && isPlaying
-    ? anchorRef.current.pos + Math.min(1000, Math.max(0, monotonicNowMs() - anchorRef.current.at))
-    : positionMs;
+    clockRef.current = { pos: positionMs, at: monotonicNowMs() };
+  }, [positionMs, isPlaying]);
+  const karaoke = useMemo(
+    () => synced && (data.syncLevel === 'word' || data.syncLevel === 'syllable' || lines.some(l => l.segments?.length)),
+    [synced, data, lines]
+  );
+  const attribution = useMemo(() => (data?.attribution?.name ? data.attribution : (data?.originName || data?.provider || data?.source ? { name: data.originName || ({ 'lrc.red': 'LRC.RED', lyricsplus: 'LyricsPlus', betterlyrics: 'Better Lyrics', lrclib: 'LRCLIB', liriqo: 'LiriQo' })[data.provider || data.source] || data.provider || data.source, url: null } : null)), [data]);
 
   const baseFont = Math.round((isTV ? Math.max(24, Math.min(42, width * 0.035)) : Math.max(21, Math.min(28, width * 0.065))) * display.fontScale);
 
@@ -231,6 +360,33 @@ const LyricsView = forwardRef(function LyricsView(
     if (!layout) return;
     lineMetricsRef.current.set(index, { y: layout.y, height: layout.height });
   }, []);
+
+  // One stable onLayout identity per line index, so LineRow's memo can
+  // actually skip unchanged rows (a fresh closure per render defeated it).
+  const lineLayoutHandlersRef = useRef(new Map());
+  const lineLayoutHandler = useCallback((index) => {
+    let handler = lineLayoutHandlersRef.current.get(index);
+    if (!handler) {
+      handler = (event) => captureLineMetrics(index, event);
+      lineLayoutHandlersRef.current.set(index, handler);
+    }
+    return handler;
+  }, [captureLineMetrics]);
+
+  const onContentSizeChange = useCallback((contentWidth, contentHeight) => {
+    contentHeightRef.current = contentHeight;
+  }, []);
+  const onScrollOffset = useCallback((event) => {
+    offsetRef.current = Math.max(0, event.nativeEvent.contentOffset.y);
+  }, []);
+  const onScrollBeginDrag = useCallback(() => {
+    stopScrollAnimation();
+    manualUntilRef.current = monotonicNowMs() + 5000;
+  }, [stopScrollAnimation]);
+  const syncedContentStyle = useMemo(
+    () => [styles.syncedContent, { paddingBottom: viewportHeight / 2 }],
+    [viewportHeight]
+  );
 
   // Reset the metrics cache when the song/lyrics change.
   useEffect(() => {
@@ -387,12 +543,8 @@ const LyricsView = forwardRef(function LyricsView(
         style={surfaceStyle}
         contentContainerStyle={styles.plainContent}
         onLayout={onSurfaceLayout}
-        onContentSizeChange={(contentWidth, contentHeight) => {
-          contentHeightRef.current = contentHeight;
-        }}
-        onScroll={(event) => {
-          offsetRef.current = Math.max(0, event.nativeEvent.contentOffset.y);
-        }}
+        onContentSizeChange={onContentSizeChange}
+        onScroll={onScrollOffset}
         scrollEventThrottle={16}
         nestedScrollEnabled
         showsVerticalScrollIndicator
@@ -418,39 +570,31 @@ const LyricsView = forwardRef(function LyricsView(
     <ScrollView
       ref={scrollRef}
       style={surfaceStyle}
-      contentContainerStyle={[styles.syncedContent, { paddingBottom: viewportHeight / 2 }]}
-      onScrollBeginDrag={() => { stopScrollAnimation(); manualUntilRef.current = monotonicNowMs() + 5000; }}
+      contentContainerStyle={syncedContentStyle}
+      onScrollBeginDrag={onScrollBeginDrag}
       onLayout={onSurfaceLayout}
-      onContentSizeChange={(contentWidth, contentHeight) => {
-        contentHeightRef.current = contentHeight;
-      }}
-      onScroll={(event) => {
-        offsetRef.current = Math.max(0, event.nativeEvent.contentOffset.y);
-      }}
+      onContentSizeChange={onContentSizeChange}
+      onScroll={onScrollOffset}
       scrollEventThrottle={16}
       nestedScrollEnabled
       showsVerticalScrollIndicator={false}
     >
       {romanized?.success === false && <Text style={styles.stateText}>Romanização indisponível · exibindo o original</Text>}
-      {lines.map((line, index) => {
-        const isActive = index === activeIndex;
-        return (
-          <LineRow
-            key={`${index}-${line.time}`}
-            text={line.text}
-            romanized={line.romanized || (romanized?.success ? romanized.lines[index] : null)}
-            script={display.script}
-            active={isActive}
-            fontSize={baseFont}
-            leftAligned={isTV}
-            reduceMotion={reduceMotion}
-            highContrast={highContrast}
-            segments={karaoke ? line.segments : null}
-            positionMs={isActive ? displayPositionMs : 0}
-            onLayout={(event) => captureLineMetrics(index, event)}
-          />
-        );
-      })}
+      <SyncedLines
+        lines={lines}
+        activeIndex={activeIndex}
+        romanized={romanized}
+        script={display.script}
+        fontSize={baseFont}
+        leftAligned={isTV}
+        reduceMotion={reduceMotion}
+        highContrast={highContrast}
+        karaoke={karaoke}
+        clockRef={clockRef}
+        isPlaying={isPlaying}
+        pausedPositionMs={isPlaying ? null : positionMs}
+        lineLayoutHandler={lineLayoutHandler}
+      />
     </ScrollView>
     <CreditLine attribution={attribution} />
     </View>
@@ -507,6 +651,24 @@ const styles = StyleSheet.create({
     fontSize: 17,
     lineHeight: 27,
     textAlign: 'center',
+  },
+  // Green karaoke fill clip: absolute, so per-frame width changes never
+  // relayout the segment row or its siblings.
+  segmentClip: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    overflow: 'hidden',
+  },
+  // Hidden space-width probe: absolute + transparent, out of flow.
+  spaceProbe: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    height: 0,
+    overflow: 'hidden',
+    opacity: 0,
   },
 });
 
