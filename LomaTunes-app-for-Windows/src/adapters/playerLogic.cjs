@@ -65,6 +65,11 @@ function extensionOf(source) {
   return match ? match[1].toLowerCase() : '';
 }
 
+function formatAlbumLine(album) {
+  const name = typeof album === 'string' ? album.trim() : album?.name?.trim() || '';
+  return name ? `${name} • LomaTunes` : 'LomaTunes';
+}
+
 function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
   const uri = typeof source === 'string' ? source : source?.uri || source?.url || '';
   const format = source && typeof source.format === 'object' ? source.format || {} : {};
@@ -93,9 +98,12 @@ function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
     volume: Number.isFinite(initialStatus.volume) ? initialStatus.volume : 1,
     rate: Number.isFinite(initialStatus.rate) ? initialStatus.rate : 1,
     muted: initialStatus.isMuted === true,
-    title: source?.title || initialStatus.title || '',
+    // SMTC flyout (volume menu): song, artist, then the album line as
+    // "Album • LomaTunes" (just "LomaTunes" when the album is unknown).
+    // Title falls back to the app name so Windows never shows the exe.
+    title: source?.title || initialStatus.title || 'LomaTunes',
     artist: source?.artist || initialStatus.artist || '',
-    album: source?.album || initialStatus.album || '',
+    album: formatAlbumLine(source?.album || initialStatus.album || ''),
     artworkUrl: upgradeArtworkUrl(source?.artworkUrl || source?.thumbnail || initialStatus.artworkUrl || ''),
   };
 }
@@ -145,5 +153,5 @@ function statusError(status) {
 
 module.exports = {
   buildLoadRequest, normalizeStatus, statusError, extensionOf,
-  sanitizeWindowsHeaders, loadingStatus, upgradeArtworkUrl,
+  sanitizeWindowsHeaders, loadingStatus, upgradeArtworkUrl, formatAlbumLine,
 };

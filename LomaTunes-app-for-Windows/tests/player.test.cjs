@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const {buildLoadRequest, normalizeStatus, statusError, upgradeArtworkUrl} =
+const {buildLoadRequest, normalizeStatus, statusError, upgradeArtworkUrl, formatAlbumLine} =
   require('../src/adapters/playerLogic.cjs');
 
 const read = p => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
@@ -108,4 +108,33 @@ test('SMTC artwork upgrades Google thumbnails to a moderate size', () => {
   assert.equal(
     upgradeArtworkUrl('https://example.com/abc=s120'),
     'https://example.com/abc=s120');
+});
+
+test('SMTC flyout metadata: song, artist, album line and cover reach native', () => {
+  const req = buildLoadRequest(
+    {uri: 'https://cdn.example/a.m4a', title: 'DIVINE', artist: 'Stray Kids',
+     album: 'DO IT', artworkUrl: 'https://lh3.googleusercontent.com/x=w120-h120'},
+    {shouldPlay: true}, 'audio');
+  assert.equal(req.title, 'DIVINE');
+  assert.equal(req.artist, 'Stray Kids');
+  assert.equal(req.album, 'DO IT \u2022 LomaTunes');
+  assert.match(req.artworkUrl, /w512-h512/);
+  // Unknown album still shows the app line; unknown title never shows exe.
+  assert.equal(formatAlbumLine(''), 'LomaTunes');
+  assert.equal(formatAlbumLine({name: 'MAXIDENT'}), 'MAXIDENT \u2022 LomaTunes');
+  const bare = buildLoadRequest({uri: 'https://cdn.example/a.m4a'}, {}, 'audio');
+  assert.equal(bare.title, 'LomaTunes');
+  assert.equal(bare.album, 'LomaTunes');
+});
+
+test('SMTC identity: explicit AUMID in process and installer shortcuts', () => {
+  const main = read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
+  assert.match(main, /SetCurrentProcessExplicitAppUserModelID\(L"ThisIsLoma\.LomaTunes"\)/);
+  const iss = read('installer/LomaTunes.iss');
+  assert.equal((iss.match(/AppUserModelID: "ThisIsLoma\.LomaTunes"/g) || []).length, 2);
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.match(engine, /IsNextEnabled\(true\)/);
+  assert.match(engine, /IsPreviousEnabled\(true\)/);
+  assert.match(engine, /UpdateTimelineProperties/);
+  assert.match(engine, /updater\.ClearAll\(\)/);
 });

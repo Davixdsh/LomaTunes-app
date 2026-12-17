@@ -337,7 +337,7 @@ export default function usePlayerPlayback({
         }
         if (generation !== loadGenerationRef.current) return;
         videoStreamMediaUrlRef.current = videoUri;
-        const videoPayload = createPlaybackSource(videoStream, 'video');
+        const videoPayload = createPlaybackSource(videoStream, 'video', track);
         if (videoStream.refreshOperationId) videoPayload.refreshOperationId = videoStream.refreshOperationId;
         const gate = createVideoLoadGate();
         gate.generation = generation;

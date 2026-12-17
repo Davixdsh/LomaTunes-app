@@ -488,7 +488,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     logStreamDiagnostics('STREAM_PLAYER_REQUEST', { ...currentStreamDiagnostics, method: 'GET', requestType, hasRange: null, rangeLength: null, playerHeaderNames: getHeaderNames(streamResult.headers) });
     console.log(`[PLAYER] recebeu URL de streaming em ${elapsedSince(totalStartMono)}ms (fromCache=${streamResult.fromCache === true})`);
 
-    const source = createPlaybackSource(streamResult, 'audio');
+    const source = createPlaybackSource(streamResult, 'audio', track);
 
     let bufferLogged = false;
     const bufferingStart = monotonicNowMs();

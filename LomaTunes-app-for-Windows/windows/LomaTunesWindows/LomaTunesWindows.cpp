@@ -255,6 +255,12 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   StartupLog(L"BUNDLE macro: NOT defined (Metro dev server expected)");
 #endif
   g_instance = instance;
+  // Explicit AppUserModelID: without it this unpackaged Win32 app is
+  // identified by its exe file name in the taskbar grouping and in the
+  // SMTC volume flyout ("LomaTunes.exe"). The installer stamps the same
+  // ID on the Start Menu/desktop shortcuts so Windows resolves the app
+  // name and icon from them.
+  SetCurrentProcessExplicitAppUserModelID(L"ThisIsLoma.LomaTunes");
   winrt::init_apartment(winrt::apartment_type::single_threaded);
 
   // Join the Windows App SDK Framework package (1.8) to this process.

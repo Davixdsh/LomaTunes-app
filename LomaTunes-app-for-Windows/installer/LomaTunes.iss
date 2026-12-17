@@ -103,8 +103,8 @@ Source: "prereqs\windowsappruntimeinstall-x64.exe"; Flags: dontcopy
 ; IconFilename points at the shipped .ico, not the exe: Explorer left the
 ; desktop shortcut blank when it had to extract the icon embedded in
 ; LomaTunes.exe, while the runtime window/taskbar icon showed fine.
-Name: "{userprograms}\LomaTunes"; Filename: "{app}\LomaTunes.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LomaTunes.ico"
-Name: "{userdesktop}\LomaTunes"; Filename: "{app}\LomaTunes.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LomaTunes.ico"; Tasks: desktopicon
+Name: "{userprograms}\LomaTunes"; Filename: "{app}\LomaTunes.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LomaTunes.ico"; AppUserModelID: "ThisIsLoma.LomaTunes"
+Name: "{userdesktop}\LomaTunes"; Filename: "{app}\LomaTunes.exe"; WorkingDir: "{app}"; IconFilename: "{app}\LomaTunes.ico"; AppUserModelID: "ThisIsLoma.LomaTunes"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\LomaTunes.exe"; Description: "{cm:LaunchProgram,LomaTunes}"; Flags: nowait postinstall skipifsilent

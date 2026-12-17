@@ -269,6 +269,7 @@ void PlayerEngine::EnsurePlayer() {
                        .count();
         if (now - m_lastEmitMs >= 250) {
           m_lastEmitMs = now;
+          UpdateTransportControls();  // flyout timeline follows position
           EmitStatus();
         }
       });
@@ -329,14 +330,30 @@ void PlayerEngine::ApplyMetadata(std::wstring const& title,
     } catch (...) {
       // Artwork is cosmetic; a bad thumbnail URI must not break playback.
     }
+  } else {
+    // No cover for this track: never keep the previous song's thumbnail.
+    updater.Thumbnail(nullptr);
   }
   updater.Update();
 }
 
 void PlayerEngine::UpdateTransportControls() {
   if (!m_player) return;
-  auto state = m_player.PlaybackSession().PlaybackState();
+  auto session = m_player.PlaybackSession();
+  auto state = session.PlaybackState();
   auto controls = m_player.SystemMediaTransportControls();
+  // Timeline for the volume flyout progress: position/duration of the
+  // current track. Only meaningful once a source is loaded.
+  auto duration = session.NaturalDuration();
+  if (duration.count() > 0) {
+    SystemMediaTransportControlsTimelineProperties timeline;
+    timeline.StartTime(std::chrono::milliseconds(0));
+    timeline.EndTime(duration);
+    timeline.MinSeekTime(std::chrono::milliseconds(0));
+    timeline.MaxSeekTime(duration);
+    timeline.Position(session.Position());
+    controls.UpdateTimelineProperties(timeline);
+  }
   controls.PlaybackStatus(
       state == MediaPlaybackState::Playing
           ? MediaPlaybackStatus::Playing
@@ -513,6 +530,12 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
                     " mediaType=" + mediaType +
                     " sameSource=" + (sameLoadedSource ? "true" : "false"));
   if (sameLoadedSource) {
+    // Same stream, new presentation (audio<->video toggle, retry): the
+    // SMTC flyout must still get this load's title/artist/album/cover.
+    ApplyMetadata(Widen(GetString(request, L"title")),
+                  Widen(GetString(request, L"artist")),
+                  Widen(GetString(request, L"album")),
+                  Widen(GetString(request, L"artworkUrl")));
     if (positionMs >= 0) {
       m_player.PlaybackSession().Position(
           std::chrono::milliseconds(static_cast<int64_t>(positionMs)));
@@ -909,6 +932,11 @@ std::string PlayerEngine::Unload() {
   m_loadCv.notify_all();
   m_player.Pause();
   m_player.Source(nullptr);
+  {
+    auto updater = m_player.SystemMediaTransportControls().DisplayUpdater();
+    updater.ClearAll();
+    updater.Update();
+  }
   if (m_source) {
     m_source.Close();
     m_source = nullptr;
