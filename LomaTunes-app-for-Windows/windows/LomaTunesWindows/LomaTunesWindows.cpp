@@ -14,6 +14,7 @@
 #include <MddBootstrap.h>
 #include <WindowsAppSDK-VersionInfo.h>
 #include <dwmapi.h>
+#pragma comment(lib, "gdi32.lib") // CreateSolidBrush (dark window erase)
 #include <shlobj.h>
 #include <cstdio>
 #include <mutex>
