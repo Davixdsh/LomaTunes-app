@@ -8,6 +8,14 @@ name: LomaTunes Compose Windows build
 # an NSIS installer like LomaTube's. Each dispatch is one counted
 # attempt; pushes do not burn attempts.
 on:
+  # workflow_dispatch only becomes available once a workflow exists on
+  # the default branch; until then pushes to the experimental branch
+  # are the trigger. Each such push is one counted build attempt.
+  push:
+    branches: [experiment/compose-simpmusic-ui]
+    paths:
+      - '.github/workflows/lomatunes-compose-windows.yml'
+      - 'LomaTunes-Compose/**'
   workflow_dispatch:
     inputs:
       publish:
@@ -232,7 +240,7 @@ jobs:
           Write-Host 'Install/launch/uninstall test OK; user data preserved'
 
       - name: Publish prerelease with NSIS installer
-        if: success() && inputs.publish
+        if: success() && (github.event_name == 'push' || inputs.publish)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
