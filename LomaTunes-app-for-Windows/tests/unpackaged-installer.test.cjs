@@ -84,7 +84,9 @@ test('NSIS script: per-user install, shortcuts, prerequisites, data preserved', 
   assert.match(nsi, /InstallDir "\$LOCALAPPDATA\\Programs\\LomaTunes"/);
   assert.match(nsi, /RequestExecutionLevel user/);
   assert.match(nsi, /CreateShortCut "\$SMPROGRAMS\\\$\{PRODUCTNAME\}\.lnk"/);
-  assert.match(nsi, /MUI_FINISHPAGE_SHOWREADME_NOTCHECKED/);
+  assert.doesNotMatch(nsi, /MUI_FINISHPAGE_SHOWREADME_NOTCHECKED/);
+  assert.match(nsi, /MUI_LANGDLL_DISPLAY/);
+  assert.match(nsi, /Criar atalho na área de trabalho/);
   assert.match(nsi, /windowsappruntimeinstall-x64\.exe/);
   assert.doesNotMatch(nsi + ps1, /vc_redist/);
   assert.match(ps1, /https:\/\/aka\.ms\/windowsappsdk\/1\.8\/latest\/windowsappruntimeinstall-x64\.exe/);
@@ -143,7 +145,7 @@ test('installer mirrors LomaTube: per-user, nine languages, welcome/dir flow', (
   for (const lang of ['English','PortugueseBR','Spanish','French','German','Italian','Japanese','Korean','SimpChinese']) {
     assert.ok(nsi.includes(`MUI_LANGUAGE "${lang}"`), `missing language ${lang}`);
   }
-  assert.match(nsi, /SHOWREADME_NOTCHECKED/);
+  assert.doesNotMatch(nsi, /SHOWREADME_NOTCHECKED/);
 });
 
 test('CI verifies mounted interface via UI Automation, publish is opt-in', () => {

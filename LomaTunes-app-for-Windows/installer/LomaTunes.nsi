@@ -1,7 +1,7 @@
 ; LomaTunes for Windows - NSIS installer, same family as LomaTube:
 ; MUI2, per-user (no UAC), nine languages with English fallback,
-; update in place, Start Menu shortcut, optional desktop shortcut
-; (unchecked by default), run after install, unsigned.
+; update in place, Start Menu shortcut, desktop shortcut
+; (checked by default), run after install, unsigned.
 ;
 ; Online build (/DONLINE): small setup; downloads only what is
 ; missing -- Windows App SDK Runtime 1.8 from the official aka.ms
@@ -72,8 +72,11 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
-; Desktop shortcut is opt-in, unchecked by default.
-!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+; Desktop shortcut checkbox is checked by default.
+
+!define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
+!define MUI_LANGDLL_REGISTRY_KEY "${UNINSTKEY}"
+!define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -103,6 +106,34 @@ LangString createDesktop ${LANG_JAPANESE} "デスクトップショートカッ�
 LangString createDesktop ${LANG_KOREAN} "바탕 화면 바로 가기 만들기"
 LangString createDesktop ${LANG_SIMPCHINESE} "创建桌面快捷方式"
 
+LangString componentsFailed ${LANG_ENGLISH} "Could not install the required components. Check the internet connection and try again."
+LangString componentsFailed ${LANG_PORTUGUESEBR} "Não foi possível instalar os componentes necessários. Verifique a conexão com a internet e tente novamente."
+LangString componentsFailed ${LANG_SPANISH} "No se pudieron instalar los componentes necesarios. Comprueba la conexión a internet e inténtalo de nuevo."
+LangString componentsFailed ${LANG_FRENCH} "Impossible d'installer les composants requis. Vérifiez la connexion Internet et réessayez."
+LangString componentsFailed ${LANG_GERMAN} "Die erforderlichen Komponenten konnten nicht installiert werden. Prüfen Sie die Internetverbindung und versuchen Sie es erneut."
+LangString componentsFailed ${LANG_ITALIAN} "Impossibile installare i componenti richiesti. Controlla la connessione Internet e riprova."
+LangString componentsFailed ${LANG_JAPANESE} "必要なコンポーネントをインストールできませんでした。インターネット接続を確認して、もう一度お試しください。"
+LangString componentsFailed ${LANG_KOREAN} "필요한 구성 요소를 설치할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요."
+LangString componentsFailed ${LANG_SIMPCHINESE} "无法安装所需的组件。请检查互联网连接后重试。"
+LangString pythonIncomplete ${LANG_ENGLISH} "Python components are incomplete."
+LangString pythonIncomplete ${LANG_PORTUGUESEBR} "Os componentes do Python estão incompletos."
+LangString pythonIncomplete ${LANG_SPANISH} "Los componentes de Python están incompletos."
+LangString pythonIncomplete ${LANG_FRENCH} "Les composants Python sont incomplets."
+LangString pythonIncomplete ${LANG_GERMAN} "Die Python-Komponenten sind unvollständig."
+LangString pythonIncomplete ${LANG_ITALIAN} "I componenti Python sono incompleti."
+LangString pythonIncomplete ${LANG_JAPANESE} "Python コンポーネントが不完全です。"
+LangString pythonIncomplete ${LANG_KOREAN} "Python 구성 요소가 불완전합니다."
+LangString pythonIncomplete ${LANG_SIMPCHINESE} "Python 组件不完整。"
+LangString removeUserData ${LANG_ENGLISH} "Remove user data too (settings, cache and downloads)?"
+LangString removeUserData ${LANG_PORTUGUESEBR} "Remover também os dados do usuário (configurações, cache e downloads)?"
+LangString removeUserData ${LANG_SPANISH} "¿Eliminar también los datos del usuario (ajustes, caché y descargas)?"
+LangString removeUserData ${LANG_FRENCH} "Supprimer aussi les données utilisateur (paramètres, cache et téléchargements) ?"
+LangString removeUserData ${LANG_GERMAN} "Benutzerdaten ebenfalls entfernen (Einstellungen, Cache und Downloads)?"
+LangString removeUserData ${LANG_ITALIAN} "Rimuovere anche i dati utente (impostazioni, cache e download)?"
+LangString removeUserData ${LANG_JAPANESE} "ユーザーデータ（設定、キャッシュ、ダウンロード）も削除しますか？"
+LangString removeUserData ${LANG_KOREAN} "사용자 데이터(설정, 캐시 및 다운로드)도 제거하시겠습니까?"
+LangString removeUserData ${LANG_SIMPCHINESE} "是否同时删除用户数据（设置、缓存和下载）？"
+
 Var DesktopIcon
 
 Function CreateDesktopShortcut
@@ -110,7 +141,13 @@ Function CreateDesktopShortcut
 FunctionEnd
 
 Function .onInit
+  !insertmacro MUI_LANGDLL_DISPLAY
+  ; Interactive installs use the checked finish-page checkbox;
+  ; silent installs create the shortcut unless /DESKTOPICON=0.
   StrCpy $DesktopIcon "0"
+  ${If} ${Silent}
+    StrCpy $DesktopIcon "1"
+  ${EndIf}
   ${GetParameters} $R1
   ${GetOptions} $R1 "/DESKTOPICON=" $R2
   ${IfNot} ${Errors}
@@ -142,16 +179,18 @@ Section "Install"
   Pop $2
   DetailPrint "$2"
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP|MB_OK "Could not install the required components. Check the internet connection and try again." /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "$(componentsFailed)" /SD IDOK
     Abort
   ${EndIf}
   IfFileExists "$INSTDIR\python\python312.dll" +2
-    Abort "Python components are incomplete."
+    Abort "$(pythonIncomplete)"
 
   CreateDirectory "$SMPROGRAMS"
   CreateShortCut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\LomaTunes.ico"
   ${If} $DesktopIcon == "1"
     Call CreateDesktopShortcut
+  ${Else}
+    Delete "$DESKTOP\${PRODUCTNAME}.lnk"
   ${EndIf}
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -177,6 +216,10 @@ Section "Install"
   FileClose $0
 SectionEnd
 
+Function un.onInit
+  !insertmacro MUI_UNGETLANGUAGE
+FunctionEnd
+
 Section "Uninstall"
   nsExec::ExecToLog 'taskkill /IM "${EXENAME}" /F'
   Sleep 500
@@ -186,7 +229,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINSTKEY}"
   ; User data kept by default; ask only when interactive.
   ${IfNot} ${Silent}
-    MessageBox MB_YESNO|MB_DEFBUTTON2 "Remove user data too (settings, cache and downloads)?" /SD IDNO IDNO keepData
+    MessageBox MB_YESNO|MB_DEFBUTTON2 "$(removeUserData)" /SD IDNO IDNO keepData
     RMDir /r "$LOCALAPPDATA\LomaTunes"
     keepData:
   ${EndIf}

@@ -395,7 +395,7 @@ jobs:
           .\scripts\workflow-timing.ps1 mark installer_end
 
       # Real per-user install test on the runner: silent setup, Start
-      # Menu shortcut, no desktop shortcut unless selected, app process
+      # Menu and desktop shortcuts by default, app process
       # starts and stays alive, silent uninstall removes the app and
       # preserves user data. Interactive UI/search/playback still need
       # a human on Windows.
@@ -421,7 +421,7 @@ jobs:
           }
           $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LomaTunes.lnk"
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing' }
-          if (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk") { throw 'Desktop shortcut created without selection' }
+          if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing by default' }
           foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
             if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Installer did not clear $cacheDir" }
           }
@@ -492,24 +492,24 @@ jobs:
           if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by uninstall' }
           .\scripts\workflow-timing.ps1 mark uninstall_end
-          # Reinstall (update path) with the desktop task selected: the
-          # shortcut must appear only now, data must still be there, and
+          # Reinstall (update path) opting out of the desktop shortcut:
+          # data must still be there, and
           # a second uninstall must clean up again.
           foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
             New-Item -ItemType Directory -Force (Join-Path $dataDir $cacheDir) | Out-Null
             Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
           }
-          $proc2 = Start-Process $setup -ArgumentList '/S','/DESKTOPICON=1' -Wait -PassThru
+          $proc2 = Start-Process $setup -ArgumentList '/S','/DESKTOPICON=0' -Wait -PassThru
           if ($proc2.ExitCode -ne 0) { throw "Reinstall failed: $($proc2.ExitCode)" }
           if (-not (Test-Path (Join-Path $appDir 'LomaTunes.exe'))) { throw 'Reinstall missing LomaTunes.exe' }
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing after reinstall' }
-          if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing after selecting task' }
+          if (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk") { throw 'Desktop shortcut remains after opting out' }
           # The desktop shortcut once rendered blank because it relied on
           # Explorer extracting the exe's embedded icon; it must carry an
           # explicit IconLocation to the shipped LomaTunes.ico.
           if (-not (Test-Path (Join-Path $appDir 'LomaTunes.ico'))) { throw 'LomaTunes.ico missing from install folder' }
           $shell = New-Object -ComObject WScript.Shell
-          foreach ($lnk in @("$env:USERPROFILE\Desktop\LomaTunes.lnk", $startMenu)) {
+          foreach ($lnk in @($startMenu)) {
             $iconLocation = $shell.CreateShortcut($lnk).IconLocation
             if ($iconLocation -notlike "*LomaTunes.ico*") { throw "Shortcut $lnk icon is '$iconLocation', expected LomaTunes.ico" }
           }
@@ -518,7 +518,7 @@ jobs:
           foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
             if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Reinstall did not clear $cacheDir" }
           }
-          Write-Host 'Reinstall with desktopicon task OK'
+          Write-Host 'Reinstall with desktop shortcut opt-out OK'
           $uninstaller2 = Get-ChildItem $appDir -Filter 'uninstall.exe' | Select-Object -First 1
           $un2 = Start-Process $uninstaller2.FullName -ArgumentList '/S' -Wait -PassThru
           if ($un2.ExitCode -ne 0) { throw "Second uninstall failed: $($un2.ExitCode)" }
@@ -547,7 +547,7 @@ jobs:
 
           Download $setupName and run it. It installs per-user to
           %LOCALAPPDATA%\Programs\LomaTunes, creates a Start Menu shortcut,
-          optionally a desktop shortcut, and automatically installs the
+          a desktop shortcut, and automatically installs the
           official Microsoft prerequisites when missing (Windows App SDK
           Runtime 1.8 x64 and Visual C++ Redistributable x64). This is the
           small online setup: at install time it downloads only what is
