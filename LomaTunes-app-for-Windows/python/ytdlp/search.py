@@ -8,6 +8,8 @@ from typing import Dict, List, Optional
 
 import yt_dlp
 
+from . import innertube
+
 _catalog_worker = local()
 
 
@@ -32,6 +34,10 @@ def get_search_suggestions(query: str, limit: int = 6) -> List[str]:
         return []
 
     safe_limit = max(1, min(int(limit or 6), 10))
+    try:
+        return innertube.search_suggestions(normalized, safe_limit)
+    except Exception:
+        pass
     raw_suggestions = _music_client().get_search_suggestions(
         normalized, detailed_runs=False
     )
@@ -149,6 +155,10 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
 
 
 def _search_music(query: str, max_results: int) -> List[Dict]:
+    try:
+        return innertube.search_music(query, max_results)
+    except Exception:
+        pass
     results = _music_client().search(query, filter="songs", limit=max_results)
     tracks = []
     seen = set()
@@ -181,6 +191,17 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
         raise ValueError("INVALID_QUERY: Informe o nome da música.")
     if search_type == "music":
         return _search_music(query.strip(), max_results)
+    try:
+        tracks = innertube.search_video(query.strip(), max_results)
+        for track in tracks:
+            track["duration"] = format_duration(track.get("duration"))
+            if not track.get("artist"):
+                track["artist"] = "Desconhecido"
+            if not track.get("uploader"):
+                track["uploader"] = track["artist"]
+        return tracks
+    except Exception:
+        pass
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -218,6 +239,12 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
 
 
 def extract_info(url: str) -> Dict:
+    try:
+        info = innertube.extract_info(url)
+        info["duration"] = format_duration(info.get("duration"))
+        return info
+    except Exception:
+        pass
     ydl_opts = {"quiet": True, "no_warnings": True, "socket_timeout": 30, "noplaylist": True}
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)

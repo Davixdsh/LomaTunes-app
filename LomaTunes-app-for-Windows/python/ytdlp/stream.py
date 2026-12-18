@@ -13,6 +13,8 @@ from typing import Any, Dict, Optional
 
 import yt_dlp
 
+from . import innertube
+
 
 def _safe_message(message: str) -> str:
     """Preserve the provider message without retaining signed URL queries."""
@@ -217,6 +219,10 @@ def get_audio_stream_url(url: str, quality: str = "high", alternate_client: bool
         ),
     }
     format_spec = quality_map.get(quality, quality_map["high"]) + '/best[acodec!=none]'
+    try:
+        return innertube.get_stream(url, "audio", quality, alternate_first=alternate_client)
+    except Exception:
+        pass
     if alternate_client:
         # The player already refused a default-client URL: go straight to
         # the alternate clients (different format/host/signature) instead
@@ -260,6 +266,10 @@ def get_video_stream_url(url: str, quality: str = "1080p") -> Dict[str, Any]:
     # One playable source: progressive MP4 or muxed HLS. Never return a
     # video-only DASH URL to expo-av. Prefer HD, then an available lower
     # resolution instead of making a clip unplayable solely for its height.
+    try:
+        return innertube.get_stream(url, "video", quality)
+    except Exception:
+        pass
     muxed = f"[height<={max_height}][acodec!=none][vcodec!=none]"
     hd = []
     for floor in (1080, 720):

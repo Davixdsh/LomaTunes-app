@@ -1,0 +1,527 @@
+"""LomaTunes' own InnerTube provider.
+
+Written from the protocol behaviour of YouTube's internal client API
+(the same surface the official web/music clients talk to); no third-party
+client code is copied here. It sits behind the existing request_json
+contract: same result shapes and the same YTDLP_* error codes the player
+retry ladder already understands, so no screen changes.
+
+Ads: this provider never requests or renders ad placements; playback uses
+the direct CDN stream URL, exactly like the previous extractor did.
+
+Only formats whose URL is delivered ready to play are used. Ciphered
+formats (signatureCipher) are skipped instead of executing player JS;
+client rotation (VISIONOS, then ANDROID_VR) is what supplies direct URLs.
+"""
+
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Dict, List, Optional
+
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+# Client identities understood by the internal API. The numeric name is
+# sent as X-YouTube-Client-Name; the string name goes in the JSON context.
+_CLIENTS = {
+    "VISIONOS": {
+        "id": "101",
+        "version": "1.02",
+        "user_agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            "Version/17.0 Safari/605.1.15"
+        ),
+        "context": {
+            "clientName": "VISIONOS",
+            "clientVersion": "1.02",
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice14,1",
+            "osName": "visionOS",
+            "osVersion": "1.0.0",
+            "hl": "pt",
+            "gl": "BR",
+        },
+    },
+    "ANDROID_VR": {
+        "id": "28",
+        "version": "1.60.19",
+        "user_agent": (
+            "com.google.android.apps.youtube.vr.oculus/1.60.19 "
+            "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        ),
+        "context": {
+            "clientName": "ANDROID_VR",
+            "clientVersion": "1.60.19",
+            "deviceMake": "Oculus",
+            "deviceModel": "Quest 3",
+            "osName": "Android",
+            "osVersion": "12L",
+            "androidSdkVersion": 32,
+            "hl": "pt",
+            "gl": "BR",
+        },
+    },
+    "WEB": {
+        "id": "1",
+        "version": "2.20250101.00.00",
+        "user_agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "context": {
+            "clientName": "WEB",
+            "clientVersion": "2.20250101.00.00",
+            "hl": "pt",
+            "gl": "BR",
+        },
+    },
+    "WEB_REMIX": {
+        "id": "67",
+        "version": "1.20250101.00.00",
+        "user_agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "context": {
+            "clientName": "WEB_REMIX",
+            "clientVersion": "1.20250101.00.00",
+            "hl": "pt",
+            "gl": "BR",
+        },
+    },
+}
+
+# Search filter token for the "songs" shelf on YouTube Music.
+_MUSIC_SONGS_PARAMS = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
+
+
+class InnerTubeError(Exception):
+    def __init__(self, message: str, code: str = "YTDLP_EXTRACTION_ERROR"):
+        super().__init__(message)
+        self.code = code
+
+
+def video_id_from_url(url: str) -> str:
+    text = str(url or "").strip()
+    if _VIDEO_ID_RE.match(text):
+        return text
+    match = re.search(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})", text)
+    return match.group(1) if match else ""
+
+
+def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
+          timeout: float = 12.0) -> Dict[str, Any]:
+    client = _CLIENTS[client_name]
+    payload = {"context": {"client": dict(client["context"])}}
+    payload.update(body)
+    request = urllib.request.Request(
+        f"https://{host}/youtubei/v1/{endpoint}?prettyPrint=false",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": client["user_agent"],
+            "X-YouTube-Client-Name": client["id"],
+            "X-YouTube-Client-Version": client["version"],
+            "X-Origin": f"https://{host}",
+            "Referer": f"https://{host}/",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        raise InnerTubeError(
+            f"InnerTube HTTP {exc.code}",
+            "YTDLP_PROVIDER_BLOCKED" if exc.code in (401, 403, 429) else "NETWORK_ERROR",
+        )
+    except Exception as exc:
+        raise InnerTubeError(f"InnerTube network error: {type(exc).__name__}", "NETWORK_ERROR")
+
+
+def _runs_text(node: Any) -> str:
+    if isinstance(node, dict):
+        if isinstance(node.get("simpleText"), str):
+            return node["simpleText"]
+        runs = node.get("runs")
+        if isinstance(runs, list):
+            return "".join(str(run.get("text", "")) for run in runs if isinstance(run, dict))
+    return ""
+
+
+def _walk(node: Any):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk(value)
+
+
+def _duration_seconds(text: str) -> int:
+    parts = [part for part in str(text or "").split(":") if part.strip().isdigit()]
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return seconds
+
+
+def _best_thumbnail(thumbnails: Any) -> str:
+    best, best_area = "", -1
+    for thumb in thumbnails or []:
+        if not isinstance(thumb, dict) or not thumb.get("url"):
+            continue
+        area = int(thumb.get("width") or 0) * int(thumb.get("height") or 0)
+        if area >= best_area:
+            best, best_area = str(thumb["url"]), area
+    return best
+
+
+# ---------------------------------------------------------------------------
+# Search
+# ---------------------------------------------------------------------------
+
+def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
+    data = _post("music.youtube.com", "search", "WEB_REMIX",
+                 {"query": query, "params": _MUSIC_SONGS_PARAMS})
+    tracks: List[Dict[str, Any]] = []
+    seen = set()
+    for node in _walk(data):
+        item = node.get("musicResponsiveListItemRenderer")
+        if not isinstance(item, dict):
+            continue
+        video_id = ""
+        overlay = (((item.get("overlay") or {}).get("musicItemThumbnailOverlayRenderer") or {})
+                   .get("content") or {}).get("musicPlayButtonRenderer") or {}
+        video_id = ((overlay.get("playNavigationEndpoint") or {}).get("watchEndpoint") or {}).get("videoId", "")
+        columns = item.get("flexColumns") or []
+        texts = []
+        for column in columns:
+            renderer = (column or {}).get("musicResponsiveListItemFlexColumnRenderer") or {}
+            texts.append(_runs_text(renderer.get("text")))
+        if not _VIDEO_ID_RE.match(video_id or "") or video_id in seen or not texts or not texts[0]:
+            continue
+        # Second column reads "Song • Artist • Album • 3:45" (parts vary).
+        parts = [part.strip() for part in (texts[1] if len(texts) > 1 else "").split("•") if part.strip()]
+        duration = 0
+        if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
+            duration = _duration_seconds(parts.pop())
+        if parts and parts[0].lower() in ("song", "música", "musica", "video", "vídeo"):
+            parts.pop(0)
+        artist = parts[0] if parts else ""
+        album = parts[1] if len(parts) > 1 else None
+        thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
+                  .get("thumbnail") or {}).get("thumbnails") or []
+        seen.add(video_id)
+        tracks.append({
+            "id": video_id,
+            "videoId": video_id,
+            "title": texts[0],
+            "artists": [{"name": artist}] if artist else [],
+            "album": {"name": album} if album else None,
+            "duration": duration,
+            "thumbnails": thumbs,
+            "uri": f"https://www.youtube.com/watch?v={video_id}",
+            "sourceName": "youtube_music",
+            "resultType": "song",
+            "videoType": "MUSIC_VIDEO_TYPE_ATV",
+        })
+        if len(tracks) >= max_results:
+            break
+    if not tracks:
+        raise InnerTubeError("InnerTube music search returned no songs", "YTDLP_FORMAT_NOT_FOUND")
+    return tracks
+
+
+def search_video(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
+    data = _post("www.youtube.com", "search", "WEB", {"query": query})
+    tracks: List[Dict[str, Any]] = []
+    seen = set()
+    for node in _walk(data):
+        item = node.get("videoRenderer")
+        if not isinstance(item, dict):
+            continue
+        video_id = str(item.get("videoId") or "")
+        title = _runs_text(item.get("title"))
+        if not _VIDEO_ID_RE.match(video_id) or video_id in seen or not title:
+            continue
+        channel = _runs_text(item.get("ownerText")) or _runs_text(item.get("longBylineText"))
+        duration = _duration_seconds(_runs_text(item.get("lengthText")))
+        badges = json.dumps(item.get("ownerBadges") or [])
+        seen.add(video_id)
+        tracks.append({
+            "id": video_id,
+            "title": title,
+            "artist": channel,
+            "artists": [{"name": channel}] if channel else [],
+            "album": None,
+            "description": _runs_text(item.get("detailedMetadataSnippets", [{}])[0].get("snippetText")
+                                      if item.get("detailedMetadataSnippets") else {}),
+            "channel_is_verified": "BADGE_STYLE_TYPE_VERIFIED" in badges,
+            "categories": [],
+            "track": None,
+            "is_live": duration == 0 and bool(item.get("badges")),
+            "uploader": channel,
+            "channel": channel,
+            "channel_id": "",
+            "uploader_id": "",
+            "channel_url": "",
+            "uploader_url": "",
+            "duration": duration,
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+            "thumbnail": _best_thumbnail((item.get("thumbnail") or {}).get("thumbnails")),
+            "view_count": 0,
+            "upload_date": "",
+        })
+        if len(tracks) >= max_results:
+            break
+    if not tracks:
+        raise InnerTubeError("InnerTube video search returned no videos", "YTDLP_FORMAT_NOT_FOUND")
+    return tracks
+
+
+def search_suggestions(query: str, limit: int = 6) -> List[str]:
+    data = _post("music.youtube.com", "music/get_search_suggestions", "WEB_REMIX",
+                 {"input": query}, timeout=8)
+    suggestions: List[str] = []
+    seen = set()
+    for node in _walk(data):
+        for key in ("searchSuggestionRenderer", "historySuggestionRenderer"):
+            item = node.get(key)
+            if isinstance(item, dict):
+                text = " ".join(_runs_text(item.get("suggestion")).split()).strip()
+                if text and text.casefold() not in seen:
+                    seen.add(text.casefold())
+                    suggestions.append(text)
+        if len(suggestions) >= limit:
+            break
+    return suggestions[:limit]
+
+
+# ---------------------------------------------------------------------------
+# Player / streams
+# ---------------------------------------------------------------------------
+
+def _player(video_id: str, client_name: str) -> Dict[str, Any]:
+    return _post("www.youtube.com", "player", client_name, {
+        "videoId": video_id,
+        "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS"}},
+        "racyCheckOk": True,
+        "contentCheckOk": True,
+    })
+
+
+def _playability_error(data: Dict[str, Any]) -> Optional[InnerTubeError]:
+    status = (data.get("playabilityStatus") or {})
+    state = str(status.get("status") or "")
+    if state in ("", "OK"):
+        return None
+    reason = str(status.get("reason") or state)
+    lowered = reason.lower()
+    if "sign in" in lowered or "login" in lowered:
+        code = "YTDLP_AUTH_REQUIRED"
+    elif "bot" in lowered or "captcha" in lowered:
+        code = "YTDLP_PROVIDER_BLOCKED"
+    elif state in ("UNPLAYABLE", "ERROR", "LOGIN_REQUIRED"):
+        code = "YTDLP_VIDEO_UNAVAILABLE"
+    else:
+        code = "YTDLP_EXTRACTION_ERROR"
+    return InnerTubeError(f"InnerTube playability {state}: {reason}", code)
+
+
+def _formats(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    streaming = data.get("streamingData") or {}
+    formats = []
+    for fmt in list(streaming.get("formats") or []) + list(streaming.get("adaptiveFormats") or []):
+        if isinstance(fmt, dict) and fmt.get("url"):
+            formats.append(fmt)
+    return formats
+
+
+def _codec(mime: str, kind: str) -> str:
+    match = re.search(r'codecs="([^"]+)"', mime or "")
+    codecs = [part.strip() for part in (match.group(1).split(",") if match else [])]
+    for codec in codecs:
+        if kind == "audio" and codec.startswith(("mp4a", "opus", "vorbis")):
+            return "aac" if codec.startswith("mp4a") else codec.split(".")[0]
+        if kind == "video" and codec.startswith(("avc1", "vp9", "vp09", "av01")):
+            return codec
+    return "none"
+
+
+def _ext_for(mime: str, media_type: str) -> str:
+    mime = (mime or "").lower()
+    if "audio/mp4" in mime:
+        return "m4a"
+    if "audio/webm" in mime:
+        return "webm"
+    if "video/mp4" in mime:
+        return "mp4"
+    if "video/webm" in mime:
+        return "webm"
+    return "m4a" if media_type == "audio" else "mp4"
+
+
+def _result(fmt: Dict[str, Any], data: Dict[str, Any], media_type: str,
+            client_name: str, started: float) -> Dict[str, Any]:
+    mime = str(fmt.get("mimeType") or "")
+    ext = _ext_for(mime, media_type)
+    details = data.get("videoDetails") or {}
+    return {
+        "success": True,
+        "url": fmt["url"],
+        "title": details.get("title", ""),
+        "duration": int(details.get("lengthSeconds") or 0),
+        "format": str(fmt.get("itag", "")),
+        "format_id": str(fmt.get("itag", "")),
+        "ext": ext,
+        "container": ext,
+        "mime_type": mime.split(";")[0] or ("audio/mp4" if media_type == "audio" else "video/mp4"),
+        "protocol": "https",
+        "playback_ext": ext,
+        "http_headers": {"User-Agent": _CLIENTS[client_name]["user_agent"]},
+        "type": media_type,
+        "player_client": client_name.lower(),
+        "provider": "innertube",
+        "abr": round(int(fmt.get("bitrate") or 0) / 1000),
+        "acodec": _codec(mime, "audio"),
+        "vcodec": _codec(mime, "video"),
+        "height": int(fmt.get("height") or 0),
+        "width": int(fmt.get("width") or 0),
+        "fps": int(fmt.get("fps") or 0),
+        "extraction_ms": int((time.monotonic() - started) * 1000),
+    }
+
+
+def _pick_audio(formats: List[Dict[str, Any]], quality: str) -> Optional[Dict[str, Any]]:
+    audio = [f for f in formats if str(f.get("mimeType", "")).startswith("audio/")]
+    if not audio:
+        return None
+    floor = {"low": 0, "medium": 96_000, "high": 128_000, "best": 0}.get(quality, 128_000)
+
+    def score(fmt):
+        mime = str(fmt.get("mimeType", ""))
+        bitrate = int(fmt.get("bitrate") or 0)
+        aac = 1 if "audio/mp4" in mime else 0
+        meets = 1 if bitrate >= floor else 0
+        # AAC first (player compatibility), then the quality floor, then
+        # closest bitrate above the floor for low/medium, highest for best.
+        closeness = -abs(bitrate - max(floor, 128_000)) if quality in ("low", "medium") else bitrate
+        return (aac, meets, closeness)
+
+    return max(audio, key=score)
+
+
+def _pick_video(formats: List[Dict[str, Any]], data: Dict[str, Any],
+                max_height: int) -> Optional[Dict[str, Any]]:
+    muxed = [f for f in formats
+             if str(f.get("mimeType", "")).startswith("video/")
+             and _codec(str(f.get("mimeType", "")), "audio") != "none"
+             and int(f.get("height") or 0) <= max_height]
+    if muxed:
+        return max(muxed, key=lambda f: (
+            1 if _codec(str(f.get("mimeType", "")), "video").startswith("avc1") else 0,
+            int(f.get("height") or 0),
+            int(f.get("bitrate") or 0),
+        ))
+    hls = (data.get("streamingData") or {}).get("hlsManifestUrl")
+    if hls:
+        return {"url": hls, "mimeType": 'video/mp4; codecs="avc1.640028, mp4a.40.2"',
+                "itag": "hls", "height": 0, "width": 0, "fps": 0, "bitrate": 0}
+    return None
+
+
+def get_stream(url: str, media_type: str = "audio", quality: str = "high",
+               alternate_first: bool = False) -> Dict[str, Any]:
+    """Direct stream via InnerTube, same shape the yt-dlp extractor returned."""
+    video_id = video_id_from_url(url)
+    if not video_id:
+        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+    max_height = {"360p": 360, "480p": 480, "720p": 720,
+                  "1080p": 1080, "1440p": 1440}.get(quality, 1080)
+    clients = ["ANDROID_VR", "VISIONOS"] if alternate_first else ["VISIONOS", "ANDROID_VR"]
+    last_error: Optional[InnerTubeError] = None
+    for client_name in clients:
+        started = time.monotonic()
+        try:
+            data = _player(video_id, client_name)
+        except InnerTubeError as exc:
+            last_error = exc
+            continue
+        error = _playability_error(data)
+        if error:
+            last_error = error
+            continue
+        formats = _formats(data)
+        fmt = (_pick_audio(formats, quality) if media_type == "audio"
+               else _pick_video(formats, data, max_height))
+        if fmt:
+            result = _result(fmt, data, media_type, client_name, started)
+            if fmt.get("itag") == "hls":
+                result.update({"protocol": "m3u8", "playback_ext": "m3u8", "ext": "mp4"})
+            print(f"[InnerTube] stage=EXTRACT type={media_type} client={client_name.lower()} "
+                  f"format_id={result['format_id']} height={result['height']} abr={result['abr']}",
+                  flush=True)
+            return result
+        last_error = InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
+    raise last_error or InnerTubeError("InnerTube extraction failed")
+
+
+def extract_info(url: str) -> Dict[str, Any]:
+    video_id = video_id_from_url(url)
+    if not video_id:
+        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+    last_error = None
+    for client_name in ("WEB_REMIX", "VISIONOS", "WEB"):
+        host = "music.youtube.com" if client_name == "WEB_REMIX" else "www.youtube.com"
+        try:
+            data = _post(host, "player", client_name, {
+                "videoId": video_id, "racyCheckOk": True, "contentCheckOk": True})
+        except InnerTubeError as exc:
+            last_error = exc
+            continue
+        details = data.get("videoDetails") or {}
+        if not details.get("title"):
+            last_error = _playability_error(data) or InnerTubeError("Video unavailable")
+            continue
+        micro = ((data.get("microformat") or {}).get("microformatDataRenderer") or {})
+        duration = int(details.get("lengthSeconds") or 0)
+        return {
+            "id": video_id,
+            "title": details.get("title", ""),
+            "artist": details.get("author", ""),
+            "artists": [{"name": details.get("author", "")}] if details.get("author") else [],
+            "track": None,
+            "album": None,
+            "channel_is_verified": False,
+            "uploader": details.get("author", ""),
+            "channel": details.get("author", ""),
+            "channel_id": details.get("channelId", ""),
+            "description": details.get("shortDescription", ""),
+            "duration": duration,
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+            "thumbnail": _best_thumbnail((details.get("thumbnail") or {}).get("thumbnails")),
+            "view_count": int(details.get("viewCount") or 0),
+            "like_count": 0,
+            "upload_date": str(micro.get("uploadDate") or "").replace("-", ""),
+            "categories": [micro.get("category")] if micro.get("category") else [],
+            "tags": details.get("keywords") or [],
+            "is_live": bool(details.get("isLiveContent")),
+        }
+    raise last_error or InnerTubeError("Video unavailable", "YTDLP_VIDEO_UNAVAILABLE")
+
+
+def list_formats(url: str) -> List[Dict[str, Any]]:
+    video_id = video_id_from_url(url)
+    if not video_id:
+        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+    for client_name in ("VISIONOS", "ANDROID_VR"):
+        data = _player(video_id, client_name)
+        formats = _formats(data)
+        if formats:
+            return formats
+    raise InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
