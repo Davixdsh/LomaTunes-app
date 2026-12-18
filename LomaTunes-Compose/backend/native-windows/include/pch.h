@@ -7,3 +7,4 @@
 #endif
 #include <windows.h>
 #include <unknwn.h>
+#include <winrt/Windows.Foundation.Collections.h>

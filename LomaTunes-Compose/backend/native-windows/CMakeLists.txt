@@ -36,7 +36,7 @@ add_library(lomatunes_backend SHARED
 )
 
 target_compile_definitions(lomatunes_backend PRIVATE
-  LOMA_BACKEND_BUILD_DLL WIN32_LEAN_AND_MEAN NOMINMAX WINRT_LEAN_AND_MEAN)
+  LOMA_BACKEND_BUILD_DLL WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
   target_compile_options(lomatunes_backend PRIVATE /EHsc /permissive- /utf-8 /W3)
   set_property(TARGET lomatunes_backend PROPERTY
