@@ -3,6 +3,8 @@
 // JNI's modified UTF-8 (GetStringUTFChars/NewStringUTF) would mangle
 // supplementary characters in queries, titles and lyrics.
 #include <jni.h>
+#include <jawt.h>
+#include <jawt_md.h>
 
 #include <cstring>
 #include <string>
@@ -58,6 +60,32 @@ void Dispatch(jmethodID method, const char* json) {
     if (env->ExceptionCheck()) env->ExceptionClear();
   }
   if (attached) g_vm->DetachCurrentThread();
+}
+
+// Resolve the Win32 HWND behind an AWT component (the SwingPanel Canvas
+// that parents the composition video surface) through JAWT. Returns
+// nullptr when the component has no peer yet (not showing); the Kotlin
+// side retries on hierarchy/resize events.
+void* ComponentHwnd(JNIEnv* env, jobject component) {
+  if (!component) return nullptr;
+  JAWT awt{};
+  awt.version = JAWT_VERSION_1_4;
+  if (JAWT_GetAWT(env, &awt) == JNI_FALSE) return nullptr;
+  JAWT_DrawingSurface* surface = awt.GetDrawingSurface(env, component);
+  if (!surface) return nullptr;
+  void* hwnd = nullptr;
+  if ((surface->Lock(surface) & JAWT_LOCK_ERROR) == 0) {
+    JAWT_DrawingSurfaceInfo* info = surface->GetDrawingSurfaceInfo(surface);
+    if (info) {
+      auto* win32 = static_cast<JAWT_Win32DrawingSurfaceInfo*>(
+          info->platformInfo);
+      if (win32) hwnd = win32->hwnd;
+      surface->FreeDrawingSurfaceInfo(info);
+    }
+    surface->Unlock(surface);
+  }
+  awt.FreeDrawingSurface(surface);
+  return hwnd;
 }
 
 void OnStatus(const char* json) { Dispatch(g_dispatch_status, json); }
@@ -187,6 +215,47 @@ Java_com_lomatunes_player_PlayerEngineJni_nativeSetMetadata(
 JNIEXPORT jbyteArray JNICALL
 Java_com_lomatunes_player_PlayerEngineJni_nativeStatus(JNIEnv* env, jobject) {
   return ToBytes(env, loma_player_status());
+}
+
+/* --- Video surface: PlayerEngineJni surface controls ------------------ */
+
+JNIEXPORT jboolean JNICALL
+Java_com_lomatunes_player_PlayerEngineJni_nativeAttachVideoSurface(
+    JNIEnv* env, jobject, jobject component, jint width, jint height) {
+  void* hwnd = ComponentHwnd(env, component);
+  if (!hwnd) return JNI_FALSE;
+  return loma_video_surface_attach(hwnd, width, height) ? JNI_TRUE
+                                                         : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_lomatunes_player_PlayerEngineJni_nativeResizeVideoSurface(
+    JNIEnv*, jobject, jint width, jint height) {
+  loma_video_surface_resize(width, height);
+}
+
+JNIEXPORT void JNICALL
+Java_com_lomatunes_player_PlayerEngineJni_nativeSetVideoSurfaceVisible(
+    JNIEnv*, jobject, jboolean visible) {
+  loma_video_surface_set_visible(visible ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_lomatunes_player_PlayerEngineJni_nativeRefreshVideoSurface(
+    JNIEnv*, jobject) {
+  loma_video_surface_refresh();
+}
+
+JNIEXPORT void JNICALL
+Java_com_lomatunes_player_PlayerEngineJni_nativeDetachVideoSurface(
+    JNIEnv*, jobject) {
+  loma_video_surface_detach();
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_lomatunes_player_PlayerEngineJni_nativeVideoSurfaceStatus(
+    JNIEnv* env, jobject) {
+  return ToBytes(env, loma_video_surface_status());
 }
 
 }  // extern "C"

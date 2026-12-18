@@ -18,11 +18,15 @@ import androidx.compose.ui.graphics.Color
 // ===== Brand =====
 
 /**
- * Brand seed color. The whole Material 3 ColorScheme is generated from
- * this color at runtime — see [LomaTheme]. SimpMusic seeds from
- * 0xFF8ECAE6; LomaTunes seeds from its own green.
+ * The old LomaTunes green, solid #1DB954 everywhere it appears: no
+ * gradient and no lighter tonal variant of it anywhere in the UI.
+ * [LomaTheme] pins every primary-family role to exactly this color
+ * instead of letting the generated tonal palette lighten it.
  */
-val seed = Color(0xFF1DB954)
+val lomaGreen = Color(0xFF1DB954)
+
+/** Brand seed color (the same solid green). SimpMusic seeds from blue. */
+val seed = lomaGreen
 
 /** SimpMusic's original seed, kept as a selectable theme color. */
 val simpMusicSeed = Color(0xFF8ECAE6)
@@ -33,7 +37,7 @@ val simpMusicSeed = Color(0xFF8ECAE6)
 val favoriteColor = Color(0xFFFF4081)
 
 /** Currently playing lyric line / karaoke fill. */
-val lyricActiveColor = Color(0xFF1DB954)
+val lyricActiveColor = lomaGreen
 
 val shimmerBackground = Color(0x7E383737)
 val shimmerLine = Color(0xFF4D4848)

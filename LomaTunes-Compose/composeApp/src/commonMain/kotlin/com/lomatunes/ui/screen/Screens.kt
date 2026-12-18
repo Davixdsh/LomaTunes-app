@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -61,7 +62,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -81,13 +81,14 @@ import com.lomatunes.ui.contract.HomeSection
 import com.lomatunes.ui.contract.LibraryRepository
 import com.lomatunes.ui.contract.LomaPlaylist
 import com.lomatunes.ui.contract.PlayerUiState
-import com.lomatunes.ui.icon.LomaIcons
 import com.lomatunes.ui.icon.Close
 import com.lomatunes.ui.icon.Download
 import com.lomatunes.ui.icon.Favorite
 import com.lomatunes.ui.icon.GraphicEq
 import com.lomatunes.ui.icon.History
 import com.lomatunes.ui.icon.LibraryMusic
+import com.lomatunes.ui.icon.LomaIcons
+import com.lomatunes.ui.icon.Person
 import com.lomatunes.ui.icon.PlayArrow
 import com.lomatunes.ui.icon.Search
 import com.lomatunes.ui.icon.Settings
@@ -137,30 +138,27 @@ fun HomeScreen(
                 Box(
                     Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(168.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(MaterialTheme.colorScheme.primary, Color(0xFF0B3D24)),
-                            ),
-                        )
+                        // Solid old green #1DB954, no gradient.
+                        .background(MaterialTheme.colorScheme.primary)
                         .clickable { mix.tracks.firstOrNull()?.let { onPlay(it, mix.tracks) } }
                         .padding(20.dp),
                 ) {
                     Column(Modifier.align(Alignment.BottomStart)) {
-                        Icon(LomaIcons.GraphicEq, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                        Icon(LomaIcons.GraphicEq, null, tint = Color.Black, modifier = Modifier.size(32.dp))
                         Spacer(Modifier.height(8.dp))
-                        Text(mix.title, style = MaterialTheme.typography.headlineSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(mix.title, style = MaterialTheme.typography.headlineSmall, color = Color.Black, fontWeight = FontWeight.Bold)
                         Text(
                             mix.subtitle ?: "${mix.tracks.size} músicas pelo seu perfil",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = Color.Black.copy(alpha = 0.8f),
                         )
                     }
                     Box(
                         Modifier.align(Alignment.BottomEnd).size(52.dp).clip(CircleShape)
-                            .background(Color.White),
+                            .background(Color.Black),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(LomaIcons.PlayArrow, contentDescription = "Tocar ${mix.title}", tint = Color.Black, modifier = Modifier.size(30.dp))
+                        Icon(LomaIcons.PlayArrow, contentDescription = "Tocar ${mix.title}", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -272,16 +270,20 @@ fun SearchScreen(
         )
         Spacer(Modifier.height(12.dp))
         // LomaTunes toggle: Músicas (YouTube Music) / Clipes (YouTube).
-        SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 16.dp)) {
+        // Full-width toggle so it stacks cleanly in narrow windows
+        // instead of shrinking to its labels.
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             SegmentedButton(
                 selected = type == SearchType.MUSIC,
                 onClick = { type = SearchType.MUSIC; if (query.isNotBlank()) runSearch(query, SearchType.MUSIC) },
                 shape = SegmentedButtonDefaults.itemShape(0, 2),
+                modifier = Modifier.weight(1f),
             ) { Text("Músicas") }
             SegmentedButton(
                 selected = type == SearchType.VIDEO,
                 onClick = { type = SearchType.VIDEO; if (query.isNotBlank()) runSearch(query, SearchType.VIDEO) },
                 shape = SegmentedButtonDefaults.itemShape(1, 2),
+                modifier = Modifier.weight(1f),
             ) { Text("Clipes") }
         }
         Spacer(Modifier.height(8.dp))
@@ -457,27 +459,49 @@ fun PlaylistScreen(
 ) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Column(Modifier.padding(16.dp)) {
-                Button(onClick = onBack) { Text("Voltar") }
-                Spacer(Modifier.height(16.dp))
-                Artwork(
-                    playlist.artworkUrl ?: playlist.tracks.firstOrNull()?.artworkUrl,
-                    playlist.name,
-                    Modifier.size(192.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    seedText = playlist.id,
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(playlist.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("${playlist.trackCount} músicas", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(16.dp))
-                Button(
-                    onClick = { playlist.tracks.firstOrNull()?.let { onPlay(it, playlist.tracks) } },
-                    enabled = playlist.tracks.isNotEmpty(),
-                ) {
-                    Icon(LomaIcons.PlayArrow, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Tocar")
+            // Adaptive header: cover beside title/actions when there is
+            // room, stacked (cover capped, title below) in narrow
+            // windows, mirroring the desktop app's narrow stacking.
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
+                val artworkUrl = playlist.artworkUrl ?: playlist.tracks.firstOrNull()?.artworkUrl
+                if (maxWidth >= 640.dp) {
+                    Column {
+                        Button(onClick = onBack) { Text("Voltar") }
+                        Spacer(Modifier.height(16.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Artwork(
+                                artworkUrl,
+                                playlist.name,
+                                Modifier.size(192.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                seedText = playlist.id,
+                            )
+                            Spacer(Modifier.width(24.dp))
+                            Column(Modifier.weight(1f)) {
+                                PlaylistHeaderTexts(playlist)
+                                Spacer(Modifier.height(16.dp))
+                                PlaylistPlayButton(playlist, onPlay)
+                            }
+                        }
+                    }
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(Modifier.fillMaxWidth()) {
+                            Button(onClick = onBack) { Text("Voltar") }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Artwork(
+                            artworkUrl,
+                            playlist.name,
+                            Modifier.size(minOf(192.dp, maxWidth - 32.dp).coerceAtLeast(96.dp)),
+                            shape = RoundedCornerShape(12.dp),
+                            seedText = playlist.id,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        PlaylistHeaderTexts(playlist)
+                        Spacer(Modifier.height(16.dp))
+                        PlaylistPlayButton(playlist, onPlay)
+                    }
                 }
             }
         }
@@ -488,6 +512,152 @@ fun PlaylistScreen(
                 isPlaying = playerState.isPlaying,
                 onClick = { onPlay(track, playlist.tracks) },
             )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistHeaderTexts(playlist: LomaPlaylist) {
+    Text(playlist.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    Text("${playlist.trackCount} músicas", style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun PlaylistPlayButton(
+    playlist: LomaPlaylist,
+    onPlay: (LomaTrack, List<LomaTrack>) -> Unit,
+) {
+    Button(
+        onClick = { playlist.tracks.firstOrNull()?.let { onPlay(it, playlist.tracks) } },
+        enabled = playlist.tracks.isNotEmpty(),
+    ) {
+        Icon(LomaIcons.PlayArrow, null)
+        Spacer(Modifier.width(8.dp))
+        Text("Tocar")
+    }
+}
+
+// ------------------------------------------------------------- Profile
+
+/**
+ * Integration points for the Profile tab, mirroring the current app's
+ * profile services without implementing any of them here. A platform
+ * entry point wires the real callbacks later (Firebase Auth/Firestore
+ * account + sync, the three cache cleaners, settings); every null
+ * callback renders as an explicit disabled "em breve" row, never as a
+ * fake working service.
+ */
+data class ProfileIntegrationPoints(
+    /** Account sign-in (Firebase Auth in the current app). */
+    val onSignIn: (() -> Unit)? = null,
+    /** Clear only the lyrics cache (covers keep their own cache). */
+    val onClearLyricsCache: (() -> Unit)? = null,
+    /** Clear only the cover cache. */
+    val onClearCoverCache: (() -> Unit)? = null,
+    /** Clear only cached audio. */
+    val onClearMusicCache: (() -> Unit)? = null,
+    /** Clear only cached music videos. */
+    val onClearVideoCache: (() -> Unit)? = null,
+)
+
+/**
+ * Profile tab placeholder: guest identity, the account/cache rows
+ * above as disabled integration points, and the desktop keyboard
+ * shortcuts. Playlists, favorites, history and downloads stay local
+ * and keep working as a guest, exactly as in the current app.
+ */
+@Composable
+fun ProfileScreen(
+    integrationPoints: ProfileIntegrationPoints = ProfileIntegrationPoints(),
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text(
+                "Perfil",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(64.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        LomaIcons.Person,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Visitante", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Playlists, favoritos e histórico ficam neste aparelho.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = { integrationPoints.onSignIn?.invoke() },
+                enabled = integrationPoints.onSignIn != null,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (integrationPoints.onSignIn != null) "Entrar na conta"
+                    else "Entrar na conta (em breve)",
+                )
+            }
+            Text(
+                "Conta e sincronização ainda não estão ligadas nesta versão experimental; " +
+                    "nada do seu uso como visitante é apagado quando elas chegarem.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        item {
+            SectionHeader("Armazenamento", "Limpar caches nunca apaga playlists, favoritos, histórico ou downloads")
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ProfileCacheRow("Limpar cache de letras", integrationPoints.onClearLyricsCache)
+                ProfileCacheRow("Limpar cache de capas", integrationPoints.onClearCoverCache)
+                ProfileCacheRow("Limpar cache de músicas", integrationPoints.onClearMusicCache)
+                ProfileCacheRow("Limpar cache de videoclipes", integrationPoints.onClearVideoCache)
+            }
+        }
+        item {
+            SectionHeader("Atalhos de teclado", "Janela principal e miniplayer flutuante")
+            Column(
+                Modifier.padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Espaço — tocar / pausar", style = MaterialTheme.typography.bodyMedium)
+                Text("← / → — voltar / avançar 10 segundos", style = MaterialTheme.typography.bodyMedium)
+                Text("Shift + ← / → — faixa anterior / próxima", style = MaterialTheme.typography.bodyMedium)
+                Text("F11 — tela cheia (janela principal)", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileCacheRow(label: String, onClear: (() -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Button(onClick = { onClear?.invoke() }, enabled = onClear != null) {
+            Text(if (onClear != null) "Limpar" else "Em breve")
         }
     }
 }

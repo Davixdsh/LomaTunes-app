@@ -79,6 +79,25 @@ LOMA_API char* loma_player_set_muted(int muted);
 LOMA_API char* loma_player_set_metadata(const char* metadata_json_utf8);
 LOMA_API char* loma_player_status(void);
 
+/* --- Video surface (Windows.UI.Composition, no Windows App SDK) ------- */
+
+/* Attach a child HWND under parent_hwnd (the AWT Canvas HWND from JAWT)
+ * hosting a DesktopWindowTarget whose brush is the PlayerEngine
+ * MediaPlayer's GetSurface() output: real videoclip pixels from the same
+ * single player that plays audio. One surface at a time; attaching again
+ * replaces it. Returns 1 once composition is up, 0 on failure (audio is
+ * unaffected; the host paints its fallback). Heavyweight airspace rules
+ * apply: nothing in the Skia layer may overlap the surface rectangle. */
+LOMA_API int loma_video_surface_attach(void* parent_hwnd, int width,
+                                       int height);
+LOMA_API void loma_video_surface_resize(int width, int height);
+LOMA_API void loma_video_surface_set_visible(int visible);
+/* Re-bind the brush after a load/source change or MediaOpened. */
+LOMA_API void loma_video_surface_refresh(void);
+LOMA_API void loma_video_surface_detach(void);
+/* {"attached","visible","width","height","errorCode"} (caller frees). */
+LOMA_API char* loma_video_surface_status(void);
+
 /* --- Memory ----------------------------------------------------------- */
 
 LOMA_API void loma_free(char* ptr);

@@ -4,7 +4,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-val appVersion = providers.gradleProperty("lomatunes.version").orElse("0.3.3").get()
+val appVersion = providers.gradleProperty("lomatunes.version").orElse("0.3.4").get()
 
 kotlin {
     jvm {
@@ -16,6 +16,12 @@ kotlin {
         jvmMain.dependencies {
             implementation(project(":composeApp"))
             implementation(libs.compose.desktop.current.os)
+            // Main.kt builds the floating miniplayer window directly,
+            // so its Compose UI/foundation/material3 types must be on
+            // this module's own compile classpath, not only transitive.
+            implementation(libs.compose.ui)
+            implementation(libs.compose.foundation)
+            implementation(libs.compose.material3)
             implementation(libs.kotlinx.coroutines.swing)
         }
     }

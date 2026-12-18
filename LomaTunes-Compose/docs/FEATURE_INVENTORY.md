@@ -11,8 +11,10 @@ each item in the Compose tree today. Status key:
 - **Missing** — not present in this tree yet.
 - **N/A** — deliberately not taken from SimpMusic / not applicable.
 
-Nothing here is verified by build or device test
-(`BUILD_AND_TEST.md`).
+2026-12-17 parity port: LomaLyricsEngine, library/Firebase/recommendations,
+video surface, desktop shell/icon/fullscreen/floating miniplayer and solid
+#1DB954 were implemented and wired in the Windows host. Real proof is the
+CI build plus Davi's manual test; Android/iOS remain stubs.
 
 ## Catalog and search
 

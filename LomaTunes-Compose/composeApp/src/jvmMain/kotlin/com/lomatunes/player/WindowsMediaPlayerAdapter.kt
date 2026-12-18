@@ -38,9 +38,11 @@ import kotlinx.serialization.json.putJsonObject
  *          volume, isMuted, didJustFinish, mediaType, videoWidth,
  *          videoHeight, httpStatus, error, errorCode}
  *
- * Video rendering stays native: the UI layer hosts the engine's
- * MediaPlayer in a MediaPlayerElement/XamlIsland (existing
- * LomaTunesVideoView path); this adapter only drives control/state.
+ * Video rendering stays native: [LomaVideoSurface] hosts a child HWND
+ * with a Windows.UI.Composition DesktopWindowTarget bound to this same
+ * MediaPlayer via GetSurface (backend/native-windows/src/video_surface.cpp;
+ * no Windows App SDK / XamlIsland in this unpackaged JVM process). This
+ * adapter re-binds that surface after each load/MediaOpened.
  * Headers/URL travel inside the request JSON and are never logged
  * (native side logs header names only).
  */
@@ -50,6 +52,11 @@ class WindowsMediaPlayerAdapter private constructor() : NativePlayerAdapter {
     override val events: Flow<NativePlayerEvent> = _events.asSharedFlow()
 
     @Volatile private var generation: Long = 0
+    @Volatile private var volume: Float = 1f
+    @Volatile private var rate: Float = 1f
+    @Volatile private var muted: Boolean = false
+    @Volatile private var isPlayingNow: Boolean = false
+    @Volatile private var surfaceRefreshedGeneration: Long = -1
 
     init {
         PlayerEngineJni.callback = object : PlayerEngineJni.Callback {
@@ -69,11 +76,13 @@ class WindowsMediaPlayerAdapter private constructor() : NativePlayerAdapter {
             }
         }
         PlayerEngineJni.nativeRegisterCallbacks()
-        // Native callbacks cover state changes; position needs a light
-        // poll so the progress bar and karaoke clock keep moving.
+        // Native callbacks cover state changes (throttled to 250 ms
+        // natively); position needs a poll so the progress bar and the
+        // karaoke clock keep moving. 50 ms while playing keeps the
+        // fractional karaoke fill honest; idle/paused polls stay light.
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             while (isActive) {
-                delay(250)
+                delay(if (isPlayingNow) 50 else 250)
                 if (generation > 0) emitStatus(PlayerEngineJni.nativeStatus().utf8())
             }
         }
@@ -114,10 +123,16 @@ class WindowsMediaPlayerAdapter private constructor() : NativePlayerAdapter {
             (source.playbackExt ?: source.ext)?.let { put("ext", it) }
             put("shouldPlay", request.autoplay)
             put("positionMs", request.startPositionMs)
+            // Carry volume/rate/mute across the source swap: an
+            // audio<->video flip must not reset them (native defaults
+            // rate to 1 when the field is absent).
+            put("volume", volume.toDouble())
+            put("rate", rate.toDouble())
+            put("muted", muted)
             put("generation", request.generation)
             put("title", request.track.title)
-            put("artist", request.track.artistDisplay)
-            request.track.album?.name?.let { put("album", it) }
+            put("artist", smtcArtist(request.track))
+            put("album", request.track.album?.name ?: "LomaTunes")
             request.track.artworkUrl?.let { put("artworkUrl", it) }
         }.toString()
         // LoadAsync resolves after MediaOpened/MediaFailed (native guard
@@ -127,6 +142,9 @@ class WindowsMediaPlayerAdapter private constructor() : NativePlayerAdapter {
                 .toString(Charsets.UTF_8)
         }
         emitStatus(status)
+        // The composition brush may still reference the previous
+        // source's surface; re-bind it to the freshly opened one.
+        PlayerEngineJni.nativeRefreshVideoSurface()
     }
 
     override fun play() = emitStatus(PlayerEngineJni.nativePlay().utf8())
@@ -141,20 +159,26 @@ class WindowsMediaPlayerAdapter private constructor() : NativePlayerAdapter {
     override fun seekTo(positionMs: Long) =
         emitStatus(PlayerEngineJni.nativeSeekTo(positionMs.toDouble()).utf8())
 
-    override fun setRate(rate: Float) =
-        emitStatus(PlayerEngineJni.nativeSetRate(rate.toDouble()).utf8())
+    override fun setRate(rate: Float) {
+        this.rate = rate.coerceIn(0.25f, 4f)
+        emitStatus(PlayerEngineJni.nativeSetRate(this.rate.toDouble()).utf8())
+    }
 
-    override fun setVolume(volume: Float) =
-        emitStatus(PlayerEngineJni.nativeSetVolume(volume.toDouble()).utf8())
+    override fun setVolume(volume: Float) {
+        this.volume = volume.coerceIn(0f, 1f)
+        emitStatus(PlayerEngineJni.nativeSetVolume(this.volume.toDouble()).utf8())
+    }
 
-    override fun setMuted(muted: Boolean) =
+    override fun setMuted(muted: Boolean) {
+        this.muted = muted
         emitStatus(PlayerEngineJni.nativeSetMuted(muted).utf8())
+    }
 
     override fun setMetadata(track: LomaTrack) {
         val payload = buildJsonObject {
             put("title", track.title)
-            put("artist", track.artistDisplay)
-            track.album?.name?.let { put("album", it) }
+            put("artist", smtcArtist(track))
+            put("album", track.album?.name ?: "LomaTunes")
             track.artworkUrl?.let { put("artworkUrl", it) }
         }.toString()
         PlayerEngineJni.nativeSetMetadata(payload.toByteArray(Charsets.UTF_8))
@@ -162,7 +186,19 @@ class WindowsMediaPlayerAdapter private constructor() : NativePlayerAdapter {
 
     override fun release() {
         PlayerEngineJni.callback = null
+        PlayerEngineJni.nativeDetachVideoSurface()
         PlayerEngineJni.nativeUnload()
+    }
+
+    /**
+     * SMTC/volume-flyout identity, same as the RN Windows app:
+     * title, "<artist> • On LomaTunes", album (or "LomaTunes"),
+     * cover thumbnail. The native side maps these onto
+     * SystemMediaTransportControls DisplayUpdater music properties.
+     */
+    private fun smtcArtist(track: LomaTrack): String {
+        val artist = track.artistDisplay.trim()
+        return if (artist.isEmpty()) "On LomaTunes" else "$artist • On LomaTunes"
     }
 
     private fun emitStatus(statusJson: String) {
@@ -173,6 +209,21 @@ class WindowsMediaPlayerAdapter private constructor() : NativePlayerAdapter {
         }
         val errorCode = root.str("errorCode")
         val errorMessage = root.str("error")
+        isPlayingNow = root.bool("isPlaying") ?: false
+        root.double("volume")?.toFloat()?.let { volume = it }
+        root.double("rate")?.toFloat()?.let { rate = it }
+        root.bool("isMuted")?.let { muted = it }
+        // First status that proves a video frame size for this
+        // generation: make sure the composition surface is bound to it
+        // even if the surface attached before MediaOpened.
+        val statusGeneration = root.long("generation") ?: generation
+        if ((root.bool("isLoaded") ?: false) &&
+            (root.long("videoWidth") ?: 0) > 0 &&
+            surfaceRefreshedGeneration != statusGeneration
+        ) {
+            surfaceRefreshedGeneration = statusGeneration
+            PlayerEngineJni.nativeRefreshVideoSurface()
+        }
         _events.tryEmit(
             NativePlayerEvent.Status(
                 // PlayerEngine echoes the client generation we sent.
@@ -254,4 +305,19 @@ internal object PlayerEngineJni {
     external fun nativeSetMuted(muted: Boolean): ByteArray
     external fun nativeSetMetadata(metadataJsonUtf8: ByteArray): ByteArray
     external fun nativeStatus(): ByteArray
+
+    // Video surface (video_surface.cpp via JAWT HWND of [component],
+    // an AWT Canvas hosted by SwingPanel). Attach returns false when
+    // the component has no peer yet or composition init failed; audio
+    // keeps playing and the UI paints its fallback.
+    external fun nativeAttachVideoSurface(
+        component: java.awt.Component,
+        width: Int,
+        height: Int,
+    ): Boolean
+    external fun nativeResizeVideoSurface(width: Int, height: Int)
+    external fun nativeSetVideoSurfaceVisible(visible: Boolean)
+    external fun nativeRefreshVideoSurface()
+    external fun nativeDetachVideoSurface()
+    external fun nativeVideoSurfaceStatus(): ByteArray
 }

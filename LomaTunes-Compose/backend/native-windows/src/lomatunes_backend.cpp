@@ -15,6 +15,7 @@
 
 #include "EmbeddedPython.h"
 #include "PlayerEngine.h"
+#include "video_surface.h"
 
 #include <winrt/base.h>
 #include <shobjidl.h>
@@ -172,6 +173,28 @@ char* loma_player_set_metadata(const char* metadata_json_utf8) {
 
 char* loma_player_status(void) {
   return Dup(lomatunes::PlayerEngine::Instance().StatusJson());
+}
+
+int loma_video_surface_attach(void* parent_hwnd, int width, int height) {
+  return lomatunes::video_surface::Attach(parent_hwnd, width, height) ? 1 : 0;
+}
+
+void loma_video_surface_resize(int width, int height) {
+  lomatunes::video_surface::Resize(width, height);
+}
+
+void loma_video_surface_set_visible(int visible) {
+  lomatunes::video_surface::SetVisible(visible != 0);
+}
+
+void loma_video_surface_refresh(void) {
+  lomatunes::video_surface::Refresh();
+}
+
+void loma_video_surface_detach(void) { lomatunes::video_surface::Detach(); }
+
+char* loma_video_surface_status(void) {
+  return Dup(lomatunes::video_surface::StatusJson());
 }
 
 void loma_free(char* ptr) { std::free(ptr); }

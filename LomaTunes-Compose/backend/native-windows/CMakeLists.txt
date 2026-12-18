@@ -30,6 +30,7 @@ find_package(JNI REQUIRED)
 add_library(lomatunes_backend SHARED
   src/lomatunes_backend.cpp
   src/jni_bridge.cpp
+  src/video_surface.cpp
   ${LOMA_RN_NATIVE_DIR}/LomaTunesPython/EmbeddedPython.cpp
   ${LOMA_RN_NATIVE_DIR}/LomaTunesPlayer/PlayerEngine.cpp
   ${LOMA_RN_NATIVE_DIR}/LomaTunesPlayer/HttpRangeStream.cpp
@@ -52,7 +53,21 @@ target_include_directories(lomatunes_backend PRIVATE
   ${JNI_INCLUDE_DIRS}
 )
 
+# JAWT: the JNI layer resolves the AWT Canvas HWND that parents the
+# Windows.UI.Composition video surface (src/video_surface.cpp). jawt.lib
+# ships with every JDK next to the JNI headers FindJNI already located.
+list(GET JNI_INCLUDE_DIRS 0 _loma_jni_include)
+get_filename_component(_loma_jdk_dir "${_loma_jni_include}" DIRECTORY)
+find_library(LOMA_JAWT_LIBRARY NAMES jawt
+  PATHS "${_loma_jdk_dir}/lib" NO_DEFAULT_PATH)
+if(NOT LOMA_JAWT_LIBRARY)
+  message(FATAL_ERROR
+    "jawt.lib not found under ${_loma_jdk_dir}/lib (full JDK required)")
+endif()
+
 target_link_libraries(lomatunes_backend PRIVATE
   ${LOMA_PYTHON_DIR}/libs/python312.lib
-  windowsapp  # C++/WinRT: Windows.Media.Playback, SMTC, adaptive streaming
+  ${LOMA_JAWT_LIBRARY}
+  windowsapp  # C++/WinRT: Media.Playback, SMTC, Windows.UI.Composition
+  CoreMessaging  # CreateDispatcherQueueController for the surface thread
 )

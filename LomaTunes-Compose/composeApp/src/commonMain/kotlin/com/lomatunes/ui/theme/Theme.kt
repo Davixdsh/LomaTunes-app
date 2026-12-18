@@ -88,7 +88,8 @@ private fun ColorScheme.withNeutralLightSurfaces(): ColorScheme = copy(
     onSurface = Color(0xFF1B1B1B),
     surfaceVariant = Color(0xFFE2E2E2),
     onSurfaceVariant = Color(0xFF474747),
-    surfaceTint = primary,
+    // No tint overlay: it would wash surfaces with a lighter green.
+    surfaceTint = Color.Transparent,
     surfaceBright = Color(0xFFFFFFFF),
     surfaceDim = Color(0xFFDADADA),
     surfaceContainerLowest = Color(0xFFFFFFFF),
@@ -101,6 +102,58 @@ private fun ColorScheme.withNeutralLightSurfaces(): ColorScheme = copy(
     inverseSurface = Color(0xFF303030),
     inverseOnSurface = Color(0xFFF1F1F1),
 )
+
+
+/**
+ * Solid #1DB954 (never a lighter tonal green, never a gradient) for
+ * every accent role, over neutral grey surfaces with no green tint.
+ * Containers that Material would fill with light green become the
+ * solid green itself (primary) or a neutral grey (secondary/tertiary),
+ * with black content on the green, as in the old LomaTunes.
+ */
+private fun ColorScheme.withSolidLomaGreen(isDark: Boolean, isAmoled: Boolean): ColorScheme {
+    val neutralContainer = if (isDark) Color(0xFF282828) else Color(0xFFE6E6E6)
+    val onNeutralContainer = if (isDark) Color.White else Color(0xFF1B1B1B)
+    val base = if (isDark) {
+        copy(
+            background = if (isAmoled) Color.Black else Color(0xFF121212),
+            onBackground = Color.White,
+            surface = if (isAmoled) Color.Black else Color(0xFF121212),
+            onSurface = Color.White,
+            surfaceVariant = Color(0xFF2A2A2A),
+            onSurfaceVariant = Color(0xFFB3B3B3),
+            surfaceTint = Color.Transparent,
+            surfaceBright = Color(0xFF3A3A3A),
+            surfaceDim = Color(0xFF121212),
+            surfaceContainerLowest = Color(0xFF0D0D0D),
+            surfaceContainerLow = Color(0xFF1A1A1A),
+            surfaceContainer = Color(0xFF242424),
+            surfaceContainerHigh = Color(0xFF2A2A2A),
+            surfaceContainerHighest = Color(0xFF333333),
+            outline = Color(0xFF727272),
+            outlineVariant = Color(0xFF3A3A3A),
+            inverseSurface = Color(0xFFF5F5F5),
+            inverseOnSurface = Color(0xFF121212),
+        )
+    } else {
+        withNeutralLightSurfaces()
+    }
+    return base.copy(
+        primary = lomaGreen,
+        onPrimary = Color.Black,
+        primaryContainer = lomaGreen,
+        onPrimaryContainer = Color.Black,
+        secondary = lomaGreen,
+        onSecondary = Color.Black,
+        secondaryContainer = neutralContainer,
+        onSecondaryContainer = onNeutralContainer,
+        tertiary = lomaGreen,
+        onTertiary = Color.Black,
+        tertiaryContainer = neutralContainer,
+        onTertiaryContainer = onNeutralContainer,
+        inversePrimary = lomaGreen,
+    )
+}
 
 /** Parses "RRGGBB" or "AARRGGBB" (optionally "#"-prefixed); null if malformed. */
 fun parseThemeColorHex(hex: String): Color? {
@@ -125,15 +178,17 @@ fun LomaTheme(
         ThemeMode.DARK, ThemeMode.AMOLED -> true
     }
     val isAmoled = themeMode == ThemeMode.AMOLED
-    // Light pins the neutrals to a neutral-grey ramp (the seed otherwise
-    // tints them); dark keeps the generated neutrals. AMOLED pins
-    // background/surface to pure black inside MaterialKolor.
+    // The generated tonal palette lightens the seed and tints the
+    // neutrals green; Davi's rule is the old green solid #1DB954 with
+    // no gradient and no light green anywhere, so every primary-family
+    // role is pinned to lomaGreen and surfaces to a neutral grey ramp
+    // in both themes (see withSolidLomaGreen).
     val colorScheme = rememberDynamicColorScheme(
         seedColor = seedColor,
         isDark = isDark,
         isAmoled = isAmoled,
         style = PaletteStyle.TonalSpot,
-        modifyColorScheme = { cs -> if (isDark) cs else cs.withNeutralLightSurfaces() },
+        modifyColorScheme = { cs -> cs.withSolidLomaGreen(isDark, isAmoled) },
     )
     CompositionLocalProvider(
         LocalAppColors provides if (isDark) DarkAppColors else LightAppColors,
