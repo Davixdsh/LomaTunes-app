@@ -71,6 +71,20 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     @ReactMethod
+    fun youtubeAuthStatus(promise: Promise) = request("youtube_auth_status", emptyMap(), promise)
+
+    @ReactMethod
+    fun youtubeAuthSetCookie(cookie: String, promise: Promise) =
+        request("youtube_auth_set_cookie", mapOf("cookie" to cookie), promise)
+
+    @ReactMethod
+    fun youtubeAuthLogout(promise: Promise) = request("youtube_auth_logout", emptyMap(), promise)
+
+    @ReactMethod
+    fun youtubeHome(limit: Int, promise: Promise) =
+        request("youtube_home", mapOf("limit" to limit), promise)
+
+    @ReactMethod
     fun getSearchSuggestions(query: String, promise: Promise) =
         request("search_suggestions", mapOf("query" to query, "limit" to 6), promise)
 

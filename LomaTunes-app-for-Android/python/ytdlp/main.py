@@ -1,7 +1,7 @@
 """Local InnerTube API used by the native bridges.
 
 Every request returns JSON so the Kotlin bridge can keep the React Native API
-small and consistent. No credentials, cookies, or account state are used.
+small and consistent. Account cookie, when the user signs in, stays encrypted on-device.
 """
 
 import json
@@ -97,6 +97,21 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             limit = max(1, min(int(payload.get("limit", 6)), 10))
             suggestions = search_api.get_search_suggestions(query, limit)
             return {"success": True, "suggestions": suggestions, "count": len(suggestions), "query": query}
+
+        if action == "youtube_auth_status":
+            from . import innertube
+            return innertube.account_status()
+        if action == "youtube_auth_set_cookie":
+            from . import auth, innertube
+            result = auth.set_cookie(payload.get("cookie", ""))
+            return {**result, **(innertube.account_status() if result.get("success") else {})}
+        if action == "youtube_auth_logout":
+            from . import auth
+            return auth.clear_cookie()
+        if action == "youtube_home":
+            from . import innertube
+            tracks = innertube.home_recommendations(max(1, min(int(payload.get("limit", 30)), 50)))
+            return {"success": True, "tracks": tracks, "count": len(tracks)}
 
         if action == "cache_cleanup":
             return cache_api.cleanup_cache(payload.get("files"))

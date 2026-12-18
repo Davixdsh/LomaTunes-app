@@ -260,6 +260,23 @@ export const onProgress = onDownloadEvent;
 export const onComplete = onDownloadEvent;
 export const onError = onDownloadEvent;
 
+export async function youtubeAuthStatus() {
+  if (typeof YtDlpModule?.youtubeAuthStatus !== 'function') return {success: true, signedIn: false};
+  return call('youtubeAuthStatus');
+}
+export async function youtubeAuthSetCookie(cookie) {
+  if (typeof YtDlpModule?.youtubeAuthSetCookie !== 'function') return unavailable();
+  return call('youtubeAuthSetCookie', cookie);
+}
+export async function youtubeAuthLogout() {
+  if (typeof YtDlpModule?.youtubeAuthLogout !== 'function') return {success: true, signedIn: false};
+  return call('youtubeAuthLogout');
+}
+export async function youtubeHome(limit = 30) {
+  if (typeof YtDlpModule?.youtubeHome !== 'function') return {success: false, tracks: []};
+  return call('youtubeHome', limit);
+}
+
 export default {
   isAvailable,
   getPythonStatus,

@@ -12,7 +12,7 @@
  * - Anonymous mode (skip login)
  */
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -24,11 +24,13 @@ import {
   ScrollView,
   ActivityIndicator,
   StatusBar,
+  Linking,
 } from 'react-native';
 
 import { loginUser, registerUser } from '../services/userService';
 import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
+import { youtubeAuthStatus, youtubeAuthSetCookie, youtubeAuthLogout } from '../native/YtDlpBridge';
 
 export default function AuthScreen({ navigation }) {
   // Mode: 'login' or 'register'
@@ -43,6 +45,17 @@ export default function AuthScreen({ navigation }) {
   // State
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [ytAccount, setYtAccount] = useState(null);
+  const [ytOpen, setYtOpen] = useState(false);
+  const [ytCookie, setYtCookie] = useState('');
+  const [ytStatus, setYtStatus] = useState('');
+  useEffect(() => { youtubeAuthStatus().then(setYtAccount).catch(() => {}); }, []);
+  const saveYouTube = async () => {
+    const result = await youtubeAuthSetCookie(ytCookie.trim());
+    setYtCookie('');
+    if (result?.signedIn) { setYtAccount(result); setYtOpen(false); setYtStatus('YouTube conectado. Recomendações da sua conta ativas.'); }
+    else setYtStatus(result?.error || 'Não foi possível conectar ao YouTube.');
+  };
   const nameInputRef = useRef(null);
   const emailInputRef = useRef(null);
   const passwordInputRef = useRef(null);
@@ -322,6 +335,28 @@ export default function AuthScreen({ navigation }) {
             </TouchableOpacity>
           </Focusable>
           
+          {/* Official YouTube account option, inside this login screen */}
+          <View style={styles.divider}><View style={styles.dividerLine} /><Text style={styles.dividerText}>conta oficial</Text><View style={styles.dividerLine} /></View>
+          <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
+            onPress={() => (ytAccount?.signedIn ? youtubeAuthLogout().then(() => setYtAccount({signedIn: false})) : setYtOpen(!ytOpen))}>
+            <Text style={styles.skipButtonText}>{ytAccount?.signedIn ? `YouTube: ${ytAccount.accountName || 'conectado'} — desconectar` : 'Entrar com conta oficial do YouTube'}</Text>
+          </TouchableOpacity>
+          {ytOpen && !ytAccount?.signedIn && (
+            <View style={{width: '100%', marginTop: 12}}>
+              <Text style={{color: '#b3b3b3', marginBottom: 8}}>Login na página oficial do Google, com verificação em duas etapas. O LomaTunes nunca pede sua senha. Depois cole o cookie de sessão; ele fica cifrado só neste aparelho.</Text>
+              <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
+                onPress={() => Linking.openURL('https://accounts.google.com/ServiceLogin?service=youtube&continue=https://music.youtube.com/').catch(() => {})}>
+                <Text style={styles.skipButtonText}>Abrir login oficial do Google</Text>
+              </TouchableOpacity>
+              <TextInput style={[styles.input, {marginTop: 10}]} placeholder="Cole o cookie de sessão" placeholderTextColor="#727272"
+                value={ytCookie} onChangeText={setYtCookie} secureTextEntry multiline />
+              <TouchableOpacity focusable={false} style={[styles.primaryButton, {marginTop: 10}]} activeOpacity={0.8} onPress={saveYouTube}>
+                <Text style={styles.primaryButtonText}>Conectar YouTube</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+          {!!ytStatus && <Text style={{color: '#1db954', marginTop: 8}}>{ytStatus}</Text>}
+
           {/* Divider */}
           <View style={styles.divider}>
             <View style={styles.dividerLine} />

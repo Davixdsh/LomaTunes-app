@@ -157,7 +157,7 @@ test('windows python InnerTube rotates VISIONOS and ANDROID_VR clients', () => {
   const stream = read('python/ytdlp/stream.py');
   const inner = read('python/ytdlp/innertube.py');
   assert.match(stream, /alternate_client: bool = False/);
-  assert.match(inner, /\["ANDROID_VR", "VISIONOS"\] if alternate_first else \["VISIONOS", "ANDROID_VR"\]/);
+  assert.match(inner, /"VISIONOS", "ANDROID_VR", "IOS", "ANDROID"/);
   assert.doesNotMatch(stream + inner, /import yt_dlp|from yt_dlp|ytmusicapi/);
 });
 test('player audio view layers backdrop behind full-height content on Windows', () => {

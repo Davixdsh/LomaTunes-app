@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
+from . import auth as _auth
+
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 # Client identities understood by the internal API. The numeric name is
@@ -192,6 +194,7 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
             "X-Origin": f"https://{host}",
             "Referer": f"https://{host}/",
             **({"X-Goog-Visitor-Id": visitor} if visitor else {}),
+            **_auth.auth_headers(f"https://{host}"),
         },
         method="POST",
     )
@@ -798,3 +801,49 @@ def get_playlist(provider: str, playlist_id: str) -> Dict[str, Any]:
     if not tracks:
         raise InnerTubeError("Playlist unavailable or empty", "YTDLP_VIDEO_UNAVAILABLE")
     return {"title": title, "tracks": tracks, "thumbnails": thumbnails}
+
+
+def account_status():
+    if not _auth.get_cookie():
+        return {"success": True, "signedIn": False}
+    try:
+        data = _post("music.youtube.com", "account/account_menu", "WEB_REMIX", {})
+        name = ""
+        for node in _walk(data):
+            header = node.get("activeAccountHeaderRenderer")
+            if isinstance(header, dict):
+                name = _runs_text(header.get("accountName"))
+                break
+        return {"success": True, "signedIn": bool(name), "accountName": name}
+    except InnerTubeError:
+        return {"success": True, "signedIn": False, "expired": True}
+
+
+def home_recommendations(limit=30):
+    """Personalized YouTube Music home rows for the signed-in account."""
+    data = _post("music.youtube.com", "browse", "WEB_REMIX",
+                 {"browseId": "FEmusic_home"}, timeout=20)
+    tracks, seen = [], set()
+    for node in _walk(data):
+        for key in ("musicResponsiveListItemRenderer", "musicTwoRowItemRenderer"):
+            item = node.get(key)
+            if not isinstance(item, dict):
+                continue
+            track = _playlist_track(item, True) if key.endswith("ListItemRenderer") else None
+            if track is None:
+                endpoint = ((item.get("navigationEndpoint") or {}).get("watchEndpoint") or {})
+                video_id = endpoint.get("videoId", "")
+                title = _runs_text(item.get("title"))
+                if _VIDEO_ID_RE.match(video_id or "") and title:
+                    thumbs = (((item.get("thumbnailRenderer") or {}).get("musicThumbnailRenderer") or {})
+                              .get("thumbnail") or {}).get("thumbnails") or []
+                    track = {"id": video_id, "videoId": video_id, "title": title,
+                             "artist": _runs_text(item.get("subtitle")),
+                             "artists": [], "duration": 0, "thumbnails": thumbs,
+                             "thumbnail": _best_thumbnail(thumbs),
+                             "uri": f"https://www.youtube.com/watch?v={video_id}"}
+            if track and track["videoId"] not in seen:
+                seen.add(track["videoId"]); tracks.append(track)
+        if len(tracks) >= limit:
+            break
+    return tracks[:limit]
