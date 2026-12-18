@@ -151,7 +151,9 @@ Function InstallPythonPayload
   CreateDirectory "$INSTDIR"
   ; PowerShell does the download, SHA-256 verification and extraction;
   ; any failure aborts the install instead of shipping a broken app.
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference=''Stop''; $$ProgressPreference=''SilentlyContinue''; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $$zip=Join-Path $$env:TEMP ''lomatunes-python-payload.zip''; Invoke-WebRequest -Uri ''${PYTHON_URL}'' -OutFile $$zip; $$hash=(Get-FileHash -LiteralPath $$zip -Algorithm SHA256).Hash.ToLowerInvariant(); if ($$hash -ne ''${PYTHON_SHA256}'') { throw \"Python payload SHA-256 mismatch: $$hash\" }; Expand-Archive -LiteralPath $$zip -DestinationPath ''$INSTDIR'' -Force"'
+  SetOutPath "$TEMP"
+  File "${__FILEDIR__}\download-python-payload.ps1"
+  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$TEMP\download-python-payload.ps1" -Url "${PYTHON_URL}" -Sha256 "${PYTHON_SHA256}" -Destination "$INSTDIR"'
   Pop $0
   Pop $2
   FileOpen $3 "$TEMP\lomatunes-compose-install.log" w
