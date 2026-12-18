@@ -1412,12 +1412,76 @@ class SharedViewModel(
             }
         flipJob = viewModelScope.launch {
             val query = "${song.title} $artist".trim()
+            // Search fallback only (no counterpart): duration alone must never pick
+            // the rendition — an unrelated result can share the exact duration, and
+            // a missing duration used to count as a perfect match. Candidates must
+            // actually carry the song's title words, then rank by title/artist fit,
+            // search order and duration distance, with remix/live/cover and friends
+            // rejected unless the playing title itself says so.
+            fun words(text: String): Set<String> =
+                text.lowercase()
+                    .map { if (it.isLetterOrDigit()) it else ' ' }
+                    .joinToString("")
+                    .split(' ')
+                    .filter { it.isNotBlank() }
+                    .toSet()
+            val filler =
+                setOf(
+                    "official", "video", "audio", "lyric", "lyrics", "mv", "hd", "4k",
+                    "feat", "ft", "featuring", "remaster", "remastered",
+                )
+            val songWords = words(song.title) - filler
+            val artistWords = words(artist)
             val banned = listOf("remix", "live", "cover", "karaoke", "instrumental", "sped up", "slowed")
-            fun clean(title: String) = banned.none { title.lowercase().contains(it) } || song.title.lowercase().contains("remix")
+            fun clean(title: String): Boolean {
+                val titleWords = words(title)
+                return banned.none { term ->
+                    val termWords = words(term)
+                    termWords.all { it in titleWords } && !termWords.all { it in songWords }
+                }
+            }
+            fun score(
+                index: Int,
+                title: String,
+                candidateArtists: List<String>,
+                durationSeconds: Int?,
+                videoType: String?,
+            ): Int? {
+                val titleWords = words(title) - filler
+                if (songWords.isEmpty() || titleWords.isEmpty()) return null
+                val covered = songWords.count { it in titleWords }
+                // Most of the song's own title must be there; "Artist - Song
+                // (Official Video)" passes, a same-duration stranger does not.
+                if (covered * 5 < songWords.size * 3) return null
+                val artistHit =
+                    artistWords.isEmpty() ||
+                        candidateArtists.any { words(it).any { word -> word in artistWords } } ||
+                        artistWords.any { it in titleWords }
+                val durationGap =
+                    durationSeconds?.let { kotlin.math.abs(it - song.durationSeconds) } ?: 45
+                val typePenalty =
+                    when {
+                        playingVideo && MusicVideoType.isVideoSong(videoType) -> return null
+                        !playingVideo && MusicVideoType.isAudio(videoType) -> return null
+                        videoType == "MUSIC_VIDEO_TYPE_OMV" -> 0
+                        videoType == "MUSIC_VIDEO_TYPE_UGC" -> 20
+                        else -> 5
+                    }
+                return (songWords.size - covered) * 40 +
+                    (if (artistHit) 0 else 60) +
+                    index * 3 +
+                    durationGap +
+                    typePenalty
+            }
             val found: Track? = counterpart ?: if (playingVideo) {
                 searchRepository.getSearchDataSong(query).firstOrNull { it is Resource.Success }?.data
-                    ?.filter { it.videoId != song.videoId && clean(it.title.orEmpty()) }
-                    ?.minByOrNull { kotlin.math.abs((it.durationSeconds ?: song.durationSeconds) - song.durationSeconds) }
+                    ?.withIndex()
+                    ?.filter { (_, it) -> it.videoId != song.videoId && clean(it.title.orEmpty()) }
+                    ?.mapNotNull { (index, it) ->
+                        score(index, it.title.orEmpty(), it.artists.orEmpty().map { a -> a.name }, it.durationSeconds, it.videoType)
+                            ?.let { value -> value to it }
+                    }
+                    ?.minByOrNull { it.first }?.second
                     ?.let { r ->
                         Track(
                             album = r.album, artists = r.artists, duration = r.duration,
@@ -1431,8 +1495,13 @@ class SharedViewModel(
                     }
             } else {
                 searchRepository.getSearchDataVideo(query).firstOrNull { it is Resource.Success }?.data
-                    ?.filter { it.videoId != song.videoId && clean(it.title) }
-                    ?.minByOrNull { kotlin.math.abs((it.durationSeconds ?: song.durationSeconds) - song.durationSeconds) }
+                    ?.withIndex()
+                    ?.filter { (_, it) -> it.videoId != song.videoId && clean(it.title) }
+                    ?.mapNotNull { (index, it) ->
+                        score(index, it.title, it.artists.orEmpty().map { a -> a.name }, it.durationSeconds, it.videoType)
+                            ?.let { value -> value to it }
+                    }
+                    ?.minByOrNull { it.first }?.second
                     ?.let { r ->
                         Track(
                             album = null, artists = r.artists, duration = r.duration,
