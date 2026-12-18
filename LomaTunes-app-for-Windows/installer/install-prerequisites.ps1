@@ -8,6 +8,7 @@ param(
 # .NET APIs for download/hash/zip: module cmdlets are not guaranteed
 # to load in the Windows PowerShell 5.1 host NSIS invokes.
 $ErrorActionPreference = 'Stop'
+try { Start-Transcript -Path (Join-Path $env:TEMP 'lomatunes-prerequisites.log') -Force | Out-Null } catch {}
 $ProgressPreference = 'SilentlyContinue'
 $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -96,3 +97,5 @@ if ($Mode -eq 'online') {
 }
 Remove-LegacyPythonPackages
 Copy-PythonDlls
+
+try { Stop-Transcript | Out-Null } catch {}

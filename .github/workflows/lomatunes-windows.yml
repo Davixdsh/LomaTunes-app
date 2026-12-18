@@ -414,7 +414,7 @@ jobs:
           }
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
           $proc = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
-          if ($proc.ExitCode -ne 0) { throw "Setup failed: $($proc.ExitCode)" }
+          if ($proc.ExitCode -ne 0) { $plog = Join-Path $env:TEMP 'lomatunes-prerequisites.log'; if (Test-Path $plog) { Get-Content $plog }; throw "Setup failed: $($proc.ExitCode)" }
           $appDir = "$env:LOCALAPPDATA\Programs\LomaTunes"
           foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py')) {
             if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
