@@ -25,6 +25,10 @@ $repoRoot = (Resolve-Path (Join-Path $composeRoot '..')).Path
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 Copy-Item (Join-Path $AppImageDir '*') $OutDir -Recurse -Force
+# jlink keeps link-time .lib files in runtime\lib; the app never loads
+# them, so they are unnecessary components in the distribution.
+Get-ChildItem (Join-Path $OutDir 'runtime\lib') -Filter '*.lib' -ErrorAction SilentlyContinue |
+  Remove-Item -Force
 
 New-Item -ItemType Directory -Force (Join-Path $OutDir 'native') | Out-Null
 Copy-Item $NativeDll (Join-Path $OutDir 'native\lomatunes_backend.dll') -Force
