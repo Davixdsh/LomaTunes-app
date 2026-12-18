@@ -536,6 +536,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
         fmt = (_pick_audio(formats, quality) if media_type == "audio"
                else _pick_video(formats, data, max_height))
         if fmt:
+            _capture_tracking(video_id, data)
             result = _result(fmt, data, media_type, client_name, started)
             if fmt.get("itag") == "hls":
                 result.update({"protocol": "m3u8", "playback_ext": "m3u8", "ext": "mp4"})
@@ -848,3 +849,95 @@ def home_recommendations(limit=30):
         if len(tracks) >= limit:
             break
     return tracks[:limit]
+
+
+# ---------------------------------------------------------------------------
+# Watch history (opt-in): real watched progress via playbackTracking.
+# The player response carries videostats URLs; reporting st/et (segment
+# start/end, seconds) plus rt (real elapsed seconds) is what the official
+# clients send, so YouTube history/resume reflect actual listening, not
+# just that a track was opened. Nothing is sent unless the user opted in
+# after login (the JS side passes enabled=True only then) and an account
+# session exists. Tracking URLs stay in memory only, never logged.
+# ---------------------------------------------------------------------------
+import secrets as _secrets
+import urllib.parse as _urlparse
+import urllib.request as _urlreq
+
+_TRACKING = {}
+
+
+def _capture_tracking(video_id, data):
+    tracking = data.get("playbackTracking") or {}
+    playback = ((tracking.get("videostatsPlaybackUrl") or {}).get("baseUrl") or "")
+    watchtime = ((tracking.get("videostatsWatchtimeUrl") or {}).get("baseUrl") or "")
+    if playback and watchtime:
+        _TRACKING[video_id] = {
+            "playback": playback, "watchtime": watchtime,
+            "cpn": "".join(_secrets.choice(
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+                for _ in range(16)),
+            "started": time.monotonic(), "last_position": 0.0,
+            "last_report": time.monotonic(), "playback_sent": False,
+        }
+
+
+def _tracking_get(base_url, params):
+    sep = "&" if "?" in base_url else "?"
+    url = base_url + sep + _urlparse.urlencode(params)
+    headers = {"User-Agent": _CLIENTS["WEB_REMIX"]["user_agent"],
+               **_auth.auth_headers("https://music.youtube.com")}
+    req = _urlreq.Request(url, headers=headers)
+    with _urlreq.urlopen(req, timeout=10) as resp:
+        resp.read(64)
+
+
+def report_history(video_id, position, duration=0, state="playing"):
+    """Record one real progress segment. Returns success/skipped reason."""
+    if not _VIDEO_ID_RE.match(video_id or ""):
+        return {"success": False, "code": "INVALID_VIDEO"}
+    if not _auth.signed_in():
+        return {"success": True, "skipped": "signed_out"}
+    session = _TRACKING.get(video_id)
+    if session is None:
+        # Stream came from cache/prefetch: fetch tracking for this video
+        # with the account session so history is attributed correctly.
+        try:
+            data = _post("music.youtube.com", "player", "WEB_REMIX",
+                         {"videoId": video_id, "racyCheckOk": True,
+                          "contentCheckOk": True})
+            _capture_tracking(video_id, data)
+        except InnerTubeError:
+            return {"success": True, "skipped": "no_tracking"}
+        session = _TRACKING.get(video_id)
+        if session is None:
+            return {"success": True, "skipped": "no_tracking"}
+    position = max(0.0, float(position or 0))
+    if duration:
+        position = min(position, float(duration))
+    now = time.monotonic()
+    elapsed = max(0.0, now - session["last_report"])
+    start = min(session["last_position"], position)
+    try:
+        if not session["playback_sent"]:
+            _tracking_get(session["playback"], {
+                "cpn": session["cpn"], "ver": "2", "fs": "0", "rt": "0",
+                "state": "playing", "volume": "100", "muted": "0"})
+            session["playback_sent"] = True
+        params = {
+            "cpn": session["cpn"], "ver": "2",
+            "st": f"{start:.3f}", "et": f"{position:.3f}",
+            "rt": f"{elapsed:.3f}",
+            "state": state if state in ("playing", "paused", "ended") else "playing",
+            "volume": "100", "muted": "0",
+        }
+        if state == "ended":
+            params["final"] = "1"
+        _tracking_get(session["watchtime"], params)
+    except Exception:
+        return {"success": True, "skipped": "network"}
+    session["last_position"] = position
+    session["last_report"] = now
+    if state == "ended":
+        _TRACKING.pop(video_id, None)
+    return {"success": True, "recorded": True, "position": position}

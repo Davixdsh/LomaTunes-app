@@ -41,6 +41,7 @@ import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import { reportPlay } from '../../services/musicService';
 import { recordRecommendationSignal, recommendationSongKey } from '../../services/recommendationProfileService';
 import { cancelPrefetch, getPrefetchedStream } from '../../services/prefetchService';
+import { reportYouTubeHistory } from '../../services/youtubeHistoryService';
 
 const SEEK_MIN_STEP_MS = 5000;
 // Automatic recovery ladder for a refused/expired stream URL: attempt 1 as
@@ -765,6 +766,7 @@ export default function usePlayerPlayback({
       lastKnownDurationMs = status.durationMillis || lastKnownDurationMs;
       setIsPlaying(status.isPlaying);
       isPlayingRef.current = status.isPlaying;
+      reportYouTubeHistory(currentTrackRef.current, status);
       if (status.didJustFinish) {
         const current = currentTrackRef.current;
         if (current && recommendationSongKey(current) !== finishedSongKey) {

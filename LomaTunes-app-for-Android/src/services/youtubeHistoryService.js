@@ -1,0 +1,83 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { youtubeHistoryProgress } from '../native/YtDlpBridge';
+
+// Opt-in asked right after YouTube login: 'yes' | 'no' | null (not asked).
+// Only 'yes' ever sends progress; the choice survives updates (user data,
+// never cleared with cache).
+const KEY = '@loma_youtube_history_v1';
+let cached; // undefined = not loaded yet
+let lastReportAt = 0;
+let lastVideoId = null;
+let lastPosition = 0;
+let lastDuration = 0;
+let wasPlaying = false;
+
+export async function getYouTubeHistoryChoice() {
+  if (cached !== undefined) return cached;
+  try {
+    cached = await AsyncStorage.getItem(KEY);
+  } catch (_) {
+    cached = null;
+  }
+  return cached;
+}
+
+export async function setYouTubeHistoryChoice(enabled) {
+  cached = enabled ? 'yes' : 'no';
+  try {
+    await AsyncStorage.setItem(KEY, cached);
+  } catch (_) {}
+  return cached;
+}
+
+function send(videoId, positionMs, durationMs, state) {
+  if (!videoId) return;
+  youtubeHistoryProgress({
+    enabled: true,
+    videoId,
+    position: Math.max(0, positionMs || 0) / 1000,
+    duration: Math.max(0, durationMs || 0) / 1000,
+    state,
+  }).catch(() => {});
+}
+
+/**
+ * Report REAL watched progress from the native player's status updates:
+ * every 15s while playing, immediately on pause, finish, or track change
+ * (flushing the previous track's last known position). Seeks only move the
+ * segment start on the Python side; rt is real elapsed time there.
+ */
+export function reportYouTubeHistory(track, status) {
+  if (cached !== 'yes') {
+    if (cached === undefined) getYouTubeHistoryChoice();
+    return;
+  }
+  const videoId = track?.videoId || track?.id || null;
+  if (!videoId || !status?.isLoaded) return;
+  const positionMs = status.positionMillis || 0;
+  const durationMs = status.durationMillis || 0;
+  const now = Date.now();
+
+  if (lastVideoId && lastVideoId !== videoId) {
+    send(lastVideoId, lastPosition, lastDuration, 'paused');
+    lastReportAt = 0;
+  }
+  lastVideoId = videoId;
+  lastPosition = positionMs;
+  lastDuration = durationMs;
+
+  if (status.didJustFinish) {
+    send(videoId, durationMs || positionMs, durationMs, 'ended');
+    lastVideoId = null;
+    wasPlaying = false;
+    return;
+  }
+  if (!status.isPlaying && wasPlaying) {
+    send(videoId, positionMs, durationMs, 'paused');
+    lastReportAt = now;
+  } else if (status.isPlaying && now - lastReportAt >= 15000 && positionMs > 0) {
+    send(videoId, positionMs, durationMs, 'playing');
+    lastReportAt = now;
+  }
+  wasPlaying = !!status.isPlaying;
+}

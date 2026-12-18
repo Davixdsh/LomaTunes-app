@@ -115,6 +115,14 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "youtube_auth_logout":
             from . import auth
             return auth.clear_all()
+        if action == "youtube_history_progress":
+            from . import innertube
+            if payload.get("enabled") is not True:
+                return {"success": True, "skipped": "opted_out"}
+            return innertube.report_history(
+                str(payload.get("videoId", "")),
+                payload.get("position", 0), payload.get("duration", 0),
+                str(payload.get("state", "playing")))
         if action == "youtube_home":
             from . import innertube
             tracks = innertube.home_recommendations(max(1, min(int(payload.get("limit", 30)), 50)))

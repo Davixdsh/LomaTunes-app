@@ -25,12 +25,14 @@ import {
   ActivityIndicator,
   StatusBar,
   Linking,
+  Alert,
 } from 'react-native';
 
 import { loginUser, registerUser } from '../services/userService';
 import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
 import { youtubeAuthStatus, youtubeAuthStart, youtubeAuthPoll, youtubeAuthLogout } from '../native/YtDlpBridge';
+import { getYouTubeHistoryChoice, setYouTubeHistoryChoice } from '../services/youtubeHistoryService';
 
 export default function AuthScreen({ navigation }) {
   // Mode: 'login' or 'register'
@@ -62,7 +64,20 @@ export default function AuthScreen({ navigation }) {
       const result = await youtubeAuthPoll().catch(() => null);
       if (result?.pending) { ytPollRef.current = setTimeout(poll, Math.max(3, result.interval || start.interval || 5) * 1000); return; }
       setYtCode('');
-      if (result?.signedIn) { setYtAccount(result); setYtOpen(false); setYtStatus('YouTube conectado. Recomendações da sua conta ativas.'); }
+      if (result?.signedIn) {
+        setYtAccount(result); setYtOpen(false);
+        setYtStatus('YouTube conectado. Recomendações da sua conta ativas.');
+        if ((await getYouTubeHistoryChoice()) == null) {
+          Alert.alert(
+            'Salvar no histórico do YouTube?',
+            'Quer que as músicas ouvidas aqui entrem no histórico da sua conta do YouTube, com o progresso real assistido? Isso também melhora suas recomendações.',
+            [
+              { text: 'Não', style: 'cancel', onPress: () => setYouTubeHistoryChoice(false) },
+              { text: 'Sim, salvar', onPress: () => setYouTubeHistoryChoice(true) },
+            ],
+          );
+        }
+      }
       else setYtStatus(result?.error || 'Login do YouTube não concluído.');
     };
     ytPollRef.current = setTimeout(poll, Math.max(3, start.interval || 5) * 1000);
@@ -372,6 +387,20 @@ export default function AuthScreen({ navigation }) {
             </View>
           )}
           {!!ytStatus && <Text style={{color: '#1db954', marginTop: 8}}>{ytStatus}</Text>}
+          {ytAccount?.signedIn && (
+            <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
+              onPress={async () => {
+                const choice = await getYouTubeHistoryChoice();
+                Alert.alert('Histórico do YouTube',
+                  choice === 'yes' ? 'Salvando o progresso real no histórico da sua conta.' : 'Não salvando no histórico da sua conta.',
+                  [
+                    { text: 'Não salvar', style: 'cancel', onPress: () => setYouTubeHistoryChoice(false) },
+                    { text: 'Salvar', onPress: () => setYouTubeHistoryChoice(true) },
+                  ]);
+              }}>
+              <Text style={styles.skipButtonText}>Histórico do YouTube: salvar progresso</Text>
+            </TouchableOpacity>
+          )}
 
           {/* Divider */}
           <View style={styles.divider}>

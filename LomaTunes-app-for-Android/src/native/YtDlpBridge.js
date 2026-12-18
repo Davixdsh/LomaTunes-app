@@ -276,6 +276,10 @@ export async function youtubeAuthLogout() {
   if (typeof YtDlpModule?.youtubeAuthLogout !== 'function') return {success: true, signedIn: false};
   return call('youtubeAuthLogout');
 }
+export async function youtubeHistoryProgress(payload) {
+  if (typeof YtDlpModule?.youtubeHistoryProgress !== 'function') return {success: true, skipped: 'unavailable'};
+  return call('youtubeHistoryProgress', JSON.stringify(payload || {}));
+}
 export async function youtubeHome(limit = 30) {
   if (typeof YtDlpModule?.youtubeHome !== 'function') return {success: false, tracks: []};
   return call('youtubeHome', limit);

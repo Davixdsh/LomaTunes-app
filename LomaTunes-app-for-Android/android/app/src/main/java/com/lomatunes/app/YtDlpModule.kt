@@ -83,6 +83,18 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     fun youtubeAuthLogout(promise: Promise) = request("youtube_auth_logout", emptyMap(), promise)
 
     @ReactMethod
+    fun youtubeHistoryProgress(payloadJson: String, promise: Promise) {
+        val json = try { JSONObject(payloadJson) } catch (_: Exception) { JSONObject() }
+        request("youtube_history_progress", mapOf(
+            "enabled" to json.optBoolean("enabled", false),
+            "videoId" to json.optString("videoId"),
+            "position" to json.optDouble("position", 0.0),
+            "duration" to json.optDouble("duration", 0.0),
+            "state" to json.optString("state", "playing")
+        ), promise)
+    }
+
+    @ReactMethod
     fun youtubeHome(limit: Int, promise: Promise) =
         request("youtube_home", mapOf("limit" to limit), promise)
 
