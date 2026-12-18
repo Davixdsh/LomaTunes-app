@@ -151,10 +151,10 @@ Function InstallPythonPayload
   CreateDirectory "$INSTDIR"
   ; PowerShell does the download, SHA-256 verification and extraction;
   ; any failure aborts the install instead of shipping a broken app.
-  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference=''Stop''; $$zip=Join-Path $$env:TEMP ''lomatunes-python-payload.zip''; Invoke-WebRequest -Uri ''${PYTHON_URL}'' -OutFile $$zip; $$hash=(Get-FileHash -LiteralPath $$zip -Algorithm SHA256).Hash.ToLowerInvariant(); if ($$hash -ne ''${PYTHON_SHA256}'') { throw \"Python payload SHA-256 mismatch: $$hash\" }; Expand-Archive -LiteralPath $$zip -DestinationPath ''$INSTDIR'' -Force"'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference=''Stop''; $$ProgressPreference=''SilentlyContinue''; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $$zip=Join-Path $$env:TEMP ''lomatunes-python-payload.zip''; Invoke-WebRequest -Uri ''${PYTHON_URL}'' -OutFile $$zip; $$hash=(Get-FileHash -LiteralPath $$zip -Algorithm SHA256).Hash.ToLowerInvariant(); if ($$hash -ne ''${PYTHON_SHA256}'') { throw \"Python payload SHA-256 mismatch: $$hash\" }; Expand-Archive -LiteralPath $$zip -DestinationPath ''$INSTDIR'' -Force"'
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP|MB_OK "Could not download or verify the Python components. Check the internet connection and try again."
+    MessageBox MB_ICONSTOP|MB_OK /SD IDOK "Could not download or verify the Python components. Check the internet connection and try again."
     Abort
   ${EndIf}
   IfFileExists "$INSTDIR\python\python312.dll" +2

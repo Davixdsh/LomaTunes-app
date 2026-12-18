@@ -201,7 +201,11 @@ jobs:
           $dataDir = "$env:LOCALAPPDATA\LomaTunesComposeData"
           New-Item -ItemType Directory -Force $dataDir | Out-Null
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
-          $proc = Start-Process $env:SETUP_PATH -ArgumentList '/S' -Wait -PassThru
+          $proc = Start-Process $env:SETUP_PATH -ArgumentList '/S' -PassThru
+          if (-not $proc.WaitForExit(240000)) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw 'Setup did not finish within 240 seconds'
+          }
           if ($proc.ExitCode -ne 0) { throw "Setup failed: $($proc.ExitCode)" }
           $appDir = "$env:LOCALAPPDATA\LomaTunesCompose"
           foreach ($must in @('LomaTunesCompose.exe','native\lomatunes_backend.dll','python\python312.dll','python\Lib\site-packages\yt_dlp\__init__.py','python-app\ytdlp\main.py','LomaTunes.ico','LICENSE')) {
@@ -233,7 +237,11 @@ jobs:
           Write-Host "App alive with interface and Python ready: PID $($app.Id)"
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-          $un = Start-Process (Join-Path $appDir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          $un = Start-Process (Join-Path $appDir 'uninstall.exe') -ArgumentList '/S' -PassThru
+          if (-not $un.WaitForExit(120000)) {
+            Stop-Process -Id $un.Id -Force -ErrorAction SilentlyContinue
+            throw 'Uninstall did not finish within 120 seconds'
+          }
           if ($un.ExitCode -ne 0) { throw "Uninstall failed: $($un.ExitCode)" }
           Start-Sleep -Seconds 2
           if (Test-Path (Join-Path $appDir 'LomaTunesCompose.exe')) { throw 'Executable remains after uninstall' }
