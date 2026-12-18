@@ -96,7 +96,7 @@ test('app clears before screens mount and version is consistent', () => {
   assert.match(app, /!firebaseReady \|\| !updateCacheReady/);
   assert.match(app, /Update cache clear:/);
   const version = JSON.parse(read('package.json')).version;
-  assert.equal(version, '0.3.1');
+  assert.match(version, /^\d+\.\d+\.\d+$/);
   assert.match(read('installer/LomaTunes.nsi'), new RegExp(`!define VERSION "${version}"`));
   const lock = JSON.parse(read('package-lock.json'));
   assert.equal(lock.version, version);

@@ -14,7 +14,8 @@ test('embedded python sets explicit module search paths', () => {
   assert.match(cpp, /Lib\\\\site-packages/);
   assert.match(cpp, /initStage_/);
   assert.match(cpp, /PYTHON_INIT_FAILED/);
-  assert.match(cpp, /ytmusicapi/);
+  assert.match(cpp, /innertube/);
+  assert.doesNotMatch(cpp, /yt_dlp|ytmusicapi/);
   assert.match(cpp, /search_ready/);
 });
 

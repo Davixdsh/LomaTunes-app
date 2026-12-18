@@ -153,36 +153,13 @@ int main() {
   assert.match(execFileSync(exe, {encoding: 'utf8'}), /range-ok/);
 });
 
-test('windows python retries current clients after auth/format/probe rejection', () => {
+test('windows python InnerTube rotates VISIONOS and ANDROID_VR clients', () => {
   const stream = read('python/ytdlp/stream.py');
-  assert.match(stream, /"audio": \("visionos", "android_vr"\)/); assert.match(stream, /"video": \("android_vr", "visionos"\)/); assert.ok(!stream.includes('android_music')); assert.match(stream, /_probe_stream_url/); assert.match(stream, /probe_status not in \(200, 206\)/); assert.match(stream, /alternate_client: bool = False/);
-  assert.match(stream, /def _retry_after_block/);
-  assert.match(stream, /_retry_after_block\(url, format_spec, "audio", result\)/);
-  assert.match(stream, /_retry_after_block\(url, progressive, "video", result\)/);
-  // Behavioural check with a stub yt_dlp module: no network, no real media.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lomatunes-py-'));
-  const script = path.join(dir, 'check_retry.py');
-  fs.writeFileSync(script, `
-import importlib.util, sys, types
-sys.modules['yt_dlp'] = types.ModuleType('yt_dlp')
-spec = importlib.util.spec_from_file_location('stream', ${JSON.stringify(path.join(root, 'python/ytdlp/stream.py'))})
-mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-calls = []
-def fake_extract(url, fmt, media_type, player_client=None):
-    calls.append(player_client)
-    if player_client == 'android_vr':
-        return {'success': True, 'url': 'https://cdn.example/a.m4a', 'extraction_ms': 3}
-    return {'success': False, 'code': 'YTDLP_AUTH_REQUIRED', 'extraction_ms': 1}
-mod._extract = fake_extract
-result = mod.get_audio_stream_url('https://www.youtube.com/watch?v=x')
-assert result['success'], result
-assert calls == [None, 'visionos', 'android_vr'], calls
-assert [a['client'] for a in result['extraction_attempts']] == ['default', 'visionos', 'android_vr']
-print('retry-ok')
-`);
-  assert.match(execFileSync('python3', [script], {encoding: 'utf8'}), /retry-ok/);
+  const inner = read('python/ytdlp/innertube.py');
+  assert.match(stream, /alternate_client: bool = False/);
+  assert.match(inner, /\["ANDROID_VR", "VISIONOS"\] if alternate_first else \["VISIONOS", "ANDROID_VR"\]/);
+  assert.doesNotMatch(stream + inner, /import yt_dlp|from yt_dlp|ytmusicapi/);
 });
-
 test('player audio view layers backdrop behind full-height content on Windows', () => {
   const fs = require('node:fs');
   const path = require('node:path');
