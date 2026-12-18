@@ -46,7 +46,9 @@ import org.simpmusic.lyrics.parser.parseSyncedLyrics
 import org.simpmusic.lyrics.parser.parseUnsyncedLyrics
 import kotlin.jvm.JvmName
 
-internal fun SongItem.toTrack(): Track =
+internal fun SongItem.toTrack(): Track = toTrack(withCounterpart = true)
+
+private fun SongItem.toTrack(withCounterpart: Boolean): Track =
     Track(
         album = this.album.let { Album(it?.id ?: "", it?.name ?: "") },
         artists = this.artists.map { artist -> Artist(id = artist.id ?: "", name = artist.name) },
@@ -63,6 +65,7 @@ internal fun SongItem.toTrack(): Track =
         feedbackTokens = null,
         resultType = if (this.isLive) LIVE_RESULT_TYPE else null,
         year = null,
+        counterpart = if (withCounterpart) this.counterpart?.toTrack(withCounterpart = false) else null,
     )
 
 internal fun VideoItem.toTrack(): Track =

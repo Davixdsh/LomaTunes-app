@@ -7,25 +7,26 @@ import kotlin.test.assertNull
 
 class WordTimedSourcesTest {
     @Test
-    fun syllablesOfOneWordLightUpTogether() {
+    fun syllablesKeepTheirOwnTimesAndNoSpaceInsideTheWord() {
         val pieces = listOf(TimedPiece(1_000, "to"), TimedPiece(1_200, "ge"), TimedPiece(1_300, "ther "), TimedPiece(1_900, "now"))
-        assertEquals("<00:01.00>together <00:01.90>now", pieces.toRichSyncWords())
+        // Each syllable keeps its real time; only the space that ended the word survives.
+        assertEquals("<00:01.00>to<00:01.20>ge<00:01.30>ther <00:01.90>now", pieces.toRichSyncWords())
     }
 
     @Test
     fun scriptsWithoutSpacesKeepATimePerPiece() {
         val pieces = listOf(TimedPiece(0, "空"), TimedPiece(500, "と"), TimedPiece(900, "海"))
-        assertEquals("<00:00.00>空 <00:00.50>と <00:00.90>海", pieces.toRichSyncWords())
+        assertEquals("<00:00.00>空<00:00.50>と<00:00.90>海", pieces.toRichSyncWords())
     }
 
     @Test
-    fun ttmlJoinsSpansWithNothingBetweenThem() {
+    fun ttmlKeepsSyllableSpansWithNothingBetweenThem() {
         val ttml =
             """<p begin="1.000" end="3.000"><span begin="1.000" end="1.200">sun</span><span begin="1.200" end="1.500">shine</span> """ +
                 """<span begin="1.800" end="2.000">day</span></p>"""
         val lyrics = assertNotNull(parseTtmlLyrics(ttml).lyrics)
         assertEquals("RICH_SYNCED", lyrics.syncType)
-        assertEquals("<00:01.00>sunshine <00:01.80>day", lyrics.lines?.single()?.words)
+        assertEquals("<00:01.00>sun<00:01.20>shine <00:01.80>day", lyrics.lines?.single()?.words)
     }
 
     @Test

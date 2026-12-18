@@ -514,7 +514,9 @@ internal class DataStoreManagerImpl(
     }
 
     override val preferWordSyncedLyrics: Flow<Boolean> =
-        settingsDataStore.data.map { preferences -> preferences[LYRICS_PREFER_WORD_SYNC] == TRUE }.distinctUntilChanged()
+        // On unless the user turned it off: the LomaLyricsEngine ranking (syllable > word >
+        // line > plain, provider order breaking ties) is the default way lyrics are chosen.
+        settingsDataStore.data.map { preferences -> preferences[LYRICS_PREFER_WORD_SYNC] != FALSE }.distinctUntilChanged()
 
     override suspend fun setPreferWordSyncedLyrics(prefer: Boolean) {
         withContext(Dispatchers.IO) {

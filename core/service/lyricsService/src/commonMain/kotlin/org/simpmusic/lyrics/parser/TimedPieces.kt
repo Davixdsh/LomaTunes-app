@@ -9,11 +9,12 @@ internal data class TimedPiece(
 )
 
 /**
- * The line in the app's word-by-word form, `<mm:ss.xx>word <mm:ss.xx>word`.
+ * The line in the app's rich sync form, `<mm:ss.xx>piece` per timed piece.
  *
- * Providers split a sung word into syllables ("beau" "ti" "ful") and only leave out the space between
- * them. The reader puts a gap after every piece, so the syllables of one word are joined here and light
- * up together. Scripts written without spaces have no such mark, and keep a time per piece.
+ * Providers split a sung word into syllables ("beau" "ti" "ful") and only leave out the space
+ * between them; that missing space is the mark that the pieces are one word, so it is kept
+ * missing here and the reader joins them with no gap while wiping syllable by syllable.
+ * A piece that ended a word keeps its trailing space.
  */
 internal fun List<TimedPiece>.toRichSyncWords(): String {
     // LomaTunes syllable karaoke: keep every timed piece (syllable) separate so the
@@ -27,18 +28,6 @@ internal fun List<TimedPiece>.toRichSyncWords(): String {
     }
     return out.toString().trim()
 }
-
-/** Chinese, Japanese, Thai, Lao, Burmese and Khmer. Korean puts spaces between words, so it is not here. */
-private fun Char.isWrittenWithoutSpaces(): Boolean =
-    this in '々'..'ヿ' ||
-        this in 'ㇰ'..'ㇿ' ||
-        this in '㐀'..'䶿' ||
-        this in '一'..'鿿' ||
-        this in '豈'..'﫿' ||
-        this in 'ｦ'..'ﾝ' ||
-        this in '฀'..'໿' ||
-        this in 'က'..'႟' ||
-        this in 'ក'..'៿'
 
 /**
  * Where a KuGou or NetEase line ends for the reader, which keeps lighting the last word until then. Both

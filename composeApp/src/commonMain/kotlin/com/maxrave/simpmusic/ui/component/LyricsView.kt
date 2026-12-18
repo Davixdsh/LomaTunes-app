@@ -83,6 +83,7 @@ import com.maxrave.simpmusic.extension.ParsedRichSyncLine
 import com.maxrave.simpmusic.extension.animateScrollAndAnchorItemTop
 import com.maxrave.simpmusic.extension.animateScrollAndCentralizeItem
 import com.maxrave.simpmusic.extension.getScreenSizeInfo
+import com.maxrave.simpmusic.extension.joinedText
 import com.maxrave.simpmusic.extension.parseRichSyncWords
 import com.maxrave.simpmusic.ui.theme.typo
 import com.maxrave.simpmusic.viewModel.NowPlayingScreenData
@@ -966,7 +967,7 @@ fun RichSyncLyricsLineItem(
     modifier: Modifier = Modifier,
 ) {
     val playhead = rememberSmoothPlayhead(currentTimeMs, enabled = isCurrent)
-    val originalWords = remember(parsedLine.words) { parsedLine.words.joinToString(" ") { it.text } }
+    val originalWords = remember(parsedLine.words) { parsedLine.words.joinedText() }
     val lineDirection = rememberLyricLayoutDirection(originalWords)
 
     // Remembered on the LINE rather than on the clock. The previous `remember(currentTimeMs, …)`
@@ -980,6 +981,20 @@ fun RichSyncLyricsLineItem(
         }
     }
 
+    // Indices of the pieces that make each word, for the FlowRow below.
+    val wordGroups =
+        remember(parsedLine.words) {
+            val groups = mutableListOf<MutableList<Int>>()
+            parsedLine.words.forEachIndexed { index, _ ->
+                if (index == 0 || !parsedLine.words[index - 1].joinsNext) {
+                    groups.add(mutableListOf(index))
+                } else {
+                    groups.last().add(index)
+                }
+            }
+            groups
+        }
+
     Column(
         modifier = modifier,
     ) {
@@ -987,45 +1002,60 @@ fun RichSyncLyricsLineItem(
 
         // Word order follows the original; subtitles share its edge but keep their own reading direction.
         CompositionLocalProvider(LocalLayoutDirection provides lineDirection) {
+            // One FlowRow item per WORD: the syllables of a word sit in a Row with nothing
+            // between them and wrap together, and the 4.dp gap exists only where a word ends
+            // (padding on the word, not arrangement between pieces — that put a gap inside
+            // every syllable-timed word). Pieces of a script written without spaces are
+            // their own items with no gap, so a long line can still wrap between them.
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
                 verticalArrangement =
                     if (wrappedLineSpacing > 0.dp) Arrangement.spacedBy(wrappedLineSpacing) else Arrangement.Center,
             ) {
-                parsedLine.words.forEachIndexed { index, wordTiming ->
-                    // Calculate word end time (start time of next word or line end time)
-                    // If last word and lineEndTimeMs is invalid (Long.MAX_VALUE), estimate based on previous word duration
-                    val wordEndTimeMs =
-                        if (index < parsedLine.words.size - 1) {
-                            parsedLine.words[index + 1].startTimeMs
-                        } else if (parsedLine.lineEndTimeMs == Long.MAX_VALUE || parsedLine.lineEndTimeMs <= wordTiming.startTimeMs) {
-                            // Estimate: use previous word duration or default 500ms
-                            if (index > 0 && parsedLine.words[index - 1].startTimeMs < wordTiming.startTimeMs) {
-                                val prevWordDuration = wordTiming.startTimeMs - parsedLine.words[index - 1].startTimeMs
-                                wordTiming.startTimeMs + prevWordDuration
-                            } else {
-                                wordTiming.startTimeMs + 500L // Default 500ms if no reference
-                            }
-                        } else {
-                            parsedLine.lineEndTimeMs
+                wordGroups.forEach { group ->
+                    Row(
+                        modifier =
+                            Modifier.padding(
+                                end = if (parsedLine.words[group.last()].spaceAfter) 4.dp else 0.dp,
+                            ),
+                    ) {
+                        group.forEach { index ->
+                            val wordTiming = parsedLine.words[index]
+                            // Calculate word end time (start time of next word or line end time)
+                            // If last word and lineEndTimeMs is invalid (Long.MAX_VALUE), estimate based on previous word duration
+                            val wordEndTimeMs =
+                                if (index < parsedLine.words.size - 1) {
+                                    parsedLine.words[index + 1].startTimeMs
+                                } else if (parsedLine.lineEndTimeMs == Long.MAX_VALUE || parsedLine.lineEndTimeMs <= wordTiming.startTimeMs) {
+                                    // Estimate: use previous word duration or default 500ms
+                                    if (index > 0 && parsedLine.words[index - 1].startTimeMs < wordTiming.startTimeMs) {
+                                        val prevWordDuration = wordTiming.startTimeMs - parsedLine.words[index - 1].startTimeMs
+                                        wordTiming.startTimeMs + prevWordDuration
+                                    } else {
+                                        wordTiming.startTimeMs + 500L // Default 500ms if no reference
+                                    }
+                                } else {
+                                    parsedLine.lineEndTimeMs
+                                }
+                            AnimatedWord(
+                                word = wordTiming.text,
+                                lineDirection = lineDirection,
+                                wordIndex = index,
+                                wordStartTimeMs = wordTiming.startTimeMs,
+                                wordEndTimeMs = wordEndTimeMs,
+                                currentTimeMs = currentTimeMs,
+                                playheadMs = playhead,
+                                isActive = isCurrent && index == currentWordIndex,
+                                isPast = isCurrent && index < currentWordIndex,
+                                isCurrent = isCurrent,
+                                customFontSize = customFontSize,
+                                glow = glow,
+                                isLastWord = index == parsedLine.words.lastIndex,
+                                pendingColorOverride = pendingColorOverride,
+                            )
                         }
-                    AnimatedWord(
-                        word = wordTiming.text,
-                        lineDirection = lineDirection,
-                        wordIndex = index,
-                        wordStartTimeMs = wordTiming.startTimeMs,
-                        wordEndTimeMs = wordEndTimeMs,
-                        currentTimeMs = currentTimeMs,
-                        playheadMs = playhead,
-                        isActive = isCurrent && index == currentWordIndex,
-                        isPast = isCurrent && index < currentWordIndex,
-                        isCurrent = isCurrent,
-                        customFontSize = customFontSize,
-                        glow = glow,
-                        isLastWord = index == parsedLine.words.lastIndex,
-                        pendingColorOverride = pendingColorOverride,
-                    )
+                    }
                 }
             }
         }

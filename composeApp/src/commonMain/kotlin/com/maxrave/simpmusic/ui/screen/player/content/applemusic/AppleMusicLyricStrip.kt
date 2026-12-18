@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.maxrave.domain.data.model.metadata.Line
 import com.maxrave.simpmusic.extension.ParsedRichSyncLine
+import com.maxrave.simpmusic.extension.joinedText
 import com.maxrave.simpmusic.extension.parseRichSyncWords
 import com.maxrave.simpmusic.extension.titleMarquee
 import com.maxrave.simpmusic.ui.component.rememberLyricLayoutDirection
@@ -192,13 +193,14 @@ private fun SweptLine(
 ) {
     // The words joined the way the line is shown, with each word's character range kept, so the
     // playhead can be turned into an x position on the laid-out text.
-    val text = remember(parsed) { parsed.words.joinToString(" ") { it.text } }
+    val text = remember(parsed) { parsed.words.joinedText() }
     val ranges =
         remember(parsed) {
             var start = 0
             parsed.words.map { word ->
                 val range = start until start + word.text.length
-                start += word.text.length + 1
+                // A space only where a word ends; syllables of one word run together.
+                start += word.text.length + if (word.spaceAfter) 1 else 0
                 range
             }
         }

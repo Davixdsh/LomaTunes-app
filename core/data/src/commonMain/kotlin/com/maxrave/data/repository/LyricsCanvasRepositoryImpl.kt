@@ -16,6 +16,7 @@ import com.maxrave.domain.data.model.canvas.CanvasResult
 import com.maxrave.domain.data.model.lyrics.LyricsCandidate
 import com.maxrave.domain.data.model.lyrics.LyricsSource
 import com.maxrave.domain.data.model.lyrics.LyricsSourceAnswer
+import com.maxrave.domain.data.model.lyrics.lyricsOutranks
 import com.maxrave.domain.data.model.metadata.Lyrics
 import com.maxrave.domain.data.model.metadata.SimpMusicLyrics
 import com.maxrave.domain.data.model.metadata.lyricsContentId
@@ -589,7 +590,14 @@ internal class LyricsCanvasRepositoryImpl(
         flow {
             searchByName(source, LyricsSearch(title, artist, duration, exact = true))
                 .onSuccess { found ->
-                    val lyrics = found.firstOrNull()?.lyrics?.toLyrics()
+                    // Every copy this source returned for the song is ranked, not just the
+                    // first: syllable > word > line > plain, original script over a
+                    // romanization, and the source's own order breaking ties.
+                    val lyrics =
+                        found
+                            .map { it.lyrics.toLyrics() }
+                            .filter { !it.lines.isNullOrEmpty() }
+                            .reduceOrNull { best, next -> if (lyricsOutranks(next, best)) next else best }
                     if (lyrics != null) emit(Resource.Success<Lyrics>(lyrics)) else emit(Resource.Error<Lyrics>("Not found"))
                 }.onFailure {
                     emit(Resource.Error<Lyrics>(it.message ?: "Not found"))

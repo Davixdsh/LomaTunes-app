@@ -78,7 +78,9 @@ import kotlin.math.roundToInt
 /** One client for every canvas player; it reads the network settings per connection, so it follows changes. */
 private val canvasHttpClient: OkHttpClient by lazy { OkHttpClient.Builder().applyAppNetwork().build() }
 
-private val RICH_SYNC_TIMESTAMP_REGEX = Regex("""<\d{2}:\d{2}\.\d{2,3}>\s*""")
+// Only the timestamp goes: the spaces around it say where words end, and syllables of
+// one word have none between them, so eating whitespace here would split or join words.
+private val RICH_SYNC_TIMESTAMP_REGEX = Regex("""<\d{2}:\d{2}\.\d{2,3}>""")
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -524,6 +526,7 @@ fun MediaPlayerViewWithSubtitle(
                                             .getOrNull(currentLineIndex)
                                             ?.words
                                             ?.replace(RICH_SYNC_TIMESTAMP_REGEX, "")
+                                            ?.replace(Regex("\\s+"), " ")
                                             ?.trim()
                                             ?: return@Crossfade,
                                     style =
@@ -553,6 +556,7 @@ fun MediaPlayerViewWithSubtitle(
                                                         currentTranslatedLineIndex,
                                                     )?.words
                                                     ?.replace(RICH_SYNC_TIMESTAMP_REGEX, "")
+                                                    ?.replace(Regex("\\s+"), " ")
                                                     ?.trim()
                                                     ?: return@Crossfade,
                                             style =

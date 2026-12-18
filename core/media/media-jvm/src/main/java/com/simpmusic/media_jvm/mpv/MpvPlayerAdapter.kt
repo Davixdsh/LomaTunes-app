@@ -891,24 +891,52 @@ class MpvPlayerAdapter(
         index: Int,
         mediaItem: GenericMediaItem,
     ) {
+        // No position named: keep the one playing, as the flip expects.
+        replaceMediaItem(index, mediaItem, cachedPosition, internalPlayWhenReady)
+    }
+
+    /**
+     * The audio/video flip's swap, as one operation on the player thread: the playlist
+     * entry changes in place, so the queue, the current index, the shuffle order (indices
+     * into the playlist, which do not move) and the repeat mode all stay exactly as they
+     * were — recreating the shuffle order here reshuffled the whole queue. The current
+     * item reloads at [startPositionMs] directly; loading at zero and seeking behind it
+     * raced, because both were queued coroutines and the seek could land on the old load.
+     */
+    override fun replaceMediaItem(
+        index: Int,
+        mediaItem: GenericMediaItem,
+        startPositionMs: Long,
+        playWhenReady: Boolean,
+    ) {
         coroutineScope.launch {
-            // Same reason as removeMediaItem (issue #2156): a queued removal — a radio trimming its
-            // history — can shrink the playlist between an outside check and this body.
+            // Same reason as removeMediaItem (issue #2156): a queued removal can shrink
+            // the playlist between an outside check and this body.
             if (index !in playlist.indices) return@launch
+            // Mid-crossfade the UI already shows the incoming track, and it is the one
+            // being flipped: commit it as current first, the way pause() does, so the
+            // fade cannot promote the old rendition over the new one.
+            if (isCrossfading && index == localCurrentMediaItemIndex) {
+                commitIncomingAsCurrent()
+            }
+            val oldItem = playlist[index]
             playlist[index] = mediaItem
-
-            precachedPlayers.remove(mediaItem.mediaId)?.let { cached ->
-                cleanupPlayerInternal(cached.player)
+            if (pinnedNextItems.remove(oldItem)) pinnedNextItems.add(mediaItem)
+            if (oldItem.mediaId in internalAlbumTrackIds) {
+                internalAlbumTrackIds = internalAlbumTrackIds - oldItem.mediaId + mediaItem.mediaId
             }
-
-            if (internalShuffleModeEnabled) {
-                createShuffleOrder()
+            // A precache of the OLD rendition must not be promoted later; one of the new
+            // rendition is kept, and loadAndPlayTrackInternal seeks it to the position.
+            if (oldItem.mediaId != mediaItem.mediaId) {
+                precachedPlayers.remove(oldItem.mediaId)?.let { cached ->
+                    cleanupPlayerInternal(cached.player)
+                }
             }
-
             notifyTimelineChanged("TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED")
-
             if (index == localCurrentMediaItemIndex) {
-                loadAndPlayTrackInternal(index, 0, internalPlayWhenReady)
+                internalPlayWhenReady = playWhenReady
+                cachedPosition = startPositionMs.coerceAtLeast(0L)
+                loadAndPlayTrackInternal(index, cachedPosition, playWhenReady)
             } else {
                 triggerPrecachingInternal()
             }

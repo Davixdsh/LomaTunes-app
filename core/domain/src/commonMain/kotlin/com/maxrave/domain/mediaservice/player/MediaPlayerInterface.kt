@@ -107,6 +107,29 @@ interface MediaPlayerInterface {
         mediaItem: GenericMediaItem,
     )
 
+    /**
+     * Replaces the item at [index] as ONE operation, for the audio/video flip: queue,
+     * playlist index, shuffle order and repeat mode are untouched, and when [index] is the
+     * current item the new one loads at [startPositionMs] with [playWhenReady] — never at
+     * zero first with a seek queued behind it, which raced the load on the async adapters
+     * and could restart the track. Backends with their own playlist override this to do
+     * the whole swap on their player thread; the default composes the plain calls, which
+     * is enough where replace and seek are already serialized together.
+     */
+    fun replaceMediaItem(
+        index: Int,
+        mediaItem: GenericMediaItem,
+        startPositionMs: Long,
+        playWhenReady: Boolean,
+    ) {
+        val isCurrent = index == currentMediaItemIndex
+        replaceMediaItem(index, mediaItem)
+        if (isCurrent) {
+            seekTo(index, startPositionMs.coerceAtLeast(0L))
+            if (playWhenReady) play() else pause()
+        }
+    }
+
     fun getMediaItemAt(index: Int): GenericMediaItem?
 
     fun getCurrentMediaTimeLine(): List<GenericMediaItem>

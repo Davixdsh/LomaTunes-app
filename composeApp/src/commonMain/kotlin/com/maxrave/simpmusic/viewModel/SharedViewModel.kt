@@ -42,6 +42,9 @@ import com.maxrave.domain.extension.toGenericMediaItem
 import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.manager.NetworkPrefs
 import com.maxrave.domain.data.model.lyrics.LyricsCandidate
+import com.maxrave.domain.data.model.lyrics.LyricsSyncLevel
+import com.maxrave.domain.data.model.lyrics.lyricsOutranks
+import com.maxrave.domain.data.model.lyrics.syncLevel
 import com.maxrave.domain.data.model.lyrics.LyricsSource
 import com.maxrave.domain.data.model.lyrics.RomanizationLanguage
 import com.maxrave.domain.manager.DataStoreManager.Values.FALSE
@@ -1368,24 +1371,45 @@ class SharedViewModel(
 
     /**
      * LomaTunes flip: switch the current track between its audio version and its
-     * official music video, keeping the queue, the index and the position.
-     * The opposite version is found by search (OMV when playing audio, ATV when
-     * playing video), matched by title/artist and closest duration; remix/live/
-     * cover results are rejected.
+     * official music video, keeping the queue, the index, the shuffle order, the
+     * repeat mode and the position.
+     *
+     * The opposite version is YouTube's own counterpart when the queue row carried
+     * one; otherwise it is found by search (OMV when playing audio, ATV when playing
+     * video), matched by title/artist and closest duration, with remix/live/cover
+     * results rejected. Position, index and playing state are read again when the
+     * swap is applied, not when the button was pressed — a search takes seconds and
+     * the song keeps playing through it — and if the track changed meanwhile the
+     * flip is dropped instead of landing on whatever is playing now.
      */
     fun flipAudioVideo() {
         val state = _nowPlayingState.value ?: return
         val song = state.songEntity ?: return
         val playingVideo = MusicVideoType.isVideoSong(song.videoType) || state.mediaItem.isVideo()
         val artist = song.artistName?.firstOrNull().orEmpty()
-        val positionMs = mediaPlayerHandler.getProgress()
-        val wasPlaying = mediaPlayerHandler.controlState.value.isPlaying
-        val index = mediaPlayerHandler.currentSongIndex()
+        // The queue row for the song playing, which is where a counterpart rides.
+        val queueTracks = mediaPlayerHandler.queueData.value?.data?.listTracks.orEmpty()
+        val queueTrack =
+            queueTracks.getOrNull(mediaPlayerHandler.currentOrderIndex())
+                ?.takeIf { it.videoId == song.videoId }
+                ?: state.track?.takeIf { it.videoId == song.videoId }
+                ?: queueTracks.firstOrNull { it.videoId == song.videoId }
+        val counterpart =
+            queueTrack?.counterpart?.takeIf { candidate ->
+                candidate.videoId != song.videoId &&
+                    (
+                        if (playingVideo) {
+                            MusicVideoType.isAudio(candidate.videoType)
+                        } else {
+                            MusicVideoType.isVideoSong(candidate.videoType)
+                        }
+                    )
+            }
         viewModelScope.launch {
             val query = "${song.title} $artist".trim()
             val banned = listOf("remix", "live", "cover", "karaoke", "instrumental", "sped up", "slowed")
             fun clean(title: String) = banned.none { title.lowercase().contains(it) } || song.title.lowercase().contains("remix")
-            val target: Track? = if (playingVideo) {
+            val found: Track? = counterpart ?: if (playingVideo) {
                 searchRepository.getSearchDataSong(query).firstOrNull { it is Resource.Success }?.data
                     ?.filter { it.videoId != song.videoId && clean(it.title.orEmpty()) }
                     ?.minByOrNull { kotlin.math.abs((it.durationSeconds ?: song.durationSeconds) - song.durationSeconds) }
@@ -1416,15 +1440,59 @@ class SharedViewModel(
                         )
                     }
             }
-            if (target == null) {
+            if (found == null) {
                 makeToast(getString(Res.string.flip_not_found))
                 return@launch
             }
+            // The way back rides on the new queue row, so flipping again needs no search.
+            val target =
+                found.copy(
+                    counterpart = queueTrack?.copy(counterpart = null),
+                )
             songRepository.insertSong(target.toSongEntity()).firstOrNull()
             withContext(Dispatchers.Main) {
-                mediaPlayerHandler.player.replaceMediaItem(index, target.toGenericMediaItem())
-                mediaPlayerHandler.player.seekTo(index, positionMs)
-                if (wasPlaying) mediaPlayerHandler.player.play() else mediaPlayerHandler.player.pause()
+                // Still the same song? The search may have outlived it.
+                if (_nowPlayingState.value?.songEntity?.videoId != song.videoId) return@withContext
+                val index = mediaPlayerHandler.currentSongIndex()
+                if (index < 0) return@withContext
+                val positionMs = mediaPlayerHandler.getProgress().coerceAtLeast(0L)
+                val wasPlaying =
+                    mediaPlayerHandler.controlState.value.isPlaying ||
+                        mediaPlayerHandler.player.playWhenReady
+                // The queue the UI and the handlers mirror must name the new rendition
+                // before the player timeline changes, or their reorder-by-id matching
+                // drops the row and the queue keeps showing the old version.
+                mediaPlayerHandler.queueData.value?.data?.let { data ->
+                    val orderIndex = mediaPlayerHandler.currentOrderIndex()
+                    val queueIndex =
+                        if (data.listTracks.getOrNull(orderIndex)?.videoId == song.videoId) {
+                            orderIndex
+                        } else {
+                            data.listTracks.indexOfFirst { it.videoId == song.videoId }
+                        }
+                    if (queueIndex >= 0) {
+                        mediaPlayerHandler.setQueueData(
+                            data.copy(
+                                listTracks =
+                                    data.listTracks.toMutableList().also { it[queueIndex] = target },
+                            ),
+                        )
+                    }
+                }
+                // One atomic swap in the adapter: same index, shuffle order and repeat
+                // mode untouched, loading at the position instead of zero-plus-seek.
+                // The rendition kind is stated, not guessed from the thumbnail shape.
+                val item =
+                    target.toGenericMediaItem().let { generic ->
+                        generic.copy(
+                            metadata =
+                                generic.metadata.copy(
+                                    description =
+                                        if (playingVideo) MERGING_DATA_TYPE.SONG else MERGING_DATA_TYPE.VIDEO,
+                                ),
+                        )
+                    }
+                mediaPlayerHandler.player.replaceMediaItem(index, item, positionMs, wasPlaying)
             }
         }
     }
@@ -2056,8 +2124,10 @@ class SharedViewModel(
 
     /**
      * The lyrics of [song]. A copy the user picked is shown as it is. Otherwise the sources are asked in the
-     * user's order and the first with lyrics gives them; with "Prefer word by word" its lyrics are shown while
-     * the ones below are still asked, until one has times for every word. When none has any, the saved copy.
+     * user's order; with "Prefer word by word" (the default) the best copy so far is shown while the ones
+     * below are still asked, ranked syllable > word > line > plain with the user's order breaking ties,
+     * until one is syllable-timed. With it off, the first source with lyrics gives them. When none has
+     * any, the saved copy.
      * With "Always use YouTube transcript for video" a video asks YouTube first, even with that source off, and
      * its transcript is shown as it is; the list is asked only when the video has none.
      *
@@ -2068,15 +2138,21 @@ class SharedViewModel(
     fun ensureOfflineLyricsForDownloads() {
         viewModelScope.launch {
             val songs = songRepository.getDownloadedSongs().first().orEmpty()
+            val preferFinestSync = dataStoreManager.preferWordSyncedLyrics.first()
             for (song in songs) {
                 if (lyricsCanvasRepository.getSavedLyrics(song.videoId).first() != null) continue
                 val artist = song.artistName?.firstOrNull().orEmpty()
+                var best: SourceLyrics? = null
                 for (setting in dataStoreManager.lyricsSources.first()) {
                     if (!setting.enabled) continue
                     val found = askForLyrics(setting.source, song, artist, song.durationSeconds) ?: continue
-                    insertLyrics(found.lyrics.toLyricsEntity(song.videoId))
-                    break
+                    if (best != null && !lyricsOutranks(found.lyrics, best.lyrics)) continue
+                    best = found
+                    // Same ranking as the player: finest timing wins, provider order
+                    // breaks ties, and only a syllable-timed copy ends the search early.
+                    if (!preferFinestSync || found.level == LyricsSyncLevel.SYLLABLE) break
                 }
+                best?.let { insertLyrics(it.lyrics.toLyricsEntity(song.videoId)) }
             }
         }
     }
@@ -2132,9 +2208,13 @@ class SharedViewModel(
                     if (!setting.enabled) continue
                     if (started.elapsedNow() > LYRICS_FETCH_LIMIT) break
                     val found = askForLyrics(setting.source, song, artist, duration) ?: continue
-                    if (best != null && found.syncRank <= best.syncRank) continue
+                    // LomaLyricsEngine ranking: syllable > word > line > plain, an
+                    // original non-Latin script over a romanization at the same level,
+                    // and the menu's provider order breaking every other tie (providers
+                    // are asked in that order and only a strict win replaces the best).
+                    if (best != null && !lyricsOutranks(found.lyrics, best.lyrics)) continue
                     best = found
-                    if (!preferWordSynced || found.isWordSynced) break
+                    if (!preferWordSynced || found.level == LyricsSyncLevel.SYLLABLE) break
                     updateLyrics(videoId, duration, found.lyrics, false, found.provider, contribute = false)
                 }
                 if (best == null) {
@@ -2228,9 +2308,7 @@ class SharedViewModel(
         val translated: Lyrics?,
         val provider: LyricsProvider,
     ) {
-        val isWordSynced: Boolean get() = lyrics.syncType == "RICH_SYNCED"
-
-        val syncRank: Int get() = if (isWordSynced) 2 else if (lyrics.syncType == "LINE_SYNCED") 1 else 0
+        val level: LyricsSyncLevel get() = lyrics.syncLevel()
     }
 
     /** A pick or a return to automatic lyrics settles the lyrics of this song: nothing on its way may replace them. */

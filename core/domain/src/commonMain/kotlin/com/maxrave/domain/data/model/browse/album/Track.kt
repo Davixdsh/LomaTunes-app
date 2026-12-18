@@ -29,4 +29,11 @@ data class Track(
      * up with view counts. Defaulted so existing persisted queue JSON still decodes.
      */
     val views: String? = null,
+    /**
+     * The other rendition of this recording — the official video for an audio track, or the
+     * audio for a video — when YouTube shipped one alongside it in a queue (logged-in
+     * clients only). The audio/video flip uses it before searching. Defaulted so existing
+     * persisted queue JSON still decodes; a counterpart's own counterpart is not carried.
+     */
+    val counterpart: Track? = null,
 )

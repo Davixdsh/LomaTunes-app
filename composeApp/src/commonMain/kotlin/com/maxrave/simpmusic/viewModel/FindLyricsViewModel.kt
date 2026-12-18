@@ -4,6 +4,8 @@ import androidx.lifecycle.viewModelScope
 import com.maxrave.domain.data.model.lyrics.LyricsCandidate
 import com.maxrave.domain.data.model.lyrics.LyricsSource
 import com.maxrave.domain.data.model.lyrics.LyricsSourceAnswer
+import com.maxrave.domain.data.model.lyrics.nonLatinLetterShare
+import com.maxrave.domain.data.model.lyrics.syncLevel
 import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.domain.repository.LyricsCanvasRepository
 import com.maxrave.simpmusic.viewModel.base.BaseViewModel
@@ -24,13 +26,21 @@ data class FindLyricsUiState(
     val answers: List<LyricsSourceAnswer> = emptyList(),
     val searching: Boolean = false,
 ) {
-    /** In the order of the user's sources, whichever answered first. */
+    /**
+     * Best first by the same ranking automatic choice uses — syllable > word > line >
+     * plain, original script over a romanization — with the user's source order breaking
+     * ties. The user still picks by hand; this only orders what they are shown.
+     */
     val candidates: List<LyricsCandidate>
         get() =
             answers
-                .sortedBy { sources.indexOf(it.source) }
                 .flatMap { it.candidates }
                 .distinctBy { it.source to it.lyrics.id }
+                .sortedWith(
+                    compareBy<LyricsCandidate> { it.lyrics.syncLevel().ordinal }
+                        .thenByDescending { if (it.lyrics.nonLatinLetterShare() >= 0.3f) 1 else 0 }
+                        .thenBy { sources.indexOf(it.source) },
+                )
 
     val unanswered: List<LyricsSource> get() = answers.filter { it.failed }.map { it.source }
 }

@@ -296,7 +296,7 @@
     <string name="lyrics_sources_off">All sources are off</string>
     <string name="log_in_to_spotify_first">Log in to Spotify first</string>
     <string name="prefer_word_by_word">Prefer word by word</string>
-    <string name="prefer_word_by_word_description">Keep looking down the list when a source only has line-synced lyrics</string>
+    <string name="prefer_word_by_word_description">Keep looking down the list for finer timing: syllable by syllable beats word by word, which beats line by line</string>
     <string name="find_other_lyrics">Find other lyrics</string>
     <string name="use_these_lyrics">Use these lyrics</string>
     <string name="back_to_automatic_lyrics">Back to automatic lyrics</string>

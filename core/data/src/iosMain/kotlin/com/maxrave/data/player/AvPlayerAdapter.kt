@@ -1148,7 +1148,12 @@ class AvPlayerAdapter internal constructor(
         listeners.toList().forEach { it.onMediaItemTransition(null, PlayerConstants.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) }
     }
     override fun replaceMediaItem(index: Int, mediaItem: GenericMediaItem) = mutate {
-        if (index in items.indices) { items[index] = mediaItem; timeline() }
+        if (index in items.indices) {
+            // In place: the shuffle order holds playlist indices, which do not move.
+            if (pinnedNextItems.remove(items[index])) pinnedNextItems.add(mediaItem)
+            items[index] = mediaItem
+            timeline()
+        }
     }
     override fun getMediaItemAt(index: Int): GenericMediaItem? = items.getOrNull(index)
     override fun getCurrentMediaTimeLine(): List<GenericMediaItem> = order.mapNotNull(items::getOrNull)

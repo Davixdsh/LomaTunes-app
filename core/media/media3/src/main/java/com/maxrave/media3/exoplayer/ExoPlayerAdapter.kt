@@ -141,9 +141,23 @@ class ExoPlayerAdapter(
         index: Int,
         mediaItem: GenericMediaItem,
     ) {
+        replaceMediaItem(index, mediaItem, exoPlayer.currentPosition, exoPlayer.playWhenReady)
+    }
+
+    override fun replaceMediaItem(
+        index: Int,
+        mediaItem: GenericMediaItem,
+        startPositionMs: Long,
+        playWhenReady: Boolean,
+    ) {
+        if (index !in 0..<exoPlayer.mediaItemCount) return
+        val isCurrent = index == exoPlayer.currentMediaItemIndex
+        // In place: the shuffle order holds playlist indices, which do not move, so it
+        // is left exactly as it was instead of being recreated (reshuffled).
         exoPlayer.replaceMediaItem(index, mediaItem.toMedia3MediaItem())
-        if (shuffleModeEnabled) {
-            createShuffleOrder()
+        if (isCurrent) {
+            exoPlayer.seekTo(index, startPositionMs.coerceAtLeast(0L))
+            exoPlayer.playWhenReady = playWhenReady
         }
         notifyTimelineChanged("TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED")
     }

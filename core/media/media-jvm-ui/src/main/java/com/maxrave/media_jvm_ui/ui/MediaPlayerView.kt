@@ -174,7 +174,9 @@ private fun MpvVideoFrames(
     }
 }
 
-private val RICH_SYNC_TIMESTAMP_REGEX = Regex("""<\d{2}:\d{2}\.\d{2,3}>\s*""")
+// Only the timestamp goes: the spaces around it say where words end, and syllables of
+// one word have none between them, so eating whitespace here would split or join words.
+private val RICH_SYNC_TIMESTAMP_REGEX = Regex("""<\d{2}:\d{2}\.\d{2,3}>""")
 
 /**
  * Display aspect ratio of the video the main player is showing, or null while it has none.
@@ -320,6 +322,7 @@ fun MediaPlayerViewWithSubtitleJvm(
                                             .getOrNull(currentLineIndex)
                                             ?.words
                                             ?.replace(RICH_SYNC_TIMESTAMP_REGEX, "")
+                                            ?.replace(Regex("\\s+"), " ")
                                             ?.trim() ?: return@Crossfade,
                                     style =
                                         mainTextStyle.let { style ->
