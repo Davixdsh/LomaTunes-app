@@ -71,7 +71,9 @@ import simpmusic.composeapp.generated.resources.Res
 import simpmusic.composeapp.generated.resources.ai_translated
 import simpmusic.composeapp.generated.resources.kugou
 import simpmusic.composeapp.generated.resources.line_synced
+import simpmusic.composeapp.generated.resources.liriqo
 import simpmusic.composeapp.generated.resources.lrc_red
+import simpmusic.composeapp.generated.resources.lyrics_plus
 import simpmusic.composeapp.generated.resources.lyrics_provided_by
 import simpmusic.composeapp.generated.resources.lyrics_provider_betterlyrics
 import simpmusic.composeapp.generated.resources.lyrics_provider_lrc
@@ -396,6 +398,8 @@ private fun appleMusicLyricsProviderText(lyricsData: NowPlayingScreenData.Lyrics
         LyricsProvider.OFFLINE -> stringResource(Res.string.offline_mode)
         LyricsProvider.BETTER_LYRICS -> stringResource(Res.string.lyrics_provider_betterlyrics)
         LyricsProvider.LRC_RED -> stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.lrc_red))
+        LyricsProvider.LYRICS_PLUS -> stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.lyrics_plus))
+        LyricsProvider.LIRIQO -> stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.liriqo))
         LyricsProvider.KUGOU -> stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.kugou))
         LyricsProvider.NETEASE -> stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.netease))
         LyricsProvider.AI -> ""

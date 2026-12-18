@@ -168,7 +168,9 @@ import simpmusic.composeapp.generated.resources.description
 import simpmusic.composeapp.generated.resources.kugou
 import simpmusic.composeapp.generated.resources.like_and_dislike
 import simpmusic.composeapp.generated.resources.line_synced
+import simpmusic.composeapp.generated.resources.liriqo
 import simpmusic.composeapp.generated.resources.lrc_red
+import simpmusic.composeapp.generated.resources.lyrics_plus
 import simpmusic.composeapp.generated.resources.lyrics
 import simpmusic.composeapp.generated.resources.lyrics_offset
 import simpmusic.composeapp.generated.resources.lyrics_provided_by
@@ -1461,6 +1463,14 @@ fun NowPlayingContentSpotify(
 
                                                     LyricsProvider.LRC_RED -> {
                                                         stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.lrc_red))
+                                                    }
+
+                                                    LyricsProvider.LYRICS_PLUS -> {
+                                                        stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.lyrics_plus))
+                                                    }
+
+                                                    LyricsProvider.LIRIQO -> {
+                                                        stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.liriqo))
                                                     }
 
                                                     LyricsProvider.KUGOU -> {
