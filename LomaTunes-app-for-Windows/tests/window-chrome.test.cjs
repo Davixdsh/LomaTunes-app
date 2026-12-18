@@ -31,8 +31,8 @@ test('window icon is set at runtime from the embedded IDI_ICON1 resource', () =>
   const installer = fs.readFileSync(
     path.join(root, 'windows/LomaTunesWindows/LomaTunesWindows.ico'));
   assert.ok(embedded.equals(installer), 'embedded icon must match installer icon');
-  assert.match(read('installer/LomaTunes.iss'),
-    /SetupIconFile=\.\.\\windows\\LomaTunesWindows\\LomaTunesWindows\.ico/);
+  assert.match(read('installer/LomaTunes.nsi'),
+    /ICONFILE.*LomaTunesWindows\.ico/);
 });
 
 test('title bar is #121212 via AppWindowTitleBar and the DWM layer', () => {

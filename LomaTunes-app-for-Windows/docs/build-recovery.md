@@ -1,7 +1,7 @@
 # Build recovery — audit and evidence
 
 > Historical record from the MSIX era. The current distribution is the
-> unpackaged EXE installer (`installer/LomaTunes.iss`); see README.
+> unpackaged EXE installer (`installer/LomaTunes.nsi`); see README.
 
 Audit of 2026-12-14 over the full logs of the 14 Windows runs
 (`49352507963`–`49370560625`, temporary branch `ci/windows-fase5`) and of the

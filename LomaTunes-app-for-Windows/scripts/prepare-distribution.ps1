@@ -1,5 +1,5 @@
 # Assemble and validate the unpackaged Release distribution folder that the
-# Inno Setup script packages into LomaTunes-Setup-<version>.exe.
+# NSIS script packages into LomaTunes-Setup-<version>.exe.
 #
 # Layout (everything the app resolves relative to LomaTunes.exe):
 #   LomaTunes.exe
@@ -23,7 +23,7 @@ param(
   # code, still ships inside the setup); the
   # setup downloads the pinned payload zip from the public
   # LomaTunes-Python-dependances repository at install time and
-  # extracts it into the app folder (see installer\LomaTunes.iss).
+  # extracts it into the app folder (see installer\LomaTunes.nsi).
   [switch]$ExcludePython
 )
 $ErrorActionPreference = 'Stop'
@@ -114,7 +114,7 @@ foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
 }
 
 # Shortcut icon file: the desktop/Start Menu shortcuts and the uninstall
-# entry point at this .ico explicitly (installer\LomaTunes.iss
+# entry point at this .ico explicitly (installer\LomaTunes.nsi
 # IconFilename), because relying on Explorer extracting the icon embedded
 # in LomaTunes.exe left the desktop shortcut blank on a real machine even
 # though the taskbar/window icon (set at runtime) and the installer icon

@@ -12,7 +12,7 @@ Status after the yt-dlp/ytmusicapi removal:
   Windows installer/distribution scripts strip legacy packages
   (yt_dlp, ytmusicapi, romanization dictionaries) from the immutable
   Python payload before the app runs. The Windows installer is still the
-  traditional Inno Setup installer (`installer/LomaTunes.iss`,
+  traditional NSIS installer (`installer/LomaTunes.nsi`,
   `LomaTunes-Setup-<version>.exe`).
 - Romanization fallback is standard-library only: provider
   transliteration first, then algorithmic kana/Hangul. Kanji/hanzi without
@@ -37,7 +37,7 @@ Viable, in stages, but not a drop-in deletion today:
 3. Romanization kana/Hangul ports to JS trivially; kanji/hanzi stay
    provider-only, as they already are without dictionaries.
 4. Removing CPython would shrink the Windows installer (no Python payload
-   download) and the Android APK (no Chaquopy), and the Inno installer
+   download) and the Android APK (no Chaquopy), and the NSIS installer
    would lose its payload step. It also touches native linking
    (`python312.lib`), Codegen specs, the workflow gates and the delta
    updater manifest, so it needs a real Windows build plus an Android

@@ -3,7 +3,7 @@ name: LomaTunes Windows build
 # Manual dispatch only: each dispatch is one counted attempt for the
 # selected target (debug / release / installer). Pushes do not burn
 # attempts. Distribution is an unpackaged Win32 app installed by
-# LomaTunes-Setup-<version>.exe (Inno Setup), unpackaged Win32.
+# LomaTunes-Setup-<version>.exe (NSIS), unpackaged Win32.
 on:
   workflow_dispatch:
     inputs:
@@ -360,27 +360,30 @@ jobs:
           path: LomaTunes-app-for-Windows/installer/prereqs
           key: windows-x64-prereqs-${{ steps.prereq_key.outputs.month }}-${{ hashFiles('LomaTunes-app-for-Windows/scripts/download-prereqs.ps1') }}
 
-      - name: Build Inno Setup installer
+      - name: Build NSIS installer
         if: inputs.target == 'installer' || inputs.target == 'all'
         shell: pwsh
         run: |
-          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-          if (-not $iscc) {
-            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-            if (Test-Path $candidate) { $iscc = Get-Item $candidate }
+          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          if (-not $makensis) {
+            $candidate = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+            if (Test-Path $candidate) { $makensis = Get-Item $candidate }
           }
-          if (-not $iscc) {
-            choco install innosetup -y --no-progress
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $iscc = Get-Item "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            $makensis = Get-Item "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           }
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force installer\Output | Out-Null
+          $outFile = (Join-Path (Resolve-Path installer\Output).Path "LomaTunes-Setup-$version.exe")
+          $distDir = (Resolve-Path dist\LomaTunes).Path
           if ('${{ inputs.installer_variant }}' -eq 'online') {
             $payload = Get-Content installer\python-payload.json -Raw | ConvertFrom-Json
             Write-Host "Online installer: Python payload $($payload.version) $($payload.url)"
-            & $iscc.Source "/DAppVersion=$version" /DOnlineInstaller "/DPythonPayloadUrl=$($payload.url)" "/DPythonPayloadSha256=$($payload.sha256)" installer\LomaTunes.iss
+            & $makensis.Source "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" installer\LomaTunes.nsi
           } else {
-            & $iscc.Source "/DAppVersion=$version" installer\LomaTunes.iss
+            & $makensis.Source "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" installer\LomaTunes.nsi
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setupName = "LomaTunes-Setup-$version.exe"
@@ -410,8 +413,8 @@ jobs:
             Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
           }
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
-          $proc = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=setup.log' -Wait -PassThru
-          if ($proc.ExitCode -ne 0) { Get-Content setup.log -Tail 60; throw "Setup failed: $($proc.ExitCode)" }
+          $proc = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Setup failed: $($proc.ExitCode)" }
           $appDir = "$env:LOCALAPPDATA\Programs\LomaTunes"
           foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py')) {
             if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
@@ -482,9 +485,9 @@ jobs:
           $dataDir = "$env:LOCALAPPDATA\LomaTunes"
           New-Item -ItemType Directory -Force $dataDir | Out-Null
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
-          $uninstaller = Get-ChildItem $appDir -Filter 'unins*.exe' | Select-Object -First 1
+          $uninstaller = Get-ChildItem $appDir -Filter 'uninstall.exe' | Select-Object -First 1
           if (-not $uninstaller) { throw 'Uninstaller missing' }
-          $un = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          $un = Start-Process $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
           if ($un.ExitCode -ne 0) { throw "Uninstall failed: $($un.ExitCode)" }
           if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by uninstall' }
@@ -496,8 +499,8 @@ jobs:
             New-Item -ItemType Directory -Force (Join-Path $dataDir $cacheDir) | Out-Null
             Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
           }
-          $proc2 = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon','/LOG=setup2.log' -Wait -PassThru
-          if ($proc2.ExitCode -ne 0) { Get-Content setup2.log -Tail 60; throw "Reinstall failed: $($proc2.ExitCode)" }
+          $proc2 = Start-Process $setup -ArgumentList '/S','/DESKTOPICON=1' -Wait -PassThru
+          if ($proc2.ExitCode -ne 0) { throw "Reinstall failed: $($proc2.ExitCode)" }
           if (-not (Test-Path (Join-Path $appDir 'LomaTunes.exe'))) { throw 'Reinstall missing LomaTunes.exe' }
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing after reinstall' }
           if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing after selecting task' }
@@ -516,8 +519,8 @@ jobs:
             if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Reinstall did not clear $cacheDir" }
           }
           Write-Host 'Reinstall with desktopicon task OK'
-          $uninstaller2 = Get-ChildItem $appDir -Filter 'unins*.exe' | Select-Object -First 1
-          $un2 = Start-Process $uninstaller2.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          $uninstaller2 = Get-ChildItem $appDir -Filter 'uninstall.exe' | Select-Object -First 1
+          $un2 = Start-Process $uninstaller2.FullName -ArgumentList '/S' -Wait -PassThru
           if ($un2.ExitCode -ne 0) { throw "Second uninstall failed: $($un2.ExitCode)" }
           if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after second uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by second uninstall' }
@@ -540,7 +543,7 @@ jobs:
           $short = $env:GITHUB_SHA.Substring(0,7)
           $tag = "windows-setup-$short"
           $notes = @"
-          LomaTunes for Windows $version (unpackaged Win32 + Inno Setup installer).
+          LomaTunes for Windows $version (unpackaged Win32 + NSIS installer).
 
           Download $setupName and run it. It installs per-user to
           %LOCALAPPDATA%\Programs\LomaTunes, creates a Start Menu shortcut,

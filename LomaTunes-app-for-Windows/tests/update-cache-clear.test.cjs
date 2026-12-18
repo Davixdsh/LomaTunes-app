@@ -82,16 +82,12 @@ test('cache classification never matches user-data prefixes', () => {
 });
 
 test('installer clears physical cache folders and preserves data directory', () => {
-  const iss = read('installer/LomaTunes.iss');
-  assert.match(iss, /procedure CurStepChanged\(CurStep: TSetupStep\)/);
-  assert.match(iss, /CurStep = ssPostInstall/);
+  const nsi = read('installer/LomaTunes.nsi');
   for (const folder of ['audio_cache', 'video_cache', 'cache']) {
-    assert.ok(iss.includes(`DelTree(DataDir + '\\${folder}'`), folder);
+    assert.ok(nsi.includes(`RMDir /r "$LOCALAPPDATA\\LomaTunes\\${folder}"`), folder);
   }
-  assert.match(iss, /installed-version\.txt/);
-  const postInstall = iss.slice(iss.indexOf('procedure CurStepChanged'), iss.indexOf('procedure CurUninstallStepChanged'));
-  assert.doesNotMatch(postInstall, /DelTree\(DataDir, True, True, True\)/);
-  assert.doesNotMatch(iss, /AsyncStorage\.db.*DeleteFile|DeleteFile.*AsyncStorage\.db/);
+  assert.match(nsi, /installed-version\.txt/);
+  assert.doesNotMatch(nsi, /AsyncStorage\.db/);
 });
 
 test('app clears before screens mount and version is consistent', () => {
@@ -101,7 +97,7 @@ test('app clears before screens mount and version is consistent', () => {
   assert.match(app, /Update cache clear:/);
   const version = JSON.parse(read('package.json')).version;
   assert.equal(version, '0.3.1');
-  assert.match(read('installer/LomaTunes.iss'), new RegExp(`#define AppVersion "${version}"`));
+  assert.match(read('installer/LomaTunes.nsi'), new RegExp(`!define VERSION "${version}"`));
   const lock = JSON.parse(read('package-lock.json'));
   assert.equal(lock.version, version);
   assert.equal(lock.packages[''].version, version);

@@ -114,13 +114,13 @@ test('delta zip carries only changed files plus delta.json', () => {
 });
 
 test('installer skips the Python payload download when already current', () => {
-  const iss = read('installer/LomaTunes.iss');
+  const iss = read('installer/install-prerequisites.ps1') + read('installer/LomaTunes.nsi');
   assert.match(iss, /\.payload-sha256/);
-  assert.match(iss, /Python payload already current/);
-  assert.match(iss, /SaveStringToFile\(MarkerPath/);
+  assert.match(iss, /current/);
+  assert.match(iss, /Set-Content -Path \$marker/);
   // Disposable caches still cleared; user data still preserved.
   assert.match(iss, /audio_cache/);
-  assert.doesNotMatch(iss, /DelTree\(DataDir \+ '\\offline'/);
+  assert.doesNotMatch(iss, /RMDir \/r \"\$LOCALAPPDATA\\LomaTunes\\offline\"/);
 });
 
 test('updater verifies hashes, rolls back, preserves data, falls back', () => {

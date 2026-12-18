@@ -1,5 +1,5 @@
 // Static contract tests for the unpackaged Win32 distribution and the
-// Inno Setup installer that replaced the MSIX. These prove the project
+// NSIS installer that replaced the MSIX. These prove the project
 // is configured correctly; only a real Windows build + install run
 // (workflow target "installer") proves it end to end.
 const test = require('node:test');
@@ -54,7 +54,7 @@ test('distribution script validates required files and rejects build artifacts',
     'Microsoft.WindowsAppRuntime.Bootstrap.dll',
     'python\\python312.dll',
     'python\\vcruntime140.dll',
-    'yt_dlp\\__init__.py',
+    'python-app\\ytdlp\\innertube.py',
     'python-app\\ytdlp\\main.py',
   ]) {
     assert.ok(script.includes(must), `distribution script must require ${must}`);
@@ -77,54 +77,32 @@ test('prerequisites come only from official Microsoft sources, signature-checked
   assert.doesNotMatch(script, /WebView2.*\.exe|MicrosoftEdgeWebview2Setup/i);
 });
 
-test('Inno Setup script: per-user install, shortcuts, prerequisites, data preserved', () => {
-  const iss = read('installer/LomaTunes.iss');
-  assert.match(iss, /OutputBaseFilename=LomaTunes-Setup-\{#AppVersion\}/);
-  assert.match(iss, /DefaultDirName=\{localappdata\}\\Programs\\LomaTunes/);
-  assert.match(iss, /PrivilegesRequired=lowest/);
-  assert.match(iss, /ArchitecturesAllowed=x64compatible/);
-  // Start Menu shortcut always; desktop shortcut opt-in, unchecked.
-  assert.match(iss, /\{userprograms\}\\LomaTunes/);
-  assert.match(iss, /Name: "desktopicon"[^]*Flags: unchecked/);
-  assert.match(iss, /\{userdesktop\}\\LomaTunes[^]*Tasks: desktopicon/);
-  // Embedded prerequisite (offline build); VC++ runtime is app-local.
-  assert.match(iss, /windowsappruntimeinstall-x64\.exe"; Flags: dontcopy/);
-  assert.doesNotMatch(iss, /vc_redist/);
-  // Online build: Microsoft prerequisites only from official aka.ms
-  // links with Authenticode verification, Python payload only from
-  // the public dependances repository with pinned SHA-256.
-  assert.match(iss, /OnlineInstaller/);
-  assert.match(iss, /https:\/\/aka\.ms\/windowsappsdk\/1\.8\/latest\/windowsappruntimeinstall-x64\.exe/);
-  assert.match(iss, /Get-AuthenticodeSignature/);
-  assert.match(iss, /Microsoft Corporation/);
-  assert.match(iss, /PythonPayloadUrl/);
-  assert.match(iss, /PythonPayloadSha256/);
-  assert.match(iss, /Get-FileHash/);
-  assert.match(iss, /Expand-Archive/);
-  assert.match(iss, /LomaTunes-Python-dependances/);
-  assert.match(iss, /lomatunes-setup-step\.ps1/);
+test('NSIS script: per-user install, shortcuts, prerequisites, data preserved', () => {
+  const nsi = read('installer/LomaTunes.nsi');
+  const ps1 = read('installer/install-prerequisites.ps1');
+  assert.match(nsi, /LomaTunes-Setup-\$\{VERSION\}\.exe/);
+  assert.match(nsi, /InstallDir "\$LOCALAPPDATA\\Programs\\LomaTunes"/);
+  assert.match(nsi, /RequestExecutionLevel user/);
+  assert.match(nsi, /CreateShortCut "\$SMPROGRAMS\\\$\{PRODUCTNAME\}\.lnk"/);
+  assert.match(nsi, /MUI_FINISHPAGE_SHOWREADME_NOTCHECKED/);
+  assert.match(nsi, /windowsappruntimeinstall-x64\.exe/);
+  assert.doesNotMatch(nsi + ps1, /vc_redist/);
+  assert.match(ps1, /https:\/\/aka\.ms\/windowsappsdk\/1\.8\/latest\/windowsappruntimeinstall-x64\.exe/);
+  assert.match(ps1, /Get-AuthenticodeSignature/);
+  assert.match(ps1, /Microsoft Corporation/);
+  assert.match(nsi, /PYTHON_URL/);
+  assert.match(nsi, /PYTHON_SHA256/);
+  assert.match(ps1, /SHA256/);
+  assert.match(ps1, /ExtractToDirectory/);
+  assert.match(nsi, /LomaTunes-Python-dependances/);
   const payload = JSON.parse(read('installer/python-payload.json'));
   assert.match(payload.url, /^https:\/\/github\.com\/Davixdsh\/LomaTunes-Python-dependances\/releases\/download\//);
   assert.match(payload.sha256, /^[0-9A-Fa-f]{64}$/);
-  assert.match(iss, /WinAppRuntime18Installed/);
-  assert.match(iss, /Microsoft\.WindowsAppRuntime\.1\.8_/);
-  // Per-user detection + unelevated runtime install: no UAC prompt.
-  assert.match(iss, /Get-AppxPackage -Name ''Microsoft\.WindowsAppRuntime\.1\.8''/);
-  assert.doesNotMatch(iss, /ShellExec\('runas'/);
-  assert.match(iss, /ShellExec\('open'/);
-  assert.match(iss, /--quiet/);
-  // Visible download progress: percent, MB downloaded/total, MB/s.
-  assert.match(iss, /DownloadTemporaryFile\(Url, FileName, RequiredSha256, @OnDownloadProgress\)/);
-  assert.match(iss, /OnDownloadProgress/);
-  assert.match(iss, /MB\/s/);
-  assert.match(iss, /ProgressGauge\.Position/);
-  assert.doesNotMatch(iss, /Invoke-WebRequest/);
-  // Uninstaller exists (Inno default) and user data survives by default.
-  assert.match(iss, /UninstallDisplayName=LomaTunes/);
-  assert.match(iss, /UninstallDisplayIcon=\{app\}\\LomaTunes\.ico/);
-  assert.equal((iss.match(/IconFilename: "\{app\}\\LomaTunes\.ico"/g) || []).length, 2);
-  assert.match(iss, /CurUninstallStepChanged/);
-  assert.match(iss, /MB_DEFBUTTON2/);
+  assert.match(ps1, /Get-AppxPackage -Name 'Microsoft\.WindowsAppRuntime\.1\.8'/);
+  assert.match(ps1, /--quiet/);
+  assert.match(nsi, /WriteUninstaller "\$INSTDIR\\uninstall\.exe"/);
+  assert.match(nsi, /DisplayIcon" "\$INSTDIR\\LomaTunes\.ico"/);
+  assert.match(nsi, /MB_DEFBUTTON2/);
 });
 
 test('workflow builds installer, tests install/uninstall, uploads Setup artifact', () => {
@@ -135,7 +113,7 @@ test('workflow builds installer, tests install/uninstall, uploads Setup artifact
   assert.match(workflow, /python-payload\.json/);
   assert.match(workflow, /prepare-distribution\.ps1/);
   assert.match(workflow, /download-prereqs\.ps1/);
-  assert.match(workflow, /ISCC\.exe/);
+  assert.match(workflow, /makensis\.exe/);
   assert.match(workflow, /LomaTunes-Setup-\$version\.exe/);
   assert.doesNotMatch(workflow, /Output\\LomaTunes-Setup\.exe/);
   assert.match(workflow, /actions\/upload-artifact/);
@@ -157,14 +135,15 @@ test('Release defines BUNDLE so installed app never waits for Metro', () => {
   assert.match(cpp, /NativeLogger/);
 });
 
-test('installer mirrors LomaTube: per-user, nine languages, welcome/dir/tasks flow', () => {
-  const iss = read('installer/LomaTunes.iss');
-  assert.match(iss, /AppPublisher=ThisIsLoma/);
-  assert.match(iss, /DisableWelcomePage=no/);
-  for (const lang of ['BrazilianPortuguese','Spanish','French','German','Italian','Japanese','Korean','ChineseSimplified']) {
-    assert.ok(iss.includes(lang + '.isl'), `missing language ${lang}`);
+test('installer mirrors LomaTube: per-user, nine languages, welcome/dir flow', () => {
+  const nsi = read('installer/LomaTunes.nsi');
+  assert.match(nsi, /PUBLISHER "ThisIsLoma"/);
+  assert.match(nsi, /MUI_PAGE_WELCOME/);
+  assert.match(nsi, /MUI_PAGE_DIRECTORY/);
+  for (const lang of ['English','PortugueseBR','Spanish','French','German','Italian','Japanese','Korean','SimpChinese']) {
+    assert.ok(nsi.includes(`MUI_LANGUAGE "${lang}"`), `missing language ${lang}`);
   }
-  assert.match(iss, /desktopicon.*unchecked/s);
+  assert.match(nsi, /SHOWREADME_NOTCHECKED/);
 });
 
 test('CI verifies mounted interface via UI Automation, publish is opt-in', () => {

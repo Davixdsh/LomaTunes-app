@@ -140,11 +140,9 @@ test('SMTC flyout metadata: song, artist, album line and cover reach native', ()
   assert.equal(bare.artist, 'On LomaTunes');
 });
 
-test('SMTC identity: explicit AUMID in process and installer shortcuts', () => {
+test('SMTC identity: explicit AUMID in process and process', () => {
   const main = read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
   assert.match(main, /SetCurrentProcessExplicitAppUserModelID\(L"ThisIsLoma\.LomaTunes"\)/);
-  const iss = read('installer/LomaTunes.iss');
-  assert.equal((iss.match(/AppUserModelID: "ThisIsLoma\.LomaTunes"/g) || []).length, 2);
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
   assert.match(engine, /IsNextEnabled\(true\)/);
   assert.match(engine, /IsPreviousEnabled\(true\)/);

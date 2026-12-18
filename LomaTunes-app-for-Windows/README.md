@@ -47,7 +47,7 @@ No Electron, no Tauri, no C#/WinUI, no Python sidecar or subprocess.
 - **Distribution:** unpackaged Win32 app (no package identity),
   framework-dependent on the Windows App SDK 1.8, initialized
   explicitly through the Bootstrapper in `WinMain`.
-  `LomaTunes-Setup-<version>.exe` (Inno Setup, `installer/LomaTunes.iss`)
+  `LomaTunes-Setup-<version>.exe` (NSIS, `installer/LomaTunes.nsi`)
   installs per user into `%LOCALAPPDATA%\Programs\LomaTunes`, creates
   a Start Menu shortcut (desktop shortcut optional, unchecked),
   silently installs the embedded official prerequisites when missing
@@ -117,7 +117,7 @@ npm run bundle:windows
 msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m
 .\scripts\prepare-distribution.ps1
 .\scripts\download-prereqs.ps1
-ISCC.exe /DAppVersion=0.3.1 installer\LomaTunes.iss
+makensis /DVERSION=0.3.1 /DDISTDIR=dist\LomaTunes /DOUTFILE=installer\Output\LomaTunes-Setup-0.3.1.exe installer\LomaTunes.nsi
 # -> installer\Output\LomaTunes-Setup-<version>.exe
 ```
 
