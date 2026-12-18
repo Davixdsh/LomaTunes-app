@@ -30,9 +30,9 @@ _CLIENTS = {
         "id": "101",
         "version": "1.02",
         "user_agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) "
             "AppleWebKit/605.1.15 (KHTML, like Gecko) "
-            "Version/17.0 Safari/605.1.15"
+            "Version/26.0 Safari/605.1.15"
         ),
         "context": {
             "clientName": "VISIONOS",
@@ -40,21 +40,21 @@ _CLIENTS = {
             "deviceMake": "Apple",
             "deviceModel": "RealityDevice14,1",
             "osName": "visionOS",
-            "osVersion": "1.0.0",
+            "osVersion": "26.5.23O471",
             "hl": "pt",
             "gl": "BR",
         },
     },
     "ANDROID_VR": {
         "id": "28",
-        "version": "1.60.19",
+        "version": "1.65.10",
         "user_agent": (
-            "com.google.android.apps.youtube.vr.oculus/1.60.19 "
+            "com.google.android.apps.youtube.vr.oculus/1.65.10 "
             "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
         ),
         "context": {
             "clientName": "ANDROID_VR",
-            "clientVersion": "1.60.19",
+            "clientVersion": "1.65.10",
             "deviceMake": "Oculus",
             "deviceModel": "Quest 3",
             "osName": "Android",
@@ -63,6 +63,20 @@ _CLIENTS = {
             "hl": "pt",
             "gl": "BR",
         },
+    },
+    "IOS": {
+        "id": "5", "version": "20.49.6",
+        "user_agent": "com.google.ios.youtube/20.49.6 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
+        "context": {"clientName": "IOS", "clientVersion": "20.49.6",
+                    "deviceMake": "Apple", "deviceModel": "iPhone16,2",
+                    "osName": "iPhone", "osVersion": "18.5.22F76", "hl": "pt", "gl": "BR"},
+    },
+    "ANDROID": {
+        "id": "3", "version": "21.02.35",
+        "user_agent": "com.google.android.youtube/21.02.35 (Linux; U; Android 14) gzip",
+        "context": {"clientName": "ANDROID", "clientVersion": "21.02.35",
+                    "osName": "Android", "osVersion": "14", "androidSdkVersion": 34,
+                    "hl": "pt", "gl": "BR"},
     },
     "WEB": {
         "id": "1",
@@ -112,10 +126,60 @@ def video_id_from_url(url: str) -> str:
     return match.group(1) if match else ""
 
 
+_VISITOR_DATA = ""
+_VISITOR_FETCHED_AT = 0.0
+
+
+def _extract_visitor_data(node):
+    """Find the visitor token in a sw.js_data / responseContext payload."""
+    if isinstance(node, dict):
+        value = node.get("visitorData")
+        if isinstance(value, str) and len(value) > 20:
+            return value
+        for item in node.values():
+            found = _extract_visitor_data(item)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = _extract_visitor_data(item)
+            if found:
+                return found
+    elif isinstance(node, str) and node.startswith("Cgt") and len(node) > 40:
+        return node
+    return ""
+
+
+def _visitor_data(force=False):
+    """Reuse one visitor session; session-less player calls trip the bot check."""
+    global _VISITOR_DATA, _VISITOR_FETCHED_AT
+    if _VISITOR_DATA and not force and time.monotonic() - _VISITOR_FETCHED_AT < 3600:
+        return _VISITOR_DATA
+    try:
+        request = urllib.request.Request(
+            "https://music.youtube.com/sw.js_data",
+            headers={"User-Agent": _CLIENTS["WEB_REMIX"]["user_agent"],
+                     "Referer": "https://music.youtube.com/"})
+        with urllib.request.urlopen(request, timeout=8) as response:
+            raw = response.read().decode("utf-8", "replace")
+        if raw.startswith(")]}'"):
+            raw = raw[4:]
+        found = _extract_visitor_data(json.loads(raw))
+        if found:
+            _VISITOR_DATA, _VISITOR_FETCHED_AT = found, time.monotonic()
+    except Exception:
+        pass
+    return _VISITOR_DATA
+
+
 def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
           timeout: float = 12.0) -> Dict[str, Any]:
     client = _CLIENTS[client_name]
-    payload = {"context": {"client": dict(client["context"])}}
+    context_client = dict(client["context"])
+    visitor = _visitor_data()
+    if visitor:
+        context_client["visitorData"] = visitor
+    payload = {"context": {"client": context_client}}
     payload.update(body)
     request = urllib.request.Request(
         f"https://{host}/youtubei/v1/{endpoint}?prettyPrint=false",
@@ -127,12 +191,18 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
             "X-YouTube-Client-Version": client["version"],
             "X-Origin": f"https://{host}",
             "Referer": f"https://{host}/",
+            **({"X-Goog-Visitor-Id": visitor} if visitor else {}),
         },
         method="POST",
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8", "replace"))
+            data = json.loads(response.read().decode("utf-8", "replace"))
+        global _VISITOR_DATA, _VISITOR_FETCHED_AT
+        found = _extract_visitor_data((data.get("responseContext") or {}))
+        if found and found != _VISITOR_DATA:
+            _VISITOR_DATA, _VISITOR_FETCHED_AT = found, time.monotonic()
+        return data
     except urllib.error.HTTPError as exc:
         raise InnerTubeError(
             f"InnerTube HTTP {exc.code}",
@@ -443,7 +513,8 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
         raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
     max_height = {"360p": 360, "480p": 480, "720p": 720,
                   "1080p": 1080, "1440p": 1440}.get(quality, 1080)
-    clients = ["ANDROID_VR", "VISIONOS"] if alternate_first else ["VISIONOS", "ANDROID_VR"]
+    clients = (["ANDROID_VR", "VISIONOS", "IOS", "ANDROID"] if alternate_first
+               else ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"])
     last_error: Optional[InnerTubeError] = None
     for client_name in clients:
         started = time.monotonic()
@@ -455,6 +526,8 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
         error = _playability_error(data)
         if error:
             last_error = error
+            if error.code == "YTDLP_AUTH_REQUIRED":
+                _visitor_data(force=True)
             continue
         formats = _formats(data)
         fmt = (_pick_audio(formats, quality) if media_type == "audio"
@@ -519,7 +592,7 @@ def list_formats(url: str) -> List[Dict[str, Any]]:
     video_id = video_id_from_url(url)
     if not video_id:
         raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
-    for client_name in ("VISIONOS", "ANDROID_VR"):
+    for client_name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID"):
         data = _player(video_id, client_name)
         formats = _formats(data)
         if formats:
@@ -534,7 +607,7 @@ def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") ->
         raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
     wanted = str(format_id)
     last_error = None
-    for client_name in ("VISIONOS", "ANDROID_VR"):
+    for client_name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID"):
         started = time.monotonic()
         try:
             data = _player(video_id, client_name)
