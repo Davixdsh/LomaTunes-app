@@ -89,7 +89,8 @@ struct Surface {
       // player for both modes is what preserves queue and position.
       auto player = PlayerEngine::Instance().Player();
       auto surface = player.GetSurface(compositor);
-      CompositionSurfaceBrush brush = compositor.CreateSurfaceBrush(surface);
+      CompositionSurfaceBrush brush = compositor.CreateSurfaceBrush();
+      brush.Surface(surface);
       // Letterbox like the RN view's resizeMode="contain".
       brush.Stretch(CompositionStretch::Uniform);
       brush.HorizontalAlignmentRatio(0.5f);
@@ -186,7 +187,7 @@ bool RegisterWindowClass() {
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = &WindowProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     wc.lpszClassName = kWindowClass;
     ok = RegisterClassExW(&wc) != 0 ||
@@ -198,7 +199,9 @@ bool RegisterWindowClass() {
 DesktopWindowTarget CreateDesktopTarget(Compositor const& compositor,
                                         HWND hwnd) {
   namespace abi = ABI::Windows::UI::Composition::Desktop;
-  auto interop = compositor.as<ICompositorDesktopInterop>();
+  winrt::com_ptr<abi::ICompositorDesktopInterop> interop;
+  winrt::check_hresult(winrt::get_unknown(compositor)->QueryInterface(
+      IID_PPV_ARGS(interop.put())));
   DesktopWindowTarget target{nullptr};
   winrt::check_hresult(interop->CreateDesktopWindowTarget(
       hwnd, FALSE,
