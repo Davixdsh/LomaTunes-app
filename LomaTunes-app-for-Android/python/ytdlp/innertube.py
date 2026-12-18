@@ -804,8 +804,9 @@ def get_playlist(provider: str, playlist_id: str) -> Dict[str, Any]:
 
 
 def account_status():
-    if not _auth.get_cookie():
-        return {"success": True, "signedIn": False}
+    if not _auth.signed_in():
+        return {"success": True, "signedIn": False,
+                "oauthConfigured": _auth.oauth_configured()}
     try:
         data = _post("music.youtube.com", "account/account_menu", "WEB_REMIX", {})
         name = ""

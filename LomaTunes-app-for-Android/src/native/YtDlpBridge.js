@@ -264,9 +264,13 @@ export async function youtubeAuthStatus() {
   if (typeof YtDlpModule?.youtubeAuthStatus !== 'function') return {success: true, signedIn: false};
   return call('youtubeAuthStatus');
 }
-export async function youtubeAuthSetCookie(cookie) {
-  if (typeof YtDlpModule?.youtubeAuthSetCookie !== 'function') return unavailable();
-  return call('youtubeAuthSetCookie', cookie);
+export async function youtubeAuthStart() {
+  if (typeof YtDlpModule?.youtubeAuthStart !== 'function') return unavailable();
+  return call('youtubeAuthStart');
+}
+export async function youtubeAuthPoll() {
+  if (typeof YtDlpModule?.youtubeAuthPoll !== 'function') return unavailable();
+  return call('youtubeAuthPoll');
 }
 export async function youtubeAuthLogout() {
   if (typeof YtDlpModule?.youtubeAuthLogout !== 'function') return {success: true, signedIn: false};

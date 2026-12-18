@@ -167,6 +167,9 @@ jobs:
 
       - name: Prepare embedded CPython runtime
         shell: pwsh
+        env:
+          LOMATUNES_GOOGLE_CLIENT_ID: ${{ vars.LOMATUNES_GOOGLE_CLIENT_ID || secrets.LOMATUNES_GOOGLE_CLIENT_ID }}
+          LOMATUNES_GOOGLE_CLIENT_SECRET: ${{ secrets.LOMATUNES_GOOGLE_CLIENT_SECRET }}
         run: |
           .\scripts\prepare-python-runtime.ps1
           .\scripts\workflow-timing.ps1 mark deps_prep_end

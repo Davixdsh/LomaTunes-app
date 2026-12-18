@@ -139,6 +139,7 @@ export const onError = onDownloadEvent;
 export default {isAvailable, getPythonStatus, search, extractInfo, getAudioStream, getVideoStream, romanizeLyrics};
 
 export async function youtubeAuthStatus() { return request('youtube_auth_status', {}); }
-export async function youtubeAuthSetCookie(cookie) { return request('youtube_auth_set_cookie', {cookie}); }
+export async function youtubeAuthStart() { return request('youtube_auth_start', {}); }
+export async function youtubeAuthPoll() { return request('youtube_auth_poll', {}); }
 export async function youtubeAuthLogout() { return request('youtube_auth_logout', {}); }
 export async function youtubeHome(limit = 30) { return request('youtube_home', {limit}); }

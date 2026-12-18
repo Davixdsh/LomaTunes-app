@@ -105,9 +105,16 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             from . import auth, innertube
             result = auth.set_cookie(payload.get("cookie", ""))
             return {**result, **(innertube.account_status() if result.get("success") else {})}
+        if action == "youtube_auth_start":
+            from . import auth
+            return auth.oauth_start()
+        if action == "youtube_auth_poll":
+            from . import auth, innertube
+            result = auth.oauth_poll()
+            return {**result, **(innertube.account_status() if result.get("signedIn") else {})}
         if action == "youtube_auth_logout":
             from . import auth
-            return auth.clear_cookie()
+            return auth.clear_all()
         if action == "youtube_home":
             from . import innertube
             tracks = innertube.home_recommendations(max(1, min(int(payload.get("limit", 30)), 50)))

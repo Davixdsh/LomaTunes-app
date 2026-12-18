@@ -138,3 +138,6 @@ LomaTunes-app-for-Windows/runtime/python/
 LomaTunes-app-for-Windows/runtime/python-app/
 LomaTunes-app-for-Windows/windows/**/AppPackages/
 *.pfx
+
+# Google OAuth TV client credentials (generated at build time)
+oauth-client.json

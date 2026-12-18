@@ -30,7 +30,7 @@ import {
 import { loginUser, registerUser } from '../services/userService';
 import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
-import { youtubeAuthStatus, youtubeAuthSetCookie, youtubeAuthLogout } from '../native/YtDlpBridge';
+import { youtubeAuthStatus, youtubeAuthStart, youtubeAuthPoll, youtubeAuthLogout } from '../native/YtDlpBridge';
 
 export default function AuthScreen({ navigation }) {
   // Mode: 'login' or 'register'
@@ -47,14 +47,25 @@ export default function AuthScreen({ navigation }) {
   const [error, setError] = useState('');
   const [ytAccount, setYtAccount] = useState(null);
   const [ytOpen, setYtOpen] = useState(false);
-  const [ytCookie, setYtCookie] = useState('');
+  const [ytCode, setYtCode] = useState('');
   const [ytStatus, setYtStatus] = useState('');
+  const ytPollRef = useRef(null);
   useEffect(() => { youtubeAuthStatus().then(setYtAccount).catch(() => {}); }, []);
-  const saveYouTube = async () => {
-    const result = await youtubeAuthSetCookie(ytCookie.trim());
-    setYtCookie('');
-    if (result?.signedIn) { setYtAccount(result); setYtOpen(false); setYtStatus('YouTube conectado. Recomendações da sua conta ativas.'); }
-    else setYtStatus(result?.error || 'Não foi possível conectar ao YouTube.');
+  useEffect(() => () => { if (ytPollRef.current) clearTimeout(ytPollRef.current); }, []);
+  const startYouTube = async () => {
+    setYtStatus('');
+    const start = await youtubeAuthStart().catch(() => null);
+    if (!start?.success) { setYtStatus(start?.error || 'Não foi possível iniciar o login do Google.'); return; }
+    setYtCode(start.userCode || '');
+    Linking.openURL(start.verificationUrl || 'https://www.google.com/device').catch(() => {});
+    const poll = async () => {
+      const result = await youtubeAuthPoll().catch(() => null);
+      if (result?.pending) { ytPollRef.current = setTimeout(poll, Math.max(3, result.interval || start.interval || 5) * 1000); return; }
+      setYtCode('');
+      if (result?.signedIn) { setYtAccount(result); setYtOpen(false); setYtStatus('YouTube conectado. Recomendações da sua conta ativas.'); }
+      else setYtStatus(result?.error || 'Login do YouTube não concluído.');
+    };
+    ytPollRef.current = setTimeout(poll, Math.max(3, start.interval || 5) * 1000);
   };
   const nameInputRef = useRef(null);
   const emailInputRef = useRef(null);
@@ -343,16 +354,21 @@ export default function AuthScreen({ navigation }) {
           </TouchableOpacity>
           {ytOpen && !ytAccount?.signedIn && (
             <View style={{width: '100%', marginTop: 12}}>
-              <Text style={{color: '#b3b3b3', marginBottom: 8}}>Login na página oficial do Google, com verificação em duas etapas. O LomaTunes nunca pede sua senha. Depois cole o cookie de sessão; ele fica cifrado só neste aparelho.</Text>
-              <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
-                onPress={() => Linking.openURL('https://accounts.google.com/ServiceLogin?service=youtube&continue=https://music.youtube.com/').catch(() => {})}>
-                <Text style={styles.skipButtonText}>Abrir login oficial do Google</Text>
-              </TouchableOpacity>
-              <TextInput style={[styles.input, {marginTop: 10}]} placeholder="Cole o cookie de sessão" placeholderTextColor="#727272"
-                value={ytCookie} onChangeText={setYtCookie} secureTextEntry multiline />
-              <TouchableOpacity focusable={false} style={[styles.primaryButton, {marginTop: 10}]} activeOpacity={0.8} onPress={saveYouTube}>
-                <Text style={styles.primaryButtonText}>Conectar YouTube</Text>
-              </TouchableOpacity>
+              <Text style={{color: '#b3b3b3', marginBottom: 8}}>Como nos aplicativos do Google para TV: toque no botão, aprove o código na página oficial do Google (senha e verificação em duas etapas ficam lá) e volte — o LomaTunes conecta sozinho.</Text>
+              {!ytCode ? (
+                <TouchableOpacity focusable={false} style={styles.primaryButton} activeOpacity={0.8} onPress={startYouTube}>
+                  <Text style={styles.primaryButtonText}>Entrar com o Google</Text>
+                </TouchableOpacity>
+              ) : (
+                <View>
+                  <Text style={{color: '#fff', fontSize: 28, fontWeight: 'bold', textAlign: 'center', letterSpacing: 3, marginVertical: 8}}>{ytCode}</Text>
+                  <Text style={{color: '#b3b3b3', textAlign: 'center'}}>Digite este código em google.com/device e aprove. Aguardando…</Text>
+                  <TouchableOpacity focusable={false} style={[styles.skipButton, {marginTop: 10}]} activeOpacity={0.8}
+                    onPress={() => Linking.openURL('https://www.google.com/device').catch(() => {})}>
+                    <Text style={styles.skipButtonText}>Abrir google.com/device</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
             </View>
           )}
           {!!ytStatus && <Text style={{color: '#1db954', marginTop: 8}}>{ytStatus}</Text>}

@@ -85,6 +85,16 @@ if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
 Copy-Item "$PSScriptRoot\..\python" $appDir -Recurse -Force
 Get-ChildItem $appDir -Recurse -Directory -Filter __pycache__ -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 
+# 4b. Google OAuth TV client (device-flow login), generated from CI
+# secrets/variables; never committed. Absence only disables YouTube login.
+if ($env:LOMATUNES_GOOGLE_CLIENT_ID -and $env:LOMATUNES_GOOGLE_CLIENT_SECRET) {
+  @{ client_id = $env:LOMATUNES_GOOGLE_CLIENT_ID; client_secret = $env:LOMATUNES_GOOGLE_CLIENT_SECRET } |
+    ConvertTo-Json | Set-Content "$appDir\ytdlp\oauth-client.json" -Encoding utf8
+  Write-Host "Google OAuth client config written (values not printed)"
+} else {
+  Write-Host "Google OAuth client not configured; YouTube login disabled in this build"
+}
+
 # 5. VC++ runtime DLLs next to python312.dll
 if (-not $VcRedistDir) {
   $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
