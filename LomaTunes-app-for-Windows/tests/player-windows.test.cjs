@@ -228,3 +228,13 @@ test('now-playing bar centers song name; cover spins inside its circle', () => {
   const styles = readAndroid('src/screens/player/Player.styles.js');
   assert.match(styles, /muteButtonText: \{ fontSize: 24, color: '#fff' \}/);
 });
+
+test('windows recommendations grid full-width below cover/panel', () => {
+  const view = read('src/adapters/PlayerAudioView.windows.js');
+  // Grid below the audio layout (not inside the controls panel column),
+  // mirrored from Android, inside scroll content above the backdrop.
+  assert.match(view, /recommendationsWrap/);
+  assert.ok(view.indexOf('recommendationsWrap') > view.indexOf('audioLayout'));
+  assert.ok(view.indexOf('{queueContent}') > view.indexOf('recommendationsWrap'));
+  assert.equal((view.match(/\{queueContent\}/g) || []).length, 1);
+});

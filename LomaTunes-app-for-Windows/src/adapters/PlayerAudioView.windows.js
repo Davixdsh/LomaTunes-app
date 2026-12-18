@@ -174,12 +174,20 @@ export default function PlayerAudioView({
                 {addToPlaylistControl}
                   {musicPreferencesControl}
               </View>
-              {queueContent}
               {playbackErrorPanel}
             </Animated.View>
           )}
         </View>
       </View>
+      {/* Recommendations: full-width grid just below the cover/panel,
+          4 cards per row (cover, title, artist, duration) -- mirrored
+          from the Android view; inside the scroll content so it paints
+          above the backdrop on RNW. */}
+      {controlsVisible && (
+        <Animated.View collapsable={false} style={[styles.recommendationsWrap, layerStyles.content, { opacity: hudOpacity }]}>
+          {queueContent}
+        </Animated.View>
+      )}
       {/* "Adicionar à playlist" / "VERSÕES / GOSTOS" windows: they must
           live INSIDE the ScrollView content, in the same native tree as
           the buttons that open them. As absolutely positioned siblings
