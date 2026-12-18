@@ -4,7 +4,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-val appVersion = providers.gradleProperty("lomatunes.version").orElse("0.3.2").get()
+val appVersion = providers.gradleProperty("lomatunes.version").orElse("0.3.3").get()
 
 kotlin {
     jvm {
@@ -30,6 +30,9 @@ compose.desktop {
             // MSIX, DMG or DEB is produced by the Windows build, and
             // no WiX/jpackage installer tooling is downloaded.
             packageName = "LomaTunesCompose"
+            // LrclibLyricsRepository uses java.net.http.HttpClient;
+            // jlink does not include it by default (0.3.2 launch crash).
+            modules("java.net.http")
             packageVersion = appVersion
             description = "LomaTunes Compose UI experiment (GPL-3.0)"
             vendor = "ThisIsLoma"

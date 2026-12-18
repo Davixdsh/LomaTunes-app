@@ -74,9 +74,14 @@ fun main(args: Array<String>) {
         val result = runBlocking {
             runCatching { backend.search(query, maxResults = 5, type = SearchType.MUSIC) }
         }
+        // Exercise java.net.http (lyrics repository) so a jlink runtime
+        // missing that module fails here instead of on the user's PC.
+        val httpReady = runCatching { LrclibLyricsRepository() }
+        httpReady.onSuccess { log(runtime, "http_client_ready=True") }
+            .onFailure { log(runtime, "http_client_ready=False error=${it.javaClass.simpleName}: ${it.message}") }
         result.onSuccess { log(runtime, "[SEARCH] type=music success=true count=${it.tracks.size}") }
             .onFailure { log(runtime, "[SEARCH] type=music success=false error=${it.javaClass.simpleName}: ${it.message}") }
-        if (status.isFailure || result.isFailure) kotlin.system.exitProcess(2)
+        if (status.isFailure || result.isFailure || httpReady.isFailure) kotlin.system.exitProcess(2)
         return
     }
     val library = WindowsLibraryRepository(runtime.dataDir)

@@ -132,6 +132,10 @@ jobs:
           $exe = Get-ChildItem desktopApp/build/compose/binaries -Recurse `
             -Filter LomaTunesCompose.exe | Select-Object -First 1
           if (-not $exe) { throw 'Compose distributable produced no LomaTunesCompose.exe' }
+          $javaExe = Join-Path $exe.DirectoryName 'runtime\bin\java.exe'
+          $modules = & $javaExe --list-modules
+          if ($modules -notmatch '^java\.net\.http@') { throw 'Bundled runtime missing java.net.http module' }
+          Write-Host 'Bundled runtime includes java.net.http'
           Write-Host "App image: $($exe.DirectoryName)"
           "APP_IMAGE=$($exe.DirectoryName)" >> $env:GITHUB_ENV
 
@@ -154,6 +158,7 @@ jobs:
           if ($proc.ExitCode -ne 0) { throw "Self-test failed: $($proc.ExitCode)" }
           $logText = Get-Content $log -Raw
           if ($logText -notmatch 'search_ready=True') { throw 'Embedded Python not search-ready' }
+          if ($logText -notmatch 'http_client_ready=True') { throw 'java.net.http not ready in bundled runtime' }
           if ($logText -notmatch '\[SEARCH\] type=music success=true') { throw 'No search evidence in startup.log' }
           Write-Host 'Embedded Python and search evidenced'
 
