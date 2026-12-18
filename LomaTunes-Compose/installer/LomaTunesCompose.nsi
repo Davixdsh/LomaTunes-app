@@ -82,8 +82,12 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
 
+; No license-acceptance page: GPL-3.0 does not require accepting the
+; license to receive or run the program. The full LICENSE, NOTICE.md
+; and THIRD_PARTY_NOTICES.md ship as files in the installed app folder
+; (staged by scripts/stage-windows.ps1) and the notices are also
+; readable in the app's "Sobre" (About) tab.
 !insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_LICENSE "..\LICENSE"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
