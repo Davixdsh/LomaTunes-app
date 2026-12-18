@@ -90,7 +90,7 @@ struct Surface {
       auto player = PlayerEngine::Instance().Player();
       auto surface = player.GetSurface(compositor);
       CompositionSurfaceBrush brush = compositor.CreateSurfaceBrush();
-      brush.Surface(surface);
+      brush.Surface(surface.CompositionSurface());
       // Letterbox like the RN view's resizeMode="contain".
       brush.Stretch(CompositionStretch::Uniform);
       brush.HorizontalAlignmentRatio(0.5f);
