@@ -165,7 +165,8 @@ jobs:
 
       - name: Build NSIS installer (same family as LomaTube)
         run: |
-          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          $makensisCmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          $makensis = if ($makensisCmd) { Get-Item $makensisCmd.Source } else { $null }
           if (-not $makensis) {
             choco install nsis -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -179,7 +180,7 @@ jobs:
           $setupName = "LomaTunes-Compose-Setup-$version.exe"
           $setup = (Join-Path (Resolve-Path 'LomaTunes-Compose/installer/Output').Path $setupName)
           $dist = (Resolve-Path 'LomaTunes-Compose/dist/LomaTunesCompose').Path
-          & $makensis.Source /V3 "/DVERSION=$version" "/DDISTDIR=$dist" `
+          & $makensis.FullName /V3 "/DVERSION=$version" "/DDISTDIR=$dist" `
             "/DOUTFILE=$setup" "/DPYTHON_URL=$($payload.url)" `
             "/DPYTHON_SHA256=$($payload.sha256)" `
             LomaTunes-Compose/installer/LomaTunesCompose.nsi
