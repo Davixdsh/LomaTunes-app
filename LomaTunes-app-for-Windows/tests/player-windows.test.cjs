@@ -176,7 +176,14 @@ test('player audio view layers backdrop behind full-height content on Windows', 
   assert.ok(view.indexOf('<ScrollView') < view.indexOf('layerStyles.backdrop'), 'backdrop inside ScrollView');
   assert.match(view, /translateY: scrollY/);
   assert.match(view, /scroll: \{flex: 1, zIndex: 1/);
-  assert.match(view, /modals: \{zIndex: 2/);
+  // Playlist/preferences windows inside the ScrollView content too:
+  // as ScrollView siblings they painted under the scroll content, so
+  // the + and VERSÕES/GOSTOS buttons looked dead (window behind the
+  // Player). Counter-translated like the backdrop, no elevation.
+  assert.match(view, /modals: \{position: 'absolute'[^}]*zIndex: 10, elevation: 0/);
+  assert.ok(view.indexOf('<ScrollView') < view.indexOf('layerStyles.modals'), 'modals inside ScrollView');
+  assert.ok(view.indexOf('layerStyles.modals') < view.indexOf('</ScrollView>'), 'modals inside ScrollView');
+  assert.doesNotMatch(view, /absoluteFillObject, layerStyles\.modals/);
   assert.match(metro, /PlayerAudioView\.windows\.js/);
   // Render errors surface instead of a blank/gray screen.
   assert.match(app, /PlayerErrorBoundary/);
@@ -204,4 +211,20 @@ test('player video view layers HUD above the native surface on Windows', () => {
   assert.doesNotMatch(view, /absoluteFillObject, layerStyles\.modals/);
   // Flip opens at the aligned position, not the HLS live edge.
   assert.match(view, /positionMillis=\{videoSource\.initialPositionMillis/);
+});
+
+test('now-playing bar centers song name; cover spins inside its circle', () => {
+  const bar = readAndroid('src/components/TopTabBar.js');
+  // Song name more towards the middle: brand group centered in its half.
+  assert.match(bar, /brand: \{[^}]*justifyContent: 'center',\s*flex: 1/);
+  assert.match(bar, /brandFocusTarget: \{\s*flex: 1/);
+  // Exact circular cover (size = logo, radius = half) rotating on its
+  // own center; no 100%/999 geometry painting corners outside.
+  assert.match(bar, /logoCover: \{\s*width: 42,\s*height: 42,\s*borderRadius: 21/);
+  assert.match(bar, /logoCoverTV: \{\s*width: 52,\s*height: 52,\s*borderRadius: 26/);
+  assert.doesNotMatch(bar, /borderRadius: 999/);
+  assert.match(bar, /resizeMode="cover"/);
+  // The + (add to playlist) glyph is white, not black on dark.
+  const styles = readAndroid('src/screens/player/Player.styles.js');
+  assert.match(styles, /muteButtonText: \{ fontSize: 24, color: '#fff' \}/);
 });

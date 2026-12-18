@@ -169,8 +169,10 @@ export default function TopTabBar({ state, navigation }) {
               <View style={[styles.logo, isTVLayout && styles.logoTV]}>
                 <Animated.Image
                   source={{ uri: sizedCoverUrl(cachedCoverUrl) || nowPlaying.track.artworkUrl }}
+                  resizeMode="cover"
                   style={[
                     styles.logoCover,
+                    isTVLayout && styles.logoCoverTV,
                     {
                       transform: [{
                         rotate: spinValue.interpolate({
@@ -271,20 +273,34 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#303030',
   },
+  // The brand / now-playing group sits centered in the left half of
+  // the bar (song name more towards the middle, Davi), tabs keep the
+  // right half.
   brand: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    flex: 1,
     minWidth: 170,
-    maxWidth: 340,
     marginRight: 20,
   },
   brandFocusTarget: {
+    flex: 1,
     flexShrink: 1,
   },
+  // Exact circle geometry (size = logo, radius = half): a 100% box
+  // with borderRadius 999 let the rotating cover's corners paint
+  // outside the green circle on RNW Composition. An exact circular
+  // image rotating around its center never leaves the circle.
   logoCover: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 999,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+  },
+  logoCoverTV: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
   },
   nowPlayingInfo: {
     flexShrink: 1,

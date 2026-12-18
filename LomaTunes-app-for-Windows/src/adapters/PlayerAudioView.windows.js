@@ -180,16 +180,29 @@ export default function PlayerAudioView({
           )}
         </View>
       </View>
+      {/* "Adicionar à playlist" / "VERSÕES / GOSTOS" windows: they must
+          live INSIDE the ScrollView content, in the same native tree as
+          the buttons that open them. As absolutely positioned siblings
+          of the ScrollView (XAML island) they painted UNDER the scroll
+          content on RNW Fabric regardless of zIndex/elevation -- the
+          buttons looked dead: the window opened behind the Player and
+          its clicks landed on the page. Counter-translated like the
+          backdrop so the overlay stays fixed over the viewport while
+          the page scrolls; box-none so the empty wrapper never blocks
+          the controls when no window is open. */}
+      <Animated.View
+        pointerEvents="box-none"
+        collapsable={false}
+        style={[layerStyles.modals, {height: screenHeight + 128, transform: [{translateY: scrollY}]}]}>
+        {preferencesModal}
+        <AddToPlaylistModal
+          visible={showAddToPlaylist}
+          track={currentTrack}
+          onClose={closeAddToPlaylist}
+        />
+      </Animated.View>
     </ScrollView>
     )}
-    <View style={[StyleSheet.absoluteFillObject, layerStyles.modals]} pointerEvents="box-none">
-    {preferencesModal}
-    <AddToPlaylistModal
-      visible={showAddToPlaylist}
-      track={currentTrack}
-      onClose={closeAddToPlaylist}
-    />
-    </View>
   </View>
   );
 }
@@ -211,5 +224,9 @@ const layerStyles = StyleSheet.create({
   backdropTint: {zIndex: 1, elevation: 1, backgroundColor: 'rgba(12,12,15,0.38)'},
   content: {position: 'relative', zIndex: 1, elevation: 1},
   scroll: {flex: 1, zIndex: 1, elevation: 1, position: 'relative'},
-  modals: {zIndex: 2, elevation: 2},
+  // Modal windows inside the scroll content (see above): absolute over
+  // the content box, one viewport tall, counter-translated on scroll,
+  // above the content (zIndex 1) with no elevation (an elevation layer
+  // painted gray over the video surface in the video view).
+  modals: {position: 'absolute', top: -64, left: -64, right: -64, zIndex: 10, elevation: 0},
 });

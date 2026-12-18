@@ -51,7 +51,9 @@ const styles = StyleSheet.create({
   progressFill: { height: '100%', backgroundColor: '#1DB954', borderRadius: 3 },
   bottomControls: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 22, marginBottom: 24, maxWidth: '100%' },
   muteButton: { width: 58, height: 50, justifyContent: 'center', alignItems: 'center' },
-  muteButtonText: { fontSize: 24 },
+  // Explicit white: without a color the fullwidth ＋ glyph painted
+  // black on the dark Player background (invisible button).
+  muteButtonText: { fontSize: 24, color: '#fff' },
   // Windows-only floating miniplayer toggle, beside the + button.
   miniPlayerButtonText: { fontSize: 22, color: '#fff' },
   miniPlayerButtonTextActive: { color: '#1DB954' },
