@@ -1,5 +1,3 @@
-import org.jetbrains.compose.desktop.application.dsl.TargetFormat
-
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.compose.multiplatform)
@@ -29,9 +27,9 @@ compose.desktop {
         nativeDistributions {
             // The distributable is the unpackaged app image. NSIS (the
             // same installer family as LomaTube) packages it; no MSI,
-            // MSIX, DMG or DEB is produced by the Windows build.
-            targetFormats(TargetFormat.Exe)
-            packageName = "LomaTunes"
+            // MSIX, DMG or DEB is produced by the Windows build, and
+            // no WiX/jpackage installer tooling is downloaded.
+            packageName = "LomaTunesCompose"
             packageVersion = appVersion
             description = "LomaTunes Compose UI experiment (GPL-3.0)"
             vendor = "ThisIsLoma"
