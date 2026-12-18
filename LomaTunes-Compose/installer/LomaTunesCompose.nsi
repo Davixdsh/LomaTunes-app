@@ -152,7 +152,7 @@ Function InstallPythonPayload
   ; PowerShell does the download, SHA-256 verification and extraction;
   ; any failure aborts the install instead of shipping a broken app.
   SetOutPath "$TEMP"
-  File "${__FILEDIR__}\download-python-payload.ps1"
+  File "download-python-payload.ps1"
   nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$TEMP\download-python-payload.ps1" -Url "${PYTHON_URL}" -Sha256 "${PYTHON_SHA256}" -Destination "$INSTDIR"'
   Pop $0
   Pop $2
