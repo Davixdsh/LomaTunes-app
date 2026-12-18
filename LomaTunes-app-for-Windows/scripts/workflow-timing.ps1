@@ -63,7 +63,7 @@ if ($marks.Contains('workflow_start')) {
 }
 $lines += ''
 $lines += 'Cache hits: npm=' + $env:CACHE_HIT_NPM + ', cpython=' + $env:CACHE_HIT_CPYTHON +
-  ', pip=' + $env:CACHE_HIT_PIP + ', nuget=' + $env:CACHE_HIT_NUGET +
+  ', nuget=' + $env:CACHE_HIT_NUGET +
   ' (true = restored without downloading).'
 if ($env:GITHUB_STEP_SUMMARY) {
   Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($lines -join "`n")

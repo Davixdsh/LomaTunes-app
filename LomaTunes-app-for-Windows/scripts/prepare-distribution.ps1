@@ -75,6 +75,11 @@ foreach ($tree in $(if ($ExcludePython) { @('python-app') } else { @('python', '
   if (-not (Test-Path $src)) { throw "Prepared runtime missing: $src (run scripts\prepare-python-runtime.ps1)" }
   Copy-Item $src (Join-Path $DistributionDir $tree) -Recurse -Force
 }
+# Standard library only: never ship legacy third-party Python packages.
+foreach ($legacy in @('yt_dlp','ytmusicapi','pykakasi','pypinyin','hangul_romanize','jaconv','unidecode')) {
+  $legacyPath = Join-Path $DistributionDir "python\Lib\site-packages\$legacy"
+  if (Test-Path $legacyPath) { Remove-Item $legacyPath -Recurse -Force }
+}
 foreach ($never in @('python\include', 'python\libs')) {
   $p = Join-Path $DistributionDir $never
   if (Test-Path $p) { Remove-Item $p -Recurse -Force }
@@ -144,7 +149,7 @@ if (-not $ExcludePython) {
   $required += @(
     'python\python312.dll',
     'python\vcruntime140.dll',
-    'python\Lib\site-packages\yt_dlp\__init__.py'
+    'python-app\ytdlp\innertube.py'
   )
 } else {
   # The online setup must not silently ship a stale Python tree.

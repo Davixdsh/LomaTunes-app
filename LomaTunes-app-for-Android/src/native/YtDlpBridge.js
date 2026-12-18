@@ -1,5 +1,5 @@
 /**
- * JavaScript bridge for the local Android Chaquopy/yt-dlp module.
+ * JavaScript bridge for the local Android Chaquopy/InnerTube module.
  * The module is available in an Expo development/release build with the native
  * Android project; it is intentionally unavailable in Expo Go.
  */
@@ -34,9 +34,9 @@ function normalizeError(error) {
       stage: 'NATIVE_MODULE',
       source: 'NATIVE_MODULE',
       exceptionClass: 'NativeModuleError',
-      exceptionMessage: 'Erro desconhecido ao executar yt-dlp.',
-      originalError: 'Erro desconhecido ao executar yt-dlp.',
-      error: 'Erro desconhecido ao executar yt-dlp.',
+      exceptionMessage: 'Erro desconhecido ao executar o provedor InnerTube.',
+      originalError: 'Erro desconhecido ao executar o provedor InnerTube.',
+      error: 'Erro desconhecido ao executar o provedor InnerTube.',
     };
   }
   const code = error.code || 'NATIVE_MODULE_ERROR';
@@ -73,8 +73,8 @@ export async function getPythonStatus() {
     available: result.success === true,
     initialized: result.success === true,
     pythonVersion: result.python_version || result.version || '',
-    ytDlpVersion: result.yt_dlp_version || dependencies.yt_dlp?.version || '',
-    ytDlpInstalled: !!dependencies.yt_dlp?.installed,
+    providerVersion: dependencies.innertube?.version || result.version || '',
+    providerInstalled: !!dependencies.innertube?.installed,
   };
 }
 

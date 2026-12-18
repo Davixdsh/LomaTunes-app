@@ -132,14 +132,6 @@ jobs:
           path: ~\AppData\Local\Temp\lomatunes-python-prep-3.12.10
           key: windows-x64-cpython-3.12.10-v1
 
-      - name: Cache pip downloads
-        id: cache_pip
-        uses: actions/cache/restore@v4
-        with:
-          path: ~\AppData\Local\pip\Cache
-          key: windows-x64-pip-py3.12.10-${{ hashFiles('LomaTunes-app-for-Windows/python/requirements.txt') }}
-          restore-keys: |
-            windows-x64-pip-py3.12.10-
 
       - name: Cache NuGet packages
         id: cache_nuget
@@ -155,7 +147,7 @@ jobs:
         shell: pwsh
         run: |
           .\scripts\workflow-timing.ps1 mark cache_restore_end
-          Write-Host "Cache hits: npm=${{ steps.cache_npm.outputs.cache-hit }} cpython=${{ steps.cache_cpython.outputs.cache-hit }} pip=${{ steps.cache_pip.outputs.cache-hit }} nuget=${{ steps.cache_nuget.outputs.cache-hit }}"
+          Write-Host "Cache hits: npm=${{ steps.cache_npm.outputs.cache-hit }} cpython=${{ steps.cache_cpython.outputs.cache-hit }} nuget=${{ steps.cache_nuget.outputs.cache-hit }}"
 
       - name: npm ci
         run: npm ci
@@ -189,12 +181,6 @@ jobs:
           path: ~\AppData\Local\Temp\lomatunes-python-prep-3.12.10
           key: windows-x64-cpython-3.12.10-v1
 
-      - name: Save pip download cache
-        if: steps.cache_pip.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~\AppData\Local\pip\Cache
-          key: windows-x64-pip-py3.12.10-${{ hashFiles('LomaTunes-app-for-Windows/python/requirements.txt') }}
 
       - name: Codegen
         shell: pwsh
@@ -427,7 +413,7 @@ jobs:
           $proc = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=setup.log' -Wait -PassThru
           if ($proc.ExitCode -ne 0) { Get-Content setup.log -Tail 60; throw "Setup failed: $($proc.ExitCode)" }
           $appDir = "$env:LOCALAPPDATA\Programs\LomaTunes"
-          foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python\Lib\site-packages\yt_dlp\__init__.py','python-app\ytdlp\main.py')) {
+          foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py')) {
             if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
           }
           $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LomaTunes.lnk"
@@ -624,7 +610,6 @@ jobs:
         env:
           CACHE_HIT_NPM: ${{ steps.cache_npm.outputs.cache-hit }}
           CACHE_HIT_CPYTHON: ${{ steps.cache_cpython.outputs.cache-hit }}
-          CACHE_HIT_PIP: ${{ steps.cache_pip.outputs.cache-hit }}
           CACHE_HIT_NUGET: ${{ steps.cache_nuget.outputs.cache-hit }}
         run: |
           if (Test-Path .\scripts\workflow-timing.ps1) { .\scripts\workflow-timing.ps1 report }

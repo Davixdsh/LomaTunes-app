@@ -11,8 +11,8 @@
 #     2. NuGet package "python" <ver> (Python Software Foundation)
 #        -> preparation interpreter + include/ + libs/
 # - The preparation interpreter is invoked by explicit path, version and
-#   architecture are verified, pip installs ONLY into
-#   runtime/python/Lib/site-packages. Global Python is never touched.
+#   architecture are verified. No third-party packages are installed:
+#   the provider uses only the standard library.
 # - VC++ runtime DLLs are copied next to python312.dll when a VS
 #   redistributable folder is found.
 param(
@@ -74,17 +74,10 @@ New-Item -ItemType Directory -Force "$OutDir\libs" | Out-Null
 Copy-Item "$tools\libs\python$minor.lib" "$OutDir\libs\" -Force
 if (-not (Test-Path "$OutDir\libs\python$minor.lib")) { throw "python$minor.lib not in place" }
 
-# 3. Dependencies into runtime site-packages only
-& $prepPython -m pip --version *> $null
-if ($LASTEXITCODE -ne 0) {
-  & $prepPython -m ensurepip --default-pip
-  if ($LASTEXITCODE -ne 0) { throw "ensurepip failed for preparation interpreter" }
-}
-$req = "$PSScriptRoot\..\python\requirements.txt"
+# 3. No third-party dependencies: standard library only. Keep an empty
+# site-packages so the embeddable ._pth entry stays valid.
 $sitePackages = "$OutDir\Lib\site-packages"
 New-Item -ItemType Directory -Force $sitePackages | Out-Null
-& $prepPython -m pip install --no-warn-script-location --target $sitePackages -r $req
-if ($LASTEXITCODE -ne 0) { throw "pip install of $req failed" }
 
 # 4. Windows-owned Python package -> runtime/python-app
 $appDir = "$PSScriptRoot\..\runtime\python-app"
@@ -123,7 +116,7 @@ if ($vcCopied.Count -eq 0) {
 
 # 6. Verify with the embeddable interpreter itself (.pyd load check)
 $embedPython = "$OutDir\python.exe"
-$verify = "import sys; sys.path.insert(0, r'$appDir'); import yt_dlp, ytmusicapi, pykakasi, pypinyin, hangul_romanize, jaconv, unidecode; from ytdlp import main; print('embed-ok', sys.version.split()[0])"
+$verify = "import sys; sys.path.insert(0, r'$appDir'); from ytdlp import main, innertube, romanization; print('embed-ok', sys.version.split()[0])"
 & $embedPython -c $verify
 if ($LASTEXITCODE -ne 0) { throw "Embedded runtime verification failed (imports/.pyd)" }
 $pyd = Get-ChildItem $sitePackages -Recurse -Filter '*.pyd' -ErrorAction SilentlyContinue

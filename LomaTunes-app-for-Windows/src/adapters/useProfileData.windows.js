@@ -14,7 +14,7 @@ import * as YtDlpBridge from '../../../LomaTunes-app-for-Android/src/native/YtDl
 
 /**
  * Profile data state and logic: user, statistics, runtime
- * (yt-dlp/Python), Firebase and login/logout. Renders nothing.
+ * (InnerTube/Python), Firebase and login/logout. Renders nothing.
  */
 export default function useProfileData(navigation) {
   const [user, setUser] = useState(null);
@@ -42,7 +42,7 @@ export default function useProfileData(navigation) {
   const [runtimeInfo, setRuntimeInfo] = useState(null);
 
   // Safe local-processing diagnostics (no credentials/URLs): shows
-  // whether yt-dlp/Chaquopy is active in the build and the real runtime versions.
+  // whether the InnerTube/Python provider is active in the build and the real runtime versions.
   useEffect(() => {
     let active = true;
     YtDlpBridge.getPythonStatus().then((result) => {

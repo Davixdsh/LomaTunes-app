@@ -1,7 +1,7 @@
 """
 LomaTunes Python Module
 
-Modules for media search, streaming and download via yt-dlp.
+Modules for media search, streaming and download via the own InnerTube provider.
 """
 
 from .search import search_youtube, extract_info, get_audio_formats, get_video_formats, get_stream_url

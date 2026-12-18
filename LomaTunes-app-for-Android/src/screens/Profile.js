@@ -103,7 +103,7 @@ export default function ProfileScreen({ navigation }) {
           <>
             {'\n'}
             Processamento: LOCAL{`\n`}
-            yt-dlp {runtimeInfo.ytDlpVersion || 'v?'} • Python {String(runtimeInfo.pythonVersion || '').split(' ')[0] || '?'}
+            InnerTube {runtimeInfo.providerVersion || 'v?'} • Python {String(runtimeInfo.pythonVersion || '').split(' ')[0] || '?'}
           </>
         ) : (
           <>

@@ -7,7 +7,7 @@ the most complete one. The interface is currently in Portuguese only.
 
 - React Native + Expo (JavaScript interface in `src/`)
 - Kotlin/Java native modules in `android/`
-- Python services in `python/` (yt-dlp, ytmusicapi, romanization),
+- standard-library-only Python services in `python/` (own InnerTube provider, downloads, playlists, romanization fallback),
   embedded in the app with Chaquopy
 - Firebase Authentication / Firestore for account and cloud sync
 - LRCLIB for synchronized lyrics

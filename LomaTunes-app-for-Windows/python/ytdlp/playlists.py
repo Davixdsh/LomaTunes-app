@@ -4,10 +4,13 @@ import re
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
-import requests
-import yt_dlp
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
 
-from .search import _music_client, _search_music
+from . import innertube
+from .search import _search_music
 
 VIDEO = re.compile(r"[A-Za-z0-9_-]{11}")
 YOUTUBE_LIST = re.compile(r"[A-Za-z0-9_-]{10,128}")
@@ -91,31 +94,25 @@ def _playable(track):
 def _youtube(provider, identifier):
     if identifier.startswith("RD") and not identifier.startswith("RDCLAK"):
         raise ValueError("Esse ID é de uma rádio automática. Escolha uma playlist com uma lista fixa de faixas.")
-    if provider == "youtubeMusic":
-        info = _music_client().get_playlist(identifier, limit=None)
-        entries = info.get("tracks")
-    else:
-        options = {"extract_flat": "in_playlist", "skip_download": True, "quiet": True,
-                   "socket_timeout": 12, "retries": 1}
-        with yt_dlp.YoutubeDL(options) as reader:
-            info = reader.extract_info(f"https://www.youtube.com/playlist?list={identifier}", download=False)
-            if not info or info.get("_type") not in ("playlist", "multi_video"):
-                raise ValueError(ACCESS)
-            entries = list(info.get("entries") or [])
-    if entries is None or str(info.get("privacy") or info.get("availability")).lower() == "private":
-        raise ValueError(ACCESS)
+    try:
+        info = innertube.get_playlist(provider, identifier)
+    except Exception as exc:
+        raise ValueError(ACCESS) from exc
+    entries = info.get("tracks") or []
     rows = [_playable(t) if isinstance(t, dict) else None for t in entries]
-    total = info.get("trackCount") if provider == "youtubeMusic" else info.get("playlist_count")
-    omitted = max(0, total - len(rows)) if isinstance(total, int) else 0
-    return info.get("title"), rows, omitted, _largest_thumbnail(info)
+    return info.get("title"), rows, 0, _largest_thumbnail(info)
 
 
 def _public_json(url, **params):
-    response = requests.get(url, params=params, timeout=(5, 20))
-    if response.status_code in (401, 403, 404):
-        raise ValueError(ACCESS)
-    response.raise_for_status()
-    return response.json()
+    full = url + ("?" + urllib.parse.urlencode(params) if params else "")
+    request = urllib.request.Request(full, headers={"User-Agent": "LomaTunes/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403, 404):
+            raise ValueError(ACCESS) from exc
+        raise
 
 
 def _deezer(identifier):

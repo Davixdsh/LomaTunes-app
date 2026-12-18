@@ -363,10 +363,17 @@ begin
   begin
     MarkerText := Trim(String(Marker));
     if (Lowercase(MarkerText) = Lowercase('{#PythonPayloadSha256}')) and
-       FileExists(AppDir + '\python\python312.dll') and
-       FileExists(AppDir + '\python\Lib\site-packages\yt_dlp\__init__.py') then
+       FileExists(AppDir + '\python\python312.dll') then
     begin
       Log('Python payload already current (marker matches pinned SHA-256); skipping download.');
+      { Standard library only: drop legacy third-party packages. }
+      DelTree(AppDir + '\python\Lib\site-packages\yt_dlp', True, True, True);
+      DelTree(AppDir + '\python\Lib\site-packages\ytmusicapi', True, True, True);
+      DelTree(AppDir + '\python\Lib\site-packages\pykakasi', True, True, True);
+      DelTree(AppDir + '\python\Lib\site-packages\pypinyin', True, True, True);
+      DelTree(AppDir + '\python\Lib\site-packages\hangul_romanize', True, True, True);
+      DelTree(AppDir + '\python\Lib\site-packages\jaconv', True, True, True);
+      DelTree(AppDir + '\python\Lib\site-packages\unidecode', True, True, True);
       WizardForm.StatusLabel.Caption := 'Componentes do Python ja atualizados.';
       FileCopy(AppDir + '\python\python312.dll', AppDir + '\python312.dll', False);
       FileCopy(AppDir + '\python\vcruntime140.dll', AppDir + '\vcruntime140.dll', False);
@@ -399,12 +406,20 @@ begin
       'Verifique a conexao com a internet e tente novamente.';
     Exit;
   end;
-  if not (FileExists(AppDir + '\python\python312.dll') and
-          FileExists(AppDir + '\python\Lib\site-packages\yt_dlp\__init__.py')) then
+  if not FileExists(AppDir + '\python\python312.dll') then
   begin
     Result := 'Os componentes do Python baixados estao incompletos. O LomaTunes nao foi instalado.';
     Exit;
   end;
+  { Standard library only: drop legacy third-party packages from the
+    immutable payload before the app ever runs. }
+  DelTree(AppDir + '\python\Lib\site-packages\yt_dlp', True, True, True);
+  DelTree(AppDir + '\python\Lib\site-packages\ytmusicapi', True, True, True);
+  DelTree(AppDir + '\python\Lib\site-packages\pykakasi', True, True, True);
+  DelTree(AppDir + '\python\Lib\site-packages\pypinyin', True, True, True);
+  DelTree(AppDir + '\python\Lib\site-packages\hangul_romanize', True, True, True);
+  DelTree(AppDir + '\python\Lib\site-packages\jaconv', True, True, True);
+  DelTree(AppDir + '\python\Lib\site-packages\unidecode', True, True, True);
   FileCopy(AppDir + '\python\python312.dll', AppDir + '\python312.dll', False);
   FileCopy(AppDir + '\python\vcruntime140.dll', AppDir + '\vcruntime140.dll', False);
   FileCopy(AppDir + '\python\vcruntime140_1.dll', AppDir + '\vcruntime140_1.dll', False);

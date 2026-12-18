@@ -525,3 +525,203 @@ def list_formats(url: str) -> List[Dict[str, Any]]:
         if formats:
             return formats
     raise InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
+
+
+def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") -> Dict[str, Any]:
+    """Return one exact InnerTube format (itag) in the stream-result shape."""
+    video_id = video_id_from_url(url)
+    if not video_id:
+        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+    wanted = str(format_id)
+    last_error = None
+    for client_name in ("VISIONOS", "ANDROID_VR"):
+        started = time.monotonic()
+        try:
+            data = _player(video_id, client_name)
+        except InnerTubeError as exc:
+            last_error = exc
+            continue
+        error = _playability_error(data)
+        if error:
+            last_error = error
+            continue
+        for fmt in _formats(data):
+            if str(fmt.get("itag")) == wanted:
+                kind = "audio" if str(fmt.get("mimeType", "")).startswith("audio/") else "video"
+                return _result(fmt, data, kind or media_type, client_name, started)
+        last_error = InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
+    raise last_error or InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
+
+
+# ---------------------------------------------------------------------------
+# Playlists (browse)
+# ---------------------------------------------------------------------------
+
+def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any]]:
+    if music:
+        overlay = (((item.get("overlay") or {}).get("musicItemThumbnailOverlayRenderer") or {})
+                   .get("content") or {}).get("musicPlayButtonRenderer") or {}
+        video_id = ((overlay.get("playNavigationEndpoint") or {}).get("watchEndpoint") or {}).get("videoId", "")
+        columns = item.get("flexColumns") or []
+        texts = []
+        for column in columns:
+            renderer = (column or {}).get("musicResponsiveListItemFlexColumnRenderer") or {}
+            texts.append(_runs_text(renderer.get("text")))
+        if not texts or not texts[0]:
+            return None
+        parts = [p.strip() for p in (texts[1] if len(texts) > 1 else "").split("•") if p.strip()]
+        duration = 0
+        if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
+            duration = _duration_seconds(parts.pop())
+        if parts and parts[0].lower() in ("song", "música", "musica", "video", "vídeo"):
+            parts.pop(0)
+        artist = parts[0] if parts else ""
+        if not duration:
+            for column in item.get("fixedColumns") or []:
+                renderer = (column or {}).get("musicResponsiveListItemFixedColumnRenderer") or {}
+                text = _runs_text(renderer.get("text"))
+                if re.fullmatch(r"\d+(:\d{2})+", text):
+                    duration = _duration_seconds(text)
+                    break
+        thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
+                  .get("thumbnail") or {}).get("thumbnails") or []
+        title = texts[0]
+    else:
+        video_id = str(item.get("videoId") or "")
+        title = _runs_text(item.get("title"))
+        artist = _runs_text(item.get("shortBylineText")) or _runs_text(item.get("longBylineText"))
+        duration = int(item.get("lengthSeconds") or 0) or _duration_seconds(_runs_text(item.get("lengthText")))
+        thumbs = (item.get("thumbnail") or {}).get("thumbnails") or []
+    if not _VIDEO_ID_RE.match(video_id or "") or not title:
+        return None
+    if title.lower() in ("[deleted video]", "[private video]"):
+        return None
+    return {
+        "id": video_id,
+        "videoId": video_id,
+        "title": title,
+        "artist": artist,
+        "artists": [{"name": artist}] if artist else [],
+        "duration": duration,
+        "thumbnails": thumbs,
+        "thumbnail": _best_thumbnail(thumbs),
+        "uri": f"https://www.youtube.com/watch?v={video_id}",
+    }
+
+
+def _continuation_token(data: Any) -> str:
+    for node in _walk(data):
+        item = node.get("continuationItemRenderer")
+        if isinstance(item, dict):
+            endpoint = item.get("continuationEndpoint") or {}
+            token = ((endpoint.get("continuationCommand") or {}).get("token")
+                     or (endpoint.get("commandExecutorCommand") or {}).get("token") or "")
+            if token:
+                return str(token)
+    return ""
+
+
+def _playlist_title(data: Any) -> str:
+    micro = ((data.get("microformat") or {}).get("microformatDataRenderer") or {})
+    if micro.get("title"):
+        return str(micro["title"])
+    metadata = ((data.get("metadata") or {}).get("playlistMetadataRenderer") or {})
+    if metadata.get("title"):
+        return str(metadata["title"])
+    header = data.get("header") or {}
+    page_header = header.get("pageHeaderRenderer") or {}
+    if page_header.get("pageTitle"):
+        return str(page_header["pageTitle"])
+    for node in _walk(data):
+        for key in ("musicDetailHeaderRenderer", "musicImmersiveHeaderRenderer",
+                    "playlistHeaderRenderer", "pageHeaderRenderer"):
+            header = node.get(key)
+            if isinstance(header, dict):
+                title = _runs_text(header.get("title"))
+                if title:
+                    return title
+    return ""
+
+
+def _lockup_track(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    video_id = str(item.get("contentId") or "")
+    meta = ((item.get("metadata") or {}).get("lockupMetadataViewModel") or {})
+    title = str(((meta.get("title") or {}).get("content")) or "")
+    if not _VIDEO_ID_RE.match(video_id) or not title:
+        return None
+    artist = ""
+    rows = (((meta.get("metadata") or {}).get("contentMetadataViewModel") or {})
+            .get("metadataRows") or [])
+    if rows:
+        parts = (rows[0] or {}).get("metadataParts") or []
+        if parts:
+            artist = str(((parts[0] or {}).get("text") or {}).get("content") or "")
+    thumbs = (((item.get("contentImage") or {}).get("thumbnailViewModel") or {})
+              .get("image") or {}).get("sources") or []
+    duration = 0
+    for node in _walk(item.get("contentImage") or {}):
+        badge = node.get("thumbnailBadgeViewModel")
+        if isinstance(badge, dict) and re.fullmatch(r"\d+(:\d{2})+", str(badge.get("text") or "")):
+            duration = _duration_seconds(str(badge["text"]))
+            break
+    return {
+        "id": video_id, "videoId": video_id, "title": title,
+        "artist": artist, "artists": [{"name": artist}] if artist else [],
+        "duration": duration, "thumbnails": thumbs,
+        "thumbnail": _best_thumbnail(thumbs),
+        "uri": f"https://www.youtube.com/watch?v={video_id}",
+    }
+
+
+def get_playlist(provider: str, playlist_id: str) -> Dict[str, Any]:
+    """Read a public/unlisted playlist through InnerTube browse.
+
+    Returns {title, tracks, thumbnails}; tracks keep playlist order,
+    including duplicates, and continuations are followed (bounded).
+    """
+    music = provider == "youtubeMusic"
+    host = "music.youtube.com" if music else "www.youtube.com"
+    client = "WEB_REMIX" if music else "WEB"
+    browse_id = playlist_id if playlist_id.startswith("VL") else "VL" + playlist_id
+    body: Dict[str, Any] = {"browseId": browse_id}
+    tracks: List[Dict[str, Any]] = []
+    title = ""
+    thumbnails: List[Dict[str, Any]] = []
+    seen_tokens = set()
+    for _page in range(25):
+        data = _post(host, "browse", client, body, timeout=20)
+        if not title:
+            title = _playlist_title(data)
+        if not thumbnails:
+            micro = ((data.get("microformat") or {}).get("microformatDataRenderer") or {})
+            thumbnails = (micro.get("thumbnail") or {}).get("thumbnails") or []
+        renderer_key = "musicResponsiveListItemRenderer" if music else "playlistVideoRenderer"
+        for node in _walk(data):
+            item = node.get(renderer_key)
+            if isinstance(item, dict):
+                track = _playlist_track(item, music)
+                if track:
+                    tracks.append(track)
+            if not music and isinstance(node.get("lockupViewModel"), dict):
+                track = _lockup_track(node["lockupViewModel"])
+                if track:
+                    tracks.append(track)
+            if not thumbnails:
+                for key in ("musicDetailHeaderRenderer", "musicImmersiveHeaderRenderer",
+                            "playlistHeaderRenderer"):
+                    header = node.get(key)
+                    if isinstance(header, dict):
+                        thumbs = (((header.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
+                                  .get("thumbnail") or {}).get("thumbnails")
+                        if not thumbs:
+                            thumbs = (header.get("thumbnail") or {}).get("thumbnails")
+                        if thumbs:
+                            thumbnails = thumbs
+        token = _continuation_token(data)
+        if not token or token in seen_tokens or len(tracks) >= 5000:
+            break
+        seen_tokens.add(token)
+        body = {"continuation": token}
+    if not tracks:
+        raise InnerTubeError("Playlist unavailable or empty", "YTDLP_VIDEO_UNAVAILABLE")
+    return {"title": title, "tracks": tracks, "thumbnails": thumbnails}

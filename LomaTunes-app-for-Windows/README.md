@@ -26,7 +26,7 @@ No Electron, no Tauri, no C#/WinUI, no Python sidecar or subprocess.
   Android's.
 - **Native player:** WinRT `MediaPlayer` behind a TurboModule
   (`native/LomaTunesPlayer/`) plus a Fabric video component.
-  yt-dlp headers are forwarded: HLS/DASH via
+  InnerTube stream headers are forwarded: HLS/DASH via
   `AdaptiveMediaSource` + `HttpClient`, progressive media via an HTTP
   Range stream. SMTC next/previous feed the JS queue. See
   [`docs/player-stage3.md`](docs/player-stage3.md).

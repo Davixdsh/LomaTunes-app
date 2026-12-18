@@ -1,4 +1,4 @@
-"""Local yt-dlp API used by the Android Chaquopy bridge.
+"""Local InnerTube API used by the native bridges.
 
 Every request returns JSON so the Kotlin bridge can keep the React Native API
 small and consistent. No credentials, cookies, or account state are used.
@@ -34,22 +34,13 @@ def get_info() -> Dict[str, Any]:
         "modules": {"search": True, "stream": True, "download": True},
         "platform": sys.platform,
     }
-    # Real version of the yt-dlp bundled in the runtime (safe diagnostics; does not expose
-    # URL, credentials or tokens).
-    try:
-        import yt_dlp
-        info["yt_dlp_version"] = yt_dlp.version.__version__
-    except Exception:
-        info["yt_dlp_version"] = None
+    info["provider"] = "innertube"
     return info
 
 
 def check_dependencies() -> Dict[str, Any]:
-    try:
-        import yt_dlp
-        return {"yt_dlp": {"installed": True, "version": yt_dlp.version.__version__}}
-    except ImportError:
-        return {"yt_dlp": {"installed": False, "version": None}}
+    # Standard library only: no third-party Python packages are bundled.
+    return {"innertube": {"installed": True, "version": VERSION}}
 
 
 def _error_code(message: str) -> str:
@@ -153,7 +144,7 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
 
         raise ValueError(f"Ação desconhecida: {action}")
     except Exception as exc:
-        message = str(exc) or "Erro desconhecido ao executar yt-dlp."
+        message = str(exc) or "Erro desconhecido ao executar o provedor InnerTube."
         safe_message = stream_api._safe_message(message)
         return {
             "success": False,
@@ -171,7 +162,7 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
 def request_json(action: str, payload_json: str = "{}") -> str:
     """JSON transport boundary for Kotlin/React Native.
 
-    Also prints the time spent inside Python/yt-dlp, split by stage
+    Also prints the time spent inside Python/InnerTube, split by stage
     ([SEARCH] for search and [EXTRACT] for info/direct-URL retrieval), so
     the bottleneck (search vs extraction vs network vs player) is explicit.
     """

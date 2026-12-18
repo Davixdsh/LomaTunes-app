@@ -343,7 +343,7 @@ Write-Host 'UI Automation search result row found'
 
 # --- Player modal: open the first result ---
 # Playback is diagnostic in CI, not a publication gate: YouTube's
-# anti-bot check routinely blocks yt-dlp extraction from GitHub
+# anti-bot check routinely blocks InnerTube stream extraction from GitHub
 # runner IPs (YTDLP_AUTH_REQUIRED), which says nothing about
 # playback on a user's machine. Interface, embedded Python and
 # search remain hard gates; real audio is validated manually.

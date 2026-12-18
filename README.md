@@ -29,7 +29,7 @@ Documentation and code comments are in English.
 
 | Folder | What it is |
 | --- | --- |
-| [`LomaTunes-app-for-Android/`](LomaTunes-app-for-Android/) | The Android app: React Native + Expo, Kotlin/Java native modules, and Python services (yt-dlp, ytmusicapi) embedded with Chaquopy. |
+| [`LomaTunes-app-for-Android/`](LomaTunes-app-for-Android/) | The Android app: React Native + Expo, Kotlin/Java native modules, and standard-library-only Python services (own InnerTube provider) embedded with Chaquopy. |
 | [`LomaTunes-app-for-Windows/`](LomaTunes-app-for-Windows/) | The Windows app under development: React Native for Windows (Fabric/New Architecture, Hermes), CPython embedded in-process through a C++ TurboModule, a native MediaPlayer-based player, and an Inno Setup installer. It imports the shared interface directly from the Android `src/` folder. |
 
 GitHub Actions workflows live in [`.github/workflows/`](.github/workflows/).
@@ -47,9 +47,9 @@ Each platform supplies thin native adapters:
   for audio and video. The app is an unpackaged Win32 executable
   distributed with a traditional `LomaTunes-Setup-<version>.exe` installer.
 
-Lyrics come from [LRCLIB](https://lrclib.net/). Search and extraction
-use [ytmusicapi](https://github.com/sigma67/ytmusicapi) and
-[yt-dlp](https://github.com/yt-dlp/yt-dlp).
+Lyrics come from the LomaLyricsEngine providers. Search, playlists,
+streams and downloads use LomaTunes' own InnerTube provider
+(standard library only; no yt-dlp or ytmusicapi).
 
 ## Getting started
 
@@ -76,6 +76,6 @@ respecting copyright and the rights of content owners.
 No license has been chosen yet for the LomaTunes source code; all
 rights are reserved by the author until a license file is added.
 Third-party components keep their own licenses — for example CPython
-(PSF License) and yt-dlp (Unlicense). Microsoft runtime prerequisites
+(PSF License). Microsoft runtime prerequisites
 (Windows App SDK, Visual C++ Redistributable) are redistributed only
 as part of the Windows installer, under Microsoft's terms.
