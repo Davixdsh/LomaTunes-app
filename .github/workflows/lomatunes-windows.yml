@@ -1,0 +1,641 @@
+name: LomaTunes Windows build
+
+# Manual dispatch only: each dispatch is one counted attempt for the
+# selected target (debug / release / installer). Pushes do not burn
+# attempts. Distribution is an unpackaged Win32 app installed by
+# LomaTunes-Setup-<version>.exe (Inno Setup), unpackaged Win32.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Build target for this attempt
+        type: choice
+        options: [debug, release, installer, all]
+        default: debug
+      ui_variant:
+        description: JS root to bundle (minimal = white-screen diagnostic)
+        type: choice
+        options: [original, minimal]
+        default: original
+      publish:
+        description: Publish prerelease after all tests pass
+        type: boolean
+        default: false
+      installer_variant:
+        description: Installer variant (online = small setup downloading prerequisites/Python payload; offline = everything embedded)
+        type: choice
+        options: [online, offline]
+        default: online
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lomatunes-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: LomaTunes-app-for-Windows
+    steps:
+      - name: Start timing
+        shell: pwsh
+        working-directory: .
+        run: |
+          $base = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
+          $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+          Set-Content -Path (Join-Path $base 'lomatunes-timings.tsv') -Value "workflow_start`t$now"
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Pin npm's cache to a known runner path (runner context is not
+      # available in job env). The default Windows profile path did not
+      # exist after npm ci on this runner image (0.1.11 run), so
+      # actions/cache could neither restore nor save it.
+      - name: Pin npm cache path
+        shell: pwsh
+        run: |
+          "NPM_CONFIG_CACHE=$env:RUNNER_TEMP\lomatunes-npm-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Environment versions
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          node --version; npm --version; dotnet --version
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -products * -property installationVersion
+          & $vswhere -latest -products * -property displayName
+          & $vswhere -latest -products * -property installationPath
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name
+          Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name
+
+      - name: Mark cache restore start
+        shell: pwsh
+        run: .\scripts\workflow-timing.ps1 mark cache_restore_start
+
+      # Dependency cache key that ignores the app version bump: the
+      # version fields in package-lock.json change on every release
+      # (0.1.7 -> 0.1.8 -> ...) without any dependency changing, and
+      # hashing the raw lockfile made npm/NuGet exact-miss every build,
+      # forcing a fresh ~1.1 GB NuGet cache save each time. Hash the
+      # lockfile with only the root version fields blanked, plus the
+      # native project files that select NuGet package versions.
+      # Blank by text, not ConvertFrom-Json: the lockfile's root
+      # package key is the empty string (packages.""), which
+      # ConvertFrom-Json rejects without -AsHashTable. The first two
+      # "version" fields in the file are the root ones (lines 3 and
+      # 9, before any dependency entry), so blank exactly those two.
+      - name: Compute dependency cache key
+        id: dep_key
+        shell: pwsh
+        run: |
+          $lock = Get-Content package-lock.json -Raw
+          $material = [regex]::Replace($lock, '"version": "[^"]*"', '"version": ""', 2)
+          foreach ($f in (Get-ChildItem windows -Recurse -Filter *.vcxproj | Sort-Object FullName)) {
+            $material += Get-Content $f.FullName -Raw
+          }
+          if (Test-Path NuGet.config) { $material += Get-Content NuGet.config -Raw }
+          $bytes = [Text.Encoding]::UTF8.GetBytes($material)
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          "key=$hash" >> $env:GITHUB_OUTPUT
+          Write-Host "Dependency cache key: $hash"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # NPM_CONFIG_CACHE above pins the exact directory npm ci writes.
+      - name: Cache npm downloads
+        id: cache_npm
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\lomatunes-npm-cache
+          key: windows-x64-npm-v2-${{ steps.dep_key.outputs.key }}
+          restore-keys: |
+            windows-x64-npm-v2-
+            node-cache-Windows-x64-npm-
+
+      # Cache only downloaded inputs, never build outputs or an old
+      # installer: compilation always runs on the current code.
+      # CPython embeddable zip + official NuGet python package, keyed by
+      # the exact CPython version the prepare script verifies.
+      - name: Cache CPython downloads
+        id: cache_cpython
+        uses: actions/cache/restore@v4
+        with:
+          path: ~\AppData\Local\Temp\lomatunes-python-prep-3.12.10
+          key: windows-x64-cpython-3.12.10-v1
+
+      - name: Cache pip downloads
+        id: cache_pip
+        uses: actions/cache/restore@v4
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: windows-x64-pip-py3.12.10-${{ hashFiles('LomaTunes-app-for-Windows/python/requirements.txt') }}
+          restore-keys: |
+            windows-x64-pip-py3.12.10-
+
+      - name: Cache NuGet packages
+        id: cache_nuget
+        uses: actions/cache/restore@v4
+        with:
+          path: ~\.nuget\packages
+          key: windows-x64-nuget-v2-${{ steps.dep_key.outputs.key }}
+          restore-keys: |
+            windows-x64-nuget-v2-
+            windows-x64-nuget-
+
+      - name: Mark cache restore end
+        shell: pwsh
+        run: |
+          .\scripts\workflow-timing.ps1 mark cache_restore_end
+          Write-Host "Cache hits: npm=${{ steps.cache_npm.outputs.cache-hit }} cpython=${{ steps.cache_cpython.outputs.cache-hit }} pip=${{ steps.cache_pip.outputs.cache-hit }} nuget=${{ steps.cache_nuget.outputs.cache-hit }}"
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Save npm download cache
+        if: steps.cache_npm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\lomatunes-npm-cache
+          key: windows-x64-npm-v2-${{ steps.dep_key.outputs.key }}
+
+      - name: Check single React
+        shell: pwsh
+        run: |
+          npm ls react react-native react-native-windows
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Prepare embedded CPython runtime
+        shell: pwsh
+        run: |
+          .\scripts\prepare-python-runtime.ps1
+          .\scripts\workflow-timing.ps1 mark deps_prep_end
+
+      # Save download caches right after preparation (not in a post step,
+      # which is skipped when a later step fails), so the next run is warm
+      # even if packaging/installation fails.
+      - name: Save CPython download cache
+        if: steps.cache_cpython.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~\AppData\Local\Temp\lomatunes-python-prep-3.12.10
+          key: windows-x64-cpython-3.12.10-v1
+
+      - name: Save pip download cache
+        if: steps.cache_pip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: windows-x64-pip-py3.12.10-${{ hashFiles('LomaTunes-app-for-Windows/python/requirements.txt') }}
+
+      - name: Codegen
+        shell: pwsh
+        run: |
+          npx react-native codegen-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Autolink
+        shell: pwsh
+        run: |
+          npx react-native autolink-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Show generated diffs (autolink/codegen)
+        shell: pwsh
+        working-directory: .
+        run: git diff --stat -- LomaTunes-app-for-Windows/windows
+
+      - name: Tests
+        shell: pwsh
+        run: |
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Public Firebase client config from GitHub variables or secrets.
+      # Step-level env only (secrets context is invalid at job level);
+      # values are never printed and empty values must not fail the build.
+      - name: Bundle
+        shell: pwsh
+        env: &firebase-env
+          EXPO_PUBLIC_FIREBASE_API_KEY: ${{ vars.EXPO_PUBLIC_FIREBASE_API_KEY || secrets.EXPO_PUBLIC_FIREBASE_API_KEY }}
+          EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || secrets.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
+          EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_PROJECT_ID || secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
+          EXPO_PUBLIC_FIREBASE_APP_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_APP_ID || secrets.EXPO_PUBLIC_FIREBASE_APP_ID }}
+        run: |
+          $firebaseConfigured = [bool]($env:EXPO_PUBLIC_FIREBASE_API_KEY -and $env:EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN -and $env:EXPO_PUBLIC_FIREBASE_PROJECT_ID -and $env:EXPO_PUBLIC_FIREBASE_APP_ID)
+          Write-Host "Firebase public config present: $firebaseConfigured (values not printed; absence does not fail the build)"
+          if ('${{ inputs.ui_variant }}' -eq 'minimal') {
+            npx react-native bundle --platform windows --dev false --entry-file index.minimal.js --bundle-output build/index.windows.bundle --assets-dest build/assets --reset-cache
+          } else {
+            npm run bundle:windows
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Mark prebuild end
+        shell: pwsh
+        run: .\scripts\workflow-timing.ps1 mark prebuild_end
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+
+      # /restore is mandatory: without it the CppWinRT/WindowsAppSDK targets
+      # never load and .idl files fall back to classic MIDL (MIDL2025).
+      # SDK 26100 / toolset v145 are set in the projects themselves.
+      - name: Build Debug x64
+        if: inputs.target == 'debug' || inputs.target == 'all'
+        shell: pwsh
+        run: |
+          msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Debug /p:Platform=x64 /m /v:minimal /bl:debug.binlog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem windows -Recurse -Filter LomaTunes.exe | Select-Object -First 1
+          if (-not $exe) { throw 'Debug build produced no LomaTunes.exe' }
+          $exe.FullName
+
+      # Release x64 is also the native build the installer packages.
+      - name: Build Release x64
+        if: inputs.target == 'release' || inputs.target == 'installer' || inputs.target == 'all'
+        shell: pwsh
+        env: *firebase-env
+        run: |
+          .\scripts\workflow-timing.ps1 mark msbuild_start
+          msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal /bl:release.binlog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\scripts\workflow-timing.ps1 mark msbuild_end
+          $exe = Get-ChildItem windows -Recurse -Filter LomaTunes.exe |
+            Where-Object { $_.FullName -match '\\x64\\Release\\' } | Select-Object -First 1
+          if (-not $exe) { throw 'Release build produced no LomaTunes.exe' }
+          $exe.FullName
+
+      - name: Save NuGet package cache
+        if: always() && steps.cache_nuget.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~\.nuget\packages
+          key: windows-x64-nuget-v2-${{ steps.dep_key.outputs.key }}
+
+      - name: Prepare distribution folder
+        if: inputs.target == 'installer' || inputs.target == 'all'
+        shell: pwsh
+        run: |
+          if ('${{ inputs.installer_variant }}' -eq 'online') {
+            .\scripts\prepare-distribution.ps1 -ExcludePython
+          } else {
+            .\scripts\prepare-distribution.ps1
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\scripts\workflow-timing.ps1 mark distribution_end
+
+      # Delta update package: hash manifest of the whole distribution
+      # (also shipped inside the app folder as update-manifest.json)
+      # plus a zip with only the files changed versus the previous
+      # published manifest. The installed LomaTunes-Update.ps1 uses
+      # them to update without reinstalling everything, falling back
+      # to the full Setup when the delta does not apply. Online
+      # variant only: the offline distribution embeds Python, whose
+      # tree is not part of the delta contract.
+      - name: Generate update manifest and delta package
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'online'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          node tools/delta-update.cjs manifest --dir dist/LomaTunes --version $version --payload-json installer/python-payload.json --out dist/LomaTunes/update-manifest.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force installer/Output | Out-Null
+          # Previous published manifest (newest release carrying one);
+          # absent on the first delta release, then the delta carries
+          # every file and the updater still verifies by hash.
+          $previous = $null
+          $releases = gh release list --repo $env:GITHUB_REPOSITORY --limit 20 --json tagName | ConvertFrom-Json
+          foreach ($rel in $releases) {
+            $assets = gh release view $rel.tagName --repo $env:GITHUB_REPOSITORY --json assets | ConvertFrom-Json
+            $manifestAsset = $assets.assets | Where-Object { $_.name -match '^update-manifest-.+\.json$' } | Select-Object -First 1
+            if ($manifestAsset) {
+              gh release download $rel.tagName --repo $env:GITHUB_REPOSITORY --pattern $manifestAsset.name --dir $env:RUNNER_TEMP --clobber
+              $previous = Join-Path $env:RUNNER_TEMP $manifestAsset.name
+              Write-Host "Previous update manifest: $($rel.tagName)/$($manifestAsset.name)"
+              break
+            }
+          }
+          $deltaArgs = @('tools/delta-update.cjs', 'delta', '--dir', 'dist/LomaTunes',
+            '--manifest', 'dist/LomaTunes/update-manifest.json',
+            '--out-zip', "installer/Output/LomaTunes-Update-$version.zip",
+            '--out-manifest', "installer/Output/update-manifest-$version.json")
+          if ($previous) { $deltaArgs += @('--previous', $previous) }
+          node @deltaArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $delta = Get-Item "installer/Output/LomaTunes-Update-$version.zip"
+          Write-Host "Delta package: $($delta.Name) $($delta.Length) bytes"
+          "Delta package $($delta.Name): $($delta.Length) bytes" >> $env:GITHUB_STEP_SUMMARY
+
+      # Offline variant only: official Microsoft prerequisites embedded
+      # in the setup; signatures verified here. Cached like the other
+      # downloads, keyed by month so the 'latest' aka.ms installers
+      # still refresh regularly instead of freezing. The online
+      # variant downloads them from aka.ms at install time instead
+      # (signature verified by the setup), so no cache is needed.
+      - name: Prerequisite cache key
+        id: prereq_key
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'offline'
+        shell: pwsh
+        run: |
+          $month = [DateTime]::UtcNow.ToString('yyyy-MM')
+          "month=$month" >> $env:GITHUB_OUTPUT
+
+      - name: Cache official prerequisites
+        id: cache_prereqs
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'offline'
+        uses: actions/cache/restore@v4
+        with:
+          path: LomaTunes-app-for-Windows/installer/prereqs
+          key: windows-x64-prereqs-${{ steps.prereq_key.outputs.month }}-${{ hashFiles('LomaTunes-app-for-Windows/scripts/download-prereqs.ps1') }}
+
+      - name: Download official prerequisites
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'offline'
+        shell: pwsh
+        run: |
+          Write-Host "Prerequisite cache hit: ${{ steps.cache_prereqs.outputs.cache-hit }}"
+          .\scripts\download-prereqs.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Save prerequisite cache
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'offline' && steps.cache_prereqs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: LomaTunes-app-for-Windows/installer/prereqs
+          key: windows-x64-prereqs-${{ steps.prereq_key.outputs.month }}-${{ hashFiles('LomaTunes-app-for-Windows/scripts/download-prereqs.ps1') }}
+
+      - name: Build Inno Setup installer
+        if: inputs.target == 'installer' || inputs.target == 'all'
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = Get-Item $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = Get-Item "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ('${{ inputs.installer_variant }}' -eq 'online') {
+            $payload = Get-Content installer\python-payload.json -Raw | ConvertFrom-Json
+            Write-Host "Online installer: Python payload $($payload.version) $($payload.url)"
+            & $iscc.Source "/DAppVersion=$version" /DOnlineInstaller "/DPythonPayloadUrl=$($payload.url)" "/DPythonPayloadSha256=$($payload.sha256)" installer\LomaTunes.iss
+          } else {
+            & $iscc.Source "/DAppVersion=$version" installer\LomaTunes.iss
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setupName = "LomaTunes-Setup-$version.exe"
+          $setup = "installer\Output\$setupName"
+          if (-not (Test-Path $setup)) { throw "Installer not produced: $setup" }
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          Write-Host "$setupName (${{ inputs.installer_variant }}): $((Get-Item $setup).Length) bytes SHA256: $hash"
+          "$setupName SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
+          .\scripts\workflow-timing.ps1 mark installer_end
+
+      # Real per-user install test on the runner: silent setup, Start
+      # Menu shortcut, no desktop shortcut unless selected, app process
+      # starts and stays alive, silent uninstall removes the app and
+      # preserves user data. Interactive UI/search/playback still need
+      # a human on Windows.
+      - name: Install, launch and uninstall test
+        if: success() && (inputs.target == 'installer' || inputs.target == 'all')
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setup = (Resolve-Path "installer\Output\LomaTunes-Setup-$version.exe").Path
+          # Seed disposable cache + user data before installing: setup
+          # must clear only cache folders and preserve user data.
+          $dataDir = "$env:LOCALAPPDATA\LomaTunes"
+          foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
+            New-Item -ItemType Directory -Force (Join-Path $dataDir $cacheDir) | Out-Null
+            Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
+          }
+          Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
+          $proc = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=setup.log' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { Get-Content setup.log -Tail 60; throw "Setup failed: $($proc.ExitCode)" }
+          $appDir = "$env:LOCALAPPDATA\Programs\LomaTunes"
+          foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python\Lib\site-packages\yt_dlp\__init__.py','python-app\ytdlp\main.py')) {
+            if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
+          }
+          $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LomaTunes.lnk"
+          if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing' }
+          if (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk") { throw 'Desktop shortcut created without selection' }
+          foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
+            if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Installer did not clear $cacheDir" }
+          }
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'Installer removed user data while clearing cache' }
+          $installedVersion = Get-Content (Join-Path $dataDir 'installed-version.txt') -Raw
+          $packageVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($installedVersion.Trim() -ne $packageVersion) { throw "Installed version marker mismatch: $installedVersion vs $packageVersion" }
+          Write-Host "Installer cache clear OK; user data preserved; version $packageVersion"
+          .\scripts\workflow-timing.ps1 mark install_end
+          Start-Process (Join-Path $appDir 'LomaTunes.exe') -WorkingDirectory $appDir
+          $app = $null
+          foreach ($i in 1..20) {
+            Start-Sleep -Seconds 1
+            $app = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($app) { break }
+          }
+          if (-not $app) { throw 'LomaTunes process did not start' }
+          Start-Sleep -Seconds 5
+          $app.Refresh()
+          if ($app.HasExited) { throw "LomaTunes exited early with code $($app.ExitCode)" }
+          Write-Host "App process alive after launch: PID $($app.Id)"
+          # Interface must actually mount (UI Automation on the installed
+          # exe), not just keep a process alive.
+          $expected = if ('${{ inputs.ui_variant }}' -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Biblioteca' }
+          $searchQuery = if ('${{ inputs.ui_variant }}' -eq 'minimal') { '' } else { 'lofi beats' }
+          & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery
+          $uiOk = ($LASTEXITCODE -eq 0)
+          $log = "$env:LOCALAPPDATA\LomaTunes\logs\startup.log"
+          if (Test-Path $log) { Write-Host '--- startup.log ---'; Get-Content $log }
+          if (-not $uiOk) { throw "Interface/search check failed (see check-ui output above; expected element '$expected')" }
+          if ('${{ inputs.ui_variant }}' -ne 'minimal') {
+            $logText = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+            if ($logText -notmatch 'Python status:.*"search_ready":true') {
+              throw 'Embedded Python not search-ready in installed app (see startup.log above)'
+            }
+            if ($logText -notmatch '\[SEARCH\] type=music .*success=true') {
+              throw 'No search evidence in startup.log'
+            }
+            # Playback is diagnostic only in CI: YouTube anti-bot
+            # routinely blocks extraction from runner IPs, so
+            # mediaOpened/firstPlaying must not gate publication.
+            # Interface, Python readiness and search above are the
+            # hard gates; real audio is Davi's manual test.
+            if (($logText -match 'mediaOpened generation=') -and
+                ($logText -match 'firstPlaying generation=')) {
+              Write-Host 'Playback diagnostic: mediaOpened and firstPlaying evidenced in startup.log'
+            } elseif ($logText -match 'YTDLP_AUTH_REQUIRED|Sign in to confirm.*not a bot') {
+              Write-Host 'Playback diagnostic: NOT evidenced in CI - YouTube anti-bot blocked extraction on the runner; manual playback test required'
+            } else {
+              Write-Host 'Playback diagnostic: NOT evidenced in CI - no mediaOpened/firstPlaying in startup.log; manual playback test required'
+            }
+            if ($logText -notmatch 'Update cache clear: version=.*cleared=true') {
+              throw 'First launch did not clear AsyncStorage cache for installed version'
+            }
+            Write-Host 'Embedded Python and search evidenced in startup.log'
+          }
+          Write-Host "Interface mounted: '$expected' found via UI Automation"
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          .\scripts\workflow-timing.ps1 mark launch_end
+          # User data must survive uninstall by default.
+          $dataDir = "$env:LOCALAPPDATA\LomaTunes"
+          New-Item -ItemType Directory -Force $dataDir | Out-Null
+          Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
+          $uninstaller = Get-ChildItem $appDir -Filter 'unins*.exe' | Select-Object -First 1
+          if (-not $uninstaller) { throw 'Uninstaller missing' }
+          $un = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($un.ExitCode -ne 0) { throw "Uninstall failed: $($un.ExitCode)" }
+          if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after uninstall' }
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by uninstall' }
+          .\scripts\workflow-timing.ps1 mark uninstall_end
+          # Reinstall (update path) with the desktop task selected: the
+          # shortcut must appear only now, data must still be there, and
+          # a second uninstall must clean up again.
+          foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
+            New-Item -ItemType Directory -Force (Join-Path $dataDir $cacheDir) | Out-Null
+            Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
+          }
+          $proc2 = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon','/LOG=setup2.log' -Wait -PassThru
+          if ($proc2.ExitCode -ne 0) { Get-Content setup2.log -Tail 60; throw "Reinstall failed: $($proc2.ExitCode)" }
+          if (-not (Test-Path (Join-Path $appDir 'LomaTunes.exe'))) { throw 'Reinstall missing LomaTunes.exe' }
+          if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing after reinstall' }
+          if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing after selecting task' }
+          # The desktop shortcut once rendered blank because it relied on
+          # Explorer extracting the exe's embedded icon; it must carry an
+          # explicit IconLocation to the shipped LomaTunes.ico.
+          if (-not (Test-Path (Join-Path $appDir 'LomaTunes.ico'))) { throw 'LomaTunes.ico missing from install folder' }
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($lnk in @("$env:USERPROFILE\Desktop\LomaTunes.lnk", $startMenu)) {
+            $iconLocation = $shell.CreateShortcut($lnk).IconLocation
+            if ($iconLocation -notlike "*LomaTunes.ico*") { throw "Shortcut $lnk icon is '$iconLocation', expected LomaTunes.ico" }
+          }
+          Write-Host 'Shortcut icons point at LomaTunes.ico'
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data lost on reinstall' }
+          foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
+            if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Reinstall did not clear $cacheDir" }
+          }
+          Write-Host 'Reinstall with desktopicon task OK'
+          $uninstaller2 = Get-ChildItem $appDir -Filter 'unins*.exe' | Select-Object -First 1
+          $un2 = Start-Process $uninstaller2.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($un2.ExitCode -ne 0) { throw "Second uninstall failed: $($un2.ExitCode)" }
+          if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after second uninstall' }
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by second uninstall' }
+          .\scripts\workflow-timing.ps1 mark reinstall_end
+
+      # Publish only after build + distribution + install/launch/
+      # uninstall/reinstall tests all passed. The Setup is the main
+      # Release asset; a SHA256 file accompanies it.
+      - name: Publish prerelease with installer
+        if: success() && inputs.publish && inputs.ui_variant == 'original' && (inputs.target == 'installer' || inputs.target == 'all')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setupName = "LomaTunes-Setup-$version.exe"
+          $setup = "installer\Output\$setupName"
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          "$hash  $setupName" | Set-Content "installer\Output\$setupName.sha256"
+          $short = $env:GITHUB_SHA.Substring(0,7)
+          $tag = "windows-setup-$short"
+          $notes = @"
+          LomaTunes for Windows $version (unpackaged Win32 + Inno Setup installer).
+
+          Download $setupName and run it. It installs per-user to
+          %LOCALAPPDATA%\Programs\LomaTunes, creates a Start Menu shortcut,
+          optionally a desktop shortcut, and automatically installs the
+          official Microsoft prerequisites when missing (Windows App SDK
+          Runtime 1.8 x64 and Visual C++ Redistributable x64). This is the
+          small online setup: at install time it downloads only what is
+          missing -- Microsoft prerequisites from the official aka.ms
+          links (signature verified) and the embedded CPython 3.12 x64
+          payload from the public LomaTunes-Python-dependances repository
+          (SHA-256 verified). An internet connection is required to
+          install. No certificate or Python to install by hand.
+
+          Installing this version clears disposable app cache only;
+          playlists, favorites, history, account, settings and downloads
+          are preserved. Already-installed copies can instead run
+          LomaTunes-Update.ps1 from the app folder: it downloads only
+          the files that changed (update-manifest-$version.json +
+          LomaTunes-Update-$version.zip, SHA-256 verified) and falls
+          back to this full setup when the delta does not apply.
+
+          Requirements: Windows 10 version 1809 (build 17763) or later, x64.
+          The installer is unsigned (no commercial code-signing certificate),
+          so Windows SmartScreen may warn on first run.
+
+          SHA-256: $hash
+          Commit: $env:GITHUB_SHA
+          "@
+          # Delta assets ride along when generated (online variant):
+          # the hash manifest and the changed-files-only update zip
+          # consumed by the installed LomaTunes-Update.ps1.
+          $assets = @($setup, "installer\Output\$setupName.sha256")
+          foreach ($extra in @("installer\Output\update-manifest-$version.json", "installer\Output\LomaTunes-Update-$version.zip")) {
+            if (Test-Path $extra) { $assets += $extra }
+          }
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "LomaTunes Windows $version (Setup $short)" --notes $notes --prerelease
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Published prerelease $tag"
+          .\scripts\workflow-timing.ps1 mark publish_end
+
+      - name: Upload installer artifact
+        if: success() && (inputs.target == 'installer' || inputs.target == 'all')
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: LomaTunes-Setup-${{ github.sha }}
+          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Upload startup log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: lomatunes-startup-log-${{ github.sha }}
+          path: |
+            ~\AppData\Local\LomaTunes\logs\startup.log
+            LomaTunes-app-for-Windows/ui-screenshot*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Timing report
+        if: always()
+        shell: pwsh
+        env:
+          CACHE_HIT_NPM: ${{ steps.cache_npm.outputs.cache-hit }}
+          CACHE_HIT_CPYTHON: ${{ steps.cache_cpython.outputs.cache-hit }}
+          CACHE_HIT_PIP: ${{ steps.cache_pip.outputs.cache-hit }}
+          CACHE_HIT_NUGET: ${{ steps.cache_nuget.outputs.cache-hit }}
+        run: |
+          if (Test-Path .\scripts\workflow-timing.ps1) { .\scripts\workflow-timing.ps1 report }
+
+      - name: Upload binlogs
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: lomatunes-windows-binlogs-${{ github.sha }}
+          path: LomaTunes-app-for-Windows/*.binlog
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0

@@ -1,0 +1,106 @@
+#pragma once
+// React Native Windows TurboModule surface for the embedded CPython core.
+// JS spec: src/specs/NativeLomaTunesPython.ts (Codegen, name "LomaTunesPython").
+// Methods return Promises resolved from the Python worker thread, so JS/UI
+// never block on yt-dlp/ytmusicapi work.
+#include "EmbeddedPython.h"
+#include "JSValue.h"
+#include "NativeModules.h"
+
+#include <windows.h>
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+using namespace winrt::Microsoft::ReactNative;
+
+namespace winrt::LomaTunesWindows {
+
+REACT_MODULE(LomaTunesPythonModule, L"LomaTunesPython")
+struct LomaTunesPythonModule {
+  REACT_INIT(Initialize)
+  void Initialize(ReactContext const& reactContext) noexcept {
+    m_reactContext = reactContext;
+    // Runtime layout inside the app package (prepared at build time by
+    // scripts/prepare-python-runtime.ps1):
+    //   python/            embeddable CPython 3.12 x64 (python312.dll, ...)
+    //   python/Lib/site-packages/   yt-dlp, ytmusicapi, romanization deps
+    //   python-app/        copy of LomaTunes-app-for-Windows/python (ytdlp/)
+    // Beside the executable, NOT the current directory: the installed
+    // layout puts python\ and python-app\ next to LomaTunes.exe, and
+    // the process working directory is not guaranteed to be that folder.
+    std::vector<wchar_t> exePath(MAX_PATH);
+    DWORD exePathLen = 0;
+    for (;;) {
+      exePathLen = GetModuleFileNameW(
+          nullptr, exePath.data(), static_cast<DWORD>(exePath.size()));
+      if (exePathLen == 0 ||
+          exePathLen < static_cast<DWORD>(exePath.size())) {
+        break;
+      }
+      // Truncated (long install path): grow instead of silently
+      // falling back to the working directory.
+      exePath.resize(exePath.size() * 2);
+    }
+    auto exeDir = exePathLen > 0
+        ? std::filesystem::path(exePath.data()).parent_path()
+        : std::filesystem::current_path();
+    lomatunes::EmbeddedPythonConfig config;
+    config.pythonHome = (exeDir / L"python").wstring();
+    config.moduleSearchPaths = {
+        (exeDir / L"python-app").wstring(),
+        (exeDir / L"python" / L"Lib" / L"site-packages").wstring(),
+    };
+    std::string error;
+    // Result is kept in the singleton (stage + real CPython error) and
+    // surfaced through getStatus()/per-call errors; the app window must
+    // still open without the Python runtime.
+    m_pythonReady =
+        lomatunes::EmbeddedPython::instance().initialize(config, error);
+    m_pythonInitError = error;
+  }
+
+  REACT_METHOD(request)
+  void request(std::string action, std::string payloadJson,
+               ReactPromise<std::string> promise) noexcept {
+    auto future = lomatunes::EmbeddedPython::instance().request(
+        std::move(action), std::move(payloadJson));
+    std::thread([future = std::move(future), promise]() mutable {
+      promise.Resolve(future.get());
+    }).detach();
+  }
+
+  REACT_METHOD(romanize)
+  void romanize(std::string payloadJson,
+                ReactPromise<std::string> promise) noexcept {
+    auto future =
+        lomatunes::EmbeddedPython::instance().romanize(std::move(payloadJson));
+    std::thread([future = std::move(future), promise]() mutable {
+      promise.Resolve(future.get());
+    }).detach();
+  }
+
+  REACT_METHOD(cancelCurrentRequest)
+  void cancelCurrentRequest(ReactPromise<std::string> promise) noexcept {
+    lomatunes::EmbeddedPython::instance().cancelCurrent();
+    promise.Resolve("{\"success\":true}");
+  }
+
+  REACT_METHOD(getStatus)
+  void getStatus(ReactPromise<std::string> promise) noexcept {
+    // Native detailed status (initialized/imports/versions/stage/error),
+    // NOT ytdlp.main "status": that import is itself part of the check.
+    auto future = lomatunes::EmbeddedPython::instance().status();
+    std::thread([future = std::move(future), promise]() mutable {
+      promise.Resolve(future.get());
+    }).detach();
+  }
+
+ private:
+  ReactContext m_reactContext{nullptr};
+  bool m_pythonReady = false;
+  std::string m_pythonInitError;
+};
+
+}  // namespace winrt::LomaTunesWindows

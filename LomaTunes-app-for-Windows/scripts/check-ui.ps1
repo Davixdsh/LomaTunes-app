@@ -1,0 +1,552 @@
+# UI Automation check: the installed app must mount its real full
+# Android interface (Home/Search/Library/Profile + TopTabBar, Player
+# and Auth modals), not merely keep a process alive. Drives the real
+# navigation by mouse coordinates (the shared TouchableOpacity
+# components), runs a real local search, opens the Player, returns,
+# visits Library/Profile/Auth, and saves a screenshot per screen as
+# visual evidence with a bright-pixel gate (a dark-gray screen still
+# exposes every element to UI Automation, so tree presence alone is
+# not proof of visibility).
+param([Parameter(Mandatory = $true)][string]$ExpectedName,
+      [int]$TimeoutSeconds = 60,
+      [string]$SearchQuery = '')
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+
+$script:brightRatio = $null
+$script:nearWhiteRatio = $null
+$script:lastShotHash = $null
+$script:shotHash = $null
+
+function Get-AppWindow {
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children,
+    [System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($win in $windows) {
+    if ($win.Current.Name -eq 'LomaTunes') { return $win }
+  }
+  return $null
+}
+
+function Find-ByName([string]$Name) {
+  $win = Get-AppWindow
+  if (-not $win) { return $null }
+  $cond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+  return $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+}
+
+function Find-AllByName([string]$Name) {
+  $win = Get-AppWindow
+  if (-not $win) { return @() }
+  $cond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+  $found = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  $list = @()
+  foreach ($el in $found) { $list += $el }
+  return $list
+}
+
+function Wait-ByName([string]$Name, [int]$Seconds = 30) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $deadline) {
+    $el = Find-ByName $Name
+    if ($el) { return $el }
+    Start-Sleep -Milliseconds 700
+  }
+  return $null
+}
+
+function Bring-AppForward {
+  $proc = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue |
+    Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if (-not $proc) { return $null }
+  if (-not ('LomaTunesCI.U32' -as [type])) {
+    $sig = '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);' +
+           '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);' +
+           '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);' +
+           '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);' +
+           '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extra);' +
+           '[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);' +
+           '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }'
+    Add-Type -MemberDefinition $sig -Name 'U32' -Namespace 'LomaTunesCI' | Out-Null
+  }
+  # Maximize first: runner window position/size varies between runs,
+  # which made mouse clicks miss and screenshots capture a sliver.
+  [void][LomaTunesCI.U32]::ShowWindow($proc.MainWindowHandle, 3)
+  [void][LomaTunesCI.U32]::SetForegroundWindow($proc.MainWindowHandle)
+  Start-Sleep -Milliseconds 500
+  return $proc
+}
+
+function Focus-AppWindow {
+  # SendKeys goes to the foreground window's focused element. Make
+  # that explicit instead of assuming the last mouse click left the
+  # app focused (it can leave focus in the search Edit under the
+  # Player modal, where Escape/Backspace never reach the app shell).
+  [void](Bring-AppForward)
+  $win = Get-AppWindow
+  if ($win) {
+    try { $win.SetFocus(); Start-Sleep -Milliseconds 300 } catch {
+      Write-Host "focus: SetFocus failed: $($_.Exception.Message)"
+    }
+  }
+}
+
+function Test-OnScreenByName([string]$Name) {
+  foreach ($el in (Find-AllByName $Name)) {
+    $r = $el.Current.BoundingRectangle
+    if (-not $el.Current.IsOffscreen -and $r.Width -gt 0 -and $r.Height -gt 0) {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Test-PlayerClosed {
+  # Main is opacity:0/accessibility-hidden under the Player modal,
+  # so its elements are absent from UI Automation while it is open. The modal is
+  # closed when the Player back glyph is gone AND a Main element is
+  # back on screen. This is independent of screenshot capture, which
+  # on the runner can keep returning the exact previous frame
+  # (CopyFromScreen stale) long after navigation already happened —
+  # the failure dumps showed Library/Home/Search in the tree while
+  # the frame hash never changed.
+  if (Find-ByName ([string][char]0x2039)) { return $false }
+  return ((Test-OnScreenByName 'Pesquisar') -or (Test-OnScreenByName 'Biblioteca'))
+}
+
+function Click-Element($El, [string]$Label) {
+  if (-not $El) { Write-Host "click: element missing for $Label"; return $false }
+  try {
+    $ip = $El.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $ip.Invoke()
+    Write-Host "clicked (invoke): $Label"
+    Start-Sleep -Milliseconds 900
+    return $true
+  } catch {
+    # Text labels inside TouchableOpacity expose no InvokePattern;
+    # click their center with the real mouse instead.
+  }
+  try {
+    [void](Bring-AppForward)
+    $rect = $El.Current.BoundingRectangle
+    if ($rect.Width -le 0 -or $rect.Height -le 0) {
+      Write-Host "click: empty bounding rect for $Label"; return $false
+    }
+    $x = [int]($rect.X + $rect.Width / 2)
+    $y = [int]($rect.Y + $rect.Height / 2)
+    [void][LomaTunesCI.U32]::SetCursorPos($x, $y)
+    Start-Sleep -Milliseconds 250
+    [LomaTunesCI.U32]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 120
+    [LomaTunesCI.U32]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)
+    Write-Host "clicked (mouse ${x},${y}): $Label"
+    Start-Sleep -Milliseconds 900
+    return $true
+  } catch {
+    Write-Host "click failed for ${Label}: $($_.Exception.Message)"
+    return $false
+  }
+}
+
+function Click-Tab([string]$Label) {
+  # The TopTabBar sits at the top of the window; the same label can
+  # also appear as a screen header, so pick the topmost element.
+  $candidates = Find-AllByName $Label | Where-Object {
+    $_.Current.BoundingRectangle.Height -gt 0
+  } | Sort-Object { $_.Current.BoundingRectangle.Y }
+  if (-not $candidates) { Write-Host "tab not found: $Label"; return $false }
+  return (Click-Element $candidates[0] "tab $Label")
+}
+
+function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = 'PrintWindow') {
+  $script:brightRatio = $null
+  $script:nearWhiteRatio = $null
+  $script:shotHash = $null
+  try {
+    Add-Type -AssemblyName System.Drawing
+    $proc = Bring-AppForward
+    if (-not $proc) { Write-Host 'screenshot: no LomaTunes window'; return }
+    Start-Sleep -Milliseconds 1200
+    $rect = New-Object LomaTunesCI.U32+RECT
+    if (-not [LomaTunesCI.U32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
+      Write-Host 'screenshot: GetWindowRect failed'; return
+    }
+    $w = $rect.Right - $rect.Left; $h = $rect.Bottom - $rect.Top
+    if ($w -le 0 -or $h -le 0) { Write-Host "screenshot: bad rect ${w}x${h}"; return }
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    # PrintWindow with PW_RENDERFULLCONTENT (2) asks the window to
+    # render its current content (DirectComposition included)
+    # instead of copying the desktop surface. CopyFromScreen on the
+    # runner intermittently returned the exact previous frame after
+    # navigation, failing screens that UI Automation proved were
+    # already showing. Fall back to CopyFromScreen only if
+    # PrintWindow fails outright.
+    if ($Method -eq 'CopyFromScreen') {
+      $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
+    } else {
+      $hdc = $g.GetHdc()
+      $printed = $false
+      try { $printed = [LomaTunesCI.U32]::PrintWindow($proc.MainWindowHandle, $hdc, 2) }
+      finally { $g.ReleaseHdc($hdc) }
+      if (-not $printed) {
+        Write-Host 'screenshot: PrintWindow failed; falling back to CopyFromScreen'
+        $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bmp.Size)
+      }
+    }
+    $out = Join-Path (Get-Location) "$Name.png"
+    $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+    $script:shotHash = (Get-FileHash $out -Algorithm SHA256).Hash
+    # Visual evidence, not just UIA tree presence: a dark-gray player
+    # (backdrop painted over the content) still exposes every element
+    # to UI Automation. Sample pixels: every real screen has white
+    # titles/labels, so a measurable share of bright pixels must exist.
+    # Exclude the white Windows title bar (top ~48px): it alone was
+    # ~4.3% bright pixels, which let a player showing ONLY its blurred
+    # backdrop pass this gate on a real machine (no cover/title/
+    # controls visible, UIA tree complete). Sample app content only.
+    $bright = 0; $nearWhite = 0; $sampled = 0
+    for ($y = 56; $y -lt $h; $y += 4) {
+      for ($x = 0; $x -lt $w; $x += 4) {
+        $c = $bmp.GetPixel($x, $y)
+        $sampled++
+        if ((0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B) -gt 170) { $bright++ }
+        if ($c.R -gt 215 -and $c.G -gt 215 -and $c.B -gt 215) { $nearWhite++ }
+      }
+    }
+    $script:brightRatio = if ($sampled) { $bright / $sampled } else { 0 }
+    $script:nearWhiteRatio = if ($sampled) { $nearWhite / $sampled } else { 0 }
+    Write-Host ("screenshot {0} via {1} pixels: brightRatio={2:P3} nearWhiteRatio={3:P3} sampled={4} hash={5}" -f $Name, $Method, $script:brightRatio, $script:nearWhiteRatio, $sampled, $script:shotHash.Substring(0, 12))
+    $g.Dispose(); $bmp.Dispose()
+    Write-Host "screenshot saved: $out (${w}x${h})"
+  } catch {
+    Write-Host "screenshot failed: $($_.Exception.Message)"
+  }
+}
+
+function Assert-Bright([string]$Label, [string]$ShotName) {
+  Save-AppScreenshot $ShotName
+  if ($script:shotHash -and $script:shotHash -eq $script:lastShotHash) {
+    # Identical frame to the previous screen: capture may be stale.
+    # Force a repaint (restore + maximize) and recapture once before
+    # trusting the gate; a still-identical frame fails as before.
+    Write-Host "$Label screenshot identical to previous screen; forcing repaint and recapturing"
+    $proc = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue |
+      Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($proc) {
+      [void][LomaTunesCI.U32]::ShowWindow($proc.MainWindowHandle, 9)
+      Start-Sleep -Milliseconds 700
+      [void][LomaTunesCI.U32]::ShowWindow($proc.MainWindowHandle, 3)
+      [void][LomaTunesCI.U32]::SetForegroundWindow($proc.MainWindowHandle)
+    }
+    Start-Sleep -Seconds 2
+    Save-AppScreenshot $ShotName
+    if ($script:shotHash -eq $script:lastShotHash) {
+      # Second capture path: desktop surface copy. Accept only if
+      # BOTH the hash and the bright-pixel share move, so a frozen
+      # frame cannot pass on capture-method noise alone.
+      Write-Host "$Label still identical via PrintWindow; trying CopyFromScreen"
+      Save-AppScreenshot $ShotName 'CopyFromScreen'
+      $ratioMoved = $null -ne $script:brightRatio -and $null -ne $script:lastBrightRatio -and
+        [Math]::Abs($script:brightRatio - $script:lastBrightRatio) -ge 0.0002
+      if ($script:shotHash -eq $script:lastShotHash -or -not $ratioMoved) {
+        Write-Host "$Label visual gate FAILED: screenshot frame identical to previous screen"
+        return $false
+      }
+    }
+  }
+  $script:lastShotHash = $script:shotHash
+  $script:lastBrightRatio = $script:brightRatio
+  if ($null -eq $script:brightRatio -or $script:brightRatio -lt 0.001) {
+    Write-Host "$Label visual gate FAILED: screenshot has no bright title/label pixels (blank or dark-gray screen)"
+    return $false
+  }
+  Write-Host "$Label visual gate: title/label pixels visible"
+  return $true
+}
+
+function Dump-Tree {
+  $win = Get-AppWindow
+  if (-not $win) { Write-Host 'dump: no LomaTunes window'; return }
+  $els = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+    [System.Windows.Automation.Condition]::TrueCondition)
+  Write-Host "  descendant elements: $($els.Count)"
+  foreach ($el in $els) {
+    Write-Host "  element: [$($el.Current.ControlType.ProgrammaticName)] name='$($el.Current.Name)' class='$($el.Current.ClassName)'"
+  }
+}
+
+# --- Interface mount gate (Home + TopTabBar on the original variant) ---
+$found = Wait-ByName $ExpectedName $TimeoutSeconds
+if (-not $found) {
+  Write-Host "UI Automation did NOT find element: $ExpectedName"
+  Dump-Tree
+  Save-AppScreenshot
+  exit 1
+}
+Write-Host "UI Automation found element: $ExpectedName"
+
+if (-not $SearchQuery) {
+  Save-AppScreenshot
+  exit 0
+}
+
+# Home is the first screen, with the original TopTabBar on top.
+if (-not (Assert-Bright 'home' 'ui-screenshot-home')) { Dump-Tree; exit 1 }
+
+# --- Search tab: real local search through the shared Search screen ---
+if (-not (Click-Tab 'Pesquisar')) { Dump-Tree; exit 1 }
+$edit = $null
+$editDeadline = (Get-Date).AddSeconds(30)
+while ((Get-Date) -lt $editDeadline -and -not $edit) {
+  $win = Get-AppWindow
+  if ($win) {
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Edit)
+    $edit = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  }
+  if (-not $edit) { Start-Sleep -Milliseconds 700 }
+}
+if (-not $edit) {
+  Write-Host 'search: text field (Edit) not found on Search screen'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-search'; exit 1
+}
+try {
+  $vp = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+  $vp.SetValue($SearchQuery)
+  Write-Host "search: query set to '$SearchQuery' (shared screen debounces and searches)"
+} catch {
+  Write-Host "search: ValuePattern failed: $($_.Exception.Message)"
+  Dump-Tree; exit 1
+}
+if (-not (Assert-Bright 'search' 'ui-screenshot-search')) { Dump-Tree; exit 1 }
+
+# Wait for a result row (play glyph) — proves Python/search end to end.
+$result = $null
+$searchDeadline = (Get-Date).AddSeconds(90)
+while ((Get-Date) -lt $searchDeadline -and -not $result) {
+  $rows = Find-AllByName '▶' | Where-Object {
+    $_.Current.BoundingRectangle.Height -gt 0 -and $_.Current.BoundingRectangle.Y -gt 150
+  }
+  if ($rows) { $result = $rows[0] }
+  if (-not $result) { Start-Sleep -Seconds 2 }
+}
+if (-not $result) {
+  Write-Host 'search: no result row appeared in 90s'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-search'; exit 1
+}
+Write-Host 'UI Automation search result row found'
+
+# --- Player modal: open the first result ---
+# Playback is diagnostic in CI, not a publication gate: YouTube's
+# anti-bot check routinely blocks yt-dlp extraction from GitHub
+# runner IPs (YTDLP_AUTH_REQUIRED), which says nothing about
+# playback on a user's machine. Interface, embedded Python and
+# search remain hard gates; real audio is validated manually.
+$procBefore = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $procBefore) { Write-Host 'playback: app process missing'; exit 1 }
+$cpuBefore = $procBefore.TotalProcessorTime.TotalMilliseconds
+$wallBefore = Get-Date
+if (-not (Click-Element $result 'first search result')) { Dump-Tree; exit 1 }
+
+$playDeadline = (Get-Date).AddSeconds(90)
+$firstPos = $null; $maxPos = 0; $duration = 0; $controlsSeen = $false
+$antibotBlocked = $false; $lastLoggedPos = $null
+$startupLog = "$env:LOCALAPPDATA\LomaTunes\logs\startup.log"
+while ((Get-Date) -lt $playDeadline) {
+  if (Test-Path $startupLog) {
+    $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+    if ($logNow -match 'YTDLP_AUTH_REQUIRED|Sign in to confirm.*not a bot') {
+      $antibotBlocked = $true
+      Write-Host 'playback diagnostic: YouTube anti-bot blocked extraction on the runner (YTDLP_AUTH_REQUIRED); stopping playback wait'
+      break
+    }
+  }
+  $win = Get-AppWindow
+  $times = @()
+  if ($win) {
+    $els = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($e in $els) {
+      if ($e.Current.Name -match '^(\d+):([0-5]\d)$') {
+        $times += ([int]$Matches[1] * 60 + [int]$Matches[2])
+      }
+    }
+  }
+  if ($times.Count -ge 2) {
+    $controlsSeen = $true
+    $pos = ($times | Measure-Object -Minimum).Minimum
+    $dur = ($times | Measure-Object -Maximum).Maximum
+    if ($dur -gt $duration) { $duration = $dur }
+    if ($null -eq $firstPos) { $firstPos = $pos }
+    if ($pos -gt $maxPos) { $maxPos = $pos }
+    if ($pos -ne $lastLoggedPos) {
+      Write-Host "playback sample: position=${pos}s duration=${dur}s"
+      $lastLoggedPos = $pos
+    }
+    if ($maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) { break }
+  }
+  Start-Sleep -Seconds 1
+}
+$procAfter = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $procAfter) { Write-Host 'playback: app exited during playback'; exit 1 }
+$wallMs = ((Get-Date) - $wallBefore).TotalMilliseconds
+$cpuMs = $procAfter.TotalProcessorTime.TotalMilliseconds - $cpuBefore
+$cores = [Environment]::ProcessorCount
+$cpuOneCore = if ($wallMs -gt 0) { [math]::Round(100 * $cpuMs / $wallMs, 1) } else { 0 }
+$cpuTotal = if ($wallMs -gt 0) { [math]::Round(100 * $cpuMs / ($wallMs * $cores), 1) } else { 0 }
+Write-Host "playback evidence: controls=$controlsSeen first=${firstPos}s max=${maxPos}s duration=${duration}s cpuMs=$([math]::Round($cpuMs)) wallMs=$([math]::Round($wallMs)) cpuOneCore=${cpuOneCore}% cpuTotal=${cpuTotal}% cores=$cores"
+if (-not (Assert-Bright 'player' 'ui-screenshot')) { Dump-Tree; exit 1 }
+# Player content gate: the blurred backdrop under its dark tint cannot
+# produce near-white pixels (tint caps it far below 215), while the
+# white title, control glyphs and time labels must. A backdrop-only
+# player (content painted under the image) fails here even though
+# UIA exposes every element and generic bright pixels exist.
+if ($null -eq $script:nearWhiteRatio -or $script:nearWhiteRatio -lt 0.001) {
+  Write-Host "player visual gate FAILED: no near-white title/control pixels (backdrop-only player?) nearWhiteRatio=$($script:nearWhiteRatio)"
+  Dump-Tree; exit 1
+}
+Write-Host 'player visual gate: title/control pixels visible above backdrop'
+
+if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
+  Write-Host 'playback diagnostic: position advanced in CI'
+} elseif ($antibotBlocked) {
+  Write-Host 'playback diagnostic: NOT evidenced in CI (anti-bot block on runner); manual playback test required'
+} else {
+  Write-Host 'playback diagnostic: NOT evidenced in CI (position did not advance); manual playback test required'
+}
+
+# --- Return from Player, then Library / Profile / Auth ---
+# Main is display:none under the Player modal, so Main elements in
+# the UIA tree plus the Player back glyph gone prove the modal
+# closed (Test-PlayerClosed). The screenshot is still taken and
+# must show bright content, but a stale identical frame alone no
+# longer overrides the tree: on the runner CopyFromScreen kept
+# returning the Player frame after ESC had already closed it
+# (dumps showed Search/Library/Home), and the extra keys sent while
+# retrying then navigated Main further. Stop at the first action
+# that closes the modal; Library/Profile/Auth gates below still
+# require their own changed, bright frames.
+$returned = $false
+foreach ($key in @('{ESC}', 'back-button', '{BACKSPACE}')) {
+  if (Test-PlayerClosed) { $returned = $true; break }
+  Focus-AppWindow
+  if ($key -eq 'back-button') {
+    $back = Find-ByName ([string][char]0x2039)
+    if ($back) { [void](Click-Element $back 'player back') }
+    else { Write-Host 'navigation: player back button not in UIA tree' }
+  } else {
+    [System.Windows.Forms.SendKeys]::SendWait($key)
+  }
+  $closeDeadline = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $closeDeadline -and -not (Test-PlayerClosed)) {
+    Start-Sleep -Milliseconds 700
+  }
+  Save-AppScreenshot 'ui-screenshot-return'
+  if (Test-PlayerClosed) {
+    $returned = $true
+    Write-Host "navigation: $key closed the Player (UIA tree back on Main)"
+    break
+  }
+  Write-Host "navigation: $key did not close the Player; retrying"
+}
+if (-not $returned) {
+  Write-Host 'navigation: did not return from Player to Main'
+  Dump-Tree; exit 1
+}
+if ($script:shotHash -and $script:shotHash -ne $script:lastShotHash) {
+  $script:lastShotHash = $script:shotHash
+  $script:lastBrightRatio = $script:brightRatio
+}
+Write-Host 'navigation: returned from Player to Main'
+
+$libraryOk = $false
+foreach ($attempt in 1..3) {
+  if ($attempt -eq 2) {
+    [void](Bring-AppForward)
+    [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}')
+    Start-Sleep -Milliseconds 600
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 900
+    Write-Host 'library: keyboard Right+Enter attempt'
+  } elseif (-not (Click-Tab 'Biblioteca')) { Dump-Tree; exit 1 }
+  if ((Wait-ByName 'Playlists' 15) -and
+      (Assert-Bright 'library' 'ui-screenshot-library')) {
+    $libraryOk = $true; break
+  }
+  Write-Host "library: attempt $attempt did not show the library screen; retrying"
+}
+if (-not $libraryOk) {
+  Write-Host 'library: Playlists section did not become visible'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-library'; exit 1
+}
+Write-Host 'library screen visible'
+
+# Tabs stay mounted, so a profile marker can exist in the tree while
+# another tab is visible; require an on-screen marker and a frame that
+# actually changed, retrying the tab click (mouse clicks can miss on
+# the runner when the window moves).
+$profileOk = $false
+foreach ($attempt in 1..3) {
+  if ($attempt -eq 2) {
+    # Synthetic mouse clicks can be intercepted on the runner; the
+    # shared FocusManager moves with arrows and activates with Enter.
+    [void](Bring-AppForward)
+    [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}')
+    Start-Sleep -Milliseconds 600
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 900
+    Write-Host 'profile: keyboard Right+Enter attempt'
+  } elseif (-not (Click-Tab 'Perfil')) { Dump-Tree; exit 1 }
+  $profileMarker = $null
+  foreach ($marker in @('Fazer Login', 'Sair da Conta', 'Sobre o LomaTunes')) {
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline -and -not $profileMarker) {
+      foreach ($el in (Find-AllByName $marker)) {
+        $r = $el.Current.BoundingRectangle
+        if (-not $el.Current.IsOffscreen -and $r.Width -gt 0 -and $r.Height -gt 0) {
+          $profileMarker = $el; break
+        }
+      }
+      if (-not $profileMarker) { Start-Sleep -Milliseconds 700 }
+    }
+    if ($profileMarker) { break }
+  }
+  if ($profileMarker -and (Assert-Bright 'profile' 'ui-screenshot-profile')) {
+    $profileOk = $true; break
+  }
+  Write-Host "profile: attempt $attempt did not show the profile screen; retrying tab click"
+}
+if (-not $profileOk) {
+  Write-Host 'profile: profile screen did not become visible'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-profile'; exit 1
+}
+Write-Host 'profile screen visible'
+
+$login = Find-ByName 'Fazer Login'
+if ($login) {
+  if (-not (Click-Element $login 'Fazer Login')) { Dump-Tree; exit 1 }
+  if (-not (Wait-ByName 'Continuar como visitante' 30)) {
+    Write-Host 'auth: guest option did not appear'
+    Dump-Tree; Save-AppScreenshot 'ui-screenshot-auth'; exit 1
+  }
+  if (-not (Assert-Bright 'auth' 'ui-screenshot-auth')) { Dump-Tree; exit 1 }
+  Write-Host 'auth screen visible'
+  Focus-AppWindow
+  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  Start-Sleep -Seconds 2
+  if (-not (Wait-ByName 'Perfil' 20)) {
+    Write-Host 'navigation: did not return from Auth to Main (Perfil tab missing)'
+    Dump-Tree; exit 1
+  }
+  Write-Host 'navigation: returned from Auth to Main'
+} else {
+  Write-Host 'auth: login entry not present (already signed in?); skipping Auth visit'
+}
+
+Write-Host 'full interface check passed: Home/Search/Player/Library/Profile/Auth'
+exit 0

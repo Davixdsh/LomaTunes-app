@@ -1,0 +1,406 @@
+// LomaTunesWindows.cpp : Defines the entry point for the application.
+//
+
+#include "pch.h"
+#include "LomaTunesWindows.h"
+
+#include "AutolinkedNativeModules.g.h"
+
+// Windows App SDK Bootstrapper (unpackaged, framework-dependent): the
+// Framework package must join the process package graph before any WinUI 3
+// API is touched. Auto-initialization is disabled in the .vcxproj
+// (WindowsAppSdkBootstrapInitialize=false) so this explicit call is the
+// single initialization point, with real error handling.
+#include <MddBootstrap.h>
+#include <WindowsAppSDK-VersionInfo.h>
+#include <dwmapi.h>
+#pragma comment(lib, "gdi32.lib") // CreateSolidBrush (dark window erase)
+#include <shlobj.h>
+#include <cstdio>
+#include <mutex>
+#include <winrt/Windows.ApplicationModel.Core.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.UI.h>
+
+#include "NativeModules.h"
+
+// Stage 2/3 native modules defined in this app project.
+#include "../../native/LomaTunesPython/LomaTunesPythonModule.h"
+#include "../../native/LomaTunesPlayer/LomaTunesPlayerModule.h"
+#include "../../native/LomaTunesPlayer/LomaTunesVideoView.h"
+#include "../../native/LomaTunesMiniPlayer/LomaTunesMiniPlayerModule.h"
+
+// A PackageProvider containing any turbo modules you define within this app project
+struct CompReactPackageProvider
+    : winrt::implements<CompReactPackageProvider, winrt::Microsoft::ReactNative::IReactPackageProvider> {
+ public: // IReactPackageProvider
+  void CreatePackage(winrt::Microsoft::ReactNative::IReactPackageBuilder const &packageBuilder) noexcept {
+    AddAttributedModules(packageBuilder, true);
+    winrt::LomaTunesWindows::implementation::RegisterLomaTunesVideoViewNativeComponent(packageBuilder);
+  }
+};
+
+
+// Startup diagnostics: %LOCALAPPDATA%\LomaTunes\logs\startup.log
+// Records each initialization stage so a white screen is diagnosable
+// from the installed app alone. No tokens/cookies/headers are logged.
+namespace {
+std::mutex g_logMutex;
+std::wstring StartupLogPath() {
+  PWSTR localAppData = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData))) {
+    return L"";
+  }
+  std::wstring dir{localAppData};
+  CoTaskMemFree(localAppData);
+  dir += L"\\LomaTunes";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  dir += L"\\logs";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir + L"\\startup.log";
+}
+void StartupLog(std::wstring const &message) {
+  std::lock_guard<std::mutex> lock(g_logMutex);
+  std::wstring path = StartupLogPath();
+  if (path.empty()) return;
+  FILE *file = nullptr;
+  if (_wfopen_s(&file, path.c_str(), L"a, ccs=UTF-8") != 0 || !file) return;
+  SYSTEMTIME now{};
+  GetLocalTime(&now);
+  fwprintf(file, L"%04d-%02d-%02d %02d:%02d:%02d.%03d %s\n", now.wYear, now.wMonth,
+           now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
+           message.c_str());
+  fclose(file);
+}
+} // namespace
+
+namespace {
+// AsyncStorage's Windows implementation falls back to
+// ApplicationData::Current().LocalFolder(), which throws without package
+// identity. Point it at %LOCALAPPDATA%\LomaTunes (mutable user data,
+// outside the install directory) through its documented property instead.
+void ConfigureAsyncStoragePath() {
+  PWSTR localAppData = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData))) {
+    return;
+  }
+  std::wstring dir{localAppData};
+  CoTaskMemFree(localAppData);
+  dir += L"\\LomaTunes";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  auto properties = winrt::Windows::ApplicationModel::Core::CoreApplication::Properties();
+  properties.Insert(L"React-Native-Community-Async-Storage-Database-Path",
+                    winrt::box_value(winrt::hstring{dir + L"\\AsyncStorage.db"}));
+}
+} // namespace
+
+namespace {
+// Window chrome: custom icon + #121212 title bar, in every presenter.
+//
+// The .ico embedded in the exe (IDI_ICON1, same artwork the installer
+// uses) is NOT picked up by the WinUI/AppWindow window on its own: the
+// window showed no icon until SetIcon is called at runtime with the
+// embedded resource. Likewise, AppWindowTitleBar colors alone left a
+// white title bar: they are ignored on Windows 10, and they were only
+// applied once before ReactNativeWin32App::Start() shows the window.
+// So ApplyWindowChrome layers every mechanism and is re-applied when
+// the window becomes visible and whenever the presenter changes
+// (maximized <-> F11 full screen), which keeps the native caption
+// buttons and the system icon/menu intact in windowed mode. In full
+// screen the presenter hides the title bar entirely; leaving it
+// re-applies the chrome to the restored overlapped window.
+HINSTANCE g_instance = nullptr;
+
+void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWindow) {
+  if (!appWindow) return;
+  using namespace winrt::Microsoft::UI::Windowing;
+  bool iconApplied = false;
+  try {
+    // System-drawn title bar (icon, title, caption buttons), never
+    // extended content: the React Native canvas stays below it.
+    if (auto titleBar = appWindow.TitleBar()) {
+      titleBar.ExtendsContentIntoTitleBar(false);
+      titleBar.IconShowOptions(IconShowOptions::ShowIconAndSystemMenu);
+      // #121212, same as the shared JS theme in App.js.
+      winrt::Windows::UI::Color const bg{255, 0x12, 0x12, 0x12};
+      winrt::Windows::UI::Color const fg{255, 0xFF, 0xFF, 0xFF};
+      winrt::Windows::UI::Color const hover{255, 0x2A, 0x2A, 0x2A};
+      winrt::Windows::UI::Color const pressed{255, 0x3A, 0x3A, 0x3A};
+      titleBar.BackgroundColor(bg);
+      titleBar.ForegroundColor(fg);
+      titleBar.InactiveBackgroundColor(bg);
+      titleBar.InactiveForegroundColor(fg);
+      titleBar.ButtonBackgroundColor(bg);
+      titleBar.ButtonForegroundColor(fg);
+      titleBar.ButtonHoverBackgroundColor(hover);
+      titleBar.ButtonHoverForegroundColor(fg);
+      titleBar.ButtonPressedBackgroundColor(pressed);
+      titleBar.ButtonPressedForegroundColor(fg);
+      titleBar.ButtonInactiveBackgroundColor(bg);
+      titleBar.ButtonInactiveForegroundColor(fg);
+    }
+    // Runtime icon from the resource embedded in this exe (no loose
+    // .ico file needs to ship next to LomaTunes.exe). LoadIcon returns
+    // a shared handle owned by the system: never DestroyIcon it.
+    if (HICON icon = LoadIconW(g_instance, MAKEINTRESOURCEW(IDI_ICON1))) {
+      appWindow.SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(icon));
+      iconApplied = true;
+      if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+      }
+    }
+  } catch (...) {
+    StartupLog(L"window chrome (title bar/icon) setup failed; continuing");
+  }
+  // DWM layer: immersive dark mode is what actually darkens the
+  // caption on Windows 10 (AppWindowTitleBar colors are ignored
+  // there); caption/text/border colors pin the exact #121212 on
+  // Windows 11. Older builds reject unknown attributes, harmlessly.
+  try {
+    if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
+      // Dark class background: any client area the RN canvas has not
+      // repainted yet (presenter switches resize the window before the
+      // canvas follows) must erase to the app background, never white.
+      // This was the white strip on the right/bottom in full screen.
+      static HBRUSH darkBrush = CreateSolidBrush(RGB(0x12, 0x12, 0x12));
+      SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND,
+                       reinterpret_cast<LONG_PTR>(darkBrush));
+      InvalidateRect(hwnd, nullptr, TRUE);
+      BOOL dark = TRUE;
+      if (FAILED(DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                       &dark, sizeof(dark)))) {
+        // Pre-20H1 Windows 10 used attribute 19 for the same flag.
+        DwmSetWindowAttribute(hwnd, static_cast<DWMWINDOWATTRIBUTE>(19),
+                              &dark, sizeof(dark));
+      }
+      COLORREF const caption = RGB(0x12, 0x12, 0x12);
+      COLORREF const text = RGB(0xFF, 0xFF, 0xFF);
+      DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+      DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, sizeof(text));
+      DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &caption, sizeof(caption));
+    }
+  } catch (...) {
+  }
+  StartupLog(std::wstring(L"window chrome applied: icon=") +
+             (iconApplied ? L"embedded IDI_ICON1" : L"FAILED") +
+             L" titlebar=#121212 customizationSupported=" +
+             (AppWindowTitleBar::IsCustomizationSupported() ? L"yes" : L"no"));
+}
+
+// F11 toggles true full screen (borderless presenter) and back to the
+// overlapped window, keeping minimize/maximize/close in windowed mode.
+winrt::Microsoft::UI::Windowing::AppWindow g_appWindow{nullptr};
+HHOOK g_keyboardHook = nullptr;
+LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
+  if (code == HC_ACTION && wParam == WM_KEYDOWN && g_appWindow) {
+    auto const *info = reinterpret_cast<KBDLLHOOKSTRUCT const *>(lParam);
+    // This is a GLOBAL low-level hook: without a foreground check, F11
+    // pressed in another app (or while LomaTunes is minimized in the
+    // background) toggled OUR window to full screen. Only react when our
+    // window is the foreground window, visible and not minimized; in
+    // every other case the key passes through untouched.
+    HWND const ourHwnd = winrt::Microsoft::UI::GetWindowFromWindowId(g_appWindow.Id());
+    bool const oursForeground = ourHwnd && GetForegroundWindow() == ourHwnd &&
+                                IsWindowVisible(ourHwnd) && !IsIconic(ourHwnd);
+    if (info && info->vkCode == VK_F11 && oursForeground) {
+      try {
+        using namespace winrt::Microsoft::UI::Windowing;
+        if (g_appWindow.Presenter().Kind() == AppWindowPresenterKind::FullScreen) {
+          g_appWindow.SetPresenter(AppWindowPresenterKind::Overlapped);
+          if (auto overlapped = g_appWindow.Presenter().try_as<OverlappedPresenter>()) {
+            overlapped.Maximize();
+          }
+        } else {
+          g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
+          // The presenter resizes the window to the display, but the RN
+          // canvas can keep the old maximized bounds, exposing a white
+          // strip on the right/bottom. Force the window to the exact
+          // monitor rect and notify size so the canvas relayouts full
+          // bleed.
+          if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(g_appWindow.Id())) {
+            if (HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) {
+              MONITORINFO info{sizeof(MONITORINFO)};
+              if (GetMonitorInfoW(monitor, &info)) {
+                RECT const &r = info.rcMonitor;
+                SetWindowPos(hwnd, HWND_TOP, r.left, r.top,
+                             r.right - r.left, r.bottom - r.top,
+                             SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED,
+                             MAKELPARAM(r.right - r.left, r.bottom - r.top));
+              }
+            }
+            InvalidateRect(hwnd, nullptr, TRUE);
+          }
+        }
+        // Re-pin icon + #121212 title bar on the restored window (and
+        // harmlessly in full screen, where the bar is hidden).
+        ApplyWindowChrome(g_appWindow);
+      } catch (...) {
+      }
+      return 1;
+    }
+  }
+  return CallNextHookEx(g_keyboardHook, code, wParam, lParam);
+}
+} // namespace
+
+// The entry point of the Win32 application
+_Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR /* commandLine */, int showCmd) {
+  // COM must be initialized on this thread before the Bootstrapper call.
+  StartupLog(L"process start");
+#ifdef BUNDLE
+  StartupLog(L"BUNDLE macro: defined (load bundle file from disk)");
+#else
+  StartupLog(L"BUNDLE macro: NOT defined (Metro dev server expected)");
+#endif
+  g_instance = instance;
+  // Explicit AppUserModelID: without it this unpackaged Win32 app is
+  // identified by its exe file name in the taskbar grouping and in the
+  // SMTC volume flyout ("LomaTunes.exe"). The installer stamps the same
+  // ID on the Start Menu/desktop shortcuts so Windows resolves the app
+  // name and icon from them.
+  SetCurrentProcessExplicitAppUserModelID(L"ThisIsLoma.LomaTunes");
+  winrt::init_apartment(winrt::apartment_type::single_threaded);
+
+  // Join the Windows App SDK Framework package (1.8) to this process.
+  // The runtime itself is installed by LomaTunes-Setup.exe; if it is
+  // missing or incompatible, fail with a clear message instead of a
+  // class-not-registered crash deep inside WinUI.
+  const HRESULT bootstrapHr = MddBootstrapInitialize2(
+      WINDOWSAPPSDK_RELEASE_MAJORMINOR, WINDOWSAPPSDK_RELEASE_VERSION_TAG_W,
+      PACKAGE_VERSION{WINDOWSAPPSDK_RUNTIME_VERSION_UINT64}, MddBootstrapInitializeOptions_None);
+  StartupLog(L"Windows App SDK Bootstrapper HRESULT=0x" +
+             std::to_wstring(static_cast<unsigned long>(bootstrapHr)));
+  if (FAILED(bootstrapHr)) {
+    MessageBoxW(nullptr,
+                L"O LomaTunes nao conseguiu inicializar o Windows App SDK 1.8. "
+                L"Reinstale o LomaTunes para reparar as dependencias.",
+                L"LomaTunes", MB_OK | MB_ICONERROR);
+    return static_cast<int>(bootstrapHr);
+  }
+
+  ConfigureAsyncStoragePath();
+
+  // Enable per monitor DPI scaling
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+  // Find the path hosting the app exe file
+  WCHAR appDirectory[MAX_PATH];
+  GetModuleFileNameW(NULL, appDirectory, MAX_PATH);
+  PathCchRemoveFileSpec(appDirectory, MAX_PATH);
+
+  // Create a ReactNativeWin32App with the ReactNativeAppBuilder
+  auto reactNativeWin32App{winrt::Microsoft::ReactNative::ReactNativeAppBuilder().Build()};
+
+  // Configure the initial InstanceSettings for the app's ReactNativeHost
+  auto settings{reactNativeWin32App.ReactNativeHost().InstanceSettings()};
+  // Register any autolinked native modules
+  RegisterAutolinkedNativeModulePackages(settings.PackageProviders());
+  // Register any native modules defined within this app project
+  settings.PackageProviders().Append(winrt::make<CompReactPackageProvider>());
+
+    // When loading the JS bundle from a file (not Metro):
+  // Set the path (on disk) where the .bundle file is located
+  settings.BundleRootPath(std::wstring(L"file://").append(appDirectory).append(L"\\Bundle\\").c_str());
+
+  // Set the name of the bundle file (without the .bundle extension)
+  settings.JavaScriptBundleFile(L"index.windows");
+  {
+    std::wstring bundlePath =
+        std::wstring(appDirectory) + L"\\Bundle\\index.windows.bundle";
+    WIN32_FILE_ATTRIBUTE_DATA attrs{};
+    bool exists = GetFileAttributesExW(bundlePath.c_str(), GetFileExInfoStandard, &attrs);
+    long long size = exists ? (static_cast<long long>(attrs.nFileSizeHigh) << 32) +
+                                  attrs.nFileSizeLow
+                            : -1;
+    StartupLog(L"exe directory: " + std::wstring(appDirectory));
+    StartupLog(L"BundleRootPath: " + std::wstring(settings.BundleRootPath()));
+    StartupLog(L"JavaScriptBundleFile: index.windows");
+    StartupLog(L"bundle file: " + bundlePath + L" exists=" +
+               (exists ? L"yes" : L"NO") + L" size=" + std::to_wstring(size));
+    StartupLog(L"component: LomaTunesWindows");
+  }
+  settings.NativeLogger([](winrt::Microsoft::ReactNative::LogLevel level,
+                           winrt::hstring const &message) {
+    StartupLog(L"JS log level=" + std::to_wstring(static_cast<int>(level)) + L": " +
+               std::wstring(message));
+  });
+  settings.InstanceCreated([](winrt::Windows::Foundation::IInspectable const &,
+                              winrt::Microsoft::ReactNative::InstanceCreatedEventArgs const &) {
+    StartupLog(L"React instance created (Hermes up, JS not loaded yet)");
+  });
+  settings.InstanceLoaded([](winrt::Windows::Foundation::IInspectable const &,
+                             winrt::Microsoft::ReactNative::InstanceLoadedEventArgs const &args) {
+    StartupLog(args.Failed() ? L"JS bundle load FAILED"
+                             : L"JS bundle loaded successfully");
+  });
+
+  // JS Entry file to use when loading from Metro:
+  settings.DebugBundlePath(L"index");
+
+#if BUNDLE
+  // Disable hot reload - bundle will be loaded from prebuilt bundle file.
+  settings.UseFastRefresh(false);
+  StartupLog(L"UseFastRefresh=false (offline bundle)");
+#else
+  // Enable hot reload - load the JS bundle from Metro
+  settings.UseFastRefresh(true);
+  StartupLog(L"UseFastRefresh=true (Metro)");
+#endif
+#if _DEBUG
+  // For Debug builds
+  // Enable Direct Debugging of JS
+  settings.UseDirectDebugger(true);
+  // Enable the Developer Menu
+  settings.UseDeveloperSupport(true);
+#else
+  // For Release builds:
+  // Disable Direct Debugging of JS
+  settings.UseDirectDebugger(false);
+  // Disable the Developer Menu
+  settings.UseDeveloperSupport(false);
+#endif
+
+  // Get the AppWindow so we can configure its initial title and size
+  auto appWindow{reactNativeWin32App.AppWindow()};
+  appWindow.Title(L"LomaTunes");
+  g_appWindow = appWindow;
+  // Re-apply the chrome after Start() actually shows the window and on
+  // every presenter change (F11 full screen <-> maximized), so neither
+  // the initial show nor a presenter switch can bring back the white
+  // title bar or drop the icon. Size/position changes are ignored.
+  auto chromeChangedToken = appWindow.Changed(
+      [](winrt::Microsoft::UI::Windowing::AppWindow const &sender,
+         winrt::Microsoft::UI::Windowing::AppWindowChangedEventArgs const &args) {
+        if (args.DidPresenterChange() || args.DidVisibilityChange()) {
+          ApplyWindowChrome(sender);
+        }
+      });
+  try {
+    using namespace winrt::Microsoft::UI::Windowing;
+    ApplyWindowChrome(appWindow);
+    // Start maximized (full work area) before the window is shown, so it
+    // never appears small first. Restore/minimize/close stay native.
+    if (auto overlapped = appWindow.Presenter().try_as<OverlappedPresenter>()) {
+      overlapped.Maximize();
+    }
+  } catch (...) {
+    StartupLog(L"window presenter/titlebar setup failed; continuing windowed");
+  }
+  g_keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHookProc, instance, 0);
+
+  // Get the ReactViewOptions so we can set the initial RN component to load
+  auto viewOptions{reactNativeWin32App.ReactViewOptions()};
+  viewOptions.ComponentName(L"LomaTunesWindows");
+
+  StartupLog(L"starting ReactNativeWin32App");
+  reactNativeWin32App.Start();
+  appWindow.Changed(chromeChangedToken);
+  if (g_keyboardHook) UnhookWindowsHookEx(g_keyboardHook);
+  g_appWindow = nullptr;
+  StartupLog(L"ReactNativeWin32App exited");
+
+  MddBootstrapShutdown();
+  return 0;
+}

@@ -1,0 +1,116 @@
+#pragma once
+// Single native playback engine shared by the TurboModule (audio + control)
+// and the Fabric video component (surface). One MediaPlayer for both modes
+// is what makes audio<->music-video switching keep queue and position: only
+// the source changes, at the aligned position computed by shared JS
+// (utils/playbackAlignment), never the player instance.
+#include <winrt/Microsoft.UI.Composition.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Media.Playback.h>
+#include <winrt/Windows.Media.Streaming.Adaptive.h>
+
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+
+namespace lomatunes {
+
+struct HttpRangeState;
+
+class PlayerEngine {
+ public:
+  static PlayerEngine& Instance();
+
+  // Callbacks receive status/button JSON. Set by the TurboModule; invoked
+  // from MediaPlayer threads, so the module marshals to the JS dispatcher.
+  void SetCallbacks(std::function<void(std::string)> onStatus,
+                    std::function<void(std::string)> onMediaButton);
+
+  // requestJson: {uri, headers{}, mediaType, mimeType, protocol, ext,
+  //   shouldPlay, positionMs, volume, rate, muted,
+  //   title, artist, album, artworkUrl}
+  // Resolves with status JSON once opened, or status JSON with error set.
+  winrt::Windows::Foundation::IAsyncOperation<winrt::hstring> LoadAsync(
+      std::string requestJson);
+  std::string Play();
+  std::string Pause();
+  std::string Stop();
+  std::string Unload();
+  std::string SeekTo(double positionMs);
+  std::string SetVolume(double volume);
+  std::string SetMuted(bool muted);
+  std::string SetRate(double rate);
+  std::string SetMetadata(std::string metadataJson);
+  std::string StatusJson(bool didJustFinish = false);
+
+  // The one MediaPlayer, for the Fabric video view's MediaPlayerElement
+  // to render. Creates the player on first use, like every other entry
+  // point, so the element can attach before the first load.
+  winrt::Windows::Media::Playback::MediaPlayer Player();
+
+ private:
+  PlayerEngine() = default;
+  void EnsurePlayer();
+  bool IsCurrentSource();
+  void ApplyMetadata(std::wstring const& title, std::wstring const& artist,
+                     std::wstring const& album, std::wstring const& artworkUrl);
+  void UpdateTransportControls();
+  void EmitStatus(bool didJustFinish = false);
+  void Fail(std::string code, std::string message, int httpStatus = 0,
+            uint64_t generation = 0);
+
+  std::mutex m_mutex;
+  std::recursive_mutex m_playerMutex;  // SMTC handlers re-enter EnsurePlayer
+  std::condition_variable m_loadCv;
+  winrt::Windows::Media::Playback::MediaPlayer m_player{nullptr};
+  winrt::Windows::Media::Core::MediaSource m_source{nullptr};
+  winrt::Windows::Media::Core::MediaSource m_pendingSource{nullptr};
+  winrt::Windows::Media::Core::MediaSource m_loadedSource{nullptr};
+  std::function<void(std::string)> m_onStatus;
+  std::function<void(std::string)> m_onMediaButton;
+  std::string m_uri;
+  std::string m_mediaType = "audio";
+  std::string m_error;
+  std::string m_errorCode;
+  int m_httpStatus = 0;
+  bool m_loaded = false;
+  bool m_shouldPlay = false;
+  double m_pendingPositionMs = -1;
+  uint64_t m_generation = 0;
+  uint64_t m_pendingGeneration = 0;
+  uint64_t m_loadedGeneration = 0;
+  uint64_t m_clientGeneration = 0;
+  std::string m_lastEmittedStatus;
+  int64_t m_lastEmitMs = 0;
+  int64_t m_loadStartedMs = 0;
+  int64_t m_loadCpuMs = 0;
+  bool m_firstPlayingLogged = false;
+  bool m_fallbackPending = false;
+  // Generation whose MediaEnded already fired: Play() after the end must
+  // re-report the finish instead of restarting the track from 0.
+  uint64_t m_endedGeneration = 0;
+  uint64_t m_statusEmitCount = 0;
+  uint64_t m_positionEventCount = 0;
+  std::shared_ptr<HttpRangeState> m_rangeState;
+  winrt::Windows::Media::Streaming::Adaptive::AdaptiveMediaSource
+      m_adaptiveSource{nullptr};
+  // Revokers keep event subscriptions alive exactly as long as the player.
+  winrt::Windows::Media::Playback::MediaPlayer::MediaOpened_revoker m_opened;
+  winrt::Windows::Media::Playback::MediaPlayer::MediaEnded_revoker m_ended;
+  winrt::Windows::Media::Playback::MediaPlayer::MediaFailed_revoker m_failed;
+  winrt::Windows::Media::Playback::MediaPlaybackSession::
+      PlaybackStateChanged_revoker m_stateChanged;
+  winrt::Windows::Media::Playback::MediaPlaybackSession::PositionChanged_revoker
+      m_positionChanged;
+  winrt::Windows::Media::Playback::MediaPlaybackSession::
+      NaturalDurationChanged_revoker m_durationChanged;
+  winrt::Windows::Media::Playback::MediaPlaybackSession::SeekCompleted_revoker
+      m_seekCompleted;
+  winrt::Windows::Media::SystemMediaTransportControls::ButtonPressed_revoker
+      m_buttonPressed;
+};
+
+}  // namespace lomatunes

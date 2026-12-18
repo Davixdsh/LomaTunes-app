@@ -132,3 +132,9 @@ firebase-debug.log
 
 # ==================== EAS Build ====================
 eas.json
+
+# LomaTunes Windows generated runtime (prepare-python-runtime.ps1)
+LomaTunes-app-for-Windows/runtime/python/
+LomaTunes-app-for-Windows/runtime/python-app/
+LomaTunes-app-for-Windows/windows/**/AppPackages/
+*.pfx

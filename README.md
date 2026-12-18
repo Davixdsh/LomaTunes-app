@@ -30,7 +30,7 @@ Documentation and code comments are in English.
 | Folder | What it is |
 | --- | --- |
 | [`LomaTunes-app-for-Android/`](LomaTunes-app-for-Android/) | The Android app: React Native + Expo, Kotlin/Java native modules, and Python services (yt-dlp, ytmusicapi) embedded with Chaquopy. |
-| [`LomaTunes-app-for-Windows/`](LomaTunes-app-for-Windows/) | Reserved for the Windows version, under active development on the `windows-desktop` branch: React Native for Windows (Fabric/New Architecture, Hermes), CPython embedded in-process through a C++ TurboModule, a native MediaPlayer-based player, and an Inno Setup installer. |
+| [`LomaTunes-app-for-Windows/`](LomaTunes-app-for-Windows/) | The Windows app under development: React Native for Windows (Fabric/New Architecture, Hermes), CPython embedded in-process through a C++ TurboModule, a native MediaPlayer-based player, and an Inno Setup installer. It imports the shared interface directly from the Android `src/` folder. |
 
 GitHub Actions workflows live in [`.github/workflows/`](.github/workflows/).
 
@@ -45,7 +45,7 @@ Each platform supplies thin native adapters:
 - **Windows:** C++ TurboModules embed CPython 3.12 in the app process
   (no subprocess, no sidecar) and drive `Windows.Media.Playback.MediaPlayer`
   for audio and video. The app is an unpackaged Win32 executable
-  distributed with a traditional `LomaTunes-Setup.exe` installer.
+  distributed with a traditional `LomaTunes-Setup-<version>.exe` installer.
 
 Lyrics come from [LRCLIB](https://lrclib.net/). Search and extraction
 use [ytmusicapi](https://github.com/sigma67/ytmusicapi) and

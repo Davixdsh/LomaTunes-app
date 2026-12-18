@@ -1,0 +1,178 @@
+// Stage 3 player contracts: pure JS logic + adapter/native surface checks.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const {buildLoadRequest, normalizeStatus, statusError, upgradeArtworkUrl, formatAlbumLine} =
+  require('../src/adapters/playerLogic.cjs');
+
+const read = p => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+
+test('load request preserves yt-dlp url, headers and aligned position', () => {
+  const req = buildLoadRequest(
+    {uri: 'https://cdn.example/v.mp4?expire=1', headers: {Referer: 'https://x/'},
+     overrideFileExtensionAndroid: 'mp4', title: 'T', artist: 'A'},
+    {shouldPlay: true, positionMillis: 95000, volume: 0.5}, 'video');
+  assert.equal(req.mediaType, 'video');
+  assert.equal(req.positionMs, 95000);
+  assert.equal(req.headers.Referer, 'https://x/');
+  assert.equal(req.ext, 'mp4');
+  assert.equal(req.volume, 0.5);
+});
+
+test('hls source keeps protocol/mime for adaptive path', () => {
+  const req = buildLoadRequest(
+    {uri: 'https://cdn.example/manifest.m3u8', protocol: 'm3u8_native',
+     mime_type: 'application/vnd.apple.mpegurl'}, {}, 'video');
+  assert.equal(req.protocol, 'm3u8_native');
+  assert.match(req.mimeType, /mpegurl/);
+});
+
+test('status normalization matches expo-av shape', () => {
+  const s = normalizeStatus(JSON.stringify({
+    isLoaded: true, isPlaying: true, positionMillis: 1000,
+    durationMillis: 200000, didJustFinish: false, error: null}));
+  assert.equal(s.isLoaded, true);
+  assert.equal(s.positionMillis, 1000);
+  assert.equal(s.error, null);
+  assert.equal(statusError(s), null);
+});
+
+test('expired url error carries code and http status', () => {
+  const s = normalizeStatus({isLoaded: false, error: 'expirou',
+    errorCode: 'STREAM_URL_EXPIRED', httpStatus: 403});
+  const e = statusError(s);
+  assert.equal(e.code, 'STREAM_URL_EXPIRED');
+  assert.equal(e.httpStatus, 403);
+});
+
+test('adapter exposes expo-av surface used by shared code', () => {
+  const src = read('src/adapters/expo-av.windows.js');
+  for (const name of ['createAsync', 'loadAsync', 'playAsync', 'pauseAsync',
+    'stopAsync', 'unloadAsync', 'setPositionAsync', 'setVolumeAsync',
+    'setIsMutedAsync', 'setRateAsync', 'setStatusAsync', 'getStatusAsync',
+    'setOnPlaybackStatusUpdate', 'ResizeMode', 'onMediaButton']) {
+    assert.ok(src.includes(name), `missing ${name}`);
+  }
+  assert.ok(!src.includes('console.log'), 'adapter must not log stream data');
+});
+
+test('native engine covers SMTC, adaptive, range headers, no url logging', () => {
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  const range = read('native/LomaTunesPlayer/HttpRangeStream.cpp');
+  for (const needle of ['SystemMediaTransportControls', 'ButtonPressed',
+    'AdaptiveMediaSource::CreateFromUriAsync', 'MediaOpened', 'MediaEnded',
+    'MediaFailed', 'DisplayUpdater']) {
+    assert.ok(engine.includes(needle), `engine missing ${needle}`);
+  }
+  // WinRT HttpHeaders has no typed Range/ContentRange accessors: the
+  // contract is manual Range via TryAppendWithoutValidation (preserves
+  // yt-dlp User-Agent/Referer/custom values verbatim) + manual
+  // Content-Range parsing + expired-url status mapping.
+  assert.ok(!range.includes('HttpRangeHeaderValue'));
+  assert.ok(range.includes('TryAppendWithoutValidation(name, value)'));
+  assert.ok(range.includes('L"Range", L"bytes=0-0"'));
+  assert.ok(range.includes('Lookup(L"Content-Range")'));
+  assert.ok(range.includes('status == 403 || status == 410'));
+  assert.ok(engine.includes('TryAppendWithoutValidation(name, value)'));
+  // Progressive HTTP: platform Media Foundation source first (Android-like),
+  // exact-header range stream as fallback; intermediate failure is hidden.
+  assert.ok(engine.indexOf('modes.push_back("direct-uri")') < engine.indexOf('modes.push_back("range-headers")'));
+  assert.ok(engine.includes('load_fallback generation='));
+  assert.ok(engine.includes('m_fallbackPending'));
+  assert.ok(!/\bprintf|OutputDebugString|std::cout/.test(engine + range),
+    'native player must not log urls/headers');
+});
+
+test('fabric video component registered and codegen present', () => {
+  const view = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
+  // Real pixels: MediaPlayerElement in a XamlIsland connected through the
+  // ContentIslandComponentView, rendering the engine's single MediaPlayer.
+  // The old empty composition brush was the grey frozen screen.
+  assert.ok(view.includes('SetContentIslandComponentViewInitializer'));
+  assert.ok(view.includes('MediaPlayerElement'));
+  assert.ok(view.includes('XamlIsland'));
+  assert.ok(view.includes('SetMediaPlayer(lomatunes::PlayerEngine::Instance().Player())'));
+  assert.ok(view.includes('AreTransportControlsEnabled(false)'));
+  assert.ok(view.includes('IsHitTestVisible(false)'));
+  assert.ok(view.includes('Stretch::UniformToFill'));
+  assert.ok(view.includes('Destroying'), 'island teardown tied to view lifetime');
+  assert.ok(!view.includes('CreateSurfaceBrush'), 'no empty brush surface');
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.ok(!engine.includes('CreateBrush'), 'empty-brush stub removed');
+  assert.ok(fs.existsSync(path.join(__dirname,
+    '../windows/LomaTunesWindows/codegen/react/components/LomaTunesWindowsSpec/LomaTunesVideoView.g.h')));
+  assert.ok(fs.existsSync(path.join(__dirname,
+    '../windows/LomaTunesWindows/codegen/NativeLomaTunesPlayerSpec.g.h')));
+});
+
+test('SMTC artwork upgrades Google thumbnails to a moderate size', () => {
+  assert.equal(
+    upgradeArtworkUrl('https://yt3.ggpht.com/abc=s176-c-k-c0x00ffffff-no-rj'),
+    'https://yt3.ggpht.com/abc=s512-c-k-c0x00ffffff-no-rj');
+  assert.equal(
+    buildLoadRequest({uri: 'https://cdn.example/v.mp4',
+      artworkUrl: 'https://lh3.googleusercontent.com/abc=w120-h90'}).artworkUrl,
+    'https://lh3.googleusercontent.com/abc=w512-h384');
+  assert.equal(
+    upgradeArtworkUrl('https://lh3.googleusercontent.com/abc=s0'),
+    'https://lh3.googleusercontent.com/abc=s0');
+  assert.equal(
+    upgradeArtworkUrl('https://example.com/abc=s120'),
+    'https://example.com/abc=s120');
+});
+
+test('SMTC flyout metadata: song, artist, album line and cover reach native', () => {
+  const req = buildLoadRequest(
+    {uri: 'https://cdn.example/a.m4a', title: 'DIVINE', artist: 'Stray Kids',
+     album: 'DO IT', artworkUrl: 'https://lh3.googleusercontent.com/x=w120-h120'},
+    {shouldPlay: true}, 'audio');
+  assert.equal(req.title, 'DIVINE');
+  assert.equal(req.artist, 'Stray Kids \u2022 On LomaTunes');
+  assert.equal(req.album, 'DO IT \u2022 LomaTunes');
+  assert.match(req.artworkUrl, /w512-h512/);
+  // Unknown album still shows the app line; unknown title never shows exe.
+  assert.equal(formatAlbumLine(''), 'LomaTunes');
+  assert.equal(formatAlbumLine({name: 'MAXIDENT'}), 'MAXIDENT \u2022 LomaTunes');
+  const bare = buildLoadRequest({uri: 'https://cdn.example/a.m4a'}, {}, 'audio');
+  assert.equal(bare.title, 'LomaTunes');
+  assert.equal(bare.album, 'LomaTunes');
+  assert.equal(bare.artist, 'On LomaTunes');
+});
+
+test('SMTC identity: explicit AUMID in process and installer shortcuts', () => {
+  const main = read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
+  assert.match(main, /SetCurrentProcessExplicitAppUserModelID\(L"ThisIsLoma\.LomaTunes"\)/);
+  const iss = read('installer/LomaTunes.iss');
+  assert.equal((iss.match(/AppUserModelID: "ThisIsLoma\.LomaTunes"/g) || []).length, 2);
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.match(engine, /IsNextEnabled\(true\)/);
+  assert.match(engine, /IsPreviousEnabled\(true\)/);
+  assert.match(engine, /UpdateTimelineProperties/);
+  assert.match(engine, /updater\.ClearAll\(\)/);
+});
+
+test('SMTC identity survives the Windows streamMetadata adapter', () => {
+  // Regression (0.3.0 test #4): shared callers pass trackMeta as the third
+  // argument, but the Windows adapter dropped it, so the flyout only ever
+  // showed "LomaTunes". Load the adapter and prove identity flows through
+  // createPlaybackSource into the native load request.
+  const adapterSource = read('src/adapters/streamMetadata.windows.js')
+    .replace(/^export\s+/gm, '');
+  const adapter = new Function(
+    `${adapterSource}; return { createPlaybackSource };`)();
+  const source = adapter.createPlaybackSource(
+    { url: 'https://cdn.example/a.m4a', ext: 'm4a' },
+    'audio',
+    { title: '위인전 (Hall of Fame)', artist: 'Stray Kids',
+      album: { name: '★★★★★ (5-STAR)' },
+      artworkUrl: 'https://lh3.googleusercontent.com/x=w120-h120' });
+  assert.equal(source.title, '위인전 (Hall of Fame)');
+  assert.equal(source.artist, 'Stray Kids');
+  assert.equal(source.album, '★★★★★ (5-STAR)');
+  const req = buildLoadRequest(source, { shouldPlay: true }, 'audio');
+  assert.equal(req.title, '위인전 (Hall of Fame)');
+  assert.equal(req.artist, 'Stray Kids \u2022 On LomaTunes');
+  assert.equal(req.album, '★★★★★ (5-STAR) • LomaTunes');
+  assert.match(req.artworkUrl, /w512-h512/);
+});

@@ -1,0 +1,139 @@
+import React from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Animated,
+} from 'react-native';
+import { Video } from 'expo-av';
+
+import PlayerControls from '../../../LomaTunes-app-for-Android/src/components/PlayerControls';
+import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/components/AddToPlaylistModal';
+import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
+
+/**
+ * Windows adaptation of the shared Android video player view: identical
+ * structure, components, styles and behaviour (native video surface + HUD
+ * with queue, track info and controls). Only the layering is made explicit
+ * for React Native Windows Fabric/Composition, mirroring the audio view fix:
+ * the absolutely positioned video surface must stay BEHIND the HUD and the
+ * modals. Without this the surface can paint over the HUD on Windows
+ * (controls present in the accessibility tree but invisible), even though
+ * sibling order alone is enough on Android.
+ */
+export default function PlayerVideoView({
+  videoSource,
+  videoRef,
+  pendingVideoLoadRef,
+  loadGenerationRef,
+  statusHandlerRef,
+  controlsVisible,
+  controlsVisibleRef,
+  showControls,
+  hudOpacity,
+  videoHudMaxHeight,
+  screenHeight,
+  currentTrack,
+  playbackErrorPanel,
+  upcomingQueue,
+  videoQueueList,
+  readiness,
+  progressBar,
+  isPlaying,
+  togglePlayPause,
+  next,
+  previous,
+  handleMediaTypeChange,
+  mediaType,
+  isLoading,
+  touchVisibleControls,
+  addToPlaylistControl,
+  musicPreferencesControl,
+  preferencesModal,
+  showAddToPlaylist,
+  closeAddToPlaylist,
+  navigation,
+}) {
+  return (
+    <View style={styles.videoContainer} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
+      <Video
+        key={videoSource.loadGeneration}
+        ref={videoRef}
+        source={videoSource}
+        style={[StyleSheet.absoluteFillObject, layerStyles.surface]}
+        shouldPlay={false}
+        useNativeControls={false}
+        resizeMode="contain"
+        onLoad={status => {
+          const pending = pendingVideoLoadRef.current;
+          if (pending?.generation === videoSource.loadGeneration) pending.resolve(status);
+        }}
+        onError={message => {
+          const pending = pendingVideoLoadRef.current;
+          if (pending?.generation === videoSource.loadGeneration) pending.reject(Object.assign(new Error(String(message)), { code: 'PLAYER_LOAD_ERROR' }));
+          else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current({ isLoaded: false, error: String(message) });
+        }}
+        onPlaybackStatusUpdate={status => {
+          const pending = pendingVideoLoadRef.current;
+          if (pending?.generation === videoSource.loadGeneration) {
+            if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: 'PLAYER_LOAD_ERROR' }));
+            else if (status.isLoaded) pending.resolve(status);
+            return;
+          }
+          if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
+        }}
+      />
+      {controlsVisible && (
+          <Animated.View style={[styles.videoHud, layerStyles.hud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
+            {/* Flexible area (top of the panel): the queue scrolls/shrinks when the
+                screen is short; the fixed controls below never leave the screen. */}
+            {(playbackErrorPanel || upcomingQueue.length > 0) && (
+              <View style={styles.videoQueueArea}>
+                {playbackErrorPanel || videoQueueList}
+              </View>
+            )}
+            {screenHeight >= 470 && (
+              <View style={styles.videoTrackInfo}>
+                <Text style={styles.videoTitle} numberOfLines={1}>{currentTrack?.title || '—'}</Text>
+                <Text style={styles.videoArtist} numberOfLines={1}>{currentTrack?.artist || 'Desconhecido'}</Text>
+              </View>
+            )}
+            {readiness}
+              {progressBar}
+            <PlayerControls
+              isPlaying={isPlaying}
+              onBack={() => navigation.goBack()}
+              onPlayPause={togglePlayPause}
+              onNext={next}
+              onPrevious={previous}
+              onMediaTypeChange={handleMediaTypeChange}
+              mediaType={mediaType}
+              isLoading={isLoading}
+              compact
+              onInteraction={touchVisibleControls}
+            />
+            <View style={[styles.bottomControls, styles.bottomControlsVideo]}>
+              {addToPlaylistControl}
+              {musicPreferencesControl}
+            </View>
+          </Animated.View>
+      )}
+      <View style={[StyleSheet.absoluteFillObject, layerStyles.modals]} pointerEvents="box-none">
+      {preferencesModal}
+      <AddToPlaylistModal
+        visible={showAddToPlaylist}
+        track={currentTrack}
+        onClose={closeAddToPlaylist}
+      />
+      </View>
+    </View>
+  );
+}
+
+const layerStyles = StyleSheet.create({
+  // Explicit stacking for RNW Composition: video surface behind, HUD in
+  // front, modals on top, regardless of absolute positioning.
+  surface: {zIndex: 0, elevation: 0},
+  hud: {zIndex: 1, elevation: 1},
+  modals: {zIndex: 2, elevation: 2},
+});

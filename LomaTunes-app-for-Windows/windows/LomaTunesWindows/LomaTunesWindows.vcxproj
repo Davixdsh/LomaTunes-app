@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This project was created with react-native-windows 0.85.4 -->
+<Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(SolutionDir)\ExperimentalFeatures.props" Condition="Exists('$(SolutionDir)\ExperimentalFeatures.props')" />
+  <PropertyGroup Label="Globals">
+    <CppWinRTOptimized>true</CppWinRTOptimized>
+    <!-- Prevent MSB4006 circular dependency in CppWinRT during parallel builds (https://github.com/microsoft/cppwinrt/issues/950) -->
+    <CppWinRTGenerateWindowsMetadata>true</CppWinRTGenerateWindowsMetadata>
+    <MinimalCoreWin>true</MinimalCoreWin>
+    <ProjectGuid>{ED53D7D3-51D4-4B12-80E5-5CD7D2D9DE19}</ProjectGuid>
+    <ProjectName>LomaTunesWindows</ProjectName>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>LomaTunesWindows</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <DefaultLanguage>en-US</DefaultLanguage>
+    <MinimumVisualStudioVersion>17.0</MinimumVisualStudioVersion>
+    <AppxPackage>false</AppxPackage>
+    <!-- Unpackaged Win32 app: no package identity. WindowsPackageType=None
+         makes the Windows App SDK NuGet deploy framework-dependent; the
+         Bootstrapper is initialized explicitly in WinMain (auto-initializer
+         disabled to avoid double initialization with RNW props). -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+    <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <TargetName>LomaTunes</TargetName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="ReactNativeWindowsProps">
+    <ReactNativeWindowsDir Condition="'$(ReactNativeWindowsDir)' == ''">$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildThisFileDirectory), 'node_modules\react-native-windows\package.json'))\node_modules\react-native-windows\</ReactNativeWindowsDir>
+  </PropertyGroup>
+  <Import Project="$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.WindowsSdk.Default.props" />
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|ARM64">
+      <Configuration>Debug</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|ARM64">
+      <Configuration>Release</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <CharacterSet>Unicode</CharacterSet>
+    <PlatformToolset>v145</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'" Label="Configuration">
+    <UseDebugLibraries>true</UseDebugLibraries>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Release'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="ReactNativeWindowsPropertySheets">
+    <Import Project="$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.Composition.CppApp.props" />
+  </ImportGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
+      <WarningLevel>Level4</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <AdditionalOptions>%(AdditionalOptions) /bigobj</AdditionalOptions>
+      <DisableSpecificWarnings>4453;28204</DisableSpecificWarnings>
+      <AdditionalIncludeDirectories>
+        $(MSBuildThisFileDirectory);
+        $(MSBuildThisFileDirectory)..\..\native\LomaTunesPython;
+        $(MSBuildThisFileDirectory)..\..\native\LomaTunesPlayer;
+        $(MSBuildThisFileDirectory)..\..\runtime\python\include;
+        %(AdditionalIncludeDirectories)
+      </AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <!-- Microsoft.WindowsAppRuntime.Bootstrap.lib is added with its full
+           NuGet path by the Windows App SDK Foundation props (AppxPackage
+           != true); naming it bare here fails LNK1181. -->
+      <AdditionalDependencies>shell32.lib;user32.lib;dwmapi.lib;windowsapp.lib;python312.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\..\runtime\python\libs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <!-- BUNDLE: Release loads Bundle\index.windows.bundle from disk, never Metro.
+         Bundle.props (which normally defines this) is not imported by the
+         Composition CppApp props, so without this define UseFastRefresh
+         stayed true in Release and the installed app showed a white
+         screen waiting for a dev server. -->
+      <PreprocessorDefinitions>NDEBUG;BUNDLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <PropertyGroup Label="UserMacros" />
+  <ItemGroup>
+    <ClInclude Include="LomaTunesWindows.h" />
+    <ClInclude Include="resource.h" />
+    <ClInclude Include="AutolinkedNativeModules.g.h" />
+    <ClInclude Include="pch.h" />
+    <ClInclude Include="targetver.h" />
+    <ClInclude Include="..\..\native\LomaTunesPython\EmbeddedPython.h" />
+    <ClInclude Include="..\..\native\LomaTunesPython\LomaTunesPythonModule.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\HttpRangeProbe.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\HttpRangeStream.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\PlayerLog.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\PlayerEngine.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesPlayerModule.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.h" />
+    <ClInclude Include="codegen\NativeLomaTunesPythonSpec.g.h" />
+    <ClInclude Include="codegen\NativeLomaTunesPlayerSpec.g.h" />
+    <ClInclude Include="..\..\native\LomaTunesMiniPlayer\MiniPlayerWindow.h" />
+    <ClInclude Include="..\..\native\LomaTunesMiniPlayer\LomaTunesMiniPlayerModule.h" />
+    <ClInclude Include="codegen\NativeLomaTunesMiniPlayerSpec.g.h" />
+    <ClInclude Include="codegen\react\components\LomaTunesWindowsSpec\LomaTunesVideoView.g.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="LomaTunesWindows.cpp" />
+    <ClCompile Include="AutolinkedNativeModules.g.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesPython\EmbeddedPython.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\native\LomaTunesPlayer\HttpRangeStream.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesPlayer\PlayerEngine.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesMiniPlayer\MiniPlayerWindow.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="pch.cpp">
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">Create</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Create</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
+      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">Create</PrecompiledHeader>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="LomaTunesWindows.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <Image Include="LomaTunesWindows.ico" />
+    <Image Include="small.ico" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ReactNativeWindowsTargets">
+    <Import Project="$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.Composition.CppApp.targets" Condition="Exists('$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.Composition.CppApp.targets')" />
+  </ImportGroup>
+  <ItemGroup>
+  </ItemGroup>
+  <!-- Embedded CPython runtime prepared by scripts/prepare-python-runtime.ps1 -->
+  <Target Name="CopyEmbeddedPythonRuntime" AfterTargets="Build" Condition="Exists('$(MSBuildThisFileDirectory)..\..\runtime\python\python312.dll')">
+    <Exec Command="xcopy /E /I /Y /Q &quot;$(MSBuildThisFileDirectory)..\..\runtime\python&quot; &quot;$(OutDir)python\&quot; &amp;&amp; xcopy /E /I /Y /Q &quot;$(MSBuildThisFileDirectory)..\..\runtime\python-app&quot; &quot;$(OutDir)python-app\&quot; &amp;&amp; if exist &quot;$(OutDir)python\include&quot; rmdir /S /Q &quot;$(OutDir)python\include&quot; &amp;&amp; if exist &quot;$(OutDir)python\libs&quot; rmdir /S /Q &quot;$(OutDir)python\libs&quot;" />
+  </Target>
+  <Target Name="EnsureReactNativeWindowsTargets" BeforeTargets="PrepareForBuild">
+    <PropertyGroup>
+      <ErrorText>This project references targets in your node_modules\react-native-windows folder. The missing file is {0}.</ErrorText>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.Composition.CppApp.props')" Text="$([System.String]::Format('$(ErrorText)', '$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.Composition.CppApp.props'))" />
+    <Error Condition="!Exists('$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.Composition.CppApp.targets')" Text="$([System.String]::Format('$(ErrorText)', '$(ReactNativeWindowsDir)\PropertySheets\External\Microsoft.ReactNative.Composition.CppApp.targets'))" />
+  </Target>
+</Project>

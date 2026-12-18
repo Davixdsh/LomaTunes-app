@@ -1,0 +1,183 @@
+/**
+ * Windows JS navigators with the same contracts the Android app uses.
+ *
+ * Android mounts @react-navigation/bottom-tabs + native-stack. The
+ * native-stack half depends on react-native-screens, whose Windows
+ * project is old-architecture/UWP and cannot build under RNW 0.85
+ * New Architecture/Win32 (see react-native.config.js), so Windows
+ * cannot use it. These navigators are built only on the JS core of
+ * React Navigation (@react-navigation/native re-exports
+ * useNavigationBuilder/createNavigatorFactory and the Tab/Stack
+ * routers), which preserves navigate/goBack/setParams, route params,
+ * focus/blur events (useFocusEffect in the shared screens) and the
+ * tabPress event the original TopTabBar emits — without any native
+ * screens dependency and without a second visual identity: the tab
+ * bar rendered here is the shared Android TopTabBar, passed in by
+ * App.js exactly like Android's tabBar prop.
+ */
+import React, {useEffect, useRef, useState} from 'react';
+import {Animated, StyleSheet, useWindowDimensions, View} from 'react-native';
+import {
+  createNavigatorFactory,
+  StackRouter,
+  TabRouter,
+  useNavigationBuilder,
+} from '@react-navigation/native';
+
+/**
+ * Tab navigator mirroring bottom-tabs behavior the shared screens
+ * rely on: visited tabs stay mounted (Search results, Library and
+ * Profile state survive tab switches, like Android), unvisited tabs
+ * mount lazily on first focus, inactive scenes are opacity:0 and
+ * accessibility-hidden so they neither paint nor expose elements
+ * to UI Automation, and the
+ * custom tabBar (TopTabBar) overlays the scene container.
+ */
+function TabNavigatorView({
+  initialRouteName,
+  backBehavior,
+  children,
+  screenOptions,
+  tabBar,
+  sceneContainerStyle,
+}) {
+  const {state, descriptors, navigation, NavigationContent} =
+    useNavigationBuilder(TabRouter, {
+      children,
+      screenOptions,
+      initialRouteName,
+      backBehavior,
+    });
+
+  const [visited, setVisited] = useState(
+    () => new Set([state.routes[state.index].key]),
+  );
+  const focusedKey = state.routes[state.index].key;
+  useEffect(() => {
+    setVisited(previous =>
+      previous.has(focusedKey) ? previous : new Set(previous).add(focusedKey),
+    );
+  }, [focusedKey]);
+
+  return (
+    <NavigationContent>
+      <View style={styles.root}>
+        <View style={[styles.scene, sceneContainerStyle]}>
+          {state.routes.map((route, index) => {
+            if (!visited.has(route.key)) return null;
+            const focused = state.index === index;
+            return (
+              <View
+                key={route.key}
+                style={[styles.scene, !focused && styles.hiddenScene]}
+                pointerEvents={focused ? 'auto' : 'none'}
+                accessibilityElementsHidden={!focused}
+                importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
+                {descriptors[route.key].render()}
+              </View>
+            );
+          })}
+        </View>
+        {tabBar ? tabBar({state, descriptors, navigation}) : null}
+      </View>
+    </NavigationContent>
+  );
+}
+
+export const createWindowsTabNavigator =
+  createNavigatorFactory(TabNavigatorView);
+
+/**
+ * Stack navigator mirroring the Android native-stack structure:
+ * Main stays mounted underneath and Player/Auth are presented as
+ * full-screen modals sliding from the bottom (Android options
+ * presentation:'modal', animation:'slide_from_bottom'). Only the
+ * top route is interactive; routes below keep their state and are
+ * opacity:0/accessibility-hidden while covered. goBack pops
+ * back to the exact previous route with its params intact.
+ */
+function StackNavigatorView({initialRouteName, children, screenOptions}) {
+  const {state, descriptors, NavigationContent} = useNavigationBuilder(
+    StackRouter,
+    {children, screenOptions, initialRouteName},
+  );
+  const {height} = useWindowDimensions();
+
+  return (
+    <NavigationContent>
+      <View style={styles.root}>
+        {state.routes.map((route, index) => {
+          const focused = index === state.routes.length - 1;
+          const options = descriptors[route.key].options || {};
+          const modal = options.presentation === 'modal';
+          return (
+            <ModalScene
+              key={route.key}
+              focused={focused}
+              modal={modal}
+              height={height}>
+              {descriptors[route.key].render()}
+            </ModalScene>
+          );
+        })}
+      </View>
+    </NavigationContent>
+  );
+}
+
+function ModalScene({focused, modal, height, children}) {
+  const translateY = useRef(new Animated.Value(modal ? height : 0)).current;
+  const entered = useRef(false);
+
+  useEffect(() => {
+    if (!modal || entered.current) return;
+    entered.current = true;
+    // JS driver: the player HUD opacity work showed native-driver
+    // animations can leave Fabric content invisible on Windows.
+    Animated.timing(translateY, {
+      toValue: 0,
+      duration: 260,
+      useNativeDriver: false,
+    }).start();
+  }, [modal, translateY]);
+
+  return (
+    <Animated.View
+      style={[
+        styles.scene,
+        modal && styles.modalScene,
+        !focused && styles.hiddenScene,
+        modal && {transform: [{translateY}]},
+      ]}
+      pointerEvents={focused ? 'auto' : 'none'}
+      accessibilityElementsHidden={!focused}
+      importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
+      {children}
+    </Animated.View>
+  );
+}
+
+export const createWindowsStackNavigator =
+  createNavigatorFactory(StackNavigatorView);
+
+const styles = StyleSheet.create({
+  root: {flex: 1, backgroundColor: '#121212'},
+  scene: {flex: 1},
+  // Covered/inactive scenes keep state but must not paint over the
+  // active screen (the dark-gray player bug was exactly an opaque
+  // layer painting above content) nor leak into UI Automation.
+  // Opacity, not display:'none': toggling display on the covered
+  // Main scene left the Fabric composition presenting the Player
+  // frame after the modal unmounted (UIA/route/clicks already back
+  // on Main/Library while every capture stayed the Player frame).
+  hiddenScene: {flex: 0, opacity: 0, overflow: 'hidden'},
+  modalScene: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 2,
+    backgroundColor: '#121212',
+  },
+});

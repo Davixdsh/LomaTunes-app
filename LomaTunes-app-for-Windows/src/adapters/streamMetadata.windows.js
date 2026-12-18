@@ -1,0 +1,95 @@
+/**
+ * Windows replacement for the shared streamMetadata module (Metro redirects
+ * `utils/streamMetadata` here; Android keeps its own file untouched).
+ *
+ * Differences from Android, by design:
+ * - User-Agent / Referer / Origin extracted by yt-dlp are PRESERVED. The
+ *   Android player manages its own UA, but the Windows native HTTP reader
+ *   (Windows.Web.Http) must send exactly the headers the signed URL was
+ *   issued for. Only hop-by-hop / framing headers are dropped:
+ *   Accept-Encoding (HttpClient negotiates decompression; a forced gzip
+ *   breaks byte ranges), Host, Range, Content-Length and Connection
+ *   (the range reader sets its own).
+ * - createPlaybackSource preserves mimeType/protocol/ext/mediaType so the
+ *   native player can distinguish progressive, local and HLS/DASH sources
+ *   instead of guessing from the URL alone.
+ */
+const DROPPED_HEADERS = new Set([
+  'accept-encoding',
+  'host',
+  'range',
+  'content-length',
+  'connection',
+]);
+
+export function normalizePlayerHeaders(headers) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const normalized = Object.fromEntries(
+    Object.entries(headers)
+      .filter(([key, value]) =>
+        value != null && String(value) !== '' &&
+        !DROPPED_HEADERS.has(String(key).toLowerCase()))
+      .map(([key, value]) => [key, String(value)]),
+  );
+  return Object.keys(normalized).length ? normalized : undefined;
+}
+
+export function getUrlExpiryMs(url) {
+  const match = String(url || '').match(/[?&](?:expire|exp|expires|deadline)=(\d+)/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isFinite(value) && value > 0 ? (value < 1e12 ? value * 1000 : value) : null;
+}
+
+/** Container extension is not the source type: HLS can carry MP4/AAC. */
+export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = null) {
+  const uri = stream?.url || stream?.uri || '';
+  if (!/^(https?|file):\/\//i.test(uri) || /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(uri)) {
+    throw Object.assign(
+      new Error('A extração não retornou uma URL de mídia reproduzível.'),
+      {code: 'STREAM_INVALID_MEDIA_URL'},
+    );
+  }
+  const format = typeof stream.format === 'object' ? stream.format || {} : {};
+  if (mediaType === 'video' && (format.acodec === 'none' || format.vcodec === 'none')) {
+    throw Object.assign(
+      new Error('A fonte de vídeo precisa conter imagem e áudio na mesma transmissão.'),
+      {code: 'STREAM_INCOMPATIBLE_FORMAT'},
+    );
+  }
+  const protocol = stream.protocol || format.protocol || '';
+  const mimeType = stream.mimeType || stream.mime_type || format.mime_type || format.mimeType || '';
+  const path = uri.split(/[?#]/)[0];
+  const extension = /m3u8|mpegurl|\/manifest\/hls/i.test(`${protocol} ${mimeType} ${path}`)
+    ? 'm3u8'
+    : /dash\+xml|\.mpd$/i.test(`${mimeType} ${path}`)
+      ? 'mpd'
+      : stream.playback_ext || format.playback_ext || stream.ext || format.ext ||
+        (mediaType === 'video' ? 'mp4' : 'm4a');
+  // Prefer the raw extraction headers (format.http_headers) over an
+  // already-filtered copy, so User-Agent survives every shared-code path.
+  const headers = normalizePlayerHeaders(
+    format.http_headers || stream.http_headers || stream.headers || format.headers,
+  );
+  const source = {
+    uri,
+    overrideFileExtensionAndroid: extension,
+    ext: extension,
+    mimeType,
+    protocol,
+    mediaType,
+  };
+  if (headers) source.headers = headers;
+  // Track identity for the SMTC flyout: the shared callers pass trackMeta
+  // (usePlayerPlayback/mediaService), but this Windows adapter used to drop
+  // the third argument, so buildLoadRequest only ever saw the fallback
+  // title "LomaTunes" with no artist/album/cover (Davi's 0.3.0 test #4).
+  const meta = trackMeta || stream.trackMeta || stream;
+  const album = typeof meta?.album === 'string' ? meta.album : meta?.album?.name;
+  if (meta?.title) source.title = String(meta.title);
+  if (meta?.artist) source.artist = String(meta.artist);
+  if (album) source.album = String(album);
+  const artwork = meta?.artworkUrl || meta?.thumbnail;
+  if (artwork) source.artworkUrl = String(artwork);
+  return source;
+}
