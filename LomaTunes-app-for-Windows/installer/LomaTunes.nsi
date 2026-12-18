@@ -11,8 +11,8 @@
 ; User data in %LOCALAPPDATA%\LomaTunes survives update/uninstall;
 ; only disposable cache folders are cleared on install.
 ;
-; Build: makensis /DVERSION=0.3.1 /DDISTDIR=..\dist\LomaTunes ^
-;   /DOUTFILE=Output\LomaTunes-Setup-0.3.1.exe /DONLINE ^
+; Build: makensis /DVERSION=0.3.2 /DDISTDIR=..\dist\LomaTunes ^
+;   /DOUTFILE=Output\LomaTunes-Setup-0.3.2.exe /DONLINE ^
 ;   /DPYTHON_URL=<url> /DPYTHON_SHA256=<sha256> LomaTunes.nsi
 
 Unicode True
@@ -21,7 +21,7 @@ ManifestDPIAwareness PerMonitorV2
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "0.3.1"
+  !define VERSION "0.3.2"
 !endif
 !ifndef DISTDIR
   !define DISTDIR "..\dist\LomaTunes"

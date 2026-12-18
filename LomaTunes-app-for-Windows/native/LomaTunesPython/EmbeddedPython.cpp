@@ -422,37 +422,17 @@ std::string EmbeddedPython::callPython(Job& job) {
       Py_DECREF(mod);
       return true;
     };
-    std::string ytDlpVersion, ytmusicVersion, importError;
-    bool ytDlp = importVersion("yt_dlp", nullptr, ytDlpVersion, importError);
-    if (ytDlp) {
-      PyObject* mod = PyImport_ImportModule("yt_dlp.version");
-      if (mod) {
-        PyObject* v = PyObject_GetAttrString(mod, "__version__");
-        if (v) {
-          const char* utf8 = PyUnicode_AsUTF8(v);
-          if (utf8) ytDlpVersion = utf8;
-          Py_DECREF(v);
-        } else PyErr_Clear();
-        Py_DECREF(mod);
-      } else PyErr_Clear();
-    }
-    bool ytmusic = ytDlp && importVersion("ytmusicapi", "__version__",
-                                          ytmusicVersion, importError);
-    std::string mainVersion;
-    bool shared = ytmusic &&
-        importVersion("ytdlp.main", "VERSION", mainVersion, importError);
-    bool ready = ytDlp && ytmusic && shared;
+    std::string mainVersion, importError;
+    bool shared = importVersion("ytdlp.main", "VERSION", mainVersion, importError);
+    bool ready = shared;
     output = std::string("{\"success\":") + (ready ? "true" : "false") +
         ",\"module_registered\":true,\"python_initialized\":true" +
         ",\"dependencies_ready\":" + (ready ? "true" : "false") +
         ",\"search_ready\":" + (ready ? "true" : "false") +
         ",\"stage\":\"" + (ready ? "ready" : "import") + "\"" +
         ",\"python_version\":\"" + jsonEscape(Py_GetVersion()) + "\"" +
-        ",\"yt_dlp_version\":\"" + jsonEscape(ytDlpVersion) + "\"" +
-        ",\"ytmusicapi_version\":\"" + jsonEscape(ytmusicVersion) + "\"" +
-        ",\"imports\":{\"yt_dlp\":" + (ytDlp ? "true" : "false") +
-        ",\"ytmusicapi\":" + (ytmusic ? "true" : "false") +
-        ",\"ytdlp_main\":" + (shared ? "true" : "false") + "}" +
+        ",\"provider\":\"innertube\"" +
+        ",\"imports\":{\"ytdlp_main\":" + (shared ? "true" : "false") + "}" +
         (ready ? "" : ",\"code\":\"PYTHON_IMPORT_FAILED\",\"error\":\"" +
                           jsonEscape(importError) + "\"") +
         "}";
