@@ -211,11 +211,23 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
 
     try:
         try:
-            data = _send(auth)
+            try:
+                data = _send(auth)
+            except urllib.error.HTTPError as exc:
+                if auth and exc.code in (401, 403) and _auth.force_refresh():
+                    # Token rejected before its stored expiry: one retry
+                    # with a freshly refreshed token, so recommendations
+                    # and history stay attributed to the account instead
+                    # of silently degrading to anonymous.
+                    data = _send(_auth.auth_headers(f"https://{host}"))
+                else:
+                    raise
         except urllib.error.HTTPError as exc:
             if auth and exc.code in (400, 401, 403):
                 # Stale/rejected account session must not break playback
                 # or search: retry once anonymously with a fresh visitor.
+                print(f"[InnerTube] account auth rejected http={exc.code} "
+                      f"endpoint={endpoint} anonymous retry", flush=True)
                 _visitor_data(force=True)
                 data = _send({})
             else:
@@ -672,14 +684,18 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                else _pick_video(formats, data, max_height))
         if fmt:
             result = _result(fmt, data, media_type, client_name, started)
-            if fmt.get("itag") != "hls" and not _url_ok(
-                    result["url"], _CLIENTS[client_name]["user_agent"]):
+            if not _url_ok(result["url"],
+                           _CLIENTS[client_name]["user_agent"]):
                 last_error = InnerTubeError(
                     "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED")
                 continue
             _capture_tracking(video_id, data)
             if fmt.get("itag") == "hls":
-                result.update({"protocol": "m3u8", "playback_ext": "m3u8", "ext": "mp4"})
+                # Real HLS identity: the Windows player must take the
+                # adaptive path, not progressive MP4.
+                result.update({"protocol": "m3u8", "playback_ext": "m3u8",
+                               "ext": "mp4",
+                               "mime_type": "application/vnd.apple.mpegurl"})
             print(f"[InnerTube] stage=EXTRACT type={media_type} client={client_name.lower()} "
                   f"format_id={result['format_id']} height={result['height']} abr={result['abr']}",
                   flush=True)
@@ -1024,6 +1040,8 @@ def account_status():
 
 def home_recommendations(limit=30):
     """Personalized YouTube Music home rows for the signed-in account."""
+    if not _auth.signed_in():
+        return []
     data = _post("music.youtube.com", "browse", "WEB_REMIX",
                  {"browseId": "FEmusic_home"}, timeout=20)
     tracks, seen = [], set()
@@ -1068,7 +1086,7 @@ import urllib.request as _urlreq
 _TRACKING = {}
 
 
-def _capture_tracking(video_id, data):
+def _capture_tracking(video_id, data, authenticated=False):
     tracking = data.get("playbackTracking") or {}
     playback = ((tracking.get("videostatsPlaybackUrl") or {}).get("baseUrl") or "")
     watchtime = ((tracking.get("videostatsWatchtimeUrl") or {}).get("baseUrl") or "")
@@ -1080,6 +1098,7 @@ def _capture_tracking(video_id, data):
                 for _ in range(16)),
             "started": time.monotonic(), "last_position": 0.0,
             "last_report": time.monotonic(), "playback_sent": False,
+            "authenticated": authenticated,
         }
 
 
@@ -1087,7 +1106,8 @@ def _tracking_get(base_url, params):
     sep = "&" if "?" in base_url else "?"
     url = base_url + sep + _urlparse.urlencode(params)
     headers = {"User-Agent": _CLIENTS["WEB_REMIX"]["user_agent"],
-               **_auth.auth_headers("https://music.youtube.com")}
+               "Referer": "https://music.youtube.com/",
+               **_auth.auth_headers("https://www.youtube.com")}
     req = _urlreq.Request(url, headers=headers)
     with _urlreq.urlopen(req, timeout=10) as resp:
         resp.read(64)
@@ -1100,19 +1120,32 @@ def report_history(video_id, position, duration=0, state="playing"):
     if not _auth.signed_in():
         return {"success": True, "skipped": "signed_out"}
     session = _TRACKING.get(video_id)
-    if session is None:
-        # Stream came from cache/prefetch: fetch tracking for this video
-        # with the account session so history is attributed correctly.
-        try:
-            data = _post("music.youtube.com", "player", "WEB_REMIX",
-                         {"videoId": video_id, "racyCheckOk": True,
-                          "contentCheckOk": True})
-            _capture_tracking(video_id, data)
-        except InnerTubeError:
-            return {"success": True, "skipped": "no_tracking"}
+    if session is None or not session.get("authenticated"):
+        # Tracking captured during anonymous extraction (VISIONOS) is
+        # tied to a visitor session, not to the account: sending it
+        # never put the song in the user's history. Re-capture it from
+        # an authenticated web player call so the segment is
+        # attributed to the signed-in account; keep the anonymous
+        # session only as a last resort.
+        captured = False
+        for host, client_name in (("music.youtube.com", "WEB_REMIX"),
+                                  ("www.youtube.com", "WEB")):
+            try:
+                data = _account_player(video_id, client_name)
+            except InnerTubeError:
+                continue
+            if _playability_error(data):
+                continue
+            _capture_tracking(video_id, data, authenticated=True)
+            if _TRACKING.get(video_id, {}).get("authenticated"):
+                captured = True
+                break
         session = _TRACKING.get(video_id)
         if session is None:
             return {"success": True, "skipped": "no_tracking"}
+        if not captured and not session.get("authenticated"):
+            print("[InnerTube] history tracking anonymous fallback",
+                  flush=True)
     position = max(0.0, float(position or 0))
     if duration:
         position = min(position, float(duration))

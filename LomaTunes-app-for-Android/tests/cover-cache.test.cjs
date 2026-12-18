@@ -21,7 +21,7 @@ function loadService(storage) {
     .replace(/^export\s+/gm, '');
   return new Function(
     'AsyncStorage', 'getVideoId', 'normalizeName', 'cleanTitleText', 'parseArtistFromTrack',
-    `${coverSource}; return { COVER_CACHE_KEY, coverKeysForTrack, warmCoverCache, getCachedCoverUrl, rememberCover, clearCoverCache, sizedCoverUrl };`,
+    `${coverSource}; return { COVER_CACHE_KEY, YOUTUBE_COVER_ONLY, coverKeysForTrack, warmCoverCache, getCachedCoverUrl, rememberCover, clearCoverCache, sizedCoverUrl };`,
   )(storage, artist.getVideoId, artist.normalizeName, artist.cleanTitleText, artist.parseArtistFromTrack);
 }
 
@@ -43,61 +43,42 @@ const track = {
 };
 const cover = { url: 'https://lrc.red/s/USXXX.webp?size=2000', source: 'lrc.red' };
 
-test('cover cache: remember by video id and artist/title, Home lookup hits', async () => {
+test('cover is YouTube only for now: LRC.RED cover never stored or shown', async () => {
   const storage = fakeStorage();
   const service = loadService(storage);
-  await service.rememberCover(track, cover);
-  assert.equal(service.getCachedCoverUrl(track), cover.url);
-  // Same song without the video id (Home history shape) still hits.
-  assert.equal(
-    service.getCachedCoverUrl({ title: 'DIVINE', artist: 'Stray Kids' }),
-    cover.url,
-  );
-  assert.equal(service.getCachedCoverUrl({ title: 'Other', artist: 'Stray Kids' }), null);
-  // Persisted under its own key, separate from the lyrics cache.
-  assert.ok(storage.values.has(service.COVER_CACHE_KEY));
-  assert.equal(service.sizedCoverUrl(cover.url), 'https://lrc.red/s/USXXX.webp?size=500');
-});
-
-test('cover cache: seeds from covers already in the lyrics cache', async () => {
-  const storage = fakeStorage({
-    '@loma_lyrics_cache_v2': JSON.stringify({
-      'lrc:stray kids::divine': {
-        savedAt: 1,
-        value: { queriedArtist: 'Stray Kids', queriedTitle: 'DIVINE', coverUrl: cover.url },
-      },
-    }),
-  });
-  const service = loadService(storage);
+  assert.equal(service.YOUTUBE_COVER_ONLY, true);
+  assert.equal(await service.rememberCover(track, cover), false);
   await service.warmCoverCache();
-  assert.equal(service.getCachedCoverUrl(track), cover.url);
-});
-
-test('cover cache: only the explicit clear removes covers', async () => {
-  const storage = fakeStorage();
-  const service = loadService(storage);
-  await service.rememberCover(track, cover);
-  const result = await service.clearCoverCache();
-  assert.equal(result.success, true);
-  assert.ok(result.removed >= 1);
   assert.equal(service.getCachedCoverUrl(track), null);
   assert.equal(storage.values.has(service.COVER_CACHE_KEY), false);
+  // Player/Home keep the track's own YouTube artwork; lyrics do not
+  // even fetch the clean cover while the switch is on.
+  const player = read('src/screens/Player.js');
+  assert.match(player, /const hiResCoverUrl = null;/);
+  const lyrics = read('src/services/lyricsService.js');
+  assert.match(lyrics, /isrc && !YOUTUBE_COVER_ONLY \? fetchCover/);
+  // Explicit clear still works for covers cached before the switch.
+  const seeded = loadService(fakeStorage({
+    [service.COVER_CACHE_KEY]: JSON.stringify({'vid:abcdefghijk': {url: cover.url, savedAt: 1}}),
+  }));
+  const result = await seeded.clearCoverCache();
+  assert.equal(result.success, true);
+  assert.ok(result.removed >= 1);
 });
 
-test('wiring: lyrics feed the cover cache, Profile button, Home prefers it', () => {
-  const lyrics = read('src/services/lyricsService.js');
-  assert.match(lyrics, /rememberCover\(track, cover/);
-  assert.match(lyrics, /rememberCover\(track, data\.cover/);
-  // Clearing lyrics must not clear covers.
-  const clearLyrics = lyrics.slice(lyrics.indexOf('clearLyricsCache'), lyrics.indexOf('function writeCache'));
-  assert.doesNotMatch(clearLyrics, /cover/i);
-
+test('data management screen: cache buttons moved from Profile, clear data/cache', () => {
   const profile = read('src/screens/profile/ProfileActions.js');
-  assert.match(profile, /label: 'Limpar cache de capas', run: clearCoverCache/);
-
-  const card = read('src/components/MusicCard.js');
-  assert.match(card, /useCachedCover\(track\)/);
-  assert.match(card, /sizedCoverUrl\(cachedCoverUrl\) \|\| track\.artworkUrl/);
+  assert.match(profile, /Gerenciamento de dados e cache/);
+  assert.match(profile, /navigate\('DataManagement'\)/);
+  assert.doesNotMatch(profile, /Limpar cache de/);
+  const screen = read('src/screens/DataManagement.js');
+  for (const label of ['Limpar todo o cache', 'Limpar cache de letras',
+    'Limpar cache de músicas', 'Limpar cache de videoclipes',
+    'Limpar cache de capas', 'Limpar dados do aplicativo']) {
+    assert.ok(screen.includes(label), label);
+  }
+  const app = read('App.js');
+  assert.match(app, /name="DataManagement"/);
 });
 
 test('TopTabBar: spinning cover + title/artist while playing, click returns to Player', () => {

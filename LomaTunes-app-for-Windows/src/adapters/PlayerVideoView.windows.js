@@ -62,6 +62,7 @@ export default function PlayerVideoView({
         source={videoSource}
         style={[StyleSheet.absoluteFillObject, layerStyles.surface]}
         shouldPlay={false}
+        positionMillis={videoSource.initialPositionMillis || 0}
         useNativeControls={false}
         resizeMode="contain"
         onLoad={status => {
@@ -118,14 +119,15 @@ export default function PlayerVideoView({
             </View>
           </Animated.View>
       )}
-      <View style={[StyleSheet.absoluteFillObject, layerStyles.modals]} pointerEvents="box-none">
+      {/* Modals render their own absolute overlay only when visible; an
+          always-mounted full-screen wrapper here painted as a gray
+          layer over the video surface on RNW Composition. */}
       {preferencesModal}
       <AddToPlaylistModal
         visible={showAddToPlaylist}
         track={currentTrack}
         onClose={closeAddToPlaylist}
       />
-      </View>
     </View>
   );
 }
@@ -133,7 +135,9 @@ export default function PlayerVideoView({
 const layerStyles = StyleSheet.create({
   // Explicit stacking for RNW Composition: video surface behind, HUD in
   // front, modals on top, regardless of absolute positioning.
-  surface: {zIndex: 0, elevation: 0},
-  hud: {zIndex: 1, elevation: 1},
-  modals: {zIndex: 2, elevation: 2},
+  // No elevation: on RNW Composition it creates a separate opaque
+  // shadow layer that can paint gray over the island surface.
+  surface: {zIndex: 0},
+  hud: {zIndex: 1},
+  modals: {zIndex: 2},
 });

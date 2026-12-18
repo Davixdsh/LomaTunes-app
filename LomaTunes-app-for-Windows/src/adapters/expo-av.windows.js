@@ -314,7 +314,7 @@ export const Video = forwardRef(function Video(props, ref) {
   const handleRef = useRef(null);
   if (!handleRef.current) handleRef.current = new PlaybackHandle('video');
   const handle = handleRef.current;
-  const {source, style, resizeMode, shouldPlay, onLoad, onError,
+  const {source, style, resizeMode, shouldPlay, positionMillis, onLoad, onError,
     onPlaybackStatusUpdate} = props;
   const sourceKey = `${source?.uri || ''}#${source?.loadGeneration ?? ''}`;
 
@@ -329,7 +329,14 @@ export const Video = forwardRef(function Video(props, ref) {
     };
     if (source?.uri) {
       handle
-        .loadAsync(source, {shouldPlay: shouldPlay === true})
+        .loadAsync(source, {
+          shouldPlay: shouldPlay === true,
+          // Flip opens the clip at the aligned position (HLS/DVR must
+          // not open at the live edge and end immediately).
+          positionMillis: Number.isFinite(positionMillis)
+            ? positionMillis
+            : source?.initialPositionMillis,
+        })
         .then(status => { if (alive) onLoad?.(status); })
         .catch(error => { if (alive) onError?.(error?.message || String(error)); });
     }

@@ -200,6 +200,23 @@ void PlayerEngine::EnsurePlayer() {
   m_ended = m_player.MediaEnded(winrt::auto_revoke, [this](auto&&, auto&&) {
     if (!IsCurrentSource()) return;
     {
+      // HLS/DVR can fire MediaEnded at open (live edge) or after a
+      // seek past a not-yet-known duration. A finish far from the
+      // real end is spurious: never report it, or JS advances the
+      // queue to the next song instead of showing the clip.
+      auto session = m_player.PlaybackSession();
+      auto durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            session.NaturalDuration()).count();
+      auto positionMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            session.Position()).count();
+      if (durationMs > 0 && positionMs < durationMs - 3000) {
+        player_log::Write("mediaEnded ignored spurious positionMs=" +
+                          std::to_string(positionMs) + " durationMs=" +
+                          std::to_string(durationMs));
+        return;
+      }
+    }
+    {
       std::lock_guard lock(m_mutex);
       m_endedGeneration = m_generation;
       m_shouldPlay = false;
@@ -666,6 +683,19 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           co_return winrt::to_hstring(StatusJson());
         }
         {
+          // YouTube clip HLS is a DVR manifest: opening at the live
+          // edge makes MediaPlayer report MediaEnded immediately and
+          // the queue skips to the next song. A large desired live
+          // offset opens at the start of the DVR window instead; the
+          // pending aligned position is then applied on MediaOpened.
+          // Initial bitrate near the 720p AVC variant avoids starting
+          // on a VP9 variant this PC may not decode (gray surface).
+          try {
+            result.MediaSource().DesiredLiveOffset(std::chrono::hours(24));
+          } catch (...) {}
+          try {
+            result.MediaSource().InitialBitrate(1400000);
+          } catch (...) {}
           std::lock_guard lock(m_mutex);
           if (generation == m_generation) m_adaptiveSource = result.MediaSource();
         }
@@ -958,10 +988,18 @@ std::string PlayerEngine::SeekTo(double positionMs) {
                       m_player.PlaybackSession().NaturalDuration())
                       .count();
   double clamped = std::max(0.0, positionMs);
-  if (duration > 0) clamped = std::min(clamped, static_cast<double>(duration));
+  // A seek past the reported duration means the duration is not yet
+  // trustworthy (HLS/DVR reports a window, not the clip length):
+  // clamp inside the media and do NOT mark the track ended, or the
+  // flip seek itself would finish the clip and skip the queue.
+  bool beyondReported = duration > 0 && positionMs > duration + 350;
+  if (duration > 0) {
+    clamped = std::min(clamped, static_cast<double>(
+        beyondReported ? std::max<int64_t>(0, duration - 1000) : duration));
+  }
   {
     std::lock_guard lock(m_mutex);
-    if (duration <= 0 || clamped < duration - 350) {
+    if (duration <= 0 || beyondReported || clamped < duration - 350) {
       if (m_endedGeneration == m_generation) m_endedGeneration = 0;
     } else {
       m_endedGeneration = m_generation;

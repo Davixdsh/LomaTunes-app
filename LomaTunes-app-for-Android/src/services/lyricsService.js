@@ -35,7 +35,7 @@ import { getSongPreferences, getPreferenceScope } from './musicPreferencesServic
 import { startOperation } from './diagnosticsService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, webpDimensions, isValidIsrc } from './lyricsEngine';
-import { rememberCover } from './coverCacheService';
+import { rememberCover, YOUTUBE_COVER_ONLY } from './coverCacheService';
 
 const LRCLIB_BASE = 'https://lrclib.net';
 const STORAGE_KEY = '@loma_lyrics_cache_v2';
@@ -746,7 +746,9 @@ async function queryLyricsEngine(track, query, options = {}) {
   // Start the hi-res LRC.RED cover the moment the recording ID is known,
   // in parallel with the lyrics themselves, and hand it to the Player as
   // soon as it validates instead of after every provider has answered.
-  const coverPromise = isrc ? fetchCover(isrc, log).catch(() => null) : null;
+  // Cover is YouTube's only for now: do not even fetch the LRC.RED
+  // clean cover (lyrics providers/order are unchanged).
+  const coverPromise = isrc && !YOUTUBE_COVER_ONLY ? fetchCover(isrc, log).catch(() => null) : null;
   if (coverPromise && options.onCover) {
     coverPromise.then(cover => { if (cover?.url) options.onCover(cover); }).catch(() => {});
   }

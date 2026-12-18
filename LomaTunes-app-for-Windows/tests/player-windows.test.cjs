@@ -199,4 +199,9 @@ test('player video view layers HUD above the native surface on Windows', () => {
   assert.match(view, /hud: \{zIndex: 1/);
   assert.match(view, /modals: \{zIndex: 2/);
   assert.match(metro, /PlayerVideoView\.windows\.js/);
+  // No elevation/full-screen modal wrapper painting gray over the clip.
+  assert.doesNotMatch(view, /elevation: [0-9]/);
+  assert.doesNotMatch(view, /absoluteFillObject, layerStyles\.modals/);
+  // Flip opens at the aligned position, not the HLS live edge.
+  assert.match(view, /positionMillis=\{videoSource\.initialPositionMillis/);
 });

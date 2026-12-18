@@ -34,6 +34,8 @@ import { startOperation } from '../services/diagnosticsService';
 import { onIdentified, sameTrack } from '../services/artistService';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
+import { youtubeAuthStatus, youtubeHome } from '../native/YtDlpBridge';
+import { onYouTubeAccountChange } from '../services/youtubeAccountService';
 
 // Time-based greeting
 function getGreeting() {
@@ -52,6 +54,7 @@ function getGreeting() {
 
 export default function HomeScreen({ navigation }) {
   const [mostPlayed, setMostPlayed] = useState([]);
+  const [accountRecs, setAccountRecs] = useState([]);
   const [myMix, setMyMix] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -125,6 +128,28 @@ export default function HomeScreen({ navigation }) {
     loadData();
   }, [loadData]);
 
+  // Signed in with the official YouTube account, recommendations are
+  // the account's own (FEmusic_home with the OAuth token); signed out,
+  // the local profile sections below are what shows.
+  const loadAccountRecs = useCallback(async () => {
+    try {
+      const status = await youtubeAuthStatus().catch(() => null);
+      if (!status?.signedIn) { setAccountRecs([]); return; }
+      const result = await youtubeHome(30).catch(() => null);
+      const tracks = (result?.tracks || []).filter(t => t?.videoId || t?.id);
+      setAccountRecs(tracks.map(t => ({
+        ...t,
+        id: t.videoId || t.id,
+        artworkUrl: t.artworkUrl || t.thumbnail || null,
+        uri: t.uri || `https://www.youtube.com/watch?v=${t.videoId || t.id}`,
+      })));
+    } catch (_) { /* local sections remain */ }
+  }, []);
+  useEffect(() => {
+    loadAccountRecs();
+    return onYouTubeAccountChange(() => loadAccountRecs());
+  }, [loadAccountRecs]);
+
   // An artist confirmed in the background (MusicBrainz) is reflected in the
   // most-played list without reloading the whole screen.
   useEffect(() => {
@@ -197,6 +222,36 @@ export default function HomeScreen({ navigation }) {
               <Text style={styles.retryText}>Tentar novamente</Text>
             </TouchableOpacity>
           </Focusable>
+        </View>
+      )}
+
+      {/* Account recommendations (official YouTube login) */}
+      {accountRecs.length > 0 && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Recomendado para você</Text>
+          <FlatList
+            data={accountRecs}
+            keyExtractor={(item) => item.id}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            nestedScrollEnabled
+            removeClippedSubviews={false}
+            initialNumToRender={30}
+            maxToRenderPerBatch={30}
+            windowSize={21}
+            contentContainerStyle={styles.horizontalList}
+            renderItem={({ item, index }) => (
+              <Focusable
+                id={`account-rec-${index}`}
+                group="home"
+                order={5 + index}
+                scrollRefs={[{ ref: pageScrollRef, offsetRef: pageOffsetRef, direction: 'vertical' }]}
+                onPress={() => playTrack(item)}
+              >
+                <MusicCard track={item} onPress={() => playTrack(item)} variant="compact" />
+              </Focusable>
+            )}
+          />
         </View>
       )}
 

@@ -301,6 +301,17 @@ def _access_token():
     return tokens["access_token"]
 
 
+def force_refresh():
+    """Refresh even if the stored expiry looks valid (server rejected
+    the token early). Returns the new access token or ''."""
+    tokens = _load_tokens()
+    if tokens.get("refresh_token"):
+        tokens["expires_at"] = 0
+        global _TOKENS
+        _TOKENS = tokens
+    return _access_token()
+
+
 def access_token():
     """Current OAuth access token, refreshing when needed ('' if none)."""
     return _access_token()

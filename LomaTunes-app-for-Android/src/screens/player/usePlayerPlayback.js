@@ -368,8 +368,19 @@ export default function usePlayerPlayback({
         const gate = createVideoLoadGate();
         gate.generation = generation;
         pendingVideoLoadRef.current = gate;
+        // Aligned position goes INTO the load, not only in a seek after
+        // MediaOpened: the clip is HLS (DVR manifest), and a player that
+        // opens it at the live edge reports MediaEnded immediately --
+        // the queue then advanced to the next song's audio instead of
+        // showing the clip. Opening paused at the aligned position
+        // keeps the flip on this track.
+        const pendingSeekAtLoad = modeSwitchSeekRef.current;
+        const loadOffset = pendingSeekAtLoad?.offsets?.[sourcePairKey(pendingSeekAtLoad.audioSource, videoResolution)] || 0;
+        const initialPositionMillis = pendingSeekAtLoad
+          ? alignedPlaybackPosition(pendingSeekAtLoad.audioPositionMs, 'audio', 'video', loadOffset)
+          : 0;
         setMediaType('video');
-        setVideoSource({ ...videoPayload, loadGeneration: generation });
+        setVideoSource({ ...videoPayload, loadGeneration: generation, initialPositionMillis });
         try { await gate.promise; }
         finally { if (pendingVideoLoadRef.current === gate) pendingVideoLoadRef.current = null; }
         if (generation !== loadGenerationRef.current) return;
@@ -768,6 +779,29 @@ export default function usePlayerPlayback({
       isPlayingRef.current = status.isPlaying;
       reportYouTubeHistory(currentTrackRef.current, status);
       if (status.didJustFinish) {
+        // Spurious finish: HLS/DVR clips can report MediaEnded at open
+        // (live edge) or on a seek past a not-yet-known duration, and a
+        // finish arriving mid-load/mode-switch belongs to the previous
+        // source. Advancing then skips to the next song's audio -- the
+        // exact flip failure Davi reported. Only a finish at the real
+        // end, outside any load/switch, advances the queue.
+        const finishDuration = status.durationMillis || lastKnownDurationMs || 0;
+        const finishPosition = status.positionMillis || 0;
+        const spuriousFinish = isLoadingRef.current || modeSwitchingRef.current
+          || !!pendingVideoLoadRef.current
+          || (finishDuration > 0 && finishPosition < finishDuration - 3000);
+        if (spuriousFinish) {
+          logEvent('PLAYER', 'Fim espúrio ignorado (não avança a fila)', {
+            level: 'warn',
+            detail: { mediaType: mediaTypeRef.current, positionMs: Math.round(finishPosition), durationMs: Math.round(finishDuration) },
+          });
+          if (!isLoadingRef.current && !modeSwitchingRef.current && isPlayingRef.current) {
+            // Keep the current media going from where it was.
+            if (mediaTypeRef.current === 'video') videoRef.current?.playAsync?.().catch(() => {});
+            else resumeAudio().catch(() => {});
+          }
+          return;
+        }
         const current = currentTrackRef.current;
         if (current && recommendationSongKey(current) !== finishedSongKey) {
           recordRecommendationSignal({ type: 'complete', track: current });

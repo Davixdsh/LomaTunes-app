@@ -14,6 +14,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getVideoId, normalizeName, cleanTitleText, parseArtistFromTrack } from './artistService';
 
 export const COVER_CACHE_KEY = '@loma_cover_cache_v1';
+// Davi, 2026-12-18: cover is YouTube's only for now. The LRC.RED clean
+// cover pipeline stays in place behind this switch; flipping it back
+// re-enables lookup/remember/fetch everywhere at once.
+export const YOUTUBE_COVER_ONLY = true;
 // Lyrics cache read once to seed covers saved before this cache existed.
 const LYRICS_CACHE_KEY = '@loma_lyrics_cache_v2';
 const MAX_ENTRIES = 1000;
@@ -107,6 +111,7 @@ export async function warmCoverCache() {
 
 /** Synchronous lookup for rendering; null until warmCoverCache resolved. */
 export function getCachedCoverUrl(track, identity = null) {
+  if (YOUTUBE_COVER_ONLY) return null;
   if (!memoryCache || !track) return null;
   for (const key of coverKeysForTrack(track, identity)) {
     const url = memoryCache[key]?.url;
@@ -117,6 +122,7 @@ export function getCachedCoverUrl(track, identity = null) {
 
 /** Remember a validated hi-res cover for a track. Never throws. */
 export async function rememberCover(track, cover, identity = null) {
+  if (YOUTUBE_COVER_ONLY) return false;
   const url = typeof cover === 'string' ? cover : cover?.url;
   if (!track || !url) return false;
   await loadCache();
@@ -154,6 +160,7 @@ export async function clearCoverCache() {
 
 export default {
   COVER_CACHE_KEY,
+  YOUTUBE_COVER_ONLY,
   coverKeysForTrack,
   warmCoverCache,
   getCachedCoverUrl,

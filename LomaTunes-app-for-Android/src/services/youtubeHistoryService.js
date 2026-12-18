@@ -52,7 +52,11 @@ export function reportYouTubeHistory(track, status) {
     if (cached === undefined) getYouTubeHistoryChoice();
     return;
   }
-  const videoId = track?.videoId || track?.id || null;
+  // track.id is not always the video id (playlist items carry their
+  // own id); an invalid id made Python skip every report silently.
+  const uriMatch = String(track?.uri || '').match(/[?&]v=([A-Za-z0-9_-]{11})/);
+  const videoId = [track?.videoId, uriMatch?.[1], track?.id]
+    .find(id => /^[A-Za-z0-9_-]{11}$/.test(String(id || ''))) || null;
   if (!videoId || !status?.isLoaded) return;
   const positionMs = status.positionMillis || 0;
   const durationMs = status.durationMillis || 0;
@@ -81,3 +85,7 @@ export function reportYouTubeHistory(track, status) {
   }
   wasPlaying = !!status.isPlaying;
 }
+
+// Load the opt-in choice up front so the first track is not skipped
+// while AsyncStorage resolves.
+getYouTubeHistoryChoice().catch(() => {});

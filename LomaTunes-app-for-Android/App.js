@@ -36,6 +36,7 @@ import PlayerScreen from './src/screens/Player';
 import LibraryScreen from './src/screens/Library';
 import PlaylistDetailScreen from './src/screens/PlaylistDetail';
 import ProfileScreen from './src/screens/Profile';
+import DataManagementScreen from './src/screens/DataManagement';
 import KioskWifiScreen from './src/screens/KioskWifiScreen';
 import BoxCompanionScreen from './src/screens/BoxCompanion';
 import { runBoxBackground, startBoxCompanion } from './src/services/boxCompanion';
@@ -123,6 +124,10 @@ function AppNavigator() {
           <Stack.Screen name="BoxCompanion" component={BoxCompanionScreen}
             options={{ headerShown: true, title: 'LomaTunesBox' }} />
         )}
+        <Stack.Screen
+          name="DataManagement"
+          component={DataManagementScreen}
+        />
         <Stack.Screen
           name="PlaylistDetail"
           component={PlaylistDetailScreen}

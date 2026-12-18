@@ -932,7 +932,9 @@ export default function PlayerScreen({ route, navigation }) {
   // artwork stays as fallback if the cover fails to load. Without an ID
   // (no LRC.RED lyrics) the YouTube artwork is used unchanged.
   const earlyCoverUrl = earlyCover && earlyCover.key === lyricsKeyNow ? earlyCover.url : null;
-  const hiResCoverUrl = lyricsDataNow?.coverUrl || earlyCoverUrl;
+  // Cover is YouTube's only for now (see YOUTUBE_COVER_ONLY): the
+  // track's own YouTube artwork is always what shows.
+  const hiResCoverUrl = null;
   const displayTrack = currentTrack && hiResCoverUrl
     ? { ...currentTrack, artworkUrl: hiResCoverUrl, artworkFallbackUrl: currentTrack.artworkUrl }
     : currentTrack;

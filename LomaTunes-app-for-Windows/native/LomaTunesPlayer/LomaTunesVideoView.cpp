@@ -43,6 +43,13 @@ void LomaTunesVideoViewComponentView::Initialize(
     m_element.IsHitTestVisible(false);
     m_element.Background(winrt::Microsoft::UI::Xaml::Media::SolidColorBrush{
         winrt::Windows::UI::Colors::Black()});
+    // Fill the island frame exactly and never show the default gray
+    // poster placeholder over the clip.
+    m_element.HorizontalAlignment(
+        winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
+    m_element.VerticalAlignment(
+        winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
+    try { m_element.PosterSource(nullptr); } catch (...) {}
     // Same MediaPlayer instance the TurboModule drives: one player for
     // audio and clip is what preserves queue and position on switching.
     m_element.SetMediaPlayer(lomatunes::PlayerEngine::Instance().Player());
@@ -96,6 +103,18 @@ void LomaTunesVideoViewComponentView::Teardown() noexcept {
 
 void LomaTunesVideoViewComponentView::ApplyProps() {
   if (!m_element) return;
+  // Reattach if the element lost the engine player (teardown of a
+  // previous flip, island recreation): a detached element paints a
+  // gray placeholder while the clip plays underneath it.
+  try {
+    auto player = lomatunes::PlayerEngine::Instance().Player();
+    auto current = m_element.MediaPlayer();
+    if (!current ||
+        winrt::get_abi(current.as<winrt::Windows::Foundation::IUnknown>()) !=
+            winrt::get_abi(player.as<winrt::Windows::Foundation::IUnknown>())) {
+      m_element.SetMediaPlayer(player);
+    }
+  } catch (...) {}
   auto props = Props();
   bool active = !props || props->active;
   m_element.Visibility(active

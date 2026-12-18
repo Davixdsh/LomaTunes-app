@@ -162,7 +162,7 @@ test('webp dimensions and ISRC validation', () => {
   assert.equal(engine.parseTtmlTime('3:18.229'), 198229);
 });
 
-test('karaoke fill never ellipsizes segment text; cover starts in parallel', () => {
+test('karaoke fill never ellipsizes segment text; cover is YouTube only for now', () => {
   const fs = require('fs');
   const path = require('path');
   const view = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'LyricsView.js'), 'utf8');
@@ -170,7 +170,7 @@ test('karaoke fill never ellipsizes segment text; cover starts in parallel', () 
   assert.doesNotMatch(view, /numberOfLines=\{1\}[^>]*segment\.text/);
   assert.match(view, /width: width \+ 4/);
   const service = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'lyricsService.js'), 'utf8');
-  assert.match(service, /const coverPromise = isrc \? fetchCover\(isrc, log\)/);
+  assert.match(service, /const coverPromise = isrc && !YOUTUBE_COVER_ONLY \? fetchCover\(isrc, log\)/);
   assert.match(service, /options\.onCover\(cover\)/);
 });
 

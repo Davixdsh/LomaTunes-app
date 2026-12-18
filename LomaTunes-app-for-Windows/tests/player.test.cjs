@@ -174,3 +174,34 @@ test('SMTC identity survives the Windows streamMetadata adapter', () => {
   assert.equal(req.album, '★★★★★ (5-STAR) • LomaTunes');
   assert.match(req.artworkUrl, /w512-h512/);
 });
+
+test('flip/history/token audit guards', () => {
+  const playback = fs.readFileSync(path.join(__dirname, '..', '..',
+    'LomaTunes-app-for-Android/src/screens/player/usePlayerPlayback.js'), 'utf8');
+  // Spurious finish never advances the queue; clip opens aligned.
+  assert.match(playback, /spuriousFinish/);
+  assert.match(playback, /initialPositionMillis/);
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.match(engine, /DesiredLiveOffset/);
+  assert.match(engine, /mediaEnded ignored spurious/);
+  assert.match(engine, /beyondReported/);
+  const surface = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
+  assert.match(surface, /PosterSource\(nullptr\)/);
+  assert.match(surface, /HorizontalAlignment::Stretch/);
+  // Token: web clients only, fresh-token retry, account recs wired.
+  const innertube = read('python/ytdlp/innertube.py');
+  assert.match(innertube, /client_name in \("WEB", "WEB_REMIX"\)/);
+  assert.match(innertube, /force_refresh/);
+  assert.match(innertube, /authenticated=True/);
+  assert.match(innertube, /application\/vnd\.apple\.mpegurl/);
+  const home = fs.readFileSync(path.join(__dirname, '..', '..',
+    'LomaTunes-app-for-Android/src/screens/Home.js'), 'utf8');
+  assert.match(home, /youtubeHome\(30\)/);
+  assert.match(home, /Recomendado para você/);
+  const authScreen = fs.readFileSync(path.join(__dirname, '..', '..',
+    'LomaTunes-app-for-Android/src/screens/AuthScreen.js'), 'utf8');
+  assert.match(authScreen, /Sim, salvar no histórico/);
+  assert.doesNotMatch(authScreen, /Alert\.alert\(\s*'Salvar no histórico/);
+  const app = read('src/App.js');
+  assert.match(app, /name="DataManagement"/);
+});

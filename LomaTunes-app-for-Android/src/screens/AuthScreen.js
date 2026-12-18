@@ -53,9 +53,18 @@ export default function AuthScreen({ navigation }) {
   const [ytCode, setYtCode] = useState('');
   const [ytStatus, setYtStatus] = useState('');
   const [ytStatusError, setYtStatusError] = useState(false);
+  const [ytHistoryChoice, setYtHistoryChoiceState] = useState(undefined);
   const ytPollRef = useRef(null);
   const ytPollingRef = useRef(false);
   useEffect(() => { youtubeAuthStatus().then(setYtAccount).catch(() => {}); }, []);
+  useEffect(() => { getYouTubeHistoryChoice().then(setYtHistoryChoiceState).catch(() => {}); }, []);
+  const chooseYouTubeHistory = async (enabled) => {
+    setYtHistoryChoiceState(await setYouTubeHistoryChoice(enabled));
+    setYtStatusError(false);
+    setYtStatus(enabled
+      ? 'Histórico do YouTube: salvando o progresso real das músicas ouvidas.'
+      : 'Histórico do YouTube: não salvando.');
+  };
   useEffect(() => () => { if (ytPollRef.current) clearTimeout(ytPollRef.current); ytPollingRef.current = false; }, []);
   const finishYouTubeLogin = async (result) => {
     // Fill name/avatar from a fresh status read, but a completed login
@@ -70,16 +79,10 @@ export default function AuthScreen({ navigation }) {
     setYtStatusError(false);
     setYtStatus('YouTube conectado. Recomendações da sua conta ativas.');
     notifyYouTubeAccountChanged(account);
-    if ((await getYouTubeHistoryChoice()) == null) {
-      Alert.alert(
-        'Salvar no histórico do YouTube?',
-        'Quer que as músicas ouvidas aqui entrem no histórico da sua conta do YouTube, com o progresso real assistido? Isso também melhora suas recomendações.',
-        [
-          { text: 'Não', style: 'cancel', onPress: () => setYouTubeHistoryChoice(false) },
-          { text: 'Sim, salvar', onPress: () => setYouTubeHistoryChoice(true) },
-        ],
-      );
-    }
+    // Inline prompt below (not Alert.alert: its buttons are unreliable
+    // on React Native Windows, so the choice never saved and history
+    // never sent). Shown while no choice exists.
+    setYtHistoryChoiceState(await getYouTubeHistoryChoice());
   };
   const startYouTube = async () => {
     if (ytPollingRef.current) return;
@@ -438,18 +441,26 @@ export default function AuthScreen({ navigation }) {
           )}
           {!!ytStatus && <Text style={{color: ytStatusError ? '#ff6b6b' : '#1db954', marginTop: 8}}>{ytStatus}</Text>}
           {ytAccount?.signedIn && (
-            <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
-              onPress={async () => {
-                const choice = await getYouTubeHistoryChoice();
-                Alert.alert('Histórico do YouTube',
-                  choice === 'yes' ? 'Salvando o progresso real no histórico da sua conta.' : 'Não salvando no histórico da sua conta.',
-                  [
-                    { text: 'Não salvar', style: 'cancel', onPress: () => setYouTubeHistoryChoice(false) },
-                    { text: 'Salvar', onPress: () => setYouTubeHistoryChoice(true) },
-                  ]);
-              }}>
-              <Text style={styles.skipButtonText}>Histórico do YouTube: salvar progresso</Text>
-            </TouchableOpacity>
+            <View style={{width: '100%', marginTop: 12}}>
+              <Text style={{color: '#fff', fontWeight: '700', marginBottom: 6}}>
+                {ytHistoryChoice == null
+                  ? 'Salvar no histórico do YouTube?'
+                  : ytHistoryChoice === 'yes'
+                    ? 'Histórico do YouTube: salvando o progresso real'
+                    : 'Histórico do YouTube: não salvando'}
+              </Text>
+              <Text style={{color: '#b3b3b3', marginBottom: 8}}>
+                As músicas ouvidas aqui entram no histórico da sua conta do YouTube com o progresso real assistido. Isso também melhora suas recomendações.
+              </Text>
+              <TouchableOpacity focusable={false} style={styles.primaryButton} activeOpacity={0.8}
+                onPress={() => chooseYouTubeHistory(true)}>
+                <Text style={styles.primaryButtonText}>Sim, salvar no histórico</Text>
+              </TouchableOpacity>
+              <TouchableOpacity focusable={false} style={[styles.skipButton, {marginTop: 10}]} activeOpacity={0.8}
+                onPress={() => chooseYouTubeHistory(false)}>
+                <Text style={styles.skipButtonText}>Não salvar</Text>
+              </TouchableOpacity>
+            </View>
           )}
 
           {/* Divider */}
