@@ -32,9 +32,8 @@ _CLIENTS = {
         "id": "101",
         "version": "1.02",
         "user_agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) "
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) "
-            "Version/26.0 Safari/605.1.15"
+            "com.google.visionos.youtube/1.02(RealityDevice14,1; U; "
+            "CPU visionOS 25_6_0 like Mac OS X; BR)"
         ),
         "context": {
             "clientName": "VISIONOS",
@@ -42,7 +41,7 @@ _CLIENTS = {
             "deviceMake": "Apple",
             "deviceModel": "RealityDevice14,1",
             "osName": "visionOS",
-            "osVersion": "26.5.23O471",
+            "osVersion": "25.6.0.23O471",
             "hl": "pt",
             "gl": "BR",
         },
@@ -407,13 +406,110 @@ def search_suggestions(query: str, limit: int = 6) -> List[str]:
 # Player / streams
 # ---------------------------------------------------------------------------
 
+def _nonce(length=16):
+    import secrets as _s
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    return "".join(_s.choice(alphabet) for _ in range(length))
+
+
+def _visionos_player(video_id: str) -> Dict[str, Any]:
+    """Anonymous VISIONOS player in the native client's own shape.
+
+    Behaviour measured from how login-less clients extract: a fresh
+    visitor id is minted per request from the visitor_id endpoint (no
+    account, no cookie, no poToken), then the player call goes to
+    youtubei.googleapis.com with the full mobile context (clientScreen,
+    platform, request/user blocks), a cpn in the body and t/id query
+    params. The earlier shape (www.youtube.com, Safari UA, cached
+    sw.js_data visitor) is the one that trips "sign in to confirm
+    you're not a bot" / LOGIN_REQUIRED on some networks. Formats come
+    back with direct URLs, so no signature/n cipher solving is needed.
+    """
+    client = _CLIENTS["VISIONOS"]
+    base_context = dict(client["context"])
+    base_context.update({"clientScreen": "WATCH", "platform": "MOBILE",
+                         "utcOffsetMinutes": 0})
+
+    def _send(url, context_client, extra):
+        payload = {"context": {
+            "client": context_client,
+            "request": {"internalExperimentFlags": [], "useSsl": True},
+            "user": {"lockedSafetyMode": False},
+        }}
+        payload.update(extra)
+        request = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json",
+                     "User-Agent": client["user_agent"],
+                     "X-Goog-Api-Format-Version": "2",
+                     "Accept-Language": "pt-BR, pt;q=0.9"},
+            method="POST")
+        with urllib.request.urlopen(request, timeout=12) as response:
+            return json.loads(response.read().decode("utf-8", "replace"))
+
+    try:
+        visitor = _extract_visitor_data(_send(
+            "https://youtubei.googleapis.com/youtubei/v1/visitor_id?prettyPrint=false",
+            dict(base_context), {}).get("responseContext") or {})
+        context_client = dict(base_context)
+        if visitor:
+            context_client["visitorData"] = visitor
+        cpn = _nonce(16)
+        data = _send(
+            "https://youtubei.googleapis.com/youtubei/v1/player"
+            f"?prettyPrint=false&t={_nonce(12)}&id={video_id}",
+            context_client,
+            {"videoId": video_id, "cpn": cpn,
+             "contentCheckOk": True, "racyCheckOk": True})
+        data["_cpn"] = cpn
+        return data
+    except urllib.error.HTTPError as exc:
+        raise InnerTubeError(f"InnerTube HTTP {exc.code}",
+                             "YTDLP_PROVIDER_BLOCKED" if exc.code in (401, 403, 429)
+                             else "NETWORK_ERROR")
+    except InnerTubeError:
+        raise
+    except Exception as exc:
+        raise InnerTubeError(f"InnerTube network error: {type(exc).__name__}",
+                             "NETWORK_ERROR")
+
+
 def _player(video_id: str, client_name: str) -> Dict[str, Any]:
+    if client_name == "VISIONOS":
+        return _visionos_player(video_id)
     return _post("www.youtube.com", "player", client_name, {
         "videoId": video_id,
         "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS"}},
         "racyCheckOk": True,
         "contentCheckOk": True,
     })
+
+
+def _account_player(video_id: str, client_name: str) -> Dict[str, Any]:
+    """Player with the signed-in Google account (web clients only).
+
+    Fallback for when every anonymous client is refused: the account
+    session the user already connected can carry the request. Only
+    direct-URL formats are used, same as anonymous extraction.
+    """
+    host = "music.youtube.com" if client_name == "WEB_REMIX" else "www.youtube.com"
+    return _post(host, "player", client_name, {
+        "videoId": video_id, "racyCheckOk": True, "contentCheckOk": True,
+    })
+
+
+def _url_ok(url: str, user_agent: str) -> bool:
+    """HEAD-check a stream URL; a refused link rotates to the next client
+    instead of failing playback. Network trouble does not block."""
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": user_agent}, method="HEAD")
+        with urllib.request.urlopen(request, timeout=8) as response:
+            return 200 <= response.status < 300
+    except urllib.error.HTTPError as exc:
+        return exc.code not in (401, 403, 404, 410)
+    except Exception:
+        return True
 
 
 def _playability_error(data: Dict[str, Any]) -> Optional[InnerTubeError]:
@@ -472,9 +568,13 @@ def _result(fmt: Dict[str, Any], data: Dict[str, Any], media_type: str,
     mime = str(fmt.get("mimeType") or "")
     ext = _ext_for(mime, media_type)
     details = data.get("videoDetails") or {}
+    url = fmt["url"]
+    cpn = data.get("_cpn")
+    if cpn and "cpn=" not in url:
+        url = url + ("&" if "?" in url else "?") + "cpn=" + cpn
     return {
         "success": True,
-        "url": fmt["url"],
+        "url": url,
         "title": details.get("title", ""),
         "duration": int(details.get("lengthSeconds") or 0),
         "format": str(fmt.get("itag", "")),
@@ -546,11 +646,18 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                   "1080p": 1080, "1440p": 1440}.get(quality, 1080)
     clients = (["ANDROID_VR", "VISIONOS", "IOS", "ANDROID"] if alternate_first
                else ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"])
+    # Anonymous first (works without login); if every anonymous client
+    # is refused and the user connected their Google account, the
+    # account session is the last resort on the web clients.
+    attempts = [(name, False) for name in clients]
+    if _auth.signed_in():
+        attempts += [("WEB_REMIX", True), ("WEB", True)]
     last_error: Optional[InnerTubeError] = None
-    for client_name in clients:
+    for client_name, use_account in attempts:
         started = time.monotonic()
         try:
-            data = _player(video_id, client_name)
+            data = (_account_player(video_id, client_name) if use_account
+                    else _player(video_id, client_name))
         except InnerTubeError as exc:
             last_error = exc
             continue
@@ -564,8 +671,13 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
         fmt = (_pick_audio(formats, quality) if media_type == "audio"
                else _pick_video(formats, data, max_height))
         if fmt:
-            _capture_tracking(video_id, data)
             result = _result(fmt, data, media_type, client_name, started)
+            if fmt.get("itag") != "hls" and not _url_ok(
+                    result["url"], _CLIENTS[client_name]["user_agent"]):
+                last_error = InnerTubeError(
+                    "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED")
+                continue
+            _capture_tracking(video_id, data)
             if fmt.get("itag") == "hls":
                 result.update({"protocol": "m3u8", "playback_ext": "m3u8", "ext": "mp4"})
             print(f"[InnerTube] stage=EXTRACT type={media_type} client={client_name.lower()} "
