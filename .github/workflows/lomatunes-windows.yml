@@ -364,15 +364,15 @@ jobs:
         if: inputs.target == 'installer' || inputs.target == 'all'
         shell: pwsh
         run: |
-          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
           if (-not $makensis) {
             $candidate = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-            if (Test-Path $candidate) { $makensis = Get-Item $candidate }
+            if (Test-Path $candidate) { $makensis = $candidate }
           }
           if (-not $makensis) {
             choco install nsis -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $makensis = Get-Item "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+            $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           }
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           New-Item -ItemType Directory -Force installer\Output | Out-Null
@@ -381,9 +381,9 @@ jobs:
           if ('${{ inputs.installer_variant }}' -eq 'online') {
             $payload = Get-Content installer\python-payload.json -Raw | ConvertFrom-Json
             Write-Host "Online installer: Python payload $($payload.version) $($payload.url)"
-            & $makensis.Source "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" installer\LomaTunes.nsi
+            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" installer\LomaTunes.nsi
           } else {
-            & $makensis.Source "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" installer\LomaTunes.nsi
+            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" installer\LomaTunes.nsi
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setupName = "LomaTunes-Setup-$version.exe"
