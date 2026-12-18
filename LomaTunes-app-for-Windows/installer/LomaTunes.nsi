@@ -168,7 +168,8 @@ Function .onInit
   ${ElseIf} $1 == 0x12
     StrCpy $LANGUAGE ${LANG_KOREAN}
   ${ElseIf} $0 == 0x0804
-  ${OrElseIf} $0 == 0x1004
+    StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+  ${ElseIf} $0 == 0x1004
     StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
   ${EndIf}
   ; Interactive installs use the checked finish-page checkbox;
