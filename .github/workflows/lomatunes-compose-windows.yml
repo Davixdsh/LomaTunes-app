@@ -206,7 +206,13 @@ jobs:
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
             throw 'Setup did not finish within 240 seconds'
           }
-          if ($proc.ExitCode -ne 0) { throw "Setup failed: $($proc.ExitCode)" }
+          if ($proc.ExitCode -ne 0) {
+            $installLog = Join-Path $env:TEMP 'lomatunes-compose-install.log'
+            if (Test-Path $installLog) { Get-Content $installLog }
+            Get-ChildItem "$env:LOCALAPPDATA\LomaTunesCompose" -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+              Select-Object -First 60 FullName
+            throw "Setup failed: $($proc.ExitCode)"
+          }
           $appDir = "$env:LOCALAPPDATA\LomaTunesCompose"
           foreach ($must in @('LomaTunesCompose.exe','native\lomatunes_backend.dll','python\python312.dll','python\Lib\site-packages\yt_dlp\__init__.py','python-app\ytdlp\main.py','LomaTunes.ico','LICENSE')) {
             if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
