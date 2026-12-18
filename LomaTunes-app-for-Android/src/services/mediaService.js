@@ -91,7 +91,7 @@ function logStreamDiagnostics(event, extra = {}) {
   const entry = { ts: new Date().toISOString(), event, ...extra };
   console.log(`[StreamDiagnostics] ${JSON.stringify(entry)}`);
   YtDlpBridge.logStreamEvent({
-    stage: event === 'ytdlp-result' ? 'YTDLP_EXTRACTION' : event === 'STREAM_HTTP_ERROR' ? (extra.requestType === 'resume' ? 'PLAYER_RESUME' : extra.requestType === 'seek' ? 'PLAYER_SEEK' : 'PLAYER_LOAD') : event === 'STREAM_PLAYER_REQUEST' ? 'PLAYER_LOAD' : 'STREAM',
+    stage: event === 'ytdlp-result' ? 'INNERTUBE_EXTRACTION' : event === 'STREAM_HTTP_ERROR' ? (extra.requestType === 'resume' ? 'PLAYER_RESUME' : extra.requestType === 'seek' ? 'PLAYER_SEEK' : 'PLAYER_LOAD') : event === 'STREAM_PLAYER_REQUEST' ? 'PLAYER_LOAD' : 'STREAM',
     status: extra.status || 0, domain: extra.domain || '', format: extra.ext || extra.format || '', protocol: extra.protocol || '', fromCache: extra.fromCache === true, retryAttempt: extra.retryAttempt || (extra.requestType === 'initial-retry' ? 2 : 1), range: extra.hasRange === true ? 'confirmed' : extra.hasRange === false ? 'false' : 'unknown',
   });
 }
@@ -245,7 +245,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
           duration: result.duration || 0,
         };
         currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
-        logEvent('YTDLP', `Extração local (${type}) concluída`, {
+        logEvent('INNERTUBE', `Extração local (${type}) concluída`, {
           level: 'success',
           durationMs: elapsedSince(extractionStartedAt),
           detail: { operationId: options.operationId, quality, formato: result.ext || null, client: result.player_client, attempts: result.extraction_attempts, performanceStage: 'urlExtraction' },
@@ -255,20 +255,20 @@ async function resolveStreamUrl(mediaUrl, type, options) {
         return stored;
       }
       if (result?.code === 'CANCELLED') { refreshOp?.warn('Renovação cancelada', { code: 'CANCELLED' }); return { success: false, code: 'CANCELLED', error: 'Cancelado.', diagnostic: createStreamDiagnostic(result, { stage: 'NATIVE_MODULE', source: 'NATIVE_MODULE' }) }; }
-      logEvent('YTDLP', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
+      logEvent('INNERTUBE', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
         level: 'warn',
         durationMs: elapsedSince(extractionStartedAt),
         detail: { operationId: options.operationId, quality },
       });
-      localFailure = makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url: mediaUrl });
+      localFailure = makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url: mediaUrl });
     } catch (error) {
       if (error?.code === 'CANCELLED') return { success: false, code: 'CANCELLED' };
-      logEvent('YTDLP', `Extração local (${type}) lançou exceção`, {
+      logEvent('INNERTUBE', `Extração local (${type}) lançou exceção`, {
         level: 'error',
         durationMs: elapsedSince(extractionStartedAt),
         detail: { operationId: options.operationId, erro: error?.code || error?.message || 'exceção' },
       });
-      localFailure = makeStreamFailure(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url: mediaUrl });
+      localFailure = makeStreamFailure(error, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url: mediaUrl });
     }
     if (localFailure?.code === 'CANCELLED') return { success: false, ...localFailure };
     if (localFailure && type !== 'video') { refreshOp?.fail('Renovação falhou', { code: localFailure.code }); return { ...localFailure, remoteFallback: 'SKIPPED' }; }
@@ -332,9 +332,9 @@ export async function getVideoFile(mediaUrl, quality = '720p') {
         return { ...result, source: 'local-ytdlp-file', fromCache: result.fromCache === true };
       }
       if (result?.code === 'CANCELLED') return { success: false, code: 'CANCELLED', error: 'Operação cancelada.' };
-      return makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR', error: 'Falha vídeo local.' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: 'video', url: mediaUrl });
+      return makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR', error: 'Falha vídeo local.' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'video', url: mediaUrl });
     } catch (error) {
-      return makeStreamFailure(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: 'video', url: mediaUrl });
+      return makeStreamFailure(error, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'video', url: mediaUrl });
     } finally { pendingFileRequests.delete(dedupKey); }
   })();
   pendingFileRequests.set(dedupKey, task);
@@ -354,9 +354,9 @@ export async function getAudioFile(mediaUrl, quality = 'high') {
         return { ...result, source: 'local-ytdlp-file', fromCache: result.fromCache === true };
       }
       if (result?.code === 'CANCELLED') return { success: false, code: 'CANCELLED', error: 'Cancelado.' };
-      return makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR', error: 'Falha áudio local.' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: 'audio', url: mediaUrl });
+      return makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR', error: 'Falha áudio local.' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'audio', url: mediaUrl });
     } catch (error) {
-      return makeStreamFailure(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: 'audio', url: mediaUrl });
+      return makeStreamFailure(error, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'audio', url: mediaUrl });
     } finally { pendingFileRequests.delete(dedupKey); }
   })();
   pendingFileRequests.set(dedupKey, task);
@@ -468,7 +468,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 
     if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
     if (!streamResult?.success || !streamResult.url) {
-      const diagnostic = streamResult?.diagnostic || createStreamDiagnostic(streamResult || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'YTDLP_EXTRACTION', source: 'MEDIA_SERVICE', mediaType: 'audio' });
+      const diagnostic = streamResult?.diagnostic || createStreamDiagnostic(streamResult || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'MEDIA_SERVICE', mediaType: 'audio' });
       return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
     }
 

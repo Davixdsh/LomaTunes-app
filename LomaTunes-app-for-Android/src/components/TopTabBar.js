@@ -19,6 +19,7 @@ import {
 } from '../services/mediaService';
 import useCachedCover from './useCachedCover';
 import { sizedCoverUrl } from '../services/coverCacheService';
+import { youtubeAuthStatus } from '../native/YtDlpBridge';
 
 export const MAIN_NAV_HEIGHT = 82;
 
@@ -46,6 +47,7 @@ export default function TopTabBar({ state, navigation }) {
   const { width } = useWindowDimensions();
   const isTVLayout = width >= 800;
   const [user, setUser] = useState(null);
+  const [ytAvatar, setYtAvatar] = useState('');
   // Now playing: while a song plays outside the Player, the brand circle
   // shows its cover spinning and the name/artist replace "LomaTunes";
   // clicking returns to the Player (which reattaches to the playback).
@@ -112,6 +114,7 @@ export default function TopTabBar({ state, navigation }) {
     };
 
     refresh();
+    youtubeAuthStatus().then((s) => { if (mounted && s?.signedIn) setYtAvatar(s.avatarUrl || ''); }).catch(() => {});
 
     // The Profile tab avatar/icon must reflect login/logout even without the
     // bar being remounted (the tab navigator stays mounted).
@@ -222,8 +225,8 @@ export default function TopTabBar({ state, navigation }) {
                     isFocused && styles.tabActive,
                   ]}
                 >
-                  {route.name === 'Profile' && user?.photoURL ? (
-                    <Image source={{ uri: user.photoURL }} style={styles.profileImage} />
+                  {route.name === 'Profile' && (user?.photoURL || ytAvatar) ? (
+                    <Image source={{ uri: user?.photoURL || ytAvatar }} style={styles.profileImage} />
                   ) : (
                     <Text style={[styles.tabIcon, isTVLayout && styles.tabIconTV]}>
                       {route.name === 'Profile' ? (user?.displayName || 'U').charAt(0).toUpperCase() : icons[route.name]}

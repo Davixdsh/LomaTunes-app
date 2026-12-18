@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -6,25 +6,30 @@ import {
 } from 'react-native';
 
 import styles from './Profile.styles';
+import { youtubeAuthStatus } from '../../native/YtDlpBridge';
 
 /**
  * Profile avatar, name, email and usage statistics.
  */
 export default function ProfileHeader({ user, stats }) {
+  const [ytAccount, setYtAccount] = useState(null);
+  useEffect(() => { youtubeAuthStatus().then(setYtAccount).catch(() => {}); }, []);
+  const photoURL = user?.photoURL || ytAccount?.avatarUrl || '';
+  const displayName = user?.displayName || ytAccount?.accountName || 'Usuário';
   return (
     <>
       {/* Avatar and Name */}
       <View style={styles.header}>
-        {user?.photoURL ? (
-          <Image source={{ uri: user.photoURL }} style={styles.avatar} />
+        {photoURL ? (
+          <Image source={{ uri: photoURL }} style={styles.avatar} />
         ) : (
           <View style={styles.avatarPlaceholder}>
             <Text style={styles.avatarText}>
-              {(user?.displayName || 'U').charAt(0).toUpperCase()}
+              {displayName.charAt(0).toUpperCase()}
             </Text>
           </View>
         )}
-        <Text style={styles.name}>{user?.displayName || 'Usuário'}</Text>
+        <Text style={styles.name}>{displayName}</Text>
         <Text style={styles.email}>{user?.email || 'Anônimo'}</Text>
       </View>
 

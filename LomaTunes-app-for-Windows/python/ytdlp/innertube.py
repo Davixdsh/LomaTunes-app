@@ -183,34 +183,62 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
         context_client["visitorData"] = visitor
     payload = {"context": {"client": context_client}}
     payload.update(body)
-    request = urllib.request.Request(
-        f"https://{host}/youtubei/v1/{endpoint}?prettyPrint=false",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": client["user_agent"],
-            "X-YouTube-Client-Name": client["id"],
-            "X-YouTube-Client-Version": client["version"],
-            "X-Origin": f"https://{host}",
-            "Referer": f"https://{host}/",
-            **({"X-Goog-Visitor-Id": visitor} if visitor else {}),
-            **_auth.auth_headers(f"https://{host}"),
-        },
-        method="POST",
-    )
-    try:
+    # Account auth (OAuth Bearer / cookie SAPISIDHASH) is only valid on
+    # the web clients. Sending the TV-OAuth Bearer to the stream clients
+    # (VISIONOS/ANDROID_VR/IOS/ANDROID) makes the player endpoint reject
+    # the whole request (HTTP 400/401) even though the same anonymous
+    # request plays fine, so extraction stays anonymous; the account is
+    # used where it belongs: WEB/WEB_REMIX home, account and history.
+    auth = _auth.auth_headers(f"https://{host}") if client_name in ("WEB", "WEB_REMIX") else {}
+
+    def _send(headers_auth):
+        request = urllib.request.Request(
+            f"https://{host}/youtubei/v1/{endpoint}?prettyPrint=false",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": client["user_agent"],
+                "X-YouTube-Client-Name": client["id"],
+                "X-YouTube-Client-Version": client["version"],
+                "X-Origin": f"https://{host}",
+                "Referer": f"https://{host}/",
+                **({"X-Goog-Visitor-Id": visitor} if visitor else {}),
+                **headers_auth,
+            },
+            method="POST",
+        )
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = json.loads(response.read().decode("utf-8", "replace"))
+            return json.loads(response.read().decode("utf-8", "replace"))
+
+    try:
+        try:
+            data = _send(auth)
+        except urllib.error.HTTPError as exc:
+            if auth and exc.code in (400, 401, 403):
+                # Stale/rejected account session must not break playback
+                # or search: retry once anonymously with a fresh visitor.
+                _visitor_data(force=True)
+                data = _send({})
+            else:
+                raise
         global _VISITOR_DATA, _VISITOR_FETCHED_AT
         found = _extract_visitor_data((data.get("responseContext") or {}))
         if found and found != _VISITOR_DATA:
             _VISITOR_DATA, _VISITOR_FETCHED_AT = found, time.monotonic()
         return data
     except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            body = json.loads(exc.read().decode("utf-8", "replace"))
+            detail = str(((body.get("error") or {}).get("message")) or "")[:160]
+        except Exception:
+            pass
         raise InnerTubeError(
-            f"InnerTube HTTP {exc.code}",
+            f"InnerTube HTTP {exc.code}" + (f": {detail}" if detail else ""),
             "YTDLP_PROVIDER_BLOCKED" if exc.code in (401, 403, 429) else "NETWORK_ERROR",
         )
+    except InnerTubeError:
+        raise
     except Exception as exc:
         raise InnerTubeError(f"InnerTube network error: {type(exc).__name__}", "NETWORK_ERROR")
 
@@ -810,13 +838,16 @@ def account_status():
                 "oauthConfigured": _auth.oauth_configured()}
     try:
         data = _post("music.youtube.com", "account/account_menu", "WEB_REMIX", {})
-        name = ""
+        name, avatar = "", ""
         for node in _walk(data):
             header = node.get("activeAccountHeaderRenderer")
             if isinstance(header, dict):
                 name = _runs_text(header.get("accountName"))
+                photo = header.get("accountPhoto") or {}
+                avatar = _best_thumbnail(photo.get("thumbnails"))
                 break
-        return {"success": True, "signedIn": bool(name), "accountName": name}
+        return {"success": True, "signedIn": bool(name), "accountName": name,
+                "avatarUrl": avatar}
     except InnerTubeError:
         return {"success": True, "signedIn": False, "expired": True}
 

@@ -149,7 +149,7 @@ export function getHeaderPresence(headers) {
 
 function inferSource(stage, source) {
   if (source) return source;
-  if (stage === 'YTDLP_EXTRACTION' || stage === 'PYTHON') return 'YTDLP';
+  if (stage === 'INNERTUBE_EXTRACTION' || stage === 'YTDLP_EXTRACTION' || stage === 'PYTHON') return 'INNERTUBE';
   if (stage === 'CHAQUOPY' || stage === 'NATIVE_MODULE') return 'CHAQUOPY';
   if (stage === 'HTTP_REQUEST' || stage === 'HTTP_RESPONSE') return 'BACKEND';
   if (stage?.startsWith('PLAYER')) return 'EXOPLAYER_OKHTTP';
@@ -159,7 +159,7 @@ function inferSource(stage, source) {
 function inferStage(input, context) {
   if (context.stage) return context.stage;
   if (input.stage) return input.stage;
-  if (input.code === 'YTDLP_TIMEOUT') return 'YTDLP_EXTRACTION';
+  if (input.code === 'YTDLP_TIMEOUT') return 'INNERTUBE_EXTRACTION';
   if (input.code === 'CHAQUOPY_ERROR' || input.code === 'PYTHON_ERROR') return 'CHAQUOPY';
   return 'PLAYER_LOAD';
 }
@@ -188,7 +188,7 @@ function inferCode(input, context, stage, source, httpStatus) {
   if (text.includes('network') || text.includes('connection') || text.includes('socket')) return 'STREAM_CONNECTION_ERROR';
   if (source === 'EXOPLAYER_OKHTTP' && (text.includes('format') || text.includes('codec') || text.includes('decoder'))) return 'PLAYER_FORMAT_ERROR';
   if (stage?.startsWith('PLAYER')) return inferPlayerCode(stage);
-  if (stage === 'YTDLP_EXTRACTION') return 'YTDLP_EXTRACTION_ERROR';
+  if (stage === 'INNERTUBE_EXTRACTION') return 'YTDLP_EXTRACTION_ERROR';
   if (stage === 'CHAQUOPY') return 'CHAQUOPY_ERROR';
   if (stage === 'PYTHON') return 'PYTHON_ERROR';
   return supplied || 'STREAM_ERROR';
@@ -197,7 +197,7 @@ function inferCode(input, context, stage, source, httpStatus) {
 function diagnosticCause(code, httpStatus, stage) {
   if (httpStatus === 403) return 'O servidor/CDN rejeitou a requisição HTTP.';
   if (httpStatus) return `O servidor respondeu HTTP ${httpStatus} durante ${stage || 'a requisição de mídia'}.`;
-  if (code === 'YTDLP_FORMAT_NOT_FOUND') return 'O yt-dlp não encontrou formato compatível para a mídia.';
+  if (code === 'YTDLP_FORMAT_NOT_FOUND') return 'O InnerTube não encontrou formato compatível para a mídia.';
   if (code === 'YTDLP_AUTH_REQUIRED') return 'O provedor indicou que o conteúdo exige autenticação.';
   if (code === 'YTDLP_PROVIDER_BLOCKED') return 'O provedor bloqueou ou solicitou verificação da extração.';
   if (code === 'YTDLP_VIDEO_UNAVAILABLE') return 'O vídeo está indisponível, privado ou removido.';
@@ -232,8 +232,8 @@ function rangeLabel(range) {
 /** Create a safe error object, preserving the exception and available context. */
 export function createStreamDiagnostic(input = {}, context = {}) {
   const error = input instanceof Error ? input : (input || {});
-  const stage = inferStage(error, context);
-  const source = inferSource(stage, context.source || error.source);
+  const stage = inferStage(error, context).replace('YTDLP_EXTRACTION', 'INNERTUBE_EXTRACTION');
+  const source = inferSource(stage, context.source || error.source).replace(/^YTDLP$/, 'INNERTUBE');
   const httpStatus = getHttpStatus(error);
   const urlParts = safeUrlParts(context.url || error.url);
   const stream = context.streamDiagnostics || {};
@@ -428,7 +428,7 @@ export function translateYtDlpError(error) {
       return 'A fonte demorou demais para responder. Tente novamente.';
     case 'AUTH_REQUIRED':
     case 'YTDLP_AUTH_REQUIRED':
-      return 'Este conteúdo exige autenticação. O app não usa contas ou cookies pessoais.';
+      return 'Este conteúdo exige autenticação. Entre com sua conta do YouTube na tela de login.';
     case 'PROVIDER_BLOCKED':
     case 'YTDLP_PROVIDER_BLOCKED':
       return 'A fonte solicitou verificação. Este conteúdo não pode ser processado sem autenticação.';

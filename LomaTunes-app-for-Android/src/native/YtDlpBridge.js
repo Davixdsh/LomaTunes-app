@@ -44,8 +44,8 @@ function normalizeError(error) {
   return {
     ...error,
     code,
-    stage: error.stage || (code.startsWith('YTDLP_') ? 'YTDLP_EXTRACTION' : 'NATIVE_MODULE'),
-    source: error.source || (code.startsWith('YTDLP_') ? 'YTDLP' : 'NATIVE_MODULE'),
+    stage: error.stage || (code.startsWith('YTDLP_') ? 'INNERTUBE_EXTRACTION' : 'NATIVE_MODULE'),
+    source: error.source || (code.startsWith('YTDLP_') ? 'INNERTUBE' : 'NATIVE_MODULE'),
     exceptionClass: error.exceptionClass || error.name || 'NativeModuleError',
     exceptionMessage: safeErrorText(error.exceptionMessage || message),
     originalError: safeErrorText(error.originalError || message),

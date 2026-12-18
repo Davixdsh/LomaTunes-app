@@ -22,7 +22,7 @@ export const DIAGNOSTIC_CATEGORIES = Object.freeze([
   'CACHE',
   'REFRESH',
   'IDENTIFICATION',
-  'YTDLP',
+  'INNERTUBE',
   'STREAMING',
   'PLAYER',
   'PREFETCH',

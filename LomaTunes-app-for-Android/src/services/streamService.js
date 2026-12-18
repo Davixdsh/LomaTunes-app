@@ -107,12 +107,12 @@ async function getStream(url, type, quality, useCache) {
       if (result?.code === 'CANCELLED') return result;
       localFailure = { ...result, ...(result?.diagnostic ? { diagnostic: result.diagnostic } : {}) };
       if (!localFailure.diagnostic) {
-        localFailure.diagnostic = createStreamDiagnostic(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url });
+        localFailure.diagnostic = createStreamDiagnostic(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url });
       }
       localFailure.code = localFailure.diagnostic.code;
       localFailure.error = localFailure.diagnostic.message;
     } catch (error) {
-      localFailure = { code: error.code, error: error.message, diagnostic: createStreamDiagnostic(error, { stage: 'YTDLP_EXTRACTION', source: 'YTDLP', mediaType: type, url }) };
+      localFailure = { code: error.code, error: error.message, diagnostic: createStreamDiagnostic(error, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url }) };
     }
     if (localFailure.code === 'CANCELLED') return { success: false, ...localFailure };
     if (localFailure && type !== 'video') return { ...localFailure, remoteFallback: 'SKIPPED' };
