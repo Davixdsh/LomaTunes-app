@@ -85,8 +85,23 @@ test('NSIS script: per-user install, shortcuts, prerequisites, data preserved', 
   assert.match(nsi, /RequestExecutionLevel user/);
   assert.match(nsi, /CreateShortCut "\$SMPROGRAMS\\\$\{PRODUCTNAME\}\.lnk"/);
   assert.doesNotMatch(nsi, /MUI_FINISHPAGE_SHOWREADME_NOTCHECKED/);
-  assert.match(nsi, /MUI_LANGDLL_DISPLAY/);
+  // No language selector dialog and no stale saved choice: language
+  // follows the Windows UI language (pt-BR on a Portuguese system).
+  assert.doesNotMatch(nsi, /MUI_LANGDLL_DISPLAY/);
+  assert.match(nsi, /GetUserDefaultUILanguage/);
+  assert.match(nsi, /\$1 == 0x16[\s\S]{0,80}LANG_PORTUGUESEBR/);
+  assert.match(nsi, /"Installer Language" "\$LANGUAGE"/);
+  // Script must be UTF-8 with BOM or makensis reads it as ANSI and
+  // every non-ASCII LangString becomes mojibake (Korean finish page
+  // with a garbled desktop-shortcut checkbox, 0.3.3).
+  assert.equal(nsi.charCodeAt(0), 0xFEFF, 'LomaTunes.nsi must start with a UTF-8 BOM');
+  for (const key of ['createDesktop', 'componentsFailed', 'pythonIncomplete', 'removeUserData']) {
+    for (const lang of ['ENGLISH', 'PORTUGUESEBR', 'SPANISH', 'FRENCH', 'GERMAN', 'ITALIAN', 'JAPANESE', 'KOREAN', 'SIMPCHINESE']) {
+      assert.ok(nsi.includes(`LangString ${key} \${LANG_${lang}}`), `missing ${key} ${lang}`);
+    }
+  }
   assert.match(nsi, /Criar atalho na área de trabalho/);
+  assert.match(nsi, /바탕 화면 바로 가기 만들기/);
   assert.match(nsi, /windowsappruntimeinstall-x64\.exe/);
   assert.doesNotMatch(nsi + ps1, /vc_redist/);
   assert.match(ps1, /https:\/\/aka\.ms\/windowsappsdk\/1\.8\/latest\/windowsappruntimeinstall-x64\.exe/);

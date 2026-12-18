@@ -1,7 +1,12 @@
-; LomaTunes for Windows - NSIS installer, same family as LomaTube:
-; MUI2, per-user (no UAC), nine languages with English fallback,
+﻿; LomaTunes for Windows - NSIS installer, same family as LomaTube:
+; MUI2, per-user (no UAC), nine languages following the Windows UI
+; language (Portuguese system opens in pt-BR) with English fallback,
 ; update in place, Start Menu shortcut, desktop shortcut
 ; (checked by default), run after install, unsigned.
+;
+; This script MUST stay UTF-8 with BOM: makensis treats a BOM-less
+; script as ANSI and every non-ASCII LangString below turns into
+; mojibake in the Unicode installer.
 ;
 ; Online build (/DONLINE): small setup; downloads only what is
 ; missing -- Windows App SDK Runtime 1.8 from the official aka.ms
@@ -94,7 +99,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !insertmacro MUI_LANGUAGE "Japanese"
 !insertmacro MUI_LANGUAGE "Korean"
 !insertmacro MUI_LANGUAGE "SimpChinese"
-!insertmacro MUI_RESERVEFILE_LANGDLL
 
 LangString createDesktop ${LANG_ENGLISH} "Create desktop shortcut"
 LangString createDesktop ${LANG_PORTUGUESEBR} "Criar atalho na área de trabalho"
@@ -141,7 +145,32 @@ Function CreateDesktopShortcut
 FunctionEnd
 
 Function .onInit
-  !insertmacro MUI_LANGDLL_DISPLAY
+  ; Language follows the Windows UI language, no selector dialog and
+  ; no stale saved choice: a Portuguese system opens in pt-BR, the
+  ; other eight app languages map by primary language id, Simplified
+  ; Chinese only for zh-CN/zh-SG (Traditional falls back to English),
+  ; anything else falls back to English.
+  System::Call 'kernel32::GetUserDefaultUILanguage()i.r0'
+  IntOp $1 $0 & 0x3FF
+  StrCpy $LANGUAGE ${LANG_ENGLISH}
+  ${If} $1 == 0x16
+    StrCpy $LANGUAGE ${LANG_PORTUGUESEBR}
+  ${ElseIf} $1 == 0x0A
+    StrCpy $LANGUAGE ${LANG_SPANISH}
+  ${ElseIf} $1 == 0x0C
+    StrCpy $LANGUAGE ${LANG_FRENCH}
+  ${ElseIf} $1 == 0x07
+    StrCpy $LANGUAGE ${LANG_GERMAN}
+  ${ElseIf} $1 == 0x10
+    StrCpy $LANGUAGE ${LANG_ITALIAN}
+  ${ElseIf} $1 == 0x11
+    StrCpy $LANGUAGE ${LANG_JAPANESE}
+  ${ElseIf} $1 == 0x12
+    StrCpy $LANGUAGE ${LANG_KOREAN}
+  ${ElseIf} $0 == 0x0804
+  ${OrElseIf} $0 == 0x1004
+    StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+  ${EndIf}
   ; Interactive installs use the checked finish-page checkbox;
   ; silent installs create the shortcut unless /DESKTOPICON=0.
   StrCpy $DesktopIcon "0"
@@ -200,6 +229,8 @@ Section "Install"
   WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\LomaTunes.ico"
   WriteRegStr HKCU "${UNINSTKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  ; Uninstaller (MUI_UNGETLANGUAGE) reuses the install language.
+  WriteRegStr HKCU "${UNINSTKEY}" "Installer Language" "$LANGUAGE"
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
