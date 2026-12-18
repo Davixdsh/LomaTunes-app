@@ -88,7 +88,14 @@ if ($Mode -eq 'online') {
       throw 'Python payload SHA-256 mismatch.'
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $Destination)
+    # Extract to staging first: the payload root also carries runtime
+    # DLLs (vcruntime140.dll etc.) that the installer already placed
+    # in $Destination, and ExtractToDirectory refuses to overwrite.
+    $staging = Join-Path $env:TEMP 'lomatunes-python-payload-extract'
+    if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $staging)
+    Copy-Item (Join-Path $staging '*') $Destination -Recurse -Force
+    Remove-Item $staging -Recurse -Force
     if (-not (Test-Path (Join-Path $Destination 'python\python312.dll'))) {
       throw 'Downloaded Python components are incomplete.'
     }
