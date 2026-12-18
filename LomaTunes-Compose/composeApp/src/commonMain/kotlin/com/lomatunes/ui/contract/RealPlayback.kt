@@ -7,7 +7,10 @@ package com.lomatunes.ui.contract
 
 import com.lomatunes.backend.YtDlpBackend
 import com.lomatunes.domain.QueueController
+import com.lomatunes.domain.QueueOrigin
 import com.lomatunes.domain.RepeatMode
+import com.lomatunes.domain.isPlaylistQueueTrack
+import com.lomatunes.domain.withoutQueueOriginMarker
 import com.lomatunes.models.AudioQuality
 import com.lomatunes.models.LomaBackendException
 import com.lomatunes.models.LomaTrack
@@ -80,6 +83,13 @@ class RealUiPlaybackController(
     private val backend: YtDlpBackend,
     adapter: NativePlayerAdapter,
     private val onTrackStarted: (LomaTrack) -> Unit = {},
+    /**
+     * Recommendation queue builder (seed, already-queued) wired by the
+     * platform host to the local profile service. Null falls back to
+     * catalog search by the seed artist. Playlist queues never use it.
+     */
+    private val recommendationQueue:
+        (suspend (seed: LomaTrack, existing: List<LomaTrack>) -> List<LomaTrack>)? = null,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) : UiPlaybackController, PlayerVolumeControl {
     private val scope = scope
@@ -104,6 +114,9 @@ class RealUiPlaybackController(
 
     private var loadJob: Job? = null
     private var prefetchJob: Job? = null
+    private var queueBuildJob: Job? = null
+    private var queueGeneration = 0L
+    private var queueExtendAttemptedAt = -1
     private var loadCounter = 0L
     private var lastLoadAttempt = 1
     private var lastAutoplay = true
@@ -124,11 +137,16 @@ class RealUiPlaybackController(
                 transientError,
                 likedIds,
             ) { playback, queueState, kind, error, liked ->
+                // The spinning cover and every "playing" affordance
+                // follow the real PLAYING phase only: paused, loading
+                // or buffering never spin it.
+                val playing = playback.isPlaying &&
+                    playback.phase == PlaybackPhase.PLAYING
                 PlayerUiState(
                     track = queueState.current ?: playback.track,
                     queue = queueState.tracks,
                     queueIndex = queueState.index,
-                    isPlaying = playback.isPlaying,
+                    isPlaying = playing,
                     isBuffering = playback.phase == PlaybackPhase.LOADING ||
                         playback.isBuffering,
                     positionMs = playback.positionMs,
@@ -139,12 +157,30 @@ class RealUiPlaybackController(
                     liked = queueState.current?.id in liked,
                     mediaKind = kind,
                     hasVideoVersion = true,
-                    errorMessage = error ?: playback.error?.message,
+                    // No false error on top while music is playing (or
+                    // the next source is loading/buffering after a
+                    // recovery): a stale failure must not sit over a
+                    // track that is audibly fine.
+                    errorMessage = if (
+                        playing ||
+                        playback.phase == PlaybackPhase.LOADING ||
+                        playback.phase == PlaybackPhase.BUFFERING
+                    ) {
+                        null
+                    } else {
+                        error ?: playback.error?.message
+                    },
                 )
             }.collect { _state.value = it }
         }
         scope.launch {
             player.state.collect { playback ->
+                if (playback.isPlaying &&
+                    playback.phase == PlaybackPhase.PLAYING &&
+                    transientError.value != null
+                ) {
+                    transientError.value = null
+                }
                 // Native player is the volume truth (OS/SMTC changes too).
                 if (playback.volume != _volume.value) _volume.value = playback.volume
                 if (playback.isMuted != _muted.value) _muted.value = playback.isMuted
@@ -166,15 +202,114 @@ class RealUiPlaybackController(
     }
 
     override fun play(track: LomaTrack, queue: List<LomaTrack>) {
-        val tracks = queue.ifEmpty { listOf(track) }
-        val index = tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-        this.queue.setQueue(tracks, index)
-        val kind = if (track.isVideoTrack) MediaKind.VIDEO else MediaKind.AUDIO
+        val playlistQueue = track.isPlaylistQueueTrack
+        val seed = track.withoutQueueOriginMarker()
+        queueGeneration++
+        queueBuildJob?.cancel()
+        queueExtendAttemptedAt = -1
+        if (playlistQueue) {
+            // Closed queue: the playlist, in its order, nothing else.
+            val tracks = queue.ifEmpty { listOf(track) }
+                .map { it.withoutQueueOriginMarker() }
+            val index = tracks.indexOfFirst { it.id == seed.id }
+                .coerceAtLeast(0)
+            this.queue.setQueue(tracks, index, QueueOrigin.PLAYLIST)
+        } else {
+            // Search/home/library start: only the chosen track is
+            // queued now (playback never waits for recommendations);
+            // the recommendation queue is built behind it and
+            // appended. The passed list is deliberately not the queue.
+            this.queue.setQueue(
+                listOf(seed), 0, QueueOrigin.RECOMMENDATION,
+            )
+            buildRecommendationQueue(seed, queueGeneration)
+        }
+        val kind = if (seed.isVideoTrack) MediaKind.VIDEO else MediaKind.AUDIO
         desiredKind.value = kind
         effectiveKind.value = kind
-        excludedCandidates.remove(track.id)
+        excludedCandidates.remove(seed.id)
         transientError.value = null
         loadCurrent(positionMs = 0, autoplay = true, notifyStarted = true)
+    }
+
+    /**
+     * Build/extend the recommendation queue behind the current track.
+     * Generation-guarded: a build for a superseded seed is discarded,
+     * never appended to the new queue. Failures are silent; extension
+     * near the end retries.
+     */
+    private fun buildRecommendationQueue(seed: LomaTrack, generation: Long) {
+        queueBuildJob?.cancel()
+        queueBuildJob = scope.launch {
+            val added = fetchRecommendations(seed, generation)
+            if (added > 0 && generation == queueGeneration) prefetch()
+        }
+    }
+
+    private suspend fun fetchRecommendations(
+        seed: LomaTrack,
+        generation: Long,
+    ): Int = try {
+        val existing = queue.state.value.tracks
+        val candidates = recommendationQueue?.invoke(seed, existing)
+            ?: defaultRecommendations(seed, existing)
+        if (generation != queueGeneration ||
+            queue.state.value.origin != QueueOrigin.RECOMMENDATION
+        ) {
+            0
+        } else {
+            queue.appendUnique(candidates)
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        0
+    }
+
+    /** Catalog fallback when no profile service is wired. */
+    private suspend fun defaultRecommendations(
+        seed: LomaTrack,
+        existing: List<LomaTrack>,
+    ): List<LomaTrack> {
+        val query = resolveQuery(seed)
+        val artist = query.artist.ifBlank { return emptyList() }
+        val existingIds = existing.map { it.id }.toSet()
+        return backend.search(artist, maxResults = 20, type = SearchType.MUSIC)
+            .tracks
+            .filter { it.id !in existingIds && sameArtist(it.artistDisplay, artist) }
+            .take(10)
+    }
+
+    /**
+     * Near the end of a recommendation queue, fetch the next page
+     * (seeded by the current track). Playlist queues are closed and
+     * never extended. Returns tracks added.
+     */
+    private suspend fun extendRecommendationQueue(force: Boolean): Int {
+        val state = queue.state.value
+        if (state.origin != QueueOrigin.RECOMMENDATION ||
+            state.tracks.isEmpty()
+        ) {
+            return 0
+        }
+        val remaining = state.order.size - state.orderPosition
+        if (!force && remaining > QUEUE_EXTEND_REMAINING) return 0
+        if (!force && queueExtendAttemptedAt >= state.index) return 0
+        if (queueBuildJob?.isActive == true) {
+            if (!force) return 0
+            queueBuildJob?.join()
+            if (queue.state.value.order.size - state.orderPosition >
+                QUEUE_EXTEND_REMAINING
+            ) {
+                return 1
+            }
+        }
+        queueExtendAttemptedAt = state.index
+        val seed = state.current ?: return 0
+        val generation = queueGeneration
+        val added = fetchRecommendations(seed, generation)
+        if (added > 0 && generation == queueGeneration) prefetch()
+        return added
     }
 
     override fun togglePlayPause() {
@@ -257,6 +392,28 @@ class RealUiPlaybackController(
     private fun advance(auto: Boolean) {
         val next = queue.next(autoAdvance = auto)
         if (next == null) {
+            // Recommendation queue ran out: one forced extension
+            // before giving up (playlists stay closed and just end).
+            val state = queue.state.value
+            if (state.origin == QueueOrigin.RECOMMENDATION &&
+                state.repeatMode != RepeatMode.ONE &&
+                state.tracks.isNotEmpty()
+            ) {
+                val generation = queueGeneration
+                val endedId = state.current?.id
+                scope.launch {
+                    val added = extendRecommendationQueue(force = true)
+                    if (generation != queueGeneration) return@launch
+                    if (added > 0 &&
+                        queue.state.value.current?.id == endedId
+                    ) {
+                        advance(auto)
+                    } else if (queue.state.value.current?.id == endedId) {
+                        player.pause()
+                    }
+                }
+                return
+            }
             player.pause()
             return
         }
@@ -265,6 +422,7 @@ class RealUiPlaybackController(
         effectiveKind.value = desiredKind.value
         transientError.value = null
         loadCurrent(positionMs = 0, autoplay = true, notifyStarted = true)
+        scope.launch { extendRecommendationQueue(force = false) }
     }
 
     private fun loadCurrent(
@@ -405,14 +563,17 @@ class RealUiPlaybackController(
             playing.phase != PlaybackPhase.IDLE
         ) {
             effectiveKind.value = playing.kind
-            transientError.value = message
+            // The previous version is still playing: no error banner
+            // over audible music for a flip that simply did not happen.
+            transientError.value = null
             _state.update { it.copy(isBuffering = false) }
             prefetch()
             return
         }
         if (kind == MediaKind.VIDEO && allowKindFallback) {
             effectiveKind.value = MediaKind.AUDIO
-            transientError.value = message
+            // Audio fallback is loading; only report if that fails too.
+            transientError.value = null
             loadCurrent(
                 positionMs = positionMs,
                 autoplay = autoplay,
@@ -488,14 +649,28 @@ class RealUiPlaybackController(
         val excluded = excludedCandidates[track.id].orEmpty()
         matchedCache[key]?.takeIf { it.id !in excluded }?.let { return it }
 
-        val artist = track.artistDisplay.trim()
-        val title = cleanTitle(track.title)
+        val query = resolveQuery(track)
+        val artist = query.artist
+        val title = query.title
         if (artist.isBlank() || title.isBlank()) return null
+
+        // The track already is the official clip (e.g. picked from
+        // Clipes search): reuse it instead of searching and then
+        // excluding its own id. A "- Topic" static video never passes
+        // evaluateClip, so catalog audio cannot sneak in here.
+        if (kind == MediaKind.VIDEO && track.id !in excluded &&
+            evaluateClip(track, track, excluded, allowSelf = true) != null
+        ) {
+            matchedCache[key] = track
+            return track
+        }
 
         val best = when (kind) {
             MediaKind.VIDEO -> {
                 var winner: ScoredCandidate? = null
-                for (suffix in listOf("official music video", "M/V")) {
+                // RN phrasings, in order: one phrasing missing the
+                // clip must not end the search (STREAM_VIDEO_NOT_FOUND).
+                for (suffix in listOf("official music video", "M/V", "")) {
                     val results = backend.search(
                         query = "$artist $title $suffix",
                         maxResults = 15,
@@ -571,6 +746,7 @@ class RealUiPlaybackController(
     private companion object {
         const val MAX_LOAD_ATTEMPTS = 3
         const val MAX_CACHED_SOURCES = 24
+        const val QUEUE_EXTEND_REMAINING = 3
         val SOURCE_TTL = 20.minutes
         val RETRYABLE_PLAYER_CODES = setOf(
             "STREAM_URL_EXPIRED",
@@ -614,8 +790,8 @@ private fun parseDurationText(text: String?): Double {
 }
 
 private val CLIP_TITLE = Regex(
-    """\b(official\s*(music\s*)?video|official\s*m/?v|vídeo\s*oficial|""" +
-        """clipe\s*oficial|videoclipe|music\s*video|m/?v)\b""",
+    """\b(official\s*(music\s*)?(video|clip)|official\s*m/?v|vídeo\s*oficial|""" +
+        """clipe\s*oficial|clip\s*oficial|videoclipe|music\s*(video|clip)|m/?v)\b""",
     RegexOption.IGNORE_CASE,
 )
 private val AUDIO_ONLY_TITLE = Regex(
@@ -624,14 +800,14 @@ private val AUDIO_ONLY_TITLE = Regex(
     RegexOption.IGNORE_CASE,
 )
 private val VARIANT_PATTERNS = listOf(
-    Regex("""\b(live|ao\s*vivo|in\s*concert|concert|fancam|performance)\b""", RegexOption.IGNORE_CASE),
+    Regex("""\b(live|ao\s*vivo|aovivo|in\s*concert|concert|fancam|performance|perfomance)\b""", RegexOption.IGNORE_CASE),
     Regex("""\b(cover|covered\s*by|tribute|paródia)\b""", RegexOption.IGNORE_CASE),
-    Regex("""\b(remix|rmx|bootleg|mashup|medley)\b""", RegexOption.IGNORE_CASE),
+    Regex("""\b(remix|rmx|bootleg|mashup|medley|flip)\b""", RegexOption.IGNORE_CASE),
     Regex("""\b(sped\s*up|speed\s*up|nightcore|daycore|chipmunk)\b""", RegexOption.IGNORE_CASE),
     Regex("""\b(slowed(\s*\+\s*reverb)?|reverb|8d(\s*audio)?)\b""", RegexOption.IGNORE_CASE),
-    Regex("""\b(instrumental|karaoke|backing\s*track)\b""", RegexOption.IGNORE_CASE),
+    Regex("""\b(instrumental|karaoke|backing\s*track|playback)\b""", RegexOption.IGNORE_CASE),
     Regex("""\b(acoustic|unplugged|piano\s*version)\b""", RegexOption.IGNORE_CASE),
-    Regex("""\b(dance\s*practice|behind\s*the\s*scenes|making\s*of|reaction|tutorial)\b""", RegexOption.IGNORE_CASE),
+    Regex("""\b(dance\s*practice|behind\s*the\s*scenes|making\s*of|reaction|tutorial|lesson)\b""", RegexOption.IGNORE_CASE),
 )
 private val KNOWN_LABELS = setOf(
     "hybelabels", "smtown", "jypentertainment", "ygentertainment", "1thek",
@@ -641,7 +817,15 @@ private val KNOWN_LABELS = setOf(
     "ponycanyon", "avex", "avextrax",
 )
 private val LABEL_HINT = Regex(
-    """\b(labels?|records?|entertainment|music\s*group|studios?|company|tv|network|media)\b""",
+    """\b(labels?|records?|entertainment|music\s*group|studios?|company|tv|network|media|distribui\w*)\b""",
+    RegexOption.IGNORE_CASE,
+)
+private val TOPIC_CHANNEL = Regex(
+    """^(.*?)\s*(?:[-–—−]\s*|\s+)topic(?:\s*\(\d+\))?\s*$""",
+    RegexOption.IGNORE_CASE,
+)
+private val ORGANIZATION_HINT = Regex(
+    """\b(labels?|records?|entertainment|music\s*group|studios?|company|vevo|official|topic)\b""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -683,13 +867,98 @@ private fun cleanTitle(raw: String): String {
 }
 
 private fun sameArtist(a: String?, b: String?): Boolean {
-    fun names(raw: String?): Set<String> = (raw ?: "")
-        .split(Regex("""\s+(feat\.?|ft\.?|featuring|&)\s+|,""", RegexOption.IGNORE_CASE))
-        .map { normalizeName(it).removePrefix("the ").replace(" ", "") }
-        .filter { it.isNotBlank() }
-        .toSet()
+    // RN artistNames: the raw name, the name without parentheses and
+    // each parenthetical alias ("ILLIT (아일릿)" matches either form).
+    fun names(raw: String?): Set<String> {
+        val value = raw ?: ""
+        val forms = listOf(
+            value,
+            value.replace(Regex("""\([^)]*\)"""), " "),
+        ) + Regex("""\(([^)]+)\)""").findAll(value).map { it.groupValues[1] }
+        return forms.flatMap {
+            it.split(Regex("""\s+(feat\.?|ft\.?|featuring|&)\s+""", RegexOption.IGNORE_CASE))
+        }.map { normalizeName(it).removePrefix("the ").replace(" ", "") }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
     val left = names(a)
     return left.isNotEmpty() && names(b).any { it in left }
+}
+
+private data class TrackQuery(val artist: String, val title: String)
+
+/** Parse "ARTIST - SONG" / "ARTIST 'SONG' Official MV" video titles. */
+private fun parseArtistTitle(rawTitle: String): TrackQuery? {
+    val title = rawTitle
+        .replace(
+            Regex(
+                """^\s*\[(mv|m/v|official\s*(video|mv)|clipe\s*oficial)\]\s*""",
+                RegexOption.IGNORE_CASE,
+            ),
+            "",
+        )
+        .trim()
+    fun build(artistSegment: String, titleSegment: String): TrackQuery? {
+        val artist = artistSegment
+            .split(Regex("""\s+(feat\.?|ft\.?|featuring)\s+""", RegexOption.IGNORE_CASE))
+            .firstOrNull()?.replace(Regex("""\s*\([^)]*\)\s*"""), " ")?.trim()
+            .orEmpty()
+        val song = cleanTitle(titleSegment)
+        return if (artist.isBlank() || song.isBlank()) null
+        else TrackQuery(artist, song)
+    }
+    val quoted = Regex("""^\s*(.+?)\s*["“]([^"”]+)["”]""").find(title)
+        ?: Regex("""^\s*(.+?)\s*[「『]([^」』]+)[」』]""").find(title)
+        ?: Regex("""^\s*(.+?)\s+'([^']+)'""").find(title)
+    if (quoted != null) {
+        val candidate = build(quoted.groupValues[1], quoted.groupValues[2])
+        // The artist cannot be just the label channel
+        // ("HYBE LABELS 'Magnetic'").
+        if (candidate != null &&
+            !ORGANIZATION_HINT.containsMatchIn(candidate.artist)
+        ) {
+            return candidate
+        }
+    }
+    val separator = Regex("""^\s*(.+?)\s*(?:-\s|–\s|—\s|_\s|\|\s?)\s*(.+?)\s*$""")
+        .find(title) ?: return null
+    val left = separator.groupValues[1].trim()
+    val right = separator.groupValues[2].trim()
+    if (!ORGANIZATION_HINT.containsMatchIn(left)) {
+        build(left, right)?.let { return it }
+    }
+    // Inverted "SONG - ARTIST" when the left side is an organization.
+    return build(right, left) ?: build(left, right)
+}
+
+/**
+ * Identification query for a track, RN resolveQuery: catalog songs
+ * already carry artist/title; video results carry the channel as
+ * "artist" and "Artist - Song (Official Video)" as title, which must
+ * be parsed before searching for the counterpart.
+ */
+private fun resolveQuery(track: LomaTrack): TrackQuery {
+    if (track.resultType == "song" &&
+        track.artistDisplay.isNotBlank() && track.title.isNotBlank()
+    ) {
+        return TrackQuery(track.artistDisplay.trim(), cleanTitle(track.title))
+    }
+    val parsed = parseArtistTitle(track.title)
+    val channel = track.channel?.takeIf { it.isNotBlank() }
+        ?: track.uploader?.takeIf { it.isNotBlank() } ?: ""
+    var artist = parsed?.artist
+        ?: track.artistDisplay.trim().takeIf {
+            it.isNotBlank() && !it.equals("Desconhecido", ignoreCase = true)
+        } ?: ""
+    TOPIC_CHANNEL.find(artist)?.let { artist = it.groupValues[1].trim() }
+    if (artist.isBlank() && channel.isNotBlank() &&
+        !ORGANIZATION_HINT.containsMatchIn(channel)
+    ) {
+        artist = TOPIC_CHANNEL.find(channel)?.groupValues?.get(1)?.trim()
+            ?: channel.trim()
+    }
+    val title = parsed?.title ?: cleanTitle(track.title)
+    return TrackQuery(artist.trim(), title.trim())
 }
 
 private fun textSimilarity(aRaw: String, bRaw: String): Double {
@@ -709,58 +978,94 @@ private fun hasBlockedVariant(candidateTitle: String, queryTitle: String): Boole
             !pattern.containsMatchIn(queryTitle)
     }
 
-/** Publisher score: VEVO 34, official 32, artist 30, label 26, else reject. */
-private fun publisherScore(candidate: LomaTrack, artist: String): Int? {
+private data class PublisherEvidence(
+    val score: Int?,
+    val artistMatches: Boolean,
+)
+
+/**
+ * Publisher evidence, RN sourceIdentity.publisherEvidence:
+ * VEVO 34, official 32, artist 30, label 26, else unknown. A
+ * "- Topic" channel is the static catalog-audio video, never a clip.
+ */
+private fun publisherEvidence(
+    candidate: LomaTrack,
+    artist: String,
+): PublisherEvidence {
     val channel = candidate.channel?.takeIf { it.isNotBlank() }
         ?: candidate.uploader?.takeIf { it.isNotBlank() }
         ?: candidate.artistDisplay
+    if (TOPIC_CHANNEL.containsMatchIn(channel.trim())) {
+        return PublisherEvidence(null, false)
+    }
     val normalized = normalizeName(channel)
-    if (normalized.isBlank()) return null
-    // "- Topic" is the static catalog-audio video, never the clip.
-    if (normalized.endsWith(" topic") || normalized == "topic") return null
+    if (normalized.isBlank()) return PublisherEvidence(null, false)
     val stripped = normalized
         .replace(
             Regex("""\s*(vevo|official(\s*(channel|artist|music))?|oficial|music|records?|entertainment|label)$"""),
             "",
         )
         .trim()
-    if (sameArtist(stripped.ifBlank { normalized }, artist)) {
-        return when {
+    if (artist.isNotBlank() &&
+        sameArtist(stripped.ifBlank { normalized }, artist)
+    ) {
+        val score = when {
             normalized.endsWith("vevo") -> 34
             "official" in normalized || "oficial" in normalized -> 32
             else -> 30
         }
+        return PublisherEvidence(score, true)
     }
-    if (normalized.replace(" ", "") in KNOWN_LABELS ||
+    val label = normalized.replace(" ", "") in KNOWN_LABELS ||
         LABEL_HINT.containsMatchIn(normalized)
-    ) {
-        return 26
-    }
-    return null
+    return PublisherEvidence(if (label) 26 else null, false)
+}
+
+/** RN titleAlternatives: clean, without parentheses, each parenthetical. */
+private fun titleAlternatives(raw: String): List<String> {
+    val clean = cleanTitle(raw)
+    return (listOf(
+        clean,
+        clean.replace(Regex("""\([^)]*\)"""), " ").trim(),
+    ) + Regex("""\(([^)]+)\)""").findAll(clean).map { it.groupValues[1] })
+        .filter { it.isNotBlank() }
 }
 
 private fun titleSimilarity(candidate: LomaTrack, track: LomaTrack): Double {
-    val parsedTitle = candidate.title
-        .split(Regex("""\s+[-–—|]\s+"""), limit = 2)
-        .let { parts ->
-            if (parts.size == 2 && sameArtist(parts[0], track.artistDisplay)) {
-                parts[1]
-            } else {
-                candidate.title
-            }
+    val query = resolveQuery(track)
+    val parsed = parseArtistTitle(candidate.title)
+    val candidateTitle = if (parsed != null &&
+        sameArtist(parsed.artist, query.artist)
+    ) {
+        parsed.title
+    } else {
+        candidate.title
+    }
+    val prefix = normalizeName(query.artist) + " "
+    val names = titleAlternatives(candidateTitle).map { name ->
+        val normalized = normalizeName(name)
+        if (normalized.startsWith(prefix)) {
+            normalized.removePrefix(prefix)
+        } else {
+            name
         }
-    val expected = cleanTitle(track.title)
-    return listOf(parsedTitle, cleanTitle(parsedTitle), cleanTitle(candidate.title))
-        .maxOf { textSimilarity(it, expected) }
+    }
+    val expected = titleAlternatives(query.title)
+    if (names.isEmpty() || expected.isEmpty()) return 0.0
+    return names.maxOf { name ->
+        expected.maxOf { textSimilarity(name, it) }
+    }
 }
 
 private fun evaluateClip(
     candidate: LomaTrack,
     track: LomaTrack,
     excluded: Set<String>,
+    allowSelf: Boolean = false,
 ): ScoredCandidate? {
     if (!Regex("""[A-Za-z0-9_-]{11}""").matches(candidate.id)) return null
-    if (candidate.id in excluded || candidate.id == track.id) return null
+    if (candidate.id in excluded) return null
+    if (candidate.id == track.id && !allowSelf) return null
     if (candidate.isLive) return null
     if (candidate.videoType == "MUSIC_VIDEO_TYPE_ATV" ||
         candidate.resultType == "song" ||
@@ -769,12 +1074,27 @@ private fun evaluateClip(
     if (candidate.videoType != "MUSIC_VIDEO_TYPE_OMV" &&
         !CLIP_TITLE.containsMatchIn(candidate.title)
     ) return null
-    if (hasBlockedVariant(candidate.title, track.title)) return null
-    val publisher = publisherScore(candidate, track.artistDisplay) ?: return null
-    val artistMatches = sameArtist(candidate.artistDisplay, track.artistDisplay) ||
+    val query = resolveQuery(track)
+    if (hasBlockedVariant(candidate.title, query.title)) return null
+    val publisher = publisherEvidence(candidate, query.artist)
+    var publisherScore = publisher.score
+    // A verified channel whose name is not the artist in Latin script
+    // (label imprint, localized artist name) is still official
+    // evidence when the title declares a clip; the artist-in-title
+    // check below still has to pass.
+    if (publisherScore == null && candidate.channelIsVerified &&
+        (candidate.videoType == "MUSIC_VIDEO_TYPE_OMV" ||
+            CLIP_TITLE.containsMatchIn(candidate.title))
+    ) {
+        publisherScore = 28
+    }
+    if (publisherScore == null) return null
+    val parsed = parseArtistTitle(candidate.title)
+    val artistMatches = publisher.artistMatches ||
+        (parsed != null && sameArtist(parsed.artist, query.artist)) ||
+        sameArtist(candidate.artistDisplay, query.artist) ||
         normalizeName(candidate.title)
-            .startsWith(normalizeName(track.artistDisplay) + " ") ||
-        publisher >= 30
+            .startsWith(normalizeName(query.artist) + " ")
     if (!artistMatches) return null
     val similarity = titleSimilarity(candidate, track)
     if (similarity < 0.8) return null
@@ -783,8 +1103,15 @@ private fun evaluateClip(
     } else {
         0.0
     }
-    if (difference > 90) return null
-    val score = (similarity * 50 + publisher + 10 -
+    // Clips with a long intro/outro run well past the song; an exact
+    // title from a strong publisher is not a different song for that.
+    val durationLimit = if (similarity >= 0.95 && publisherScore >= 30) {
+        180.0
+    } else {
+        90.0
+    }
+    if (difference > durationLimit) return null
+    val score = (similarity * 50 + publisherScore + 10 -
         minOf(difference / 4, 20.0)).roundToInt()
     return ScoredCandidate(candidate, score, similarity)
 }
@@ -796,8 +1123,9 @@ private fun evaluateAudio(
 ): ScoredCandidate? {
     if (!Regex("""[A-Za-z0-9_-]{11}""").matches(candidate.id)) return null
     if (candidate.id in excluded || candidate.isLive) return null
-    if (hasBlockedVariant(candidate.title, track.title)) return null
-    if (!sameArtist(candidate.artistDisplay, track.artistDisplay)) return null
+    val query = resolveQuery(track)
+    if (hasBlockedVariant(candidate.title, query.title)) return null
+    if (!sameArtist(candidate.artistDisplay, query.artist)) return null
     val similarity = titleSimilarity(candidate, track)
     if (similarity < 0.8) return null
     val difference = if (candidate.durationSec > 0 && track.durationSec > 0) {

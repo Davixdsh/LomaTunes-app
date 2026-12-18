@@ -116,8 +116,94 @@ internal fun rankCandidate(candidate: LyricsCandidate): Int {
     return candidate.syncLevel.rank * 100 + provider + originalScriptBonus(candidate)
 }
 
-internal fun pickBestCandidate(candidates: List<LyricsCandidate>): LyricsCandidate? =
-    candidates.filter { it.isUsable }.maxByOrNull { rankCandidate(it) }
+/** First timed line start, or null for plain/no lines. */
+internal fun candidateFirstStartMs(candidate: LyricsCandidate): Long? =
+    candidate.lines.minOfOrNull { it.startMs }
+
+/** Last timed line/segment end, or null for plain/no lines. */
+internal fun candidateLastEndMs(candidate: LyricsCandidate): Long? =
+    candidate.lines.maxOfOrNull { line ->
+        maxOf(
+            line.endMs ?: line.startMs,
+            line.segments.maxOfOrNull { it.endMs } ?: line.startMs,
+        )
+    }
+
+/** Duration in seconds, normalizing providers that report milliseconds. */
+internal fun normalizedDurationSeconds(durationSeconds: Double): Double =
+    if (durationSeconds > 10_000) durationSeconds / 1000 else durationSeconds
+
+/**
+ * True when a timed lyric clearly covers only part of the song: it
+ * starts after 40% of the duration (only the second half exists) or
+ * ends before 60%. Long intros/outros can approach this, so this is
+ * only used to (a) keep looking for a fuller candidate, (b) refuse to
+ * cache the partial winner for 30 days, and (c) drop an already
+ * cached partial lyric — never to discard the only lyric available.
+ * Unknown/short durations cannot be judged and return false.
+ */
+internal fun isClearlyPartialLyrics(
+    candidate: LyricsCandidate,
+    durationSeconds: Double = candidate.durationSeconds,
+): Boolean {
+    val durationMs = normalizedDurationSeconds(durationSeconds) * 1000
+    if (durationMs < 60_000 || candidate.lines.size < 4) return false
+    val firstStartMs = candidateFirstStartMs(candidate) ?: return false
+    val lastEndMs = candidateLastEndMs(candidate) ?: return false
+    return firstStartMs > durationMs * 0.40 || lastEndMs < durationMs * 0.60
+}
+
+/**
+ * True when [candidate] is partial *relative to an alternative*: the
+ * alternative starts much earlier (or ends much later) and covers a
+ * substantially larger span. This is the "lyrics only in the second
+ * half" failure: a word/syllable candidate covering half the song
+ * outranked a complete line/plain candidate purely on granularity.
+ */
+private fun isPartialComparedTo(
+    candidate: LyricsCandidate,
+    alternatives: List<LyricsCandidate>,
+    durationSeconds: Double,
+): Boolean {
+    val firstStartMs = candidateFirstStartMs(candidate) ?: return false
+    val lastEndMs = candidateLastEndMs(candidate) ?: return false
+    val spanMs = (lastEndMs - firstStartMs).coerceAtLeast(0L)
+    val durationMs = normalizedDurationSeconds(durationSeconds) * 1000
+    // A meaningful head/tail gap: at least 20s, or 15% of the song.
+    val gapMs = maxOf(20_000.0, durationMs * 0.15)
+    return alternatives.any { other ->
+        if (other === candidate) return@any false
+        val otherFirstMs = candidateFirstStartMs(other) ?: return@any false
+        val otherLastMs = candidateLastEndMs(other) ?: return@any false
+        val otherSpanMs = (otherLastMs - otherFirstMs).coerceAtLeast(0L)
+        val coversMuchMore = otherSpanMs >= spanMs * 1.4 &&
+            other.lines.size * 5 >= candidate.lines.size * 4
+        val missingHead = firstStartMs - otherFirstMs >= gapMs &&
+            otherLastMs >= lastEndMs - gapMs
+        val missingTail = otherLastMs - lastEndMs >= gapMs &&
+            otherFirstMs <= firstStartMs + gapMs
+        coversMuchMore && (missingHead || missingTail)
+    }
+}
+
+internal fun pickBestCandidate(
+    candidates: List<LyricsCandidate>,
+    durationSeconds: Double = 0.0,
+): LyricsCandidate? {
+    val usable = candidates.filter { it.isUsable }
+    if (usable.isEmpty()) return null
+    val effectiveDuration = normalizedDurationSeconds(durationSeconds)
+        .takeIf { it > 0 }
+        ?: usable.maxOf { normalizedDurationSeconds(it.durationSeconds) }
+    // Completeness beats granularity: a complete line/plain lyric
+    // wins over a word/syllable lyric that only covers part of the
+    // song. When every candidate is partial, ranking is unchanged.
+    val complete = usable.filterNot { candidate ->
+        isPartialComparedTo(candidate, usable, effectiveDuration)
+    }
+    val pool = complete.ifEmpty { usable }
+    return pool.maxByOrNull { rankCandidate(it) }
+}
 
 /** +10 when at least 30% of the letters are in a non-Latin script. */
 internal fun originalScriptBonus(candidate: LyricsCandidate): Int {

@@ -20,8 +20,6 @@ import kotlin.math.roundToLong
  * declares.
  */
 
-private val DOTALL = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-
 /** TTML clock: "0:10.435", "1:02:03.5", "10.5s", "500ms". Returns ms or null. */
 internal fun parseTtmlTime(value: String?): Long? {
     val text = value?.trim() ?: return null
@@ -106,6 +104,100 @@ internal fun normalizeSyncLevel(
     }
 }
 
+/** One XML element found by [findElements]: attributes + inner markup. */
+private data class XmlElement(
+    val attrs: String,
+    val inner: String,
+    val range: IntRange,
+)
+
+/**
+ * Top-level elements named [tag], matched with depth counting instead
+ * of a non-greedy regex. TTML nests spans (background-vocal containers
+ * wrap timed word spans, and a `<p>` may contain nested markup); a
+ * `<span...>(.*?)</span>` regex stops at the first inner closing tag
+ * and mangles the timing/text of every segment after it.
+ */
+private fun findElements(xml: String, tag: String): List<XmlElement> {
+    val elements = mutableListOf<XmlElement>()
+    val tagRegex = Regex("<(/?)$tag\\b([^>]*?)(/?)>", RegexOption.IGNORE_CASE)
+    var depth = 0
+    var startIndex = -1
+    var startAttrs = ""
+    var innerStart = -1
+    for (match in tagRegex.findAll(xml)) {
+        val closing = match.groupValues[1] == "/"
+        val selfClosing = match.groupValues[3] == "/"
+        when {
+            !closing && depth == 0 && selfClosing ->
+                elements += XmlElement(match.groupValues[2], "", match.range)
+            !closing && depth == 0 -> {
+                depth = 1
+                startIndex = match.range.first
+                startAttrs = match.groupValues[2]
+                innerStart = match.range.last + 1
+            }
+            !closing && !selfClosing -> depth++
+            closing && depth > 0 -> {
+                depth--
+                if (depth == 0 && startIndex >= 0) {
+                    elements += XmlElement(
+                        attrs = startAttrs,
+                        inner = xml.substring(innerStart, match.range.first),
+                        range = startIndex..match.range.last,
+                    )
+                    startIndex = -1
+                }
+            }
+        }
+    }
+    return elements
+}
+
+/**
+ * Timed segments inside one `<p>`, recursing into container spans
+ * (e.g. `ttm:role="x-bg"`) so their timed leaf spans are kept with
+ * their own timing instead of being flattened or dropped.
+ */
+private fun collectSegments(inner: String): List<LyricSegment> {
+    val segments = mutableListOf<LyricSegment>()
+    var cursor = 0
+    for (span in findElements(inner, "span")) {
+        val between = stripTags(inner.substring(cursor, span.range.first))
+        if (segments.isNotEmpty() && between.any { it.isWhitespace() }) {
+            val last = segments.last()
+            if (!last.text.endsWith(" ")) {
+                segments[segments.lastIndex] = last.copy(text = last.text + " ")
+            }
+        }
+        val startMs = parseTtmlTime(attr(span.attrs, "begin"))
+        val segEndMs = parseTtmlTime(attr(span.attrs, "end"))
+        val nested = if (span.inner.contains("<span", ignoreCase = true)) {
+            collectSegments(span.inner)
+        } else {
+            emptyList()
+        }
+        if (nested.isNotEmpty()) {
+            segments += nested
+        } else {
+            val text = stripTags(span.inner)
+            if (text.isNotEmpty() && startMs != null) {
+                segments += LyricSegment(
+                    startMs = startMs,
+                    endMs = if (segEndMs != null && segEndMs >= startMs) {
+                        segEndMs
+                    } else {
+                        startMs
+                    },
+                    text = text,
+                )
+            }
+        }
+        cursor = span.range.last + 1
+    }
+    return segments
+}
+
 /**
  * Parse TTML (LRC.RED / Better Lyrics / Apple style). xml:lang is NOT
  * trusted for the content language (real documents ship Korean text with
@@ -119,46 +211,25 @@ internal fun parseTtml(xml: String, provider: String): LyricsCandidate? {
     // Head translations/transliterations, keyed by line id, kept separate.
     val localized = mutableMapOf<String, MutableMap<String, String>>()
     for (kind in listOf("translation", "transliteration")) {
-        val block = Regex("<$kind\\b[^>]*>(.*?)</$kind>", DOTALL).find(xml) ?: continue
+        val block = findElements(xml, kind).firstOrNull() ?: continue
         val byKey = mutableMapOf<String, String>()
-        for (m in Regex("<text\\b([^>]*)>(.*?)</text>", DOTALL).findAll(block.groupValues[1])) {
-            val key = attr(m.groupValues[1], "for") ?: continue
-            byKey[key] = stripTags(m.groupValues[2]).trim()
+        for (textElement in findElements(block.inner, "text")) {
+            val key = attr(textElement.attrs, "for") ?: continue
+            byKey[key] = stripTags(textElement.inner).trim()
         }
         localized[kind] = byKey
     }
 
-    val body = Regex("<body\\b[^>]*>(.*?)</body>", DOTALL).find(xml)?.groupValues?.get(1) ?: ""
+    val body = findElements(xml, "body").firstOrNull()?.inner ?: ""
     val lines = mutableListOf<CandidateLine>()
-    for (m in Regex("<p\\b([^>]*)>(.*?)</p>", DOTALL).findAll(body)) {
-        val beginMs = parseTtmlTime(attr(m.groupValues[1], "begin"))
-        val endMs = parseTtmlTime(attr(m.groupValues[1], "end"))
-        val key = attr(m.groupValues[1], "key") ?: attr(m.groupValues[1], "id")
-        val vocalist = attr(m.groupValues[1], "agent")
-        val inner = m.groupValues[2]
+    for (paragraph in findElements(body, "p")) {
+        val beginMs = parseTtmlTime(attr(paragraph.attrs, "begin"))
+        val endMs = parseTtmlTime(attr(paragraph.attrs, "end"))
+        val key = attr(paragraph.attrs, "key") ?: attr(paragraph.attrs, "id")
+        val vocalist = attr(paragraph.attrs, "agent")
+        val inner = paragraph.inner
 
-        val segments = mutableListOf<LyricSegment>()
-        var cursor = 0
-        for (s in Regex("<span\\b([^>]*)>(.*?)</span>", DOTALL).findAll(inner)) {
-            val between = stripTags(inner.substring(cursor, s.range.first))
-            if (segments.isNotEmpty() && between.any { it.isWhitespace() }) {
-                val last = segments.last()
-                if (!last.text.endsWith(" ")) {
-                    segments[segments.lastIndex] = last.copy(text = last.text + " ")
-                }
-            }
-            val startMs = parseTtmlTime(attr(s.groupValues[1], "begin"))
-            val segEndMs = parseTtmlTime(attr(s.groupValues[1], "end"))
-            val text = stripTags(s.groupValues[2])
-            if (text.isNotEmpty() && startMs != null) {
-                segments += LyricSegment(
-                    startMs = startMs,
-                    endMs = if (segEndMs != null && segEndMs >= startMs) segEndMs else startMs,
-                    text = text,
-                )
-            }
-            cursor = s.range.last + 1
-        }
+        val segments = collectSegments(inner)
 
         val text = if (segments.isNotEmpty()) {
             segments.joinToString("") { it.text }.trim()
@@ -235,6 +306,9 @@ internal fun parseLyricsPlus(json: JsonObject?): LyricsCandidate? {
         title = meta.str("title") ?: "",
         artist = meta.str("artist") ?: "",
         album = meta.str("album"),
+        // Kept (JS `totalDuration`) so completeness checks can tell a
+        // full lyric from one covering only part of the song.
+        durationSeconds = meta.dbl("totalDuration") ?: 0.0,
         isrc = isrc?.takeIf { isValidIsrc(it) },
         language = meta.str("language")
             ?: detectScript(lines.joinToString(" ") { it.text }),

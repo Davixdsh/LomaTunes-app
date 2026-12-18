@@ -56,7 +56,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -95,6 +94,9 @@ import androidx.compose.ui.unit.sp
 import com.lomatunes.domain.RepeatMode
 import com.lomatunes.models.MediaKind
 import com.lomatunes.ui.component.Artwork
+import com.lomatunes.ui.component.LocalLibraryActions
+import com.lomatunes.ui.component.TrackActionsMenu
+import com.lomatunes.ui.component.rememberArtworkDominantColor
 import com.lomatunes.ui.component.TrackArtwork
 import com.lomatunes.ui.component.TrackRow
 import com.lomatunes.ui.component.formatMs
@@ -126,6 +128,7 @@ import com.lomatunes.ui.theme.LocalAppColors
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
+import kotlinx.coroutines.launch
 
 private enum class NowPlayingPanel { NONE, LYRICS, QUEUE }
 
@@ -152,6 +155,11 @@ fun NowPlayingScreen(
 ) {
     val track = state.track ?: return
     var panel by remember { mutableStateOf(NowPlayingPanel.NONE) }
+    var actionStatus by remember(track.id) { mutableStateOf<String?>(null) }
+    var actionOverlayOpen by remember { mutableStateOf(false) }
+    var queueMenuTrack by remember {
+        mutableStateOf<com.lomatunes.models.LomaTrack?>(null)
+    }
     var lyrics by remember(track.id) { mutableStateOf<LyricsResult?>(null) }
     var lyricsLoading by remember(track.id) { mutableStateOf(false) }
 
@@ -184,7 +192,19 @@ fun NowPlayingScreen(
                         if (state.mediaKind == MediaKind.AUDIO) MediaKind.VIDEO else MediaKind.AUDIO,
                     )
                 },
+                onActionStatus = { actionStatus = it },
+                onActionOverlayChange = { actionOverlayOpen = it },
             )
+
+            actionStatus?.let { message ->
+                Text(
+                    message,
+                    color = LomaSolidGreen,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+            }
 
             state.errorMessage?.let { message ->
                 Text(
@@ -202,7 +222,7 @@ fun NowPlayingScreen(
                 label = "nowPlayingStyle",
                 modifier = Modifier.weight(1f),
             ) { currentStyle ->
-                val panelOpen = panel != NowPlayingPanel.NONE
+                val panelOpen = panel != NowPlayingPanel.NONE || actionOverlayOpen
                 if (desktopWide) {
                     DesktopLayout(
                         state, controller, lyrics, contentColor, panelOpen,
@@ -303,12 +323,21 @@ fun NowPlayingScreen(
                 )
                 LazyColumn(Modifier.fillMaxSize()) {
                     itemsIndexed(state.queue, key = { _, item -> item.id }) { index, item ->
-                        TrackRow(
-                            item,
-                            isCurrent = index == state.queueIndex,
-                            isPlaying = state.isPlaying,
-                            onClick = { controller.play(item, state.queue) },
-                        )
+                        Box {
+                            TrackRow(
+                                item,
+                                isCurrent = index == state.queueIndex,
+                                isPlaying = state.isPlaying,
+                                onClick = { controller.play(item, state.queue) },
+                                onMoreClick = { queueMenuTrack = item },
+                            )
+                            TrackActionsMenu(
+                                track = item,
+                                expanded = queueMenuTrack?.id == item.id,
+                                onDismiss = { queueMenuTrack = null },
+                                onStatus = { actionStatus = it },
+                            )
+                        }
                     }
                 }
             }
@@ -321,19 +350,29 @@ private fun NowPlayingBackdrop(state: PlayerUiState, style: NowPlayingStyle) {
     val track = state.track ?: return
     when (style) {
         NowPlayingStyle.APPLE_MUSIC -> {
-            // Blurred artwork mesh backdrop (AppleMusicMeshBackdrop).
+            // Blurred cover backdrop (AppleMusicMeshBackdrop): the
+            // artwork itself, heavily blurred and scaled past the
+            // edges so the blur never fades to transparent corners,
+            // under a dark veil for white content.
             Artwork(
                 track.artworkUrl, null,
-                Modifier.fillMaxSize().blur(64.dp).alpha(0.9f),
+                Modifier.fillMaxSize().scale(1.25f).blur(64.dp).alpha(0.95f),
                 shape = RoundedCornerShape(0.dp),
                 seedText = track.id,
             )
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
         }
-        // Solid backdrop: no gradient anywhere in the UI.
-        NowPlayingStyle.SPOTIFY -> Box(
-            Modifier.fillMaxSize().background(Color(0xFF121212)),
-        )
+        NowPlayingStyle.SPOTIFY -> {
+            // Predominant cover colour, darkened, as one solid
+            // backdrop (no gradient anywhere in the UI); #121212
+            // until the colour is read or when there is no cover.
+            val dominant = rememberArtworkDominantColor(track.artworkUrl)
+            Box(
+                Modifier.fillMaxSize()
+                    .background(dominant ?: Color(0xFF121212)),
+            )
+        }
+        // SoundCloud / M3 Expressive keep the theme background.
         NowPlayingStyle.SOUNDCLOUD, NowPlayingStyle.M3_EXPRESSIVE -> Box(
             Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         )
@@ -348,6 +387,8 @@ private fun NowPlayingTopBar(
     onCollapse: () -> Unit,
     onStyleChange: (NowPlayingStyle) -> Unit,
     onToggleMediaKind: () -> Unit,
+    onActionStatus: (String) -> Unit,
+    onActionOverlayChange: (Boolean) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -383,16 +424,31 @@ private fun NowPlayingTopBar(
             IconButton(onClick = { menuOpen = true }) {
                 Icon(LomaIcons.MoreVert, contentDescription = "Opções do player", tint = contentColor)
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                NowPlayingStyle.entries.forEach { entry ->
-                    DropdownMenuItem(
-                        text = { Text("Estilo: ${entry.label}") },
-                        onClick = { onStyleChange(entry); menuOpen = false },
-                        trailingIcon = if (entry == style) {
-                            { Text("✓") }
-                        } else null,
-                    )
-                }
+            // One menu: style choices on top, then the track actions
+            // (adicionar à playlist, baixar offline, favoritar,
+            // "Não recomendar") wired to the library services.
+            // Deliberately NO floating-miniplayer button here: the
+            // ⧉ button lives only outside the player.
+            val track = state.track
+            if (track != null) {
+                TrackActionsMenu(
+                    track = track,
+                    expanded = menuOpen,
+                    onDismiss = { menuOpen = false },
+                    onStatus = onActionStatus,
+                    onOverlayChange = onActionOverlayChange,
+                    extraContent = {
+                        NowPlayingStyle.entries.forEach { entry ->
+                            DropdownMenuItem(
+                                text = { Text("Estilo: ${entry.label}") },
+                                onClick = { onStyleChange(entry); menuOpen = false },
+                                trailingIcon = if (entry == style) {
+                                    { Text("✓") }
+                                } else null,
+                            )
+                        }
+                    },
+                )
             }
         }
     }
@@ -583,12 +639,30 @@ private fun TitleBlock(state: PlayerUiState, controller: UiPlaybackController, c
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        val heartScale by animateFloatAsState(if (state.liked) 1.2f else 1f, label = "heart")
-        IconButton(onClick = { controller.toggleLike() }) {
+        val actions = LocalLibraryActions.current
+        val favorites by (actions?.favorites
+            ?: remember {
+                kotlinx.coroutines.flow.MutableStateFlow(emptyList<com.lomatunes.models.LomaTrack>())
+            }).collectAsState()
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val liked = if (actions?.toggleFavorite != null) {
+            favorites.any { it.id == track.id }
+        } else {
+            state.liked
+        }
+        val heartScale by animateFloatAsState(if (liked) 1.2f else 1f, label = "heart")
+        IconButton(onClick = {
+            val toggleFavorite = actions?.toggleFavorite
+            if (toggleFavorite != null) {
+                scope.launch { runCatching { toggleFavorite(track) } }
+            } else {
+                controller.toggleLike()
+            }
+        }) {
             Icon(
-                if (state.liked) LomaIcons.Favorite else LomaIcons.FavoriteBorder,
-                contentDescription = if (state.liked) "Remover dos favoritos" else "Favoritar",
-                tint = if (state.liked) LocalAppColors.current.favorite else contentColor,
+                if (liked) LomaIcons.Favorite else LomaIcons.FavoriteBorder,
+                contentDescription = if (liked) "Remover dos favoritos" else "Favoritar",
+                tint = if (liked) LocalAppColors.current.favorite else contentColor,
                 modifier = Modifier.scale(heartScale),
             )
         }

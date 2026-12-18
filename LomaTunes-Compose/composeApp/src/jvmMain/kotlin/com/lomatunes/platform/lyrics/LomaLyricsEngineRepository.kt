@@ -22,6 +22,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -77,6 +78,14 @@ class LomaLyricsEngineRepository(
     private val inFlight = ConcurrentHashMap<String, Deferred<LyricsResult?>>()
     private val inFlightLock = Any()
 
+    /**
+     * Last background cover-resolution attempt per track/ISRC, so a
+     * track with genuinely no LRC.RED cover is not re-queried on every
+     * play, while a transient failure still self-heals on a later play
+     * (or next launch) instead of sticking for the 30-day lyric cache.
+     */
+    private val coverAttempts = ConcurrentHashMap<String, Long>()
+
     /** Per-line romanization memo (JS `romanizations`), bounded. */
     private val romanizationMemo = Collections.synchronizedMap(
         object : LinkedHashMap<String, String?>(64, 0.75f, true) {
@@ -129,6 +138,17 @@ class LomaLyricsEngineRepository(
                 cached.coverUrl?.let { url ->
                     coverCache.remember(coverKeysForTrack(track, query), url)
                 }
+                // A cached lyric must not freeze a missing/downgraded
+                // cover: if no 2000px LRC.RED cover is known yet (one
+                // transient failure during the original search used to
+                // stick for 30 days), resolve/upgrade it in background.
+                ensureCoverInBackground(
+                    track = track,
+                    query = query,
+                    isrcHint = cached.isrc,
+                    existingCoverUrl = cached.coverUrl
+                        ?: coverCache.getCached(coverKeysForTrack(track, query)),
+                )
                 return toResult(cached)
             }
         }
@@ -197,14 +217,24 @@ class LomaLyricsEngineRepository(
             val coverDeferred = if (isrc != null) {
                 async {
                     val cachedCover = coverCache.get(coverKeysForTrack(track, query))
-                    if (cachedCover != null) {
+                    if (cachedCover != null &&
+                        (coverUrlSize(cachedCover) ?: 0) >= 2000
+                    ) {
                         cachedCover
                     } else {
+                        // No cover yet, or only a smaller rendition
+                        // survived an earlier transient failure: try
+                        // for the full 2000px now, keeping the smaller
+                        // cached one if this attempt fails.
                         val cover = providers.fetchCover(isrc, log)
-                        if (cover != null) {
+                        if (cover != null &&
+                            cover.requestedSize >= (coverUrlSize(cachedCover) ?: 0)
+                        ) {
                             coverCache.remember(coverKeysForTrack(track, query), cover.url)
+                            cover.url
+                        } else {
+                            cachedCover
                         }
-                        cover?.url
                     }
                 }
             } else {
@@ -217,11 +247,15 @@ class LomaLyricsEngineRepository(
                 if (lrcRed != null) candidates += lrcRed
             }
 
-            val bestSoFar = pickBestCandidate(candidates)
-            if (bestSoFar == null || bestSoFar.syncLevel != SyncLevel.SYLLABLE) {
+            val bestSoFar = pickBestCandidate(candidates, query.durationSeconds)
+            if (bestSoFar == null || bestSoFar.syncLevel != SyncLevel.SYLLABLE ||
+                isClearlyPartialLyrics(bestSoFar, query.durationSeconds)
+            ) {
                 // Word-level LRC.RED still requires checking the others for
                 // true syllable sync; line/plain/none requires the full
-                // fallback chain.
+                // fallback chain. A syllable lyric covering only part of
+                // the song (e.g. only the second half) also keeps
+                // looking: completeness beats granularity.
                 coroutineScope {
                     val liriqo = async {
                         runCatching { providers.fetchLiriQo(query, log) }
@@ -241,15 +275,16 @@ class LomaLyricsEngineRepository(
                 }
             }
 
-            var best = pickBestCandidate(candidates)
+            var best = pickBestCandidate(candidates, query.durationSeconds)
             if (best == null ||
                 best.syncLevel == SyncLevel.PLAIN ||
-                best.syncLevel == SyncLevel.LINE
+                best.syncLevel == SyncLevel.LINE ||
+                isClearlyPartialLyrics(best, query.durationSeconds)
             ) {
                 val lrclib = runCatching { providers.fetchLrclib(query, log) }.getOrNull()
                 if (lrclib != null) {
                     candidates += lrclib
-                    best = pickBestCandidate(candidates)
+                    best = pickBestCandidate(candidates, query.durationSeconds)
                 }
             }
 
@@ -268,6 +303,13 @@ class LomaLyricsEngineRepository(
                 best.noCache = true
                 log += "lrc.red:missing-no-cache"
             }
+            // A winner that still covers only part of the song is
+            // shown now but never cached: the next play re-runs the
+            // chain instead of serving half a lyric for 30 days.
+            if (isClearlyPartialLyrics(best, query.durationSeconds)) {
+                best.noCache = true
+                log += "lyrics:partial-no-cache"
+            }
 
             val coverIsrc = best.isrc ?: candidates.firstNotNullOfOrNull { it.isrc } ?: isrc
             if (best.coverUrl == null && coverIsrc != null) {
@@ -283,11 +325,16 @@ class LomaLyricsEngineRepository(
             } else {
                 coverDeferred?.await()
             }
-            val winner = if (best.isrc == null && isrc != null) {
-                best.copy(isrc = isrc, coverUrl = best.coverUrl, noCache = best.noCache)
-            } else {
-                best
-            }
+            val winner = best.copy(
+                isrc = best.isrc ?: isrc,
+                // Record the song duration on the winner so the cache
+                // can later recognize (and drop) a partial lyric even
+                // when the provider reported no duration of its own.
+                durationSeconds = normalizedDurationSeconds(best.durationSeconds)
+                    .takeIf { it > 0 } ?: query.durationSeconds,
+                coverUrl = best.coverUrl,
+                noCache = best.noCache,
+            )
             log += "selected:${winner.provider}:${winner.syncLevel.wire}"
             winner
         } finally {
@@ -398,6 +445,64 @@ class LomaLyricsEngineRepository(
     // Covers
     // -----------------------------------------------------------------------
 
+    /**
+     * Resolve (or upgrade to 2000px) the LRC.RED cover in background
+     * when none/the smaller rendition is known. Fire-and-forget: the
+     * validated cover lands in [coverUrls] for the UI to pick up, and
+     * attempts are de-duplicated per track for [COVER_RETRY_TTL_MS] so
+     * a song with no LRC.RED cover is not re-queried on every play.
+     */
+    private fun ensureCoverInBackground(
+        track: LomaTrack,
+        query: LyricsQuery,
+        isrcHint: String?,
+        existingCoverUrl: String?,
+    ) {
+        if (existingCoverUrl != null &&
+            isTrustedLrcRedCoverUrl(existingCoverUrl) &&
+            (coverUrlSize(existingCoverUrl) ?: 0) >= 2000
+        ) {
+            return
+        }
+        val keys = coverKeysForTrack(track, query)
+        val attemptKey = isrcHint ?: lrcRedIsrcFromCoverUrl(existingCoverUrl)
+            ?: keys.firstOrNull() ?: return
+        val now = System.currentTimeMillis()
+        val lastAttempt = coverAttempts[attemptKey]
+        if (lastAttempt != null && now - lastAttempt < COVER_RETRY_TTL_MS) return
+        coverAttempts[attemptKey] = now
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val log = Collections.synchronizedList(mutableListOf<String>())
+                try {
+                    val known = coverCache.get(keys)
+                    if (known != null && (coverUrlSize(known) ?: 0) >= 2000) {
+                        return@withContext
+                    }
+                    val isrc = isrcHint
+                        ?: lrcRedIsrcFromCoverUrl(existingCoverUrl)
+                        ?: lrcRedIsrcFromCoverUrl(known)
+                        ?: providers.resolveIsrc(track, query, log)
+                        ?: return@withContext
+                    val cover = providers.fetchCover(isrc, log)
+                        ?: return@withContext
+                    // Only replace a smaller rendition with a larger
+                    // (or equal) validated one.
+                    val knownSize = coverUrlSize(known) ?: 0
+                    if (known == null || cover.requestedSize >= knownSize) {
+                        coverCache.remember(keys, cover.url)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Background best effort; next play/launch retries.
+                } finally {
+                    lastDiagnostics = synchronized(log) { log.toList() }
+                }
+            }
+        }
+    }
+
     /** Load the cover cache into memory (Home/player call this on start),
      *  seeding it once from covers already sitting in the lyrics cache. */
     suspend fun warmCoverCache() {
@@ -445,7 +550,12 @@ class LomaLyricsEngineRepository(
                 }
             }
         }
-        if (url != null) return if (size != null) sizedCoverUrl(url, size) else url
+        if (url != null) {
+            // A smaller cached rendition (2000px failed transiently
+            // once) upgrades itself in background for the next render.
+            ensureCoverInBackground(track, query, isrcHint = null, existingCoverUrl = url)
+            return if (size != null) sizedCoverUrl(url, size) else url
+        }
         return if (fallbackToArtwork) track.artworkUrl else null
     }
 
@@ -470,5 +580,8 @@ class LomaLyricsEngineRepository(
 
     companion object {
         private const val MAX_ATTEMPTS = 4
+
+        /** Minimum spacing between background cover re-resolutions. */
+        private const val COVER_RETRY_TTL_MS = 30L * 60 * 1000
     }
 }

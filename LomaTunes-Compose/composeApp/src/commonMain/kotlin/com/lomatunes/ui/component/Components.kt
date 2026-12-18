@@ -26,6 +26,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,58 +46,88 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.compose.LocalPlatformContext
+import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
 import com.lomatunes.domain.RepeatMode as PlaybackRepeatMode
 import com.lomatunes.models.LomaTrack
+import com.lomatunes.models.PlaylistProvider
 import com.lomatunes.ui.contract.LomaPlaylist
 import com.lomatunes.ui.contract.PlayerUiState
 import com.lomatunes.ui.contract.UiPlaybackController
+import com.lomatunes.ui.icon.Check
+import com.lomatunes.ui.icon.Close
+import com.lomatunes.ui.icon.Download
+import com.lomatunes.ui.icon.Favorite
+import com.lomatunes.ui.icon.FavoriteBorder
 import com.lomatunes.ui.icon.LomaIcons
 import com.lomatunes.ui.icon.MoreVert
 import com.lomatunes.ui.icon.MusicNote
-import com.lomatunes.ui.icon.Pause
-import com.lomatunes.ui.icon.PlayArrow
+import com.lomatunes.ui.icon.PlaylistAdd
 import com.lomatunes.ui.icon.Repeat
 import com.lomatunes.ui.icon.RepeatOne
 import com.lomatunes.ui.icon.Shuffle
-import com.lomatunes.ui.icon.SkipNext
-import com.lomatunes.ui.icon.SkipPrevious
 import com.lomatunes.ui.theme.ArtworkShape
 import com.lomatunes.ui.theme.LocalAppColors
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** "3:24" / "1:02:03" from seconds; empty when unknown. */
 fun formatDuration(seconds: Double?): String {
@@ -191,6 +222,11 @@ fun TrackRow(
     isPlaying: Boolean = false,
     onClick: () -> Unit,
     onMoreClick: (() -> Unit)? = null,
+    /** Offline copy on disk: green down-arrow badge, as in the RN app. */
+    isDownloaded: Boolean = false,
+    /** Per-track offline download (the RN playlist row's down button). */
+    onDownloadClick: (() -> Unit)? = null,
+    downloadInProgress: Boolean = false,
 ) {
     val hoverSource = remember { MutableInteractionSource() }
     val hovered by hoverSource.collectIsHoveredAsState()
@@ -232,10 +268,30 @@ fun TrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (isDownloaded) {
+            Text(
+                "↓",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color(0xFF1DB954),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         val duration = track.durationText ?: formatDuration(track.durationSeconds)
         if (duration.isNotBlank()) {
             Text(duration, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.width(4.dp))
+        }
+        if (!isDownloaded && onDownloadClick != null) {
+            IconButton(onClick = onDownloadClick, enabled = !downloadInProgress) {
+                if (downloadInProgress) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        LomaIcons.Download,
+                        contentDescription = "Baixar ${track.title} para offline",
+                    )
+                }
+            }
         }
         if (onMoreClick != null) {
             IconButton(onClick = onMoreClick) {
@@ -276,22 +332,51 @@ fun PlaylistCard(
     modifier: Modifier = Modifier,
     width: Dp = 156.dp,
     onClick: () -> Unit,
+    onMoreClick: (() -> Unit)? = null,
 ) {
     Column(modifier.width(width).pointerHoverIcon(PointerIcon.Hand).clickable(onClick = onClick)) {
-        Artwork(
-            playlist.artworkUrl ?: playlist.tracks.firstOrNull()?.artworkUrl,
-            playlist.name,
-            Modifier.size(width),
-            shape = RoundedCornerShape(8.dp),
-            seedText = playlist.id + playlist.name,
-        )
+        Box {
+            Artwork(
+                playlist.artworkUrl ?: playlist.tracks.firstOrNull()?.artworkUrl,
+                playlist.name,
+                Modifier.size(width),
+                shape = RoundedCornerShape(8.dp),
+                seedText = playlist.id + playlist.name,
+            )
+            if (onMoreClick != null) {
+                IconButton(
+                    onClick = onMoreClick,
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .size(36.dp),
+                ) {
+                    Icon(
+                        LomaIcons.MoreVert,
+                        contentDescription = "Opções da playlist ${playlist.name}",
+                        tint = Color.White,
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
-        Text(
-            playlist.name,
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                playlist.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (playlist.isPinned) {
+                Text(
+                    "Fixada",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF1DB954),
+                )
+            }
+        }
         Text(
             "${playlist.trackCount} músicas",
             style = MaterialTheme.typography.bodySmall,
@@ -474,8 +559,15 @@ fun ReturnToPlayerBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    // The floating-miniplayer button lives ONLY here,
+                    // outside the player (never in Now Playing).
                     if (onOpenMiniPlayer != null) {
-                        IconButton(onClick = onOpenMiniPlayer) {
+                        IconButton(
+                            onClick = onOpenMiniPlayer,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Miniplayer flutuante"
+                            },
+                        ) {
                             Text(
                                 "⧉",
                                 style = MaterialTheme.typography.titleMedium,
@@ -493,7 +585,11 @@ fun ReturnToPlayerBar(
                             )
                         }
                         IconButton(onClick = { controller.previous() }) {
-                            Icon(LomaIcons.SkipPrevious, contentDescription = "Anterior")
+                            MiniPlayerSkipIcon(
+                                forward = false,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(26.dp),
+                            )
                         }
                     }
                     if (state.isBuffering) {
@@ -506,16 +602,19 @@ fun ReturnToPlayerBar(
                                 .clickable { controller.togglePlayPause() },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                if (state.isPlaying) LomaIcons.Pause else LomaIcons.PlayArrow,
-                                contentDescription = if (state.isPlaying) "Pausar" else "Tocar",
-                                tint = MaterialTheme.colorScheme.onPrimary,
+                            MiniPlayerPlayPauseIcon(
+                                isPlaying = state.isPlaying,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(26.dp),
                             )
                         }
                     }
                     IconButton(onClick = { controller.next() }) {
-                        Icon(LomaIcons.SkipNext, contentDescription = "Próxima")
+                        MiniPlayerSkipIcon(
+                            forward = true,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(26.dp),
+                        )
                     }
                     if (desktop) {
                         IconButton(onClick = { controller.cycleRepeat() }) {
@@ -565,4 +664,604 @@ fun ReturnToPlayerBar(
             }
         }
     }
+}
+
+// ------------------------------------------------------- library actions
+
+/**
+ * Write-side library services as the UI sees them: create/import
+ * playlists, add/remove tracks, rename/pin/delete, favorite,
+ * "Não recomendar" feedback and offline downloads. The read side stays
+ * on [com.lomatunes.ui.contract.LibraryRepository]; the platform host
+ * (desktop Main.kt) provides the real implementation, backed by
+ * LibraryServices, through [LocalLibraryActions] — so App.kt and the
+ * contracts do not change. A null action renders disabled, never as a
+ * fake working service.
+ */
+class LibraryActions(
+    val playlists: StateFlow<List<LomaPlaylist>>? = null,
+    val favorites: StateFlow<List<LomaTrack>>? = null,
+    val downloads: StateFlow<List<LomaTrack>>? = null,
+        /** Returns the new playlist id. */
+    val createPlaylist: (suspend (name: String, description: String) -> String)? = null,
+    /** Returns a user-facing result message (name/count/skipped). */
+    val importPlaylist: (
+        suspend (
+            provider: PlaylistProvider,
+            input: String,
+            onSaving: (saved: Int, total: Int) -> Unit,
+        ) -> String
+        )? = null,
+    val renamePlaylist: (suspend (playlistId: String, name: String) -> Unit)? = null,
+    val deletePlaylist: (suspend (playlistId: String) -> Unit)? = null,
+    val setPlaylistPinned: (suspend (playlistId: String, pinned: Boolean) -> Unit)? = null,
+    /** True when the track was added, false when already present. */
+    val addToPlaylist: (suspend (playlistId: String, track: LomaTrack) -> Boolean)? = null,
+    val removeFromPlaylist: (suspend (playlistId: String, track: LomaTrack) -> Unit)? = null,
+    /** Returns the new favorite state. */
+    val toggleFavorite: (suspend (track: LomaTrack) -> Boolean)? = null,
+    /** "Não recomendar" (blocked=true) / voltar a recomendar (false). */
+    val setBlocked: (suspend (track: LomaTrack, blocked: Boolean) -> Unit)? = null,
+    val isBlocked: (suspend (track: LomaTrack) -> Boolean)? = null,
+    val downloadTrack: (suspend (track: LomaTrack) -> Unit)? = null,
+    /**
+     * Sequential offline batch; [onProgress] is (current, total, title)
+     * and the result is a user-facing summary message.
+     */
+    val downloadTracks: (
+        suspend (
+            tracks: List<LomaTrack>,
+            onProgress: (current: Int, total: Int, title: String) -> Unit,
+        ) -> String
+        )? = null,
+    val removeDownload: (suspend (track: LomaTrack) -> Unit)? = null,
+)
+
+val LocalLibraryActions = compositionLocalOf<LibraryActions?> { null }
+
+private val EmptyPlaylistsFlow = MutableStateFlow<List<LomaPlaylist>>(emptyList())
+private val EmptyTracksFlow = MutableStateFlow<List<LomaTrack>>(emptyList())
+
+/**
+ * Per-track actions menu shared by Library, Playlist and Now Playing:
+ * add to playlist, offline download/remove, favorite and
+ * "Não recomendar" — every entry wired to [LocalLibraryActions].
+ * [extraContent] lets Now Playing prepend its style choices to the
+ * same menu. [onOverlayChange] reports the add-to-playlist dialog so
+ * the caller can hide the native videoclip surface under it.
+ */
+@Composable
+fun TrackActionsMenu(
+    track: LomaTrack,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onStatus: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    currentPlaylistId: String? = null,
+    onOverlayChange: (Boolean) -> Unit = {},
+    extraContent: (@Composable () -> Unit)? = null,
+) {
+    val actions = LocalLibraryActions.current
+    val scope = rememberCoroutineScope()
+    var busy by remember(track.id) { mutableStateOf<String?>(null) }
+    var addDialogOpen by remember(track.id) { mutableStateOf(false) }
+    var blocked by remember(track.id) { mutableStateOf<Boolean?>(null) }
+    val favorites by (actions?.favorites ?: EmptyTracksFlow).collectAsState()
+    val downloads by (actions?.downloads ?: EmptyTracksFlow).collectAsState()
+    val isFavorite = favorites.any { it.id == track.id }
+    val isDownloaded = downloads.any { it.id == track.id }
+
+    LaunchedEffect(expanded, track.id) {
+        if (expanded && blocked == null) {
+            blocked = runCatching { actions?.isBlocked?.invoke(track) }.getOrNull()
+        }
+    }
+    LaunchedEffect(addDialogOpen) { onOverlayChange(addDialogOpen) }
+
+    fun run(label: String, block: suspend () -> String) {
+        if (busy != null) return
+        busy = label
+        scope.launch {
+            val message = runCatching { block() }
+                .getOrElse { it.message ?: "Não foi possível concluir agora." }
+            busy = null
+            onStatus(message)
+            onDismiss()
+        }
+    }
+
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, modifier = modifier) {
+        extraContent?.invoke()
+        if (extraContent != null) HorizontalDivider()
+        if (actions == null) {
+            DropdownMenuItem(
+                text = { Text("Serviços da biblioteca indisponíveis nesta plataforma") },
+                onClick = {},
+                enabled = false,
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("Adicionar à playlist") },
+            leadingIcon = { Icon(LomaIcons.PlaylistAdd, contentDescription = null) },
+            onClick = { addDialogOpen = true },
+            enabled = actions?.addToPlaylist != null && busy == null,
+        )
+        if (currentPlaylistId != null) {
+            DropdownMenuItem(
+                text = { Text("Remover desta playlist") },
+                leadingIcon = { Icon(LomaIcons.Close, contentDescription = null) },
+                onClick = {
+                    run("Removendo…") {
+                        actions?.removeFromPlaylist?.invoke(currentPlaylistId, track)
+                            ?: error("Serviço indisponível nesta plataforma.")
+                        "Removida desta playlist."
+                    }
+                },
+                enabled = actions?.removeFromPlaylist != null && busy == null,
+            )
+        }
+        if (isDownloaded) {
+            DropdownMenuItem(
+                text = { Text("Remover download offline") },
+                leadingIcon = { Icon(LomaIcons.Download, contentDescription = null) },
+                onClick = {
+                    run("Removendo download…") {
+                        actions?.removeDownload?.invoke(track)
+                            ?: error("Serviço indisponível nesta plataforma.")
+                        "Download offline removido."
+                    }
+                },
+                enabled = actions?.removeDownload != null && busy == null,
+            )
+        } else {
+            DropdownMenuItem(
+                text = { Text("Baixar para ouvir offline") },
+                leadingIcon = { Icon(LomaIcons.Download, contentDescription = null) },
+                onClick = {
+                    run("Baixando…") {
+                        actions?.downloadTrack?.invoke(track)
+                            ?: error("Serviço indisponível nesta plataforma.")
+                        "Baixada para ouvir offline."
+                    }
+                },
+                enabled = actions?.downloadTrack != null && busy == null,
+            )
+        }
+        DropdownMenuItem(
+            text = {
+                Text(if (isFavorite) "Remover dos favoritos" else "Favoritar")
+            },
+            leadingIcon = {
+                Icon(
+                    if (isFavorite) LomaIcons.Favorite else LomaIcons.FavoriteBorder,
+                    contentDescription = null,
+                )
+            },
+            onClick = {
+                run("Salvando…") {
+                    val nowFavorite = actions?.toggleFavorite?.invoke(track)
+                        ?: error("Serviço indisponível nesta plataforma.")
+                    if (nowFavorite) "Adicionada aos favoritos."
+                    else "Removida dos favoritos."
+                }
+            },
+            enabled = actions?.toggleFavorite != null && busy == null,
+        )
+        DropdownMenuItem(
+            text = {
+                Text(
+                    if (blocked == true) "Voltar a recomendar"
+                    else "Não recomendar novamente",
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    if (blocked == true) LomaIcons.Check else LomaIcons.Close,
+                    contentDescription = null,
+                )
+            },
+            onClick = {
+                val target = blocked != true
+                run("Salvando…") {
+                    actions?.setBlocked?.invoke(track, target)
+                        ?: error("Serviço indisponível nesta plataforma.")
+                    blocked = target
+                    if (target) "Não vamos recomendar esta música novamente."
+                    else "Esta música pode voltar às recomendações."
+                }
+            },
+            enabled = actions?.setBlocked != null && busy == null,
+        )
+        if (busy != null) {
+            DropdownMenuItem(
+                text = { Text(busy!!) },
+                onClick = {},
+                enabled = false,
+                leadingIcon = {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                },
+            )
+        }
+    }
+
+    if (addDialogOpen) {
+        AddToPlaylistDialog(
+            track = track,
+            onDismiss = { addDialogOpen = false },
+            onStatus = { message ->
+                addDialogOpen = false
+                onStatus(message)
+                onDismiss()
+            },
+        )
+    }
+}
+
+/**
+ * "Adicionar à playlist" picker (the RN AddToPlaylistModal): existing
+ * playlists plus create-and-add in one step.
+ */
+@Composable
+fun AddToPlaylistDialog(
+    track: LomaTrack,
+    onDismiss: () -> Unit,
+    onStatus: (String) -> Unit,
+) {
+    val actions = LocalLibraryActions.current
+    val scope = rememberCoroutineScope()
+    val playlists by (actions?.playlists ?: EmptyPlaylistsFlow).collectAsState()
+    var newName by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun addTo(playlistId: String, playlistName: String) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            runCatching {
+                actions?.addToPlaylist?.invoke(playlistId, track)
+                    ?: error("Serviço indisponível nesta plataforma.")
+            }.onSuccess { added ->
+                busy = false
+                onStatus(
+                    if (added) "Adicionada a “$playlistName”."
+                    else "Já estava em “$playlistName”.",
+                )
+            }.onFailure {
+                busy = false
+                error = it.message ?: "Não foi possível adicionar agora."
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Adicionar à playlist") },
+        text = {
+            Column {
+                Text(
+                    track.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(12.dp))
+                if (playlists.isEmpty()) {
+                    Text(
+                        "Nenhuma playlist ainda. Crie uma abaixo.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    LazyColumn(Modifier.height(240.dp)) {
+                        items(playlists, key = { it.id }) { playlist ->
+                            val alreadyIn = playlist.tracks.any { it.id == track.id }
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable(enabled = !busy) {
+                                        addTo(playlist.id, playlist.name)
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Artwork(
+                                    playlist.artworkUrl
+                                        ?: playlist.tracks.firstOrNull()?.artworkUrl,
+                                    playlist.name,
+                                    Modifier.size(44.dp),
+                                    shape = RoundedCornerShape(6.dp),
+                                    seedText = playlist.id + playlist.name,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        playlist.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "${playlist.trackCount} músicas",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (alreadyIn) {
+                                    Icon(
+                                        LomaIcons.Check,
+                                        contentDescription = "Já está nesta playlist",
+                                        tint = Color(0xFF1DB954),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("Nova playlist") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val name = newName.trim()
+                    if (name.isEmpty() || busy) return@Button
+                    busy = true
+                    error = null
+                    scope.launch {
+                        runCatching {
+                            val createdId = actions?.createPlaylist?.invoke(name, "")
+                                ?: error("Serviço indisponível nesta plataforma.")
+                            actions.addToPlaylist?.invoke(createdId, track)
+                        }.onSuccess {
+                            busy = false
+                            onStatus("Playlist “$name” criada com esta música.")
+                        }.onFailure {
+                            busy = false
+                            error = it.message ?: "Não foi possível criar agora."
+                        }
+                    }
+                },
+                enabled = newName.isNotBlank() && !busy &&
+                    actions?.createPlaylist != null,
+            ) { Text("Criar e adicionar") }
+        },
+        dismissButton = {
+            Button(onClick = onDismiss, enabled = !busy) { Text("Cancelar") }
+        },
+    )
+}
+
+// ------------------------------------------------- RN miniplayer glyphs
+
+/**
+ * The floating miniplayer's own transport shapes, drawn exactly as in
+ * MiniPlayerWindow.cpp (DrawTriangle + bar): previous/next are a
+ * triangle with a 3-wide bar beside it, never a Material skip glyph.
+ * [modifier] sizes the glyph box; proportions follow the native code
+ * (triangle half-height 11, bar 3×22 at scale 1).
+ */
+@Composable
+fun MiniPlayerSkipIcon(
+    forward: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.semantics {
+        contentDescription = if (forward) "Próxima" else "Anterior"
+    }) {
+        val scale = size.minDimension / 26f
+        val cx = size.width / 2
+        val cy = size.height / 2
+        val glyph = 11f * scale
+        val direction = if (forward) 1f else -1f
+        val path = Path().apply {
+            moveTo(cx - direction * glyph * 0.55f, cy - glyph)
+            lineTo(cx - direction * glyph * 0.55f, cy + glyph)
+            lineTo(cx + direction * glyph * 0.85f, cy)
+            close()
+        }
+        drawPath(path, color)
+        val barX = cx + (if (forward) glyph * 1.05f else -glyph * 1.35f)
+        drawRect(
+            color = color,
+            topLeft = Offset(barX, cy - glyph),
+            size = androidx.compose.ui.geometry.Size(3f * scale, glyph * 2),
+        )
+    }
+}
+
+/**
+ * Play triangle / pause bars exactly as drawn in MiniPlayerWindow.cpp:
+ * pause is two 5×24 bars with a 6 gap, play a 12 half-height triangle
+ * nudged 2 right of centre (at scale 1, glyph box 32).
+ */
+@Composable
+fun MiniPlayerPlayPauseIcon(
+    isPlaying: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.semantics {
+        contentDescription = if (isPlaying) "Pausar" else "Tocar"
+    }) {
+        val scale = size.minDimension / 32f
+        val cx = size.width / 2
+        val cy = size.height / 2
+        if (isPlaying) {
+            val barW = 5f * scale
+            val barH = 24f * scale
+            drawRect(
+                color = color,
+                topLeft = Offset(cx - barW - 3f * scale, cy - barH / 2),
+                size = androidx.compose.ui.geometry.Size(barW, barH),
+            )
+            drawRect(
+                color = color,
+                topLeft = Offset(cx + 3f * scale, cy - barH / 2),
+                size = androidx.compose.ui.geometry.Size(barW, barH),
+            )
+        } else {
+            val glyph = 12f * scale
+            val px = cx + 2f * scale
+            val path = Path().apply {
+                moveTo(px - glyph * 0.55f, cy - glyph)
+                lineTo(px - glyph * 0.55f, cy + glyph)
+                lineTo(px + glyph * 0.85f, cy)
+                close()
+            }
+            drawPath(path, color)
+        }
+    }
+}
+
+/** Lyrics toggle glyph: three lines, the middle one shorter (native). */
+@Composable
+fun MiniPlayerLyricsIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.semantics { contentDescription = "Letra sincronizada" }) {
+        val scale = size.minDimension / 24f
+        val cx = size.width / 2
+        val cy = size.height / 2
+        for (i in -1..1) {
+            val y = cy + i * 6f * scale
+            drawLine(
+                color = color,
+                start = Offset(cx - 8f * scale, y),
+                end = Offset(cx + (if (i == 0) 2f else 8f) * scale, y),
+                strokeWidth = 2f * scale,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+/** Close X glyph: two 2-wide diagonals, half-size 6 (native). */
+@Composable
+fun MiniPlayerCloseIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.semantics { contentDescription = "Fechar miniplayer" }) {
+        val scale = size.minDimension / 24f
+        val cx = size.width / 2
+        val cy = size.height / 2
+        val half = 6f * scale
+        drawLine(
+            color, Offset(cx - half, cy - half), Offset(cx + half, cy + half),
+            strokeWidth = 2f * scale, cap = StrokeCap.Round,
+        )
+        drawLine(
+            color, Offset(cx - half, cy + half), Offset(cx + half, cy - half),
+            strokeWidth = 2f * scale, cap = StrokeCap.Round,
+        )
+    }
+}
+
+// ------------------------------------------------------ artwork colours
+
+/**
+ * Dominant colour of the artwork at [url], darkened for a solid
+ * backdrop with white content on top (the Spotify-style Now Playing
+ * background: predominant cover colour, never a gradient). Null while
+ * loading or when the cover cannot be read; callers fall back to
+ * #121212. Pixels are sampled from a 128px Coil decode and bucketed
+ * by hue-ish quantisation; near-black/near-white buckets only win
+ * when the cover really is monochrome.
+ */
+@Composable
+fun rememberArtworkDominantColor(url: String?): Color? {
+    val context = LocalPlatformContext.current
+    val painter = rememberAsyncImagePainter(
+        model = remember(url) {
+            url?.takeIf { it.isNotBlank() }?.let {
+                ImageRequest.Builder(context).data(it).size(128, 128).build()
+            }
+        },
+    )
+    var dominant by remember(url) { mutableStateOf<Color?>(null) }
+    val state = painter.state
+    LaunchedEffect(state, url) {
+        val bitmap = (state as? AsyncImagePainter.State.Success)
+            ?.painter as? BitmapPainter ?: return@LaunchedEffect
+        dominant = withContext(Dispatchers.Default) {
+            runCatching { dominantColorOf(bitmap) }.getOrNull()
+        }
+    }
+    return dominant
+}
+
+private fun dominantColorOf(painter: BitmapPainter): Color? {
+    val image = painter.image
+    if (image.width <= 0 || image.height <= 0) return null
+    val pixels = IntArray(image.width * image.height)
+    image.readPixels(pixels, 0, 0, image.width, image.height)
+    // Bucket by 4 bits/channel; keep running sums for the true mean
+    // of the winning bucket.
+    val counts = HashMap<Int, Int>()
+    val sums = HashMap<Int, LongArray>()
+    val step = maxOf(1, pixels.size / 4096)
+    var index = 0
+    while (index < pixels.size) {
+        val pixel = pixels[index]
+        val alpha = (pixel ushr 24) and 0xFF
+        if (alpha > 200) {
+            val r = (pixel ushr 16) and 0xFF
+            val g = (pixel ushr 8) and 0xFF
+            val b = pixel and 0xFF
+            val key = ((r shr 4) shl 8) or ((g shr 4) shl 4) or (b shr 4)
+            counts[key] = (counts[key] ?: 0) + 1
+            val sum = sums.getOrPut(key) { LongArray(3) }
+            sum[0] += r
+            sum[1] += g
+            sum[2] += b
+        }
+        index += step
+    }
+    if (counts.isEmpty()) return null
+    fun luminance(key: Int): Double {
+        val sum = sums.getValue(key)
+        val count = counts.getValue(key).toDouble()
+        return (0.2126 * sum[0] + 0.7152 * sum[1] + 0.0722 * sum[2]) / count
+    }
+    // Prefer a chromatic bucket: skip near-black/near-white unless
+    // nothing else exists (monochrome cover).
+    val chromatic = counts.keys.filter { luminance(it) in 24.0..232.0 }
+    val winner = (chromatic.ifEmpty { counts.keys.toList() })
+        .maxByOrNull { counts.getValue(it) } ?: return null
+    val sum = sums.getValue(winner)
+    val count = counts.getValue(winner).toDouble()
+    var r = sum[0] / count
+    var g = sum[1] / count
+    var b = sum[2] / count
+    // Darken to a backdrop: scale down, then cap luminance so white
+    // title/controls stay readable on bright covers.
+    val darken = 0.55
+    r *= darken
+    g *= darken
+    b *= darken
+    val lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if (lum > 72.0) {
+        val cap = 72.0 / lum
+        r *= cap
+        g *= cap
+        b *= cap
+    }
+    return Color(
+        red = r.toInt().coerceIn(0, 255),
+        green = g.toInt().coerceIn(0, 255),
+        blue = b.toInt().coerceIn(0, 255),
+    )
 }

@@ -72,6 +72,25 @@ open class JsonYtDlpBackend(
         })
         val tracks = (root.arr("tracks") ?: root.arr("results") ?: JsonArray(emptyList()))
             .mapNotNull { (it as? JsonObject)?.let(::parseTrack) }
+            .map { track ->
+                // The search type is the truth when Python omits
+                // resultType (older video payloads): a Clipes result
+                // is a video and a Músicas result is a catalog song.
+                // Without this the clip matcher treats every video
+                // result as catalog audio and finds no videoclipe.
+                if (track.resultType != null) {
+                    track
+                } else when (type) {
+                    SearchType.VIDEO -> track.copy(
+                        resultType = "video",
+                        sourceName = track.sourceName ?: "youtube",
+                    )
+                    SearchType.MUSIC -> track.copy(
+                        resultType = "song",
+                        sourceName = track.sourceName ?: "youtube_music",
+                    )
+                }
+            }
         return SearchResult(
             query = root.str("query") ?: query,
             tracks = tracks,
@@ -322,7 +341,7 @@ private val TRACK_KEYS = setOf(
     "duration_seconds", "sourceName", "resultType", "videoType", "channel",
     "channel_id", "channel_url", "channel_is_verified", "uploader",
     "uploader_id", "description", "categories", "tags", "track", "is_live",
-    "view_count", "like_count", "upload_date"
+    "live_status", "view_count", "like_count", "upload_date"
 )
 
 internal fun parseTrack(root: JsonObject): LomaTrack {
@@ -392,7 +411,10 @@ internal fun parseTrack(root: JsonObject): LomaTrack {
             (it as? JsonPrimitive)?.content
         } ?: emptyList(),
         track = root.str("track"),
-        isLive = root.bool("is_live") ?: false,
+        // was_live is a past livestream recording: never the studio
+        // clip/audio, same rejection as the RN matcher.
+        isLive = (root.bool("is_live") ?: false) ||
+            root.str("live_status") in setOf("is_live", "is_upcoming", "was_live"),
         viewCount = root.long("view_count"),
         likeCount = root.long("like_count"),
         uploadDate = root.str("upload_date"),

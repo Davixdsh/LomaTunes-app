@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.lomatunes.ui.contract.LyricsKaraokeMode
 import com.lomatunes.ui.icon.LomaIcons
 import com.lomatunes.ui.icon.Person
 
@@ -77,6 +78,8 @@ data class ProfileUiState(
     val checkingFirebase: Boolean = false,
     val cacheSizesLabel: Map<ProfileCacheKind, String> = emptyMap(),
     val cacheStatus: String? = null,
+    /** Karaoke fill mode (persisted by the platform layer). */
+    val karaokeMode: LyricsKaraokeMode = LyricsKaraokeMode.PROGRESSIVE,
     val versionLabel: String = "",
     val runtimeLabel: String? = null,
     val loading: Boolean = false,
@@ -98,6 +101,7 @@ fun ProfileScreen(
     onContinueAsGuest: () -> Unit = {},
     onTestFirebase: () -> Unit = {},
     onClearCache: (ProfileCacheKind) -> Unit = {},
+    onKaraokeModeChange: (LyricsKaraokeMode) -> Unit = {},
     onOpenApprovedChoices: () -> Unit = {},
     onOpenLyricsSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -248,6 +252,41 @@ fun ProfileScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
+                    "Letra sincronizada",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "Como o verde avança nas sílabas e palavras:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    KaraokeModeOption(
+                        selected = state.karaokeMode == LyricsKaraokeMode.PROGRESSIVE,
+                        label = LyricsKaraokeMode.PROGRESSIVE.label,
+                        description = "Preenche dentro da sílaba",
+                        onClick = {
+                            onKaraokeModeChange(LyricsKaraokeMode.PROGRESSIVE)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    KaraokeModeOption(
+                        selected = state.karaokeMode == LyricsKaraokeMode.SEGMENT,
+                        label = LyricsKaraokeMode.SEGMENT.label,
+                        description = "Acende a sílaba inteira",
+                        onClick = {
+                            onKaraokeModeChange(LyricsKaraokeMode.SEGMENT)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
                     "Gerenciamento de cache",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
@@ -304,6 +343,32 @@ fun ProfileScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+        }
+    }
+}
+
+/** One selectable karaoke-mode option; the chosen one is filled. */
+@Composable
+private fun KaraokeModeOption(
+    selected: Boolean,
+    label: String,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (selected) {
+        Button(onClick = onClick, modifier = modifier) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("✓ $label", fontWeight = FontWeight.Bold)
+                Text(description, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    } else {
+        OutlinedButton(onClick = onClick, modifier = modifier) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(label, fontWeight = FontWeight.Bold)
+                Text(description, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

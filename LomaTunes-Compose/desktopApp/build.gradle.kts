@@ -4,7 +4,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-val appVersion = providers.gradleProperty("lomatunes.version").orElse("0.3.4").get()
+val appVersion = providers.gradleProperty("lomatunes.version").orElse("0.3.5").get()
 
 kotlin {
     jvm {

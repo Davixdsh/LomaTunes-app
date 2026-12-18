@@ -219,7 +219,12 @@ internal class LyricsFileCache(private val dataDir: File) {
                     candidate.syncLevel == SyncLevel.PLAIN) &&
                     candidate.provider != "lrc.red" &&
                     (candidate.isrc != null || candidate.coverUrl != null)
-            if (stale || inferiorSurvivor) {
+            // A cached lyric covering only part of the song (e.g. only
+            // the second half) must not stick for 30 days: drop it so
+            // the next request re-runs the provider chain, which now
+            // prefers a complete candidate over a partial one.
+            val partialSurvivor = isClearlyPartialLyrics(candidate)
+            if (stale || inferiorSurvivor || partialSurvivor) {
                 entries.remove(key)
                 persistLocked()
                 return@withLock null
@@ -286,6 +291,29 @@ internal class LyricsFileCache(private val dataDir: File) {
 // Cover cache: its own file, only the explicit clear removes entries
 // ---------------------------------------------------------------------------
 
+private val LRC_RED_COVER_URL =
+    Regex("^https://lrc\\.red/s/([A-Za-z0-9]{12})\\.webp(?:\\?.*)?$")
+
+/**
+ * Only a validated LRC.RED cover URL may enter (or stay in) the cover
+ * cache. Anything else — a YouTube thumbnail that leaked into a seed,
+ * a hand-edited or corrupted entry — is rejected so the hi-res cover
+ * is re-resolved instead of a low-res/wrong image sticking forever.
+ */
+internal fun isTrustedLrcRedCoverUrl(url: String?): Boolean =
+    url != null && LRC_RED_COVER_URL.matches(url.trim())
+
+/** ISRC embedded in an LRC.RED cover URL, or null when not one. */
+internal fun lrcRedIsrcFromCoverUrl(url: String?): String? =
+    url?.trim()?.let { LRC_RED_COVER_URL.matchEntire(it) }
+        ?.groupValues?.get(1)?.uppercase()
+        ?.takeIf { isValidIsrc(it) }
+
+/** Requested rendition size in a cover URL (`?size=2000`), or null. */
+internal fun coverUrlSize(url: String?): Int? =
+    url?.let { Regex("[?&]size=(\\d+)").find(it) }
+        ?.groupValues?.get(1)?.toIntOrNull()
+
 internal class CoverFileCache(private val dataDir: File) {
 
     private data class Entry(val url: String, val savedAtMs: Long, val source: String)
@@ -312,6 +340,7 @@ internal class CoverFileCache(private val dataDir: File) {
         for ((key, element) in root) {
             val entry = element.asObject() ?: continue
             val url = entry.str("url") ?: continue
+            if (!isTrustedLrcRedCoverUrl(url)) continue
             entries[key] = Entry(
                 url = url,
                 savedAtMs = entry.lng("savedAt") ?: 0L,
@@ -351,6 +380,7 @@ internal class CoverFileCache(private val dataDir: File) {
                     val seedEntries = runCatching { seeds() }.getOrDefault(emptyList())
                     var seeded = false
                     for ((key, url, savedAt) in seedEntries) {
+                        if (!isTrustedLrcRedCoverUrl(url)) continue
                         entries[key] = Entry(url, savedAt, "lrc.red")
                         seeded = true
                     }
@@ -375,7 +405,7 @@ internal class CoverFileCache(private val dataDir: File) {
         keys.firstNotNullOfOrNull { _urls.value[it] }
 
     suspend fun remember(keys: List<String>, url: String, source: String = "lrc.red"): Boolean {
-        if (keys.isEmpty() || url.isBlank()) return false
+        if (keys.isEmpty() || !isTrustedLrcRedCoverUrl(url)) return false
         return withContext(Dispatchers.IO) {
             mutex.withLock {
                 loadLocked()

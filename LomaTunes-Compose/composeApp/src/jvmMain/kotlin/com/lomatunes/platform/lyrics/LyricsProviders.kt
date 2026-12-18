@@ -87,6 +87,15 @@ internal class LyricsProviders {
     private fun parseJson(text: String): JsonElement? =
         runCatching { Json.parseToJsonElement(text) }.getOrNull()
 
+    /** Blocking backoff between transient-failure retries (IO thread). */
+    private fun sleepMs(ms: Long): Boolean = try {
+        Thread.sleep(ms)
+        true
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        false
+    }
+
     private fun queryString(params: List<Pair<String, String>>): String =
         params.filter { it.second.isNotEmpty() }
             .joinToString("&") { (key, value) ->
@@ -137,7 +146,16 @@ internal class LyricsProviders {
         val url = "https://musicbrainz.org/ws/2/recording/?" + queryString(
             listOf("query" to mbQuery, "fmt" to "json", "limit" to "5"),
         )
-        val res = get(url)
+        // One retry on a transient failure: without an ISRC there is
+        // no LRC.RED lyric and no hi-res cover at all, so a single
+        // MusicBrainz 503/timeout must not decide the whole track.
+        // The pause also respects MusicBrainz's ~1 request/second.
+        var res = get(url)
+        if (!res.ok && (res.status == 429 || res.status == 503 ||
+                res.error == "timeout" || res.error == "network")
+        ) {
+            if (sleepMs(1_100L)) res = get(url)
+        }
         if (!res.ok) {
             log += "musicbrainz:${res.error ?: res.status}"
             return null
@@ -471,38 +489,74 @@ internal class LyricsProviders {
     fun fetchCover(isrc: String, log: MutableList<String>): CoverInfo? {
         for (size in listOf(2000, 1500, 1000, 500)) {
             val url = "https://lrc.red/s/$isrc.webp?size=$size"
-            val bytes = getBytesLimited(url, maxBytes = 65_536) ?: continue
-            val dims = webpDimensions(bytes) ?: continue
-            val (width, height) = dims
-            if (width < 300) continue
-            if (abs(width - height).toDouble() / width > 0.1) continue
-            log += "cover:lrc.red:${width}x$height"
-            return CoverInfo(url, size, width, height)
+            // A transient failure (timeout, network, 429/5xx) at the
+            // largest size must not silently downgrade the cover to a
+            // smaller rendition for good: retry that size once before
+            // falling through. A definitive answer (404, non-image,
+            // invalid WebP) moves straight to the next size.
+            var attempt = 0
+            while (attempt < 2) {
+                attempt++
+                val result = getBytesLimited(url, maxBytes = 65_536)
+                val bytes = result.bytes
+                if (bytes == null) {
+                    if (result.transient && attempt < 2 && sleepMs(500L)) continue
+                    break
+                }
+                val dims = webpDimensions(bytes) ?: break
+                val (width, height) = dims
+                if (width < 300) break
+                if (abs(width - height).toDouble() / width > 0.1) break
+                log += "cover:lrc.red:${width}x$height"
+                return CoverInfo(url, size, width, height)
+            }
         }
         log += "cover:unavailable"
         return null
     }
 
-    private fun getBytesLimited(url: String, maxBytes: Int): ByteArray? {
-        val request = HttpRequest.newBuilder()
+    private data class BytesResult(
+        val bytes: ByteArray? = null,
+        /** Timeout/network/429/5xx: worth one retry at the same size. */
+        val transient: Boolean = false,
+    )
+
+    private fun getBytesLimited(
+        url: String,
+        maxBytes: Int,
+        useRange: Boolean = true,
+    ): BytesResult {
+        val builder = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .timeout(Duration.ofMillis(PROVIDER_TIMEOUT_MS))
             .header("User-Agent", USER_AGENT)
-            .header("Range", "bytes=0-${maxBytes - 1}")
+            .header("Accept", "image/webp,image/*,*/*")
             .GET()
-            .build()
+        if (useRange) builder.header("Range", "bytes=0-${maxBytes - 1}")
         return try {
-            val response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
-            if (response.statusCode() !in 200..299) {
+            val response = client.send(
+                builder.build(),
+                HttpResponse.BodyHandlers.ofInputStream(),
+            )
+            val status = response.statusCode()
+            if (status !in 200..299) {
                 response.body()?.close()
-                return null
+                // Some CDNs reject Range on this route (416/400): the
+                // cover itself may still exist, so retry once reading
+                // only the header bytes of the full response.
+                if (useRange && (status == 400 || status == 416)) {
+                    return getBytesLimited(url, maxBytes, useRange = false)
+                }
+                return BytesResult(
+                    transient = status == 429 || status >= 500,
+                )
             }
             val contentType = response.headers().firstValue("content-type").orElse(null)
             if (!contentType.isNullOrBlank() && !contentType.startsWith("image/")) {
                 response.body()?.close()
-                return null
+                return BytesResult()
             }
-            response.body()?.use { stream: InputStream ->
+            val bytes = response.body()?.use { stream: InputStream ->
                 val buffer = ByteArray(maxBytes)
                 var read = 0
                 while (read < maxBytes) {
@@ -512,15 +566,16 @@ internal class LyricsProviders {
                 }
                 buffer.copyOf(read)
             }
+            BytesResult(bytes = bytes)
         } catch (e: HttpTimeoutException) {
-            null
+            BytesResult(transient = true)
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            null
+            BytesResult()
         } catch (e: IOException) {
-            null
+            BytesResult(transient = true)
         } catch (e: IllegalArgumentException) {
-            null
+            BytesResult()
         }
     }
 

@@ -62,8 +62,18 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
     started = time.monotonic()
     video_id = item.get("id") or ""
 
+    thumbnails = item.get("thumbnails") or []
+    if not thumbnails and item.get("thumbnail"):
+        thumbnails = [{"url": item["thumbnail"]}]
     result = {
         "id": video_id,
+        "videoId": video_id,
+        # Regular-YouTube search results are videos, never catalog
+        # songs: without resultType the clip matcher/UI cannot tell a
+        # music video from a "- Topic" audio track and rejects it.
+        "resultType": "video",
+        "videoType": item.get("videoType") or item.get("video_type"),
+        "sourceName": "youtube",
         "title": item.get("title") or "",
         "artist": item.get("artist") or "",
         "artists": item.get("artists") or [],
@@ -73,6 +83,7 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
         "categories": item.get("categories") or [],
         "track": item.get("track"),
         "is_live": bool(item.get("is_live")),
+        "live_status": item.get("live_status"),
         "uploader": item.get("uploader") or "",
         "channel": item.get("channel") or "",
         "channel_id": item.get("channel_id") or "",
@@ -80,8 +91,12 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
         "channel_url": item.get("channel_url") or "",
         "uploader_url": item.get("uploader_url") or "",
         "duration": item.get("duration") or 0,
+        "duration_seconds": item.get("duration") or 0,
         "url": item.get("webpage_url") or item.get("url") or f"https://www.youtube.com/watch?v={video_id}",
-        "thumbnail": item.get("thumbnail") or "",
+        "uri": item.get("webpage_url") or item.get("url") or f"https://www.youtube.com/watch?v={video_id}",
+        "thumbnail": item.get("thumbnail")
+        or (thumbnails[-1].get("url") if thumbnails else ""),
+        "thumbnails": thumbnails,
         "view_count": item.get("view_count") or 0,
         "upload_date": item.get("upload_date") or "",
     }
@@ -108,9 +123,13 @@ def _enrich_search_result(ydl, item: Dict) -> Dict:
                 result["description"] = full.get("description") or result["description"]
                 result["channel_is_verified"] = full.get("channel_is_verified") is True
                 result["is_live"] = bool(full.get("is_live"))
+                result["live_status"] = full.get("live_status") or result["live_status"]
                 result["title"] = full.get("title") or result["title"]
                 result["duration"] = full.get("duration") or result["duration"]
+                result["duration_seconds"] = result["duration"]
                 result["thumbnail"] = full.get("thumbnail") or result["thumbnail"]
+                if full.get("thumbnails"):
+                    result["thumbnails"] = full["thumbnails"]
                 result["view_count"] = full.get("view_count") or result["view_count"]
                 result["upload_date"] = full.get("upload_date") or result["upload_date"]
 
@@ -196,14 +215,21 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
             return []
 
         tracks = []
+        seen = set()
         for entry in result["entries"]:
             if not entry:
                 continue
-            
+            video_id = entry.get("id") or ""
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) or video_id in seen:
+                continue
+            seen.add(video_id)
+
             # Enrich the video data using the helper function
             track = _enrich_search_result(ydl, entry)
-            
-            # Format the duration and ensure friendly default values
+
+            # Format the duration and ensure friendly default values;
+            # duration_seconds stays numeric for clip matching.
+            track["duration_seconds"] = track.get("duration") or 0
             track["duration"] = format_duration(track.get("duration"))
             if not track.get("artist"):
                 track["artist"] = "Desconhecido"

@@ -8,7 +8,9 @@ package com.lomatunes.ui.contract
 import com.lomatunes.domain.RepeatMode
 import com.lomatunes.models.LomaTrack
 import com.lomatunes.models.MediaKind
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Minimal UI-facing contracts for the Compose experiment.
@@ -113,6 +115,35 @@ data class LyricsResult(
     val source: String? = null,
     val synced: Boolean = lines.any { it.endMs > it.startMs },
 )
+
+/**
+ * How the solid-green karaoke fill advances inside a timed word/syllable
+ * segment. The user picks this in Profile; it is persisted by the
+ * platform layer (desktop Main) and restored on startup.
+ */
+enum class LyricsKaraokeMode(val label: String) {
+    /** Green fills progressively inside the current segment. */
+    PROGRESSIVE("Progressivo"),
+
+    /** The whole current segment turns green as soon as it starts. */
+    SEGMENT("Por segmento"),
+}
+
+/**
+ * Process-wide karaoke-mode preference, observed by LyricsView so a
+ * Profile change applies to the already-open player immediately,
+ * without plumbing the preference through every screen between Profile
+ * and Now Playing. This object only holds the current value: the
+ * platform layer owns persistence (load on startup, save on change).
+ */
+object LyricsKaraokePreference {
+    private val _mode = MutableStateFlow(LyricsKaraokeMode.PROGRESSIVE)
+    val mode: StateFlow<LyricsKaraokeMode> = _mode.asStateFlow()
+
+    fun setMode(mode: LyricsKaraokeMode) {
+        _mode.value = mode
+    }
+}
 
 /**
  * Lyrics seam for LomaLyricsEngine (syllable > word > line > plain,

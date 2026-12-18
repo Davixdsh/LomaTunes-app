@@ -19,7 +19,7 @@
 ; Python app code) ships inside this setup. No Java, Python, WebView2
 ; or Windows App SDK needs to be installed by hand.
 ;
-; Build: makensis /DVERSION=0.3.4 /DDISTDIR=<staged dist> ^
+; Build: makensis /DVERSION=0.3.5 /DDISTDIR=<staged dist> ^
 ;   /DOUTFILE=<setup.exe> /DPYTHON_URL=<url> /DPYTHON_SHA256=<sha256> ^
 ;   LomaTunesCompose.nsi
 
@@ -29,7 +29,7 @@ ManifestDPIAwareness PerMonitorV2
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "0.3.4"
+  !define VERSION "0.3.5"
 !endif
 !ifndef DISTDIR
   !error "DISTDIR must point at the staged distribution folder"

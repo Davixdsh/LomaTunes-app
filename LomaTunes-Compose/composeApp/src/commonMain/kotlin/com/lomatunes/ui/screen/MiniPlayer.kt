@@ -24,6 +24,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,22 +56,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.lomatunes.ui.component.TrackArtwork
+import com.lomatunes.ui.component.MiniPlayerPlayPauseIcon
+import com.lomatunes.ui.component.MiniPlayerSkipIcon
+import com.lomatunes.ui.component.SpinningArtwork
 import com.lomatunes.ui.contract.UiPlaybackController
 import com.lomatunes.models.MediaKind
 import com.lomatunes.ui.contract.PlayerUiState
 import com.lomatunes.ui.contract.PlayerVolumeControl
 import com.lomatunes.ui.icon.LomaIcons
-import com.lomatunes.ui.icon.Pause
 import com.lomatunes.ui.icon.Movie
-import com.lomatunes.ui.icon.PlayArrow
-import com.lomatunes.ui.icon.SkipNext
-import com.lomatunes.ui.icon.SkipPrevious
 import com.lomatunes.ui.icon.VolumeOff
 import com.lomatunes.ui.icon.VolumeUp
-import com.lomatunes.ui.theme.ArtworkShape
 
 @Composable
 fun MiniPlayer(
@@ -78,6 +79,12 @@ fun MiniPlayer(
     controller: UiPlaybackController,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * Opens the floating always-on-top miniplayer window. This button
+     * exists ONLY outside the player (here and in ReturnToPlayerBar),
+     * never inside Now Playing.
+     */
+    onOpenMiniPlayer: (() -> Unit)? = null,
 ) {
     AnimatedVisibility(
         visible = state.track != null,
@@ -103,7 +110,9 @@ fun MiniPlayer(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box {
-                        TrackArtwork(track, Modifier.size(48.dp), shape = ArtworkShape)
+                        // Spinning cover in the green ring, as in the
+                        // RN outside-the-player bar.
+                        SpinningArtwork(track, state.isPlaying)
                         if (state.mediaKind == MediaKind.VIDEO) {
                             Icon(
                                 LomaIcons.Movie,
@@ -133,9 +142,27 @@ fun MiniPlayer(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (onOpenMiniPlayer != null) {
+                        IconButton(
+                            onClick = onOpenMiniPlayer,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Miniplayer flutuante"
+                            },
+                        ) {
+                            Text(
+                                "⧉",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     if (wide) {
                         IconButton(onClick = { controller.previous() }) {
-                            Icon(LomaIcons.SkipPrevious, contentDescription = "Anterior")
+                            MiniPlayerSkipIcon(
+                                forward = false,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(26.dp),
+                            )
                         }
                     }
                     if (state.isBuffering) {
@@ -148,16 +175,19 @@ fun MiniPlayer(
                                 .clickable { controller.togglePlayPause() },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                if (state.isPlaying) LomaIcons.Pause else LomaIcons.PlayArrow,
-                                contentDescription = if (state.isPlaying) "Pausar" else "Tocar",
-                                tint = Color.White,
+                            MiniPlayerPlayPauseIcon(
+                                isPlaying = state.isPlaying,
+                                color = Color.White,
                                 modifier = Modifier.size(26.dp),
                             )
                         }
                     }
                     IconButton(onClick = { controller.next() }) {
-                        Icon(LomaIcons.SkipNext, contentDescription = "Próxima")
+                        MiniPlayerSkipIcon(
+                            forward = true,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(26.dp),
+                        )
                     }
                     val volumeControl = controller as? PlayerVolumeControl
                     if (wide && volumeControl != null) {
@@ -186,12 +216,30 @@ fun MiniPlayer(
                         )
                     }
                 }
-                LinearProgressIndicator(
-                    progress = { state.progress },
-                    modifier = Modifier.fillMaxWidth().height(3.dp),
-                    color = LomaSolidGreen,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                )
+                // Clickable progress hairline (tap to seek), with a
+                // taller hit area than the 3dp line itself.
+                Box(
+                    Modifier.fillMaxWidth().height(10.dp)
+                        .pointerInput(state.durationMs) {
+                            detectTapGestures { offset ->
+                                if (state.durationMs > 0 && size.width > 0) {
+                                    controller.seekTo(
+                                        (offset.x / size.width * state.durationMs)
+                                            .toLong()
+                                            .coerceIn(0L, state.durationMs),
+                                    )
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    LinearProgressIndicator(
+                        progress = { state.progress },
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        color = LomaSolidGreen,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                }
             }
             }
         }
