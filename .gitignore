@@ -1,134 +1,51 @@
-# ==================== Dependencies ====================
-node_modules/
-npm-debug.*
-yarn-debug.*
-yarn-error.*
-
-# ==================== Expo ====================
-.expo/
-dist/
-LomaTunes-app-for-Android/builds/*.apk
-expo-env.d.ts
-
-# ==================== Environment Variables ====================
-.env
-.env.local
-.env.development
-.env.production
-.env.staging
-
-# ==================== Native Builds ====================
-LomaTunes-app-for-Android/android/app/build/
-LomaTunes-app-for-Android/android/build/
-LomaTunes-app-for-Android/android/.gradle/
-LomaTunes-app-for-Android/android/local.properties
-LomaTunes-app-for-Android/android/app/debug/
-LomaTunes-app-for-Android/android/app/release/
-LomaTunes-app-for-Android/android/.idea/
-LomaTunes-app-for-Android/android/*.iml
-LomaTunes-app-for-Android/android/captures/
-
-# Build artifacts
-*.ap_
-*.jks
-*.keystore
-.google-token.json
-# ==================== iOS (if applicable) ====================
-LomaTunes-app-for-Android/ios/
-*.xcworkspace
-*.xcodeproj
-DerivedData/
-LomaTunes-app-for-Android/ios/Pods/
-
-# ==================== Metro Bundler ====================
-.metro-health-check*
-
-# ==================== IDE ====================
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# ==================== OS Generated ====================
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
 .DS_Store
-Thumbs.db
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+/app/release/
+crowdin.yml
+# Kotlin 2.0
+.kotlin/
+.idea
+/simpmusic.jks
+/ffmpeg-kit/build/
 
-# ==================== Python ====================
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-venv/
-.venv/
-env/
-*.egg-info/
-*.egg
-dist/
-build/
-develop-eggs/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-pip-log.txt
-pip-delete-this-directory.txt
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
-.pytest_cache/
-.python-version
-
-# ==================== Chaquopy Build Artifacts ====================
-LomaTunes-app-for-Android/python/build/
-LomaTunes-app-for-Android/python/dist/
-LomaTunes-app-for-Android/python/*.egg-info/
-
-# ==================== Build Outputs ====================
-*.jsbundle
-*.map
-build-result.json
-
-# ==================== Testing ====================
-coverage/
-
-# ==================== Fastlane ====================
-fastlane/report.xml
-fastlane/Preview.html
-fastlane/screenshots
-fastlane/test_output
-
-# ==================== Temporary Files ====================
-tmp/
-temp/
-*.tmp
-*.bak
-.build/
-
-# ==================== Media Cache ====================
-*.mp3
-*.mp4
-*.m4a
-*.webm
-*.ogg
-
-# ==================== Firebase ====================
-google-services.json
-firebase-debug.log
-
-# ==================== EAS Build ====================
-eas.json
+#dev files
+ign.md
+.docs
+# Sentry Config File
+sentry.properties
+/composeApp/build/
+/composeApp/cache/
+/composeApp/kcef-bundle/
+/.mcp.json
+/.claude/settings.local.json
+/androidApp/build/
+/androidApp/cache/
+/vivoAndroidApp/build/
+/lastfm/build/
+/lastfm-empty/build/
+/iosFramework/build/
+# libmpv native libraries (downloaded by `./gradlew :composeApp:mpvSetupAll`)
+/mpv-natives/
+# Agent scratch state. NOT anchored to the repo root: agents drop .omc/ next to
+# whatever directory they happen to be working in, which is how 21 of these ended
+# up committed under composeApp/src/.
+.omc/
+/desktopApp/build/
+# Conveyor auto-generated config (run `./gradlew :desktopApp:writeConveyorConfig`)
+/desktopApp/generated.conveyor.conf
+# Conveyor output directory
+/output/
+/.openidea/
