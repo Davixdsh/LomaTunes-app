@@ -8,8 +8,9 @@ import {
 import styles from './Player.styles';
 
 /**
- * Player next-songs list, in both layouts:
- * - audio: section with title/subtitle inside the audio panel.
+ * Player recommendations (next songs), in both layouts:
+ * - audio: grid of 4 cards per row below the cover (cover, title,
+ *   artist, duration per card).
  * - video: list with its own scrolling inside the video HUD.
  */
 export default function PlayerQueueList({
@@ -62,7 +63,9 @@ export default function PlayerQueueList({
       {/* IMPORTANT: pass (track, index) explicitly. `map(renderQueueItem)`
           passed the ARRAY as the third argument (scrollProps), so the audio
           queue had no scrollRef and focus did not scroll the screen. */}
-      {upcomingQueue.map((track, index) => renderQueueItem(track, queueIndex + 1 + index))}
+      <View style={styles.queueGrid}>
+        {upcomingQueue.map((track, index) => renderQueueItem(track, queueIndex + 1 + index, undefined, 'grid'))}
+      </View>
     </View>
   );
 }

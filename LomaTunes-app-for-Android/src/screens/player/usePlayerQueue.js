@@ -2,9 +2,11 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Text,
   TouchableOpacity,
+  View,
 } from 'react-native';
 
 import Focusable from '../../components/Focusable';
+import TrackArtwork from '../../components/TrackArtwork';
 import FocusManager from '../../native/FocusManager';
 import {
   buildAutomaticQueue as buildRelatedQueue,
@@ -21,6 +23,24 @@ import { personalizeQueue } from '../../services/musicPreferencesService';
 import { logEvent } from '../../services/diagnosticsService';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import styles from './Player.styles';
+
+// Track duration arrives as "m:ss" text or seconds; show "m:ss".
+function formatTrackDuration(duration) {
+  let seconds = 0;
+  if (typeof duration === 'number' && Number.isFinite(duration)) {
+    seconds = duration > 3600 ? Math.round(duration / 1000) : Math.round(duration);
+  } else {
+    const parts = String(duration || '').split(':').map(Number);
+    if (parts.length && parts.every(Number.isFinite)) {
+      seconds = parts.reduce((total, part) => total * 60 + part, 0);
+    }
+  }
+  if (!seconds) return '';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const rest = String(seconds % 60).padStart(2, '0');
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${rest}` : `${minutes}:${rest}`;
+}
 
 const QUEUE_PAGE_SIZE = 10;
 const QUEUE_PAGE_TRIGGER = 7;
@@ -326,12 +346,16 @@ export default function usePlayerQueue({
     }
   };
 
-  const renderQueueItem = (track, index, queueScroll = scrollProps) => (
+  // variant 'grid': recommendation card below the cover (cover, title,
+  // artist, duration; 4 per row). variant 'list': compact row inside
+  // the video HUD. Same press/focus behavior in both.
+  const renderQueueItem = (track, index, queueScroll = scrollProps, variant = 'list') => (
     <Focusable
       key={track.id || index}
       id={`queue-item-${index}`}
       group="player"
       order={10 + index}
+      style={variant === 'grid' ? styles.queueCardWrap : undefined}
       {...queueScroll}
       onFocus={() => {
         touchVisibleControls();
@@ -340,16 +364,42 @@ export default function usePlayerQueue({
       }}
       onPress={() => playQueueTrackRef.current?.(track, index)}
     >
-      <TouchableOpacity
-        focusable={false}
-        style={[styles.queueItem, index === queueIndex && styles.queueItemActive]}
-        onPress={() => playQueueTrackRef.current?.(track, index)}
-      >
-        <Text style={[styles.queueItemTitle, index === queueIndex && styles.queueItemTitleActive]} numberOfLines={1}>
-          {track.title}
-        </Text>
-        <Text style={styles.queueItemArtist} numberOfLines={1}>{track.artist}</Text>
-      </TouchableOpacity>
+      {variant === 'grid' ? (
+        <TouchableOpacity
+          focusable={false}
+          style={[styles.queueCard, index === queueIndex && styles.queueCardActive]}
+          onPress={() => playQueueTrackRef.current?.(track, index)}
+        >
+          <View style={styles.queueCardArtwork}>
+            <TrackArtwork
+              uri={track.artworkUrl}
+              extraUris={track.artworkFallbackUrl}
+              videoId={track.videoId || track.id}
+              style={styles.artwork}
+              resizeMode="cover"
+              placeholderText="♪"
+            />
+          </View>
+          <Text style={[styles.queueCardTitle, index === queueIndex && styles.queueItemTitleActive]} numberOfLines={2}>
+            {track.title}
+          </Text>
+          <Text style={styles.queueCardArtist} numberOfLines={1}>{track.artist}</Text>
+          {!!formatTrackDuration(track.duration) && (
+            <Text style={styles.queueCardDuration} numberOfLines={1}>{formatTrackDuration(track.duration)}</Text>
+          )}
+        </TouchableOpacity>
+      ) : (
+        <TouchableOpacity
+          focusable={false}
+          style={[styles.queueItem, index === queueIndex && styles.queueItemActive]}
+          onPress={() => playQueueTrackRef.current?.(track, index)}
+        >
+          <Text style={[styles.queueItemTitle, index === queueIndex && styles.queueItemTitleActive]} numberOfLines={1}>
+            {track.title}
+          </Text>
+          <Text style={styles.queueItemArtist} numberOfLines={1}>{track.artist}</Text>
+        </TouchableOpacity>
+      )}
     </Focusable>
   );
 

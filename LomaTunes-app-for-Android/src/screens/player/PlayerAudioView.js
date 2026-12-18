@@ -148,12 +148,18 @@ export default function PlayerAudioView({
                 {addToPlaylistControl}
                   {musicPreferencesControl}
               </View>
-              {queueContent}
               {playbackErrorPanel}
             </Animated.View>
           )}
         </View>
       </View>
+      {/* Recommendations: full-width grid just below the cover/panel,
+          4 cards per row (cover, title, artist, duration). */}
+      {controlsVisible && (
+        <Animated.View style={[styles.recommendationsWrap, { opacity: hudOpacity }]}>
+          {queueContent}
+        </Animated.View>
+      )}
     </ScrollView>
     )}
     {preferencesModal}

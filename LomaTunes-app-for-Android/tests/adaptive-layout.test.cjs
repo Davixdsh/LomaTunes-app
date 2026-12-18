@@ -115,3 +115,18 @@ test('0.3.1 narrow window: measured size stacks, cover never fills alone', () =>
     assert.ok(narrowed.artworkSize <= width * 0.72 + 1, 'cover leaves room');
   }
 });
+
+test('player recommendations: grid of 4 per row below the cover', () => {
+  const styles = read('src/screens/player/Player.styles.js');
+  assert.match(styles, /queueCardWrap: \{ width: '25%'/, 'exactly 4 cards per row');
+  assert.match(styles, /queueGrid: \{ flexDirection: 'row', flexWrap: 'wrap'/);
+  const queue = read('src/screens/player/usePlayerQueue.js');
+  const card = queue.slice(queue.indexOf("variant === 'grid' ? ("));
+  const order = ['queueCardArtwork', 'queueCardTitle', 'queueCardArtist', 'queueCardDuration']
+    .map(name => card.indexOf(name));
+  assert.ok(order.every((pos, i) => pos >= 0 && (i === 0 || pos > order[i - 1])),
+    'card shows cover, then title, artist and duration');
+  const view = read('src/screens/player/PlayerAudioView.js');
+  assert.ok(view.indexOf('{queueContent}') > view.indexOf('</View>\n      {/* Recommendations'),
+    'grid renders below the cover/panel layout, not inside the panel');
+});

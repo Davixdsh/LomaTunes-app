@@ -55,10 +55,22 @@ const styles = StyleSheet.create({
   // Windows-only floating miniplayer toggle, beside the + button.
   miniPlayerButtonText: { fontSize: 22, color: '#fff' },
   miniPlayerButtonTextActive: { color: '#1DB954' },
+  // Recommendations grid below the cover (Davi): 4 cards per row, each
+  // cover -> title -> artist -> duration. The negative margin + item
+  // padding keeps exactly 4 per row at any width.
+  recommendationsWrap: { width: '100%', marginTop: 10 },
   queueSection: { width: '100%', marginTop: 14 },
-  queueHeader: { marginBottom: 10 },
+  queueHeader: { marginBottom: 14 },
   queueTitle: { fontSize: 20, fontWeight: 'bold', color: '#fff' },
   queueSubtitle: { color: '#727272', fontSize: 13, marginTop: 3, fontStyle: 'italic' },
+  queueGrid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -7 },
+  queueCardWrap: { width: '25%', paddingHorizontal: 7, marginBottom: 20 },
+  queueCard: { width: '100%', borderRadius: 12, padding: 8, backgroundColor: 'rgba(255,255,255,0.04)' },
+  queueCardActive: { backgroundColor: '#1a1a1a', borderWidth: 1, borderColor: '#1DB954' },
+  queueCardArtwork: { width: '100%', aspectRatio: 1, borderRadius: 8, overflow: 'hidden', backgroundColor: '#282828', marginBottom: 10 },
+  queueCardTitle: { color: '#fff', fontSize: 15, fontWeight: '600', marginBottom: 3 },
+  queueCardArtist: { color: '#b3b3b3', fontSize: 13, marginBottom: 2 },
+  queueCardDuration: { color: '#727272', fontSize: 12 },
   queueTitleVideo: { fontSize: 17, fontWeight: 'bold', color: '#fff', marginBottom: 8 },
   queueItem: { padding: 14, borderBottomWidth: 1, borderBottomColor: '#282828' },
   queueItemActive: { backgroundColor: '#1a1a1a', borderLeftWidth: 3, borderLeftColor: '#1DB954' },
