@@ -1194,17 +1194,21 @@ fun rememberArtworkDominantColor(url: String?): Color? {
     var dominant by remember(url) { mutableStateOf<Color?>(null) }
     val state = painter.state
     LaunchedEffect(state, url) {
-        val bitmap = (state as? AsyncImagePainter.State.Success)
-            ?.painter as? BitmapPainter ?: return@LaunchedEffect
+        val success = state as? AsyncImagePainter.State.Success ?: return@LaunchedEffect
         dominant = withContext(Dispatchers.Default) {
-            runCatching { dominantColorOf(bitmap) }.getOrNull()
+            runCatching { dominantColorOf(success.painter) }.getOrNull()
         }
     }
     return dominant
 }
 
-private fun dominantColorOf(painter: BitmapPainter): Color? {
-    val image = painter.image
+private fun dominantColorOf(painter: androidx.compose.ui.graphics.painter.Painter): Color? {
+    val image = androidx.compose.ui.graphics.ImageBitmap(128, 128)
+    val canvas = androidx.compose.ui.graphics.Canvas(image)
+    val scope = androidx.compose.ui.graphics.drawscope.CanvasDrawScope()
+    scope.draw(androidx.compose.ui.unit.Density(1f), androidx.compose.ui.unit.LayoutDirection.Ltr, canvas, androidx.compose.ui.geometry.Size(128f, 128f)) {
+        with(painter) { draw(androidx.compose.ui.geometry.Size(128f, 128f)) }
+    }
     if (image.width <= 0 || image.height <= 0) return null
     val pixels = IntArray(image.width * image.height)
     image.readPixels(pixels, 0, 0, image.width, image.height)

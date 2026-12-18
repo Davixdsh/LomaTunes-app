@@ -211,7 +211,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         items(section.playlists, key = { it.id }) { playlist ->
-                            PlaylistCard(playlist) { onOpenPlaylist(playlist) }
+                            PlaylistCard(playlist, onClick = { onOpenPlaylist(playlist) })
                         }
                     }
                 }
