@@ -43,7 +43,6 @@ function unavailable() {
 // lanes already separate playback/catalog/lyrics; this also prevents the
 // user search and recommendation builder from duplicating the same query.
 const inFlightRequests = new Map();
-let suggestionSequence = 0;
 function logTiming(result) {
   const t = result?._timing;
   if (t) console.info(`[python] lane=${t.lane} action=${t.action} queueMs=${t.queueMs} execMs=${t.execMs} totalMs=${t.totalMs} outcome=${t.outcome}`);
@@ -69,15 +68,6 @@ async function request(action, payload = {}) {
   return pending;
 }
 
-export async function getSearchSuggestions(query) {
-  const q = typeof query === 'string' ? query.trim() : '';
-  if (q.length < 2) return [];
-  const sequence = ++suggestionSequence;
-  const r = await request('search_suggestions', {query: q});
-  // A slower answer for an older query must never replace newer typing.
-  if (sequence !== suggestionSequence) return [];
-  return r?.success && Array.isArray(r.suggestions) ? r.suggestions.slice(0, 6) : [];
-}
 export async function search(query, maxResults = 15, type = 'music') {
   const r = await request('search', {query, maxResults, type: type === 'video' ? 'video' : 'music'});
   const raw = r.tracks || r.results || [];

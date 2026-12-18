@@ -7,6 +7,7 @@
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import { pickLargestArtworkUrl } from '../utils/artworkUrl';
+import { onYouTubeAccountChange } from './youtubeAccountService';
 import {
   startOperation,
   logEvent,
@@ -154,17 +155,6 @@ function normalizeTracks(data, maxResults, type) {
   return [...songs.values()];
 }
 
-export async function getSearchSuggestions(query) {
-  const normalized = typeof query === 'string' ? query.trim() : '';
-  if (normalized.length < 2 || !useLocalYtDlp) return [];
-  try {
-    return await YtDlpBridge.getSearchSuggestions(normalized);
-  } catch (error) {
-    console.warn('[SearchService] Sugestões indisponíveis:', error?.code || error?.name || 'ERROR');
-    return [];
-  }
-}
-
 export function isLocalYtDlpAvailable() {
   return useLocalYtDlp;
 }
@@ -207,7 +197,10 @@ async function searchLocal(query, maxResults, type = 'music') {
       tracks,
       count: tracks.length,
       query,
-      source: type === 'music' ? 'youtube-music' : 'local-ytdlp',
+      // Signed in, the internal API search runs as the account
+      // (official YouTube results); accountSearch proves it per call.
+      source: result.accountSearch?.account ? 'youtube-account' : type === 'music' ? 'youtube-music' : 'local-ytdlp',
+      accountSearch: result.accountSearch || null,
     };
   } catch (error) {
     console.error('[SearchService] Busca local falhou:', error.code || 'ERROR', error.message);
@@ -336,6 +329,10 @@ export function clearSearchCache() {
   searchVersions.clear();
   pendingSearches.clear();
 }
+
+// Results differ signed-in (account search) vs signed-out: never serve
+// one state's cached results in the other.
+onYouTubeAccountChange(() => clearSearchCache());
 
 export function getCacheStats() {
   return { size: cache.size, keys: Array.from(cache.keys()) };

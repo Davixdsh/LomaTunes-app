@@ -53,12 +53,14 @@ async function fixture() {
     },
     './userService': { getUserId: async () => 'usr_guestlocal' },
   });
+  db.data = data;
   const service = await loadModule('src/services/playlistImport.js', {
-    '../native/YtDlpBridge': { readPublicPlaylist: async () => { db.loads++; return data; } },
+    '../native/YtDlpBridge': { readPublicPlaylist: async () => { db.loads++; return db.data; } },
     './playlistStore': store,
     './recommendationProfileService': { recordRecommendationSignals: async () => null },
   });
-  return { stored, db, store, service: service.importPlaylist, sources: service.playlistSources };
+  return { stored, db, store, service: service.importPlaylist, sources: service.playlistSources,
+    refresh: service.refreshImportedPlaylists };
 }
 
 test('all sources use just the ID, with no network read for malformed input', async () => {
@@ -150,4 +152,47 @@ test('Library opens the platform chooser, submits only the ID, and opens the pla
   assert.equal(navigated[0][1].playlist.id, 'import-42');
   assert.equal(navigated[0][1].playlist.name, 'Favoritas');
   await act(async () => tree.unmount());
+});
+
+test('app-open refresh merges source news without deleting local tracks', async () => {
+  const { db, store, service, refresh } = await fixture();
+  db.data = { success: true, name: 'Original', skipped: 0, snapshot: 'a'.repeat(64),
+    artworkUrl: '', tracks: [
+      { id: 'aaaaaaaaaaa', title: 'A' },
+      { id: 'bbbbbbbbbbb', title: 'B' },
+      { id: 'ccccccccccc', title: 'C' },
+    ] };
+  const imported = await service('youtube', 'PL01234567890');
+  // A track Davi added by hand to the imported playlist.
+  await store.addTrackToLocalPlaylist('usr_guestlocal', imported.playlistId,
+    { id: 'ddddddddddd', title: 'Manual' });
+
+  // Same snapshot at the source: checked, nothing rewritten.
+  let summary = await refresh('usr_guestlocal');
+  assert.deepEqual(summary, { checked: 1, updated: 0, unchanged: 1, failed: 0, added: 0 });
+
+  // Source renamed, reordered, dropped C and gained E.
+  db.data = { success: true, name: 'Renomeada', skipped: 0, snapshot: 'b'.repeat(64),
+    artworkUrl: '', tracks: [
+      { id: 'bbbbbbbbbbb', title: 'B' },
+      { id: 'eeeeeeeeeee', title: 'E' },
+      { id: 'aaaaaaaaaaa', title: 'A' },
+    ] };
+  summary = await refresh('usr_guestlocal', { force: true });
+  assert.deepEqual(summary, { checked: 1, updated: 1, unchanged: 0, failed: 0, added: 1 });
+  const { playlists } = await store.listLocalPlaylists('usr_guestlocal');
+  assert.equal(playlists.length, 1, 'same local playlist, no duplicate');
+  assert.equal(playlists[0].id, imported.playlistId);
+  assert.equal(playlists[0].name, 'Renomeada');
+  const { tracks } = await store.getLocalPlaylistTracks('usr_guestlocal', imported.playlistId);
+  // Source order first; C (removed upstream) and the manual track stay.
+  assert.deepEqual(tracks.map(track => track.id),
+    ['bbbbbbbbbbb', 'eeeeeeeeeee', 'aaaaaaaaaaa', 'ccccccccccc', 'ddddddddddd']);
+
+  // Source unreachable/invalid on a later open: local copy untouched.
+  db.data = { success: false, tracks: [], snapshot: '' };
+  summary = await refresh('usr_guestlocal', { force: true });
+  assert.equal(summary.failed, 1);
+  const after = await store.getLocalPlaylistTracks('usr_guestlocal', imported.playlistId);
+  assert.equal(after.tracks.length, 5);
 });

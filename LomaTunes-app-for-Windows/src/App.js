@@ -37,6 +37,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {initializeFirebase} from '../../LomaTunes-app-for-Android/src/config/firebase';
 import {startupCacheCheck} from '../../LomaTunes-app-for-Android/src/services/cacheMaintenanceService';
+import {refreshImportedPlaylists} from '../../LomaTunes-app-for-Android/src/services/playlistImport';
 import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
 import {version as appVersion} from '../package.json';
 
@@ -357,6 +358,16 @@ export default function App() {
     const timer = setTimeout(() => {
       startupCacheCheck().catch(() => {});
     }, 15000);
+    return () => clearTimeout(timer);
+  }, [updateCacheReady]);
+
+  // Every app open, imported playlists check their source for news in
+  // the background and merge what changed (nothing local is deleted).
+  useEffect(() => {
+    if (!updateCacheReady) return undefined;
+    const timer = setTimeout(() => {
+      refreshImportedPlaylists().catch(() => {});
+    }, 3000);
     return () => clearTimeout(timer);
   }, [updateCacheReady]);
 

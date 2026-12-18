@@ -88,15 +88,9 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             # "music" (audio default → YouTube Music) or "video" (regular YouTube).
             search_type = "video" if str(payload.get("type", "music")) == "video" else "music"
             tracks = search_api.search_youtube(query, max_results, search_type)
-            return {"success": True, "results": tracks, "tracks": tracks, "count": len(tracks), "query": query}
+            return {"success": True, "results": tracks, "tracks": tracks, "count": len(tracks),
+                    "query": query, "accountSearch": search_api.last_search_info()}
 
-        if action == "search_suggestions":
-            query = str(payload.get("query", "")).strip()
-            if len(query) < 2:
-                return {"success": True, "suggestions": [], "query": query}
-            limit = max(1, min(int(payload.get("limit", 6)), 10))
-            suggestions = search_api.get_search_suggestions(query, limit)
-            return {"success": True, "suggestions": suggestions, "count": len(suggestions), "query": query}
 
         if action == "youtube_auth_status":
             from . import innertube
@@ -213,8 +207,6 @@ def request_json(action: str, payload_json: str = "{}") -> str:
     elapsed_ms = int((time.monotonic() - started) * 1000)
     if action == "search":
         tag = "SEARCH"
-    elif action == "search_suggestions":
-        tag = "SUGGESTIONS"
     elif action in ("audio_stream", "video_stream", "stream_url", "info", "stream_info"):
         tag = "EXTRACT"
     else:

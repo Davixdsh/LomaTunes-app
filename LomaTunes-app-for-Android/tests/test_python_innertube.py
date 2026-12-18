@@ -1,4 +1,7 @@
+import io
+import json
 import pathlib
+import urllib.error
 import sys
 import unittest
 from unittest.mock import patch
@@ -165,6 +168,93 @@ class OAuthPollTest(unittest.TestCase):
         self.assertFalse(result["signedIn"])
         self.assertEqual(auth._TOKENS, {})
         self.assertEqual(auth._DEVICE, {})
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._body = json.dumps(payload).encode()
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
+    def read(self):
+        return self._body
+
+
+def _http_error(code):
+    return urllib.error.HTTPError("https://music.youtube.com", code, "no",
+                                  {}, io.BytesIO(b"{}"))
+
+
+class TokenUseTest(unittest.TestCase):
+    """Token audit: Bearer only on web clients, cookie fallback behind a
+    dead Bearer, account surfaces never degrade to anonymous, and
+    search reports whether it ran as the signed-in account."""
+
+    def _run_post(self, side_effect, account_required=False, cookie=None):
+        seen = []
+        def fake_urlopen(request, timeout=None):
+            seen.append(request.get_header("Authorization"))
+            result = side_effect.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return _FakeResponse(result)
+        with patch.object(innertube, "_visitor_data", return_value=""), \
+                patch.object(innertube._auth, "auth_headers",
+                             return_value={"Authorization": "Bearer tok"}), \
+                patch.object(innertube._auth, "cookie_headers",
+                             return_value=cookie or {}), \
+                patch.object(innertube._auth, "force_refresh", return_value=""), \
+                patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            data = innertube._post("music.youtube.com", "search", "WEB_REMIX",
+                                   {"query": "x"},
+                                   account_required=account_required)
+        return data, seen
+
+    def test_search_runs_as_account_when_signed_in(self):
+        data, seen = self._run_post([{"ok": 1}])
+        self.assertEqual(data, {"ok": 1})
+        self.assertEqual(seen, ["Bearer tok"])
+        self.assertFalse(innertube._LAST_POST_DEGRADED)
+
+    def test_dead_bearer_falls_back_to_cookie_not_anonymous(self):
+        data, seen = self._run_post(
+            [_http_error(401), {"ok": 2}],
+            cookie={"Authorization": "SAPISIDHASH 1_abc", "Cookie": "SAPISID=x"})
+        self.assertEqual(data, {"ok": 2})
+        self.assertEqual(seen, ["Bearer tok", "SAPISIDHASH 1_abc"])
+        self.assertFalse(innertube._LAST_POST_DEGRADED)
+
+    def test_account_surface_never_degrades_to_anonymous(self):
+        with self.assertRaises(innertube.InnerTubeError):
+            self._run_post([_http_error(401)], account_required=True)
+
+    def test_search_music_reports_account_and_fast_timeout(self):
+        item = {"musicResponsiveListItemRenderer": {
+            "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {
+                "musicPlayButtonRenderer": {"playNavigationEndpoint": {
+                    "watchEndpoint": {"videoId": "abcdefghijk"}}}}}},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer":
+                    {"text": {"runs": [{"text": "Song"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":
+                    {"text": {"runs": [{"text": "Song \u2022 Artist \u2022 3:00"}]}}},
+            ],
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": []}}},
+        }}
+        captured = {}
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+            captured.update(host=host, endpoint=endpoint, client=client, timeout=timeout)
+            innertube._LAST_POST_DEGRADED = False
+            return {"contents": [item]}
+        with patch.object(innertube, "_post", side_effect=fake_post), \
+                patch.object(innertube._auth, "signed_in", return_value=True):
+            tracks = innertube.search_music("song")
+        self.assertEqual(tracks[0]["videoId"], "abcdefghijk")
+        self.assertEqual(captured["client"], "WEB_REMIX")
+        self.assertEqual(captured["timeout"], 8)
+        self.assertEqual(innertube.last_search_info(),
+                         {"account": True, "degraded": False})
 
 
 if __name__ == "__main__":

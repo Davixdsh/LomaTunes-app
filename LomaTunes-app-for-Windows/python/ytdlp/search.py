@@ -2,11 +2,8 @@
 from typing import Dict, List, Optional
 from . import innertube
 
-def get_search_suggestions(query: str, limit: int = 6) -> List[str]:
-    normalized = (query or "").strip()
-    if len(normalized) < 2:
-        return []
-    return innertube.search_suggestions(normalized, max(1, min(int(limit or 6), 10)))
+def last_search_info() -> Dict:
+    return innertube.last_search_info()
 
 def _search_music(query: str, max_results: int) -> List[Dict]:
     return innertube.search_music(query, max_results)

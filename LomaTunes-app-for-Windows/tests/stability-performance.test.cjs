@@ -20,8 +20,7 @@ test('python scheduler separates playback, catalog x2 and lyrics', () => {
   assert.equal((cpp.match(/workerLoop, this, Lane::Catalog/g) || []).length, 2);
   assert.match(cpp, /workerLoop, this, Lane::Lyrics/);
   assert.match(cpp, /IsPlaybackAction/);
-  assert.match(cpp, /search_suggestions/);
-  assert.match(cpp, /cancelQueuedLocked\(Lane::Catalog, "search_suggestions"/);
+  assert.doesNotMatch(cpp, /search_suggestions/);
   assert.match(cpp, /inFlight_/);
   assert.match(cpp, /queueMs/);
   assert.match(cpp, /execMs/);
@@ -32,11 +31,10 @@ test('python scheduler separates playback, catalog x2 and lyrics', () => {
   assert.doesNotMatch(cancel.slice(0, 900), /cancelQueuedLocked\(Lane::Catalog/);
 });
 
-test('js bridge dedupes identical requests and drops stale suggestions', () => {
+test('js bridge dedupes identical requests', () => {
   const js = read('src/adapters/YtDlpBridge.windows.js');
   assert.match(js, /inFlightRequests/);
-  assert.match(js, /suggestionSequence/);
-  assert.match(js, /sequence !== suggestionSequence/);
+  assert.doesNotMatch(js, /search_suggestions|getSearchSuggestions/);
   assert.match(js, /\[python\] lane=/);
 });
 

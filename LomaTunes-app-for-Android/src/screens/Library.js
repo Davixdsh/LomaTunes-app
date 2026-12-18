@@ -23,6 +23,7 @@ import {
   Alert,
 } from 'react-native';
 
+import { useFocusEffect } from '@react-navigation/native';
 import PlaylistImporter from '../components/PlaylistImporter';
 import FocusManager from '../native/FocusManager';
 import PlaylistItem from '../components/PlaylistItem';
@@ -72,6 +73,12 @@ export default function LibraryScreen({ navigation }) {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Returning to the library reflects news merged into imported
+  // playlists by the background check that runs on app open.
+  useFocusEffect(useCallback(() => {
+    loadData(false);
+  }, [loadData]));
 
   // An artist confirmed in the background (MusicBrainz) is reflected in the
   // history without needing to reload the library.

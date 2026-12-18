@@ -129,6 +129,7 @@ def video_id_from_url(url: str) -> str:
 
 _VISITOR_DATA = ""
 _VISITOR_FETCHED_AT = 0.0
+_VISITOR_FAILED_AT = 0.0
 
 
 def _extract_visitor_data(node):
@@ -153,28 +154,43 @@ def _extract_visitor_data(node):
 
 def _visitor_data(force=False):
     """Reuse one visitor session; session-less player calls trip the bot check."""
-    global _VISITOR_DATA, _VISITOR_FETCHED_AT
+    global _VISITOR_DATA, _VISITOR_FETCHED_AT, _VISITOR_FAILED_AT
     if _VISITOR_DATA and not force and time.monotonic() - _VISITOR_FETCHED_AT < 3600:
         return _VISITOR_DATA
+    # A failed visitor fetch must not tax every search with its timeout:
+    # remember the failure briefly and search without it meanwhile.
+    if not force and not _VISITOR_DATA and time.monotonic() - _VISITOR_FAILED_AT < 60:
+        return ""
     try:
         request = urllib.request.Request(
             "https://music.youtube.com/sw.js_data",
             headers={"User-Agent": _CLIENTS["WEB_REMIX"]["user_agent"],
                      "Referer": "https://music.youtube.com/"})
-        with urllib.request.urlopen(request, timeout=8) as response:
+        with urllib.request.urlopen(request, timeout=2.5) as response:
             raw = response.read().decode("utf-8", "replace")
         if raw.startswith(")]}'"):
             raw = raw[4:]
         found = _extract_visitor_data(json.loads(raw))
         if found:
             _VISITOR_DATA, _VISITOR_FETCHED_AT = found, time.monotonic()
+        else:
+            _VISITOR_FAILED_AT = time.monotonic()
     except Exception:
-        pass
+        _VISITOR_FAILED_AT = time.monotonic()
     return _VISITOR_DATA
 
 
+_LAST_POST_DEGRADED = False
+_LAST_SEARCH_INFO: Dict[str, Any] = {}
+
+
+def last_search_info() -> Dict[str, Any]:
+    """Whether the last search actually ran as the signed-in account."""
+    return dict(_LAST_SEARCH_INFO)
+
+
 def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
-          timeout: float = 12.0) -> Dict[str, Any]:
+          timeout: float = 12.0, account_required: bool = False) -> Dict[str, Any]:
     client = _CLIENTS[client_name]
     context_client = dict(client["context"])
     visitor = _visitor_data()
@@ -209,30 +225,45 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8", "replace"))
 
+    global _LAST_POST_DEGRADED, _VISITOR_DATA, _VISITOR_FETCHED_AT
+    _LAST_POST_DEGRADED = False
     try:
         try:
-            try:
-                data = _send(auth)
-            except urllib.error.HTTPError as exc:
-                if auth and exc.code in (401, 403) and _auth.force_refresh():
-                    # Token rejected before its stored expiry: one retry
-                    # with a freshly refreshed token, so recommendations
-                    # and history stay attributed to the account instead
-                    # of silently degrading to anonymous.
-                    data = _send(_auth.auth_headers(f"https://{host}"))
-                else:
-                    raise
+            data = _send(auth)
         except urllib.error.HTTPError as exc:
+            # Account-auth recovery ladder, each step at most once:
+            # 1. token rejected before its stored expiry -> force refresh;
+            # 2. Bearer still rejected but a legacy cookie session exists
+            #    -> cookie headers (a dead Bearer must not shadow it);
+            # 3. anonymous retry, only where anonymous is acceptable
+            #    (search/playback). Account surfaces (home, account menu,
+            #    account player for history) pass account_required=True:
+            #    silently serving the anonymous variant there presented
+            #    visitor recommendations as the user's own.
+            recovered = None
             if auth and exc.code in (400, 401, 403):
-                # Stale/rejected account session must not break playback
-                # or search: retry once anonymously with a fresh visitor.
+                candidates = []
+                if exc.code in (401, 403) and _auth.force_refresh():
+                    candidates.append(_auth.auth_headers(f"https://{host}"))
+                cookie = _auth.cookie_headers(f"https://{host}")
+                if cookie and cookie != auth:
+                    candidates.append(cookie)
+                for headers in candidates:
+                    try:
+                        recovered = _send(headers)
+                        break
+                    except urllib.error.HTTPError as retry_exc:
+                        exc = retry_exc
+            if recovered is not None:
+                data = recovered
+            elif auth and exc.code in (400, 401, 403) and not account_required:
                 print(f"[InnerTube] account auth rejected http={exc.code} "
                       f"endpoint={endpoint} anonymous retry", flush=True)
+                _LAST_POST_DEGRADED = True
                 _visitor_data(force=True)
                 data = _send({})
             else:
                 raise
-        global _VISITOR_DATA, _VISITOR_FETCHED_AT
         found = _extract_visitor_data((data.get("responseContext") or {}))
         if found and found != _VISITOR_DATA:
             _VISITOR_DATA, _VISITOR_FETCHED_AT = found, time.monotonic()
@@ -298,8 +329,14 @@ def _best_thumbnail(thumbnails: Any) -> str:
 # ---------------------------------------------------------------------------
 
 def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
+    # Official YouTube Music search; when the user is signed in the
+    # account session rides along (WEB_REMIX), so results are the
+    # account's own. Short timeout: search must feel instant.
+    signed_in = _auth.signed_in()
     data = _post("music.youtube.com", "search", "WEB_REMIX",
-                 {"query": query, "params": _MUSIC_SONGS_PARAMS})
+                 {"query": query, "params": _MUSIC_SONGS_PARAMS}, timeout=8)
+    _LAST_SEARCH_INFO.update({"account": bool(signed_in and not _LAST_POST_DEGRADED),
+                              "degraded": bool(_LAST_POST_DEGRADED)})
     tracks: List[Dict[str, Any]] = []
     seen = set()
     for node in _walk(data):
@@ -350,7 +387,10 @@ def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
 
 
 def search_video(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
-    data = _post("www.youtube.com", "search", "WEB", {"query": query})
+    signed_in = _auth.signed_in()
+    data = _post("www.youtube.com", "search", "WEB", {"query": query}, timeout=8)
+    _LAST_SEARCH_INFO.update({"account": bool(signed_in and not _LAST_POST_DEGRADED),
+                              "degraded": bool(_LAST_POST_DEGRADED)})
     tracks: List[Dict[str, Any]] = []
     seen = set()
     for node in _walk(data):
@@ -396,22 +436,6 @@ def search_video(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
     return tracks
 
 
-def search_suggestions(query: str, limit: int = 6) -> List[str]:
-    data = _post("music.youtube.com", "music/get_search_suggestions", "WEB_REMIX",
-                 {"input": query}, timeout=8)
-    suggestions: List[str] = []
-    seen = set()
-    for node in _walk(data):
-        for key in ("searchSuggestionRenderer", "historySuggestionRenderer"):
-            item = node.get(key)
-            if isinstance(item, dict):
-                text = " ".join(_runs_text(item.get("suggestion")).split()).strip()
-                if text and text.casefold() not in seen:
-                    seen.add(text.casefold())
-                    suggestions.append(text)
-        if len(suggestions) >= limit:
-            break
-    return suggestions[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -507,7 +531,7 @@ def _account_player(video_id: str, client_name: str) -> Dict[str, Any]:
     host = "music.youtube.com" if client_name == "WEB_REMIX" else "www.youtube.com"
     return _post(host, "player", client_name, {
         "videoId": video_id, "racyCheckOk": True, "contentCheckOk": True,
-    })
+    }, account_required=True)
 
 
 def _url_ok(url: str, user_agent: str) -> bool:
@@ -987,7 +1011,8 @@ def _oauth_profile(token):
 
 def _account_menu_profile():
     """Name/avatar from the web account menu (cookie sessions)."""
-    data = _post("music.youtube.com", "account/account_menu", "WEB_REMIX", {})
+    data = _post("music.youtube.com", "account/account_menu", "WEB_REMIX", {},
+                 account_required=True)
     for node in _walk(data):
         header = node.get("activeAccountHeaderRenderer")
         if isinstance(header, dict):
@@ -1043,7 +1068,7 @@ def home_recommendations(limit=30):
     if not _auth.signed_in():
         return []
     data = _post("music.youtube.com", "browse", "WEB_REMIX",
-                 {"browseId": "FEmusic_home"}, timeout=20)
+                 {"browseId": "FEmusic_home"}, timeout=20, account_required=True)
     tracks, seen = [], set()
     for node in _walk(data):
         for key in ("musicResponsiveListItemRenderer", "musicTwoRowItemRenderer"):

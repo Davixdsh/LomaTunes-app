@@ -78,18 +78,6 @@ export async function getPythonStatus() {
   };
 }
 
-export async function getSearchSuggestions(query) {
-  const normalized = typeof query === 'string' ? query.trim() : '';
-  if (normalized.length < 2) return [];
-  if (!isNativeAvailable || typeof YtDlpModule.getSearchSuggestions !== 'function') return [];
-  const result = await call('getSearchSuggestions', normalized);
-  if (!result?.success || !Array.isArray(result.suggestions)) return [];
-  return result.suggestions
-    .filter(value => typeof value === 'string' && value.trim())
-    .map(value => value.trim())
-    .slice(0, 6);
-}
-
 export async function search(query, maxResults = 15, type = 'music') {
   // `searchTyped` (newer native) carries the search type to Python: 'music' →
   // YouTube Music; 'video' → regular YouTube. On old builds, it falls back to
@@ -289,7 +277,6 @@ export default {
   isAvailable,
   getPythonStatus,
   search,
-  getSearchSuggestions,
   extractInfo,
   getVideoInfo,
   getAudioFormats,

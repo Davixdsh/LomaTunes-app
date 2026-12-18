@@ -37,6 +37,9 @@ import {
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
 
+// Alpha steps for the backdrop fade into the #121212 page background.
+const BACKDROP_FADE_BANDS = [0.08, 0.16, 0.25, 0.35, 0.46, 0.58, 0.7, 0.81, 0.9, 0.96, 1];
+
 function durationToSeconds(duration) {
   if (typeof duration === 'number' && Number.isFinite(duration)) {
     return duration > 3600 ? Math.round(duration / 1000) : Math.round(duration);
@@ -75,6 +78,9 @@ export default function PlaylistDetailScreen({ navigation, route }) {
   const [offline, setOffline] = useState({});
   const [downloading, setDownloading] = useState(null);
   const [sortMode, setSortMode] = useState('playlist');
+  // Measured so the blurred-cover backdrop can fade out right above the
+  // sort row (Playlist/Título/Artista), whatever the header height is.
+  const [backdropHeight, setBackdropHeight] = useState(340);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
@@ -166,6 +172,8 @@ export default function PlaylistDetailScreen({ navigation, route }) {
   };
 
   const mosaic = tracks.slice(0, 4);
+  const backdropUri = playlist.artworkUrl
+    || mosaic[0]?.artworkUrl || mosaic[0]?.thumbnail || null;
   const totalDuration = formatTotalDuration(tracks);
   const downloadedCount = tracks.filter(track => offline[offlineTrackKey(track)]?.filePath).length;
   const meta = [
@@ -186,7 +194,28 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       scrollEventThrottle={16}
       nestedScrollEnabled
     >
-      <View style={styles.headerGlow} pointerEvents="none" />
+      {/* Blurred playlist cover behind the header, fading into the page
+          background just above the sort row. No gradient library in the
+          bundle: the fade is a stack of thin bands with growing alpha. */}
+      <View
+        style={[styles.headerBackdrop, {
+          height: backdropHeight,
+          left: -adaptiveLayout.pagePadding,
+          right: -adaptiveLayout.pagePadding,
+        }]}
+        pointerEvents="none"
+      >
+        {backdropUri ? (
+          <TrackArtwork uri={backdropUri} style={styles.headerBackdropImage}
+            resizeMode="cover" blurRadius={32} placeholderText="" />
+        ) : null}
+        <View style={styles.headerBackdropTint} />
+        <View style={styles.headerBackdropFade}>
+          {BACKDROP_FADE_BANDS.map(alpha => (
+            <View key={alpha} style={[styles.headerBackdropBand, { backgroundColor: `rgba(18,18,18,${alpha})` }]} />
+          ))}
+        </View>
+      </View>
       <Focusable id="playlist-back" group="playlist" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
         onPress={() => navigation.goBack()}>
         <TouchableOpacity focusable={false} style={styles.backButton} onPress={() => navigation.goBack()}>
@@ -243,7 +272,16 @@ export default function PlaylistDetailScreen({ navigation, route }) {
         </View>
       </View>
 
-      <View style={styles.sortRow}>
+      <View
+        style={styles.sortRow}
+        onLayout={event => {
+          const y = event.nativeEvent.layout.y;
+          // Fade completes midway between the header actions and the
+          // sort chips: backdrop ends a little above the sort row.
+          const next = Math.max(240, Math.round(y - 10));
+          setBackdropHeight(previous => (Math.abs(previous - next) > 2 ? next : previous));
+        }}
+      >
         <Text style={styles.sortLabel}>☰ Ordenar</Text>
         {[['playlist', 'Playlist'], ['title', 'Título'], ['artist', 'Artista']].map(([mode, label]) => (
           <TouchableOpacity key={mode} focusable={false} onPress={() => setSortMode(mode)}
@@ -301,10 +339,21 @@ export default function PlaylistDetailScreen({ navigation, route }) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212' },
   content: { padding: 20, paddingBottom: 46, width: '100%', maxWidth: 1500, alignSelf: 'center' },
-  headerGlow: {
-    position: 'absolute', top: 0, left: 0, right: 0, height: 340,
-    backgroundColor: 'rgba(29,185,84,0.14)',
+  headerBackdrop: {
+    position: 'absolute', top: -20, height: 340, overflow: 'hidden',
+    // Deep green base while the cover loads (or when there is none);
+    // the blurred cover paints over it.
+    backgroundColor: '#123524',
   },
+  headerBackdropImage: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  headerBackdropTint: {
+    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+    backgroundColor: 'rgba(18,18,18,0.42)',
+  },
+  headerBackdropFade: {
+    position: 'absolute', left: 0, right: 0, bottom: 0, height: '52%',
+  },
+  headerBackdropBand: { flex: 1 },
   backButton: { alignSelf: 'flex-start', paddingVertical: 6, paddingRight: 14, marginBottom: 10 },
   backText: { color: '#fff', fontSize: 17, fontWeight: '600' },
   header: { alignItems: 'center', marginBottom: 22 },

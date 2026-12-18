@@ -128,6 +128,7 @@ function summaryFromRecord(record) {
     updatedAt: record.updatedAt ?? null,
     importSource: record.importSource || null,
     sourceId: record.sourceId || null,
+    snapshot: record.snapshot || null,
     importPending: record.importPending === true,
     deleted: record.deleted === true,
     pendingSync: record.pendingSync === true,
@@ -496,6 +497,73 @@ export async function saveImportedPlaylist({
   return result;
 }
 
+/**
+ * Refresh an imported playlist from its source snapshot, in place (same
+ * local id, so queues/downloads keep pointing at it). The source order
+ * wins for the tracks it still lists, but nothing local is ever deleted:
+ * tracks added by hand or removed upstream stay, appended after the
+ * source tracks. A failed/absent record leaves local data untouched.
+ */
+export async function refreshImportedPlaylist({
+  userId, playlistId, name, artworkUrl = '', snapshot = null, tracks,
+}) {
+  if (!playlistId || !Array.isArray(tracks) || !tracks.length) {
+    throw new Error('A plataforma não retornou uma lista de faixas válida.');
+  }
+  const { scope, authUid } = await resolveScopeInfo(userId);
+  const now = Date.now();
+  const result = await serialized(async () => {
+    await mergeGuestIntoScope(scope, authUid);
+    const index = await loadIndex(scope);
+    const record = await loadRecord(scope, playlistId);
+    if (!record || record.deleted || record.importPending) {
+      return { updated: false, reason: 'not-found', count: 0, addedTracks: [] };
+    }
+    if (snapshot && record.snapshot === snapshot) {
+      return { updated: false, reason: 'unchanged', count: record.tracks.length, addedTracks: [] };
+    }
+    const unused = [...record.tracks];
+    const merged = [];
+    const addedTracks = [];
+    const seenDocIds = new Set();
+    tracks.forEach((rawTrack, position) => {
+      const incoming = sanitize({ ...rawTrack });
+      const keys = new Set(trackIdentityKeys(incoming));
+      const at = unused.findIndex(track =>
+        trackIdentityKeys(track).some(key => keys.has(key)));
+      const existing = at >= 0 ? unused.splice(at, 1)[0] : null;
+      const baseKey = String(existing?.docId || incoming.docId || incoming.id || incoming.uri || position);
+      const docId = seenDocIds.has(baseKey) ? `${baseKey}-${position}` : baseKey;
+      seenDocIds.add(baseKey);
+      const track = {
+        ...existing,
+        ...incoming,
+        docId,
+        videoId: incoming.videoId || incoming.id || existing?.videoId,
+        importPosition: position,
+        addedAt: existing?.addedAt ?? now + position,
+      };
+      merged.push(track);
+      if (!existing) addedTracks.push(track);
+    });
+    // Local-only tracks survive the refresh, after the source tracks,
+    // keeping their previous relative order.
+    sortTracks(unused).forEach((track, offset) => {
+      merged.push({ ...track, importPosition: tracks.length + offset });
+    });
+    record.tracks = merged;
+    if (name) record.name = name;
+    if (artworkUrl) record.artworkUrl = artworkUrl;
+    record.snapshot = snapshot || record.snapshot;
+    record.updatedAt = now;
+    record.pendingSync = true;
+    await saveRecord(scope, index, record);
+    return { updated: true, count: merged.length, addedTracks };
+  });
+  if (result.updated) schedulePlaylistSync(userId);
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // One-time cloud -> local migration
 // ---------------------------------------------------------------------------
@@ -721,6 +789,7 @@ export default {
   getLocalPlaylistTrackCount,
   deleteLocalPlaylist,
   saveImportedPlaylist,
+  refreshImportedPlaylist,
   ensureCloudMigration,
   syncPendingPlaylists,
   schedulePlaylistSync,

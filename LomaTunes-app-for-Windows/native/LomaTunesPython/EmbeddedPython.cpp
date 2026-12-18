@@ -178,7 +178,6 @@ int PriorityFor(const std::string& function, const std::string& action) {
   if (IsPlaybackAction(action)) return 100;
   if (action == "search") return 50;
   if (action == "import_playlist") return 40;
-  if (action == "search_suggestions") return 10;
   if (function == "romanize_json") return 50;
   return 20;
 }
@@ -276,12 +275,10 @@ std::future<std::string> EmbeddedPython::enqueue(std::shared_ptr<Job> job) {
       inFlight_.erase(existing);
     }
     // Latest wins for work that is only useful while current: queued
-    // suggestions for an older query, and queued extraction of the same
-    // media type superseded by a newer track/mode request. Running jobs
-    // are not interrupted here; cancelCurrent() owns that decision.
-    if (job->action == "search_suggestions") {
-      cancelQueuedLocked(Lane::Catalog, "search_suggestions", cancelled);
-    } else if (job->lane == Lane::Playback) {
+    // extraction of the same media type superseded by a newer
+    // track/mode request. Running jobs are not interrupted here;
+    // cancelCurrent() owns that decision.
+    if (job->lane == Lane::Playback) {
       cancelQueuedLocked(Lane::Playback, job->action, cancelled);
     }
     job->sequence = ++nextSequence_;

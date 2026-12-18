@@ -85,24 +85,6 @@ class SearchContracts(unittest.TestCase):
         self.assertEqual(tracks[1]['artists'][0]['name'], 'Artista B')
         self.assertEqual(tracks[0]['duration'], 185)
 
-    def test_search_suggestions_are_trimmed_deduplicated_and_limited(self):
-        class Catalog:
-            def get_search_suggestions(self, query, detailed_runs=False):
-                self.query = query
-                self.detailed_runs = detailed_runs
-                return [" faded ", "Faded", "faded alan walker", "", None, "faded lyrics"]
-
-        catalog = Catalog()
-        with patch.object(search, "_music_client", return_value=catalog):
-            suggestions = search.get_search_suggestions("  fade  ", limit=2)
-        self.assertEqual(catalog.query, "fade")
-        self.assertFalse(catalog.detailed_runs)
-        self.assertEqual(suggestions, ["faded", "faded alan walker"])
-
-    def test_short_search_suggestions_skip_network(self):
-        with patch.object(search, "_music_client", side_effect=AssertionError("network should not run")):
-            self.assertEqual(search.get_search_suggestions(" a "), [])
-
     def test_blank_query_fails(self):
         with self.assertRaises(ValueError):
             search.search_youtube(' ')

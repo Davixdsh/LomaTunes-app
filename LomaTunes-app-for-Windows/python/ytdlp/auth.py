@@ -83,6 +83,13 @@ def auth_headers(origin):
     token = _access_token()
     if token:
         return {"Authorization": f"Bearer {token}"}
+    return cookie_headers(origin)
+
+
+def cookie_headers(origin):
+    """Legacy cookie session headers (SAPISIDHASH), {} when absent.
+    Kept separate so a rejected Bearer can still fall back to a valid
+    cookie session instead of degrading straight to anonymous."""
     cookie = get_cookie()
     if not cookie:
         return {}

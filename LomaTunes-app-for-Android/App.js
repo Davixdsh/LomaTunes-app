@@ -27,6 +27,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { initializeFirebase } from './src/config/firebase';
 import { startupCacheCheck } from './src/services/cacheMaintenanceService';
+import { refreshImportedPlaylists } from './src/services/playlistImport';
 
 // Screens
 import AuthScreen from './src/screens/AuthScreen';
@@ -171,6 +172,16 @@ export default function App() {
     const timer = setTimeout(() => {
       startupCacheCheck().catch(() => {});
     }, 15000);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Every app open, imported playlists check their source for news in
+  // the background and merge what changed (nothing local is deleted).
+  // Short delay so opening/playback are never delayed by it.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      refreshImportedPlaylists().catch(() => {});
+    }, 3000);
     return () => clearTimeout(timer);
   }, []);
 

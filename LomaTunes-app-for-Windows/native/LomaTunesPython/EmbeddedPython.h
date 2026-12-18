@@ -8,7 +8,7 @@
 //  - Separate scheduler lanes so catalog work cannot occupy the worker
 //    needed to start/change playback:
 //      playback: 1 dedicated worker (stream extraction, highest priority)
-//      catalog:  2 workers (search/suggestions/playlists/status)
+//      catalog:  2 workers (search/playlists/status)
 //      lyrics:   1 worker (romanization)
 //    CPython's GIL still serializes pure-Python bytecode, but network waits
 //    in requests/yt-dlp release it; each worker acquires the GIL per call
