@@ -76,7 +76,6 @@ import com.lomatunes.ui.component.PlaylistCard
 import com.lomatunes.ui.component.SectionHeader
 import com.lomatunes.ui.component.TrackCard
 import com.lomatunes.ui.component.TrackRow
-import com.lomatunes.ui.contract.DemoData
 import com.lomatunes.ui.contract.HomeRepository
 import com.lomatunes.ui.contract.HomeSection
 import com.lomatunes.ui.contract.LibraryRepository
@@ -225,15 +224,9 @@ fun SearchScreen(
         error = null
         scope.launch {
             try {
-                results = if (backend != null) {
-                    backend.search(q, maxResults = 25, type = searchType).tracks
-                } else {
-                    // Demo fallback only: no backend wired on this platform yet.
-                    DemoData.tracks.filter {
-                        it.title.contains(q, ignoreCase = true) ||
-                            it.artistDisplay.contains(q, ignoreCase = true)
-                    }.ifEmpty { DemoData.tracks }
-                }
+                val activeBackend = backend
+                    ?: throw IllegalStateException("Backend local não ligado nesta plataforma.")
+                results = activeBackend.search(q, maxResults = 25, type = searchType).tracks
             } catch (e: Exception) {
                 error = e.message ?: "Não foi possível buscar agora."
                 results = emptyList()
@@ -331,8 +324,7 @@ fun SearchScreen(
                         if (backend == null) {
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "Backend Python ainda não ligado nesta plataforma: " +
-                                    "a busca usa dados de demonstração.",
+                                "Backend Python ainda não ligado nesta plataforma.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }

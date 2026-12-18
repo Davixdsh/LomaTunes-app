@@ -10,6 +10,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -64,6 +69,14 @@ class WindowsMediaPlayerAdapter private constructor() : NativePlayerAdapter {
             }
         }
         PlayerEngineJni.nativeRegisterCallbacks()
+        // Native callbacks cover state changes; position needs a light
+        // poll so the progress bar and karaoke clock keep moving.
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            while (isActive) {
+                delay(250)
+                if (generation > 0) emitStatus(PlayerEngineJni.nativeStatus().utf8())
+            }
+        }
     }
 
     override suspend fun load(request: NativeLoadRequest) {

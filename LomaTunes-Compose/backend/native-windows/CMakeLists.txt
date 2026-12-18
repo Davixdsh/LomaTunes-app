@@ -4,10 +4,8 @@
 #   LomaTunes-app-for-Windows/native/LomaTunesPython/EmbeddedPython.*
 #   LomaTunes-app-for-Windows/native/LomaTunesPlayer/PlayerEngine.* (+
 #   HttpRangeStream.*, PlayerLog.h)
-# Those sources expect the RN app's pch.h / C++/WinRT setup; when wiring
-# the real build, either point LOMA_RN_NATIVE_DIR at a checkout whose
-# pch.h is on the include path or provide an equivalent precompiled
-# header. This file is the skeleton contract, not yet a proven build.
+# include/pch.h is the minimal non-React-Native replacement for the RN
+# app's precompiled header; the engines themselves are unchanged.
 cmake_minimum_required(VERSION 3.21)
 project(lomatunes_backend CXX)
 
@@ -37,7 +35,14 @@ add_library(lomatunes_backend SHARED
   ${LOMA_RN_NATIVE_DIR}/LomaTunesPlayer/HttpRangeStream.cpp
 )
 
-target_compile_definitions(lomatunes_backend PRIVATE LOMA_BACKEND_BUILD_DLL)
+target_compile_definitions(lomatunes_backend PRIVATE
+  LOMA_BACKEND_BUILD_DLL WIN32_LEAN_AND_MEAN NOMINMAX WINRT_LEAN_AND_MEAN)
+if(MSVC)
+  target_compile_options(lomatunes_backend PRIVATE /EHsc /permissive- /utf-8 /W3)
+  set_property(TARGET lomatunes_backend PROPERTY
+    MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+endif()
+set_target_properties(lomatunes_backend PROPERTIES OUTPUT_NAME "lomatunes_backend")
 
 target_include_directories(lomatunes_backend PRIVATE
   include

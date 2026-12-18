@@ -45,7 +45,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,11 +57,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lomatunes.backend.YtDlpBackend
-import com.lomatunes.ui.contract.DemoHomeRepository
-import com.lomatunes.ui.contract.DemoLibraryRepository
-import com.lomatunes.ui.contract.DemoLyricsRepository
+import com.lomatunes.ui.contract.EmptyHomeRepository
+import com.lomatunes.ui.contract.EmptyLibraryRepository
+import com.lomatunes.ui.contract.EmptyLyricsRepository
 import com.lomatunes.ui.contract.HomeRepository
-import com.lomatunes.ui.contract.InMemoryUiPlaybackController
+import com.lomatunes.ui.contract.UnavailableUiPlaybackController
 import com.lomatunes.ui.contract.LibraryRepository
 import com.lomatunes.ui.contract.LomaPlaylist
 import com.lomatunes.ui.contract.LyricsRepository
@@ -84,7 +83,6 @@ import com.lomatunes.ui.theme.LomaTheme
 import com.lomatunes.ui.theme.ThemeMode
 import com.lomatunes.ui.theme.desktopPanelDark
 import com.lomatunes.ui.theme.desktopWindowDark
-import kotlinx.coroutines.delay
 
 enum class LomaTab(val label: String, val icon: ImageVector) {
     HOME("Início", LomaIcons.Home),
@@ -95,18 +93,17 @@ enum class LomaTab(val label: String, val icon: ImageVector) {
 
 /**
  * Root composable. Platform entry points pass the real implementations;
- * defaults are the demo stubs so every target renders standalone.
+ * defaults are empty/unavailable until a platform entry point wires real engines.
  *
- * @param backend Python catalog/extraction contract (search); null keeps
- *   search on demo data until the platform transport is wired.
+ * @param backend Python catalog/extraction contract (search); null shows an explicit backend-unavailable error.
  */
 @Composable
 fun App(
     backend: YtDlpBackend? = null,
-    playbackController: UiPlaybackController = remember { InMemoryUiPlaybackController() },
-    homeRepository: HomeRepository = remember { DemoHomeRepository() },
-    libraryRepository: LibraryRepository = remember { DemoLibraryRepository() },
-    lyricsRepository: LyricsRepository = remember { DemoLyricsRepository() },
+    playbackController: UiPlaybackController = remember { UnavailableUiPlaybackController() },
+    homeRepository: HomeRepository = remember { EmptyHomeRepository() },
+    libraryRepository: LibraryRepository = remember { EmptyLibraryRepository() },
+    lyricsRepository: LyricsRepository = remember { EmptyLyricsRepository() },
     themeMode: ThemeMode = ThemeMode.DARK,
 ) {
     LomaTheme(themeMode = themeMode) {
@@ -115,16 +112,6 @@ fun App(
         var openPlaylist by remember { mutableStateOf<LomaPlaylist?>(null) }
         var nowPlayingOpen by remember { mutableStateOf(false) }
         var nowPlayingStyle by remember { mutableStateOf(NowPlayingStyle.SPOTIFY) }
-
-        // Demo clock only: a real controller reports native position.
-        val demoController = playbackController as? InMemoryUiPlaybackController
-        LaunchedEffect(demoController, playerState.isPlaying, playerState.track?.id) {
-            if (demoController == null) return@LaunchedEffect
-            while (playerState.isPlaying) {
-                delay(500)
-                demoController.advanceBy(500)
-            }
-        }
 
         BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             val wide = maxWidth >= 900.dp

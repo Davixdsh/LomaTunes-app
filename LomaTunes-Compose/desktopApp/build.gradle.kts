@@ -6,6 +6,8 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+val appVersion = providers.gradleProperty("lomatunes.version").orElse("0.3.2").get()
+
 kotlin {
     jvm {
         compilerOptions {
@@ -25,10 +27,21 @@ compose.desktop {
     application {
         mainClass = "com.lomatunes.MainKt"
         nativeDistributions {
-            targetFormats(TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Deb)
-            packageName = "LomaTunesCompose"
-            packageVersion = "0.1.0"
+            // The distributable is the unpackaged app image. NSIS (the
+            // same installer family as LomaTube) packages it; no MSI,
+            // MSIX, DMG or DEB is produced by the Windows build.
+            targetFormats(TargetFormat.Exe)
+            packageName = "LomaTunes"
+            packageVersion = appVersion
             description = "LomaTunes Compose UI experiment (GPL-3.0)"
+            vendor = "ThisIsLoma"
+            windows {
+                iconFile.set(
+                    rootProject.file(
+                        "../LomaTunes-app-for-Windows/windows/LomaTunesWindows/LomaTunesWindows.ico"
+                    )
+                )
+            }
         }
     }
 }

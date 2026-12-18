@@ -16,6 +16,9 @@
 #include "EmbeddedPython.h"
 #include "PlayerEngine.h"
 
+#include <winrt/base.h>
+#include <shobjidl.h>
+
 namespace {
 
 char* Dup(const std::string& text) {
@@ -108,6 +111,13 @@ void loma_python_shutdown(void) {
 
 void loma_player_set_callbacks(loma_status_callback on_status,
                                loma_media_button_callback on_button) {
+  // MediaPlayer/SMTC need a WinRT apartment and a stable app identity;
+  // without the latter the Windows media flyout shows the exe name.
+  try {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  } catch (...) {
+  }
+  SetCurrentProcessExplicitAppUserModelID(L"ThisIsLoma.LomaTunesCompose");
   lomatunes::PlayerEngine::Instance().SetCallbacks(
       [on_status](std::string status) {
         if (on_status) on_status(status.c_str());

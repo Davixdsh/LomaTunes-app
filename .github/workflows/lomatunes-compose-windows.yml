@@ -1,0 +1,289 @@
+name: LomaTunes Compose Windows build
+
+# Windows-only build of the experimental Compose Multiplatform UI.
+# This replaces the React Native Windows pipeline for this branch:
+# no npm, no NuGet, no MSBuild solution, no Android/iOS targets.
+# Kotlin/Compose Desktop (bundled JVM) + the existing native engines
+# (embedded CPython + Windows MediaPlayer) through JNI, packaged with
+# an NSIS installer like LomaTube's. Each dispatch is one counted
+# attempt; pushes do not burn attempts.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish prerelease after all tests pass
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lomatunes-compose-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Environment versions
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          cmake --version
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -products * -property installationVersion
+          & $vswhere -latest -products * -property displayName
+
+      - name: Setup JDK 21 (Gradle cache)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            LomaTunes-Compose/gradle/libs.versions.toml
+            LomaTunes-Compose/gradle/wrapper/gradle-wrapper.properties
+            LomaTunes-Compose/**/build.gradle.kts
+
+      # Same CPython/pip download caches as the old Windows workflow:
+      # exact-hit means the preparation downloads nothing again.
+      - name: Cache CPython downloads
+        id: cache_cpython
+        uses: actions/cache/restore@v4
+        with:
+          path: ~\AppData\Local\Temp\lomatunes-python-prep-3.12.10
+          key: windows-x64-cpython-3.12.10-v1
+
+      - name: Cache pip downloads
+        id: cache_pip
+        uses: actions/cache/restore@v4
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: windows-x64-pip-py3.12.10-${{ hashFiles('LomaTunes-app-for-Windows/python/requirements.txt') }}
+          restore-keys: |
+            windows-x64-pip-py3.12.10-
+
+      - name: Report cache hits
+        run: |
+          Write-Host "Cache hits: cpython=${{ steps.cache_cpython.outputs.cache-hit }} pip=${{ steps.cache_pip.outputs.cache-hit }} (Gradle cache is managed by setup-java)"
+
+      - name: Prepare embedded CPython runtime
+        working-directory: LomaTunes-app-for-Windows
+        run: .\scripts\prepare-python-runtime.ps1
+
+      - name: Save CPython download cache
+        if: steps.cache_cpython.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~\AppData\Local\Temp\lomatunes-python-prep-3.12.10
+          key: windows-x64-cpython-3.12.10-v1
+
+      - name: Save pip download cache
+        if: steps.cache_pip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: windows-x64-pip-py3.12.10-${{ hashFiles('LomaTunes-app-for-Windows/python/requirements.txt') }}
+
+      - name: Python backend contract tests
+        run: |
+          python -m unittest discover -s LomaTunes-Compose/backend/tests -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Native bridge: JNI -> C ABI -> existing EmbeddedPython +
+      # PlayerEngine sources, compiled unchanged outside React Native.
+      - name: Build native bridge (CMake x64 Release)
+        run: |
+          $pythonDir = (Resolve-Path 'LomaTunes-app-for-Windows\runtime\python').Path
+          cmake -S LomaTunes-Compose/backend/native-windows `
+            -B LomaTunes-Compose/backend/native-windows/build -A x64 `
+            "-DLOMA_PYTHON_DIR=$pythonDir"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build LomaTunes-Compose/backend/native-windows/build `
+            --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = Get-ChildItem LomaTunes-Compose/backend/native-windows/build `
+            -Recurse -Filter lomatunes_backend.dll | Select-Object -First 1
+          if (-not $dll) { throw 'Native bridge build produced no lomatunes_backend.dll' }
+          Write-Host "Native bridge: $($dll.FullName) $($dll.Length) bytes"
+          "NATIVE_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
+
+      - name: Build Compose Desktop distributable (Windows only)
+        working-directory: LomaTunes-Compose
+        run: |
+          .\gradlew.bat :desktopApp:createDistributable --no-daemon --stacktrace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem desktopApp/build/compose/binaries -Recurse `
+            -Filter LomaTunesCompose.exe | Select-Object -First 1
+          if (-not $exe) { throw 'Compose distributable produced no LomaTunesCompose.exe' }
+          Write-Host "App image: $($exe.DirectoryName)"
+          "APP_IMAGE=$($exe.DirectoryName)" >> $env:GITHUB_ENV
+
+      - name: Stage distribution with Python (self-test)
+        run: |
+          .\LomaTunes-Compose\scripts\stage-windows.ps1 `
+            -AppImageDir $env:APP_IMAGE -NativeDll $env:NATIVE_DLL `
+            -PythonTree LomaTunes-app-for-Windows\runtime\python -IncludePython `
+            -OutDir LomaTunes-Compose\dist-selftest\LomaTunesCompose
+
+      # Hard gates: embedded Python ready and a real local search
+      # through the same request_json contract the UI uses.
+      - name: Self-test embedded Python and search
+        run: |
+          $exe = (Resolve-Path 'LomaTunes-Compose\dist-selftest\LomaTunesCompose\LomaTunesCompose.exe').Path
+          $proc = Start-Process $exe -ArgumentList '--self-test','lofi beats' `
+            -WorkingDirectory (Split-Path $exe) -Wait -PassThru
+          $log = "$env:LOCALAPPDATA\LomaTunesComposeData\logs\startup.log"
+          if (Test-Path $log) { Get-Content $log }
+          if ($proc.ExitCode -ne 0) { throw "Self-test failed: $($proc.ExitCode)" }
+          $logText = Get-Content $log -Raw
+          if ($logText -notmatch 'search_ready=True') { throw 'Embedded Python not search-ready' }
+          if ($logText -notmatch '\[SEARCH\] type=music success=true') { throw 'No search evidence in startup.log' }
+          Write-Host 'Embedded Python and search evidenced'
+
+      - name: Stage online distribution (Python payload downloaded at install)
+        run: |
+          .\LomaTunes-Compose\scripts\stage-windows.ps1 `
+            -AppImageDir $env:APP_IMAGE -NativeDll $env:NATIVE_DLL `
+            -OutDir LomaTunes-Compose\dist\LomaTunesCompose
+
+      - name: Build NSIS installer (same family as LomaTube)
+        run: |
+          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $makensis = Get-Item "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          }
+          $version = (Select-String -Path LomaTunes-Compose/gradle.properties `
+            -Pattern '^lomatunes\.version=(.+)$').Matches[0].Groups[1].Value.Trim()
+          $payload = Get-Content LomaTunes-app-for-Windows/installer/python-payload.json -Raw |
+            ConvertFrom-Json
+          New-Item -ItemType Directory -Force LomaTunes-Compose/installer/Output | Out-Null
+          $setupName = "LomaTunes-Compose-Setup-$version.exe"
+          $setup = (Join-Path (Resolve-Path 'LomaTunes-Compose/installer/Output').Path $setupName)
+          $dist = (Resolve-Path 'LomaTunes-Compose/dist/LomaTunesCompose').Path
+          & $makensis.Source /V3 "/DVERSION=$version" "/DDISTDIR=$dist" `
+            "/DOUTFILE=$setup" "/DPYTHON_URL=$($payload.url)" `
+            "/DPYTHON_SHA256=$($payload.sha256)" `
+            LomaTunes-Compose/installer/LomaTunesCompose.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path $setup)) { throw "Installer not produced: $setup" }
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          Write-Host "$setupName`: $((Get-Item $setup).Length) bytes SHA256: $hash"
+          "$setupName SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
+          "SETUP_PATH=$setup" >> $env:GITHUB_ENV
+          "SETUP_NAME=$setupName" >> $env:GITHUB_ENV
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+
+      # Real per-user install test: silent NSIS setup, shortcuts,
+      # registry, app starts with interface + Python log evidence,
+      # silent uninstall preserves user data.
+      - name: Install, launch and uninstall test
+        run: |
+          $dataDir = "$env:LOCALAPPDATA\LomaTunesComposeData"
+          New-Item -ItemType Directory -Force $dataDir | Out-Null
+          Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
+          $proc = Start-Process $env:SETUP_PATH -ArgumentList '/S' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Setup failed: $($proc.ExitCode)" }
+          $appDir = "$env:LOCALAPPDATA\LomaTunesCompose"
+          foreach ($must in @('LomaTunesCompose.exe','native\lomatunes_backend.dll','python\python312.dll','python\Lib\site-packages\yt_dlp\__init__.py','python-app\ytdlp\main.py','LomaTunes.ico','LICENSE')) {
+            if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
+          }
+          $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LomaTunes Compose.lnk"
+          if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing' }
+          $uninstall = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LomaTunesCompose'
+          if ($uninstall.Publisher -ne 'ThisIsLoma') { throw "Publisher mismatch: $($uninstall.Publisher)" }
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data lost on install' }
+          Write-Host "Installed $($uninstall.DisplayVersion) at $($uninstall.InstallLocation)"
+          Start-Process (Join-Path $appDir 'LomaTunesCompose.exe') -WorkingDirectory $appDir
+          $app = $null
+          foreach ($i in 1..30) {
+            Start-Sleep -Seconds 1
+            $app = Get-Process -Name 'LomaTunesCompose' -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if ($app) { break }
+          }
+          if (-not $app) { throw 'LomaTunesCompose process did not start' }
+          Start-Sleep -Seconds 8
+          $app.Refresh()
+          if ($app.HasExited) { throw "App exited early with code $($app.ExitCode)" }
+          $log = "$dataDir\logs\startup.log"
+          if (Test-Path $log) { Get-Content $log }
+          $logText = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+          if ($logText -notmatch 'Interface starting') { throw 'Interface start not evidenced in startup.log' }
+          if ($logText -notmatch 'search_ready=True') { throw 'Embedded Python not search-ready in installed app' }
+          Write-Host "App alive with interface and Python ready: PID $($app.Id)"
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $un = Start-Process (Join-Path $appDir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($un.ExitCode -ne 0) { throw "Uninstall failed: $($un.ExitCode)" }
+          Start-Sleep -Seconds 2
+          if (Test-Path (Join-Path $appDir 'LomaTunesCompose.exe')) { throw 'Executable remains after uninstall' }
+          if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by uninstall' }
+          Write-Host 'Install/launch/uninstall test OK; user data preserved'
+
+      - name: Publish prerelease with NSIS installer
+        if: success() && inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $hash = (Get-FileHash $env:SETUP_PATH -Algorithm SHA256).Hash
+          "$hash  $env:SETUP_NAME" | Set-Content "$env:SETUP_PATH.sha256"
+          $short = $env:GITHUB_SHA.Substring(0,7)
+          $tag = "windows-compose-setup-$short"
+          $notes = @"
+          LomaTunes Compose for Windows $env:APP_VERSION (experimental).
+
+          Kotlin + Compose Multiplatform + Material 3 interface adapted
+          from SimpMusic (GPL-3.0 tree), over the local LomaTunes backend:
+          embedded CPython with yt-dlp/ytmusicapi and the existing native
+          Windows MediaPlayer engine. No React Native, no Android/iOS
+          components in this build.
+
+          Download $env:SETUP_NAME and run it. NSIS installer like
+          LomaTube's: per-user, nine languages, update in place. It
+          installs side by side with the React Native LomaTunes in
+          %LOCALAPPDATA%\LomaTunesCompose and downloads only the pinned
+          embedded-Python payload at install time (SHA-256 verified);
+          an internet connection is required to install. The installer
+          is unsigned, so SmartScreen may warn on first run.
+
+          SHA-256: $hash
+          Commit: $env:GITHUB_SHA
+          "@
+          gh release create $tag $env:SETUP_PATH "$env:SETUP_PATH.sha256" `
+            --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA `
+            --title "LomaTunes Compose Windows $env:APP_VERSION (NSIS $short)" `
+            --notes $notes --prerelease
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Published prerelease $tag"
+
+      - name: Upload installer artifact
+        if: success()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: LomaTunes-Compose-Setup-${{ github.sha }}
+          path: LomaTunes-Compose/installer/Output/LomaTunes-Compose-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Upload startup log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: lomatunes-compose-startup-log-${{ github.sha }}
+          path: ~\AppData\Local\LomaTunesComposeData\logs\startup.log
+          if-no-files-found: ignore
+          retention-days: 14

@@ -13,9 +13,8 @@ dependencyResolutionManagement {
     }
 }
 
-// Experimental Compose Multiplatform UI for LomaTunes, adapted from the
-// visual layer of SimpMusic (GPL-3.0, see NOTICE.md). No InnerTube/domain
-// modules: the UI talks only to the LomaTunes contracts in
-// composeApp/src/commonMain/kotlin/com/lomatunes/{models,backend,ui/contract}.
+// Windows-only build of the experimental Compose UI. Android/iOS source
+// trees remain in the repository for the experiment, but are not
+// configured, compiled or packaged by this build.
 rootProject.name = "LomaTunesCompose"
-include(":composeApp", ":androidApp", ":desktopApp")
+include(":composeApp", ":desktopApp")
