@@ -305,6 +305,10 @@ class SharedViewModel(
     val likeStatus: StateFlow<YouTubeLikeStatus> = _likeStatus
     private var likeStatusJob: Job? = null
 
+    // The audio/video flip still searching for the other rendition, if any. A second
+    // tap while it runs is ignored, so two searches cannot race and flip twice.
+    private var flipJob: Job? = null
+
     // The track whose dislike request is still waiting for YouTube. An id rather than a flag, so the
     // pending state belongs to that track only and the next one starts out dislikeable.
     private val _dislikingVideoId = MutableStateFlow<String?>(null)
@@ -1383,6 +1387,7 @@ class SharedViewModel(
      * flip is dropped instead of landing on whatever is playing now.
      */
     fun flipAudioVideo() {
+        if (flipJob?.isActive == true) return
         val state = _nowPlayingState.value ?: return
         val song = state.songEntity ?: return
         val playingVideo = MusicVideoType.isVideoSong(song.videoType) || state.mediaItem.isVideo()
@@ -1405,7 +1410,7 @@ class SharedViewModel(
                         }
                     )
             }
-        viewModelScope.launch {
+        flipJob = viewModelScope.launch {
             val query = "${song.title} $artist".trim()
             val banned = listOf("remix", "live", "cover", "karaoke", "instrumental", "sped up", "slowed")
             fun clean(title: String) = banned.none { title.lowercase().contains(it) } || song.title.lowercase().contains("remix")

@@ -1200,4 +1200,6 @@
     <string name="app_icon_minimalism_dark">Minimalismo escuro</string>
     <string name="app_icon_pixel">Píxel</string>
     <string name="app_icon_close_warning">Mudar o ícone da app vai fechar a app. Abra-a novamente a partir do novo ícone. Tem a certeza?</string>
+    <string name="flip_audio_video">Áudio / Videoclipe</string>
+    <string name="flip_not_found">Nenhuma outra versão encontrada para esta música</string>
 </resources>
