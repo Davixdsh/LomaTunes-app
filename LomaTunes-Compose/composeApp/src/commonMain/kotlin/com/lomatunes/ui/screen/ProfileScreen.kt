@@ -4,7 +4,7 @@
  * Licensed under the GNU General Public License v3.0. See LICENSE/NOTICE.md.
  *
  * Profile + Auth screens ported from the current app
- * (screens/Profile.js, screens/profile/*, screens/AuthScreen.js):
+ * (screens/Profile.js, screens/profile/, screens/AuthScreen.js):
  * user header, usage statistics, login/register/guest, Firebase probe,
  * the four independent cache-clear buttons with confirmation, and the
  * About block. Pure UI over callbacks — the platform layer owns

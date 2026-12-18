@@ -234,6 +234,7 @@ fun App(
             // navigation below.
             val useSidebarShell = desktopShell || maxWidth >= 900.dp
             val sidebarCollapsed = maxWidth < 1100.dp
+            val boxMaxWidth = maxWidth
 
             if (useSidebarShell) {
                 // Desktop shell: black window, raised panels, sidebar nav.
@@ -249,7 +250,7 @@ fun App(
                             .width(
                                 when {
                                     !sidebarCollapsed -> 248.dp
-                                    maxWidth < 560.dp -> 64.dp
+                                    boxMaxWidth < 560.dp -> 64.dp
                                     else -> 80.dp
                                 },
                             )

@@ -463,6 +463,7 @@ fun PlaylistScreen(
             // room, stacked (cover capped, title below) in narrow
             // windows, mirroring the desktop app's narrow stacking.
             BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
+                val boxMaxWidth = maxWidth
                 val artworkUrl = playlist.artworkUrl ?: playlist.tracks.firstOrNull()?.artworkUrl
                 if (maxWidth >= 640.dp) {
                     Column {
@@ -493,7 +494,7 @@ fun PlaylistScreen(
                         Artwork(
                             artworkUrl,
                             playlist.name,
-                            Modifier.size(minOf(192.dp, maxWidth - 32.dp).coerceAtLeast(96.dp)),
+                            Modifier.size(minOf(192.dp, boxMaxWidth - 32.dp).coerceAtLeast(96.dp)),
                             shape = RoundedCornerShape(12.dp),
                             seedText = playlist.id,
                         )
