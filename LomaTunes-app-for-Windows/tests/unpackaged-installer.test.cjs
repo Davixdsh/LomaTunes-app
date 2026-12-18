@@ -88,8 +88,12 @@ test('NSIS script: per-user install, shortcuts, prerequisites, data preserved', 
   // No language selector dialog and no stale saved choice: language
   // follows the Windows UI language (pt-BR on a Portuguese system).
   assert.doesNotMatch(nsi, /MUI_LANGDLL_DISPLAY/);
-  assert.match(nsi, /GetUserDefaultUILanguage/);
-  assert.match(nsi, /\$1 == 0x16[\s\S]{0,80}LANG_PORTUGUESEBR/);
+  assert.match(nsi, /GetUserDefaultUILanguage\(\) i\.r0/);
+  // English UI + Brazilian locale must still open in pt-BR, and
+  // comparisons are decimal (hex literals fell back to English).
+  assert.match(nsi, /GetUserDefaultLangID\(\) i\.r2/);
+  assert.match(nsi, /\$R9 == 22[\s\S]{0,80}LANG_PORTUGUESEBR/);
+  assert.doesNotMatch(nsi, /\$[0-9R]+ == 0x/);
   assert.match(nsi, /"Installer Language" "\$LANGUAGE"/);
   // Script must be UTF-8 with BOM or makensis reads it as ANSI and
   // every non-ASCII LangString becomes mojibake (Korean finish page

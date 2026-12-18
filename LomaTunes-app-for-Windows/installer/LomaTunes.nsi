@@ -144,33 +144,60 @@ Function CreateDesktopShortcut
   CreateShortCut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\LomaTunes.ico"
 FunctionEnd
 
+; Map a Windows LANGID ($R8 full id, $R9 primary id) to one of the
+; nine installer languages in $R7, or 0 when unsupported. Decimal
+; comparisons only: LogicLib/runtime integer parsing of hex literals
+; is not reliable, which silently fell back to English (0.3.5).
+Function MapInstallerLanguage
+  StrCpy $R7 0
+  ${If} $R9 == 22
+    StrCpy $R7 ${LANG_PORTUGUESEBR}
+  ${ElseIf} $R9 == 10
+    StrCpy $R7 ${LANG_SPANISH}
+  ${ElseIf} $R9 == 12
+    StrCpy $R7 ${LANG_FRENCH}
+  ${ElseIf} $R9 == 7
+    StrCpy $R7 ${LANG_GERMAN}
+  ${ElseIf} $R9 == 16
+    StrCpy $R7 ${LANG_ITALIAN}
+  ${ElseIf} $R9 == 17
+    StrCpy $R7 ${LANG_JAPANESE}
+  ${ElseIf} $R9 == 18
+    StrCpy $R7 ${LANG_KOREAN}
+  ${ElseIf} $R8 == 2052
+    StrCpy $R7 ${LANG_SIMPCHINESE}
+  ${ElseIf} $R8 == 4100
+    StrCpy $R7 ${LANG_SIMPCHINESE}
+  ${ElseIf} $R9 == 9
+    StrCpy $R7 ${LANG_ENGLISH}
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
-  ; Language follows the Windows UI language, no selector dialog and
-  ; no stale saved choice: a Portuguese system opens in pt-BR, the
-  ; other eight app languages map by primary language id, Simplified
-  ; Chinese only for zh-CN/zh-SG (Traditional falls back to English),
-  ; anything else falls back to English.
-  System::Call 'kernel32::GetUserDefaultUILanguage()i.r0'
-  IntOp $1 $0 & 0x3FF
+  ; Language follows Windows, no selector dialog and no stale saved
+  ; choice. The UI language wins when it is one of the nine app
+  ; languages; when the UI is English (or unsupported) the user
+  ; locale decides instead, so a Brazilian system with an English
+  ; Windows UI still opens in pt-BR instead of English only.
+  ; Simplified Chinese only for zh-CN/zh-SG (Traditional -> English).
   StrCpy $LANGUAGE ${LANG_ENGLISH}
-  ${If} $1 == 0x16
-    StrCpy $LANGUAGE ${LANG_PORTUGUESEBR}
-  ${ElseIf} $1 == 0x0A
-    StrCpy $LANGUAGE ${LANG_SPANISH}
-  ${ElseIf} $1 == 0x0C
-    StrCpy $LANGUAGE ${LANG_FRENCH}
-  ${ElseIf} $1 == 0x07
-    StrCpy $LANGUAGE ${LANG_GERMAN}
-  ${ElseIf} $1 == 0x10
-    StrCpy $LANGUAGE ${LANG_ITALIAN}
-  ${ElseIf} $1 == 0x11
-    StrCpy $LANGUAGE ${LANG_JAPANESE}
-  ${ElseIf} $1 == 0x12
-    StrCpy $LANGUAGE ${LANG_KOREAN}
-  ${ElseIf} $0 == 0x0804
-    StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
-  ${ElseIf} $0 == 0x1004
-    StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+  System::Call 'kernel32::GetUserDefaultUILanguage() i.r0'
+  IntOp $1 $0 & 1023
+  StrCpy $R8 $0
+  StrCpy $R9 $1
+  Call MapInstallerLanguage
+  ${If} $R7 != 0
+  ${AndIf} $1 != 9
+    StrCpy $LANGUAGE $R7
+  ${Else}
+    System::Call 'kernel32::GetUserDefaultLangID() i.r2'
+    IntOp $3 $2 & 1023
+    StrCpy $R8 $2
+    StrCpy $R9 $3
+    Call MapInstallerLanguage
+    ${If} $R7 != 0
+      StrCpy $LANGUAGE $R7
+    ${EndIf}
   ${EndIf}
   ; Interactive installs use the checked finish-page checkbox;
   ; silent installs create the shortcut unless /DESKTOPICON=0.
