@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
@@ -7,15 +8,28 @@ import {
 
 import styles from './Profile.styles';
 import { youtubeAuthStatus } from '../../native/YtDlpBridge';
+import { onYouTubeAccountChange } from '../../services/youtubeAccountService';
 
 /**
  * Profile avatar, name, email and usage statistics.
  */
 export default function ProfileHeader({ user, stats }) {
   const [ytAccount, setYtAccount] = useState(null);
-  useEffect(() => { youtubeAuthStatus().then(setYtAccount).catch(() => {}); }, []);
-  const photoURL = user?.photoURL || ytAccount?.avatarUrl || '';
-  const displayName = user?.displayName || ytAccount?.accountName || 'Usuário';
+  const refreshYtAccount = useCallback(() => {
+    youtubeAuthStatus().then(setYtAccount).catch(() => {});
+  }, []);
+  useEffect(() => {
+    refreshYtAccount();
+    // Login/logout happen on a screen above this one while it stays
+    // mounted; update the avatar/name as soon as they change.
+    return onYouTubeAccountChange((account) => {
+      if (account?.signedIn && (account.avatarUrl || account.accountName)) setYtAccount(account);
+      else refreshYtAccount();
+    });
+  }, [refreshYtAccount]);
+  useFocusEffect(useCallback(() => { refreshYtAccount(); }, [refreshYtAccount]));
+  const photoURL = user?.photoURL || (ytAccount?.signedIn ? ytAccount?.avatarUrl : '') || '';
+  const displayName = user?.displayName || (ytAccount?.signedIn ? ytAccount?.accountName : '') || 'Usuário';
   return (
     <>
       {/* Avatar and Name */}

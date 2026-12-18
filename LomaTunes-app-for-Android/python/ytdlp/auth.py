@@ -146,9 +146,13 @@ def _post_form(url, fields):
             return _json.loads(resp.read().decode("utf-8", "replace"))
     except _urlerr.HTTPError as exc:
         try:
-            return _json.loads(exc.read().decode("utf-8", "replace"))
+            data = _json.loads(exc.read().decode("utf-8", "replace"))
+            if isinstance(data, dict):
+                data.setdefault("_http_status", exc.code)
+                return data
+            return {"error": f"http_{exc.code}", "_http_status": exc.code}
         except Exception:
-            return {"error": f"http_{exc.code}"}
+            return {"error": f"http_{exc.code}", "_http_status": exc.code}
     except Exception:
         return {"error": "network"}
 
@@ -178,7 +182,8 @@ def _load_tokens():
         with open(_token_path(), "rb") as fh:
             stored = fh.read()
         raw = _dpapi(stored, False) if sys.platform == "win32" else stored
-        _TOKENS = _json.loads(raw.decode())
+        loaded = _json.loads(raw.decode())
+        _TOKENS = loaded if isinstance(loaded, dict) else {}
     except Exception:
         _TOKENS = {}
     return _TOKENS
@@ -227,12 +232,32 @@ def oauth_poll():
         if error == "slow_down":
             _DEVICE["interval"] = _DEVICE.get("interval", 5) + 5
         return {"success": True, "pending": True, "interval": _DEVICE["interval"]}
+    # A transient failure (network drop, Google 429/5xx, garbled body) must
+    # NOT kill the flow: the user may already have approved the code on
+    # Google's page, and abandoning the device_code here is exactly how a
+    # connected account ended up reported as "login não concluído".
+    http_status = int(data.get("_http_status") or 0)
+    if error == "network" or http_status == 429 or http_status >= 500:
+        return {"success": True, "pending": True, "interval": _DEVICE.get("interval", 5)}
     if error or not data.get("access_token"):
         _DEVICE.clear()
+        if error == "expired_token":
+            return {"success": False, "code": "OAUTH_EXPIRED", "pending": False,
+                    "error": "O código expirou. Toque para gerar outro."}
         return {"success": False, "code": "OAUTH_DENIED", "pending": False,
                 "error": "Login não autorizado ou cancelado no Google."}
-    data["expires_at"] = time.time() + int(data.get("expires_in", 3600))
-    _save_tokens(data)
+    data.pop("_http_status", None)
+    try:
+        data["expires_at"] = time.time() + int(data.get("expires_in", 3600))
+    except (TypeError, ValueError):
+        data["expires_at"] = time.time() + 3600
+    try:
+        _save_tokens(data)
+    except Exception:
+        # Tokens are already live in memory; a storage hiccup must not turn
+        # a completed login into a failure on screen.
+        global _TOKENS
+        _TOKENS = data
     _DEVICE.clear()
     return {"success": True, "pending": False, "signedIn": True}
 
@@ -251,11 +276,46 @@ def _access_token():
         "client_id": cid, "client_secret": secret,
         "refresh_token": refresh, "grant_type": "refresh_token"})
     if not data.get("access_token"):
+        if data.get("error") == "invalid_grant":
+            # Refresh token revoked/expired (e.g. 7 days in Testing): the
+            # session is really over, so drop it instead of reporting a
+            # connected account that can never authenticate again. A
+            # transient network failure keeps the session for next time.
+            global _TOKENS
+            _TOKENS = {}
+            try:
+                os.remove(_token_path())
+            except OSError:
+                pass
         return ""
+    data.pop("_http_status", None)
     tokens.update(data)
-    tokens["expires_at"] = time.time() + int(data.get("expires_in", 3600))
-    _save_tokens(tokens)
+    try:
+        tokens["expires_at"] = time.time() + int(data.get("expires_in", 3600))
+    except (TypeError, ValueError):
+        tokens["expires_at"] = time.time() + 3600
+    try:
+        _save_tokens(tokens)
+    except Exception:
+        pass
     return tokens["access_token"]
+
+
+def access_token():
+    """Current OAuth access token, refreshing when needed ('' if none)."""
+    return _access_token()
+
+
+def has_oauth_session():
+    """A stored OAuth session exists, even if refreshing just failed
+    transiently; the account is still connected and logout must stay
+    reachable."""
+    tokens = _load_tokens()
+    return bool(tokens.get("refresh_token") or tokens.get("access_token"))
+
+
+def has_cookie():
+    return bool(get_cookie())
 
 
 def signed_in():
@@ -263,6 +323,8 @@ def signed_in():
 
 
 def clear_all():
+    """Logout: drop OAuth tokens, any legacy cookie and any pending
+    device flow, in memory and on disk."""
     global _TOKENS
     _TOKENS = {}
     _DEVICE.clear()
@@ -270,4 +332,6 @@ def clear_all():
         os.remove(_token_path())
     except OSError:
         pass
-    return clear_cookie()
+    clear_cookie()
+    return {"success": True, "signedIn": False, "accountName": "",
+            "avatarUrl": "", "oauthConfigured": oauth_configured()}

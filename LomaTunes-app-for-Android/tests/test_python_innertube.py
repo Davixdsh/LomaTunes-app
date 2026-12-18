@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "LomaTunes-app-for-Windows/python"))
-from ytdlp import innertube
+from ytdlp import auth, innertube, main
 
 PLAYER = {
     "playabilityStatus": {"status": "OK"},
@@ -76,6 +76,95 @@ class InnerTubeTest(unittest.TestCase):
             result = innertube.get_stream("abcdefghijk", "audio", "high")
         self.assertEqual(result["format_id"], "140")
         account.assert_called()
+
+
+class AccountStatusTest(unittest.TestCase):
+    """A completed device login must stay connected on screen even when
+    profile lookup (name/avatar) fails or returns nothing."""
+
+    def test_oauth_session_signed_in_without_profile(self):
+        with patch.object(innertube._auth, "access_token", return_value="tok"), \
+                patch.object(innertube._auth, "has_oauth_session", return_value=True), \
+                patch.object(innertube, "_oauth_profile", side_effect=RuntimeError("api off")), \
+                patch.object(innertube, "_account_menu_profile", return_value=("", "")):
+            status = innertube.account_status()
+        self.assertTrue(status["signedIn"])
+
+    def test_oauth_profile_name_and_avatar(self):
+        with patch.object(innertube._auth, "access_token", return_value="tok"), \
+                patch.object(innertube._auth, "has_oauth_session", return_value=True), \
+                patch.object(innertube, "_oauth_profile",
+                             return_value=("Davi", "https://img.example/a.jpg")):
+            status = innertube.account_status()
+        self.assertTrue(status["signedIn"])
+        self.assertEqual(status["accountName"], "Davi")
+        self.assertEqual(status["avatarUrl"], "https://img.example/a.jpg")
+
+    def test_oauth_session_survives_transient_refresh_failure(self):
+        with patch.object(innertube._auth, "access_token", return_value=""), \
+                patch.object(innertube._auth, "has_oauth_session", return_value=True):
+            status = innertube.account_status()
+        self.assertTrue(status["signedIn"])
+
+    def test_dead_cookie_is_signed_out(self):
+        with patch.object(innertube._auth, "access_token", return_value=""), \
+                patch.object(innertube._auth, "has_oauth_session", return_value=False), \
+                patch.object(innertube._auth, "has_cookie", return_value=True), \
+                patch.object(innertube, "_account_menu_profile", return_value=("", "")):
+            status = innertube.account_status()
+        self.assertFalse(status["signedIn"])
+        self.assertTrue(status["expired"])
+
+    def test_poll_result_not_overridden_by_empty_profile(self):
+        with patch.object(auth, "oauth_poll",
+                          return_value={"success": True, "pending": False, "signedIn": True}), \
+                patch.object(innertube, "account_status",
+                             return_value={"success": True, "signedIn": False,
+                                           "accountName": "", "avatarUrl": ""}):
+            result = main.request("youtube_auth_poll", "{}")
+        self.assertTrue(result["signedIn"])
+
+
+class OAuthPollTest(unittest.TestCase):
+    def setUp(self):
+        auth._DEVICE.clear()
+        auth._DEVICE.update({"device_code": "dev", "interval": 5,
+                             "expires_at": 9999999999})
+
+    def tearDown(self):
+        auth._DEVICE.clear()
+
+    def test_transient_network_keeps_polling_then_connects(self):
+        responses = [{"error": "network"},
+                     {"error": "http_503", "_http_status": 503},
+                     {"access_token": "tok", "refresh_token": "ref",
+                      "expires_in": 3600}]
+        with patch.object(auth, "_client_credentials", return_value=("id", "secret")), \
+                patch.object(auth, "_post_form", side_effect=responses), \
+                patch.object(auth, "_save_tokens") as save:
+            self.assertTrue(auth.oauth_poll()["pending"])
+            self.assertTrue(auth.oauth_poll()["pending"])
+            result = auth.oauth_poll()
+        self.assertTrue(result["signedIn"])
+        save.assert_called_once()
+
+    def test_denied_is_terminal(self):
+        with patch.object(auth, "_client_credentials", return_value=("id", "secret")), \
+                patch.object(auth, "_post_form", return_value={"error": "access_denied"}):
+            result = auth.oauth_poll()
+        self.assertFalse(result["pending"])
+        self.assertEqual(result["code"], "OAUTH_DENIED")
+        self.assertEqual(auth._DEVICE, {})
+
+    def test_logout_clears_everything(self):
+        auth._TOKENS = {"access_token": "tok", "refresh_token": "ref"}
+        with patch.object(auth, "clear_cookie",
+                          return_value={"success": True, "signedIn": False}), \
+                patch("os.remove", side_effect=OSError):
+            result = auth.clear_all()
+        self.assertFalse(result["signedIn"])
+        self.assertEqual(auth._TOKENS, {})
+        self.assertEqual(auth._DEVICE, {})
 
 
 if __name__ == "__main__":

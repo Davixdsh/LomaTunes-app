@@ -944,24 +944,82 @@ def get_playlist(provider: str, playlist_id: str) -> Dict[str, Any]:
     return {"title": title, "tracks": tracks, "thumbnails": thumbnails}
 
 
+def _oauth_profile(token):
+    """Channel name/avatar from the official YouTube Data API.
+
+    The TV-OAuth Bearer token is not a web session: WEB_REMIX
+    account_menu rejects it (and _post then retries anonymously, which
+    returns the signed-out menu), so profile data for an OAuth login
+    must come from an API that accepts the token.
+    """
+    request = urllib.request.Request(
+        "https://www.googleapis.com/youtube/v3/channels"
+        "?part=snippet&mine=true",
+        headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(request, timeout=12) as response:
+        data = json.loads(response.read().decode("utf-8", "replace"))
+    items = data.get("items") or []
+    snippet = (items[0].get("snippet") or {}) if items else {}
+    thumbs = snippet.get("thumbnails") or {}
+    avatar = ""
+    for size in ("high", "medium", "default"):
+        avatar = str((thumbs.get(size) or {}).get("url") or "")
+        if avatar:
+            break
+    return str(snippet.get("title") or ""), avatar
+
+
+def _account_menu_profile():
+    """Name/avatar from the web account menu (cookie sessions)."""
+    data = _post("music.youtube.com", "account/account_menu", "WEB_REMIX", {})
+    for node in _walk(data):
+        header = node.get("activeAccountHeaderRenderer")
+        if isinstance(header, dict):
+            name = _runs_text(header.get("accountName"))
+            avatar = ""
+            for key in ("accountPhoto", "photo", "avatar"):
+                photo = header.get(key) or {}
+                if isinstance(photo, dict):
+                    avatar = _best_thumbnail(photo.get("thumbnails"))
+                if avatar:
+                    break
+            return name, avatar
+    return "", ""
+
+
 def account_status():
-    if not _auth.signed_in():
-        return {"success": True, "signedIn": False,
-                "oauthConfigured": _auth.oauth_configured()}
-    try:
-        data = _post("music.youtube.com", "account/account_menu", "WEB_REMIX", {})
+    configured = _auth.oauth_configured()
+    token = _auth.access_token()
+    if token or _auth.has_oauth_session():
+        # A stored OAuth session means the account IS connected. Profile
+        # lookup is best-effort only: it must never flip signedIn back to
+        # False, which is how a completed device login was reported on
+        # screen as "não concluído" and logout became unreachable.
         name, avatar = "", ""
-        for node in _walk(data):
-            header = node.get("activeAccountHeaderRenderer")
-            if isinstance(header, dict):
-                name = _runs_text(header.get("accountName"))
-                photo = header.get("accountPhoto") or {}
-                avatar = _best_thumbnail(photo.get("thumbnails"))
-                break
-        return {"success": True, "signedIn": bool(name), "accountName": name,
-                "avatarUrl": avatar}
+        if token:
+            try:
+                name, avatar = _oauth_profile(token)
+            except Exception:
+                pass
+            if not name and not avatar:
+                try:
+                    name, avatar = _account_menu_profile()
+                except Exception:
+                    pass
+        return {"success": True, "signedIn": True, "accountName": name,
+                "avatarUrl": avatar, "oauthConfigured": configured}
+    if not _auth.has_cookie():
+        return {"success": True, "signedIn": False,
+                "oauthConfigured": configured}
+    # Legacy cookie session: the account menu is its only validation.
+    try:
+        name, avatar = _account_menu_profile()
     except InnerTubeError:
-        return {"success": True, "signedIn": False, "expired": True}
+        return {"success": True, "signedIn": False, "expired": True,
+                "oauthConfigured": configured}
+    return {"success": True, "signedIn": bool(name), "accountName": name,
+            "avatarUrl": avatar, "oauthConfigured": configured,
+            **({} if name else {"expired": True})}
 
 
 def home_recommendations(limit=30):

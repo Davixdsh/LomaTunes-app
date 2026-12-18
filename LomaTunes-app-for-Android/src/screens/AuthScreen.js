@@ -33,6 +33,7 @@ import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
 import { youtubeAuthStatus, youtubeAuthStart, youtubeAuthPoll, youtubeAuthLogout } from '../native/YtDlpBridge';
 import { getYouTubeHistoryChoice, setYouTubeHistoryChoice } from '../services/youtubeHistoryService';
+import { notifyYouTubeAccountChanged } from '../services/youtubeAccountService';
 
 export default function AuthScreen({ navigation }) {
   // Mode: 'login' or 'register'
@@ -51,36 +52,85 @@ export default function AuthScreen({ navigation }) {
   const [ytOpen, setYtOpen] = useState(false);
   const [ytCode, setYtCode] = useState('');
   const [ytStatus, setYtStatus] = useState('');
+  const [ytStatusError, setYtStatusError] = useState(false);
   const ytPollRef = useRef(null);
+  const ytPollingRef = useRef(false);
   useEffect(() => { youtubeAuthStatus().then(setYtAccount).catch(() => {}); }, []);
-  useEffect(() => () => { if (ytPollRef.current) clearTimeout(ytPollRef.current); }, []);
+  useEffect(() => () => { if (ytPollRef.current) clearTimeout(ytPollRef.current); ytPollingRef.current = false; }, []);
+  const finishYouTubeLogin = async (result) => {
+    // Fill name/avatar from a fresh status read, but a completed login
+    // stays completed even if that read comes back empty.
+    let account = result;
+    if (!result?.accountName && !result?.avatarUrl) {
+      const status = await youtubeAuthStatus().catch(() => null);
+      if (status) account = {...status, ...result, signedIn: true,
+        accountName: status.accountName || '', avatarUrl: status.avatarUrl || ''};
+    }
+    setYtAccount(account); setYtOpen(false); setYtCode('');
+    setYtStatusError(false);
+    setYtStatus('YouTube conectado. Recomendações da sua conta ativas.');
+    notifyYouTubeAccountChanged(account);
+    if ((await getYouTubeHistoryChoice()) == null) {
+      Alert.alert(
+        'Salvar no histórico do YouTube?',
+        'Quer que as músicas ouvidas aqui entrem no histórico da sua conta do YouTube, com o progresso real assistido? Isso também melhora suas recomendações.',
+        [
+          { text: 'Não', style: 'cancel', onPress: () => setYouTubeHistoryChoice(false) },
+          { text: 'Sim, salvar', onPress: () => setYouTubeHistoryChoice(true) },
+        ],
+      );
+    }
+  };
   const startYouTube = async () => {
-    setYtStatus('');
+    if (ytPollingRef.current) return;
+    setYtStatus(''); setYtStatusError(false);
     const start = await youtubeAuthStart().catch(() => null);
-    if (!start?.success) { setYtStatus(start?.error || 'Não foi possível iniciar o login do Google.'); return; }
+    if (!start?.success) {
+      setYtStatusError(true);
+      setYtStatus(start?.error || 'Não foi possível iniciar o login do Google.');
+      return;
+    }
+    ytPollingRef.current = true;
     setYtCode(start.userCode || '');
     Linking.openURL(start.verificationUrl || 'https://www.google.com/device').catch(() => {});
+    const deadline = Date.now() + Math.max(60, start.expiresIn || 1800) * 1000;
     const poll = async () => {
+      if (!ytPollingRef.current) return;
       const result = await youtubeAuthPoll().catch(() => null);
-      if (result?.pending) { ytPollRef.current = setTimeout(poll, Math.max(3, result.interval || start.interval || 5) * 1000); return; }
-      setYtCode('');
-      if (result?.signedIn) {
-        setYtAccount(result); setYtOpen(false);
-        setYtStatus('YouTube conectado. Recomendações da sua conta ativas.');
-        if ((await getYouTubeHistoryChoice()) == null) {
-          Alert.alert(
-            'Salvar no histórico do YouTube?',
-            'Quer que as músicas ouvidas aqui entrem no histórico da sua conta do YouTube, com o progresso real assistido? Isso também melhora suas recomendações.',
-            [
-              { text: 'Não', style: 'cancel', onPress: () => setYouTubeHistoryChoice(false) },
-              { text: 'Sim, salvar', onPress: () => setYouTubeHistoryChoice(true) },
-            ],
-          );
-        }
+      if (result?.signedIn) { ytPollingRef.current = false; finishYouTubeLogin(result); return; }
+      const terminal = result && !result.pending &&
+        ['OAUTH_DENIED', 'OAUTH_EXPIRED', 'OAUTH_NO_FLOW', 'OAUTH_NOT_CONFIGURED'].includes(result.code);
+      if (!terminal && Date.now() < deadline) {
+        // Pending, or a transient bridge/network failure: keep asking
+        // until the code expires. Stopping at the first hiccup left an
+        // already-approved device reported as "não concluído".
+        const wait = Math.max(3, result?.interval || start.interval || 5) * 1000;
+        ytPollRef.current = setTimeout(poll, wait);
+        return;
       }
-      else setYtStatus(result?.error || 'Login do YouTube não concluído.');
+      ytPollingRef.current = false;
+      // Last word is the stored session itself: if the account connected
+      // (approved while a poll was failing), show connected, not failure.
+      const status = await youtubeAuthStatus().catch(() => null);
+      if (status?.signedIn) { finishYouTubeLogin(status); return; }
+      setYtCode('');
+      setYtStatusError(true);
+      setYtStatus(result?.error || 'Login do YouTube não concluído.');
     };
     ytPollRef.current = setTimeout(poll, Math.max(3, start.interval || 5) * 1000);
+  };
+  const logoutYouTube = async () => {
+    const result = await youtubeAuthLogout().catch(() => null);
+    if (result && result.success === false) {
+      setYtStatusError(true);
+      setYtStatus(result.error || 'Não foi possível desconectar. Tente de novo.');
+      return;
+    }
+    setYtAccount({signedIn: false, accountName: '', avatarUrl: ''});
+    setYtOpen(false); setYtCode('');
+    setYtStatusError(false);
+    setYtStatus('YouTube desconectado.');
+    notifyYouTubeAccountChanged({signedIn: false});
   };
   const nameInputRef = useRef(null);
   const emailInputRef = useRef(null);
@@ -364,7 +414,7 @@ export default function AuthScreen({ navigation }) {
           {/* Official YouTube account option, inside this login screen */}
           <View style={styles.divider}><View style={styles.dividerLine} /><Text style={styles.dividerText}>conta oficial</Text><View style={styles.dividerLine} /></View>
           <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
-            onPress={() => (ytAccount?.signedIn ? youtubeAuthLogout().then(() => setYtAccount({signedIn: false})) : setYtOpen(!ytOpen))}>
+            onPress={() => (ytAccount?.signedIn ? logoutYouTube() : setYtOpen(!ytOpen))}>
             <Text style={styles.skipButtonText}>{ytAccount?.signedIn ? `YouTube: ${ytAccount.accountName || 'conectado'} — desconectar` : 'Entrar com conta oficial do YouTube'}</Text>
           </TouchableOpacity>
           {ytOpen && !ytAccount?.signedIn && (
@@ -386,7 +436,7 @@ export default function AuthScreen({ navigation }) {
               )}
             </View>
           )}
-          {!!ytStatus && <Text style={{color: '#1db954', marginTop: 8}}>{ytStatus}</Text>}
+          {!!ytStatus && <Text style={{color: ytStatusError ? '#ff6b6b' : '#1db954', marginTop: 8}}>{ytStatus}</Text>}
           {ytAccount?.signedIn && (
             <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
               onPress={async () => {

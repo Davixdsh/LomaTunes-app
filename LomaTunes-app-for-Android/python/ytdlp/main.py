@@ -104,14 +104,26 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "youtube_auth_set_cookie":
             from . import auth, innertube
             result = auth.set_cookie(payload.get("cookie", ""))
-            return {**result, **(innertube.account_status() if result.get("success") else {})}
+            if not result.get("success"):
+                return result
+            status = innertube.account_status()
+            # Profile data enriches the result; it must never override a
+            # completed login back to signed-out.
+            return {**status, **result,
+                    "accountName": status.get("accountName", ""),
+                    "avatarUrl": status.get("avatarUrl", "")}
         if action == "youtube_auth_start":
             from . import auth
             return auth.oauth_start()
         if action == "youtube_auth_poll":
             from . import auth, innertube
             result = auth.oauth_poll()
-            return {**result, **(innertube.account_status() if result.get("signedIn") else {})}
+            if not result.get("signedIn"):
+                return result
+            status = innertube.account_status()
+            return {**status, **result,
+                    "accountName": status.get("accountName", ""),
+                    "avatarUrl": status.get("avatarUrl", "")}
         if action == "youtube_auth_logout":
             from . import auth
             return auth.clear_all()
