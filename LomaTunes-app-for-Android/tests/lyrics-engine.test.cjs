@@ -205,3 +205,15 @@ test('Hall of Fame regression: LRC.RED word lyric beats line lyric, cover kept',
   assert.match(service, /v\.provider !== 'lrc\.red' && \(v\.isrc \|\| v\.coverUrl\)/);
   assert.match(service, /declared.*word|word.*declared/s);
 });
+
+test('karaoke fill paints green from segment progress (b2cc900 regression guard)', () => {
+  // b2cc900 moved the fill to imperative Animated widths, but the parent
+  // effect cleared the widths children had just registered, so the green
+  // clip stayed at width 0 and only the dimmed gray base showed. The fill
+  // must stay driven by segmentProgress(displayMs) with a measured width.
+  const view = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'LyricsView.js'), 'utf8');
+  assert.match(view, /const progress = segmentProgress\(segment, displayMs\)/);
+  assert.match(view, /width: Math\.max\(1, width \* progress\)/);
+  assert.match(view, /color: '#1db954'/);
+  assert.doesNotMatch(view, /widthsRef\.current = new Map\(\)/);
+});
