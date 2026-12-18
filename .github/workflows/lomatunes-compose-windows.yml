@@ -132,9 +132,8 @@ jobs:
           $exe = Get-ChildItem desktopApp/build/compose/binaries -Recurse `
             -Filter LomaTunesCompose.exe | Select-Object -First 1
           if (-not $exe) { throw 'Compose distributable produced no LomaTunesCompose.exe' }
-          $javaExe = Join-Path $exe.DirectoryName 'runtime\bin\java.exe'
-          $modules = & $javaExe --list-modules
-          if ($modules -notmatch '^java\.net\.http@') { throw 'Bundled runtime missing java.net.http module' }
+          $release = Get-Content (Join-Path $exe.DirectoryName 'runtime\release') -Raw
+          if ($release -notmatch 'java\.net\.http') { throw 'Bundled runtime missing java.net.http module' }
           Write-Host 'Bundled runtime includes java.net.http'
           Write-Host "App image: $($exe.DirectoryName)"
           "APP_IMAGE=$($exe.DirectoryName)" >> $env:GITHUB_ENV
