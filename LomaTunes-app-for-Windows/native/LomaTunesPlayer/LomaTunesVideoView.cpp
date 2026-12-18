@@ -80,7 +80,7 @@ void LomaTunesVideoViewComponentView::Initialize(
 void LomaTunesVideoViewComponentView::Teardown() noexcept {
   try {
     if (m_element) {
-      m_element.MediaPlayer(nullptr);
+      m_element.SetMediaPlayer(nullptr);
       m_element = nullptr;
     }
     if (m_island) {
