@@ -189,6 +189,36 @@ test('home fallback is honest when no web session is connected', () => {
   assert.match(home, /accountNotice/);
 });
 
+test('windows native sources compile as UTF-8, no mojibake frame (0.4.4)', () => {
+  // The login window opened and Google's page loaded, but every
+  // accented string in the native frame rendered as mojibake
+  // ("pÃ¡gina", "verificaÃ§Ã£o", "sessÃ£o"): the sources are UTF-8
+  // without BOM and MSVC read them as the ANSI code page, baking
+  // the mojibake into the wide literals. /utf-8 makes source and
+  // execution charsets UTF-8 for the whole native project, which
+  // also covers the miniplayer's accented labels. The frame text
+  // itself stays wide literals through the W APIs.
+  const project = readWindows(
+    'windows/LomaTunesWindows/LomaTunesWindows.vcxproj');
+  assert.match(project, /<AdditionalOptions>[^<]*\/utf-8/);
+  const cpp = readWindows(
+    'native/LomaTunesWebSession/WebSessionWindow.cpp');
+  assert.match(cpp, /L"Entrar no YouTube Music — página oficial do Google"/);
+  assert.match(cpp, /L"Página oficial do Google\/YouTube Music/);
+  assert.match(cpp, /verificação em duas etapas são digitadas/);
+  assert.match(cpp,
+    /Todos os dados da sessão ficam no "\s*L"próprio dispositivo/);
+  assert.match(cpp, /L"Abrindo a página oficial do Google…"/);
+  assert.match(cpp, /Conta detectada: /);
+  assert.doesNotMatch(cpp, /Ã|â€/);
+  assert.doesNotMatch(cpp,
+    /CreateWindowExA|SetWindowTextA|MessageBoxA|DefWindowProcA/);
+  const miniplayer = readWindows(
+    'native/LomaTunesMiniPlayer/MiniPlayerWindow.cpp');
+  assert.match(miniplayer, /L"Letra indisponível"/);
+  assert.doesNotMatch(miniplayer, /Ã|â€/);
+});
+
 test('android login screen failure is an error, not a crash', () => {
   const activity = read(
     'android/app/src/main/java/com/lomatunes/app/WebSessionActivity.kt');

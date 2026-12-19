@@ -83,7 +83,11 @@
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
       <WarningLevel>Level4</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <AdditionalOptions>%(AdditionalOptions) /bigobj</AdditionalOptions>
+      <!-- /utf-8: native sources are UTF-8 without BOM. Without it
+           MSVC reads them as the system ANSI code page, so accented
+           wide literals (login window frame, miniplayer) render as
+           mojibake ("pÃ¡gina", "sessÃ£o") on Davi's machine (0.4.4). -->
+      <AdditionalOptions>%(AdditionalOptions) /bigobj /utf-8</AdditionalOptions>
       <DisableSpecificWarnings>4453;28204</DisableSpecificWarnings>
       <AdditionalIncludeDirectories>
         $(MSBuildThisFileDirectory);
