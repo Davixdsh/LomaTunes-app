@@ -191,7 +191,8 @@ test('flip/history/token audit guards', () => {
   assert.match(surface, /HorizontalAlignment::Stretch/);
   // Token: web clients only, fresh-token retry, account recs wired.
   const innertube = read('python/ytdlp/innertube.py');
-  assert.match(innertube, /client_name in \("WEB", "WEB_REMIX"\)/);
+  assert.match(innertube, /auth_mode == "web"/);
+  assert.match(innertube, /web_client = client_name in \("WEB", "WEB_REMIX", "TVHTML5"\)/);
   assert.match(innertube, /force_refresh/);
   assert.match(innertube, /authenticated=True/);
   assert.match(innertube, /application\/vnd\.apple\.mpegurl/);

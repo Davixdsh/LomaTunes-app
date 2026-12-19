@@ -264,7 +264,8 @@ test('account recommendations and history button contracts', () => {
   const home = readAndroid('src/screens/Home.js');
   const authScreen = readAndroid('src/screens/AuthScreen.js');
   assert.match(inner, /"TVHTML5": \{/);
-  assert.match(inner, /\("www\.youtube\.com", "TVHTML5", \{"browseId": "FEwhat_to_watch"\}\)/);
+  assert.match(inner, /"FEwhat_to_watch", "oauth", True/);
+  assert.match(inner, /"FEmusic_home", "web", True/);
   assert.match(inner, /account\/accounts_list", "TVHTML5"/);
   assert.match(authPy, /client_name == "TVHTML5"/);
   assert.match(home, /addListener\?\.\('focus'/);
