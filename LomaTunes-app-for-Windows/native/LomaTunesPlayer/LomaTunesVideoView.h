@@ -44,6 +44,9 @@ struct LomaTunesVideoViewComponentView
   winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement m_element{nullptr};
   winrt::Microsoft::ReactNative::ComponentView::Destroying_revoker m_destroying;
   winrt::Microsoft::UI::Xaml::FrameworkElement::Loaded_revoker m_loaded;
+  winrt::Windows::Media::Playback::MediaPlayer::MediaOpened_revoker m_opened;
+  winrt::Windows::Media::Playback::MediaPlaybackSession::
+      NaturalVideoSizeChanged_revoker m_sizeChanged;
 };
 #endif
 

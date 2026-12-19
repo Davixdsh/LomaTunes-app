@@ -883,16 +883,18 @@ def _pick_video(formats: List[Dict[str, Any]], data: Dict[str, Any],
              if str(f.get("mimeType", "")).startswith("video/")
              and _codec(str(f.get("mimeType", "")), "audio") != "none"
              and int(f.get("height") or 0) <= max_height]
-    if muxed:
-        return max(muxed, key=lambda f: (
-            1 if _codec(str(f.get("mimeType", "")), "video").startswith("avc1") else 0,
-            int(f.get("height") or 0),
-            int(f.get("bitrate") or 0),
-        ))
+    avc = [f for f in muxed
+           if _codec(str(f.get("mimeType", "")), "video").startswith("avc1")]
+    if avc:
+        return max(avc, key=lambda f: (int(f.get("height") or 0),
+                                       int(f.get("bitrate") or 0)))
     hls = (data.get("streamingData") or {}).get("hlsManifestUrl")
     if hls:
         return {"url": hls, "mimeType": 'video/mp4; codecs="avc1.640028, mp4a.40.2"',
                 "itag": "hls", "height": 0, "width": 0, "fps": 0, "bitrate": 0}
+    if muxed:
+        return max(muxed, key=lambda f: (int(f.get("height") or 0),
+                                         int(f.get("bitrate") or 0)))
     return None
 
 
@@ -916,6 +918,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     if _auth.has_cookie():
         attempts += [("WEB_REMIX", True), ("WEB", True)]
     last_error: Optional[InnerTubeError] = None
+    deferred_video = None  # (result, client_name, use_account, data)
     # Error precedence: the account fallback runs last, and its failure
     # (the TV-OAuth Bearer is rejected by web player calls with HTTP 400
     # invalid argument) must never mask why anonymous extraction failed
@@ -959,6 +962,16 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                     "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED"),
                     use_account)
                 continue
+            # VISIONOS (first client) usually offers only HLS, whose
+            # variants can be VP9/AV1 this PC cannot decode: audio with
+            # a gray surface. Keep it as fallback and keep trying the
+            # other clients for a muxed AVC MP4, which MediaPlayer and
+            # ExoPlayer both decode. Same for non-AVC muxed (WebM/VP9).
+            if media_type == "video" and deferred_video is None and (
+                    fmt.get("itag") == "hls"
+                    or not str(result.get("vcodec", "")).startswith("avc1")):
+                deferred_video = (result, client_name, use_account, data)
+                continue
             _capture_tracking(video_id, data, authenticated=use_account)
             if fmt.get("itag") == "hls":
                 # Real HLS identity: the Windows player must take the
@@ -972,6 +985,14 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
             return result
         _remember(InnerTubeError("Formato de stream não encontrado",
                                  "YTDLP_FORMAT_NOT_FOUND"), use_account)
+    if deferred_video is not None:
+        result, client_name, use_account, data = deferred_video
+        _capture_tracking(video_id, data, authenticated=use_account)
+        if result.get("format_id") == "hls":
+            result.update({"protocol": "m3u8", "playback_ext": "m3u8",
+                           "ext": "mp4",
+                           "mime_type": "application/vnd.apple.mpegurl"})
+        return result
     raise last_error or InnerTubeError("InnerTube extraction failed")
 
 

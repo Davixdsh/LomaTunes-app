@@ -44,6 +44,23 @@ class InnerTubeTest(unittest.TestCase):
         self.assertEqual(result["format_id"], "18")
         self.assertNotEqual(result["acodec"], "none")
 
+    def test_video_defers_hls_for_avc_mp4(self):
+        # VISIONOS offers only HLS (VP9/AV1 variants can paint gray on
+        # Windows); a later client's muxed AVC MP4 must win.
+        hls_only = {"playabilityStatus": {"status": "OK"},
+                    "videoDetails": {"title": "Song", "lengthSeconds": "200"},
+                    "streamingData": {"formats": [], "adaptiveFormats": [],
+                                      "hlsManifestUrl": "https://cdn.example/hls.m3u8"}}
+        with patch.object(innertube, "_player",
+                          side_effect=[hls_only, PLAYER]), \
+                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube._auth, "access_token", return_value=""), \
+                patch.object(innertube._auth, "has_cookie", return_value=False):
+            result = innertube.get_stream("abcdefghijk", "video", "1080p")
+        self.assertEqual(result["format_id"], "18")
+        self.assertTrue(result["vcodec"].startswith("avc1"))
+        self.assertEqual(result["ext"], "mp4")
+
     def test_bot_block_maps_to_retryable_code(self):
         blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                          "reason": "Sign in to confirm you're not a bot"}}

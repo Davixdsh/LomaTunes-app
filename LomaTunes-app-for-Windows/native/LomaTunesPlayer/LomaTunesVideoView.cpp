@@ -66,6 +66,28 @@ void LomaTunesVideoViewComponentView::Initialize(
           if (auto self = weakLoaded.get()) self->AttachPlayer(true);
         });
 
+    // The element attaches before the source opens (same mount starts
+    // the load): Loaded fires with duration 0, so no frame is forced
+    // and the gray placeholder can stay over a playing MP4. Re-attach
+    // and force the frame when the media actually opens / its video
+    // size becomes known.
+    try {
+      auto player = lomatunes::PlayerEngine::Instance().Player();
+      winrt::weak_ref<LomaTunesVideoViewComponentView> weakOpened{get_weak()};
+      m_opened = player.MediaOpened(
+          winrt::auto_revoke,
+          [weakOpened](winrt::Windows::Media::Playback::MediaPlayer const&,
+                       winrt::Windows::Foundation::IInspectable const&) {
+            if (auto self = weakOpened.get()) self->AttachPlayer(true);
+          });
+      m_sizeChanged = player.PlaybackSession().NaturalVideoSizeChanged(
+          winrt::auto_revoke,
+          [weakOpened](
+              winrt::Windows::Media::Playback::MediaPlaybackSession const&,
+              winrt::Windows::Foundation::IInspectable const&) {
+            if (auto self = weakOpened.get()) self->AttachPlayer(true);
+          });
+    } catch (...) {}
     m_island = winrt::Microsoft::UI::Xaml::XamlIsland{};
     m_island.Content(m_element);
     view.as<winrt::Microsoft::ReactNative::Composition::
@@ -98,6 +120,8 @@ void LomaTunesVideoViewComponentView::Initialize(
 void LomaTunesVideoViewComponentView::Teardown() noexcept {
   try {
     m_loaded.revoke();
+    m_opened.revoke();
+    m_sizeChanged.revoke();
     if (m_element) {
       m_element.SetMediaPlayer(nullptr);
       m_element = nullptr;
