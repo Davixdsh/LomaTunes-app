@@ -15,7 +15,7 @@ function loadProfileService(storage) {
     .replace(/^export\s+/gm, '');
   return new Function(
     'AsyncStorage',
-    `${source}; return { DEFAULT_PROFILE_ID, loadProfiles, getProfilesSnapshot, getActiveProfileId, isDefaultProfile, profileScopedKey, profileScopedScope, setActiveProfile, createProfile, updateActiveProfileIdentity, clearActiveProfileIdentity, clearActiveProfileOAuthIdentity, updateActiveProfileWebIdentity, clearActiveProfileWebIdentity };`,
+    `${source}; return { DEFAULT_PROFILE_ID, loadProfiles, getProfilesSnapshot, getActiveProfileId, isDefaultProfile, profileScopedKey, profileScopedScope, setActiveProfile, createProfile, updateActiveProfileIdentity, clearActiveProfileIdentity, clearActiveProfileOAuthIdentity, updateActiveProfileWebIdentity, clearActiveProfileWebIdentity, removeProfile, renameProfile, profileScopedKeyFor };`,
   )(storage);
 }
 
@@ -26,6 +26,8 @@ function fakeStorage(initial = {}) {
     async getItem(key) { return values.has(key) ? values.get(key) : null; },
     async setItem(key, value) { values.set(key, value); },
     async removeItem(key) { values.delete(key); },
+    async getAllKeys() { return [...values.keys()]; },
+    async multiRemove(keys) { for (const key of keys) values.delete(key); },
   };
 }
 
@@ -188,4 +190,160 @@ test('disposable caches are shared between profiles, identity is Google-first', 
     assert.match(app, /onProfileChange\(async/);
     assert.match(app, /await youtubeAuthSetProfile\(snapshot\.activeId\)/);
   }
+});
+
+test('profile removal: default refused, other kept, active falls back', async () => {
+  const storage = fakeStorage();
+  const svc = loadProfileService(storage);
+  await svc.loadProfiles();
+  const maria = await svc.createProfile('Maria');
+  const joao = await svc.createProfile('João');
+  assert.equal(svc.getActiveProfileId(), joao.id);
+  // The default profile can never be removed.
+  assert.equal((await svc.removeProfile('principal')).success, false);
+  assert.equal(svc.getProfilesSnapshot().profiles.length, 3);
+  // Removing a non-active profile keeps the active one and the rest.
+  const removedMaria = await svc.removeProfile(maria.id);
+  assert.equal(removedMaria.success, true);
+  assert.equal(removedMaria.wasActive, false);
+  assert.equal(svc.getActiveProfileId(), joao.id);
+  assert.deepEqual(
+    svc.getProfilesSnapshot().profiles.map(p => p.id), ['principal', joao.id]);
+  // Removing the active profile returns to the default one, and the
+  // persisted registry no longer lists it (picker gate: one profile).
+  const removedJoao = await svc.removeProfile(joao.id);
+  assert.equal(removedJoao.success, true);
+  assert.equal(removedJoao.wasActive, true);
+  assert.equal(svc.getActiveProfileId(), 'principal');
+  const registry = JSON.parse(storage.values.get('@loma_profiles_v1'));
+  assert.equal(registry.profiles.length, 1);
+  assert.equal(registry.activeId, 'principal');
+  // Namespaced key helper targets a specific profile.
+  assert.equal(svc.profileScopedKeyFor('p9', '@loma_user_id'),
+    '@loma_user_id::profile:p9');
+  assert.equal(svc.profileScopedKeyFor('principal', '@loma_user_id'),
+    '@loma_user_id');
+});
+
+test('delete profile UI and data wiring', () => {
+  const picker = read('src/screens/ProfilePicker.js');
+  // Three dots on every profile, opening the menu without
+  // choosing/entering that profile. Delete is non-default only.
+  assert.match(picker, /menuFor\.id !== DEFAULT_PROFILE_ID/);
+  assert.doesNotMatch(picker, /profile\.id !== DEFAULT_PROFILE_ID/);
+  assert.match(picker, /Opções do perfil/);
+  assert.match(picker, /⋮/);
+  const dotsAt = picker.indexOf('profile-picker-options-');
+  const dotsBlock = picker.slice(dotsAt, dotsAt + 700);
+  assert.match(dotsBlock, /setMenuFor\(profile\)/);
+  assert.doesNotMatch(dotsBlock, /choose\(profile\.id\)/);
+  // Menu offers Excluir perfil; confirmation is explicit, scoped to
+  // that profile only, irreversible, and cancel deletes nothing.
+  assert.match(picker, /Excluir perfil/);
+  assert.match(picker, /Só os dados deste perfil/);
+  assert.match(picker, /Não dá para desfazer/);
+  assert.match(picker, /profile-picker-delete-cancel/);
+  assert.match(picker, /deleteProfile\(profile\.id\)/);
+
+  const data = read('src/services/dataManagementService.js');
+  const start = data.indexOf('export async function deleteProfile');
+  const end = data.indexOf('/** App-wide clear:');
+  const body = data.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  // Default refused; sessions cleared for the target only, Python
+  // pointed back (default when the active one was deleted).
+  assert.match(body, /profileId === DEFAULT_PROFILE_ID/);
+  assert.match(body, /youtubeAuthSetProfile\(profileId\)/);
+  assert.match(body, /youtubeAuthClearAll\(\)/);
+  assert.match(body, /wasActive \? DEFAULT_PROFILE_ID : previousActiveId/);
+  // Only the target's namespaced keys; shared caches are not cleared.
+  assert.match(body, /belongsToTarget/);
+  assert.doesNotMatch(body, /clearAllCache|clearLyricsCache|clearCoverCache/);
+  // Offline files only when no remaining profile references them.
+  assert.match(body, /referenced\.has\(path\)/);
+  assert.match(body, /deleteOfflineFiles\(onlyTarget\)/);
+  // Partial failure keeps the profile and reports honestly.
+  assert.match(body, /O perfil continua na lista/);
+  assert.match(body, /removeProfile\(profileId\)/);
+  // Extra profiles never synced: no cloud deletion in this path.
+  assert.doesNotMatch(body, /clearCloudUserData/);
+
+  // Offline file deletion exists on both bridges and both Python
+  // copies, restricted to the app offline directory.
+  assert.match(read('src/native/YtDlpBridge.js'), /deleteOfflineFiles/);
+  assert.match(readWindows('src/adapters/YtDlpBridge.windows.js'),
+    /offline_delete_files/);
+  for (const download of [read('python/ytdlp/download.py'),
+    readWindows('python/ytdlp/download.py')]) {
+    assert.match(download, /def delete_offline_files/);
+    assert.match(download, /parent != "offline"/);
+  }
+  assert.match(read('python/ytdlp/main.py'), /offline_delete_files/);
+  assert.match(readWindows('python/ytdlp/main.py'), /offline_delete_files/);
+  assert.match(
+    read('android/app/src/main/java/com/lomatunes/app/YtDlpModule.kt'),
+    /fun deleteOfflineFiles/);
+});
+
+test('rename: manual name preserved, YouTube name by choice, photo per profile', async () => {
+  const storage = fakeStorage();
+  const svc = loadProfileService(storage);
+  await svc.loadProfiles();
+  // Empty name refused; default profile can be renamed.
+  assert.equal((await svc.renameProfile('principal', '   ')).success, false);
+  assert.equal((await svc.renameProfile('principal', 'Davi')).success, true);
+  assert.equal(svc.getProfilesSnapshot().active.name, 'Davi');
+  // Connected YouTube identity arrives: photo becomes the cover and
+  // the account name is snapshotted, but the manual name stays.
+  await svc.updateActiveProfileIdentity(
+    { name: 'Real Channel', avatarUrl: 'https://example.com/yt.jpg' });
+  let active = svc.getProfilesSnapshot().active;
+  assert.equal(active.name, 'Davi');
+  assert.equal(active.accountName, 'Real Channel');
+  assert.equal(active.avatarUrl, 'https://example.com/yt.jpg');
+  // A later account read still does not overwrite the manual name.
+  await svc.updateActiveProfileIdentity(
+    { name: 'Real Channel 2', avatarUrl: 'https://example.com/yt2.jpg' });
+  active = svc.getProfilesSnapshot().active;
+  assert.equal(active.name, 'Davi');
+  assert.equal(active.accountName, 'Real Channel 2');
+  // Explicit choice switches to the YouTube name...
+  await svc.renameProfile('principal', 'Real Channel 2', { fromYouTube: true });
+  active = svc.getProfilesSnapshot().active;
+  assert.equal(active.name, 'Real Channel 2');
+  assert.equal(active.nameEdited, false);
+  // ...and disconnecting drops back to the local name, photo gone.
+  await svc.clearActiveProfileOAuthIdentity();
+  active = svc.getProfilesSnapshot().active;
+  assert.equal(active.name, 'Davi');
+  assert.equal(active.avatarUrl, '');
+  assert.equal(active.accountName, '');
+  // Another profile never inherits this profile's photo or name.
+  const maria = await svc.createProfile('Maria');
+  assert.equal(svc.getProfilesSnapshot().active.avatarUrl, '');
+  assert.equal(svc.getProfilesSnapshot().active.name, 'Maria');
+  await svc.renameProfile(maria.id, 'Maria Clara');
+  assert.equal(svc.getProfilesSnapshot().active.name, 'Maria Clara');
+  const registry = JSON.parse(storage.values.get('@loma_profiles_v1'));
+  assert.equal(registry.profiles[1].name, 'Maria Clara');
+  assert.equal(registry.profiles[1].nameEdited, true);
+});
+
+test('picker menu: edit name for all, delete only non-default, cover is YouTube photo', () => {
+  const picker = read('src/screens/ProfilePicker.js');
+  assert.match(picker, /Editar nome/);
+  assert.match(picker, /profile-picker-edit-name/);
+  assert.match(picker, /profile-picker-save-name/);
+  assert.match(picker, /profile-picker-edit-cancel/);
+  assert.match(picker, /Usar nome do YouTube/);
+  assert.match(picker, /renameProfile\(profile\.id, name, \{ fromYouTube \}\)/);
+  // Manual name wins in display; cover is the connected account photo
+  // (OAuth avatar first, then web-session avatar), else the initial.
+  assert.match(picker, /profile\.nameEdited \|\| profile\.googleName/);
+  assert.match(picker, /profile\.avatarUrl \|\| profile\.webAvatar/);
+  // Delete option sits inside the non-default condition.
+  const menuAt = picker.indexOf('profile-picker-edit-name');
+  const deleteAt = picker.indexOf('profile-picker-delete"');
+  const condAt = picker.indexOf('menuFor.id !== DEFAULT_PROFILE_ID');
+  assert.ok(menuAt >= 0 && condAt > menuAt && deleteAt > condAt);
 });

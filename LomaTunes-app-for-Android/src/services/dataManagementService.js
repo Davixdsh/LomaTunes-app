@@ -12,14 +12,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearLyricsCache } from './lyricsService';
 import { clearMediaCache } from './cacheMaintenanceService';
 import { clearCoverCache } from './coverCacheService';
-import { getActiveProfileId, DEFAULT_PROFILE_ID, clearActiveProfileIdentity, loadProfiles, resetProfilesMemory } from './profileService';
+import { getActiveProfileId, DEFAULT_PROFILE_ID, clearActiveProfileIdentity, loadProfiles, resetProfilesMemory, profileScopedKeyFor, removeProfile } from './profileService';
 import { getUserId, logoutUser } from './userService';
 import { clearCloudUserData } from './musicService';
 import { resetRecommendationProfileMemory } from './recommendationProfileService';
 import { resetMusicPreferencesMemory } from './musicPreferencesService';
 import { resetOfflineMemory } from './offlineService';
 import { clearSearchCache } from './searchService';
-import { youtubeAuthClearAll, youtubeAuthSetProfile } from '../native/YtDlpBridge';
+import { youtubeAuthClearAll, youtubeAuthSetProfile, deleteOfflineFiles } from '../native/YtDlpBridge';
 import { clearWebSessionConsent } from './youtubeWebSessionService';
 import { notifyYouTubeAccountChanged } from './youtubeAccountService';
 
@@ -101,6 +101,124 @@ export async function clearProfileData() {
   return { success: true, removed: removedKeys + cloudRemoved + (cache.removed || 0), removedKeys, cloudRemoved };
 }
 
+const OFFLINE_REGISTRY_KEY = '@lomatunes_offline_v1';
+
+function offlinePathsOf(raw) {
+  try {
+    const registry = JSON.parse(raw || '{}');
+    const paths = [];
+    for (const entry of Object.values(registry || {})) {
+      if (entry?.filePath) paths.push(String(entry.filePath));
+      if (entry?.artworkPath) paths.push(String(entry.artworkPath));
+    }
+    return paths;
+  } catch (_) { return []; }
+}
+
+/**
+ * Delete a local profile and ALL of its data, only its data: registry
+ * record (name/photo/identities), both YouTube credentials (official
+ * code + web session, encrypted per profile), consent, playlists,
+ * favorites, history/recommendations, preferences, downloads/offline
+ * registry and files no other profile references, Home cache and
+ * every namespaced key. Extra profiles never synced, so the shared
+ * Firebase account copy is never touched here. Shared disposable
+ * caches (lyrics/covers/media) stay, as decided. The default profile
+ * cannot be deleted. Deleting the active profile returns to the
+ * default one, with the Python session swapped before the remount.
+ * A partial failure keeps the profile listed and reports the error,
+ * so the person can retry instead of being told it worked.
+ */
+export async function deleteProfile(profileId) {
+  const snapshot = await loadProfiles().catch(() => null);
+  const target = snapshot?.profiles?.find(p => p.id === profileId);
+  if (!target) return { success: false, error: 'Perfil não encontrado.' };
+  if (profileId === DEFAULT_PROFILE_ID) {
+    return { success: false, error: 'O perfil principal não pode ser excluído.' };
+  }
+  const previousActiveId = getActiveProfileId();
+  const wasActive = previousActiveId === profileId;
+  const failures = [];
+  try {
+    const keys = typeof AsyncStorage.getAllKeys === 'function'
+      ? await AsyncStorage.getAllKeys() : [];
+    // Offline files: delete only the ones no remaining profile
+    // references (the same song downloaded by two profiles is one
+    // file on disk and must survive for the other profile).
+    const targetOfflineKey = profileScopedKeyFor(profileId, OFFLINE_REGISTRY_KEY);
+    const targetPaths = offlinePathsOf(
+      await AsyncStorage.getItem(targetOfflineKey).catch(() => null));
+    if (targetPaths.length) {
+      const referenced = new Set();
+      for (const profile of snapshot.profiles) {
+        if (profile.id === profileId) continue;
+        const raw = await AsyncStorage.getItem(
+          profileScopedKeyFor(profile.id, OFFLINE_REGISTRY_KEY)).catch(() => null);
+        for (const path of offlinePathsOf(raw)) referenced.add(path);
+      }
+      const onlyTarget = [...new Set(targetPaths)].filter(path => !referenced.has(path));
+      if (onlyTarget.length) {
+        const result = await deleteOfflineFiles(onlyTarget).catch(() => null);
+        if (!result || result.success === false || (result.errors || []).length) {
+          failures.push('downloads offline');
+        }
+      }
+    }
+    // Both YouTube credentials of the target profile only: point the
+    // Python side at it, clear, then point it back -- to the default
+    // profile when the deleted one was active (before any remount),
+    // otherwise back to the profile that stays active.
+    await youtubeAuthSetProfile(profileId);
+    const cleared = await youtubeAuthClearAll().catch(() => null);
+    if (!cleared || cleared.success === false) failures.push('contas do YouTube');
+    await youtubeAuthSetProfile(wasActive ? DEFAULT_PROFILE_ID : previousActiveId)
+      .catch(() => null);
+    // Every namespaced key of the target: user-data suffix and scoped
+    // playlist/preference records. Un-namespaced keys are the default
+    // profile's; shared caches carry no namespace and stay.
+    const belongsToTarget = (key) => {
+      const text = String(key);
+      if (text === '@loma_profiles_v1') return false;
+      const suffix = text.match(/::profile:([A-Za-z0-9_-]+)$/);
+      if (suffix) return suffix[1] === profileId;
+      const scoped = text.match(/\/(?:profile(?::|%3A)([A-Za-z0-9_-]+)(?::|%3A))/i);
+      if (scoped) return scoped[1] === profileId;
+      return false;
+    };
+    const dataKeys = keys.filter(key =>
+      DATA_KEY_PREFIXES.some(prefix => String(key).startsWith(prefix))
+      && belongsToTarget(key));
+    if (dataKeys.length && typeof AsyncStorage.multiRemove === 'function') {
+      await AsyncStorage.multiRemove(dataKeys);
+    } else {
+      for (const key of dataKeys) await AsyncStorage.removeItem(key);
+    }
+    if (failures.length) {
+      // Keep the profile listed so deletion can be retried; restore
+      // the Python session to the still-active profile.
+      await youtubeAuthSetProfile(previousActiveId).catch(() => null);
+      return {
+        success: false,
+        error: `Não foi possível apagar tudo deste perfil (${failures.join(', ')}). `
+          + 'O perfil continua na lista; tente excluir de novo.',
+      };
+    }
+    if (wasActive) {
+      resetRecommendationProfileMemory();
+      resetMusicPreferencesMemory();
+      resetOfflineMemory();
+      clearSearchCache();
+      notifyYouTubeAccountChanged({ signedIn: false });
+    }
+    const removed = await removeProfile(profileId);
+    if (!removed.success) return removed;
+    return { success: true, wasActive, profiles: removed.profiles, activeId: removed.activeId };
+  } catch (error) {
+    await youtubeAuthSetProfile(previousActiveId).catch(() => null);
+    return { success: false, error: error?.message || String(error) };
+  }
+}
+
 /** App-wide clear: every profile, every Google and web session, the synced
  * account data and the LomaTunes login. Separate from the per-profile
  * clear above, which touches only the active profile. */
@@ -144,4 +262,4 @@ export async function clearAppData() {
   }
 }
 
-export default { clearAllCache, clearProfileData, clearAppData };
+export default { clearAllCache, clearProfileData, clearAppData, deleteProfile };

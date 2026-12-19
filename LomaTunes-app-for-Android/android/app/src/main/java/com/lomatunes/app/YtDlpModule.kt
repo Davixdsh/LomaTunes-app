@@ -362,6 +362,20 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         }
     }
 
+    /**
+     * Delete offline-library files of a removed local profile.
+     * payloadJson: { "files": ["/data/.../files/offline/<id>.m4a", ...] }
+     * The Python side only accepts files inside the offline directory.
+     */
+    @ReactMethod
+    fun deleteOfflineFiles(payloadJson: String, promise: Promise) {
+        runQueuedPython(promise, catalogExecutor) { py ->
+            val result = py.getModule("ytdlp.main")
+                .callAttr("request_json", "offline_delete_files", payloadJson).toString()
+            jsonToWritable(JSONTokener(result).nextValue())
+        }
+    }
+
     @ReactMethod
     fun addListener(eventName: String) = Unit
 

@@ -5,7 +5,12 @@
  * (with a single profile the app opens straight on Home), and from
  * Profile > Adicionar perfil / Trocar de perfil. Each profile shows
  * photo and name; the last tile adds a new profile, which starts
- * empty and signed out (no Google account carries over).
+ * empty and signed out (no Google account carries over). Every profile
+ * has a three-dots menu in its corner: "Editar nome" for all, plus
+ * "Excluir perfil" for non-default ones (deletes only that profile's
+ * data). The profile cover is the connected YouTube account's photo
+ * when that profile has YouTube connected; a manually edited name is
+ * never overwritten by the account name.
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -24,13 +29,22 @@ import {
   onProfileChange,
   setActiveProfile,
   createProfile,
+  DEFAULT_PROFILE_ID,
+  renameProfile,
 } from '../services/profileService';
+import { deleteProfile } from '../services/dataManagementService';
 
 export default function ProfilePickerScreen({ onChoose, navigation }) {
   const [snapshot, setSnapshot] = useState(null);
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
+  // Three-dots menu / delete confirmation for one non-default profile.
+  const [menuFor, setMenuFor] = useState(null);
+  const [confirmFor, setConfirmFor] = useState(null);
+  const [editingFor, setEditingFor] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [deleteError, setDeleteError] = useState('');
 
   useEffect(() => {
     let alive = true;
@@ -63,45 +77,105 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
     }
   }, [busy, navigation, newName, onChoose]);
 
+  const remove = useCallback(async (profile) => {
+    if (busy) return;
+    setBusy(true);
+    setDeleteError('');
+    try {
+      const result = await deleteProfile(profile.id);
+      if (!result.success) {
+        setDeleteError(result.error || 'Não foi possível excluir o perfil.');
+        return;
+      }
+      setMenuFor(null);
+      setConfirmFor(null);
+      // Only the default profile left: the picker no longer applies,
+      // enter the app as the default profile.
+      if ((result.profiles || []).length < 2 && onChoose) {
+        onChoose(DEFAULT_PROFILE_ID);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, onChoose]);
+
   const profiles = snapshot?.profiles || [];
+  const displayName = (profile) => (profile.nameEdited || profile.googleName
+    ? profile.name : (profile.webName || profile.name));
+  const youTubeName = (profile) => profile.accountName || profile.webName || '';
+
+  const saveName = useCallback(async (profile, name, fromYouTube = false) => {
+    if (busy) return;
+    setBusy(true);
+    setDeleteError('');
+    try {
+      const result = await renameProfile(profile.id, name, { fromYouTube });
+      if (!result.success) {
+        setDeleteError(result.error || 'Não foi possível salvar o nome.');
+        return;
+      }
+      setEditingFor(null);
+      setMenuFor(null);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy]);
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.title}>Quem está ouvindo?</Text>
       <View style={styles.grid}>
         {profiles.map((profile, index) => (
-          <Focusable
-            key={profile.id}
-            id={`profile-picker-${profile.id}`}
-            group="profile-picker"
-            order={index}
-            onPress={() => choose(profile.id)}
-          >
-            <TouchableOpacity
-              focusable={false}
-              style={styles.tile}
+          <View key={profile.id} style={styles.tileWrap}>
+            <Focusable
+              id={`profile-picker-${profile.id}`}
+              group="profile-picker"
+              order={index * 2}
               onPress={() => choose(profile.id)}
-              accessibilityRole="button"
-              accessibilityLabel={`Entrar como ${profile.googleName ? profile.name : (profile.webName || profile.name)}`}
             >
-              {(profile.avatarUrl || profile.webAvatar) ? (
-                <Image source={{ uri: profile.avatarUrl || profile.webAvatar }} style={styles.avatar} />
-              ) : (
-                <View style={styles.avatarPlaceholder}>
-                  <Text style={styles.avatarText}>
-                    {((profile.googleName ? profile.name : (profile.webName || profile.name)) || '?').charAt(0).toUpperCase()}
-                  </Text>
-                </View>
-              )}
-              <Text style={styles.name} numberOfLines={1}>{profile.googleName ? profile.name : (profile.webName || profile.name)}</Text>
-            </TouchableOpacity>
-          </Focusable>
+              <TouchableOpacity
+                focusable={false}
+                style={styles.tile}
+                onPress={() => choose(profile.id)}
+                accessibilityRole="button"
+                accessibilityLabel={`Entrar como ${displayName(profile)}`}
+              >
+                {(profile.avatarUrl || profile.webAvatar) ? (
+                  <Image source={{ uri: profile.avatarUrl || profile.webAvatar }} style={styles.avatar} />
+                ) : (
+                  <View style={styles.avatarPlaceholder}>
+                    <Text style={styles.avatarText}>
+                      {(displayName(profile) || '?').charAt(0).toUpperCase()}
+                    </Text>
+                  </View>
+                )}
+                <Text style={styles.name} numberOfLines={1}>{displayName(profile)}</Text>
+              </TouchableOpacity>
+            </Focusable>
+            <Focusable
+                id={`profile-picker-options-${profile.id}`}
+                group="profile-picker"
+                order={index * 2 + 1}
+                style={styles.dotsWrap}
+                onPress={() => { setConfirmFor(null); setEditingFor(null); setDeleteError(''); setMenuFor(profile); }}
+              >
+                <TouchableOpacity
+                  focusable={false}
+                  style={styles.dotsButton}
+                  onPress={() => { setConfirmFor(null); setEditingFor(null); setDeleteError(''); setMenuFor(profile); }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Opções do perfil ${displayName(profile)}`}
+                >
+                  <Text style={styles.dotsText}>⋮</Text>
+                </TouchableOpacity>
+            </Focusable>
+          </View>
         ))}
 
         <Focusable
           id="profile-picker-add"
           group="profile-picker"
-          order={profiles.length}
+          order={profiles.length * 2}
           onPress={() => setAdding(true)}
         >
           <TouchableOpacity
@@ -119,6 +193,111 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
         </Focusable>
       </View>
 
+      {menuFor && !confirmFor && !editingFor && (
+        <View style={styles.addBox}>
+          <Text style={styles.addTitle}>{displayName(menuFor)}</Text>
+          <Focusable id="profile-picker-edit-name" group="profile-picker" order={profiles.length * 2 + 2}
+            onPress={() => { setEditName(displayName(menuFor)); setDeleteError(''); setEditingFor(menuFor); }}>
+            <TouchableOpacity focusable={false} style={styles.createButton}
+              onPress={() => { setEditName(displayName(menuFor)); setDeleteError(''); setEditingFor(menuFor); }}
+              disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Editar nome">
+              <Text style={styles.createButtonText}>Editar nome</Text>
+            </TouchableOpacity>
+          </Focusable>
+          {menuFor.id !== DEFAULT_PROFILE_ID && (
+          <Focusable id="profile-picker-delete" group="profile-picker" order={profiles.length * 2 + 3}
+            onPress={() => setConfirmFor(menuFor)}>
+            <TouchableOpacity focusable={false} style={[styles.deleteButton, styles.menuButtonGap]}
+              onPress={() => setConfirmFor(menuFor)} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Excluir perfil">
+              <Text style={styles.deleteButtonText}>Excluir perfil</Text>
+            </TouchableOpacity>
+          </Focusable>
+          )}
+          <Focusable id="profile-picker-menu-cancel" group="profile-picker" order={profiles.length * 2 + 4}
+            onPress={() => setMenuFor(null)}>
+            <TouchableOpacity focusable={false} style={[styles.cancelButton, styles.menuButtonGap]}
+              onPress={() => setMenuFor(null)} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Cancelar">
+              <Text style={styles.cancelButtonText}>Cancelar</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </View>
+      )}
+
+      {editingFor && (
+        <View style={styles.addBox}>
+          <Text style={styles.addTitle}>Editar nome</Text>
+          <TextInput
+            style={styles.input}
+            value={editName}
+            onChangeText={setEditName}
+            placeholder="Nome do perfil"
+            placeholderTextColor="#727272"
+            autoFocus
+            onSubmitEditing={() => saveName(editingFor, editName)}
+          />
+          {!!deleteError && <Text style={styles.errorText}>{deleteError}</Text>}
+          <Focusable id="profile-picker-save-name" group="profile-picker" order={profiles.length * 2 + 2}
+            onPress={() => saveName(editingFor, editName)}>
+            <TouchableOpacity focusable={false} style={styles.createButton}
+              onPress={() => saveName(editingFor, editName)} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Salvar nome">
+              <Text style={styles.createButtonText}>{busy ? 'Salvando…' : 'Salvar'}</Text>
+            </TouchableOpacity>
+          </Focusable>
+          {!!youTubeName(editingFor) && youTubeName(editingFor) !== displayName(editingFor) && (
+          <Focusable id="profile-picker-youtube-name" group="profile-picker" order={profiles.length * 2 + 3}
+            onPress={() => saveName(editingFor, youTubeName(editingFor), true)}>
+            <TouchableOpacity focusable={false} style={[styles.cancelButton, styles.menuButtonGap]}
+              onPress={() => saveName(editingFor, youTubeName(editingFor), true)} disabled={busy}
+              accessibilityRole="button"
+              accessibilityLabel={`Usar nome do YouTube: ${youTubeName(editingFor)}`}>
+              <Text style={styles.cancelButtonText}>Usar nome do YouTube: {youTubeName(editingFor)}</Text>
+            </TouchableOpacity>
+          </Focusable>
+          )}
+          <Focusable id="profile-picker-edit-cancel" group="profile-picker" order={profiles.length * 2 + 4}
+            onPress={() => { setEditingFor(null); setMenuFor(null); setDeleteError(''); }}>
+            <TouchableOpacity focusable={false} style={[styles.cancelButton, styles.menuButtonGap]}
+              onPress={() => { setEditingFor(null); setMenuFor(null); setDeleteError(''); }} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Cancelar">
+              <Text style={styles.cancelButtonText}>Cancelar</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </View>
+      )}
+
+      {confirmFor && (
+        <View style={styles.addBox}>
+          <Text style={styles.addTitle}>Excluir o perfil {displayName(confirmFor)}?</Text>
+          <Text style={styles.addHint}>
+            Todos os dados deste perfil serão apagados: playlists, favoritos,
+            histórico, recomendações, preferências, downloads e as contas do
+            Google/YouTube conectadas nele. Só os dados deste perfil — o perfil
+            principal e os outros perfis não são afetados. Não dá para desfazer.
+          </Text>
+          {!!deleteError && <Text style={styles.errorText}>{deleteError}</Text>}
+          <Focusable id="profile-picker-delete-confirm" group="profile-picker" order={profiles.length * 2 + 2}
+            onPress={() => remove(confirmFor)}>
+            <TouchableOpacity focusable={false} style={styles.deleteButton}
+              onPress={() => remove(confirmFor)} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Excluir perfil">
+              <Text style={styles.deleteButtonText}>{busy ? 'Excluindo…' : 'Excluir perfil'}</Text>
+            </TouchableOpacity>
+          </Focusable>
+          <Focusable id="profile-picker-delete-cancel" group="profile-picker" order={profiles.length * 2 + 3}
+            onPress={() => { setConfirmFor(null); setMenuFor(null); setDeleteError(''); }}>
+            <TouchableOpacity focusable={false} style={styles.cancelButton}
+              onPress={() => { setConfirmFor(null); setMenuFor(null); setDeleteError(''); }} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Cancelar">
+              <Text style={styles.cancelButtonText}>Cancelar</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </View>
+      )}
+
       {adding && (
         <View style={styles.addBox}>
           <Text style={styles.addTitle}>Novo perfil</Text>
@@ -135,7 +314,7 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
             autoFocus
             onSubmitEditing={add}
           />
-          <Focusable id="profile-picker-create" group="profile-picker" order={profiles.length + 1} onPress={add}>
+          <Focusable id="profile-picker-create" group="profile-picker" order={profiles.length * 2 + 1} onPress={add}>
             <TouchableOpacity focusable={false} style={styles.createButton} onPress={add} disabled={busy}>
               <Text style={styles.createButtonText}>Criar perfil</Text>
             </TouchableOpacity>
@@ -167,6 +346,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     maxWidth: 720,
   },
+  tileWrap: { position: 'relative' },
   tile: {
     alignItems: 'center',
     width: 140,
@@ -214,4 +394,31 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   createButtonText: { color: '#000000', fontSize: 16, fontWeight: '700' },
+  dotsWrap: { position: 'absolute', top: 14, right: 14, zIndex: 2 },
+  dotsButton: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#282828',
+  },
+  dotsText: { color: '#ffffff', fontSize: 20, fontWeight: '700', lineHeight: 22 },
+  deleteButton: {
+    backgroundColor: '#e22134',
+    borderRadius: 24,
+    paddingVertical: 14,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  deleteButtonText: { color: '#ffffff', fontSize: 16, fontWeight: '700' },
+  cancelButton: {
+    backgroundColor: '#282828',
+    borderRadius: 24,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  cancelButtonText: { color: '#ffffff', fontSize: 16, fontWeight: '700' },
+  errorText: { color: '#ff6b81', fontSize: 14, marginBottom: 16 },
+  menuButtonGap: { marginTop: 12 },
 });

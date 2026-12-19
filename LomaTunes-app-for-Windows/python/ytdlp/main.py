@@ -166,6 +166,9 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "cache_cleanup":
             return cache_api.cleanup_cache(payload.get("files"))
 
+        if action == "offline_delete_files":
+            return download_api.delete_offline_files(payload.get("files"))
+
         if action == "offline_download":
             return download_api.download_offline_track(
                 str(payload.get("url", "")).strip(),

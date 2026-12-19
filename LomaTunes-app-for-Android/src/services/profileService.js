@@ -32,6 +32,8 @@ function blankRegistry() {
       avatarUrl: '',
       googleName: false,
       googleAvatar: false,
+      accountName: '',
+      nameEdited: false,
       webName: '',
       webAvatar: '',
       createdAt: 0,
@@ -65,13 +67,20 @@ function normalizeRegistry(raw) {
         ? 'Principal'
         : (!googleName && storedName) || 'Perfil');
     const googleAvatar = entry?.googleAvatar === true && !!entry?.avatarUrl;
+    // A manually edited name wins over the account name and is never
+    // silently overwritten by a later account read; the account name
+    // snapshot stays available for "usar nome do YouTube".
+    const nameEdited = entry?.nameEdited === true;
     profiles.push({
       id,
-      name: googleName ? storedName : localName,
+      name: nameEdited ? localName : (googleName ? storedName : localName),
       localName,
       avatarUrl: googleAvatar ? String(entry.avatarUrl) : '',
-      googleName,
+      googleName: nameEdited ? false : googleName,
       googleAvatar,
+      accountName: String(entry?.accountName || '').trim().slice(0, 40)
+        || (googleName ? storedName : ''),
+      nameEdited,
       webName: String(entry?.webName || '').trim().slice(0, 40),
       webAvatar: String(entry?.webAvatar || ''),
       createdAt: Number(entry?.createdAt) || 0,
@@ -88,7 +97,10 @@ function normalizeRegistry(raw) {
 async function persist() {
   try {
     await AsyncStorage.setItem(REGISTRY_KEY, JSON.stringify(registry));
-  } catch (_) { /* profile registry is best-effort; in-memory state rules */ }
+    return true;
+  } catch (_) { /* profile registry is best-effort; in-memory state rules */
+    return false;
+  }
 }
 
 function notify() {
@@ -136,7 +148,11 @@ export function isDefaultProfile() {
  * profiles are fully isolated under their own suffix.
  */
 export function profileScopedKey(key) {
-  const id = getActiveProfileId();
+  return profileScopedKeyFor(getActiveProfileId(), key);
+}
+
+/** Namespace a user-data key for a specific (not necessarily active) profile. */
+export function profileScopedKeyFor(id, key) {
   return id === DEFAULT_PROFILE_ID ? key : `${key}::profile:${id}`;
 }
 
@@ -189,6 +205,69 @@ export async function createProfile(name) {
 }
 
 /**
+ * Remove a profile from the registry. The default profile can never
+ * be removed. Removing the active profile falls back to the default
+ * one; listeners (App) swap the Python session and remount. The
+ * caller deletes the profile's data first (dataManagementService);
+ * this only drops the record, name/photo and identities with it.
+ */
+export async function removeProfile(id) {
+  await loadProfiles();
+  if (id === DEFAULT_PROFILE_ID) {
+    return { success: false, error: 'O perfil principal não pode ser excluído.' };
+  }
+  if (!registry.profiles.some(p => p.id === id)) {
+    return { success: false, error: 'Perfil não encontrado.' };
+  }
+  const wasActive = registry.activeId === id;
+  const previous = registry;
+  registry = {
+    profiles: registry.profiles.filter(p => p.id !== id),
+    activeId: wasActive ? DEFAULT_PROFILE_ID : registry.activeId,
+  };
+  if (!(await persist())) {
+    registry = previous;
+    return { success: false, error: 'Não foi possível salvar a exclusão do perfil.' };
+  }
+  notify();
+  return { success: true, wasActive, ...getProfilesSnapshot() };
+}
+
+/**
+ * Rename a profile (the default one included; it just cannot be
+ * deleted). A manual name is the person's choice: later account
+ * reads keep the account snapshot aside but never overwrite it.
+ * With fromYouTube, the connected account's name becomes the
+ * displayed one again, by the person's explicit choice.
+ */
+export async function renameProfile(id, name, { fromYouTube = false } = {}) {
+  await loadProfiles();
+  const clean = String(name || '').trim().slice(0, 40);
+  if (!clean) return { success: false, error: 'O nome do perfil não pode ficar vazio.' };
+  const target = registry.profiles.find(p => p.id === id);
+  if (!target) return { success: false, error: 'Perfil não encontrado.' };
+  const previous = registry;
+  registry = {
+    ...registry,
+    profiles: registry.profiles.map(p => (p.id === id
+      ? {
+        ...p,
+        name: clean,
+        localName: fromYouTube ? p.localName : clean,
+        googleName: fromYouTube && !!p.accountName && clean === p.accountName,
+        nameEdited: !fromYouTube,
+      }
+      : p)),
+  };
+  if (!(await persist())) {
+    registry = previous;
+    return { success: false, error: 'Não foi possível salvar o nome do perfil.' };
+  }
+  notify();
+  return { success: true, ...getProfilesSnapshot() };
+}
+
+/**
  * Remember the active profile's connected-Google identity so the
  * picker can show photo and name for every profile without signing
  * into each one first. Callers pass only what the connected account
@@ -213,10 +292,16 @@ export async function updateActiveProfileIdentity(
   const nextAvatar = String(avatarUrl || '');
   const merged = { ...active };
   if (nextName) {
-    merged.name = nextName;
-    merged.googleName = true;
-  } else if (authoritative && active.googleName) {
-    merged.name = active.localName || 'Perfil';
+    merged.accountName = nextName;
+    if (!active.nameEdited) {
+      merged.name = nextName;
+      merged.googleName = true;
+    }
+  } else if (authoritative) {
+    merged.accountName = '';
+    if (active.googleName && !active.nameEdited) {
+      merged.name = active.localName || 'Perfil';
+    }
     merged.googleName = false;
   }
   if (nextAvatar) {
@@ -228,6 +313,7 @@ export async function updateActiveProfileIdentity(
   }
   if (merged.name === active.name && merged.avatarUrl === active.avatarUrl
     && merged.googleName === active.googleName
+    && merged.accountName === active.accountName
     && merged.googleAvatar === active.googleAvatar) return;
   registry = {
     ...registry,
@@ -266,7 +352,13 @@ export async function clearActiveProfileWebIdentity() {
   registry = {
     ...registry,
     profiles: registry.profiles.map(p => (p.id === registry.activeId
-      ? {...p, webName: '', webAvatar: ''} : p)),
+      ? {
+        ...p,
+        name: (!p.nameEdited && !p.googleName && p.webName && p.name === p.webName)
+          ? (p.localName || 'Perfil') : p.name,
+        webName: '',
+        webAvatar: '',
+      } : p)),
   };
   await persist();
   notify();
@@ -279,12 +371,11 @@ export async function clearActiveProfileOAuthIdentity() {
     p.id === registry.activeId
       ? {
         ...p,
-        name: p.googleName ? (p.localName || 'Perfil') : p.name,
+        name: (p.googleName && !p.nameEdited) ? (p.localName || 'Perfil') : p.name,
         avatarUrl: '',
         googleName: false,
         googleAvatar: false,
-        webName: '',
-        webAvatar: '',
+        accountName: '',
       }
       : p) };
   await persist();
@@ -309,10 +400,11 @@ export async function clearActiveProfileIdentity() {
     p.id === registry.activeId
       ? {
         ...p,
-        name: p.googleName ? (p.localName || 'Perfil') : p.name,
+        name: (p.googleName && !p.nameEdited) ? (p.localName || 'Perfil') : p.name,
         avatarUrl: '',
         googleName: false,
         googleAvatar: false,
+        accountName: '',
       }
       : p) };
   await persist();
@@ -330,6 +422,9 @@ export default {
   onProfileChange,
   setActiveProfile,
   createProfile,
+  removeProfile,
+  renameProfile,
+  profileScopedKeyFor,
   updateActiveProfileIdentity,
   clearActiveProfileIdentity,
 };

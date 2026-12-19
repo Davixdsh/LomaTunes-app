@@ -115,6 +115,11 @@ export async function downloadOfflineTrack(url, artworkUrl = '') {
   // Python writes to %LOCALAPPDATA%\LomaTunes\offline (user data, not cache).
   return request('offline_download', {url, artworkUrl: artworkUrl || null});
 }
+export async function deleteOfflineFiles(files = []) {
+  const paths = Array.isArray(files) ? files.filter((path) => typeof path === 'string') : [];
+  if (!paths.length) return {success: true, removed: [], errors: []};
+  return request('offline_delete_files', {files: paths});
+}
 export async function downloadAudio() { return {success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Download local ainda não habilitado.'}; }
 export async function download() { return downloadAudio(); }
 export async function downloadVideo() { return downloadAudio(); }

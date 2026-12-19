@@ -170,6 +170,17 @@ export async function downloadOfflineTrack(url, artworkUrl = '') {
   return call('downloadOffline', url, artworkUrl || '');
 }
 
+/** Delete offline-library files (profile removal); native side only
+ * accepts files inside the app's offline directory. */
+export async function deleteOfflineFiles(files = []) {
+  const paths = Array.isArray(files) ? files.filter((path) => typeof path === 'string') : [];
+  if (!paths.length) return { success: true, removed: [], errors: [] };
+  if (!isNativeAvailable || typeof YtDlpModule.deleteOfflineFiles !== 'function') {
+    return { success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Atualize o aplicativo para excluir os downloads do perfil.', removed: [], errors: paths };
+  }
+  return call('deleteOfflineFiles', JSON.stringify({ files: paths }));
+}
+
 export async function getAudioFile(url, quality = 'high') {
   return call('getAudioFile', url, quality);
 }

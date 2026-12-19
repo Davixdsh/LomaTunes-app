@@ -151,3 +151,37 @@ def download_offline_track(url, artwork_url=None, download_dir=None):
         "artworkPath": _download_artwork(artwork_url, base_path),
         "downloadDir": target_dir,
     }
+
+
+_OFFLINE_EXTS = (".m4a", ".mp4", ".webm", ".opus", ".aac", ".mp3",
+                 ".jpg", ".png", ".webp")
+
+
+def delete_offline_files(files):
+    """Delete offline-library files of a removed local profile.
+
+    Safety: only files directly inside an ``offline`` directory (the
+    app's own offline library) with an audio/cover extension are
+    removed -- never arbitrary paths. The JS side only passes files
+    no remaining profile references, so a song another profile also
+    downloaded stays on disk for that profile.
+    """
+    removed = []
+    errors = []
+    if not isinstance(files, (list, tuple)):
+        files = []
+    for path in files:
+        if not isinstance(path, str) or not path or len(path) >= 1024:
+            continue
+        try:
+            if not os.path.isfile(path):
+                continue  # already gone is not an error
+            parent = os.path.basename(os.path.dirname(path)) or ""
+            if parent != "offline" or not path.lower().endswith(_OFFLINE_EXTS):
+                errors.append(path)
+                continue
+            os.remove(path)
+            removed.append(path)
+        except OSError:
+            errors.append(path)
+    return {"success": not errors, "removed": removed, "errors": errors}
