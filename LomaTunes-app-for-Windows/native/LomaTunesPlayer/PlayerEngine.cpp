@@ -253,10 +253,6 @@ void PlayerEngine::EnsurePlayer() {
             " httpStatus=" + std::to_string(http) +
             " elapsedMs=" +
             std::to_string(player_log::NowMs() - m_loadStartedMs));
-        player_log::Write("loadException generation=" +
-                        std::to_string(generation) + " mode=" + mode +
-                        " httpStatus=" + std::to_string(http) + " hr=" +
-                        std::to_string(static_cast<int64_t>(error.code())));
       Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
                                         : "PLAYER_LOAD_ERROR",
              "O player nativo nao conseguiu reproduzir a fonte.", http,
@@ -702,7 +698,6 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           player_log::Write(
               "adaptiveFailed generation=" + std::to_string(generation) +
               " status=" + std::to_string(static_cast<int>(result.Status())) +
-              " httpStatus=" + std::to_string(result.HttpStatusCode()) +
               " hr=" + std::to_string(static_cast<int64_t>(
                            static_cast<uint32_t>(result.ExtendedError()))));
           Fail("PLAYER_LOAD_ERROR",
