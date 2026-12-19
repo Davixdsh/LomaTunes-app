@@ -14,6 +14,7 @@ formats (signatureCipher) are skipped instead of executing player JS;
 client rotation (VISIONOS, then ANDROID_VR) is what supplies direct URLs.
 """
 
+import gzip
 import json
 import re
 import time
@@ -143,6 +144,26 @@ class InnerTubeError(Exception):
         self.code = code
 
 
+def _read_json(response) -> Dict[str, Any]:
+    """Read a JSON response, honouring gzip when the server sends it.
+
+    Large player responses are the ones that matter here: without an
+    explicit gzip offer the VISIONOS player body can arrive truncated
+    (IncompleteRead) on some networks/hosts, which silently removed the
+    only client that offers a playable videoclip (HLS) while audio kept
+    working from adaptive formats on other clients.
+    """
+    raw = response.read()
+    encoding = ""
+    try:
+        encoding = str(response.headers.get("Content-Encoding") or "")
+    except Exception:
+        encoding = ""
+    if "gzip" in encoding.lower() or raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return json.loads(raw.decode("utf-8", "replace"))
+
+
 def video_id_from_url(url: str) -> str:
     text = str(url or "").strip()
     if _VIDEO_ID_RE.match(text):
@@ -249,6 +270,7 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
             "User-Agent": client["user_agent"],
             "X-YouTube-Client-Name": client["id"],
             "X-YouTube-Client-Version": client["version"],
+            "Accept-Encoding": "gzip",
             **headers_auth,
         }
         if web_client:
@@ -263,7 +285,7 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8", "replace"))
+            return _read_json(response)
 
     def _minimal_payload():
         # HTTP 400 "invalid argument" self-heal: one retry with only the
@@ -651,19 +673,29 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
     """Anonymous VISIONOS player in the native client's own shape.
 
     Behaviour measured from how login-less clients extract: a fresh
-    visitor id is minted per request from the visitor_id endpoint (no
-    account, no cookie, no poToken), then the player call goes to
-    youtubei.googleapis.com with the full mobile context (clientScreen,
-    platform, request/user blocks), a cpn in the body and t/id query
-    params. The earlier shape (www.youtube.com, Safari UA, cached
-    sw.js_data visitor) is the one that trips "sign in to confirm
-    you're not a bot" / LOGIN_REQUIRED on some networks. Formats come
-    back with direct URLs, so no signature/n cipher solving is needed.
+    visitor id is minted per request (no account, no cookie, no
+    poToken), then the player call carries the full mobile context
+    (clientScreen, platform, request/user blocks) and a cpn in the
+    body. Formats come back with direct URLs, so no signature/n cipher
+    solving is needed.
+
+    Host order matters and is measured, not guessed: the same native
+    shape on youtubei.googleapis.com can deliver the large player body
+    truncated to urllib (IncompleteRead at a round buffer size), which
+    removed the only anonymous client that offers a playable
+    videoclip -- VISIONOS is HLS-only, while ANDROID_VR/IOS/ANDROID
+    answer adaptive-only, ciphered, or LOGIN_REQUIRED, so audio kept
+    working and the clip never arrived. www.youtube.com serves the
+    identical native shape complete; googleapis stays as fallback for
+    networks where www is the refused one. A host that answers a
+    non-OK playability with no streaming data also falls through to
+    the next host instead of ending extraction.
     """
     client = _CLIENTS["VISIONOS"]
     base_context = dict(client["context"])
     base_context.update({"clientScreen": "WATCH", "platform": "MOBILE",
                          "utcOffsetMinutes": 0})
+    hosts = ("www.youtube.com", "youtubei.googleapis.com")
 
     def _send(url, context_client, extra):
         payload = {"context": {
@@ -677,44 +709,81 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
             headers={"Content-Type": "application/json",
                      "User-Agent": client["user_agent"],
                      "X-Goog-Api-Format-Version": "2",
-                     "Accept-Language": "pt-BR, pt;q=0.9"},
+                     "Accept-Language": "pt-BR, pt;q=0.9",
+                     "Accept-Encoding": "gzip"},
             method="POST")
         with urllib.request.urlopen(request, timeout=12) as response:
-            return json.loads(response.read().decode("utf-8", "replace"))
+            return _read_json(response)
 
+    def _visitor():
+        for host in hosts:
+            try:
+                found = _extract_visitor_data(_send(
+                    f"https://{host}/youtubei/v1/visitor_id?prettyPrint=false",
+                    dict(base_context), {}).get("responseContext") or {})
+            except Exception:
+                found = ""
+            if found:
+                return found
+        return ""
+
+    last_error = None
     try:
-        visitor = _extract_visitor_data(_send(
-            "https://youtubei.googleapis.com/youtubei/v1/visitor_id?prettyPrint=false",
-            dict(base_context), {}).get("responseContext") or {})
+        visitor = _visitor()
         context_client = dict(base_context)
         if visitor:
             context_client["visitorData"] = visitor
-        cpn = _nonce(16)
-        try:
-            data = _send(
-                "https://youtubei.googleapis.com/youtubei/v1/player"
-                f"?prettyPrint=false&t={_nonce(12)}&id={video_id}",
-                context_client,
-                {"videoId": video_id, "cpn": cpn,
-                 "contentCheckOk": True, "racyCheckOk": True})
-        except urllib.error.HTTPError as exc:
-            if exc.code != 400:
-                raise
-            # Invalid-argument self-heal: bare player call, no t/id
-            # params, no visitor, no cpn.
-            data = _send(
-                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
-                dict(base_context),
-                {"videoId": video_id,
-                 "contentCheckOk": True, "racyCheckOk": True})
-            cpn = ""
-        if cpn:
-            data["_cpn"] = cpn
-        return data
+        for host in hosts:
+            cpn = _nonce(16)
+            try:
+                try:
+                    data = _send(
+                        f"https://{host}/youtubei/v1/player"
+                        f"?prettyPrint=false&t={_nonce(12)}&id={video_id}",
+                        context_client,
+                        {"videoId": video_id, "cpn": cpn,
+                         "contentCheckOk": True, "racyCheckOk": True})
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 400:
+                        raise
+                    # Invalid-argument self-heal: bare player call, no
+                    # t/id params, no visitor, no cpn.
+                    data = _send(
+                        f"https://{host}/youtubei/v1/player?prettyPrint=false",
+                        dict(base_context),
+                        {"videoId": video_id,
+                         "contentCheckOk": True, "racyCheckOk": True})
+                    cpn = ""
+            except Exception as exc:
+                last_error = exc
+                print(f"[InnerTube] visionos host={host} "
+                      f"error={type(exc).__name__}", flush=True)
+                continue
+            status = str((data.get("playabilityStatus") or {}).get("status") or "")
+            streaming = data.get("streamingData") or {}
+            print(f"[InnerTube] visionos host={host} status={status or 'OK'} "
+                  f"hls={bool(streaming.get('hlsManifestUrl'))} "
+                  f"adaptive={len(streaming.get('adaptiveFormats') or [])}",
+                  flush=True)
+            if cpn:
+                data["_cpn"] = cpn
+            if status in ("", "OK") or streaming:
+                return data
+            # Refused on this host with nothing playable: try the next
+            # host before giving the rotation a LOGIN_REQUIRED.
+            last_error = _playability_error(data) or last_error
+            if host == hosts[-1]:
+                return data
+        if isinstance(last_error, InnerTubeError):
+            raise last_error
+        if last_error is not None:
+            raise last_error
+        raise InnerTubeError("InnerTube VISIONOS player unavailable",
+                             "NETWORK_ERROR")
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
-            parsed = json.loads(exc.read().decode("utf-8", "replace"))
+            parsed = _read_json(exc)
             detail = str(((parsed.get("error") or {}).get("message")) or "")[:160]
         except Exception:
             pass
@@ -919,6 +988,20 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
         attempts += [("WEB_REMIX", True), ("WEB", True)]
     last_error: Optional[InnerTubeError] = None
     deferred_video = None  # (result, client_name, use_account, data)
+    # Safe per-client diagnostics (client/code/format only -- never
+    # URLs, tokens or cookies) so a failure on the user's machine says
+    # which client refused and why, instead of one bare error code.
+    attempt_log = []
+
+    def _log_attempt(client_name, use_account, outcome, **extra):
+        entry = {"client": client_name.lower(), "account": bool(use_account),
+                 "outcome": outcome}
+        entry.update(extra)
+        attempt_log.append(entry)
+        print(f"[InnerTube] extract type={media_type} "
+              f"client={client_name.lower()} account={bool(use_account)} "
+              f"outcome={outcome} " +
+              " ".join(f"{k}={v}" for k, v in extra.items()), flush=True)
     # Error precedence: the account fallback runs last, and its failure
     # (the TV-OAuth Bearer is rejected by web player calls with HTTP 400
     # invalid argument) must never mask why anonymous extraction failed
@@ -943,10 +1026,12 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
             data = (_account_player(video_id, client_name) if use_account
                     else _player(video_id, client_name))
         except InnerTubeError as exc:
+            _log_attempt(client_name, use_account, exc.code)
             _remember(exc, use_account)
             continue
         error = _playability_error(data)
         if error:
+            _log_attempt(client_name, use_account, error.code)
             _remember(error, use_account)
             if error.code == "YTDLP_AUTH_REQUIRED":
                 _visitor_data(force=True)
@@ -958,6 +1043,8 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
             result = _result(fmt, data, media_type, client_name, started)
             if not _url_ok(result["url"],
                            _CLIENTS[client_name]["user_agent"]):
+                _log_attempt(client_name, use_account, "url-refused",
+                             format_id=result["format_id"])
                 _remember(InnerTubeError(
                     "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED"),
                     use_account)
@@ -971,6 +1058,9 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                     fmt.get("itag") == "hls"
                     or not str(result.get("vcodec", "")).startswith("avc1")):
                 deferred_video = (result, client_name, use_account, data)
+                _log_attempt(client_name, use_account, "deferred",
+                             format_id=result["format_id"],
+                             vcodec=result.get("vcodec", ""))
                 continue
             _capture_tracking(video_id, data, authenticated=use_account)
             if fmt.get("itag") == "hls":
@@ -979,10 +1069,15 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                 result.update({"protocol": "m3u8", "playback_ext": "m3u8",
                                "ext": "mp4",
                                "mime_type": "application/vnd.apple.mpegurl"})
-            print(f"[InnerTube] stage=EXTRACT type={media_type} client={client_name.lower()} "
-                  f"format_id={result['format_id']} height={result['height']} abr={result['abr']}",
-                  flush=True)
+            _log_attempt(client_name, use_account, "ok",
+                         format_id=result["format_id"],
+                         height=result["height"])
+            result["extraction_attempts"] = attempt_log
             return result
+        _log_attempt(client_name, use_account, "no-format",
+                     formats=len(formats),
+                     hls=bool((data.get("streamingData") or {})
+                              .get("hlsManifestUrl")))
         _remember(InnerTubeError("Formato de stream não encontrado",
                                  "YTDLP_FORMAT_NOT_FOUND"), use_account)
     if deferred_video is not None:
@@ -992,8 +1087,13 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
             result.update({"protocol": "m3u8", "playback_ext": "m3u8",
                            "ext": "mp4",
                            "mime_type": "application/vnd.apple.mpegurl"})
+        _log_attempt(client_name, use_account, "deferred-used",
+                     format_id=result["format_id"])
+        result["extraction_attempts"] = attempt_log
         return result
-    raise last_error or InnerTubeError("InnerTube extraction failed")
+    failure = last_error or InnerTubeError("InnerTube extraction failed")
+    failure.attempts = attempt_log
+    raise failure
 
 
 def extract_info(url: str) -> Dict[str, Any]:

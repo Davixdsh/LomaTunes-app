@@ -708,3 +708,79 @@ class TokenAuditTest(unittest.TestCase):
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             tracks = innertube.account_history(50)
         self.assertEqual([t["videoId"] for t in tracks], ["abcdefghijk"])
+
+
+class VisionosPlayerHostTest(unittest.TestCase):
+    """The clip depends on VISIONOS HLS: other anonymous clients answer
+    adaptive-only/ciphered/LOGIN_REQUIRED. Its large player body can
+    arrive truncated from youtubei.googleapis.com via urllib, so www
+    is tried first and a truncated/refused host falls through."""
+
+    VISITOR = {"responseContext": {"visitorData": "Cgt" + "x" * 40}}
+    OK_HLS = {"playabilityStatus": {"status": "OK"},
+              "streamingData": {"adaptiveFormats": [],
+                                "hlsManifestUrl": "https://cdn.example/h.m3u8"}}
+    REFUSED = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                     "reason": "Sign in to confirm"}}
+
+    def _run(self, player_side_effect):
+        urls = []
+        def fake_urlopen(request, timeout=None):
+            url = request.full_url
+            urls.append(url)
+            if "visitor_id" in url:
+                return _FakeResponse(self.VISITOR)
+            result = player_side_effect.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return _FakeResponse(result)
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            data = innertube._visionos_player("abcdefghijk")
+        return data, urls
+
+    def test_www_first_and_hls_returned(self):
+        data, urls = self._run([self.OK_HLS])
+        self.assertTrue(data["streamingData"]["hlsManifestUrl"])
+        player_urls = [u for u in urls if "/player" in u]
+        self.assertEqual(len(player_urls), 1)
+        self.assertIn("www.youtube.com", player_urls[0])
+
+    def test_truncated_www_falls_through_to_googleapis(self):
+        import http.client
+        data, urls = self._run([http.client.IncompleteRead(b"x" * 10),
+                                self.OK_HLS])
+        self.assertTrue(data["streamingData"]["hlsManifestUrl"])
+        player_urls = [u for u in urls if "/player" in u]
+        self.assertIn("www.youtube.com", player_urls[0])
+        self.assertIn("youtubei.googleapis.com", player_urls[1])
+
+    def test_refused_www_falls_through_to_googleapis(self):
+        data, _ = self._run([self.REFUSED, self.OK_HLS])
+        self.assertTrue(data["streamingData"]["hlsManifestUrl"])
+
+    def test_gzip_body_is_decompressed(self):
+        import gzip as gzip_module
+        class GzipResponse(_FakeResponse):
+            def __init__(self, payload):
+                self._body = gzip_module.compress(json.dumps(payload).encode())
+                self.headers = {"Content-Encoding": "gzip"}
+        self.assertEqual(innertube._read_json(GzipResponse({"a": 1})), {"a": 1})
+
+    def test_extraction_attempts_are_reported(self):
+        hls_only = {"playabilityStatus": {"status": "OK"},
+                    "videoDetails": {"title": "Song", "lengthSeconds": "200"},
+                    "streamingData": {"formats": [], "adaptiveFormats": [],
+                                      "hlsManifestUrl": "https://cdn.example/h.m3u8"}}
+        blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in"}}
+        with patch.object(innertube, "_player",
+                          side_effect=[hls_only, blocked, blocked, blocked]), \
+                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube._auth, "access_token", return_value=""), \
+                patch.object(innertube._auth, "has_cookie", return_value=False):
+            result = innertube.get_stream("abcdefghijk", "video", "1080p")
+        self.assertEqual(result["format_id"], "hls")
+        outcomes = [(a["client"], a["outcome"])
+                    for a in result["extraction_attempts"]]
+        self.assertEqual(outcomes[0], ("visionos", "deferred"))
+        self.assertEqual(outcomes[-1], ("visionos", "deferred-used"))

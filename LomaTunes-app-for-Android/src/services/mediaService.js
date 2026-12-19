@@ -248,7 +248,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
         logEvent('INNERTUBE', `Extração local (${type}) concluída`, {
           level: 'success',
           durationMs: elapsedSince(extractionStartedAt),
-          detail: { operationId: options.operationId, quality, formato: result.ext || null, client: result.player_client, attempts: result.extraction_attempts, performanceStage: 'urlExtraction' },
+          detail: { operationId: options.operationId, quality, formato: result.ext || null, formatId: result.format_id || null, protocol: result.protocol || null, vcodec: result.vcodec || null, client: result.player_client, attempts: result.extraction_attempts, performanceStage: 'urlExtraction' },
         });
         const stored = cacheStream(cacheKey, streamData);
         refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
@@ -258,7 +258,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
       logEvent('INNERTUBE', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
         level: 'warn',
         durationMs: elapsedSince(extractionStartedAt),
-        detail: { operationId: options.operationId, quality },
+        detail: { operationId: options.operationId, quality, attempts: result?.extraction_attempts || null },
       });
       localFailure = makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url: mediaUrl });
     } catch (error) {

@@ -702,11 +702,15 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           try {
             result.MediaSource().InitialBitrate(1400000);
           } catch (...) {}
-          // Cap adaptation at the AVC variants: an uncapped switch up
-          // can land on a VP9/AV1 variant this PC cannot decode, which
-          // freezes the surface gray mid-clip while audio continues.
+          // Cap adaptation below the VP9 720p variant: measured on a
+          // real clip manifest, AVC runs 480p=1.35Mbps / 720p=2.56Mbps
+          // while VP9 720p is 2.24Mbps, so a 2.5Mbps cap still allowed
+          // adaptation onto VP9 -- gray surface on PCs without the VP9
+          // extension, audio running. 1.4Mbps keeps the clip on the
+          // AVC 480p variant (image over resolution) until a muxed AVC
+          // MP4 is available from another client.
           try {
-            result.MediaSource().DesiredMaxBitrate(2500000);
+            result.MediaSource().DesiredMaxBitrate(1400000);
           } catch (...) {}
           std::lock_guard lock(m_mutex);
           if (generation == m_generation) m_adaptiveSource = result.MediaSource();

@@ -38,6 +38,8 @@ def _error(message: str, exception: Optional[BaseException] = None) -> Dict[str,
         "exceptionClass": type(exception).__name__ if exception else "InnerTubeError",
         "exceptionMessage": safe, "originalError": safe, "providerError": safe,
         "error": safe, "message": safe, "url": "",
+        # Per-client extraction diagnostics (client/code/format only).
+        "extraction_attempts": getattr(exception, "attempts", []) or [],
     }
 
 def _detect_mime_type(ext: str, media_type: str) -> str:
