@@ -280,6 +280,10 @@ export async function youtubeHome(limit = 30) {
   if (typeof YtDlpModule?.youtubeHome !== 'function') return {success: false, tracks: []};
   return call('youtubeHome', limit);
 }
+export async function youtubeHistory(limit = 50) {
+  if (typeof YtDlpModule?.youtubeHistory !== 'function') return {success: false, tracks: []};
+  return call('youtubeHistory', limit);
+}
 export async function youtubePlaylists(limit = 100) {
   if (typeof YtDlpModule?.youtubePlaylists !== 'function') return {success: false, playlists: []};
   return call('youtubePlaylists', limit);

@@ -398,7 +398,7 @@ class AccountRecommendationsTest(unittest.TestCase):
         calls = []
         def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
             calls.append(body.get("browseId"))
-            if body.get("browseId") == "FEmusic_home":
+            if body.get("browseId") == "never":
                 raise innertube.InnerTubeError("InnerTube HTTP 400", "YTDLP_PROVIDER_BLOCKED")
             return {"contents": [{"videoRenderer": {
                 "videoId": "abcdefghijk",
@@ -411,7 +411,7 @@ class AccountRecommendationsTest(unittest.TestCase):
                 patch.object(innertube._auth, "has_cookie", return_value=False), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             tracks = innertube.home_recommendations(30)
-        self.assertEqual(calls, ["FEmusic_home", "default"])
+        self.assertEqual(calls, ["FEwhat_to_watch"])
         self.assertEqual(tracks[0]["duration"], 180)
 
     def test_bearer_only_sent_as_tvhtml5(self):
@@ -508,7 +508,7 @@ class AccountPlaylistsTest(unittest.TestCase):
                 patch.object(innertube._auth, "has_cookie", return_value=False), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             playlists = innertube.account_playlists()
-        self.assertEqual(calls[0], ("TVHTML5", "FEmusic_liked_playlists", True))
+        self.assertEqual(calls[0], ("TVHTML5", "FEplaylist_aggregation", True))
         self.assertEqual(len(playlists), 1)
         self.assertEqual(playlists[0]["youtubePlaylistId"], "PLabc123")
         self.assertEqual(playlists[0]["trackCount"], 30)
@@ -591,3 +591,48 @@ class TokenAuditTest(unittest.TestCase):
             result = innertube.report_history("abcdefghijk", 30, 200, "paused")
         self.assertEqual(clients, ["TVHTML5"])
         self.assertTrue(result["recorded"])
+
+    LOCKUP = {"lockupViewModel": {
+        "contentId": "abcdefghijk",
+        "contentType": "LOCKUP_CONTENT_TYPE_MUSIC",
+        "metadata": {"lockupMetadataViewModel": {
+            "title": {"content": "Song"},
+            "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                {"metadataParts": [{"text": {"content": "Artist"}}]}]}}}},
+        "contentImage": {"thumbnailViewModel": {"image": {"sources": [
+            {"url": "https://i.example/t.jpg", "width": 320, "height": 180}]}}}}}
+
+    def test_home_parses_tv_lockups_and_skips_shorts(self):
+        short = {"lockupViewModel": dict(self.LOCKUP["lockupViewModel"],
+                 contentId="12345678901",
+                 contentType="LOCKUP_CONTENT_TYPE_SHORTS")}
+        tracks = innertube._home_tracks({"contents": [self.LOCKUP, short]}, 30)
+        self.assertEqual([t["videoId"] for t in tracks], ["abcdefghijk"])
+        self.assertEqual(tracks[0]["artist"], "Artist")
+
+    def test_home_oauth_browses_tv_home_not_music_host(self):
+        calls = []
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+            calls.append((host, client, body.get("browseId")))
+            return {"contents": [self.LOCKUP]}
+        with patch.object(innertube, "_post", side_effect=fake_post), \
+                patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "has_cookie", return_value=False), \
+                patch.object(innertube._auth, "access_token", return_value="tok"):
+            tracks = innertube.home_recommendations(30)
+        self.assertEqual(calls, [("www.youtube.com", "TVHTML5", "FEwhat_to_watch")])
+        self.assertEqual(len(tracks), 1)
+
+    def test_account_history_music_only(self):
+        video = {"lockupViewModel": dict(self.LOCKUP["lockupViewModel"],
+                 contentId="12345678901",
+                 contentType="LOCKUP_CONTENT_TYPE_VIDEO")}
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+            self.assertEqual(body.get("browseId"), "FEhistory")
+            return {"contents": [self.LOCKUP, video, self.TILE]}
+        with patch.object(innertube, "_post", side_effect=fake_post), \
+                patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "has_cookie", return_value=False), \
+                patch.object(innertube._auth, "access_token", return_value="tok"):
+            tracks = innertube.account_history(50)
+        self.assertEqual([t["videoId"] for t in tracks], ["abcdefghijk"])

@@ -29,7 +29,7 @@ import FocusManager from '../native/FocusManager';
 import PlaylistItem from '../components/PlaylistItem';
 import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
-import { youtubePlaylists } from '../native/YtDlpBridge';
+import { youtubePlaylists, youtubeHistory } from '../native/YtDlpBridge';
 import { onYouTubeAccountChange } from '../services/youtubeAccountService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { onIdentified, sameTrack } from '../services/artistService';
@@ -42,6 +42,7 @@ import {
 export default function LibraryScreen({ navigation }) {
   const [playlists, setPlaylists] = useState([]);
   const [youtubeAccountPlaylists, setYoutubeAccountPlaylists] = useState([]);
+  const [youtubeHistoryTracks, setYoutubeHistoryTracks] = useState([]);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [newPlaylistName, setNewPlaylistName] = useState('');
@@ -59,14 +60,22 @@ export default function LibraryScreen({ navigation }) {
       const uid = await getUserId();
       setUserId(uid);
 
-      const [playlistsResult, historyResult, accountResult] = await Promise.all([
+      const [playlistsResult, historyResult, accountResult, ytHistoryResult] = await Promise.all([
         getPlaylists(uid),
         getHistory(uid),
         youtubePlaylists(100).catch(() => null),
+        // Account watch history, music only (filtered in Python:
+        // no normal videos, no Shorts).
+        youtubeHistory(50).catch(() => null),
       ]);
 
       setPlaylists(playlistsResult.playlists);
       setYoutubeAccountPlaylists(accountResult?.playlists || []);
+      setYoutubeHistoryTracks((ytHistoryResult?.tracks || []).map(t => ({
+        ...t, id: t.videoId || t.id,
+        artworkUrl: t.artworkUrl || t.thumbnail || null,
+        uri: t.uri || `https://www.youtube.com/watch?v=${t.videoId || t.id}`,
+      })));
       setHistory(historyResult.history);
     } catch (err) {
       console.error('Erro ao carregar biblioteca:', err);
@@ -242,6 +251,26 @@ export default function LibraryScreen({ navigation }) {
                 <PlaylistItem playlist={playlist} onPress={() => openPlaylist(playlist)} />
               </Focusable>
             </View>
+          ))}
+        </View>
+      )}
+
+      {youtubeHistoryTracks.length > 0 && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Histórico do YouTube</Text>
+          {youtubeHistoryTracks.map((item, index) => (
+            <Focusable key={item.id || `yt-history-${index}`}
+              id={`yt-history-${index}`} group="library" order={45 + index}
+              scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+              onPress={() => playTrack(item)}>
+              <TouchableOpacity focusable={false} style={styles.historyItem}
+                onPress={() => playTrack(item)}>
+                <View style={styles.historyInfo}>
+                  <Text style={styles.historyTitle} numberOfLines={1}>{item.title}</Text>
+                  <Text style={styles.historyArtist} numberOfLines={1}>{item.artist}</Text>
+                </View>
+              </TouchableOpacity>
+            </Focusable>
           ))}
         </View>
       )}

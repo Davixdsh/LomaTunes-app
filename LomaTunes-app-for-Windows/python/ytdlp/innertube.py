@@ -1206,6 +1206,7 @@ def _lockup_track(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "duration": duration, "thumbnails": thumbs,
         "thumbnail": _best_thumbnail(thumbs),
         "uri": f"https://www.youtube.com/watch?v={video_id}",
+        "contentType": str(item.get("contentType") or ""),
     }
 
 
@@ -1316,7 +1317,25 @@ def _tv_account_profile():
                     break
             if name or avatar:
                 return name, avatar
-    return "", ""
+    # Newer TV shapes: avatarViewModel image sources and name/title
+    # content fields anywhere in the accounts list.
+    name, avatar = "", ""
+    for node in _walk(data):
+        view = node.get("avatarViewModel")
+        if isinstance(view, dict) and not avatar:
+            avatar = _best_thumbnail(((view.get("image") or {}).get("sources")) or [])
+        if not name:
+            for key in ("accountName", "channelName", "name"):
+                value = node.get(key)
+                if isinstance(value, dict):
+                    name = _runs_text(value) or str(value.get("content") or "")
+                elif isinstance(value, str) and value:
+                    name = value
+                if name:
+                    break
+        if name and avatar:
+            break
+    return name, avatar
 
 
 def _account_menu_profile():
@@ -1418,7 +1437,17 @@ def _home_tracks(data, limit):
                              "artists": [], "duration": 0, "thumbnails": thumbs,
                              "thumbnail": _best_thumbnail(thumbs),
                              "uri": f"https://www.youtube.com/watch?v={video_id}"}
+            if track:
+                track.setdefault("contentType", "LOCKUP_CONTENT_TYPE_MUSIC")
             add(track)
+        lockup = node.get("lockupViewModel")
+        if isinstance(lockup, dict):
+            # TVHTML5 answers home/search with lockupViewModel now;
+            # without this the account home parsed to zero tracks and
+            # "Recomendado para você" never appeared. Shorts never
+            # belong in a music recommendation shelf.
+            if "SHORTS" not in str(lockup.get("contentType") or ""):
+                add(_lockup_track(lockup))
         for key in ("tileRenderer", "videoRenderer", "compactVideoRenderer",
                     "playlistVideoRenderer", "gridVideoRenderer"):
             item = node.get(key)
@@ -1465,8 +1494,11 @@ def home_recommendations(limit=30):
     if _auth.has_cookie():
         attempts.append(("music.youtube.com", "WEB_REMIX", {"browseId": "FEmusic_home"}))
     if _auth.access_token():
-        attempts.append(("music.youtube.com", "TVHTML5", {"browseId": "FEmusic_home"}))
-        attempts.append(("www.youtube.com", "TVHTML5", {"browseId": "default"}))
+        # TVHTML5 is not a music client: browsing FEmusic_home on the
+        # music host answers HTTP 400 with or without auth (verified
+        # live), and browseId "default" lands on FEtopics. The TV
+        # home feed is FEwhat_to_watch, personalized for the account.
+        attempts.append(("www.youtube.com", "TVHTML5", {"browseId": "FEwhat_to_watch"}))
     for host, client, body in attempts:
         try:
             data = _post(host, "browse", client, body, timeout=20,
@@ -1478,6 +1510,58 @@ def home_recommendations(limit=30):
             return tracks
     return []
 
+
+def _is_music_track(track):
+    """Music-only filter for the account history shelf.
+
+    TV history mixes songs, normal videos and Shorts. Lockups carry
+    contentType (MUSIC/VIDEO/SHORTS); music renderers and "- Topic"
+    channels are songs by construction. Unknown shapes are kept only
+    when they do not look like a Short (<=60s with no artist).
+    """
+    if not track:
+        return False
+    ctype = str(track.get("contentType") or "")
+    if "SHORTS" in ctype or "VIDEO" in ctype:
+        return False
+    if "MUSIC" in ctype:
+        return True
+    artist = str(track.get("artist") or "")
+    if artist.endswith("- Topic") or artist.endswith(" - Topic"):
+        return True
+    if track.get("musicVideoType"):
+        return True
+    # Unknown shape (plain tile/video renderer): not proven music,
+    # and Davi asked for songs only -- normal videos stay out.
+    return False
+
+
+def account_history(limit=50):
+    """The connected account's YouTube watch history, music only.
+
+    Cookie session reads FEmusic_history (already music-only) as
+    WEB_REMIX; the OAuth TV token reads FEhistory as TVHTML5 and the
+    mixed feed is filtered to songs (no normal videos, no Shorts).
+    Never anonymous.
+    """
+    if not _auth.signed_in():
+        return []
+    attempts = []
+    if _auth.has_cookie():
+        attempts.append(("music.youtube.com", "WEB_REMIX", "FEmusic_history"))
+    if _auth.access_token():
+        attempts.append(("www.youtube.com", "TVHTML5", "FEhistory"))
+    for host, client, browse_id in attempts:
+        try:
+            data = _post(host, "browse", client, {"browseId": browse_id},
+                         timeout=20, account_required=True)
+        except InnerTubeError:
+            continue
+        tracks = [t for t in _home_tracks(data, limit * 3)
+                  if _is_music_track(t)]
+        if tracks:
+            return tracks[:limit]
+    return []
 
 
 def _account_playlist_items(data, limit=100):
@@ -1549,9 +1633,8 @@ def account_playlists(limit=100):
         attempts += [('music.youtube.com','WEB_REMIX','FEmusic_liked_playlists'),
                      ('music.youtube.com','WEB_REMIX','FEmusic_library_landing')]
     if _auth.access_token():
-        attempts += [('music.youtube.com','TVHTML5','FEmusic_liked_playlists'),
-                     ('music.youtube.com','TVHTML5','FEmusic_library_landing'),
-                     ('www.youtube.com','TVHTML5','FEplaylist_aggregation')]
+        attempts += [('www.youtube.com','TVHTML5','FEplaylist_aggregation'),
+                     ('www.youtube.com','TVHTML5','FElibrary')]
     found, seen = [], set()
     for host, client, browse_id in attempts:
         try:
@@ -1574,7 +1657,7 @@ def account_playlist(playlist_id):
     pid = str(playlist_id or '').removeprefix('youtube:').removeprefix('VL')
     attempts = []
     if _auth.has_cookie(): attempts.append(('music.youtube.com','WEB_REMIX',True))
-    if _auth.access_token(): attempts.append(('music.youtube.com','TVHTML5',True))
+    if _auth.access_token(): attempts.append(('www.youtube.com','TVHTML5',True))
     attempts.append(('music.youtube.com','WEB_REMIX',False))
     last = None
     for host, client, account in attempts:

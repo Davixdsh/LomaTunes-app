@@ -103,6 +103,10 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         request("youtube_home", mapOf("limit" to limit), promise)
 
     @ReactMethod
+    fun youtubeHistory(limit: Int, promise: Promise) =
+        request("youtube_history", mapOf("limit" to limit), promise)
+
+    @ReactMethod
     fun youtubePlaylists(limit: Int, promise: Promise) =
         request("youtube_playlists", mapOf("limit" to limit), promise)
 
