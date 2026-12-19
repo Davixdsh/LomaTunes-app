@@ -5,7 +5,9 @@
 
 #include <windows.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Text.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Microsoft.Web.WebView2.Core.h>
@@ -178,7 +180,7 @@ winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
     auto environment =
         co_await webview2::CoreWebView2Environment::CreateWithOptionsAsync(
             L"", winrt::hstring(state->tempFolder.wstring()), nullptr);
-    webview2::CoreWebView2ControllerOptions options;
+    auto options = environment.CreateCoreWebView2ControllerOptions();
     options.ProfileName(
         winrt::hstring(L"lomatunes-" + Utf8ToWide(state->profileId)));
     options.IsInPrivateModeEnabled(false);
@@ -258,7 +260,7 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
         const std::string path = winrt::to_string(cookie.Path());
         const std::string key = name + "|" + domain + "|" + path;
         if (!seen.insert(key).second) continue;
-        const auto expires = winrt::clock::to_time_t(cookie.Expires());
+        const auto expires = static_cast<long long>(cookie.Expires());
         if (!first) cookiesJson += ",";
         first = false;
         cookiesJson += "{\"name\":\"" + JsonEscape(name) +
@@ -267,7 +269,7 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
                        "\",\"domain\":\"" + JsonEscape(domain) +
                        "\",\"path\":\"" + JsonEscape(path) +
                        "\",\"expires\":" +
-                       std::to_string(static_cast<long long>(expires)) +
+                       std::to_string(expires) +
                        ",\"secure\":" +
                        (cookie.IsSecure() ? "true" : "false") +
                        ",\"httpOnly\":" +
