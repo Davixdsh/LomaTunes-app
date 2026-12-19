@@ -216,13 +216,15 @@ test('player video view layers HUD above the native surface on Windows', () => {
   assert.match(view, /positionMillis=\{videoSource\.initialPositionMillis/);
 });
 
-test('now-playing bar centers song name; cover spins inside its circle', () => {
+test('now-playing bar centers song name; cover still inside its circle', () => {
   const bar = readAndroid('src/components/TopTabBar.js');
   // Song name more towards the middle: brand group centered in its half.
   assert.match(bar, /brand: \{[^}]*justifyContent: 'center',\s*flex: 1/);
   assert.match(bar, /brandFocusTarget: \{\s*flex: 1/);
-  // Exact circular cover (size = logo, radius = half) rotating on its
-  // own center; no 100%/999 geometry painting corners outside.
+  // Exact circular cover (size = logo, radius = half), shown still
+  // outside the Player; no 100%/999 geometry painting corners outside.
+  assert.doesNotMatch(bar, /Animated\.loop/);
+  assert.doesNotMatch(bar, /rotate:/);
   assert.match(bar, /logoCover: \{\s*width: 42,\s*height: 42,\s*borderRadius: 21/);
   assert.match(bar, /logoCoverTV: \{\s*width: 52,\s*height: 52,\s*borderRadius: 26/);
   assert.doesNotMatch(bar, /borderRadius: 999/);

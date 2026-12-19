@@ -1,7 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Animated,
-  Easing,
   Image,
   Keyboard,
   Platform,
@@ -17,7 +15,6 @@ import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import { getCurrentUser, onAuthChange } from '../services/userService';
 import {
   getCurrentTrack,
-  getPlaybackStatus,
   onPlaybackStatusChange,
 } from '../services/mediaService';
 import useCachedCover from './useCachedCover';
@@ -49,14 +46,15 @@ const icons = {
  */
 
 /**
- * The now-playing cover as a record: an exact circle (size = diameter,
- * radius = half) clipped by an identical circular wrapper, rotating
- * around its own center. It never disappears: artwork candidates fall
- * back one by one (upgraded YouTube rendition, original, YouTube
+ * The now-playing cover outside the Player: an exact circle (size =
+ * diameter, radius = half) clipped by an identical circular wrapper,
+ * shown still -- Davi discarded the cover-rotation animation outside
+ * the Player (2026-12-18). It never disappears: artwork candidates
+ * fall back one by one (upgraded YouTube rendition, original, YouTube
  * thumbnails for the video id) and the final fallback is the music
  * note on the green circle, not an empty transparent image.
  */
-function SpinningCover({ track, uri, size, spinValue }) {
+function NowPlayingCover({ track, uri, size }) {
   const videoId = track?.videoId || track?.id || '';
   const candidates = buildArtworkCandidates(uri, videoId, [], false);
   const candidateKey = candidates.join('|');
@@ -65,34 +63,19 @@ function SpinningCover({ track, uri, size, spinValue }) {
   const currentUri = candidates[candidateIndex] || null;
   const circle = { width: size, height: size, borderRadius: size / 2 };
   return (
-    <View style={[circle, styles.spinClip]}>
-      <Animated.View
-        style={[
-          circle,
-          styles.spinCenter,
-          {
-            transform: [{
-              rotate: spinValue.interpolate({
-                inputRange: [0, 1],
-                outputRange: ['0deg', '360deg'],
-              }),
-            }],
-          },
-        ]}
-      >
-        {currentUri ? (
-          <Image
-            source={{ uri: currentUri }}
-            resizeMode="cover"
-            onError={() => setCandidateIndex((index) => index + 1)}
-            style={[circle, styles.spinImage]}
-          />
-        ) : (
-          <View style={[circle, styles.spinFallback]}>
-            <Text style={styles.logoText}>♪</Text>
-          </View>
-        )}
-      </Animated.View>
+    <View style={[circle, styles.coverClip]}>
+      {currentUri ? (
+        <Image
+          source={{ uri: currentUri }}
+          resizeMode="cover"
+          onError={() => setCandidateIndex((index) => index + 1)}
+          style={[circle, styles.coverImage]}
+        />
+      ) : (
+        <View style={[circle, styles.coverFallback]}>
+          <Text style={styles.logoText}>♪</Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -117,67 +100,22 @@ export default function TopTabBar({ state, navigation }) {
   }, []);
   const [user, setUser] = useState(null);
   const [ytAccount, setYtAccount] = useState(null);
-  // Now playing: while a song plays outside the Player, the brand circle
-  // shows its cover spinning and the name/artist replace "LomaTunes";
-  // clicking returns to the Player (which reattaches to the playback).
-  const [nowPlaying, setNowPlaying] = useState(() => ({
-    track: getCurrentTrack(),
-    isPlaying: getPlaybackStatus()?.isPlaying === true,
-  }));
-  const cachedCoverUrl = useCachedCover(nowPlaying.track);
-  const spinValue = useRef(new Animated.Value(0)).current;
+  // Now playing: while a song is loaded outside the Player, the brand
+  // circle shows its cover still and the name/artist replace
+  // "LomaTunes"; clicking returns to the Player (which reattaches to
+  // the playback without restarting it).
+  const [nowPlayingTrack, setNowPlayingTrack] = useState(() => getCurrentTrack());
+  const cachedCoverUrl = useCachedCover(nowPlayingTrack);
 
-  useEffect(() => onPlaybackStatusChange((status) => {
+  useEffect(() => onPlaybackStatusChange(() => {
     const track = getCurrentTrack();
-    setNowPlaying((previous) => {
-      const next = { track, isPlaying: status?.isPlaying === true };
-      return previous.track === next.track && previous.isPlaying === next.isPlaying
-        ? previous
-        : next;
-    });
+    setNowPlayingTrack((previous) => (previous === track ? previous : track));
   }), []);
 
-  // The Player is a modal over this bar: while it is open the spinning
-  // cover is invisible, but its JS-driver loop kept updating every frame
-  // and competing with the karaoke fill (low-FPS lyrics in Davi's video).
-  const playerOpen = state?.routes?.[state.index]?.name === 'Player';
-  const spinFractionRef = useRef(0);
-  useEffect(() => {
-    if (playerOpen || !nowPlaying.isPlaying || !nowPlaying.track) return undefined;
-    // Resume from the exact angle where the cover stopped (pause, track
-    // change, Player opening over the bar): restarting the loop from 0
-    // snapped the cover back and read as it leaving its own axis.
-    spinValue.setValue(spinFractionRef.current);
-    const animation = Animated.loop(
-      Animated.timing(spinValue, {
-        toValue: 1,
-        duration: Math.max(1, 12000 * (1 - spinFractionRef.current)),
-        easing: Easing.linear,
-        // JS driver: native-driver animations can leave Fabric content
-        // invisible on Windows (same reason as the modal slide).
-        useNativeDriver: false,
-      }),
-    );
-    animation.start(({ finished }) => {
-      if (finished) spinFractionRef.current = 0;
-    });
-    return () => {
-      animation.stop();
-      spinValue.stopAnimation((value) => {
-        spinFractionRef.current = ((value % 1) + 1) % 1;
-      });
-    };
-  }, [playerOpen, nowPlaying.isPlaying, nowPlaying.track, spinValue]);
-
-  const coverUri = sizedCoverUrl(cachedCoverUrl) || nowPlaying.track?.artworkUrl
-    || nowPlaying.track?.thumbnail || null;
-  const renderSpinningCover = (size) => (
-    <SpinningCover
-      track={nowPlaying.track}
-      uri={coverUri}
-      size={size}
-      spinValue={spinValue}
-    />
+  const coverUri = sizedCoverUrl(cachedCoverUrl) || nowPlayingTrack?.artworkUrl
+    || nowPlayingTrack?.thumbnail || null;
+  const renderNowPlayingCover = (size) => (
+    <NowPlayingCover track={nowPlayingTrack} uri={coverUri} size={size} />
   );
 
   const openPlayer = () => {
@@ -185,12 +123,12 @@ export default function TopTabBar({ state, navigation }) {
     while (navigator) {
       const routeNames = navigator.getState?.()?.routeNames || [];
       if (routeNames.includes('Player')) {
-        navigator.navigate('Player', { reattachTrackUri: nowPlaying.track?.uri || null });
+        navigator.navigate('Player', { reattachTrackUri: nowPlayingTrack?.uri || null });
         return;
       }
       navigator = navigator.getParent?.();
     }
-    navigation.navigate('Player', { reattachTrackUri: nowPlaying.track?.uri || null });
+    navigation.navigate('Player', { reattachTrackUri: nowPlayingTrack?.uri || null });
   };
   const headerHeight = isTVLayout ? 92 : MAIN_NAV_HEIGHT;
 
@@ -234,24 +172,24 @@ export default function TopTabBar({ state, navigation }) {
     return (
       <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
         <View style={[styles.bottomShell, { paddingBottom: insets.bottom }]}>
-          {nowPlaying.track ? (
+          {nowPlayingTrack ? (
             <TouchableOpacity
               focusable={false}
               onPress={openPlayer}
               activeOpacity={0.85}
               accessibilityRole="button"
-              accessibilityLabel={`Voltar ao player: ${nowPlaying.track.title || ''}`}
+              accessibilityLabel={`Voltar ao player: ${nowPlayingTrack.title || ''}`}
               style={styles.miniNowPlaying}
             >
               <View style={styles.miniLogo}>
-                {renderSpinningCover(40)}
+                {renderNowPlayingCover(40)}
               </View>
               <View style={styles.nowPlayingInfo}>
                 <Text style={styles.miniTitle} numberOfLines={1}>
-                  {nowPlaying.track.title || 'Sem título'}
+                  {nowPlayingTrack.title || 'Sem título'}
                 </Text>
                 <Text style={styles.nowPlayingArtist} numberOfLines={1}>
-                  {nowPlaying.track.artist || nowPlaying.track.author || ''}
+                  {nowPlayingTrack.artist || nowPlayingTrack.author || ''}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -274,7 +212,7 @@ export default function TopTabBar({ state, navigation }) {
           },
         ]}
       >
-        {nowPlaying.track ? (
+        {nowPlayingTrack ? (
           <Focusable
             id="tab-now-playing"
             group="default"
@@ -287,21 +225,21 @@ export default function TopTabBar({ state, navigation }) {
               onPress={openPlayer}
               activeOpacity={0.75}
               accessibilityRole="button"
-              accessibilityLabel={`Voltar ao player: ${nowPlaying.track.title || ''}`}
+              accessibilityLabel={`Voltar ao player: ${nowPlayingTrack.title || ''}`}
               style={styles.brand}
             >
               <View style={[styles.logo, isTVLayout && styles.logoTV]}>
-                {renderSpinningCover(isTVLayout ? 52 : 42)}
+                {renderNowPlayingCover(isTVLayout ? 52 : 42)}
               </View>
               <View style={styles.nowPlayingInfo}>
                 <Text
                   style={[styles.nowPlayingTitle, isTVLayout && styles.nowPlayingTitleTV]}
                   numberOfLines={1}
                 >
-                  {nowPlaying.track.title || 'Sem título'}
+                  {nowPlayingTrack.title || 'Sem título'}
                 </Text>
                 <Text style={styles.nowPlayingArtist} numberOfLines={1}>
-                  {nowPlaying.track.artist || nowPlaying.track.author || ''}
+                  {nowPlayingTrack.artist || nowPlayingTrack.author || ''}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -417,24 +355,17 @@ const styles = StyleSheet.create({
     height: 40,
     borderRadius: 20,
   },
-  spinClip: {
+  coverClip: {
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  spinCenter: {
-    // Rotation pivot is the exact center of the circle: the cover
-    // turns on its own axis and cannot drift out of the green ring.
-    transformOrigin: '50% 50%',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  spinImage: {
+  coverImage: {
     position: 'absolute',
     left: 0,
     top: 0,
   },
-  spinFallback: {
+  coverFallback: {
     backgroundColor: '#1DB954',
     alignItems: 'center',
     justifyContent: 'center',
@@ -487,9 +418,8 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   // Exact circle geometry (size = logo, radius = half): a 100% box
-  // with borderRadius 999 let the rotating cover's corners paint
-  // outside the green circle on RNW Composition. An exact circular
-  // image rotating around its center never leaves the circle.
+  // with borderRadius 999 let the cover's corners paint outside the
+  // green circle on RNW Composition.
   logoCover: {
     width: 42,
     height: 42,

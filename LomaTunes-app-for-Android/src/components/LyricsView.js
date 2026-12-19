@@ -464,8 +464,8 @@ const LyricsView = forwardRef(function LyricsView(
       // Wake at the next line boundary (activeLineIndex applies +50ms),
       // capped at 1s because interpolation itself caps at 1s past the
       // last real sample. No per-frame loop just to watch for a line
-      // change: three rAF loops (fill, progress, active line) plus the
-      // spinning cover were competing for the JS thread.
+      // change: three rAF loops (fill, progress, active line) were
+      // competing for the JS thread.
       const delay = (Number(nextLine.time) || 0) * 1000 - 50 - candidate;
       timer = setTimeout(step, Math.min(1000, Math.max(16, delay)));
     };

@@ -81,14 +81,21 @@ test('data management screen: cache buttons moved from Profile, clear data/cache
   assert.match(app, /name="DataManagement"/);
 });
 
-test('TopTabBar: spinning cover + title/artist while playing, click returns to Player', () => {
+test('TopTabBar: still cover + title/artist outside Player, click returns to Player', () => {
   const bar = read('src/components/TopTabBar.js');
   assert.match(bar, /onPlaybackStatusChange/);
   assert.match(bar, /getCurrentTrack\(\)/);
-  assert.match(bar, /Animated\.loop/);
-  assert.match(bar, /outputRange: \['0deg', '360deg'\]/);
-  assert.match(bar, /nowPlaying\.track\.title/);
-  assert.match(bar, /nowPlaying\.track\.artist/);
+  // Davi discarded the rotating cover outside the Player (2026-12-18):
+  // no animation loop, no rotate transform, cover shown still in both
+  // the top bar (Windows/TV/tablet) and the phone now-playing bar.
+  assert.doesNotMatch(bar, /Animated\.loop/);
+  assert.doesNotMatch(bar, /rotate:/);
+  assert.doesNotMatch(bar, /SpinningCover|spinValue/);
+  assert.match(bar, /function NowPlayingCover/);
+  assert.match(bar, /renderNowPlayingCover\(40\)/);
+  assert.match(bar, /renderNowPlayingCover\(isTVLayout \? 52 : 42\)/);
+  assert.match(bar, /nowPlayingTrack\.title/);
+  assert.match(bar, /nowPlayingTrack\.artist/);
   assert.match(bar, /navigate\('Player', \{ reattachTrackUri:/);
   // Idle brand stays exactly as before.
   assert.match(bar, />LomaTunes<\/Text>/);
@@ -96,7 +103,7 @@ test('TopTabBar: spinning cover + title/artist while playing, click returns to P
 });
 
 test('returning to Player reattaches instead of reloading from 0:00', () => {
-  // 0.3.1 recording: clicking the spinning cover remounted the Player
+  // 0.3.1 recording: clicking the now-playing cover remounted the Player
   // with the route's old params, reloaded the playing track, showed
   // 0:00 + empty green disc, then jumped to the real position.
   const player = read('src/screens/Player.js');

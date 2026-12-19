@@ -87,10 +87,11 @@ test('progress bar and karaoke fill paint per frame without React state', () => 
   assert.match(lyrics, /scroll\.scrollTo\(\{ y: desired, animated: !reduceMotion \}\)/);
   assert.doesNotMatch(lyrics, /position\.addListener/);
 
-  // Spinning cover pauses while the Player modal covers the bar, the
-  // backdrop uses a small rendition, and position publishes at 500ms.
+  // No cover-rotation loop outside the Player competing with the
+  // karaoke fill; backdrop uses a small rendition, position 500ms.
   const bar = read('src/components/TopTabBar.js');
-  assert.match(bar, /playerOpen/);
+  assert.doesNotMatch(bar, /Animated\.loop/);
+  assert.doesNotMatch(bar, /rotate:/);
   const audioView = read('src/screens/player/PlayerAudioView.js');
   assert.match(audioView, /backdropArtworkUrl\(currentTrack\.artworkUrl\)/);
   const playback = read('src/screens/player/usePlayerPlayback.js');
