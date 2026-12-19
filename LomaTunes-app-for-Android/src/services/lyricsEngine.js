@@ -25,13 +25,20 @@ export function pickBestCandidate(candidates) {
   return usable.slice().sort((a, b) => rankCandidate(b) - rankCandidate(a))[0];
 }
 
-/** TTML clock: "0:10.435", "1:02:03.5", "10.5s", "500ms". Returns ms or null. */
+/**
+ * TTML clock: "0:10.435", "1:02:03.5", "10.5s", "500ms". Returns ms or null.
+ * LRC.RED (and Better Lyrics serving the same documents) writes times
+ * under one minute as bare seconds — begin="4.795" — switching to "1:00.054"
+ * only at 60s. A bare number is therefore seconds here; rejecting it
+ * silently dropped every line and segment before 1:00, so songs such as
+ * CASE 143 only showed lyrics from the second chorus on.
+ */
 export function parseTtmlTime(value) {
   if (value == null) return null;
   const text = String(value).trim();
   let match = text.match(/^(\d+(?:\.\d+)?)ms$/);
   if (match) return Math.round(Number(match[1]));
-  match = text.match(/^(\d+(?:\.\d+)?)s$/);
+  match = text.match(/^(\d+(?:\.\d+)?)s?$/);
   if (match) return Math.round(Number(match[1]) * 1000);
   match = text.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?$/);
   if (!match) return null;
@@ -181,6 +188,8 @@ export function parseLyricsPlus(json) {
     };
   }).filter(l => l.text);
   if (!lines.length) return null;
+  // activeLineIndex binary-searches by time; never trust provider order.
+  lines.sort((a, b) => a.startMs - b.startMs);
   const hasSegments = lines.some(l => l.segments?.length);
   const syncLevel = normalizeSyncLevel(json.type, hasSegments, lines);
   const meta = json.metadata || {};
@@ -221,6 +230,7 @@ export function parseLiriQo(json) {
         time: (Number(t.start) || 0) / 1000, segments: words,
       };
     }).filter(l => l.text);
+    lines.sort((a, b) => a.startMs - b.startMs);
     const plainText = String(entry.plain || '').trim() || null;
     if (!lines.length && !plainText) continue;
     const hasSegments = lines.some(l => l.segments?.length);

@@ -206,6 +206,62 @@ test('Hall of Fame regression: LRC.RED word lyric beats line lyric, cover kept',
   assert.match(service, /declared.*word|word.*declared/s);
 });
 
+test('TTML bare-second times before 1:00 are kept (CASE 143 first-half regression)', () => {
+  // LRC.RED writes begin="4.795" under one minute and begin="1:00.054"
+  // from 60s on. The parser used to reject the bare form, dropping
+  // every line/segment before 1:00: CASE 143 (80 provider lines)
+  // arrived with 57 lines starting at 60.054s — lyrics only from the
+  // second chorus. Synthetic lines, same time structure and repeated
+  // chorus text; no real lyric copied.
+  const line = (begin, end, text, segBegin, segEnd) =>
+    `<p begin="${begin}" end="${end}"><span begin="${segBegin}" end="${segEnd}">${text}</span></p>`;
+  const ttml = `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Word"><body dur="3:11.965"><div>` +
+    line('4.795', '7.241', 'verso um', '4.795', '5.401') +
+    line('28.259', '30.804', 'refrao repetido', '28.259', '29.000') +
+    line('57.652', '1:00.044', 'ponte', '57.652', '58.500') +
+    line('1:00.054', '1:01.703', 'refrao repetido', '1:00.054', '1:00.478') +
+    line('3:04.866', '3:06.564', 'fim', '3:04.866', '3:05.500') +
+    `</div></body></tt>`;
+  const parsed = engine.parseTtml(ttml, 'lrc.red');
+  assert.equal(parsed.lines.length, 5);
+  assert.deepEqual(parsed.lines.map(l => l.time), [4.795, 28.259, 57.652, 60.054, 184.866]);
+  assert.equal(parsed.lines[0].segments[0].startMs, 4795);
+  assert.equal(parsed.lines[2].endMs, 60044);
+  assert.equal(engine.activeLineIndex(parsed.lines, 5000), 0);
+  assert.equal(engine.activeLineIndex(parsed.lines, 30000), 1);
+  // Bare integer seconds and the other clock forms keep working.
+  assert.equal(engine.parseTtmlTime('5'), 5000);
+  assert.equal(engine.parseTtmlTime('10.5s'), 10500);
+  assert.equal(engine.parseTtmlTime('500ms'), 500);
+  assert.equal(engine.parseTtmlTime('0:04.795'), 4795);
+  assert.equal(engine.parseTtmlTime('1:02:03.5'), 3723500);
+  assert.equal(engine.parseTtmlTime(''), null);
+  // A truncated TTML lyric already in the cache must be refetched, not
+  // served for 30 days; approved lyrics/user data are not in that cache.
+  const service = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'lyricsService.js'), 'utf8');
+  assert.match(service, /payloadHasEarlierLine/);
+  assert.match(service, /parseTtmlTime\(begin\)/);
+});
+
+test('LyricsPlus and LiriQo lines are sorted for the active-line binary search', () => {
+  const plus = engine.parseLyricsPlus({
+    type: 'Line',
+    lyrics: [
+      { time: 60000, duration: 1000, text: 'depois' },
+      { time: 4795, duration: 1000, text: 'antes' },
+    ],
+  });
+  assert.deepEqual(plus.lines.map(l => l.time), [4.795, 60]);
+  const [liriqo] = engine.parseLiriQo({ primary: {
+    provider: 'x', syncLevel: 'line', title: 'T', artist: 'A',
+    timed: [
+      { text: 'depois', start: 60000, end: 61000 },
+      { text: 'antes', start: 4795, end: 5795 },
+    ],
+  } });
+  assert.deepEqual(liriqo.lines.map(l => l.time), [4.795, 60]);
+});
+
 test('karaoke fill paints green from segment progress (b2cc900 regression guard)', () => {
   // b2cc900 moved the fill to imperative Animated widths, but an effect
   // cleared the widths children had just registered, so the green clip

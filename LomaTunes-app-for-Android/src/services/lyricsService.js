@@ -34,7 +34,7 @@ import { getQueryData as getCentralQueryData } from './trackIdentificationServic
 import { getSongPreferences, getPreferenceScope } from './musicPreferencesService';
 import { startOperation } from './diagnosticsService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
-import { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, webpDimensions, isValidIsrc } from './lyricsEngine';
+import { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, webpDimensions, isValidIsrc, parseTtmlTime } from './lyricsEngine';
 import { rememberCover, YOUTUBE_COVER_ONLY } from './coverCacheService';
 
 const LRCLIB_BASE = 'https://lrclib.net';
@@ -125,6 +125,33 @@ function readCache(key) {
   // source credit and karaoke segments; treat them as a miss.
   const v = entry.value;
   if (!v || !v.provider || !v.syncLevel || !v.attribution?.name) {
+    delete memoryCache[key];
+    return null;
+  }
+  // TTML entries cached before bare-second times (begin="4.795") were
+  // parsed are missing every line before 1:00 (CASE 143 showed lyrics
+  // only from the second chorus). The stored payload/metadata still
+  // knows the real line count; a shortfall means the cached copy is
+  // truncated, so refetch instead of serving it for 30 days. Only the
+  // disposable lyrics cache entry goes — user data and manually
+  // approved lyrics live elsewhere and are untouched.
+  const cachedLines = Array.isArray(v.lines) ? v.lines : [];
+  const declaredLines = Number(v.metadata?.lines) || 0;
+  let payloadHasEarlierLine = false;
+  if (cachedLines.length && typeof v.rawPayload === 'string') {
+    const firstCachedMs = (Number(cachedLines[0].time) || 0) * 1000;
+    for (const m of v.rawPayload.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi)) {
+      const begin = m[1].match(/\bbegin\s*=\s*"([^"]*)"/)?.[1];
+      const beginMs = parseTtmlTime(begin);
+      const hasText = m[2].replace(/<[^>]+>/g, '').trim().length > 0;
+      if (hasText && beginMs != null && beginMs < firstCachedMs - 500) {
+        payloadHasEarlierLine = true;
+        break;
+      }
+    }
+  }
+  if (cachedLines.length > 0 && (payloadHasEarlierLine ||
+      (typeof v.rawPayload !== 'string' && declaredLines > cachedLines.length))) {
     delete memoryCache[key];
     return null;
   }
