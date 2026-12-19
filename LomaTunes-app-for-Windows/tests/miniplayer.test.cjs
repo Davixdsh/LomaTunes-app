@@ -112,12 +112,46 @@ test('miniplayer paints the karaoke fill and repaints only the cover region', ()
   assert.match(src, /struct LyricSegment/);
   assert.match(src, /GetNamedArray\(L"segments"\)/);
   assert.match(src, /0x1D, 0xB9, 0x54/);
-  // 33ms tick invalidating only the cover rect, clipped paint + BitBlt.
-  assert.match(src, /SetTimer\(g_hwnd, kTimerId, 33, nullptr\)/);
-  assert.match(src, /InvalidateRect\(hwnd, &layout\.cover, FALSE\)/);
+  // Frame tick invalidating only the cover/progress region, clipped
+  // paint + BitBlt.
+  assert.match(src, /SetTimer\(g_hwnd, kTimerId, kFrameTimerMs, nullptr\)/);
+  assert.match(src, /FrameInvalidateRect/);
   assert.match(src, /paint\.rcPaint\.left/);
   const state = fs.readFileSync(path.join(root, '..',
     'LomaTunes-app-for-Android/src/utils/miniPlayerState.js'), 'utf8');
   assert.match(state, /segments:/);
   assert.match(state, /spaceAfter/);
+});
+
+test('miniplayer lyrics use the original Player clock configuration', () => {
+  // Davi: miniplayer lyrics were progressive but still choppy. It
+  // painted at 33ms and re-anchored on the raw sample from the
+  // 400ms JS tick, stepping backwards each tick. Now it replicates
+  // playbackClock.js exactly: ~16ms frame, 1000ms extrapolation
+  // cap, 750ms no-step-backwards reanchor/smooth display, segment
+  // measurements cached so only the active segment fill changes
+  // per frame, green #1db954.
+  const src = cpp();
+  const clock = fs.readFileSync(path.join(root, '..',
+    'LomaTunes-app-for-Android/src/utils/playbackClock.js'), 'utf8');
+  assert.match(clock, /MAX_EXTRAPOLATION_MS = 1000/);
+  assert.match(clock, /MAX_BACKWARD_CORRECTION_MS = 750/);
+  assert.match(src, /kFrameTimerMs = 16/);
+  assert.match(src, /kMaxExtrapolationMs = 1000\.0/);
+  assert.match(src, /kMaxBackwardCorrectionMs = 750\.0/);
+  assert.doesNotMatch(src, /std::min\(elapsed, 5000\.0\)/);
+  assert.match(src, /void Reanchor\(State &next, State const &previous\)/);
+  assert.match(src, /Reanchor\(\*next, \*g_state\)/);
+  assert.match(src, /double SmoothDisplayPosition\(State const &state\)/);
+  assert.match(src, /SmoothDisplayPosition\(\*state\)/);
+  assert.match(src, /timeBeginPeriod\(1\)/);
+  assert.match(src, /timeEndPeriod\(1\)/);
+  assert.match(src, /KaraokeLayoutCache/);
+  assert.match(src, /cacheHit/);
+  assert.match(src, /0x1D, 0xB9, 0x54/);
+  // JS tick: 100ms, interpolated shared-clock position.
+  const player = fs.readFileSync(path.join(root, '..',
+    'LomaTunes-app-for-Android/src/screens/Player.js'), 'utf8');
+  assert.match(player, /interpolatedPosition\(\s+playbackClockRef\.current,/);
+  assert.match(player, /\}, 100\);/);
 });

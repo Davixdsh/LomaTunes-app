@@ -46,7 +46,7 @@ import {
   getActiveAudioSource,
 } from '../services/mediaService';
 import { logEvent, monotonicNowMs } from '../services/diagnosticsService';
-import { cancelFrame, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
+import { cancelFrame, interpolatedPosition, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
 import { sameTrack } from '../services/artistService';
@@ -993,19 +993,27 @@ export default function PlayerScreen({ route, navigation }) {
     lyricsDataNow, lyricsStatusNow]);
 
   // Steady tick while the miniplayer floats: drains queued native actions
-  // (play/next/previous/seek) and keeps its lyric line in sync even when
-  // the position state is throttled or playback is paused.
+  // (play/next/previous/seek) and re-anchors its clock. Send the shared
+  // playback clock's interpolated position — anchored on every 50ms
+  // native sample, same configuration as this Player — not the raw
+  // sample: the raw sample was already stale on arrival and the
+  // miniplayer fill stepped backwards on every 400ms tick.
   const miniTickRef = useRef({ duration, isPlaying });
   miniTickRef.current = { duration, isPlaying };
   useEffect(() => {
     if (!miniPlayerVisible) return undefined;
     const timer = setInterval(() => {
       updateMiniPlayerPosition(
-        positionRef.current,
+        interpolatedPosition(
+          playbackClockRef.current,
+          monotonicNowMs(),
+          miniTickRef.current.isPlaying,
+          miniTickRef.current.duration,
+        ),
         miniTickRef.current.duration,
         miniTickRef.current.isPlaying,
       );
-    }, 400);
+    }, 100);
     return () => clearInterval(timer);
   }, [miniPlayerVisible]);
 

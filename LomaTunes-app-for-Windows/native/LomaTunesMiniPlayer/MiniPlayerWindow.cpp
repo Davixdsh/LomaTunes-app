@@ -10,6 +10,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <mmsystem.h>
 #include <dwmapi.h>
 #include <gdiplus.h>
 #include <wininet.h>
@@ -30,6 +31,7 @@
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "winmm.lib")
 
 namespace lomatunes {
 namespace {
@@ -73,6 +75,11 @@ std::atomic<bool> g_threadStarted{false};
 std::atomic<bool> g_visible{false};
 bool g_hover = false;
 bool g_showLyrics = false;
+bool g_timerPeriodActive = false;
+// Last painted display position (window thread only), for the
+// Player clock's never-step-backwards rule.
+double g_lastDisplayPositionMs = -1;
+std::wstring g_lastDisplayTrack;
 std::wstring g_loadedCoverUrl;
 std::wstring g_fetchingCoverUrl;
 std::unique_ptr<Gdiplus::Bitmap> g_coverBitmap;
@@ -83,6 +90,17 @@ constexpr UINT WM_MINIPLAYER_SHOW = WM_APP + 41;
 constexpr UINT WM_MINIPLAYER_HIDE = WM_APP + 42;
 constexpr UINT WM_MINIPLAYER_COVER = WM_APP + 43;
 constexpr UINT_PTR kTimerId = 1;
+// Same clock configuration as the original Player
+// (src/utils/playbackClock.js): a display frame every ~16ms,
+// extrapolation capped at 1000ms, and a sample up to 750ms behind
+// what interpolation already painted never steps the fill
+// backwards. The miniplayer used a 33ms timer and re-anchored on
+// the raw sample every 400ms JS tick, so the green fill advanced
+// at 30fps and visibly stepped back on each tick (Davi: letra
+// progressiva, mas ainda meio travada).
+constexpr UINT kFrameTimerMs = 16;
+constexpr double kMaxExtrapolationMs = 1000.0;
+constexpr double kMaxBackwardCorrectionMs = 750.0;
 
 std::wstring Utf8ToWide(std::string const &text) {
   if (text.empty()) return L"";
@@ -120,11 +138,45 @@ double InterpolatedPosition(State const &state) {
     double elapsed = std::chrono::duration<double, std::milli>(
                          Clock::now() - state.anchoredAt)
                          .count();
-    // Cap extrapolation so a stalled JS side cannot run the bar away.
-    position += std::min(elapsed, 5000.0);
+    // Same cap as playbackClock.js MAX_EXTRAPOLATION_MS: a stalled
+    // JS side cannot run the fill away from the real sample.
+    position += std::min(std::max(elapsed, 0.0), kMaxExtrapolationMs);
   }
   if (state.durationMs > 0) position = std::min(position, state.durationMs);
   return std::max(0.0, position);
+}
+
+// playbackClock.js reanchorPosition, replicated: a fresh sample
+// slightly behind what interpolation already painted keeps the
+// painted position as the new anchor; a large drop is a real
+// seek/track change and snaps immediately.
+void Reanchor(State &next, State const &previous) {
+  next.anchoredAt = Clock::now();
+  if (!next.isPlaying) return;
+  double painted = InterpolatedPosition(previous);
+  if (next.positionMs < painted &&
+      painted - next.positionMs <= kMaxBackwardCorrectionMs) {
+    next.positionMs = painted;
+  }
+}
+
+// playbackClock.js smoothDisplayPosition, replicated: per frame,
+// never move backwards by a small correction while playing.
+double SmoothDisplayPosition(State const &state) {
+  double candidate = InterpolatedPosition(state);
+  std::wstring track = state.title + L"\n" + state.artist;
+  if (track != g_lastDisplayTrack) {
+    g_lastDisplayTrack = track;
+    g_lastDisplayPositionMs = -1;
+  }
+  if (state.isPlaying && g_lastDisplayPositionMs >= 0 &&
+      candidate < g_lastDisplayPositionMs &&
+      g_lastDisplayPositionMs - candidate <=
+          kMaxBackwardCorrectionMs) {
+    return g_lastDisplayPositionMs;
+  }
+  g_lastDisplayPositionMs = candidate;
+  return candidate;
 }
 
 bool ParseState(std::string const &stateJson, State &out) {
@@ -355,6 +407,24 @@ int ActiveLyricIndex(State const &state, double positionMs) {
 // Player: each timed segment fills left-to-right following the
 // interpolated position. The miniplayer only received line text before,
 // so its lyrics swapped lines with no fill animation at all.
+// Segment measurements/wrapping for the active line, cached across
+// frames (window thread only): MeasureString for every segment on
+// every frame was the expensive part of the tick. Only the active
+// segment's green clip changes per frame, like the Player painting
+// only the active segment.
+struct KaraokeLayoutCache {
+  double lineTimeMs = -1;
+  size_t segmentCount = 0;
+  std::wstring firstText;
+  std::wstring lastText;
+  float areaWidth = 0;
+  float scale = 0;
+  float spaceWidth = 0;
+  std::vector<float> widths;
+  std::vector<std::vector<int>> visual;
+};
+KaraokeLayoutCache g_karaokeCache;
+
 void PaintKaraokeLine(Gdiplus::Graphics &graphics, LyricLine const &line,
                       Gdiplus::RectF const &area, float centerY, float scale,
                       double positionMs) {
@@ -367,35 +437,55 @@ void PaintKaraokeLine(Gdiplus::Graphics &graphics, LyricLine const &line,
   format.SetFormatFlags(StringFormatFlagsNoWrap);
   format.SetLineAlignment(StringAlignmentCenter);
 
-  auto measure = [&](std::wstring const &text) {
-    RectF bounds;
-    graphics.MeasureString(text.c_str(), -1, &font, PointF(0, 0), &format,
-                           &bounds);
-    return bounds.Width;
-  };
-  float spaceWidth = std::max(2.0f, measure(L"x x") - measure(L"xx"));
-  std::vector<float> widths;
-  for (auto const &segment : line.segments) widths.push_back(measure(segment.text));
-
-  // Wrap into visual lines, breaking at word boundaries (spaceAfter)
-  // whenever possible so a word never splits across lines.
-  std::vector<std::vector<int>> visual;
-  std::vector<int> current;
-  float currentWidth = 0;
-  for (int i = 0; i < static_cast<int>(line.segments.size()); ++i) {
-    float extra = widths[i] + (line.segments[i].spaceAfter ? spaceWidth : 0);
-    bool wordBoundary = current.empty() ||
-                        line.segments[current.back()].spaceAfter;
-    if (!current.empty() && currentWidth + extra > area.Width &&
-        (wordBoundary || currentWidth > area.Width)) {
-      visual.push_back(current);
-      current.clear();
-      currentWidth = 0;
+  KaraokeLayoutCache &cache = g_karaokeCache;
+  bool cacheHit = cache.lineTimeMs == line.timeMs &&
+                  cache.segmentCount == line.segments.size() &&
+                  !line.segments.empty() &&
+                  cache.firstText == line.segments.front().text &&
+                  cache.lastText == line.segments.back().text &&
+                  cache.areaWidth == area.Width && cache.scale == scale;
+  if (!cacheHit) {
+    auto measure = [&](std::wstring const &text) {
+      RectF bounds;
+      graphics.MeasureString(text.c_str(), -1, &font, PointF(0, 0), &format,
+                             &bounds);
+      return bounds.Width;
+    };
+    cache.spaceWidth = std::max(2.0f, measure(L"x x") - measure(L"xx"));
+    cache.widths.clear();
+    for (auto const &segment : line.segments) {
+      cache.widths.push_back(measure(segment.text));
     }
-    current.push_back(i);
-    currentWidth += extra;
+    // Wrap into visual lines, breaking at word boundaries
+    // (spaceAfter) whenever possible so a word never splits.
+    cache.visual.clear();
+    std::vector<int> current;
+    float currentWidth = 0;
+    for (int i = 0; i < static_cast<int>(line.segments.size()); ++i) {
+      float extra =
+          cache.widths[i] + (line.segments[i].spaceAfter ? cache.spaceWidth : 0);
+      bool wordBoundary = current.empty() ||
+                          line.segments[current.back()].spaceAfter;
+      if (!current.empty() && currentWidth + extra > area.Width &&
+          (wordBoundary || currentWidth > area.Width)) {
+        cache.visual.push_back(current);
+        current.clear();
+        currentWidth = 0;
+      }
+      current.push_back(i);
+      currentWidth += extra;
+    }
+    if (!current.empty()) cache.visual.push_back(current);
+    cache.lineTimeMs = line.timeMs;
+    cache.segmentCount = line.segments.size();
+    cache.firstText = line.segments.empty() ? L"" : line.segments.front().text;
+    cache.lastText = line.segments.empty() ? L"" : line.segments.back().text;
+    cache.areaWidth = area.Width;
+    cache.scale = scale;
   }
-  if (!current.empty()) visual.push_back(current);
+  const float spaceWidth = cache.spaceWidth;
+  const std::vector<float> &widths = cache.widths;
+  const std::vector<std::vector<int>> &visual = cache.visual;
 
   float lineHeight = 27 * scale;
   float y = centerY - lineHeight * static_cast<float>(visual.size()) / 2;
@@ -508,8 +598,8 @@ void Paint(HWND hwnd) {
   HGDIOBJ oldBitmap = SelectObject(memoryDc, bitmap);
   {
     Gdiplus::Graphics graphics(memoryDc);
-    // Timer ticks invalidate only the cover/progress region; clip all
-    // drawing to it so a 30fps karaoke tick does not repaint title,
+    // Frame ticks invalidate only the cover/progress region; clip all
+    // drawing to it so a 60fps karaoke tick does not repaint title,
     // artist and background every frame.
     Gdiplus::RectF invalidRect(
         static_cast<Gdiplus::REAL>(paint.rcPaint.left),
@@ -521,7 +611,7 @@ void Paint(HWND hwnd) {
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
     auto state = Snapshot();
     Layout layout = ComputeLayout(hwnd);
-    double positionMs = InterpolatedPosition(*state);
+    double positionMs = SmoothDisplayPosition(*state);
 
     // Background: app #121212, like the main window.
     Gdiplus::SolidBrush background(Gdiplus::Color(255, 0x12, 0x12, 0x12));
@@ -677,6 +767,29 @@ void Paint(HWND hwnd) {
   EndPaint(hwnd, &paint);
 }
 
+// Region a frame tick must repaint: the whole cover only on hover
+// (controls/times live there); lyrics need the cover area, plain
+// playback only the progress strip at its bottom.
+RECT FrameInvalidateRect(Layout const &layout) {
+  if (g_hover || g_showLyrics) return layout.cover;
+  RECT strip = layout.cover;
+  strip.top = layout.cover.bottom -
+              static_cast<LONG>(24 * layout.scale);
+  return strip;
+}
+
+void SetFrameTimerPeriod(bool active) {
+  // WM_TIMER at 16ms needs the 1ms timer resolution while the
+  // miniplayer is visible; released again when it hides.
+  if (active && !g_timerPeriodActive) {
+    timeBeginPeriod(1);
+    g_timerPeriodActive = true;
+  } else if (!active && g_timerPeriodActive) {
+    timeEndPeriod(1);
+    g_timerPeriodActive = false;
+  }
+}
+
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
                             LPARAM lParam) {
   switch (message) {
@@ -685,12 +798,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
       SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
       g_visible = true;
+      SetFrameTimerPeriod(true);
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     }
     case WM_MINIPLAYER_HIDE:
       ShowWindow(hwnd, SW_HIDE);
       g_visible = false;
+      SetFrameTimerPeriod(false);
       return 0;
     case WM_MINIPLAYER_COVER: {
       auto *payload = reinterpret_cast<std::tuple<std::wstring, Gdiplus::Bitmap *,
@@ -720,9 +835,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
       } else if (g_visible) {
         auto state = Snapshot();
         if (state->isPlaying) {
-          // Progress + karaoke fill live inside the cover rect.
           Layout layout = ComputeLayout(hwnd);
-          InvalidateRect(hwnd, &layout.cover, FALSE);
+          RECT frame = FrameInvalidateRect(layout);
+          InvalidateRect(hwnd, &frame, FALSE);
         }
       }
       return 0;
@@ -753,6 +868,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
       if (PointIn(layout.closeButton, point)) {
         ShowWindow(hwnd, SW_HIDE);
         g_visible = false;
+        SetFrameTimerPeriod(false);
         EmitAction("{\"action\":\"close\"}");
       } else if (PointIn(layout.lyricsButton, point)) {
         g_showLyrics = !g_showLyrics;
@@ -839,7 +955,7 @@ void WindowThread() {
   DWORD cornerPreference = 2; // DWMWCP_ROUND
   DwmSetWindowAttribute(g_hwnd, static_cast<DWMWINDOWATTRIBUTE>(33),
                         &cornerPreference, sizeof(cornerPreference));
-  SetTimer(g_hwnd, kTimerId, 33, nullptr);
+  SetTimer(g_hwnd, kTimerId, kFrameTimerMs, nullptr);
 
   MSG msg{};
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -867,6 +983,12 @@ std::string ApplyState(std::string const &stateJson, bool show) {
   }
   {
     std::lock_guard<std::mutex> lock(g_mutex);
+    // Lyrics arriving mid-song or a play-state flip must not snap
+    // the fill backwards: same track re-anchors like the Player.
+    if (g_state && parsed.title == g_state->title &&
+        parsed.artist == g_state->artist) {
+      Reanchor(parsed, *g_state);
+    }
     g_state = std::make_shared<State const>(std::move(parsed));
   }
   EnsureThread();
@@ -911,12 +1033,13 @@ std::string MiniPlayerWindow::UpdatePosition(double positionMs,
     next->positionMs = positionMs;
     next->durationMs = durationMs;
     next->isPlaying = isPlaying;
-    next->anchoredAt = Clock::now();
+    Reanchor(*next, *g_state);
     g_state = next;
   }
   if (g_hwnd && g_visible) {
     Layout layout = ComputeLayout(g_hwnd);
-    InvalidateRect(g_hwnd, &layout.cover, FALSE);
+    RECT frame = FrameInvalidateRect(layout);
+    InvalidateRect(g_hwnd, &frame, FALSE);
   }
   std::string result = g_visible ? "visible" : "hidden";
   {

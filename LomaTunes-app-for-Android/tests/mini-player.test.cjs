@@ -92,9 +92,12 @@ test('Player: miniplayer button beside +, Windows-gated, state synced', () => {
   assert.match(player, /controls\.commitSeek\?\.\(positionMs\)/);
   // Full state + lightweight position ticks keep the window in sync.
   assert.match(player, /updateMiniPlayer\(buildMiniPlayerState/);
-  // Position ticks come from the 400ms drain interval only; a second
+  // Position ticks come from the drain interval only; a second
   // effect on every position publish doubled bridge calls/invalidates.
-  assert.match(player, /updateMiniPlayerPosition\(\s+positionRef\.current,/);
+  // The tick sends the shared clock's interpolated position (anchored
+  // on every 50ms native sample), not the raw stale sample.
+  assert.match(player, /updateMiniPlayerPosition\(\s+interpolatedPosition\(/);
+  assert.match(player, /playbackClockRef\.current,/);
   assert.doesNotMatch(player, /updateMiniPlayerPosition\(position, duration, isPlaying\)/);
   // Leaving the Player closes the floating window with the session.
   assert.match(player, /hideMiniPlayer\(\);\n      clearControlsTimer/);
