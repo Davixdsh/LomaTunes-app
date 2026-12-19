@@ -696,6 +696,12 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           try {
             result.MediaSource().InitialBitrate(1400000);
           } catch (...) {}
+          // Cap adaptation at the AVC variants: an uncapped switch up
+          // can land on a VP9/AV1 variant this PC cannot decode, which
+          // freezes the surface gray mid-clip while audio continues.
+          try {
+            result.MediaSource().MaxBitrate(2500000);
+          } catch (...) {}
           std::lock_guard lock(m_mutex);
           if (generation == m_generation) m_adaptiveSource = result.MediaSource();
         }

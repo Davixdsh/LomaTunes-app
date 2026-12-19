@@ -257,5 +257,94 @@ class TokenUseTest(unittest.TestCase):
                          {"account": True, "degraded": False})
 
 
+class AnonymousExtractionTest(unittest.TestCase):
+    """Video/audio/search must work without login: mobile payloads carry
+    no web visitor session, HTTP 400 invalid-argument self-heals with a
+    minimal payload, and the account fallback never masks why anonymous
+    extraction failed."""
+
+    def _capture_post(self, client, body, responses):
+        seen = []
+        def fake_urlopen(request, timeout=None):
+            seen.append((request.full_url, dict(request.header_items()),
+                         json.loads(request.data.decode())))
+            result = responses.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return _FakeResponse(result)
+        with patch.object(innertube, "_visitor_data",
+                          return_value="Cgtvisitorvisitorvisitor"), \
+                patch.object(innertube._auth, "auth_headers",
+                             return_value={}), \
+                patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            data = innertube._post("www.youtube.com", "player", client, body)
+        return data, seen
+
+    def test_mobile_payload_has_no_web_visitor_or_origin(self):
+        data, seen = self._capture_post(
+            "ANDROID_VR", {"videoId": "abcdefghijk", "racyCheckOk": True},
+            [{"ok": 1}])
+        self.assertEqual(data, {"ok": 1})
+        _url, headers, payload = seen[0]
+        client = payload["context"]["client"]
+        self.assertNotIn("visitorData", client)
+        self.assertEqual(client["platform"], "MOBILE")
+        lowered = {k.lower() for k in headers}
+        self.assertNotIn("x-origin", lowered)
+        self.assertNotIn("x-goog-visitor-id", lowered)
+        self.assertNotIn("referer", lowered)
+
+    def test_http400_retries_minimal_payload(self):
+        body = {"videoId": "abcdefghijk", "racyCheckOk": True,
+                "playbackContext": {"contentPlaybackContext":
+                                    {"html5Preference": "HTML5_PREF_WANTS"}}}
+        data, seen = self._capture_post(
+            "WEB", body, [_http_error(400), {"ok": 2}])
+        self.assertEqual(data, {"ok": 2})
+        self.assertEqual(len(seen), 2)
+        minimal = seen[1][2]
+        self.assertNotIn("playbackContext", minimal)
+        self.assertNotIn("visitorData", minimal["context"]["client"])
+        self.assertEqual(minimal["videoId"], "abcdefghijk")
+
+    def test_account_400_never_masks_anonymous_failure(self):
+        blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in to confirm you're not a bot"}}
+        with patch.object(innertube, "_player", return_value=blocked), \
+                patch.object(innertube, "_account_player",
+                             side_effect=innertube.InnerTubeError(
+                                 "InnerTube HTTP 400: Request contains an invalid argument.",
+                                 "YTDLP_PROVIDER_BLOCKED")), \
+                patch.object(innertube._auth, "signed_in", return_value=True):
+            with self.assertRaises(innertube.InnerTubeError) as ctx:
+                innertube.get_stream("abcdefghijk", "audio")
+        self.assertEqual(ctx.exception.code, "YTDLP_AUTH_REQUIRED")
+
+    def test_music_videos_shelf_carries_omv_pairing(self):
+        item = {"musicResponsiveListItemRenderer": {
+            "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {
+                "musicPlayButtonRenderer": {"playNavigationEndpoint": {
+                    "watchEndpoint": {
+                        "videoId": "Dab4EENTW5I",
+                        "watchEndpointMusicSupportedConfigs": {
+                            "watchEndpointMusicConfig": {
+                                "musicVideoType": "MUSIC_VIDEO_TYPE_OMV"}}}}}}}},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer":
+                    {"text": {"runs": [{"text": "MIROH"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":
+                    {"text": {"runs": [{"text": "Stray Kids \u2022 205 mi \u2022 4:18"}]}}},
+            ],
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": []}}},
+        }}
+        with patch.object(innertube, "_post", return_value={"contents": [item]}), \
+                patch.object(innertube, "_search_video_web", return_value=[]):
+            tracks = innertube.search_video("Stray Kids MIROH official music video")
+        self.assertEqual(tracks[0]["id"], "Dab4EENTW5I")
+        self.assertEqual(tracks[0]["videoType"], "MUSIC_VIDEO_TYPE_OMV")
+        self.assertEqual(tracks[0]["duration"], 258)
+        self.assertEqual(tracks[0]["channel"], "Stray Kids")
+
+
 if __name__ == "__main__":
     unittest.main()

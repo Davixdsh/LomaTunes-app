@@ -97,14 +97,20 @@ export function getHttpStatus(error) {
 }
 
 const PERMANENT_PLAYER_CODES = new Set([
-  'CANCELLED', 'SUPERSEDED', 'YTDLP_VIDEO_UNAVAILABLE', 'YTDLP_AUTH_REQUIRED',
+  'CANCELLED', 'SUPERSEDED', 'YTDLP_VIDEO_UNAVAILABLE',
   'YTDLP_FORMAT_NOT_FOUND', 'STREAM_VIDEO_NOT_FOUND', 'INVALID_URL',
 ]);
+// YTDLP_AUTH_REQUIRED is deliberately NOT permanent: without any login
+// it is the bot check answering one extraction client, and the bounded
+// ladder (fresh extraction, then alternate client) is exactly how
+// playback recovers anonymously. Treating it as permanent ended the
+// track on the first client that tripped the check.
 const RETRYABLE_PLAYER_CODES = new Set([
   'PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT', 'PLAYER_PLAY_ERROR',
   'PLAYER_RESUME_ERROR', 'STREAM_URL_EXPIRED', 'STREAM_TIMEOUT',
   'STREAM_CONNECTION_ERROR', 'STREAM_DNS_ERROR', 'STREAM_SSL_ERROR',
-  'YTDLP_PROVIDER_BLOCKED', 'YTDLP_TIMEOUT',
+  'YTDLP_PROVIDER_BLOCKED', 'YTDLP_TIMEOUT', 'YTDLP_AUTH_REQUIRED',
+  'YTDLP_EXTRACTION_ERROR', 'STREAM_HTTP_400',
 ]);
 
 /**
@@ -120,7 +126,10 @@ export function isRetryablePlayerLoadError(error) {
   const code = error.code || '';
   if (PERMANENT_PLAYER_CODES.has(code)) return false;
   const httpStatus = getHttpStatus(error);
-  if ([403, 408, 410, 429, 500, 502, 503].includes(httpStatus)) return true;
+  // 400 from extraction is the invalid-argument shape rejection: a
+  // fresh extraction (alternate client) is a different payload, so it
+  // must retry instead of showing the error on attempt 1.
+  if ([400, 403, 408, 410, 429, 500, 502, 503].includes(httpStatus)) return true;
   if (RETRYABLE_PLAYER_CODES.has(code)) return true;
   const text = safeErrorText(error.exceptionMessage || error.message || error.error || error);
   return /403|410|forbidden|expired|network|connection|timeout|timed out|falha de rede/i.test(text);
@@ -175,6 +184,10 @@ function inferPlayerCode(stage) {
 function inferCode(input, context, stage, source, httpStatus) {
   const supplied = input.code || context.code;
   const text = safeErrorText(getExceptionMessage(input) || input.error || input.message).toLowerCase();
+  // A supplied extraction code carries the retry semantics; the bare
+  // HTTP status must not overwrite it (HTTP 400 used to become
+  // STREAM_HTTP_400, which the ladder treated as non-retryable).
+  if (supplied && YTDLP_CODES.has(supplied)) return supplied;
   if (httpStatus) {
     if (source === 'BACKEND') return `BACKEND_HTTP_${httpStatus}`;
     return HTTP_CODE_BY_STATUS[httpStatus] || `STREAM_HTTP_${httpStatus}`;

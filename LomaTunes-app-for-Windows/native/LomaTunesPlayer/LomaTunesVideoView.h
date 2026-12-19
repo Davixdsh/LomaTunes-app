@@ -38,10 +38,12 @@ struct LomaTunesVideoViewComponentView
 
  private:
   void ApplyProps();
+  void AttachPlayer(bool forceFrame);
   void Teardown() noexcept;
   winrt::Microsoft::UI::Xaml::XamlIsland m_island{nullptr};
   winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement m_element{nullptr};
   winrt::Microsoft::ReactNative::ComponentView::Destroying_revoker m_destroying;
+  winrt::Microsoft::UI::Xaml::FrameworkElement::Loaded_revoker m_loaded;
 };
 #endif
 

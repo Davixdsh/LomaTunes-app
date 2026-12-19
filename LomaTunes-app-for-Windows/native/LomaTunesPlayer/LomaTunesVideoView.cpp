@@ -52,8 +52,19 @@ void LomaTunesVideoViewComponentView::Initialize(
     try { m_element.PosterSource(nullptr); } catch (...) {}
     // Same MediaPlayer instance the TurboModule drives: one player for
     // audio and clip is what preserves queue and position on switching.
-    m_element.SetMediaPlayer(lomatunes::PlayerEngine::Instance().Player());
+    AttachPlayer(true);
     ApplyProps();
+    // The island content loads after Connect; an element that attached
+    // before it was in the visual tree can stay on the gray placeholder
+    // while the clip plays underneath. Re-attach + force a frame once
+    // actually loaded.
+    winrt::weak_ref<LomaTunesVideoViewComponentView> weakLoaded{get_weak()};
+    m_loaded = m_element.Loaded(
+        winrt::auto_revoke,
+        [weakLoaded](winrt::Windows::Foundation::IInspectable const&,
+                     winrt::Microsoft::UI::Xaml::RoutedEventArgs const&) {
+          if (auto self = weakLoaded.get()) self->AttachPlayer(true);
+        });
 
     m_island = winrt::Microsoft::UI::Xaml::XamlIsland{};
     m_island.Content(m_element);
@@ -86,6 +97,7 @@ void LomaTunesVideoViewComponentView::Initialize(
 
 void LomaTunesVideoViewComponentView::Teardown() noexcept {
   try {
+    m_loaded.revoke();
     if (m_element) {
       m_element.SetMediaPlayer(nullptr);
       m_element = nullptr;
@@ -101,7 +113,7 @@ void LomaTunesVideoViewComponentView::Teardown() noexcept {
   }
 }
 
-void LomaTunesVideoViewComponentView::ApplyProps() {
+void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
   if (!m_element) return;
   // Reattach if the element lost the engine player (teardown of a
   // previous flip, island recreation): a detached element paints a
@@ -109,12 +121,34 @@ void LomaTunesVideoViewComponentView::ApplyProps() {
   try {
     auto player = lomatunes::PlayerEngine::Instance().Player();
     auto current = m_element.MediaPlayer();
-    if (!current ||
-        winrt::get_abi(current.as<winrt::Windows::Foundation::IUnknown>()) !=
-            winrt::get_abi(player.as<winrt::Windows::Foundation::IUnknown>())) {
+    bool attached = current &&
+        winrt::get_abi(current.as<winrt::Windows::Foundation::IUnknown>()) ==
+            winrt::get_abi(player.as<winrt::Windows::Foundation::IUnknown>());
+    if (!attached) {
+      try { m_element.PosterSource(nullptr); } catch (...) {}
       m_element.SetMediaPlayer(player);
+      forceFrame = true;
+    }
+    if (forceFrame) {
+      // Attaching a MediaPlayerElement to an already-playing HLS/DVR
+      // source does not reliably present the current frame: the
+      // surface can freeze on the gray placeholder with audio running.
+      // A seek to the current position forces the first frame out
+      // without moving playback (same position, same queue).
+      auto session = player.PlaybackSession();
+      auto duration = session.NaturalDuration();
+      auto position = session.Position();
+      if (duration.count() > 0 && position.count() >= 0 &&
+          position < duration) {
+        session.Position(position);
+      }
     }
   } catch (...) {}
+}
+
+void LomaTunesVideoViewComponentView::ApplyProps() {
+  if (!m_element) return;
+  AttachPlayer(false);
   auto props = Props();
   bool active = !props || props->active;
   m_element.Visibility(active

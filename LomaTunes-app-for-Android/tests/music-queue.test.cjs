@@ -154,5 +154,16 @@ await test('playing the next track joins its pending prefetch without running yt
  assert.equal(result.success,true);
  assert.equal(result.sound.source.uri,'https://media.test/ready');
 });
+
+await test('audio/video flip keeps the same queue and recommendations',async()=>{
+ const fs=require('node:fs');const path=require('node:path');
+ const src=fs.readFileSync(path.join(__dirname,'..','src/screens/player/usePlayerPlayback.js'),'utf8');
+ const start=src.indexOf('const handleMediaTypeChange');
+ const end=src.indexOf('const playQueueTrack',start);
+ const flip=src.slice(start,end);
+ assert.ok(start>=0&&end>start);
+ assert.doesNotMatch(flip,/rebuildQueueAround|setQueue\(|setQueueIndex\(|buildAutomaticQueue/);
+ assert.match(flip,/scheduleQueuePrefetch\(\)/);
+});
 console.log(`${count} music/queue regression groups passed`);
 })().catch(e=>{console.error(e);process.exitCode=1;});

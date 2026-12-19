@@ -7,7 +7,7 @@ import { startOperation, logEvent, monotonicNowMs, elapsedSince } from './diagno
 const POSITIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 300;
 const TOPIC_CHANNEL_PATTERN = /^(.*?)\s*(?:[-–—−]\s*|\s+)topic(?:\s*\(\d+\))?\s*$/i;
-const CLIP_TITLE = /\b(?:official\s*(?:music\s*)?(?:video|clip)|official\s*m\/?v|v[ií]deo\s*oficial|clipe\s*oficial|clip\s*oficial|videoclipe|music\s*(?:video|clip)|m\/?v)\b/i;
+const CLIP_TITLE = /(?:\b(?:official\s*(?:music\s*)?(?:video|clip|mv|pv)|official\s*m\/?v|v[ií]deo\s*oficial|clipe\s*oficial|clip\s*oficial|videoclipe|music\s*(?:video|clip)|m\/?v|mv|pv)\b|뮤직비디오|ミュージックビデオ)/i;
 const AUDIO_ONLY_TITLE = /\b(?:official\s*audio|[aá]udio\s*oficial|lyrics?|letra|visuali[sz]er|art\s*track|audio\s*only)\b/i;
 const videoCache = new Map();
 const videoInFlight = new Map();
@@ -180,6 +180,12 @@ function evaluateClipDetailed(candidate, { artist, title, durationSec, excludedV
   if (!publisherScore && verifiedChannel && (videoType === 'MUSIC_VIDEO_TYPE_OMV' || CLIP_TITLE.test(rawTitle))) {
     publisherScore = 28;
   }
+  // YouTube Music's own OMV pairing is official evidence even when the
+  // channel is a label imprint we do not know by name; the artist check
+  // below (channel/title) still has to pass.
+  if (!publisherScore && videoType === 'MUSIC_VIDEO_TYPE_OMV') {
+    publisherScore = 28;
+  }
   if (!publisherScore) return { rejected: 'publisher' };
   const parsed = parseArtistFromTrack({ ...candidate, title: rawTitle });
   const parsedArtistMatches = sameArtist(parsed?.artist, artist);
@@ -192,7 +198,22 @@ function evaluateClipDetailed(candidate, { artist, title, durationSec, excludedV
     const normalized = normalizeName(name);
     return normalized.startsWith(prefix) ? normalized.slice(prefix.length) : name;
   });
-  const similarity = Math.max(0, ...names.flatMap(name => titleAlternatives(title).map(expected => textSimilarity(name, expected))));
+  let similarity = Math.max(0, ...names.flatMap(name => titleAlternatives(title).map(expected => textSimilarity(name, expected))));
+  // Containment: the exact song title inside a longer official title
+  // ("Song (Official Video) [4K Remaster]") or the short official title
+  // inside a bilingual song title is the same song when the publisher
+  // is strong; symmetric similarity alone rejected those clips.
+  if (similarity < 0.8 && publisherScore >= 28) {
+    const expectedTokens = new Set(normalizeName(title).split(' ').filter(Boolean));
+    const contained = names.some((name) => {
+      const tokens = new Set(normalizeName(name).split(' ').filter(Boolean));
+      if (!tokens.size || !expectedTokens.size) return false;
+      const smaller = tokens.size <= expectedTokens.size ? tokens : expectedTokens;
+      const larger = smaller === tokens ? expectedTokens : tokens;
+      return [...smaller].every(token => larger.has(token));
+    });
+    if (contained) similarity = Math.max(similarity, 0.85);
+  }
   if (similarity < 0.8) return { rejected: 'title-similarity' };
   const duration = parseDurationToSec(candidate.duration);
   const difference = duration && durationSec ? Math.abs(duration - durationSec) : 0;
@@ -260,7 +281,7 @@ async function searchClips(context) {
   // when local accepted nothing strong.
   if (context.allowLocalSearch && isLocalYtDlpAvailable()) {
     for (const suffix of ['official music video', 'M/V', '']) {
-      await attempt('local', suffix, 15);
+      await attempt('local', suffix, 25);
       if (best?.similarity >= 0.95) return best;
     }
     if (best) return best;
@@ -268,7 +289,7 @@ async function searchClips(context) {
   for (const suffix of ['official music video', 'M/V']) {
     const remainingMs = 10000 - elapsedSince(started);
     if (remainingMs < 1000) break;
-    await attempt('remote', suffix, 15, Math.min(4000, remainingMs));
+    await attempt('remote', suffix, 25, Math.min(4000, remainingMs));
     if (best?.similarity >= 0.95) return best;
   }
   return best;

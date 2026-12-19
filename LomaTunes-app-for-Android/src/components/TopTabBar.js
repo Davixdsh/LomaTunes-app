@@ -22,6 +22,7 @@ import {
 } from '../services/mediaService';
 import useCachedCover from './useCachedCover';
 import { sizedCoverUrl } from '../services/coverCacheService';
+import { buildArtworkCandidates } from '../utils/artworkUrl';
 import { youtubeAuthStatus } from '../native/YtDlpBridge';
 import { onYouTubeAccountChange } from '../services/youtubeAccountService';
 
@@ -46,6 +47,56 @@ const icons = {
  * because of the navigator's custom slot. The slot takes the whole screen, but
  * pointerEvents="box-none" keeps the content below normally interactive.
  */
+
+/**
+ * The now-playing cover as a record: an exact circle (size = diameter,
+ * radius = half) clipped by an identical circular wrapper, rotating
+ * around its own center. It never disappears: artwork candidates fall
+ * back one by one (upgraded YouTube rendition, original, YouTube
+ * thumbnails for the video id) and the final fallback is the music
+ * note on the green circle, not an empty transparent image.
+ */
+function SpinningCover({ track, uri, size, spinValue }) {
+  const videoId = track?.videoId || track?.id || '';
+  const candidates = buildArtworkCandidates(uri, videoId, [], false);
+  const candidateKey = candidates.join('|');
+  const [candidateIndex, setCandidateIndex] = useState(0);
+  useEffect(() => { setCandidateIndex(0); }, [candidateKey]);
+  const currentUri = candidates[candidateIndex] || null;
+  const circle = { width: size, height: size, borderRadius: size / 2 };
+  return (
+    <View style={[circle, styles.spinClip]}>
+      <Animated.View
+        style={[
+          circle,
+          styles.spinCenter,
+          {
+            transform: [{
+              rotate: spinValue.interpolate({
+                inputRange: [0, 1],
+                outputRange: ['0deg', '360deg'],
+              }),
+            }],
+          },
+        ]}
+      >
+        {currentUri ? (
+          <Image
+            source={{ uri: currentUri }}
+            resizeMode="cover"
+            onError={() => setCandidateIndex((index) => index + 1)}
+            style={[circle, styles.spinImage]}
+          />
+        ) : (
+          <View style={[circle, styles.spinFallback]}>
+            <Text style={styles.logoText}>♪</Text>
+          </View>
+        )}
+      </Animated.View>
+    </View>
+  );
+}
+
 export default function TopTabBar({ state, navigation }) {
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
@@ -90,21 +141,44 @@ export default function TopTabBar({ state, navigation }) {
   // cover is invisible, but its JS-driver loop kept updating every frame
   // and competing with the karaoke fill (low-FPS lyrics in Davi's video).
   const playerOpen = state?.routes?.[state.index]?.name === 'Player';
+  const spinFractionRef = useRef(0);
   useEffect(() => {
     if (playerOpen || !nowPlaying.isPlaying || !nowPlaying.track) return undefined;
+    // Resume from the exact angle where the cover stopped (pause, track
+    // change, Player opening over the bar): restarting the loop from 0
+    // snapped the cover back and read as it leaving its own axis.
+    spinValue.setValue(spinFractionRef.current);
     const animation = Animated.loop(
       Animated.timing(spinValue, {
         toValue: 1,
-        duration: 12000,
+        duration: Math.max(1, 12000 * (1 - spinFractionRef.current)),
         easing: Easing.linear,
         // JS driver: native-driver animations can leave Fabric content
         // invisible on Windows (same reason as the modal slide).
         useNativeDriver: false,
       }),
     );
-    animation.start();
-    return () => animation.stop();
+    animation.start(({ finished }) => {
+      if (finished) spinFractionRef.current = 0;
+    });
+    return () => {
+      animation.stop();
+      spinValue.stopAnimation((value) => {
+        spinFractionRef.current = ((value % 1) + 1) % 1;
+      });
+    };
   }, [playerOpen, nowPlaying.isPlaying, nowPlaying.track, spinValue]);
+
+  const coverUri = sizedCoverUrl(cachedCoverUrl) || nowPlaying.track?.artworkUrl
+    || nowPlaying.track?.thumbnail || null;
+  const renderSpinningCover = (size) => (
+    <SpinningCover
+      track={nowPlaying.track}
+      uri={coverUri}
+      size={size}
+      spinValue={spinValue}
+    />
+  );
 
   const openPlayer = () => {
     let navigator = navigation;
@@ -170,21 +244,7 @@ export default function TopTabBar({ state, navigation }) {
               style={styles.miniNowPlaying}
             >
               <View style={styles.miniLogo}>
-                <Animated.Image
-                  source={{ uri: sizedCoverUrl(cachedCoverUrl) || nowPlaying.track.artworkUrl }}
-                  resizeMode="cover"
-                  style={[
-                    styles.miniCover,
-                    {
-                      transform: [{
-                        rotate: spinValue.interpolate({
-                          inputRange: [0, 1],
-                          outputRange: ['0deg', '360deg'],
-                        }),
-                      }],
-                    },
-                  ]}
-                />
+                {renderSpinningCover(40)}
               </View>
               <View style={styles.nowPlayingInfo}>
                 <Text style={styles.miniTitle} numberOfLines={1}>
@@ -231,22 +291,7 @@ export default function TopTabBar({ state, navigation }) {
               style={styles.brand}
             >
               <View style={[styles.logo, isTVLayout && styles.logoTV]}>
-                <Animated.Image
-                  source={{ uri: sizedCoverUrl(cachedCoverUrl) || nowPlaying.track.artworkUrl }}
-                  resizeMode="cover"
-                  style={[
-                    styles.logoCover,
-                    isTVLayout && styles.logoCoverTV,
-                    {
-                      transform: [{
-                        rotate: spinValue.interpolate({
-                          inputRange: [0, 1],
-                          outputRange: ['0deg', '360deg'],
-                        }),
-                      }],
-                    },
-                  ]}
-                />
+                {renderSpinningCover(isTVLayout ? 52 : 42)}
               </View>
               <View style={styles.nowPlayingInfo}>
                 <Text
@@ -362,6 +407,28 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
+  },
+  spinClip: {
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  spinCenter: {
+    // Rotation pivot is the exact center of the circle: the cover
+    // turns on its own axis and cannot drift out of the green ring.
+    transformOrigin: '50% 50%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  spinImage: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+  },
+  spinFallback: {
+    backgroundColor: '#1DB954',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   miniTitle: {
     color: '#fff',

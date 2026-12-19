@@ -909,7 +909,10 @@ export default function usePlayerPlayback({
       }
 
       // If loadAndPlay did not throw, the switch succeeded.
-      // Update the mediaType state now.
+      // Update the mediaType state now. The flip changes ONLY the
+      // presentation of the current track: queue, queue index and the
+      // recommendations in it stay exactly as they were -- no queue
+      // rebuild, no re-seeding, no index move on a mode switch.
       setMediaType(nextType);
       mediaTypeRef.current = nextType;
       console.log(`[MODE SWITCH] ${previousType.toUpperCase()} → ${nextType.toUpperCase()} SUCCESS`);

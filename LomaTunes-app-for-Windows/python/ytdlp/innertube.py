@@ -111,6 +111,10 @@ _CLIENTS = {
 
 # Search filter token for the "songs" shelf on YouTube Music.
 _MUSIC_SONGS_PARAMS = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
+# Search filter token for the "videos" shelf on YouTube Music: results
+# carry the official musicVideoType (OMV = official music video), which
+# is the pairing evidence clip identification needs without any login.
+_MUSIC_VIDEOS_PARAMS = "EgWKAQIQAWoMEA4QChADEAQQCRAF"
 
 
 class InnerTubeError(Exception):
@@ -192,10 +196,22 @@ def last_search_info() -> Dict[str, Any]:
 def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
           timeout: float = 12.0, account_required: bool = False) -> Dict[str, Any]:
     client = _CLIENTS[client_name]
+    web_client = client_name in ("WEB", "WEB_REMIX")
     context_client = dict(client["context"])
-    visitor = _visitor_data()
+    # The sw.js_data visitor session belongs to the web clients. Sending
+    # it (and the web Origin/Referer headers) inside mobile-client
+    # payloads (ANDROID_VR/IOS/ANDROID) is a shape those clients never
+    # produce and the player endpoint answers some of them with
+    # HTTP 400 "Request contains an invalid argument" -- which then
+    # masked the real anonymous result and, being non-retryable in the
+    # player ladder, ended playback without login. Mobile clients get
+    # their own native shape instead, like VISIONOS already does.
+    visitor = _visitor_data() if web_client else ""
     if visitor:
         context_client["visitorData"] = visitor
+    if not web_client:
+        context_client.setdefault("clientScreen", "WATCH")
+        context_client.setdefault("platform", "MOBILE")
     payload = {"context": {"client": context_client}}
     payload.update(body)
     # Account auth (OAuth Bearer / cookie SAPISIDHASH) is only valid on
@@ -206,30 +222,52 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
     # used where it belongs: WEB/WEB_REMIX home, account and history.
     auth = _auth.auth_headers(f"https://{host}") if client_name in ("WEB", "WEB_REMIX") else {}
 
-    def _send(headers_auth):
+    def _send(headers_auth, send_payload=None):
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": client["user_agent"],
+            "X-YouTube-Client-Name": client["id"],
+            "X-YouTube-Client-Version": client["version"],
+            **headers_auth,
+        }
+        if web_client:
+            headers["X-Origin"] = f"https://{host}"
+            headers["Referer"] = f"https://{host}/"
+            if visitor:
+                headers["X-Goog-Visitor-Id"] = visitor
         request = urllib.request.Request(
             f"https://{host}/youtubei/v1/{endpoint}?prettyPrint=false",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "User-Agent": client["user_agent"],
-                "X-YouTube-Client-Name": client["id"],
-                "X-YouTube-Client-Version": client["version"],
-                "X-Origin": f"https://{host}",
-                "Referer": f"https://{host}/",
-                **({"X-Goog-Visitor-Id": visitor} if visitor else {}),
-                **headers_auth,
-            },
+            data=json.dumps(send_payload if send_payload is not None else payload).encode("utf-8"),
+            headers=headers,
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8", "replace"))
 
+    def _minimal_payload():
+        # HTTP 400 "invalid argument" self-heal: one retry with only the
+        # fields the endpoint cannot work without (no visitorData, no
+        # playbackContext), same client and same auth.
+        keep = ("videoId", "query", "params", "browseId", "continuation",
+                "playlistId", "isAudioOnly", "enablePersistentPlaylistPanel",
+                "tuneInSettingValue", "racyCheckOk", "contentCheckOk")
+        minimal = {"context": {"client": dict(client["context"])}}
+        minimal.update({key: body[key] for key in keep if key in body})
+        return minimal
+
     global _LAST_POST_DEGRADED, _VISITOR_DATA, _VISITOR_FETCHED_AT
     _LAST_POST_DEGRADED = False
     try:
         try:
-            data = _send(auth)
+            try:
+                data = _send(auth)
+            except urllib.error.HTTPError as first_exc:
+                if first_exc.code != 400:
+                    raise
+                # Invalid-argument shape: retry once minimal before any
+                # auth degradation, so a payload problem is never
+                # reported as an account/bot problem.
+                data = _send(auth, _minimal_payload())
         except urllib.error.HTTPError as exc:
             # Account-auth recovery ladder, each step at most once:
             # 1. token rejected before its stored expiry -> force refresh;
@@ -277,7 +315,7 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
             pass
         raise InnerTubeError(
             f"InnerTube HTTP {exc.code}" + (f": {detail}" if detail else ""),
-            "YTDLP_PROVIDER_BLOCKED" if exc.code in (401, 403, 429) else "NETWORK_ERROR",
+            "YTDLP_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429) else "NETWORK_ERROR",
         )
     except InnerTubeError:
         raise
@@ -387,6 +425,35 @@ def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
 
 
 def search_video(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
+    # Official music videos first (YouTube Music videos shelf, OMV
+    # pairing evidence), then regular YouTube results for everything
+    # the shelf missed. Either source failing must not sink the other:
+    # without login both are anonymous and independently sufficient.
+    music_videos: List[Dict[str, Any]] = []
+    try:
+        music_videos = search_music_videos(query, max_results)
+    except InnerTubeError:
+        music_videos = []
+    try:
+        web_tracks = _search_video_web(query, max_results)
+    except InnerTubeError:
+        if not music_videos:
+            raise
+        web_tracks = []
+    merged: List[Dict[str, Any]] = []
+    seen_ids = set()
+    official = [t for t in music_videos
+                if t.get("videoType") in ("MUSIC_VIDEO_TYPE_OMV",
+                                          "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC")]
+    for track in official + web_tracks + music_videos:
+        if track["id"] in seen_ids:
+            continue
+        seen_ids.add(track["id"])
+        merged.append(track)
+    return merged[:max(max_results, len(official))]
+
+
+def _search_video_web(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
     signed_in = _auth.signed_in()
     data = _post("www.youtube.com", "search", "WEB", {"query": query}, timeout=8)
     _LAST_SEARCH_INFO.update({"account": bool(signed_in and not _LAST_POST_DEGRADED),
@@ -433,6 +500,75 @@ def search_video(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
             break
     if not tracks:
         raise InnerTubeError("InnerTube video search returned no videos", "YTDLP_FORMAT_NOT_FOUND")
+    return tracks
+
+
+
+def search_music_videos(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
+    """YouTube Music "videos" shelf: official pairing evidence, no login.
+
+    Unlike regular YouTube search, these results carry the official
+    musicVideoType. An OMV entry is YouTube Music's own statement that
+    the video is the official music video -- the counterpart pairing
+    clip identification needs -- instead of guessing from titles and
+    channel names alone, which is how real clips came back
+    STREAM_VIDEO_NOT_FOUND. Anonymous by default; the account session
+    only rides along when the user already signed in.
+    """
+    data = _post("music.youtube.com", "search", "WEB_REMIX",
+                 {"query": query, "params": _MUSIC_VIDEOS_PARAMS}, timeout=8)
+    tracks: List[Dict[str, Any]] = []
+    seen = set()
+    for node in _walk(data):
+        item = node.get("musicResponsiveListItemRenderer")
+        if not isinstance(item, dict):
+            continue
+        overlay = (((item.get("overlay") or {}).get("musicItemThumbnailOverlayRenderer") or {})
+                   .get("content") or {}).get("musicPlayButtonRenderer") or {}
+        endpoint = (overlay.get("playNavigationEndpoint") or {}).get("watchEndpoint") or {}
+        video_id = endpoint.get("videoId", "")
+        video_type = (((endpoint.get("watchEndpointMusicSupportedConfigs") or {})
+                       .get("watchEndpointMusicConfig") or {}).get("musicVideoType") or "")
+        columns = item.get("flexColumns") or []
+        texts = []
+        for column in columns:
+            renderer = (column or {}).get("musicResponsiveListItemFlexColumnRenderer") or {}
+            texts.append(_runs_text(renderer.get("text")))
+        if not _VIDEO_ID_RE.match(video_id or "") or video_id in seen or not texts or not texts[0]:
+            continue
+        # Second column reads "Artist • 205 mi de visualizações • 4:18".
+        parts = [part.strip() for part in (texts[1] if len(texts) > 1 else "").split("•") if part.strip()]
+        duration = 0
+        if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
+            duration = _duration_seconds(parts.pop())
+        if parts and parts[0].lower() in ("video", "vídeo", "song", "música", "musica"):
+            parts.pop(0)
+        artist = parts[0] if parts else ""
+        thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
+                  .get("thumbnail") or {}).get("thumbnails") or []
+        seen.add(video_id)
+        tracks.append({
+            "id": video_id,
+            "videoId": video_id,
+            "title": texts[0],
+            "artist": artist,
+            "artists": [{"name": artist}] if artist else [],
+            "album": None,
+            "channel": artist,
+            "uploader": artist,
+            "channel_is_verified": video_type == "MUSIC_VIDEO_TYPE_OMV",
+            "duration": duration,
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+            "uri": f"https://www.youtube.com/watch?v={video_id}",
+            "thumbnail": _best_thumbnail(thumbs),
+            "thumbnails": thumbs,
+            "videoType": video_type,
+            "resultType": "video",
+            "sourceName": "youtube_music",
+            "is_live": False,
+        })
+        if len(tracks) >= max_results:
+            break
     return tracks
 
 
@@ -491,18 +627,38 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
         if visitor:
             context_client["visitorData"] = visitor
         cpn = _nonce(16)
-        data = _send(
-            "https://youtubei.googleapis.com/youtubei/v1/player"
-            f"?prettyPrint=false&t={_nonce(12)}&id={video_id}",
-            context_client,
-            {"videoId": video_id, "cpn": cpn,
-             "contentCheckOk": True, "racyCheckOk": True})
-        data["_cpn"] = cpn
+        try:
+            data = _send(
+                "https://youtubei.googleapis.com/youtubei/v1/player"
+                f"?prettyPrint=false&t={_nonce(12)}&id={video_id}",
+                context_client,
+                {"videoId": video_id, "cpn": cpn,
+                 "contentCheckOk": True, "racyCheckOk": True})
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+            # Invalid-argument self-heal: bare player call, no t/id
+            # params, no visitor, no cpn.
+            data = _send(
+                "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+                dict(base_context),
+                {"videoId": video_id,
+                 "contentCheckOk": True, "racyCheckOk": True})
+            cpn = ""
+        if cpn:
+            data["_cpn"] = cpn
         return data
     except urllib.error.HTTPError as exc:
-        raise InnerTubeError(f"InnerTube HTTP {exc.code}",
-                             "YTDLP_PROVIDER_BLOCKED" if exc.code in (401, 403, 429)
-                             else "NETWORK_ERROR")
+        detail = ""
+        try:
+            parsed = json.loads(exc.read().decode("utf-8", "replace"))
+            detail = str(((parsed.get("error") or {}).get("message")) or "")[:160]
+        except Exception:
+            pass
+        raise InnerTubeError(
+            f"InnerTube HTTP {exc.code}" + (f": {detail}" if detail else ""),
+            "YTDLP_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
+            else "NETWORK_ERROR")
     except InnerTubeError:
         raise
     except Exception as exc:
@@ -513,9 +669,10 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
 def _player(video_id: str, client_name: str) -> Dict[str, Any]:
     if client_name == "VISIONOS":
         return _visionos_player(video_id)
+    # No html5 playbackContext: that is a web-client field and another
+    # invalid-argument trigger inside mobile player payloads.
     return _post("www.youtube.com", "player", client_name, {
         "videoId": video_id,
-        "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS"}},
         "racyCheckOk": True,
         "contentCheckOk": True,
     })
@@ -689,17 +846,35 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     if _auth.signed_in():
         attempts += [("WEB_REMIX", True), ("WEB", True)]
     last_error: Optional[InnerTubeError] = None
+    # Error precedence: the account fallback runs last, and its failure
+    # (the TV-OAuth Bearer is rejected by web player calls with HTTP 400
+    # invalid argument) must never mask why anonymous extraction failed
+    # -- that masking is what showed a bare 400 with no retry. Keep the
+    # most informative anonymous error; account errors only surface when
+    # there is no anonymous error at all.
+    _rank = {"YTDLP_AUTH_REQUIRED": 5, "YTDLP_PROVIDER_BLOCKED": 4,
+             "YTDLP_VIDEO_UNAVAILABLE": 3, "YTDLP_FORMAT_NOT_FOUND": 2}
+
+    def _remember(error, use_account):
+        nonlocal last_error
+        if error is None:
+            return
+        if use_account and last_error is not None:
+            return
+        if last_error is None or _rank.get(error.code, 1) >= _rank.get(last_error.code, 1):
+            last_error = error
+
     for client_name, use_account in attempts:
         started = time.monotonic()
         try:
             data = (_account_player(video_id, client_name) if use_account
                     else _player(video_id, client_name))
         except InnerTubeError as exc:
-            last_error = exc
+            _remember(exc, use_account)
             continue
         error = _playability_error(data)
         if error:
-            last_error = error
+            _remember(error, use_account)
             if error.code == "YTDLP_AUTH_REQUIRED":
                 _visitor_data(force=True)
             continue
@@ -710,8 +885,9 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
             result = _result(fmt, data, media_type, client_name, started)
             if not _url_ok(result["url"],
                            _CLIENTS[client_name]["user_agent"]):
-                last_error = InnerTubeError(
-                    "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED")
+                _remember(InnerTubeError(
+                    "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED"),
+                    use_account)
                 continue
             _capture_tracking(video_id, data)
             if fmt.get("itag") == "hls":
@@ -724,7 +900,8 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                   f"format_id={result['format_id']} height={result['height']} abr={result['abr']}",
                   flush=True)
             return result
-        last_error = InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
+        _remember(InnerTubeError("Formato de stream não encontrado",
+                                 "YTDLP_FORMAT_NOT_FOUND"), use_account)
     raise last_error or InnerTubeError("InnerTube extraction failed")
 
 
@@ -796,17 +973,18 @@ def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") ->
         try:
             data = _player(video_id, client_name)
         except InnerTubeError as exc:
-            last_error = exc
+            _remember(exc, use_account)
             continue
         error = _playability_error(data)
         if error:
-            last_error = error
+            _remember(error, use_account)
             continue
         for fmt in _formats(data):
             if str(fmt.get("itag")) == wanted:
                 kind = "audio" if str(fmt.get("mimeType", "")).startswith("audio/") else "video"
                 return _result(fmt, data, kind or media_type, client_name, started)
-        last_error = InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
+        _remember(InnerTubeError("Formato de stream não encontrado",
+                                 "YTDLP_FORMAT_NOT_FOUND"), use_account)
     raise last_error or InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
 
 
