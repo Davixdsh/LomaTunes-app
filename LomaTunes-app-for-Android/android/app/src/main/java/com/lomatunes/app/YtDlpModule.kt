@@ -1,7 +1,6 @@
 package com.lomatunes.app
 
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -261,19 +260,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun getVideoFile(url: String, quality: String, promise: Promise) {
-        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: ""
-        val ffmpegDir = ensureFfmpegBinary()
-        if (ffmpegDir == null) {
-            promise.resolve(
-                errorMap(
-                    "FFMPEG_UNAVAILABLE",
-                    "Binário ffmpeg não encontrado no APK (ABI $abi).",
-                    "NATIVE_MODULE",
-                    "FfmpegMissingError"
-                )
-            )
-            return
-        }
+        // Muxed InnerTube source downloads directly; no merge step.
         val downloadDir = File(context.filesDir, "video_cache")
         if (!downloadDir.exists()) downloadDir.mkdirs()
         request(
@@ -281,38 +268,10 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
             mapOf(
                 "url" to url,
                 "quality" to quality,
-                "downloadDir" to downloadDir.absolutePath,
-                "ffmpegDir" to ffmpegDir
+                "downloadDir" to downloadDir.absolutePath
             ),
             promise
         )
-    }
-
-    /**
-     * Extract the ffmpeg binary for the correct ABI from assets to filesDir and make it
-     * executable. yt-dlp (Chaquopy, same app UID) uses this executable to
-     * merge bestvideo+bestaudio into a single MP4.
-     */
-    private fun ensureFfmpegBinary(): String? {
-        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: return null
-        val supported = setOf("arm64-v8a", "armeabi-v7a")
-        if (abi !in supported) return null
-        val asset = "ffmpeg/$abi/ffmpeg"
-        val target = File(context.filesDir, "ffmpeg/ffmpeg")
-        return try {
-            if (!target.exists()) {
-                target.parentFile?.mkdirs()
-                context.assets.open(asset).use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                }
-                Log.i("LomaTunesStream", "stage=FFMPEG abi=$abi copied=true")
-            }
-            target.setExecutable(true, true)
-            if (target.exists() && target.canExecute()) target.parentFile?.absolutePath else null
-        } catch (error: Exception) {
-            Log.e("LomaTunesStream", "stage=FFMPEG abi=$abi copied=false error=${error::class.java.simpleName}")
-            null
-        }
     }
 
     @ReactMethod

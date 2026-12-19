@@ -190,10 +190,10 @@ def _mp4_looks_complete(path: str, min_bytes: int = 256 * 1024) -> bool:
     except OSError:
         return False
 
-def get_video_file(url: str, quality: str = "720p", download_dir: Optional[str] = None,
-                   ffmpeg_dir: Optional[str] = None) -> Dict[str, Any]:
-    # ffmpeg_dir kept for contract compatibility; muxed InnerTube source
-    # needs no merge. HD separate streams are intentionally not merged.
+def get_video_file(url: str, quality: str = "720p",
+                   download_dir: Optional[str] = None) -> Dict[str, Any]:
+    # Muxed InnerTube source needs no merge. HD separate streams are
+    # intentionally not merged.
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
     download_dir = download_dir or os.path.expanduser("~")

@@ -199,7 +199,6 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 url,
                 str(payload.get("quality", "720p")),
                 payload.get("downloadDir"),
-                payload.get("ffmpegDir"),
             )
         if action == "audio_file":
             return stream_api.get_audio_file(

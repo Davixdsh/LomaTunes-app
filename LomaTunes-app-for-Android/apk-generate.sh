@@ -365,18 +365,6 @@ if ! ensure_android_sdk; then
 fi
 
 # ==========================================================
-# FFMPEG ANDROID (VIDEO MUX IN LOCAL YT-DLP)
-# ==========================================================
-
-echo ""
-echo "⬇️  Verificando binários ffmpeg Android (assets)..."
-./scripts/fetch-ffmpeg-android.sh || {
-    echo ""
-    echo "❌ Falha ao obter os binários ffmpeg Android."
-    exit 1
-}
-
-# ==========================================================
 # GOOGLE LOGIN (YOUTUBE ACCOUNT) CLIENT CONFIG
 # ==========================================================
 # Same "TVs and Limited Input devices" OAuth client the Windows build
