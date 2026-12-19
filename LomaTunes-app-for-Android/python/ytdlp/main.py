@@ -51,12 +51,15 @@ def _error_code(message: str) -> str:
         return "INVALID_QUERY"
     if "invalid url" in text or "unsupported url" in text:
         return "YTDLP_EXTRACTION_ERROR"
+    # Bot/captcha before sign-in: "Sign in to confirm you're not a
+    # bot" is an antibot block, not a missing account (same order as
+    # innertube._playability_error and stream._error).
+    if "captcha" in text or "bot" in text or "confirm you're not" in text:
+        return "YTDLP_PROVIDER_BLOCKED"
     if "sign in" in text or "login" in text or "authentication" in text:
         return "YTDLP_AUTH_REQUIRED"
     if "unavailable" in text or "private video" in text or "not available" in text:
         return "YTDLP_VIDEO_UNAVAILABLE"
-    if "captcha" in text or "bot" in text or "confirm you're not" in text:
-        return "YTDLP_PROVIDER_BLOCKED"
     if "timed out" in text or "timeout" in text:
         return "YTDLP_TIMEOUT"
     if "format" in text:

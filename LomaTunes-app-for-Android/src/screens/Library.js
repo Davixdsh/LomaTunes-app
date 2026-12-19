@@ -32,7 +32,6 @@ import { getUserId } from '../services/userService';
 import { youtubePlaylists, youtubeHistory } from '../native/YtDlpBridge';
 import { onYouTubeAccountChange } from '../services/youtubeAccountService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
-import { onIdentified, sameTrack } from '../services/artistService';
 import { 
   getPlaylists, 
   createPlaylist,
@@ -96,17 +95,6 @@ export default function LibraryScreen({ navigation }) {
   useFocusEffect(useCallback(() => {
     loadData(false);
   }, [loadData]));
-
-  // An artist confirmed in the background (MusicBrainz) is reflected in the
-  // history without needing to reload the library.
-  useEffect(() => {
-    return onIdentified((enrichedTrack) => {
-      if (!enrichedTrack?.uri) return;
-      setHistory((previous) => previous.map((item) =>
-        sameTrack(item, enrichedTrack) ? { ...item, ...enrichedTrack } : item
-      ));
-    });
-  }, []);
 
   // Create playlist
   const handleCreatePlaylist = async () => {

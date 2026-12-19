@@ -29,7 +29,6 @@ import { useFocusEffect } from '@react-navigation/native';
 import { searchTracks } from '../services/searchService';
 import { recordRecommendationSignal } from '../services/recommendationProfileService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
-import { onIdentified, sameTrack } from '../services/artistService';
 import {
   logEvent,
   startOperation,
@@ -372,17 +371,6 @@ export default function SearchScreen({ navigation, route }) {
       searchRequestRef.current += 1;
       if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
     };
-  }, []);
-
-  // An artist confirmed in the background (MusicBrainz) updates the matching
-  // result row in the search list, without a new server query.
-  useEffect(() => {
-    return onIdentified((enrichedTrack) => {
-      if (!enrichedTrack?.uri) return;
-      setResults((previous) => previous.map((track) =>
-        sameTrack(track, enrichedTrack) ? { ...track, ...enrichedTrack } : track
-      ));
-    });
   }, []);
 
   const onViewableItemsChanged = useRef(({ viewableItems }) => {

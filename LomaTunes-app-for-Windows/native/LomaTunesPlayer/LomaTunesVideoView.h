@@ -16,8 +16,12 @@
 #ifdef RNW_NEW_ARCH
 #include "codegen/react/components/LomaTunesWindowsSpec/LomaTunesVideoView.g.h"
 #include <winrt/Microsoft.ReactNative.Composition.h>
+#include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.UI.Xaml.h>
+
+#include <atomic>
+#include <cstdint>
 #endif
 
 namespace winrt::LomaTunesWindows::implementation {
@@ -39,7 +43,26 @@ struct LomaTunesVideoViewComponentView
  private:
   void ApplyProps();
   void AttachPlayer(bool forceFrame);
+  // MediaPlayer events fire on media threads, never the XAML STA:
+  // touching m_element there throws (swallowed) or no-ops, which is
+  // how the clip stayed a grey placeholder. Marshal to the UI
+  // dispatcher captured in Initialize, coalescing bursts.
+  // resetForce: MediaOpened is a new generation, so one force-frame
+  // is allowed again even at the same natural size as the last clip.
+  void QueueAttachPlayer(bool resetForce = false);
   void Teardown() noexcept;
+  winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{nullptr};
+  std::atomic<bool> m_attachQueued{false};
+  std::atomic<bool> m_resetForcePending{false};
+  // Attach log dedup + force-frame gate (UI thread only).
+  bool m_hasAttachLog = false;
+  bool m_lastAttached = false;
+  int64_t m_lastNaturalWidth = -1;
+  int64_t m_lastNaturalHeight = -1;
+  int64_t m_lastElementWidth = -1;
+  int64_t m_lastElementHeight = -1;
+  int64_t m_forcedNaturalWidth = 0;
+  int64_t m_forcedNaturalHeight = 0;
   winrt::Microsoft::UI::Xaml::XamlIsland m_island{nullptr};
   winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement m_element{nullptr};
   winrt::Microsoft::ReactNative::ComponentView::Destroying_revoker m_destroying;

@@ -44,6 +44,37 @@ let retryTimer = null;
 let retryPayload = null;
 let retryAttempts = 0;
 
+/**
+ * Identity proof for the Next #N log detail: same FNV-1a hash as
+ * recommendationService.queueIdsHash([track]) (videoId extraction
+ * mirrored from its validVideoId), so a prefetched track can be
+ * matched against the queue/grid hashes without logging the id or
+ * title. Duplicated here instead of imported so prefetch does not
+ * pull recommendationService (and its Firebase dependencies) into
+ * every prefetch consumer; keep the two in sync.
+ */
+function trackIdHash(track) {
+  let videoId = '';
+  for (const candidate of [track?.videoId, track?.id]) {
+    if (typeof candidate === 'string' && /^[A-Za-z0-9_-]{11}$/.test(candidate)) {
+      videoId = candidate;
+      break;
+    }
+  }
+  if (!videoId) {
+    const match = String(track?.uri || '').match(/[?&]v=([A-Za-z0-9_-]{11})/);
+    videoId = match ? match[1] : '';
+  }
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < videoId.length; index += 1) {
+    hash ^= videoId.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  hash ^= 0x0a;
+  hash = Math.imul(hash, 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
 function taskKey(track, mediaType) {
   const videoId = getVideoId(track);
   const idPart = videoId || track?.id || track?.uri || track?.title || 'unknown';
@@ -230,7 +261,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
   const operation = startOperation(
     'PREFETCH',
     `Preparando ${mediaType} "${track?.title || ''}" (${displayRole})`,
-    { detail: { fonte: resolvedSource?.kind || 'original' } }
+    { detail: { fonte: resolvedSource?.kind || 'original', idHash: trackIdHash(track) } }
   );
 
   try {

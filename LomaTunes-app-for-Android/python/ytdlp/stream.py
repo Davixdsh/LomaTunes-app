@@ -22,11 +22,16 @@ def _error(message: str, exception: Optional[BaseException] = None) -> Dict[str,
     code = getattr(exception, "code", None) or "YTDLP_EXTRACTION_ERROR"
     lowered = safe.lower()
     if code == "YTDLP_EXTRACTION_ERROR":
-        if "sign in" in lowered or "login" in lowered:
+        # Bot/captcha before sign-in: "Sign in to confirm you're not
+        # a bot" is an antibot block, not a missing account (same
+        # order as innertube._playability_error and main._error_code).
+        if "captcha" in lowered or "bot" in lowered:
+            code = "YTDLP_PROVIDER_BLOCKED"
+        elif "sign in" in lowered or "login" in lowered:
             code = "YTDLP_AUTH_REQUIRED"
         elif "private" in lowered or "unavailable" in lowered or "not available" in lowered:
             code = "YTDLP_VIDEO_UNAVAILABLE"
-        elif "captcha" in lowered or "bot" in lowered or "forbidden" in lowered or "http 403" in lowered:
+        elif "forbidden" in lowered or "http 403" in lowered:
             code = "YTDLP_PROVIDER_BLOCKED"
         elif "timed out" in lowered or "timeout" in lowered:
             code = "YTDLP_TIMEOUT"

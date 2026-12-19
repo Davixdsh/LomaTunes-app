@@ -81,6 +81,60 @@ test('full screen erases dark and forces monitor-size relayout (no white strip)'
   assert.match(src, /GCLP_HBRBACKGROUND/);
   assert.match(src, /CreateSolidBrush\(RGB\(0x12, 0x12, 0x12\)\)/);
   assert.match(src, /GetMonitorInfoW\(monitor, &info\)/);
-  assert.match(src, /SWP_FRAMECHANGED \| SWP_SHOWWINDOW/);
-  assert.match(src, /SendMessageW\(hwnd, WM_SIZE/);
+  assert.match(src, /SWP_FRAMECHANGED \| SWP_SHOWWINDOW \| SWP_NOACTIVATE/);
+  // No synthetic WM_SIZE and no erase-invalidate during the presenter
+  // switch: the fake SIZE_RESTORED ran re-entrantly inside
+  // AppWindow.Changed, and erasing to the class brush while the
+  // composition surface still had the pre-F11 size painted the flat
+  // grey band itself (Davi 0.5.0). The real SetWindowPos delivers
+  // the true WM_SIZE the RN canvas resizes from.
+  assert.doesNotMatch(src, /SendMessageW\(hwnd, WM_SIZE/);
+  assert.doesNotMatch(src, /InvalidateRect\(hwnd, nullptr, TRUE\)/);
+});
+
+test('fullscreen geometry: DPI first, settle re-assert, logged rects', () => {
+  const src = cpp();
+  // Per-monitor DPI awareness before the Bootstrapper (no manifest
+  // declares it; a virtualized process disagrees with the monitor
+  // rect by the scale factor and bands appear on scaled monitors).
+  const dpi = src.indexOf('SetProcessDpiAwarenessContext(');
+  const bootstrap = src.indexOf('MddBootstrapInitialize2(');
+  assert.ok(dpi > -1 && bootstrap > -1 && dpi < bootstrap,
+    'DPI awareness must be set before bootstrap');
+  assert.equal(src.match(/SetProcessDpiAwarenessContext\(/g).length, 1);
+  assert.match(src, /dpi awareness per-monitor-v2 set=/);
+  // Presenter resizes asynchronously: re-assert while it settles,
+  // stop on leaving full screen, rect equality keeps ticks no-ops.
+  assert.match(src, /ScheduleFullscreenSettle\(\)/);
+  assert.match(src, /CreateTimer\(\)/);
+  assert.match(src, /g_fullscreenSettleTicks > 5/);
+  assert.match(src, /timer\.Stop\(\)/);
+  // One log line proves monitor vs window vs client vs DPI.
+  assert.match(src, /fullscreen geometry monitor=/);
+  assert.match(src, /GetDpiForWindow\(hwnd\)/);
+  assert.match(src, /GetClientRect\(hwnd, &client\)/);
+  // Exit restores the overlapped maximized window.
+  assert.match(src, /SetPresenter\(AppWindowPresenterKind::Overlapped\)/);
+  assert.match(src, /overlapped\.Maximize\(\)/);
+});
+
+test('player backdrop geometry is explicit DIP, not ScrollView percentages', () => {
+  const audio = read('src/adapters/PlayerAudioView.windows.js');
+  // Content box pinned to the measured viewport width: inside an RNW
+  // ScrollView, width/maxWidth '100%' is measured against children
+  // and never proved viewport width on a wide fullscreen monitor.
+  assert.match(audio, /width: viewportWidth, minWidth: viewportWidth, maxWidth: viewportWidth/);
+  assert.match(audio, /const overscan = 384;/);
+  assert.match(audio, /width: fullBleedWidth, height: screenHeight \+ overscan \* 2/);
+  assert.match(audio, /backdrop: \{position: 'absolute', top: -384, left: -384/);
+  assert.match(audio, /backgroundColor: '#121212'\}/);
+  // Arithmetic contract: backdrop spans [contentX-384, contentX-384 +
+  // viewport+768]; with the content box exactly viewport-wide at
+  // x=0 it covers [0, viewport] with 384 to spare on each side, at
+  // any monitor width/aspect (incl. ultrawide and portrait).
+  for (const viewport of [800, 1366, 1920, 2560, 3440, 1080]) {
+    const left = -384;
+    const right = left + viewport + 384 * 2;
+    assert.ok(left <= 0 && right >= viewport, `viewport ${viewport}`);
+  }
 });

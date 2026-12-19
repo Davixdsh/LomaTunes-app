@@ -2,7 +2,7 @@ import { publisherEvidence, sameArtist } from '../utils/sourceIdentity';
 import { searchTracks, isLocalYtDlpAvailable } from './searchService';
 import { getVideoId, getChannelName, normalizeName, cleanTitleText, parseArtistFromTrack } from './artistService';
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
-import { startOperation, logEvent, monotonicNowMs, elapsedSince } from './diagnosticsService';
+import { startOperation, logEvent } from './diagnosticsService';
 
 const POSITIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 300;
@@ -11,6 +11,12 @@ const CLIP_TITLE = /(?:\b(?:official\s*(?:music\s*)?(?:video|clip|mv|pv)|officia
 const AUDIO_ONLY_TITLE = /\b(?:official\s*audio|[aá]udio\s*oficial|lyrics?|letra|visuali[sz]er|art\s*track|audio\s*only)\b/i;
 const videoCache = new Map();
 const videoInFlight = new Map();
+// Session circuit breaker for the remote (Lavalink) clip search: one
+// timeout means the remote server is not answering usefully (cold
+// start / down), so no later clip search this session pays for it
+// again. The local search and the remote video-info fallback
+// (searchService SERVER_URL) are unaffected.
+let remoteClipSearchTimedOut = false;
 
 function trackCacheKey(track) {
   if (!track) return null;
@@ -234,7 +240,6 @@ function evaluateClip(candidate, context) {
 async function searchClips(context) {
   const title = cleanTitleText(context.title);
   const query = `${context.artist} ${title}`;
-  const started = monotonicNowMs();
   let best = null;
 
   // One attempt: counts returned/accepted/rejected-by-reason for the
@@ -269,7 +274,7 @@ async function searchClips(context) {
         rejected,
       },
     });
-    return best;
+    return { returned: tracks.length, success: result.success !== false, code: result.code || null };
   };
 
   // Local first when the caller allows it and the bridge exists (the
@@ -277,21 +282,39 @@ async function searchClips(context) {
   // directly. One phrasing missing the clip used to end the local search
   // and fall to the slow remote catalog, which is how real clips came back
   // STREAM_VIDEO_NOT_FOUND; try the other phrasings locally first and stop
-  // as soon as an exact-title clip is in hand. Remote remains the fallback
-  // when local accepted nothing strong.
+  // as soon as an exact-title clip is in hand.
+  let localReturnedCandidates = false;
   if (context.allowLocalSearch && isLocalYtDlpAvailable()) {
     for (const suffix of ['official music video', 'M/V', '']) {
-      await attempt('local', suffix, 25);
+      const local = await attempt('local', suffix, 25);
+      if (local.returned > 0) localReturnedCandidates = true;
       if (best?.similarity >= 0.95) return best;
     }
     if (best) return best;
+    // Local search answered with candidates and every one was
+    // rejected by the acceptance filter: the remote (Lavalink)
+    // catalog searches the same YouTube and would only re-offer
+    // rejected candidates after a slow round trip, so it no longer
+    // runs in this case.
+    if (localReturnedCandidates) {
+      logEvent('IDENTIFICATION', 'Busca de clipe remota pulada: candidatos locais rejeitados', {
+        detail: { operationId: context.operationId || null },
+      });
+      return best;
+    }
   }
-  for (const suffix of ['official music video', 'M/V']) {
-    const remainingMs = 10000 - elapsedSince(started);
-    if (remainingMs < 1000) break;
-    await attempt('remote', suffix, 25, Math.min(4000, remainingMs));
-    if (best?.similarity >= 0.95) return best;
+  // Remote is only a last resort for when local search failed or
+  // returned nothing (or is unavailable): a single attempt with a
+  // short 1500ms budget, and a timeout opens the session circuit
+  // breaker so later searches skip it entirely.
+  if (remoteClipSearchTimedOut) {
+    logEvent('IDENTIFICATION', 'Busca de clipe remota pulada: circuito aberto após timeout', {
+      detail: { operationId: context.operationId || null },
+    });
+    return best;
   }
+  const remote = await attempt('remote', 'official music video', 25, 1500);
+  if (remote.code === 'TIMEOUT') remoteClipSearchTimedOut = true;
   return best;
 }
 

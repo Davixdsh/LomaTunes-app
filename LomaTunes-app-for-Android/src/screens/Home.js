@@ -31,7 +31,6 @@ import { getCurrentUser } from '../services/userService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { getMostPlayed, getMyMix } from '../services/musicService';
 import { startOperation } from '../services/diagnosticsService';
-import { onIdentified, sameTrack } from '../services/artistService';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
 import { youtubeHome, youtubeRadio } from '../native/YtDlpBridge';
@@ -250,17 +249,6 @@ export default function HomeScreen({ navigation }) {
     const unsubscribeFocus = navigation?.addListener?.('focus', () => loadAccountRecs());
     return () => { unsubscribeAccount(); unsubscribeFocus?.(); };
   }, [loadAccountRecs, navigation]);
-
-  // An artist confirmed in the background (MusicBrainz) is reflected in the
-  // most-played list without reloading the whole screen.
-  useEffect(() => {
-    return onIdentified((enrichedTrack) => {
-      if (!enrichedTrack?.uri) return;
-      setMostPlayed((previous) => previous.map((track) =>
-        sameTrack(track, enrichedTrack) ? { ...track, ...enrichedTrack } : track
-      ));
-    });
-  }, []);
 
   // Pull-to-refresh
   const onRefresh = useCallback(() => {

@@ -23,6 +23,7 @@ import { sizedCoverUrl } from '../services/coverCacheService';
 import { buildArtworkCandidates } from '../utils/artworkUrl';
 
 import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/youtubeAccountService';
+import { getProfilesSnapshot, onProfileChange } from '../services/profileService';
 
 export const MAIN_NAV_HEIGHT = 82;
 
@@ -119,6 +120,7 @@ export default function TopTabBar({ state, navigation }) {
   }, []);
   const [user, setUser] = useState(null);
   const [ytAccount, setYtAccount] = useState(null);
+  const [profileSnapshot, setProfileSnapshot] = useState(() => getProfilesSnapshot());
   // Now playing: while a song is loaded outside the Player, the brand
   // circle shows its cover still and the name/artist replace
   // "LomaTunes"; clicking returns to the Player (which reattaches to
@@ -163,6 +165,7 @@ export default function TopTabBar({ state, navigation }) {
     };
 
     refresh();
+    setProfileSnapshot(getProfilesSnapshot());
     const refreshYtAccount = () => {
       getYouTubeAccountStatus()
         .then((s) => { if (mounted) setYtAccount(s || null); })
@@ -173,6 +176,9 @@ export default function TopTabBar({ state, navigation }) {
     // The Profile tab avatar/icon must reflect login/logout even without the
     // bar being remounted (the tab navigator stays mounted).
     const unsubscribe = onAuthChange(() => refresh());
+    const unsubscribeProfile = onProfileChange((snapshot) => {
+      if (mounted) setProfileSnapshot(snapshot);
+    });
     const unsubscribeYt = onYouTubeAccountChange((account) => {
       if (!mounted) return;
       if (account && typeof account.signedIn === 'boolean') setYtAccount(account);
@@ -182,9 +188,36 @@ export default function TopTabBar({ state, navigation }) {
     return () => {
       mounted = false;
       unsubscribe();
+      unsubscribeProfile();
       unsubscribeYt();
     };
   }, []);
+
+  // Connected YouTube account wins outright on the Profile tab too:
+  // with no account photo/name yet, show a neutral initial, never the
+  // LomaTunes (Firebase) login's photo or name initial. These must be
+  // computed before the returns below: renderTabs runs during them.
+  const ytConnected = ytAccount?.signedIn === true;
+  const profilePhoto = ytConnected ? (ytAccount?.avatarUrl || '') : (user?.photoURL || '');
+  const profileInitial = (ytConnected
+    ? (ytAccount?.accountName || 'Conta do YouTube')
+    : (user?.displayName || 'Usuário')).charAt(0).toUpperCase();
+  // Narrow top bar: the Profile tab shows the person's name instead of
+  // "Perfil". A manually edited profile name wins, then the connected
+  // YouTube account name (the profile snapshot of it while the account
+  // status is still loading), then the local profile name.
+  const activeProfile = profileSnapshot?.active || {};
+  const manualProfileName = activeProfile.nameEdited
+    ? String(activeProfile.localName || activeProfile.name || '').trim() : '';
+  const youtubeAccountName = ytConnected
+    ? String(ytAccount?.accountName || activeProfile.accountName || activeProfile.webName || '').trim()
+    : (!ytAccount ? String(activeProfile.accountName || activeProfile.webName || '').trim() : '');
+  const profilePersonName = manualProfileName || youtubeAccountName
+    || String(activeProfile.name || activeProfile.localName || '').trim() || 'Perfil';
+  // Narrow bar photo is the YouTube account's; with no connection the
+  // tab falls back to the music note on the green circle.
+  const narrowProfilePhoto = ytConnected
+    ? (ytAccount?.avatarUrl || activeProfile.avatarUrl || activeProfile.webAvatar || '') : '';
 
   if (bottomNav) {
     if (keyboardOpen) return null;
@@ -277,18 +310,15 @@ export default function TopTabBar({ state, navigation }) {
     </View>
   );
 
-  // Connected YouTube account wins outright on the Profile tab too:
-  // with no account photo/name yet, show a neutral initial, never the
-  // LomaTunes (Firebase) login's photo or name initial.
-  const ytConnected = ytAccount?.signedIn === true;
-  const profilePhoto = ytConnected ? (ytAccount?.avatarUrl || '') : (user?.photoURL || '');
-  const profileInitial = (ytConnected
-    ? (ytAccount?.accountName || 'Conta do YouTube')
-    : (user?.displayName || 'Usuário')).charAt(0).toUpperCase();
-
   function renderTabs(compact) {
     return state.routes.map((route, index) => {
             const isFocused = state.index === index;
+            // Only the narrow top bar renames the Profile tab to the
+            // person; the wide bar keeps photo + "Perfil" and the
+            // Android bottom bar is untouched (narrowTop is false
+            // there).
+            const narrowProfile = route.name === 'Profile' && narrowTop;
+            const showLabel = !iconOnlyTabs || narrowProfile;
             const onPress = () => {
               const event = navigation.emit({
                 type: 'tabPress',
@@ -312,7 +342,9 @@ export default function TopTabBar({ state, navigation }) {
                   onPress={onPress}
                   activeOpacity={0.75}
                   accessibilityRole="tab"
-                  accessibilityLabel={labels[route.name] || route.name}
+                  accessibilityLabel={narrowProfile
+                    ? `Perfil: ${profilePersonName}`
+                    : (labels[route.name] || route.name)}
                   accessibilityState={{ selected: isFocused }}
                   style={[
                     styles.tab,
@@ -322,22 +354,32 @@ export default function TopTabBar({ state, navigation }) {
                     isFocused && styles.tabActive,
                   ]}
                 >
-                  {route.name === 'Profile' && profilePhoto ? (
+                  {narrowProfile ? (
+                    narrowProfilePhoto ? (
+                      <Image source={{ uri: narrowProfilePhoto }} style={styles.profileImage} />
+                    ) : (
+                      <View style={styles.profileNoteCircle}>
+                        <Text style={styles.profileNoteText}>
+                          {ytConnected ? profileInitial : '♪'}
+                        </Text>
+                      </View>
+                    )
+                  ) : route.name === 'Profile' && profilePhoto ? (
                     <Image source={{ uri: profilePhoto }} style={styles.profileImage} />
                   ) : (
                     <Text style={[styles.tabIcon, isTVLayout && styles.tabIconTV]}>
                       {route.name === 'Profile' ? profileInitial : icons[route.name]}
                     </Text>
                   )}
-                  {!iconOnlyTabs && (
+                  {showLabel && (
                     <Text
                       numberOfLines={1}
-                      style={[styles.tabLabel, isTVLayout && styles.tabLabelTV, narrowTop && width < 800 && styles.tabLabelNarrow, isFocused && styles.tabLabelActive]}
+                      style={[styles.tabLabel, isTVLayout && styles.tabLabelTV, narrowTop && width < 800 && styles.tabLabelNarrow, narrowProfile && styles.profileNameLabel, isFocused && styles.tabLabelActive]}
                     >
-                      {labels[route.name] || route.name}
+                      {narrowProfile ? profilePersonName : (labels[route.name] || route.name)}
                     </Text>
                   )}
-                  {isFocused && <View style={[styles.activeIndicator, iconOnlyTabs && styles.activeIndicatorIconOnly]} />}
+                  {isFocused && <View style={[styles.activeIndicator, iconOnlyTabs && !narrowProfile && styles.activeIndicatorIconOnly]} />}
                 </TouchableOpacity>
               </Focusable>
             );
@@ -565,6 +607,25 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 14,
+  },
+  // Narrow bar, no YouTube connection: music note on the green circle,
+  // same geometry as the account photo it replaces.
+  profileNoteCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#1DB954',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  profileNoteText: {
+    color: '#fff',
+    fontSize: 16,
+    lineHeight: 18,
+    fontWeight: '700',
+  },
+  profileNameLabel: {
+    maxWidth: 110,
   },
   tabLabel: {
     color: '#b3b3b3',

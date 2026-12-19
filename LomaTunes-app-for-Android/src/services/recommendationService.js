@@ -404,6 +404,29 @@ export function validVideoId(track) {
   return match ? match[1] : '';
 }
 
+/**
+ * Short identity proof for diagnostics: FNV-1a (32-bit, 8 hex chars)
+ * over the videoIds in order, one separator per slot, so order,
+ * boundaries and count all change the hash and a track without a
+ * valid videoId still occupies its position. Lets Diagnóstico e
+ * Logs prove two queue/grid lists are the same without logging the
+ * ids or titles themselves. Not a security hash: compare it
+ * together with the logged count.
+ */
+export function queueIdsHash(tracks) {
+  let hash = 0x811c9dc5;
+  for (const track of tracks || []) {
+    const videoId = validVideoId(track);
+    for (let index = 0; index < videoId.length; index += 1) {
+      hash ^= videoId.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 0x0a;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
 const RADIO_HARD_REJECT = /\b(cover|remix|live|ao vivo|karaoke|instrumental|sped up|slowed|nightcore|reaction|tutorial|podcast|interview|entrevista|gameplay)\b/i;
 
 /**
@@ -540,6 +563,7 @@ async function radioQueueTracks(seedTrack, {
         received,
         kept: tracks.length,
         filteredOut,
+        idsHash: queueIdsHash(tracks),
         exhausted,
       },
     });
@@ -625,7 +649,7 @@ async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants,
     profile, seedTrack, existingTracks, limit: maxResults,
   });
   logEvent('PREFETCH', 'Músicas relacionadas selecionadas', {
-    detail: { source: 'local', count: tracks.length, pool: pool.length, artistName, profileArtists: Object.keys(profile?.artists || {}).length },
+    detail: { source: 'local', count: tracks.length, idsHash: queueIdsHash(tracks), pool: pool.length, artistName, profileArtists: Object.keys(profile?.artists || {}).length },
   });
   return { tracks, artistName, usedVariants: variantSearch.used };
 }
@@ -758,4 +782,5 @@ export default {
   filterRadioTracks,
   localRecommendationSeed,
   validVideoId,
+  queueIdsHash,
 };

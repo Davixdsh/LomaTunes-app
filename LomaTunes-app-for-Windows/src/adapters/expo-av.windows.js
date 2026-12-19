@@ -13,7 +13,7 @@
 import React, {forwardRef, useEffect, useImperativeHandle, useRef} from 'react';
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import LomaTunesVideoView from '../specs/LomaTunesVideoViewNativeComponent';
-import {buildLoadRequest, normalizeStatus, statusError, loadingStatus} from './playerLogic.cjs';
+import {buildLoadRequest, normalizeStatus, statusError, loadingStatus, nativeDiagnostics} from './playerLogic.cjs';
 import {createSession, beginLoad, invalidateSession, applyNativeStatus, acceptMediaButton} from '../player/playerSession.cjs';
 
 export const ResizeMode = {CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch'};
@@ -331,6 +331,7 @@ export const Video = forwardRef(function Video(props, ref) {
           code: status.errorCode || 'PLAYER_LOAD_ERROR',
           httpStatus: status.httpStatus || 0,
           nativeLog: status.nativeLog || '',
+          ...nativeDiagnostics(status),
         });
       }
     };

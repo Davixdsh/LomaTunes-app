@@ -10,6 +10,8 @@
 #include "NativeModules.h"
 #include "codegen/NativeLomaTunesPlayerSpec.g.h"
 
+#include <atomic>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -24,16 +26,29 @@ struct LomaTunesPlayerModule {
       winrt::Microsoft::ReactNative::ReactContext const& reactContext) noexcept {
     m_reactContext = reactContext;
     auto jsDispatcher = reactContext.JSDispatcher();
+    // Generation guard: a re-Initialize replaces the engine
+    // callbacks, but posts already queued on the JS dispatcher from
+    // the previous registration must not fire into the new context.
+    auto generationCounter = m_callbackGeneration;
+    uint64_t generation = ++(*generationCounter);
     lomatunes::PlayerEngine::Instance().SetCallbacks(
-        [this, jsDispatcher](std::string status) {
-          jsDispatcher.Post([this, status = std::move(status)]() mutable {
-            if (onPlaybackStatus) onPlaybackStatus(std::move(status));
-          });
+        [this, jsDispatcher, generationCounter, generation](
+            std::string status) {
+          jsDispatcher.Post(
+              [this, generationCounter, generation,
+               status = std::move(status)]() mutable {
+                if (generationCounter->load() != generation) return;
+                if (onPlaybackStatus) onPlaybackStatus(std::move(status));
+              });
         },
-        [this, jsDispatcher](std::string button) {
-          jsDispatcher.Post([this, button = std::move(button)]() mutable {
-            if (onMediaButton) onMediaButton(std::move(button));
-          });
+        [this, jsDispatcher, generationCounter, generation](
+            std::string button) {
+          jsDispatcher.Post(
+              [this, generationCounter, generation,
+               button = std::move(button)]() mutable {
+                if (generationCounter->load() != generation) return;
+                if (onMediaButton) onMediaButton(std::move(button));
+              });
         });
   }
 
@@ -90,7 +105,31 @@ struct LomaTunesPlayerModule {
   }
   REACT_METHOD(unload)
   void unload(::React::ReactPromise<std::string>&& result) noexcept {
-    result.Resolve(lomatunes::PlayerEngine::Instance().Unload());
+    auto promise = result;
+    // Same worker pattern as load: Unload pauses/closes the source
+    // and can block on MediaPlayer teardown; it must not run inline
+    // on the JS thread. Own MTA apartment, released before uninit.
+    std::thread([promise]() mutable {
+      std::string statusJson;
+      try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        try {
+          statusJson = lomatunes::PlayerEngine::Instance().Unload();
+        } catch (...) {
+          statusJson =
+              "{\"isLoaded\":false,\"isPlaying\":false,\"isLoading\":false,"
+              "\"error\":\"Falha nativa ao descarregar a midia.\","
+              "\"errorCode\":\"PLAYER_UNLOAD_ERROR\"}";
+        }
+        winrt::uninit_apartment();
+      } catch (...) {
+        statusJson =
+            "{\"isLoaded\":false,\"isPlaying\":false,\"isLoading\":false,"
+            "\"error\":\"Falha ao inicializar WinRT do player.\","
+            "\"errorCode\":\"PLAYER_WINRT_ERROR\"}";
+      }
+      promise.Resolve(statusJson);
+    }).detach();
   }
   REACT_METHOD(seekTo)
   void seekTo(double positionMs,
@@ -125,6 +164,8 @@ struct LomaTunesPlayerModule {
 
  private:
   winrt::Microsoft::ReactNative::ReactContext m_reactContext{nullptr};
+  std::shared_ptr<std::atomic<uint64_t>> m_callbackGeneration =
+      std::make_shared<std::atomic<uint64_t>>(0);
 };
 
 }  // namespace winrt::LomaTunesWindows

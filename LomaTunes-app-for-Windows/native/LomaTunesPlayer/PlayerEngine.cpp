@@ -178,6 +178,9 @@ void PlayerEngine::EnsurePlayer() {
       m_error.clear();
       m_errorCode.clear();
       m_httpStatus = 0;
+      m_nativeError = -1;
+      m_nativeHr = 0;
+      m_adaptiveStatus = -1;
       m_fallbackPending = false;
       pendingPositionMs = m_pendingPositionMs;
       m_pendingPositionMs = -1;
@@ -241,10 +244,27 @@ void PlayerEngine::EnsurePlayer() {
         }
         // ErrorMessage can embed the signed URL: never forward it.
         uint64_t generation = 0;
+        bool stale = false;
         {
           std::lock_guard lock(m_mutex);
-          if (!m_pendingSource || !SameSource(failedSource, m_pendingSource)) return;
+          stale = !m_pendingSource ||
+                  !SameSource(failedSource, m_pendingSource);
           generation = m_pendingGeneration;
+          if (!stale) {
+            m_nativeError = static_cast<int>(args.Error());
+            m_nativeHr = static_cast<int64_t>(extended);
+          }
+        }
+        if (stale) {
+          // A superseded source failing late must not fail the track
+          // that replaced it -- but log it, or a real failure that
+          // raced a flip looks like it never happened.
+          player_log::Write(
+              "mediaFailed ignored stale-source error=" +
+              std::to_string(static_cast<int>(args.Error())) +
+              " hr=" + std::to_string(static_cast<int64_t>(extended)) +
+              " httpStatus=" + std::to_string(http));
+          return;
         }
         player_log::Write(
             "mediaFailed generation=" + std::to_string(generation) +
@@ -398,6 +418,11 @@ void PlayerEngine::UpdateTransportControls() {
 
 void PlayerEngine::Fail(std::string code, std::string message, int httpStatus,
                         uint64_t generation) {
+  // Snapshot before m_mutex: RecentLines takes the log ring mutex,
+  // and callers log the failure stage right before Fail(), so the
+  // snapshot carries mediaFailed/adaptiveFailed/loadException even
+  // after the ring rolls over. Discarded if this Fail is stale.
+  std::string failureLog = player_log::RecentLines();
   {
     std::lock_guard lock(m_mutex);
     if (generation != 0 && generation != m_generation) return;  // stale
@@ -406,6 +431,7 @@ void PlayerEngine::Fail(std::string code, std::string message, int httpStatus,
     m_errorCode = std::move(code);
     m_error = std::move(message);
     m_httpStatus = httpStatus;
+    m_lastFailureLog = std::move(failureLog);
   }
   m_loadCv.notify_all();
   UpdateTransportControls();
@@ -437,8 +463,11 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
   auto session = m_player.PlaybackSession();
   auto state = session.PlaybackState();
   bool loaded;
-  std::string error, code, mediaType;
+  std::string error, code, mediaType, lastFailureLog;
   int http;
+  int nativeError = -1;
+  int64_t nativeHr = 0;
+  int adaptiveStatus = -1;
   uint64_t generation = 0;
   bool pending = false;
   {
@@ -449,6 +478,12 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
     error = m_fallbackPending ? std::string{} : m_error;
     code = m_fallbackPending ? std::string{} : m_errorCode;
     http = m_fallbackPending ? 0 : m_httpStatus;
+    if (!error.empty()) {
+      nativeError = m_nativeError;
+      nativeHr = m_nativeHr;
+      adaptiveStatus = m_adaptiveStatus;
+      lastFailureLog = m_lastFailureLog;
+    }
     mediaType = m_mediaType;
     generation = m_clientGeneration ? m_clientGeneration : m_generation;
     pending = !m_uri.empty() && m_pendingGeneration == m_generation &&
@@ -494,7 +529,11 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
   }
   if (!error.empty()) {
     out << ",\"error\":\"" << JsonEscape(error) << "\""
-        << ",\"errorCode\":\"" << JsonEscape(code) << "\"";
+        << ",\"errorCode\":\"" << JsonEscape(code) << "\""
+        << ",\"nativeError\":" << nativeError
+        << ",\"nativeHr\":" << nativeHr
+        << ",\"adaptiveStatus\":" << adaptiveStatus
+        << ",\"lastFailureLog\":\"" << JsonEscape(lastFailureLog) << "\"";
   } else {
     out << ",\"error\":null,\"errorCode\":null";
   }
@@ -557,6 +596,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_error.clear();
       m_errorCode.clear();
       m_httpStatus = 0;
+      m_nativeError = -1;
+      m_nativeHr = 0;
+      m_adaptiveStatus = -1;
+      m_lastFailureLog.clear();
     }
   }
   if (supersededAdaptive) supersededAdaptive.Close();
@@ -661,6 +704,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_error.clear();
       m_errorCode.clear();
       m_httpStatus = 0;
+      // The next attempt must not inherit attempt 1's native detail.
+      m_nativeError = -1;
+      m_nativeHr = 0;
+      m_adaptiveStatus = -1;
       m_lastEmittedStatus.clear();
     }
     if (staleAdaptive) staleAdaptive.Close();
@@ -700,6 +747,14 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
               " status=" + std::to_string(static_cast<int>(result.Status())) +
               " hr=" + std::to_string(static_cast<int64_t>(
                            static_cast<uint32_t>(result.ExtendedError()))));
+          {
+            std::lock_guard lock(m_mutex);
+            if (generation == m_generation) {
+              m_adaptiveStatus = static_cast<int>(result.Status());
+              m_nativeHr = static_cast<int64_t>(
+                  static_cast<uint32_t>(result.ExtendedError()));
+            }
+          }
           Fail("PLAYER_LOAD_ERROR",
                "Nao foi possivel abrir o stream adaptativo (HLS/DASH).", 0,
                generation);
@@ -903,6 +958,13 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
                         std::to_string(generation) + " mode=" + mode +
                         " httpStatus=" + std::to_string(http) + " hr=" +
                         std::to_string(static_cast<int64_t>(error.code())));
+      {
+        std::lock_guard lock(m_mutex);
+        if (generation == m_generation) {
+          m_nativeHr = static_cast<int64_t>(
+              static_cast<uint32_t>(error.code()));
+        }
+      }
       Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
                                       : "PLAYER_LOAD_ERROR",
            http == 403 || http == 410
@@ -931,6 +993,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       player_log::Write("loadException generation=" +
                         std::to_string(generation) + " mode=" + mode +
                         " unknown");
+      {
+        std::lock_guard lock(m_mutex);
+        if (generation == m_generation) m_nativeHr = 0;
+      }
       Fail("PLAYER_LOAD_ERROR", "Falha ao abrir a fonte de midia.", 0,
            generation);
       co_return winrt::to_hstring(StatusJson());
@@ -994,6 +1060,7 @@ std::string PlayerEngine::Stop() {
 std::string PlayerEngine::Unload() {
   EnsurePlayer();
   AdaptiveMediaSource unloadingAdaptive{nullptr};
+  std::string unloadLog;
   {
     std::lock_guard lock(m_mutex);
     ++m_generation;
@@ -1010,18 +1077,21 @@ std::string PlayerEngine::Unload() {
     m_pendingPositionMs = -1;
     if (m_rangeState) {
       m_rangeState->Cancel();
-      player_log::Write(
+      // Build the line under the lock, write it after: file I/O
+      // under m_mutex stalls every status/event path behind disk.
+      unloadLog =
           "unload readRequests=" + std::to_string(m_rangeState->readRequests) +
           " networkRequests=" + std::to_string(m_rangeState->networkRequests) +
           " networkBytes=" + std::to_string(m_rangeState->networkBytes) +
           " cacheHits=" + std::to_string(m_rangeState->cacheHits) +
           " statusEmits=" + std::to_string(m_statusEmitCount) +
-          " positionEvents=" + std::to_string(m_positionEventCount));
+          " positionEvents=" + std::to_string(m_positionEventCount);
       m_rangeState.reset();
     }
     unloadingAdaptive = m_adaptiveSource;
     m_adaptiveSource = nullptr;
   }
+  if (!unloadLog.empty()) player_log::Write(unloadLog);
   if (unloadingAdaptive) unloadingAdaptive.Close();
   player_log::Write("load_cancelled reason=unload");
   m_loadCv.notify_all();

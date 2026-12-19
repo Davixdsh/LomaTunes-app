@@ -78,6 +78,17 @@ export default function PlayerAudioView({
   // Player (buttons, scrolling) lyrics stay off screen entirely and
   // only return after the idle timeout.
   const stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout?.playerStacked;
+  // Measured viewport width (Player root onLayout, via adaptiveLayout).
+  // The backdrop geometry below is explicit DIP arithmetic on this
+  // number, never percentages: inside an RNW ScrollView the content
+  // container is measured against its children, so width/maxWidth
+  // '100%' did not guarantee viewport width -- on a monitor wider
+  // than the centered content column (fullscreen) the blurred
+  // backdrop stopped short and flat #121212 bands showed on both
+  // sides (Davi 0.4.5/0.5.0), however large the overscan was.
+  const viewportWidth = adaptiveLayout?.width > 0 ? adaptiveLayout.width : null;
+  const overscan = 384;
+  const fullBleedWidth = viewportWidth ? viewportWidth + overscan * 2 : undefined;
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
       <TrackArtwork
@@ -107,7 +118,7 @@ export default function PlayerAudioView({
     <ScrollView
       style={layerStyles.scroll}
       ref={pageScrollRef}
-      contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
+      contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, viewportWidth ? {width: viewportWidth, minWidth: viewportWidth, maxWidth: viewportWidth} : null, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
       onScroll={event => {
         touchVisibleControls('scroll');
         scrollY.setValue(event.nativeEvent.contentOffset.y);
@@ -121,7 +132,7 @@ export default function PlayerAudioView({
         <Animated.View
           pointerEvents="none"
           collapsable={false}
-          style={[layerStyles.backdrop, {height: screenHeight + 384, transform: [{translateY: scrollY}]}]}>
+          style={[layerStyles.backdrop, {width: fullBleedWidth, height: screenHeight + overscan * 2, transform: [{translateY: scrollY}]}]}>
           <View style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage]} collapsable={false}>
             <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
               blurRadius={24} resizeMode="cover" placeholderText="" />
@@ -204,7 +215,7 @@ export default function PlayerAudioView({
       <Animated.View
         pointerEvents="box-none"
         collapsable={false}
-        style={[layerStyles.modals, {height: screenHeight + 384, transform: [{translateY: scrollY}]}]}>
+        style={[layerStyles.modals, {width: fullBleedWidth, height: screenHeight + overscan * 2, transform: [{translateY: scrollY}]}]}>
         {preferencesModal}
         <AddToPlaylistModal
           visible={showAddToPlaylist}
@@ -221,26 +232,35 @@ export default function PlayerAudioView({
 const layerStyles = StyleSheet.create({
   // The shared contentTV caps the column at 1700 and centers it; the
   // backdrop lives INSIDE this content box, so on a wider full-screen
-  // window it stopped short and left grey bars on both sides. Windows
-  // content spans the full width (the layout itself stays centered via
-  // audioLayoutTV), so the backdrop reaches both edges.
+  // window it stopped short and left grey bars on both sides. The
+  // percentage override below was not enough on RNW (ScrollView
+  // content is measured against its children, so '100%' never proved
+  // viewport width); the render now pins the content box to the
+  // measured viewport width in DIP and gives the backdrop an explicit
+  // viewport+2*overscan width. The layout itself stays centered via
+  // audioLayoutTV. This style remains only as the first-frame
+  // fallback before the root onLayout measurement arrives.
   fullWidthContent: {maxWidth: '100%', width: '100%', alignSelf: 'stretch'},
   // Backdrop inside the scroll content (see header): absolute over the
   // content box, one viewport tall, counter-translated on scroll.
-  // Overscan 192 on every side (Davi 0.4.5: fullscreen side bands
-  // remained because this adapter still used 64 while the shared
-  // Android style had moved to 192; content padding eats into it).
-  backdrop: {position: 'absolute', top: -192, left: -192, right: -192, zIndex: 0, elevation: 0},
+  // Overscan 384 on every side: covers the content padding, the blur
+  // rim, and a measured size still lagging the F11 presenter resize
+  // by up to 384 DIP on either axis (192 was not enough in Davi's
+  // 0.5.0 retest). Width/height are set explicitly at render time.
+  backdrop: {position: 'absolute', top: -384, left: -384, zIndex: 0, elevation: 0},
   // Dim the blurred cover itself: on RNW the Composition image can paint
   // above its tint sibling, so alpha on the image over the #121212
   // container is the reliable dark layer (blur stays visible).
   backdropImage: {zIndex: 0, elevation: 0, opacity: 0.42},
   backdropTint: {zIndex: 1, elevation: 1, backgroundColor: 'rgba(12,12,15,0.38)'},
   content: {position: 'relative', zIndex: 1, elevation: 1},
-  scroll: {flex: 1, zIndex: 1, elevation: 1, position: 'relative'},
+  // Explicit app background: any strip the backdrop has not covered
+  // yet during a presenter resize paints #121212, never the XAML
+  // island's default grey.
+  scroll: {flex: 1, zIndex: 1, elevation: 1, position: 'relative', backgroundColor: '#121212'},
   // Modal windows inside the scroll content (see above): absolute over
   // the content box, one viewport tall, counter-translated on scroll,
   // above the content (zIndex 1) with no elevation (an elevation layer
   // painted gray over the video surface in the video view).
-  modals: {position: 'absolute', top: -192, left: -192, right: -192, zIndex: 10, elevation: 0},
+  modals: {position: 'absolute', top: -384, left: -384, zIndex: 10, elevation: 0},
 });

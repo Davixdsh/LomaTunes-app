@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "LomaTunes-app-for-Windows/python"))
-from ytdlp import auth, innertube, main
+from ytdlp import auth, innertube, main, stream
 
 PLAYER = {
     "playabilityStatus": {"status": "OK"},
@@ -62,13 +62,36 @@ class InnerTubeTest(unittest.TestCase):
         self.assertEqual(result["ext"], "mp4")
 
     def test_bot_block_maps_to_retryable_code(self):
+        # "Sign in to confirm you're not a bot" is an antibot block,
+        # not a missing account: bot/captcha wins over sign-in in
+        # innertube, stream and main alike.
         blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                          "reason": "Sign in to confirm you're not a bot"}}
-        with patch.object(innertube, "_player", return_value=blocked):
+        with patch.object(innertube, "_player", return_value=blocked), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
-        self.assertIn(ctx.exception.code,
-                      ("YTDLP_AUTH_REQUIRED", "YTDLP_PROVIDER_BLOCKED"))
+        self.assertEqual(ctx.exception.code, "YTDLP_PROVIDER_BLOCKED")
+        attempts = ctx.exception.attempts
+        self.assertTrue(attempts)
+        for attempt in attempts:
+            self.assertEqual(attempt["playabilityStatus"],
+                             "LOGIN_REQUIRED")
+            self.assertEqual(attempt["reasonCategory"], "bot")
+        # Category only in the log: never the raw reason text.
+        self.assertNotIn("not a bot", json.dumps(attempts))
+        message = "Sign in to confirm you're not a bot"
+        self.assertEqual(stream._error(message)["code"],
+                         "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(main._error_code(message),
+                         "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(
+            stream._error("Sign in to confirm your age")["code"],
+            "YTDLP_AUTH_REQUIRED")
+        self.assertEqual(
+            main._error_code("Sign in to confirm your age"),
+            "YTDLP_AUTH_REQUIRED")
 
     def test_refused_url_rotates_client(self):
         calls = []
@@ -415,7 +438,65 @@ class AnonymousExtractionTest(unittest.TestCase):
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
+        # The anonymous failure is the antibot block; the account
+        # 400 must not replace it.
+        self.assertEqual(ctx.exception.code, "YTDLP_PROVIDER_BLOCKED")
+
+    def test_secondary_auth_never_masks_principal_error(self):
+        # IOS/ANDROID demand sign-in routinely; their AUTH_REQUIRED
+        # must not mask why VISIONOS/ANDROID_VR refused.
+        bot = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                     "reason": "Sign in to confirm you're not a bot"}}
+        sign_in = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in to confirm your age"}}
+        by_client = {"VISIONOS": bot, "ANDROID_VR": bot,
+                     "IOS": sign_in, "ANDROID": sign_in}
+        with patch.object(innertube, "_player",
+                          side_effect=lambda _id, client: by_client[client]), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            with self.assertRaises(innertube.InnerTubeError) as ctx:
+                innertube.get_stream("abcdefghijk", "audio")
+            with self.assertRaises(innertube.InnerTubeError) as by_format:
+                innertube.get_stream_by_format("abcdefghijk", "140")
+        self.assertEqual(ctx.exception.code, "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(by_format.exception.code,
+                         "YTDLP_PROVIDER_BLOCKED")
+        outcomes = [(a["client"], a["outcome"], a["reasonCategory"])
+                    for a in ctx.exception.attempts]
+        self.assertEqual(outcomes, [
+            ("visionos", "YTDLP_PROVIDER_BLOCKED", "bot"),
+            ("android_vr", "YTDLP_PROVIDER_BLOCKED", "bot"),
+            ("ios", "YTDLP_AUTH_REQUIRED", "auth"),
+            ("android", "YTDLP_AUTH_REQUIRED", "auth")])
+
+    def test_auth_reported_when_principals_also_demand_it(self):
+        sign_in = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in to confirm your age"}}
+        with patch.object(innertube, "_player", return_value=sign_in), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            with self.assertRaises(innertube.InnerTubeError) as ctx:
+                innertube.get_stream("abcdefghijk", "audio")
         self.assertEqual(ctx.exception.code, "YTDLP_AUTH_REQUIRED")
+
+    def test_pick_extraction_error_secondary_auth_only(self):
+        def error(code):
+            return innertube.InnerTubeError(code, code)
+        # Only secondary AUTH errors exist: AUTH is reported.
+        picked = innertube._pick_extraction_error([
+            (error("YTDLP_AUTH_REQUIRED"), "IOS", False),
+            (error("YTDLP_AUTH_REQUIRED"), "ANDROID", False)])
+        self.assertEqual(picked.code, "YTDLP_AUTH_REQUIRED")
+        # Principal format error + secondary AUTH: format stands.
+        picked = innertube._pick_extraction_error([
+            (error("YTDLP_FORMAT_NOT_FOUND"), "VISIONOS", False),
+            (error("YTDLP_AUTH_REQUIRED"), "IOS", False)])
+        self.assertEqual(picked.code, "YTDLP_FORMAT_NOT_FOUND")
+        # Account error alone still surfaces.
+        picked = innertube._pick_extraction_error([
+            (error("YTDLP_PROVIDER_BLOCKED"), "TVHTML5", True)])
+        self.assertEqual(picked.code, "YTDLP_PROVIDER_BLOCKED")
 
     def test_music_videos_shelf_carries_omv_pairing(self):
         item = {"musicResponsiveListItemRenderer": {

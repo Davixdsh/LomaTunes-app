@@ -59,6 +59,13 @@ function isForbiddenPlayerError(error) {
   return getHttpStatus(error) === 403 || /403|Forbidden|InvalidResponseCode/i.test(String(error?.message || error || ''));
 }
 
+// A load replaced by a newer generation is not a failure and must not be
+// mistaken for one (undefined used to read as a failed flip): callers get
+// an explicit superseded result and leave the newer load's state alone.
+function supersededResult() {
+  return { success: false, reason: 'superseded', diagnostic: { code: 'SUPERSEDED' } };
+}
+
 /**
  * Player playback: load/play (audio and video), play/pause,
  * previous/next, audio-video switching, seek, track identification and
@@ -331,7 +338,7 @@ export default function usePlayerPlayback({
           : prefetchedVideo?.resolvedSource?.uri
             ? prefetchedVideo.resolvedSource
             : await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
-        if (generation !== loadGenerationRef.current) return;
+        if (generation !== loadGenerationRef.current) return supersededResult();
         if (!videoResolution?.uri || videoResolution.fallback) {
           const error = new Error('Nenhum videoclipe foi encontrado para esta música. O áudio pode continuar tocando.');
           error.diagnostic = createStreamDiagnostic({ code: 'STREAM_VIDEO_NOT_FOUND', message: error.message }, { stage: 'IDENTIFICATION', source: 'SEARCH', mediaType: 'video' });
@@ -373,7 +380,7 @@ export default function usePlayerPlayback({
           videoError.diagnostic = videoStream?.diagnostic;
           throw videoError;
         }
-        if (generation !== loadGenerationRef.current) return;
+        if (generation !== loadGenerationRef.current) return supersededResult();
         videoStreamMediaUrlRef.current = videoUri;
         const videoPayload = createPlaybackSource(videoStream, 'video', track);
         if (videoStream.refreshOperationId) videoPayload.refreshOperationId = videoStream.refreshOperationId;
@@ -395,7 +402,7 @@ export default function usePlayerPlayback({
         setVideoSource({ ...videoPayload, loadGeneration: generation, initialPositionMillis });
         try { await gate.promise; }
         finally { if (pendingVideoLoadRef.current === gate) pendingVideoLoadRef.current = null; }
-        if (generation !== loadGenerationRef.current) return;
+        if (generation !== loadGenerationRef.current) return supersededResult();
         const pendingSeek = modeSwitchSeekRef.current;
         const referencePosition = pendingSeek?.audioPositionMs ?? previousAudioPosition;
         const advancedMs = pendingSeek?.shouldPlay && referencePosition !== null ? Math.max(0, (getPlaybackStatus().position || 0) - referencePosition) : 0;
@@ -405,12 +412,25 @@ export default function usePlayerPlayback({
         await pauseAudio();
         try {
           const applied = await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: clipPosition });
-          if (applied?.isLoaded === false) throw new Error(applied.error || 'O player rejeitou a reprodução do clipe.');
+          if (applied?.isLoaded === false) {
+            throw Object.assign(new Error(applied.error || 'O player rejeitou a reprodução do clipe.'), {
+              nativeLog: applied.nativeLog || '',
+              httpStatus: applied.httpStatus || 0,
+              ...(applied.nativeError != null ? { nativeError: applied.nativeError } : {}),
+              ...(applied.nativeHr != null ? { nativeHr: applied.nativeHr } : {}),
+              ...(applied.adaptiveStatus != null ? { adaptiveStatus: applied.adaptiveStatus } : {}),
+            });
+          }
         } catch (error) {
           if (audioWasPlaying) await resumeAudio();
-          throw Object.assign(error, { code: 'PLAYER_LOAD_ERROR' });
+          // Rewrapping must not drop the native evidence of the failure.
+          throw Object.assign(error, {
+            code: 'PLAYER_LOAD_ERROR',
+            nativeLog: error.nativeLog || '',
+            httpStatus: error.httpStatus || 0,
+          });
         }
-        if (generation !== loadGenerationRef.current) return;
+        if (generation !== loadGenerationRef.current) return supersededResult();
         mediaTypeRef.current = 'video';
         videoLoadedAtRef.current = monotonicNowMs();
         await stopAudio();
@@ -434,7 +454,7 @@ export default function usePlayerPlayback({
           playbackError.diagnostic = result.diagnostic;
           throw playbackError;
         }
-        if (generation !== loadGenerationRef.current) return;
+        if (generation !== loadGenerationRef.current) return supersededResult();
         setVideoSource(null);
 
         // Position synchronization: apply the seek immediately after the audio
@@ -506,7 +526,27 @@ export default function usePlayerPlayback({
       }
       return { success: true, mediaType: requestedMediaType };
     } catch (err) {
-      if (generation !== loadGenerationRef.current) return;
+      if (generation !== loadGenerationRef.current) {
+        // Log BEFORE returning superseded: a real native clip failure
+        // landing after a newer load took over used to vanish silently,
+        // taking its nativeLog (the only evidence) with it.
+        if (requestedMediaType === 'video') {
+          logEvent('PLAYER', 'Videoclipe falhou no player', {
+            level: 'error',
+            durationMs: elapsedSince(loadStartedAtMono),
+            detail: {
+              code: err.diagnostic?.code || err.code || 'UNKNOWN',
+              httpStatus: err.httpStatus || null,
+              stage: err.stage || 'native',
+              superseded: true,
+              // Array of the last 12 lines: diagnostics sanitize cuts a
+              // string at 400 chars but keeps up to 12 array items.
+              nativeLog: String(err.nativeLog || '').split(' | ').filter(Boolean).slice(-12),
+            },
+          });
+        }
+        return supersededResult();
+      }
       const diagnostic = err.diagnostic || createStreamDiagnostic(err, {
         stage: requestedMediaType === 'video' ? 'PLAYER_LOAD' : 'PLAYER_LOAD',
         source: requestedMediaType === 'video' ? 'EXOPLAYER_OKHTTP' : 'MEDIA_SERVICE',
@@ -526,7 +566,9 @@ export default function usePlayerPlayback({
             stage: err.stage || 'native',
             // Native stages (video-surface/adaptive/mediaFailed),
             // sanitized natively: no URLs/headers/cookies/tokens.
-            nativeLog: String(err.nativeLog || '').slice(-1800) || null,
+            // Array of the last 12 lines: diagnostics sanitize cuts a
+            // string at 400 chars but keeps up to 12 array items.
+            nativeLog: String(err.nativeLog || '').split(' | ').filter(Boolean).slice(-12),
           },
         });
       }
@@ -556,7 +598,7 @@ export default function usePlayerPlayback({
           detail: { code: diagnostic.code, httpStatus: getHttpStatus(diagnostic) || null, alternateClient: retryAttempt + 1 >= MAX_LOAD_ATTEMPTS },
         });
         await new Promise((resolve) => setTimeout(resolve, 350 * retryAttempt));
-        if (generation !== loadGenerationRef.current) return;
+        if (generation !== loadGenerationRef.current) return supersededResult();
         return await loadAndPlay(track, requestedMediaType, {
           retry: true,
           retryAttempt: retryAttempt + 1,
@@ -623,6 +665,9 @@ export default function usePlayerPlayback({
           retryAttempt,
           httpStatus: getHttpStatus(finalDiagnostic) || null,
           cacheInvalidated: opts.cacheInvalidated === true,
+          // Same last-12-lines array as the videoclip failure log, so
+          // the native evidence survives the 400-char sanitize.
+          nativeLog: String(err.nativeLog || '').split(' | ').filter(Boolean).slice(-12),
         },
       });
       showPlaybackDiagnostic(finalDiagnostic);
@@ -718,6 +763,18 @@ export default function usePlayerPlayback({
   }, [touchVisibleControls, showPlaybackDiagnostic, duration, clearFinishGuard]);
 
   const next = useCallback(async (options = {}) => {
+    const origem = options?.source || 'manual';
+    // The queue never moves mid-flip: a next landing while the clip is
+    // still loading superseded the flip load and skipped the track.
+    if (modeSwitchingRef.current) {
+      logEvent('PLAYER', 'Próxima ignorada durante troca de modo', {
+        level: 'warn', detail: { origem },
+      });
+      return;
+    }
+    logEvent('PLAYER', 'Próxima faixa solicitada', {
+      detail: { origem, automatic: options?.automatic === true },
+    });
     // A manual next during the automatic end-of-track advance would skip
     // two tracks; the advance itself passes { automatic: true }.
     if (finishAdvanceInFlightRef.current && options?.automatic !== true) return;
@@ -768,13 +825,17 @@ export default function usePlayerPlayback({
   advanceAfterFinishRef.current = () => {
     if (!finishGuardRef.current.claim(finishKey())) return false;
     finishAdvanceInFlightRef.current = true;
-    next({ automatic: true })
+    next({ automatic: true, source: 'auto-finish' })
       .catch(() => {})
       .finally(() => { finishAdvanceInFlightRef.current = false; });
     return true;
   };
 
   const previous = useCallback(async () => {
+    if (modeSwitchingRef.current) {
+      logEvent('PLAYER', 'Anterior ignorada durante troca de modo', { level: 'warn' });
+      return;
+    }
     touchVisibleControls();
     const pos = positionRef.current;
     const idx = queueIndexRef.current;
@@ -886,6 +947,23 @@ export default function usePlayerPlayback({
         advanceAfterFinishRef.current();
       }
     } else if (status.error || status.diagnostic) {
+      // An error from the other mode (or mid-flip / while the clip gate
+      // is pending) must not drive this mode's retry ladder: a video
+      // error used to trigger the audio recovery and move the queue.
+      // Statuses without mediaType (global audio) keep the old path.
+      if (modeSwitchingRef.current || pendingVideoLoadRef.current ||
+          (status.mediaType && status.mediaType !== mediaTypeRef.current)) {
+        logEvent('PLAYER', 'Erro de reprodução ignorado (outro modo/troca em andamento)', {
+          level: 'warn',
+          detail: {
+            statusMediaType: status.mediaType || null,
+            mediaType: mediaTypeRef.current,
+            modeSwitching: modeSwitchingRef.current === true,
+            pendingVideoLoad: !!pendingVideoLoadRef.current,
+          },
+        });
+        return;
+      }
       const diagnostic = status.diagnostic || createStreamDiagnostic(status.error, {
         stage: 'PLAYER_LOAD',
         source: 'EXOPLAYER_OKHTTP',
@@ -954,7 +1032,12 @@ export default function usePlayerPlayback({
       const audioSource = getActiveAudioSource(track) || getSelectedAudioSource(track);
       const offsets = preferences.offsets || {};
       const offsetMs = nextType === 'audio' ? offsets[sourcePairKey(audioSource, getCachedVideoSource(track))] || 0 : 0;
-      if (generation !== loadGenerationRef.current || !sameTrack(track, currentTrackRef.current)) return;
+      if (generation !== loadGenerationRef.current || !sameTrack(track, currentTrackRef.current)) {
+        logEvent('PLAYER', 'Troca de modo substituída antes de carregar', {
+          level: 'warn', detail: { requested: nextType, reason: 'superseded' },
+        });
+        return;
+      }
       targetPositionMs = alignedPlaybackPosition(positionRef.current, previousType, nextType, offsetMs);
       modeSwitchSeekRef.current = {
         positionMs: targetPositionMs,
@@ -971,6 +1054,15 @@ export default function usePlayerPlayback({
       // Load the new media. Do NOT update the mediaType state before
       // loading completes — if it fails, the Player stays in the current mode.
       const loaded = await loadAndPlay(currentTrackRef.current, nextType);
+      if (loaded?.reason === 'superseded' || loaded?.diagnostic?.code === 'SUPERSEDED') {
+        // A newer load owns mediaType/videoSource now: restoring the
+        // previous mode here would stomp it (setVideoSource(null) on
+        // the new clip). Just log and leave everything as it is.
+        logEvent('PLAYER', 'Troca de modo substituída por carregamento mais novo', {
+          level: 'warn', detail: { requested: nextType, reason: 'superseded' },
+        });
+        return;
+      }
       if (!loaded?.success || loaded.mediaType !== nextType) {
         // Stay on the previous mode/track/queue: a failed flip
         // never advances, and the flip stays retryable.
@@ -1019,7 +1111,15 @@ export default function usePlayerPlayback({
     }
   };
 
-  const playQueueTrack = async (track, index) => {
+  const playQueueTrack = async (track, index, options = {}) => {
+    const origem = options?.source || 'manual';
+    if (modeSwitchingRef.current) {
+      logEvent('PLAYER', 'Seleção da fila ignorada durante troca de modo', {
+        level: 'warn', detail: { origem, index },
+      });
+      return;
+    }
+    logEvent('PLAYER', 'Faixa da fila selecionada', { detail: { origem, index } });
     touchVisibleControls();
     queueIndexRef.current = index;
     setQueueIndex(index);

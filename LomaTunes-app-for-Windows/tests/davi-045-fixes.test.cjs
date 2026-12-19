@@ -52,14 +52,20 @@ test('videoclip failure: native stage in diagnostics, audio restored, no advance
   assert.match(adapter, /nativeLog: status\.nativeLog/);
 });
 
-test('fullscreen: Windows backdrop overscan 192 and monitor rect re-asserted', () => {
+test('fullscreen: explicit backdrop geometry and monitor rect re-asserted', () => {
   const audio = read(W + 'src/adapters/PlayerAudioView.windows.js');
-  assert.match(audio, /top: -192, left: -192, right: -192/);
-  assert.match(audio, /screenHeight \+ 384/);
+  // Explicit DIP geometry (384 overscan, measured viewport width),
+  // not ScrollView percentages: '100%' inside the RNW ScrollView is
+  // measured against children and left grey side bands fullscreen.
+  assert.match(audio, /top: -384, left: -384/);
+  assert.match(audio, /screenHeight \+ overscan \* 2/);
+  assert.match(audio, /width: viewportWidth, minWidth: viewportWidth, maxWidth: viewportWidth/);
   const shell = read(W + 'windows/LomaTunesWindows/LomaTunesWindows.cpp');
   assert.match(shell, /ForceFullscreenMonitorRect/);
   assert.match(shell, /DidSizeChange\(\)/);
   assert.match(shell, /GetClientRect\(hwnd, &client\)/);
+  assert.match(shell, /ScheduleFullscreenSettle\(\)/);
+  assert.doesNotMatch(shell, /SendMessageW\(hwnd, WM_SIZE/);
 });
 
 test('miniplayer line transition, persistence and profile close', () => {

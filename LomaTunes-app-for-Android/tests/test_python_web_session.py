@@ -101,6 +101,60 @@ class JarAndStorageTest(WebSessionBase):
             auth.auth_headers("https://www.youtube.com", "TVHTML5",
                               purpose="web"), {})
 
+    def test_authenticated_requires_sapisid_proof(self):
+        # A Cookie header alone is not authentication: visitor-only
+        # cookies match the Music host without proving an account.
+        visitor = [{"name": "VISITOR_INFO1_LIVE", "value": "visitor",
+                    "domain": ".youtube.com", "path": "/",
+                    "secure": True, "httpOnly": True}]
+        headers = auth.cookie_headers("https://music.youtube.com",
+                                      "music.youtube.com",
+                                      cookies=visitor)
+        self.assertIn("Cookie", headers)
+        self.assertNotIn("Authorization", headers)
+        self.assertEqual(auth.auth_proof(headers), "")
+        self.assertEqual(auth.auth_proof(
+            {"Authorization": "Bearer tok"}), "oauth")
+        self.connect()
+        headers, proof = auth.auth_headers_with_proof(
+            "https://music.youtube.com", "WEB_REMIX", purpose="web")
+        self.assertEqual(proof, "sapisid")
+        self.assertNotIn(SECRET, proof)
+
+        class FakeResponse:
+            headers = {}
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def post_meta(cookies):
+            with patch.object(auth, "web_session_cookies",
+                              return_value=cookies), \
+                    patch.object(innertube, "_visitor_data",
+                                 return_value=""), \
+                    patch("urllib.request.urlopen",
+                          return_value=FakeResponse()):
+                _data, meta = innertube._post_with_metadata(
+                    "music.youtube.com", "next", "WEB_REMIX", {},
+                    account_required=True, auth_mode="web")
+            return meta
+
+        meta = post_meta(visitor)
+        self.assertFalse(meta["authenticated"])
+        self.assertEqual(meta["authProof"], "")
+        meta = post_meta(COOKIES)
+        self.assertTrue(meta["authenticated"])
+        self.assertEqual(meta["authProof"], "sapisid")
+        self.assertNotIn(SECRET, json.dumps(
+            {k: v for k, v in meta.items() if k != "setCookie"}))
+
     def test_capture_barrier_profile_switch(self):
         begin = auth.begin_web_capture("principal")
         auth.set_profile("outro")
@@ -261,8 +315,8 @@ class HomeTest(WebSessionBase):
         self.assertEqual(auth.web_session_snapshot()["state"], "expired")
 
 
-def radio_data(ids, continuation=""):
-    items = [{"playlistPanelVideoRenderer": {
+def panel_item(video_id):
+    return {"playlistPanelVideoRenderer": {
         "videoId": video_id,
         "title": {"runs": [{"text": f"Song {video_id}"}]},
         "longBylineText": {"runs": [{"text": "Artist • Song"}]},
@@ -273,15 +327,81 @@ def radio_data(ids, continuation=""):
             "watchEndpointMusicSupportedConfigs": {
                 "watchEndpointMusicConfig": {
                     "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}}}},
-    }} for video_id in ids]
-    panel = {"contents": items}
+    }}
+
+
+def radio_data(ids, continuation=""):
+    panel = {"contents": [panel_item(video_id) for video_id in ids]}
     if continuation:
         panel["continuations"] = [{"nextContinuationData": {
             "continuation": continuation}}]
     return {"contents": [{"playlistPanelRenderer": panel}]}
 
 
+def lockup_item(video_id):
+    return {"lockupViewModel": {
+        "contentId": video_id,
+        "contentType": "LOCKUP_CONTENT_TYPE_MUSIC",
+        "metadata": {"lockupMetadataViewModel": {
+            "title": {"content": f"Song {video_id}"}}}}}
+
+
+def scoped_radio_data():
+    """Panel + continuation panel, with decoys outside the panel."""
+    return {
+        "contents": [
+            {"playlistPanelRenderer": {"contents": [
+                {"playlistPanelVideoWrapperRenderer": {
+                    "primaryRenderer": panel_item("aaaaaaaaaaa"),
+                    "counterpart": [panel_item("bbbbbbbbbbb")]}},
+                panel_item("ccccccccccc"),
+                home_data("hhhhhhhhhhh")["contents"][0],
+                lockup_item("iiiiiiiiiii"),
+            ]}},
+            # Decoys: same renderer shapes, but outside the panel.
+            home_data("eeeeeeeeeee")["contents"][0],
+            lockup_item("fffffffffff"),
+            panel_item("ggggggggggg"),
+        ],
+        "continuationContents": {"playlistPanelContinuation": {
+            "contents": [panel_item("ddddddddddd")]}},
+    }
+
+
 class RadioTest(WebSessionBase):
+    def test_radio_tracks_scoped_to_panel_contents(self):
+        tracks, stats = innertube._radio_tracks_with_stats(
+            scoped_radio_data())
+        # Panel order, then the continuation panel. The wrapper
+        # contributes only its primaryRenderer; responsive/lockup
+        # items inside the panel stay, the ones outside do not.
+        self.assertEqual([t["videoId"] for t in tracks], [
+            "aaaaaaaaaaa", "ccccccccccc", "hhhhhhhhhhh",
+            "iiiiiiiiiii", "ddddddddddd"])
+        self.assertEqual(stats, {"panelItems": 5,
+                                 "counterpartDiscarded": 1,
+                                 "outsidePanelDiscarded": 3})
+        self.assertEqual(
+            [t["videoId"] for t in
+             innertube._radio_tracks(scoped_radio_data())],
+            [t["videoId"] for t in tracks])
+
+    def test_radio_page_meta_carries_counts_and_proof(self):
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            return scoped_radio_data(), {
+                "httpStatus": 200, "authenticated": True,
+                "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            tracks, _continuation, meta = innertube._radio_page(
+                "seedseedsee", "", "web")
+        self.assertEqual(len(tracks), 5)
+        self.assertEqual(meta["authProof"], "sapisid")
+        self.assertEqual(meta["counterpartDiscarded"], 1)
+        self.assertEqual(meta["outsidePanelDiscarded"], 3)
+        self.assertEqual(meta["panelItems"], 5)
+
     def test_anonymous_radio_order_and_continuation_buffer(self):
         pages = [radio_data(["aaaaaaaaaaa", "bbbbbbbbbbb"], "cont-1"),
                  radio_data(["ccccccccccc"])]
@@ -333,11 +453,17 @@ class RadioTest(WebSessionBase):
         def fake_meta(host, endpoint, client, body, **kwargs):
             seen.update(host=host, endpoint=endpoint, body=body, **kwargs)
             return radio_data(["bbbbbbbbbbb", "aaaaaaaaaaa"]), {
-                "httpStatus": 200, "authenticated": True}
+                "httpStatus": 200, "authenticated": True,
+                "authProof": "sapisid", "panelItems": 2,
+                "counterpartDiscarded": 0, "outsidePanelDiscarded": 0}
 
         with patch.object(innertube, "_post_with_metadata",
                           side_effect=fake_meta):
             result = innertube.radio_queue("seedseedsee", 5, reset=True)
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertEqual(attempt["authProof"], "sapisid")
+        self.assertEqual(attempt["panelItems"], 2)
+        self.assertNotIn(SECRET, json.dumps(result["diagnostics"]))
         self.assertEqual(seen["auth_mode"], "web")
         self.assertTrue(seen["account_required"])
         self.assertEqual(seen["body"]["playlistId"], "RDAMVMseedseedsee")

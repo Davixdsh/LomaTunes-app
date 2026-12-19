@@ -76,6 +76,17 @@ class PlayerEngine {
   std::string m_error;
   std::string m_errorCode;
   int m_httpStatus = 0;
+  // Native failure detail for the status JSON (Diagnóstico e Logs):
+  // MediaPlayerError enum value (-1 = none), extended HRESULT (0 =
+  // none/unknown), AdaptiveMediaSourceCreationStatus (-1 = none).
+  // Filled by MediaFailed/adaptiveFailed/loadException, cleared at
+  // load_begin (and on fallback reset / successful open).
+  int m_nativeError = -1;
+  int64_t m_nativeHr = 0;
+  int m_adaptiveStatus = -1;
+  // Ring snapshot taken in Fail(): survives later ring churn so the
+  // failure stages stay attached to the error status JS receives.
+  std::string m_lastFailureLog;
   bool m_loaded = false;
   bool m_shouldPlay = false;
   double m_pendingPositionMs = -1;

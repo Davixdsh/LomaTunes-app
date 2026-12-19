@@ -18,6 +18,14 @@ inline std::mutex& Mutex() {
   return mutex;
 }
 
+// Serializes only the file append. Kept separate from the ring mutex so
+// a slow disk never blocks RecentLines() (StatusJson on the JS-facing
+// path) or another thread that only needs the ring.
+inline std::mutex& FileMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
 inline std::wstring LogPath() {
   wchar_t local[MAX_PATH] = {};
   DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
@@ -57,7 +65,6 @@ inline std::deque<std::string>& Recent() {
 }
 
 inline void Write(std::string const& line) {
-  std::lock_guard lock(Mutex());
   // Timestamped ring buffer: the last native stages ride back to JS
   // in the status JSON (error/video) so Diagnóstico e Logs shows
   // video-surface/adaptive/mediaFailed stages, not only startup.log
@@ -65,11 +72,19 @@ inline void Write(std::string const& line) {
   // pass only stage/status/size/code fields -- never URLs, headers,
   // cookies or tokens.
   std::string stamped = std::to_string(NowMs()) + " " + line;
-  auto& recent = Recent();
-  recent.push_back(stamped);
-  while (recent.size() > 40) recent.pop_front();
+  {
+    std::lock_guard lock(Mutex());
+    auto& recent = Recent();
+    recent.push_back(stamped);
+    while (recent.size() > 80) recent.pop_front();
+  }
+  // File append outside the ring mutex: fopen/fprintf/fclose on a
+  // busy disk must not stall StatusJson/RecentLines or the media
+  // threads. FileMutex only keeps concurrent appends from
+  // interleaving partial lines.
   std::wstring path = LogPath();
   if (path.empty()) return;
+  std::lock_guard fileLock(FileMutex());
   FILE* file = nullptr;
   if (_wfopen_s(&file, path.c_str(), L"a") != 0 || !file) return;
   std::fprintf(file, "[player] %s\n", stamped.c_str());
@@ -77,9 +92,13 @@ inline void Write(std::string const& line) {
 }
 
 inline std::string RecentLines() {
-  std::lock_guard lock(Mutex());
+  std::deque<std::string> snapshot;
+  {
+    std::lock_guard lock(Mutex());
+    snapshot = Recent();
+  }
   std::string joined;
-  for (auto const& line : Recent()) {
+  for (auto const& line : snapshot) {
     if (!joined.empty()) joined += " | ";
     joined += line;
   }

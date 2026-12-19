@@ -277,7 +277,11 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
     - "none": anonymous.
     Metadata carries status and Set-Cookie headers (values stay in
     Python; they are persisted to the jar or discarded, never logged
-    or returned to JS).
+    or returned to JS). "authenticated" means real proof rode along
+    (SAPISID hash for the web session, Bearer for OAuth) -- a Cookie
+    header with only visitor/preference cookies is not an account --
+    and "authProof" is the safe label of that proof ("sapisid",
+    "oauth" or ""), fit for diagnostics/logs.
     """
     client = _CLIENTS[client_name]
     web_client = client_name in ("WEB", "WEB_REMIX", "TVHTML5")
@@ -297,15 +301,18 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
     payload.update(body)
     if auth_override is not None:
         auth = dict(auth_override)
+        proof = _auth.auth_proof(auth)
     elif auth_mode == "web":
-        auth = _auth.auth_headers(f"https://{host}", client_name,
-                                  purpose="web")
+        auth, proof = _auth.auth_headers_with_proof(
+            f"https://{host}", client_name, purpose="web")
     elif auth_mode == "oauth" and client_name == "TVHTML5":
-        auth = _auth.auth_headers(f"https://{host}", client_name)
+        auth, proof = _auth.auth_headers_with_proof(
+            f"https://{host}", client_name)
     else:
-        auth = {}
+        auth, proof = {}, ""
 
-    meta = {"httpStatus": 0, "setCookie": [], "authenticated": bool(auth),
+    meta = {"httpStatus": 0, "setCookie": [],
+            "authenticated": bool(proof), "authProof": proof,
             "degraded": False}
 
     def _send(headers_auth, send_payload=None):
@@ -348,16 +355,18 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
 
     def _persist_rotation():
         # Cookie rotation belongs to the stored jar only when this
-        # request really used it (not a candidate override, not an
-        # anonymous retry) and the profile/generation did not move.
-        if (auth_mode == "web" and auth_override is None and auth
+        # request really authenticated with it (SAPISID proof, not a
+        # candidate override, not an anonymous retry) and the
+        # profile/generation did not move.
+        if (auth_mode == "web" and auth_override is None
+                and meta["authProof"] == "sapisid"
                 and meta["setCookie"]):
             _auth.apply_set_cookie(meta["setCookie"], host,
                                    profile, generation)
 
     global _LAST_POST_DEGRADED, _LAST_POST_AUTHENTICATED
     _LAST_POST_DEGRADED = False
-    _LAST_POST_AUTHENTICATED = bool(auth)
+    _LAST_POST_AUTHENTICATED = bool(proof)
     try:
         try:
             try:
@@ -378,11 +387,16 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
             # surfaces, and never substitutes for a dead Bearer.
             if (auth_mode == "oauth" and client_name == "TVHTML5" and auth
                     and exc.code in (401, 403) and _auth.force_refresh()):
-                refreshed = _auth.auth_headers(f"https://{host}", client_name)
+                refreshed, refreshed_proof = \
+                    _auth.auth_headers_with_proof(f"https://{host}",
+                                                  client_name)
                 if refreshed and refreshed != auth:
                     try:
                         recovered = _send(refreshed)
                         auth = refreshed
+                        meta["authenticated"] = bool(refreshed_proof)
+                        meta["authProof"] = refreshed_proof
+                        _LAST_POST_AUTHENTICATED = bool(refreshed_proof)
                     except urllib.error.HTTPError as retry_exc:
                         exc = retry_exc
                         meta["httpStatus"] = exc.code
@@ -395,6 +409,7 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
                       f"endpoint={endpoint} anonymous retry", flush=True)
                 meta["degraded"] = True
                 meta["authenticated"] = False
+                meta["authProof"] = ""
                 _LAST_POST_DEGRADED = True
                 _LAST_POST_AUTHENTICATED = False
                 _visitor_data(force=True)
@@ -918,15 +933,70 @@ def _playability_error(data: Dict[str, Any]) -> Optional[InnerTubeError]:
         return None
     reason = str(status.get("reason") or state)
     lowered = reason.lower()
-    if "sign in" in lowered or "login" in lowered:
-        code = "YTDLP_AUTH_REQUIRED"
-    elif "bot" in lowered or "captcha" in lowered:
-        code = "YTDLP_PROVIDER_BLOCKED"
+    # Bot/captcha first: "Sign in to confirm you're not a bot" is an
+    # antibot refusal of this client/IP, not a missing account --
+    # classifying it as AUTH_REQUIRED sent the retry ladder (and the
+    # user) towards login instead of client rotation.
+    if "bot" in lowered or "captcha" in lowered:
+        code, category = "YTDLP_PROVIDER_BLOCKED", "bot"
+    elif "sign in" in lowered or "login" in lowered:
+        code, category = "YTDLP_AUTH_REQUIRED", "auth"
     elif state in ("UNPLAYABLE", "ERROR", "LOGIN_REQUIRED"):
-        code = "YTDLP_VIDEO_UNAVAILABLE"
+        code, category = "YTDLP_VIDEO_UNAVAILABLE", "unavailable"
     else:
-        code = "YTDLP_EXTRACTION_ERROR"
-    return InnerTubeError(f"InnerTube playability {state}: {reason}", code)
+        code, category = "YTDLP_EXTRACTION_ERROR", "other"
+    error = InnerTubeError(f"InnerTube playability {state}: {reason}", code)
+    # Safe diagnostics for attempt_log: the status token and the reason
+    # category only, never the raw reason text.
+    error.playability_status = re.sub(r"[^A-Za-z0-9_]", "", state)[:40]
+    error.reason_category = category
+    return error
+
+
+# Extraction clients whose refusal describes the extraction itself.
+# IOS/ANDROID are late fallbacks: their LOGIN_REQUIRED is routine
+# (those clients demand sign-in far more often) and must not mask why
+# VISIONOS/ANDROID_VR -- the clients that actually supply playable
+# URLs -- refused.
+_PRINCIPAL_CLIENTS = ("VISIONOS", "ANDROID_VR")
+_SECONDARY_CLIENTS = ("IOS", "ANDROID")
+_ERROR_RANK = {"YTDLP_AUTH_REQUIRED": 5, "YTDLP_PROVIDER_BLOCKED": 4,
+               "YTDLP_VIDEO_UNAVAILABLE": 3, "YTDLP_FORMAT_NOT_FOUND": 2}
+
+
+def _pick_extraction_error(errors):
+    """Most informative error from [(error, client_name, use_account)].
+
+    Account-fallback errors surface only when no anonymous client
+    produced an error (the TV-OAuth rejection must never mask the
+    anonymous failure). A secondary client's AUTH_REQUIRED surfaces
+    only when a principal client also demanded auth, or when it is
+    the only kind of error there is; otherwise the principal error
+    (blocked/unavailable/format) is the one reported. Ties go to the
+    later attempt, as before.
+    """
+    anonymous = [entry for entry in errors if not entry[2]]
+    pool = anonymous or list(errors)
+    if not pool:
+        return None
+    principal_auth = any(
+        error.code == "YTDLP_AUTH_REQUIRED"
+        and client in _PRINCIPAL_CLIENTS
+        for error, client, _account in pool)
+    only_secondary_auth = all(
+        error.code == "YTDLP_AUTH_REQUIRED"
+        and client in _SECONDARY_CLIENTS
+        for error, client, _account in pool)
+    eligible = [
+        entry for entry in pool
+        if not (entry[0].code == "YTDLP_AUTH_REQUIRED"
+                and entry[1] in _SECONDARY_CLIENTS
+                and not principal_auth and not only_secondary_auth)]
+    if not eligible:
+        eligible = pool
+    return max(enumerate(eligible),
+               key=lambda pair: (_ERROR_RANK.get(pair[1][0].code, 1),
+                                 pair[0]))[1][0]
 
 
 def _formats(data: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1054,7 +1124,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     attempts = [(name, False) for name in clients]
     if _auth.access_token():
         attempts += [("TVHTML5", True)]
-    last_error: Optional[InnerTubeError] = None
+    errors = []  # (error, client_name, use_account), ranked at the end
     deferred_video = None  # (result, client_name, use_account, data)
     # Safe per-client diagnostics (client/code/format only -- never
     # URLs, tokens or cookies) so a failure on the user's machine says
@@ -1070,23 +1140,13 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
               f"client={client_name.lower()} account={bool(use_account)} "
               f"outcome={outcome} " +
               " ".join(f"{k}={v}" for k, v in extra.items()), flush=True)
-    # Error precedence: the account fallback runs last, and its failure
-    # (the TV-OAuth Bearer is rejected by web player calls with HTTP 400
-    # invalid argument) must never mask why anonymous extraction failed
-    # -- that masking is what showed a bare 400 with no retry. Keep the
-    # most informative anonymous error; account errors only surface when
-    # there is no anonymous error at all.
-    _rank = {"YTDLP_AUTH_REQUIRED": 5, "YTDLP_PROVIDER_BLOCKED": 4,
-             "YTDLP_VIDEO_UNAVAILABLE": 3, "YTDLP_FORMAT_NOT_FOUND": 2}
-
-    def _remember(error, use_account):
-        nonlocal last_error
-        if error is None:
-            return
-        if use_account and last_error is not None:
-            return
-        if last_error is None or _rank.get(error.code, 1) >= _rank.get(last_error.code, 1):
-            last_error = error
+    # Error precedence lives in _pick_extraction_error: the account
+    # fallback's failure never masks the anonymous failure, and an
+    # IOS/ANDROID AUTH_REQUIRED never masks the VISIONOS/ANDROID_VR
+    # refusal. Every error is kept with its client until the end.
+    def _remember(error, client_name, use_account):
+        if error is not None:
+            errors.append((error, client_name, bool(use_account)))
 
     for client_name, use_account in attempts:
         started = time.monotonic()
@@ -1095,13 +1155,16 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                     else _player(video_id, client_name))
         except InnerTubeError as exc:
             _log_attempt(client_name, use_account, exc.code)
-            _remember(exc, use_account)
+            _remember(exc, client_name, use_account)
             continue
         error = _playability_error(data)
         if error:
-            _log_attempt(client_name, use_account, error.code)
-            _remember(error, use_account)
-            if error.code == "YTDLP_AUTH_REQUIRED":
+            _log_attempt(client_name, use_account, error.code,
+                         playabilityStatus=error.playability_status,
+                         reasonCategory=error.reason_category)
+            _remember(error, client_name, use_account)
+            if error.code in ("YTDLP_AUTH_REQUIRED",
+                              "YTDLP_PROVIDER_BLOCKED"):
                 _visitor_data(force=True)
             continue
         formats = _formats(data)
@@ -1115,7 +1178,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                              format_id=result["format_id"])
                 _remember(InnerTubeError(
                     "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED"),
-                    use_account)
+                    client_name, use_account)
                 continue
             # VISIONOS (first client) usually offers only HLS, whose
             # variants can be VP9/AV1 this PC cannot decode: audio with
@@ -1147,7 +1210,8 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                      hls=bool((data.get("streamingData") or {})
                               .get("hlsManifestUrl")))
         _remember(InnerTubeError("Formato de stream não encontrado",
-                                 "YTDLP_FORMAT_NOT_FOUND"), use_account)
+                                 "YTDLP_FORMAT_NOT_FOUND"),
+                  client_name, use_account)
     if deferred_video is not None:
         result, client_name, use_account, data = deferred_video
         _capture_tracking(video_id, data, authenticated=use_account)
@@ -1159,7 +1223,8 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                      format_id=result["format_id"])
         result["extraction_attempts"] = attempt_log
         return result
-    failure = last_error or InnerTubeError("InnerTube extraction failed")
+    failure = (_pick_extraction_error(errors)
+               or InnerTubeError("InnerTube extraction failed"))
     failure.attempts = attempt_log
     raise failure
 
@@ -1226,7 +1291,7 @@ def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") ->
     if not video_id:
         raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
     wanted = str(format_id)
-    last_error = None
+    errors = []  # ranked by _pick_extraction_error, as in get_stream
     attempts = [(name, False)
                 for name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")]
     if _auth.access_token():
@@ -1237,22 +1302,22 @@ def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") ->
             data = (_account_player(video_id, client_name) if use_account
                     else _player(video_id, client_name))
         except InnerTubeError as exc:
-            if last_error is None or not use_account:
-                last_error = exc
+            errors.append((exc, client_name, bool(use_account)))
             continue
         error = _playability_error(data)
         if error:
-            if last_error is None or not use_account:
-                last_error = error
+            errors.append((error, client_name, bool(use_account)))
             continue
         for fmt in _formats(data):
             if str(fmt.get("itag")) == wanted:
                 kind = "audio" if str(fmt.get("mimeType", "")).startswith("audio/") else "video"
                 return _result(fmt, data, kind or media_type, client_name, started)
-        if last_error is None:
-            last_error = InnerTubeError("Formato de stream não encontrado",
-                                        "YTDLP_FORMAT_NOT_FOUND")
-    raise last_error or InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
+        errors.append((InnerTubeError(
+            "Formato de stream não encontrado",
+            "YTDLP_FORMAT_NOT_FOUND"), client_name, bool(use_account)))
+    raise (_pick_extraction_error(errors)
+           or InnerTubeError("Formato de stream não encontrado",
+                             "YTDLP_FORMAT_NOT_FOUND"))
 
 
 # ---------------------------------------------------------------------------
@@ -1771,13 +1836,14 @@ def home_recommendations_result(limit=30):
                 account_required):
         diag = {"source": source, "client": client, "browseId": browse_id,
                 "state": "error", "httpStatus": 0, "received": 0,
-                "kept": 0, "code": ""}
+                "kept": 0, "code": "", "authProof": ""}
         try:
             data, meta = _post_with_metadata(
                 host, "browse", client, {"browseId": browse_id},
                 timeout=20, account_required=account_required,
                 auth_mode=auth_mode)
             diag["httpStatus"] = meta.get("httpStatus", 0)
+            diag["authProof"] = meta.get("authProof", "")
             tracks = _home_tracks(data, limit)
             diag["received"] = len(tracks)
             diag["kept"] = len(tracks)
@@ -1787,6 +1853,8 @@ def home_recommendations_result(limit=30):
         except InnerTubeError as exc:
             diag["httpStatus"] = exc.http_status
             diag["code"] = exc.code
+            diag["authProof"] = (getattr(exc, "meta", None)
+                                 or {}).get("authProof", "")
             diag["state"] = ("expired" if exc.http_status == 401
                              else "error")
             attempts.append(diag)
@@ -2040,36 +2108,102 @@ def _radio_track(item):
         "isLive": "LIVE" in badges.upper(), "is_live": "LIVE" in badges.upper(),
         "sourceName": "youtube_music_radio", "resultType": "song"}
 
-def _radio_tracks(data):
-    tracks, seen = [], set()
+def _radio_tracks_with_stats(data):
+    """Queue tracks from a next response, scoped to the panel.
+
+    Only playlistPanelRenderer.contents and
+    playlistPanelContinuation.contents are the queue, in panel order.
+    A wrapper contributes only its primaryRenderer; its counterpart
+    (the alternate audio/video version of the same slot) is discarded
+    and counted, never queued as an extra track. Renderers elsewhere
+    in the response (shelves, headers, related items) are not queue
+    entries and are discarded and counted too. Counts are safe
+    diagnostics: numbers only, no ids or titles.
+    """
+    panels = []
     for node in _walk(data):
-        candidates = []
-        item = node.get("playlistPanelVideoRenderer")
-        if isinstance(item, dict):
-            candidates.append(_radio_track(item))
-        wrapper = node.get("playlistPanelVideoWrapperRenderer")
-        if isinstance(wrapper, dict):
-            primary = wrapper.get("primaryRenderer") or {}
-            candidates.append(_radio_track(primary.get("playlistPanelVideoRenderer") or {}))
-        item = node.get("musicResponsiveListItemRenderer")
-        if isinstance(item, dict):
-            candidates.append(_playlist_track(item, True))
-        lockup = node.get("lockupViewModel")
-        if isinstance(lockup, dict) and "SHORTS" not in str(lockup.get("contentType") or ""):
-            candidates.append(_lockup_track(lockup))
-        for track in candidates:
+        for key in ("playlistPanelRenderer",
+                    "playlistPanelContinuation"):
+            panel = node.get(key)
+            if isinstance(panel, dict) and isinstance(
+                    panel.get("contents"), list):
+                panels.append(panel["contents"])
+    inside_ids = set()
+    for contents in panels:
+        for item in contents:
+            for sub in _walk(item):
+                inside_ids.add(id(sub))
+
+    def count_outside(node):
+        if isinstance(node, dict):
+            if id(node) in inside_ids:
+                return 0
+            count = sum(
+                1 for key in ("playlistPanelVideoRenderer",
+                              "playlistPanelVideoWrapperRenderer",
+                              "musicResponsiveListItemRenderer",
+                              "lockupViewModel")
+                if isinstance(node.get(key), dict))
+            for key, value in node.items():
+                # A discarded wrapper is one entry; do not also count
+                # the primary/counterpart renderers nested inside it.
+                if key != "playlistPanelVideoWrapperRenderer":
+                    count += count_outside(value)
+            return count
+        if isinstance(node, list):
+            return sum(count_outside(item) for item in node)
+        return 0
+
+    tracks, seen = [], set()
+    stats = {"panelItems": 0, "counterpartDiscarded": 0,
+             "outsidePanelDiscarded": count_outside(data)}
+    for contents in panels:
+        for item in contents:
+            if not isinstance(item, dict):
+                continue
+            stats["panelItems"] += 1
+            track = None
+            wrapper = item.get("playlistPanelVideoWrapperRenderer")
+            panel_video = item.get("playlistPanelVideoRenderer")
+            responsive = item.get("musicResponsiveListItemRenderer")
+            lockup = item.get("lockupViewModel")
+            if isinstance(wrapper, dict):
+                counterpart = wrapper.get("counterpart")
+                if counterpart:
+                    discarded = sum(
+                        1 for sub in _walk(counterpart)
+                        if isinstance(
+                            sub.get("playlistPanelVideoRenderer"), dict))
+                    stats["counterpartDiscarded"] += discarded or 1
+                primary = wrapper.get("primaryRenderer") or {}
+                if isinstance(primary, dict):
+                    track = _radio_track(
+                        primary.get("playlistPanelVideoRenderer")
+                        or primary)
+            elif isinstance(panel_video, dict):
+                track = _radio_track(panel_video)
+            elif isinstance(responsive, dict):
+                track = _playlist_track(responsive, True)
+            elif isinstance(lockup, dict) and "SHORTS" not in str(
+                    lockup.get("contentType") or ""):
+                track = _lockup_track(lockup)
             if track and track.get("videoId") not in seen:
                 seen.add(track["videoId"]); tracks.append(track)
-    return tracks
+    return tracks, stats
+
+def _radio_tracks(data):
+    return _radio_tracks_with_stats(data)[0]
 
 def _radio_continuation(data):
     for node in _walk(data):
-        panel = node.get("playlistPanelRenderer")
-        if isinstance(panel, dict):
-            for sub in _walk(panel.get("continuations") or []):
-                token = ((sub.get("nextContinuationData") or {}).get("continuation") or "")
-                if token:
-                    return str(token)
+        for key in ("playlistPanelRenderer",
+                    "playlistPanelContinuation"):
+            panel = node.get(key)
+            if isinstance(panel, dict):
+                for sub in _walk(panel.get("continuations") or []):
+                    token = ((sub.get("nextContinuationData") or {}).get("continuation") or "")
+                    if token:
+                        return str(token)
     return _continuation_token(data)
 
 def _radio_page(seed, continuation, auth_mode):
@@ -2081,12 +2215,19 @@ def _radio_page(seed, continuation, auth_mode):
     data, meta = _post_with_metadata("music.youtube.com", "next", "WEB_REMIX",
         body, timeout=15, account_required=(auth_mode == "web"), auth_mode=auth_mode)
     if auth_mode == "web" and not meta.get("authenticated"):
-        # The session exists in storage but no cookie matched the
-        # Music host, so this page is NOT the account queue. Say so
-        # instead of labelling anonymous results as the account's.
-        raise InnerTubeError("Web session sent no cookies to Music",
-                             "WEB_SESSION_NO_COOKIES", http_status=401)
-    return _radio_tracks(data), _radio_continuation(data), meta
+        # The session exists in storage but no SAPISID proof rode
+        # along (no cookie matched the Music host, or only
+        # visitor/preference cookies did), so this page is NOT the
+        # account queue. Say so instead of labelling anonymous
+        # results as the account's.
+        error = InnerTubeError(
+            "Web session sent no SAPISID proof to Music",
+            "WEB_SESSION_NO_COOKIES", http_status=401)
+        error.meta = meta
+        raise error
+    tracks, stats = _radio_tracks_with_stats(data)
+    meta.update(stats)
+    return tracks, _radio_continuation(data), meta
 
 def radio_queue(video_id, limit=30, reset=False):
     seed = video_id_from_url(str(video_id or ""))
@@ -2107,7 +2248,10 @@ def radio_queue(video_id, limit=30, reset=False):
             buffer = _RADIO_BUFFERS.setdefault(key, {"tracks": [], "continuation": "",
                 "exhausted": False, "seen": set(), "started": False, "served": 0})
             diag = {"source": source, "client": "WEB_REMIX", "state": "error",
-                    "httpStatus": 0, "received": 0, "kept": 0, "code": ""}
+                    "httpStatus": 0, "received": 0, "kept": 0, "code": "",
+                    "authProof": "", "panelItems": 0,
+                    "counterpartDiscarded": 0,
+                    "outsidePanelDiscarded": 0}
             try:
                 while len(buffer["tracks"]) < limit and not buffer["exhausted"]:
                     if buffer["started"] and not buffer["continuation"]:
@@ -2115,6 +2259,10 @@ def radio_queue(video_id, limit=30, reset=False):
                     tracks, continuation, meta = _radio_page(seed, buffer["continuation"], auth_mode)
                     buffer["started"] = True
                     diag["httpStatus"] = meta.get("httpStatus", 0)
+                    diag["authProof"] = meta.get("authProof", "")
+                    for field in ("panelItems", "counterpartDiscarded",
+                                  "outsidePanelDiscarded"):
+                        diag[field] += int(meta.get(field) or 0)
                     diag["received"] += len(tracks)
                     for track in tracks:
                         if track["videoId"] not in buffer["seen"]:
@@ -2126,6 +2274,8 @@ def radio_queue(video_id, limit=30, reset=False):
                         buffer["exhausted"] = True
             except InnerTubeError as exc:
                 diag.update(httpStatus=exc.http_status, code=exc.code,
+                            authProof=(getattr(exc, "meta", None)
+                                       or {}).get("authProof", ""),
                             state="expired" if exc.http_status == 401 else "error")
                 attempts.append(diag)
                 if auth_mode == "web":

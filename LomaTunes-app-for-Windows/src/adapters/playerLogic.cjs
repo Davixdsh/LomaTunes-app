@@ -119,6 +119,19 @@ function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
   };
 }
 
+// Native diagnostic fields (when the engine reports them) ride along
+// untouched: they are the evidence for a refused clip load and must
+// survive every JS rewrap between the native status and the log.
+const NATIVE_DIAGNOSTIC_FIELDS = ['nativeError', 'nativeHr', 'adaptiveStatus'];
+function nativeDiagnostics(source) {
+  const out = {};
+  for (const field of NATIVE_DIAGNOSTIC_FIELDS) {
+    const value = source?.[field];
+    if (value !== undefined && value !== null && value !== '') out[field] = value;
+  }
+  return out;
+}
+
 function normalizeStatus(raw) {
   const status = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw || {};
   const isLoaded = status.isLoaded === true;
@@ -144,6 +157,7 @@ function normalizeStatus(raw) {
     error: status.error || null,
     errorCode: status.errorCode || null,
     nativeLog: typeof status.nativeLog === 'string' ? status.nativeLog : '',
+    ...nativeDiagnostics(status),
   };
 }
 
@@ -161,12 +175,13 @@ function statusError(status) {
     code: status.errorCode || 'PLAYER_LOAD_ERROR',
     httpStatus: status.httpStatus || 0,
     nativeLog: status.nativeLog || '',
+    ...nativeDiagnostics(status),
     videoWidth: status.videoWidth || 0,
     videoHeight: status.videoHeight || 0,
   });
 }
 
 module.exports = {
-  buildLoadRequest, normalizeStatus, statusError, extensionOf,
+  buildLoadRequest, normalizeStatus, statusError, extensionOf, nativeDiagnostics,
   sanitizeWindowsHeaders, loadingStatus, upgradeArtworkUrl, formatAlbumLine, formatArtistLine,
 };

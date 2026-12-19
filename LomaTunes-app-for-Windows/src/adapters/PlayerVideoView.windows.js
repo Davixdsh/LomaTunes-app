@@ -10,6 +10,7 @@ import { Video } from 'expo-av';
 import PlayerControls from '../../../LomaTunes-app-for-Android/src/components/PlayerControls';
 import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/components/AddToPlaylistModal';
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
+import { nativeDiagnostics } from './playerLogic.cjs';
 
 /**
  * Windows adaptation of the shared Android video player view: identical
@@ -77,16 +78,17 @@ export default function PlayerVideoView({
               code: error?.code || 'PLAYER_LOAD_ERROR',
               httpStatus: error?.httpStatus || 0,
               nativeLog: error?.nativeLog || '',
+              ...nativeDiagnostics(error),
             });
           if (pending?.generation === videoSource.loadGeneration) pending.reject(failure);
           else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) {
-            statusHandlerRef.current({ isLoaded: false, error: failure.message, diagnostic: null, nativeLog: failure.nativeLog });
+            statusHandlerRef.current({ isLoaded: false, error: failure.message, diagnostic: null, nativeLog: failure.nativeLog, ...nativeDiagnostics(failure) });
           }
         }}
         onPlaybackStatusUpdate={status => {
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) {
-            if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: status.errorCode || 'PLAYER_LOAD_ERROR', httpStatus: status.httpStatus || 0, nativeLog: status.nativeLog || '' }));
+            if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: status.errorCode || 'PLAYER_LOAD_ERROR', httpStatus: status.httpStatus || 0, nativeLog: status.nativeLog || '', ...nativeDiagnostics(status) }));
             else if (status.isLoaded) pending.resolve(status);
             return;
           }

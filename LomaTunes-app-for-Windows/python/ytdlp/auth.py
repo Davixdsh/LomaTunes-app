@@ -715,6 +715,29 @@ def auth_headers(origin, client_name=None, purpose="oauth"):
     return {}
 
 
+def auth_proof(headers):
+    """Safe proof label for auth headers: "sapisid", "oauth" or "".
+
+    A Cookie header alone is not authentication: visitor/preference
+    cookies match the Music host without proving any account. Only a
+    SAPISID-family hash (web session) or a Bearer token (OAuth) counts,
+    and only the label -- never a value -- may reach meta/logs.
+    """
+    authorization = str((headers or {}).get("Authorization") or "")
+    if any(label in authorization for label in
+           ("SAPISIDHASH", "SAPISID1PHASH", "SAPISID3PHASH")):
+        return "sapisid"
+    if authorization.startswith("Bearer "):
+        return "oauth"
+    return ""
+
+
+def auth_headers_with_proof(origin, client_name=None, purpose="oauth"):
+    """(headers, proof label); proof is "" when nothing authenticates."""
+    headers = auth_headers(origin, client_name, purpose=purpose)
+    return headers, auth_proof(headers)
+
+
 # --- Google OAuth device flow (TV / limited-input) -------------------------
 # Like Google's own TV apps: the app shows a short code, the user approves
 # it on google.com/device (password + 2FA stay on Google's page), and the

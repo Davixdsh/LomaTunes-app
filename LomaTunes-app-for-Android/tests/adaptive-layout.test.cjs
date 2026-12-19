@@ -189,8 +189,29 @@ test('narrow top bar never truncates tab labels to Ho.../Pes.../Bib.../Pe...', (
   assert.match(bar, /narrowTop && styles\.brandNarrow/);
   assert.match(bar, /brandNarrow: \{\s+minWidth: 0,/);
   // Icon-only still carries the full name for accessibility/focus.
-  assert.match(bar, /accessibilityLabel=\{labels\[route\.name\] \|\| route\.name\}/);
-  assert.match(bar, /\{!iconOnlyTabs && \(/);
+  // Exception: the narrow Profile tab shows the person's name (manual
+  // profile name wins, then the YouTube account, then the profile)
+  // under the YouTube photo -- or the music note on the green circle
+  // with no connection -- and reads "Perfil: <name>".
+  assert.match(bar, /accessibilityLabel=\{narrowProfile\s+\? `Perfil: \$\{profilePersonName\}`/);
+  assert.match(bar, /const showLabel = !iconOnlyTabs \|\| narrowProfile;/);
+  assert.match(bar, /\{showLabel && \(/);
+  assert.match(bar, /narrowProfile \? profilePersonName : \(labels\[route\.name\] \|\| route\.name\)/);
+  assert.match(bar, /import \{ getProfilesSnapshot, onProfileChange \} from '..\/services\/profileService';/);
+  assert.match(bar, /onProfileChange\(\(snapshot\) =>/);
+  assert.match(bar, /const profilePersonName = manualProfileName \|\| youtubeAccountName/);
+  assert.match(bar, /activeProfile\.nameEdited/);
+  assert.match(bar, /ytConnected \? profileInitial : '♪'/);
+  assert.match(bar, /profileNoteCircle: \{[\s\S]*?backgroundColor: '#1DB954',/);
+  // Identity consts are computed before the returns that render the
+  // tabs (they used to sit after the top-bar return, in the TDZ).
+  assert.ok(bar.indexOf('const ytConnected') < bar.indexOf('if (bottomNav) {'),
+    'ytConnected/profilePhoto/profileInitial before the returns');
+  assert.ok(bar.indexOf('const profilePhoto') < bar.indexOf('if (bottomNav) {'));
+  assert.ok(bar.indexOf('const profileInitial') < bar.indexOf('if (bottomNav) {'));
+  // Wide bar keeps photo + "Perfil"; narrow rename is top-bar only, so
+  // the Android bottom bar (narrowTop false there) is preserved.
+  assert.match(bar, /const narrowProfile = route\.name === 'Profile' && narrowTop;/);
   // Wide/TV approved sizing untouched.
   assert.match(bar, /tabFocusTarget: \{\s+flex: 1,\s+maxWidth: 190,\s+minWidth: 74,/);
   assert.match(bar, /tabLabelTV: \{\s+fontSize: 16,/);

@@ -1,29 +1,18 @@
 /**
  * ArtistService - LomaTunes Mobile
  *
- * Automatic identification of a song's artist, regardless of the
- * channel that published the video on YouTube (record label, distributor,
- * official channel or third-party channel).
+ * The displayed title/artist are ALWAYS the original YouTube ones: nothing
+ * here renames a track, and there is no external identification (the old
+ * MusicBrainz identification/renaming and its persisted cache were removed;
+ * a leftover '@loma_artist_identification_v2' entry is simply never read).
  *
- * Flow:
- *  1. Local synchronous title parse (ARTIST - SONG, ARTIST | SONG,
- *     "ARTIST 'Song' Official MV", feat./ft., etc.) for a quick guess.
- *  2. Background query to the public MusicBrainz API to confirm.
- *  3. A confirmed result updates the UI (via events) and the cache.
- *  4. If the API is unavailable, the persisted cache serves as fallback.
- *
- * The service never invents an artist: without enough evidence the artist
- * stays null/unknown with verified=false.
+ * What remains is internal-only query data for the audio/video flip and
+ * lyrics search: resolveQueryIdentity() prefers the structured track.artist
+ * and only parses the video title (ARTIST - SONG, ARTIST | SONG,
+ * "ARTIST 'Song' Official MV", feat./ft., etc.) when there is no structured
+ * artist. That parse result is never written back to the displayed track
+ * or the queue.
  */
-
-import AsyncStorage from '@react-native-async-storage/async-storage';
-
-// Old parser results could contain truncated quoted titles or lose Hangul.
-// Invalidate only inferred identities; explicit approvals use their own store.
-const STORAGE_KEY = '@loma_artist_identification_v2';
-const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days as offline fallback
-const MUSICBRAINZ_API = 'https://musicbrainz.org/ws/2';
-const REQUEST_TIMEOUT_MS = 9000;
 
 // Typical marks of channels that are NOT the artist (label/company/etc.).
 const CHANNEL_ORGANIZATION_HINTS = /(labels?|records?|entertainment|company|distribut|network|productions?|studios?|corp|inc|tv|vevo|media|official)\b/i;
@@ -51,12 +40,6 @@ const TITLE_ARTIFACTS = [
   'hd video',
   'official hd',
 ];
-
-const listeners = new Set();
-
-// In-memory cache (key -> result). Persisted asynchronously.
-let memoryCache = null;
-let loadPromise = null;
 
 // ---------------------------------------------------------------------------
 // Normalization helpers
@@ -244,354 +227,191 @@ export function parseArtistFromTrack(track) {
 }
 
 // ---------------------------------------------------------------------------
-// Cache
+// Internal query identity (flip/lyrics search only, never displayed)
 // ---------------------------------------------------------------------------
 
-async function loadCache() {
-  if (memoryCache) return memoryCache;
-  if (loadPromise) return loadPromise;
-  loadPromise = (async () => {
-    try {
-      const raw = await AsyncStorage.getItem(STORAGE_KEY);
-      memoryCache = raw ? JSON.parse(raw) : {};
-    } catch (error) {
-      console.warn('[ArtistService] Falha ao ler cache local:', error?.message);
-      memoryCache = {};
-    }
-    return memoryCache;
-  })();
-  try {
-    return await loadPromise;
-  } finally {
-    loadPromise = null;
+// Label/publisher channel names that search normalization may copy into
+// track.artist as a fallback; they are not a structured artist.
+const KNOWN_PUBLISHER_NAMES = new Set([
+  'hybelabels', 'smtown', 'jypentertainment', 'ygentertainment', '1thek',
+  '1thekoriginals', 'sonymusic', 'sonymusicbrasil', 'warnermusic',
+  'warnermusicbrasil', 'universalmusic', 'universalmusicbrasil', 'gr6explode',
+  'kqentertainment', 'starship', 'stoneentertainment', 'ponycanyon', 'avex',
+  'avextrax',
+]);
+const ORGANIZATION_SUFFIX = /\b(labels?|records?|entertainment|company|distribut\w*|network|productions?|studios?|media|corp|inc)\b/i;
+const TOPIC_SUFFIX = /^(.*?)\s*(?:[-\u2013\u2014\u2212]\s*|\s+)topic(?:\s*\(\d+\))?$/i;
+
+function nameText(value) {
+  const name = typeof value === 'string' ? value : value?.name || value?.title || value?.text;
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+/**
+ * The structured artist of a track, or '' when track.artist is missing or is
+ * only the publishing channel copied in as a fallback (label/distributor).
+ * A "- Topic" suffix is dropped: the Topic channel IS the artist.
+ */
+function structuredArtist(track) {
+  if (!track || typeof track !== 'object') return '';
+  const channel = nameText(track.channel) || nameText(track.channelTitle) ||
+    nameText(track.uploader) || nameText(track.author);
+  const candidates = [nameText(track.artist)];
+  if (Array.isArray(track.artists) && track.artists.length) {
+    candidates.push(track.artists.map(nameText).filter(Boolean).join(' feat. '));
   }
-}
-
-async function persistCache() {
-  try {
-    if (memoryCache) {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(memoryCache));
+  for (const candidate of candidates) {
+    let artist = candidate;
+    if (!artist || /^(desconhecido|unknown)$/i.test(artist)) continue;
+    const topic = artist.match(TOPIC_SUFFIX);
+    if (topic) artist = topic[1].trim();
+    if (!artist) continue;
+    if (KNOWN_PUBLISHER_NAMES.has(normalizeName(artist).replace(/\s+/g, ''))) continue;
+    if (channel && normalizeName(artist) === normalizeName(channel)) {
+      // Artist copied from the channel: a label/company channel is not the
+      // artist (parse the title instead); "Artist Official"/"ArtistVEVO"
+      // is the artist's own channel, so keep the stripped name.
+      if (ORGANIZATION_SUFFIX.test(artist)) continue;
+      const stripped = artist.replace(/\s*(?:official|oficial|vevo)\s*$/i, '').trim();
+      if (stripped) artist = stripped;
     }
-  } catch (error) {
-    // The cache must never crash playback.
-    console.warn('[ArtistService] Falha ao gravar cache local:', error?.message);
+    return artist;
   }
+  return '';
 }
 
-export async function getCachedIdentification(track) {
-  const key = getTrackKey(track);
-  if (!key) return null;
-  await loadCache();
-  const entry = memoryCache[key];
-  if (!entry) return null;
-  if (entry.timestamp && Date.now() - entry.timestamp > CACHE_TTL_MS) return null;
-  return entry.result || null;
+function mainArtistName(artist) {
+  return (splitFeaturing(artist)[0] || artist).split(/\s+&\s+/)[0].trim() || artist;
 }
 
-async function saveIdentification(track, result) {
-  const key = getTrackKey(track);
-  if (!key || !result) return;
-  await loadCache();
-  const previous = memoryCache[key];
-  // Confirmed results (MusicBrainz) always replace; partial-only results
-  // are only saved when there is nothing better in the cache yet.
-  if (previous?.result?.verified && !result.verified) return;
-  memoryCache[key] = {
-    timestamp: Date.now(),
-    result,
-  };
-  await persistCache();
+/** Does a title segment ("ARTIST" in "ARTIST - SONG") name this artist? */
+function artistSegmentMatches(segment, artist) {
+  const seg = normalizeName(segment);
+  const full = normalizeName(artist);
+  const main = normalizeName(mainArtistName(artist));
+  if (!seg || !full) return false;
+  if (seg === full || seg === main) return true;
+  // Featuring credits spelled differently: "A & B" vs "A feat. B".
+  const compact = (value) => value.split(' ')
+    .filter((token) => !['feat', 'ft', 'featuring'].includes(token)).join(' ');
+  if (compact(seg) === compact(full)) return true;
+  // Nickname in parentheses: "Stray Kids(스트레이 키즈)" for "Stray Kids".
+  const raw = String(segment || '').trim();
+  const mainRaw = mainArtistName(artist);
+  return raw.toLowerCase().startsWith(mainRaw.toLowerCase()) &&
+    raw.slice(mainRaw.length).trimStart().startsWith('(');
 }
 
-// ---------------------------------------------------------------------------
-// MusicBrainz
-// ---------------------------------------------------------------------------
+/**
+ * Song title for internal search when the artist is already structured:
+ * drop only this artist's own prefix/suffix and video markers from the
+ * original title. The displayed title is never changed.
+ */
+function queryTitleForStructuredArtist(artist, rawTitle) {
+  let title = String(rawTitle || '')
+    .replace(/^\s*\[(?:mv|m\/v|official\s*(?:video|mv)|clipe\s*oficial)\]\s*/i, '')
+    .trim();
+  const quoted = title.match(/^\s*(.+?)\s*["\u201C]([^"\u201D]+)["\u201D]/)
+    || title.match(/^\s*(.+?)\s*[\u300C\u300E]([^\u300D\u300F]+)[\u300D\u300F]/)
+    || title.match(/^\s*(.+?)\s+'(.+)'/);
+  const sepMatch = title.match(/^\s*(.+?)\s*(?:-\s|\u2013\s|\u2014\s|_\s|\|\s?)\s*(.+?)\s*$/);
+  if (quoted && artistSegmentMatches(quoted[1], artist)) {
+    title = quoted[2];
+  } else if (sepMatch && artistSegmentMatches(sepMatch[1], artist)) {
+    title = sepMatch[2];
+  } else if (sepMatch && artistSegmentMatches(sepMatch[2], artist)) {
+    title = sepMatch[1];
+  }
+  return cleanTitleText(title) || cleanTitleText(rawTitle) || String(rawTitle || '');
+}
 
-async function fetchMusicBrainz(query) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  try {
-    const response = await fetch(
-      `${MUSICBRAINZ_API}/recording/?query=${encodeURIComponent(query)}&fmt=json&limit=10`,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          // MusicBrainz requires a User-Agent identifying the app.
-          'User-Agent': 'LomaTunes/1.0 (https://github.com/lomatunes)',
-        },
-        signal: controller.signal,
-      }
-    );
-    if (!response.ok) {
-      const error = new Error(`MusicBrainz HTTP ${response.status}`);
-      error.code = 'MUSICBRAINZ_HTTP_ERROR';
-      error.status = response.status;
-      throw error;
-    }
-    const data = await response.json();
+/**
+ * Artist + title for INTERNAL search only (audio/video flip, lyrics,
+ * recording preferences). Prefers the structured track.artist; the title
+ * parse runs only when there is no structured artist. Synchronous, no
+ * network, no cache, and the result must never rename the displayed track.
+ */
+export function resolveQueryIdentity(track) {
+  const rawTitle = String(track?.title || '');
+  const artist = structuredArtist(track);
+  if (artist) {
+    const artists = Array.isArray(track.artists) && track.artists.length
+      ? track.artists.map(nameText).filter(Boolean)
+      : [artist];
     return {
-      success: true,
-      recordings: Array.isArray(data.recordings) ? data.recordings : [],
+      artist,
+      artists: artists.length ? artists : [artist],
+      title: queryTitleForStructuredArtist(artist, rawTitle),
+      confidence: 90,
+      verified: false,
+      source: 'structured',
     };
-  } catch (error) {
-    if (error?.name === 'AbortError') {
-      error.code = 'MUSICBRAINZ_TIMEOUT';
-    }
-    return { success: false, error: error?.code || 'MUSICBRAINZ_ERROR' };
-  } finally {
-    clearTimeout(timeout);
   }
-}
-
-function normalizeRecordingTitle(title) {
-  return normalizeName(cleanTitleText(title));
-}
-
-function recordingArtistNames(recording) {
-  const credits = Array.isArray(recording?.['artist-credit']) ? recording['artist-credit'] : [];
-  const names = credits
-    .map((credit) => (credit?.name || credit?.artist?.name || '').trim())
-    .filter(Boolean);
-  // Join with " / " for duos like "A & B".
+  const parsed = parseArtistFromTrack(track || {});
   return {
-    joined: names.join(' / '),
-    names,
+    artist: parsed.artist || null,
+    artists: parsed.artists || (parsed.artist ? [parsed.artist] : []),
+    title: parsed.title || rawTitle,
+    confidence: parsed.confidence || 20,
+    verified: false,
+    source: 'title-parse',
   };
 }
 
-function nameMatches(candidate, referenceList) {
-  const a = normalizeName(candidate);
-  if (!a) return false;
-  return referenceList.some((reference) => {
-    const b = normalizeName(reference);
-    if (!b) return false;
-    if (a === b) return true;
-    if (a.length >= 5 && (a.includes(b) || b.includes(a))) return true;
-    return false;
-  });
-}
-
-/**
- * Query MusicBrainz trying to confirm the artist.
- * Returns null when there is not enough confidence (never invents).
- */
-export async function queryMusicBrainz({ title, artistHint, channelName }) {
-  const cleanTitle = cleanTitleText(title);
-  const candidates = [
-    ...(artistHint ? [artistHint] : []),
-    ...(channelName && !looksLikeOrganization(channelName) ? [channelName] : []),
-  ].filter(Boolean);
-
-  const titleTerm = cleanTitle ? `recording:"${cleanTitle}"` : '';
-  const artistTerm = candidates.length ? `AND artist:"${candidates[0]}"` : '';
-  const primaryQuery = [titleTerm, artistTerm].filter(Boolean).join(' ');
-
-  const attempts = [];
-  if (primaryQuery) attempts.push(primaryQuery);
-  if (cleanTitle) attempts.push(`recording:"${cleanTitle}"`);
-
-  const expectedTitle = normalizeRecordingTitle(cleanTitle);
-  const expectedArtists = candidates.map(normalizeName).filter(Boolean);
-
-  for (const query of attempts) {
-    const response = await fetchMusicBrainz(query);
-    if (!response.success) return { ...response, attempts };
-    const recordings = response.recordings || [];
-    if (!recordings.length) continue;
-
-    const titleMatches = recordings.filter((recording) => {
-      const recordingTitle = normalizeRecordingTitle(recording?.title);
-      if (!recordingTitle || !expectedTitle) return false;
-      return recordingTitle === expectedTitle ||
-        (expectedTitle.length >= 6 &&
-          (recordingTitle.includes(expectedTitle) || expectedTitle.includes(recordingTitle)));
-    });
-
-    // 1) Title AND artist match -> high confidence.
-    if (titleMatches.length) {
-      const withArtist = titleMatches.find((recording) => {
-        const { joined, names } = recordingArtistNames(recording);
-        const refs = expectedArtists.length ? expectedArtists : [normalizeName(recording?.artist)];
-        return nameMatches(joined || recording?.artist, candidates) || names.some((name) => nameMatches(name, candidates)) ||
-          (refs.length === 1 && nameMatches(names[0] || recording?.artist, [candidates[0] || names[0] || '']));
-      });
-      const recording = withArtist || titleMatches[0];
-      const { names } = recordingArtistNames(recording);
-      const artist = (names[0] || recording?.artist || artistHint || null);
-      const confidence = withArtist ? 98 : 92;
-      return {
-        success: true,
-        artist,
-        artists: names.length ? names : (artist ? [artist] : []),
-        title: recording?.title || cleanTitle,
-        confidence,
-        verified: true,
-        source: 'musicbrainz',
-        musicbrainzId: recording?.id || null,
-        artistConfirmed: !!withArtist,
-      };
-    }
-
-    // 2) No title match: do not invent.
-    continue;
-  }
-
-  return { success: true, artist: null, recordings: null, attempts, noMatch: true };
-}
-
 // ---------------------------------------------------------------------------
-// Main API
+// Compatible API (identification removed: no network, no renaming)
 // ---------------------------------------------------------------------------
 
-function emitIdentified(enrichedTrack) {
-  listeners.forEach((listener) => {
-    try {
-      listener(enrichedTrack);
-    } catch (error) {
-      console.warn('[ArtistService] Erro em listener:', error?.message);
-    }
-  });
+/**
+ * Formerly the MusicBrainz identification. Now it only resolves the
+ * internal query identity (structured artist or local title parse); it
+ * never renames the track and never touches the network or a cache.
+ */
+export async function identifyTrack(track) {
+  return resolveQueryIdentity(track);
 }
 
 /**
- * Full identification (local parse + MusicBrainz + fallback cache).
- * Never blocks playback: use in the background.
+ * Normalize a track object keeping the ORIGINAL YouTube title/artist.
+ * The identification argument is accepted for compatibility and ignored:
+ * nothing here may rename the displayed track or a queue item.
  */
-export async function identifyTrack(track, options = {}) {
-  const provisional = parseArtistFromTrack(track);
-  const enrichedProvisional = enrichTrack(track, provisional);
-
-  try {
-    const mbResult = await queryMusicBrainz({
-      title: provisional.title || track.title,
-      artistHint: provisional.artist || null,
-      channelName: getChannelName(track),
-    });
-
-    if (mbResult?.verified && mbResult.artist) {
-      const result = {
-        artist: mbResult.artist,
-        artists: mbResult.artists?.length ? mbResult.artists : [mbResult.artist],
-        title: mbResult.title || provisional.title || track.title,
-        confidence: mbResult.confidence || 90,
-        verified: true,
-        source: 'musicbrainz',
-        musicbrainzId: mbResult.musicbrainzId || null,
-        originalChannel: getChannelName(track) || null,
-      };
-      await saveIdentification(track, result);
-      const merged = enrichTrack(track, result);
-      emitIdentified(merged);
-      return result;
-    }
-
-    // MusicBrainz did not confirm (or there is no data). The cache serves as
-    // fallback only when the external query failed/was unavailable.
-    if (!mbResult.success && !mbResult.noMatch) {
-      const cached = await getCachedIdentification(track);
-      if (cached?.verified && cached.artist) {
-        const merged = enrichTrack(track, cached);
-        emitIdentified(merged);
-        return { ...cached, fromCache: true };
-      }
-    }
-
-    // Nothing confirmed: persist the partial guess as a future fallback (only
-    // if there is nothing better already saved).
-    await saveIdentification(track, {
-      artist: enrichedProvisional.artist,
-      artists: enrichedProvisional.artists,
-      title: enrichedProvisional.title,
-      confidence: enrichedProvisional.confidence,
-      verified: false,
-      source: 'title-parse',
-    });
-    return { ...provisional, fromCache: false };
-  } catch (error) {
-    console.warn('[ArtistService] Identificação em segundo plano falhou:', error?.message);
-    const cached = await getCachedIdentification(track).catch(() => null);
-    if (cached?.artist) return { ...cached, fromCache: true };
-    return { ...provisional, fromCache: false };
-  }
-}
-
-/**
- * Normalize a track object with the standard identification fields.
- */
-export function enrichTrack(track, identification = null) {
+export function enrichTrack(track, _identification = null) {
   const base = track && typeof track === 'object' ? { ...track } : { title: '' };
-  const id = identification && typeof identification === 'object' ? identification : null;
-  const hasArtistEvidence = !!(id?.artist);
-  const originalArtist = base.artist || base.author || base.uploader || getChannelName(base) || '';
-  const provisional = id?.artist ? parseArtistFromTrack(base) : null;
-
+  const channel = base.channel || base.channelTitle || base.uploader || base.author ||
+    (typeof base.artist === 'string' ? base.artist : '');
   return {
     ...base,
     originalTitle: base.originalTitle || base.title || '',
-    channel: base.channel || base.channelTitle || base.uploader || base.author || originalArtist,
-    title: (id?.title && id.title !== base.title) ? id.title : (base.title || ''),
-    // Never replace a trusted channel with nothing; only apply an artist with
-    // evidence (parse or MusicBrainz).
-    artist: hasArtistEvidence ? id.artist : (provisional?.artist || originalArtist || 'Desconhecido'),
-    artists: Array.isArray(id?.artists) && id.artists.length
-      ? id.artists
-      : (Array.isArray(base.artists) ? base.artists : []),
-    confidence: typeof id?.confidence === 'number' ? id.confidence : (base.confidence || 0),
-    verified: !!id?.verified || !!base.verified,
-    artistSource: id?.source || base.artistSource || null,
-    musicbrainzId: id?.musicbrainzId || base.musicbrainzId || null,
+    channel,
+    title: base.title || '',
+    artist: base.artist || base.author || base.uploader || channel || 'Desconhecido',
+    artists: Array.isArray(base.artists) ? base.artists : [],
   };
 }
 
 /**
- * Full asynchronous identification used by the Player, without blocking the UI.
- * The callback is called when the result (confirmed or fallback) arrives.
- * Returns an identification cancellation function.
+ * Formerly started the background identification and reported a renamed
+ * track through onUpdate. Now a no-op: the original title/artist stay.
+ * Returns the same cancellation function shape as before.
  */
-export function startTrackIdentification(track, onUpdate = null) {
-  if (!track) return () => {};
-  let cancelled = false;
-
-  const run = async () => {
-    // Immediate delivery of the local guess (no network) to the UI.
-    if (!cancelled) {
-      const merged = enrichTrack(track, parseArtistFromTrack(track));
-      if (merged.artist && !merged.verified && onUpdate) {
-        onUpdate(merged);
-      }
-    }
-    const result = await identifyTrack(track);
-    if (cancelled) return;
-    if (onUpdate) {
-      const merged = enrichTrack(track, result);
-      onUpdate(merged);
-    }
-  };
-
-  // Never let a slow query stall or delay playback.
-  run().catch((error) => {
-    console.warn('[ArtistService] Falha no startTrackIdentification:', error?.message);
-  });
-
-  return () => {
-    cancelled = true;
-  };
+export function startTrackIdentification(_track, _onUpdate = null) {
+  return () => {};
 }
 
-/** Register a listener for when an artist is identified/confirmed. */
-export function onIdentified(callback) {
-  if (typeof callback === 'function') listeners.add(callback);
-  return () => listeners.delete(callback);
+/** Formerly fired with a renamed track; now never fires. */
+export function onIdentified(_callback) {
+  return () => {};
 }
 
-/** Immediately return a cached (memory) identification if one exists. */
-export function getIdentifiedSnapshot(track) {
-  if (!track || !memoryCache) return null;
-  const key = getTrackKey(track);
-  if (!key) return null;
-  const entry = memoryCache[key];
-  return entry?.result || null;
+/** The persisted identification cache is gone and never read. */
+export async function getCachedIdentification(_track) {
+  return null;
+}
+
+/** The in-memory identification cache is gone. */
+export function getIdentifiedSnapshot(_track) {
+  return null;
 }
 
 /** Check whether two objects describe the same video/song. */
@@ -610,6 +430,7 @@ export default {
   normalizeName,
   cleanTitleText,
   parseArtistFromTrack,
+  resolveQueryIdentity,
   enrichTrack,
   identifyTrack,
   startTrackIdentification,
@@ -617,5 +438,4 @@ export default {
   getIdentifiedSnapshot,
   onIdentified,
   sameTrack,
-  queryMusicBrainz,
 };

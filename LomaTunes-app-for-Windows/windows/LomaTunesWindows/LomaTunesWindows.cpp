@@ -16,6 +16,7 @@
 #include <dwmapi.h>
 #pragma comment(lib, "gdi32.lib") // CreateSolidBrush (dark window erase)
 #include <shlobj.h>
+#include <chrono>
 #include <cstdio>
 #include <mutex>
 #include <winrt/Windows.ApplicationModel.Core.h>
@@ -164,9 +165,18 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
       // canvas follows) must erase to the app background, never white.
       // This was the white strip on the right/bottom in full screen.
       static HBRUSH darkBrush = CreateSolidBrush(RGB(0x12, 0x12, 0x12));
-      SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND,
-                       reinterpret_cast<LONG_PTR>(darkBrush));
-      InvalidateRect(hwnd, nullptr, TRUE);
+      static bool darkBrushSet = false;
+      if (!darkBrushSet) {
+        SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND,
+                         reinterpret_cast<LONG_PTR>(darkBrush));
+        darkBrushSet = true;
+      }
+      // No InvalidateRect(erase) here: ApplyWindowChrome runs on every
+      // presenter change, and erasing the whole client to the class
+      // brush while the composition surface still has the old size
+      // painted a flat band over the not-yet-resized canvas during
+      // the F11 switch. The brush only matters for genuinely
+      // uncovered client area, which Windows erases on its own.
       BOOL dark = TRUE;
       if (FAILED(DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
                                        &dark, sizeof(dark)))) {
@@ -192,14 +202,23 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
 // overlapped window, keeping minimize/maximize/close in windowed mode.
 winrt::Microsoft::UI::Windowing::AppWindow g_appWindow{nullptr};
 
-// Fullscreen must cover the whole monitor (Davi 0.4.5: side bands
-// remained). The presenter resizes asynchronously and can override a
-// one-shot forced rect, and a synthetic WM_SIZE carrying the WINDOW
-// size does not describe the client area the RN canvas lays out in.
-// Force the exact monitor rect, notify with the real client size,
-// log both, and re-assert from AppWindow.Changed whenever the
-// presenter/size settles somewhere else (guarded by rect equality
-// so re-asserting cannot loop).
+// Fullscreen must cover the whole monitor, at any aspect ratio and
+// DPI (Davi 0.4.5/0.5.0: grey side bands remained). Geometry audit:
+// the window rect, the client rect and the RN canvas are three
+// different rectangles, and each earlier fix only proved one of
+// them. This function pins the first two and logs all the numbers
+// (monitor, window, client, DPI) so one startup.log from Davi's
+// machine proves which rectangle is short instead of guessing.
+//
+// What it deliberately no longer does:
+// - No synthetic SendMessage(WM_SIZE, SIZE_RESTORED): it ran
+//   re-entrantly inside AppWindow.Changed, described a restore that
+//   never happened, and the real SetWindowPos below already makes
+//   Windows deliver the true WM_SIZE/WM_WINDOWPOSCHANGED the RN
+//   canvas resizes from.
+// - No InvalidateRect(erase): erasing to the class brush while the
+//   composition surface still had the pre-F11 size painted the flat
+//   band itself.
 void ForceFullscreenMonitorRect(
     winrt::Microsoft::UI::Windowing::AppWindow const &appWindow) {
   using namespace winrt::Microsoft::UI::Windowing;
@@ -217,22 +236,73 @@ void ForceFullscreenMonitorRect(
     RECT const &r = info.rcMonitor;
     RECT windowRect{};
     GetWindowRect(hwnd, &windowRect);
-    if (windowRect.left != r.left || windowRect.top != r.top ||
-        windowRect.right != r.right || windowRect.bottom != r.bottom) {
+    bool const corrected =
+        windowRect.left != r.left || windowRect.top != r.top ||
+        windowRect.right != r.right || windowRect.bottom != r.bottom;
+    if (corrected) {
       SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left,
-                   r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+                   r.bottom - r.top,
+                   SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+      GetWindowRect(hwnd, &windowRect);
     }
     RECT client{};
     GetClientRect(hwnd, &client);
-    SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED,
-                 MAKELPARAM(client.right - client.left,
-                            client.bottom - client.top));
-    InvalidateRect(hwnd, nullptr, TRUE);
-    StartupLog(L"fullscreen monitor rect " +
-               std::to_wstring(r.right - r.left) + L"x" +
-               std::to_wstring(r.bottom - r.top) + L" client " +
-               std::to_wstring(client.right - client.left) + L"x" +
-               std::to_wstring(client.bottom - client.top));
+    StartupLog(L"fullscreen geometry monitor=" +
+               std::to_wstring(r.left) + L"," + std::to_wstring(r.top) +
+               L" " + std::to_wstring(r.right - r.left) + L"x" +
+               std::to_wstring(r.bottom - r.top) + L" window=" +
+               std::to_wstring(windowRect.left) + L"," +
+               std::to_wstring(windowRect.top) + L" " +
+               std::to_wstring(windowRect.right - windowRect.left) +
+               L"x" + std::to_wstring(windowRect.bottom - windowRect.top) +
+               L" client=" + std::to_wstring(client.right - client.left) +
+               L"x" + std::to_wstring(client.bottom - client.top) +
+               L" dpi=" + std::to_wstring(GetDpiForWindow(hwnd)) +
+               (corrected ? L" corrected=1" : L" corrected=0"));
+  } catch (...) {
+  }
+}
+
+// The FullScreen presenter resizes asynchronously: the synchronous
+// force at F11 and the AppWindow.Changed re-assert can both run
+// before the presenter applies its final rect, and if that final
+// rect lands without another Changed size event the window stays
+// short of the monitor (the side bands). Re-assert on the UI thread
+// a few times while the presenter settles; rect equality makes each
+// tick a no-op once geometry is exact, and leaving full screen
+// stops the timer (the presenter check in the force also guards).
+winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer
+    g_fullscreenSettleTimer{nullptr};
+int g_fullscreenSettleTicks = 0;
+void ScheduleFullscreenSettle() {
+  try {
+    auto queue =
+        winrt::Microsoft::UI::Dispatching::DispatcherQueue::
+            GetForCurrentThread();
+    if (!queue) return;
+    if (!g_fullscreenSettleTimer) {
+      g_fullscreenSettleTimer = queue.CreateTimer();
+      g_fullscreenSettleTimer.Interval(
+          winrt::Windows::Foundation::TimeSpan{
+              std::chrono::milliseconds(120)});
+      g_fullscreenSettleTimer.IsRepeating(true);
+      g_fullscreenSettleTimer.Tick(
+          [](winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer const
+                 &timer,
+             winrt::Windows::Foundation::IInspectable const &) {
+            using namespace winrt::Microsoft::UI::Windowing;
+            if (!g_appWindow ||
+                g_appWindow.Presenter().Kind() !=
+                    AppWindowPresenterKind::FullScreen ||
+                ++g_fullscreenSettleTicks > 5) {
+              timer.Stop();
+              return;
+            }
+            ForceFullscreenMonitorRect(g_appWindow);
+          });
+    }
+    g_fullscreenSettleTicks = 0;
+    g_fullscreenSettleTimer.Start();
   } catch (...) {
   }
 }
@@ -260,6 +330,7 @@ LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
         } else {
           g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
           ForceFullscreenMonitorRect(g_appWindow);
+          ScheduleFullscreenSettle();
         }
         // Re-pin icon + #121212 title bar on the restored window (and
         // harmlessly in full screen, where the bar is hidden).
@@ -283,6 +354,19 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   StartupLog(L"BUNDLE macro: NOT defined (Metro dev server expected)");
 #endif
   g_instance = instance;
+  // Per-monitor DPI awareness must be set before ANY window exists
+  // and before the Bootstrapper can set a lesser awareness: there is
+  // no manifest declaring it, and SetProcessDpiAwarenessContext
+  // fails silently once awareness is already fixed. A virtualized
+  // process gets scaled monitor/window rects, so the fullscreen
+  // rect math and the RN canvas disagree by the scale factor and
+  // bands appear on scaled monitors. Log the outcome so Davi's
+  // startup.log proves the awareness actually took.
+  BOOL const dpiSet = SetProcessDpiAwarenessContext(
+      DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  StartupLog(std::wstring(L"dpi awareness per-monitor-v2 set=") +
+             (dpiSet ? L"yes" : L"NO error=" +
+                                   std::to_wstring(GetLastError())));
   // Explicit AppUserModelID: without it this unpackaged Win32 app is
   // identified by its exe file name in the taskbar grouping and in the
   // SMTC volume flyout ("LomaTunes.exe"). The installer stamps the same
@@ -309,9 +393,6 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   }
 
   ConfigureAsyncStoragePath();
-
-  // Enable per monitor DPI scaling
-  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
   // Find the path hosting the app exe file
   WCHAR appDirectory[MAX_PATH];
@@ -406,6 +487,9 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
         }
         if (args.DidPresenterChange() || args.DidSizeChange()) {
           ForceFullscreenMonitorRect(sender);
+        }
+        if (args.DidPresenterChange()) {
+          ScheduleFullscreenSettle();
         }
       });
   try {

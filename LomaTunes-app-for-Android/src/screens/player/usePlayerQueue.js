@@ -12,6 +12,7 @@ import {
   buildAutomaticQueue as buildRelatedQueue,
   extendAutomaticQueue as extendRelatedQueue,
   appendUniqueToQueue,
+  queueIdsHash,
   trackIdentityKey,
 } from '../../services/recommendationService';
 import {
@@ -191,9 +192,6 @@ export default function usePlayerQueue({
     meta.radioSource = build.radioSource || '';
     meta.radioAccountState = build.radioAccountState || '';
     setQueueSource(meta.radioSource);
-    logEvent('PREFETCH', 'Grade de recomendações do Player', {
-      detail: { source: build.gridSource || 'local', radioSource: meta.radioSource, count: (build.tracks || []).length },
-    });
     meta.seedTrack = seedTrack;
 
     // Choosing a track replaces the future: keep only the prefix up
@@ -202,6 +200,13 @@ export default function usePlayerQueue({
       ? queueRef.current.slice(0, prefixLength)
       : [seedTrack];
     const nextQueue = appendUniqueToQueue(prefix, build.tracks || []);
+    // Identity proof of the grid as shown: the next page after the
+    // chosen track (queue[index+1..index+50]), counted and hashed
+    // after appendUnique, so dedupe drops are visible in the log.
+    const upcoming = nextQueue.slice(prefix.length, prefix.length + QUEUE_PAGE_SIZE);
+    logEvent('PREFETCH', 'Grade de recomendações do Player', {
+      detail: { source: build.gridSource || 'local', radioSource: meta.radioSource, count: upcoming.length, idsHash: queueIdsHash(upcoming) },
+    });
     if (nextQueue.length !== queue.length || nextQueue !== queue) {
       queueRef.current = nextQueue;
       setQueue(nextQueue);
@@ -272,14 +277,16 @@ export default function usePlayerQueue({
           setQueueSource(extension.radioSource);
         }
         meta.radioAccountState = extension.radioAccountState || meta.radioAccountState;
-        if (extension.tracks?.length) {
-          logEvent('PREFETCH', 'Grade de recomendações do Player (extensão)', {
-            detail: { source: extension.gridSource || 'local', radioSource: meta.radioSource, count: extension.tracks.length },
-          });
-        }
         if (!extension.tracks?.length) return 0;
         const nextQueue = appendUniqueToQueue(queueRef.current, extension.tracks);
         const added = nextQueue.length - queueRef.current.length;
+        // Same identity proof as the grid build: next page after the
+        // current track, counted and hashed after appendUnique.
+        const upcoming = nextQueue.slice(
+          queueIndexRef.current + 1, queueIndexRef.current + 1 + QUEUE_PAGE_SIZE);
+        logEvent('PREFETCH', 'Grade de recomendações do Player (extensão)', {
+          detail: { source: extension.gridSource || 'local', radioSource: meta.radioSource, count: upcoming.length, idsHash: queueIdsHash(upcoming) },
+        });
         if (added > 0) {
           queueRef.current = nextQueue;
           setQueue(nextQueue);

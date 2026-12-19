@@ -5,6 +5,7 @@
 
 #include <chrono>
 
+#include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.Hosting.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.h>
@@ -123,6 +124,15 @@ void RegisterLomaTunesVideoViewNativeComponent(
 void LomaTunesVideoViewComponentView::Initialize(
     winrt::Microsoft::ReactNative::ComponentView const& view) noexcept {
   try {
+    // Initialize runs on the RNW composition/UI STA (the thread that
+    // owns the XamlIsland). Capture its dispatcher so MediaPlayer
+    // events arriving on media threads can marshal attach back here.
+    m_dispatcher =
+        winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+    lomatunes::player_log::Write(
+        std::string("video-surface dispatcher captured=") +
+        (m_dispatcher ? "1" : "0") +
+        " thread=" + std::to_string(GetCurrentThreadId()));
     EnsureXamlApplication();
     m_element = winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement{};
     m_element.AreTransportControlsEnabled(false);
@@ -172,18 +182,21 @@ void LomaTunesVideoViewComponentView::Initialize(
     try {
       auto player = lomatunes::PlayerEngine::Instance().Player();
       winrt::weak_ref<LomaTunesVideoViewComponentView> weakOpened{get_weak()};
+      // Both events fire on MediaPlayer threads: never touch the
+      // element here. QueueAttachPlayer marshals (coalesced) to the
+      // UI dispatcher captured above.
       m_opened = player.MediaOpened(
           winrt::auto_revoke,
           [weakOpened](winrt::Windows::Media::Playback::MediaPlayer const&,
                        winrt::Windows::Foundation::IInspectable const&) {
-            if (auto self = weakOpened.get()) self->AttachPlayer(true);
+            if (auto self = weakOpened.get()) self->QueueAttachPlayer(true);
           });
       m_sizeChanged = player.PlaybackSession().NaturalVideoSizeChanged(
           winrt::auto_revoke,
           [weakOpened](
               winrt::Windows::Media::Playback::MediaPlaybackSession const&,
               winrt::Windows::Foundation::IInspectable const&) {
-            if (auto self = weakOpened.get()) self->AttachPlayer(true);
+            if (auto self = weakOpened.get()) self->QueueAttachPlayer();
           });
     } catch (winrt::hresult_error const& error) {
       lomatunes::player_log::Write(
@@ -201,7 +214,9 @@ void LomaTunesVideoViewComponentView::Initialize(
                    winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const& args) {
           if (auto self = weakSize.get()) {
             if (args.NewSize().Width > 0 && args.NewSize().Height > 0) {
-              self->AttachPlayer(true);
+              // Layout only: attach if needed, never force-frame
+              // (seek) on every resize tick.
+              self->AttachPlayer(false);
             }
           }
         });
@@ -234,7 +249,49 @@ void LomaTunesVideoViewComponentView::Initialize(
   }
 }
 
+void LomaTunesVideoViewComponentView::QueueAttachPlayer(bool resetForce) {
+  // Set before the coalesce check: even if this event is folded
+  // into an already-queued attach, that attach (or the next one)
+  // consumes the reset in AttachPlayer.
+  if (resetForce) m_resetForcePending = true;
+  // Coalesce: MediaOpened + NaturalVideoSizeChanged usually arrive
+  // together; one queued attach reads the then-current state.
+  if (m_attachQueued.exchange(true)) return;
+  auto dispatcher = m_dispatcher;
+  if (!dispatcher) {
+    m_attachQueued = false;
+    lomatunes::player_log::Write(
+        "video-surface attach marshal failed no-dispatcher thread=" +
+        std::to_string(GetCurrentThreadId()));
+    return;
+  }
+  winrt::weak_ref<LomaTunesVideoViewComponentView> weak{get_weak()};
+  bool queued = false;
+  try {
+    queued = dispatcher.TryEnqueue([weak] {
+      if (auto self = weak.get()) {
+        // Clear before attaching so an event raised during attach
+        // can queue one more pass instead of being dropped.
+        self->m_attachQueued = false;
+        self->AttachPlayer(true);
+      }
+    });
+  } catch (...) {
+    queued = false;
+  }
+  if (!queued) {
+    m_attachQueued = false;
+    lomatunes::player_log::Write(
+        "video-surface attach marshal failed enqueue thread=" +
+        std::to_string(GetCurrentThreadId()));
+  }
+}
+
 void LomaTunesVideoViewComponentView::Teardown() noexcept {
+  m_attachQueued = false;
+  m_hasAttachLog = false;
+  m_forcedNaturalWidth = 0;
+  m_forcedNaturalHeight = 0;
   try {
     m_loaded.revoke();
     m_elementSizeChanged.revoke();
@@ -253,10 +310,17 @@ void LomaTunesVideoViewComponentView::Teardown() noexcept {
     m_element = nullptr;
     m_island = nullptr;
   }
+  // m_dispatcher intentionally kept: an in-flight media-thread
+  // handler may be copying it in QueueAttachPlayer right now, and
+  // a queued attach after teardown no-ops on the null element.
 }
 
 void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
   if (!m_element) return;
+  if (m_resetForcePending.exchange(false)) {
+    m_forcedNaturalWidth = 0;
+    m_forcedNaturalHeight = 0;
+  }
   // Reattach if the element lost the engine player (teardown of a
   // previous flip, island recreation): a detached element paints a
   // gray placeholder while the clip plays underneath it.
@@ -270,26 +334,56 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
       try { m_element.PosterSource(nullptr); } catch (...) {}
       m_element.SetMediaPlayer(player);
       forceFrame = true;
+      // A fresh attach may force one frame for the current natural
+      // size even if a previous element instance already did.
+      m_forcedNaturalWidth = 0;
+      m_forcedNaturalHeight = 0;
     }
-    {
-      auto session0 = player.PlaybackSession();
+    auto session0 = player.PlaybackSession();
+    int64_t naturalWidth =
+        static_cast<int64_t>(session0.NaturalVideoWidth());
+    int64_t naturalHeight =
+        static_cast<int64_t>(session0.NaturalVideoHeight());
+    int64_t elementWidth = static_cast<int64_t>(m_element.ActualWidth());
+    int64_t elementHeight = static_cast<int64_t>(m_element.ActualHeight());
+    if (naturalWidth == 0 || naturalHeight == 0) {
+      // Audio (or not-yet-open) source: the next clip, even at the
+      // same natural size, is a new generation and may force again.
+      m_forcedNaturalWidth = 0;
+      m_forcedNaturalHeight = 0;
+    }
+    // Log only on change: ApplyProps/SizeChanged call this often
+    // and identical lines flooded the ring, evicting real stages.
+    if (!m_hasAttachLog || attached != m_lastAttached ||
+        naturalWidth != m_lastNaturalWidth ||
+        naturalHeight != m_lastNaturalHeight ||
+        elementWidth != m_lastElementWidth ||
+        elementHeight != m_lastElementHeight) {
+      m_hasAttachLog = true;
+      m_lastAttached = attached;
+      m_lastNaturalWidth = naturalWidth;
+      m_lastNaturalHeight = naturalHeight;
+      m_lastElementWidth = elementWidth;
+      m_lastElementHeight = elementHeight;
       lomatunes::player_log::Write(
           "video-surface attach attached=" + std::to_string(attached ? 1 : 0) +
-          " natural=" +
-          std::to_string(static_cast<int64_t>(session0.NaturalVideoWidth())) +
-          "x" +
-          std::to_string(static_cast<int64_t>(session0.NaturalVideoHeight())) +
+          " natural=" + std::to_string(naturalWidth) + "x" +
+          std::to_string(naturalHeight) +
           " durationMs=" +
           std::to_string(static_cast<int64_t>(
               std::chrono::duration_cast<std::chrono::milliseconds>(
                   session0.NaturalDuration())
                   .count())) +
-          " element=" +
-          std::to_string(static_cast<int64_t>(m_element.ActualWidth())) +
-          "x" +
-          std::to_string(static_cast<int64_t>(m_element.ActualHeight())));
+          " element=" + std::to_string(elementWidth) + "x" +
+          std::to_string(elementHeight) +
+          " thread=" + std::to_string(GetCurrentThreadId()));
     }
-    if (forceFrame) {
+    // Force-frame at most once per natural size (per attach/audio
+    // reset above): repeated seeks-to-self hiccup playback and can
+    // re-trigger the very events that queued this attach.
+    if (forceFrame && naturalWidth > 0 && naturalHeight > 0 &&
+        (naturalWidth != m_forcedNaturalWidth ||
+         naturalHeight != m_forcedNaturalHeight)) {
       // Attaching a MediaPlayerElement to an already-playing HLS/DVR
       // source does not reliably present the current frame: the
       // surface can freeze on the gray placeholder with audio running.
@@ -304,6 +398,8 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
       if (session.NaturalVideoWidth() > 0 && duration.count() > 0 &&
           position.count() >= 0 && position < duration) {
         session.Position(position);
+        m_forcedNaturalWidth = naturalWidth;
+        m_forcedNaturalHeight = naturalHeight;
       }
     }
   } catch (winrt::hresult_error const& error) {
