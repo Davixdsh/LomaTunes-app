@@ -131,6 +131,25 @@ test('player recommendations: grid of 4 per row below the cover', () => {
     'grid renders below the cover/panel layout, not inside the panel');
 });
 
+test('player recommendations: 2 bigger cards per row on narrow, 4 wide', () => {
+  // Measured width decides, not platform: phone and narrow Windows
+  // get 2 per row; tablet/TV/wide Windows keep Davi's 4 per row.
+  assert.equal(layout.getAdaptiveLayout(390, 844, { platformOS: 'android' }).recommendationColumns, 2);
+  assert.equal(layout.getAdaptiveLayout(530, 900, { platformOS: 'windows' }).recommendationColumns, 2);
+  assert.equal(layout.getAdaptiveLayout(899, 768).recommendationColumns, 2);
+  assert.equal(layout.getAdaptiveLayout(900, 768).recommendationColumns, 4);
+  assert.equal(layout.getAdaptiveLayout(1366, 768).recommendationColumns, 4);
+  assert.equal(layout.getAdaptiveLayout(1920, 1080, { platformOS: 'android', isTV: true }).recommendationColumns, 4);
+  const styles = read('src/screens/player/Player.styles.js');
+  // Narrow wrap is exactly twice the wide one: bigger covers/icons.
+  assert.match(styles, /queueCardWrapNarrow: \{ width: '50%'/);
+  assert.match(styles, /queueCardTitleNarrow: \{ fontSize: 17 \}/);
+  const queue = read('src/screens/player/usePlayerQueue.js');
+  assert.match(queue, /recommendationColumns === 2 && styles\.queueCardWrapNarrow/);
+  const player = read('src/screens/Player.js');
+  assert.match(player, /recommendationColumns: adaptiveLayout\.recommendationColumns/);
+});
+
 test('Android phone gets bottom navigation, TV/wide/Windows keep top (PR #5)', () => {
   const phone = layout.getAdaptiveLayout(390, 844, { platformOS: 'android', isTV: false });
   assert.equal(phone.isMobilePhone, true);

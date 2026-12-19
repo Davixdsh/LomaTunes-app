@@ -359,6 +359,7 @@ export default function PlayerScreen({ route, navigation }) {
     mediaType,
     isLoading,
     isPlaying,
+    recommendationColumns: adaptiveLayout.recommendationColumns,
   });
 
   useEffect(() => {

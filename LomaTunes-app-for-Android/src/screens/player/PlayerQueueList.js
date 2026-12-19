@@ -9,7 +9,8 @@ import styles from './Player.styles';
 
 /**
  * Player recommendations (next songs), in both layouts:
- * - audio: grid of 4 cards per row below the cover (cover, title,
+ * - audio: grid below the cover (4 cards per row wide, 2 bigger
+ *   per row on narrow screens; cover, title,
  *   artist, duration per card).
  * - video: list with its own scrolling inside the video HUD.
  */

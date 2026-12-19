@@ -72,6 +72,7 @@ export default function usePlayerQueue({
   mediaType,
   isLoading,
   isPlaying,
+  recommendationColumns = 4,
 }) {
   const [queue, setQueue] = useState(initialQueue.length ? initialQueue : (initialTrack ? [initialTrack] : []));
   const [queueIndex, setQueueIndex] = useState(initialIndex || 0);
@@ -370,7 +371,8 @@ export default function usePlayerQueue({
   };
 
   // variant 'grid': recommendation card below the cover (cover, title,
-  // artist, duration; 4 per row). variant 'list': compact row inside
+  // artist, duration; 4 per row wide, 2 bigger per row narrow).
+  // variant 'list': compact row inside
   // the video HUD. Same press/focus behavior in both.
   const renderQueueItem = (track, index, queueScroll = scrollProps, variant = 'list') => (
     <Focusable
@@ -378,7 +380,7 @@ export default function usePlayerQueue({
       id={`queue-item-${index}`}
       group="player"
       order={10 + index}
-      style={variant === 'grid' ? styles.queueCardWrap : undefined}
+      style={variant === 'grid' ? [styles.queueCardWrap, recommendationColumns === 2 && styles.queueCardWrapNarrow] : undefined}
       {...queueScroll}
       onFocus={() => {
         touchVisibleControls();
@@ -403,10 +405,10 @@ export default function usePlayerQueue({
               placeholderText="♪"
             />
           </View>
-          <Text style={[styles.queueCardTitle, index === queueIndex && styles.queueItemTitleActive]} numberOfLines={2}>
+          <Text style={[styles.queueCardTitle, recommendationColumns === 2 && styles.queueCardTitleNarrow, index === queueIndex && styles.queueItemTitleActive]} numberOfLines={2}>
             {track.title}
           </Text>
-          <Text style={styles.queueCardArtist} numberOfLines={1}>{track.artist}</Text>
+          <Text style={[styles.queueCardArtist, recommendationColumns === 2 && styles.queueCardArtistNarrow]} numberOfLines={1}>{track.artist}</Text>
           {!!formatTrackDuration(track.duration) && (
             <Text style={styles.queueCardDuration} numberOfLines={1}>{formatTrackDuration(track.duration)}</Text>
           )}

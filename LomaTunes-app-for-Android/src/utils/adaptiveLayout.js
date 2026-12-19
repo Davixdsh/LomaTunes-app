@@ -73,6 +73,12 @@ export function getAdaptiveLayout(width, height, options = {}) {
     ? Math.max(220, safeHeight * 0.88)
     : clamp(safeHeight * 0.62, 240, 720);
 
+  // Player recommendations (Davi): 4 cards per row when there is room,
+  // but on narrow screens 4 small covers are unreadable -- 2 per row
+  // with covers twice as wide. Same 900 narrow threshold as the top
+  // bar, measured from the real available width, not the platform.
+  const recommendationColumns = safeWidth < BREAKPOINTS.medium ? 2 : 4;
+
   const cardSize = isCompact
     ? clamp(safeWidth * 0.42, 128, 150)
     : breakpoint === 'medium'
@@ -108,6 +114,7 @@ export function getAdaptiveLayout(width, height, options = {}) {
     lyricsArtworkSize,
     lyricsHeight,
     cardSize,
+    recommendationColumns,
     greetingFontSize: isCompact ? 28 : 32,
     playlistHeaderWide: safeWidth >= BREAKPOINTS.medium && !isPortrait,
     playlistMosaicSize: safeWidth >= BREAKPOINTS.medium && !isPortrait
