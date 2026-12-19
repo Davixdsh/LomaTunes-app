@@ -89,6 +89,16 @@ export default function TopTabBar({ state, navigation }) {
   });
   const isTVLayout = Platform.isTV === true || width >= 800;
   const bottomNav = layout.navPosition === 'bottom';
+  // Narrow top bar (Windows window shrunk, small TV surface): the
+  // brand block and four flex:1 tabs used to squeeze each label into
+  // "Ho.../Pes.../Bib.../Pe...". Below 900 the tabs size to their
+  // full label instead of sharing the leftover half; below 440 even
+  // full labels plus cover/title cannot fit, so tabs go icon-only
+  // (the full name stays as the accessibility label). The Android
+  // phone bottom bar already spans the full width with no brand
+  // competing, so its labels only drop on very small widths.
+  const narrowTop = !bottomNav && width < 900;
+  const iconOnlyTabs = bottomNav ? width < 300 : width < 440;
   const [keyboardOpen, setKeyboardOpen] = useState(
     () => Platform.OS === 'android' && Keyboard.isVisible(),
   );
@@ -226,7 +236,7 @@ export default function TopTabBar({ state, navigation }) {
               activeOpacity={0.75}
               accessibilityRole="button"
               accessibilityLabel={`Voltar ao player: ${nowPlayingTrack.title || ''}`}
-              style={styles.brand}
+              style={[styles.brand, narrowTop && styles.brandNarrow]}
             >
               <View style={[styles.logo, isTVLayout && styles.logoTV]}>
                 {renderNowPlayingCover(isTVLayout ? 52 : 42)}
@@ -245,7 +255,7 @@ export default function TopTabBar({ state, navigation }) {
             </TouchableOpacity>
           </Focusable>
         ) : (
-          <View style={styles.brand}>
+          <View style={[styles.brand, narrowTop && styles.brandNarrow]}>
             <View style={[styles.logo, isTVLayout && styles.logoTV]}>
               <Text style={[styles.logoText, isTVLayout && styles.logoTextTV]}>♪</Text>
             </View>
@@ -285,7 +295,7 @@ export default function TopTabBar({ state, navigation }) {
                 id={`tab-${route.name}`}
                 group="default"
                 order={index}
-                style={[styles.tabFocusTarget, compact && styles.bottomTabFocusTarget]}
+                style={[styles.tabFocusTarget, compact && styles.bottomTabFocusTarget, narrowTop && styles.tabFocusTargetNarrow]}
                 onPress={onPress}
               >
                 <TouchableOpacity
@@ -293,10 +303,12 @@ export default function TopTabBar({ state, navigation }) {
                   onPress={onPress}
                   activeOpacity={0.75}
                   accessibilityRole="tab"
+                  accessibilityLabel={labels[route.name] || route.name}
                   accessibilityState={{ selected: isFocused }}
                   style={[
                     styles.tab,
                     isTVLayout && styles.tabTV,
+                    narrowTop && styles.tabNarrow,
                     compact && styles.bottomTab,
                     isFocused && styles.tabActive,
                   ]}
@@ -308,9 +320,14 @@ export default function TopTabBar({ state, navigation }) {
                       {route.name === 'Profile' ? profileInitial : icons[route.name]}
                     </Text>
                   )}
-                  <Text style={[styles.tabLabel, isTVLayout && styles.tabLabelTV, isFocused && styles.tabLabelActive]}>
-                    {labels[route.name] || route.name}
-                  </Text>
+                  {!iconOnlyTabs && (
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.tabLabel, isTVLayout && styles.tabLabelTV, narrowTop && width < 800 && styles.tabLabelNarrow, isFocused && styles.tabLabelActive]}
+                    >
+                      {labels[route.name] || route.name}
+                    </Text>
+                  )}
                   {isFocused && <View style={styles.activeIndicator} />}
                 </TouchableOpacity>
               </Focusable>
@@ -413,6 +430,10 @@ const styles = StyleSheet.create({
     minWidth: 170,
     marginRight: 20,
   },
+  brandNarrow: {
+    minWidth: 0,
+    marginRight: 8,
+  },
   brandFocusTarget: {
     flex: 1,
     flexShrink: 1,
@@ -489,6 +510,20 @@ const styles = StyleSheet.create({
     flex: 1,
     maxWidth: 190,
     minWidth: 74,
+  },
+  tabFocusTargetNarrow: {
+    flex: 0,
+    flexShrink: 0,
+    minWidth: 0,
+    maxWidth: undefined,
+  },
+  tabNarrow: {
+    minWidth: 0,
+    paddingHorizontal: 7,
+  },
+  tabLabelNarrow: {
+    fontSize: 12,
+    marginTop: 3,
   },
   tab: {
     minHeight: 56,

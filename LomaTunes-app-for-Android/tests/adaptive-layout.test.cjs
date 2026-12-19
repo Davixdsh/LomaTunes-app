@@ -157,3 +157,21 @@ test('mobile bottom shell is wired without losing now-playing or Windows top bar
   assert.match(app, /paddingBottom: layout\.navHeight/);
   assert.match(app, /SafeAreaView style=\{styles\.frame\}/);
 });
+
+test('narrow top bar never truncates tab labels to Ho.../Pes.../Bib.../Pe...', () => {
+  const bar = read('src/components/TopTabBar.js');
+  // Shared bar: Windows imports this same component; Android phone
+  // is bottom/full-width, TV/tablet/Windows-wide keep approved top.
+  assert.match(bar, /const narrowTop = !bottomNav && width < 900;/);
+  assert.match(bar, /const iconOnlyTabs = bottomNav \? width < 300 : width < 440;/);
+  assert.match(bar, /narrowTop && styles\.tabFocusTargetNarrow/);
+  assert.match(bar, /tabFocusTargetNarrow: \{\s+flex: 0,\s+flexShrink: 0,\s+minWidth: 0,/);
+  assert.match(bar, /narrowTop && styles\.brandNarrow/);
+  assert.match(bar, /brandNarrow: \{\s+minWidth: 0,/);
+  // Icon-only still carries the full name for accessibility/focus.
+  assert.match(bar, /accessibilityLabel=\{labels\[route\.name\] \|\| route\.name\}/);
+  assert.match(bar, /\{!iconOnlyTabs && \(/);
+  // Wide/TV approved sizing untouched.
+  assert.match(bar, /tabFocusTarget: \{\s+flex: 1,\s+maxWidth: 190,\s+minWidth: 74,/);
+  assert.match(bar, /tabLabelTV: \{\s+fontSize: 16,/);
+});
