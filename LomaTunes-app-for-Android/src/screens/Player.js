@@ -50,6 +50,8 @@ import { cancelFrame, reanchorPosition, requestFrame, smoothDisplayPosition } fr
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
 import { sameTrack } from '../services/artistService';
+import { restorePlayerQueueSession } from '../services/playerQueueSession';
+import { getActiveProfileId } from '../services/profileService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   formatStreamDebug,
@@ -635,20 +637,36 @@ export default function PlayerScreen({ route, navigation }) {
       setPosition(existingStatus.position || 0);
       positionRef.current = existingStatus.position || 0;
       setDuration(existingStatus.duration || 0);
-      // Keep the queue the session was playing from when it contains
-      // the ongoing track; otherwise start from the track alone.
-      const queueAt = initialQueue.findIndex((item) => sameTrack(item, existingTrack));
-      const seedQueue = queueAt >= 0 ? initialQueue : [existingTrack];
-      const seedIndex = queueAt >= 0 ? queueAt : 0;
+      // Restore the exact queue the session was playing from: leaving
+      // and returning must never change the recommendations. The
+      // saved session wins over the stale route params; only when
+      // there is no saved queue for this track/profile do we fall
+      // back to the route queue or rebuild around the track.
+      const saved = restorePlayerQueueSession({
+        profileId: getActiveProfileId(),
+        trackUri: existingTrack.uri,
+      });
+      const savedAt = saved
+        ? saved.queue.findIndex((item) => sameTrack(item, existingTrack))
+        : -1;
+      const queueAt = savedAt >= 0
+        ? savedAt
+        : initialQueue.findIndex((item) => sameTrack(item, existingTrack));
+      const seedQueue = savedAt >= 0
+        ? saved.queue
+        : (queueAt >= 0 ? initialQueue : [existingTrack]);
+      const seedIndex = savedAt >= 0 ? savedAt : (queueAt >= 0 ? queueAt : 0);
       setQueue(seedQueue);
       setQueueIndex(seedIndex);
       queueRef.current = seedQueue;
       queueIndexRef.current = seedIndex;
-      queueMetaRef.current.seedKey = trackIdentityKey(existingTrack) || existingTrack.uri || null;
-      queueMetaRef.current.seedTrack = existingTrack;
+      playlistQueueRef.current = savedAt >= 0 ? saved.isPlaylistQueue : isPlaylistQueue;
+      queueMetaRef.current.seedKey = (savedAt >= 0 && saved.seedKey)
+        || trackIdentityKey(existingTrack) || existingTrack.uri || null;
+      queueMetaRef.current.seedTrack = (savedAt >= 0 && saved.seedTrack) || existingTrack;
       queueMetaRef.current.generation += 1;
       beginIdentification(existingTrack);
-      if (queueAt < 0 && !isPlaylistQueue) rebuildQueueAround(existingTrack, 1);
+      if (savedAt < 0 && queueAt < 0 && !isPlaylistQueue) rebuildQueueAround(existingTrack, 1);
       scheduleQueuePrefetch();
       restartControlsTimer();
     } else if (initialTrack) {

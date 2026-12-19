@@ -1,0 +1,67 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const read = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
+const readWindows = (relative) => fs.readFileSync(
+  path.join(__dirname, '..', '..', 'LomaTunes-app-for-Windows', relative), 'utf8');
+
+function loadQueueSession() {
+  const source = read('src/services/playerQueueSession.js').replace(/^export\s+/gm, '');
+  return new Function(`${source}; return { savePlayerQueueSession, restorePlayerQueueSession, clearPlayerQueueSession };`)();
+}
+
+test('queue session restores exact next songs for same profile/track only', () => {
+  const svc = loadQueueSession();
+  const queue = [{ uri: 'a' }, { uri: 'b' }, { uri: 'c' }];
+  svc.savePlayerQueueSession({ profileId: 'principal', queue, queueIndex: 1, seedKey: 'a' });
+  const restored = svc.restorePlayerQueueSession({ profileId: 'principal', trackUri: 'b' });
+  assert.deepEqual(restored.queue.map((t) => t.uri), ['a', 'b', 'c']);
+  assert.equal(restored.queueIndex, 1);
+  assert.equal(svc.restorePlayerQueueSession({ profileId: 'outro', trackUri: 'b' }), null);
+  assert.equal(svc.restorePlayerQueueSession({ profileId: 'principal', trackUri: 'z' }), null);
+});
+
+test('player reattach restores saved queue instead of rebuilding recommendations', () => {
+  const player = read('src/screens/Player.js');
+  assert.match(player, /restorePlayerQueueSession/);
+  assert.match(player, /savedAt < 0 && queueAt < 0/);
+  const queueHook = read('src/screens/player/usePlayerQueue.js');
+  assert.match(queueHook, /savePlayerQueueSession/);
+  // Flip still never rebuilds the queue.
+  const playback = read('src/screens/player/usePlayerPlayback.js');
+  const flip = playback.slice(playback.indexOf('handleMediaTypeChange'));
+  assert.doesNotMatch(flip.slice(0, flip.indexOf('playQueueTrack')), /rebuildQueueAround|setQueue\(/);
+});
+
+test('account status cache is profile-keyed and late answers are discarded', () => {
+  const svc = read('src/services/youtubeAccountService.js');
+  assert.match(svc, /cachedProfileId === profileId/);
+  assert.match(svc, /requestGeneration === generation/);
+  assert.match(svc, /getActiveProfileId\(\) === profileId/);
+  const profileService = read('src/services/profileService.js');
+  assert.match(profileService, /profileId && registry\.activeId !== profileId/);
+});
+
+test('video surface ensures a Xaml Application before the island', () => {
+  const cpp = readWindows('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
+  assert.match(cpp, /EnsureXamlApplication\(\)/);
+  assert.ok(cpp.indexOf('EnsureXamlApplication();') < cpp.indexOf('MediaPlayerElement{}'));
+  assert.match(cpp, /video-surface attach/);
+});
+
+test('fullscreen backdrop overscans and lyrics get more centered height', () => {
+  const styles = read('src/screens/player/Player.styles.js');
+  assert.match(styles, /backdropOverscan: \{ position: 'absolute', left: -56/);
+  assert.match(styles, /lyricsArtworkColumn: \{[^}]*marginTop: 64/);
+  const audio = read('src/screens/player/PlayerAudioView.js');
+  assert.match(audio, /styles\.backdropOverscan/);
+  const layout = read('src/utils/adaptiveLayout.js');
+  assert.match(layout, /safeHeight \* 0\.88/);
+  assert.match(layout, /safeHeight \* 0\.62/);
+  const lyrics = read('src/components/LyricsView.js');
+  assert.match(lyrics, /paddingTop: viewportHeight \/ 2/);
+  assert.match(lyrics, /paddingBottom: viewportHeight \/ 2/);
+  assert.doesNotMatch(lyrics, /numberOfLines=/);
+});

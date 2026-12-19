@@ -283,9 +283,12 @@ export async function renameProfile(id, name, { fromYouTube = false } = {}) {
  */
 export async function updateActiveProfileIdentity(
   { name, avatarUrl } = {},
-  { authoritative = false } = {},
+  { authoritative = false, profileId = null } = {},
 ) {
   await loadProfiles();
+  // Identity read under one profile must never be written into
+  // another if the person switched profiles while it was in flight.
+  if (profileId && registry.activeId !== profileId) return;
   const active = registry.profiles.find(p => p.id === registry.activeId);
   if (!active) return;
   const nextName = String(name || '').trim().slice(0, 40);
@@ -329,8 +332,9 @@ export async function updateActiveProfileIdentity(
  * connected (possibly different people), each surface shows the one
  * it belongs to.
  */
-export async function updateActiveProfileWebIdentity({name, avatarUrl} = {}) {
+export async function updateActiveProfileWebIdentity({name, avatarUrl} = {}, {profileId = null} = {}) {
   await loadProfiles();
+  if (profileId && registry.activeId !== profileId) return;
   const active = registry.profiles.find(p => p.id === registry.activeId);
   if (!active) return;
   const webName = String(name || '').trim().slice(0, 40);

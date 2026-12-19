@@ -97,7 +97,7 @@ export default function AuthScreen({ navigation }) {
     updateActiveProfileIdentity({
       name: account?.oauth?.accountName,
       avatarUrl: account?.oauth?.avatarUrl,
-    }, { authoritative: true }).catch(() => {});
+    }, { authoritative: true, profileId: getActiveProfileId() }).catch(() => {});
     // Inline prompt below (not Alert.alert: its buttons are unreliable
     // on React Native Windows, so the choice never saved and history
     // never sent). Shown while no choice exists.
@@ -178,7 +178,7 @@ export default function AuthScreen({ navigation }) {
       setWebStatus(`Sessão web conectada${result.web.accountName ? ` como ${result.web.accountName}` : ''}. Tela inicial e fila do seu YouTube Music ativas.`);
       updateActiveProfileWebIdentity({
         name: result.web.accountName, avatarUrl: result.web.avatarUrl,
-      }).catch(() => {});
+      }, { profileId: getActiveProfileId() }).catch(() => {});
       notifyYouTubeAccountChanged(result);
     } catch (_) {
       setWebStatusError(true);

@@ -8,7 +8,7 @@ import {
 
 import styles from './Profile.styles';
 import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../../services/youtubeAccountService';
-import { updateActiveProfileIdentity, updateActiveProfileWebIdentity } from '../../services/profileService';
+import { updateActiveProfileIdentity, updateActiveProfileWebIdentity, getActiveProfileId } from '../../services/profileService';
 
 /**
  * Profile avatar, name, email and usage statistics.
@@ -16,7 +16,9 @@ import { updateActiveProfileIdentity, updateActiveProfileWebIdentity } from '../
 export default function ProfileHeader({ user, stats }) {
   const [ytAccount, setYtAccount] = useState(null);
   const refreshYtAccount = useCallback(() => {
+    const profileId = getActiveProfileId();
     getYouTubeAccountStatus().then((account) => {
+      if (getActiveProfileId() !== profileId) return;
       setYtAccount(account);
       // Snapshot name/photo into the local profile so the
       // "Quem está ouvindo?" picker shows them for every profile.
@@ -26,13 +28,13 @@ export default function ProfileHeader({ user, stats }) {
         updateActiveProfileIdentity({
           name: account.oauth.accountName,
           avatarUrl: account.oauth.avatarUrl,
-        }).catch(() => {});
+        }, { profileId }).catch(() => {});
       }
       if (account?.web?.signedIn) {
         updateActiveProfileWebIdentity({
           name: account.web.accountName,
           avatarUrl: account.web.avatarUrl,
-        }).catch(() => {});
+        }, { profileId }).catch(() => {});
       }
     }).catch(() => {});
   }, []);

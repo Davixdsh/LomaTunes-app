@@ -5,9 +5,15 @@ const styles = StyleSheet.create({
   measuredRoot: { flex: 1 },
   autoLyrics: { width: '100%', minWidth: 0, overflow: 'hidden' },
   lyricsBackdropTint: { backgroundColor: 'rgba(12,12,15,0.82)' },
+  // Overscan the blurred backdrop past every edge: blur fades at the
+  // image border, which showed as dark bands on two sides in
+  // fullscreen. Scaling past the frame hides the faded rim.
+  backdropOverscan: { position: 'absolute', left: -56, right: -56, top: -56, bottom: -56 },
   lyricsContentTV: { flexGrow: 1, justifyContent: 'center', paddingBottom: 24 },
   lyricsLayoutTV: { alignItems: 'center', gap: 48 },
-  lyricsArtworkColumn: { flexShrink: 0, alignItems: 'flex-start' },
+  // Cover + title + artist sit a little lower (Davi), leaving the
+  // lyrics column the full height with the active line centered.
+  lyricsArtworkColumn: { flexShrink: 0, alignItems: 'flex-start', marginTop: 64 },
   lyricsArtwork: { borderRadius: 8, marginBottom: 16 },
   lyricsTrackTitle: { textAlign: 'left' },
   lyricsPanelTV: { paddingTop: 0, minWidth: 0 },
@@ -19,7 +25,7 @@ const styles = StyleSheet.create({
   artworkColumnStacked: { width: '100%', alignItems: 'center' },
   identityRow: {
     flexDirection: 'row', alignItems: 'center', gap: 18, width: '100%',
-    marginTop: 18, minWidth: 0,
+    marginTop: 30, minWidth: 0,
   },
   identityArtwork: { marginBottom: 0, borderRadius: 10 },
   identityText: { flex: 1, minWidth: 0, alignItems: 'flex-start', marginBottom: 0 },

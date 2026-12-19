@@ -3,10 +3,37 @@
 #include "PlayerEngine.h"
 #include "PlayerLog.h"
 
+#include <chrono>
+
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.h>
 
 namespace winrt::LomaTunesWindows::implementation {
+
+namespace {
+// The app is a ReactNativeWin32App and never creates a
+// Microsoft.UI.Xaml.Application (the same root cause that crashed
+// the web-login window in 0.4.2). A XamlIsland/MediaPlayerElement
+// created without an Application object can fail to initialize its
+// rendering tree and stay on the gray placeholder while the clip's
+// audio plays. Create the Application once, keep it alive for the
+// process, and log the stage so a grey screen is diagnosable.
+winrt::Microsoft::UI::Xaml::Application EnsureXamlApplication() {
+  static winrt::Microsoft::UI::Xaml::Application app = [] {
+    try {
+      auto current = winrt::Microsoft::UI::Xaml::Application::Current();
+      if (current) {
+        lomatunes::player_log::Write("video-surface xaml application existing");
+        return current;
+      }
+    } catch (...) {}
+    auto created = winrt::Microsoft::UI::Xaml::Application{};
+    lomatunes::player_log::Write("video-surface xaml application created");
+    return created;
+  }();
+  return app;
+}
+}  // namespace
 
 void RegisterLomaTunesVideoViewNativeComponent(
     winrt::Microsoft::ReactNative::IReactPackageBuilder const& packageBuilder) noexcept {
@@ -35,6 +62,7 @@ void RegisterLomaTunesVideoViewNativeComponent(
 void LomaTunesVideoViewComponentView::Initialize(
     winrt::Microsoft::ReactNative::ComponentView const& view) noexcept {
   try {
+    EnsureXamlApplication();
     m_element = winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement{};
     m_element.AreTransportControlsEnabled(false);
     m_element.AutoPlay(false);
@@ -152,6 +180,19 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
       try { m_element.PosterSource(nullptr); } catch (...) {}
       m_element.SetMediaPlayer(player);
       forceFrame = true;
+    }
+    {
+      auto session0 = player.PlaybackSession();
+      auto size = session0.NaturalVideoSize();
+      lomatunes::player_log::Write(
+          "video-surface attach attached=" + std::to_string(attached ? 1 : 0) +
+          " natural=" + std::to_string(static_cast<int64_t>(size.Width)) + "x" +
+          std::to_string(static_cast<int64_t>(size.Height)) +
+          " durationMs=" +
+          std::to_string(static_cast<int64_t>(
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  session0.NaturalDuration())
+                  .count())));
     }
     if (forceFrame) {
       // Attaching a MediaPlayerElement to an already-playing HLS/DVR

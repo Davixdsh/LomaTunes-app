@@ -88,8 +88,10 @@ export default function PlayerAudioView({
   <View style={styles.container} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
     {currentTrack && (
       <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
-        <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
-          blurRadius={24} resizeMode="cover" placeholderText="" />
+        <View style={styles.backdropOverscan}>
+          <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
+            blurRadius={24} resizeMode="cover" placeholderText="" />
+        </View>
         <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint]} />
       </View>
     )}

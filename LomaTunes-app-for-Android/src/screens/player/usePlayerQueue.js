@@ -21,6 +21,8 @@ import {
 import { getActiveMediaFilePath } from '../../services/mediaService';
 import { personalizeQueue } from '../../services/musicPreferencesService';
 import { logEvent } from '../../services/diagnosticsService';
+import { savePlayerQueueSession } from '../../services/playerQueueSession';
+import { getActiveProfileId } from '../../services/profileService';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import styles from './Player.styles';
 
@@ -99,6 +101,19 @@ export default function usePlayerQueue({
   useEffect(() => {
     queueRef.current = queue;
     queueIndexRef.current = queueIndex;
+    // Persist the session queue outside the screen: leaving the
+    // Player and returning via the cover restores these exact next
+    // songs instead of rebuilding recommendations.
+    if (queue.length) {
+      savePlayerQueueSession({
+        profileId: getActiveProfileId(),
+        queue,
+        queueIndex,
+        seedKey: queueMetaRef.current.seedKey,
+        seedTrack: queueMetaRef.current.seedTrack,
+        isPlaylistQueue: playlistQueueRef.current,
+      });
+    }
   }, [queue, queueIndex]);
 
   // ---------------------------------------------------------------------------

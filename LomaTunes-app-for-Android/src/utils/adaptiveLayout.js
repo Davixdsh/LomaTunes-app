@@ -66,9 +66,12 @@ export function getAdaptiveLayout(width, height, options = {}) {
   const lyricsArtworkSize = playerSideBySide
     ? artworkSize
     : clamp(Math.min(safeWidth * 0.42, safeHeight * 0.30), 128, 220);
+  // Lyrics get most of the height (Davi): the cover/identity block
+  // moved down, so more previous and next lines stay visible around
+  // the centered active line.
   const lyricsHeight = playerSideBySide
-    ? Math.max(220, safeHeight * 0.75)
-    : clamp(safeHeight * 0.52, 240, 620);
+    ? Math.max(220, safeHeight * 0.88)
+    : clamp(safeHeight * 0.62, 240, 720);
 
   const cardSize = isCompact
     ? clamp(safeWidth * 0.42, 128, 150)

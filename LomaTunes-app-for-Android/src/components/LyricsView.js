@@ -528,7 +528,13 @@ const LyricsView = forwardRef(function LyricsView(
     manualUntilRef.current = monotonicNowMs() + 5000;
   }, [stopScrollAnimation]);
   const syncedContentStyle = useMemo(
-    () => [styles.syncedContent, { paddingBottom: viewportHeight / 2 }],
+    // Half-viewport breathing room at BOTH ends so even the first
+    // and last lines can sit centered, with previous/next lines
+    // visible around the active one.
+    () => [styles.syncedContent, {
+      paddingTop: viewportHeight / 2,
+      paddingBottom: viewportHeight / 2,
+    }],
     [viewportHeight]
   );
 
