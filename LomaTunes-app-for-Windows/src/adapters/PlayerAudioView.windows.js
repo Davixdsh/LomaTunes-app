@@ -113,12 +113,12 @@ export default function PlayerAudioView({
     </View>
   ) : null;
   return (
-  <View style={styles.container} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
+  <View style={[styles.container, layerStyles.containerFull]} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
     {(
     <ScrollView
       style={layerStyles.scroll}
       ref={pageScrollRef}
-      contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, viewportWidth ? {width: viewportWidth, minWidth: viewportWidth, maxWidth: viewportWidth} : null, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
+      contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, viewportWidth ? {width: viewportWidth, minWidth: viewportWidth, maxWidth: viewportWidth, alignSelf: 'stretch', marginHorizontal: 0} : null, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
       onScroll={event => {
         touchVisibleControls('scroll');
         scrollY.setValue(event.nativeEvent.contentOffset.y);
@@ -230,6 +230,12 @@ export default function PlayerAudioView({
 }
 
 const layerStyles = StyleSheet.create({
+  // Container/scroll/content all stretch to the measured root: the
+  // shared contentTV centers its column (alignSelf:'center',
+  // maxWidth:1700), and any centering left in this chain offsets the
+  // backdrop from x=0 and reopens grey bands on wide monitors. The
+  // content column itself stays centered by audioLayoutTV inside.
+  containerFull: {flex: 1, width: '100%', alignSelf: 'stretch', backgroundColor: '#121212'},
   // The shared contentTV caps the column at 1700 and centers it; the
   // backdrop lives INSIDE this content box, so on a wider full-screen
   // window it stopped short and left grey bars on both sides. The
@@ -257,7 +263,7 @@ const layerStyles = StyleSheet.create({
   // Explicit app background: any strip the backdrop has not covered
   // yet during a presenter resize paints #121212, never the XAML
   // island's default grey.
-  scroll: {flex: 1, zIndex: 1, elevation: 1, position: 'relative', backgroundColor: '#121212'},
+  scroll: {flex: 1, width: '100%', alignSelf: 'stretch', zIndex: 1, elevation: 1, position: 'relative', backgroundColor: '#121212'},
   // Modal windows inside the scroll content (see above): absolute over
   // the content box, one viewport tall, counter-translated on scroll,
   // above the content (zIndex 1) with no elevation (an elevation layer

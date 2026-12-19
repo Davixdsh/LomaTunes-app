@@ -333,7 +333,8 @@ def panel_item(video_id):
 def radio_data(ids, continuation=""):
     panel = {"contents": [panel_item(video_id) for video_id in ids]}
     if continuation:
-        panel["continuations"] = [{"nextContinuationData": {
+        # Automix/radio continuations use nextRadioContinuationData.
+        panel["continuations"] = [{"nextRadioContinuationData": {
             "continuation": continuation}}]
     return {"contents": [{"playlistPanelRenderer": panel}]}
 
@@ -378,9 +379,10 @@ class RadioTest(WebSessionBase):
         self.assertEqual([t["videoId"] for t in tracks], [
             "aaaaaaaaaaa", "ccccccccccc", "hhhhhhhhhhh",
             "iiiiiiiiiii", "ddddddddddd"])
-        self.assertEqual(stats, {"panelItems": 5,
-                                 "counterpartDiscarded": 1,
-                                 "outsidePanelDiscarded": 3})
+        self.assertEqual(stats["panelItems"], 5)
+        self.assertEqual(stats["counterpartDiscarded"], 1)
+        self.assertEqual(stats["outsidePanelDiscarded"], 3)
+        self.assertEqual(stats["panelSource"], "walk")
         self.assertEqual(
             [t["videoId"] for t in
              innertube._radio_tracks(scoped_radio_data())],
@@ -470,6 +472,24 @@ class RadioTest(WebSessionBase):
         self.assertEqual(seen["body"]["tunerSettingValue"],
                          "AUTOMIX_SETTING_NORMAL")
         self.assertNotIn("tuneInSettingValue", seen["body"])
+        # Song watch queue, not generic video radio: ATV config,
+        # no radio params, no www-watch fields.
+        config = seen["body"]["watchEndpointMusicSupportedConfigs"][
+            "watchEndpointMusicConfig"]
+        self.assertEqual(config["musicVideoType"],
+                         "MUSIC_VIDEO_TYPE_ATV")
+        self.assertTrue(config["hasPersistentPlaylistPanel"])
+        self.assertNotIn("params", seen["body"])
+        self.assertNotIn("racyCheckOk", seen["body"])
+        self.assertNotIn("contentCheckOk", seen["body"])
+        self.assertTrue(seen["body"]["isAudioOnly"])
+        # Safe proof in diagnostics, no seed id / secret.
+        self.assertEqual(attempt["endpoint"], "next")
+        self.assertEqual(attempt["playlistKind"], "RDAMVM")
+        self.assertEqual(attempt["paramsKind"], "atv-watch")
+        self.assertEqual(attempt["seedIdHash"],
+                         innertube._fnv_id_hash("seedseedsee"))
+        self.assertNotIn("seedseedsee", json.dumps(result["diagnostics"]))
         self.assertEqual([t["videoId"] for t in result["tracks"]],
                          ["bbbbbbbbbbb", "aaaaaaaaaaa"])
         self.assertEqual(result["diagnostics"]["source"], "web-account")
@@ -515,6 +535,168 @@ class RadioTest(WebSessionBase):
         self.assertEqual(result["diagnostics"]["state"], "fallback")
         self.assertEqual(result["diagnostics"]["attempts"][0]["code"],
                          "WEB_SESSION_NO_COOKIES")
+
+    def test_radio_continuation_prefers_radio_token_panel_scoped(self):
+        data = radio_data(["aaaaaaaaaaa"], "radio-token")
+        panel = data["contents"][0]["playlistPanelRenderer"]
+        panel["continuations"].append(
+            {"nextContinuationData": {"continuation": "plain-token"}})
+        # Foreign continuation outside the panel must never be used.
+        data["related"] = {"continuationItemRenderer": {
+            "continuationEndpoint": {"continuationCommand": {
+                "token": "related-token"}}}}
+        self.assertEqual(innertube._radio_continuation(data),
+                         ("radio-token", "radio"))
+        plain = radio_data(["aaaaaaaaaaa"])
+        plain["contents"][0]["playlistPanelRenderer"]["continuations"] = [
+            {"nextContinuationData": {"continuation": "plain-token"}}]
+        self.assertEqual(innertube._radio_continuation(plain),
+                         ("plain-token", "next"))
+        self.assertEqual(
+            innertube._radio_continuation({"related": data["related"]}),
+            ("", ""))
+
+    def test_radio_continuation_resends_watch_body_with_query(self):
+        seen = {}
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            seen.update(body=body, query=kwargs.get("query", ""))
+            return radio_data(["aaaaaaaaaaa"]), {"httpStatus": 200}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            _tracks, _token, meta = innertube._radio_page(
+                "seedseedsee", "tok/en+=", "none")
+        self.assertEqual(seen["body"]["playlistId"], "RDAMVMseedseedsee")
+        self.assertIn("watchEndpointMusicSupportedConfigs", seen["body"])
+        self.assertIn("ctoken=tok%2Fen%2B%3D", seen["query"])
+        self.assertIn("continuation=tok%2Fen%2B%3D", seen["query"])
+        self.assertEqual(meta["paramsKind"], "atv-watch+continuation")
+        self.assertNotIn("tok/en+=", json.dumps(meta))
+
+    def test_personalized_vs_generic_panel_proof(self):
+        def item(video_id, video_type, **extra):
+            renderer = panel_item(video_id)["playlistPanelVideoRenderer"]
+            renderer["navigationEndpoint"]["watchEndpoint"][
+                "watchEndpointMusicSupportedConfigs"][
+                "watchEndpointMusicConfig"]["musicVideoType"] = video_type
+            renderer.update(extra)
+            return {"playlistPanelVideoRenderer": renderer}
+
+        def tabbed(panel_contents, related_contents):
+            def tab(contents):
+                return {"tabRenderer": {"content": {
+                    "musicQueueRenderer": {"content": {
+                        "playlistPanelRenderer": {
+                            "contents": contents}}}}}}
+            return {"contents": {
+                "singleColumnMusicWatchNextResultsRenderer": {
+                    "tabbedRenderer": {
+                        "watchNextTabbedResultsRenderer": {
+                            "tabs": [tab(panel_contents),
+                                     tab(related_contents)]}}}}}
+
+        personalized = tabbed(
+            [item("seedseedsee", "MUSIC_VIDEO_TYPE_ATV", selected=True,
+                  likeStatus="LIKE", inLibrary=True,
+                  feedbackTokens={"add": "x"}),
+             item("aaaaaaaaaaa", "MUSIC_VIDEO_TYPE_ATV",
+                  likeStatus="INDIFFERENT", feedbackTokens={"add": "y"})],
+            [item("rrrrrrrrrrr", "MUSIC_VIDEO_TYPE_OMV")])
+        tracks, stats = innertube._radio_tracks_with_stats(
+            personalized, "seedseedsee")
+        # Related tab panel is not the queue.
+        self.assertEqual([t["videoId"] for t in tracks],
+                         ["seedseedsee", "aaaaaaaaaaa"])
+        self.assertEqual(stats["panelSource"], "queue-tab")
+        self.assertEqual(stats["seedPosition"], 0)
+        self.assertTrue(stats["seedSelected"])
+        self.assertEqual(stats["atvCount"], 2)
+        self.assertEqual(stats["omvCount"], 0)
+        self.assertEqual(stats["likeStatusCount"], 2)
+        self.assertEqual(stats["feedbackTokenCount"], 2)
+        self.assertEqual(stats["inLibraryCount"], 1)
+        self.assertEqual(stats["outsidePanelDiscarded"], 1)
+
+        generic = tabbed(
+            [item("seedseedsee", "MUSIC_VIDEO_TYPE_OMV"),
+             item("bbbbbbbbbbb", "MUSIC_VIDEO_TYPE_OMV"),
+             item("ccccccccccc", "MUSIC_VIDEO_TYPE_UGC")],
+            [])
+        _tracks, gstats = innertube._radio_tracks_with_stats(
+            generic, "seedseedsee")
+        self.assertFalse(gstats["seedSelected"])
+        self.assertEqual(gstats["selectedCount"], 0)
+        self.assertEqual(gstats["atvCount"], 0)
+        self.assertEqual(gstats["omvCount"], 2)
+        self.assertEqual(gstats["likeStatusCount"], 0)
+        self.assertEqual(gstats["feedbackTokenCount"], 0)
+        self.assertEqual(gstats["inLibraryCount"], 0)
+
+    def test_web_next_headers_and_context_shape(self):
+        self.connect()
+        captured = {}
+
+        class FakeResponse:
+            headers = {}
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def fake_urlopen(request, timeout=0):
+            captured["headers"] = dict(request.header_items())
+            captured["body"] = json.loads(request.data.decode())
+            captured["url"] = request.full_url
+            return FakeResponse()
+
+        with patch.object(innertube.urllib.request, "urlopen",
+                          side_effect=fake_urlopen):
+            innertube._radio_page("seedseedsee", "", "web")
+        headers = {k.lower(): v for k, v in captured["headers"].items()}
+        self.assertEqual(headers["origin"], "https://music.youtube.com")
+        self.assertEqual(headers["x-origin"], "https://music.youtube.com")
+        self.assertEqual(headers["x-goog-authuser"], "0")
+        self.assertIn("SAPISIDHASH", headers["authorization"])
+        context = captured["body"]["context"]
+        self.assertEqual(context["user"], {"lockedSafetyMode": False})
+        self.assertEqual(context["client"]["clientName"], "WEB_REMIX")
+        self.assertIn("utcOffsetMinutes", context["client"])
+        self.assertNotIn(SECRET, json.dumps(captured["body"]))
+
+    def test_radio_fills_limit_through_continuation(self):
+        # 50 first page incl. seed, JS filters seed and asks 1 more:
+        # the continuation must supply it (kept 49 -> 50), same source.
+        self.connect()
+        first_ids = ["seedseedsee"] + [
+            f"{index:011d}" for index in range(49)]
+        pages = [radio_data(first_ids, "cont-1"),
+                 radio_data(["zzzzzzzzzzz"])]
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            self.assertEqual(kwargs.get("auth_mode"), "web")
+            return pages.pop(0), {"httpStatus": 200,
+                                  "authenticated": True,
+                                  "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            first = innertube.radio_queue("seedseedsee", 50, reset=True)
+            second = innertube.radio_queue("seedseedsee", 1)
+        self.assertEqual(len(first["tracks"]), 50)
+        self.assertFalse(first["diagnostics"]["exhausted"])
+        self.assertEqual([t["videoId"] for t in second["tracks"]],
+                         ["zzzzzzzzzzz"])
+        self.assertEqual(second["diagnostics"]["source"], "web-account")
+        attempt = second["diagnostics"]["attempts"][0]
+        self.assertEqual(attempt["paramsKind"], "atv-watch+continuation")
+        self.assertNotIn("cont-1", json.dumps(second["diagnostics"]))
 
 
 if __name__ == "__main__":

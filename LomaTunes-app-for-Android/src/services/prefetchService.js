@@ -31,6 +31,38 @@ const PREFETCHED_URL_MAX_AGE_MS = 20 * 60 * 1000;
 const RETRY_DELAY_MS = 4000;
 const MAX_RETRY_ATTEMPTS = 3;
 const MAX_CONSECUTIVE_ERRORS = 2;
+// Per-task error backoff. An antibot/auth refusal (Next tracks
+// answering YTDLP_PROVIDER_BLOCKED while the current track's own
+// extraction succeeds) must not be re-extracted on every window
+// scheduling and every 12s window retry: that burst is what keeps
+// the block hot. The task waits, doubling per consecutive failure;
+// when the track actually becomes current, playback extraction is a
+// fresh top-level ladder and never waits on this backoff, so
+// autoplay does not depend on prefetch recovering first.
+const BLOCKED_BACKOFF_MS = 60 * 1000;
+const ERROR_BACKOFF_MS = 20 * 1000;
+const MAX_BACKOFF_MS = 5 * 60 * 1000;
+// Pause before the NEXT task after a blocked/auth refusal, so one
+// refused track does not instantly drag the following ones into the
+// same antibot answer.
+const BLOCKED_COOLDOWN_MS = 3000;
+const BLOCKED_CODES = new Set(['YTDLP_PROVIDER_BLOCKED', 'YTDLP_AUTH_REQUIRED']);
+
+function backoffFor(code, errorCount) {
+  const base = BLOCKED_CODES.has(code) ? BLOCKED_BACKOFF_MS : ERROR_BACKOFF_MS;
+  return Math.min(MAX_BACKOFF_MS, base * (2 ** Math.max(0, errorCount - 1)));
+}
+
+function errorPatch(previous, code, category) {
+  const errorCount = (Number(previous?.errorCount) || 0) + 1;
+  return {
+    errorCode: code || 'UNKNOWN',
+    errorCategory: category || null,
+    errorCount,
+    errorAt: Date.now(),
+    retryAfterAt: Date.now() + backoffFor(code, errorCount),
+  };
+}
 
 const listeners = new Set();
 const states = new Map();
@@ -224,8 +256,13 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
   const originalKey = taskKey(track, mediaType);
   const existing = states.get(originalKey);
 
-  if (existing?.status === 'ready' && !isStreamExpired(existing)) return 'ready';
-  if (existing?.status === 'downloading') return 'downloading';
+  if (existing?.status === 'ready' && !isStreamExpired(existing)) return { status: 'ready' };
+  if (existing?.status === 'downloading') return { status: 'downloading' };
+  // Still inside this task's error backoff: do not re-extract (the
+  // window retry timer is aligned to retryAfterAt instead).
+  if (existing?.status === 'error' && existing.retryAfterAt > Date.now()) {
+    return { status: 'backoff', code: existing.errorCode || null, retryAfterAt: existing.retryAfterAt };
+  }
 
   const startedMono = monotonicNowMs();
   let effectiveUri = track?.uri || null;
@@ -237,12 +274,17 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
       : await resolveAudioSource(track);
     if (resolvedSource?.uri) effectiveUri = resolvedSource.uri;
   } catch (error) {
-    logEvent('PREFETCH', 'Falha ao identificar fonte', { level: 'error', detail: { error: error.message } });
-    return 'error';
+    logEvent('PREFETCH', 'Falha ao identificar fonte', { level: 'error', detail: { error: error.message, code: error?.code || null } });
+    setState(originalKey, {
+      key: originalKey, type: mediaType, status: 'error',
+      title: track?.title || '', error: error?.message || 'Falha ao identificar fonte',
+      ...errorPatch(existing, error?.code, error?.category),
+    });
+    return { status: 'error', code: error?.code || null };
   }
   // The remote search may have finished after the user changed tracks.
   // Never start native extraction for an already-canceled window.
-  if (session !== activeSession || !enabled || pendingWindow) return 'cancelled';
+  if (session !== activeSession || !enabled || pendingWindow) return { status: 'cancelled' };
   if (!resolvedSource?.uri || resolvedSource.fallback) {
     if (mediaType === 'video') {
       // No official clip for this track: a settled answer, not an error.
@@ -250,11 +292,15 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
       // state is pruned when the track leaves the next-three window.
       setState(originalKey, { key: originalKey, type: mediaType, status: 'unavailable', title: track?.title || '', error: null });
       logEvent('PREFETCH', 'Clipe indisponível para a faixa (sem nova tentativa na janela)', { level: 'warn' });
-      return 'unavailable';
+      return { status: 'unavailable' };
     }
-    setState(originalKey, { key: originalKey, type: mediaType, status: 'error', title: track?.title || '', error: 'Sem endereço para a faixa selecionada' });
+    setState(originalKey, {
+      key: originalKey, type: mediaType, status: 'error', title: track?.title || '',
+      error: 'Sem endereço para a faixa selecionada',
+      ...errorPatch(existing, 'SOURCE_NOT_CONFIRMED', 'source'),
+    });
     logEvent('PREFETCH', `${mediaType} ignorado: fonte oficial não confirmada`, { level: 'warn' });
-    return 'error';
+    return { status: 'error', code: 'SOURCE_NOT_CONFIRMED' };
   }
 
   const quality = mediaType === 'video' ? '1440p' : AUDIO_QUALITY;
@@ -289,7 +335,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
 
     if (session !== activeSession || !enabled) {
       operation.warn('URL descartada: janela de pré-carga cancelada');
-      return 'cancelled';
+      return { status: 'cancelled' };
     }
 
     if (!result?.success || !result.url) {
@@ -297,19 +343,30 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
         const latencyMs = elapsedSince(startedMono);
         setState(originalKey, { status: 'cancelled', error: null, latencyMs });
         operation.warn('Pré-carga cancelada por outra requisição (será reagendada)');
-        return 'cancelled';
+        return { status: 'cancelled' };
       }
       consecutiveErrors += 1;
       const latencyMs = elapsedSince(startedMono);
+      const category = result?.category || result?.diagnostic?.category || null;
+      const patch = errorPatch(existing, result?.code, category);
       setState(originalKey, {
         status: 'error',
         error: result?.error || 'Falha no prefetch.',
         latencyMs,
+        ...patch,
       });
       operation.fail(`Falha ao pré-carregar (${result?.code || 'UNKNOWN'})`, {
         code: result?.code || null,
+        // Safe cause + how many clients refused + when this task may
+        // be retried: separates antibot from format/network without
+        // logging ids, titles or URLs beyond the existing idHash.
+        category,
+        attempts: Array.isArray(result?.extraction_attempts)
+          ? result.extraction_attempts.length
+          : (result?.diagnostic?.extractionAttempts?.length || 0),
+        retryInMs: Math.max(0, patch.retryAfterAt - Date.now()),
       });
-      return 'error';
+      return { status: 'error', code: result?.code || null, retryAfterAt: patch.retryAfterAt };
     }
 
     consecutiveErrors = 0;
@@ -331,26 +388,37 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
       mimeType: format.mime_type || result.mimeType || '',
       fromCache: result.fromCache === true,
       latencyMs,
+      errorCode: null,
+      errorCategory: null,
+      errorCount: 0,
+      retryAfterAt: null,
     });
     operation.success('URL de streaming pronta', {
       latencyMs,
       fromCache: result.fromCache === true,
       fonte: resolvedSource?.kind || 'original',
     });
-    return 'ready';
+    return { status: 'ready' };
   } catch (error) {
     if (session !== activeSession || !enabled) {
       operation.warn('Resposta descartada: janela de pré-carga cancelada');
-      return 'cancelled';
+      return { status: 'cancelled' };
     }
     consecutiveErrors += 1;
+    const patch = errorPatch(existing, error?.code, error?.category);
     setState(originalKey, {
       status: 'error',
       error: error?.message || 'Exceção.',
       latencyMs: elapsedSince(startedMono),
+      ...patch,
     });
-    operation.fail('Exceção ao pré-carregar', { erro: error?.message || 'exceção' });
-    return 'error';
+    operation.fail('Exceção ao pré-carregar', {
+      erro: error?.message || 'exceção',
+      code: error?.code || null,
+      category: error?.category || null,
+      retryInMs: Math.max(0, patch.retryAfterAt - Date.now()),
+    });
+    return { status: 'error', code: error?.code || null, retryAfterAt: patch.retryAfterAt };
   }
 }
 
@@ -358,8 +426,10 @@ async function runWindow(session, tasks, payload) {
   if (!tasks.length || !enabled) return;
   let cancelled = false;
   let hadError = false;
+  let earliestRetryAt = null;
 
-  for (const task of tasks) {
+  for (let index = 0; index < tasks.length; index += 1) {
+    const task = tasks[index];
     if (session !== activeSession || !enabled || pendingWindow) return;
     // An error in one song must not prevent trying the other two.
     if (totalCachedBytes() >= MAX_CACHE_BYTES) break;
@@ -373,10 +443,25 @@ async function runWindow(session, tasks, payload) {
     );
 
     if (session !== activeSession || !enabled || pendingWindow) return;
-    if (outcome === 'error') hadError = true;
-    if (outcome === 'cancelled') {
+    if (outcome?.status === 'error' || outcome?.status === 'backoff') {
+      hadError = true;
+      if (outcome.retryAfterAt) {
+        earliestRetryAt = earliestRetryAt === null
+          ? outcome.retryAfterAt
+          : Math.min(earliestRetryAt, outcome.retryAfterAt);
+      }
+    }
+    if (outcome?.status === 'cancelled') {
       cancelled = true;
       break;
+    }
+    // Blocked/auth refusal: cool down before extracting the next
+    // track, instead of walking straight into the same antibot
+    // answer for every following Next track.
+    if (outcome?.status === 'error' && BLOCKED_CODES.has(outcome.code)
+        && index < tasks.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, BLOCKED_COOLDOWN_MS));
+      if (session !== activeSession || !enabled || pendingWindow) return;
     }
   }
 
@@ -386,7 +471,12 @@ async function runWindow(session, tasks, payload) {
     // is ready before the current one ends.
     scheduleRetry(payload);
   } else if (hadError || consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
-    scheduleRetry(payload, RETRY_DELAY_MS * 3);
+    // Retry when the earliest failed task leaves its backoff, not on
+    // a fixed 12s hammer that re-extracts blocked tracks.
+    const backoffDelay = earliestRetryAt
+      ? Math.max(0, earliestRetryAt - Date.now()) : 0;
+    scheduleRetry(payload, Math.min(
+      MAX_BACKOFF_MS, Math.max(RETRY_DELAY_MS * 3, backoffDelay)));
   }
 
   for (const { track } of tasks) {
@@ -409,6 +499,10 @@ function buildWindowTasks(ahead, current) {
       const state = states.get(key);
       if (seen.has(key) || state?.status === 'downloading'
         || state?.status === 'unavailable'
+        // Error backoff: a blocked/failed task is not re-extracted
+        // until its retryAfterAt, however often the window is
+        // rescheduled by queue/playback effects.
+        || (state?.status === 'error' && state.retryAfterAt > Date.now())
         || (state?.status === 'ready' && !isStreamExpired(state))) continue;
       seen.add(key);
       tasks.push({ track, mediaType, offset: index + 1 });
@@ -450,7 +544,28 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
   pruneStaleStates(queue, currentIndex);
   const tasks = buildWindowTasks(ahead, current);
 
-  if (!tasks.length) return;
+  if (!tasks.length) {
+    // Everything ahead is ready/unavailable or waiting out an error
+    // backoff: wake up when the earliest backoff expires instead of
+    // dropping the retry (explicit scheduling cleared the old timer).
+    let earliestRetryAt = null;
+    for (const track of ahead) {
+      if (!track) continue;
+      for (const type of ['audio', 'video']) {
+        const state = states.get(taskKey(track, type));
+        if (state?.status === 'error' && state.retryAfterAt > Date.now()) {
+          earliestRetryAt = earliestRetryAt === null
+            ? state.retryAfterAt
+            : Math.min(earliestRetryAt, state.retryAfterAt);
+        }
+      }
+    }
+    if (earliestRetryAt) {
+      scheduleRetry(payload, Math.min(
+        MAX_BACKOFF_MS, Math.max(1000, earliestRetryAt - Date.now())));
+    }
+    return;
+  }
   activeWindowKey = key;
   logEvent('PREFETCH', `Janela de pré-carga: ${tasks.length} mídia(s)`, {
     detail: { currentIndex, mediaType },

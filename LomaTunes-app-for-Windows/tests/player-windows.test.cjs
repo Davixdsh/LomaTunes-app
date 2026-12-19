@@ -178,7 +178,7 @@ test('player audio view layers backdrop behind full-height content on Windows', 
   // as a sibling the Composition image painted over the XAML scroll content.
   assert.ok(view.indexOf('<ScrollView') < view.indexOf('layerStyles.backdrop'), 'backdrop inside ScrollView');
   assert.match(view, /translateY: scrollY/);
-  assert.match(view, /scroll: \{flex: 1, zIndex: 1/);
+  assert.match(view, /scroll: \{flex: 1, width: '100%', alignSelf: 'stretch', zIndex: 1/);
   // Playlist/preferences windows inside the ScrollView content too:
   // as ScrollView siblings they painted under the scroll content, so
   // the + and VERSÕES/GOSTOS buttons looked dead (window behind the

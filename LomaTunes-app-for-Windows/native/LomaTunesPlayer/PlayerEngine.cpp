@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <vector>
 #include <cmath>
 #include <sstream>
 
@@ -266,11 +267,38 @@ void PlayerEngine::EnsurePlayer() {
               " httpStatus=" + std::to_string(http));
           return;
         }
+        // Natural size + adaptive bitrates prove which variant was
+        // decoding when it failed (e.g. an undecodable 1440p VP9
+        // start vs the capped AVC variant). No URL/headers logged.
+        int64_t naturalWidth = 0;
+        int64_t naturalHeight = 0;
+        uint32_t downloadBitrate = 0;
+        uint32_t playbackBitrate = 0;
+        try {
+          auto session = sender.PlaybackSession();
+          naturalWidth = static_cast<int64_t>(session.NaturalVideoWidth());
+          naturalHeight = static_cast<int64_t>(session.NaturalVideoHeight());
+        } catch (...) {}
+        try {
+          AdaptiveMediaSource adaptive{nullptr};
+          {
+            std::lock_guard lock(m_mutex);
+            adaptive = m_adaptiveSource;
+          }
+          if (adaptive) {
+            downloadBitrate = adaptive.CurrentDownloadBitrate();
+            playbackBitrate = adaptive.CurrentPlaybackBitrate();
+          }
+        } catch (...) {}
         player_log::Write(
             "mediaFailed generation=" + std::to_string(generation) +
             " error=" + std::to_string(static_cast<int>(args.Error())) +
             " hr=" + std::to_string(static_cast<int64_t>(extended)) +
             " httpStatus=" + std::to_string(http) +
+            " natural=" + std::to_string(naturalWidth) + "x" +
+            std::to_string(naturalHeight) +
+            " downloadBitrate=" + std::to_string(downloadBitrate) +
+            " playbackBitrate=" + std::to_string(playbackBitrate) +
             " elapsedMs=" +
             std::to_string(player_log::NowMs() - m_loadStartedMs));
       Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
@@ -766,8 +794,6 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           // the queue skips to the next song. A large desired live
           // offset opens at the start of the DVR window instead; the
           // pending aligned position is then applied on MediaOpened.
-          // Initial bitrate near the 720p AVC variant avoids starting
-          // on a VP9 variant this PC may not decode (gray surface).
           try {
             result.MediaSource().DesiredLiveOffset(std::chrono::hours(24));
           } catch (winrt::hresult_error const& error) {
@@ -776,14 +802,14 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           } catch (...) {
             player_log::Write("adaptiveSetterFailed name=DesiredLiveOffset unknown");
           }
-          try {
-            result.MediaSource().InitialBitrate(1400000);
-          } catch (winrt::hresult_error const& error) {
-            player_log::Write("adaptiveSetterFailed name=InitialBitrate hr=" +
-                              std::to_string(static_cast<int64_t>(error.code())));
-          } catch (...) {
-            player_log::Write("adaptiveSetterFailed name=InitialBitrate unknown");
-          }
+          // Bitrate selection, from the manifest's own list.
+          // InitialBitrate must be one of AvailableBitrates: Davi's
+          // 0.5.1 log proved a round 1400000 (not in
+          // 191880,643977,798755,2513631,5160587) throws E_INVALIDARG
+          // (-2147024809), so no initial variant was pinned and the
+          // source could start on the highest (1440p, likely VP9/AV1)
+          // variant -- mediaFailed error=4 (SourceNotSupported)
+          // hr=3222091467 (MF_E_INVALID_STREAM_DATA) 6.1s later.
           // Cap adaptation below the VP9 720p variant: measured on a
           // real clip manifest, AVC runs 480p=1.35Mbps / 720p=2.56Mbps
           // while VP9 720p is 2.24Mbps, so a 2.5Mbps cap still allowed
@@ -791,24 +817,64 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           // extension, audio running. 1.4Mbps keeps the clip on the
           // AVC 480p variant (image over resolution) until a muxed AVC
           // MP4 is available from another client.
-          try {
-            result.MediaSource().DesiredMaxBitrate(1400000);
-          } catch (winrt::hresult_error const& error) {
-            player_log::Write("adaptiveSetterFailed name=DesiredMaxBitrate hr=" +
-                              std::to_string(static_cast<int64_t>(error.code())));
-          } catch (...) {
-            player_log::Write("adaptiveSetterFailed name=DesiredMaxBitrate unknown");
-          }
-          try {
+          // Choose the highest available bitrate at or below the cap
+          // as the exact InitialBitrate; if every variant is above
+          // the cap, take the lowest variant and raise the cap to it
+          // (a cap below every variant leaves nothing playable).
+          // DesiredMaxBitrate is set before InitialBitrate so the
+          // initial variant is never above the cap in effect.
+          {
+            constexpr uint32_t kBitrateCap = 1400000;
+            std::vector<uint32_t> available;
             std::string bitrates;
-            for (auto bitrate : result.MediaSource().AvailableBitrates()) {
-              if (!bitrates.empty()) bitrates += ",";
-              bitrates += std::to_string(bitrate);
+            try {
+              for (auto bitrate : result.MediaSource().AvailableBitrates()) {
+                available.push_back(bitrate);
+                if (!bitrates.empty()) bitrates += ",";
+                bitrates += std::to_string(bitrate);
+              }
+            } catch (...) {}
+            uint32_t chosen = 0;
+            for (uint32_t bitrate : available) {
+              if (bitrate <= kBitrateCap && bitrate > chosen) {
+                chosen = bitrate;
+              }
+            }
+            if (chosen == 0 && !available.empty()) {
+              chosen = *std::min_element(available.begin(), available.end());
+            }
+            uint32_t const effectiveCap =
+                chosen > kBitrateCap ? chosen : kBitrateCap;
+            if (chosen > 0) {
+              try {
+                result.MediaSource().DesiredMaxBitrate(effectiveCap);
+              } catch (winrt::hresult_error const& error) {
+                player_log::Write(
+                    "adaptiveSetterFailed name=DesiredMaxBitrate value=" +
+                    std::to_string(effectiveCap) + " hr=" +
+                    std::to_string(static_cast<int64_t>(error.code())));
+              } catch (...) {
+                player_log::Write(
+                    "adaptiveSetterFailed name=DesiredMaxBitrate unknown");
+              }
+              try {
+                result.MediaSource().InitialBitrate(chosen);
+              } catch (winrt::hresult_error const& error) {
+                player_log::Write(
+                    "adaptiveSetterFailed name=InitialBitrate value=" +
+                    std::to_string(chosen) + " hr=" +
+                    std::to_string(static_cast<int64_t>(error.code())));
+              } catch (...) {
+                player_log::Write(
+                    "adaptiveSetterFailed name=InitialBitrate unknown");
+              }
             }
             player_log::Write("adaptiveBitrates generation=" +
                               std::to_string(generation) + " available=" +
-                              bitrates + " cap=1400000");
-          } catch (...) {}
+                              bitrates + " cap=" +
+                              std::to_string(effectiveCap) + " initial=" +
+                              std::to_string(chosen));
+          }
           std::lock_guard lock(m_mutex);
           if (generation == m_generation) m_adaptiveSource = result.MediaSource();
         }

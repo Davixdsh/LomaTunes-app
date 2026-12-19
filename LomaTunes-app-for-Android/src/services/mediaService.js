@@ -113,7 +113,12 @@ function describeStreamResult(url, result) {
 
 function makeStreamFailure(error, context = {}) {
   const diagnostic = createStreamDiagnostic(error, context);
-  return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
+  return {
+    success: false, code: diagnostic.code, category: diagnostic.category,
+    // Explicit list (never null) so logs show which clients were tried.
+    extraction_attempts: diagnostic.extractionAttempts || [],
+    error: diagnostic.message, diagnostic,
+  };
 }
 
 export function isLocalYtDlpAvailable() { return useLocalYtDlp; }
@@ -173,7 +178,10 @@ const PERMANENT_AUDIO_ERRORS = new Set([
 
 export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
   if (type !== 'audio') return resolveStreamUrl(mediaUrl, type, options);
-  const key = `${options.quality || 'high'}:${mediaUrl}`;
+  // Alternate-client extractions are a different request: joining a
+  // normal in-flight extraction would silently drop the rotation the
+  // recovery ladder asked for (and vice versa).
+  const key = `${options.quality || 'high'}:${options.alternateClient === true ? 'alt:' : ''}${mediaUrl}`;
   if (options.bypassCache) {
     pendingAudioStreams.delete(key);
     return resolveStreamUrl(mediaUrl, type, options);
@@ -220,7 +228,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
   const extractionStartedAt = monotonicNowMs();
   if (useLocalYtDlp && !preferRemote) {
     try {
-      const result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true }) : await YtDlpBridge.getVideoStream(mediaUrl, quality);
+      const result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true }) : await YtDlpBridge.getVideoStream(mediaUrl, quality, { alternateClient: options.alternateClient === true });
       if (result?.success && result.url) {
         createPlaybackSource({ ...result, format: result }, type);
         const streamData = {
@@ -248,7 +256,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
         logEvent('INNERTUBE', `Extração local (${type}) concluída`, {
           level: 'success',
           durationMs: elapsedSince(extractionStartedAt),
-          detail: { operationId: options.operationId, quality, formato: result.ext || null, formatId: result.format_id || null, protocol: result.protocol || null, vcodec: result.vcodec || null, client: result.player_client, attempts: result.extraction_attempts, performanceStage: 'urlExtraction' },
+          detail: { operationId: options.operationId, quality, formato: result.ext || null, formatId: result.format_id || null, protocol: result.protocol || null, vcodec: result.vcodec || null, client: result.player_client, attempts: Array.isArray(result.extraction_attempts) ? result.extraction_attempts : [], performanceStage: 'urlExtraction' },
         });
         const stored = cacheStream(cacheKey, streamData);
         refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
@@ -258,7 +266,14 @@ async function resolveStreamUrl(mediaUrl, type, options) {
       logEvent('INNERTUBE', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
         level: 'warn',
         durationMs: elapsedSince(extractionStartedAt),
-        detail: { operationId: options.operationId, quality, attempts: result?.extraction_attempts || null },
+        detail: {
+          operationId: options.operationId, quality,
+          category: result?.category || null,
+          // Explicit list, never attempts=null: which clients refused
+          // is the evidence that separates antibot from a dead format.
+          attempts: Array.isArray(result?.extraction_attempts)
+            ? result.extraction_attempts : [],
+        },
       });
       localFailure = makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url: mediaUrl });
     } catch (error) {
@@ -271,7 +286,20 @@ async function resolveStreamUrl(mediaUrl, type, options) {
       localFailure = makeStreamFailure(error, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url: mediaUrl });
     }
     if (localFailure?.code === 'CANCELLED') return { success: false, ...localFailure };
-    if (localFailure && type !== 'video') { refreshOp?.fail('Renovação falhou', { code: localFailure.code }); return { ...localFailure, remoteFallback: 'SKIPPED' }; }
+    // A local extraction failure is NOT followed by the remote
+    // (Lavalink) server when local extraction exists -- for video
+    // either. That fallback waited the full 30s remote timeout in
+    // the middle of a flip/prefetch, then its late completion
+    // re-triggered clip search/audio restoration over audio that
+    // was already playing again. Recovery is local instead:
+    // alternate client/format, another clip, or prompt audio
+    // restoration (usePlayerPlayback). The remote server remains
+    // only for builds without local extraction, or an explicit
+    // preferRemote/allowRemoteFallback request.
+    if (localFailure && options.allowRemoteFallback !== true) {
+      refreshOp?.fail('Renovação falhou', { code: localFailure.code });
+      return { ...localFailure, remoteFallback: 'SKIPPED' };
+    }
   }
 
   try {

@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict
 
 from . import download as download_api
+from . import innertube as innertube_api
 from . import search as search_api
 from . import stream as stream_api
 from . import cache as cache_api
@@ -196,7 +197,13 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "audio_stream":
             return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True)
         if action == "video_stream":
-            return stream_api.get_video_stream_url(url, str(payload.get("quality", "1080p")))
+            # alternateClient rotates the extraction client/format on a
+            # flip retry (ANDROID_VR muxed MP4 before VISIONOS HLS),
+            # exactly like audio_stream; it used to be dropped here, so
+            # a rejected clip could only retry the identical source.
+            return stream_api.get_video_stream_url(
+                url, str(payload.get("quality", "1080p")),
+                alternate_client=payload.get("alternateClient") is True)
         if action == "video_file":
             return stream_api.get_video_file(
                 url,
@@ -216,9 +223,18 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
     except Exception as exc:
         message = str(exc) or "Erro desconhecido ao executar o provedor InnerTube."
         safe_message = stream_api._safe_message(message)
+        # An InnerTubeError already carries its classified code and
+        # per-client attempts; re-deriving the code from the message
+        # text lost both (a bare PYTHON_ERROR/YTDLP_ERROR with
+        # attempts=null in the log). Preserve them, with the safe
+        # category label, and only classify unclassified exceptions
+        # from their message.
+        code = str(getattr(exc, "code", "") or "") or _error_code(safe_message)
         return {
             "success": False,
-            "code": _error_code(safe_message),
+            "code": code,
+            "category": innertube_api.error_category(code, exc),
+            "httpStatus": int(getattr(exc, "http_status", 0) or 0),
             "stage": "PYTHON",
             "source": "PYTHON",
             "exceptionClass": type(exc).__name__,
@@ -226,6 +242,7 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             "originalError": safe_message,
             "error": safe_message,
             "message": safe_message,
+            "extraction_attempts": list(getattr(exc, "attempts", []) or []),
         }
 
 

@@ -58,8 +58,15 @@ async function request(action, payload = {}) {
     try {
       return logTiming(JSON.parse(await NativeLomaTunesPython.request(action, payloadJson)));
     } catch (e) {
-      return {success: false, code: 'PYTHON_ERROR', stage: 'PYTHON',
-        error: String(e?.message ?? e), message: String(e?.message ?? e)};
+      // Bridge-level failure (native throw / unparseable reply): keep
+      // a safe cause category and an explicit empty attempts list so
+      // diagnostics never show a bare PYTHON_ERROR with attempts=null.
+      const safe = String(e?.message ?? e)
+        .replace(/https?:\/\/[^\s"']+/gi, '[url]').slice(0, 300);
+      return {success: false, code: 'PYTHON_ERROR', category: 'python-bridge',
+        stage: 'PYTHON', source: 'PYTHON',
+        exceptionClass: String(e?.name || 'Error'),
+        extraction_attempts: [], error: safe, message: safe};
     } finally {
       if (inFlightRequests.get(key) === pending) inFlightRequests.delete(key);
     }
@@ -90,7 +97,7 @@ export async function getAudioFormats(url) { const r = await request('audio_form
 export async function getVideoFormats(url) { const r = await request('video_formats', {url}); return r.success ? r : {...r, formats: []}; }
 export async function getStreamUrl(url, formatId = '', type = 'audio') { return request('stream_url', {url, formatId, type}); }
 export async function getAudioStream(url, quality = 'high', options = {}) { return request('audio_stream', {url, quality, alternateClient: options?.alternateClient === true}); }
-export async function getVideoStream(url, quality = '720p') { return request('video_stream', {url, quality}); }
+export async function getVideoStream(url, quality = '720p', options = {}) { return request('video_stream', {url, quality, alternateClient: options?.alternateClient === true}); }
 export async function romanizeLyrics(lines, language = 'auto') {
   if (!isAvailable()) return unavailable();
   try { return logTiming(JSON.parse(await NativeLomaTunesPython.romanize(JSON.stringify({lines, language})))); }
@@ -189,6 +196,33 @@ function sanitizeDiagnostics(diagnostics) {
     received: Number(item?.received) || 0,
     kept: Number(item?.kept) || 0,
     code: String(item?.code || ''),
+    // Safe queue proof (categories/counts/hash only, never ids,
+    // titles or secrets): what was asked, which auth proof rode
+    // along, and whether the answer carried account markers.
+    endpoint: String(item?.endpoint || ''),
+    seedIdHash: String(item?.seedIdHash || ''),
+    playlistKind: String(item?.playlistKind || ''),
+    paramsKind: String(item?.paramsKind || ''),
+    tunerSettingValue: String(item?.tunerSettingValue || ''),
+    isAudioOnly: item?.isAudioOnly === true,
+    authProof: String(item?.authProof || ''),
+    pages: Number(item?.pages) || 0,
+    panelSource: String(item?.panelSource || ''),
+    panelItems: Number(item?.panelItems) || 0,
+    counterpartDiscarded: Number(item?.counterpartDiscarded) || 0,
+    outsidePanelDiscarded: Number(item?.outsidePanelDiscarded) || 0,
+    continuationPresent: item?.continuationPresent === true,
+    continuationKind: String(item?.continuationKind || ''),
+    seedPosition: Number.isFinite(item?.seedPosition)
+      ? item.seedPosition : -1,
+    seedSelected: item?.seedSelected === true,
+    selectedCount: Number(item?.selectedCount) || 0,
+    atvCount: Number(item?.atvCount) || 0,
+    omvCount: Number(item?.omvCount) || 0,
+    unknownTypeCount: Number(item?.unknownTypeCount) || 0,
+    likeStatusCount: Number(item?.likeStatusCount) || 0,
+    feedbackTokenCount: Number(item?.feedbackTokenCount) || 0,
+    inLibraryCount: Number(item?.inLibraryCount) || 0,
   });
   return {
     source: String(diagnostics?.source || 'none'),

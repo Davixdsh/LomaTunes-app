@@ -81,7 +81,7 @@ function cacheResult(key, data, useCache) {
   return data;
 }
 
-async function getStream(url, type, quality, useCache) {
+async function getStream(url, type, quality, useCache, options = {}) {
   if (!url) {
     const diagnostic = createStreamDiagnostic({ code: 'STREAM_URL_ERROR', message: 'URL não fornecida.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: type });
     return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
@@ -96,8 +96,8 @@ async function getStream(url, type, quality, useCache) {
   if (YtDlpBridge.isAvailable()) {
     try {
       const result = type === 'audio'
-        ? await YtDlpBridge.getAudioStream(url, quality)
-        : await YtDlpBridge.getVideoStream(url, quality);
+        ? await YtDlpBridge.getAudioStream(url, quality, { alternateClient: options.alternateClient === true })
+        : await YtDlpBridge.getVideoStream(url, quality, { alternateClient: options.alternateClient === true });
         
       if (result?.success && result.url) {
         createPlaybackSource({ ...result, format: result }, type);
@@ -115,7 +115,17 @@ async function getStream(url, type, quality, useCache) {
       localFailure = { code: error.code, error: error.message, diagnostic: createStreamDiagnostic(error, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url }) };
     }
     if (localFailure.code === 'CANCELLED') return { success: false, ...localFailure };
-    if (localFailure && type !== 'video') return { ...localFailure, remoteFallback: 'SKIPPED' };
+    // Same rule as mediaService: no 30s remote (Lavalink) wait after
+    // a local failure when local extraction exists, video included;
+    // recovery is the local alternate client/format ladder.
+    if (localFailure && options.allowRemoteFallback !== true) {
+      return {
+        ...localFailure,
+        category: localFailure.diagnostic?.category || localFailure.category || 'other',
+        extraction_attempts: localFailure.diagnostic?.extractionAttempts || [],
+        remoteFallback: 'SKIPPED',
+      };
+    }
   }
 
   try {
@@ -140,7 +150,7 @@ function toTrack(input, trackMeta) {
 }
 
 export async function getAudioStream(input, options = {}) {
-  const { quality = 'high', useCache = true, trackMeta = null } = options;
+  const { quality = 'high', useCache = true, trackMeta = null, alternateClient = false } = options;
   const operation = startOperation('STREAMING', 'Extraindo stream de áudio');
   const track = toTrack(input, trackMeta);
   const resolved = await resolveAudioSource(track);
@@ -149,7 +159,7 @@ export async function getAudioStream(input, options = {}) {
     operation.fail('Sem URL de mídia para o áudio');
     return { success: false, code: 'INVALID_URL', error: 'URL de áudio não encontrada.' };
   }
-  const result = await getStream(mediaUrl, 'audio', quality, useCache);
+  const result = await getStream(mediaUrl, 'audio', quality, useCache, { alternateClient });
   if (result?.success) {
     operation.success('Stream de áudio pronto', {
       fonte: resolved?.kind || 'original',
@@ -166,7 +176,7 @@ export async function getAudioStream(input, options = {}) {
  * YouTube (resolveVideoSource) and only then is the streaming URL extracted.
  */
 export async function getVideoStream(input, options = {}) {
-  const { quality = '1080p', useCache = true, trackMeta = null } = options;
+  const { quality = '1080p', useCache = true, trackMeta = null, alternateClient = false } = options;
   const operation = startOperation('STREAMING', 'Extraindo stream de vídeo');
   const track = toTrack(input, trackMeta);
   const resolved = await resolveVideoSource(track, { allowLocalSearch: true });
@@ -175,7 +185,7 @@ export async function getVideoStream(input, options = {}) {
     operation.fail('Sem URL de mídia para o vídeo');
     return { success: false, code: 'STREAM_VIDEO_NOT_FOUND', error: 'Nenhum videoclipe oficial foi encontrado.' };
   }
-  const result = await getStream(mediaUrl, 'video', quality, useCache);
+  const result = await getStream(mediaUrl, 'video', quality, useCache, { alternateClient });
   if (result?.success) {
     operation.success('Stream de vídeo pronto', {
       fonte: resolved?.kind || 'original',

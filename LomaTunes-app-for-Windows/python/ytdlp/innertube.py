@@ -146,6 +146,29 @@ class InnerTubeError(Exception):
         self.http_status = int(http_status or 0)
 
 
+# Safe failure category for diagnostics/logs: a short label derived
+# from the error code (or the playability reason category), never the
+# raw provider text, a URL, a token or a cookie.
+_ERROR_CATEGORIES = {
+    "YTDLP_PROVIDER_BLOCKED": "bot",
+    "YTDLP_AUTH_REQUIRED": "auth",
+    "YTDLP_VIDEO_UNAVAILABLE": "unavailable",
+    "YTDLP_FORMAT_NOT_FOUND": "format",
+    "YTDLP_TIMEOUT": "timeout",
+    "NETWORK_ERROR": "network",
+    "PYTHON_ERROR": "python",
+    "YTDLP_EXTRACTION_ERROR": "extraction",
+}
+
+
+def error_category(code: str = "", exception=None) -> str:
+    category = str(getattr(exception, "reason_category", "") or "")
+    if category:
+        return re.sub(r"[^A-Za-z0-9_-]", "", category)[:40]
+    return _ERROR_CATEGORIES.get(
+        str(code or getattr(exception, "code", "") or ""), "other")
+
+
 def _read_json(response) -> Dict[str, Any]:
     """Read a JSON response, honouring gzip when the server sends it.
 
@@ -264,11 +287,18 @@ def _set_cookie_headers(headers):
         return []
 
 
+def _request_context(client_name, context_client):
+    context = {"client": context_client}
+    if client_name == "WEB_REMIX":
+        context["user"] = {"lockedSafetyMode": False}
+    return context
+
+
 def _post_with_metadata(host: str, endpoint: str, client_name: str,
                         body: Dict[str, Any], timeout: float = 12.0,
                         account_required: bool = False,
                         auth_mode: str = "oauth",
-                        auth_override=None):
+                        auth_override=None, query: str = ""):
     """One InnerTube POST. Returns (data, metadata).
 
     auth_mode decides which credential may ride along:
@@ -297,7 +327,14 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
     if not web_client:
         context_client.setdefault("clientScreen", "WATCH")
         context_client.setdefault("platform", "MOBILE")
-    payload = {"context": {"client": context_client}}
+    if client_name == "WEB_REMIX":
+        # The official Music web client always carries these; without
+        # context.user / utcOffsetMinutes the request shape is not the
+        # signed-in web client the account queue is personalized for.
+        offset = getattr(time.localtime(), "tm_gmtoff", None)
+        if offset is not None:
+            context_client.setdefault("utcOffsetMinutes", int(offset // 60))
+    payload = {"context": _request_context(client_name, context_client)}
     payload.update(body)
     if auth_override is not None:
         auth = dict(auth_override)
@@ -325,14 +362,22 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
             **headers_auth,
         }
         if web_client:
+            # SAPISIDHASH is computed over this exact origin; the
+            # official client sends it as Origin as well as X-Origin.
+            # Without Origin the proof can be ignored and the answer
+            # silently degrades to a generic, unpersonalized one.
+            headers["Origin"] = f"https://{host}"
             headers["X-Origin"] = f"https://{host}"
+            if auth_mode == "web" or auth_override is not None:
+                # First (only) account of the captured browser profile.
+                headers["X-Goog-AuthUser"] = "0"
             headers["Referer"] = ("https://www.youtube.com/tv"
                                   if client_name == "TVHTML5"
                                   else f"https://{host}/")
             if visitor:
                 headers["X-Goog-Visitor-Id"] = visitor
         request = urllib.request.Request(
-            f"https://{host}/youtubei/v1/{endpoint}?prettyPrint=false",
+            f"https://{host}/youtubei/v1/{endpoint}?prettyPrint=false{query}",
             data=json.dumps(
                 send_payload if send_payload is not None else payload
             ).encode("utf-8"),
@@ -348,8 +393,10 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
         keep = ("videoId", "query", "params", "browseId", "continuation",
                 "playlistId", "isAudioOnly",
                 "enablePersistentPlaylistPanel", "tunerSettingValue",
+                "watchEndpointMusicSupportedConfigs",
                 "racyCheckOk", "contentCheckOk")
-        minimal = {"context": {"client": dict(client["context"])}}
+        minimal = {"context": _request_context(
+            client_name, dict(client["context"]))}
         minimal.update({key: body[key] for key in keep if key in body})
         return minimal
 
@@ -878,7 +925,7 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
         raise InnerTubeError(
             f"InnerTube HTTP {exc.code}" + (f": {detail}" if detail else ""),
             "YTDLP_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
-            else "NETWORK_ERROR")
+            else "NETWORK_ERROR", http_status=exc.code)
     except InnerTubeError:
         raise
     except Exception as exc:
@@ -1154,7 +1201,9 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
             data = (_account_player(video_id, client_name) if use_account
                     else _player(video_id, client_name))
         except InnerTubeError as exc:
-            _log_attempt(client_name, use_account, exc.code)
+            _log_attempt(client_name, use_account, exc.code,
+                         category=error_category(exc.code, exc),
+                         httpStatus=int(getattr(exc, "http_status", 0) or 0))
             _remember(exc, client_name, use_account)
             continue
         error = _playability_error(data)
@@ -1163,9 +1212,12 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                          playabilityStatus=error.playability_status,
                          reasonCategory=error.reason_category)
             _remember(error, client_name, use_account)
-            if error.code in ("YTDLP_AUTH_REQUIRED",
-                              "YTDLP_PROVIDER_BLOCKED"):
-                _visitor_data(force=True)
+            # No anonymous-visitor refresh here: none of the extraction
+            # clients (VISIONOS mints its own, ANDROID_VR/IOS/ANDROID/
+            # TVHTML5 never send it) consumes that visitor, so forcing
+            # a sw.js_data fetch after every bot/auth refusal was a
+            # pure extra request that kept the antibot surface hot
+            # while prefetch walked the next tracks.
             continue
         formats = _formats(data)
         fmt = (_pick_audio(formats, quality) if media_type == "audio"
@@ -1175,10 +1227,12 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
             if not _url_ok(result["url"],
                            _CLIENTS[client_name]["user_agent"]):
                 _log_attempt(client_name, use_account, "url-refused",
-                             format_id=result["format_id"])
-                _remember(InnerTubeError(
-                    "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED"),
-                    client_name, use_account)
+                             format_id=result["format_id"],
+                             category="url-refused")
+                refused = InnerTubeError(
+                    "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED")
+                refused.reason_category = "url-refused"
+                _remember(refused, client_name, use_account)
                 continue
             # VISIONOS (first client) usually offers only HLS, whose
             # variants can be VP9/AV1 this PC cannot decode: audio with
@@ -2108,18 +2162,41 @@ def _radio_track(item):
         "isLive": "LIVE" in badges.upper(), "is_live": "LIVE" in badges.upper(),
         "sourceName": "youtube_music_radio", "resultType": "song"}
 
-def _radio_tracks_with_stats(data):
-    """Queue tracks from a next response, scoped to the panel.
+def _queue_panels(data):
+    """(panel contents lists, source label) for a next response.
 
-    Only playlistPanelRenderer.contents and
-    playlistPanelContinuation.contents are the queue, in panel order.
-    A wrapper contributes only its primaryRenderer; its counterpart
-    (the alternate audio/video version of the same slot) is discarded
-    and counted, never queued as an extra track. Renderers elsewhere
-    in the response (shelves, headers, related items) are not queue
-    entries and are discarded and counted too. Counts are safe
-    diagnostics: numbers only, no ids or titles.
+    The queue is exactly one panel: the first tab's
+    musicQueueRenderer panel on a first page, or
+    continuationContents.playlistPanelContinuation on a continuation
+    page. Other tabs (lyrics/related) and shelves elsewhere in the
+    response are not the queue, even when they carry the same
+    renderer shapes. The walk fallback only covers response shapes
+    without the canonical tab path.
     """
+    if isinstance(data, dict):
+        contents = data.get("contents")
+        tabs = (((((contents if isinstance(contents, dict) else {})
+                   .get("singleColumnMusicWatchNextResultsRenderer") or {})
+                  .get("tabbedRenderer") or {})
+                 .get("watchNextTabbedResultsRenderer") or {})
+                .get("tabs") or [])
+        for tab in tabs if isinstance(tabs, list) else []:
+            content = ((tab.get("tabRenderer") or {}).get("content") or {}) \
+                if isinstance(tab, dict) else {}
+            panel = (((content.get("musicQueueRenderer") or {})
+                      .get("content") or {})
+                     .get("playlistPanelRenderer") or {})
+            if isinstance(panel, dict) and isinstance(
+                    panel.get("contents"), list):
+                return [panel], "queue-tab"
+        # A real continuation page carries no contents/tab tree;
+        # with one present, the walk below decides (mixed shapes).
+        if "contents" not in data:
+            continuation = ((data.get("continuationContents") or {})
+                            .get("playlistPanelContinuation") or {})
+            if isinstance(continuation, dict) and isinstance(
+                    continuation.get("contents"), list):
+                return [continuation], "continuation"
     panels = []
     for node in _walk(data):
         for key in ("playlistPanelRenderer",
@@ -2127,10 +2204,30 @@ def _radio_tracks_with_stats(data):
             panel = node.get(key)
             if isinstance(panel, dict) and isinstance(
                     panel.get("contents"), list):
-                panels.append(panel["contents"])
+                panels.append(panel)
+    return panels, "walk" if panels else "none"
+
+
+def _radio_tracks_with_stats(data, seed=""):
+    """Queue tracks from a next response, scoped to the queue panel.
+
+    Only the queue panel's contents are the queue, in panel order.
+    A wrapper contributes only its primaryRenderer; its counterpart
+    (the alternate audio/video version of the same slot) is discarded
+    and counted, never queued as an extra track. Renderers elsewhere
+    in the response (related tab, shelves, headers) are not queue
+    entries and are discarded and counted too.
+
+    Stats are safe diagnostics: counts and categories only, no ids
+    or titles. The account-proof counts (likeStatus / feedbackTokens
+    / inLibrary / selected seed / ATV vs OMV mix) are what separates
+    a personalized account queue from a generic radio answer in the
+    log: idsHash alone only proves queue == grid.
+    """
+    panels, panel_source = _queue_panels(data)
     inside_ids = set()
-    for contents in panels:
-        for item in contents:
+    for panel in panels:
+        for item in panel["contents"]:
             for sub in _walk(item):
                 inside_ids.add(id(sub))
 
@@ -2156,13 +2253,20 @@ def _radio_tracks_with_stats(data):
 
     tracks, seen = [], set()
     stats = {"panelItems": 0, "counterpartDiscarded": 0,
-             "outsidePanelDiscarded": count_outside(data)}
-    for contents in panels:
-        for item in contents:
+             "outsidePanelDiscarded": count_outside(data),
+             "panelSource": panel_source,
+             "selectedCount": 0, "seedPosition": -1,
+             "seedSelected": False,
+             "atvCount": 0, "omvCount": 0, "unknownTypeCount": 0,
+             "likeStatusCount": 0, "feedbackTokenCount": 0,
+             "inLibraryCount": 0}
+    for panel in panels:
+        for item in panel["contents"]:
             if not isinstance(item, dict):
                 continue
             stats["panelItems"] += 1
             track = None
+            raw = None
             wrapper = item.get("playlistPanelVideoWrapperRenderer")
             panel_video = item.get("playlistPanelVideoRenderer")
             responsive = item.get("musicResponsiveListItemRenderer")
@@ -2177,16 +2281,41 @@ def _radio_tracks_with_stats(data):
                     stats["counterpartDiscarded"] += discarded or 1
                 primary = wrapper.get("primaryRenderer") or {}
                 if isinstance(primary, dict):
-                    track = _radio_track(
-                        primary.get("playlistPanelVideoRenderer")
-                        or primary)
+                    raw = primary.get("playlistPanelVideoRenderer") or primary
+                    track = _radio_track(raw)
             elif isinstance(panel_video, dict):
+                raw = panel_video
                 track = _radio_track(panel_video)
             elif isinstance(responsive, dict):
+                raw = responsive
                 track = _playlist_track(responsive, True)
             elif isinstance(lockup, dict) and "SHORTS" not in str(
                     lockup.get("contentType") or ""):
+                raw = lockup
                 track = _lockup_track(lockup)
+            if isinstance(raw, dict):
+                if raw.get("selected") is True:
+                    stats["selectedCount"] += 1
+                if raw.get("likeStatus"):
+                    stats["likeStatusCount"] += 1
+                if isinstance(raw.get("feedbackTokens"), dict) and \
+                        raw["feedbackTokens"]:
+                    stats["feedbackTokenCount"] += 1
+                if raw.get("inLibrary") is True:
+                    stats["inLibraryCount"] += 1
+            if track:
+                video_type = str(track.get("musicVideoType") or "")
+                if video_type.endswith("_ATV"):
+                    stats["atvCount"] += 1
+                elif video_type.endswith("_OMV"):
+                    stats["omvCount"] += 1
+                else:
+                    stats["unknownTypeCount"] += 1
+                if seed and track["videoId"] == seed:
+                    if stats["seedPosition"] < 0:
+                        stats["seedPosition"] = len(tracks)
+                    if isinstance(raw, dict) and raw.get("selected") is True:
+                        stats["seedSelected"] = True
             if track and track.get("videoId") not in seen:
                 seen.add(track["videoId"]); tracks.append(track)
     return tracks, stats
@@ -2195,25 +2324,76 @@ def _radio_tracks(data):
     return _radio_tracks_with_stats(data)[0]
 
 def _radio_continuation(data):
-    for node in _walk(data):
-        for key in ("playlistPanelRenderer",
-                    "playlistPanelContinuation"):
-            panel = node.get(key)
-            if isinstance(panel, dict):
-                for sub in _walk(panel.get("continuations") or []):
-                    token = ((sub.get("nextContinuationData") or {}).get("continuation") or "")
-                    if token:
-                        return str(token)
-    return _continuation_token(data)
+    """(token, kind) for the queue panel only.
+
+    Automix/radio continuations live under nextRadioContinuationData;
+    nextContinuationData is the plain playlist shape. Reading only
+    the latter (and falling back to any continuationItemRenderer in
+    the whole response, e.g. the related tab) gave a dead or foreign
+    token, so the queue exhausted after the first page and could
+    never fill 50 after filtering. The token itself is never logged;
+    only its kind is.
+    """
+    panels, _source = _queue_panels(data)
+    for key, kind in (("nextRadioContinuationData", "radio"),
+                      ("nextContinuationData", "next")):
+        for panel in panels:
+            for sub in _walk(panel.get("continuations") or []):
+                token = ((sub.get(key) or {}).get("continuation") or "")
+                if token:
+                    return str(token), kind
+    for panel in panels:
+        for item in panel["contents"]:
+            renderer = item.get("continuationItemRenderer") \
+                if isinstance(item, dict) else None
+            if isinstance(renderer, dict):
+                endpoint = renderer.get("continuationEndpoint") or {}
+                token = ((endpoint.get("continuationCommand") or {})
+                         .get("token") or "")
+                if token:
+                    return str(token), "item"
+    return "", ""
+
+def _fnv_id_hash(video_id):
+    """Same FNV-1a proof as JS queueIdsHash for one id (no raw id)."""
+    value = 0x811C9DC5
+    for char in str(video_id or ""):
+        value ^= ord(char)
+        value = (value * 0x01000193) & 0xFFFFFFFF
+    value ^= 0x0A
+    value = (value * 0x01000193) & 0xFFFFFFFF
+    return format(value, "08x")
 
 def _radio_page(seed, continuation, auth_mode):
-    body = {"continuation": continuation} if continuation else {
-        "videoId": seed, "playlistId": "RDAMVM" + seed, "isAudioOnly": True,
+    # The watch queue YouTube Music shows when a song is pressed:
+    # RDAMVM<seed> automix pinned to the seed as an ATV (song) watch
+    # endpoint. Without watchEndpointMusicSupportedConfigs the seed
+    # is treated as a generic video and the answer is a discovery
+    # radio (OMV versions mixed in, mostly never-heard tracks), not
+    # the account's song queue -- even with a valid session. The
+    # radio variant (params="wAEB") is a different, reshuffled mix
+    # and is deliberately not sent. racyCheckOk/contentCheckOk are
+    # www watch fields, not Music next fields.
+    body = {
+        "videoId": seed, "playlistId": "RDAMVM" + seed,
+        "isAudioOnly": True,
         "enablePersistentPlaylistPanel": True,
         "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
-        "racyCheckOk": True, "contentCheckOk": True}
-    data, meta = _post_with_metadata("music.youtube.com", "next", "WEB_REMIX",
-        body, timeout=15, account_required=(auth_mode == "web"), auth_mode=auth_mode)
+        "watchEndpointMusicSupportedConfigs": {
+            "watchEndpointMusicConfig": {
+                "hasPersistentPlaylistPanel": True,
+                "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}}}
+    query = ""
+    if continuation:
+        # Continuation resends the same watch body; the token rides
+        # as ctoken/continuation query params, never in diagnostics.
+        import urllib.parse as _parse
+        quoted = _parse.quote(str(continuation), safe="")
+        query = f"&ctoken={quoted}&continuation={quoted}"
+    data, meta = _post_with_metadata(
+        "music.youtube.com", "next", "WEB_REMIX", body, timeout=15,
+        account_required=(auth_mode == "web"), auth_mode=auth_mode,
+        query=query)
     if auth_mode == "web" and not meta.get("authenticated"):
         # The session exists in storage but no SAPISID proof rode
         # along (no cookie matched the Music host, or only
@@ -2225,9 +2405,19 @@ def _radio_page(seed, continuation, auth_mode):
             "WEB_SESSION_NO_COOKIES", http_status=401)
         error.meta = meta
         raise error
-    tracks, stats = _radio_tracks_with_stats(data)
+    tracks, stats = _radio_tracks_with_stats(data, seed)
     meta.update(stats)
-    return tracks, _radio_continuation(data), meta
+    token, kind = _radio_continuation(data)
+    meta.update({
+        "endpoint": "next", "seedIdHash": _fnv_id_hash(seed),
+        "playlistKind": "RDAMVM",
+        "paramsKind": "atv-watch+continuation" if continuation
+                      else "atv-watch",
+        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+        "isAudioOnly": True,
+        "continuationPresent": bool(token),
+        "continuationKind": kind})
+    return tracks, token, meta
 
 def radio_queue(video_id, limit=30, reset=False):
     seed = video_id_from_url(str(video_id or ""))
@@ -2247,11 +2437,22 @@ def radio_queue(video_id, limit=30, reset=False):
                 _RADIO_BUFFERS.pop(key, None)
             buffer = _RADIO_BUFFERS.setdefault(key, {"tracks": [], "continuation": "",
                 "exhausted": False, "seen": set(), "started": False, "served": 0})
-            diag = {"source": source, "client": "WEB_REMIX", "state": "error",
+            diag = {"source": source, "client": "WEB_REMIX",
+                    "endpoint": "next", "state": "error",
                     "httpStatus": 0, "received": 0, "kept": 0, "code": "",
                     "authProof": "", "panelItems": 0,
                     "counterpartDiscarded": 0,
-                    "outsidePanelDiscarded": 0}
+                    "outsidePanelDiscarded": 0,
+                    "seedIdHash": _fnv_id_hash(seed),
+                    "playlistKind": "RDAMVM", "paramsKind": "",
+                    "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+                    "isAudioOnly": True, "pages": 0,
+                    "continuationPresent": False,
+                    "continuationKind": "", "panelSource": "",
+                    "seedPosition": -1, "seedSelected": False,
+                    "selectedCount": 0, "atvCount": 0, "omvCount": 0,
+                    "unknownTypeCount": 0, "likeStatusCount": 0,
+                    "feedbackTokenCount": 0, "inLibraryCount": 0}
             try:
                 while len(buffer["tracks"]) < limit and not buffer["exhausted"]:
                     if buffer["started"] and not buffer["continuation"]:
@@ -2260,8 +2461,23 @@ def radio_queue(video_id, limit=30, reset=False):
                     buffer["started"] = True
                     diag["httpStatus"] = meta.get("httpStatus", 0)
                     diag["authProof"] = meta.get("authProof", "")
+                    diag["pages"] += 1
+                    for field in ("paramsKind", "continuationKind",
+                                  "panelSource"):
+                        if meta.get(field):
+                            diag[field] = meta[field]
+                    diag["continuationPresent"] = bool(
+                        meta.get("continuationPresent"))
+                    if diag["seedPosition"] < 0:
+                        diag["seedPosition"] = int(
+                            meta.get("seedPosition", -1))
+                    diag["seedSelected"] = bool(
+                        diag["seedSelected"] or meta.get("seedSelected"))
                     for field in ("panelItems", "counterpartDiscarded",
-                                  "outsidePanelDiscarded"):
+                                  "outsidePanelDiscarded", "selectedCount",
+                                  "atvCount", "omvCount",
+                                  "unknownTypeCount", "likeStatusCount",
+                                  "feedbackTokenCount", "inLibraryCount"):
                         diag[field] += int(meta.get(field) or 0)
                     diag["received"] += len(tracks)
                     for track in tracks:

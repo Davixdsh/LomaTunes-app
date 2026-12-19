@@ -248,6 +248,70 @@ function configuredHarness() {
     await act(async () => tree.unmount());
   });
 
+  await test('mounted Home: focus reuses a fresh shelf, empty retries, account/pull force', async () => {
+    const rn = {
+      View: 'View', Text: 'Text', ScrollView: 'ScrollView', FlatList: 'FlatList',
+      TouchableOpacity: 'TouchableOpacity', RefreshControl: 'RefreshControl',
+      ActivityIndicator: 'ActivityIndicator',
+      StyleSheet: { create: x => x },
+      useWindowDimensions: () => ({ width: 1000 }),
+      Platform: { OS: 'android', isTV: false },
+      NativeModules: {},
+      BackHandler: { addEventListener: () => ({ remove() {} }) },
+      AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    };
+    const state = { auth: { currentUser: null }, getDocsImpl: async () => { throw offlineError(); } };
+    const h = harness({
+      ...firebaseMocks(state),
+      'react-native': rn,
+      '../components/MusicCard': ({ track }) => React.createElement('MusicCard', { title: track.title }),
+      '../components/TrackArtwork': () => React.createElement('Artwork'),
+      '../components/Focusable': ({ children }) => React.createElement('Focusable', null, children),
+    });
+    let homeCalls = 0;
+    let shelf = [];
+    h.bridge.youtubeAuthStatus = async () => ({ signedIn: false, oauth: { signedIn: false }, web: { signedIn: false } });
+    h.bridge.youtubeHome = async () => {
+      homeCalls++;
+      return { tracks: shelf, diagnostics: { source: 'anonymous-music' } };
+    };
+    h.bridge.youtubeRadio = async () => ({ tracks: [] });
+    let focusListener = null;
+    const navigation = {
+      navigate() {},
+      addListener: (event, cb) => { if (event === 'focus') focusListener = cb; return () => {}; },
+    };
+    const Home = h.load('src/screens/Home.js').default;
+    let tree;
+    // Mount with an empty shelf: it must NOT be cached.
+    await act(async () => { tree = renderer.create(React.createElement(Home, { navigation })); });
+    assert.equal(homeCalls, 1);
+    shelf = [song('abcdefghijk', 'Dynamite', 'BTS')];
+    await act(async () => { focusListener(); });
+    assert.equal(homeCalls, 2, 'empty shelf retries on focus');
+    // Fresh non-empty shelf: focus toggles do not refetch.
+    await act(async () => { focusListener(); focusListener(); focusListener(); });
+    assert.equal(homeCalls, 2, 'fresh shelf reused across focus toggles');
+    // Pull-to-refresh forces.
+    const scroll = tree.root.findByType('ScrollView');
+    await act(async () => { scroll.props.refreshControl.props.onRefresh(); });
+    assert.equal(homeCalls, 3, 'pull-to-refresh forces a reload');
+    // Account change forces even inside the TTL.
+    const account = h.load('src/services/youtubeAccountService.js');
+    await act(async () => { account.notifyYouTubeAccountChanged({ signedIn: false }); });
+    assert.equal(homeCalls, 4, 'account change forces a reload');
+    // Past the TTL, focus reloads again.
+    const realNow = Date.now;
+    Date.now = () => realNow() + 6 * 60 * 1000;
+    try {
+      await act(async () => { focusListener(); });
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(homeCalls, 5, 'expired shelf reloads on focus');
+    await act(async () => tree.unmount());
+  });
+
   await test('Home never renders the raw technical error message', () => {
     const source = fs.readFileSync(
       path.join(__dirname, '..', 'src', 'screens', 'Home.js'), 'utf8');

@@ -40,11 +40,18 @@ def _error(message: str, exception: Optional[BaseException] = None) -> Dict[str,
     return {
         "success": False, "code": code, "stage": "INNERTUBE_EXTRACTION",
         "source": "INNERTUBE", "provider": "YOUTUBE",
+        # Safe cause label (bot/auth/format/...) so a bare PYTHON_ERROR
+        # or PROVIDER_BLOCKED in the log still says which kind of
+        # refusal it was; never the raw provider text.
+        "category": innertube.error_category(code, exception),
+        "httpStatus": int(getattr(exception, "http_status", 0) or 0),
         "exceptionClass": type(exception).__name__ if exception else "InnerTubeError",
         "exceptionMessage": safe, "originalError": safe, "providerError": safe,
         "error": safe, "message": safe, "url": "",
         # Per-client extraction diagnostics (client/code/format only).
-        "extraction_attempts": getattr(exception, "attempts", []) or [],
+        # Always a list: the JS log used to show attempts=null when a
+        # bridge-level PYTHON_ERROR carried no field at all.
+        "extraction_attempts": list(getattr(exception, "attempts", []) or []),
     }
 
 def _detect_mime_type(ext: str, media_type: str) -> str:

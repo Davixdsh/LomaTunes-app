@@ -103,8 +103,10 @@ async function test(name, fn) { await fn(); count++; console.log(`PASS ${name}`)
       ] };
     });
     const rec = h.load('src/services/recommendationService.js');
+    // Local algorithm preserved behind the flag: explicitly on here.
     const result = await rec.buildAutomaticQueue(
-      song('seedseed123', 'Seed', 'BTS', { genre: 'k-pop' }), { maxResults: 6 }
+      song('seedseed123', 'Seed', 'BTS', { genre: 'k-pop' }),
+      { maxResults: 6, localQueueEnabled: true }
     );
     assert.equal(result.tracks.length, 6);
     assert.ok(!result.tracks.some(track => track.title.includes('Official Music Video')));
@@ -132,6 +134,70 @@ async function test(name, fn) { await fn(); count++; console.log(`PASS ${name}`)
     assert.ok(ranked.findIndex(t => t.title === 'Obscure') > ranked.findIndex(t => t.title === 'Famous'));
     // Internal source tags never leak into the queue tracks.
     assert.ok(ranked.every(t => !('__recSource' in t) && !('__recRank' in t)));
+  });
+
+  await test('local queue disabled by default: only account queue, never local or generic radio', async () => {
+    const seed = song('seedseed123', 'Seed', 'BTS');
+    const accountTracks = [
+      song('aaaaaaaaaaa', 'Account One', 'BTS'),
+      song('bbbbbbbbbbb', 'Account Two', 'Other'),
+    ];
+    const bridgeFor = (source, tracks, accountState = '') => ({
+      '../native/YtDlpBridge': {
+        isAvailable: () => true,
+        logStreamEvent() {},
+        search: async () => ({ success: true, tracks: [] }),
+        youtubeRadio: async () => ({
+          success: true, tracks, count: tracks.length,
+          diagnostics: { source, state: 'ok', accountState,
+            exhausted: true, attempts: [{ source, state: 'ok',
+              endpoint: 'next', playlistKind: 'RDAMVM',
+              paramsKind: 'atv-watch', authProof: 'sapisid' }] },
+        }),
+      },
+      './musicService': { getMostPlayed: async () => ({ tracks: [] }),
+        getHistory: async () => ({ history: [] }),
+        getPlaylists: async () => ({ playlists: [] }),
+        getPlaylistTracks: async () => ({ tracks: [] }) },
+    });
+
+    // Flag default is off.
+    let h = harness(bridgeFor('web-account', accountTracks));
+    let rec = h.load('src/services/recommendationService.js');
+    assert.equal(rec.LOCAL_QUEUE_ENABLED, false);
+    // Short account page stays short: no local completion/rerank.
+    let result = await rec.buildAutomaticQueue(seed, { maxResults: 6 });
+    assert.equal(result.tracks.map(t => t.videoId).join(','),
+      'aaaaaaaaaaa,bbbbbbbbbbb');
+    assert.equal(result.gridSource, 'account');
+    assert.equal(result.localQueue, 'disabled');
+    // Extension is account-only too.
+    result = await rec.extendAutomaticQueue(seed, {
+      existingTracks: [seed], maxResults: 6,
+      currentTrack: accountTracks[0], queueSource: 'web-account',
+    });
+    assert.equal(result.tracks.map(t => t.videoId).join(','),
+      'aaaaaaaaaaa,bbbbbbbbbbb');
+
+    // Generic anonymous radio is discarded, honestly labelled.
+    h = harness(bridgeFor('anonymous-radio', accountTracks, 'expired'));
+    rec = h.load('src/services/recommendationService.js');
+    result = await rec.buildAutomaticQueue(seed, { maxResults: 6 });
+    assert.equal(result.tracks.length, 0);
+    assert.equal(result.gridSource, 'fallback');
+    assert.equal(result.radioAccountState, 'expired');
+    result = await rec.extendAutomaticQueue(seed, {
+      existingTracks: [seed], maxResults: 6, currentTrack: seed,
+      queueSource: 'web-account', allowFallback: true,
+    });
+    assert.equal(result.tracks.length, 0);
+
+    // No session at all: empty, not local.
+    h = harness(bridgeFor('none', []));
+    rec = h.load('src/services/recommendationService.js');
+    result = await rec.buildAutomaticQueue(seed, { maxResults: 6 });
+    assert.equal(result.tracks.length, 0);
+    assert.equal(result.localQueue, 'disabled');
   });
 
   console.log(`${count} recommendation groups passed`);

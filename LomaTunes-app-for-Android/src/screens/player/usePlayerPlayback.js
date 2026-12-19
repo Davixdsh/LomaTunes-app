@@ -41,7 +41,7 @@ import * as YtDlpBridge from '../../native/YtDlpBridge';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import { reportPlay } from '../../services/musicService';
 import { recordRecommendationSignal, recommendationSongKey } from '../../services/recommendationProfileService';
-import { cancelPrefetch, getPrefetchedStream } from '../../services/prefetchService';
+import { cancelPrefetch, clearPrefetchState, getPrefetchedStream } from '../../services/prefetchService';
 import { reportYouTubeHistory } from '../../services/youtubeHistoryService';
 
 const SEEK_MIN_STEP_MS = 5000;
@@ -62,9 +62,20 @@ function isForbiddenPlayerError(error) {
 // A load replaced by a newer generation is not a failure and must not be
 // mistaken for one (undefined used to read as a failed flip): callers get
 // an explicit superseded result and leave the newer load's state alone.
-function supersededResult() {
-  return { success: false, reason: 'superseded', diagnostic: { code: 'SUPERSEDED' } };
+function supersededResult(chainId) {
+  return { success: false, reason: 'superseded', chainId, diagnostic: { code: 'SUPERSEDED' } };
 }
+
+// Extraction failures where a fresh local extraction with the
+// alternate client/format can plausibly succeed (antibot answering
+// one client, a bridge/Python failure, a timeout). Permanent
+// failures (unavailable, no format, no clip) skip straight to
+// another clip / audio restoration.
+const ALTERNATE_VIDEO_CODES = new Set([
+  'PYTHON_ERROR', 'YTDLP_PROVIDER_BLOCKED', 'YTDLP_AUTH_REQUIRED',
+  'YTDLP_TIMEOUT', 'YTDLP_EXTRACTION_ERROR', 'STREAM_TIMEOUT',
+  'PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT',
+]);
 
 /**
  * Player playback: load/play (audio and video), play/pause,
@@ -229,6 +240,17 @@ export default function usePlayerPlayback({
   // advances; a missed didJustFinish at the real end still does.
   const desiredPlayingRef = useRef(true);
   const videoLoadedAtRef = useRef(0);
+  // Load chain identity: every top-level load (flip, next, pick,
+  // mount, status retry) starts a new chain; recovery recursions
+  // (alternate clip, excluded clip, audio restoration) carry the
+  // chain they belong to. A late completion from an older chain --
+  // e.g. a 30s remote timeout landing after audio was restored --
+  // must not search for another clip or reload audio over what is
+  // playing now. Generation alone could not prove that: a stale
+  // recursion resuming after an await bumped the generation and
+  // stole "current" from the newer load.
+  const activeChainRef = useRef(0);
+  const chainCounterRef = useRef(0);
 
   /**
    * Load and play a track. For audio, delegate to the global MediaService
@@ -236,6 +258,19 @@ export default function usePlayerPlayback({
    * tied to the screen.
    */
   const loadAndPlay = async (track, requestedMediaType = 'audio', opts = {}) => {
+    // Chain + generation are claimed SYNCHRONOUSLY, before any await:
+    // two loads racing through the cancel await below used to take
+    // "current" in resume order, not call order, so an older chain
+    // could steal the generation from the load that replaced it.
+    const chainId = opts._chainId || ++chainCounterRef.current;
+    if (!opts._chainId) activeChainRef.current = chainId;
+    const generation = ++loadGenerationRef.current;
+    const isCurrentChain = () => chainId === activeChainRef.current;
+    if (!isCurrentChain()) return supersededResult(chainId);
+    pendingVideoLoadRef.current?.reject(Object.assign(new Error('Carregamento substituído por outra faixa.'), { code: 'SUPERSEDED' }));
+    pendingVideoLoadRef.current = null;
+    const wasLoading = isLoadingRef.current;
+    isLoadingRef.current = true;
     const isRetry = opts.retry === true;
     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
     // Queue advance (automatic or manual next/previous/pick) always
@@ -275,16 +310,21 @@ export default function usePlayerPlayback({
     // previous one); if prefetch kept firing tasks, the next window
     // task would cancel this load mid-download.
     cancelPrefetch();
-    if (isLoadingRef.current) {
+    if (wasLoading) {
       await YtDlpBridge.cancelCurrentRequest();
-      isLoadingRef.current = false;
+      // A newer load may have claimed the chain while cancelling:
+      // this attempt must not proceed (or clear its loading state).
+      if (!isCurrentChain() || generation !== loadGenerationRef.current) {
+        return supersededResult(chainId);
+      }
     }
-    const generation = ++loadGenerationRef.current;
-    pendingVideoLoadRef.current?.reject(Object.assign(new Error('Carregamento substituído por outra faixa.'), { code: 'SUPERSEDED' }));
-    pendingVideoLoadRef.current = null;
-    isLoadingRef.current = true;
     let videoResolution = null;
     let videoStream = null;
+    // Did this attempt actually hand a source to the (single, on
+    // Windows) native engine? Until then the playing audio is
+    // untouched, so a failed flip preserves it instead of reloading
+    // the same track over itself.
+    let videoSourceApplied = false;
 
     try {
       setIsLoading(true);
@@ -304,6 +344,9 @@ export default function usePlayerPlayback({
         videoFilePathRef.current = null;
       }
       if (videoRef.current) {
+        // Unloading a mounted clip touches the engine: a later
+        // failure can no longer claim the audio was preserved.
+        videoSourceApplied = true;
         await videoRef.current.unloadAsync();
         videoRef.current = null;
         setVideoSource(null);
@@ -338,7 +381,7 @@ export default function usePlayerPlayback({
           : prefetchedVideo?.resolvedSource?.uri
             ? prefetchedVideo.resolvedSource
             : await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
-        if (generation !== loadGenerationRef.current) return supersededResult();
+        if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         if (!videoResolution?.uri || videoResolution.fallback) {
           const error = new Error('Nenhum videoclipe foi encontrado para esta música. O áudio pode continuar tocando.');
           error.diagnostic = createStreamDiagnostic({ code: 'STREAM_VIDEO_NOT_FOUND', message: error.message }, { stage: 'IDENTIFICATION', source: 'SEARCH', mediaType: 'video' });
@@ -359,8 +402,14 @@ export default function usePlayerPlayback({
             prefetched: true,
           }
           : await getStreamUrl(videoUri, 'video', {
-            quality: '1440p', trackMeta: track,
-            bypassCache: opts.cacheInvalidated === true, preferRemote: opts.remoteVideo === true,
+            // Alternate recovery asks for a different local
+            // client/format (ANDROID_VR muxed MP4 at 720p before
+            // VISIONOS HLS), never the 30s remote server.
+            quality: opts.alternateVideo === true ? '720p' : '1440p',
+            trackMeta: track,
+            bypassCache: opts.cacheInvalidated === true,
+            alternateClient: opts.alternateVideo === true,
+            preferRemote: opts.remoteVideo === true,
           });
         console.log(`[URL] type=video ms=${elapsedSince(videoStartedMono)} success=${videoStream?.success === true}`);
         logEvent('PLAYER', `URL de vídeo ${videoStream?.success ? 'recebida; aguardando player' : 'falhou'}`, {
@@ -380,7 +429,7 @@ export default function usePlayerPlayback({
           videoError.diagnostic = videoStream?.diagnostic;
           throw videoError;
         }
-        if (generation !== loadGenerationRef.current) return supersededResult();
+        if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         videoStreamMediaUrlRef.current = videoUri;
         const videoPayload = createPlaybackSource(videoStream, 'video', track);
         if (videoStream.refreshOperationId) videoPayload.refreshOperationId = videoStream.refreshOperationId;
@@ -399,10 +448,11 @@ export default function usePlayerPlayback({
           ? alignedPlaybackPosition(pendingSeekAtLoad.audioPositionMs, 'audio', 'video', loadOffset)
           : 0;
         setMediaType('video');
+        videoSourceApplied = true;
         setVideoSource({ ...videoPayload, loadGeneration: generation, initialPositionMillis });
         try { await gate.promise; }
         finally { if (pendingVideoLoadRef.current === gate) pendingVideoLoadRef.current = null; }
-        if (generation !== loadGenerationRef.current) return supersededResult();
+        if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         const pendingSeek = modeSwitchSeekRef.current;
         const referencePosition = pendingSeek?.audioPositionMs ?? previousAudioPosition;
         const advancedMs = pendingSeek?.shouldPlay && referencePosition !== null ? Math.max(0, (getPlaybackStatus().position || 0) - referencePosition) : 0;
@@ -430,7 +480,7 @@ export default function usePlayerPlayback({
             httpStatus: error.httpStatus || 0,
           });
         }
-        if (generation !== loadGenerationRef.current) return supersededResult();
+        if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         mediaTypeRef.current = 'video';
         videoLoadedAtRef.current = monotonicNowMs();
         await stopAudio();
@@ -454,7 +504,7 @@ export default function usePlayerPlayback({
           playbackError.diagnostic = result.diagnostic;
           throw playbackError;
         }
-        if (generation !== loadGenerationRef.current) return supersededResult();
+        if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         setVideoSource(null);
 
         // Position synchronization: apply the seek immediately after the audio
@@ -524,9 +574,13 @@ export default function usePlayerPlayback({
         recordRecommendationSignal({ type: 'repeat', track });
         finishedSongKey = null;
       }
-      return { success: true, mediaType: requestedMediaType };
+      return { success: true, mediaType: requestedMediaType, chainId };
     } catch (err) {
-      if (generation !== loadGenerationRef.current) {
+      if (generation !== loadGenerationRef.current || !isCurrentChain()) {
+        // Stale chain/generation: log the evidence only. Searching
+        // for another clip, restoring audio or touching the current
+        // playback from here is exactly the late-timeout failure
+        // that interrupted already-restored audio.
         // Log BEFORE returning superseded: a real native clip failure
         // landing after a newer load took over used to vanish silently,
         // taking its nativeLog (the only evidence) with it.
@@ -545,7 +599,7 @@ export default function usePlayerPlayback({
             },
           });
         }
-        return supersededResult();
+        return supersededResult(chainId);
       }
       const diagnostic = err.diagnostic || createStreamDiagnostic(err, {
         stage: requestedMediaType === 'video' ? 'PLAYER_LOAD' : 'PLAYER_LOAD',
@@ -562,6 +616,8 @@ export default function usePlayerPlayback({
           durationMs: elapsedSince(loadStartedAtMono),
           detail: {
             code: diagnostic.code || err.code || 'UNKNOWN',
+            category: diagnostic.category || null,
+            extractionAttempts: diagnostic.extractionAttempts || [],
             httpStatus: getHttpStatus(diagnostic) || err.httpStatus || null,
             stage: err.stage || 'native',
             // Native stages (video-surface/adaptive/mediaFailed),
@@ -574,13 +630,45 @@ export default function usePlayerPlayback({
       }
       if (requestedMediaType === 'video' && videoResolution?.videoId && diagnostic.code !== 'CANCELLED') {
         const rejectedByPlayer = ['PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT'].includes(err.code) || isForbiddenPlayerError(diagnostic);
-        if (videoStream?.success && rejectedByPlayer && !opts.remoteVideo && videoStream.source !== 'remote-server') {
+        const localAvailable = YtDlpBridge.isAvailable();
+        // Fast local alternative first: same clip, alternate
+        // extraction client/format (ANDROID_VR muxed MP4 instead of
+        // the rejected VISIONOS HLS; a fresh client rotation after a
+        // PYTHON_ERROR/antibot extraction failure). The old ladder
+        // went straight to the remote Lavalink server and waited its
+        // full 30s timeout mid-flip; remote is now only for builds
+        // without local extraction.
+        const extractionFailed = !videoStream?.success;
+        if (localAvailable && !opts.alternateVideo && !opts.remoteVideo
+            && ((videoStream?.success && rejectedByPlayer)
+              || (extractionFailed && ALTERNATE_VIDEO_CODES.has(diagnostic.code)))) {
           invalidateStreamCache(videoResolution.uri, 'video');
-          return await loadAndPlay(track, 'video', { ...opts, retry: true, remoteVideo: true, attempts, cacheInvalidated: true });
+          // The prefetched copy of this clip is the rejected source:
+          // drop it so the next flip does not replay the same failure.
+          clearPrefetchState(track, 'video');
+          logEvent('PLAYER', 'Tentando videoclipe com cliente/formato local alternativo', {
+            level: 'warn',
+            detail: { code: diagnostic.code, category: diagnostic.category || null, rejectedByPlayer },
+          });
+          return await loadAndPlay(track, 'video', {
+            retry: true, alternateVideo: true,
+            excludedVideoId: opts.excludedVideoId,
+            directVideo: opts.directVideo,
+            attempts, cacheInvalidated: true, _chainId: chainId,
+          });
         }
-        if (!opts.excludedVideoId) {
+        if (!localAvailable && videoStream?.success && rejectedByPlayer
+            && !opts.remoteVideo && videoStream.source !== 'remote-server') {
+          invalidateStreamCache(videoResolution.uri, 'video');
+          return await loadAndPlay(track, 'video', {
+            retry: true, remoteVideo: true,
+            excludedVideoId: opts.excludedVideoId,
+            attempts, cacheInvalidated: true, _chainId: chainId,
+          });
+        }
+        if (!opts.excludedVideoId && isCurrentChain()) {
           logEvent('IDENTIFICATION', 'Tentando outro videoclipe da mesma faixa', { detail: { videoId: videoResolution.videoId, code: diagnostic.code } });
-          return await loadAndPlay(track, 'video', { retry: true, excludedVideoId: videoResolution.videoId, attempts, cacheInvalidated: true });
+          return await loadAndPlay(track, 'video', { retry: true, excludedVideoId: videoResolution.videoId, attempts, cacheInvalidated: true, _chainId: chainId });
         }
       }
 
@@ -598,52 +686,64 @@ export default function usePlayerPlayback({
           detail: { code: diagnostic.code, httpStatus: getHttpStatus(diagnostic) || null, alternateClient: retryAttempt + 1 >= MAX_LOAD_ATTEMPTS },
         });
         await new Promise((resolve) => setTimeout(resolve, 350 * retryAttempt));
-        if (generation !== loadGenerationRef.current) return supersededResult();
+        if (generation !== loadGenerationRef.current || !isCurrentChain()) return supersededResult(chainId);
         return await loadAndPlay(track, requestedMediaType, {
           retry: true,
           retryAttempt: retryAttempt + 1,
           attempts,
           cacheInvalidated: true,
           alternateClient: retryAttempt + 1 >= MAX_LOAD_ATTEMPTS,
+          _chainId: chainId,
         });
       }
 
       // FALLBACK: If switching to VIDEO failed, try going back to AUDIO.
       // This avoids leaving the Player without media when the video is not found.
-      if (requestedMediaType === 'video' && Platform.OS !== 'windows' &&
-          getCurrentTrack()?.uri === track?.uri && getPlaybackStatus().isLoaded) {
+      if (requestedMediaType === 'video' && isCurrentChain()
+          && (Platform.OS !== 'windows' || !videoSourceApplied)
+          && getCurrentTrack()?.uri === track?.uri && getPlaybackStatus().isLoaded) {
         // Android has separate audio/video players: audio really is
-        // still loaded. Windows has ONE native engine -- the video
-        // load already replaced/unloaded the source, so "preserved"
-        // there was a dead engine that later skipped songs.
+        // still loaded. Windows has ONE native engine, but when the
+        // flip failed during clip search/extraction no video source
+        // was ever handed to it, so the audio is equally untouched:
+        // preserve it (same track, position and queue) instead of
+        // reloading the same song over itself. Only a source that
+        // was actually applied needs the reload restoration below.
         modeSwitchSeekRef.current = null;
         setVideoSource(null); setMediaType('audio'); mediaTypeRef.current = 'audio';
         setIsPlaying(getPlaybackStatus().isPlaying === true);
         isPlayingRef.current = getPlaybackStatus().isPlaying === true;
+        logEvent('PLAYER', 'Videoclipe falhou; áudio atual preservado sem recarregar', {
+          level: 'warn',
+          detail: { code: diagnostic.code, category: diagnostic.category || null, videoSourceApplied },
+        });
         showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
-        return { success: false, mediaType: 'audio', reason: 'video-failed-audio-preserved', diagnostic, preservedAudio: true };
+        return { success: false, mediaType: 'audio', reason: 'video-failed-audio-preserved', diagnostic, preservedAudio: true, chainId };
       }
-      if (requestedMediaType === 'video') {
+      if (requestedMediaType === 'video' && isCurrentChain()) {
         console.log(`[MODE SWITCH] Video failed — attempting audio fallback`);
         console.log(`[MODE SWITCH] Step: ${diagnostic?.code || 'UNKNOWN'}`);
         console.log(`[MODE SWITCH] Error: ${diagnostic?.message || err?.message}`);
         try {
           // Failed flip never advances/loses queue or position:
           // reload THIS track's audio at the aligned position.
+          // retry:true keeps this inside the same chain/track: no
+          // lyrics/cover re-search, no duplicate play signal.
           const pendingSeek = modeSwitchSeekRef.current;
           modeSwitchSeekRef.current = {
             positionMs: pendingSeek?.audioPositionMs ?? positionRef.current ?? 0,
             shouldPlay: pendingSeek?.shouldPlay ?? desiredPlayingRef.current,
           };
           setVideoSource(null);
-          const recovered = await loadAndPlay(track, 'audio', { retry: false });
+          const recovered = await loadAndPlay(track, 'audio', { retry: true, _chainId: chainId });
+          if (!isCurrentChain()) return supersededResult(chainId);
           if (recovered?.success) {
             setMediaType('audio');
             mediaTypeRef.current = 'audio';
             showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
-            return { success: false, mediaType: 'audio', reason: 'video-failed-audio-restored', diagnostic };
+            return { success: false, mediaType: 'audio', reason: 'video-failed-audio-restored', diagnostic, chainId };
           }
-          return recovered || { success: false, mediaType: 'audio', reason: 'video-and-audio-failed', diagnostic };
+          return recovered || { success: false, mediaType: 'audio', reason: 'video-and-audio-failed', diagnostic, chainId };
         } catch (audioErr) {
           console.error(`[MODE SWITCH] Audio fallback also failed: ${audioErr?.message}`);
         }
@@ -677,7 +777,7 @@ export default function usePlayerPlayback({
         console.log('[MODE SWITCH] Load failed — clearing pending seek');
         modeSwitchSeekRef.current = null;
       }
-      return { success: false, mediaType: mediaTypeRef.current, reason: 'load-failed', diagnostic: finalDiagnostic };
+      return { success: false, mediaType: mediaTypeRef.current, reason: 'load-failed', diagnostic: finalDiagnostic, chainId };
     } finally {
       if (generation === loadGenerationRef.current) {
         setIsLoading(false);
@@ -1054,7 +1154,8 @@ export default function usePlayerPlayback({
       // Load the new media. Do NOT update the mediaType state before
       // loading completes — if it fails, the Player stays in the current mode.
       const loaded = await loadAndPlay(currentTrackRef.current, nextType);
-      if (loaded?.reason === 'superseded' || loaded?.diagnostic?.code === 'SUPERSEDED') {
+      if (loaded?.reason === 'superseded' || loaded?.diagnostic?.code === 'SUPERSEDED'
+          || (loaded?.chainId && loaded.chainId !== activeChainRef.current)) {
         // A newer load owns mediaType/videoSource now: restoring the
         // previous mode here would stomp it (setVideoSource(null) on
         // the new clip). Just log and leave everything as it is.

@@ -207,6 +207,52 @@ function inferCode(input, context, stage, source, httpStatus) {
   return supplied || 'STREAM_ERROR';
 }
 
+const CATEGORY_BY_CODE = {
+  YTDLP_PROVIDER_BLOCKED: 'bot',
+  YTDLP_AUTH_REQUIRED: 'auth',
+  YTDLP_VIDEO_UNAVAILABLE: 'unavailable',
+  YTDLP_FORMAT_NOT_FOUND: 'format',
+  YTDLP_TIMEOUT: 'timeout',
+  STREAM_TIMEOUT: 'timeout',
+  NETWORK_ERROR: 'network',
+  PYTHON_ERROR: 'python',
+  YTDLP_EXTRACTION_ERROR: 'extraction',
+};
+
+/** Safe short cause label for logs/diagnostics (never raw provider text). */
+export function errorCategory(error) {
+  const supplied = typeof error?.category === 'string'
+    ? error.category.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) : '';
+  return supplied || CATEGORY_BY_CODE[error?.code] || 'other';
+}
+
+/**
+ * Per-client extraction attempts, whitelisted field by field so a
+ * future native/Python field (URL, header, cookie) can never ride
+ * into diagnostics or logs by spread.
+ */
+export function sanitizeExtractionAttempts(attempts) {
+  if (!Array.isArray(attempts)) return [];
+  return attempts.slice(0, 12).map((attempt) => {
+    const clean = {
+      client: String(attempt?.client || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40),
+      account: attempt?.account === true,
+      outcome: String(attempt?.outcome || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 60),
+    };
+    const category = typeof attempt?.category === 'string'
+      ? attempt.category.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40)
+      : (typeof attempt?.reasonCategory === 'string'
+        ? attempt.reasonCategory.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) : '');
+    if (category) clean.category = category;
+    const httpStatus = Number(attempt?.httpStatus) || 0;
+    if (httpStatus) clean.httpStatus = httpStatus;
+    const formatId = String(attempt?.format_id || attempt?.formatId || '')
+      .replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20);
+    if (formatId) clean.formatId = formatId;
+    return clean;
+  }).filter((attempt) => attempt.client || attempt.outcome);
+}
+
 function diagnosticCause(code, httpStatus, stage) {
   if (httpStatus === 403) return 'O servidor/CDN rejeitou a requisição HTTP.';
   if (httpStatus) return `O servidor respondeu HTTP ${httpStatus} durante ${stage || 'a requisição de mídia'}.`;
@@ -260,6 +306,7 @@ export function createStreamDiagnostic(input = {}, context = {}) {
     source,
     mediaType: context.mediaType || error.mediaType || 'audio',
   };
+  diagnostic.category = errorCategory({ ...error, code: diagnostic.code });
 
   const optional = {
     httpStatus,
@@ -293,6 +340,11 @@ export function createStreamDiagnostic(input = {}, context = {}) {
     originalError,
     headerPresence: context.headerPresence || stream.headerPresence || getHeaderPresence(headers),
     attempts: context.attempts || error.attempts,
+    // Always a list (possibly empty): a PYTHON_ERROR without its
+    // per-client attempts used to log attempts=null.
+    extractionAttempts: sanitizeExtractionAttempts(
+      context.extractionAttempts || error.extraction_attempts
+      || error.extractionAttempts),
     causes: context.causes || error.causes,
   };
 
@@ -467,6 +519,8 @@ export default {
   getHttpStatus,
   getHeaderPresence,
   createStreamDiagnostic,
+  errorCategory,
+  sanitizeExtractionAttempts,
   isRetryablePlayerLoadError,
   withRetryContext,
   formatStreamError,

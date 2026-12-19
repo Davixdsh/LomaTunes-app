@@ -38,6 +38,13 @@ import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/you
 import { localRecommendationSeed, filterRadioTracks } from '../services/recommendationService';
 import { logEvent } from '../services/diagnosticsService';
 
+// Recommendations shelf freshness: returning to Home (focus) reuses a
+// non-empty shelf younger than this instead of refetching the account
+// home / radio on every focus toggle (Player open/close, tab switches).
+// Pull-to-refresh and account changes always force a reload, and an
+// empty/failed shelf is never cached, so the next focus retries it.
+const HOME_RECS_TTL_MS = 5 * 60 * 1000;
+
 // Time-based greeting
 function getGreeting() {
   const hour = new Date().getHours();
@@ -58,6 +65,12 @@ export default function HomeScreen({ navigation }) {
   const [accountRecs, setAccountRecs] = useState([]);
   const [recMeta, setRecMeta] = useState({title: 'Para começar', subtitle: '', notice: '', loading: true});
   const recGenerationRef = useRef(0);
+  // Last non-empty shelf applied + when; in-flight load and a forced
+  // reload queued behind it (account change during a focus load must
+  // not be dropped, nor run as a second parallel fetch).
+  const recCacheRef = useRef({ at: 0, hasTracks: false });
+  const recInFlightRef = useRef(false);
+  const recPendingForceRef = useRef(false);
   const [myMix, setMyMix] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -138,7 +151,16 @@ export default function HomeScreen({ navigation }) {
   // needed), and for a brand-new person an anonymous starter shelf
   // that becomes personal as they listen. Never one identical list
   // presented as personal, and never a silently vanished section.
-  const loadAccountRecs = useCallback(async () => {
+  const loadAccountRecs = useCallback(async (options = {}) => {
+    if (recInFlightRef.current) {
+      if (options.force) recPendingForceRef.current = true;
+      return;
+    }
+    if (!options.force && recCacheRef.current.hasTracks
+        && Date.now() - recCacheRef.current.at < HOME_RECS_TTL_MS) {
+      return;
+    }
+    recInFlightRef.current = true;
     const generation = ++recGenerationRef.current;
     const stale = () => generation !== recGenerationRef.current;
     const normalize = (tracks) => (tracks || [])
@@ -151,7 +173,14 @@ export default function HomeScreen({ navigation }) {
       }));
     const apply = (tracks, meta, diagnostics) => {
       if (stale()) return;
-      setAccountRecs(normalize(tracks));
+      // Only a non-empty shelf starts the TTL: an empty/failed result
+      // must be retried on the next focus, never served from cache.
+      const normalized = normalize(tracks);
+      recCacheRef.current = {
+        at: normalized.length ? Date.now() : 0,
+        hasTracks: normalized.length > 0,
+      };
+      setAccountRecs(normalized);
       setRecMeta({loading: false, notice: '', ...meta});
       try {
         logEvent('INNERTUBE', 'Home: recomendações carregadas', {detail: {
@@ -238,14 +267,24 @@ export default function HomeScreen({ navigation }) {
         setRecMeta(previous => ({...previous, loading: false,
           notice: 'Não consegui carregar recomendações agora. Puxe para atualizar.'}));
       }
+    } finally {
+      recInFlightRef.current = false;
+      if (recPendingForceRef.current) {
+        recPendingForceRef.current = false;
+        loadAccountRecs({ force: true });
+      }
     }
   }, []);
   useEffect(() => {
     loadAccountRecs();
-    const unsubscribeAccount = onYouTubeAccountChange(() => loadAccountRecs());
+    // Account changes always reload: the cached shelf belongs to the
+    // previous account state.
+    const unsubscribeAccount = onYouTubeAccountChange(() => loadAccountRecs({ force: true }));
     // Home stays mounted under the login/player screens: returning to
-    // it must re-read the connected account's recommendations instead
-    // of keeping whatever (possibly empty) result mount produced.
+    // it re-reads the recommendations instead of keeping whatever
+    // (possibly empty) result mount produced — but a non-empty shelf
+    // younger than HOME_RECS_TTL_MS is reused, so focus toggles
+    // (Player open/close, tab switches) do not refetch every time.
     const unsubscribeFocus = navigation?.addListener?.('focus', () => loadAccountRecs());
     return () => { unsubscribeAccount(); unsubscribeFocus?.(); };
   }, [loadAccountRecs, navigation]);
@@ -254,7 +293,7 @@ export default function HomeScreen({ navigation }) {
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     loadData();
-    loadAccountRecs();
+    loadAccountRecs({ force: true });
   }, [loadData, loadAccountRecs]);
 
   // Navigate to the player with a song

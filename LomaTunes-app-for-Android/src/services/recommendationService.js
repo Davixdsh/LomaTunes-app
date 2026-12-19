@@ -38,6 +38,22 @@ import {
   sameTrack,
 } from './artistService';
 
+/**
+ * TEMPORARY (Davi): the local recommendation queue is DISABLED.
+ * Flip this single flag back to true to re-enable it; all local
+ * algorithm code below is preserved untouched.
+ *
+ * While disabled, the Player queue/grid/next songs come ONLY from
+ * the connected YouTube Music account queue (web-account). No local
+ * recommendation completes, reranks or appears in the queue, and a
+ * generic anonymous radio is never shown disguised as the account
+ * queue: account failure/exhaustion/no session means an honestly
+ * labelled empty queue (autoplay only plays what already exists).
+ * Playlists stay playlists (closed queue, untouched). The Home
+ * shelf is not governed by this flag and never feeds the queue.
+ */
+export const LOCAL_QUEUE_ENABLED = false;
+
 // Query variations to find more songs by the same artist. The
 // first is the most direct; the others are used in queue extensions.
 // Ordered so the artist's most famous songs come first: a plain artist
@@ -489,6 +505,7 @@ export async function localRecommendationSeed(userId = null) {
 
 async function radioQueueTracks(seedTrack, {
   maxResults, seen, blockedKeys = [], reset = false,
+  localQueueEnabled = LOCAL_QUEUE_ENABLED,
 }) {
   const seedVideoId = validVideoId(seedTrack);
   if (!seedVideoId) return {tracks: [], exhausted: true, source: 'none'};
@@ -512,7 +529,9 @@ async function radioQueueTracks(seedTrack, {
     let filteredOut = 0;
     const attempts = [];
     let first = true;
-    while (tracks.length < maxResults) {
+    let pages = 0;
+    while (tracks.length < maxResults && pages < 8) {
+      pages += 1;
       const wanted = maxResults - tracks.length;
       const result = await youtubeRadio(
         seedVideoId, Math.min(50, wanted + (first ? 1 : 0)), first && reset);
@@ -522,6 +541,25 @@ async function radioQueueTracks(seedTrack, {
       attempts.push(...(result?.diagnostics?.attempts || []).map((a) => ({
         source: a.source, state: a.state, httpStatus: a.httpStatus,
         received: a.received, kept: a.kept, code: a.code,
+        // Safe proof of WHAT was asked and WHO answered: endpoint,
+        // seed hash, categorical params, auth proof label and
+        // account-marker counts. Never ids, titles or secrets.
+        endpoint: a.endpoint, client: a.client,
+        seedIdHash: a.seedIdHash, playlistKind: a.playlistKind,
+        paramsKind: a.paramsKind, tunerSettingValue: a.tunerSettingValue,
+        isAudioOnly: a.isAudioOnly, authProof: a.authProof,
+        pages: a.pages, panelSource: a.panelSource,
+        panelItems: a.panelItems,
+        counterpartDiscarded: a.counterpartDiscarded,
+        outsidePanelDiscarded: a.outsidePanelDiscarded,
+        continuationPresent: a.continuationPresent,
+        continuationKind: a.continuationKind,
+        seedPosition: a.seedPosition, seedSelected: a.seedSelected,
+        selectedCount: a.selectedCount, atvCount: a.atvCount,
+        omvCount: a.omvCount, unknownTypeCount: a.unknownTypeCount,
+        likeStatusCount: a.likeStatusCount,
+        feedbackTokenCount: a.feedbackTokenCount,
+        inLibraryCount: a.inLibraryCount,
       })));
       if (!first && pageSource !== source) {
         // Do not splice a different source onto this page; the
@@ -559,6 +597,14 @@ async function radioQueueTracks(seedTrack, {
         source,
         state,
         accountState,
+        localQueue: localQueueEnabled ? 'enabled' : 'disabled',
+        seedIdHash: queueIdsHash([seedTrack]),
+        seedVideoType: /_ATV$/.test(String(
+          seedTrack?.musicVideoType || seedTrack?.videoType || ''))
+          ? 'ATV'
+          : /_OMV$/.test(String(
+              seedTrack?.musicVideoType || seedTrack?.videoType || ''))
+            ? 'OMV' : 'unknown',
         attempts,
         received,
         kept: tracks.length,
@@ -665,13 +711,38 @@ function gridSourceOf(radio, localMixed = false) {
 
 export async function buildAutomaticQueue(seedTrack, options = {}) {
   const { userId = null, maxResults = 3, usedVariants = [], blockedKeys = [] } = options;
+  const localQueueEnabled = options.localQueueEnabled ?? LOCAL_QUEUE_ENABLED;
   const seen = createSeen([seedTrack], blockedKeys);
   // Radio first: account queue with a web session, anonymous radio
   // seeded by the current track without one. Local algorithm only
-  // fills what radio could not provide.
+  // fills what radio could not provide (and only when enabled).
   const radio = await radioQueueTracks(seedTrack, {
-    maxResults, seen, blockedKeys, reset: true,
+    maxResults, seen, blockedKeys, reset: true, localQueueEnabled,
   });
+  if (!localQueueEnabled) {
+    // Local queue disabled: only the account queue may appear. A
+    // short account page stays short (continuation fills it inside
+    // radioQueueTracks); failure/exhaustion/no session is an empty,
+    // honestly labelled queue -- never local, never generic radio.
+    const accountTracks = radio.source === 'web-account' ? radio.tracks : [];
+    if (!accountTracks.length) {
+      logEvent('PREFETCH',
+        'Fila local desativada; sem fila da conta, próximas vazias', {
+          level: 'warn',
+          detail: {
+            localQueue: 'disabled', source: radio.source,
+            accountState: radio.accountState || '',
+            discarded: radio.tracks.length,
+          },
+        });
+    }
+    return {tracks: accountTracks, artistName: null,
+      usedVariants: usedVariants || [],
+      radioSource: radio.source, radioExhausted: radio.exhausted,
+      radioAccountState: radio.accountState || '',
+      localQueue: 'disabled',
+      gridSource: gridSourceOf(radio)};
+  }
   if (radio.tracks.length >= maxResults || radio.accountState ||
       (radio.source === 'web-account' && radio.tracks.length > 0)) {
     return {tracks: radio.tracks, artistName: null,
@@ -705,10 +776,11 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     blockedKeys = [], currentTrack = null, queueSource = '',
     allowFallback = true,
   } = options;
+  const localQueueEnabled = options.localQueueEnabled ?? LOCAL_QUEUE_ENABLED;
   const seen = createSeen(existingTracks, blockedKeys);
   markSeen(seen, seedTrack);
   let radio = await radioQueueTracks(seedTrack, {
-    maxResults, seen, blockedKeys, reset: false,
+    maxResults, seen, blockedKeys, reset: false, localQueueEnabled,
   });
   // Account queue exhausted (or Python already fell back): first
   // reseed the ACCOUNT radio from the track playing now. Anonymous
@@ -725,8 +797,20 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     markSeen(reseedSeen, seedTrack);
     const reseeded = await radioQueueTracks(currentTrack, {
       maxResults, seen: reseedSeen, blockedKeys, reset: true,
+      localQueueEnabled,
     });
     if (reseeded.tracks.length || !radio.tracks.length) radio = reseeded;
+  }
+  if (!localQueueEnabled) {
+    // Local queue disabled: extension is account-only too. Anything
+    // else is an honestly labelled empty extension; autoplay then
+    // only plays tracks already in the queue.
+    const accountTracks = radio.source === 'web-account' ? radio.tracks : [];
+    return {tracks: accountTracks, usedVariants: usedVariants || [],
+      radioSource: radio.source, radioExhausted: radio.exhausted,
+      radioAccountState: radio.accountState || '',
+      localQueue: 'disabled',
+      gridSource: gridSourceOf(radio)};
   }
   if (accountQueue && radio.source !== 'web-account' && !allowFallback) {
     return {tracks: [], usedVariants: usedVariants || [],
@@ -769,6 +853,7 @@ export function isSameTrack(a, b) {
 }
 
 export default {
+  LOCAL_QUEUE_ENABLED,
   trackIdentityKey,
   musicIdentityKey,
   normalizeArtistAlias,

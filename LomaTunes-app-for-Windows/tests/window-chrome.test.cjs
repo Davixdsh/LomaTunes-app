@@ -109,8 +109,11 @@ test('fullscreen geometry: DPI first, settle re-assert, logged rects', () => {
   assert.match(src, /CreateTimer\(\)/);
   assert.match(src, /g_fullscreenSettleTicks > 5/);
   assert.match(src, /timer\.Stop\(\)/);
-  // One log line proves monitor vs window vs client vs DPI.
-  assert.match(src, /fullscreen geometry monitor=/);
+  // One log line proves monitor vs window vs client vs DPI
+  // (prefix + " monitor=" in WindowGeometryLine).
+  assert.match(src, /L"fullscreen geometry", corrected/);
+  assert.match(src, /L" monitor="/);
+  assert.match(src, /clientDip=/);
   assert.match(src, /GetDpiForWindow\(hwnd\)/);
   assert.match(src, /GetClientRect\(hwnd, &client\)/);
   // Exit restores the overlapped maximized window.

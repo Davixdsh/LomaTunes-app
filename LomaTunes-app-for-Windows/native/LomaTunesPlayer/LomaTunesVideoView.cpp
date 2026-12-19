@@ -7,7 +7,10 @@
 
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.Hosting.h>
+#include <winrt/Microsoft.UI.Xaml.Markup.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
+#include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
+#include <winrt/Windows.UI.Xaml.Interop.h>
 #include <winrt/Windows.UI.h>
 
 namespace winrt::LomaTunesWindows::implementation {
@@ -15,22 +18,129 @@ namespace winrt::LomaTunesWindows::implementation {
 namespace {
 // The app is a ReactNativeWin32App and never creates a
 // Microsoft.UI.Xaml.Application (the same root cause that crashed
-// the web-login window in 0.4.2). A XamlIsland/MediaPlayerElement
-// created without an Application object can fail to initialize its
-// rendering tree and stay on the gray placeholder while the clip's
-// audio plays. Create the Application once, keep it alive for the
-// process, and log the stage so a grey screen is diagnosable.
+// the web-login window in 0.4.2). Microsoft's XAML-islands hosting
+// recipe for a Win32 host, in order: STA + dispatcher queue (RNW's
+// composition thread provides both), an Application that supplies
+// XAML metadata (IXamlMetadataProvider delegating to
+// XamlControlsXamlMetaDataProvider) with XamlControlsResources
+// merged, then WindowsXamlManager::InitializeForCurrentThread()
+// before any UIElement/island is created.
+//
+// Davi's 0.5.1 log proved the previous order wrong: the manager was
+// initialized FIRST (which materializes a bare Application with no
+// metadata provider -- "xaml application existing"), and merging
+// XamlControlsResources into that bare Application failed with
+// E_FAIL (-2147467259), leaving built-in controls without their
+// theme/template resources. Create our provider Application first,
+// initialize the manager second, merge third, and log each stage
+// (including whether an existing Application carries a provider)
+// so one log line distinguishes the causes.
+struct VideoXamlApplication
+    : winrt::Microsoft::UI::Xaml::ApplicationT<
+          VideoXamlApplication,
+          winrt::Microsoft::UI::Xaml::Markup::IXamlMetadataProvider> {
+  winrt::Microsoft::UI::Xaml::Markup::IXamlType GetXamlType(
+      winrt::Windows::UI::Xaml::Interop::TypeName const& type) {
+    return m_provider.GetXamlType(type);
+  }
+  winrt::Microsoft::UI::Xaml::Markup::IXamlType GetXamlType(
+      winrt::hstring const& fullName) {
+    return m_provider.GetXamlType(fullName);
+  }
+  winrt::com_array<winrt::Microsoft::UI::Xaml::Markup::XmlnsDefinition>
+  GetXmlnsDefinitions() {
+    return m_provider.GetXmlnsDefinitions();
+  }
+
+ private:
+  winrt::Microsoft::UI::Xaml::XamlTypeInfo::
+      XamlControlsXamlMetaDataProvider m_provider;
+};
+
+// Merge XamlControlsResources once; stage-tagged so a failure says
+// whether construction or Append threw. Returns true when merged
+// (or already present). Bounded retry: if the first attempt runs
+// before the XAML core/island is up, the element Loaded handler
+// retries exactly once -- never a loop.
+bool g_controlsResourcesMerged = false;
+int g_controlsResourcesAttempts = 0;
+bool MergeControlsResources(
+    winrt::Microsoft::UI::Xaml::Application const& application) {
+  if (g_controlsResourcesMerged || !application) return g_controlsResourcesMerged;
+  if (g_controlsResourcesAttempts >= 2) return false;
+  ++g_controlsResourcesAttempts;
+  const char* stage = "inspect";
+  try {
+    auto dictionaries = application.Resources().MergedDictionaries();
+    for (auto const& dictionary : dictionaries) {
+      if (dictionary.try_as<winrt::Microsoft::UI::Xaml::Controls::
+                                XamlControlsResources>()) {
+        g_controlsResourcesMerged = true;
+        lomatunes::player_log::Write(
+            "video-surface xaml controls resources existing count=" +
+            std::to_string(static_cast<int64_t>(dictionaries.Size())));
+        return true;
+      }
+    }
+    stage = "construct";
+    auto resources =
+        winrt::Microsoft::UI::Xaml::Controls::XamlControlsResources{};
+    stage = "append";
+    dictionaries.Append(resources);
+    g_controlsResourcesMerged = true;
+    lomatunes::player_log::Write(
+        "video-surface xaml controls resources merged attempt=" +
+        std::to_string(g_controlsResourcesAttempts) +
+        " count=" + std::to_string(static_cast<int64_t>(dictionaries.Size())));
+    return true;
+  } catch (winrt::hresult_error const& error) {
+    lomatunes::player_log::Write(
+        std::string("video-surface xaml controls resources failed stage=") +
+        stage + " attempt=" +
+        std::to_string(g_controlsResourcesAttempts) + " hr=" +
+        std::to_string(static_cast<int64_t>(error.code())));
+    return false;
+  } catch (...) {
+    lomatunes::player_log::Write(
+        std::string("video-surface xaml controls resources failed stage=") +
+        stage + " attempt=" +
+        std::to_string(g_controlsResourcesAttempts) + " unknown");
+    return false;
+  }
+}
+
 winrt::Microsoft::UI::Xaml::Application EnsureXamlApplication() {
-  // Microsoft's XAML-islands hosting recipe for a Win32 host: STA +
-  // dispatcher queue (RNW's composition thread provides both), an
-  // Application, and WindowsXamlManager initialized on this thread
-  // BEFORE any UIElement is created. The 0.4.4 fix created only the
-  // bare Application: with no XamlControlsResources merged into its
-  // Resources, built-in controls have no theme/template resources --
-  // MediaPlayerElement then stays on its grey placeholder while the
-  // clip's audio plays (Davi's 0.4.4 retest, item still NO). Merge
-  // the control resources and initialize the manager here, once,
-  // keeping both alive for the process.
+  static winrt::Microsoft::UI::Xaml::Application app = [] {
+    winrt::Microsoft::UI::Xaml::Application application{nullptr};
+    try {
+      application = winrt::Microsoft::UI::Xaml::Application::Current();
+    } catch (...) {}
+    if (application) {
+      bool const hasProvider =
+          application.try_as<winrt::Microsoft::UI::Xaml::Markup::
+                                 IXamlMetadataProvider>() != nullptr;
+      lomatunes::player_log::Write(
+          std::string("video-surface xaml application existing provider=") +
+          (hasProvider ? "1" : "0"));
+    } else {
+      try {
+        application = winrt::make<VideoXamlApplication>();
+        lomatunes::player_log::Write(
+            "video-surface xaml application created provider=1");
+      } catch (winrt::hresult_error const& error) {
+        lomatunes::player_log::Write(
+            "video-surface xaml application create failed hr=" +
+            std::to_string(static_cast<int64_t>(error.code())));
+      } catch (...) {
+        lomatunes::player_log::Write(
+            "video-surface xaml application create failed unknown");
+      }
+    }
+    return application;
+  }();
+  // Manager after the Application, per the hosting recipe; kept
+  // alive for the process. InitializeForCurrentThread returns the
+  // same instance on repeat calls (Windows App SDK 1.5+).
   static winrt::Microsoft::UI::Xaml::Hosting::WindowsXamlManager manager =
       [] {
         try {
@@ -53,46 +163,7 @@ winrt::Microsoft::UI::Xaml::Application EnsureXamlApplication() {
         }
       }();
   (void)manager;
-  static winrt::Microsoft::UI::Xaml::Application app = [] {
-    winrt::Microsoft::UI::Xaml::Application application{nullptr};
-    try {
-      application = winrt::Microsoft::UI::Xaml::Application::Current();
-    } catch (...) {}
-    if (application) {
-      lomatunes::player_log::Write("video-surface xaml application existing");
-    } else {
-      application = winrt::Microsoft::UI::Xaml::Application{};
-      lomatunes::player_log::Write("video-surface xaml application created");
-    }
-    try {
-      auto dictionaries = application.Resources().MergedDictionaries();
-      bool hasControlsResources = false;
-      for (auto const& dictionary : dictionaries) {
-        if (dictionary.try_as<winrt::Microsoft::UI::Xaml::Controls::
-                                  XamlControlsResources>()) {
-          hasControlsResources = true;
-        }
-      }
-      if (!hasControlsResources) {
-        dictionaries.Append(
-            winrt::Microsoft::UI::Xaml::Controls::XamlControlsResources{});
-        lomatunes::player_log::Write(
-            "video-surface xaml controls resources merged");
-      } else {
-        lomatunes::player_log::Write(
-            "video-surface xaml controls resources existing count=" +
-            std::to_string(static_cast<int64_t>(dictionaries.Size())));
-      }
-    } catch (winrt::hresult_error const& error) {
-      lomatunes::player_log::Write(
-          "video-surface xaml controls resources failed hr=" +
-          std::to_string(static_cast<int64_t>(error.code())));
-    } catch (...) {
-      lomatunes::player_log::Write(
-          "video-surface xaml controls resources failed unknown");
-    }
-    return application;
-  }();
+  MergeControlsResources(app);
   return app;
 }
 }  // namespace
@@ -149,6 +220,22 @@ void LomaTunesVideoViewComponentView::Initialize(
     m_element.VerticalAlignment(
         winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
     try { m_element.PosterSource(nullptr); } catch (...) {}
+    // Root panel, not the bare element, as island content: a
+    // MediaPlayerElement with no opened media/poster measures with
+    // height 0 (Davi 0.5.1: element loaded 1366x0, attach natural
+    // 0x0), and as island root nothing forced it to the frame size.
+    // The Grid fills the island, the element stretches in its cell,
+    // and ApplyFrameSize pins both to the Fabric frame in DIP.
+    m_root = winrt::Microsoft::UI::Xaml::Controls::Grid{};
+    m_root.Background(winrt::Microsoft::UI::Xaml::Media::SolidColorBrush{
+        winrt::Windows::UI::Colors::Black()});
+    m_root.HorizontalAlignment(
+        winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
+    m_root.VerticalAlignment(
+        winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
+    m_root.IsHitTestVisible(false);
+    m_root.Children().Append(m_element);
+    ApplyFrameSize();
     // Same MediaPlayer instance the TurboModule drives: one player for
     // audio and clip is what preserves queue and position on switching.
     AttachPlayer(true);
@@ -163,13 +250,39 @@ void LomaTunesVideoViewComponentView::Initialize(
         [weakLoaded](winrt::Windows::Foundation::IInspectable const&,
                      winrt::Microsoft::UI::Xaml::RoutedEventArgs const&) {
           if (auto self = weakLoaded.get()) {
+            // One bounded retry of the controls-resources merge now
+            // that the island/XAML core is demonstrably up (no-op
+            // once merged; capped at two attempts in total).
+            EnsureXamlApplication();
+            self->ApplyFrameSize();
+            int64_t islandWidth = 0;
+            int64_t islandHeight = 0;
+            try {
+              if (self->m_island) {
+                auto islandSize = self->m_island.ContentIsland().ActualSize();
+                islandWidth = static_cast<int64_t>(islandSize.x);
+                islandHeight = static_cast<int64_t>(islandSize.y);
+              }
+            } catch (...) {}
             lomatunes::player_log::Write(
                 "video-surface element loaded size=" +
                 std::to_string(
                     static_cast<int64_t>(self->m_element.ActualWidth())) +
                 "x" +
                 std::to_string(
-                    static_cast<int64_t>(self->m_element.ActualHeight())));
+                    static_cast<int64_t>(self->m_element.ActualHeight())) +
+                " root=" +
+                std::to_string(static_cast<int64_t>(
+                    self->m_root ? self->m_root.ActualWidth() : 0)) +
+                "x" +
+                std::to_string(static_cast<int64_t>(
+                    self->m_root ? self->m_root.ActualHeight() : 0)) +
+                " island=" + std::to_string(islandWidth) + "x" +
+                std::to_string(islandHeight) +
+                " frame=" +
+                std::to_string(static_cast<int64_t>(self->m_frameWidth)) +
+                "x" +
+                std::to_string(static_cast<int64_t>(self->m_frameHeight)));
             self->AttachPlayer(true);
           }
         });
@@ -214,14 +327,16 @@ void LomaTunesVideoViewComponentView::Initialize(
                    winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const& args) {
           if (auto self = weakSize.get()) {
             if (args.NewSize().Width > 0 && args.NewSize().Height > 0) {
-              // Layout only: attach if needed, never force-frame
-              // (seek) on every resize tick.
-              self->AttachPlayer(false);
+              // Real size arrived (possibly after MediaOpened while
+              // height was still 0): attach, and allow the single
+              // gated force-frame for this natural size. The gate
+              // in AttachPlayer makes resize ticks seek-free.
+              self->AttachPlayer(true);
             }
           }
         });
     m_island = winrt::Microsoft::UI::Xaml::XamlIsland{};
-    m_island.Content(m_element);
+    m_island.Content(m_root);
     view.as<winrt::Microsoft::ReactNative::Composition::
                 ContentIslandComponentView>()
         .Connect(m_island.ContentIsland());
@@ -301,6 +416,10 @@ void LomaTunesVideoViewComponentView::Teardown() noexcept {
       m_element.SetMediaPlayer(nullptr);
       m_element = nullptr;
     }
+    if (m_root) {
+      m_root.Children().Clear();
+      m_root = nullptr;
+    }
     if (m_island) {
       m_island.Content(nullptr);
       m_island.Close();
@@ -308,6 +427,7 @@ void LomaTunesVideoViewComponentView::Teardown() noexcept {
     }
   } catch (...) {
     m_element = nullptr;
+    m_root = nullptr;
     m_island = nullptr;
   }
   // m_dispatcher intentionally kept: an in-flight media-thread
@@ -382,6 +502,7 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
     // reset above): repeated seeks-to-self hiccup playback and can
     // re-trigger the very events that queued this attach.
     if (forceFrame && naturalWidth > 0 && naturalHeight > 0 &&
+        elementWidth > 0 && elementHeight > 0 &&
         (naturalWidth != m_forcedNaturalWidth ||
          naturalHeight != m_forcedNaturalHeight)) {
       // Attaching a MediaPlayerElement to an already-playing HLS/DVR
@@ -411,14 +532,71 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
   }
 }
 
+
+void LomaTunesVideoViewComponentView::ApplyFrameSize() {
+  if (m_frameWidth <= 0 || m_frameHeight <= 0) return;
+  try {
+    if (m_root) {
+      m_root.Width(m_frameWidth);
+      m_root.Height(m_frameHeight);
+    }
+    if (m_element) {
+      m_element.Width(m_frameWidth);
+      m_element.Height(m_frameHeight);
+    }
+  } catch (...) {
+    // Stretch alignment remains as fallback; attach log shows the
+    // resulting actual size either way.
+  }
+}
+
+void LomaTunesVideoViewComponentView::UpdateLayoutMetrics(
+    winrt::Microsoft::ReactNative::ComponentView const&,
+    winrt::Microsoft::ReactNative::LayoutMetrics const& newLayoutMetrics,
+    winrt::Microsoft::ReactNative::LayoutMetrics const&) noexcept {
+  try {
+    double const width = newLayoutMetrics.Frame.Width;
+    double const height = newLayoutMetrics.Frame.Height;
+    if (!(width > 0) || !(height > 0)) return;
+    bool const changed = width != m_frameWidth || height != m_frameHeight;
+    m_frameWidth = width;
+    m_frameHeight = height;
+    ApplyFrameSize();
+    int64_t const logWidth = static_cast<int64_t>(width);
+    int64_t const logHeight = static_cast<int64_t>(height);
+    if (changed &&
+        (!m_hasFrameLog || logWidth != m_lastFrameLogWidth ||
+         logHeight != m_lastFrameLogHeight)) {
+      m_hasFrameLog = true;
+      m_lastFrameLogWidth = logWidth;
+      m_lastFrameLogHeight = logHeight;
+      lomatunes::player_log::Write(
+          "video-surface frame dip=" + std::to_string(logWidth) + "x" +
+          std::to_string(logHeight) + " scale=" +
+          std::to_string(
+              static_cast<int64_t>(newLayoutMetrics.PointScaleFactor * 100)) +
+          " element=" +
+          std::to_string(static_cast<int64_t>(
+              m_element ? m_element.ActualWidth() : 0)) +
+          "x" +
+          std::to_string(static_cast<int64_t>(
+              m_element ? m_element.ActualHeight() : 0)));
+    }
+    if (changed) AttachPlayer(false);
+  } catch (...) {
+  }
+}
+
 void LomaTunesVideoViewComponentView::ApplyProps() {
   if (!m_element) return;
   AttachPlayer(false);
   auto props = Props();
   bool active = !props || props->active;
-  m_element.Visibility(active
-                           ? winrt::Microsoft::UI::Xaml::Visibility::Visible
-                           : winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
+  auto visibility = active
+      ? winrt::Microsoft::UI::Xaml::Visibility::Visible
+      : winrt::Microsoft::UI::Xaml::Visibility::Collapsed;
+  m_element.Visibility(visibility);
+  if (m_root) m_root.Visibility(visibility);
   auto mode = props && props->resizeMode ? *props->resizeMode : "contain";
   m_element.Stretch(
       mode == "cover"

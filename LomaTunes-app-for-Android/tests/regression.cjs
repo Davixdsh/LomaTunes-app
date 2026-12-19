@@ -189,6 +189,27 @@ await test('mounted Search lists same-title songs and opens the Player only afte
    assert.equal(list().props.data[0].title,'fourth','Late old response cannot replace newest');
    await act(async()=>tree.unmount());
  });
+ await test('mounted Search: fast typing collapses to one debounced search',async()=>{
+   const h=harness(),Screen=h.load('src/screens/Search.js').default;
+   const queries=[];
+   h.bridge.search=async(query)=>{
+     queries.push(query);
+     return {success:true,tracks:[{id:'abcdefghijk',resultType:'song',title:query,artist:'Stray Kids',duration:204}]};
+   };
+   let tree;
+   await act(async()=>{tree=renderer.create(React.createElement(Screen,{navigation:{navigate(){}}}));});
+   const input=()=>tree.root.findByType('TextInput'),list=()=>tree.root.findByType('FlatList');
+   // Every keystroke inside the 350ms window resets the timer: no
+   // intermediate prefix (t, to, top, ...) reaches the bridge.
+   for(const text of ['t','to','top','topl','topli','toplin','topline']){
+     await act(async()=>input().props.onChangeText(text));
+   }
+   assert.deepEqual(queries,[]);
+   await act(async()=>{assert.equal(h.runTimer(350),true);await sleep(0);});
+   assert.deepEqual(queries,['topline']);
+   assert.equal(list().props.data[0].title,'topline');
+   await act(async()=>tree.unmount());
+ });
  await test('media URL renewal replaces cache and propagates to audio player, bypassing prefetch',async()=>{
    const h=harness({'./prefetchService':{getPrefetchedStream:()=>({url:'https://stale.test/audio',mediaUrl:'https://youtube.com/watch?v=abcdefghijk'})}});
    let calls=0;h.bridge.getAudioStream=async()=>({success:true,url:`https://media.test/${++calls}?expire=9999999999`,ext:'m4a'});

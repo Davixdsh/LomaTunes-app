@@ -27,7 +27,7 @@ await test('three related catalog songs arrive after one search without seed/dup
  const h=harness({'./musicService':{getMostPlayed:async()=>({tracks:[]}),getHistory:async()=>({history:[]})}});let calls=0;
  h.remote(async()=>{calls++;return {tracks:[song('original123','Seed'),song('abcdefghijk','First'),song('bcdefghijkl','Second'),song('cdefghijklm','Third'),song('abcdefghijk','First'),{...song('efghijklmno'),resultType:'podcast',title:'Podcast'}]};});
  const q=h.load('src/services/recommendationService.js');assert.equal(q.pickArtistQueryName({...song('original123'),artist:'BTS – Topic'}),'bts');
- const r=await q.buildAutomaticQueue(song('original123','Seed'));assert.equal(r.tracks.length,3);assert.equal(calls,1);
+ const r=await q.buildAutomaticQueue(song('original123','Seed'),{localQueueEnabled:true}); // local algorithm preserved behind flagassert.equal(r.tracks.length,3);assert.equal(calls,1);
  assert.equal(q.appendUniqueToQueue(r.tracks,r.tracks).length,3);
 });
 function prefetchHarness(overrides={}){
@@ -103,7 +103,7 @@ await test('one failed prefetch does not prevent the following two songs',async(
 await test('recommendations use catalog songs and exclude unrelated talk videos',async()=>{
  const h=harness({'./musicService':{getMostPlayed:async()=>({tracks:[]}),getHistory:async()=>({history:[]})}});
  h.remote(async()=>({tracks:[song('abcdefghijk','First'),song('bcdefghijkl','Second'),song('cdefghijklm','Third'),{...song('defghijklmn','BTS interview'),resultType:'video'}]}));
- const q=await h.load('src/services/recommendationService.js').buildAutomaticQueue(song('original123','Seed'));
+ const q=await h.load('src/services/recommendationService.js').buildAutomaticQueue(song('original123','Seed'),{localQueueEnabled:true});
  assert.equal(q.tracks.length,3);assert.ok(q.tracks.every(t=>!t.title.includes('interview')));
 });
 await test('shared expiry and playback header utilities preserve cache/player contracts',async()=>{

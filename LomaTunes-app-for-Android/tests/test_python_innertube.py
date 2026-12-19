@@ -93,6 +93,70 @@ class InnerTubeTest(unittest.TestCase):
             main._error_code("Sign in to confirm your age"),
             "YTDLP_AUTH_REQUIRED")
 
+    def test_video_alternate_client_rotates_first(self):
+        # Flip recovery: alternate extraction tries ANDROID_VR (muxed
+        # MP4) before VISIONOS (HLS), and main forwards the flag for
+        # video_stream exactly like audio_stream.
+        calls = []
+
+        def fake_player(video_id, client):
+            calls.append(client)
+            return PLAYER
+
+        with patch.object(innertube, "_player", side_effect=fake_player), \
+                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube._auth, "access_token", return_value=""):
+            result = innertube.get_stream(
+                "abcdefghijk", "video", "720p", alternate_first=True)
+        self.assertEqual(calls[0], "ANDROID_VR")
+        self.assertEqual(result["format_id"], "18")
+        with patch.object(stream, "get_video_stream_url",
+                          return_value={"success": True}) as video:
+            main.request("video_stream", json.dumps(
+                {"url": "https://youtu.be/abcdefghijk", "quality": "720p",
+                 "alternateClient": True}))
+        video.assert_called_once_with(
+            "https://youtu.be/abcdefghijk", "720p", alternate_client=True)
+
+    def test_python_error_keeps_code_category_and_attempts(self):
+        # A classified extraction failure crossing main.request keeps
+        # its code, safe category and per-client attempts instead of
+        # degrading to a bare PYTHON_ERROR with attempts=null.
+        failure = innertube.InnerTubeError(
+            "InnerTube HTTP 403", "YTDLP_PROVIDER_BLOCKED", http_status=403)
+        failure.attempts = [{"client": "visionos", "account": False,
+                             "outcome": "YTDLP_PROVIDER_BLOCKED",
+                             "category": "bot", "httpStatus": 403}]
+        with patch.object(stream, "get_video_stream_url",
+                          side_effect=failure):
+            result = main.request("video_stream", json.dumps(
+                {"url": "https://youtu.be/abcdefghijk"}))
+        self.assertEqual(result["code"], "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(result["category"], "bot")
+        self.assertEqual(result["httpStatus"], 403)
+        self.assertEqual(result["extraction_attempts"], failure.attempts)
+        # stream._error always carries the same fields.
+        wrapped = stream._error("boom", failure)
+        self.assertEqual(wrapped["category"], "bot")
+        self.assertEqual(wrapped["extraction_attempts"], failure.attempts)
+        bare = stream._error("python exploded")
+        self.assertEqual(bare["extraction_attempts"], [])
+        self.assertIn("category", bare)
+
+    def test_blocked_ladder_does_not_force_visitor_refresh(self):
+        # No extraction client consumes the anonymous web visitor, so
+        # a bot refusal must not fetch sw.js_data between clients
+        # (extra request keeping the antibot surface hot in prefetch).
+        blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in to confirm you're not a bot"}}
+        with patch.object(innertube, "_player", return_value=blocked), \
+                patch.object(innertube, "_visitor_data") as visitor, \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            with self.assertRaises(innertube.InnerTubeError):
+                innertube.get_stream("abcdefghijk", "audio")
+        visitor.assert_not_called()
+
     def test_refused_url_rotates_client(self):
         calls = []
 
@@ -374,6 +438,29 @@ class TokenUseTest(unittest.TestCase):
         self.assertEqual(captured["timeout"], 8)
         self.assertEqual(innertube.last_search_info(),
                          {"account": True, "degraded": False})
+
+    def test_search_music_keeps_youtube_title_verbatim(self):
+        # YouTube Music (hl=pt/gl=BR) itself delivers this duplicated
+        # featuring credit; the parser must not rename or "fix" the
+        # original title locally.
+        title = "TOPLINE (Feat. Tiger JK) (part. Tiger JK)"
+        item = {"musicResponsiveListItemRenderer": {
+            "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {
+                "musicPlayButtonRenderer": {"playNavigationEndpoint": {
+                    "watchEndpoint": {"videoId": "PiE6xDpbAjU"}}}}}},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer":
+                    {"text": {"runs": [{"text": title}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":
+                    {"text": {"runs": [{"text": "Música • Stray Kids • 3:24"}]}}},
+            ],
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": []}}},
+        }}
+        with patch.object(innertube, "_post", return_value={"contents": [item]}), \
+                patch.object(innertube._auth, "access_token", return_value=None):
+            tracks = innertube.search_music("topline")
+        self.assertEqual(tracks[0]["title"], title)
+        self.assertEqual(tracks[0]["artists"], [{"name": "Stray Kids"}])
 
 
 class AnonymousExtractionTest(unittest.TestCase):

@@ -21,6 +21,7 @@
  */
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  PixelRatio,
   Pressable,
   StatusBar,
   StyleSheet,
@@ -143,6 +144,22 @@ function MainTabs() {
 function AppNavigator() {
   const navigationRef = useNavigationContainerRef();
   const rootRef = useRef(null);
+  const rootLayoutLogRef = useRef('');
+  // Fullscreen geometry chain: native logs monitor/window/client
+  // (px + DIP + DPI); this logs the RN root DIP size it actually
+  // laid out at, deduped, so grey side bands can be attributed to
+  // the window, the RN canvas, or the backdrop instead of guessed.
+  const onRootLayout = useCallback(event => {
+    const {width, height} = event?.nativeEvent?.layout || {};
+    if (!width || !height) return;
+    const line =
+      `root layout dip=${Math.round(width)}x${Math.round(height)} ` +
+      `scale=${PixelRatio.get()}`;
+    if (line !== rootLayoutLogRef.current) {
+      rootLayoutLogRef.current = line;
+      console.log(line);
+    }
+  }, []);
   const [currentRoute, setCurrentRoute] = useState(null);
   const routeRef = useRef(null);
 
@@ -252,6 +269,7 @@ function AppNavigator() {
     <View
       ref={rootRef}
       style={styles.root}
+      onLayout={onRootLayout}
       focusable
       onKeyDown={handleKeyDown}
       keyDownEvents={[

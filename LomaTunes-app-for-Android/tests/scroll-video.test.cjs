@@ -66,17 +66,24 @@ await test('nested scroll lists adjust the inner list before its parent', () => 
   assert.equal(order[0][1], 264); assert.equal(order[1][1], 204);
   e.manager.setEnabled(false);
 });
-await test('a failed local video extraction uses the existing remote streaming API', async () => {
+await test('a failed local video extraction does not wait on the remote server', async () => {
   const h = harness(); let remoteCalls = 0;
-  h.bridge.getVideoStream = async () => ({ success: false, code: 'YTDLP_FORMAT_NOT_FOUND', error: 'No compatible format' });
+  h.bridge.getVideoStream = async () => ({ success: false, code: 'YTDLP_FORMAT_NOT_FOUND', error: 'No compatible format', category: 'format', extraction_attempts: [{client:'visionos',account:false,outcome:'YTDLP_FORMAT_NOT_FOUND'}] });
   h.remote(async url => { remoteCalls++; assert.ok(url.includes('/api/stream?')); return { success: true, url: 'https://media.test/hls', ext: 'mp4', protocol: 'm3u8_native' }; });
   const media = h.load('src/services/mediaService.js'); const result = await media.getStreamUrl(song().uri, 'video');
-  assert.equal(result.success, true); assert.equal(result.source, 'remote-server'); assert.equal(result.fallbackFrom, 'YTDLP_FORMAT_NOT_FOUND');
+  // No 30s Lavalink wait after a local failure: the local error (with
+  // category/attempts) returns immediately for the flip ladder.
+  assert.equal(result.success, false); assert.equal(result.code, 'YTDLP_FORMAT_NOT_FOUND');
+  assert.equal(result.category, 'format'); assert.equal(result.extraction_attempts.length, 1);
+  assert.equal(result.remoteFallback, 'SKIPPED'); assert.equal(remoteCalls, 0);
+  // Explicit opt-in still reaches the remote API and caches it.
+  const remote = await media.getStreamUrl(song().uri, 'video', { allowRemoteFallback: true });
+  assert.equal(remote.success, true); assert.equal(remote.source, 'remote-server'); assert.equal(remote.fallbackFrom, 'YTDLP_FORMAT_NOT_FOUND');
   assert.equal(remoteCalls, 1);
-  assert.equal(h.load('src/utils/streamMetadata.js').createPlaybackSource(result, 'video').overrideFileExtensionAndroid, 'm3u8');
+  assert.equal(h.load('src/utils/streamMetadata.js').createPlaybackSource(remote, 'video').overrideFileExtensionAndroid, 'm3u8');
   assert.equal((await media.getStreamUrl(song().uri, 'video')).fromCache, true); assert.equal(remoteCalls, 1);
   h.mocks['./audioSourceService']={resolveVideoSource:async track=>({uri:track.uri,fallback:false})};
-  assert.equal((await h.load('src/services/streamService.js').getVideoStream(song())).success,true,'legacy stream entry point keeps the same fallback');
+  assert.equal((await h.load('src/services/streamService.js').getVideoStream(song())).success,false,'legacy stream entry point keeps the same no-remote rule');
 });
 await test('cancellation never launches a remote extraction, and remote retry bypasses local cache', async () => {
   const h = harness(); let local = 0, remote = 0;
@@ -92,11 +99,11 @@ await test('invalid remote sources and error envelopes never enter the stream ca
   const media = h.load('src/services/mediaService.js'); let calls = 0;
   for (const payload of [{ success: false, error: 'unavailable', url: 'https://media.test/invalid' }, { url: song().uri }, { url: 'https://media.test/silent', acodec: 'none', vcodec: 'avc1' }]) {
     h.remote(async () => { calls++; return payload; });
-    assert.equal((await media.getStreamUrl(song().uri, 'video')).success, false);
+    assert.equal((await media.getStreamUrl(song().uri, 'video', { allowRemoteFallback: true })).success, false);
   }
   assert.equal(calls, 3);
   h.remote(async () => ({ url: 'https://media.test/valid', acodec: 'aac', vcodec: 'avc1' }));
-  assert.equal((await media.getStreamUrl(song().uri, 'video')).success, true);
+  assert.equal((await media.getStreamUrl(song().uri, 'video', { allowRemoteFallback: true })).success, true);
 });
 await test('lyric scrolling follows active timestamps and respects manual scrolling before resuming', async () => {
   const e = environment(), ref = React.createRef(), calls = []; let time = 0;

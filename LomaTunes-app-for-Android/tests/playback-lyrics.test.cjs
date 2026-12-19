@@ -157,11 +157,11 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  e.h.mocks['../services/trackIdentificationService']={identify:async()=>({})};
  const queueTracks = (offset, count = 50) => Array.from({length:count}, (_, i) => song(`queue${String(offset+i).padStart(6,'0')}`, `Queue ${offset+i}`));
  e.h.mocks['../services/recommendationService']={
-   buildAutomaticQueue:async(_track,{maxResults})=>{assert.equal(maxResults,50);return {tracks:queueTracks(0, maxResults)};},
-   extendAutomaticQueue:async(_track,{maxResults})=>{calls.push(['queue-extend']);assert.equal(maxResults,50);return {tracks:queueTracks(calls.filter(call=>call[0]==='queue-extend').length*50, maxResults)};},
-   appendUniqueToQueue:(q,tracks)=>q.concat(tracks),trackIdentityKey:t=>t?.uri,
+   buildAutomaticQueue:async(_track,{maxResults})=>{assert.equal(maxResults,50);return {tracks:queueTracks(0, maxResults),radioSource:'web-account',gridSource:'account',localQueue:'disabled'};},
+   extendAutomaticQueue:async(_track,{maxResults})=>{calls.push(['queue-extend']);assert.equal(maxResults,50);return {tracks:queueTracks(calls.filter(call=>call[0]==='queue-extend').length*50, maxResults),radioSource:'web-account',gridSource:'account',localQueue:'disabled'};},
+   appendUniqueToQueue:(q,tracks)=>q.concat(tracks),trackIdentityKey:t=>t?.uri,queueIdsHash:tracks=>String(tracks.length),
  };
- e.h.mocks['../services/prefetchService']={schedulePrefetch(){},cancelPrefetch(){},getPrefetchStates:()=>({}),getPrefetchedStream:()=>null,setPrefetchDataSaver(){}};
+ e.h.mocks['../services/prefetchService']={schedulePrefetch(){},cancelPrefetch(){},clearPrefetchState(){},getPrefetchStates:()=>({}),getPrefetchedStream:()=>null,setPrefetchDataSaver(){}};
  e.h.mocks['../services/lyricsService']={fetchLyricsForTrack:async()=>({ok:false,status:'unavailable'})};
  e.h.mocks['../services/cacheMaintenanceService']={runCacheCleanup:async()=>({}),releaseInUse:async()=>{}};
  e.h.mocks['../services/userService']={getUserId:async()=> 'user-A'};e.h.mocks['../services/musicService']={reportPlay:async()=>{}};
@@ -173,6 +173,7 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  },getSelectedAudioSource:()=>studio,getCachedVideoSource:()=>null};
  e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,rememberPlaybackTrack(){},getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async(_uri,_type,options)=>{
    if (options.preferRemote) {calls.push(['remote-video']);return {success:false,code:'REMOTE_STREAM_ERROR'};}
+   if (options.alternateClient) {calls.push(['alternate-video']);return {success:false,code:'YTDLP_PROVIDER_BLOCKED',category:'bot',extraction_attempts:[{client:'android_vr',account:false,outcome:'YTDLP_PROVIDER_BLOCKED',category:'bot'}]};}
    return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'local-ytdlp'};
  }};
  // Refactor refactor/split-lomatunes: usePlayerQueue (src/screens/player/)
@@ -201,8 +202,8 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
  let native=tree.root.findByType('NativeVideo');assert.equal(native.props.source.overrideFileExtensionAndroid,'m3u8');assert.equal(calls.filter(c=>c[0]==='stop-audio').length,0);
  await renderer.act(async()=>{native.props.onError('decoder failure');await change;});
- assert.ok(active);assert.equal(calls.filter(c=>c[0]==='play-audio').length,1,'failure preserves existing audio instead of searching again');
- assert.ok(calls.some(c=>c[0]==='remote-video'));assert.ok(calls.some(c=>c[0]==='excluded-clip'&&c[1]==='bcdefghijkl'));
+ assert.ok(active);assert.equal(calls.filter(c=>c[0]==='play-audio').length,0,'failure preserves existing audio without reloading it');
+ assert.ok(!calls.some(c=>c[0]==='remote-video'),'rejected clip never waits on the remote server when local extraction exists');assert.ok(calls.some(c=>c[0]==='alternate-video'));assert.ok(calls.some(c=>c[0]==='excluded-clip'&&c[1]==='bcdefghijkl'));
  renderer.act(()=>{change=tree.root.findByType('PlayerControls').props.onMediaTypeChange('video');});
  await renderer.act(async()=>{for(let i=0;i<10;i++)await tick();});
  native=tree.root.findByType('NativeVideo');await renderer.act(async()=>{native.props.onLoad({isLoaded:true});await change;});
@@ -243,7 +244,8 @@ await test('generic Windows player load failure enters the automatic recovery la
  assert.match(hook,/alternateClient: retryAttempt \+ 1 >= MAX_LOAD_ATTEMPTS/);
  const stream=fs.readFileSync(path.join(__dirname,'../../LomaTunes-app-for-Windows/python/ytdlp/stream.py'),'utf8');
  assert.match(stream,/alternate_client: bool = False/);
- assert.match(stream,/probe_status not in \(200, 206\)/);
+ const main=fs.readFileSync(path.join(__dirname,'../../LomaTunes-app-for-Windows/python/ytdlp/main.py'),'utf8');
+ assert.match(main,/alternate_client=payload\.get\("alternateClient"\) is True/);
 });
 console.log(`${count} playback/lyrics regression groups passed`);
 })().catch(error=>{console.error(error);process.exitCode=1;});

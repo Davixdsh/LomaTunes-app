@@ -87,6 +87,25 @@ test('queue radio preserves account order and hard-filters', () => {
   const queue = read('src/screens/player/usePlayerQueue.js');
   assert.match(queue, /replaces the future/);
   assert.match(queue, /playlistQueueRef\.current\) return/);
+  // Temporary (Davi): local queue disabled behind one named flag,
+  // algorithm preserved; only the account queue may appear and the
+  // log says so (localQueue=disabled) with the real source.
+  assert.match(service, /export const LOCAL_QUEUE_ENABLED = false/);
+  assert.match(service, /localQueue: localQueueEnabled \? 'enabled' : 'disabled'/);
+  assert.match(service, /Fila local desativada; sem fila da conta, próximas vazias/);
+  assert.match(service, /radio\.source === 'web-account' \? radio\.tracks : \[\]/);
+  assert.match(service, /seedIdHash/);
+  assert.match(service, /seedVideoType/);
+  // Bridges keep the safe queue proof through sanitization.
+  const bridge = read('src/native/YtDlpBridge.js');
+  const windowsBridge = readWindows('src/adapters/YtDlpBridge.windows.js');
+  for (const source of [bridge, windowsBridge]) {
+    assert.match(source, /seedIdHash/);
+    assert.match(source, /paramsKind/);
+    assert.match(source, /authProof/);
+    assert.match(source, /feedbackTokenCount/);
+    assert.match(source, /seedSelected/);
+  }
 });
 
 test('windows native window: WebView2, allowlist, no UA disguise', () => {

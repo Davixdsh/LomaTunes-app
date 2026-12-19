@@ -16,9 +16,11 @@
 #include <dwmapi.h>
 #pragma comment(lib, "gdi32.lib") // CreateSolidBrush (dark window erase)
 #include <shlobj.h>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <mutex>
+#include <utility>
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.h>
@@ -112,7 +114,56 @@ namespace {
 // re-applies the chrome to the restored overlapped window.
 HINSTANCE g_instance = nullptr;
 
+// All presenter/chrome/geometry work runs deferred on the UI
+// dispatcher, coalesced by flag. Davi's 0.5.1 freeze on LEAVING
+// full screen had three synchronous reentrancy paths into the same
+// window: the WH_KEYBOARD_LL hook did SetPresenter + Maximize +
+// SetWindowPos + chrome (SendMessage + file IO) inline; the
+// AppWindow.Changed handler answered size/presenter changes with an
+// inline SetWindowPos that could raise Changed again (a correction
+// the presenter kept undoing would loop forever); and the settle
+// timer kept forcing the monitor rect while the presenter was
+// restoring. Posting breaks every cycle: the hook only enqueues,
+// Changed only enqueues, and leaving full screen stops the settle
+// timer before the presenter changes.
+winrt::Microsoft::UI::Dispatching::DispatcherQueue g_uiQueue{nullptr};
+std::atomic<bool> g_toggleQueued{false};
+std::atomic<bool> g_geometryQueued{false};
+std::atomic<bool> g_chromeQueued{false};
+std::atomic<bool> g_restoreQueued{false};
+
+void CaptureUiQueue() {
+  if (g_uiQueue) return;
+  try {
+    g_uiQueue =
+        winrt::Microsoft::UI::Dispatching::DispatcherQueue::
+            GetForCurrentThread();
+  } catch (...) {
+  }
+}
+
+template <typename Work>
+bool PostToUi(std::atomic<bool> &queued, Work &&work) {
+  if (queued.exchange(true)) return true;  // already pending: coalesce
+  CaptureUiQueue();
+  bool posted = false;
+  if (g_uiQueue) {
+    try {
+      posted = g_uiQueue.TryEnqueue(
+          [&queued, work = std::forward<Work>(work)]() mutable {
+            queued = false;
+            work();
+          });
+    } catch (...) {
+      posted = false;
+    }
+  }
+  if (!posted) queued = false;
+  return posted;
+}
+
 void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWindow) {
+  CaptureUiQueue();
   if (!appWindow) return;
   using namespace winrt::Microsoft::UI::Windowing;
   bool iconApplied = false;
@@ -147,8 +198,10 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
       appWindow.SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(icon));
       iconApplied = true;
       if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
-        SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
-        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+        // Post, never Send: a synchronous WM_SETICON re-enters the
+        // RNW window procedure from inside presenter changes.
+        PostMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+        PostMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
       }
     }
   } catch (...) {
@@ -192,10 +245,16 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
     }
   } catch (...) {
   }
-  StartupLog(std::wstring(L"window chrome applied: icon=") +
-             (iconApplied ? L"embedded IDI_ICON1" : L"FAILED") +
-             L" titlebar=#121212 customizationSupported=" +
-             (AppWindowTitleBar::IsCustomizationSupported() ? L"yes" : L"no"));
+  std::wstring const chromeLog =
+      std::wstring(L"window chrome applied: icon=") +
+      (iconApplied ? L"embedded IDI_ICON1" : L"FAILED") +
+      L" titlebar=#121212 customizationSupported=" +
+      (AppWindowTitleBar::IsCustomizationSupported() ? L"yes" : L"no");
+  static std::wstring lastChromeLog;
+  if (chromeLog != lastChromeLog) {
+    lastChromeLog = chromeLog;
+    StartupLog(chromeLog);
+  }
 }
 
 // F11 toggles true full screen (borderless presenter) and back to the
@@ -203,25 +262,92 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
 winrt::Microsoft::UI::Windowing::AppWindow g_appWindow{nullptr};
 
 // Fullscreen must cover the whole monitor, at any aspect ratio and
-// DPI (Davi 0.4.5/0.5.0: grey side bands remained). Geometry audit:
-// the window rect, the client rect and the RN canvas are three
-// different rectangles, and each earlier fix only proved one of
-// them. This function pins the first two and logs all the numbers
-// (monitor, window, client, DPI) so one startup.log from Davi's
-// machine proves which rectangle is short instead of guessing.
+// DPI (Davi 0.4.5/0.5.0/0.5.1: grey bands on both sides, then a
+// freeze leaving full screen). Geometry audit: monitor, window,
+// client and the RN root are four different rectangles; this logs
+// the first three in px plus the client in DIP and the DPI, deduped,
+// so one startup.log proves which rectangle is short. The JS root
+// logs its own DIP size on layout (App.js), completing the chain.
 //
-// What it deliberately no longer does:
+// What it deliberately does not do:
 // - No synthetic SendMessage(WM_SIZE, SIZE_RESTORED): it ran
-//   re-entrantly inside AppWindow.Changed, described a restore that
-//   never happened, and the real SetWindowPos below already makes
-//   Windows deliver the true WM_SIZE/WM_WINDOWPOSCHANGED the RN
-//   canvas resizes from.
+//   re-entrantly inside AppWindow.Changed and described a restore
+//   that never happened; the real SetWindowPos makes Windows deliver
+//   the true WM_SIZE/WM_WINDOWPOSCHANGED the RN canvas resizes from.
 // - No InvalidateRect(erase): erasing to the class brush while the
 //   composition surface still had the pre-F11 size painted the flat
 //   band itself.
+// - No unbounded correction loop: if the presenter keeps undoing
+//   the monitor rect, fighting it from Changed/SetWindowPos is a
+//   resize loop that freezes the app (the 0.5.1 leave-fullscreen
+//   freeze). Corrections are budgeted per full-screen entry and
+//   reentrancy-guarded; a persistent mismatch is logged once and
+//   left to the presenter instead of looping.
+int g_fullscreenCorrections = 0;
+bool g_inGeometryForce = false;
+std::wstring g_lastGeometryLog;
+
+std::wstring WindowGeometryLine(
+    winrt::Microsoft::UI::Windowing::AppWindow const &appWindow,
+    wchar_t const *prefix, bool corrected) {
+  using namespace winrt::Microsoft::UI::Windowing;
+  HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id());
+  if (!hwnd) return L"";
+  HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  if (!monitor) return L"";
+  MONITORINFO info{sizeof(MONITORINFO)};
+  if (!GetMonitorInfoW(monitor, &info)) return L"";
+  RECT const &r = info.rcMonitor;
+  RECT windowRect{};
+  GetWindowRect(hwnd, &windowRect);
+  RECT client{};
+  GetClientRect(hwnd, &client);
+  UINT const dpi = GetDpiForWindow(hwnd);
+  long const clientWidthPx = client.right - client.left;
+  long const clientHeightPx = client.bottom - client.top;
+  long const clientWidthDip =
+      dpi ? MulDiv(clientWidthPx, 96, static_cast<int>(dpi)) : clientWidthPx;
+  long const clientHeightDip =
+      dpi ? MulDiv(clientHeightPx, 96, static_cast<int>(dpi)) : clientHeightPx;
+  auto const kind = appWindow.Presenter().Kind();
+  wchar_t const *presenter =
+      kind == AppWindowPresenterKind::FullScreen ? L"fullscreen"
+      : kind == AppWindowPresenterKind::Overlapped ? L"overlapped"
+                                                   : L"other";
+  return std::wstring(prefix) + L" monitor=" + std::to_wstring(r.left) +
+         L"," +
+         std::to_wstring(r.top) + L" " +
+         std::to_wstring(r.right - r.left) + L"x" +
+         std::to_wstring(r.bottom - r.top) + L" window=" +
+         std::to_wstring(windowRect.left) + L"," +
+         std::to_wstring(windowRect.top) + L" " +
+         std::to_wstring(windowRect.right - windowRect.left) + L"x" +
+         std::to_wstring(windowRect.bottom - windowRect.top) +
+         L" clientPx=" + std::to_wstring(clientWidthPx) + L"x" +
+         std::to_wstring(clientHeightPx) + L" clientDip=" +
+         std::to_wstring(clientWidthDip) + L"x" +
+         std::to_wstring(clientHeightDip) + L" dpi=" +
+         std::to_wstring(dpi) +
+         L" presenter=" + presenter +
+         L" fg=" + (GetForegroundWindow() == hwnd ? L"1" : L"0") +
+         (corrected ? L" corrected=1" : L" corrected=0") +
+         L" corrections=" + std::to_wstring(g_fullscreenCorrections);
+}
+
+void LogWindowGeometry(
+    winrt::Microsoft::UI::Windowing::AppWindow const &appWindow,
+    wchar_t const *prefix, bool corrected) {
+  std::wstring const line = WindowGeometryLine(appWindow, prefix, corrected);
+  if (!line.empty() && line != g_lastGeometryLog) {
+    g_lastGeometryLog = line;
+    StartupLog(line);
+  }
+}
+
 void ForceFullscreenMonitorRect(
     winrt::Microsoft::UI::Windowing::AppWindow const &appWindow) {
   using namespace winrt::Microsoft::UI::Windowing;
+  if (g_inGeometryForce) return;  // SetWindowPos -> Changed -> here
   try {
     if (!appWindow ||
         appWindow.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
@@ -236,30 +362,28 @@ void ForceFullscreenMonitorRect(
     RECT const &r = info.rcMonitor;
     RECT windowRect{};
     GetWindowRect(hwnd, &windowRect);
-    bool const corrected =
+    bool const mismatch =
         windowRect.left != r.left || windowRect.top != r.top ||
         windowRect.right != r.right || windowRect.bottom != r.bottom;
-    if (corrected) {
+    bool corrected = false;
+    if (mismatch && g_fullscreenCorrections < 3) {
+      ++g_fullscreenCorrections;
+      g_inGeometryForce = true;
       SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left,
                    r.bottom - r.top,
                    SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
-      GetWindowRect(hwnd, &windowRect);
+      g_inGeometryForce = false;
+      corrected = true;
     }
-    RECT client{};
-    GetClientRect(hwnd, &client);
-    StartupLog(L"fullscreen geometry monitor=" +
-               std::to_wstring(r.left) + L"," + std::to_wstring(r.top) +
-               L" " + std::to_wstring(r.right - r.left) + L"x" +
-               std::to_wstring(r.bottom - r.top) + L" window=" +
-               std::to_wstring(windowRect.left) + L"," +
-               std::to_wstring(windowRect.top) + L" " +
-               std::to_wstring(windowRect.right - windowRect.left) +
-               L"x" + std::to_wstring(windowRect.bottom - windowRect.top) +
-               L" client=" + std::to_wstring(client.right - client.left) +
-               L"x" + std::to_wstring(client.bottom - client.top) +
-               L" dpi=" + std::to_wstring(GetDpiForWindow(hwnd)) +
-               (corrected ? L" corrected=1" : L" corrected=0"));
+    LogWindowGeometry(appWindow, L"fullscreen geometry", corrected);
+    if (mismatch && !corrected) {
+      // Budget exhausted and the presenter still disagrees: log the
+      // short rectangle once (deduped above) and stop fighting it.
+      StartupLog(L"fullscreen geometry mismatch persists; "
+                 L"correction budget exhausted, presenter left in charge");
+    }
   } catch (...) {
+    g_inGeometryForce = false;
   }
 }
 
@@ -268,20 +392,25 @@ void ForceFullscreenMonitorRect(
 // before the presenter applies its final rect, and if that final
 // rect lands without another Changed size event the window stays
 // short of the monitor (the side bands). Re-assert on the UI thread
-// a few times while the presenter settles; rect equality makes each
-// tick a no-op once geometry is exact, and leaving full screen
-// stops the timer (the presenter check in the force also guards).
+// a few times while the presenter settles; rect equality and the
+// correction budget make each tick bounded, and leaving full screen
+// stops the timer before the presenter restores (the presenter
+// check in the force also guards).
 winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer
     g_fullscreenSettleTimer{nullptr};
 int g_fullscreenSettleTicks = 0;
+void StopFullscreenSettle() {
+  try {
+    if (g_fullscreenSettleTimer) g_fullscreenSettleTimer.Stop();
+  } catch (...) {
+  }
+}
 void ScheduleFullscreenSettle() {
   try {
-    auto queue =
-        winrt::Microsoft::UI::Dispatching::DispatcherQueue::
-            GetForCurrentThread();
-    if (!queue) return;
+    CaptureUiQueue();
+    if (!g_uiQueue) return;
     if (!g_fullscreenSettleTimer) {
-      g_fullscreenSettleTimer = queue.CreateTimer();
+      g_fullscreenSettleTimer = g_uiQueue.CreateTimer();
       g_fullscreenSettleTimer.Interval(
           winrt::Windows::Foundation::TimeSpan{
               std::chrono::milliseconds(120)});
@@ -307,6 +436,54 @@ void ScheduleFullscreenSettle() {
   }
 }
 
+// Presenter toggle, always deferred on the UI dispatcher (never in
+// the keyboard hook, never re-entrant inside Changed). Leaving:
+// stop the settle timer first, switch presenter, and maximize +
+// re-pin chrome on the next dispatcher turn so the presenter has
+// applied the overlapped window before we resize it again -- the
+// synchronous SetPresenter+Maximize+SetWindowPos stack was the
+// leave-fullscreen freeze path. Entering: reset the correction
+// budget, switch, then geometry/settle/chrome deferred. Esc keeps
+// its JS meaning (close modal / go back) and X keeps the native
+// close; neither is intercepted here.
+void ToggleFullscreen() {
+  if (!g_appWindow) return;
+  try {
+    using namespace winrt::Microsoft::UI::Windowing;
+    if (g_appWindow.Presenter().Kind() == AppWindowPresenterKind::FullScreen) {
+      StopFullscreenSettle();
+      g_appWindow.SetPresenter(AppWindowPresenterKind::Overlapped);
+      PostToUi(g_restoreQueued, [] {
+        try {
+          using namespace winrt::Microsoft::UI::Windowing;
+          if (g_appWindow &&
+              g_appWindow.Presenter().Kind() !=
+                  AppWindowPresenterKind::FullScreen) {
+            if (auto overlapped =
+                    g_appWindow.Presenter().try_as<OverlappedPresenter>()) {
+              overlapped.Maximize();
+            }
+            ApplyWindowChrome(g_appWindow);
+            LogWindowGeometry(g_appWindow, L"window geometry", false);
+          }
+        } catch (...) {
+        }
+      });
+    } else {
+      g_fullscreenCorrections = 0;
+      g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
+      ScheduleFullscreenSettle();
+      PostToUi(g_geometryQueued, [] {
+        if (g_appWindow) ForceFullscreenMonitorRect(g_appWindow);
+      });
+      PostToUi(g_chromeQueued, [] {
+        if (g_appWindow) ApplyWindowChrome(g_appWindow);
+      });
+    }
+  } catch (...) {
+  }
+}
+
 HHOOK g_keyboardHook = nullptr;
 LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
   if (code == HC_ACTION && wParam == WM_KEYDOWN && g_appWindow) {
@@ -320,24 +497,14 @@ LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
     bool const oursForeground = ourHwnd && GetForegroundWindow() == ourHwnd &&
                                 IsWindowVisible(ourHwnd) && !IsIconic(ourHwnd);
     if (info && info->vkCode == VK_F11 && oursForeground) {
-      try {
-        using namespace winrt::Microsoft::UI::Windowing;
-        if (g_appWindow.Presenter().Kind() == AppWindowPresenterKind::FullScreen) {
-          g_appWindow.SetPresenter(AppWindowPresenterKind::Overlapped);
-          if (auto overlapped = g_appWindow.Presenter().try_as<OverlappedPresenter>()) {
-            overlapped.Maximize();
-          }
-        } else {
-          g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
-          ForceFullscreenMonitorRect(g_appWindow);
-          ScheduleFullscreenSettle();
-        }
-        // Re-pin icon + #121212 title bar on the restored window (and
-        // harmlessly in full screen, where the bar is hidden).
-        ApplyWindowChrome(g_appWindow);
-      } catch (...) {
+      // Enqueue only: a low-level hook must return immediately.
+      // Doing presenter/window/file work inline blocked input and
+      // re-entered the window procedure (leave-fullscreen freeze);
+      // Windows also drops hooks that exceed its timeout. Swallow
+      // the key only when the toggle was actually queued.
+      if (PostToUi(g_toggleQueued, [] { ToggleFullscreen(); })) {
+        return 1;
       }
-      return 1;
     }
   }
   return CallNextHookEx(g_keyboardHook, code, wParam, lParam);
@@ -475,21 +642,35 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   auto appWindow{reactNativeWin32App.AppWindow()};
   appWindow.Title(L"LomaTunes");
   g_appWindow = appWindow;
+  CaptureUiQueue();
   // Re-apply the chrome after Start() actually shows the window and on
   // every presenter change (F11 full screen <-> maximized), so neither
   // the initial show nor a presenter switch can bring back the white
   // title bar or drop the icon. Size/position changes are ignored.
+  // Changed only enqueues (coalesced): answering it inline with
+  // SetWindowPos/chrome re-entered this handler and could loop
+  // against the presenter -- the leave-fullscreen freeze. Deferred
+  // work re-checks the presenter kind when it runs.
   auto chromeChangedToken = appWindow.Changed(
       [](winrt::Microsoft::UI::Windowing::AppWindow const &sender,
          winrt::Microsoft::UI::Windowing::AppWindowChangedEventArgs const &args) {
+        CaptureUiQueue();
         if (args.DidPresenterChange() || args.DidVisibilityChange()) {
-          ApplyWindowChrome(sender);
+          PostToUi(g_chromeQueued, [sender] { ApplyWindowChrome(sender); });
         }
         if (args.DidPresenterChange() || args.DidSizeChange()) {
-          ForceFullscreenMonitorRect(sender);
+          PostToUi(g_geometryQueued,
+                   [sender] { ForceFullscreenMonitorRect(sender); });
         }
         if (args.DidPresenterChange()) {
-          ScheduleFullscreenSettle();
+          using namespace winrt::Microsoft::UI::Windowing;
+          if (sender.Presenter().Kind() ==
+              AppWindowPresenterKind::FullScreen) {
+            g_fullscreenCorrections = 0;
+            ScheduleFullscreenSettle();
+          } else {
+            StopFullscreenSettle();
+          }
         }
       });
   try {
@@ -511,9 +692,13 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   StartupLog(L"starting ReactNativeWin32App");
   reactNativeWin32App.Start();
+  // Close (X) from any presenter: stop deferred window work before
+  // the app window and dispatcher go away.
+  StopFullscreenSettle();
   appWindow.Changed(chromeChangedToken);
   if (g_keyboardHook) UnhookWindowsHookEx(g_keyboardHook);
   g_appWindow = nullptr;
+  g_uiQueue = nullptr;
   StartupLog(L"ReactNativeWin32App exited");
 
   MddBootstrapShutdown();

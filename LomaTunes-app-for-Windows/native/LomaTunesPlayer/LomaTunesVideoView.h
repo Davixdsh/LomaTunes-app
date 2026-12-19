@@ -39,9 +39,19 @@ struct LomaTunesVideoViewComponentView
       winrt::Microsoft::ReactNative::ComponentView const& view,
       winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& newProps,
       winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& oldProps) noexcept override;
+  // Fabric layout frame (DIP): the real size the island must occupy.
+  // Davi's 0.5.1 log had the element Loaded at 1366x0 -- as the island
+  // root, a MediaPlayerElement with no opened media measures with
+  // height 0, so nothing ever painted. The frame size is applied
+  // explicitly to the root Grid and the element (see .cpp).
+  void UpdateLayoutMetrics(
+      winrt::Microsoft::ReactNative::ComponentView const& view,
+      winrt::Microsoft::ReactNative::LayoutMetrics const& newLayoutMetrics,
+      winrt::Microsoft::ReactNative::LayoutMetrics const& oldLayoutMetrics) noexcept override;
 
  private:
   void ApplyProps();
+  void ApplyFrameSize();
   void AttachPlayer(bool forceFrame);
   // MediaPlayer events fire on media threads, never the XAML STA:
   // touching m_element there throws (swallowed) or no-ops, which is
@@ -64,7 +74,16 @@ struct LomaTunesVideoViewComponentView
   int64_t m_forcedNaturalWidth = 0;
   int64_t m_forcedNaturalHeight = 0;
   winrt::Microsoft::UI::Xaml::XamlIsland m_island{nullptr};
+  // Root panel filling the island; the element stretches inside it
+  // instead of being the island root that measured 1366x0.
+  winrt::Microsoft::UI::Xaml::Controls::Grid m_root{nullptr};
   winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement m_element{nullptr};
+  // Last Fabric frame size in DIP (0 until the first layout pass).
+  double m_frameWidth = 0;
+  double m_frameHeight = 0;
+  bool m_hasFrameLog = false;
+  int64_t m_lastFrameLogWidth = -1;
+  int64_t m_lastFrameLogHeight = -1;
   winrt::Microsoft::ReactNative::ComponentView::Destroying_revoker m_destroying;
   winrt::Microsoft::UI::Xaml::FrameworkElement::Loaded_revoker m_loaded;
   winrt::Microsoft::UI::Xaml::FrameworkElement::SizeChanged_revoker m_elementSizeChanged;

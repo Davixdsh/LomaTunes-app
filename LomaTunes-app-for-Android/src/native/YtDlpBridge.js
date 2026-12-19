@@ -44,6 +44,11 @@ function normalizeError(error) {
   return {
     ...error,
     code,
+    // Safe cause label + explicit attempts list: diagnostics must
+    // never show a bare error code with attempts=null.
+    category: error.category || 'native',
+    extraction_attempts: Array.isArray(error.extraction_attempts)
+      ? error.extraction_attempts : [],
     stage: error.stage || (code.startsWith('YTDLP_') ? 'INNERTUBE_EXTRACTION' : 'NATIVE_MODULE'),
     source: error.source || (code.startsWith('YTDLP_') ? 'INNERTUBE' : 'NATIVE_MODULE'),
     exceptionClass: error.exceptionClass || error.name || 'NativeModuleError',
@@ -150,7 +155,14 @@ export async function getAudioStream(url, quality = 'high', options = {}) {
   return call('getAudioStream', url, quality);
 }
 
-export async function getVideoStream(url, quality = '720p') {
+export async function getVideoStream(url, quality = '720p', options = {}) {
+  // alternateClient rotates the extraction client/format on a flip
+  // retry, exactly like audio; native builds without the method fall
+  // back to a fresh normal extraction.
+  if (options?.alternateClient === true
+      && typeof YtDlpModule?.getVideoStreamWithOptions === 'function') {
+    return call('getVideoStreamWithOptions', url, quality, true);
+  }
   return call('getVideoStream', url, quality);
 }
 
@@ -317,6 +329,33 @@ function sanitizeDiagnostics(diagnostics) {
     received: Number(item?.received) || 0,
     kept: Number(item?.kept) || 0,
     code: String(item?.code || ''),
+    // Safe queue proof (categories/counts/hash only, never ids,
+    // titles or secrets): what was asked, which auth proof rode
+    // along, and whether the answer carried account markers.
+    endpoint: String(item?.endpoint || ''),
+    seedIdHash: String(item?.seedIdHash || ''),
+    playlistKind: String(item?.playlistKind || ''),
+    paramsKind: String(item?.paramsKind || ''),
+    tunerSettingValue: String(item?.tunerSettingValue || ''),
+    isAudioOnly: item?.isAudioOnly === true,
+    authProof: String(item?.authProof || ''),
+    pages: Number(item?.pages) || 0,
+    panelSource: String(item?.panelSource || ''),
+    panelItems: Number(item?.panelItems) || 0,
+    counterpartDiscarded: Number(item?.counterpartDiscarded) || 0,
+    outsidePanelDiscarded: Number(item?.outsidePanelDiscarded) || 0,
+    continuationPresent: item?.continuationPresent === true,
+    continuationKind: String(item?.continuationKind || ''),
+    seedPosition: Number.isFinite(item?.seedPosition)
+      ? item.seedPosition : -1,
+    seedSelected: item?.seedSelected === true,
+    selectedCount: Number(item?.selectedCount) || 0,
+    atvCount: Number(item?.atvCount) || 0,
+    omvCount: Number(item?.omvCount) || 0,
+    unknownTypeCount: Number(item?.unknownTypeCount) || 0,
+    likeStatusCount: Number(item?.likeStatusCount) || 0,
+    feedbackTokenCount: Number(item?.feedbackTokenCount) || 0,
+    inLibraryCount: Number(item?.inLibraryCount) || 0,
   });
   return {
     source: String(diagnostics?.source || 'none'),

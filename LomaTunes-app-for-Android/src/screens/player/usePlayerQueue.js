@@ -205,7 +205,7 @@ export default function usePlayerQueue({
     // after appendUnique, so dedupe drops are visible in the log.
     const upcoming = nextQueue.slice(prefix.length, prefix.length + QUEUE_PAGE_SIZE);
     logEvent('PREFETCH', 'Grade de recomendações do Player', {
-      detail: { source: build.gridSource || 'local', radioSource: meta.radioSource, count: upcoming.length, idsHash: queueIdsHash(upcoming) },
+      detail: { source: build.gridSource || 'local', radioSource: meta.radioSource, localQueue: build.localQueue || 'enabled', count: upcoming.length, idsHash: queueIdsHash(upcoming) },
     });
     if (nextQueue.length !== queue.length || nextQueue !== queue) {
       queueRef.current = nextQueue;
@@ -285,7 +285,7 @@ export default function usePlayerQueue({
         const upcoming = nextQueue.slice(
           queueIndexRef.current + 1, queueIndexRef.current + 1 + QUEUE_PAGE_SIZE);
         logEvent('PREFETCH', 'Grade de recomendações do Player (extensão)', {
-          detail: { source: extension.gridSource || 'local', radioSource: meta.radioSource, count: upcoming.length, idsHash: queueIdsHash(upcoming) },
+          detail: { source: extension.gridSource || 'local', radioSource: meta.radioSource, localQueue: extension.localQueue || 'enabled', count: upcoming.length, idsHash: queueIdsHash(upcoming) },
         });
         if (added > 0) {
           queueRef.current = nextQueue;
