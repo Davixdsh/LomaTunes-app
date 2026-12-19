@@ -62,7 +62,7 @@ test('isAtTrackEnd + finish guard: advance exactly once per finished load', () =
   assert.equal(guard.claim('7:audio:track-a'), true);
 });
 
-test('progress bar paints per frame without React state; karaoke fill reverted', () => {
+test('progress bar and karaoke fill paint per frame without React state', () => {
   const player = read('src/screens/Player.js');
   assert.match(player, /function SmoothProgressBar/);
   assert.match(player, /requestFrame\(loop\)/);
@@ -74,11 +74,12 @@ test('progress bar paints per frame without React state; karaoke fill reverted',
   assert.doesNotMatch(player, /setDisplayMs/);
 
   const lyrics = read('src/components/LyricsView.js');
-  // Karaoke fill reverted to the pre-b2cc900 displayMs mechanism: the
-  // imperative Animated widths never painted (parent effect cleared the
-  // registered segment widths), leaving only the gray base lyric.
-  assert.match(lyrics, /segmentProgress\(segment, displayMs\)/);
-  assert.doesNotMatch(lyrics, /widthsRef/);
+  // Karaoke fill paints imperatively into Animated clip widths (no
+  // per-frame React state); widths register from onLayout and paint
+  // immediately, with no effect clearing the registry (b2cc900 bug).
+  assert.match(lyrics, /value\.setValue\(target\)/);
+  assert.match(lyrics, /registerWidth\(segmentIndex, measured\)/);
+  assert.doesNotMatch(lyrics, /setDisplayMs/);
   // Active line wakes at the next line boundary, not every frame.
   assert.doesNotMatch(lyrics, /requestFrame\(step\)/);
   assert.match(lyrics, /setTimeout\(step, Math\.min\(1000/);

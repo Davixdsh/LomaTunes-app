@@ -312,6 +312,11 @@ test('artwork upgrade targets 1080 in the player and a moderate 512 in lists', a
   assert.equal(
     upgradeArtworkUrl('https://yt3.ggpht.com/abc-s120-c', 1080),
     'https://yt3.ggpht.com/abc-s1080-c');
+  // InnerTube music search thumbnails live on yt3.googleusercontent.com
+  // at w120; that host must upgrade too or the player cover stays 120px.
+  assert.equal(
+    upgradeArtworkUrl('https://yt3.googleusercontent.com/abc=w120-h120-l90-rj', 1080),
+    'https://yt3.googleusercontent.com/abc=w1080-h1080-l90-rj');
   assert.equal(upgradeArtworkUrl('https://lh3.googleusercontent.com/abc=s0', 1080), null);
   assert.equal(upgradeArtworkUrl('https://example.com/abc=s120', 1080), null);
   assert.equal(upgradeArtworkUrl('https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg', 1080), null);

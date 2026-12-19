@@ -1,14 +1,14 @@
 /**
  * Artwork URL helpers.
  *
- * Google-hosted artwork (lh*.googleusercontent.com, yt*.ggpht.com and
- * other *.ggpht.com hosts) encodes the served size in the URL itself
+ * Google-hosted artwork (yt3/lh*.googleusercontent.com, yt*.ggpht.com
+ * and other *.ggpht.com hosts) encodes the served size in the URL itself
  * (=s120, =w120-h90, -s176-c-k-...). Rewriting those tokens asks the
  * same CDN for a larger rendition of the same image; the original URL
  * always stays as the fallback candidate when the upgrade fails.
  */
 
-const GOOGLE_ARTWORK_HOST = /^https:\/\/(?:lh\d+\.googleusercontent\.com|googleusercontent\.com|[a-z0-9-]+\.ggpht\.com)\//i;
+const GOOGLE_ARTWORK_HOST = /^https:\/\/(?:[a-z0-9-]+\.)?(?:googleusercontent\.com|ggpht\.com)\//i;
 
 export const PLAYER_ARTWORK_TARGET = 1080;
 export const LIST_ARTWORK_TARGET = 512;

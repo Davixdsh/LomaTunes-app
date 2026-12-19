@@ -22,7 +22,7 @@ function sanitizeWindowsHeaders(headers) {
   );
 }
 
-const GOOGLE_ARTWORK_HOST = /^https:\/\/(?:lh\d+\.googleusercontent\.com|googleusercontent\.com|[a-z0-9-]+\.ggpht\.com)\//i;
+const GOOGLE_ARTWORK_HOST = /^https:\/\/(?:[a-z0-9-]+\.)?(?:googleusercontent\.com|ggpht\.com)\//i;
 
 /**
  * SMTC artwork: ask Google's CDN for a moderate 512px rendition of the

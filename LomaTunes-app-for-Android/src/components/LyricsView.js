@@ -96,19 +96,23 @@ const LineRow = React.memo(function LineRow({ text, romanized, script, active, f
 // measuring, which collapsed "Quaking reality" into one word. Syllable
 // segments inside a word (Latin or Korean) get no margin and stay joined.
 //
-// Rendering is isolated to the filling segment: the rAF clock lives in
-// SegmentText (active line only), and SegmentWord's memo comparator skips
-// segments whose fill state (empty / full) did not change, so per frame
-// only the one segment being sung re-renders and only its absolute overlay
-// width changes — no whole-lyric re-render, no sibling relayout.
-const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSize, color, spaceWidth }) {
+// The fill is painted imperatively: SegmentText's rAF clock writes clip
+// widths straight into per-segment Animated values, so a fill frame never
+// re-renders React (the displayMs state version re-rendered the whole
+// active line every frame and the lyrics felt like low FPS on Windows).
+// Segment widths are registered from onLayout and painted immediately on
+// registration; nothing ever clears that registry from an effect — that
+// was the b2cc900 bug that left every green clip at width 0 (gray lyric).
+const SegmentWord = React.memo(function SegmentWord({ segment, segmentIndex, fillValue, registerWidth, fontSize, color, spaceWidth }) {
   const [width, setWidth] = useState(0);
-  const progress = segmentProgress(segment, displayMs);
   const lineHeight = Math.round(fontSize * 1.38);
   const onLayout = useCallback((event) => {
-    const measured = event.nativeEvent.layout.width;
-    setWidth((previous) => (Math.abs(previous - measured) > 0.5 ? Math.ceil(measured) : previous));
-  }, []);
+    const measured = Math.ceil(event.nativeEvent.layout.width);
+    if (measured > 0) {
+      setWidth((previous) => (Math.abs(previous - measured) > 0.5 ? measured : previous));
+      registerWidth(segmentIndex, measured);
+    }
+  }, [registerWidth, segmentIndex]);
   const containerStyle = useMemo(
     () => ({ position: 'relative', flexShrink: 0 }),
     []
@@ -124,31 +128,75 @@ const SegmentWord = React.memo(function SegmentWord({ segment, displayMs, fontSi
   return (
     <View style={containerStyle} onLayout={onLayout}>
       <Text style={baseStyle} allowFontScaling={false}>{segment.text}</Text>
-      {progress > 0 && width > 0 && (
-        <View style={[styles.segmentClip, { width: Math.max(1, width * progress) }]}>
-          {/* No numberOfLines: it truncates with a tail ellipsis on Android/Windows
-              (the clip ellipsize mode is iOS-only), which is exactly the "..." seen
-              mid-word while the clip width is a fraction of the segment. The
-              fixed-width fill text is clipped by the overflow-hidden parent. */}
-          <Text style={fillStyle} allowFontScaling={false}>{segment.text}</Text>
-        </View>
-      )}
+      {/* Always mounted (width 0 until sung): mounting the green overlay
+          mid-word was a visible hitch. No numberOfLines: it truncates
+          with a tail ellipsis on Android/Windows. The fixed-width fill
+          text is clipped by the overflow-hidden Animated.View. */}
+      <Animated.View style={[styles.segmentClip, { width: fillValue }]}>
+        <Text style={fillStyle} allowFontScaling={false}>{segment.text}</Text>
+      </Animated.View>
     </View>
   );
-}, (previous, next) => {
-  if (previous.segment !== next.segment
-    || previous.fontSize !== next.fontSize
-    || previous.color !== next.color
-    || previous.spaceWidth !== next.spaceWidth) return false;
-  const before = segmentProgress(previous.segment, previous.displayMs);
-  const after = segmentProgress(next.segment, next.displayMs);
-  return before === after || (before === 0 && after === 0) || (before === 1 && after === 1);
 });
 
 const SegmentText = React.memo(function SegmentText({ segments, lineText, clockRef, isPlaying, pausedPositionMs, fontSize, color, alignment }) {
   const laidOut = useMemo(() => layoutSegments(segments, lineText), [segments, lineText]);
   const hasSpace = useMemo(() => laidOut.some((segment) => segment.spaceAfter), [laidOut]);
   const words = useMemo(() => groupSegmentsIntoWords(laidOut), [laidOut]);
+  const segmentIndexByObject = useMemo(
+    () => new Map(laidOut.map((segment, index) => [segment, index])),
+    [laidOut]
+  );
+  // One Animated.Value per segment clip; the rAF clock writes widths
+  // directly to these values and React never re-renders for a fill frame.
+  const fillValues = useMemo(
+    () => laidOut.map(() => new Animated.Value(0)),
+    [laidOut]
+  );
+  const widthsRef = useRef(new Map());
+  const paintedWidthsRef = useRef(new Map());
+  const displayMsRef = useRef(pausedPositionMs != null
+    ? pausedPositionMs
+    : karaokeDisplayPosition(clockRef.current, monotonicNowMs(), isPlaying));
+
+  const paintSegment = useCallback((index, displayMs) => {
+    const segment = laidOut[index];
+    const width = widthsRef.current.get(index) || 0;
+    const value = fillValues[index];
+    if (!segment || !value) return;
+    const target = width * segmentProgress(segment, displayMs);
+    if (Math.abs((paintedWidthsRef.current.get(index) || 0) - target) > 0.25) {
+      paintedWidthsRef.current.set(index, target);
+      value.setValue(target);
+    }
+  }, [laidOut, fillValues]);
+
+  const paintAll = useCallback((displayMs) => {
+    displayMsRef.current = displayMs;
+    for (let index = 0; index < laidOut.length; index += 1) {
+      paintSegment(index, displayMs);
+    }
+  }, [laidOut, paintSegment]);
+
+  // Widths arrive from each segment's onLayout; painting right away with
+  // the current clock position is what makes already-sung segments show
+  // green on the first frame of a line. The registry is keyed by index
+  // and overwritten on every layout, so a new line never needs clearing.
+  const widthsForRef = useRef(null);
+  const registerWidth = useCallback((index, width) => {
+    // First layout of a new line drops the previous line's widths here,
+    // synchronously with registration — never from an effect, which ran
+    // after registration in b2cc900 and erased the widths just measured.
+    if (widthsForRef.current !== laidOut) {
+      widthsForRef.current = laidOut;
+      widthsRef.current = new Map();
+      paintedWidthsRef.current = new Map();
+    }
+    if (Math.abs((widthsRef.current.get(index) || 0) - width) <= 0.5) return;
+    widthsRef.current.set(index, width);
+    paintedWidthsRef.current.delete(index);
+    paintSegment(index, displayMsRef.current);
+  }, [laidOut, paintSegment]);
 
   // Real space advance for this font size/weight, measured once from a
   // hidden "x x" vs "xx" probe (an internal space is never trimmed);
@@ -177,29 +225,25 @@ const SegmentText = React.memo(function SegmentText({ segments, lineText, clockR
   );
 
   // The karaoke clock: anchored on real position samples (clockRef, updated
-  // by LyricsView on every player status), interpolated here per frame.
-  // Only this active-line component re-renders per frame.
-  const [displayMs, setDisplayMs] = useState(() => (pausedPositionMs != null
-    ? pausedPositionMs
-    : karaokeDisplayPosition(clockRef.current, monotonicNowMs(), isPlaying)));
+  // by LyricsView on every player status), interpolated here per frame and
+  // painted straight into the Animated clip widths — no React state, so
+  // the active line does not re-render at 60fps while it is sung.
   useEffect(() => {
     if (!isPlaying) {
-      if (pausedPositionMs != null) setDisplayMs(pausedPositionMs);
+      paintAll(pausedPositionMs != null
+        ? pausedPositionMs
+        : karaokeDisplayPosition(clockRef.current, monotonicNowMs(), false));
       return undefined;
     }
     let frame;
     const loop = () => {
-      // Every display frame, like the reference player (~16-17ms between
-      // fill updates in Davi's JSON). SegmentWord's memo still skips every
-      // segment except the one being sung, and the monotonic guard keeps a
-      // late sample from stepping the green fill backwards.
       const now = monotonicNowMs();
-      setDisplayMs((previous) => smoothDisplayPosition(previous, clockRef.current, now, true));
+      paintAll(smoothDisplayPosition(displayMsRef.current, clockRef.current, now, true));
       frame = requestFrame(loop);
     };
     frame = requestFrame(loop);
     return () => cancelFrame(frame);
-  }, [isPlaying, pausedPositionMs, clockRef]);
+  }, [isPlaying, pausedPositionMs, clockRef, paintAll]);
 
   const rowStyle = useMemo(
     () => ({ flexDirection: 'row', flexWrap: 'wrap', justifyContent: alignment === 'left' ? 'flex-start' : 'center' }),
@@ -221,16 +265,21 @@ const SegmentText = React.memo(function SegmentText({ segments, lineText, clockR
           key={`w${wordIndex}-${word.segments[0].startMs}`}
           style={{ flexDirection: 'row', flexShrink: 0, marginRight: word.spaceAfter ? spaceWidth : 0 }}
         >
-          {word.segments.map((segment, index) => (
-            <SegmentWord
-              key={`${index}-${segment.startMs}-${segment.text}-${fontSize}`}
-              segment={segment}
-              displayMs={displayMs}
-              fontSize={fontSize}
-              color={color}
-              spaceWidth={spaceWidth}
-            />
-          ))}
+          {word.segments.map((segment) => {
+            const segmentIndex = segmentIndexByObject.get(segment) || 0;
+            return (
+              <SegmentWord
+                key={`${segmentIndex}-${segment.startMs}-${segment.text}-${fontSize}`}
+                segment={segment}
+                segmentIndex={segmentIndex}
+                fillValue={fillValues[segmentIndex]}
+                registerWidth={registerWidth}
+                fontSize={fontSize}
+                color={color}
+                spaceWidth={spaceWidth}
+              />
+            );
+          })}
         </View>
       ))}
     </View>
