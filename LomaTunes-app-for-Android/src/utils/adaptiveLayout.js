@@ -34,7 +34,9 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-export function getAdaptiveLayout(width, height) {
+export function getAdaptiveLayout(width, height, options = {}) {
+  const isTV = options.isTV === true;
+  const platformOS = options.platformOS || '';
   const safeWidth = dimension(width, 390);
   const safeHeight = dimension(height, 844);
   const aspectRatio = safeWidth / safeHeight;
@@ -74,7 +76,19 @@ export function getAdaptiveLayout(width, height) {
       ? 170
       : clamp(safeWidth / 7, 180, 250);
 
+  // Navigation shell (PR #5, adapted): a phone gets the tab bar at the
+  // bottom like a mobile app; TV, tablet/wide and Windows keep the top
+  // bar Davi approved. Windows is gated out by platform so narrowing
+  // its window never moves the approved bar.
+  const isMobilePhone = platformOS === 'android' && !isTV && safeWidth < BREAKPOINTS.compact;
+  const navPosition = isMobilePhone ? 'bottom' : 'top';
+  const navHeight = isMobilePhone ? 64 : isTV || safeWidth >= 800 ? 92 : 82;
+
   return {
+    isTV,
+    isMobilePhone,
+    navPosition,
+    navHeight,
     width: safeWidth,
     height: safeHeight,
     aspectRatio,

@@ -15,15 +15,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AppRegistry,
   NativeModules,
+  Platform,
   StatusBar,
   StyleSheet,
+  useWindowDimensions,
   View,
 } from 'react-native';
 
 import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { initializeFirebase } from './src/config/firebase';
 import { startupCacheCheck } from './src/services/cacheMaintenanceService';
@@ -47,6 +49,8 @@ import RemoteControlProvider from './src/components/RemoteControlProvider';
 import TopTabBar, {
   MAIN_NAV_HEIGHT,
 } from './src/components/TopTabBar';
+import { getAdaptiveLayout } from './src/utils/adaptiveLayout';
+import { getCurrentTrack, onPlaybackStatusChange } from './src/services/mediaService';
 
 // Navigators
 if (NativeModules.LomaTunesBox) AppRegistry.registerHeadlessTask('LomaTunesBoxBackground', () => runBoxBackground);
@@ -55,16 +59,36 @@ const Stack = createNativeStackNavigator();
 
 // Main Tab Navigator with a top bar
 function MainTabs() {
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const layout = getAdaptiveLayout(width, height, {
+    isTV: Platform.isTV === true,
+    platformOS: Platform.OS,
+  });
+  const bottomNav = layout.navPosition === 'bottom';
+  // The mobile bottom shell grows a now-playing row while a track is
+  // loaded; reserve its height so list ends are never under it.
+  const [hasTrack, setHasTrack] = useState(() => !!getCurrentTrack());
+  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getCurrentTrack())), []);
   return (
     <Tab.Navigator
       tabBar={(props) => <TopTabBar {...props} />}
       screenOptions={{
         headerShown: false,
         // The default bottom-tabs slot becomes a transparent full-screen
-        // layer; TopTabBar draws the menu at the top.
+        // layer; TopTabBar draws the menu at the top (TV/wide/Windows)
+        // or as a mobile bottom bar on an Android phone.
         tabBarStyle: styles.tabBarSlot,
       }}
-      sceneContainerStyle={styles.mainScene}
+      sceneContainerStyle={[
+        styles.mainScene,
+        bottomNav
+          ? {
+            paddingTop: insets.top,
+            paddingBottom: layout.navHeight + insets.bottom + (hasTrack ? 55 : 0),
+          }
+          : { paddingTop: MAIN_NAV_HEIGHT + 8 },
+      ]}
     >
       <Tab.Screen
         name="Home"
@@ -125,30 +149,46 @@ function AppNavigator() {
           <Stack.Screen name="BoxCompanion" component={BoxCompanionScreen}
             options={{ headerShown: true, title: 'LomaTunesBox' }} />
         )}
-        <Stack.Screen
-          name="DataManagement"
-          component={DataManagementScreen}
-        />
-        <Stack.Screen
-          name="PlaylistDetail"
-          component={PlaylistDetailScreen}
-        />
+        <Stack.Screen name="DataManagement">
+          {(props) => (
+            <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
+              <DataManagementScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
+        <Stack.Screen name="PlaylistDetail">
+          {(props) => (
+            <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
+              <PlaylistDetailScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
         <Stack.Screen
           name="Player"
-          component={PlayerScreen}
           options={{
             presentation: 'modal',
             animation: 'slide_from_bottom',
           }}
-        />
+        >
+          {(props) => (
+            <SafeAreaView style={styles.frame}>
+              <PlayerScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
         <Stack.Screen
           name="Auth"
-          component={AuthScreen}
           options={{
             presentation: 'modal',
             animation: 'slide_from_bottom',
           }}
-        />
+        >
+          {(props) => (
+            <SafeAreaView style={styles.frame}>
+              <AuthScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
       </Stack.Navigator>
     </NavigationContainer>
   );
@@ -220,7 +260,10 @@ const styles = StyleSheet.create({
     elevation: 0,
   },
   mainScene: {
-    paddingTop: MAIN_NAV_HEIGHT + 8,
+    backgroundColor: '#121212',
+  },
+  frame: {
+    flex: 1,
     backgroundColor: '#121212',
   },
 });

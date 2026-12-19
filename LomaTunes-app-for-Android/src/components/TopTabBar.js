@@ -3,6 +3,8 @@ import {
   Animated,
   Easing,
   Image,
+  Keyboard,
+  Platform,
   Text,
   TouchableOpacity,
   View,
@@ -11,6 +13,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Focusable from './Focusable';
+import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import { getCurrentUser, onAuthChange } from '../services/userService';
 import {
   getCurrentTrack,
@@ -45,8 +48,22 @@ const icons = {
  */
 export default function TopTabBar({ state, navigation }) {
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
-  const isTVLayout = width >= 800;
+  const { width, height } = useWindowDimensions();
+  const layout = getAdaptiveLayout(width, height, {
+    isTV: Platform.isTV === true,
+    platformOS: Platform.OS,
+  });
+  const isTVLayout = Platform.isTV === true || width >= 800;
+  const bottomNav = layout.navPosition === 'bottom';
+  const [keyboardOpen, setKeyboardOpen] = useState(
+    () => Platform.OS === 'android' && Keyboard.isVisible(),
+  );
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
   const [user, setUser] = useState(null);
   const [ytAvatar, setYtAvatar] = useState('');
   // Now playing: while a song plays outside the Player, the brand circle
@@ -138,6 +155,53 @@ export default function TopTabBar({ state, navigation }) {
     };
   }, []);
 
+  if (bottomNav) {
+    if (keyboardOpen) return null;
+    return (
+      <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+        <View style={[styles.bottomShell, { paddingBottom: insets.bottom }]}>
+          {nowPlaying.track ? (
+            <TouchableOpacity
+              focusable={false}
+              onPress={openPlayer}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel={`Voltar ao player: ${nowPlaying.track.title || ''}`}
+              style={styles.miniNowPlaying}
+            >
+              <View style={styles.miniLogo}>
+                <Animated.Image
+                  source={{ uri: sizedCoverUrl(cachedCoverUrl) || nowPlaying.track.artworkUrl }}
+                  resizeMode="cover"
+                  style={[
+                    styles.miniCover,
+                    {
+                      transform: [{
+                        rotate: spinValue.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: ['0deg', '360deg'],
+                        }),
+                      }],
+                    },
+                  ]}
+                />
+              </View>
+              <View style={styles.nowPlayingInfo}>
+                <Text style={styles.miniTitle} numberOfLines={1}>
+                  {nowPlaying.track.title || 'Sem título'}
+                </Text>
+                <Text style={styles.nowPlayingArtist} numberOfLines={1}>
+                  {nowPlaying.track.artist || nowPlaying.track.author || ''}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          ) : null}
+          <View style={styles.bottomTabs}>{renderTabs(true)}</View>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
       <View
@@ -206,8 +270,13 @@ export default function TopTabBar({ state, navigation }) {
           </View>
         )}
 
-        <View style={styles.tabs}>
-          {state.routes.map((route, index) => {
+        <View style={styles.tabs}>{renderTabs(false)}</View>
+      </View>
+    </View>
+  );
+
+  function renderTabs(compact) {
+    return state.routes.map((route, index) => {
             const isFocused = state.index === index;
             const onPress = () => {
               const event = navigation.emit({
@@ -224,7 +293,7 @@ export default function TopTabBar({ state, navigation }) {
                 id={`tab-${route.name}`}
                 group="default"
                 order={index}
-                style={styles.tabFocusTarget}
+                style={[styles.tabFocusTarget, compact && styles.bottomTabFocusTarget]}
                 onPress={onPress}
               >
                 <TouchableOpacity
@@ -236,6 +305,7 @@ export default function TopTabBar({ state, navigation }) {
                   style={[
                     styles.tab,
                     isTVLayout && styles.tabTV,
+                    compact && styles.bottomTab,
                     isFocused && styles.tabActive,
                   ]}
                 >
@@ -253,14 +323,66 @@ export default function TopTabBar({ state, navigation }) {
                 </TouchableOpacity>
               </Focusable>
             );
-          })}
-        </View>
-      </View>
-    </View>
-  );
+    });
+  }
 }
 
 const styles = StyleSheet.create({
+  bottomShell: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 10,
+    backgroundColor: '#171717',
+    borderTopWidth: 1,
+    borderTopColor: '#303030',
+  },
+  miniNowPlaying: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 54,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#282828',
+    backgroundColor: '#1f1f1f',
+  },
+  miniLogo: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#1DB954',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 10,
+    overflow: 'hidden',
+  },
+  miniCover: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+  },
+  miniTitle: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  bottomTabs: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 64,
+    paddingHorizontal: 4,
+  },
+  bottomTabFocusTarget: {
+    maxWidth: undefined,
+    minWidth: 0,
+  },
+  bottomTab: {
+    minHeight: 56,
+    minWidth: 0,
+    paddingHorizontal: 4,
+  },
   header: {
     position: 'absolute',
     top: 0,

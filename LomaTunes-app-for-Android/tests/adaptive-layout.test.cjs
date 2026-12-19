@@ -130,3 +130,30 @@ test('player recommendations: grid of 4 per row below the cover', () => {
   assert.ok(view.indexOf('{queueContent}') > view.indexOf('</View>\n      {/* Recommendations'),
     'grid renders below the cover/panel layout, not inside the panel');
 });
+
+test('Android phone gets bottom navigation, TV/wide/Windows keep top (PR #5)', () => {
+  const phone = layout.getAdaptiveLayout(390, 844, { platformOS: 'android', isTV: false });
+  assert.equal(phone.isMobilePhone, true);
+  assert.equal(phone.navPosition, 'bottom');
+  assert.equal(phone.navHeight, 64);
+  // Android TV and wide Android (tablet/landscape) keep the top bar.
+  assert.equal(layout.getAdaptiveLayout(1920, 1080, { platformOS: 'android', isTV: true }).navPosition, 'top');
+  assert.equal(layout.getAdaptiveLayout(800, 1280, { platformOS: 'android', isTV: false }).navPosition, 'top');
+  assert.equal(layout.getAdaptiveLayout(844, 390, { platformOS: 'android', isTV: false }).navPosition, 'top');
+  // Windows never moves its approved bar, even narrow.
+  assert.equal(layout.getAdaptiveLayout(530, 900, { platformOS: 'windows', isTV: false }).navPosition, 'top');
+  // No options (existing callers) keeps the top bar.
+  assert.equal(layout.getAdaptiveLayout(390, 844).navPosition, 'top');
+});
+
+test('mobile bottom shell is wired without losing now-playing or Windows top bar', () => {
+  const bar = read('src/components/TopTabBar.js');
+  assert.match(bar, /navPosition === 'bottom'/);
+  assert.match(bar, /styles\.bottomShell/);
+  assert.match(bar, /styles\.miniNowPlaying/);
+  assert.match(bar, /keyboardDidShow/);
+  const app = read('App.js');
+  assert.match(app, /bottomNav/);
+  assert.match(app, /paddingBottom: layout\.navHeight/);
+  assert.match(app, /SafeAreaView style=\{styles\.frame\}/);
+});
