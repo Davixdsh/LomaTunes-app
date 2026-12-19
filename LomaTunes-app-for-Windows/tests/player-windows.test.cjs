@@ -111,6 +111,9 @@ test('native engine confirms only the pending source and waits without polling',
   // Commands during loading remember intent instead of acting on old source.
   assert.match(engine, /if \(loaded\) m_player\.Play\(\)/);
   assert.match(engine, /if \(loaded\) m_player\.Pause\(\)/);
+  // 50ms position samples for the karaoke anchor; SMTC stays at 250ms.
+  assert.match(engine, /now - m_lastEmitMs >= 50/);
+  assert.match(engine, /now - m_lastTransportMs >= 250/);
 });
 
 test('range stream: per-instance position, bounded reads, exact slice', () => {
@@ -259,7 +262,7 @@ test('account recommendations and history button contracts', () => {
   const home = readAndroid('src/screens/Home.js');
   const authScreen = readAndroid('src/screens/AuthScreen.js');
   assert.match(inner, /"TVHTML5": \{/);
-  assert.match(inner, /\("music\.youtube\.com", "TVHTML5", \{"browseId": "FEmusic_home"\}\)/);
+  assert.match(inner, /\("www\.youtube\.com", "TVHTML5", \{"browseId": "FEwhat_to_watch"\}\)/);
   assert.match(inner, /account\/accounts_list", "TVHTML5"/);
   assert.match(authPy, /client_name == "TVHTML5"/);
   assert.match(home, /addListener\?\.\('focus'/);

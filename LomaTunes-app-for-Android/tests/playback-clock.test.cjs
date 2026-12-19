@@ -118,3 +118,14 @@ test('finish handling is one-shot in shared JS and mediaService', () => {
   assert.match(media, /didJustFinish: false, isPlaying: true/);
 
 });
+
+test('native position samples every 50ms, React publish stays 500ms', () => {
+  const media = read('src/services/mediaService.js');
+  assert.match(media, /progressUpdateIntervalMillis: 50/);
+  const video = read('src/screens/player/PlayerVideoView.js');
+  assert.match(video, /progressUpdateIntervalMillis=\{50\}/);
+  const playback = read('src/screens/player/usePlayerPlayback.js');
+  // Anchor re-anchors per sample; state publishes only on change/500ms.
+  assert.match(playback, /publishNow - lastPublished\.at >= 500/);
+  assert.match(playback, /status\.isPlaying !== isPlayingRef\.current/);
+});

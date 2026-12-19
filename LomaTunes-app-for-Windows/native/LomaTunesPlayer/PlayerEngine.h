@@ -85,6 +85,7 @@ class PlayerEngine {
   uint64_t m_clientGeneration = 0;
   std::string m_lastEmittedStatus;
   int64_t m_lastEmitMs = 0;
+  int64_t m_lastTransportMs = 0;
   int64_t m_loadStartedMs = 0;
   int64_t m_loadCpuMs = 0;
   bool m_firstPlayingLogged = false;

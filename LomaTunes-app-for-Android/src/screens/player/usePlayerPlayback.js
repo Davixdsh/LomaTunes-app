@@ -771,7 +771,7 @@ export default function usePlayerPlayback({
       const sampleMs = status.positionMillis || 0;
       positionRef.current = sampleMs;
       // Fresh anchor for karaoke/progress on EVERY native sample
-      // (~4x/s), not only the 500ms React position publish below:
+      // (every 50ms), not only the 500ms React position publish below:
       // interpolating from a half-second-old anchor made the fill
       // jump in steps instead of flowing like the reference --p.
       if (playbackClockRef) {
@@ -788,9 +788,11 @@ export default function usePlayerPlayback({
         lastPublishedPositionRef.current = { at: publishNow, ms: sampleMs };
         setPosition(sampleMs);
       }
-      setDuration(status.durationMillis || 0);
+      // Samples arrive every 50ms: only publish state that changed, so
+      // the anchor stays fresh without 20 React renders/s.
+      if ((status.durationMillis || 0) !== duration) setDuration(status.durationMillis || 0);
       lastKnownDurationMs = status.durationMillis || lastKnownDurationMs;
-      setIsPlaying(status.isPlaying);
+      if (status.isPlaying !== isPlayingRef.current) setIsPlaying(status.isPlaying);
       isPlayingRef.current = status.isPlaying;
       reportYouTubeHistory(currentTrackRef.current, status);
       if (status.didJustFinish) {

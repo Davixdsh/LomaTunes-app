@@ -494,7 +494,9 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     const bufferingStart = monotonicNowMs();
     const { sound } = await Audio.Sound.createAsync(
       source,
-      { shouldPlay: true, rate: playbackStatus.rate, shouldCorrectPitch: playbackStatus.shouldCorrectPitch, volume: playbackStatus.volume },
+      // 50ms native position samples keep the karaoke anchor fresh;
+      // React position publishing stays throttled in the status handler.
+      { shouldPlay: true, rate: playbackStatus.rate, shouldCorrectPitch: playbackStatus.shouldCorrectPitch, volume: playbackStatus.volume, progressUpdateIntervalMillis: 50 },
       (status) => {
         if (generation !== playGeneration) return;
         if (!bufferLogged && status.isLoaded && (status.isPlaying || (status.playableDurationMillis || 0) > 0)) {

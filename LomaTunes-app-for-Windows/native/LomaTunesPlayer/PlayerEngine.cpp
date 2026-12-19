@@ -284,9 +284,15 @@ void PlayerEngine::EnsurePlayer() {
         auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::steady_clock::now().time_since_epoch())
                        .count();
-        if (now - m_lastEmitMs >= 250) {
-          m_lastEmitMs = now;
+        // 50ms position samples keep the karaoke/progress anchor fresh
+        // (Davi's request); the SMTC flyout timeline does not need that
+        // rate, so it stays at 250ms to avoid 20 timeline updates/s.
+        if (now - m_lastTransportMs >= 250) {
+          m_lastTransportMs = now;
           UpdateTransportControls();  // flyout timeline follows position
+        }
+        if (now - m_lastEmitMs >= 50) {
+          m_lastEmitMs = now;
           EmitStatus();
         }
       });

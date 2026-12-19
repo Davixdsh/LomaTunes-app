@@ -55,6 +55,7 @@ export default function PlayerVideoView({
         source={videoSource}
         style={StyleSheet.absoluteFillObject}
         shouldPlay={false}
+        progressUpdateIntervalMillis={50}
         positionMillis={videoSource.initialPositionMillis || 0}
         useNativeControls={false}
         resizeMode="contain"
