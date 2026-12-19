@@ -469,3 +469,33 @@ class ProfileSessionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AccountPlaylistsTest(unittest.TestCase):
+    def test_oauth_library_playlists_tvhtml5(self):
+        item = {"musicTwoRowItemRenderer": {
+            "navigationEndpoint": {"browseEndpoint": {"browseId": "VLPLabc123"}},
+            "title": {"runs": [{"text": "Minhas músicas"}]},
+            "subtitle": {"runs": [{"text": "Playlist • 30 músicas"}]},
+            "thumbnailRenderer": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                {"url": "https://img.example/p.jpg", "width": 320, "height": 320}]}}}}}
+        album = {"musicTwoRowItemRenderer": {
+            "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_album"}},
+            "title": {"runs": [{"text": "Álbum"}]}, "subtitle": {"runs": [{"text": "Álbum"}]}}}
+        calls = []
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+            calls.append((client, body.get("browseId"), account_required))
+            return {"contents": [item, album]}
+        with patch.object(innertube, "_post", side_effect=fake_post), \
+                patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "has_cookie", return_value=False), \
+                patch.object(innertube._auth, "access_token", return_value="tok"):
+            playlists = innertube.account_playlists()
+        self.assertEqual(calls[0], ("TVHTML5", "FEmusic_liked_playlists", True))
+        self.assertEqual(len(playlists), 1)
+        self.assertEqual(playlists[0]["youtubePlaylistId"], "PLabc123")
+        self.assertEqual(playlists[0]["trackCount"], 30)
+
+    def test_signed_out_no_account_playlists(self):
+        with patch.object(innertube._auth, "signed_in", return_value=False):
+            self.assertEqual(innertube.account_playlists(), [])

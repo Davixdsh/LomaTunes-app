@@ -136,6 +136,13 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             from . import innertube
             tracks = innertube.home_recommendations(max(1, min(int(payload.get("limit", 30)), 50)))
             return {"success": True, "tracks": tracks, "count": len(tracks)}
+        if action == "youtube_playlists":
+            from . import innertube
+            playlists = innertube.account_playlists(max(1, min(int(payload.get("limit", 100)), 200)))
+            return {"success": True, "playlists": playlists, "count": len(playlists)}
+        if action == "youtube_playlist":
+            from . import innertube
+            return innertube.account_playlist(str(payload.get("id", "")))
 
         if action == "cache_cleanup":
             return cache_api.cleanup_cache(payload.get("files"))

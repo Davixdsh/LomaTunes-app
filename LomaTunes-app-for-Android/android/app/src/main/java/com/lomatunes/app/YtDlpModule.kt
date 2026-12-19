@@ -103,6 +103,14 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         request("youtube_home", mapOf("limit" to limit), promise)
 
     @ReactMethod
+    fun youtubePlaylists(limit: Int, promise: Promise) =
+        request("youtube_playlists", mapOf("limit" to limit), promise)
+
+    @ReactMethod
+    fun youtubePlaylist(id: String, promise: Promise) =
+        request("youtube_playlist", mapOf("id" to id), promise)
+
+    @ReactMethod
     fun importPlaylist(provider: String, id: String, promise: Promise) =
         request("import_playlist", mapOf("provider" to provider, "id" to id), promise)
 

@@ -197,6 +197,8 @@ export function recordRecommendationSignals(signals, scope = getPreferenceScope(
   return run;
 }
 
+export function resetRecommendationProfileMemory() { cache.clear(); loads.clear(); }
+
 export function topProfileEntries(map, limit = 8) {
   return Object.entries(map || {})
     .filter(([, value]) => value.score > 0)

@@ -12,7 +12,7 @@ import Focusable from '../components/Focusable';
 import { clearLyricsCache } from '../services/lyricsService';
 import { clearMediaCache } from '../services/cacheMaintenanceService';
 import { clearCoverCache } from '../services/coverCacheService';
-import { clearAllCache, clearAppData } from '../services/dataManagementService';
+import { clearAllCache, clearProfileData, clearAppData } from '../services/dataManagementService';
 
 const ACTIONS = [
   {
@@ -36,8 +36,12 @@ const ACTIONS = [
     confirm: 'Apagar somente: cache de capas? Os outros caches e seus dados permanecem.',
   },
   {
+    id: 'profile-data', label: 'Limpar dados do perfil', run: clearProfileData, danger: true,
+    confirm: 'Apagar os dados do perfil ativo (playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache), incluindo a cópia sincronizada na conta, e sair da conta Google deste perfil? Os outros perfis não são afetados.',
+  },
+  {
     id: 'data', label: 'Limpar dados do aplicativo', run: clearAppData, danger: true,
-    confirm: 'Apagar os dados locais do aplicativo (playlists locais, favoritos, histórico, recomendações, preferências, downloads registrados e todo o cache)? As contas conectadas continuam conectadas. Feche e reabra o aplicativo depois.',
+    confirm: 'Apagar TODOS os dados do aplicativo: todos os perfis, playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache, incluindo a cópia sincronizada na conta, e sair de todas as contas Google e do LomaTunes?',
   },
 ];
 

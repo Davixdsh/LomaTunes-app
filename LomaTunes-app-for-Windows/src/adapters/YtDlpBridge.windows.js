@@ -135,3 +135,5 @@ export async function youtubeAuthPoll() { return request('youtube_auth_poll', {}
 export async function youtubeAuthLogout() { return request('youtube_auth_logout', {}); }
 export async function youtubeHistoryProgress(payload) { return request('youtube_history_progress', payload || {}); }
 export async function youtubeHome(limit = 30) { return request('youtube_home', {limit}); }
+export async function youtubePlaylists(limit = 100) { return request('youtube_playlists', {limit}); }
+export async function youtubePlaylist(id) { return request('youtube_playlist', {id: String(id || '')}); }

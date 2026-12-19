@@ -276,6 +276,14 @@ export async function youtubeHome(limit = 30) {
   if (typeof YtDlpModule?.youtubeHome !== 'function') return {success: false, tracks: []};
   return call('youtubeHome', limit);
 }
+export async function youtubePlaylists(limit = 100) {
+  if (typeof YtDlpModule?.youtubePlaylists !== 'function') return {success: false, playlists: []};
+  return call('youtubePlaylists', limit);
+}
+export async function youtubePlaylist(id) {
+  if (typeof YtDlpModule?.youtubePlaylist !== 'function') return {success: false, tracks: []};
+  return call('youtubePlaylist', String(id || ''));
+}
 
 export default {
   isAvailable,

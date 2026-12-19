@@ -1404,6 +1404,129 @@ def home_recommendations(limit=30):
     return []
 
 
+
+def _account_playlist_items(data, limit=100):
+    """Playlist cards from a library browse response (music/TV shapes)."""
+    playlists, seen = [], set()
+    def add(pid, name, subtitle, thumbs):
+        pid = str(pid or '')
+        if pid.startswith('VL'): pid = pid[2:]
+        if not pid or pid in seen or not name: return
+        # Library shelves also carry albums/artists/podcasts; only real
+        # playlist ids (PL/OLAK/RDCLAK/UU/LL...) belong in the library.
+        if not re.match(r'^(PL|OLAK|RDCLAK|UU|LL|FL|OL)[A-Za-z0-9_-]+$', pid): return
+        seen.add(pid)
+        count = 0
+        match = re.search(r'(\d+)\s*(?:músicas|musicas|songs|vídeos|videos)', subtitle or '', re.I)
+        if match: count = int(match.group(1))
+        playlists.append({'id': 'youtube:' + pid, 'youtubePlaylistId': pid,
+            'name': name, 'description': subtitle or '', 'trackCount': count,
+            'artworkUrl': _best_thumbnail(thumbs), 'source': 'youtube-account'})
+    for node in _walk(data):
+        for key in ('musicTwoRowItemRenderer','musicResponsiveListItemRenderer',
+                    'tileRenderer','gridPlaylistRenderer','playlistRenderer',
+                    'compactPlaylistRenderer'):
+            item = node.get(key)
+            if not isinstance(item, dict): continue
+            endpoint = ((item.get('navigationEndpoint') or {})
+                        or ((item.get('onSelectCommand') or {})))
+            browse = ((endpoint.get('browseEndpoint') or {}).get('browseId')
+                      or item.get('playlistId') or '')
+            name = _runs_text(item.get('title'))
+            subtitle = (_runs_text(item.get('subtitle'))
+                        or _runs_text(item.get('videoCountText'))
+                        or _runs_text(item.get('shortBylineText')))
+            if key == 'musicResponsiveListItemRenderer':
+                cols=[]
+                for col in item.get('flexColumns') or []:
+                    r=(col or {}).get('musicResponsiveListItemFlexColumnRenderer') or {}
+                    cols.append(_runs_text(r.get('text')))
+                name = cols[0] if cols else name
+                subtitle = cols[1] if len(cols)>1 else subtitle
+            thumbs = ((((item.get('thumbnailRenderer') or {}).get('musicThumbnailRenderer') or {})
+                       .get('thumbnail') or {}).get('thumbnails')
+                      or ((item.get('thumbnail') or {}).get('thumbnails'))
+                      or (((item.get('header') or {}).get('tileHeaderRenderer') or {})
+                          .get('thumbnail') or {}).get('thumbnails') or [])
+            add(browse, name, subtitle, thumbs)
+        lockup = node.get('lockupViewModel')
+        if isinstance(lockup, dict):
+            meta = ((lockup.get('metadata') or {}).get('lockupMetadataViewModel') or {})
+            name = str(((meta.get('title') or {}).get('content')) or '')
+            thumbs = (((lockup.get('contentImage') or {}).get('thumbnailViewModel') or {})
+                      .get('image') or {}).get('sources') or []
+            add(lockup.get('contentId'), name, '', thumbs)
+        if len(playlists) >= limit: break
+    return playlists[:limit]
+
+
+def account_playlists(limit=100):
+    """The connected account's own/saved YouTube playlists for Library.
+
+    Cookie session reads YouTube Music library as WEB_REMIX; OAuth TV
+    token only as TVHTML5. Never anonymous: another person's/visitor
+    shelves must not appear as the user's playlists.
+    """
+    if not _auth.signed_in():
+        return []
+    attempts = []
+    if _auth.has_cookie():
+        attempts += [('music.youtube.com','WEB_REMIX','FEmusic_liked_playlists'),
+                     ('music.youtube.com','WEB_REMIX','FEmusic_library_landing')]
+    if _auth.access_token():
+        attempts += [('music.youtube.com','TVHTML5','FEmusic_liked_playlists'),
+                     ('music.youtube.com','TVHTML5','FEmusic_library_landing'),
+                     ('www.youtube.com','TVHTML5','FEplaylist_aggregation')]
+    found, seen = [], set()
+    for host, client, browse_id in attempts:
+        try:
+            data = _post(host, 'browse', client, {'browseId': browse_id},
+                         timeout=20, account_required=True)
+        except InnerTubeError:
+            continue
+        for playlist in _account_playlist_items(data, limit):
+            if playlist['youtubePlaylistId'] not in seen:
+                seen.add(playlist['youtubePlaylistId']); found.append(playlist)
+        if found and browse_id == 'FEmusic_liked_playlists':
+            break
+    return found[:limit]
+
+
+def account_playlist(playlist_id):
+    """Tracks of an account playlist (may be private), authenticated."""
+    if not _auth.signed_in():
+        raise InnerTubeError('Sign in required', 'YTDLP_AUTH_REQUIRED')
+    pid = str(playlist_id or '').removeprefix('youtube:').removeprefix('VL')
+    attempts = []
+    if _auth.has_cookie(): attempts.append(('music.youtube.com','WEB_REMIX',True))
+    if _auth.access_token(): attempts.append(('music.youtube.com','TVHTML5',True))
+    attempts.append(('music.youtube.com','WEB_REMIX',False))
+    last = None
+    for host, client, account in attempts:
+        body={'browseId':'VL'+pid}; tracks=[]; title=''; thumbs=[]; seen=set()
+        try:
+            for _page in range(25):
+                data=_post(host,'browse',client,body,timeout=20,account_required=account)
+                title = title or _playlist_title(data)
+                for node in _walk(data):
+                    for key in ('musicResponsiveListItemRenderer','playlistVideoRenderer'):
+                        item=node.get(key)
+                        if isinstance(item,dict):
+                            track=_playlist_track(item, key.startswith('music'))
+                            if track: tracks.append(track)
+                    if isinstance(node.get('lockupViewModel'),dict):
+                        track=_lockup_track(node['lockupViewModel'])
+                        if track: tracks.append(track)
+                token=_continuation_token(data)
+                if not token or token in seen or len(tracks)>=5000: break
+                seen.add(token); body={'continuation':token}
+        except InnerTubeError as exc:
+            last=exc; continue
+        if tracks:
+            return {'success':True,'title':title,'tracks':tracks,'thumbnails':thumbs}
+    raise last or InnerTubeError('Playlist unavailable or empty','YTDLP_VIDEO_UNAVAILABLE')
+
+
 # -
 # Watch history (opt-in): real watched progress via playbackTracking.
 # The player response carries videostats URLs; reporting st/et (segment

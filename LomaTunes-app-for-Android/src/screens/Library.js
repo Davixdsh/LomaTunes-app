@@ -29,6 +29,8 @@ import FocusManager from '../native/FocusManager';
 import PlaylistItem from '../components/PlaylistItem';
 import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
+import { youtubePlaylists } from '../native/YtDlpBridge';
+import { onYouTubeAccountChange } from '../services/youtubeAccountService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { onIdentified, sameTrack } from '../services/artistService';
 import { 
@@ -39,6 +41,7 @@ import {
 
 export default function LibraryScreen({ navigation }) {
   const [playlists, setPlaylists] = useState([]);
+  const [youtubeAccountPlaylists, setYoutubeAccountPlaylists] = useState([]);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [newPlaylistName, setNewPlaylistName] = useState('');
@@ -56,12 +59,14 @@ export default function LibraryScreen({ navigation }) {
       const uid = await getUserId();
       setUserId(uid);
 
-      const [playlistsResult, historyResult] = await Promise.all([
+      const [playlistsResult, historyResult, accountResult] = await Promise.all([
         getPlaylists(uid),
         getHistory(uid),
+        youtubePlaylists(100).catch(() => null),
       ]);
 
       setPlaylists(playlistsResult.playlists);
+      setYoutubeAccountPlaylists(accountResult?.playlists || []);
       setHistory(historyResult.history);
     } catch (err) {
       console.error('Erro ao carregar biblioteca:', err);
@@ -73,6 +78,9 @@ export default function LibraryScreen({ navigation }) {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Connecting/disconnecting Google refreshes the account playlists.
+  useEffect(() => onYouTubeAccountChange(() => { loadData(false); }), [loadData]);
 
   // Returning to the library reflects news merged into imported
   // playlists by the background check that runs on app open.
@@ -222,6 +230,21 @@ export default function LibraryScreen({ navigation }) {
           </Text>
         )}
       </View>
+
+      {youtubeAccountPlaylists.length > 0 && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Playlists do YouTube</Text>
+          {youtubeAccountPlaylists.map((playlist, index) => (
+            <View key={playlist.id}>
+              <Focusable id={`library-youtube-playlist-${index}`} group="library"
+                order={40 + index} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+                onPress={() => openPlaylist(playlist)}>
+                <PlaylistItem playlist={playlist} onPress={() => openPlaylist(playlist)} />
+              </Focusable>
+            </View>
+          ))}
+        </View>
+      )}
 
       {/* History Section */}
       <View style={styles.section}>

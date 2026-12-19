@@ -41,6 +41,8 @@ function normalizePreferences(data = {}) {
   return result;
 }
 
+export function resetMusicPreferencesMemory() { entries.clear(); loads.clear(); libraries.clear(); }
+
 export function getPreferenceScope() {
   // Extra local profiles keep their own preferences/likes/feedback and
   // never sync them into the shared Firebase account.

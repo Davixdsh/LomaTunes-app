@@ -24,6 +24,8 @@ let registryProfileKey = null;
 onProfileChange(() => { registryCache = null; registryProfileKey = null; });
 let writeChain = Promise.resolve();
 
+export function resetOfflineMemory() { registryCache = null; registryProfileKey = null; }
+
 export function offlineTrackKey(track) {
   if (!track) return null;
   const videoId = getVideoId(track) || track.videoId || track.id;

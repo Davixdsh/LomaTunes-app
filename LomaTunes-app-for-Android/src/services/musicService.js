@@ -528,6 +528,33 @@ export async function getHistory(userId, maxResults = 50) {
   }
 }
 
+/** Delete this account's synced listening/library data from Firestore.
+ * Local-only clearing resurrected everything: getHistory/getMostPlayed
+ * re-read History/Most played and playlist migration re-imported
+ * Playlists after the local keys were removed. Account document itself
+ * (login identity) is kept; only user data collections go. */
+export async function clearCloudUserData(userId) {
+  if (!userId) return { success: true, removed: 0, skipped: true };
+  try {
+    const db = getDb();
+    let removed = 0;
+    for (const name of ['History', 'Most played songs', 'MusicPreferences']) {
+      const snapshot = await getDocs(collection(db, 'users', userId, name));
+      for (const docSnap of snapshot.docs) { await deleteDoc(docSnap.ref); removed += 1; }
+    }
+    const playlists = await getDocs(collection(db, 'users', userId, 'Playlists'));
+    for (const playlist of playlists.docs) {
+      const tracks = await getDocs(collection(db, 'users', userId, 'Playlists', playlist.id, 'Tracks'));
+      for (const track of tracks.docs) { await deleteDoc(track.ref); removed += 1; }
+      await deleteDoc(playlist.ref); removed += 1;
+    }
+    return { success: true, removed };
+  } catch (error) {
+    if (isFirebaseUnavailableError(error)) return { success: true, removed: 0, skipped: true };
+    return { success: false, removed: 0, error: error?.message || String(error) };
+  }
+}
+
 /**
  * Add a song to a user playlist (local, offline-first).
  */

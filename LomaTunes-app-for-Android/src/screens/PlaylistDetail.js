@@ -27,6 +27,7 @@ import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
 import { getPlaylistTracks } from '../services/musicService';
+import { youtubePlaylist } from '../native/YtDlpBridge';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import {
   getOfflineEntries,
@@ -89,7 +90,9 @@ export default function PlaylistDetailScreen({ navigation, route }) {
     try {
       const userId = route.params?.userId || await getUserId();
       const [result, entries] = await Promise.all([
-        getPlaylistTracks(userId, playlist.id),
+        playlist.youtubePlaylistId
+          ? youtubePlaylist(playlist.youtubePlaylistId)
+          : getPlaylistTracks(userId, playlist.id),
         getOfflineEntries().catch(() => ({})),
       ]);
       if (result.error) setError(result.error);
@@ -100,7 +103,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
     } finally {
       setLoading(false);
     }
-  }, [playlist.id, route.params?.userId]);
+  }, [playlist.id, playlist.youtubePlaylistId, route.params?.userId]);
 
   useEffect(() => { load(); }, [load]);
 

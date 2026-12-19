@@ -177,6 +177,21 @@ export async function updateActiveProfileIdentity({ name, avatarUrl } = {}) {
   notify();
 }
 
+/** Back to a single default profile in memory (app-wide clear). */
+export function resetProfilesMemory() {
+  registry = blankRegistry();
+  notify();
+}
+
+/** Forget the active profile's account photo (Google sign-out). */
+export async function clearActiveProfileIdentity() {
+  await loadProfiles();
+  registry = { ...registry, profiles: registry.profiles.map(p =>
+    p.id === registry.activeId ? { ...p, avatarUrl: '' } : p) };
+  await persist();
+  notify();
+}
+
 export default {
   DEFAULT_PROFILE_ID,
   loadProfiles,
