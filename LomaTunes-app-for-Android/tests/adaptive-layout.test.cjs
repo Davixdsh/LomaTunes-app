@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'src/utils/adaptiveLay
 const layout = new Function(
   `${source}; return { BREAKPOINTS, getAdaptiveLayout, lyricsFontSize };`,
 )();
-const read = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
+const read = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8').replace(/\r\n/g, '\n');
 // The Windows project only exists on windows-desktop; on main the shared
 // Android view alone carries the contract.
 const readWindows = (relative) => {

@@ -4,12 +4,12 @@ const path = require('node:path');
 const {test} = require('node:test');
 
 const read = (relative) =>
-  fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
+  fs.readFileSync(path.join(__dirname, '..', relative), 'utf8').replace(/\r\n/g, '\n');
 const readWindows = (relative) => fs.readFileSync(
   path.join(__dirname, '..', '..', 'LomaTunes-app-for-Windows', relative),
-  'utf8');
+  'utf8').replace(/\r\n/g, '\n');
 const readRoot = (relative) =>
-  fs.readFileSync(path.join(__dirname, '..', '..', relative), 'utf8');
+  fs.readFileSync(path.join(__dirname, '..', '..', relative), 'utf8').replace(/\r\n/g, '\n');
 
 test('transparency text: data stays on the device, nowhere else', () => {
   const service = read('src/services/youtubeWebSessionService.js');
