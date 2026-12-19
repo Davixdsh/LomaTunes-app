@@ -25,16 +25,17 @@ import {
   ActivityIndicator,
   StatusBar,
   Linking,
-  Alert,
+  Image,
 } from 'react-native';
 
 import { loginUser, registerUser } from '../services/userService';
 import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
-import { youtubeAuthStatus, youtubeAuthStart, youtubeAuthPoll, youtubeAuthLogout } from '../native/YtDlpBridge';
+import { youtubeAuthStart, youtubeAuthPoll, youtubeAuthLogout, youtubeWebSessionConnect, youtubeWebSessionDisconnect } from '../native/YtDlpBridge';
 import { getYouTubeHistoryChoice, setYouTubeHistoryChoice } from '../services/youtubeHistoryService';
-import { notifyYouTubeAccountChanged } from '../services/youtubeAccountService';
-import { updateActiveProfileIdentity, clearActiveProfileIdentity } from '../services/profileService';
+import { notifyYouTubeAccountChanged, getYouTubeAccountStatus } from '../services/youtubeAccountService';
+import { WEB_SESSION_TITLE, WEB_SESSION_TRANSPARENCY, WEB_SESSION_CONSENT_VERSION, setWebSessionConsent, clearWebSessionConsent } from '../services/youtubeWebSessionService';
+import { updateActiveProfileIdentity, clearActiveProfileOAuthIdentity, updateActiveProfileWebIdentity, clearActiveProfileWebIdentity, getActiveProfileId } from '../services/profileService';
 
 export default function AuthScreen({ navigation }) {
   // Mode: 'login' or 'register'
@@ -55,11 +56,15 @@ export default function AuthScreen({ navigation }) {
   const [ytStatus, setYtStatus] = useState('');
   const [ytStatusError, setYtStatusError] = useState(false);
   const [ytHistoryChoice, setYtHistoryChoiceState] = useState(undefined);
+  const [webOpen, setWebOpen] = useState(false);
+  const [webBusy, setWebBusy] = useState(false);
+  const [webStatus, setWebStatus] = useState('');
+  const [webStatusError, setWebStatusError] = useState(false);
   const ytPollRef = useRef(null);
   const ytPollingRef = useRef(false);
   useEffect(() => {
     // Fresh name/avatar on open, announced so Profile/tab update too.
-    youtubeAuthStatus().then((status) => {
+    getYouTubeAccountStatus(true).then((status) => {
       setYtAccount(status);
       if (status?.signedIn) notifyYouTubeAccountChanged(status);
     }).catch(() => {});
@@ -77,10 +82,9 @@ export default function AuthScreen({ navigation }) {
     // Fill name/avatar from a fresh status read, but a completed login
     // stays completed even if that read comes back empty.
     let account = result;
-    if (!result?.accountName && !result?.avatarUrl) {
-      const status = await youtubeAuthStatus().catch(() => null);
-      if (status) account = {...status, ...result, signedIn: true,
-        accountName: status.accountName || '', avatarUrl: status.avatarUrl || ''};
+    if (!result?.oauth?.accountName && !result?.oauth?.avatarUrl) {
+      const status = await getYouTubeAccountStatus(true).catch(() => null);
+      if (status) account = {...status, signedIn: true};
     }
     setYtAccount(account); setYtOpen(false); setYtCode('');
     setYtStatusError(false);
@@ -91,8 +95,8 @@ export default function AuthScreen({ navigation }) {
     // if this account reports no name/photo, a previous account's
     // snapshot is dropped instead of being presented as this one's.
     updateActiveProfileIdentity({
-      name: account?.accountName,
-      avatarUrl: account?.avatarUrl,
+      name: account?.oauth?.accountName,
+      avatarUrl: account?.oauth?.avatarUrl,
     }, { authoritative: true }).catch(() => {});
     // Inline prompt below (not Alert.alert: its buttons are unreliable
     // on React Native Windows, so the choice never saved and history
@@ -129,8 +133,8 @@ export default function AuthScreen({ navigation }) {
       ytPollingRef.current = false;
       // Last word is the stored session itself: if the account connected
       // (approved while a poll was failing), show connected, not failure.
-      const status = await youtubeAuthStatus().catch(() => null);
-      if (status?.signedIn) { finishYouTubeLogin(status); return; }
+      const status = await getYouTubeAccountStatus(true).catch(() => null);
+      if (status?.oauth?.signedIn) { finishYouTubeLogin(status); return; }
       setYtCode('');
       setYtStatusError(true);
       setYtStatus(result?.error || 'Login do YouTube não concluído.');
@@ -144,13 +148,62 @@ export default function AuthScreen({ navigation }) {
       setYtStatus(result.error || 'Não foi possível desconectar. Tente de novo.');
       return;
     }
-    setYtAccount({signedIn: false, accountName: '', avatarUrl: ''});
+    // OAuth only: a connected web session stays connected.
+    setYtAccount(result || {signedIn: false});
     setYtOpen(false); setYtCode('');
     setYtStatusError(false);
-    setYtStatus('YouTube desconectado.');
-    // The picker must not keep presenting the disconnected account.
-    clearActiveProfileIdentity().catch(() => {});
-    notifyYouTubeAccountChanged({signedIn: false});
+    setYtStatus('Conta oficial do YouTube desconectada. A sessão web, se existir, continua como está.');
+    clearActiveProfileOAuthIdentity().catch(() => {});
+    notifyYouTubeAccountChanged(result || {signedIn: false});
+  };
+  const connectWebSession = async () => {
+    if (webBusy) return;
+    setWebBusy(true); setWebStatus(''); setWebStatusError(false);
+    try {
+      // Consent is recorded only from this explicit confirmation,
+      // after the transparency text above was shown.
+      await setWebSessionConsent();
+      const result = await youtubeWebSessionConnect(
+        getActiveProfileId(), WEB_SESSION_CONSENT_VERSION);
+      if (!result?.success || !result?.web?.signedIn) {
+        setWebStatusError(true);
+        setWebStatus(result?.error ||
+          'Não foi possível conectar a sessão web. O Google pode bloquear o login dentro do aplicativo em algumas contas; o resto do LomaTunes continua funcionando.');
+        const status = await getYouTubeAccountStatus(true).catch(() => null);
+        if (status) setYtAccount(status);
+        return;
+      }
+      setYtAccount(result);
+      setWebOpen(false);
+      setWebStatus(`Sessão web conectada${result.web.accountName ? ` como ${result.web.accountName}` : ''}. Tela inicial e fila do seu YouTube Music ativas.`);
+      updateActiveProfileWebIdentity({
+        name: result.web.accountName, avatarUrl: result.web.avatarUrl,
+      }).catch(() => {});
+      notifyYouTubeAccountChanged(result);
+    } catch (_) {
+      setWebStatusError(true);
+      setWebStatus('Não foi possível abrir o login web. O resto do aplicativo continua funcionando.');
+    } finally {
+      setWebBusy(false);
+    }
+  };
+  const disconnectWebSession = async () => {
+    if (webBusy) return;
+    setWebBusy(true); setWebStatus(''); setWebStatusError(false);
+    try {
+      const result = await youtubeWebSessionDisconnect();
+      await clearWebSessionConsent();
+      await clearActiveProfileWebIdentity().catch(() => {});
+      setYtAccount(result);
+      setWebOpen(false);
+      setWebStatus('Sessão web apagada deste aparelho. Isso não revoga a sessão no Google.');
+      notifyYouTubeAccountChanged(result);
+    } catch (_) {
+      setWebStatusError(true);
+      setWebStatus('Não foi possível apagar a sessão web. Tente de novo.');
+    } finally {
+      setWebBusy(false);
+    }
   };
   const nameInputRef = useRef(null);
   const emailInputRef = useRef(null);
@@ -433,11 +486,14 @@ export default function AuthScreen({ navigation }) {
           
           {/* Official YouTube account option, inside this login screen */}
           <View style={styles.divider}><View style={styles.dividerLine} /><Text style={styles.dividerText}>conta oficial</Text><View style={styles.dividerLine} /></View>
-          <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
-            onPress={() => (ytAccount?.signedIn ? logoutYouTube() : setYtOpen(!ytOpen))}>
-            <Text style={styles.skipButtonText}>{ytAccount?.signedIn ? `YouTube: ${ytAccount.accountName || 'conectado'} — desconectar` : 'Entrar com conta oficial do YouTube'}</Text>
-          </TouchableOpacity>
-          {ytOpen && !ytAccount?.signedIn && (
+          <Focusable id="auth-youtube-official" group="auth" order={10} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+            onPress={() => (ytAccount?.oauth?.signedIn ? logoutYouTube() : setYtOpen(!ytOpen))}>
+            <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
+              onPress={() => (ytAccount?.oauth?.signedIn ? logoutYouTube() : setYtOpen(!ytOpen))}>
+              <Text style={styles.skipButtonText}>{ytAccount?.oauth?.signedIn ? `YouTube: ${ytAccount.oauth.accountName || 'conectado'} — desconectar` : 'Entrar com conta oficial do YouTube'}</Text>
+            </TouchableOpacity>
+          </Focusable>
+          {ytOpen && !ytAccount?.oauth?.signedIn && (
             <View style={{width: '100%', marginTop: 12}}>
               <Text style={{color: '#b3b3b3', marginBottom: 8}}>Como nos aplicativos do Google para TV: toque no botão, aprove o código na página oficial do Google (senha e verificação em duas etapas ficam lá) e volte — o LomaTunes conecta sozinho.</Text>
               {!ytCode ? (
@@ -457,7 +513,7 @@ export default function AuthScreen({ navigation }) {
             </View>
           )}
           {!!ytStatus && <Text style={{color: ytStatusError ? '#ff6b6b' : '#1db954', marginTop: 8}}>{ytStatus}</Text>}
-          {ytAccount?.signedIn && (
+          {ytAccount?.oauth?.signedIn && (
             <View style={{width: '100%', marginTop: 12}}>
               <Text style={{color: '#fff', fontWeight: '700', marginBottom: 6}}>
                 {ytHistoryChoice == null
@@ -493,6 +549,75 @@ export default function AuthScreen({ navigation }) {
             </View>
           )}
 
+          {/* Optional web session: separate from the official code
+              login above, off by default, transparency first. */}
+          <View style={styles.divider}><View style={styles.dividerLine} /><Text style={styles.dividerText}>opcional</Text><View style={styles.dividerLine} /></View>
+          {ytAccount?.web?.signedIn ? (
+            <View style={{width: '100%'}}>
+              <View style={{flexDirection: 'row', alignItems: 'center', marginBottom: 10}}>
+                {!!ytAccount.web.avatarUrl && (
+                  <Image source={{uri: ytAccount.web.avatarUrl}}
+                    style={{width: 40, height: 40, borderRadius: 20, marginRight: 10}} />
+                )}
+                <Text style={{color: '#fff', fontWeight: '700', flex: 1}}>
+                  {`${WEB_SESSION_TITLE}: conectado${ytAccount.web.accountName ? ` como ${ytAccount.web.accountName}` : ''}`}
+                </Text>
+              </View>
+              <Text style={{color: '#b3b3b3', marginBottom: 10}}>
+                Todos os dados da sessão ficam no próprio dispositivo e não vão para nenhum outro lugar.
+              </Text>
+              <Focusable id="auth-web-disconnect" group="auth" order={20} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={disconnectWebSession}>
+                <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
+                  onPress={disconnectWebSession} disabled={webBusy}>
+                  <Text style={styles.skipButtonText}>{webBusy ? 'Apagando…' : 'Desconectar e apagar sessão web deste aparelho'}</Text>
+                </TouchableOpacity>
+              </Focusable>
+            </View>
+          ) : (
+            <View style={{width: '100%'}}>
+              {ytAccount?.web?.state === 'expired' && (
+                <Text style={{color: '#ffb86b', marginBottom: 10}}>
+                  A sessão web expirou. Entre de novo para voltar a ter a tela inicial e a fila da sua conta; sem ela, o LomaTunes usa seu perfil local.
+                </Text>
+              )}
+              <Focusable id="auth-web-open" group="auth" order={20} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setWebOpen(!webOpen)}>
+                <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
+                  onPress={() => setWebOpen(!webOpen)}>
+                  <Text style={styles.skipButtonText}>{WEB_SESSION_TITLE}</Text>
+                </TouchableOpacity>
+              </Focusable>
+              {webOpen && (
+                <View style={{width: '100%', marginTop: 12}}>
+                  <Text style={{color: '#fff', fontWeight: '700', fontSize: 16, marginBottom: 8}}>
+                    Antes de abrir: transparência total
+                  </Text>
+                  {WEB_SESSION_TRANSPARENCY.map((line) => (
+                    <Text key={line} style={{color: '#e8e8e8', marginBottom: 8, lineHeight: 20}}>
+                      {`• ${line}`}
+                    </Text>
+                  ))}
+                  <Focusable id="auth-web-confirm" group="auth" order={21} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={connectWebSession}>
+                    <TouchableOpacity focusable={false} style={styles.primaryButton} activeOpacity={0.8}
+                      onPress={connectWebSession} disabled={webBusy}>
+                      <Text style={styles.primaryButtonText}>
+                        {webBusy ? 'Aguardando login na página do Google…' : 'Entendi — abrir página oficial do Google'}
+                      </Text>
+                    </TouchableOpacity>
+                  </Focusable>
+                  <Focusable id="auth-web-cancel" group="auth" order={22} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setWebOpen(false)}>
+                    <TouchableOpacity focusable={false} style={[styles.skipButton, {marginTop: 10}]} activeOpacity={0.8}
+                      onPress={() => setWebOpen(false)} disabled={webBusy}>
+                      <Text style={styles.skipButtonText}>Agora não</Text>
+                    </TouchableOpacity>
+                  </Focusable>
+                </View>
+              )}
+            </View>
+          )}
+          {!!webStatus && (
+            <Text style={{color: webStatusError ? '#ff6b6b' : '#1db954', marginTop: 8}}>{webStatus}</Text>
+          )}
+
           {/* Divider */}
           <View style={styles.divider}>
             <View style={styles.dividerLine} />
@@ -501,7 +626,7 @@ export default function AuthScreen({ navigation }) {
           </View>
           
           {/* Skip Button */}
-          <Focusable id="auth-guest" group="auth" order={mode === 'register' ? 6 : 4} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleSkip}>
+          <Focusable id="auth-guest" group="auth" order={30} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleSkip}>
             <TouchableOpacity
               focusable={false}
               style={styles.skipButton}

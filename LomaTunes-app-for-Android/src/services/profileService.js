@@ -32,6 +32,8 @@ function blankRegistry() {
       avatarUrl: '',
       googleName: false,
       googleAvatar: false,
+      webName: '',
+      webAvatar: '',
       createdAt: 0,
     }],
     activeId: DEFAULT_PROFILE_ID,
@@ -70,6 +72,8 @@ function normalizeRegistry(raw) {
       avatarUrl: googleAvatar ? String(entry.avatarUrl) : '',
       googleName,
       googleAvatar,
+      webName: String(entry?.webName || '').trim().slice(0, 40),
+      webAvatar: String(entry?.webAvatar || ''),
       createdAt: Number(entry?.createdAt) || 0,
     });
   }
@@ -174,6 +178,8 @@ export async function createProfile(name) {
     avatarUrl: '',
     googleName: false,
     googleAvatar: false,
+    webName: '',
+    webAvatar: '',
     createdAt: Date.now(),
   };
   registry = { profiles: [...registry.profiles, profile], activeId: id };
@@ -227,6 +233,60 @@ export async function updateActiveProfileIdentity(
     ...registry,
     profiles: registry.profiles.map(p => (p.id === active.id ? merged : p)),
   };
+  await persist();
+  notify();
+}
+
+/**
+ * Web-session identity snapshot, with its own provenance. It never
+ * overwrites the OAuth/Google identity above: when both accounts are
+ * connected (possibly different people), each surface shows the one
+ * it belongs to.
+ */
+export async function updateActiveProfileWebIdentity({name, avatarUrl} = {}) {
+  await loadProfiles();
+  const active = registry.profiles.find(p => p.id === registry.activeId);
+  if (!active) return;
+  const webName = String(name || '').trim().slice(0, 40);
+  const webAvatar = String(avatarUrl || '');
+  if (!webName && !webAvatar) return;
+  if (active.webName === webName && active.webAvatar === webAvatar) return;
+  registry = {
+    ...registry,
+    profiles: registry.profiles.map(p => (p.id === active.id
+      ? {...p, webName: webName || p.webName, webAvatar: webAvatar || p.webAvatar}
+      : p)),
+  };
+  await persist();
+  notify();
+}
+
+export async function clearActiveProfileWebIdentity() {
+  await loadProfiles();
+  registry = {
+    ...registry,
+    profiles: registry.profiles.map(p => (p.id === registry.activeId
+      ? {...p, webName: '', webAvatar: ''} : p)),
+  };
+  await persist();
+  notify();
+}
+
+/** OAuth sign-out only: web-session identity stays. */
+export async function clearActiveProfileOAuthIdentity() {
+  await loadProfiles();
+  registry = { ...registry, profiles: registry.profiles.map(p =>
+    p.id === registry.activeId
+      ? {
+        ...p,
+        name: p.googleName ? (p.localName || 'Perfil') : p.name,
+        avatarUrl: '',
+        googleName: false,
+        googleAvatar: false,
+        webName: '',
+        webAvatar: '',
+      }
+      : p) };
   await persist();
   notify();
 }

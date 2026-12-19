@@ -7,9 +7,8 @@ import {
 } from 'react-native';
 
 import styles from './Profile.styles';
-import { youtubeAuthStatus } from '../../native/YtDlpBridge';
-import { onYouTubeAccountChange } from '../../services/youtubeAccountService';
-import { updateActiveProfileIdentity } from '../../services/profileService';
+import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../../services/youtubeAccountService';
+import { updateActiveProfileIdentity, updateActiveProfileWebIdentity } from '../../services/profileService';
 
 /**
  * Profile avatar, name, email and usage statistics.
@@ -17,14 +16,22 @@ import { updateActiveProfileIdentity } from '../../services/profileService';
 export default function ProfileHeader({ user, stats }) {
   const [ytAccount, setYtAccount] = useState(null);
   const refreshYtAccount = useCallback(() => {
-    youtubeAuthStatus().then((account) => {
+    getYouTubeAccountStatus().then((account) => {
       setYtAccount(account);
       // Snapshot name/photo into the local profile so the
       // "Quem está ouvindo?" picker shows them for every profile.
-      if (account?.signedIn) {
+      // Separate provenance: OAuth identity and web-session
+      // identity are snapshotted apart, never merged.
+      if (account?.oauth?.signedIn) {
         updateActiveProfileIdentity({
-          name: account.accountName,
-          avatarUrl: account.avatarUrl,
+          name: account.oauth.accountName,
+          avatarUrl: account.oauth.avatarUrl,
+        }).catch(() => {});
+      }
+      if (account?.web?.signedIn) {
+        updateActiveProfileWebIdentity({
+          name: account.web.accountName,
+          avatarUrl: account.web.avatarUrl,
         }).catch(() => {});
       }
     }).catch(() => {});

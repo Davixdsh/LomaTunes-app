@@ -19,7 +19,8 @@ import { resetRecommendationProfileMemory } from './recommendationProfileService
 import { resetMusicPreferencesMemory } from './musicPreferencesService';
 import { resetOfflineMemory } from './offlineService';
 import { clearSearchCache } from './searchService';
-import { youtubeAuthLogout, youtubeAuthSetProfile } from '../native/YtDlpBridge';
+import { youtubeAuthClearAll, youtubeAuthSetProfile } from '../native/YtDlpBridge';
+import { clearWebSessionConsent } from './youtubeWebSessionService';
 import { notifyYouTubeAccountChanged } from './youtubeAccountService';
 
 export async function clearAllCache() {
@@ -54,9 +55,11 @@ export async function clearProfileData() {
       }
       cloudRemoved = cloud.removed || 0;
     }
-    // Google/YouTube sign-out for the ACTIVE profile only: its session
+    // Both YouTube credentials (official code + web session) for the
+    // ACTIVE profile only: its sessions
     // file is per-profile, other profiles stay connected.
-    await youtubeAuthLogout().catch(() => null);
+    await youtubeAuthClearAll().catch(() => null);
+    await clearWebSessionConsent().catch(() => {});
     notifyYouTubeAccountChanged({ signedIn: false });
     await clearActiveProfileIdentity().catch(() => {});
     const keys = typeof AsyncStorage.getAllKeys === 'function'
@@ -98,7 +101,7 @@ export async function clearProfileData() {
   return { success: true, removed: removedKeys + cloudRemoved + (cache.removed || 0), removedKeys, cloudRemoved };
 }
 
-/** App-wide clear: every profile, every Google session, the synced
+/** App-wide clear: every profile, every Google and web session, the synced
  * account data and the LomaTunes login. Separate from the per-profile
  * clear above, which touches only the active profile. */
 export async function clearAppData() {
@@ -112,7 +115,8 @@ export async function clearAppData() {
     }
     for (const id of profileIds) {
       await youtubeAuthSetProfile(id).catch(() => null);
-      await youtubeAuthLogout().catch(() => null);
+      await youtubeAuthClearAll().catch(() => null);
+    await clearWebSessionConsent().catch(() => {});
     }
     await youtubeAuthSetProfile(DEFAULT_PROFILE_ID).catch(() => null);
     notifyYouTubeAccountChanged({ signedIn: false });

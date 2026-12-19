@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <utility>
 
@@ -361,6 +362,24 @@ std::future<std::string> EmbeddedPython::romanize(std::string payloadJson) {
   return enqueue(std::move(job));
 }
 
+std::future<std::string> EmbeddedPython::nativeRequest(
+    std::string action, std::string payloadJson) {
+  auto job = std::make_shared<Job>();
+  job->function = "native_request_json";
+  job->action = action;
+  job->payloadJson = std::move(payloadJson);
+  job->lane = Lane::Catalog;
+  job->priority = 90;
+  // Unique key with NO payload: sensitive capture data must never
+  // sit in the dedupe map key.
+  static std::atomic<uint64_t> counter{0};
+  job->key = "native:" + action + ":" +
+             std::to_string(counter.fetch_add(1)) + ":" +
+             std::to_string(
+                 std::chrono::steady_clock::now().time_since_epoch().count());
+  return enqueue(std::move(job));
+}
+
 void EmbeddedPython::cancelCurrent() {
   std::vector<std::shared_ptr<Job>> cancelled;
   std::vector<unsigned long> running;
@@ -446,7 +465,7 @@ std::string EmbeddedPython::callPython(Job& job) {
       output = errorJson("PYTHON_ERROR", fetchPythonError());
     } else {
       PyObject* result = nullptr;
-      if (job.function == "request_json") {
+      if (job.function == "request_json" || job.function == "native_request_json") {
         result = PyObject_CallFunction(fn, "ss", job.action.c_str(),
                                        job.payloadJson.c_str());
       } else {
@@ -465,6 +484,10 @@ std::string EmbeddedPython::callPython(Job& job) {
     Py_XDECREF(fn);
     Py_DECREF(module);
   }
+  // Sensitive payloads do not linger in the job object.
+  std::fill(job.payloadJson.begin(), job.payloadJson.end(), '\0');
+  job.payloadJson.clear();
+  job.payloadJson.shrink_to_fit();
   clearRunning();
   PyGILState_Release(gil);
   return output;

@@ -252,13 +252,100 @@ export const onProgress = onDownloadEvent;
 export const onComplete = onDownloadEvent;
 export const onError = onDownloadEvent;
 
+// --- YouTube account surfaces (allowlisted) -------------------------------
+// Cookie/session values never cross this bridge. Status, home and
+// radio results are rebuilt field by field so a future native field
+// cannot leak into JS, logs or diagnostics by spread.
+function sanitizeWebSession(web) {
+  const state = ['disconnected', 'connected', 'expired', 'unavailable',
+    'error', 'detected'].includes(web?.state) ? web.state : 'disconnected';
+  return {
+    state,
+    signedIn: web?.signedIn === true && state === 'connected',
+    accountName: String(web?.accountName || ''),
+    avatarUrl: String(web?.avatarUrl || ''),
+    connectedAt: Number(web?.connectedAt) || 0,
+    lastValidatedAt: Number(web?.lastValidatedAt) || 0,
+    code: String(web?.code || ''),
+  };
+}
+function sanitizeOAuth(oauth, fallback) {
+  return {
+    signedIn: oauth?.signedIn === true || fallback?.signedIn === true,
+    accountName: String(oauth?.accountName || ''),
+    avatarUrl: String(oauth?.avatarUrl || ''),
+  };
+}
+export function sanitizeYouTubeAccountStatus(result) {
+  const oauth = sanitizeOAuth(result?.oauth, null);
+  const web = sanitizeWebSession(result?.web);
+  const signedIn = oauth.signedIn || web.signedIn;
+  return {
+    success: result?.success !== false,
+    signedIn,
+    accountName: oauth.signedIn ? oauth.accountName
+      : (web.signedIn ? web.accountName : ''),
+    avatarUrl: oauth.signedIn ? oauth.avatarUrl
+      : (web.signedIn ? web.avatarUrl : ''),
+    identitySource: oauth.signedIn ? 'oauth' : (web.signedIn ? 'web' : 'none'),
+    oauthConfigured: result?.oauthConfigured === true,
+    oauth,
+    web,
+    ...(web.state === 'expired' && !oauth.signedIn ? {expired: true} : {}),
+    ...(result?.code ? {code: String(result.code)} : {}),
+    ...(result?.error ? {error: safeErrorText(result.error)} : {}),
+  };
+}
+function sanitizeDiagnostics(diagnostics) {
+  const attempt = (item) => ({
+    source: String(item?.source || ''),
+    client: String(item?.client || ''),
+    browseId: String(item?.browseId || ''),
+    state: String(item?.state || ''),
+    httpStatus: Number(item?.httpStatus) || 0,
+    received: Number(item?.received) || 0,
+    kept: Number(item?.kept) || 0,
+    code: String(item?.code || ''),
+  });
+  return {
+    source: String(diagnostics?.source || 'none'),
+    state: String(diagnostics?.state || 'empty'),
+    accountState: String(diagnostics?.accountState || ''),
+    exhausted: diagnostics?.exhausted === true,
+    attempts: Array.isArray(diagnostics?.attempts)
+      ? diagnostics.attempts.map(attempt) : [],
+  };
+}
+function sanitizeAccountTracks(tracks) {
+  return (Array.isArray(tracks) ? tracks : []).map((track) => ({
+    id: String(track?.id || track?.videoId || ''),
+    videoId: String(track?.videoId || track?.id || ''),
+    title: String(track?.title || ''),
+    artist: String(track?.artist || ''),
+    artists: Array.isArray(track?.artists)
+      ? track.artists.map((a) => ({name: String(a?.name || '')})) : [],
+    duration: Number(track?.duration) || 0,
+    thumbnail: String(track?.thumbnail || ''),
+    artworkUrl: track?.artworkUrl || track?.thumbnail || null,
+    uri: String(track?.uri || ''),
+    videoType: String(track?.videoType || ''),
+    musicVideoType: String(track?.musicVideoType || ''),
+    contentType: String(track?.contentType || ''),
+    isLive: track?.isLive === true || track?.is_live === true,
+    sourceName: String(track?.sourceName || 'youtube_music'),
+    resultType: String(track?.resultType || 'song'),
+  })).filter((track) => track.videoId && track.title);
+}
+
 export async function youtubeAuthSetProfile(profileId) {
   if (typeof YtDlpModule?.youtubeAuthSetProfile !== 'function') return {success: true};
   return call('youtubeAuthSetProfile', String(profileId || 'principal'));
 }
 export async function youtubeAuthStatus() {
-  if (typeof YtDlpModule?.youtubeAuthStatus !== 'function') return {success: true, signedIn: false};
-  return call('youtubeAuthStatus');
+  if (typeof YtDlpModule?.youtubeAuthStatus !== 'function') {
+    return sanitizeYouTubeAccountStatus({success: true});
+  }
+  return sanitizeYouTubeAccountStatus(await call('youtubeAuthStatus'));
 }
 export async function youtubeAuthStart() {
   if (typeof YtDlpModule?.youtubeAuthStart !== 'function') return unavailable();
@@ -266,19 +353,83 @@ export async function youtubeAuthStart() {
 }
 export async function youtubeAuthPoll() {
   if (typeof YtDlpModule?.youtubeAuthPoll !== 'function') return unavailable();
-  return call('youtubeAuthPoll');
+  const result = await call('youtubeAuthPoll');
+  return {...result, ...sanitizeYouTubeAccountStatus(result),
+    pending: result?.pending === true,
+    signedIn: result?.signedIn === true};
 }
 export async function youtubeAuthLogout() {
-  if (typeof YtDlpModule?.youtubeAuthLogout !== 'function') return {success: true, signedIn: false};
-  return call('youtubeAuthLogout');
+  // OAuth only: the web session has its own disconnect.
+  if (typeof YtDlpModule?.youtubeOAuthLogout === 'function') {
+    return sanitizeYouTubeAccountStatus(await call('youtubeOAuthLogout'));
+  }
+  if (typeof YtDlpModule?.youtubeAuthLogout !== 'function') {
+    return sanitizeYouTubeAccountStatus({success: true});
+  }
+  return sanitizeYouTubeAccountStatus(await call('youtubeAuthLogout'));
+}
+export const youtubeOAuthLogout = youtubeAuthLogout;
+export async function youtubeAuthClearAll() {
+  if (typeof YtDlpModule?.youtubeAuthClearAll === 'function') {
+    return sanitizeYouTubeAccountStatus(await call('youtubeAuthClearAll'));
+  }
+  return youtubeAuthLogout();
+}
+export async function youtubeWebSessionStatus(validate = false) {
+  if (typeof YtDlpModule?.youtubeWebSessionStatus !== 'function') {
+    return {success: true, web: sanitizeWebSession({state: 'unavailable'})};
+  }
+  const result = await call('youtubeWebSessionStatus', validate === true);
+  return {success: result?.success !== false,
+    web: sanitizeWebSession(result?.web),
+    ...(result?.code ? {code: String(result.code)} : {}),
+    ...(result?.error ? {error: safeErrorText(result.error)} : {})};
+}
+export async function youtubeWebSessionConnect(profileId, consentVersion) {
+  if (typeof YtDlpModule?.youtubeWebSessionConnect !== 'function') {
+    return {success: false, code: 'WEB_SESSION_UNAVAILABLE',
+      error: 'Sessão web indisponível neste build. Atualize o aplicativo.',
+      web: sanitizeWebSession({state: 'unavailable'})};
+  }
+  const result = await call('youtubeWebSessionConnect',
+    String(profileId || 'principal'), Number(consentVersion) || 0);
+  return {...sanitizeYouTubeAccountStatus(result),
+    success: result?.success === true,
+    ...(result?.code ? {code: String(result.code)} : {}),
+    ...(result?.error ? {error: safeErrorText(result.error)} : {})};
+}
+export async function youtubeWebSessionDisconnect() {
+  if (typeof YtDlpModule?.youtubeWebSessionDisconnect !== 'function') {
+    return sanitizeYouTubeAccountStatus({success: true});
+  }
+  return sanitizeYouTubeAccountStatus(
+    await call('youtubeWebSessionDisconnect'));
+}
+export async function youtubeRadio(videoId, limit = 30, reset = false) {
+  if (typeof YtDlpModule?.youtubeRadio !== 'function') {
+    return {success: false, tracks: [], count: 0,
+      diagnostics: sanitizeDiagnostics({source: 'none', state: 'error'})};
+  }
+  const result = await call('youtubeRadio', String(videoId || ''),
+    Number(limit) || 30, reset === true);
+  const tracks = sanitizeAccountTracks(result?.tracks);
+  return {success: result?.success === true, tracks, count: tracks.length,
+    diagnostics: sanitizeDiagnostics(result?.diagnostics),
+    ...(result?.code ? {code: String(result.code)} : {})};
 }
 export async function youtubeHistoryProgress(payload) {
   if (typeof YtDlpModule?.youtubeHistoryProgress !== 'function') return {success: true, skipped: 'unavailable'};
   return call('youtubeHistoryProgress', JSON.stringify(payload || {}));
 }
 export async function youtubeHome(limit = 30) {
-  if (typeof YtDlpModule?.youtubeHome !== 'function') return {success: false, tracks: []};
-  return call('youtubeHome', limit);
+  if (typeof YtDlpModule?.youtubeHome !== 'function') {
+    return {success: false, tracks: [], count: 0,
+      diagnostics: sanitizeDiagnostics({source: 'none', state: 'error'})};
+  }
+  const result = await call('youtubeHome', limit);
+  const tracks = sanitizeAccountTracks(result?.tracks);
+  return {success: result?.success === true, tracks, count: tracks.length,
+    diagnostics: sanitizeDiagnostics(result?.diagnostics)};
 }
 export async function youtubeHistory(limit = 50) {
   if (typeof YtDlpModule?.youtubeHistory !== 'function') return {success: false, tracks: []};

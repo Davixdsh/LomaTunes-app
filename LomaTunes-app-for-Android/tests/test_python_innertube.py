@@ -80,7 +80,7 @@ class InnerTubeTest(unittest.TestCase):
         with patch.object(innertube, "_player", side_effect=fake_player), \
                 patch.object(innertube, "_url_ok",
                              side_effect=[False, True]), \
-                patch.object(innertube._auth, "signed_in", return_value=False):
+                patch.object(innertube._auth, "oauth_signed_in", return_value=False):
             result = innertube.get_stream("abcdefghijk", "audio", "high")
         self.assertEqual(result["format_id"], "140")
         self.assertEqual(len(calls), 2)
@@ -108,7 +108,7 @@ class AccountStatusTest(unittest.TestCase):
                 patch.object(innertube._auth, "has_oauth_session", return_value=True), \
                 patch.object(innertube, "_tv_account_profile", side_effect=RuntimeError("tv off")), \
                 patch.object(innertube, "_oauth_profile", side_effect=RuntimeError("api off")), \
-                patch.object(innertube, "_account_menu_profile", return_value=("", "")):
+                patch.object(innertube._auth, "web_session_snapshot", return_value={"state": "disconnected", "signedIn": False, "accountName": "", "avatarUrl": "", "connectedAt": 0, "lastValidatedAt": 0, "code": ""}):
             status = innertube.account_status()
         self.assertTrue(status["signedIn"])
 
@@ -129,13 +129,16 @@ class AccountStatusTest(unittest.TestCase):
         self.assertTrue(status["signedIn"])
 
     def test_dead_cookie_is_signed_out(self):
+        expired = {"state": "expired", "signedIn": False, "accountName": "",
+                   "avatarUrl": "", "connectedAt": 0, "lastValidatedAt": 0,
+                   "code": "WEB_SESSION_EXPIRED"}
         with patch.object(innertube._auth, "access_token", return_value=""), \
                 patch.object(innertube._auth, "has_oauth_session", return_value=False), \
-                patch.object(innertube._auth, "has_cookie", return_value=True), \
-                patch.object(innertube, "_account_menu_profile", return_value=("", "")):
+                patch.object(innertube._auth, "web_session_snapshot", return_value=expired):
             status = innertube.account_status()
         self.assertFalse(status["signedIn"])
         self.assertTrue(status["expired"])
+        self.assertEqual(status["web"]["state"], "expired")
 
     @staticmethod
     def _accounts_list(items, extra=None):
@@ -200,9 +203,13 @@ class AccountStatusTest(unittest.TestCase):
                 patch.object(innertube._auth, "has_oauth_session", return_value=True), \
                 patch.object(innertube, "_tv_account_profile", return_value=("", "")), \
                 patch.object(innertube, "_oauth_profile", return_value=("", "")), \
-                patch.object(innertube._auth, "has_cookie", return_value=True), \
+                patch.object(innertube._auth, "web_session_snapshot", return_value={
+                    "state": "connected", "signedIn": True,
+                    "accountName": "Other Person",
+                    "avatarUrl": "https://img.example/o.jpg",
+                    "connectedAt": 0, "lastValidatedAt": 0, "code": ""}), \
                 patch.object(innertube, "_account_menu_profile",
-                             return_value=("Other Person", "https://img.example/o.jpg")) as menu:
+                             return_value=("Other Person", "https://img.example/o.jpg", {})) as menu:
             status = innertube.account_status()
         self.assertTrue(status["signedIn"])
         self.assertEqual(status["accountName"], "")
@@ -302,19 +309,17 @@ class TokenUseTest(unittest.TestCase):
                                    account_required=account_required)
         return data, seen
 
-    def test_search_runs_as_account_when_signed_in(self):
+    def test_web_client_never_carries_oauth_bearer(self):
         data, seen = self._run_post([{"ok": 1}])
         self.assertEqual(data, {"ok": 1})
-        self.assertEqual(seen, ["Bearer tok"])
+        self.assertEqual(seen, [None])
         self.assertFalse(innertube._LAST_POST_DEGRADED)
 
-    def test_dead_bearer_falls_back_to_cookie_not_anonymous(self):
-        data, seen = self._run_post(
-            [_http_error(401), {"ok": 2}],
-            cookie={"Authorization": "SAPISIDHASH 1_abc", "Cookie": "SAPISID=x"})
-        self.assertEqual(data, {"ok": 2})
-        self.assertEqual(seen, ["Bearer tok", "SAPISIDHASH 1_abc"])
-        self.assertFalse(innertube._LAST_POST_DEGRADED)
+    def test_dead_bearer_never_substituted_by_web_session(self):
+        # Account surface as TVHTML5 with a dead Bearer <redacted>
+        # instead of silently using the web session or anonymous.
+        with self.assertRaises(innertube.InnerTubeError):
+            self._run_post([_http_error(401)], account_required=True)
 
     def test_account_surface_never_degrades_to_anonymous(self):
         with self.assertRaises(innertube.InnerTubeError):
@@ -334,15 +339,15 @@ class TokenUseTest(unittest.TestCase):
             "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": []}}},
         }}
         captured = {}
-        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             captured.update(host=host, endpoint=endpoint, client=client, timeout=timeout)
             innertube._LAST_POST_DEGRADED = False
             return {"contents": [item]}
         with patch.object(innertube, "_post", side_effect=fake_post), \
-                patch.object(innertube._auth, "signed_in", return_value=True):
+                patch.object(innertube._auth, "access_token", return_value="tok"):
             tracks = innertube.search_music("song")
         self.assertEqual(tracks[0]["videoId"], "abcdefghijk")
-        self.assertEqual(captured["client"], "WEB_REMIX")
+        self.assertEqual(captured["client"], "TVHTML5")
         self.assertEqual(captured["timeout"], 8)
         self.assertEqual(innertube.last_search_info(),
                          {"account": True, "degraded": False})
@@ -453,12 +458,14 @@ class AccountRecommendationsTest(unittest.TestCase):
                 {"url": "https://img.example/x.jpg", "width": 320, "height": 180}]}}},
         }}
         calls = []
-        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             calls.append((host, client, body.get("browseId"), account_required))
             return {"contents": [tile]}
-        with patch.object(innertube, "_post", side_effect=fake_post), \
-                patch.object(innertube._auth, "signed_in", return_value=True), \
-                patch.object(innertube._auth, "has_cookie", return_value=False), \
+        def fake_meta(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
+            return fake_post(host, endpoint, client, body, timeout, account_required), {"httpStatus": 200}
+        with patch.object(innertube, "_post_with_metadata", side_effect=fake_meta), \
+                patch.object(innertube._auth, "oauth_signed_in", return_value=True), \
+                patch.object(innertube._auth, "web_session_snapshot", return_value={"state": "disconnected", "signedIn": False, "accountName": "", "avatarUrl": "", "connectedAt": 0, "lastValidatedAt": 0, "code": ""}), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             tracks = innertube.home_recommendations(30)
         self.assertEqual(calls[0][1], "TVHTML5")
@@ -468,7 +475,7 @@ class AccountRecommendationsTest(unittest.TestCase):
 
     def test_oauth_home_falls_back_to_tv_feed(self):
         calls = []
-        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             calls.append(body.get("browseId"))
             if body.get("browseId") == "never":
                 raise innertube.InnerTubeError("InnerTube HTTP 400", "YTDLP_PROVIDER_BLOCKED")
@@ -478,9 +485,11 @@ class AccountRecommendationsTest(unittest.TestCase):
                 "shortBylineText": {"runs": [{"text": "Artist"}]},
                 "lengthText": {"simpleText": "3:00"},
                 "thumbnail": {"thumbnails": []}}}]}
-        with patch.object(innertube, "_post", side_effect=fake_post), \
-                patch.object(innertube._auth, "signed_in", return_value=True), \
-                patch.object(innertube._auth, "has_cookie", return_value=False), \
+        def fake_meta(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
+            return fake_post(host, endpoint, client, body, timeout, account_required), {"httpStatus": 200}
+        with patch.object(innertube, "_post_with_metadata", side_effect=fake_meta), \
+                patch.object(innertube._auth, "oauth_signed_in", return_value=True), \
+                patch.object(innertube._auth, "web_session_snapshot", return_value={"state": "disconnected", "signedIn": False, "accountName": "", "avatarUrl": "", "connectedAt": 0, "lastValidatedAt": 0, "code": ""}), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             tracks = innertube.home_recommendations(30)
         self.assertEqual(calls, ["FEwhat_to_watch"])
@@ -503,7 +512,7 @@ class HistoryTest(unittest.TestCase):
             "videostatsWatchtimeUrl": {"baseUrl": "https://s.example/watchtime"}}},
             authenticated=True)
         sent = []
-        with patch.object(innertube._auth, "signed_in", return_value=True), \
+        with patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube, "_tracking_get",
                              side_effect=lambda url, params: sent.append((url, params))):
             result = innertube.report_history("abcdefghijk", 60, 200, "paused")
@@ -521,8 +530,15 @@ class ProfileSessionTest(unittest.TestCase):
     def test_sessions_isolated_per_profile(self):
         import os
         import tempfile
+        def fake_protect(raw, purpose):
+            return b"TEST1" + bytes(b ^ 0x5A for b in raw)
+        def fake_unprotect(stored, purpose):
+            assert stored.startswith(b"TEST1")
+            return bytes(b ^ 0x5A for b in stored[5:])
         with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"LOCALAPPDATA": tmp}):
+            with patch.dict(os.environ, {"LOCALAPPDATA": tmp}), \
+                    patch.object(auth, "_protect_bytes", side_effect=fake_protect), \
+                    patch.object(auth, "_unprotect_bytes", side_effect=fake_unprotect):
                 try:
                     auth.set_profile("principal")
                     auth._save_tokens({"access_token": "tok-a",
@@ -553,11 +569,7 @@ class ProfileSessionTest(unittest.TestCase):
                 finally:
                     auth.set_profile("principal")
                     auth._TOKENS = None
-                    auth._COOKIE = None
-
-
-if __name__ == "__main__":
-    unittest.main()
+                    auth._WEB_SESSION = None
 
 
 class AccountPlaylistsTest(unittest.TestCase):
@@ -572,11 +584,11 @@ class AccountPlaylistsTest(unittest.TestCase):
             "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb_album"}},
             "title": {"runs": [{"text": "Álbum"}]}, "subtitle": {"runs": [{"text": "Álbum"}]}}}
         calls = []
-        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             calls.append((client, body.get("browseId"), account_required))
             return {"contents": [item, album]}
         with patch.object(innertube, "_post", side_effect=fake_post), \
-                patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "oauth_signed_in", return_value=True), \
                 patch.object(innertube._auth, "has_cookie", return_value=False), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             playlists = innertube.account_playlists()
@@ -586,7 +598,7 @@ class AccountPlaylistsTest(unittest.TestCase):
         self.assertEqual(playlists[0]["trackCount"], 30)
 
     def test_signed_out_no_account_playlists(self):
-        with patch.object(innertube._auth, "signed_in", return_value=False):
+        with patch.object(innertube._auth, "oauth_signed_in", return_value=False):
             self.assertEqual(innertube.account_playlists(), [])
 
 
@@ -605,7 +617,7 @@ class TokenAuditTest(unittest.TestCase):
 
     def test_oauth_only_music_search_runs_as_account_tvhtml5(self):
         calls = []
-        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             calls.append((host, client, account_required))
             return {"contents": [self.TILE]}
         with patch.object(innertube, "_post", side_effect=fake_post), \
@@ -636,10 +648,10 @@ class TokenAuditTest(unittest.TestCase):
         self.assertEqual(result["format_id"], "140")
 
     def test_account_playlist_parses_tv_tiles(self):
-        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             return {"contents": [self.TILE]}
         with patch.object(innertube, "_post", side_effect=fake_post), \
-                patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "oauth_signed_in", return_value=True), \
                 patch.object(innertube._auth, "has_cookie", return_value=False), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             result = innertube.account_playlist("youtube:PLabc123")
@@ -654,9 +666,8 @@ class TokenAuditTest(unittest.TestCase):
                     "playbackTracking": {
                         "videostatsPlaybackUrl": {"baseUrl": "https://s.example/playback"},
                         "videostatsWatchtimeUrl": {"baseUrl": "https://s.example/watchtime"}}}
-        with patch.object(innertube._auth, "signed_in", return_value=True), \
+        with patch.object(innertube._auth, "oauth_signed_in", return_value=True), \
                 patch.object(innertube._auth, "access_token", return_value="tok"), \
-                patch.object(innertube._auth, "has_cookie", return_value=False), \
                 patch.object(innertube, "_account_player",
                              side_effect=fake_account_player), \
                 patch.object(innertube, "_tracking_get", return_value=None):
@@ -684,12 +695,14 @@ class TokenAuditTest(unittest.TestCase):
 
     def test_home_oauth_browses_tv_home_not_music_host(self):
         calls = []
-        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             calls.append((host, client, body.get("browseId")))
             return {"contents": [self.LOCKUP]}
-        with patch.object(innertube, "_post", side_effect=fake_post), \
-                patch.object(innertube._auth, "signed_in", return_value=True), \
-                patch.object(innertube._auth, "has_cookie", return_value=False), \
+        def fake_meta(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
+            return fake_post(host, endpoint, client, body, timeout, account_required), {"httpStatus": 200}
+        with patch.object(innertube, "_post_with_metadata", side_effect=fake_meta), \
+                patch.object(innertube._auth, "oauth_signed_in", return_value=True), \
+                patch.object(innertube._auth, "web_session_snapshot", return_value={"state": "disconnected", "signedIn": False, "accountName": "", "avatarUrl": "", "connectedAt": 0, "lastValidatedAt": 0, "code": ""}), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             tracks = innertube.home_recommendations(30)
         self.assertEqual(calls, [("www.youtube.com", "TVHTML5", "FEwhat_to_watch")])
@@ -699,11 +712,11 @@ class TokenAuditTest(unittest.TestCase):
         video = {"lockupViewModel": dict(self.LOCKUP["lockupViewModel"],
                  contentId="12345678901",
                  contentType="LOCKUP_CONTENT_TYPE_VIDEO")}
-        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             self.assertEqual(body.get("browseId"), "FEhistory")
             return {"contents": [self.LOCKUP, video, self.TILE]}
         with patch.object(innertube, "_post", side_effect=fake_post), \
-                patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "oauth_signed_in", return_value=True), \
                 patch.object(innertube._auth, "has_cookie", return_value=False), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             tracks = innertube.account_history(50)
@@ -784,3 +797,7 @@ class VisionosPlayerHostTest(unittest.TestCase):
                     for a in result["extraction_attempts"]]
         self.assertEqual(outcomes[0], ("visionos", "deferred"))
         self.assertEqual(outcomes[-1], ("visionos", "deferred-used"))
+
+
+if __name__ == "__main__":
+    unittest.main()

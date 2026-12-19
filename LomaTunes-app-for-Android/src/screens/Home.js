@@ -34,8 +34,10 @@ import { startOperation } from '../services/diagnosticsService';
 import { onIdentified, sameTrack } from '../services/artistService';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
-import { youtubeAuthStatus, youtubeHome } from '../native/YtDlpBridge';
-import { onYouTubeAccountChange } from '../services/youtubeAccountService';
+import { youtubeHome, youtubeRadio } from '../native/YtDlpBridge';
+import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/youtubeAccountService';
+import { localRecommendationSeed, filterRadioTracks } from '../services/recommendationService';
+import { logEvent } from '../services/diagnosticsService';
 
 // Time-based greeting
 function getGreeting() {
@@ -55,6 +57,8 @@ function getGreeting() {
 export default function HomeScreen({ navigation }) {
   const [mostPlayed, setMostPlayed] = useState([]);
   const [accountRecs, setAccountRecs] = useState([]);
+  const [recMeta, setRecMeta] = useState({title: 'Para começar', subtitle: '', notice: '', loading: true});
+  const recGenerationRef = useRef(0);
   const [myMix, setMyMix] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -128,22 +132,106 @@ export default function HomeScreen({ navigation }) {
     loadData();
   }, [loadData]);
 
-  // Signed in with the official YouTube account, recommendations are
-  // the account's own (FEmusic_home with the OAuth token); signed out,
-  // the local profile sections below are what shows.
+  // Recommendations for entering music straight from Home, always
+  // present and personal: web-session account home first, then the
+  // official-code account, then this device's local taste (anonymous
+  // radio seeded by what the person hears here — no YouTube account
+  // needed), and for a brand-new person an anonymous starter shelf
+  // that becomes personal as they listen. Never one identical list
+  // presented as personal, and never a silently vanished section.
   const loadAccountRecs = useCallback(async () => {
-    try {
-      const status = await youtubeAuthStatus().catch(() => null);
-      if (!status?.signedIn) { setAccountRecs([]); return; }
-      const result = await youtubeHome(30).catch(() => null);
-      const tracks = (result?.tracks || []).filter(t => t?.videoId || t?.id);
-      setAccountRecs(tracks.map(t => ({
+    const generation = ++recGenerationRef.current;
+    const stale = () => generation !== recGenerationRef.current;
+    const normalize = (tracks) => (tracks || [])
+      .filter(t => t?.videoId || t?.id)
+      .map(t => ({
         ...t,
         id: t.videoId || t.id,
         artworkUrl: t.artworkUrl || t.thumbnail || null,
         uri: t.uri || `https://www.youtube.com/watch?v=${t.videoId || t.id}`,
-      })));
-    } catch (_) { /* local sections remain */ }
+      }));
+    const apply = (tracks, meta, diagnostics) => {
+      if (stale()) return;
+      setAccountRecs(normalize(tracks));
+      setRecMeta({loading: false, notice: '', ...meta});
+      try {
+        logEvent('INNERTUBE', 'Home: recomendações carregadas', {detail: {
+          source: diagnostics?.source || meta.source || 'none',
+          state: diagnostics?.state || 'ok',
+          kept: tracks?.length || 0,
+          attempts: (diagnostics?.attempts || []).map(a => ({
+            source: a.source, state: a.state, httpStatus: a.httpStatus,
+            received: a.received, kept: a.kept, code: a.code,
+          })),
+        }});
+      } catch (_) {}
+    };
+    try {
+      const status = await getYouTubeAccountStatus().catch(() => null);
+      if (stale()) return;
+      const webSigned = status?.web?.signedIn === true;
+      const oauthSigned = status?.oauth?.signedIn === true;
+      if (webSigned || oauthSigned || status?.web?.state === 'expired') {
+        const result = await youtubeHome(30).catch(() => null);
+        if (stale()) return;
+        const diagnostics = result?.diagnostics || {};
+        const accountSource = diagnostics.source === 'web-music' || diagnostics.source === 'oauth-tv';
+        const expired = diagnostics.accountState === 'expired' ||
+          status?.web?.state === 'expired';
+        apply(result?.tracks || [], {
+          title: 'Recomendado para você',
+          subtitle: accountSource
+            ? (diagnostics.source === 'web-music'
+              ? 'Da sua conta do YouTube Music — toque para ouvir, sem pesquisar.'
+              : 'Da sua conta oficial do YouTube — toque para ouvir, sem pesquisar.')
+            : 'Baseado no que você ouve neste aparelho.',
+          notice: expired
+            ? 'Sua sessão web expirou. Entre de novo na tela de login para voltar às recomendações da sua conta.'
+            : (!accountSource
+              ? 'Não consegui carregar as recomendações da sua conta agora; mostrando sugestões deste aparelho.'
+              : (!(result?.tracks || []).length
+                ? 'Sua conta não devolveu recomendações agora. Tente atualizar daqui a pouco.'
+                : '')),
+          source: diagnostics.source || 'none',
+        }, diagnostics);
+        if ((result?.tracks || []).length) return;
+        // Account shelf empty: fall through to local taste below so
+        // Home still has music to enter directly.
+      }
+      const seed = await localRecommendationSeed().catch(() => null);
+      if (stale()) return;
+      if (seed?.videoId) {
+        const radio = await youtubeRadio(seed.videoId, 30, true).catch(() => null);
+        if (stale()) return;
+        const tracks = await filterRadioTracks(radio?.tracks || [], {
+          seedVideoId: seed.videoId, preserveOrder: false,
+        }).catch(() => radio?.tracks || []);
+        if (tracks.length) {
+          apply(tracks, {
+            title: 'Recomendado para você',
+            subtitle: 'Baseado no que você ouve neste aparelho — sem precisar de conta do YouTube.',
+            source: radio?.diagnostics?.source || 'anonymous-radio',
+          }, radio?.diagnostics);
+          return;
+        }
+      }
+      const starter = await youtubeHome(30).catch(() => null);
+      if (stale()) return;
+      apply(starter?.tracks || [], {
+        title: seed?.videoId ? 'Recomendado para você' : 'Para começar',
+        subtitle: seed?.videoId
+          ? 'Músicas para entrar direto, sem pesquisar.'
+          : 'Músicas para entrar direto, sem pesquisar e sem conta. Conforme você ouvir, esta tela fica com a sua cara.',
+        notice: (starter?.tracks || []).length ? '' :
+          'Não consegui carregar músicas agora. Verifique a conexão e puxe para atualizar.',
+        source: starter?.diagnostics?.source || 'anonymous',
+      }, starter?.diagnostics);
+    } catch (_) {
+      if (!stale()) {
+        setRecMeta(previous => ({...previous, loading: false,
+          notice: 'Não consegui carregar recomendações agora. Puxe para atualizar.'}));
+      }
+    }
   }, []);
   useEffect(() => {
     loadAccountRecs();
@@ -231,10 +319,17 @@ export default function HomeScreen({ navigation }) {
         </View>
       )}
 
-      {/* Account recommendations (official YouTube login) */}
-      {accountRecs.length > 0 && (
+      {/* Recommendations: account, local taste, or starter shelf */}
+      {(
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Recomendado para você</Text>
+          <Text style={styles.sectionTitle}>{recMeta.title}</Text>
+          {!!recMeta.subtitle && <Text style={styles.emptyText}>{recMeta.subtitle}</Text>}
+          {!!recMeta.notice && <Text style={styles.emptyText}>{recMeta.notice}</Text>}
+          {accountRecs.length === 0 && (
+            <Text style={styles.emptyText}>
+              {recMeta.loading ? 'Carregando músicas para você…' : 'Nenhuma música aqui por enquanto.'}
+            </Text>
+          )}
           <FlatList
             data={accountRecs}
             keyExtractor={(item) => item.id}

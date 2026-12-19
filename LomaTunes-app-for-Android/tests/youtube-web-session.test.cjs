@@ -1,0 +1,141 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {test} = require('node:test');
+
+const read = (relative) =>
+  fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
+const readWindows = (relative) => fs.readFileSync(
+  path.join(__dirname, '..', '..', 'LomaTunes-app-for-Windows', relative),
+  'utf8');
+const readRoot = (relative) =>
+  fs.readFileSync(path.join(__dirname, '..', '..', relative), 'utf8');
+
+test('transparency text: data stays on the device, nowhere else', () => {
+  const service = read('src/services/youtubeWebSessionService.js');
+  assert.match(service,
+    /Todos os dados da sessão ficam no próprio dispositivo e não vão para nenhum outro lugar/);
+  assert.match(service, /sem servidor do LomaTunes, sem nuvem/);
+  assert.match(service, /sessão web completa/);
+  assert.match(service, /só nessa página do Google/);
+  assert.match(service, /não revoga a sessão no Google/);
+  assert.match(service, /opcional e desligado por padrão/);
+  assert.match(service, /Não prometemos proteção absoluta/);
+  const auth = read('src/screens/AuthScreen.js');
+  assert.match(auth, /WEB_SESSION_TRANSPARENCY/);
+  assert.match(auth, /transparência total/);
+  assert.match(auth, /Entendi — abrir página oficial do Google/);
+  assert.match(auth, /Todos os dados da sessão ficam no próprio dispositivo/);
+  // Consent is recorded only from the explicit confirmation handler,
+  // and the native window opens only after it.
+  const handler = auth.slice(auth.indexOf('connectWebSession'));
+  assert.ok(handler.indexOf('setWebSessionConsent') <
+    handler.indexOf('youtubeWebSessionConnect'));
+  assert.doesNotMatch(auth, /Alert,/);
+  assert.match(auth, /auth-web-confirm/);
+  assert.match(auth, /Focusable id="auth-web-open"/);
+});
+
+test('JS never sees cookie values or a set-cookie action', () => {
+  const jsFiles = [
+    'src/native/YtDlpBridge.js',
+    'src/screens/AuthScreen.js',
+    'src/screens/Home.js',
+    'src/services/recommendationService.js',
+    'src/services/youtubeWebSessionService.js',
+  ];
+  for (const file of jsFiles) {
+    const source = read(file);
+    assert.doesNotMatch(source, /set_cookie|setCookie/, file);
+    assert.doesNotMatch(source, /SAPISID/, file);
+  }
+  const windowsBridge = readWindows('src/adapters/YtDlpBridge.windows.js');
+  assert.doesNotMatch(windowsBridge, /set_cookie|SAPISID/);
+  // Allowlist sanitizers on both bridges.
+  for (const source of [read('src/native/YtDlpBridge.js'), windowsBridge]) {
+    assert.match(source, /sanitizeYouTubeAccountStatus/);
+    assert.match(source, /sanitizeDiagnostics/);
+    assert.match(source, /youtubeWebSessionConnect/);
+    assert.match(source, /youtubeWebSessionDisconnect/);
+    assert.match(source, /youtubeRadio/);
+    assert.match(source, /youtubeAuthClearAll/);
+  }
+});
+
+test('home always has music: account, local taste, or starter', () => {
+  const home = read('src/screens/Home.js');
+  assert.match(home, /Para começar/);
+  assert.match(home, /sem pesquisar e sem conta/);
+  assert.match(home, /localRecommendationSeed/);
+  assert.match(home, /youtubeRadio/);
+  assert.match(home, /sessão web expirou/);
+  assert.match(home, /recGenerationRef/);
+  assert.doesNotMatch(home, /accountRecs\.length > 0 &&/);
+});
+
+test('queue radio preserves account order and hard-filters', () => {
+  const service = read('src/services/recommendationService.js');
+  assert.match(service, /preserveOrder: source === 'web-radio'/);
+  assert.match(service, /RADIO_HARD_REJECT/);
+  assert.match(service, /localRecommendationSeed/);
+  assert.match(service, /currentTrack/);
+  const queue = read('src/screens/player/usePlayerQueue.js');
+  assert.match(queue, /replaces the future/);
+  assert.match(queue, /playlistQueueRef\.current\) return/);
+});
+
+test('windows native window: WebView2, allowlist, no UA disguise', () => {
+  const cpp = readWindows(
+    'native/LomaTunesWebSession/WebSessionWindow.cpp');
+  assert.match(cpp, /CoreWebView2Environment::CreateWithOptionsAsync/);
+  assert.match(cpp, /GetCookiesAsync/);
+  assert.match(cpp, /accounts\.google\.com/);
+  assert.match(cpp, /music\.youtube\.com/);
+  assert.match(cpp, /IsWebMessageEnabled\(false\)/);
+  assert.match(cpp, /AreDevToolsEnabled\(false\)/);
+  assert.doesNotMatch(cpp, /UserAgent\(/);
+  assert.match(cpp, /nativeRequest\("youtube_web_session_validate"/);
+  assert.match(cpp, /nativeRequest\("youtube_web_session_commit"/);
+  assert.match(cpp, /DeleteFolderWithRetries/);
+  assert.match(cpp, /Conta detectada/);
+  const embedded = readWindows('native/LomaTunesPython/EmbeddedPython.cpp');
+  assert.match(embedded, /native_request_json/);
+  assert.match(embedded, /Unique key with NO payload/);
+});
+
+test('android native: WebView, Keystore, backup exclusion', () => {
+  const activity = read(
+    'android/app/src/main/java/com/lomatunes/app/WebSessionActivity.kt');
+  assert.match(activity, /manager\.getCookie/);
+  assert.match(activity, /ALLOWED_HOSTS/);
+  assert.doesNotMatch(activity, /addJavascriptInterface/);
+  assert.doesNotMatch(activity, /userAgentString\s*=/);
+  assert.match(activity, /clearWebStorage/);
+  const crypto = read(
+    'android/app/src/main/java/com/lomatunes/app/WebSessionCrypto.kt');
+  assert.match(crypto, /AndroidKeyStore/);
+  assert.match(crypto, /AES\/GCM\/NoPadding/);
+  assert.match(crypto, /setRandomizedEncryptionRequired\(true\)/);
+  const manifest = read('android/app/src/main/AndroidManifest.xml');
+  assert.match(manifest, /WebSessionActivity/);
+  assert.match(manifest, /dataExtractionRules/);
+  assert.match(read('android/app/src/main/res/xml/backup_rules.xml'),
+    /\.lomatunes/);
+  assert.match(read('android/app/src/main/res/xml/data_extraction_rules.xml'),
+    /device-transfer/);
+});
+
+test('python copies identical and session scoped to home/queue', () => {
+  for (const file of ['auth.py', 'innertube.py', 'main.py']) {
+    assert.equal(
+      read(`python/ytdlp/${file}`),
+      readWindows(`python/ytdlp/${file}`),
+      `${file} copies must be identical`);
+  }
+  const auth = read('python/ytdlp/auth.py');
+  assert.match(auth, /DPAPI CurrentUser|CurrentUser/);
+  assert.match(auth, /Flags 0: current-user scope, never LocalMachine/);
+  const readme = readRoot('README.md');
+  assert.match(readme, /stays on the user's own device and goes nowhere/);
+  assert.match(readme, /No absolute/);
+});

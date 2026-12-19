@@ -128,13 +128,169 @@ export const onComplete = onDownloadEvent;
 export const onError = onDownloadEvent;
 export default {isAvailable, getPythonStatus, search, extractInfo, getAudioStream, getVideoStream, romanizeLyrics};
 
-export async function youtubeAuthSetProfile(profileId) { return request('youtube_auth_set_profile', {profileId: String(profileId || 'principal')}); }
-export async function youtubeAuthStatus() { return request('youtube_auth_status', {}); }
+// --- YouTube account surfaces (allowlisted) -------------------------------
+// Cookie/session values never cross this bridge. Status, home and
+// radio results are rebuilt field by field so a future native field
+// cannot leak into JS, logs or diagnostics by spread.
+function safeAccountError(value) {
+  return String(value || '').replace(/https?:\/\/[^\s"']+/gi, '[url]').slice(0, 300);
+}
+function sanitizeWebSession(web) {
+  const state = ['disconnected', 'connected', 'expired', 'unavailable',
+    'error', 'detected'].includes(web?.state) ? web.state : 'disconnected';
+  return {
+    state,
+    signedIn: web?.signedIn === true && state === 'connected',
+    accountName: String(web?.accountName || ''),
+    avatarUrl: String(web?.avatarUrl || ''),
+    connectedAt: Number(web?.connectedAt) || 0,
+    lastValidatedAt: Number(web?.lastValidatedAt) || 0,
+    code: String(web?.code || ''),
+  };
+}
+function sanitizeOAuth(oauth) {
+  return {
+    signedIn: oauth?.signedIn === true,
+    accountName: String(oauth?.accountName || ''),
+    avatarUrl: String(oauth?.avatarUrl || ''),
+  };
+}
+export function sanitizeYouTubeAccountStatus(result) {
+  const oauth = sanitizeOAuth(result?.oauth);
+  const web = sanitizeWebSession(result?.web);
+  return {
+    success: result?.success !== false,
+    signedIn: oauth.signedIn || web.signedIn,
+    accountName: oauth.signedIn ? oauth.accountName
+      : (web.signedIn ? web.accountName : ''),
+    avatarUrl: oauth.signedIn ? oauth.avatarUrl
+      : (web.signedIn ? web.avatarUrl : ''),
+    identitySource: oauth.signedIn ? 'oauth' : (web.signedIn ? 'web' : 'none'),
+    oauthConfigured: result?.oauthConfigured === true,
+    oauth,
+    web,
+    ...(web.state === 'expired' && !oauth.signedIn ? {expired: true} : {}),
+    ...(result?.code ? {code: String(result.code)} : {}),
+    ...(result?.error ? {error: safeAccountError(result.error)} : {}),
+  };
+}
+function sanitizeDiagnostics(diagnostics) {
+  const attempt = (item) => ({
+    source: String(item?.source || ''),
+    client: String(item?.client || ''),
+    browseId: String(item?.browseId || ''),
+    state: String(item?.state || ''),
+    httpStatus: Number(item?.httpStatus) || 0,
+    received: Number(item?.received) || 0,
+    kept: Number(item?.kept) || 0,
+    code: String(item?.code || ''),
+  });
+  return {
+    source: String(diagnostics?.source || 'none'),
+    state: String(diagnostics?.state || 'empty'),
+    accountState: String(diagnostics?.accountState || ''),
+    exhausted: diagnostics?.exhausted === true,
+    attempts: Array.isArray(diagnostics?.attempts)
+      ? diagnostics.attempts.map(attempt) : [],
+  };
+}
+function sanitizeAccountTracks(tracks) {
+  return (Array.isArray(tracks) ? tracks : []).map((track) => ({
+    id: String(track?.id || track?.videoId || ''),
+    videoId: String(track?.videoId || track?.id || ''),
+    title: String(track?.title || ''),
+    artist: String(track?.artist || ''),
+    artists: Array.isArray(track?.artists)
+      ? track.artists.map((a) => ({name: String(a?.name || '')})) : [],
+    duration: Number(track?.duration) || 0,
+    thumbnail: String(track?.thumbnail || ''),
+    artworkUrl: track?.artworkUrl || track?.thumbnail || null,
+    uri: String(track?.uri || ''),
+    videoType: String(track?.videoType || ''),
+    musicVideoType: String(track?.musicVideoType || ''),
+    contentType: String(track?.contentType || ''),
+    isLive: track?.isLive === true || track?.is_live === true,
+    sourceName: String(track?.sourceName || 'youtube_music'),
+    resultType: String(track?.resultType || 'song'),
+  })).filter((track) => track.videoId && track.title);
+}
+
+export async function youtubeAuthSetProfile(profileId) {
+  return request('youtube_auth_set_profile', {profileId: String(profileId || 'principal')});
+}
+export async function youtubeAuthStatus() {
+  return sanitizeYouTubeAccountStatus(await request('youtube_auth_status', {}));
+}
 export async function youtubeAuthStart() { return request('youtube_auth_start', {}); }
-export async function youtubeAuthPoll() { return request('youtube_auth_poll', {}); }
-export async function youtubeAuthLogout() { return request('youtube_auth_logout', {}); }
-export async function youtubeHistoryProgress(payload) { return request('youtube_history_progress', payload || {}); }
-export async function youtubeHome(limit = 30) { return request('youtube_home', {limit}); }
-export async function youtubeHistory(limit = 50) { return request('youtube_history', {limit}); }
-export async function youtubePlaylists(limit = 100) { return request('youtube_playlists', {limit}); }
-export async function youtubePlaylist(id) { return request('youtube_playlist', {id: String(id || '')}); }
+export async function youtubeAuthPoll() {
+  const result = await request('youtube_auth_poll', {});
+  return {...result, ...sanitizeYouTubeAccountStatus(result),
+    pending: result?.pending === true,
+    signedIn: result?.signedIn === true};
+}
+export async function youtubeAuthLogout() {
+  // OAuth only: the web session has its own disconnect.
+  return sanitizeYouTubeAccountStatus(await request('youtube_oauth_logout', {}));
+}
+export const youtubeOAuthLogout = youtubeAuthLogout;
+export async function youtubeAuthClearAll() {
+  return sanitizeYouTubeAccountStatus(await request('youtube_auth_clear_all', {}));
+}
+export async function youtubeWebSessionStatus(validate = false) {
+  const result = await request('youtube_web_session_status',
+    {validate: validate === true});
+  return {success: result?.success !== false,
+    web: sanitizeWebSession(result?.web),
+    ...(result?.code ? {code: String(result.code)} : {}),
+    ...(result?.error ? {error: safeAccountError(result.error)} : {})};
+}
+export async function youtubeWebSessionConnect(profileId, consentVersion) {
+  if (!isAvailable() || typeof NativeLomaTunesPython.connectWebSession !== 'function') {
+    return {success: false, code: 'WEB_SESSION_UNAVAILABLE',
+      error: 'Sessão web indisponível neste build. Atualize o aplicativo.',
+      web: sanitizeWebSession({state: 'unavailable'})};
+  }
+  try {
+    const result = JSON.parse(await NativeLomaTunesPython.connectWebSession(
+      String(profileId || 'principal'), Number(consentVersion) || 0));
+    return {...sanitizeYouTubeAccountStatus(result),
+      success: result?.success === true,
+      ...(result?.code ? {code: String(result.code)} : {}),
+      ...(result?.error ? {error: safeAccountError(result.error)} : {})};
+  } catch (e) {
+    return {success: false, code: 'WEB_SESSION_ERROR',
+      error: 'Não foi possível abrir o login web. O resto do aplicativo continua funcionando.',
+      web: sanitizeWebSession({state: 'error'})};
+  }
+}
+export async function youtubeWebSessionDisconnect() {
+  return sanitizeYouTubeAccountStatus(
+    await request('youtube_web_session_disconnect', {}));
+}
+export async function youtubeRadio(videoId, limit = 30, reset = false) {
+  const result = await request('youtube_radio', {
+    videoId: String(videoId || ''), limit: Number(limit) || 30,
+    reset: reset === true});
+  const tracks = sanitizeAccountTracks(result?.tracks);
+  return {success: result?.success === true, tracks, count: tracks.length,
+    diagnostics: sanitizeDiagnostics(result?.diagnostics),
+    ...(result?.code ? {code: String(result.code)} : {})};
+}
+export async function youtubeHistoryProgress(payload) {
+  return request('youtube_history_progress', payload || {});
+}
+export async function youtubeHome(limit = 30) {
+  const result = await request('youtube_home', {limit});
+  const tracks = sanitizeAccountTracks(result?.tracks);
+  return {success: result?.success === true, tracks, count: tracks.length,
+    diagnostics: sanitizeDiagnostics(result?.diagnostics)};
+}
+export async function youtubeHistory(limit = 50) {
+  return request('youtube_history', {limit});
+}
+export async function youtubePlaylists(limit = 100) {
+  return request('youtube_playlists', {limit});
+}
+export async function youtubePlaylist(id) {
+  return request('youtube_playlist', {id: String(id || '')});
+}

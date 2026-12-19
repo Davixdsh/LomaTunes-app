@@ -51,6 +51,44 @@ Lyrics come from the LomaLyricsEngine providers. Search, playlists,
 streams and downloads use LomaTunes' own InnerTube provider
 (standard library only; no yt-dlp or ytmusicapi).
 
+## YouTube account and the optional web session (transparency)
+
+Everything — audio, music video, lyrics, Home recommendations and
+the next-song queue — works with no YouTube account at all: Home and
+queue then follow the local profile on the device (listened songs,
+favorites, playlists, searches), plus anonymous radio seeded by
+that local taste. A brand-new person with no history sees a starter
+shelf on Home that becomes personal as they listen. There is no
+Spotify/Deezer/Apple Music login or import.
+
+Two optional, separate ways to connect a YouTube account exist in
+the login screen:
+
+1. **Official code login** (device code, approved on Google's page):
+   identity, account playlists, and opt-in saving of real listening
+   progress to YouTube history.
+2. **YouTube Music web session** (off by default, explicit consent
+   screen first): you sign in on Google's official page shown inside
+   the app (WebView2 on Windows, system WebView on Android; password
+   and 2FA are typed only on Google's page). The app then stores the
+   complete web session — it is a full browser credential, not a
+   scoped token — encrypted on that device and local profile only
+   (DPAPI CurrentUser on Windows, AndroidKeyStore AES-GCM on
+   Android), used only for the personalized Home and next-song
+   queue, in direct requests from the device to YouTube/Google.
+   All session data stays on the user's own device and goes nowhere
+   else: no LomaTunes server, no cloud, no third parties, no
+   telemetry. It can be deleted in the app at any time; deleting it
+   in the app does not revoke it at Google. Google may block sign-in
+   inside an embedded browser for some accounts; the app reports
+   that and keeps working without it.
+
+Honest limit: encrypted storage protects against another user, a
+stolen disk and casual file reading. A malicious program already
+running as the same Windows user could still ask Windows to
+decrypt, because Win32 has no per-app sandbox. No absolute
+protection is promised.
+
 ## Getting started
 
 - Android: see [`LomaTunes-app-for-Android/README.md`](LomaTunes-app-for-Android/README.md).

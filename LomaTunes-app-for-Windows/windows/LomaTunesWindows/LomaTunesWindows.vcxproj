@@ -89,6 +89,7 @@
         $(MSBuildThisFileDirectory);
         $(MSBuildThisFileDirectory)..\..\native\LomaTunesPython;
         $(MSBuildThisFileDirectory)..\..\native\LomaTunesPlayer;
+        $(MSBuildThisFileDirectory)..\..\native\LomaTunesWebSession;
         $(MSBuildThisFileDirectory)..\..\runtime\python\include;
         %(AdditionalIncludeDirectories)
       </AdditionalIncludeDirectories>
@@ -133,6 +134,7 @@
     <ClInclude Include="..\..\native\LomaTunesPlayer\PlayerEngine.h" />
     <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesPlayerModule.h" />
     <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.h" />
+    <ClInclude Include="..\..\native\LomaTunesWebSession\WebSessionWindow.h" />
     <ClInclude Include="codegen\NativeLomaTunesPythonSpec.g.h" />
     <ClInclude Include="codegen\NativeLomaTunesPlayerSpec.g.h" />
     <ClInclude Include="..\..\native\LomaTunesMiniPlayer\MiniPlayerWindow.h" />
@@ -149,6 +151,7 @@
     <ClCompile Include="..\..\native\LomaTunesPlayer\HttpRangeStream.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\PlayerEngine.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesWebSession\WebSessionWindow.cpp" />
     <ClCompile Include="..\..\native\LomaTunesMiniPlayer\MiniPlayerWindow.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

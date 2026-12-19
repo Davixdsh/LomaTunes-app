@@ -4,8 +4,10 @@
 #     the app initializes it through the Bootstrapper API)
 # The Visual C++ runtime DLLs ship app-locally beside LomaTunes.exe
 # (see prepare-distribution.ps1), so no system-wide VC++ install.
-# WebView2 is intentionally NOT included: nothing in the app or its
-# native modules references it (verified in the unpackaged audit).
+#   - Microsoft Edge WebView2 Runtime Evergreen Bootstrapper (system
+#     Chromium for the optional YouTube Music web-session login
+#     window; the runtime itself is Microsoft's, never packaged
+#     Chromium of our own)
 #
 # Every download must carry a valid Microsoft Authenticode signature;
 # SHA-256 and file version are recorded for the build summary. The
@@ -21,6 +23,10 @@ $prereqs = @(
   @{
     Name = 'windowsappruntimeinstall-x64.exe'
     Url  = 'https://aka.ms/windowsappsdk/1.8/latest/windowsappruntimeinstall-x64.exe'
+  },
+  @{
+    Name = 'MicrosoftEdgeWebview2Setup.exe'
+    Url  = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
   }
 )
 

@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory = $true)][string]$Destination,
   [string]$PythonUrl = '',
   [string]$PythonSha256 = '',
-  [string]$OfflineRuntimeInstaller = ''
+  [string]$OfflineRuntimeInstaller = '',
+  [string]$OfflineWebView2Installer = ''
 )
 # .NET APIs for download/hash/zip: module cmdlets are not guaranteed
 # to load in the Windows PowerShell 5.1 host NSIS invokes.
@@ -71,6 +72,48 @@ if (-not $runtimeReady) {
   $process = Start-Process $runtimeInstaller -ArgumentList '--quiet' -Wait -PassThru
   if ($process.ExitCode -notin @(0, 1638, 3010)) {
     throw "Windows App SDK Runtime install failed: $($process.ExitCode)"
+  }
+}
+
+# Microsoft Edge WebView2 Runtime (system Chromium) for the optional
+# YouTube Music web-session login window. Detected by the documented
+# EdgeUpdate client registry key; installed per-user from the
+# official Microsoft Evergreen Bootstrapper when missing. The whole
+# Chromium is never packaged with LomaTunes.
+function Test-WebView2Runtime {
+  $guid = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+  foreach ($key in @(
+      "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$guid",
+      "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$guid",
+      "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$guid")) {
+    try {
+      $pv = (Get-ItemProperty -Path $key -Name 'pv' -ErrorAction Stop).pv
+      if ($pv -and $pv -ne '0.0.0.0') { return $true }
+    } catch {}
+  }
+  return $false
+}
+if (-not (Test-WebView2Runtime)) {
+  $webView2Installer = $OfflineWebView2Installer
+  if ($Mode -eq 'online') {
+    $webView2Installer = Join-Path $env:TEMP 'MicrosoftEdgeWebview2Setup.exe'
+    Download-File 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' $webView2Installer
+    Import-Module Microsoft.PowerShell.Security
+    $signature = Get-AuthenticodeSignature -LiteralPath $webView2Installer
+    if ($signature.Status -ne 'Valid' -or
+        $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
+      throw "WebView2 Authenticode verification failed: $($signature.Status)"
+    }
+  }
+  if (-not $webView2Installer -or -not (Test-Path $webView2Installer)) {
+    throw 'Microsoft Edge WebView2 Runtime installer is missing.'
+  }
+  $process = Start-Process $webView2Installer -ArgumentList '/silent', '/install' -Wait -PassThru
+  if ($process.ExitCode -notin @(0, 1638, 3010)) {
+    throw "Microsoft Edge WebView2 Runtime install failed: $($process.ExitCode)"
+  }
+  if (-not (Test-WebView2Runtime)) {
+    throw 'Microsoft Edge WebView2 Runtime was not detected after install.'
   }
 }
 

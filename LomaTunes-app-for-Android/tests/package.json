@@ -10,7 +10,7 @@
   },
   "private": true,
   "scripts": {
-    "test": "node audit.cjs && node regression.cjs && node focus.test.cjs && node --test adaptive-layout.test.cjs playback-clock.test.cjs lyrics-engine.test.cjs && node music-queue.test.cjs && node preferences.test.cjs && node home-offline.test.cjs && node playback-lyrics.test.cjs && node shared-sources.test.cjs && node scroll-video.test.cjs && node --experimental-vm-modules --test box-companion.test.cjs playlist-import.test.cjs playlist-store.test.cjs",
+    "test": "node audit.cjs && node regression.cjs && node focus.test.cjs && node --test adaptive-layout.test.cjs playback-clock.test.cjs lyrics-engine.test.cjs && node music-queue.test.cjs && node preferences.test.cjs && node home-offline.test.cjs && node playback-lyrics.test.cjs && node shared-sources.test.cjs && node scroll-video.test.cjs && node --experimental-vm-modules --test box-companion.test.cjs playlist-import.test.cjs playlist-store.test.cjs && node --test youtube-web-session.test.cjs profiles.test.cjs logs-screen.test.cjs",
     "test:python": "python3 -m unittest discover -s . -p 'test_python_*.py' -v",
     "audit": "node audit.cjs"
   }

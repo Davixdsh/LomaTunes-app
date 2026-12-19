@@ -21,6 +21,7 @@ struct LomaTunesPythonSpec : winrt::Microsoft::ReactNative::TurboModuleSpec {
       Method<void(std::string, Promise<std::string>) noexcept>{1, L"romanize"},
       Method<void(Promise<std::string>) noexcept>{2, L"cancelCurrentRequest"},
       Method<void(Promise<std::string>) noexcept>{3, L"getStatus"},
+      Method<void(std::string, double, Promise<std::string>) noexcept>{4, L"connectWebSession"},
   };
 
   template <class TModule>
@@ -42,6 +43,11 @@ struct LomaTunesPythonSpec : winrt::Microsoft::ReactNative::TurboModuleSpec {
           "cancelCurrentRequest",
           "    REACT_METHOD(cancelCurrentRequest) void cancelCurrentRequest(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
           "    REACT_METHOD(cancelCurrentRequest) static void cancelCurrentRequest(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_METHOD_SPEC_ERRORS(
+          4,
+          "connectWebSession",
+          "    REACT_METHOD(connectWebSession) void connectWebSession(std::string profileId, double consentVersion, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
+          "    REACT_METHOD(connectWebSession) static void connectWebSession(std::string profileId, double consentVersion, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
     REACT_SHOW_METHOD_SPEC_ERRORS(
           3,
           "getStatus",

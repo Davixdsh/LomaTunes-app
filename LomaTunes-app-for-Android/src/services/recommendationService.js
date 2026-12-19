@@ -29,6 +29,7 @@ import { getMostPlayed, getHistory, getPlaylists, getPlaylistTracks } from './mu
 import { isMusicCandidate } from './musicContentPolicy';
 import { logEvent } from './diagnosticsService';
 import { searchTracks } from './searchService';
+import { youtubeRadio } from '../native/YtDlpBridge';
 import {
   parseArtistFromTrack,
   normalizeName,
@@ -391,6 +392,115 @@ async function runFallbackSearches(seedTrack, artistName, seen, limit) {
   return result.slice(0, limit);
 }
 
+const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
+export function validVideoId(track) {
+  const candidates = [track?.videoId, track?.id];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && VIDEO_ID_PATTERN.test(candidate)) {
+      return candidate;
+    }
+  }
+  const match = String(track?.uri || '').match(/[?&]v=([A-Za-z0-9_-]{11})/);
+  return match ? match[1] : '';
+}
+
+const RADIO_HARD_REJECT = /\b(cover|remix|live|ao vivo|karaoke|instrumental|sped up|slowed|nightcore|reaction|tutorial|podcast|interview|entrevista|gameplay)\b/i;
+
+/**
+ * Hard filters only for radio tracks. Authenticated account radio
+ * keeps YouTube's exact order (preserveOrder); anonymous radio gets
+ * the light local preference (liked first) inside the same filters:
+ * "Não recomendar", already-seen recording, Shorts/live/non-music
+ * and cover/remix/live titles outside the studio policy never pass.
+ */
+export async function filterRadioTracks(tracks, {
+  seedVideoId = '', preserveOrder = true, blockedKeys = [],
+} = {}) {
+  const blocked = new Set(blockedKeys || []);
+  const seenVideos = new Set(seedVideoId ? [`vid:${seedVideoId}`] : []);
+  const seenSongs = new Set();
+  const accepted = [];
+  for (const track of tracks || []) {
+    const videoId = validVideoId(track);
+    if (!videoId || !track?.title) continue;
+    if (track.isLive === true || track.is_live === true) continue;
+    if (/SHORTS/i.test(String(track.contentType || ''))) continue;
+    if (RADIO_HARD_REJECT.test(String(track.title))) continue;
+    if (!isMusicCandidate(track)) continue;
+    const normalized = {
+      ...track,
+      id: videoId,
+      videoId,
+      uri: track.uri || `https://www.youtube.com/watch?v=${videoId}`,
+      artworkUrl: track.artworkUrl || track.thumbnail || null,
+    };
+    const videoKey = trackIdentityKey(normalized);
+    const songKey = musicIdentityKey(normalized);
+    if (blocked.has(videoKey) || seenVideos.has(videoKey)) continue;
+    if (songKey && seenSongs.has(songKey)) continue;
+    seenVideos.add(videoKey);
+    if (songKey) seenSongs.add(songKey);
+    accepted.push(normalized);
+  }
+  return personalizeQueue(accepted, {preserveOrder});
+}
+
+/**
+ * Seed for people without a YouTube account: the track this device
+ * knows best (most played, then recent history, then playlists).
+ * Null for a brand-new person with no history at all.
+ */
+export async function localRecommendationSeed(userId = null) {
+  try {
+    const local = await candidatesFromUser(userId);
+    const ordered = [...local.history, ...local.playlist];
+    for (const track of ordered) {
+      const videoId = validVideoId(track);
+      if (videoId && track?.title && isMusicCandidate(track)) {
+        return {...track, id: videoId, videoId};
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function radioQueueTracks(seedTrack, {
+  maxResults, seen, blockedKeys = [], reset = false,
+}) {
+  const seedVideoId = validVideoId(seedTrack);
+  if (!seedVideoId) return {tracks: [], exhausted: true, source: 'none'};
+  try {
+    const result = await youtubeRadio(
+      seedVideoId, Math.max(30, maxResults * 3), reset);
+    const source = result?.diagnostics?.source || 'none';
+    const filtered = await filterRadioTracks(result?.tracks || [], {
+      seedVideoId,
+      // Account radio: YouTube's order is the recommendation.
+      // Anonymous radio: light local taste may reorder.
+      preserveOrder: source === 'web-radio',
+      blockedKeys,
+    });
+    const tracks = dedupeAndSlice(
+      annotateSource(filtered, source), seen, maxResults);
+    logEvent('PREFETCH', 'Fila: rádio de próximas músicas', {
+      detail: {
+        source,
+        state: result?.diagnostics?.state || 'empty',
+        received: result?.tracks?.length || 0,
+        kept: tracks.length,
+        exhausted: result?.diagnostics?.exhausted === true,
+      },
+    });
+    return {
+      tracks,
+      exhausted: result?.diagnostics?.exhausted === true,
+      source,
+    };
+  } catch (_) {
+    return {tracks: [], exhausted: false, source: 'none'};
+  }
+}
+
 /**
  * Collect a broad candidate pool, then rank it once. Sources: seed artist,
  * history/most-played, local playlists, favourite profile artists and a
@@ -470,13 +580,27 @@ async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants,
 export async function buildAutomaticQueue(seedTrack, options = {}) {
   const { userId = null, maxResults = 3, usedVariants = [], blockedKeys = [] } = options;
   const seen = createSeen([seedTrack], blockedKeys);
+  // Radio first: account queue with a web session, anonymous radio
+  // seeded by the current track without one. Local algorithm only
+  // fills what radio could not provide.
+  const radio = await radioQueueTracks(seedTrack, {
+    maxResults, seen, blockedKeys, reset: true,
+  });
+  if (radio.tracks.length >= maxResults) {
+    return {tracks: radio.tracks, artistName: null,
+      usedVariants: usedVariants || [],
+      radioSource: radio.source, radioExhausted: radio.exhausted};
+  }
   const result = await collectRankedQueue(seedTrack, {
-    userId, maxResults, usedVariants, seen, existingTracks: [seedTrack],
+    userId, maxResults: maxResults - radio.tracks.length,
+    usedVariants, seen, existingTracks: [seedTrack, ...radio.tracks],
   });
   return {
-    tracks: result.tracks,
+    tracks: [...radio.tracks, ...result.tracks],
     artistName: result.artistName,
     usedVariants: Array.from(new Set([...(usedVariants || []), ...result.usedVariants])),
+    radioSource: radio.source,
+    radioExhausted: radio.exhausted,
   };
 }
 
@@ -486,16 +610,36 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
  */
 export async function extendAutomaticQueue(seedTrack, options = {}) {
   const {
-    userId = null, existingTracks = [], usedVariants = [], maxResults = 3, blockedKeys = [],
+    userId = null, existingTracks = [], usedVariants = [], maxResults = 3,
+    blockedKeys = [], currentTrack = null,
   } = options;
   const seen = createSeen(existingTracks, blockedKeys);
   markSeen(seen, seedTrack);
-  const result = await collectRankedQueue(seedTrack, {
-    userId, maxResults, usedVariants, seen, existingTracks,
+  let radio = await radioQueueTracks(seedTrack, {
+    maxResults, seen, blockedKeys, reset: false,
+  });
+  // Radio exhausted: reseed from the track playing now, not from
+  // the original artist/seed.
+  if (!radio.tracks.length && radio.exhausted && currentTrack &&
+      validVideoId(currentTrack) !== validVideoId(seedTrack)) {
+    radio = await radioQueueTracks(currentTrack, {
+      maxResults, seen, blockedKeys, reset: true,
+    });
+  }
+  if (radio.tracks.length >= maxResults) {
+    return {tracks: radio.tracks, usedVariants: usedVariants || [],
+      radioSource: radio.source, radioExhausted: radio.exhausted};
+  }
+  const result = await collectRankedQueue(currentTrack || seedTrack, {
+    userId, maxResults: maxResults - radio.tracks.length,
+    usedVariants, seen,
+    existingTracks: [...existingTracks, ...radio.tracks],
   });
   return {
-    tracks: result.tracks,
+    tracks: [...radio.tracks, ...result.tracks],
     usedVariants: Array.from(new Set([...(usedVariants || []), ...result.usedVariants])),
+    radioSource: radio.source,
+    radioExhausted: radio.exhausted,
   };
 }
 
@@ -522,4 +666,7 @@ export default {
   appendUniqueToQueue,
   isSameTrack,
   rankRecommendationCandidates,
+  filterRadioTracks,
+  localRecommendationSeed,
+  validVideoId,
 };

@@ -12,6 +12,7 @@ export interface Spec extends TurboModule {
   romanize(payloadJson: string): Promise<string>;
   cancelCurrentRequest(): Promise<string>;
   getStatus(): Promise<string>;
+  connectWebSession(profileId: string, consentVersion: number): Promise<string>;
 }
 
 export default TurboModuleRegistry.get<Spec>('LomaTunesPython');

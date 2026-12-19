@@ -139,9 +139,11 @@ _MUSIC_VIDEOS_PARAMS = "EgWKAQIQAWoMEA4QChADEAQQCRAF"
 
 
 class InnerTubeError(Exception):
-    def __init__(self, message: str, code: str = "YTDLP_EXTRACTION_ERROR"):
+    def __init__(self, message: str, code: str = "YTDLP_EXTRACTION_ERROR",
+                 http_status: int = 0):
         super().__init__(message)
         self.code = code
+        self.http_status = int(http_status or 0)
 
 
 def _read_json(response) -> Dict[str, Any]:
@@ -172,9 +174,7 @@ def video_id_from_url(url: str) -> str:
     return match.group(1) if match else ""
 
 
-_VISITOR_DATA = ""
-_VISITOR_FETCHED_AT = 0.0
-_VISITOR_FAILED_AT = 0.0
+_VISITOR_CACHE = {}
 
 
 def _extract_visitor_data(node):
@@ -197,14 +197,20 @@ def _extract_visitor_data(node):
     return ""
 
 
-def _visitor_data(force=False):
-    """Reuse one visitor session; session-less player calls trip the bot check."""
-    global _VISITOR_DATA, _VISITOR_FETCHED_AT, _VISITOR_FAILED_AT
-    if _VISITOR_DATA and not force and time.monotonic() - _VISITOR_FETCHED_AT < 3600:
-        return _VISITOR_DATA
-    # A failed visitor fetch must not tax every search with its timeout:
-    # remember the failure briefly and search without it meanwhile.
-    if not force and not _VISITOR_DATA and time.monotonic() - _VISITOR_FAILED_AT < 60:
+def _visitor_data(force=False, key="anonymous"):
+    """Visitor session for one auth context, cached per key.
+
+    Anonymous web calls fetch sw.js_data. A web-session context starts
+    empty and only learns its visitor id from authenticated responses,
+    so identities never mix between profiles or with anonymous use.
+    """
+    entry = _VISITOR_CACHE.setdefault(
+        key, {"data": "", "fetched_at": 0.0, "failed_at": 0.0})
+    if entry["data"] and not force and time.monotonic() - entry["fetched_at"] < 3600:
+        return entry["data"]
+    if key != "anonymous":
+        return entry["data"]
+    if not force and not entry["data"] and time.monotonic() - entry["failed_at"] < 60:
         return ""
     try:
         request = urllib.request.Request(
@@ -217,12 +223,19 @@ def _visitor_data(force=False):
             raw = raw[4:]
         found = _extract_visitor_data(json.loads(raw))
         if found:
-            _VISITOR_DATA, _VISITOR_FETCHED_AT = found, time.monotonic()
+            entry["data"], entry["fetched_at"] = found, time.monotonic()
         else:
-            _VISITOR_FAILED_AT = time.monotonic()
+            entry["failed_at"] = time.monotonic()
     except Exception:
-        _VISITOR_FAILED_AT = time.monotonic()
-    return _VISITOR_DATA
+        entry["failed_at"] = time.monotonic()
+    return entry["data"]
+
+
+def _remember_visitor(key, value):
+    if value:
+        entry = _VISITOR_CACHE.setdefault(
+            key, {"data": "", "fetched_at": 0.0, "failed_at": 0.0})
+        entry["data"], entry["fetched_at"] = value, time.monotonic()
 
 
 _LAST_POST_DEGRADED = False
@@ -235,20 +248,46 @@ def last_search_info() -> Dict[str, Any]:
     return dict(_LAST_SEARCH_INFO)
 
 
-def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
-          timeout: float = 12.0, account_required: bool = False) -> Dict[str, Any]:
+def _set_cookie_headers(headers):
+    if headers is None:
+        return []
+    try:
+        values = headers.get_all("Set-Cookie")
+        if values:
+            return list(values)
+    except Exception:
+        pass
+    try:
+        value = headers.get("Set-Cookie")
+        return [value] if value else []
+    except Exception:
+        return []
+
+
+def _post_with_metadata(host: str, endpoint: str, client_name: str,
+                        body: Dict[str, Any], timeout: float = 12.0,
+                        account_required: bool = False,
+                        auth_mode: str = "oauth",
+                        auth_override=None):
+    """One InnerTube POST. Returns (data, metadata).
+
+    auth_mode decides which credential may ride along:
+    - "oauth": TVHTML5 Bearer only; web clients go anonymous;
+    - "web": the YouTube Music web session (home/radio/menu only);
+    - "none": anonymous.
+    Metadata carries status and Set-Cookie headers (values stay in
+    Python; they are persisted to the jar or discarded, never logged
+    or returned to JS).
+    """
     client = _CLIENTS[client_name]
     web_client = client_name in ("WEB", "WEB_REMIX", "TVHTML5")
+    profile = _auth.profile_id()
+    generation = _auth.web_generation()
+    visitor_key = (f"{profile}:web:{generation}" if auth_mode == "web"
+                   else "anonymous")
     context_client = dict(client["context"])
-    # The sw.js_data visitor session belongs to the web clients. Sending
-    # it (and the web Origin/Referer headers) inside mobile-client
-    # payloads (ANDROID_VR/IOS/ANDROID) is a shape those clients never
-    # produce and the player endpoint answers some of them with
-    # HTTP 400 "Request contains an invalid argument" -- which then
-    # masked the real anonymous result and, being non-retryable in the
-    # player ladder, ended playback without login. Mobile clients get
-    # their own native shape instead, like VISIONOS already does.
-    visitor = _visitor_data() if client_name in ("WEB", "WEB_REMIX") else ""
+    visitor = _visitor_data(key=visitor_key) if client_name in (
+        "WEB", "WEB_REMIX") else ""
     if visitor:
         context_client["visitorData"] = visitor
     if not web_client:
@@ -256,13 +295,18 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
         context_client.setdefault("platform", "MOBILE")
     payload = {"context": {"client": context_client}}
     payload.update(body)
-    # Account auth (OAuth Bearer / cookie SAPISIDHASH) is only valid on
-    # the web clients. Sending the TV-OAuth Bearer to the stream clients
-    # (VISIONOS/ANDROID_VR/IOS/ANDROID) makes the player endpoint reject
-    # the whole request (HTTP 400/401) even though the same anonymous
-    # request plays fine, so extraction stays anonymous; the account is
-    # used where it belongs: WEB/WEB_REMIX home, account and history.
-    auth = _auth.auth_headers(f"https://{host}", client_name) if client_name in ("WEB", "WEB_REMIX", "TVHTML5") else {}
+    if auth_override is not None:
+        auth = dict(auth_override)
+    elif auth_mode == "web":
+        auth = _auth.auth_headers(f"https://{host}", client_name,
+                                  purpose="web")
+    elif auth_mode == "oauth" and client_name == "TVHTML5":
+        auth = _auth.auth_headers(f"https://{host}", client_name)
+    else:
+        auth = {}
+
+    meta = {"httpStatus": 0, "setCookie": [], "authenticated": bool(auth),
+            "degraded": False}
 
     def _send(headers_auth, send_payload=None):
         headers = {
@@ -275,30 +319,43 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
         }
         if web_client:
             headers["X-Origin"] = f"https://{host}"
-            headers["Referer"] = "https://www.youtube.com/tv" if client_name == "TVHTML5" else f"https://{host}/"
+            headers["Referer"] = ("https://www.youtube.com/tv"
+                                  if client_name == "TVHTML5"
+                                  else f"https://{host}/")
             if visitor:
                 headers["X-Goog-Visitor-Id"] = visitor
         request = urllib.request.Request(
             f"https://{host}/youtubei/v1/{endpoint}?prettyPrint=false",
-            data=json.dumps(send_payload if send_payload is not None else payload).encode("utf-8"),
+            data=json.dumps(
+                send_payload if send_payload is not None else payload
+            ).encode("utf-8"),
             headers=headers,
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            meta["httpStatus"] = int(getattr(response, "status", 200) or 200)
+            meta["setCookie"] = _set_cookie_headers(getattr(response, "headers", None))
             return _read_json(response)
 
     def _minimal_payload():
-        # HTTP 400 "invalid argument" self-heal: one retry with only the
-        # fields the endpoint cannot work without (no visitorData, no
-        # playbackContext), same client and same auth.
         keep = ("videoId", "query", "params", "browseId", "continuation",
-                "playlistId", "isAudioOnly", "enablePersistentPlaylistPanel",
-                "tuneInSettingValue", "racyCheckOk", "contentCheckOk")
+                "playlistId", "isAudioOnly",
+                "enablePersistentPlaylistPanel", "tuneInSettingValue",
+                "racyCheckOk", "contentCheckOk")
         minimal = {"context": {"client": dict(client["context"])}}
         minimal.update({key: body[key] for key in keep if key in body})
         return minimal
 
-    global _LAST_POST_DEGRADED, _LAST_POST_AUTHENTICATED, _VISITOR_DATA, _VISITOR_FETCHED_AT
+    def _persist_rotation():
+        # Cookie rotation belongs to the stored jar only when this
+        # request really used it (not a candidate override, not an
+        # anonymous retry) and the profile/generation did not move.
+        if (auth_mode == "web" and auth_override is None and auth
+                and meta["setCookie"]):
+            _auth.apply_set_cookie(meta["setCookie"], host,
+                                   profile, generation)
+
+    global _LAST_POST_DEGRADED, _LAST_POST_AUTHENTICATED
     _LAST_POST_DEGRADED = False
     _LAST_POST_AUTHENTICATED = bool(auth)
     try:
@@ -306,41 +363,38 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
             try:
                 data = _send(auth)
             except urllib.error.HTTPError as first_exc:
+                meta["httpStatus"] = first_exc.code
+                meta["setCookie"] = _set_cookie_headers(getattr(first_exc, "headers", None))
                 if first_exc.code != 400:
                     raise
-                # Invalid-argument shape: retry once minimal before any
-                # auth degradation, so a payload problem is never
-                # reported as an account/bot problem.
                 data = _send(auth, _minimal_payload())
         except urllib.error.HTTPError as exc:
-            # Account-auth recovery ladder, each step at most once:
-            # 1. token rejected before its stored expiry -> force refresh;
-            # 2. Bearer still rejected but a legacy cookie session exists
-            #    -> cookie headers (a dead Bearer must not shadow it);
-            # 3. anonymous retry, only where anonymous is acceptable
-            #    (search/playback). Account surfaces (home, account menu,
-            #    account player for history) pass account_required=True:
-            #    silently serving the anonymous variant there presented
-            #    visitor recommendations as the user's own.
+            meta["httpStatus"] = exc.code
+            meta["setCookie"] = _set_cookie_headers(getattr(exc, "headers", None))
             recovered = None
-            if auth and exc.code in (400, 401, 403):
-                candidates = []
-                if exc.code in (401, 403) and _auth.force_refresh():
-                    candidates.append(_auth.auth_headers(f"https://{host}", client_name))
-                cookie = _auth.cookie_headers(f"https://{host}")
-                if cookie and cookie != auth:
-                    candidates.append(cookie)
-                for headers in candidates:
+            # OAuth recovery: a Bearer rejected before its stored
+            # expiry gets one forced refresh, as TVHTML5 only. The web
+            # session never falls back to anonymous on account
+            # surfaces, and never substitutes for a dead Bearer.
+            if (auth_mode == "oauth" and client_name == "TVHTML5" and auth
+                    and exc.code in (401, 403) and _auth.force_refresh()):
+                refreshed = _auth.auth_headers(f"https://{host}", client_name)
+                if refreshed and refreshed != auth:
                     try:
-                        recovered = _send(headers)
-                        break
+                        recovered = _send(refreshed)
+                        auth = refreshed
                     except urllib.error.HTTPError as retry_exc:
                         exc = retry_exc
+                        meta["httpStatus"] = exc.code
+                        meta["setCookie"] = _set_cookie_headers(getattr(exc, "headers", None))
             if recovered is not None:
                 data = recovered
-            elif auth and exc.code in (400, 401, 403) and not account_required:
+            elif auth and exc.code in (400, 401, 403) \
+                    and not account_required and auth_mode != "web":
                 print(f"[InnerTube] account auth rejected http={exc.code} "
                       f"endpoint={endpoint} anonymous retry", flush=True)
+                meta["degraded"] = True
+                meta["authenticated"] = False
                 _LAST_POST_DEGRADED = True
                 _LAST_POST_AUTHENTICATED = False
                 _visitor_data(force=True)
@@ -348,24 +402,44 @@ def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
             else:
                 raise
         found = _extract_visitor_data((data.get("responseContext") or {}))
-        if found and found != _VISITOR_DATA:
-            _VISITOR_DATA, _VISITOR_FETCHED_AT = found, time.monotonic()
-        return data
+        if found:
+            _remember_visitor(visitor_key, found)
+        _persist_rotation()
+        return data, meta
     except urllib.error.HTTPError as exc:
+        meta["httpStatus"] = exc.code
+        meta["setCookie"] = _set_cookie_headers(getattr(exc, "headers", None))
+        _persist_rotation()
         detail = ""
         try:
             body = json.loads(exc.read().decode("utf-8", "replace"))
             detail = str(((body.get("error") or {}).get("message")) or "")[:160]
         except Exception:
             pass
-        raise InnerTubeError(
+        error = InnerTubeError(
             f"InnerTube HTTP {exc.code}" + (f": {detail}" if detail else ""),
-            "YTDLP_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429) else "NETWORK_ERROR",
-        )
+            "YTDLP_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
+            else "NETWORK_ERROR",
+            http_status=exc.code)
+        error.meta = meta
+        raise error
     except InnerTubeError:
         raise
     except Exception as exc:
-        raise InnerTubeError(f"InnerTube network error: {type(exc).__name__}", "NETWORK_ERROR")
+        error = InnerTubeError(
+            f"InnerTube network error: {type(exc).__name__}", "NETWORK_ERROR")
+        error.meta = meta
+        raise error
+
+
+def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
+          timeout: float = 12.0, account_required: bool = False,
+          auth_mode: str = "oauth", auth_override=None) -> Dict[str, Any]:
+    data, _meta = _post_with_metadata(
+        host, endpoint, client_name, body, timeout=timeout,
+        account_required=account_required, auth_mode=auth_mode,
+        auth_override=auth_override)
+    return data
 
 
 def _runs_text(node: Any) -> str:
@@ -420,7 +494,7 @@ def _tv_account_search(query: str, max_results: int, music: bool):
     shapes are parsed by _home_tracks. Returns [] on any failure so
     the caller falls back to the regular web search unchanged.
     """
-    if not _auth.access_token() or _auth.has_cookie():
+    if not _auth.access_token():
         return []
     host = "music.youtube.com" if music else "www.youtube.com"
     body: Dict[str, Any] = {"query": query}
@@ -438,22 +512,21 @@ def _tv_account_search(query: str, max_results: int, music: bool):
 
 
 def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
-    # Official YouTube Music search. A cookie session rides along as
-    # WEB_REMIX; an OAuth-only session searches as TVHTML5 (the only
-    # client its token is accepted under), so signed-in results are
-    # the account's own either way. Short timeout: search must feel
-    # instant, and a TV failure falls back to the web search below.
+    # Official YouTube Music search. The web session is scoped to
+    # home/queue and never rides on search; an OAuth session searches
+    # as TVHTML5 (the only client its token is accepted under), and
+    # everyone else searches anonymously. Short timeout: search must
+    # feel instant, and a TV failure falls back to web search below.
     account_tracks = _tv_account_search(query, max_results, music=True)
     if account_tracks:
         return [{**track, "sourceName": "youtube_music",
                  "resultType": "song",
                  "videoType": "MUSIC_VIDEO_TYPE_ATV",
                  "album": None} for track in account_tracks]
-    signed_in = _auth.signed_in()
     data = _post("music.youtube.com", "search", "WEB_REMIX",
-                 {"query": query, "params": _MUSIC_SONGS_PARAMS}, timeout=8)
-    _LAST_SEARCH_INFO.update({"account": bool(signed_in and _LAST_POST_AUTHENTICATED and not _LAST_POST_DEGRADED),
-                              "degraded": bool(_LAST_POST_DEGRADED)})
+                 {"query": query, "params": _MUSIC_SONGS_PARAMS}, timeout=8,
+                 auth_mode="none")
+    _LAST_SEARCH_INFO.update({"account": False, "degraded": False})
     tracks: List[Dict[str, Any]] = []
     seen = set()
     for node in _walk(data):
@@ -539,10 +612,9 @@ def _search_video_web(query: str, max_results: int = 15) -> List[Dict[str, Any]]
                  "uploader": track.get("artist", ""),
                  "url": track.get("uri", ""), "is_live": False}
                 for track in account_tracks]
-    signed_in = _auth.signed_in()
-    data = _post("www.youtube.com", "search", "WEB", {"query": query}, timeout=8)
-    _LAST_SEARCH_INFO.update({"account": bool(signed_in and _LAST_POST_AUTHENTICATED and not _LAST_POST_DEGRADED),
-                              "degraded": bool(_LAST_POST_DEGRADED)})
+    data = _post("www.youtube.com", "search", "WEB", {"query": query},
+                 timeout=8, auth_mode="none")
+    _LAST_SEARCH_INFO.update({"account": False, "degraded": False})
     tracks: List[Dict[str, Any]] = []
     seen = set()
     for node in _walk(data):
@@ -601,7 +673,8 @@ def search_music_videos(query: str, max_results: int = 15) -> List[Dict[str, Any
     only rides along when the user already signed in.
     """
     data = _post("music.youtube.com", "search", "WEB_REMIX",
-                 {"query": query, "params": _MUSIC_VIDEOS_PARAMS}, timeout=8)
+                 {"query": query, "params": _MUSIC_VIDEOS_PARAMS}, timeout=8,
+                 auth_mode="none")
     tracks: List[Dict[str, Any]] = []
     seen = set()
     for node in _walk(data):
@@ -811,18 +884,15 @@ def _player(video_id: str, client_name: str) -> Dict[str, Any]:
 
 
 def _account_player(video_id: str, client_name: str) -> Dict[str, Any]:
-    """Player with the signed-in Google account.
+    """Player with the OAuth account, as TVHTML5 only.
 
-    TVHTML5 carries the OAuth device token; WEB_REMIX/WEB carry the
-    legacy cookie session. A TV token sent as a web client is rejected
-    with HTTP 400, so callers pick the client matching the session.
-
-    Fallback for when every anonymous client is refused: the account
-    session the user already connected can carry the request. Only
-    direct-URL formats are used, same as anonymous extraction.
+    The web session is scoped to home/queue and is never used for
+    extraction or history, so there is no web-client account player.
     """
-    host = "music.youtube.com" if client_name == "WEB_REMIX" else "www.youtube.com"
-    return _post(host, "player", client_name, {
+    if client_name != "TVHTML5":
+        raise InnerTubeError("Account player is TVHTML5-only",
+                             "YTDLP_AUTH_REQUIRED")
+    return _post("www.youtube.com", "player", client_name, {
         "videoId": video_id, "racyCheckOk": True, "contentCheckOk": True,
     }, account_required=True)
 
@@ -984,8 +1054,6 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     attempts = [(name, False) for name in clients]
     if _auth.access_token():
         attempts += [("TVHTML5", True)]
-    if _auth.has_cookie():
-        attempts += [("WEB_REMIX", True), ("WEB", True)]
     last_error: Optional[InnerTubeError] = None
     deferred_video = None  # (result, client_name, use_account, data)
     # Safe per-client diagnostics (client/code/format only -- never
@@ -1163,8 +1231,6 @@ def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") ->
                 for name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")]
     if _auth.access_token():
         attempts.append(("TVHTML5", True))
-    if _auth.has_cookie():
-        attempts += [("WEB_REMIX", True), ("WEB", True)]
     for client_name, use_account in attempts:
         started = time.monotonic()
         try:
@@ -1326,7 +1392,8 @@ def get_playlist(provider: str, playlist_id: str) -> Dict[str, Any]:
     thumbnails: List[Dict[str, Any]] = []
     seen_tokens = set()
     for _page in range(25):
-        data = _post(host, "browse", client, body, timeout=20)
+        data = _post(host, "browse", client, body, timeout=20,
+                     auth_mode="none")
         if not title:
             title = _playlist_title(data)
         if not thumbnails:
@@ -1457,64 +1524,159 @@ def _tv_account_profile():
     return "", ""
 
 
-def _account_menu_profile():
-    """Name/avatar from the web account menu (cookie sessions).
+def _account_menu_profile(cookies=None):
+    """Name/avatar from the web account menu (web session).
 
-    Only activeAccountHeaderRenderer is read: it is the cookie
-    session's active account, unlike switcher items for other
-    identities that can appear in the same response.
+    Only activeAccountHeaderRenderer is read: it is the session's
+    active account, unlike switcher items for other identities that
+    can appear in the same response. With candidate cookies, the
+    headers are built from that jar and nothing is persisted yet.
+    Returns (name, avatar, metadata).
     """
-    data = _post("music.youtube.com", "account/account_menu", "WEB_REMIX", {},
-                 account_required=True)
+    override = None
+    if cookies is not None:
+        override = _auth.cookie_headers(
+            "https://music.youtube.com", host="music.youtube.com",
+            cookies=_auth._normalize_cookies(cookies))
+        if not override:
+            raise InnerTubeError("Web session has no usable cookies",
+                                 "WEB_SESSION_INVALID")
+    data, meta = _post_with_metadata(
+        "music.youtube.com", "account/account_menu", "WEB_REMIX", {},
+        account_required=True, auth_mode="web", auth_override=override)
     for node in _walk(data):
         header = node.get("activeAccountHeaderRenderer")
         if isinstance(header, dict):
-            return _account_identity_from_item(header)
-    return "", ""
+            name, avatar = _account_identity_from_item(header)
+            return name, avatar, meta
+    return "", "", meta
+
+
+def validate_web_session_candidate(payload):
+    """Native-only: validate a captured jar before it is saved.
+
+    Returns only the detected identity for the native confirmation
+    screen. Cookie values never leave Python/native custody.
+    """
+    profile_id = str(payload.get("profileId") or "")
+    generation = payload.get("generation")
+    if profile_id != _auth.profile_id() or generation != _auth.web_generation():
+        return {"success": False, "code": "WEB_SESSION_STALE_CAPTURE",
+                "error": "O login expirou ou o perfil mudou. Tente de novo."}
+    cookies = _auth._normalize_cookies(payload.get("cookies") or [])
+    if not _auth._has_sapisid(cookies):
+        return {"success": False, "code": "WEB_SESSION_INVALID",
+                "error": "A página não concluiu o login. Tente de novo."}
+    try:
+        name, avatar, _meta = _account_menu_profile(cookies)
+    except InnerTubeError as exc:
+        if exc.http_status == 401:
+            return {"success": False, "code": "WEB_SESSION_EXPIRED",
+                    "error": "O Google não confirmou a sessão. Entre de novo."}
+        return {"success": False, "code": "WEB_SESSION_VALIDATION_FAILED",
+                "error": "Não foi possível confirmar a conta agora. "
+                         "Confira a conexão e tente de novo."}
+    if not name:
+        return {"success": False, "code": "WEB_SESSION_EXPIRED",
+                "error": "A conta não foi detectada. Conclua o login e "
+                         "escolha a conta/canal antes de confirmar."}
+    return {"success": True,
+            "web": {"state": "detected", "signedIn": False,
+                    "accountName": name, "avatarUrl": avatar}}
+
+
+def commit_web_session_candidate(payload):
+    """Native-only: re-validate, then persist the confirmed capture."""
+    expected = str(payload.get("expectedName") or "").strip()
+    validated = validate_web_session_candidate(payload)
+    if not validated.get("success"):
+        return validated
+    identity = validated["web"]
+    if expected and identity.get("accountName") != expected:
+        return {"success": False, "code": "WEB_SESSION_ACCOUNT_CHANGED",
+                "error": "A conta detectada mudou. Confira e tente de novo."}
+    # Re-read Set-Cookie from the validation response shape: the
+    # candidate jar already carries the browser's current cookies;
+    # rotation from here on is persisted by authenticated requests.
+    return _auth.commit_web_session(
+        payload.get("cookies") or [],
+        {"name": identity.get("accountName", ""),
+         "avatarUrl": identity.get("avatarUrl", "")},
+        str(payload.get("profileId") or ""), payload.get("generation"))
+
+
+def web_session_status(validate=False):
+    """Web-session state, optionally probed against account_menu.
+
+    Layered expiry: HTTP 401 or a logged-out menu means expired;
+    400/403/429/network are transient and never delete the credential.
+    """
+    snapshot = _auth.web_session_snapshot()
+    if not validate or snapshot["state"] not in ("connected", "expired"):
+        return {"success": True, "web": snapshot}
+    try:
+        name, avatar, _meta = _account_menu_profile()
+    except InnerTubeError as exc:
+        if exc.http_status == 401:
+            return {"success": True,
+                    "web": _auth.mark_web_session_expired()}
+        _auth.mark_web_session_error(
+            f"WEB_SESSION_HTTP_{exc.http_status}" if exc.http_status
+            else "WEB_SESSION_NETWORK")
+        snapshot = _auth.web_session_snapshot()
+        snapshot = dict(snapshot, state="error",
+                        code=snapshot.get("code") or "WEB_SESSION_ERROR")
+        return {"success": True, "web": snapshot}
+    if not name:
+        return {"success": True, "web": _auth.mark_web_session_expired()}
+    return {"success": True,
+            "web": _auth.mark_web_session_validated(name, avatar)}
 
 
 def account_status():
+    """OAuth and web-session status, kept strictly separate.
+
+    Top-level signedIn/accountName/avatarUrl remain for existing
+    surfaces: OAuth identity wins when connected, otherwise the web
+    identity is shown. The two are never merged into one another.
+    """
     configured = _auth.oauth_configured()
     token = _auth.access_token()
-    if token or _auth.has_oauth_session():
-        # A stored OAuth session means the account IS connected. Profile
-        # lookup is best-effort only: it must never flip signedIn back to
-        # False, which is how a completed device login was reported on
-        # screen as "não concluído" and logout became unreachable.
-        name, avatar = "", ""
-        if token:
-            # TVHTML5 accounts_list first (token's own client), then the
-            # Data API channels?mine=true. Both are bound to this OAuth
-            # token. A legacy cookie is deliberately NOT consulted here:
-            # it can belong to a different account, and filling a missing
-            # OAuth name/photo from it displayed that other identity as
-            # if it were the connected Google account.
-            for lookup in (_tv_account_profile,
-                           lambda: _oauth_profile(token)):
-                try:
-                    found_name, found_avatar = lookup()
-                except Exception:
-                    found_name, found_avatar = "", ""
-                # Merge, never overwrite: one source may know the name
-                # and the other only the photo.
-                name = name or found_name
-                avatar = avatar or found_avatar
-                if name and avatar:
-                    break
-        return {"success": True, "signedIn": True, "accountName": name,
-                "avatarUrl": avatar, "oauthConfigured": configured}
-    if not _auth.has_cookie():
-        return {"success": True, "signedIn": False,
-                "oauthConfigured": configured}
-    # Legacy cookie session: the account menu is its only validation.
-    try:
-        name, avatar = _account_menu_profile()
-    except InnerTubeError:
-        return {"success": True, "signedIn": False, "expired": True,
-                "oauthConfigured": configured}
-    return {"success": True, "signedIn": bool(name), "accountName": name,
-            "avatarUrl": avatar, "oauthConfigured": configured,
-            **({} if name else {"expired": True})}
+    oauth_connected = bool(token or _auth.has_oauth_session())
+    name, avatar = "", ""
+    if oauth_connected and token:
+        # TVHTML5 accounts_list first (the token's own client), then
+        # the Data API. Both are bound to this OAuth token; the web
+        # session is deliberately not consulted for OAuth identity.
+        for lookup in (_tv_account_profile,
+                       lambda: _oauth_profile(token)):
+            try:
+                found_name, found_avatar = lookup()
+            except Exception:
+                found_name, found_avatar = "", ""
+            name = name or found_name
+            avatar = avatar or found_avatar
+            if name and avatar:
+                break
+    oauth = {"signedIn": oauth_connected, "accountName": name,
+             "avatarUrl": avatar}
+    web = _auth.web_session_snapshot()
+    if oauth_connected:
+        top_name, top_avatar, source = name, avatar, "oauth"
+    elif web["signedIn"]:
+        top_name = web["accountName"]
+        top_avatar = web["avatarUrl"]
+        source = "web"
+    else:
+        top_name, top_avatar, source = "", "", "none"
+    return {"success": True,
+            "signedIn": bool(oauth_connected or web["signedIn"]),
+            "accountName": top_name, "avatarUrl": top_avatar,
+            "identitySource": source,
+            "oauthConfigured": configured,
+            "oauth": oauth, "web": web,
+            **({"expired": True} if web["state"] == "expired"
+               and not oauth_connected else {})}
 
 
 def _home_tracks(data, limit):
@@ -1591,37 +1753,91 @@ def _home_tracks(data, limit):
     return tracks[:limit]
 
 
-def home_recommendations(limit=30):
-    """Personalized recommendations for the signed-in account.
+def home_recommendations_result(limit=30):
+    """Home shelves with honest diagnostics (no secrets, no titles).
 
-    The session decides the client: a legacy cookie session reads the
-    YouTube Music home as WEB_REMIX; a TV/limited-input OAuth token is
-    only accepted as TVHTML5 (WEB_REMIX answers HTTP 400), so the
-    account home is read there -- music home first, then the TV home
-    feed. Account surfaces never degrade to anonymous: visitor
-    recommendations must not be presented as the user's own.
+    Order: validated web session (YouTube Music home, personalized),
+    then OAuth TV home, then the anonymous Music home so a person
+    without any YouTube account still lands on music instead of an
+    empty screen. Account attempts never silently degrade: their
+    outcome is reported in diagnostics even when a fallback fills
+    the shelf.
     """
-    if not _auth.signed_in():
-        return []
     attempts = []
-    if _auth.has_cookie():
-        attempts.append(("music.youtube.com", "WEB_REMIX", {"browseId": "FEmusic_home"}))
-    if _auth.access_token():
-        # TVHTML5 is not a music client: browsing FEmusic_home on the
-        # music host answers HTTP 400 with or without auth (verified
-        # live), and browseId "default" lands on FEtopics. The TV
-        # home feed is FEwhat_to_watch, personalized for the account.
-        attempts.append(("www.youtube.com", "TVHTML5", {"browseId": "FEwhat_to_watch"}))
-    for host, client, body in attempts:
+    web = _auth.web_session_snapshot()
+    oauth = bool(_auth.access_token())
+
+    def attempt(source, host, client, browse_id, auth_mode,
+                account_required):
+        diag = {"source": source, "client": client, "browseId": browse_id,
+                "state": "error", "httpStatus": 0, "received": 0,
+                "kept": 0, "code": ""}
         try:
-            data = _post(host, "browse", client, body, timeout=20,
-                         account_required=True)
-        except InnerTubeError:
-            continue
-        tracks = _home_tracks(data, limit)
-        if tracks:
+            data, meta = _post_with_metadata(
+                host, "browse", client, {"browseId": browse_id},
+                timeout=20, account_required=account_required,
+                auth_mode=auth_mode)
+            diag["httpStatus"] = meta.get("httpStatus", 0)
+            tracks = _home_tracks(data, limit)
+            diag["received"] = len(tracks)
+            diag["kept"] = len(tracks)
+            diag["state"] = "ok" if tracks else "empty"
+            attempts.append(diag)
             return tracks
-    return []
+        except InnerTubeError as exc:
+            diag["httpStatus"] = exc.http_status
+            diag["code"] = exc.code
+            diag["state"] = ("expired" if exc.http_status == 401
+                             else "error")
+            attempts.append(diag)
+            return []
+
+    if web["state"] in ("connected", "expired"):
+        tracks = attempt("web-music", "music.youtube.com", "WEB_REMIX",
+                         "FEmusic_home", "web", True)
+        if tracks:
+            if web["state"] == "expired":
+                _auth.mark_web_session_validated(
+                    web["accountName"], web["avatarUrl"])
+            return {"success": True, "tracks": tracks,
+                    "count": len(tracks),
+                    "diagnostics": {"source": "web-music", "state": "ok",
+                                    "attempts": attempts}}
+        last = attempts[-1]
+        if last["state"] == "expired" or (
+                last["state"] == "empty" and web["state"] == "expired"):
+            _auth.mark_web_session_expired()
+        elif last["state"] == "error":
+            _auth.mark_web_session_error(last["code"] or "WEB_SESSION_ERROR")
+    if oauth:
+        tracks = attempt("oauth-tv", "www.youtube.com", "TVHTML5",
+                         "FEwhat_to_watch", "oauth", True)
+        if tracks:
+            return {"success": True, "tracks": tracks,
+                    "count": len(tracks),
+                    "diagnostics": {"source": "oauth-tv", "state": "ok",
+                                    "attempts": attempts}}
+    # No usable account home: anonymous Music home. This is the
+    # no-YouTube path (Spotify/Deezer/Apple Music people, new users):
+    # direct music on the home screen, labelled as a starting point
+    # by the UI, and replaced by local taste as soon as it exists.
+    tracks = attempt("anonymous-music", "music.youtube.com", "WEB_REMIX",
+                     "FEmusic_home", "none", False)
+    account_state = ""
+    if web["state"] in ("connected", "expired"):
+        account_state = attempts[0]["state"] if attempts else "error"
+    elif oauth:
+        account_state = attempts[-1]["state"] if attempts else "error"
+    return {"success": True, "tracks": tracks, "count": len(tracks),
+            "diagnostics": {
+                "source": "anonymous-music" if tracks else "none",
+                "state": "ok" if tracks else "empty",
+                "accountState": account_state,
+                "attempts": attempts}}
+
+
+def home_recommendations(limit=30):
+    return home_recommendations_result(limit)["tracks"]
 
 
 def _is_music_track(track):
@@ -1652,18 +1868,13 @@ def _is_music_track(track):
 def account_history(limit=50):
     """The connected account's YouTube watch history, music only.
 
-    Cookie session reads FEmusic_history (already music-only) as
-    WEB_REMIX; the OAuth TV token reads FEhistory as TVHTML5 and the
-    mixed feed is filtered to songs (no normal videos, no Shorts).
-    Never anonymous.
+    OAuth only: the web session is scoped to home/queue. The TV
+    token reads FEhistory as TVHTML5 and the mixed feed is filtered
+    to songs (no normal videos, no Shorts). Never anonymous.
     """
-    if not _auth.signed_in():
+    if not _auth.access_token():
         return []
-    attempts = []
-    if _auth.has_cookie():
-        attempts.append(("music.youtube.com", "WEB_REMIX", "FEmusic_history"))
-    if _auth.access_token():
-        attempts.append(("www.youtube.com", "TVHTML5", "FEhistory"))
+    attempts = [("www.youtube.com", "TVHTML5", "FEhistory")]
     for host, client, browse_id in attempts:
         try:
             data = _post(host, "browse", client, {"browseId": browse_id},
@@ -1735,19 +1946,14 @@ def _account_playlist_items(data, limit=100):
 def account_playlists(limit=100):
     """The connected account's own/saved YouTube playlists for Library.
 
-    Cookie session reads YouTube Music library as WEB_REMIX; OAuth TV
-    token only as TVHTML5. Never anonymous: another person's/visitor
-    shelves must not appear as the user's playlists.
+    OAuth only as TVHTML5; the web session is scoped to home/queue.
+    Never anonymous: another person's/visitor shelves must not appear
+    as the user's playlists.
     """
-    if not _auth.signed_in():
+    if not _auth.access_token():
         return []
-    attempts = []
-    if _auth.has_cookie():
-        attempts += [('music.youtube.com','WEB_REMIX','FEmusic_liked_playlists'),
-                     ('music.youtube.com','WEB_REMIX','FEmusic_library_landing')]
-    if _auth.access_token():
-        attempts += [('www.youtube.com','TVHTML5','FEplaylist_aggregation'),
-                     ('www.youtube.com','TVHTML5','FElibrary')]
+    attempts = [('www.youtube.com','TVHTML5','FEplaylist_aggregation'),
+                ('www.youtube.com','TVHTML5','FElibrary')]
     found, seen = [], set()
     for host, client, browse_id in attempts:
         try:
@@ -1758,18 +1964,15 @@ def account_playlists(limit=100):
         for playlist in _account_playlist_items(data, limit):
             if playlist['youtubePlaylistId'] not in seen:
                 seen.add(playlist['youtubePlaylistId']); found.append(playlist)
-        if found and browse_id == 'FEmusic_liked_playlists':
+        if found:
             break
     return found[:limit]
 
 
 def account_playlist(playlist_id):
     """Tracks of an account playlist (may be private), authenticated."""
-    if not _auth.signed_in():
-        raise InnerTubeError('Sign in required', 'YTDLP_AUTH_REQUIRED')
     pid = str(playlist_id or '').removeprefix('youtube:').removeprefix('VL')
     attempts = []
-    if _auth.has_cookie(): attempts.append(('music.youtube.com','WEB_REMIX',True))
     if _auth.access_token(): attempts.append(('www.youtube.com','TVHTML5',True))
     attempts.append(('music.youtube.com','WEB_REMIX',False))
     last = None
@@ -1777,7 +1980,7 @@ def account_playlist(playlist_id):
         body={'browseId':'VL'+pid}; tracks=[]; title=''; thumbs=[]; seen=set()
         try:
             for _page in range(25):
-                data=_post(host,'browse',client,body,timeout=20,account_required=account)
+                data=_post(host,'browse',client,body,timeout=20,account_required=account,auth_mode='oauth' if account else 'none')
                 title = title or _playlist_title(data)
                 for node in _walk(data):
                     for key in ('musicResponsiveListItemRenderer','playlistVideoRenderer'):
@@ -1802,6 +2005,141 @@ def account_playlist(playlist_id):
         if tracks:
             return {'success':True,'title':title,'tracks':tracks,'thumbnails':thumbs}
     raise last or InnerTubeError('Playlist unavailable or empty','YTDLP_VIDEO_UNAVAILABLE')
+
+
+# Radio queue (next / RDAMVM): official YouTube Music automix. With a
+# web session it is the account's own queue; without any YouTube
+# account the same radio runs anonymously seeded by current/local
+# taste. Continuations stay in Python keyed by profile+generation+seed.
+import threading as _threading
+_RADIO_LOCK = _threading.RLock()
+_RADIO_BUFFERS = {}
+
+def _radio_track(item):
+    if not isinstance(item, dict):
+        return None
+    endpoint = ((item.get("navigationEndpoint") or {}).get("watchEndpoint") or {})
+    video_id = str(item.get("videoId") or endpoint.get("videoId") or "")
+    title = _runs_text(item.get("title"))
+    if not _VIDEO_ID_RE.match(video_id) or not title:
+        return None
+    artist = (_runs_text(item.get("longBylineText")) or _runs_text(item.get("shortBylineText")))
+    artist = artist.split("\u2022")[0].strip()
+    thumbs = ((item.get("thumbnail") or {}).get("thumbnails") or [])
+    video_type = (((endpoint.get("watchEndpointMusicSupportedConfigs") or {}).get("watchEndpointMusicConfig") or {}).get("musicVideoType") or "")
+    badges = json.dumps(item.get("badges") or [])
+    return {"id": video_id, "videoId": video_id, "title": title,
+        "artist": artist, "artists": [{"name": artist}] if artist else [],
+        "duration": _duration_seconds(_runs_text(item.get("lengthText"))),
+        "thumbnails": thumbs, "thumbnail": _best_thumbnail(thumbs),
+        "uri": f"https://www.youtube.com/watch?v={video_id}",
+        "videoType": video_type, "musicVideoType": video_type,
+        "contentType": "LOCKUP_CONTENT_TYPE_MUSIC" if video_type else "",
+        "isLive": "LIVE" in badges.upper(), "is_live": "LIVE" in badges.upper(),
+        "sourceName": "youtube_music_radio", "resultType": "song"}
+
+def _radio_tracks(data):
+    tracks, seen = [], set()
+    for node in _walk(data):
+        candidates = []
+        item = node.get("playlistPanelVideoRenderer")
+        if isinstance(item, dict):
+            candidates.append(_radio_track(item))
+        wrapper = node.get("playlistPanelVideoWrapperRenderer")
+        if isinstance(wrapper, dict):
+            primary = wrapper.get("primaryRenderer") or {}
+            candidates.append(_radio_track(primary.get("playlistPanelVideoRenderer") or {}))
+        item = node.get("musicResponsiveListItemRenderer")
+        if isinstance(item, dict):
+            candidates.append(_playlist_track(item, True))
+        lockup = node.get("lockupViewModel")
+        if isinstance(lockup, dict) and "SHORTS" not in str(lockup.get("contentType") or ""):
+            candidates.append(_lockup_track(lockup))
+        for track in candidates:
+            if track and track.get("videoId") not in seen:
+                seen.add(track["videoId"]); tracks.append(track)
+    return tracks
+
+def _radio_continuation(data):
+    for node in _walk(data):
+        panel = node.get("playlistPanelRenderer")
+        if isinstance(panel, dict):
+            for sub in _walk(panel.get("continuations") or []):
+                token = ((sub.get("nextContinuationData") or {}).get("continuation") or "")
+                if token:
+                    return str(token)
+    return _continuation_token(data)
+
+def _radio_page(seed, continuation, auth_mode):
+    body = {"continuation": continuation} if continuation else {
+        "videoId": seed, "playlistId": "RDAMVM" + seed, "isAudioOnly": True,
+        "enablePersistentPlaylistPanel": True,
+        "tuneInSettingValue": "AUTOMIX_SETTING_NORMAL",
+        "racyCheckOk": True, "contentCheckOk": True}
+    data, meta = _post_with_metadata("music.youtube.com", "next", "WEB_REMIX",
+        body, timeout=15, account_required=(auth_mode == "web"), auth_mode=auth_mode)
+    return _radio_tracks(data), _radio_continuation(data), meta
+
+def radio_queue(video_id, limit=30, reset=False):
+    seed = video_id_from_url(str(video_id or ""))
+    limit = max(1, min(int(limit or 30), 50))
+    if not seed:
+        return {"success": False, "code": "INVALID_VIDEO", "tracks": [], "count": 0,
+                "diagnostics": {"source": "none", "state": "error"}}
+    web = _auth.web_session_snapshot()
+    modes = (["web"] if web["state"] in ("connected", "expired") else []) + ["none"]
+    attempts = []
+    with _RADIO_LOCK:
+        for auth_mode in modes:
+            source = "web-radio" if auth_mode == "web" else "anonymous-radio"
+            key = (_auth.profile_id(), _auth.web_generation(), seed, auth_mode)
+            if reset:
+                _RADIO_BUFFERS.pop(key, None)
+            buffer = _RADIO_BUFFERS.setdefault(key, {"tracks": [], "continuation": "",
+                "exhausted": False, "seen": set(), "started": False})
+            diag = {"source": source, "client": "WEB_REMIX", "state": "error",
+                    "httpStatus": 0, "received": 0, "kept": 0, "code": ""}
+            try:
+                while len(buffer["tracks"]) < limit and not buffer["exhausted"]:
+                    if buffer["started"] and not buffer["continuation"]:
+                        buffer["exhausted"] = True; break
+                    tracks, continuation, meta = _radio_page(seed, buffer["continuation"], auth_mode)
+                    buffer["started"] = True
+                    diag["httpStatus"] = meta.get("httpStatus", 0)
+                    diag["received"] += len(tracks)
+                    for track in tracks:
+                        if track["videoId"] not in buffer["seen"]:
+                            buffer["seen"].add(track["videoId"]); buffer["tracks"].append(track)
+                    if not continuation or continuation == buffer["continuation"]:
+                        buffer["exhausted"] = True
+                    buffer["continuation"] = continuation
+                    if not tracks:
+                        buffer["exhausted"] = True
+            except InnerTubeError as exc:
+                diag.update(httpStatus=exc.http_status, code=exc.code,
+                            state="expired" if exc.http_status == 401 else "error")
+                attempts.append(diag)
+                if auth_mode == "web":
+                    if exc.http_status == 401:
+                        _auth.mark_web_session_expired()
+                    else:
+                        _auth.mark_web_session_error(exc.code or "WEB_SESSION_ERROR")
+                    continue
+                break
+            page = buffer["tracks"][:limit]
+            buffer["tracks"] = buffer["tracks"][limit:]
+            diag.update(kept=len(page), state="ok" if page else "empty")
+            attempts.append(diag)
+            if page:
+                return {"success": True, "tracks": page, "count": len(page),
+                        "diagnostics": {"source": source, "state": "ok",
+                            "exhausted": bool(buffer["exhausted"] and not buffer["tracks"]),
+                            "attempts": attempts}}
+            if auth_mode == "web" and web["state"] == "expired":
+                _auth.mark_web_session_expired()
+    return {"success": True, "tracks": [], "count": 0,
+            "diagnostics": {"source": "none", "state": "empty", "exhausted": True,
+                            "attempts": attempts}}
 
 
 # -
@@ -1839,16 +2177,11 @@ def _capture_tracking(video_id, data, authenticated=False):
 def _tracking_get(base_url, params):
     sep = "&" if "?" in base_url else "?"
     url = base_url + sep + _urlparse.urlencode(params)
-    # Beacon identity matches the session: TVHTML5 + Bearer for the
-    # OAuth device token, WEB_REMIX + cookie for a cookie session.
-    if _auth.access_token():
-        headers = {"User-Agent": _CLIENTS["TVHTML5"]["user_agent"],
-                   "Referer": "https://www.youtube.com/tv",
-                   **_auth.auth_headers("https://www.youtube.com", "TVHTML5")}
-    else:
-        headers = {"User-Agent": _CLIENTS["WEB_REMIX"]["user_agent"],
-                   "Referer": "https://music.youtube.com/",
-                   **_auth.auth_headers("https://music.youtube.com", "WEB_REMIX")}
+    # History is an OAuth-only surface: TVHTML5 + Bearer. The web
+    # session never records history.
+    headers = {"User-Agent": _CLIENTS["TVHTML5"]["user_agent"],
+               "Referer": "https://www.youtube.com/tv",
+               **_auth.auth_headers("https://www.youtube.com", "TVHTML5")}
     req = _urlreq.Request(url, headers=headers)
     with _urlreq.urlopen(req, timeout=10) as resp:
         resp.read(64)
@@ -1858,7 +2191,7 @@ def report_history(video_id, position, duration=0, state="playing"):
     """Record one real progress segment. Returns success/skipped reason."""
     if not _VIDEO_ID_RE.match(video_id or ""):
         return {"success": False, "code": "INVALID_VIDEO"}
-    if not _auth.signed_in():
+    if not _auth.access_token():
         return {"success": True, "skipped": "signed_out"}
     session = _TRACKING.get(video_id)
     if session is None or not session.get("authenticated"):
@@ -1873,12 +2206,7 @@ def report_history(video_id, position, duration=0, state="playing"):
         # is TVHTML5-only and a cookie is web-only. Trying the other
         # shape sent an anonymous player call whose tracking was then
         # marked authenticated, so history silently never recorded.
-        recapture = []
-        if _auth.access_token():
-            recapture.append(("www.youtube.com", "TVHTML5"))
-        if _auth.has_cookie():
-            recapture += [("music.youtube.com", "WEB_REMIX"),
-                          ("www.youtube.com", "WEB")]
+        recapture = [("www.youtube.com", "TVHTML5")]
         for host, client_name in recapture:
             try:
                 data = _account_player(video_id, client_name)

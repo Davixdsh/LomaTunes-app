@@ -4,6 +4,7 @@
 // Methods return Promises resolved from the Python worker thread, so JS/UI
 // never block on yt-dlp/ytmusicapi work.
 #include "EmbeddedPython.h"
+#include "WebSessionWindow.h"
 #include "JSValue.h"
 #include "NativeModules.h"
 
@@ -95,6 +96,28 @@ struct LomaTunesPythonModule {
     std::thread([future = std::move(future), promise]() mutable {
       promise.Resolve(future.get());
     }).detach();
+  }
+
+  REACT_METHOD(connectWebSession)
+  void connectWebSession(std::string profileId, double consentVersion,
+                         ReactPromise<std::string> promise) noexcept {
+    // Dedicated WebView2 login window on the UI thread. JS receives
+    // only sanitized status/identity/error; cookie values stay in
+    // native code and embedded Python.
+    m_reactContext.UIDispatcher().Post(
+        [profileId, consentVersion, promise]() mutable {
+          const bool opened = lomatunes::OpenWebSessionLogin(
+              profileId, consentVersion,
+              [promise](std::string json) mutable {
+                promise.Resolve(json);
+              });
+          if (!opened) {
+            promise.Resolve(
+                "{\"success\":false,\"code\":\"WEB_SESSION_BUSY\","
+                "\"error\":\"Já existe uma janela de login web "
+                "aberta.\"}");
+          }
+        });
   }
 
  private:

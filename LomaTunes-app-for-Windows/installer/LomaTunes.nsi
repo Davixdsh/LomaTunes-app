@@ -16,8 +16,8 @@
 ; User data in %LOCALAPPDATA%\LomaTunes survives update/uninstall;
 ; only disposable cache folders are cleared on install.
 ;
-; Build: makensis /DVERSION=0.4.1 /DDISTDIR=..\dist\LomaTunes ^
-;   /DOUTFILE=Output\LomaTunes-Setup-0.4.1.exe /DONLINE ^
+; Build: makensis /DVERSION=0.4.2 /DDISTDIR=..\dist\LomaTunes ^
+;   /DOUTFILE=Output\LomaTunes-Setup-0.4.2.exe /DONLINE ^
 ;   /DPYTHON_URL=<url> /DPYTHON_SHA256=<sha256> LomaTunes.nsi
 
 Unicode True
@@ -26,7 +26,7 @@ ManifestDPIAwareness PerMonitorV2
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "0.4.1"
+  !define VERSION "0.4.2"
 !endif
 !ifndef DISTDIR
   !define DISTDIR "..\dist\LomaTunes"
@@ -230,7 +230,8 @@ Section "Install"
   nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$TEMP\install-prerequisites.ps1" -Mode online -Destination "$INSTDIR" -PythonUrl "${PYTHON_URL}" -PythonSha256 "${PYTHON_SHA256}"'
 !else
   File /oname=windowsappruntimeinstall-x64.exe "prereqs\windowsappruntimeinstall-x64.exe"
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$TEMP\install-prerequisites.ps1" -Mode offline -Destination "$INSTDIR" -OfflineRuntimeInstaller "$TEMP\windowsappruntimeinstall-x64.exe"'
+  File /oname=MicrosoftEdgeWebview2Setup.exe "prereqs\MicrosoftEdgeWebview2Setup.exe"
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$TEMP\install-prerequisites.ps1" -Mode offline -Destination "$INSTDIR" -OfflineRuntimeInstaller "$TEMP\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$TEMP\MicrosoftEdgeWebview2Setup.exe"'
 !endif
   Pop $0
   Pop $2

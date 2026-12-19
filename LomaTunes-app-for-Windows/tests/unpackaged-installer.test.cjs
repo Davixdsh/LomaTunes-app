@@ -73,8 +73,11 @@ test('prerequisites come only from official Microsoft sources, signature-checked
   assert.doesNotMatch(script, /vc_redist/);
   assert.match(script, /Get-AuthenticodeSignature/);
   assert.match(script, /Microsoft Corporation/);
-  // WebView2 was audited as not needed; it must not sneak back in.
-  assert.doesNotMatch(script, /WebView2.*\.exe|MicrosoftEdgeWebview2Setup/i);
+  // WebView2 Runtime bootstrapper: official Microsoft link only,
+  // signature-checked like every prerequisite (system Chromium for
+  // the optional web-session login; never packaged Chromium).
+  assert.match(script, /MicrosoftEdgeWebview2Setup\.exe/);
+  assert.match(script, /https:\/\/go\.microsoft\.com\/fwlink\/p\/\?LinkId=2124703/);
 });
 
 test('NSIS script: per-user install, shortcuts, prerequisites, data preserved', () => {
@@ -121,6 +124,15 @@ test('NSIS script: per-user install, shortcuts, prerequisites, data preserved', 
   assert.match(payload.sha256, /^[0-9A-Fa-f]{64}$/);
   assert.match(ps1, /Get-AppxPackage -Name 'Microsoft\.WindowsAppRuntime\.1\.8'/);
   assert.match(ps1, /--quiet/);
+  // WebView2 runtime guaranteed by the installer when missing:
+  // registry detection, official bootstrapper, Authenticode,
+  // silent per-user install, verified afterwards.
+  assert.match(ps1, /F3017226-FE2A-4295-8BDF-00C3A9A7E4C5/);
+  assert.match(ps1, /LinkId=2124703/);
+  assert.match(ps1, /'\/silent', '\/install'/);
+  assert.match(ps1, /Test-WebView2Runtime/);
+  assert.match(nsi, /MicrosoftEdgeWebview2Setup\.exe/);
+  assert.match(nsi, /OfflineWebView2Installer/);
   assert.match(nsi, /WriteUninstaller "\$INSTDIR\\uninstall\.exe"/);
   assert.match(nsi, /DisplayIcon" "\$INSTDIR\\LomaTunes\.ico"/);
   assert.match(nsi, /MB_DEFBUTTON2/);

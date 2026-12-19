@@ -347,11 +347,13 @@ export async function listApprovedChoices() {
   }).sort((a, b) => String(a.artist).localeCompare(String(b.artist)) || String(a.title).localeCompare(String(b.title)));
   return { records, cloudError };
 }
-export async function personalizeQueue(tracks) {
+export async function personalizeQueue(tracks, {preserveOrder = false} = {}) {
   await bounded(syncLibrary());
   const preferences = await Promise.all(tracks.map(track => getSongPreferences(track, { cloud: false })));
   return tracks.map((track, index) => ({ track, preference: preferences[index], index }))
     .filter(item => item.preference.feedback !== 'blocked')
-    .sort((a, b) => Number(b.preference.feedback === 'liked') - Number(a.preference.feedback === 'liked') || a.index - b.index)
+    .sort((a, b) => preserveOrder
+      ? a.index - b.index
+      : Number(b.preference.feedback === 'liked') - Number(a.preference.feedback === 'liked') || a.index - b.index)
     .map(item => item.track);
 }

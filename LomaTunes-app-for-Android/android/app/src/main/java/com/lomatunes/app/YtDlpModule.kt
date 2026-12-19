@@ -1,5 +1,6 @@
 package com.lomatunes.app
 
+import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.chaquo.python.Python
@@ -85,6 +86,64 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun youtubeAuthLogout(promise: Promise) = request("youtube_auth_logout", emptyMap(), promise)
+
+    @ReactMethod
+    fun youtubeOAuthLogout(promise: Promise) =
+        request("youtube_oauth_logout", emptyMap(), promise)
+
+    @ReactMethod
+    fun youtubeAuthClearAll(promise: Promise) =
+        request("youtube_auth_clear_all", emptyMap(), promise)
+
+    @ReactMethod
+    fun youtubeWebSessionStatus(validate: Boolean, promise: Promise) =
+        request("youtube_web_session_status", mapOf("validate" to validate), promise)
+
+    @ReactMethod
+    fun youtubeWebSessionDisconnect(promise: Promise) =
+        request("youtube_web_session_disconnect", emptyMap(), promise)
+
+    @ReactMethod
+    fun youtubeRadio(videoId: String, limit: Int, reset: Boolean, promise: Promise) =
+        request(
+            "youtube_radio",
+            mapOf("videoId" to videoId, "limit" to limit, "reset" to reset),
+            promise
+        )
+
+    /**
+     * Opens the dedicated WebView login screen. JS receives only
+     * sanitized status/identity/error; cookie values stay native.
+     */
+    @ReactMethod
+    fun youtubeWebSessionConnect(profileId: String, consentVersion: Int, promise: Promise) {
+        if (consentVersion != 1) {
+            promise.resolve(errorMap(
+                "WEB_SESSION_CONSENT_REQUIRED",
+                "Confirme a transparência antes de abrir o login."
+            ))
+            return
+        }
+        if (WebSessionActivity.pendingPromise != null) {
+            promise.resolve(errorMap(
+                "WEB_SESSION_BUSY",
+                "Já existe uma tela de login web aberta."
+            ))
+            return
+        }
+        val activity = context.currentActivity
+        if (activity == null) {
+            promise.resolve(errorMap(
+                "WEB_SESSION_UNAVAILABLE",
+                "Não foi possível abrir o login web agora."
+            ))
+            return
+        }
+        WebSessionActivity.pendingPromise = promise
+        val intent = Intent(activity, WebSessionActivity::class.java)
+            .putExtra(WebSessionActivity.EXTRA_PROFILE_ID, profileId)
+        activity.startActivity(intent)
+    }
 
     @ReactMethod
     fun youtubeHistoryProgress(payloadJson: String, promise: Promise) {
@@ -319,7 +378,8 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
             jsonToWritable(JSONTokener(result).nextValue())
         }
         when {
-            action == "offline_download" || action == "import_playlist" || (action == "search" && values["type"] == "music") -> runQueuedPython(promise, catalogExecutor, work)
+            action == "offline_download" || action == "import_playlist" || (action == "search" && values["type"] == "music") ||
+                action.startsWith("youtube_") -> runQueuedPython(promise, catalogExecutor, work)
             action == "status" -> runQueuedPython(promise, work = work)
             else -> runPython(promise, work)
         }

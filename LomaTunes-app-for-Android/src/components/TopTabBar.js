@@ -20,8 +20,8 @@ import {
 import useCachedCover from './useCachedCover';
 import { sizedCoverUrl } from '../services/coverCacheService';
 import { buildArtworkCandidates } from '../utils/artworkUrl';
-import { youtubeAuthStatus } from '../native/YtDlpBridge';
-import { onYouTubeAccountChange } from '../services/youtubeAccountService';
+
+import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/youtubeAccountService';
 
 export const MAIN_NAV_HEIGHT = 82;
 
@@ -145,7 +145,7 @@ export default function TopTabBar({ state, navigation }) {
 
     refresh();
     const refreshYtAccount = () => {
-      youtubeAuthStatus()
+      getYouTubeAccountStatus()
         .then((s) => { if (mounted) setYtAccount(s || null); })
         .catch(() => {});
     };

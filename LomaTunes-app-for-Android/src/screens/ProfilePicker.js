@@ -82,18 +82,18 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
               style={styles.tile}
               onPress={() => choose(profile.id)}
               accessibilityRole="button"
-              accessibilityLabel={`Entrar como ${profile.name}`}
+              accessibilityLabel={`Entrar como ${profile.googleName ? profile.name : (profile.webName || profile.name)}`}
             >
-              {profile.avatarUrl ? (
-                <Image source={{ uri: profile.avatarUrl }} style={styles.avatar} />
+              {(profile.avatarUrl || profile.webAvatar) ? (
+                <Image source={{ uri: profile.avatarUrl || profile.webAvatar }} style={styles.avatar} />
               ) : (
                 <View style={styles.avatarPlaceholder}>
                   <Text style={styles.avatarText}>
-                    {(profile.name || '?').charAt(0).toUpperCase()}
+                    {((profile.googleName ? profile.name : (profile.webName || profile.name)) || '?').charAt(0).toUpperCase()}
                   </Text>
                 </View>
               )}
-              <Text style={styles.name} numberOfLines={1}>{profile.name}</Text>
+              <Text style={styles.name} numberOfLines={1}>{profile.googleName ? profile.name : (profile.webName || profile.name)}</Text>
             </TouchableOpacity>
           </Focusable>
         ))}

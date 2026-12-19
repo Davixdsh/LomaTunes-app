@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- YouTube account sessions never leave the device in cloud backup
+     or device transfer; a new device logs in again. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path=".lomatunes/" />
+        <exclude domain="file" path="youtube-session.bin" />
+        <exclude domain="file" path="youtube-oauth.bin" />
+        <exclude domain="root" path=".lomatunes/" />
+        <exclude domain="sharedpref" path="WebViewChromiumPrefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path=".lomatunes/" />
+        <exclude domain="file" path="youtube-session.bin" />
+        <exclude domain="file" path="youtube-oauth.bin" />
+        <exclude domain="root" path=".lomatunes/" />
+        <exclude domain="sharedpref" path="WebViewChromiumPrefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -168,7 +168,12 @@ export default function usePlayerQueue({
     meta.usedVariants = Array.isArray(build.usedVariants) ? build.usedVariants : [];
     meta.seedTrack = seedTrack;
 
-    const nextQueue = appendUniqueToQueue(queueRef.current, build.tracks || []);
+    // Choosing a track replaces the future: keep only the prefix up
+    // to the chosen track, then append its new recommendations.
+    const prefix = prefixLength > 0 && prefixLength <= queueRef.current.length
+      ? queueRef.current.slice(0, prefixLength)
+      : [seedTrack];
+    const nextQueue = appendUniqueToQueue(prefix, build.tracks || []);
     if (nextQueue.length !== queue.length || nextQueue !== queue) {
       queueRef.current = nextQueue;
       setQueue(nextQueue);
@@ -222,6 +227,9 @@ export default function usePlayerQueue({
           usedVariants: meta.usedVariants,
           maxResults: QUEUE_PAGE_SIZE,
           blockedKeys: computeBlockedKeys(),
+          // When the radio buffer exhausts, the new seed is the
+          // track playing now.
+          currentTrack: queueList[index] || seed,
         }).catch(error => { logEvent('PREFETCH', 'Extensão da fila falhou', { level: 'error', detail: { error: error.message } }); return { tracks: [], usedVariants: meta.usedVariants }; });
         if (queueMetaRef.current.generation !== generation) return 0;
         meta.usedVariants = Array.isArray(extension.usedVariants)

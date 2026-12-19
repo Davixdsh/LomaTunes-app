@@ -15,7 +15,7 @@ function loadProfileService(storage) {
     .replace(/^export\s+/gm, '');
   return new Function(
     'AsyncStorage',
-    `${source}; return { DEFAULT_PROFILE_ID, loadProfiles, getProfilesSnapshot, getActiveProfileId, isDefaultProfile, profileScopedKey, profileScopedScope, setActiveProfile, createProfile, updateActiveProfileIdentity, clearActiveProfileIdentity };`,
+    `${source}; return { DEFAULT_PROFILE_ID, loadProfiles, getProfilesSnapshot, getActiveProfileId, isDefaultProfile, profileScopedKey, profileScopedScope, setActiveProfile, createProfile, updateActiveProfileIdentity, clearActiveProfileIdentity, clearActiveProfileOAuthIdentity, updateActiveProfileWebIdentity, clearActiveProfileWebIdentity };`,
   )(storage);
 }
 
@@ -183,7 +183,7 @@ test('disposable caches are shared between profiles, identity is Google-first', 
   // Login sync is authoritative and sign-out clears the snapshot.
   const auth = read('src/screens/AuthScreen.js');
   assert.match(auth, /authoritative: true/);
-  assert.match(auth, /clearActiveProfileIdentity\(\)/);
+  assert.match(auth, /clearActiveProfileOAuthIdentity\(\)/);
   for (const app of [read('App.js'), readWindows('src/App.js')]) {
     assert.match(app, /onProfileChange\(async/);
     assert.match(app, /await youtubeAuthSetProfile\(snapshot\.activeId\)/);

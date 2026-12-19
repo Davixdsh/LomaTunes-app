@@ -17,7 +17,7 @@ import { clearAllCache, clearProfileData, clearAppData } from '../services/dataM
 const ACTIONS = [
   {
     id: 'all-cache', label: 'Limpar todo o cache', run: clearAllCache,
-    confirm: 'Apagar todo o cache (letras, músicas, videoclipes e capas)? Seus dados e contas permanecem.',
+    confirm: 'Apagar todo o cache (letras, músicas, videoclipes e capas)? Seus dados, contas e a sessão web permanecem — limpar cache não desconecta nada.',
   },
   {
     id: 'lyrics', label: 'Limpar cache de letras', run: clearLyricsCache,
@@ -37,11 +37,11 @@ const ACTIONS = [
   },
   {
     id: 'profile-data', label: 'Limpar dados do perfil', run: clearProfileData, danger: true,
-    confirm: 'Apagar os dados do perfil ativo (playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache), incluindo a cópia sincronizada na conta, e sair da conta Google deste perfil? Os outros perfis não são afetados.',
+    confirm: 'Apagar os dados do perfil ativo (playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache), incluindo a cópia sincronizada na conta, e sair da conta Google e apagar a sessão web deste perfil? Os outros perfis não são afetados.',
   },
   {
     id: 'data', label: 'Limpar dados do aplicativo', run: clearAppData, danger: true,
-    confirm: 'Apagar TODOS os dados do aplicativo: todos os perfis, playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache, incluindo a cópia sincronizada na conta, e sair de todas as contas Google e do LomaTunes?',
+    confirm: 'Apagar TODOS os dados do aplicativo: todos os perfis, playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache, incluindo a cópia sincronizada na conta, e sair de todas as contas Google, apagar todas as sessões web e sair do LomaTunes?',
   },
 ];
 

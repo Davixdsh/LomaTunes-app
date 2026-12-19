@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- YouTube account sessions never leave the device in backup. -->
+<full-backup-content>
+    <exclude domain="file" path=".lomatunes/" />
+    <exclude domain="file" path="youtube-session.bin" />
+    <exclude domain="file" path="youtube-oauth.bin" />
+    <exclude domain="root" path=".lomatunes/" />
+    <exclude domain="sharedpref" path="WebViewChromiumPrefs.xml" />
+</full-backup-content>

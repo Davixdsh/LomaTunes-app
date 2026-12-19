@@ -1,7 +1,9 @@
 """Local InnerTube API used by the native bridges.
 
 Every request returns JSON so the Kotlin bridge can keep the React Native API
-small and consistent. Account cookie, when the user signs in, stays encrypted on-device.
+small and consistent. Account sessions stay encrypted on this device only. The optional
+YouTube Music web session is captured by native code and never
+crosses the JS bridge; native-only actions live in native_request.
 """
 
 import json
@@ -98,17 +100,27 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "youtube_auth_status":
             from . import innertube
             return innertube.account_status()
-        if action == "youtube_auth_set_cookie":
+        if action == "youtube_web_session_status":
+            from . import innertube
+            return innertube.web_session_status(
+                validate=payload.get("validate") is True)
+        if action == "youtube_web_session_disconnect":
             from . import auth, innertube
-            result = auth.set_cookie(payload.get("cookie", ""))
-            if not result.get("success"):
-                return result
-            status = innertube.account_status()
-            # Profile data enriches the result; it must never override a
-            # completed login back to signed-out.
-            return {**status, **result,
-                    "accountName": status.get("accountName", ""),
-                    "avatarUrl": status.get("avatarUrl", "")}
+            auth.clear_web_session()
+            return innertube.account_status()
+        if action == "youtube_oauth_logout":
+            from . import auth, innertube
+            auth.clear_oauth()
+            return innertube.account_status()
+        if action == "youtube_auth_clear_all":
+            from . import auth
+            return auth.clear_all()
+        if action == "youtube_radio":
+            from . import innertube
+            return innertube.radio_queue(
+                str(payload.get("videoId", "")),
+                max(1, min(int(payload.get("limit", 30)), 50)),
+                reset=payload.get("reset") is True)
         if action == "youtube_auth_start":
             from . import auth
             return auth.oauth_start()
@@ -122,8 +134,11 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                     "accountName": status.get("accountName", ""),
                     "avatarUrl": status.get("avatarUrl", "")}
         if action == "youtube_auth_logout":
-            from . import auth
-            return auth.clear_all()
+            # Legacy name, OAuth-only semantics: disconnecting the
+            # official account must not delete the web session.
+            from . import auth, innertube
+            auth.clear_oauth()
+            return innertube.account_status()
         if action == "youtube_history_progress":
             from . import innertube
             if payload.get("enabled") is not True:
@@ -134,8 +149,8 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 str(payload.get("state", "playing")))
         if action == "youtube_home":
             from . import innertube
-            tracks = innertube.home_recommendations(max(1, min(int(payload.get("limit", 30)), 50)))
-            return {"success": True, "tracks": tracks, "count": len(tracks)}
+            return innertube.home_recommendations_result(
+                max(1, min(int(payload.get("limit", 30)), 50)))
         if action == "youtube_history":
             from . import innertube
             tracks = innertube.account_history(max(1, min(int(payload.get("limit", 50)), 100)))
@@ -207,6 +222,47 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             "error": safe_message,
             "message": safe_message,
         }
+
+
+def native_request(action: str, payload_json: str = "{}"):
+    """Native-only actions carrying the captured web-session jar.
+
+    Only the Windows C++ / Android Kotlin capture code calls this;
+    the JS bridge uses request() and cannot reach these actions, so
+    cookie values never cross into JavaScript.
+    """
+    try:
+        payload = json.loads(payload_json or "{}")
+        if not isinstance(payload, dict):
+            raise ValueError("Payload inválido")
+        from . import auth, innertube
+        if action == "youtube_web_session_begin":
+            return auth.begin_web_capture(payload.get("profileId", ""))
+        if action == "youtube_web_session_validate":
+            return innertube.validate_web_session_candidate(payload)
+        if action == "youtube_web_session_commit":
+            result = innertube.commit_web_session_candidate(payload)
+            if result.get("success"):
+                return {**innertube.account_status(), **result}
+            return result
+        if action == "youtube_web_session_cancel":
+            return auth.cancel_web_capture()
+        return {"success": False, "code": "UNKNOWN_NATIVE_ACTION",
+                "error": "Ação nativa desconhecida."}
+    except Exception as exc:
+        return {"success": False, "code": "WEB_SESSION_ERROR",
+                "error": "Não foi possível concluir o login web.",
+                "exceptionClass": type(exc).__name__}
+
+
+def native_request_json(action: str, payload_json: str = "{}") -> str:
+    started = time.monotonic()
+    result = native_request(action, payload_json)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    # Action/success/timing only: never payload, cookies or headers.
+    print(f"[PYTHON] action={action} success={result.get('success')} "
+          f"ms={elapsed_ms}", flush=True)
+    return json.dumps(result, ensure_ascii=False)
 
 
 def request_json(action: str, payload_json: str = "{}") -> str:

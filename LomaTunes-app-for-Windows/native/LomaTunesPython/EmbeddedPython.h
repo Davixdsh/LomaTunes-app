@@ -47,6 +47,11 @@ class EmbeddedPython {
   std::future<std::string> status();
   std::future<std::string> request(std::string action, std::string payloadJson);
   std::future<std::string> romanize(std::string payloadJson);
+  // Native-only sensitive request (web-session capture): unique
+  // dedupe key with no payload, payload cleared after the call.
+  // Never reachable from JS.
+  std::future<std::string> nativeRequest(std::string action,
+                                         std::string payloadJson);
 
   // Player-scoped cancel: drops queued playback/lyrics work and injects an
   // async exception into running playback/lyrics jobs. Catalog searches are
