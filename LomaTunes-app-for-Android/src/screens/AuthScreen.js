@@ -32,6 +32,7 @@ import { loginUser, registerUser } from '../services/userService';
 import Focusable from '../components/Focusable';
 import { translateFirebaseError } from '../utils/errors';
 import { youtubeAuthStart, youtubeAuthPoll, youtubeAuthLogout, youtubeWebSessionConnect, youtubeWebSessionDisconnect } from '../native/YtDlpBridge';
+import { clearPlayerQueueSession } from '../services/playerQueueSession';
 import { getYouTubeHistoryChoice, setYouTubeHistoryChoice } from '../services/youtubeHistoryService';
 import { notifyYouTubeAccountChanged, getYouTubeAccountStatus } from '../services/youtubeAccountService';
 import { WEB_SESSION_TITLE, WEB_SESSION_TRANSPARENCY, WEB_SESSION_CONSENT_VERSION, setWebSessionConsent, clearWebSessionConsent } from '../services/youtubeWebSessionService';
@@ -173,6 +174,10 @@ export default function AuthScreen({ navigation }) {
         if (status) setYtAccount(status);
         return;
       }
+      // The saved queue was built without this account; drop it so
+      // returning to the Player rebuilds from the account radio
+      // instead of restoring pre-login recommendations.
+      clearPlayerQueueSession(getActiveProfileId());
       setYtAccount(result);
       setWebOpen(false);
       setWebStatus(`Sessão web conectada${result.web.accountName ? ` como ${result.web.accountName}` : ''}. Tela inicial e fila do seu YouTube Music ativas.`);
@@ -194,6 +199,7 @@ export default function AuthScreen({ navigation }) {
       const result = await youtubeWebSessionDisconnect();
       await clearWebSessionConsent();
       await clearActiveProfileWebIdentity().catch(() => {});
+      clearPlayerQueueSession(getActiveProfileId());
       setYtAccount(result);
       setWebOpen(false);
       setWebStatus('Sessão web apagada deste aparelho. Isso não revoga a sessão no Google.');

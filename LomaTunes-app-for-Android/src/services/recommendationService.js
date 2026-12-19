@@ -471,21 +471,36 @@ async function radioQueueTracks(seedTrack, {
   if (!seedVideoId) return {tracks: [], exhausted: true, source: 'none'};
   try {
     const result = await youtubeRadio(
-      seedVideoId, Math.max(30, maxResults * 3), reset);
+      seedVideoId, 50, reset);
     const source = result?.diagnostics?.source || 'none';
     const filtered = await filterRadioTracks(result?.tracks || [], {
       seedVideoId,
       // Account radio: YouTube's order is the recommendation.
       // Anonymous radio: light local taste may reorder.
-      preserveOrder: source === 'web-radio',
+      preserveOrder: source === 'web-account',
       blockedKeys,
     });
     const tracks = dedupeAndSlice(
       annotateSource(filtered, source), seen, maxResults);
-    logEvent('PREFETCH', 'Fila: rádio de próximas músicas', {
+    const accountState = result?.diagnostics?.accountState || '';
+    const attempts = (result?.diagnostics?.attempts || []).map((a) => ({
+      source: a.source, state: a.state, httpStatus: a.httpStatus,
+      received: a.received, kept: a.kept, code: a.code,
+    }));
+    // A connected web session whose account queue failed or came
+    // empty must be labelled in Diagnóstico e Logs, never silently
+    // replaced by anonymous/local recommendations.
+    const accountFallback = Boolean(accountState) && source !== 'web-account';
+    logEvent('PREFETCH',
+      accountFallback
+        ? 'Fila da conta indisponível; usando reserva rotulada'
+        : 'Fila: rádio de próximas músicas', {
+      level: accountFallback ? 'warn' : 'info',
       detail: {
         source,
         state: result?.diagnostics?.state || 'empty',
+        accountState,
+        attempts,
         received: result?.tracks?.length || 0,
         kept: tracks.length,
         exhausted: result?.diagnostics?.exhausted === true,
@@ -495,6 +510,7 @@ async function radioQueueTracks(seedTrack, {
       tracks,
       exhausted: result?.diagnostics?.exhausted === true,
       source,
+      accountState,
     };
   } catch (_) {
     return {tracks: [], exhausted: false, source: 'none'};
@@ -586,10 +602,12 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
   const radio = await radioQueueTracks(seedTrack, {
     maxResults, seen, blockedKeys, reset: true,
   });
-  if (radio.tracks.length >= maxResults) {
+  if (radio.tracks.length >= maxResults ||
+      (radio.source === 'web-account' && radio.tracks.length > 0)) {
     return {tracks: radio.tracks, artistName: null,
       usedVariants: usedVariants || [],
-      radioSource: radio.source, radioExhausted: radio.exhausted};
+      radioSource: radio.source, radioExhausted: radio.exhausted,
+      radioAccountState: radio.accountState || ''};
   }
   const result = await collectRankedQueue(seedTrack, {
     userId, maxResults: maxResults - radio.tracks.length,
@@ -601,6 +619,7 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
     usedVariants: Array.from(new Set([...(usedVariants || []), ...result.usedVariants])),
     radioSource: radio.source,
     radioExhausted: radio.exhausted,
+    radioAccountState: radio.accountState || '',
   };
 }
 
@@ -626,9 +645,11 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
       maxResults, seen, blockedKeys, reset: true,
     });
   }
-  if (radio.tracks.length >= maxResults) {
+  if (radio.tracks.length >= maxResults ||
+      (radio.source === 'web-account' && radio.tracks.length > 0)) {
     return {tracks: radio.tracks, usedVariants: usedVariants || [],
-      radioSource: radio.source, radioExhausted: radio.exhausted};
+      radioSource: radio.source, radioExhausted: radio.exhausted,
+      radioAccountState: radio.accountState || ''};
   }
   const result = await collectRankedQueue(currentTrack || seedTrack, {
     userId, maxResults: maxResults - radio.tracks.length,
@@ -640,6 +661,7 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     usedVariants: Array.from(new Set([...(usedVariants || []), ...result.usedVariants])),
     radioSource: radio.source,
     radioExhausted: radio.exhausted,
+    radioAccountState: radio.accountState || '',
   };
 }
 

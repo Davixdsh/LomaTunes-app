@@ -340,7 +340,7 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
     def _minimal_payload():
         keep = ("videoId", "query", "params", "browseId", "continuation",
                 "playlistId", "isAudioOnly",
-                "enablePersistentPlaylistPanel", "tuneInSettingValue",
+                "enablePersistentPlaylistPanel", "tunerSettingValue",
                 "racyCheckOk", "contentCheckOk")
         minimal = {"context": {"client": dict(client["context"])}}
         minimal.update({key: body[key] for key in keep if key in body})
@@ -2076,10 +2076,16 @@ def _radio_page(seed, continuation, auth_mode):
     body = {"continuation": continuation} if continuation else {
         "videoId": seed, "playlistId": "RDAMVM" + seed, "isAudioOnly": True,
         "enablePersistentPlaylistPanel": True,
-        "tuneInSettingValue": "AUTOMIX_SETTING_NORMAL",
+        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
         "racyCheckOk": True, "contentCheckOk": True}
     data, meta = _post_with_metadata("music.youtube.com", "next", "WEB_REMIX",
         body, timeout=15, account_required=(auth_mode == "web"), auth_mode=auth_mode)
+    if auth_mode == "web" and not meta.get("authenticated"):
+        # The session exists in storage but no cookie matched the
+        # Music host, so this page is NOT the account queue. Say so
+        # instead of labelling anonymous results as the account's.
+        raise InnerTubeError("Web session sent no cookies to Music",
+                             "WEB_SESSION_NO_COOKIES", http_status=401)
     return _radio_tracks(data), _radio_continuation(data), meta
 
 def radio_queue(video_id, limit=30, reset=False):
@@ -2091,9 +2097,10 @@ def radio_queue(video_id, limit=30, reset=False):
     web = _auth.web_session_snapshot()
     modes = (["web"] if web["state"] in ("connected", "expired") else []) + ["none"]
     attempts = []
+    account_state = ""
     with _RADIO_LOCK:
         for auth_mode in modes:
-            source = "web-radio" if auth_mode == "web" else "anonymous-radio"
+            source = "web-account" if auth_mode == "web" else "anonymous-radio"
             key = (_auth.profile_id(), _auth.web_generation(), seed, auth_mode)
             if reset:
                 _RADIO_BUFFERS.pop(key, None)
@@ -2122,6 +2129,7 @@ def radio_queue(video_id, limit=30, reset=False):
                             state="expired" if exc.http_status == 401 else "error")
                 attempts.append(diag)
                 if auth_mode == "web":
+                    account_state = diag["state"]
                     if exc.http_status == 401:
                         _auth.mark_web_session_expired()
                     else:
@@ -2132,15 +2140,25 @@ def radio_queue(video_id, limit=30, reset=False):
             buffer["tracks"] = buffer["tracks"][limit:]
             diag.update(kept=len(page), state="ok" if page else "empty")
             attempts.append(diag)
+            if auth_mode == "web":
+                account_state = diag["state"]
             if page:
                 return {"success": True, "tracks": page, "count": len(page),
-                        "diagnostics": {"source": source, "state": "ok",
+                        "diagnostics": {"source": source,
+                            # A connected account that failed/emptied
+                            # and fell back is labelled, never silent.
+                            "state": "fallback" if account_state
+                                and source != "web-account" else "ok",
+                            "accountState": account_state,
                             "exhausted": bool(buffer["exhausted"] and not buffer["tracks"]),
                             "attempts": attempts}}
             if auth_mode == "web" and web["state"] == "expired":
                 _auth.mark_web_session_expired()
     return {"success": True, "tracks": [], "count": 0,
-            "diagnostics": {"source": "none", "state": "empty", "exhausted": True,
+            "diagnostics": {"source": "none",
+                            "state": "fallback" if account_state else "empty",
+                            "accountState": account_state,
+                            "exhausted": True,
                             "attempts": attempts}}
 
 

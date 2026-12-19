@@ -75,7 +75,12 @@ test('home always has music: account, local taste, or starter', () => {
 
 test('queue radio preserves account order and hard-filters', () => {
   const service = read('src/services/recommendationService.js');
-  assert.match(service, /preserveOrder: source === 'web-radio'/);
+  assert.match(service, /preserveOrder: source === 'web-account'/);
+  assert.match(service, /Fila da conta indisponível; usando reserva rotulada/);
+  assert.match(service, /radioAccountState/);
+  assert.match(service, /radio\.source === 'web-account' && radio\.tracks\.length > 0/);
+  const auth = read('src/screens/AuthScreen.js');
+  assert.match(auth, /clearPlayerQueueSession\(getActiveProfileId\(\)\)/);
   assert.match(service, /RADIO_HARD_REJECT/);
   assert.match(service, /localRecommendationSeed/);
   assert.match(service, /currentTrack/);

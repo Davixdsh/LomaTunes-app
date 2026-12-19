@@ -319,7 +319,55 @@ class RadioTest(WebSessionBase):
             result = innertube.radio_queue("seedseedsee", 5, reset=True)
         self.assertEqual(modes, ["web", "none"])
         self.assertEqual(result["diagnostics"]["source"], "anonymous-radio")
+        # Connected account that failed: fallback is labelled.
+        self.assertEqual(result["diagnostics"]["state"], "fallback")
+        self.assertEqual(result["diagnostics"]["accountState"], "expired")
+        self.assertEqual(result["diagnostics"]["attempts"][0]["source"],
+                         "web-account")
         self.assertEqual(auth.web_session_snapshot()["state"], "expired")
+
+    def test_web_radio_uses_account_session_and_order(self):
+        self.connect()
+        seen = {}
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            seen.update(host=host, endpoint=endpoint, body=body, **kwargs)
+            return radio_data(["bbbbbbbbbbb", "aaaaaaaaaaa"]), {
+                "httpStatus": 200, "authenticated": True}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue("seedseedsee", 5, reset=True)
+        self.assertEqual(seen["auth_mode"], "web")
+        self.assertTrue(seen["account_required"])
+        self.assertEqual(seen["body"]["playlistId"], "RDAMVMseedseedsee")
+        self.assertEqual(seen["body"]["tunerSettingValue"],
+                         "AUTOMIX_SETTING_NORMAL")
+        self.assertNotIn("tuneInSettingValue", seen["body"])
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["bbbbbbbbbbb", "aaaaaaaaaaa"])
+        self.assertEqual(result["diagnostics"]["source"], "web-account")
+        self.assertEqual(result["diagnostics"]["accountState"], "ok")
+
+    def test_web_radio_without_cookies_is_labelled_fallback(self):
+        self.connect()
+        modes = []
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            modes.append(kwargs.get("auth_mode"))
+            if kwargs.get("auth_mode") == "web":
+                return radio_data(["aaaaaaaaaaa"]), {
+                    "httpStatus": 200, "authenticated": False}
+            return radio_data(["ccccccccccc"]), {"httpStatus": 200}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue("seedseedsee", 5, reset=True)
+        self.assertEqual(modes, ["web", "none"])
+        self.assertEqual(result["diagnostics"]["source"], "anonymous-radio")
+        self.assertEqual(result["diagnostics"]["state"], "fallback")
+        self.assertEqual(result["diagnostics"]["attempts"][0]["code"],
+                         "WEB_SESSION_NO_COOKIES")
 
 
 if __name__ == "__main__":
