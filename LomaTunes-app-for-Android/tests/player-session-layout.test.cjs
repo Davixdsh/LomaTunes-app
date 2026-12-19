@@ -49,13 +49,23 @@ test('video surface ensures a Xaml Application before the island', () => {
   assert.match(cpp, /EnsureXamlApplication\(\)/);
   assert.ok(cpp.indexOf('EnsureXamlApplication();') < cpp.indexOf('MediaPlayerElement{}'));
   assert.match(cpp, /video-surface attach/);
+  // 0.4.4 still grey: a bare Application has no control theme
+  // resources, so MediaPlayerElement has no template. The hosting
+  // recipe also initializes WindowsXamlManager before any UIElement.
+  assert.match(cpp, /WindowsXamlManager::InitializeForCurrentThread\(\)/);
+  assert.ok(cpp.indexOf('InitializeForCurrentThread') < cpp.indexOf('MediaPlayerElement{}'));
+  assert.match(cpp, /XamlControlsResources\{\}/);
+  assert.match(cpp, /MergedDictionaries\(\)/);
+  assert.match(cpp, /video-surface element loaded size=/);
+  assert.match(cpp, /" element="/);
 });
 
 test('fullscreen backdrop overscans and lyrics get more centered height', () => {
   const styles = read('src/screens/player/Player.styles.js');
-  assert.match(styles, /backdropOverscan: \{ position: 'absolute', left: -56/);
+  assert.match(styles, /backdropOverscan: \{ position: 'absolute', left: -192, right: -192, top: -192, bottom: -192 \}/);
   assert.match(styles, /lyricsArtworkColumn: \{[^}]*marginTop: 64/);
   const audio = read('src/screens/player/PlayerAudioView.js');
+  assert.match(audio, /\[styles\.backdropOverscan, styles\.lyricsBackdropTint\]/);
   assert.match(audio, /styles\.backdropOverscan/);
   const layout = read('src/utils/adaptiveLayout.js');
   assert.match(layout, /safeHeight \* 0\.88/);

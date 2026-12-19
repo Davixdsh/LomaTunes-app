@@ -5,6 +5,7 @@
 
 #include <chrono>
 
+#include <winrt/Microsoft.UI.Xaml.Hosting.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.h>
 
@@ -19,17 +20,70 @@ namespace {
 // audio plays. Create the Application once, keep it alive for the
 // process, and log the stage so a grey screen is diagnosable.
 winrt::Microsoft::UI::Xaml::Application EnsureXamlApplication() {
+  // Microsoft's XAML-islands hosting recipe for a Win32 host: STA +
+  // dispatcher queue (RNW's composition thread provides both), an
+  // Application, and WindowsXamlManager initialized on this thread
+  // BEFORE any UIElement is created. The 0.4.4 fix created only the
+  // bare Application: with no XamlControlsResources merged into its
+  // Resources, built-in controls have no theme/template resources --
+  // MediaPlayerElement then stays on its grey placeholder while the
+  // clip's audio plays (Davi's 0.4.4 retest, item still NO). Merge
+  // the control resources and initialize the manager here, once,
+  // keeping both alive for the process.
+  static winrt::Microsoft::UI::Xaml::Hosting::WindowsXamlManager manager =
+      [] {
+        try {
+          auto initialized = winrt::Microsoft::UI::Xaml::Hosting::
+              WindowsXamlManager::InitializeForCurrentThread();
+          lomatunes::player_log::Write(
+              "video-surface xaml manager initialized");
+          return initialized;
+        } catch (winrt::hresult_error const& error) {
+          lomatunes::player_log::Write(
+              "video-surface xaml manager failed hr=" +
+              std::to_string(static_cast<int64_t>(error.code())));
+          return winrt::Microsoft::UI::Xaml::Hosting::WindowsXamlManager{
+              nullptr};
+        } catch (...) {
+          lomatunes::player_log::Write(
+              "video-surface xaml manager failed unknown");
+          return winrt::Microsoft::UI::Xaml::Hosting::WindowsXamlManager{
+              nullptr};
+        }
+      }();
+  (void)manager;
   static winrt::Microsoft::UI::Xaml::Application app = [] {
+    winrt::Microsoft::UI::Xaml::Application application{nullptr};
     try {
-      auto current = winrt::Microsoft::UI::Xaml::Application::Current();
-      if (current) {
-        lomatunes::player_log::Write("video-surface xaml application existing");
-        return current;
-      }
+      application = winrt::Microsoft::UI::Xaml::Application::Current();
     } catch (...) {}
-    auto created = winrt::Microsoft::UI::Xaml::Application{};
-    lomatunes::player_log::Write("video-surface xaml application created");
-    return created;
+    if (application) {
+      lomatunes::player_log::Write("video-surface xaml application existing");
+    } else {
+      application = winrt::Microsoft::UI::Xaml::Application{};
+      lomatunes::player_log::Write("video-surface xaml application created");
+    }
+    try {
+      auto dictionaries = application.Resources().MergedDictionaries();
+      if (dictionaries.Size() == 0) {
+        dictionaries.Append(
+            winrt::Microsoft::UI::Xaml::Controls::XamlControlsResources{});
+        lomatunes::player_log::Write(
+            "video-surface xaml controls resources merged");
+      } else {
+        lomatunes::player_log::Write(
+            "video-surface xaml controls resources existing count=" +
+            std::to_string(static_cast<int64_t>(dictionaries.Size())));
+      }
+    } catch (winrt::hresult_error const& error) {
+      lomatunes::player_log::Write(
+          "video-surface xaml controls resources failed hr=" +
+          std::to_string(static_cast<int64_t>(error.code())));
+    } catch (...) {
+      lomatunes::player_log::Write(
+          "video-surface xaml controls resources failed unknown");
+    }
+    return application;
   }();
   return app;
 }
@@ -91,7 +145,16 @@ void LomaTunesVideoViewComponentView::Initialize(
         winrt::auto_revoke,
         [weakLoaded](winrt::Windows::Foundation::IInspectable const&,
                      winrt::Microsoft::UI::Xaml::RoutedEventArgs const&) {
-          if (auto self = weakLoaded.get()) self->AttachPlayer(true);
+          if (auto self = weakLoaded.get()) {
+            lomatunes::player_log::Write(
+                "video-surface element loaded size=" +
+                std::to_string(
+                    static_cast<int64_t>(self->m_element.ActualWidth())) +
+                "x" +
+                std::to_string(
+                    static_cast<int64_t>(self->m_element.ActualHeight())));
+            self->AttachPlayer(true);
+          }
         });
 
     // The element attaches before the source opens (same mount starts
@@ -193,7 +256,11 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
           std::to_string(static_cast<int64_t>(
               std::chrono::duration_cast<std::chrono::milliseconds>(
                   session0.NaturalDuration())
-                  .count())));
+                  .count())) +
+          " element=" +
+          std::to_string(static_cast<int64_t>(m_element.ActualWidth())) +
+          "x" +
+          std::to_string(static_cast<int64_t>(m_element.ActualHeight())));
     }
     if (forceFrame) {
       // Attaching a MediaPlayerElement to an already-playing HLS/DVR

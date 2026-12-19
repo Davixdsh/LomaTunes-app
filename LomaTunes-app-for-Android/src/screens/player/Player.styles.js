@@ -5,10 +5,13 @@ const styles = StyleSheet.create({
   measuredRoot: { flex: 1 },
   autoLyrics: { width: '100%', minWidth: 0, overflow: 'hidden' },
   lyricsBackdropTint: { backgroundColor: 'rgba(12,12,15,0.82)' },
-  // Overscan the blurred backdrop past every edge: blur fades at the
-  // image border, which showed as dark bands on two sides in
-  // fullscreen. Scaling past the frame hides the faded rim.
-  backdropOverscan: { position: 'absolute', left: -56, right: -56, top: -56, bottom: -56 },
+  // Overscan the blurred backdrop well past every edge. 56 was not
+  // enough (Davi's 0.4.4 retest still showed bands on two sides in
+  // fullscreen): the RN canvas can lag the monitor rect after the
+  // F11 presenter switch, leaving a strip taller than 56 uncovered,
+  // and the blur rim fades at the image border. 192 covers both;
+  // the tint uses the same overscan so no untinted rim can show.
+  backdropOverscan: { position: 'absolute', left: -192, right: -192, top: -192, bottom: -192 },
   lyricsContentTV: { flexGrow: 1, justifyContent: 'center', paddingBottom: 24 },
   lyricsLayoutTV: { alignItems: 'center', gap: 48 },
   // Cover + title + artist sit a little lower (Davi), leaving the

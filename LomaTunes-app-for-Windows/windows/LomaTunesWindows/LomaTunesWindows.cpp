@@ -228,6 +228,14 @@ LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
                              SWP_FRAMECHANGED | SWP_SHOWWINDOW);
                 SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED,
                              MAKELPARAM(r.right - r.left, r.bottom - r.top));
+                // Evidence for the fullscreen bands Davi still saw in
+                // 0.4.4: the exact monitor rect forced here, to compare
+                // against the canvas size the JS layout reports.
+                StartupLog(L"fullscreen forced monitor rect " +
+                           std::to_wstring(r.right - r.left) + L"x" +
+                           std::to_wstring(r.bottom - r.top) + L" at " +
+                           std::to_wstring(r.left) + L"," +
+                           std::to_wstring(r.top));
               }
             }
             InvalidateRect(hwnd, nullptr, TRUE);

@@ -92,7 +92,7 @@ export default function PlayerAudioView({
           <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
             blurRadius={24} resizeMode="cover" placeholderText="" />
         </View>
-        <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint]} />
+        <View style={[styles.backdropOverscan, styles.lyricsBackdropTint]} />
       </View>
     )}
     {(
