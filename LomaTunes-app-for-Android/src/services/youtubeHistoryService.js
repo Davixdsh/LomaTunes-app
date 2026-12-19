@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { youtubeHistoryProgress } from '../native/YtDlpBridge';
+import { profileScopedKey, onProfileChange } from './profileService';
 
 // Opt-in asked right after YouTube login: 'yes' | 'no' | null (not asked).
 // Only 'yes' ever sends progress; the choice survives updates (user data,
@@ -11,11 +12,14 @@ let lastVideoId = null;
 let lastPosition = 0;
 let lastDuration = 0;
 let wasPlaying = false;
+// The opt-in belongs to the profile (and its Google account):
+// switching profiles must re-read it, never inherit the choice.
+onProfileChange(() => { cached = undefined; lastVideoId = null; wasPlaying = false; });
 
 export async function getYouTubeHistoryChoice() {
   if (cached !== undefined) return cached;
   try {
-    cached = await AsyncStorage.getItem(KEY);
+    cached = await AsyncStorage.getItem(profileScopedKey(KEY));
   } catch (_) {
     cached = null;
   }
@@ -25,7 +29,7 @@ export async function getYouTubeHistoryChoice() {
 export async function setYouTubeHistoryChoice(enabled) {
   cached = enabled ? 'yes' : 'no';
   try {
-    await AsyncStorage.setItem(KEY, cached);
+    await AsyncStorage.setItem(profileScopedKey(KEY), cached);
   } catch (_) {}
   return cached;
 }

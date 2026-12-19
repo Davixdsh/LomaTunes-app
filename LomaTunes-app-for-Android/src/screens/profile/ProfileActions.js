@@ -61,6 +61,19 @@ export default function ProfileActions({
         )}
       </View>
 
+      {/* Local profiles: add right below login; switching lives on the
+          same picker screen. A new profile starts empty/signed out. */}
+      <Focusable id="profile-add-profile" group="profile" order={0.2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => navigation.navigate('ProfilePicker')}>
+        <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => navigation.navigate('ProfilePicker')}>
+          <Text style={styles.loginButtonText}>Adicionar perfil</Text>
+        </TouchableOpacity>
+      </Focusable>
+      <Focusable id="profile-switch-profile" group="profile" order={0.3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => navigation.navigate('ProfilePicker')}>
+        <TouchableOpacity focusable={false} style={styles.loginButton} onPress={() => navigation.navigate('ProfilePicker')}>
+          <Text style={styles.loginButtonText}>Trocar de perfil</Text>
+        </TouchableOpacity>
+      </Focusable>
+
       <WifiEntry navigation={navigation} pageScrollRef={pageScrollRef} pageOffsetRef={pageOffsetRef} />
 
       <Focusable id="profile-approvals" group="profile" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={onOpenApprovals}>

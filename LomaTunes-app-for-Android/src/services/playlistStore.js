@@ -25,6 +25,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { collection, deleteDoc, doc, getDocs, writeBatch } from 'firebase/firestore';
 import { getDb, getFirebaseAuth } from '../config/firebase';
 import { getUserId } from './userService';
+import { profileScopedScope, isDefaultProfile } from './profileService';
 
 const PREFIX = '@loma/playlists/v1/';
 const GUEST_SCOPE = 'guest';
@@ -71,14 +72,22 @@ export async function resolvePlaylistScope(userId) {
 async function resolveScopeInfo(userId) {
   const explicit = userId == null ? '' : String(userId).trim();
   const authUid = currentAuthUid();
-  if (explicit && !isGuestId(explicit)) return { scope: explicit, authUid };
-  if (authUid) return { scope: authUid, authUid };
-  if (explicit) return { scope: GUEST_SCOPE, authUid: null };
+  // Local profiles isolate playlists: extra profiles get their own
+  // scope namespace and stay local-only (authUid null), so the same
+  // Firebase account can never merge two profiles' playlists through
+  // the cloud. The default profile keeps the legacy scopes.
+  const localOnly = !isDefaultProfile();
+  const scoped = (scope) => profileScopedScope(scope);
+  if (explicit && !isGuestId(explicit)) {
+    return { scope: scoped(explicit), authUid: localOnly ? null : authUid };
+  }
+  if (authUid && !localOnly) return { scope: authUid, authUid };
+  if (explicit) return { scope: scoped(GUEST_SCOPE), authUid: null };
   try {
     const id = await getUserId();
-    if (id && !isGuestId(id)) return { scope: String(id), authUid: null };
+    if (id && !isGuestId(id)) return { scope: scoped(String(id)), authUid: null };
   } catch (_) { /* fall through to guest */ }
-  return { scope: GUEST_SCOPE, authUid: null };
+  return { scope: scoped(GUEST_SCOPE), authUid: null };
 }
 
 function indexKey(scope) {
@@ -226,21 +235,22 @@ async function saveRecord(scope, index, record) {
  * the account copy wins. Must be called inside serialized().
  */
 async function mergeGuestIntoScope(scope, authUid) {
-  if (scope === GUEST_SCOPE || authUid !== scope) return;
-  const guestIndex = await loadIndex(GUEST_SCOPE);
+  const guestScope = profileScopedScope(GUEST_SCOPE);
+  if (scope === guestScope || authUid !== scope) return;
+  const guestIndex = await loadIndex(guestScope);
   if (!guestIndex.playlists.length) return;
   const index = await loadIndex(scope);
   for (const entry of guestIndex.playlists) {
-    const guestRecord = await loadRecord(GUEST_SCOPE, entry.id).catch(() => null);
+    const guestRecord = await loadRecord(guestScope, entry.id).catch(() => null);
     if (guestRecord && !guestRecord.deleted) {
       const existing = await loadRecord(scope, entry.id).catch(() => null);
       if (!existing) {
         await saveRecord(scope, index, { ...guestRecord, pendingSync: true, updatedAt: Date.now() });
       }
     }
-    await AsyncStorage.removeItem(recordKey(GUEST_SCOPE, entry.id));
+    await AsyncStorage.removeItem(recordKey(guestScope, entry.id));
   }
-  await AsyncStorage.removeItem(indexKey(GUEST_SCOPE));
+  await AsyncStorage.removeItem(indexKey(guestScope));
 }
 
 function trackIdentityKeys(track) {

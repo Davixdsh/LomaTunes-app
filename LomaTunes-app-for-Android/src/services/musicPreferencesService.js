@@ -6,6 +6,7 @@ import { getQueryData } from './trackIdentificationService';
 import { normalizeName, getVideoId } from './artistService';
 import { logEvent, startOperation } from './diagnosticsService';
 import { normalizeLyricsChoice, normalizeLyricsDisplay } from '../utils/lyricsPreferences';
+import { profileScopedScope, isDefaultProfile } from './profileService';
 
 const PREFIX = '@loma/music-preferences/v1/';
 const entries = new Map();
@@ -41,7 +42,9 @@ function normalizePreferences(data = {}) {
 }
 
 export function getPreferenceScope() {
-  try { const user = getFirebaseAuth().currentUser; return user && !user.isAnonymous ? user.uid : 'guest'; } catch (_) { return 'guest'; }
+  // Extra local profiles keep their own preferences/likes/feedback and
+  // never sync them into the shared Firebase account.
+  try { const user = getFirebaseAuth().currentUser; return profileScopedScope(user && !user.isAnonymous ? user.uid : 'guest'); } catch (_) { return profileScopedScope('guest'); }
 }
 export function recordingPreferenceId(track) {
   const query = getQueryData(track);
@@ -107,6 +110,7 @@ export function applyMusicPreference(data, action) {
   return next;
 }
 async function sync(entry) {
+  if (!isDefaultProfile()) return false; // extra profiles are local-only
   if (getPreferenceScope() !== entry.scope) return false;
   const key = entryKey(entry.scope, entry.id);
   if (syncing.has(key)) return syncing.get(key);

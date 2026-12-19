@@ -34,6 +34,7 @@ import { translateFirebaseError } from '../utils/errors';
 import { youtubeAuthStatus, youtubeAuthStart, youtubeAuthPoll, youtubeAuthLogout } from '../native/YtDlpBridge';
 import { getYouTubeHistoryChoice, setYouTubeHistoryChoice } from '../services/youtubeHistoryService';
 import { notifyYouTubeAccountChanged } from '../services/youtubeAccountService';
+import { updateActiveProfileIdentity } from '../services/profileService';
 
 export default function AuthScreen({ navigation }) {
   // Mode: 'login' or 'register'
@@ -85,6 +86,12 @@ export default function AuthScreen({ navigation }) {
     setYtStatusError(false);
     setYtStatus('YouTube conectado. Recomendações da sua conta ativas.');
     notifyYouTubeAccountChanged(account);
+    // The connected Google identity becomes this local profile's
+    // photo/name on the "Quem está ouvindo?" picker.
+    updateActiveProfileIdentity({
+      name: account?.accountName,
+      avatarUrl: account?.avatarUrl,
+    }).catch(() => {});
     // Inline prompt below (not Alert.alert: its buttons are unreliable
     // on React Native Windows, so the choice never saved and history
     // never sent). Shown while no choice exists.

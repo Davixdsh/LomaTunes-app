@@ -248,6 +248,10 @@ export const onProgress = onDownloadEvent;
 export const onComplete = onDownloadEvent;
 export const onError = onDownloadEvent;
 
+export async function youtubeAuthSetProfile(profileId) {
+  if (typeof YtDlpModule?.youtubeAuthSetProfile !== 'function') return {success: true};
+  return call('youtubeAuthSetProfile', String(profileId || 'principal'));
+}
 export async function youtubeAuthStatus() {
   if (typeof YtDlpModule?.youtubeAuthStatus !== 'function') return {success: true, signedIn: false};
   return call('youtubeAuthStatus');

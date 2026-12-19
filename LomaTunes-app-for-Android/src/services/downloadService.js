@@ -14,6 +14,7 @@
  */
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { profileScopedKey } from './profileService';
 import { resolveAudioSource } from './audioSourceService';
 
 const isNativeAvailable = YtDlpBridge.isAvailable();
@@ -87,7 +88,7 @@ async function saveDownloadInfo(downloadInfo) {
   try {
     const downloads = await getStoredDownloads();
     downloads[downloadInfo.downloadId] = downloadInfo;
-    await AsyncStorage.setItem(DOWNLOADS_STORAGE_KEY, JSON.stringify(downloads));
+    await AsyncStorage.setItem(profileScopedKey(DOWNLOADS_STORAGE_KEY), JSON.stringify(downloads));
   } catch (error) {}
 }
 
@@ -96,13 +97,13 @@ async function updateDownloadInfo(downloadId, updates) {
     const downloads = await getStoredDownloads();
     if (downloads[downloadId]) {
       downloads[downloadId] = { ...downloads[downloadId], ...updates };
-      await AsyncStorage.setItem(DOWNLOADS_STORAGE_KEY, JSON.stringify(downloads));
+      await AsyncStorage.setItem(profileScopedKey(DOWNLOADS_STORAGE_KEY), JSON.stringify(downloads));
     }
   } catch (error) {}
 }
 
 async function getStoredDownloads() {
-  try { const data = await AsyncStorage.getItem(DOWNLOADS_STORAGE_KEY); return data ? JSON.parse(data) : {}; } catch (error) { return {}; }
+  try { const data = await AsyncStorage.getItem(profileScopedKey(DOWNLOADS_STORAGE_KEY)); return data ? JSON.parse(data) : {}; } catch (error) { return {}; }
 }
 
 export async function getDownloadHistory() {
@@ -113,7 +114,7 @@ export async function getDownloadHistory() {
 }
 
 export async function clearDownloadHistory() {
-  try { await AsyncStorage.removeItem(DOWNLOADS_STORAGE_KEY); return { success: true }; } catch (error) { return { success: false, error: error.message }; }
+  try { await AsyncStorage.removeItem(profileScopedKey(DOWNLOADS_STORAGE_KEY)); return { success: true }; } catch (error) { return { success: false, error: error.message }; }
 }
 
 export function onDownloadEvent(eventType, callback) {

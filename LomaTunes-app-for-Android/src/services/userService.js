@@ -19,6 +19,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { getDb, getFirebaseAuth, isFirebaseUnavailableError } from '../config/firebase';
+import { profileScopedKey } from './profileService';
 
 // Local storage key
 const USER_ID_KEY = '@loma_user_id';
@@ -50,24 +51,24 @@ export async function getUserId() {
     }
 
     // 2. Check AsyncStorage
-    const storedId = await AsyncStorage.getItem(USER_ID_KEY);
+    const storedId = await AsyncStorage.getItem(profileScopedKey(USER_ID_KEY));
     if (storedId) {
       return storedId;
     }
 
     // 3. Generate a new anonymous ID
     const newId = generateAnonymousId();
-    await AsyncStorage.setItem(USER_ID_KEY, newId);
+    await AsyncStorage.setItem(profileScopedKey(USER_ID_KEY), newId);
     return newId;
   } catch (error) {
     // Firebase may be unavailable in guest mode. Even so, the ID
     // must be persisted so it does not change on every call.
     try {
-      const storedId = await AsyncStorage.getItem(USER_ID_KEY);
+      const storedId = await AsyncStorage.getItem(profileScopedKey(USER_ID_KEY));
       if (storedId) return storedId;
 
       const newId = generateAnonymousId();
-      await AsyncStorage.setItem(USER_ID_KEY, newId);
+      await AsyncStorage.setItem(profileScopedKey(USER_ID_KEY), newId);
       return newId;
     } catch (storageError) {
       console.error('Erro ao obter userId:', storageError);
@@ -100,7 +101,7 @@ export async function registerUser(email, password, displayName = '') {
     }
 
     // Save the ID locally
-    await AsyncStorage.setItem(USER_ID_KEY, user.uid);
+    await AsyncStorage.setItem(profileScopedKey(USER_ID_KEY), user.uid);
 
     return { 
       success: true, 
@@ -126,7 +127,7 @@ export async function loginUser(email, password) {
     const user = userCredential.user;
 
     // Save the ID locally
-    await AsyncStorage.setItem(USER_ID_KEY, user.uid);
+    await AsyncStorage.setItem(profileScopedKey(USER_ID_KEY), user.uid);
 
     // Login does not depend on an extra profile read. This avoids
     // showing an authentication error when only the Firestore rule fails.
@@ -162,7 +163,7 @@ export async function logoutUser() {
     const auth = getFirebaseAuth();
     await firebaseSignOut(auth);
     // Never reuse the authenticated UID as a guest identity.
-    await AsyncStorage.multiRemove([USER_ID_KEY, USER_DATA_KEY]);
+    await AsyncStorage.multiRemove([profileScopedKey(USER_ID_KEY), profileScopedKey(USER_DATA_KEY)]);
     return { success: true };
   } catch (error) {
     console.error('Erro no logout:', error.message);

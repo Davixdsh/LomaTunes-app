@@ -7,17 +7,42 @@ logged, synced, or sent anywhere except youtube.com/music.youtube.com.
 """
 import hashlib
 import os
+import re
 import sys
 import time
 
 _COOKIE = None
+
+# Local profile ("Quem está ouvindo?"): each profile keeps its own
+# Google/YouTube session file. The default profile keeps the legacy
+# file names, so an account connected before profiles existed stays
+# with the first profile and never leaks into a new one.
+_PROFILE_ID = "principal"
+
+
+def set_profile(profile_id):
+    """Switch the active local profile; sessions are per-profile."""
+    global _PROFILE_ID, _COOKIE, _TOKENS
+    pid = str(profile_id or "principal").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pid):
+        pid = "principal"
+    if pid != _PROFILE_ID:
+        _PROFILE_ID = pid
+        _COOKIE = None
+        _TOKENS = None
+        _DEVICE.clear()
+    return {"success": True, "profileId": _PROFILE_ID}
+
+
+def _profile_suffix():
+    return "" if _PROFILE_ID == "principal" else f"-{_PROFILE_ID}"
 
 
 def _path():
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     folder = os.path.join(base, "LomaTunes") if os.environ.get("LOCALAPPDATA") else os.path.join(base, ".lomatunes")
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, "youtube-session.bin")
+    return os.path.join(folder, f"youtube-session{_profile_suffix()}.bin")
 
 
 def _dpapi(data, protect):
@@ -182,7 +207,7 @@ def _post_form(url, fields):
 
 
 def _token_path():
-    return os.path.join(os.path.dirname(_path()), "youtube-oauth.bin")
+    return os.path.join(os.path.dirname(_path()), f"youtube-oauth{_profile_suffix()}.bin")
 
 
 def _save_tokens(tokens):

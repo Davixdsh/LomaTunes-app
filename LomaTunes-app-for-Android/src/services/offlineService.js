@@ -16,9 +16,12 @@ import * as YtDlpBridge from '../native/YtDlpBridge';
 import { fetchLyricsForTrack } from './lyricsService';
 import { getVideoId } from './artistService';
 import { resolveAudioSource } from './audioSourceService';
+import { profileScopedKey, onProfileChange } from './profileService';
 
 const STORAGE_KEY = '@lomatunes_offline_v1';
 let registryCache = null;
+let registryProfileKey = null;
+onProfileChange(() => { registryCache = null; registryProfileKey = null; });
 let writeChain = Promise.resolve();
 
 export function offlineTrackKey(track) {
@@ -30,9 +33,11 @@ export function offlineTrackKey(track) {
 }
 
 async function loadRegistry() {
-  if (registryCache) return registryCache;
+  const key = profileScopedKey(STORAGE_KEY);
+  if (registryCache && registryProfileKey === key) return registryCache;
+  registryProfileKey = key;
   try {
-    const raw = await AsyncStorage.getItem(STORAGE_KEY);
+    const raw = await AsyncStorage.getItem(key);
     registryCache = raw ? JSON.parse(raw) : {};
     if (!registryCache || typeof registryCache !== 'object') registryCache = {};
   } catch (_) {
@@ -43,7 +48,8 @@ async function loadRegistry() {
 
 function persistRegistry() {
   const snapshot = JSON.stringify(registryCache || {});
-  writeChain = writeChain.then(() => AsyncStorage.setItem(STORAGE_KEY, snapshot)).catch(() => {});
+  const key = profileScopedKey(STORAGE_KEY);
+  writeChain = writeChain.then(() => AsyncStorage.setItem(key, snapshot)).catch(() => {});
   return writeChain;
 }
 

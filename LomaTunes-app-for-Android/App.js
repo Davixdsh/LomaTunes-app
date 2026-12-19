@@ -30,6 +30,10 @@ import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-
 import { initializeFirebase } from './src/config/firebase';
 import { startupCacheCheck } from './src/services/cacheMaintenanceService';
 import { refreshImportedPlaylists } from './src/services/playlistImport';
+import { loadProfiles, onProfileChange } from './src/services/profileService';
+import { youtubeAuthSetProfile } from './src/native/YtDlpBridge';
+import { notifyYouTubeAccountChanged } from './src/services/youtubeAccountService';
+import ProfilePickerScreen from './src/screens/ProfilePicker';
 
 // Screens
 import AuthScreen from './src/screens/AuthScreen';
@@ -149,6 +153,13 @@ function AppNavigator() {
           <Stack.Screen name="BoxCompanion" component={BoxCompanionScreen}
             options={{ headerShown: true, title: 'LomaTunesBox' }} />
         )}
+        <Stack.Screen name="ProfilePicker">
+          {(props) => (
+            <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
+              <ProfilePickerScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
         <Stack.Screen name="DataManagement">
           {(props) => (
             <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
@@ -205,6 +216,34 @@ export default function App() {
 
   useEffect(startBoxCompanion, []);
 
+  // Local profiles: load before the main menu. With two or more
+  // profiles the app asks "Quem está ouvindo?" first; with one it
+  // opens straight on Home. Switching profile remounts the whole
+  // navigator (key below) so every screen reloads that profile's
+  // data, and the Python side swaps to its Google session file.
+  const [profileGate, setProfileGate] = useState({ ready: false, chosen: false, activeId: null });
+  useEffect(() => {
+    let alive = true;
+    loadProfiles().then(async (snapshot) => {
+      await youtubeAuthSetProfile(snapshot.activeId).catch(() => {});
+      if (alive) {
+        setProfileGate({
+          ready: true,
+          chosen: snapshot.profiles.length < 2,
+          activeId: snapshot.activeId,
+        });
+      }
+    }).catch(() => {
+      if (alive) setProfileGate({ ready: true, chosen: true, activeId: null });
+    });
+    const off = onProfileChange((snapshot) => {
+      youtubeAuthSetProfile(snapshot.activeId).catch(() => {});
+      notifyYouTubeAccountChanged({ signedIn: false });
+      setProfileGate(gate => ({ ...gate, activeId: snapshot.activeId }));
+    });
+    return () => { alive = false; off(); };
+  }, []);
+
   // Quick cache check when opening the app: removes, in the background,
   // media files unused for more than 3 days. It never blocks opening or
   // delays the start of playback.
@@ -219,21 +258,32 @@ export default function App() {
   // the background and merge what changed (nothing local is deleted).
   // Short delay so opening/playback are never delayed by it.
   useEffect(() => {
+    if (!profileGate.chosen) return undefined;
     const timer = setTimeout(() => {
       refreshImportedPlaylists().catch(() => {});
     }, 3000);
     return () => clearTimeout(timer);
-  }, []);
+  }, [profileGate.chosen, profileGate.activeId]);
 
   // firebaseReady ensures initializeFirebase() ran before the screens
   // render, without adding an unnecessary loading state.
-  if (!firebaseReady) {
+  if (!firebaseReady || !profileGate.ready) {
     return null;
+  }
+
+  if (!profileGate.chosen) {
+    return (
+      <SafeAreaProvider>
+        <ProfilePickerScreen
+          onChoose={() => setProfileGate(gate => ({ ...gate, chosen: true }))}
+        />
+      </SafeAreaProvider>
+    );
   }
 
   return (
     <SafeAreaProvider>
-      <AppNavigator />
+      <AppNavigator key={profileGate.activeId || 'principal'} />
     </SafeAreaProvider>
   );
 }

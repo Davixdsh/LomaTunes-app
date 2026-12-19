@@ -9,6 +9,7 @@ import {
 import styles from './Profile.styles';
 import { youtubeAuthStatus } from '../../native/YtDlpBridge';
 import { onYouTubeAccountChange } from '../../services/youtubeAccountService';
+import { updateActiveProfileIdentity } from '../../services/profileService';
 
 /**
  * Profile avatar, name, email and usage statistics.
@@ -16,7 +17,17 @@ import { onYouTubeAccountChange } from '../../services/youtubeAccountService';
 export default function ProfileHeader({ user, stats }) {
   const [ytAccount, setYtAccount] = useState(null);
   const refreshYtAccount = useCallback(() => {
-    youtubeAuthStatus().then(setYtAccount).catch(() => {});
+    youtubeAuthStatus().then((account) => {
+      setYtAccount(account);
+      // Snapshot name/photo into the local profile so the
+      // "Quem está ouvindo?" picker shows them for every profile.
+      if (account?.signedIn) {
+        updateActiveProfileIdentity({
+          name: account.accountName,
+          avatarUrl: account.avatarUrl,
+        }).catch(() => {});
+      }
+    }).catch(() => {});
   }, []);
   useEffect(() => {
     refreshYtAccount();

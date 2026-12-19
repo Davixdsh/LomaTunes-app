@@ -38,6 +38,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {initializeFirebase} from '../../LomaTunes-app-for-Android/src/config/firebase';
 import {startupCacheCheck} from '../../LomaTunes-app-for-Android/src/services/cacheMaintenanceService';
 import {refreshImportedPlaylists} from '../../LomaTunes-app-for-Android/src/services/playlistImport';
+import {loadProfiles, onProfileChange} from '../../LomaTunes-app-for-Android/src/services/profileService';
+import {notifyYouTubeAccountChanged} from '../../LomaTunes-app-for-Android/src/services/youtubeAccountService';
+import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
 import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
 import {version as appVersion} from '../package.json';
 
@@ -61,7 +64,7 @@ import {
   createWindowsStackNavigator,
   createWindowsTabNavigator,
 } from './navigation/WindowsNavigators';
-import {getPythonStatus} from './adapters/YtDlpBridge.windows';
+import {getPythonStatus, youtubeAuthSetProfile} from './adapters/YtDlpBridge.windows';
 import {
   getPlayerSession,
   onMediaButton,
@@ -268,6 +271,10 @@ function AppNavigator() {
         <Stack.Navigator screenOptions={{headerShown: false}}>
           <Stack.Screen name="Main" component={MainTabs} />
           <Stack.Screen
+            name="ProfilePicker"
+            component={ProfilePickerScreen}
+          />
+          <Stack.Screen
             name="DataManagement"
             component={DataManagementScreen}
           />
@@ -309,6 +316,32 @@ export default function App() {
     return true;
   });
   const [updateCacheReady, setUpdateCacheReady] = useState(false);
+  // Local profiles: with two or more, "Quem está ouvindo?" comes
+  // before the main menu; with one, Home opens directly. Switching
+  // remounts the navigator so screens reload that profile's data and
+  // the Python side swaps to its own Google session file.
+  const [profileGate, setProfileGate] = useState({ready: false, chosen: false, activeId: null});
+  useEffect(() => {
+    let alive = true;
+    loadProfiles().then(async snapshot => {
+      await youtubeAuthSetProfile(snapshot.activeId).catch(() => {});
+      if (alive) {
+        setProfileGate({
+          ready: true,
+          chosen: snapshot.profiles.length < 2,
+          activeId: snapshot.activeId,
+        });
+      }
+    }).catch(() => {
+      if (alive) setProfileGate({ready: true, chosen: true, activeId: null});
+    });
+    const off = onProfileChange(snapshot => {
+      youtubeAuthSetProfile(snapshot.activeId).catch(() => {});
+      notifyYouTubeAccountChanged({signedIn: false});
+      setProfileGate(gate => ({...gate, activeId: snapshot.activeId}));
+    });
+    return () => { alive = false; off(); };
+  }, []);
 
   // A newly installed version clears disposable cache before any screen
   // can read it. This is an allowlist (lyrics/Home/identification/media
@@ -368,20 +401,30 @@ export default function App() {
   // Every app open, imported playlists check their source for news in
   // the background and merge what changed (nothing local is deleted).
   useEffect(() => {
-    if (!updateCacheReady) return undefined;
+    if (!updateCacheReady || !profileGate.chosen) return undefined;
     const timer = setTimeout(() => {
       refreshImportedPlaylists().catch(() => {});
     }, 3000);
     return () => clearTimeout(timer);
-  }, [updateCacheReady]);
+  }, [updateCacheReady, profileGate.chosen, profileGate.activeId]);
 
-  if (!firebaseReady || !updateCacheReady) {
+  if (!firebaseReady || !updateCacheReady || !profileGate.ready) {
     return <View style={styles.root} />;
+  }
+
+  if (!profileGate.chosen) {
+    return (
+      <SafeAreaProvider>
+        <ProfilePickerScreen
+          onChoose={() => setProfileGate(gate => ({...gate, chosen: true}))}
+        />
+      </SafeAreaProvider>
+    );
   }
 
   return (
     <SafeAreaProvider>
-      <AppNavigator />
+      <AppNavigator key={profileGate.activeId || 'principal'} />
     </SafeAreaProvider>
   );
 }

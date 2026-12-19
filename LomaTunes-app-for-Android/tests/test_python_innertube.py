@@ -425,5 +425,47 @@ class HistoryTest(unittest.TestCase):
         self.assertGreaterEqual(float(watchtime["rt"]), 60.0)
 
 
+class ProfileSessionTest(unittest.TestCase):
+    """Google session files are per local profile: a new profile
+    starts signed out even when the first one is connected."""
+
+    def test_sessions_isolated_per_profile(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"LOCALAPPDATA": tmp}):
+                try:
+                    auth.set_profile("principal")
+                    auth._save_tokens({"access_token": "tok-a",
+                                       "refresh_token": "ref-a",
+                                       "expires_at": 9999999999})
+                    self.assertTrue(auth.has_oauth_session())
+                    # Legacy file name for the default profile.
+                    self.assertTrue(auth._token_path().endswith("youtube-oauth.bin"))
+
+                    auth.set_profile("p123abc")
+                    self.assertFalse(auth.has_oauth_session())
+                    self.assertEqual(auth.access_token(), "")
+                    self.assertTrue(
+                        auth._token_path().endswith("youtube-oauth-p123abc.bin"))
+
+                    auth._save_tokens({"access_token": "tok-b",
+                                       "refresh_token": "ref-b",
+                                       "expires_at": 9999999999})
+                    auth.set_profile("principal")
+                    self.assertEqual(auth.access_token(), "tok-a")
+                    auth.set_profile("p123abc")
+                    self.assertEqual(auth.access_token(), "tok-b")
+                    # Logout only clears the active profile.
+                    auth.clear_all()
+                    self.assertFalse(auth.has_oauth_session())
+                    auth.set_profile("principal")
+                    self.assertTrue(auth.has_oauth_session())
+                finally:
+                    auth.set_profile("principal")
+                    auth._TOKENS = None
+                    auth._COOKIE = None
+
+
 if __name__ == "__main__":
     unittest.main()

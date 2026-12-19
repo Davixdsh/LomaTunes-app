@@ -128,6 +128,7 @@ export const onComplete = onDownloadEvent;
 export const onError = onDownloadEvent;
 export default {isAvailable, getPythonStatus, search, extractInfo, getAudioStream, getVideoStream, romanizeLyrics};
 
+export async function youtubeAuthSetProfile(profileId) { return request('youtube_auth_set_profile', {profileId: String(profileId || 'principal')}); }
 export async function youtubeAuthStatus() { return request('youtube_auth_status', {}); }
 export async function youtubeAuthStart() { return request('youtube_auth_start', {}); }
 export async function youtubeAuthPoll() { return request('youtube_auth_poll', {}); }

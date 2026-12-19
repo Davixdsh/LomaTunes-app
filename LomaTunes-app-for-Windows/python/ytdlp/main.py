@@ -92,6 +92,9 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                     "query": query, "accountSearch": search_api.last_search_info()}
 
 
+        if action == "youtube_auth_set_profile":
+            from . import auth
+            return auth.set_profile(payload.get("profileId", "principal"))
         if action == "youtube_auth_status":
             from . import innertube
             return innertube.account_status()

@@ -33,6 +33,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { profileScopedKey } from './profileService';
 import { isMusicContent } from './musicContentPolicy';
 import {
   getRecommendationProfile,
@@ -72,7 +73,7 @@ const HOME_CACHE_PREFIX = '@loma/home-cache/v1/';
 const FRIENDLY_LOAD_ERROR = 'Não foi possível carregar agora. Verifique sua conexão e tente novamente.';
 
 function homeCacheKey(kind, userId) {
-  return `${HOME_CACHE_PREFIX}${kind}/${encodeURIComponent(String(userId || 'guest'))}`;
+  return profileScopedKey(`${HOME_CACHE_PREFIX}${kind}/${encodeURIComponent(String(userId || 'guest'))}`);
 }
 
 function jsonSafe(value) {

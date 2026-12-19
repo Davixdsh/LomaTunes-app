@@ -10,6 +10,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { cleanTitleText, getChannelName, normalizeName, parseArtistFromTrack } from './artistService';
 import { getPreferenceScope } from './musicPreferencesService';
+import { isDefaultProfile } from './profileService';
 
 const PREFIX = '@loma/recommendation-profile/v1/';
 const HALF_LIFE_MS = 90 * 24 * 60 * 60 * 1000;
@@ -156,7 +157,7 @@ export async function getRecommendationProfile(scope = getPreferenceScope()) {
     loads.set(scope, (async () => {
       let raw = null;
       try { raw = JSON.parse(await AsyncStorage.getItem(storageKey(scope)) || 'null'); } catch (_) { raw = null; }
-      if (!raw && scope !== 'guest') {
+      if (!raw && scope !== 'guest' && isDefaultProfile()) {
         // Guest learning moves into the account scope on first sign-in.
         try { raw = JSON.parse(await AsyncStorage.getItem(storageKey('guest')) || 'null'); } catch (_) { raw = null; }
         if (raw) AsyncStorage.setItem(storageKey(scope), JSON.stringify(raw)).catch(() => {});

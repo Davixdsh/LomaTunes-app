@@ -71,6 +71,10 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     }
 
     @ReactMethod
+    fun youtubeAuthSetProfile(profileId: String, promise: Promise) =
+        request("youtube_auth_set_profile", mapOf("profileId" to profileId), promise)
+
+    @ReactMethod
     fun youtubeAuthStatus(promise: Promise) = request("youtube_auth_status", emptyMap(), promise)
 
     @ReactMethod
