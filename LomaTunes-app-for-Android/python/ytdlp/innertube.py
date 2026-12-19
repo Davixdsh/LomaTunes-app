@@ -2105,7 +2105,7 @@ def radio_queue(video_id, limit=30, reset=False):
             if reset:
                 _RADIO_BUFFERS.pop(key, None)
             buffer = _RADIO_BUFFERS.setdefault(key, {"tracks": [], "continuation": "",
-                "exhausted": False, "seen": set(), "started": False})
+                "exhausted": False, "seen": set(), "started": False, "served": 0})
             diag = {"source": source, "client": "WEB_REMIX", "state": "error",
                     "httpStatus": 0, "received": 0, "kept": 0, "code": ""}
             try:
@@ -2138,6 +2138,7 @@ def radio_queue(video_id, limit=30, reset=False):
                 break
             page = buffer["tracks"][:limit]
             buffer["tracks"] = buffer["tracks"][limit:]
+            buffer["served"] = buffer.get("served", 0) + len(page)
             diag.update(kept=len(page), state="ok" if page else "empty")
             attempts.append(diag)
             if auth_mode == "web":
@@ -2151,6 +2152,19 @@ def radio_queue(video_id, limit=30, reset=False):
                                 and source != "web-account" else "ok",
                             "accountState": account_state,
                             "exhausted": bool(buffer["exhausted"] and not buffer["tracks"]),
+                            "attempts": attempts}}
+            if auth_mode == "web" and buffer.get("served", 0) > 0:
+                # The account queue really ran out: report exhausted
+                # web-account so JS reseeds from the current track.
+                # Falling through to anonymous here spliced anonymous
+                # tracks onto the visible account queue (0.4.5 log).
+                # Only a first-page failure/empty (served == 0) or an
+                # error/401 above may use the labelled fallback.
+                return {"success": True, "tracks": [], "count": 0,
+                        "diagnostics": {"source": "web-account",
+                            "state": "empty",
+                            "accountState": account_state or "empty",
+                            "exhausted": True,
                             "attempts": attempts}}
             if auth_mode == "web" and web["state"] == "expired":
                 _auth.mark_web_session_expired()

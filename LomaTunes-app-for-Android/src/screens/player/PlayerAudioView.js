@@ -69,7 +69,7 @@ export default function PlayerAudioView({
         videoId={currentTrack?.videoId || currentTrack?.id}
         highResolution
         style={styles.artwork}
-        resizeMode="contain"
+        resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
         onAspectRatio={setArtworkRatio}
         placeholderText="♪"
       />
@@ -146,6 +146,7 @@ export default function PlayerAudioView({
                 isLoading={isLoading}
                 {...scrollProps}
                 onInteraction={touchVisibleControls}
+                narrow={adaptiveLayout?.width < 900}
               />
               <View style={styles.bottomControls}>
                 {addToPlaylistControl}

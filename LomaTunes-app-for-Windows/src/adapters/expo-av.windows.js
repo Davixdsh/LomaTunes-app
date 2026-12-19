@@ -325,7 +325,14 @@ export const Video = forwardRef(function Video(props, ref) {
     handle.onStatus = status => {
       if (!alive) return;
       onPlaybackStatusUpdate?.(status);
-      if (status.error && !status.isLoaded) onError?.(status.error);
+      if (status.error && !status.isLoaded) {
+        onError?.({
+          message: status.error,
+          code: status.errorCode || 'PLAYER_LOAD_ERROR',
+          httpStatus: status.httpStatus || 0,
+          nativeLog: status.nativeLog || '',
+        });
+      }
     };
     if (source?.uri) {
       handle
@@ -338,7 +345,7 @@ export const Video = forwardRef(function Video(props, ref) {
             : source?.initialPositionMillis,
         })
         .then(status => { if (alive) onLoad?.(status); })
-        .catch(error => { if (alive) onError?.(error?.message || String(error)); });
+        .catch(error => { if (alive) onError?.(error); });
     }
     return () => { alive = false; };
     // sourceKey captures uri+generation; callbacks are read fresh via refs

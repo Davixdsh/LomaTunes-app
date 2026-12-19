@@ -19,6 +19,7 @@ export default function PlayerQueueList({
   upcomingQueue,
   queueIndex,
   seedArtist,
+  queueSource,
   playlistName,
   renderQueueItem,
   videoQueueRef,
@@ -54,6 +55,10 @@ export default function PlayerQueueList({
         {playlistName ? (
           <Text style={styles.queueSubtitle} numberOfLines={1}>
             da playlist {playlistName}
+          </Text>
+        ) : queueSource === 'web-account' ? (
+          <Text style={styles.queueSubtitle} numberOfLines={1}>
+            da sua conta do YouTube Music
           </Text>
         ) : seedArtist ? (
           <Text style={styles.queueSubtitle} numberOfLines={1}>

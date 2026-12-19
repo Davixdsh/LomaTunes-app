@@ -57,6 +57,8 @@ export default function PlayerControls({
   // Compact version used in the video HUD: smaller margins/height so the
   // controls never fall outside the visible area on short screens.
   compact = false,
+  // Narrow Player: play exactly centered, previous/next symmetric.
+  narrow = false,
 }) {
   // The loading state does NOT remove the controls from the focus tree or
   // disable the actions: each callback handles internally the case where the
@@ -102,7 +104,7 @@ export default function PlayerControls({
   }
 
   return (
-    <View style={[styles.container, compact && styles.containerCompact]}>
+    <View style={[styles.container, compact && styles.containerCompact, narrow && styles.containerNarrow]}>
       {controls.map((control) => (
         <Focusable
           key={control.id}
@@ -110,6 +112,11 @@ export default function PlayerControls({
           group={group}
           order={control.order}
           focusable={!disabled}
+          style={narrow && control.id === 'player-back'
+            ? styles.backNarrow
+            : narrow && control.id === 'player-media-toggle'
+              ? styles.mediaNarrow
+              : undefined}
           scrollRef={scrollRef}
           scrollOffsetRef={scrollOffsetRef}
           onFocus={onInteraction}
@@ -148,6 +155,26 @@ const styles = StyleSheet.create({
   containerCompact: {
     gap: 12,
     marginBottom: 10,
+  },
+  // Davi's narrow screenshot: back+previous+play+next centered as
+  // one row pushed play right of screen center (back has no mirror
+  // on the right). Narrow: back leaves the flow (absolute left),
+  // previous/play/next center as an equal-sided group so play is
+  // exactly centered, and the media toggle wraps to its own
+  // centered row below. Wide layout is untouched.
+  containerNarrow: {
+    width: '100%',
+    position: 'relative',
+  },
+  backNarrow: {
+    position: 'absolute',
+    left: 0,
+    top: 8,
+    zIndex: 2,
+  },
+  mediaNarrow: {
+    flexBasis: '100%',
+    alignItems: 'center',
   },
   button: {
     width: 64,

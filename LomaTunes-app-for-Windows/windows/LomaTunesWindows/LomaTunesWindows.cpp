@@ -191,6 +191,52 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
 // F11 toggles true full screen (borderless presenter) and back to the
 // overlapped window, keeping minimize/maximize/close in windowed mode.
 winrt::Microsoft::UI::Windowing::AppWindow g_appWindow{nullptr};
+
+// Fullscreen must cover the whole monitor (Davi 0.4.5: side bands
+// remained). The presenter resizes asynchronously and can override a
+// one-shot forced rect, and a synthetic WM_SIZE carrying the WINDOW
+// size does not describe the client area the RN canvas lays out in.
+// Force the exact monitor rect, notify with the real client size,
+// log both, and re-assert from AppWindow.Changed whenever the
+// presenter/size settles somewhere else (guarded by rect equality
+// so re-asserting cannot loop).
+void ForceFullscreenMonitorRect(
+    winrt::Microsoft::UI::Windowing::AppWindow const &appWindow) {
+  using namespace winrt::Microsoft::UI::Windowing;
+  try {
+    if (!appWindow ||
+        appWindow.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
+      return;
+    }
+    HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id());
+    if (!hwnd) return;
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!monitor) return;
+    MONITORINFO info{sizeof(MONITORINFO)};
+    if (!GetMonitorInfoW(monitor, &info)) return;
+    RECT const &r = info.rcMonitor;
+    RECT windowRect{};
+    GetWindowRect(hwnd, &windowRect);
+    if (windowRect.left != r.left || windowRect.top != r.top ||
+        windowRect.right != r.right || windowRect.bottom != r.bottom) {
+      SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left,
+                   r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    }
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED,
+                 MAKELPARAM(client.right - client.left,
+                            client.bottom - client.top));
+    InvalidateRect(hwnd, nullptr, TRUE);
+    StartupLog(L"fullscreen monitor rect " +
+               std::to_wstring(r.right - r.left) + L"x" +
+               std::to_wstring(r.bottom - r.top) + L" client " +
+               std::to_wstring(client.right - client.left) + L"x" +
+               std::to_wstring(client.bottom - client.top));
+  } catch (...) {
+  }
+}
+
 HHOOK g_keyboardHook = nullptr;
 LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
   if (code == HC_ACTION && wParam == WM_KEYDOWN && g_appWindow) {
@@ -213,33 +259,7 @@ LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
           }
         } else {
           g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
-          // The presenter resizes the window to the display, but the RN
-          // canvas can keep the old maximized bounds, exposing a white
-          // strip on the right/bottom. Force the window to the exact
-          // monitor rect and notify size so the canvas relayouts full
-          // bleed.
-          if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(g_appWindow.Id())) {
-            if (HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)) {
-              MONITORINFO info{sizeof(MONITORINFO)};
-              if (GetMonitorInfoW(monitor, &info)) {
-                RECT const &r = info.rcMonitor;
-                SetWindowPos(hwnd, HWND_TOP, r.left, r.top,
-                             r.right - r.left, r.bottom - r.top,
-                             SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-                SendMessageW(hwnd, WM_SIZE, SIZE_RESTORED,
-                             MAKELPARAM(r.right - r.left, r.bottom - r.top));
-                // Evidence for the fullscreen bands Davi still saw in
-                // 0.4.4: the exact monitor rect forced here, to compare
-                // against the canvas size the JS layout reports.
-                StartupLog(L"fullscreen forced monitor rect " +
-                           std::to_wstring(r.right - r.left) + L"x" +
-                           std::to_wstring(r.bottom - r.top) + L" at " +
-                           std::to_wstring(r.left) + L"," +
-                           std::to_wstring(r.top));
-              }
-            }
-            InvalidateRect(hwnd, nullptr, TRUE);
-          }
+          ForceFullscreenMonitorRect(g_appWindow);
         }
         // Re-pin icon + #121212 title bar on the restored window (and
         // harmlessly in full screen, where the bar is hidden).
@@ -383,6 +403,9 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
          winrt::Microsoft::UI::Windowing::AppWindowChangedEventArgs const &args) {
         if (args.DidPresenterChange() || args.DidVisibilityChange()) {
           ApplyWindowChrome(sender);
+        }
+        if (args.DidPresenterChange() || args.DidSizeChange()) {
+          ForceFullscreenMonitorRect(sender);
         }
       });
   try {

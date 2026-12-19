@@ -23,9 +23,6 @@ import Focusable from '../components/Focusable';
 import {
   trackIdentityKey,
 } from '../services/recommendationService';
-import {
-  cancelPrefetch,
-} from '../services/prefetchService';
 import { fetchLyricsForTrack } from '../services/lyricsService';
 import {
   isMiniPlayerAvailable,
@@ -34,6 +31,10 @@ import {
   updateMiniPlayer,
   updateMiniPlayerPosition,
   hideMiniPlayer,
+  isMiniPlayerVisible,
+  onMiniPlayerVisibilityChange,
+  registerPlayerSession,
+  detachPlayerSession,
 } from '../services/miniPlayerService';
 import { buildMiniPlayerState } from '../utils/miniPlayerState';
 import * as cacheMaintenance from '../services/cacheMaintenanceService';
@@ -50,9 +51,8 @@ import { cancelFrame, interpolatedPosition, reanchorPosition, requestFrame, smoo
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
 import { sameTrack } from '../services/artistService';
-import { restorePlayerQueueSession } from '../services/playerQueueSession';
+import { restorePlayerQueueSession, savePlayerQueueSession } from '../services/playerQueueSession';
 import { getActiveProfileId } from '../services/profileService';
-import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   formatStreamDebug,
 } from '../utils/errors';
@@ -202,8 +202,20 @@ export default function PlayerScreen({ route, navigation }) {
   const videoHudMaxHeight = Math.max(240, screenHeight - 56);
 
   const artworkWidth = artworkSize;
-  const artworkDisplayWidth = Math.min(artworkWidth, screenHeight * 0.62 * Math.max(0.4, artworkRatio));
-  const artworkBounds = { width: artworkDisplayWidth, height: artworkDisplayWidth / Math.max(0.4, artworkRatio), flexShrink: 0 };
+  // Narrow/small Player (Davi's screenshot): the cover frame is
+  // square and the artwork fills it (cover crop in the views). The
+  // ratio-adapted height left black bands above/below a square
+  // cover inside the rounded container. Wide layout keeps the
+  // approved ratio-adapted frame.
+  const narrowArtwork = screenWidth < 900;
+  const artworkDisplayWidth = narrowArtwork
+    ? artworkWidth
+    : Math.min(artworkWidth, screenHeight * 0.62 * Math.max(0.4, artworkRatio));
+  const artworkBounds = {
+    width: artworkDisplayWidth,
+    height: narrowArtwork ? artworkDisplayWidth : artworkDisplayWidth / Math.max(0.4, artworkRatio),
+    flexShrink: 0,
+  };
 
   const initialQueue = Array.isArray(route.params?.queue) ? route.params.queue.filter(Boolean) : [];
   const isPlaylistQueue = Array.isArray(route.params?.queue);
@@ -235,6 +247,8 @@ export default function PlayerScreen({ route, navigation }) {
   // Media URL used in VIDEO mode (may differ from track.uri); invalidated on 403.
   const videoStreamMediaUrlRef = useRef(null);
   const [currentTrack, setCurrentTrack] = useState(reattaching ? ongoingTrack : initialTrack);
+  // A previous track's rectangular ratio must not size this cover.
+  useEffect(() => { setArtworkRatio(1); }, [currentTrack?.uri, currentTrack?.videoId, currentTrack?.id]);
   const [isPlaying, setIsPlaying] = useState(reattaching ? ongoingStatus.isPlaying === true : false);
   const [position, setPosition] = useState(reattaching ? ongoingStatus.position || 0 : 0);
   const [duration, setDuration] = useState(reattaching ? ongoingStatus.duration || 0 : 0);
@@ -250,9 +264,14 @@ export default function PlayerScreen({ route, navigation }) {
   // Seek preview (position chosen with ← → before OK).
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
   // Windows-only floating miniplayer (always-on-top native window).
-  const [miniPlayerVisible, setMiniPlayerVisible] = useState(false);
-  const miniPlayerVisibleRef = useRef(false);
+  const [miniPlayerVisible, setMiniPlayerVisible] = useState(() => isMiniPlayerVisible());
+  const miniPlayerVisibleRef = useRef(isMiniPlayerVisible());
+  useEffect(() => onMiniPlayerVisibilityChange((visible) => {
+    miniPlayerVisibleRef.current = visible;
+    setMiniPlayerVisible(visible);
+  }), []);
   const toggleMiniPlayerRef = useRef(null);
+  const mediaTypeChangeRef = useRef(null);
 
   const mediaTypeRef = useRef(initialMediaType);
   const seekPreviewRef = useRef(null);
@@ -328,6 +347,8 @@ export default function PlayerScreen({ route, navigation }) {
   const playQueueTrackRef = useRef(null);
   const {
     queue,
+    queueSource,
+    setQueueSource,
     setQueue,
     queueIndex,
     setQueueIndex,
@@ -557,6 +578,7 @@ export default function PlayerScreen({ route, navigation }) {
     onTrackSelected: requestLyrics,
   });
   playQueueTrackRef.current = playQueueTrack;
+  mediaTypeChangeRef.current = handleMediaTypeChange;
 
 
 
@@ -665,6 +687,8 @@ export default function PlayerScreen({ route, navigation }) {
       queueMetaRef.current.seedKey = (savedAt >= 0 && saved.seedKey)
         || trackIdentityKey(existingTrack) || existingTrack.uri || null;
       queueMetaRef.current.seedTrack = (savedAt >= 0 && saved.seedTrack) || existingTrack;
+      queueMetaRef.current.radioSource = (savedAt >= 0 && saved.radioSource) || '';
+      setQueueSource(queueMetaRef.current.radioSource);
       queueMetaRef.current.generation += 1;
       beginIdentification(existingTrack);
       if (savedAt < 0 && queueAt < 0 && !isPlaylistQueue) rebuildQueueAround(existingTrack, 1);
@@ -708,36 +732,27 @@ export default function PlayerScreen({ route, navigation }) {
 
     return () => {
       unsubscribe();
-      // The miniplayer is bound to this Player session (queue/lyrics live
-      // here); leaving the Player closes the floating window with it.
-      hideMiniPlayer();
+      // Leaving the Player (Home/menus) keeps the miniplayer open
+      // and the queue alive: the session detaches to the controller
+      // (miniplayer actions/tick + natural-end autoplay outside the
+      // Player). It closes only from its own X/button, app close,
+      // or profile switch. Generations/prefetch/identification are
+      // NOT cancelled -- the detached session still uses them; a
+      // new Player registration supersedes this session.
+      detachPlayerSession();
       clearControlsTimer();
-      loadGenerationRef.current += 1;
-      pendingVideoLoadRef.current?.reject(Object.assign(new Error('Tela fechada.'), { code: 'SUPERSEDED' }));
-      pendingVideoLoadRef.current = null;
-      // Stop prefetch/identification still in progress when leaving the Player.
-      cancelPrefetch();
-      queueMetaRef.current.generation += 1;
-      if (identifyCancelRef.current) {
-        identifyCancelRef.current();
-        identifyCancelRef.current = null;
-      }
-      identifyKeyRef.current = null;
-      // Late lyrics responses must not leak into the next visit.
-      lyricsReqIdRef.current += 1;
       lyricsVisibleRef.current = false;
-      lyricsQuerySigRef.current = '';
-      YtDlpBridge.cancelCurrentRequest();
-      // IMPORTANT: do not unload the global audio. The song must keep
-      // playing when the user leaves the Player. Only the video (tied to the
-      // screen) is released.
+      if (mediaTypeRef.current === 'video') {
+        // Video is tied to this screen; return to aligned audio so
+        // the miniplayer/autoplay keep a live engine outside.
+        mediaTypeChangeRef.current?.('audio');
+      } else if (videoRef.current) {
+        videoRef.current.unloadAsync().catch(() => {});
+        videoRef.current = null;
+      }
       if (videoFilePathRef.current) {
         cacheMaintenance.releaseInUse({ filePath: videoFilePathRef.current }).catch(() => {});
         videoFilePathRef.current = null;
-      }
-      if (videoRef.current) {
-        videoRef.current.unloadAsync().catch(() => {});
-        videoRef.current = null;
       }
     };
     // The route mounts once per track; callbacks use refs for the rest.
@@ -857,6 +872,7 @@ export default function PlayerScreen({ route, navigation }) {
       upcomingQueue={upcomingQueue}
       queueIndex={queueIndex}
       seedArtist={isPlaylistQueue ? null : queueMetaRef.current.seedTrack?.artist}
+      queueSource={queueSource}
       playlistName={isPlaylistQueue ? route.params?.playlistName : null}
       renderQueueItem={renderQueueItem}
     />
@@ -1018,6 +1034,64 @@ export default function PlayerScreen({ route, navigation }) {
     return () => clearInterval(timer);
   }, [miniPlayerVisible]);
 
+  // Register the live session with the controller: while mounted it
+  // only records refs; detached (outside Player) it drives the
+  // miniplayer tick/state, its actions, status/autoplay and queue
+  // saving (setState effects of an unmounted Player never run).
+  const detachedMiniKeyRef = useRef(null);
+  useEffect(() => {
+    registerPlayerSession({
+      onAction: ({ action, positionMs }) => {
+        const controls = miniPlayerActionsRef.current;
+        if (action === 'toggle') controls.togglePlayPause?.();
+        else if (action === 'next') controls.next?.();
+        else if (action === 'previous') controls.previous?.();
+        else if (action === 'seek') controls.commitSeek?.(positionMs);
+      },
+      onStatus: (status) => statusHandlerRef.current(status),
+      saveQueue: () => {
+        if (queueRef.current.length) {
+          savePlayerQueueSession({
+            profileId: getActiveProfileId(),
+            queue: queueRef.current,
+            queueIndex: queueIndexRef.current,
+            seedKey: queueMetaRef.current.seedKey,
+            seedTrack: queueMetaRef.current.seedTrack,
+            isPlaylistQueue: playlistQueueRef.current,
+            radioSource: queueMetaRef.current.radioSource || '',
+          });
+        }
+      },
+      tick: () => {
+        const status = getPlaybackStatus();
+        const track = getCurrentTrack() || currentTrackRef.current;
+        updateMiniPlayerPosition(
+          interpolatedPosition(
+            playbackClockRef.current, monotonicNowMs(),
+            status.isPlaying === true, status.duration || 0,
+          ),
+          status.duration || 0,
+          status.isPlaying === true,
+        );
+        const key = trackKeyOf(track);
+        if (track && key && detachedMiniKeyRef.current !== key) {
+          detachedMiniKeyRef.current = key;
+          fetchLyricsForTrack(track).then((result) => {
+            updateMiniPlayer(buildMiniPlayerState({
+              track,
+              isPlaying: getPlaybackStatus().isPlaying === true,
+              positionMs: getPlaybackStatus().position || 0,
+              durationMs: getPlaybackStatus().duration || 0,
+              lyricsData: result?.ok ? result.data : null,
+              lyricsStatus: result?.ok ? 'ready' : 'unavailable',
+            }));
+          }).catch(() => {});
+        }
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const toggleMiniPlayer = useCallback(async () => {
     if (miniPlayerVisibleRef.current) {
       await hideMiniPlayer();
@@ -1062,11 +1136,13 @@ export default function PlayerScreen({ route, navigation }) {
   // large left cover. Rectangular artwork keeps its aspect either way.
   const stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout.playerStacked;
   const effectiveArtworkWidth = stackedLyrics
-    ? Math.min(adaptiveLayout.lyricsArtworkSize, screenHeight * 0.40 * Math.max(0.4, artworkRatio))
+    ? (narrowArtwork
+      ? adaptiveLayout.lyricsArtworkSize
+      : Math.min(adaptiveLayout.lyricsArtworkSize, screenHeight * 0.40 * Math.max(0.4, artworkRatio)))
     : artworkDisplayWidth;
   const effectiveArtworkBounds = {
     width: effectiveArtworkWidth,
-    height: effectiveArtworkWidth / Math.max(0.4, artworkRatio),
+    height: narrowArtwork ? effectiveArtworkWidth : effectiveArtworkWidth / Math.max(0.4, artworkRatio),
     flexShrink: 0,
   };
 

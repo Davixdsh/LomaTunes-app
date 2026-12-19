@@ -182,7 +182,8 @@ test('narrow top bar never truncates tab labels to Ho.../Pes.../Bib.../Pe...', (
   // Shared bar: Windows imports this same component; Android phone
   // is bottom/full-width, TV/tablet/Windows-wide keep approved top.
   assert.match(bar, /const narrowTop = !bottomNav && width < 900;/);
-  assert.match(bar, /const iconOnlyTabs = bottomNav \? width < 300 : width < 440;/);
+  assert.match(bar, /const iconOnlyTabs = bottomNav \? width < 300 : narrowTop;/);
+  assert.match(bar, /useMeasuredDimensions/);
   assert.match(bar, /narrowTop && styles\.tabFocusTargetNarrow/);
   assert.match(bar, /tabFocusTargetNarrow: \{\s+flex: 0,\s+flexShrink: 0,\s+minWidth: 0,/);
   assert.match(bar, /narrowTop && styles\.brandNarrow/);

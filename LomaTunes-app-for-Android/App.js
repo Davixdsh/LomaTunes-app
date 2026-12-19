@@ -34,7 +34,7 @@ import { loadProfiles, onProfileChange } from './src/services/profileService';
 import { youtubeAuthSetProfile } from './src/native/YtDlpBridge';
 import { notifyYouTubeAccountChanged } from './src/services/youtubeAccountService';
 import { stopAudio } from './src/services/mediaService';
-import { hideMiniPlayer } from './src/services/miniPlayerService';
+import { hideMiniPlayer, clearPlayerSession } from './src/services/miniPlayerService';
 import ProfilePickerScreen from './src/screens/ProfilePicker';
 
 // Screens
@@ -257,6 +257,7 @@ export default function App() {
       // Renames and deleting another profile keep the same activeId
       // and never interrupt playback.
       if (knownActiveId && snapshot.activeId !== knownActiveId) {
+        clearPlayerSession();
         await stopAudio().catch(() => {});
         await hideMiniPlayer().catch(() => {});
       }

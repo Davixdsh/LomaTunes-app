@@ -470,23 +470,59 @@ async function radioQueueTracks(seedTrack, {
   const seedVideoId = validVideoId(seedTrack);
   if (!seedVideoId) return {tracks: [], exhausted: true, source: 'none'};
   try {
-    const result = await youtubeRadio(
-      seedVideoId, 50, reset);
-    const source = result?.diagnostics?.source || 'none';
-    const filtered = await filterRadioTracks(result?.tracks || [], {
-      seedVideoId,
-      // Account radio: YouTube's order is the recommendation.
-      // Anonymous radio: light local taste may reorder.
-      preserveOrder: source === 'web-account',
-      blockedKeys,
-    });
-    const tracks = dedupeAndSlice(
-      annotateSource(filtered, source), seen, maxResults);
-    const accountState = result?.diagnostics?.accountState || '';
-    const attempts = (result?.diagnostics?.attempts || []).map((a) => ({
-      source: a.source, state: a.state, httpStatus: a.httpStatus,
-      received: a.received, kept: a.kept, code: a.code,
-    }));
+    // Ask Python only for the page this call will keep. The old code
+    // always requested 50 and sliced to the caller's page (10), so
+    // Davi's log showed received=50 kept=10 and positions 11-50 were
+    // popped from Python's buffer and thrown away; the next page
+    // jumped to the continuation and anonymous fallback entered
+    // early. Now the queue page is 50, all 50 are kept (minus hard
+    // filters), and any shortfall from filtering pulls the next
+    // items from the same buffer/continuation instead of discarding
+    // surplus. A source change mid-page (account exhausted ->
+    // anonymous) is never mixed into the same page.
+    const tracks = [];
+    let source = 'none';
+    let accountState = '';
+    let exhausted = false;
+    let received = 0;
+    let state = 'empty';
+    let filteredOut = 0;
+    const attempts = [];
+    let first = true;
+    while (tracks.length < maxResults) {
+      const wanted = maxResults - tracks.length;
+      const result = await youtubeRadio(
+        seedVideoId, Math.min(50, wanted + (first ? 1 : 0)), first && reset);
+      const pageSource = result?.diagnostics?.source || 'none';
+      accountState = result?.diagnostics?.accountState || accountState;
+      state = result?.diagnostics?.state || state;
+      attempts.push(...(result?.diagnostics?.attempts || []).map((a) => ({
+        source: a.source, state: a.state, httpStatus: a.httpStatus,
+        received: a.received, kept: a.kept, code: a.code,
+      })));
+      if (!first && pageSource !== source) {
+        // Do not splice a different source onto this page; the
+        // caller reseeds/falls back explicitly and labelled.
+        exhausted = true;
+        break;
+      }
+      source = pageSource;
+      received += result?.tracks?.length || 0;
+      const filtered = await filterRadioTracks(result?.tracks || [], {
+        seedVideoId,
+        // Account radio: YouTube's order is the recommendation.
+        // Anonymous radio: light local taste may reorder.
+        preserveOrder: source === 'web-account',
+        blockedKeys,
+      });
+      const kept = dedupeAndSlice(
+        annotateSource(filtered, source), seen, wanted);
+      filteredOut += Math.max(0, (result?.tracks?.length || 0) - kept.length);
+      tracks.push(...kept);
+      exhausted = result?.diagnostics?.exhausted === true;
+      first = false;
+      if (exhausted || !(result?.tracks?.length)) break;
+    }
     // A connected web session whose account queue failed or came
     // empty must be labelled in Diagnóstico e Logs, never silently
     // replaced by anonymous/local recommendations.
@@ -498,17 +534,18 @@ async function radioQueueTracks(seedTrack, {
       level: accountFallback ? 'warn' : 'info',
       detail: {
         source,
-        state: result?.diagnostics?.state || 'empty',
+        state,
         accountState,
         attempts,
-        received: result?.tracks?.length || 0,
+        received,
         kept: tracks.length,
-        exhausted: result?.diagnostics?.exhausted === true,
+        filteredOut,
+        exhausted,
       },
     });
     return {
       tracks,
-      exhausted: result?.diagnostics?.exhausted === true,
+      exhausted,
       source,
       accountState,
     };
@@ -588,9 +625,18 @@ async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants,
     profile, seedTrack, existingTracks, limit: maxResults,
   });
   logEvent('PREFETCH', 'Músicas relacionadas selecionadas', {
-    detail: { count: tracks.length, pool: pool.length, artistName, profileArtists: Object.keys(profile?.artists || {}).length },
+    detail: { source: 'local', count: tracks.length, pool: pool.length, artistName, profileArtists: Object.keys(profile?.artists || {}).length },
   });
   return { tracks, artistName, usedVariants: variantSearch.used };
+}
+
+// Explicit grid identity for Diagnóstico e Logs: the Player grid
+// IS the queue, so its source is account / fallback / local /
+// anonymous -- never silently local while a web account is connected.
+function gridSourceOf(radio, localMixed = false) {
+  if (radio?.source === 'web-account') return 'account';
+  if (radio?.accountState) return 'fallback';
+  return localMixed ? 'local' : 'anonymous';
 }
 
 export async function buildAutomaticQueue(seedTrack, options = {}) {
@@ -602,12 +648,13 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
   const radio = await radioQueueTracks(seedTrack, {
     maxResults, seen, blockedKeys, reset: true,
   });
-  if (radio.tracks.length >= maxResults ||
+  if (radio.tracks.length >= maxResults || radio.accountState ||
       (radio.source === 'web-account' && radio.tracks.length > 0)) {
     return {tracks: radio.tracks, artistName: null,
       usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
-      radioAccountState: radio.accountState || ''};
+      radioAccountState: radio.accountState || '',
+      gridSource: gridSourceOf(radio)};
   }
   const result = await collectRankedQueue(seedTrack, {
     userId, maxResults: maxResults - radio.tracks.length,
@@ -620,6 +667,7 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
     radioSource: radio.source,
     radioExhausted: radio.exhausted,
     radioAccountState: radio.accountState || '',
+    gridSource: gridSourceOf(radio, true),
   };
 }
 
@@ -630,26 +678,44 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
 export async function extendAutomaticQueue(seedTrack, options = {}) {
   const {
     userId = null, existingTracks = [], usedVariants = [], maxResults = 3,
-    blockedKeys = [], currentTrack = null,
+    blockedKeys = [], currentTrack = null, queueSource = '',
+    allowFallback = true,
   } = options;
   const seen = createSeen(existingTracks, blockedKeys);
   markSeen(seen, seedTrack);
   let radio = await radioQueueTracks(seedTrack, {
     maxResults, seen, blockedKeys, reset: false,
   });
-  // Radio exhausted: reseed from the track playing now, not from
-  // the original artist/seed.
-  if (!radio.tracks.length && radio.exhausted && currentTrack &&
+  // Account queue exhausted (or Python already fell back): first
+  // reseed the ACCOUNT radio from the track playing now. Anonymous
+  // tracks must not be spliced onto a visible account queue just
+  // because the original seed ran out.
+  const accountQueue = queueSource === 'web-account';
+  if (((!radio.tracks.length && radio.exhausted) ||
+        (accountQueue && radio.source !== 'web-account')) &&
+      currentTrack &&
       validVideoId(currentTrack) !== validVideoId(seedTrack)) {
-    radio = await radioQueueTracks(currentTrack, {
-      maxResults, seen, blockedKeys, reset: true,
+    // Fresh seen registry: tracks from a discarded fallback page
+    // must not block the same songs in the account reseed.
+    const reseedSeen = createSeen(existingTracks, blockedKeys);
+    markSeen(reseedSeen, seedTrack);
+    const reseeded = await radioQueueTracks(currentTrack, {
+      maxResults, seen: reseedSeen, blockedKeys, reset: true,
     });
+    if (reseeded.tracks.length || !radio.tracks.length) radio = reseeded;
   }
-  if (radio.tracks.length >= maxResults ||
+  if (accountQueue && radio.source !== 'web-account' && !allowFallback) {
+    return {tracks: [], usedVariants: usedVariants || [],
+      radioSource: 'web-account', radioExhausted: true,
+      radioAccountState: radio.accountState || 'empty',
+      gridSource: 'account'};
+  }
+  if (radio.tracks.length >= maxResults || radio.accountState ||
       (radio.source === 'web-account' && radio.tracks.length > 0)) {
     return {tracks: radio.tracks, usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
-      radioAccountState: radio.accountState || ''};
+      radioAccountState: radio.accountState || '',
+      gridSource: gridSourceOf(radio)};
   }
   const result = await collectRankedQueue(currentTrack || seedTrack, {
     userId, maxResults: maxResults - radio.tracks.length,
@@ -662,6 +728,7 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     radioSource: radio.source,
     radioExhausted: radio.exhausted,
     radioAccountState: radio.accountState || '',
+    gridSource: gridSourceOf(radio, true),
   };
 }
 

@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Focusable from './Focusable';
+import useMeasuredDimensions from './useMeasuredDimensions';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import { getCurrentUser, onAuthChange } from '../services/userService';
 import {
@@ -82,7 +83,14 @@ function NowPlayingCover({ track, uri, size }) {
 
 export default function TopTabBar({ state, navigation }) {
   const insets = useSafeAreaInsets();
-  const { width, height } = useWindowDimensions();
+  const windowDimensions = useWindowDimensions();
+  // Measured root, not useWindowDimensions alone: on RNW the latter
+  // kept reporting the maximized size while the window narrowed, so
+  // the narrow icon-only bar never triggered. Window size is only
+  // the first-frame fallback.
+  const measured = useMeasuredDimensions();
+  const width = measured.width > 0 ? measured.width : windowDimensions.width;
+  const height = measured.height > 0 ? measured.height : windowDimensions.height;
   const layout = getAdaptiveLayout(width, height, {
     isTV: Platform.isTV === true,
     platformOS: Platform.OS,
@@ -92,13 +100,14 @@ export default function TopTabBar({ state, navigation }) {
   // Narrow top bar (Windows window shrunk, small TV surface): the
   // brand block and four flex:1 tabs used to squeeze each label into
   // "Ho.../Pes.../Bib.../Pe...". Below 900 the tabs size to their
-  // full label instead of sharing the leftover half; below 440 even
-  // full labels plus cover/title cannot fit, so tabs go icon-only
+  // full label instead of sharing the leftover half. Davi (0.4.5
+  // retest): on the narrow top bar the names disappear entirely and
+  // only icons remain -- the whole narrow range, not only below 440
   // (the full name stays as the accessibility label). The Android
   // phone bottom bar already spans the full width with no brand
   // competing, so its labels only drop on very small widths.
   const narrowTop = !bottomNav && width < 900;
-  const iconOnlyTabs = bottomNav ? width < 300 : width < 440;
+  const iconOnlyTabs = bottomNav ? width < 300 : narrowTop;
   const [keyboardOpen, setKeyboardOpen] = useState(
     () => Platform.OS === 'android' && Keyboard.isVisible(),
   );
@@ -180,7 +189,7 @@ export default function TopTabBar({ state, navigation }) {
   if (bottomNav) {
     if (keyboardOpen) return null;
     return (
-      <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+      <View pointerEvents="box-none" style={StyleSheet.absoluteFill} onLayout={measured.onLayout}>
         <View style={[styles.bottomShell, { paddingBottom: insets.bottom }]}>
           {nowPlayingTrack ? (
             <TouchableOpacity
@@ -211,7 +220,7 @@ export default function TopTabBar({ state, navigation }) {
   }
 
   return (
-    <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+    <View pointerEvents="box-none" style={StyleSheet.absoluteFill} onLayout={measured.onLayout}>
       <View
         style={[
           styles.header,
@@ -328,7 +337,7 @@ export default function TopTabBar({ state, navigation }) {
                       {labels[route.name] || route.name}
                     </Text>
                   )}
-                  {isFocused && <View style={styles.activeIndicator} />}
+                  {isFocused && <View style={[styles.activeIndicator, iconOnlyTabs && styles.activeIndicatorIconOnly]} />}
                 </TouchableOpacity>
               </Focusable>
             );
@@ -569,6 +578,10 @@ const styles = StyleSheet.create({
   },
   tabLabelActive: {
     color: '#1DB954',
+  },
+  activeIndicatorIconOnly: {
+    left: 8,
+    right: 8,
   },
   activeIndicator: {
     position: 'absolute',

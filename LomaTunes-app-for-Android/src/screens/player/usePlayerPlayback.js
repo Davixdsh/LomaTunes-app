@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useRef } from 'react';
+import { Platform } from 'react-native';
 
 import {
   playAudio,
@@ -216,6 +217,11 @@ export default function usePlayerPlayback({
   }, [finishKey]);
   // Assigned after `next` below; toggle/status call it at event time.
   const advanceAfterFinishRef = useRef(() => false);
+  // User intent: natural end autoplays the next song always. A
+  // manual pause clears this, so a paused-at-end status never
+  // advances; a missed didJustFinish at the real end still does.
+  const desiredPlayingRef = useRef(true);
+  const videoLoadedAtRef = useRef(0);
 
   /**
    * Load and play a track. For audio, delegate to the global MediaService
@@ -229,6 +235,7 @@ export default function usePlayerPlayback({
     // autoplays: a stale paused flip seek must never leave the next
     // song loaded paused waiting for a manual play press.
     const desiredPlayback = opts.autoplay === true ? true : (modeSwitchSeekRef.current?.shouldPlay ?? true);
+    desiredPlayingRef.current = desiredPlayback;
     if (opts.autoplay === true) modeSwitchSeekRef.current = null;
     // Milestone of the total time until playback starts ([TOTAL] diagnostics).
     const loadStartedAtMono = monotonicNowMs();
@@ -405,6 +412,7 @@ export default function usePlayerPlayback({
         }
         if (generation !== loadGenerationRef.current) return;
         mediaTypeRef.current = 'video';
+        videoLoadedAtRef.current = monotonicNowMs();
         await stopAudio();
         logEvent('PLAYER', 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', videoId: videoResolution.videoId, sourceType: videoPayload.overrideFileExtensionAndroid } });
       } else {
@@ -508,6 +516,20 @@ export default function usePlayerPlayback({
         cacheInvalidated: opts.cacheInvalidated,
       });
       const attempts = [...(opts.attempts || []), diagnostic];
+      if (requestedMediaType === 'video') {
+        logEvent('PLAYER', 'Videoclipe falhou no player', {
+          level: 'error',
+          durationMs: elapsedSince(loadStartedAtMono),
+          detail: {
+            code: diagnostic.code || err.code || 'UNKNOWN',
+            httpStatus: getHttpStatus(diagnostic) || err.httpStatus || null,
+            stage: err.stage || 'native',
+            // Native stages (video-surface/adaptive/mediaFailed),
+            // sanitized natively: no URLs/headers/cookies/tokens.
+            nativeLog: String(err.nativeLog || '').slice(-1800) || null,
+          },
+        });
+      }
       if (requestedMediaType === 'video' && videoResolution?.videoId && diagnostic.code !== 'CANCELLED') {
         const rejectedByPlayer = ['PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT'].includes(err.code) || isForbiddenPlayerError(diagnostic);
         if (videoStream?.success && rejectedByPlayer && !opts.remoteVideo && videoStream.source !== 'remote-server') {
@@ -546,24 +568,40 @@ export default function usePlayerPlayback({
 
       // FALLBACK: If switching to VIDEO failed, try going back to AUDIO.
       // This avoids leaving the Player without media when the video is not found.
-      if (requestedMediaType === 'video' && getCurrentTrack()?.uri === track?.uri && getPlaybackStatus().isLoaded) {
+      if (requestedMediaType === 'video' && Platform.OS !== 'windows' &&
+          getCurrentTrack()?.uri === track?.uri && getPlaybackStatus().isLoaded) {
+        // Android has separate audio/video players: audio really is
+        // still loaded. Windows has ONE native engine -- the video
+        // load already replaced/unloaded the source, so "preserved"
+        // there was a dead engine that later skipped songs.
         modeSwitchSeekRef.current = null;
         setVideoSource(null); setMediaType('audio'); mediaTypeRef.current = 'audio';
+        setIsPlaying(getPlaybackStatus().isPlaying === true);
+        isPlayingRef.current = getPlaybackStatus().isPlaying === true;
         showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
-        return { success: false, diagnostic, preservedAudio: true };
+        return { success: false, mediaType: 'audio', reason: 'video-failed-audio-preserved', diagnostic, preservedAudio: true };
       }
       if (requestedMediaType === 'video') {
         console.log(`[MODE SWITCH] Video failed — attempting audio fallback`);
         console.log(`[MODE SWITCH] Step: ${diagnostic?.code || 'UNKNOWN'}`);
         console.log(`[MODE SWITCH] Error: ${diagnostic?.message || err?.message}`);
         try {
-          modeSwitchSeekRef.current = null;
+          // Failed flip never advances/loses queue or position:
+          // reload THIS track's audio at the aligned position.
+          const pendingSeek = modeSwitchSeekRef.current;
+          modeSwitchSeekRef.current = {
+            positionMs: pendingSeek?.audioPositionMs ?? positionRef.current ?? 0,
+            shouldPlay: pendingSeek?.shouldPlay ?? desiredPlayingRef.current,
+          };
+          setVideoSource(null);
           const recovered = await loadAndPlay(track, 'audio', { retry: false });
           if (recovered?.success) {
             setMediaType('audio');
-            return recovered;
+            mediaTypeRef.current = 'audio';
+            showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
+            return { success: false, mediaType: 'audio', reason: 'video-failed-audio-restored', diagnostic };
           }
-          return recovered || { success: false };
+          return recovered || { success: false, mediaType: 'audio', reason: 'video-and-audio-failed', diagnostic };
         } catch (audioErr) {
           console.error(`[MODE SWITCH] Audio fallback also failed: ${audioErr?.message}`);
         }
@@ -594,7 +632,7 @@ export default function usePlayerPlayback({
         console.log('[MODE SWITCH] Load failed — clearing pending seek');
         modeSwitchSeekRef.current = null;
       }
-      return { success: false, diagnostic: finalDiagnostic };
+      return { success: false, mediaType: mediaTypeRef.current, reason: 'load-failed', diagnostic: finalDiagnostic };
     } finally {
       if (generation === loadGenerationRef.current) {
         setIsLoading(false);
@@ -610,6 +648,7 @@ export default function usePlayerPlayback({
     // During loading/preparation the media is not ready to
     // toggle play/pause; the button stays FOCUSABLE, but the action is safe.
     if (isLoadingRef.current) return;
+    desiredPlayingRef.current = !isPlayingRef.current;
     if (!isPlayingRef.current) {
       // Resuming at the very end must advance once, never restart the
       // finished track (native play-after-end replays from 0 on both
@@ -795,7 +834,17 @@ export default function usePlayerPlayback({
       if (status.isPlaying !== isPlayingRef.current) setIsPlaying(status.isPlaying);
       isPlayingRef.current = status.isPlaying;
       reportYouTubeHistory(currentTrackRef.current, status);
-      if (status.didJustFinish) {
+      // Missed didJustFinish: position reached the real end and
+      // stopped while the user intent is playing -> same advance.
+      // Manual pause clears desiredPlayingRef, so it never fires
+      // for a deliberate pause at the end.
+      const missedFinish = !status.didJustFinish && !status.isPlaying &&
+        desiredPlayingRef.current && !isLoadingRef.current &&
+        !modeSwitchingRef.current && !pendingVideoLoadRef.current &&
+        (status.durationMillis || 0) > 0 &&
+        (status.positionMillis || 0) >= (status.durationMillis || 0) - 500 &&
+        positionRef.current > 1000;
+      if (status.didJustFinish || missedFinish) {
         // Spurious finish: HLS/DVR clips can report MediaEnded at open
         // (live edge) or on a seek past a not-yet-known duration, and a
         // finish arriving mid-load/mode-switch belongs to the previous
@@ -804,8 +853,10 @@ export default function usePlayerPlayback({
         // end, outside any load/switch, advances the queue.
         const finishDuration = status.durationMillis || lastKnownDurationMs || 0;
         const finishPosition = status.positionMillis || 0;
+        const justFlippedToVideo = mediaTypeRef.current === 'video' &&
+          monotonicNowMs() - videoLoadedAtRef.current < 5000;
         const spuriousFinish = isLoadingRef.current || modeSwitchingRef.current
-          || !!pendingVideoLoadRef.current
+          || !!pendingVideoLoadRef.current || justFlippedToVideo
           || (finishDuration > 0 && finishPosition < finishDuration - 3000);
         if (spuriousFinish) {
           logEvent('PLAYER', 'Fim espúrio ignorado (não avança a fila)', {
@@ -921,7 +972,20 @@ export default function usePlayerPlayback({
       // loading completes — if it fails, the Player stays in the current mode.
       const loaded = await loadAndPlay(currentTrackRef.current, nextType);
       if (!loaded?.success || loaded.mediaType !== nextType) {
-        logEvent('PLAYER', 'Modo solicitado não foi carregado', { level: 'warn', detail: { requested: nextType, actual: loaded?.mediaType } });
+        // Stay on the previous mode/track/queue: a failed flip
+        // never advances, and the flip stays retryable.
+        setMediaType(previousType);
+        mediaTypeRef.current = previousType;
+        if (previousType === 'audio') setVideoSource(null);
+        logEvent('PLAYER', 'Modo solicitado não foi carregado', {
+          level: 'warn',
+          detail: {
+            requested: nextType,
+            actual: loaded?.mediaType || previousType,
+            reason: loaded?.reason || 'unknown',
+            code: loaded?.diagnostic?.code || null,
+          },
+        });
         return;
       }
 
@@ -964,7 +1028,10 @@ export default function usePlayerPlayback({
     // with the Previous button) and renew the rest of the queue if the artist changes.
     const meta = queueMetaRef.current;
     const seedKey = trackIdentityKey(track) || track.uri || null;
-    const differentArtist = !!(meta.seedKey && seedKey && meta.seedKey !== seedKey);
+    // Account queue: clicking a next song keeps YouTube's following
+    // order exactly; rebuilding destroyed positions after the click.
+    const differentArtist = meta.radioSource !== 'web-account' &&
+      !!(meta.seedKey && seedKey && meta.seedKey !== seedKey);
 
     // Sequential: the chosen track plays first (download), then the queue is
     // rebuilt (search) and only then is prefetch scheduled.

@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <deque>
 #include <mutex>
 #include <string>
 
@@ -50,14 +51,39 @@ inline int64_t ProcessCpuMs() {
   return toMs(kernel) + toMs(user);
 }
 
+inline std::deque<std::string>& Recent() {
+  static std::deque<std::string> recent;
+  return recent;
+}
+
 inline void Write(std::string const& line) {
   std::lock_guard lock(Mutex());
+  // Timestamped ring buffer: the last native stages ride back to JS
+  // in the status JSON (error/video) so Diagnóstico e Logs shows
+  // video-surface/adaptive/mediaFailed stages, not only startup.log
+  // (Davi's 0.4.5 log had no video-surface lines at all). Callers
+  // pass only stage/status/size/code fields -- never URLs, headers,
+  // cookies or tokens.
+  std::string stamped = std::to_string(NowMs()) + " " + line;
+  auto& recent = Recent();
+  recent.push_back(stamped);
+  while (recent.size() > 40) recent.pop_front();
   std::wstring path = LogPath();
   if (path.empty()) return;
   FILE* file = nullptr;
   if (_wfopen_s(&file, path.c_str(), L"a") != 0 || !file) return;
-  std::fprintf(file, "[player] %s\n", line.c_str());
+  std::fprintf(file, "[player] %s\n", stamped.c_str());
   std::fclose(file);
+}
+
+inline std::string RecentLines() {
+  std::lock_guard lock(Mutex());
+  std::string joined;
+  for (auto const& line : Recent()) {
+    if (!joined.empty()) joined += " | ";
+    joined += line;
+  }
+  return joined;
 }
 
 }  // namespace lomatunes::player_log

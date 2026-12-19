@@ -65,7 +65,14 @@ winrt::Microsoft::UI::Xaml::Application EnsureXamlApplication() {
     }
     try {
       auto dictionaries = application.Resources().MergedDictionaries();
-      if (dictionaries.Size() == 0) {
+      bool hasControlsResources = false;
+      for (auto const& dictionary : dictionaries) {
+        if (dictionary.try_as<winrt::Microsoft::UI::Xaml::Controls::
+                                  XamlControlsResources>()) {
+          hasControlsResources = true;
+        }
+      }
+      if (!hasControlsResources) {
         dictionaries.Append(
             winrt::Microsoft::UI::Xaml::Controls::XamlControlsResources{});
         lomatunes::player_log::Write(
@@ -178,7 +185,26 @@ void LomaTunesVideoViewComponentView::Initialize(
               winrt::Windows::Foundation::IInspectable const&) {
             if (auto self = weakOpened.get()) self->AttachPlayer(true);
           });
-    } catch (...) {}
+    } catch (winrt::hresult_error const& error) {
+      lomatunes::player_log::Write(
+          "video-surface opened-handler failed hr=" +
+          std::to_string(static_cast<int64_t>(error.code())));
+    } catch (...) {
+      lomatunes::player_log::Write("video-surface opened-handler failed unknown");
+    }
+    // Layout frame can arrive after Loaded with ActualWidth/Height
+    // still 0: re-attach when the element really gets its size.
+    winrt::weak_ref<LomaTunesVideoViewComponentView> weakSize{get_weak()};
+    m_elementSizeChanged = m_element.SizeChanged(
+        winrt::auto_revoke,
+        [weakSize](winrt::Windows::Foundation::IInspectable const&,
+                   winrt::Microsoft::UI::Xaml::SizeChangedEventArgs const& args) {
+          if (auto self = weakSize.get()) {
+            if (args.NewSize().Width > 0 && args.NewSize().Height > 0) {
+              self->AttachPlayer(true);
+            }
+          }
+        });
     m_island = winrt::Microsoft::UI::Xaml::XamlIsland{};
     m_island.Content(m_element);
     view.as<winrt::Microsoft::ReactNative::Composition::
@@ -211,6 +237,7 @@ void LomaTunesVideoViewComponentView::Initialize(
 void LomaTunesVideoViewComponentView::Teardown() noexcept {
   try {
     m_loaded.revoke();
+    m_elementSizeChanged.revoke();
     m_opened.revoke();
     m_sizeChanged.revoke();
     if (m_element) {
@@ -271,12 +298,21 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
       auto session = player.PlaybackSession();
       auto duration = session.NaturalDuration();
       auto position = session.Position();
-      if (duration.count() > 0 && position.count() >= 0 &&
-          position < duration) {
+      // Only force a frame for a real video source: at flip mount
+      // the engine still holds audio, and seeking it to itself can
+      // hiccup (or finish near the end).
+      if (session.NaturalVideoWidth() > 0 && duration.count() > 0 &&
+          position.count() >= 0 && position < duration) {
         session.Position(position);
       }
     }
-  } catch (...) {}
+  } catch (winrt::hresult_error const& error) {
+    lomatunes::player_log::Write(
+        "video-surface attach failed hr=" +
+        std::to_string(static_cast<int64_t>(error.code())));
+  } catch (...) {
+    lomatunes::player_log::Write("video-surface attach failed unknown");
+  }
 }
 
 void LomaTunesVideoViewComponentView::ApplyProps() {

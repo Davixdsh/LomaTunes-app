@@ -40,6 +40,8 @@ import {startupCacheCheck} from '../../LomaTunes-app-for-Android/src/services/ca
 import {refreshImportedPlaylists} from '../../LomaTunes-app-for-Android/src/services/playlistImport';
 import {loadProfiles, onProfileChange} from '../../LomaTunes-app-for-Android/src/services/profileService';
 import {notifyYouTubeAccountChanged} from '../../LomaTunes-app-for-Android/src/services/youtubeAccountService';
+import {stopAudio} from '../../LomaTunes-app-for-Android/src/services/mediaService';
+import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Android/src/services/miniPlayerService';
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
 import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
 import {version as appVersion} from '../package.json';
@@ -328,7 +330,9 @@ export default function App() {
   const [profileGate, setProfileGate] = useState({ready: false, chosen: false, activeId: null});
   useEffect(() => {
     let alive = true;
+    let knownActiveId = null;
     loadProfiles().then(async snapshot => {
+      knownActiveId = snapshot.activeId;
       await youtubeAuthSetProfile(snapshot.activeId).catch(() => {});
       if (alive) {
         setProfileGate({
@@ -341,6 +345,16 @@ export default function App() {
       if (alive) setProfileGate({ready: true, chosen: true, activeId: null});
     });
     const off = onProfileChange(async snapshot => {
+      // Profile switch stops/clears previous playback + miniplayer
+      // (Davi OK in 0.4.5; with miniplayer persistence this must be
+      // explicit on Windows too, not an unmount side effect).
+      // Rename/delete-other keep activeId and never interrupt.
+      if (knownActiveId && snapshot.activeId !== knownActiveId) {
+        clearPlayerSession();
+        await stopAudio().catch(() => {});
+        await hideMiniPlayer().catch(() => {});
+      }
+      knownActiveId = snapshot.activeId;
       // Swap the Python Google session BEFORE remounting: remounting
       // first let Home/Profile read the previous profile's account
       // (recommendations, name, photo) under the new profile.

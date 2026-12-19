@@ -12,7 +12,7 @@
 // queue (the snapshot is keyed by profile id).
 const snapshots = new Map();
 
-export function savePlayerQueueSession({ profileId, queue, queueIndex, seedKey, seedTrack, isPlaylistQueue } = {}) {
+export function savePlayerQueueSession({ profileId, queue, queueIndex, seedKey, seedTrack, isPlaylistQueue, radioSource } = {}) {
   if (!Array.isArray(queue) || !queue.length) return;
   const id = String(profileId || 'principal');
   snapshots.set(id, {
@@ -22,6 +22,7 @@ export function savePlayerQueueSession({ profileId, queue, queueIndex, seedKey, 
     seedKey: seedKey || null,
     seedTrack: seedTrack || null,
     isPlaylistQueue: isPlaylistQueue === true,
+    radioSource: radioSource || '',
   });
 }
 

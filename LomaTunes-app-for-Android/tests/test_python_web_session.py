@@ -349,6 +349,27 @@ class RadioTest(WebSessionBase):
         self.assertEqual(result["diagnostics"]["source"], "web-account")
         self.assertEqual(result["diagnostics"]["accountState"], "ok")
 
+    def test_web_radio_exhausted_after_serving_never_falls_back(self):
+        # Davi 0.4.5: account page served, then exhausted -> empty
+        # web-account (JS reseeds), never anonymous spliced in.
+        self.connect()
+        modes = []
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            modes.append(kwargs.get("auth_mode"))
+            return radio_data(["aaaaaaaaaaa", "bbbbbbbbbbb"]), {
+                "httpStatus": 200, "authenticated": True}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            first = innertube.radio_queue("seedseedsee", 2, reset=True)
+            second = innertube.radio_queue("seedseedsee", 2)
+        self.assertEqual(len(first["tracks"]), 2)
+        self.assertEqual(second["tracks"], [])
+        self.assertEqual(second["diagnostics"]["source"], "web-account")
+        self.assertTrue(second["diagnostics"]["exhausted"])
+        self.assertNotIn("none", modes)
+
     def test_web_radio_without_cookies_is_labelled_fallback(self):
         self.connect()
         modes = []

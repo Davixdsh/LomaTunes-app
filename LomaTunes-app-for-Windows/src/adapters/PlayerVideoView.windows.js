@@ -69,15 +69,24 @@ export default function PlayerVideoView({
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) pending.resolve(status);
         }}
-        onError={message => {
+        onError={error => {
           const pending = pendingVideoLoadRef.current;
-          if (pending?.generation === videoSource.loadGeneration) pending.reject(Object.assign(new Error(String(message)), { code: 'PLAYER_LOAD_ERROR' }));
-          else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current({ isLoaded: false, error: String(message) });
+          const failure = error instanceof Error ? error : Object.assign(
+            new Error(String(error?.message || error || 'Falha no videoclipe.')),
+            {
+              code: error?.code || 'PLAYER_LOAD_ERROR',
+              httpStatus: error?.httpStatus || 0,
+              nativeLog: error?.nativeLog || '',
+            });
+          if (pending?.generation === videoSource.loadGeneration) pending.reject(failure);
+          else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) {
+            statusHandlerRef.current({ isLoaded: false, error: failure.message, diagnostic: null, nativeLog: failure.nativeLog });
+          }
         }}
         onPlaybackStatusUpdate={status => {
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) {
-            if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: 'PLAYER_LOAD_ERROR' }));
+            if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: status.errorCode || 'PLAYER_LOAD_ERROR', httpStatus: status.httpStatus || 0, nativeLog: status.nativeLog || '' }));
             else if (status.isLoaded) pending.resolve(status);
             return;
           }

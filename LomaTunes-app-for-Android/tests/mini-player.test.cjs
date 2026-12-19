@@ -99,8 +99,11 @@ test('Player: miniplayer button beside +, Windows-gated, state synced', () => {
   assert.match(player, /updateMiniPlayerPosition\(\s+interpolatedPosition\(/);
   assert.match(player, /playbackClockRef\.current,/);
   assert.doesNotMatch(player, /updateMiniPlayerPosition\(position, duration, isPlaying\)/);
-  // Leaving the Player closes the floating window with the session.
-  assert.match(player, /hideMiniPlayer\(\);\n      clearControlsTimer/);
+  // Leaving the Player keeps the miniplayer open: session detaches.
+  assert.match(player, /detachPlayerSession\(\);/);
+  assert.doesNotMatch(player, /hideMiniPlayer\(\);\n      clearControlsTimer/);
+  assert.match(player, /registerPlayerSession\(/);
+  assert.match(player, /isMiniPlayerVisible\(\)/);
 });
 
 test('miniPlayerService: Android never touches the native module', () => {

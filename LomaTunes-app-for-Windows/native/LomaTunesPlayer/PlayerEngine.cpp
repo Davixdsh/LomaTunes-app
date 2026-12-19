@@ -190,6 +190,12 @@ void PlayerEngine::EnsurePlayer() {
     }
     if (shouldPlay) m_player.Play();
     player_log::Write("mediaOpened generation=" + std::to_string(generation) +
+                      " natural=" +
+                      std::to_string(static_cast<int64_t>(
+                          m_player.PlaybackSession().NaturalVideoWidth())) +
+                      "x" +
+                      std::to_string(static_cast<int64_t>(
+                          m_player.PlaybackSession().NaturalVideoHeight())) +
                       " elapsedMs=" + std::to_string(elapsedMs) +
                       " cpuMs=" +
                       std::to_string(player_log::ProcessCpuMs() - m_loadCpuMs));
@@ -242,10 +248,16 @@ void PlayerEngine::EnsurePlayer() {
         }
         player_log::Write(
             "mediaFailed generation=" + std::to_string(generation) +
+            " error=" + std::to_string(static_cast<int>(args.Error())) +
+            " hr=" + std::to_string(static_cast<int64_t>(extended)) +
             " httpStatus=" + std::to_string(http) +
             " elapsedMs=" +
             std::to_string(player_log::NowMs() - m_loadStartedMs));
-        Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
+        player_log::Write("loadException generation=" +
+                        std::to_string(generation) + " mode=" + mode +
+                        " httpStatus=" + std::to_string(http) + " hr=" +
+                        std::to_string(static_cast<int64_t>(error.code())));
+      Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
                                         : "PLAYER_LOAD_ERROR",
              "O player nativo nao conseguiu reproduzir a fonte.", http,
              generation);
@@ -480,6 +492,10 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
       << ",\"videoWidth\":" << session.NaturalVideoWidth()
       << ",\"videoHeight\":" << session.NaturalVideoHeight()
       << ",\"httpStatus\":" << http;
+  if (!error.empty() || mediaType == "video") {
+    out << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines())
+        << "\"";
+  }
   if (!error.empty()) {
     out << ",\"error\":\"" << JsonEscape(error) << "\""
         << ",\"errorCode\":\"" << JsonEscape(code) << "\"";
@@ -683,6 +699,12 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
         auto result = co_await CreateAdaptiveWithTimeout(
             Uri(Widen(uriText)), client);
         if (result.Status() != AdaptiveMediaSourceCreationStatus::Success) {
+          player_log::Write(
+              "adaptiveFailed generation=" + std::to_string(generation) +
+              " status=" + std::to_string(static_cast<int>(result.Status())) +
+              " httpStatus=" + std::to_string(result.HttpStatusCode()) +
+              " hr=" + std::to_string(static_cast<int64_t>(
+                           static_cast<uint32_t>(result.ExtendedError()))));
           Fail("PLAYER_LOAD_ERROR",
                "Nao foi possivel abrir o stream adaptativo (HLS/DASH).", 0,
                generation);
@@ -698,10 +720,20 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           // on a VP9 variant this PC may not decode (gray surface).
           try {
             result.MediaSource().DesiredLiveOffset(std::chrono::hours(24));
-          } catch (...) {}
+          } catch (winrt::hresult_error const& error) {
+            player_log::Write("adaptiveSetterFailed name=DesiredLiveOffset hr=" +
+                              std::to_string(static_cast<int64_t>(error.code())));
+          } catch (...) {
+            player_log::Write("adaptiveSetterFailed name=DesiredLiveOffset unknown");
+          }
           try {
             result.MediaSource().InitialBitrate(1400000);
-          } catch (...) {}
+          } catch (winrt::hresult_error const& error) {
+            player_log::Write("adaptiveSetterFailed name=InitialBitrate hr=" +
+                              std::to_string(static_cast<int64_t>(error.code())));
+          } catch (...) {
+            player_log::Write("adaptiveSetterFailed name=InitialBitrate unknown");
+          }
           // Cap adaptation below the VP9 720p variant: measured on a
           // real clip manifest, AVC runs 480p=1.35Mbps / 720p=2.56Mbps
           // while VP9 720p is 2.24Mbps, so a 2.5Mbps cap still allowed
@@ -711,6 +743,21 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           // MP4 is available from another client.
           try {
             result.MediaSource().DesiredMaxBitrate(1400000);
+          } catch (winrt::hresult_error const& error) {
+            player_log::Write("adaptiveSetterFailed name=DesiredMaxBitrate hr=" +
+                              std::to_string(static_cast<int64_t>(error.code())));
+          } catch (...) {
+            player_log::Write("adaptiveSetterFailed name=DesiredMaxBitrate unknown");
+          }
+          try {
+            std::string bitrates;
+            for (auto bitrate : result.MediaSource().AvailableBitrates()) {
+              if (!bitrates.empty()) bitrates += ",";
+              bitrates += std::to_string(bitrate);
+            }
+            player_log::Write("adaptiveBitrates generation=" +
+                              std::to_string(generation) + " available=" +
+                              bitrates + " cap=1400000");
           } catch (...) {}
           std::lock_guard lock(m_mutex);
           if (generation == m_generation) m_adaptiveSource = result.MediaSource();
@@ -857,6 +904,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
         std::lock_guard lock(m_mutex);
         if (generation == m_generation) m_fallbackPending = false;
       }
+      player_log::Write("loadException generation=" +
+                        std::to_string(generation) + " mode=" + mode +
+                        " httpStatus=" + std::to_string(http) + " hr=" +
+                        std::to_string(static_cast<int64_t>(error.code())));
       Fail(http == 403 || http == 410 ? "STREAM_URL_EXPIRED"
                                       : "PLAYER_LOAD_ERROR",
            http == 403 || http == 410
@@ -882,6 +933,9 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
         std::lock_guard lock(m_mutex);
         if (generation == m_generation) m_fallbackPending = false;
       }
+      player_log::Write("loadException generation=" +
+                        std::to_string(generation) + " mode=" + mode +
+                        " unknown");
       Fail("PLAYER_LOAD_ERROR", "Falha ao abrir a fonte de midia.", 0,
            generation);
       co_return winrt::to_hstring(StatusJson());

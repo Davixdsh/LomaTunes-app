@@ -143,6 +143,7 @@ function normalizeStatus(raw) {
     httpStatus: Number(status.httpStatus) || 0,
     error: status.error || null,
     errorCode: status.errorCode || null,
+    nativeLog: typeof status.nativeLog === 'string' ? status.nativeLog : '',
   };
 }
 
@@ -159,6 +160,9 @@ function statusError(status) {
   return Object.assign(new Error(status.error), {
     code: status.errorCode || 'PLAYER_LOAD_ERROR',
     httpStatus: status.httpStatus || 0,
+    nativeLog: status.nativeLog || '',
+    videoWidth: status.videoWidth || 0,
+    videoHeight: status.videoHeight || 0,
   });
 }
 

@@ -21,7 +21,12 @@ function dispatchAction(parsed) {
   const now = Date.now();
   if (now - (recentActions.get(key) || 0) < 700) return;
   recentActions.set(key, now);
+  if (parsed.action === 'close') setMiniVisible(false);
   actionListeners.forEach((cb) => cb(parsed));
+  // Detached (outside Player): the registered session still drives
+  // toggle/next/previous/seek. While the Player is mounted its own
+  // listener handles actions, so never deliver twice.
+  if (sessionDetached) playerSession?.onAction?.(parsed);
 }
 
 function nativeModule() {
@@ -69,7 +74,9 @@ export async function showMiniPlayer(state) {
   if (!mod) return false;
   ensureActionBridge();
   try {
-    return (await mod.show(JSON.stringify(state))) === 'visible';
+    const visible = (await mod.show(JSON.stringify(state))) === 'visible';
+    setMiniVisible(visible);
+    return visible;
   } catch (_) {
     return false;
   }
@@ -102,6 +109,7 @@ export async function updateMiniPlayerPosition(positionMs, durationMs, isPlaying
     for (const raw of parts.slice(1)) {
       dispatchAction(parseMiniPlayerAction(raw));
     }
+    if (parts[0] !== 'visible') setMiniVisible(false);
     return parts[0] === 'visible';
   } catch (_) {
     return false;
@@ -113,8 +121,105 @@ export async function hideMiniPlayer() {
   if (!mod) return false;
   try {
     await mod.hide();
+    setMiniVisible(false);
     return true;
   } catch (_) {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Playback session controller (miniplayer + autoplay outside the Player).
+//
+// Davi: leaving the Player must not close the miniplayer, and a song
+// ending outside the Player must autoplay the next one. The queue
+// controls/status handler live in the Player hooks, so the Player
+// registers its session here; on unmount the session detaches instead
+// of dying, this controller forwards global playback status to it
+// (didJustFinish -> advance) and keeps the miniplayer tick/state
+// alive. Returning to the Player registers a fresh session. Closing
+// the miniplayer (its X or the Player button) or switching profile
+// clears visibility; app close ends the process with the window.
+// ---------------------------------------------------------------------------
+let miniVisible = false;
+const miniVisibleListeners = new Set();
+let playerSession = null;
+let sessionDetached = false;
+let detachedStatusUnsubscribe = null;
+let miniTickTimer = null;
+
+function setMiniVisible(visible) {
+  if (miniVisible === visible) return;
+  miniVisible = visible;
+  miniVisibleListeners.forEach((cb) => cb(visible));
+  if (visible) startMiniTick();
+  else stopMiniTick();
+}
+
+export function isMiniPlayerVisible() {
+  return miniVisible;
+}
+
+export function onMiniPlayerVisibilityChange(callback) {
+  miniVisibleListeners.add(callback);
+  return () => miniVisibleListeners.delete(callback);
+}
+
+function startMiniTick() {
+  if (miniTickTimer) return;
+  miniTickTimer = setInterval(() => {
+    // Mounted Player runs its own tick; controller tick is detached-only.
+    if (sessionDetached) playerSession?.tick?.();
+  }, 100);
+}
+
+function stopMiniTick() {
+  if (miniTickTimer) clearInterval(miniTickTimer);
+  miniTickTimer = null;
+}
+
+/** Player registers its live session (controls/status/tick/save). */
+export function registerPlayerSession(session) {
+  playerSession = session || null;
+  sessionDetached = false;
+  if (detachedStatusUnsubscribe) {
+    detachedStatusUnsubscribe();
+    detachedStatusUnsubscribe = null;
+  }
+}
+
+/** Player unmounted: keep the session for miniplayer + autoplay. */
+export function detachPlayerSession() {
+  if (!playerSession || sessionDetached) return;
+  sessionDetached = true;
+  // Forward global status so a natural end outside the Player still
+  // advances the queue and autoplays (finish guard dedupes).
+  import('./mediaService').then(({ onPlaybackStatusChange }) => {
+    if (!sessionDetached || !playerSession) return;
+    detachedStatusUnsubscribe = onPlaybackStatusChange((status) => {
+      if (!sessionDetached || !playerSession) return;
+      playerSession.onStatus?.({
+        isLoaded: status.isLoaded,
+        isPlaying: status.isPlaying,
+        positionMillis: status.position || 0,
+        durationMillis: status.duration || 0,
+        didJustFinish: status.didJustFinish,
+        error: status.error,
+        diagnostic: status.diagnostic,
+      });
+      playerSession.saveQueue?.();
+    });
+  }).catch(() => {});
+  if (miniVisible) startMiniTick();
+}
+
+/** Profile switch / explicit stop: nothing leaks to the next profile. */
+export function clearPlayerSession() {
+  playerSession = null;
+  sessionDetached = false;
+  if (detachedStatusUnsubscribe) {
+    detachedStatusUnsubscribe();
+    detachedStatusUnsubscribe = null;
+  }
+  setMiniVisible(false);
 }

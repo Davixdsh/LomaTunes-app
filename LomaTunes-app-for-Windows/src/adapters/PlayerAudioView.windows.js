@@ -86,7 +86,7 @@ export default function PlayerAudioView({
         videoId={currentTrack?.videoId || currentTrack?.id}
         highResolution
         style={styles.artwork}
-        resizeMode="contain"
+        resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
         onAspectRatio={setArtworkRatio}
         placeholderText="♪"
       />
@@ -121,7 +121,7 @@ export default function PlayerAudioView({
         <Animated.View
           pointerEvents="none"
           collapsable={false}
-          style={[layerStyles.backdrop, {height: screenHeight + 128, transform: [{translateY: scrollY}]}]}>
+          style={[layerStyles.backdrop, {height: screenHeight + 384, transform: [{translateY: scrollY}]}]}>
           <View style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage]} collapsable={false}>
             <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
               blurRadius={24} resizeMode="cover" placeholderText="" />
@@ -171,6 +171,7 @@ export default function PlayerAudioView({
                 isLoading={isLoading}
                 {...scrollProps}
                 onInteraction={touchVisibleControls}
+                narrow={adaptiveLayout?.width < 900}
               />
               <View style={styles.bottomControls}>
                 {addToPlaylistControl}
@@ -203,7 +204,7 @@ export default function PlayerAudioView({
       <Animated.View
         pointerEvents="box-none"
         collapsable={false}
-        style={[layerStyles.modals, {height: screenHeight + 128, transform: [{translateY: scrollY}]}]}>
+        style={[layerStyles.modals, {height: screenHeight + 384, transform: [{translateY: scrollY}]}]}>
         {preferencesModal}
         <AddToPlaylistModal
           visible={showAddToPlaylist}
@@ -226,7 +227,10 @@ const layerStyles = StyleSheet.create({
   fullWidthContent: {maxWidth: '100%', width: '100%', alignSelf: 'stretch'},
   // Backdrop inside the scroll content (see header): absolute over the
   // content box, one viewport tall, counter-translated on scroll.
-  backdrop: {position: 'absolute', top: -64, left: -64, right: -64, zIndex: 0, elevation: 0},
+  // Overscan 192 on every side (Davi 0.4.5: fullscreen side bands
+  // remained because this adapter still used 64 while the shared
+  // Android style had moved to 192; content padding eats into it).
+  backdrop: {position: 'absolute', top: -192, left: -192, right: -192, zIndex: 0, elevation: 0},
   // Dim the blurred cover itself: on RNW the Composition image can paint
   // above its tint sibling, so alpha on the image over the #121212
   // container is the reliable dark layer (blur stays visible).
@@ -238,5 +242,5 @@ const layerStyles = StyleSheet.create({
   // the content box, one viewport tall, counter-translated on scroll,
   // above the content (zIndex 1) with no elevation (an elevation layer
   // painted gray over the video surface in the video view).
-  modals: {position: 'absolute', top: -64, left: -64, right: -64, zIndex: 10, elevation: 0},
+  modals: {position: 'absolute', top: -192, left: -192, right: -192, zIndex: 10, elevation: 0},
 });

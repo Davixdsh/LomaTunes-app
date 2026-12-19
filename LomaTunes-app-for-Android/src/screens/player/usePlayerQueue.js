@@ -44,8 +44,10 @@ function formatTrackDuration(duration) {
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${rest}` : `${minutes}:${rest}`;
 }
 
-const QUEUE_PAGE_SIZE = 10;
-const QUEUE_PAGE_TRIGGER = 7;
+// Davi: accept all 50 next songs YouTube returns, no 10 cap.
+// Extension only near the end of that page (or browsing its tail).
+const QUEUE_PAGE_SIZE = 50;
+const QUEUE_PAGE_TRIGGER = 40;
 const QUEUE_EXTEND_THRESHOLD = QUEUE_PAGE_SIZE - QUEUE_PAGE_TRIGGER + 1;
 
 /**
@@ -76,6 +78,7 @@ export default function usePlayerQueue({
 }) {
   const [queue, setQueue] = useState(initialQueue.length ? initialQueue : (initialTrack ? [initialTrack] : []));
   const [queueIndex, setQueueIndex] = useState(initialIndex || 0);
+  const [queueSource, setQueueSource] = useState('');
   const playedKeysRef = useRef(new Set());
   const userIdRef = useRef(null);
   const queueRef = useRef([]);
@@ -85,6 +88,8 @@ export default function usePlayerQueue({
     seedKey: null,
     seedTrack: null,
     usedVariants: [],
+    radioSource: '',
+    radioAccountState: '',
     generation: 0,
   });
   const queueExtendingRef = useRef(false);
@@ -113,6 +118,7 @@ export default function usePlayerQueue({
         seedKey: queueMetaRef.current.seedKey,
         seedTrack: queueMetaRef.current.seedTrack,
         isPlaylistQueue: playlistQueueRef.current,
+        radioSource: queueMetaRef.current.radioSource || '',
       });
     }
   }, [queue, queueIndex]);
@@ -182,6 +188,12 @@ export default function usePlayerQueue({
     if (queueMetaRef.current.generation !== generation) return;
     queueBuildingRef.current = false;
     meta.usedVariants = Array.isArray(build.usedVariants) ? build.usedVariants : [];
+    meta.radioSource = build.radioSource || '';
+    meta.radioAccountState = build.radioAccountState || '';
+    setQueueSource(meta.radioSource);
+    logEvent('PREFETCH', 'Grade de recomendações do Player', {
+      detail: { source: build.gridSource || 'local', radioSource: meta.radioSource, count: (build.tracks || []).length },
+    });
     meta.seedTrack = seedTrack;
 
     // Choosing a track replaces the future: keep only the prefix up
@@ -246,11 +258,25 @@ export default function usePlayerQueue({
           // When the radio buffer exhausts, the new seed is the
           // track playing now.
           currentTrack: queueList[index] || seed,
+          queueSource: meta.radioSource || '',
+          // Anonymous/local fallback may only enter at the real
+          // end, never splice onto a visible account queue early.
+          allowFallback: queueList.length - index <= 1,
         }).catch(error => { logEvent('PREFETCH', 'Extensão da fila falhou', { level: 'error', detail: { error: error.message } }); return { tracks: [], usedVariants: meta.usedVariants }; });
         if (queueMetaRef.current.generation !== generation) return 0;
         meta.usedVariants = Array.isArray(extension.usedVariants)
           ? extension.usedVariants
           : meta.usedVariants;
+        if (extension.radioSource) {
+          meta.radioSource = extension.radioSource;
+          setQueueSource(extension.radioSource);
+        }
+        meta.radioAccountState = extension.radioAccountState || meta.radioAccountState;
+        if (extension.tracks?.length) {
+          logEvent('PREFETCH', 'Grade de recomendações do Player (extensão)', {
+            detail: { source: extension.gridSource || 'local', radioSource: meta.radioSource, count: extension.tracks.length },
+          });
+        }
         if (!extension.tracks?.length) return 0;
         const nextQueue = appendUniqueToQueue(queueRef.current, extension.tracks);
         const added = nextQueue.length - queueRef.current.length;
@@ -330,7 +356,10 @@ export default function usePlayerQueue({
   const preferencesChanged = async event => {
     if (event.type === 'feedback') {
       const prefix = queueRef.current.slice(0, queueIndexRef.current + 1);
-      const future = await personalizeQueue(queueRef.current.slice(queueIndexRef.current + 1));
+      const future = await personalizeQueue(queueRef.current.slice(queueIndexRef.current + 1), {
+        // Account order is YouTube's; liking a song must not reorder it.
+        preserveOrder: queueMetaRef.current.radioSource === 'web-account',
+      });
       queueRef.current = [...prefix, ...future]; setQueue(queueRef.current);
       queueExtendAttemptedRef.current = -1;
       queueBrowseThroughRef.current = 0;
@@ -430,6 +459,8 @@ export default function usePlayerQueue({
 
   return {
     queue,
+    queueSource,
+    setQueueSource,
     setQueue,
     queueIndex,
     setQueueIndex,

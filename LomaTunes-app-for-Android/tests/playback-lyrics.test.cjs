@@ -155,10 +155,10 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  e.h.mocks['../native/YtDlpBridge']={cancelCurrentRequest:async()=>{},isAvailable:()=>true};
  const artists=e.h.load('src/services/artistService.js');e.h.mocks['../services/artistService']={...artists,startTrackIdentification:()=>()=>{}};
  e.h.mocks['../services/trackIdentificationService']={identify:async()=>({})};
- const queueTracks = offset => Array.from({length:10}, (_, i) => song(`queue${String(offset+i).padStart(6,'0')}`, `Queue ${offset+i}`));
+ const queueTracks = (offset, count = 50) => Array.from({length:count}, (_, i) => song(`queue${String(offset+i).padStart(6,'0')}`, `Queue ${offset+i}`));
  e.h.mocks['../services/recommendationService']={
-   buildAutomaticQueue:async(_track,{maxResults})=>{assert.equal(maxResults,10);return {tracks:queueTracks(0)};},
-   extendAutomaticQueue:async(_track,{maxResults})=>{calls.push(['queue-extend']);assert.equal(maxResults,10);return {tracks:queueTracks(calls.filter(call=>call[0]==='queue-extend').length*10)};},
+   buildAutomaticQueue:async(_track,{maxResults})=>{assert.equal(maxResults,50);return {tracks:queueTracks(0, maxResults)};},
+   extendAutomaticQueue:async(_track,{maxResults})=>{calls.push(['queue-extend']);assert.equal(maxResults,50);return {tracks:queueTracks(calls.filter(call=>call[0]==='queue-extend').length*50, maxResults)};},
    appendUniqueToQueue:(q,tracks)=>q.concat(tracks),trackIdentityKey:t=>t?.uri,
  };
  e.h.mocks['../services/prefetchService']={schedulePrefetch(){},cancelPrefetch(){},getPrefetchStates:()=>({}),getPrefetchedStream:()=>null,setPrefetchDataSaver(){}};
@@ -182,14 +182,14 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  await renderer.act(async()=>{tree=renderer.create(React.createElement(C,{route:{params:{track:song()}},navigation:{goBack(){}}}));for(let i=0;i<10;i++)await tick();});
  assert.equal(calls.filter(call=>call[0]==='video-lookup').length,0,'opening the selected track starts audio only');
  const rows = () => tree.root.findAllByType('FocusButton').filter(node=>node.props.id?.startsWith('queue-item-'));
- assert.equal(rows().length,10);
+ assert.equal(rows().length,50);
  assert.ok(tree.root.findAllByType('TrackArtwork').some(node=>node.props.blurRadius===24 && !node.props.highResolution)); // backdrop: small rendition, blur hides it
- await renderer.act(async()=>{rows()[6].props.onFocus();await tick();});
- assert.equal(rows().length,20);
- await renderer.act(async()=>{rows()[6].props.onFocus();await tick();});
- assert.equal(rows().length,20,'reopening an already visited page does not append another batch');
- await renderer.act(async()=>{rows()[13].props.onFocus();await tick();});
- assert.equal(rows().length,30);
+ await renderer.act(async()=>{rows()[39].props.onFocus();await tick();});
+ assert.equal(rows().length,100);
+ await renderer.act(async()=>{rows()[39].props.onFocus();await tick();});
+ assert.equal(rows().length,100,'reopening an already visited page does not append another batch');
+ await renderer.act(async()=>{rows()[79].props.onFocus();await tick();});
+ assert.equal(rows().length,150);
  renderer.act(()=>statusCallback(status));
  renderer.act(()=>{assert.equal(e.h.runTimer(3500),true);});
  assert.equal(tree.root.findAllByType('PlayerControls').length,0,'idle controls become automatic lyrics');

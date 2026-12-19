@@ -1,0 +1,109 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+
+const root = path.join(__dirname, '..', '..');
+const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
+const A = 'LomaTunes-app-for-Android/';
+const W = 'LomaTunes-app-for-Windows/';
+
+test('queue accepts all 50 account tracks, grid is account, no local fill', () => {
+  const hook = read(A + 'src/screens/player/usePlayerQueue.js');
+  assert.match(hook, /const QUEUE_PAGE_SIZE = 50;/);
+  assert.doesNotMatch(hook, /QUEUE_PAGE_SIZE = 10/);
+  assert.match(hook, /allowFallback: queueList\.length - index <= 1/);
+  assert.match(hook, /Grade de recomendações do Player/);
+  const service = read(A + 'src/services/recommendationService.js');
+  // Never request 50 and slice to 10 again.
+  assert.doesNotMatch(service, /youtubeRadio\(\s*seedVideoId, 50, reset\)/);
+  assert.match(service, /Math\.min\(50, wanted/);
+  // Connected account: no local related selection in build/extend.
+  assert.match(service, /radio\.tracks\.length >= maxResults \|\| radio\.accountState/);
+  assert.match(service, /gridSourceOf\(radio\)/);
+  assert.match(service, /source: 'local'/);
+  assert.match(service, /queueSource === 'web-account'/);
+  // Clicking an account next song keeps the following order.
+  const playback = read(A + 'src/screens/player/usePlayerPlayback.js');
+  assert.match(playback, /meta\.radioSource !== 'web-account'/);
+  const list = read(A + 'src/screens/player/PlayerQueueList.js');
+  assert.match(list, /da sua conta do YouTube Music/);
+});
+
+test('videoclip failure: native stage in diagnostics, audio restored, no advance', () => {
+  const gate = read(A + 'src/utils/videoLoadGate.js');
+  assert.match(gate, /timeoutMs = 50000/);
+  const playback = read(A + 'src/screens/player/usePlayerPlayback.js');
+  assert.match(playback, /nativeLog: String\(err\.nativeLog/);
+  assert.match(playback, /video-failed-audio-restored/);
+  assert.match(playback, /Platform\.OS !== 'windows'/);
+  assert.match(playback, /reason: loaded\?\.reason/);
+  const engine = read(W + 'native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.match(engine, /adaptiveFailed generation=/);
+  assert.match(engine, /adaptiveBitrates generation=/);
+  assert.match(engine, /nativeLog/);
+  const log = read(W + 'native/LomaTunesPlayer/PlayerLog.h');
+  assert.match(log, /RecentLines/);
+  const view = read(W + 'native/LomaTunesPlayer/LomaTunesVideoView.cpp');
+  assert.match(view, /SizeChanged/);
+  assert.match(view, /video-surface attach failed hr=/);
+  assert.match(view, /NaturalVideoWidth\(\) > 0/);
+  const adapter = read(W + 'src/adapters/expo-av.windows.js');
+  assert.match(adapter, /nativeLog: status\.nativeLog/);
+});
+
+test('fullscreen: Windows backdrop overscan 192 and monitor rect re-asserted', () => {
+  const audio = read(W + 'src/adapters/PlayerAudioView.windows.js');
+  assert.match(audio, /top: -192, left: -192, right: -192/);
+  assert.match(audio, /screenHeight \+ 384/);
+  const shell = read(W + 'windows/LomaTunesWindows/LomaTunesWindows.cpp');
+  assert.match(shell, /ForceFullscreenMonitorRect/);
+  assert.match(shell, /DidSizeChange\(\)/);
+  assert.match(shell, /GetClientRect\(hwnd, &client\)/);
+});
+
+test('miniplayer line transition, persistence and profile close', () => {
+  const cpp = read(W + 'native/LomaTunesMiniPlayer/MiniPlayerWindow.cpp');
+  assert.match(cpp, /animatedIndex/);
+  assert.match(cpp, /LyricEasing/);
+  assert.match(cpp, /elapsed \/ 300\.0/);
+  assert.match(cpp, /g_karaokeCaches\[2\]/);
+  assert.match(cpp, /g_lyricTransition\.active/);
+  const service = read(A + 'src/services/miniPlayerService.js');
+  assert.match(service, /registerPlayerSession/);
+  assert.match(service, /detachPlayerSession/);
+  assert.match(service, /clearPlayerSession/);
+  const player = read(A + 'src/screens/Player.js');
+  assert.match(player, /detachPlayerSession\(\);/);
+  const app = read(W + 'src/App.js');
+  assert.match(app, /clearPlayerSession\(\);/);
+  assert.match(app, /snapshot\.activeId !== knownActiveId/);
+});
+
+test('narrow cover square without bands and play centered', () => {
+  const player = read(A + 'src/screens/Player.js');
+  assert.match(player, /const narrowArtwork = screenWidth < 900;/);
+  assert.match(player, /height: narrowArtwork \? artworkDisplayWidth/);
+  assert.match(player, /setArtworkRatio\(1\)/);
+  for (const view of [A + 'src/screens/player/PlayerAudioView.js',
+    W + 'src/adapters/PlayerAudioView.windows.js']) {
+    assert.match(read(view), /adaptiveLayout\?\.width < 900 \? 'cover' : 'contain'/);
+    assert.match(read(view), /narrow=\{adaptiveLayout\?\.width < 900\}/);
+  }
+  const controls = read(A + 'src/components/PlayerControls.js');
+  assert.match(controls, /containerNarrow/);
+  assert.match(controls, /backNarrow/);
+  assert.match(controls, /mediaNarrow/);
+});
+
+test('natural end autoplays, manual pause does not', () => {
+  const playback = read(A + 'src/screens/player/usePlayerPlayback.js');
+  assert.match(playback, /desiredPlayingRef/);
+  assert.match(playback, /missedFinish/);
+  assert.match(playback, /desiredPlayingRef\.current = !isPlayingRef\.current/);
+  assert.match(playback, /advanceAfterFinishRef\.current\(\)/);
+  // Outside the Player the detached session receives status.
+  const service = read(A + 'src/services/miniPlayerService.js');
+  assert.match(service, /onPlaybackStatusChange/);
+  assert.match(service, /didJustFinish: status\.didJustFinish/);
+});

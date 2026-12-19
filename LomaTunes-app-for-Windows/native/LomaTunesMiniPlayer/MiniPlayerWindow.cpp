@@ -423,21 +423,51 @@ struct KaraokeLayoutCache {
   std::vector<float> widths;
   std::vector<std::vector<int>> visual;
 };
-KaraokeLayoutCache g_karaokeCache;
+KaraokeLayoutCache g_karaokeCaches[2];
+int g_karaokeCacheNext = 0;
 
 void PaintKaraokeLine(Gdiplus::Graphics &graphics, LyricLine const &line,
                       Gdiplus::RectF const &area, float centerY, float scale,
-                      double positionMs) {
+                      double positionMs, float alpha = 1.0f,
+                      float sizeFactor = 1.0f) {
   using namespace Gdiplus;
   FontFamily family(L"Segoe UI");
   Font font(&family, 19 * scale, FontStyleBold, UnitPixel);
-  SolidBrush baseBrush(Color(110, 255, 255, 255));
-  SolidBrush greenBrush(Color(255, 0x1D, 0xB9, 0x54));
+  SolidBrush baseBrush(Color(static_cast<BYTE>(110 * alpha), 255, 255, 255));
+  SolidBrush greenBrush(Color(static_cast<BYTE>(255 * alpha), 0x1D, 0xB9, 0x54));
+  // Size interpolation during line transition via transform, so
+  // cached measurements (base 19px) stay valid every frame.
+  GraphicsState sizeState = graphics.Save();
+  if (sizeFactor != 1.0f) {
+    float cx = area.X + area.Width / 2;
+    graphics.TranslateTransform(cx, centerY);
+    graphics.ScaleTransform(sizeFactor, sizeFactor);
+    graphics.TranslateTransform(-cx, -centerY);
+  }
   StringFormat format;
   format.SetFormatFlags(StringFormatFlagsNoWrap);
   format.SetLineAlignment(StringAlignmentCenter);
 
-  KaraokeLayoutCache &cache = g_karaokeCache;
+  // Two-entry cache: during a line transition the outgoing and
+  // incoming karaoke lines paint in the same frame; a single-entry
+  // cache missed on both and re-measured every segment per frame.
+  KaraokeLayoutCache *cachePtr = nullptr;
+  for (auto &entry : g_karaokeCaches) {
+    if (entry.lineTimeMs == line.timeMs &&
+        entry.segmentCount == line.segments.size() &&
+        !line.segments.empty() &&
+        entry.firstText == line.segments.front().text &&
+        entry.lastText == line.segments.back().text &&
+        entry.areaWidth == area.Width && entry.scale == scale) {
+      cachePtr = &entry;
+      break;
+    }
+  }
+  if (!cachePtr) {
+    cachePtr = &g_karaokeCaches[g_karaokeCacheNext];
+    g_karaokeCacheNext = 1 - g_karaokeCacheNext;
+  }
+  KaraokeLayoutCache &cache = *cachePtr;
   bool cacheHit = cache.lineTimeMs == line.timeMs &&
                   cache.segmentCount == line.segments.size() &&
                   !line.segments.empty() &&
@@ -525,6 +555,36 @@ void PaintKaraokeLine(Gdiplus::Graphics &graphics, LyricLine const &line,
     }
     y += lineHeight;
   }
+  graphics.Restore(sizeState);
+}
+
+// Smooth line-to-line transition (Davi 0.4.5: green fluid, line
+// change dry). animatedIndex slides 300ms with the Player's
+// cubic-bezier(0.26,0.86,0.44,0.985); karaoke clock/segments are
+// untouched and no timestamps are invented.
+struct LyricTransition {
+  double animatedIndex = -1;
+  double fromIndex = -1;
+  int toIndex = -1;
+  Clock::time_point startedAt{};
+  std::wstring identity;
+  double lastPositionMs = -1;
+  bool active = false;
+};
+LyricTransition g_lyricTransition;
+
+double LyricEasing(double t) {
+  // cubic-bezier(0.26, 0.86, 0.44, 0.985), bisection on x.
+  auto bezier = [](double u, double a, double b) {
+    double v = 1 - u;
+    return 3 * v * v * u * a + 3 * v * u * u * b + u * u * u;
+  };
+  double lo = 0, hi = 1;
+  for (int i = 0; i < 24; ++i) {
+    double mid = (lo + hi) / 2;
+    if (bezier(mid, 0.26, 0.44) < t) lo = mid; else hi = mid;
+  }
+  return bezier((lo + hi) / 2, 0.86, 0.985);
 }
 
 void PaintLyrics(Gdiplus::Graphics &graphics, State const &state,
@@ -550,27 +610,73 @@ void PaintLyrics(Gdiplus::Graphics &graphics, State const &state,
     int active = ActiveLyricIndex(state, positionMs);
     float lineHeight = 52 * layout.scale;
     float centerY = area.Y + area.Height / 2;
-    for (int offset = -2; offset <= 2; ++offset) {
-      int index = active + offset;
+    std::wstring identity = state.title + L"\n" + state.artist + L"\n" +
+        state.lyricsLines.front().text;
+    auto &transition = g_lyricTransition;
+    bool snap = transition.identity != identity ||
+        transition.animatedIndex < 0 ||
+        std::abs(positionMs - transition.lastPositionMs) > 1500;
+    if (snap) {
+      transition.animatedIndex = std::max(active, 0);
+      transition.fromIndex = transition.animatedIndex;
+      transition.toIndex = active;
+      transition.active = false;
+    } else if (active >= 0 && active != transition.toIndex) {
+      if (active == transition.toIndex + 1) {
+        // Natural advance (retarget from current animated value if
+        // a short line changes mid-transition).
+        transition.fromIndex = transition.animatedIndex;
+        transition.toIndex = active;
+        transition.startedAt = Clock::now();
+        transition.active = true;
+      } else {
+        transition.animatedIndex = active;
+        transition.fromIndex = active;
+        transition.toIndex = active;
+        transition.active = false;
+      }
+    }
+    if (transition.active) {
+      double elapsed = std::chrono::duration<double, std::milli>(
+                           Clock::now() - transition.startedAt)
+                           .count();
+      double t = std::min(1.0, elapsed / 300.0);
+      transition.animatedIndex = transition.fromIndex +
+          (transition.toIndex - transition.fromIndex) * LyricEasing(t);
+      if (t >= 1.0) {
+        transition.animatedIndex = transition.toIndex;
+        transition.active = false;
+      }
+    }
+    transition.identity = identity;
+    transition.lastPositionMs = positionMs;
+    double animated = transition.animatedIndex;
+    int first = static_cast<int>(std::floor(animated)) - 2;
+    int last = static_cast<int>(std::ceil(animated)) + 2;
+    for (int index = first; index <= last; ++index) {
       if (index < 0 || index >= static_cast<int>(state.lyricsLines.size())) {
         continue;
       }
-      RectF lineRect(area.X, centerY + offset * lineHeight - lineHeight / 2,
-                     area.Width, lineHeight);
-      bool isActive = offset == 0;
-      if (isActive && !state.lyricsLines[index].segments.empty()) {
-        PaintKaraokeLine(graphics, state.lyricsLines[index], area, centerY,
-                         layout.scale, positionMs);
+      double distance = std::abs(index - animated);
+      float closeness = static_cast<float>(std::max(0.0, 1.0 - distance));
+      float y = centerY + static_cast<float>(index - animated) * lineHeight;
+      RectF lineRect(area.X, y - lineHeight / 2, area.Width, lineHeight);
+      BYTE alpha = static_cast<BYTE>(160 + 95 * closeness);
+      if (!state.lyricsLines[index].segments.empty() && distance < 1.0) {
+        // Both outgoing and incoming lines keep karaoke during the
+        // slide; alpha/size interpolate with distance to center.
+        PaintKaraokeLine(graphics, state.lyricsLines[index], area, y,
+                         layout.scale, positionMs,
+                         0.63f + 0.37f * closeness,
+                         (16.0f + 3.0f * closeness) / 19.0f);
         continue;
       }
+      Font lineFont(&family, (16 + 3 * closeness) * layout.scale,
+                    distance < 0.5 ? FontStyleBold : FontStyleRegular,
+                    UnitPixel);
+      SolidBrush lineBrush(Color(alpha, 255, 255, 255));
       graphics.DrawString(state.lyricsLines[index].text.c_str(), -1,
-                          isActive ? &activeFont : &dimFont, lineRect, &center,
-                          isActive ? &activeBrush : &dimBrush);
-    }
-    if (active < 0 && !state.lyricsLines.empty()) {
-      RectF lineRect(area.X, centerY - lineHeight / 2, area.Width, lineHeight);
-      graphics.DrawString(state.lyricsLines[0].text.c_str(), -1, &dimFont,
-                          lineRect, &center, &dimBrush);
+                          &lineFont, lineRect, &center, &lineBrush);
     }
     return;
   }
@@ -834,7 +940,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
         InvalidateRect(hwnd, nullptr, FALSE);
       } else if (g_visible) {
         auto state = Snapshot();
-        if (state->isPlaying) {
+        if (state->isPlaying || g_lyricTransition.active) {
           Layout layout = ComputeLayout(hwnd);
           RECT frame = FrameInvalidateRect(layout);
           InvalidateRect(hwnd, &frame, FALSE);
