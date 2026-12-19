@@ -122,6 +122,13 @@ const styles = StyleSheet.create({
     color: '#727272',
     lineHeight: 20,
   },
+  logsButton: {
+    width: '100%',
+    backgroundColor: '#1DB954',
+    padding: 15,
+    borderRadius: 25,
+    alignItems: 'center',
+  },
   logsSection: {
     width: '100%',
     backgroundColor: '#1c1c1c',

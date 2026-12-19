@@ -134,6 +134,13 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     )
 
     @ReactMethod
+    fun getAudioStreamWithOptions(url: String, quality: String, alternateClient: Boolean, promise: Promise) = request(
+        "audio_stream",
+        mapOf("url" to url, "quality" to quality, "alternateClient" to alternateClient),
+        promise
+    )
+
+    @ReactMethod
     fun getVideoStream(url: String, quality: String, promise: Promise) = request(
         "video_stream", mapOf("url" to url, "quality" to quality), promise
     )

@@ -44,6 +44,7 @@ import LibraryScreen from './src/screens/Library';
 import PlaylistDetailScreen from './src/screens/PlaylistDetail';
 import ProfileScreen from './src/screens/Profile';
 import DataManagementScreen from './src/screens/DataManagement';
+import LogsScreen from './src/screens/Logs';
 import KioskWifiScreen from './src/screens/KioskWifiScreen';
 import BoxCompanionScreen from './src/screens/BoxCompanion';
 import { runBoxBackground, startBoxCompanion } from './src/services/boxCompanion';
@@ -164,6 +165,13 @@ function AppNavigator() {
           {(props) => (
             <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
               <DataManagementScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
+        <Stack.Screen name="Logs">
+          {(props) => (
+            <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
+              <LogsScreen {...props} />
             </SafeAreaView>
           )}
         </Stack.Screen>

@@ -53,6 +53,7 @@ import LibraryScreen from '../../LomaTunes-app-for-Android/src/screens/Library';
 import PlaylistDetailScreen from '../../LomaTunes-app-for-Android/src/screens/PlaylistDetail';
 import ProfileScreen from '../../LomaTunes-app-for-Android/src/screens/Profile';
 import DataManagementScreen from '../../LomaTunes-app-for-Android/src/screens/DataManagement';
+import LogsScreen from '../../LomaTunes-app-for-Android/src/screens/Logs';
 
 // Remote control / focus (shared) and the original top tab bar
 import TopTabBar, {
@@ -277,6 +278,10 @@ function AppNavigator() {
           <Stack.Screen
             name="DataManagement"
             component={DataManagementScreen}
+          />
+          <Stack.Screen
+            name="Logs"
+            component={LogsScreen}
           />
           <Stack.Screen
             name="PlaylistDetail"

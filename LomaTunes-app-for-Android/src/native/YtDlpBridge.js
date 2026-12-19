@@ -140,9 +140,13 @@ export async function getStreamUrl(url, formatId = '', type = 'audio') {
   return call('getStreamUrl', url, formatId, type);
 }
 
-export async function getAudioStream(url, quality = 'high', _options = {}) {
-  // alternateClient is a Windows extraction-client rotation; Android
-  // re-extraction already returns a freshly signed URL.
+export async function getAudioStream(url, quality = 'high', options = {}) {
+  // alternateClient rotates the extraction client on retry, exactly
+  // like Windows; older native builds without the method fall back.
+  if (options?.alternateClient === true
+      && typeof YtDlpModule?.getAudioStreamWithOptions === 'function') {
+    return call('getAudioStreamWithOptions', url, quality, true);
+  }
   return call('getAudioStream', url, quality);
 }
 

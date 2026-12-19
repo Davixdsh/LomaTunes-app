@@ -169,7 +169,7 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "stream_url":
             return stream_api.get_stream_url(url, payload.get("formatId"), payload.get("type", "audio"))
         if action == "audio_stream":
-            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")))
+            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True)
         if action == "video_stream":
             return stream_api.get_video_stream_url(url, str(payload.get("quality", "1080p")))
         if action == "video_file":

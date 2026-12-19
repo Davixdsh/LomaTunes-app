@@ -8,13 +8,12 @@
  * - Login (navigates to the authentication screen)
  * - Logout
  * - Usage statistics
- * - Diagnostics and Logs (category filters, copy, clear, refresh,
- *   details) — always at the end of the page
+ * - "Diagnóstico e Logs" button below About, opening its own screen
  * - Working vertical scrolling + D-pad support (focus scrolls the page)
  *
  * Thin composition: data in ./profile/useProfileData, header in
- * ./profile/ProfileHeader, actions in ./profile/ProfileActions, diagnostics
- * in ./profile/ProfileDiagnostics and styles in ./profile/Profile.styles.
+ * ./profile/ProfileHeader, actions in ./profile/ProfileActions and
+ * styles in ./profile/Profile.styles. Diagnostics live in ./Logs.
  */
 
 import React, { useState, useRef } from 'react';
@@ -23,6 +22,7 @@ import {
   Text,
   ScrollView,
   ActivityIndicator,
+  TouchableOpacity,
 } from 'react-native';
 
 import ApprovedChoicesModal from '../components/ApprovedChoicesModal';
@@ -30,7 +30,7 @@ import LyricsPickerModal from '../components/LyricsPickerModal';
 import { getCurrentTrack, getLastPlaybackTrack } from '../services/mediaService';
 import ProfileHeader from './profile/ProfileHeader';
 import ProfileActions, { WifiEntry } from './profile/ProfileActions';
-import ProfileDiagnostics from './profile/ProfileDiagnostics';
+import Focusable from '../components/Focusable';
 import useProfileData from './profile/useProfileData';
 import styles from './profile/Profile.styles';
 
@@ -116,7 +116,15 @@ export default function ProfileScreen({ navigation }) {
       </Text>
     </View>
 
-      <ProfileDiagnostics pageScrollRef={pageScrollRef} pageOffsetRef={pageOffsetRef} />
+      {/* Logs: a button below About opening its own screen, instead of
+          the giant diagnostics section at the end of this page. */}
+      <Focusable id="profile-logs" group="profile" order={6} scrollRef={pageScrollRef}
+        scrollOffsetRef={pageOffsetRef} onPress={() => navigation.navigate('Logs')}>
+        <TouchableOpacity focusable={false} style={styles.logsButton}
+          onPress={() => navigation.navigate('Logs')}>
+          <Text style={styles.loginButtonText}>Diagnóstico e Logs</Text>
+        </TouchableOpacity>
+      </Focusable>
     </ScrollView>
     <ApprovedChoicesModal visible={approvalsVisible} onClose={() => setApprovalsVisible(false)} />
     <LyricsPickerModal visible={lyricsSettingsVisible} track={lyricsTrack} returnGroup="profile" returnFocusId="profile-lyrics-settings" onClose={() => setLyricsSettingsVisible(false)} />

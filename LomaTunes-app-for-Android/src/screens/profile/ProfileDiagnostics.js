@@ -3,7 +3,6 @@ import {
   View,
   Text,
   TouchableOpacity,
-  Alert,
   Share,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
@@ -59,8 +58,9 @@ async function copyText(text) {
 }
 
 /**
- * Profile Diagnostics and Logs (always at the end of the page). Self-contained
- * component: has its own state, change subscription and actions.
+ * Profile Diagnostics and Logs, on its own screen (Profile > button
+ * below About). Self-contained component: has its own state, change
+ * subscription and actions.
  */
 export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
   const [logCategory, setLogCategory] = useState('ALL');
@@ -68,6 +68,7 @@ export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
   const [logCount, setLogCount] = useState(0);
   const [performanceSummary, setPerformanceSummary] = useState([]);
   const [expandedLogId, setExpandedLogId] = useState(null);
+  const [confirmingClear, setConfirmingClear] = useState(false);
 
   const refreshLogs = useCallback(() => {
     setLogs(getLogs({ category: logCategory, limit: LOG_DISPLAY_LIMIT }));
@@ -99,23 +100,14 @@ export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
     refreshLogs();
   }, [logCategory, refreshLogs]);
 
-  const handleClearLogs = useCallback(() => {
-    Alert.alert(
-      'Limpar logs',
-      'Remover todos os registros de diagnóstico deste dispositivo?',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Limpar',
-          style: 'destructive',
-          onPress: async () => {
-            await clearLogs();
-            setExpandedLogId(null);
-            refreshLogs();
-          },
-        },
-      ]
-    );
+  // Inline confirmation, not Alert.alert: its buttons are unreliable
+  // on Windows (same reason the history opt-in moved inline).
+  const handleClearLogs = useCallback(() => setConfirmingClear(true), []);
+  const confirmClearLogs = useCallback(async () => {
+    setConfirmingClear(false);
+    await clearLogs();
+    setExpandedLogId(null);
+    refreshLogs();
   }, [refreshLogs]);
 
   const handleRefreshLogs = useCallback(() => {
@@ -123,7 +115,7 @@ export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
     logEvent('REFRESH', 'Diagnósticos: snapshot aplicado à interface', { detail: { type: 'diagnostics', count: getLogCount() } });
   }, [refreshLogs]);
 
-  // Diagnostics and Logs (always at the end of the page).
+  // Diagnostics and Logs screen content.
   return (
     <View style={styles.logsSection}>
       <View style={styles.logsHeaderRow}>
@@ -209,6 +201,30 @@ export default function ProfileDiagnostics({ pageScrollRef, pageOffsetRef }) {
           </TouchableOpacity>
         </Focusable>
       </View>
+
+      {confirmingClear && (
+        <View>
+          <Text style={styles.logsHint}>Remover todos os registros de diagnóstico deste dispositivo?</Text>
+          <View style={styles.logActions}>
+            <Focusable id="logs-clear-confirm" group="profile" order={33}
+              scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+              onPress={confirmClearLogs}>
+              <TouchableOpacity focusable={false} onPress={confirmClearLogs}
+                style={[styles.logActionButton, styles.logActionDanger]}>
+                <Text style={[styles.logActionText, styles.logActionDangerText]}>Limpar</Text>
+              </TouchableOpacity>
+            </Focusable>
+            <Focusable id="logs-clear-cancel" group="profile" order={34}
+              scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+              onPress={() => setConfirmingClear(false)}>
+              <TouchableOpacity focusable={false} onPress={() => setConfirmingClear(false)}
+                style={styles.logActionButton}>
+                <Text style={styles.logActionText}>Cancelar</Text>
+              </TouchableOpacity>
+            </Focusable>
+          </View>
+        </View>
+      )}
 
       {/* Records */}
       {logs.length === 0 ? (
