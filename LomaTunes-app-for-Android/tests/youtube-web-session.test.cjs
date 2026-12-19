@@ -161,6 +161,22 @@ test('windows login window never creates a WinUI Xaml Window (0.4.2 crash)', () 
   assert.match(module, /WEB_SESSION_ERROR/);
 });
 
+test('windows login window parses Python json.dumps spacing (0.4.3 flash-close)', () => {
+  const cpp = readWindows(
+    'native/LomaTunesWebSession/WebSessionWindow.cpp');
+  // Embedded Python answers {"success": true, ...} (space after the
+  // colon). Exact-match readers for "success":true never saw success,
+  // so capture preparation always read as failure and the window
+  // flashed open and closed. Readers must skip whitespace, and a
+  // real prepare failure must surface Python's code/error.
+  assert.match(cpp, /JsonValueStart/);
+  assert.doesNotMatch(cpp, /"\\\\":true"|"\\\\":\\\\""/);
+  assert.match(cpp, /capture prepare failed code=/);
+  assert.match(cpp, /JsonStringField\(result, "code"\)/);
+  const main = read('python/ytdlp/main.py');
+  assert.match(main, /json\.dumps\(result, ensure_ascii=False\)/);
+});
+
 test('home fallback is honest when no web session is connected', () => {
   const home = read('src/screens/Home.js');
   // OAuth-only / no web session: never claim the account home was

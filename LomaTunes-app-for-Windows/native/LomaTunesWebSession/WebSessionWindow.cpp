@@ -71,14 +71,49 @@ std::string JsonEscape(const std::string& text) {
   return out;
 }
 
+// Embedded Python answers with json.dumps, whose default separators
+// put a space after the colon: {"success": true, ...}. These tiny
+// field readers must skip whitespace around the colon/value — the
+// exact-match versions never saw "success":true, so every capture
+// preparation read as failure and the login window flashed open and
+// closed with "Não foi possível preparar o login web neste perfil"
+// (0.4.3, Davi's test). Native error JSON uses no spaces; both
+// spellings must parse.
+size_t JsonValueStart(const std::string& json, const std::string& key) {
+  const std::string needle = "\"" + key + "\"";
+  size_t pos = json.find(needle);
+  if (pos == std::string::npos) return std::string::npos;
+  pos += needle.size();
+  while (pos < json.size() &&
+         (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' ||
+          json[pos] == '\n')) {
+    ++pos;
+  }
+  if (pos >= json.size() || json[pos] != ':') return std::string::npos;
+  ++pos;
+  while (pos < json.size() &&
+         (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' ||
+          json[pos] == '\n')) {
+    ++pos;
+  }
+  return pos;
+}
+
 std::string JsonStringField(const std::string& json, const std::string& key) {
-  const std::string needle = "\"" + key + "\":\"";
-  const size_t start = json.find(needle);
-  if (start == std::string::npos) return "";
+  size_t i = JsonValueStart(json, key);
+  if (i == std::string::npos || i >= json.size() || json[i] != '"') {
+    return "";
+  }
   std::string value;
-  for (size_t i = start + needle.size(); i < json.size(); ++i) {
+  for (++i; i < json.size(); ++i) {
     if (json[i] == '\\' && i + 1 < json.size()) {
-      value += json[++i];
+      const char escaped = json[++i];
+      switch (escaped) {
+        case 'n': value += '\n'; break;
+        case 'r': value += '\r'; break;
+        case 't': value += '\t'; break;
+        default: value += escaped; break;
+      }
     } else if (json[i] == '"') {
       break;
     } else {
@@ -89,7 +124,8 @@ std::string JsonStringField(const std::string& json, const std::string& key) {
 }
 
 bool JsonBoolField(const std::string& json, const std::string& key) {
-  return json.find("\"" + key + "\":true") != std::string::npos;
+  const size_t pos = JsonValueStart(json, key);
+  return pos != std::string::npos && json.compare(pos, 4, "true") == 0;
 }
 
 std::wstring Utf8ToWide(const std::string& text) {
@@ -629,11 +665,23 @@ void WindowThread(std::shared_ptr<State> state) {
             }
           }
           state->beginOk = true;
+          WriteLog("capture prepared");
         } else {
+          // Surface Python's real reason (profile mismatch, storage)
+          // instead of one generic message; log stage/code only.
+          const std::string code = JsonStringField(result, "code");
+          const std::string error = JsonStringField(result, "error");
+          WriteLog("capture prepare failed code=" +
+                   (code.empty() ? std::string("UNKNOWN") : code));
           state->Finish(
-              "{\"success\":false,\"code\":\"WEB_SESSION_ERROR\","
-              "\"error\":\"Não foi possível preparar o login web neste "
-              "perfil.\"}");
+              "{\"success\":false,\"code\":\"" +
+              JsonEscape(code.empty() ? "WEB_SESSION_ERROR" : code) +
+              "\",\"error\":\"" +
+              JsonEscape(error.empty()
+                             ? "Não foi possível preparar o login web "
+                               "neste perfil."
+                             : error) +
+              "\"}");
         }
       });
     }).detach();
