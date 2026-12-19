@@ -183,11 +183,12 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
     }
     {
       auto session0 = player.PlaybackSession();
-      auto size = session0.NaturalVideoSize();
       lomatunes::player_log::Write(
           "video-surface attach attached=" + std::to_string(attached ? 1 : 0) +
-          " natural=" + std::to_string(static_cast<int64_t>(size.Width)) + "x" +
-          std::to_string(static_cast<int64_t>(size.Height)) +
+          " natural=" +
+          std::to_string(static_cast<int64_t>(session0.NaturalVideoWidth())) +
+          "x" +
+          std::to_string(static_cast<int64_t>(session0.NaturalVideoHeight())) +
           " durationMs=" +
           std::to_string(static_cast<int64_t>(
               std::chrono::duration_cast<std::chrono::milliseconds>(
