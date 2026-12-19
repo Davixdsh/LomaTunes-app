@@ -22,6 +22,7 @@ import { clearSearchCache } from './searchService';
 import { youtubeAuthClearAll, youtubeAuthSetProfile, deleteOfflineFiles } from '../native/YtDlpBridge';
 import { clearWebSessionConsent } from './youtubeWebSessionService';
 import { notifyYouTubeAccountChanged } from './youtubeAccountService';
+import { clearPlayerQueueSession } from './playerQueueSession';
 
 export async function clearAllCache() {
   const results = await Promise.allSettled([
@@ -212,6 +213,7 @@ export async function deleteProfile(profileId) {
     }
     const removed = await removeProfile(profileId);
     if (!removed.success) return removed;
+    clearPlayerQueueSession(profileId);
     return { success: true, wasActive, profiles: removed.profiles, activeId: removed.activeId };
   } catch (error) {
     await youtubeAuthSetProfile(previousActiveId).catch(() => null);

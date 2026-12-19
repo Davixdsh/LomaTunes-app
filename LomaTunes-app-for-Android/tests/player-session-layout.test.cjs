@@ -65,3 +65,26 @@ test('fullscreen backdrop overscans and lyrics get more centered height', () => 
   assert.match(lyrics, /paddingBottom: viewportHeight \/ 2/);
   assert.doesNotMatch(lyrics, /numberOfLines=/);
 });
+
+test('switching profile stops previous playback and keeps queues per profile', () => {
+  const app = read('App.js');
+  assert.match(app, /snapshot\.activeId !== knownActiveId/);
+  assert.match(app, /await stopAudio\(\)/);
+  assert.match(app, /await hideMiniPlayer\(\)/);
+  // Stop happens before the navigator remounts under the new profile.
+  assert.ok(app.indexOf('await stopAudio()') < app.indexOf('setProfileGate(gate'));
+  const svc = loadQueueSession();
+  svc.savePlayerQueueSession({ profileId: 'principal', queue: [{ uri: 'a' }, { uri: 'b' }], queueIndex: 0 });
+  svc.savePlayerQueueSession({ profileId: 'outro', queue: [{ uri: 'x' }], queueIndex: 0 });
+  // Origin queue survives for when that profile returns; the new
+  // profile never restores the other profile's queue.
+  assert.deepEqual(
+    svc.restorePlayerQueueSession({ profileId: 'principal', trackUri: 'a' }).queue.map(t => t.uri),
+    ['a', 'b']);
+  assert.equal(svc.restorePlayerQueueSession({ profileId: 'outro', trackUri: 'a' }), null);
+  svc.clearPlayerQueueSession('outro');
+  assert.equal(svc.restorePlayerQueueSession({ profileId: 'outro', trackUri: 'x' }), null);
+  assert.ok(svc.restorePlayerQueueSession({ profileId: 'principal', trackUri: 'a' }));
+  const data = read('src/services/dataManagementService.js');
+  assert.match(data, /clearPlayerQueueSession\(profileId\)/);
+});

@@ -10,27 +10,29 @@
 // Choosing a different song replaces it through the normal Player
 // flow; switching local profile never restores another profile's
 // queue (the snapshot is keyed by profile id).
-let snapshot = null;
+const snapshots = new Map();
 
 export function savePlayerQueueSession({ profileId, queue, queueIndex, seedKey, seedTrack, isPlaylistQueue } = {}) {
   if (!Array.isArray(queue) || !queue.length) return;
-  snapshot = {
-    profileId: String(profileId || 'principal'),
+  const id = String(profileId || 'principal');
+  snapshots.set(id, {
+    profileId: id,
     queue: queue.slice(),
     queueIndex: Math.min(Math.max(0, Number(queueIndex) || 0), queue.length - 1),
     seedKey: seedKey || null,
     seedTrack: seedTrack || null,
     isPlaylistQueue: isPlaylistQueue === true,
-  };
+  });
 }
 
 export function restorePlayerQueueSession({ profileId, trackUri } = {}) {
+  const snapshot = snapshots.get(String(profileId || 'principal'));
   if (!snapshot) return null;
-  if (snapshot.profileId !== String(profileId || 'principal')) return null;
   if (trackUri && !snapshot.queue.some((item) => item && item.uri === trackUri)) return null;
   return { ...snapshot, queue: snapshot.queue.slice() };
 }
 
-export function clearPlayerQueueSession() {
-  snapshot = null;
+export function clearPlayerQueueSession(profileId) {
+  if (profileId) snapshots.delete(String(profileId));
+  else snapshots.clear();
 }

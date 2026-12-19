@@ -33,6 +33,8 @@ import { refreshImportedPlaylists } from './src/services/playlistImport';
 import { loadProfiles, onProfileChange } from './src/services/profileService';
 import { youtubeAuthSetProfile } from './src/native/YtDlpBridge';
 import { notifyYouTubeAccountChanged } from './src/services/youtubeAccountService';
+import { stopAudio } from './src/services/mediaService';
+import { hideMiniPlayer } from './src/services/miniPlayerService';
 import ProfilePickerScreen from './src/screens/ProfilePicker';
 
 // Screens
@@ -232,7 +234,9 @@ export default function App() {
   const [profileGate, setProfileGate] = useState({ ready: false, chosen: false, activeId: null });
   useEffect(() => {
     let alive = true;
+    let knownActiveId = null;
     loadProfiles().then(async (snapshot) => {
+      knownActiveId = snapshot.activeId;
       await youtubeAuthSetProfile(snapshot.activeId).catch(() => {});
       if (alive) {
         setProfileGate({
@@ -245,6 +249,18 @@ export default function App() {
       if (alive) setProfileGate({ ready: true, chosen: true, activeId: null });
     });
     const off = onProfileChange(async (snapshot) => {
+      // Playback belongs to the profile that started it. Switching,
+      // creating (and entering) or deleting the active profile must
+      // stop and clear the previous profile's track -- playing or
+      // paused -- before the new profile mounts, so its music, the
+      // now-playing bar and the Player never leak across profiles.
+      // Renames and deleting another profile keep the same activeId
+      // and never interrupt playback.
+      if (knownActiveId && snapshot.activeId !== knownActiveId) {
+        await stopAudio().catch(() => {});
+        await hideMiniPlayer().catch(() => {});
+      }
+      knownActiveId = snapshot.activeId;
       // Swap the Python Google session BEFORE remounting: remounting
       // first let Home/Profile read the previous profile's account
       // (recommendations, name, photo) under the new profile.
