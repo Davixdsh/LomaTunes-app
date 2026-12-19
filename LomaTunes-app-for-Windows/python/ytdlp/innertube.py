@@ -1289,71 +1289,87 @@ def _oauth_profile(token):
     return str(snippet.get("title") or ""), avatar
 
 
-def _tv_account_profile():
-    """Name/avatar from account/accounts_list as TVHTML5.
+def _account_identity_from_item(item):
+    """Name/avatar from one structurally identified account item.
 
-    The OAuth device token is accepted under the TVHTML5 context, so
-    profile data does not depend on the YouTube Data API being enabled
-    in the Google Cloud project (channels?mine=true fails without it,
-    which left name/avatar empty after a successful login).
+    Only the canonical accountName/accountPhoto fields of that item are
+    read. Generic name/content/avatar nodes elsewhere in an accounts
+    response can belong to another account, a channel, or UI text, so
+    they are never identity evidence.
+    """
+    raw_name = item.get("accountName")
+    if isinstance(raw_name, dict):
+        name = _runs_text(raw_name) or str(raw_name.get("content") or "")
+    elif isinstance(raw_name, str):
+        name = raw_name
+    else:
+        name = ""
+    avatar = ""
+    photo = item.get("accountPhoto")
+    if isinstance(photo, dict):
+        avatar = _best_thumbnail(photo.get("thumbnails"))
+        if not avatar:
+            # Newer shapes can nest an avatarViewModel under the same
+            # canonical accountPhoto field; the search stays bounded to
+            # this selected account item.
+            for node in _walk(photo):
+                view = node.get("avatarViewModel")
+                if isinstance(view, dict):
+                    avatar = _best_thumbnail(
+                        ((view.get("image") or {}).get("sources")) or [])
+                    if avatar:
+                        break
+    return name.strip(), avatar
+
+
+def _tv_account_profile():
+    """Name/avatar of the token's selected account via TVHTML5.
+
+    accounts_list can contain several identities (the account's own
+    channel plus brand channels / other accounts). Only the item marked
+    isSelected is the connected identity. A device-flow token is bound
+    to one account, so a sole account item is also structural evidence;
+    with several items and none selected, guessing the first one could
+    display somebody else's name, so no identity is returned.
     """
     data = _post("www.youtube.com", "account/accounts_list", "TVHTML5", {},
                  account_required=True)
+    items = []
     for node in _walk(data):
-        for key in ("activeAccountHeaderRenderer", "accountItemRenderer",
-                    "accountSectionListRenderer"):
-            header = node.get(key)
-            if not isinstance(header, dict):
-                continue
-            name = (_runs_text(header.get("accountName"))
-                    or _runs_text(header.get("name"))
-                    or _runs_text(header.get("channelHandle")))
-            avatar = ""
-            for photo_key in ("accountPhoto", "photo", "avatar", "thumbnail"):
-                photo = header.get(photo_key) or {}
-                if isinstance(photo, dict):
-                    avatar = _best_thumbnail(photo.get("thumbnails"))
-                if avatar:
-                    break
-            if name or avatar:
-                return name, avatar
-    # Newer TV shapes: avatarViewModel image sources and name/title
-    # content fields anywhere in the accounts list.
-    name, avatar = "", ""
+        for key in ("accountItem", "accountItemRenderer"):
+            item = node.get(key)
+            if isinstance(item, dict):
+                items.append(item)
+    selected = [item for item in items if item.get("isSelected") is True]
+    if selected:
+        return _account_identity_from_item(selected[0])
+    if len(items) == 1:
+        return _account_identity_from_item(items[0])
+    if items:
+        return "", ""
+    # Some responses expose only the active-account header instead of
+    # the account list. That renderer is itself the active identity;
+    # still read only its canonical accountName/accountPhoto fields.
     for node in _walk(data):
-        view = node.get("avatarViewModel")
-        if isinstance(view, dict) and not avatar:
-            avatar = _best_thumbnail(((view.get("image") or {}).get("sources")) or [])
-        if not name:
-            for key in ("accountName", "channelName", "name"):
-                value = node.get(key)
-                if isinstance(value, dict):
-                    name = _runs_text(value) or str(value.get("content") or "")
-                elif isinstance(value, str) and value:
-                    name = value
-                if name:
-                    break
-        if name and avatar:
-            break
-    return name, avatar
+        header = node.get("activeAccountHeaderRenderer")
+        if isinstance(header, dict):
+            return _account_identity_from_item(header)
+    return "", ""
 
 
 def _account_menu_profile():
-    """Name/avatar from the web account menu (cookie sessions)."""
+    """Name/avatar from the web account menu (cookie sessions).
+
+    Only activeAccountHeaderRenderer is read: it is the cookie
+    session's active account, unlike switcher items for other
+    identities that can appear in the same response.
+    """
     data = _post("music.youtube.com", "account/account_menu", "WEB_REMIX", {},
                  account_required=True)
     for node in _walk(data):
         header = node.get("activeAccountHeaderRenderer")
         if isinstance(header, dict):
-            name = _runs_text(header.get("accountName"))
-            avatar = ""
-            for key in ("accountPhoto", "photo", "avatar"):
-                photo = header.get(key) or {}
-                if isinstance(photo, dict):
-                    avatar = _best_thumbnail(photo.get("thumbnails"))
-                if avatar:
-                    break
-            return name, avatar
+            return _account_identity_from_item(header)
     return "", ""
 
 
@@ -1368,7 +1384,11 @@ def account_status():
         name, avatar = "", ""
         if token:
             # TVHTML5 accounts_list first (token's own client), then the
-            # Data API, then the cookie menu only when a cookie exists.
+            # Data API channels?mine=true. Both are bound to this OAuth
+            # token. A legacy cookie is deliberately NOT consulted here:
+            # it can belong to a different account, and filling a missing
+            # OAuth name/photo from it displayed that other identity as
+            # if it were the connected Google account.
             for lookup in (_tv_account_profile,
                            lambda: _oauth_profile(token)):
                 try:
@@ -1381,13 +1401,6 @@ def account_status():
                 avatar = avatar or found_avatar
                 if name and avatar:
                     break
-            if (not name or not avatar) and _auth.has_cookie():
-                try:
-                    menu_name, menu_avatar = _account_menu_profile()
-                    name = name or menu_name
-                    avatar = avatar or menu_avatar
-                except Exception:
-                    pass
         return {"success": True, "signedIn": True, "accountName": name,
                 "avatarUrl": avatar, "oauthConfigured": configured}
     if not _auth.has_cookie():

@@ -15,7 +15,7 @@ function loadProfileService(storage) {
     .replace(/^export\s+/gm, '');
   return new Function(
     'AsyncStorage',
-    `${source}; return { DEFAULT_PROFILE_ID, loadProfiles, getProfilesSnapshot, getActiveProfileId, isDefaultProfile, profileScopedKey, profileScopedScope, setActiveProfile, createProfile, updateActiveProfileIdentity };`,
+    `${source}; return { DEFAULT_PROFILE_ID, loadProfiles, getProfilesSnapshot, getActiveProfileId, isDefaultProfile, profileScopedKey, profileScopedScope, setActiveProfile, createProfile, updateActiveProfileIdentity, clearActiveProfileIdentity };`,
   )(storage);
 }
 
@@ -61,13 +61,57 @@ test('new profile is isolated and starts signed out', async () => {
 test('identity snapshot feeds picker photo and name', async () => {
   const svc = loadProfileService(fakeStorage());
   await svc.loadProfiles();
-  await svc.updateActiveProfileIdentity({ name: 'Davi', avatarUrl: 'https://example.com/a.jpg' });
+  await svc.updateActiveProfileIdentity({ name: 'Real Channel', avatarUrl: 'https://example.com/a.jpg' });
   const active = svc.getProfilesSnapshot().active;
-  assert.equal(active.name, 'Davi');
+  assert.equal(active.name, 'Real Channel');
   assert.equal(active.avatarUrl, 'https://example.com/a.jpg');
-  // An empty status read never blanks a known identity.
+  // An empty status refresh never blanks a verified identity...
   await svc.updateActiveProfileIdentity({ name: '', avatarUrl: '' });
-  assert.equal(svc.getProfilesSnapshot().active.name, 'Davi');
+  assert.equal(svc.getProfilesSnapshot().active.name, 'Real Channel');
+  assert.equal(svc.getProfilesSnapshot().active.avatarUrl, 'https://example.com/a.jpg');
+  // ...but an authoritative sync (new login reporting no identity)
+  // drops the previous account's snapshot back to the local name.
+  await svc.updateActiveProfileIdentity(
+    { name: '', avatarUrl: '' }, { authoritative: true });
+  assert.equal(svc.getProfilesSnapshot().active.name, 'Principal');
+  assert.equal(svc.getProfilesSnapshot().active.avatarUrl, '');
+});
+
+test('legacy unverified identity snapshot is migrated away, profile kept', async () => {
+  // Registry written before identity provenance existed: the default
+  // profile carries a snapshot name/photo that may be another
+  // login's. It must not survive as the profile identity, while the
+  // profile itself (and a user-chosen name on another profile) stays.
+  const storage = fakeStorage({
+    '@loma_profiles_v1': JSON.stringify({
+      profiles: [
+        { id: 'principal', name: 'Wrong Name', avatarUrl: 'https://example.com/wrong.jpg', createdAt: 0 },
+        { id: 'p2', name: 'Maria', avatarUrl: 'https://example.com/wrong2.jpg', createdAt: 1 },
+      ],
+      activeId: 'principal',
+    }),
+  });
+  const svc = loadProfileService(storage);
+  const snapshot = await svc.loadProfiles();
+  assert.equal(snapshot.profiles.length, 2);
+  assert.equal(snapshot.profiles[0].name, 'Principal');
+  assert.equal(snapshot.profiles[0].avatarUrl, '');
+  assert.equal(snapshot.profiles[1].name, 'Maria');
+  assert.equal(snapshot.profiles[1].avatarUrl, '');
+});
+
+test('sign-out clears Google identity but keeps local profile name', async () => {
+  const svc = loadProfileService(fakeStorage());
+  await svc.loadProfiles();
+  const created = await svc.createProfile('Maria');
+  await svc.updateActiveProfileIdentity(
+    { name: 'Real Channel', avatarUrl: 'https://example.com/a.jpg' });
+  assert.equal(svc.getProfilesSnapshot().active.name, 'Real Channel');
+  await svc.clearActiveProfileIdentity();
+  const active = svc.getProfilesSnapshot().active;
+  assert.equal(active.id, created.id);
+  assert.equal(active.name, 'Maria');
+  assert.equal(active.avatarUrl, '');
 });
 
 test('picker gate, add-profile entry and per-profile Google session are wired', () => {
@@ -124,13 +168,22 @@ test('disposable caches are shared between profiles, identity is Google-first', 
   assert.match(kotlin, /File\(context\.filesDir, "video_cache"\)/);
   assert.doesNotMatch(kotlin, /audio_cache.*profile|profile.*audio_cache/i);
 
-  // Connected Google name/photo win over the LomaTunes login in the
-  // profile header, and switching profile swaps the Python session
-  // before remounting so no screen reads the previous account.
+  // Connected Google identity wins outright in the profile header:
+  // with no real account name/photo yet it shows a neutral connected
+  // label, never the LomaTunes (Firebase) login's name/photo -- that
+  // fallback is what displayed another login's name as the Google
+  // account's. Same rule on the Profile tab.
   const header = read('src/screens/profile/ProfileHeader.js');
-  assert.match(header, /ytAccount\?\.signedIn \? ytAccount\?\.avatarUrl/);
-  assert.ok(header.indexOf('ytAccount?.avatarUrl') < header.indexOf('user?.photoURL'));
-  assert.ok(header.indexOf('ytAccount?.accountName') < header.indexOf('user?.displayName'));
+  assert.match(header, /ytConnected \? \(ytAccount\?\.avatarUrl \|\| ''\) : \(user\?\.photoURL/);
+  assert.match(header, /ytAccount\?\.accountName \|\| 'Conta do YouTube'/);
+  assert.doesNotMatch(header, /accountName[^\n]*\|\| user\?\.displayName/);
+  const bar = read('src/components/TopTabBar.js');
+  assert.match(bar, /ytConnected \? \(ytAccount\?\.avatarUrl/);
+  assert.doesNotMatch(bar, /user\?\.photoURL \|\| yt/);
+  // Login sync is authoritative and sign-out clears the snapshot.
+  const auth = read('src/screens/AuthScreen.js');
+  assert.match(auth, /authoritative: true/);
+  assert.match(auth, /clearActiveProfileIdentity\(\)/);
   for (const app of [read('App.js'), readWindows('src/App.js')]) {
     assert.match(app, /onProfileChange\(async/);
     assert.match(app, /await youtubeAuthSetProfile\(snapshot\.activeId\)/);

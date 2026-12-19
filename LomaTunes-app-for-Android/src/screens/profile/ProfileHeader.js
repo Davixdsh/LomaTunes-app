@@ -34,16 +34,24 @@ export default function ProfileHeader({ user, stats }) {
     // Login/logout happen on a screen above this one while it stays
     // mounted; update the avatar/name as soon as they change.
     return onYouTubeAccountChange((account) => {
-      if (account?.signedIn && (account.avatarUrl || account.accountName)) setYtAccount(account);
+      // A signed-in account with no name/photo yet is still the
+      // connected identity: keep it, so the header shows the neutral
+      // connected label instead of falling back to another login.
+      if (account && typeof account.signedIn === 'boolean') setYtAccount(account);
       else refreshYtAccount();
     });
   }, [refreshYtAccount]);
   useFocusEffect(useCallback(() => { refreshYtAccount(); }, [refreshYtAccount]));
-  // Connected Google/YouTube identity wins: Davi asked for the
-  // account photo/name here, and a LomaTunes (Firebase) profile with
-  // its own name/photo was shadowing it so neither ever changed.
-  const photoURL = (ytAccount?.signedIn ? ytAccount?.avatarUrl : '') || user?.photoURL || '';
-  const displayName = (ytAccount?.signedIn ? ytAccount?.accountName : '') || user?.displayName || 'Usuário';
+  // Connected Google/YouTube identity wins outright. When the
+  // account is connected but its real name/photo have not arrived,
+  // show a neutral connected label -- never the LomaTunes (Firebase)
+  // login's name/photo, which presented a different login's identity
+  // (e.g. "Davi") as if it were the Google account's.
+  const ytConnected = ytAccount?.signedIn === true;
+  const photoURL = ytConnected ? (ytAccount?.avatarUrl || '') : (user?.photoURL || '');
+  const displayName = ytConnected
+    ? (ytAccount?.accountName || 'Conta do YouTube')
+    : (user?.displayName || 'Usuário');
   return (
     <>
       {/* Avatar and Name */}
@@ -58,7 +66,9 @@ export default function ProfileHeader({ user, stats }) {
           </View>
         )}
         <Text style={styles.name}>{displayName}</Text>
-        <Text style={styles.email}>{user?.email || 'Anônimo'}</Text>
+        <Text style={styles.email}>
+          {ytConnected ? 'Conta do YouTube conectada' : (user?.email || 'Anônimo')}
+        </Text>
       </View>
 
       {/* Statistics */}

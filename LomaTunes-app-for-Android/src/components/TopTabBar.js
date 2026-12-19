@@ -116,7 +116,7 @@ export default function TopTabBar({ state, navigation }) {
     return () => { show.remove(); hide.remove(); };
   }, []);
   const [user, setUser] = useState(null);
-  const [ytAvatar, setYtAvatar] = useState('');
+  const [ytAccount, setYtAccount] = useState(null);
   // Now playing: while a song plays outside the Player, the brand circle
   // shows its cover spinning and the name/artist replace "LomaTunes";
   // clicking returns to the Player (which reattaches to the playback).
@@ -206,20 +206,20 @@ export default function TopTabBar({ state, navigation }) {
     };
 
     refresh();
-    const refreshYtAvatar = () => {
+    const refreshYtAccount = () => {
       youtubeAuthStatus()
-        .then((s) => { if (mounted) setYtAvatar(s?.signedIn ? (s.avatarUrl || '') : ''); })
+        .then((s) => { if (mounted) setYtAccount(s || null); })
         .catch(() => {});
     };
-    refreshYtAvatar();
+    refreshYtAccount();
 
     // The Profile tab avatar/icon must reflect login/logout even without the
     // bar being remounted (the tab navigator stays mounted).
     const unsubscribe = onAuthChange(() => refresh());
     const unsubscribeYt = onYouTubeAccountChange((account) => {
       if (!mounted) return;
-      if (account?.signedIn && account.avatarUrl) setYtAvatar(account.avatarUrl);
-      else refreshYtAvatar();
+      if (account && typeof account.signedIn === 'boolean') setYtAccount(account);
+      else refreshYtAccount();
     });
 
     return () => {
@@ -320,6 +320,15 @@ export default function TopTabBar({ state, navigation }) {
     </View>
   );
 
+  // Connected YouTube account wins outright on the Profile tab too:
+  // with no account photo/name yet, show a neutral initial, never the
+  // LomaTunes (Firebase) login's photo or name initial.
+  const ytConnected = ytAccount?.signedIn === true;
+  const profilePhoto = ytConnected ? (ytAccount?.avatarUrl || '') : (user?.photoURL || '');
+  const profileInitial = (ytConnected
+    ? (ytAccount?.accountName || 'Conta do YouTube')
+    : (user?.displayName || 'Usuário')).charAt(0).toUpperCase();
+
   function renderTabs(compact) {
     return state.routes.map((route, index) => {
             const isFocused = state.index === index;
@@ -354,11 +363,11 @@ export default function TopTabBar({ state, navigation }) {
                     isFocused && styles.tabActive,
                   ]}
                 >
-                  {route.name === 'Profile' && (user?.photoURL || ytAvatar) ? (
-                    <Image source={{ uri: user?.photoURL || ytAvatar }} style={styles.profileImage} />
+                  {route.name === 'Profile' && profilePhoto ? (
+                    <Image source={{ uri: profilePhoto }} style={styles.profileImage} />
                   ) : (
                     <Text style={[styles.tabIcon, isTVLayout && styles.tabIconTV]}>
-                      {route.name === 'Profile' ? (user?.displayName || 'U').charAt(0).toUpperCase() : icons[route.name]}
+                      {route.name === 'Profile' ? profileInitial : icons[route.name]}
                     </Text>
                   )}
                   <Text style={[styles.tabLabel, isTVLayout && styles.tabLabelTV, isFocused && styles.tabLabelActive]}>

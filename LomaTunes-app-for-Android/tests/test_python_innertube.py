@@ -116,10 +116,10 @@ class AccountStatusTest(unittest.TestCase):
         with patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_oauth_session", return_value=True), \
                 patch.object(innertube, "_tv_account_profile",
-                             return_value=("Davi", "https://img.example/a.jpg")):
+                             return_value=("Real Channel", "https://img.example/a.jpg")):
             status = innertube.account_status()
         self.assertTrue(status["signedIn"])
-        self.assertEqual(status["accountName"], "Davi")
+        self.assertEqual(status["accountName"], "Real Channel")
         self.assertEqual(status["avatarUrl"], "https://img.example/a.jpg")
 
     def test_oauth_session_survives_transient_refresh_failure(self):
@@ -136,6 +136,78 @@ class AccountStatusTest(unittest.TestCase):
             status = innertube.account_status()
         self.assertFalse(status["signedIn"])
         self.assertTrue(status["expired"])
+
+    @staticmethod
+    def _accounts_list(items, extra=None):
+        data = {"contents": [{"accountSectionListRenderer": {"contents": [
+            {"accountItemSectionRenderer": {"contents": items}}]}}]}
+        if extra:
+            data.update(extra)
+        return data
+
+    @staticmethod
+    def _account_item(name, selected=None, photo="https://img.example/p.jpg"):
+        item = {"accountName": {"simpleText": name},
+                "accountPhoto": {"thumbnails": [{"url": photo, "width": 88, "height": 88}]},
+                "channelHandle": {"simpleText": "@handle"},
+                "accountByline": {"simpleText": "someone@example.com"}}
+        if selected is not None:
+            item["isSelected"] = selected
+        return {"accountItem": item}
+
+    def test_tv_profile_reads_only_selected_account(self):
+        # Several identities in the list: the first one is NOT the
+        # connected account and must never be displayed as it.
+        data = self._accounts_list([
+            self._account_item("Other Person", selected=False),
+            self._account_item("Real Channel", selected=True),
+        ])
+        with patch.object(innertube, "_post", return_value=data):
+            name, avatar = innertube._tv_account_profile()
+        self.assertEqual(name, "Real Channel")
+        self.assertEqual(avatar, "https://img.example/p.jpg")
+
+    def test_tv_profile_sole_account_item_is_the_token_account(self):
+        data = self._accounts_list([self._account_item("Real Channel")])
+        with patch.object(innertube, "_post", return_value=data):
+            name, _avatar = innertube._tv_account_profile()
+        self.assertEqual(name, "Real Channel")
+
+    def test_tv_profile_never_guesses_among_unselected(self):
+        data = self._accounts_list([
+            self._account_item("First Person"),
+            self._account_item("Second Person"),
+        ], extra={"name": {"content": "Loose Name"},
+                  "avatarViewModel": {"image": {"sources": [
+                      {"url": "https://img.example/loose.jpg"}]}}})
+        with patch.object(innertube, "_post", return_value=data):
+            self.assertEqual(innertube._tv_account_profile(), ("", ""))
+
+    def test_tv_profile_ignores_generic_name_and_content_nodes(self):
+        # No account item at all: a loose name/content/avatar anywhere
+        # in the response is not identity evidence.
+        data = {"contents": [{"name": {"content": "Loose Name"},
+                              "channelName": "Loose Channel",
+                              "avatarViewModel": {"image": {"sources": [
+                                  {"url": "https://img.example/loose.jpg"}]}}}]}
+        with patch.object(innertube, "_post", return_value=data):
+            self.assertEqual(innertube._tv_account_profile(), ("", ""))
+
+    def test_oauth_identity_never_filled_from_legacy_cookie(self):
+        # A leftover cookie can belong to another account; its menu
+        # identity must not fill a missing OAuth name/photo.
+        with patch.object(innertube._auth, "access_token", return_value="tok"), \
+                patch.object(innertube._auth, "has_oauth_session", return_value=True), \
+                patch.object(innertube, "_tv_account_profile", return_value=("", "")), \
+                patch.object(innertube, "_oauth_profile", return_value=("", "")), \
+                patch.object(innertube._auth, "has_cookie", return_value=True), \
+                patch.object(innertube, "_account_menu_profile",
+                             return_value=("Other Person", "https://img.example/o.jpg")) as menu:
+            status = innertube.account_status()
+        self.assertTrue(status["signedIn"])
+        self.assertEqual(status["accountName"], "")
+        self.assertEqual(status["avatarUrl"], "")
+        menu.assert_not_called()
 
     def test_poll_result_not_overridden_by_empty_profile(self):
         with patch.object(auth, "oauth_poll",
@@ -548,12 +620,12 @@ class TokenAuditTest(unittest.TestCase):
         with patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_oauth_session", return_value=True), \
                 patch.object(innertube, "_tv_account_profile",
-                             return_value=("Davi", "")), \
+                             return_value=("Real Channel", "")), \
                 patch.object(innertube, "_oauth_profile",
                              return_value=("", "https://img.example/a.jpg")), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             status = innertube.account_status()
-        self.assertEqual(status["accountName"], "Davi")
+        self.assertEqual(status["accountName"], "Real Channel")
         self.assertEqual(status["avatarUrl"], "https://img.example/a.jpg")
 
     def test_get_stream_by_format_no_undefined_names(self):

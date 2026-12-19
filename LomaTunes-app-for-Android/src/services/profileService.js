@@ -25,7 +25,15 @@ const listeners = new Set();
 
 function blankRegistry() {
   return {
-    profiles: [{ id: DEFAULT_PROFILE_ID, name: 'Principal', avatarUrl: '', createdAt: 0 }],
+    profiles: [{
+      id: DEFAULT_PROFILE_ID,
+      name: 'Principal',
+      localName: 'Principal',
+      avatarUrl: '',
+      googleName: false,
+      googleAvatar: false,
+      createdAt: 0,
+    }],
     activeId: DEFAULT_PROFILE_ID,
   };
 }
@@ -39,10 +47,29 @@ function normalizeRegistry(raw) {
     const id = String(entry?.id || '').trim();
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || seen.has(id)) continue;
     seen.add(id);
+    // Identity provenance: googleName/googleAvatar mark a name/photo
+    // that really came from the connected Google account. Registries
+    // written before this existed have no provenance, and their
+    // snapshot could be a wrong identity (another login's name, or a
+    // name picked from the wrong account item). Migrate safely: keep
+    // the profile and all its data, keep a user-chosen local name,
+    // but drop the unverified snapshot -- the default profile goes
+    // back to "Principal" and any unverified photo is cleared. The
+    // next successful account read re-snapshots the real identity.
+    const storedName = String(entry?.name || '').trim().slice(0, 40);
+    const googleName = entry?.googleName === true && !!storedName;
+    const localName = String(entry?.localName || '').trim().slice(0, 40)
+      || (id === DEFAULT_PROFILE_ID
+        ? 'Principal'
+        : (!googleName && storedName) || 'Perfil');
+    const googleAvatar = entry?.googleAvatar === true && !!entry?.avatarUrl;
     profiles.push({
       id,
-      name: String(entry?.name || '').trim().slice(0, 40) || 'Perfil',
-      avatarUrl: String(entry?.avatarUrl || ''),
+      name: googleName ? storedName : localName,
+      localName,
+      avatarUrl: googleAvatar ? String(entry.avatarUrl) : '',
+      googleName,
+      googleAvatar,
       createdAt: Number(entry?.createdAt) || 0,
     });
   }
@@ -139,10 +166,14 @@ export async function createProfile(name) {
   await loadProfiles();
   const clean = String(name || '').trim().slice(0, 40);
   const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const localName = clean || `Perfil ${registry.profiles.length + 1}`;
   const profile = {
     id,
-    name: clean || `Perfil ${registry.profiles.length + 1}`,
+    name: localName,
+    localName,
     avatarUrl: '',
+    googleName: false,
+    googleAvatar: false,
     createdAt: Date.now(),
   };
   registry = { profiles: [...registry.profiles, profile], activeId: id };
@@ -152,23 +183,46 @@ export async function createProfile(name) {
 }
 
 /**
- * Remember the active profile's display identity (Google/Firebase
- * name + photo) so the picker can show photo and name for every
- * profile without signing into each one first.
+ * Remember the active profile's connected-Google identity so the
+ * picker can show photo and name for every profile without signing
+ * into each one first. Callers pass only what the connected account
+ * itself reported -- never the LomaTunes/Firebase login, whose name
+ * appearing here is how a profile ended up labelled with the wrong
+ * person's name.
+ *
+ * A non-authoritative empty field (a status refresh that came back
+ * blank) never blanks a verified identity. An authoritative sync --
+ * right after a login completes -- does: a newly connected account
+ * that reports no name/photo must not inherit the previous account's
+ * snapshot; the profile falls back to its local name and no photo.
  */
-export async function updateActiveProfileIdentity({ name, avatarUrl } = {}) {
+export async function updateActiveProfileIdentity(
+  { name, avatarUrl } = {},
+  { authoritative = false } = {},
+) {
   await loadProfiles();
   const active = registry.profiles.find(p => p.id === registry.activeId);
   if (!active) return;
   const nextName = String(name || '').trim().slice(0, 40);
   const nextAvatar = String(avatarUrl || '');
-  // Never blank out a known identity with an empty status read.
-  const merged = {
-    ...active,
-    name: nextName || active.name,
-    avatarUrl: nextAvatar || active.avatarUrl,
-  };
-  if (merged.name === active.name && merged.avatarUrl === active.avatarUrl) return;
+  const merged = { ...active };
+  if (nextName) {
+    merged.name = nextName;
+    merged.googleName = true;
+  } else if (authoritative && active.googleName) {
+    merged.name = active.localName || 'Perfil';
+    merged.googleName = false;
+  }
+  if (nextAvatar) {
+    merged.avatarUrl = nextAvatar;
+    merged.googleAvatar = true;
+  } else if (authoritative && active.googleAvatar) {
+    merged.avatarUrl = '';
+    merged.googleAvatar = false;
+  }
+  if (merged.name === active.name && merged.avatarUrl === active.avatarUrl
+    && merged.googleName === active.googleName
+    && merged.googleAvatar === active.googleAvatar) return;
   registry = {
     ...registry,
     profiles: registry.profiles.map(p => (p.id === active.id ? merged : p)),
@@ -183,11 +237,24 @@ export function resetProfilesMemory() {
   notify();
 }
 
-/** Forget the active profile's account photo (Google sign-out). */
+/**
+ * Forget the active profile's Google identity (sign-out / data
+ * clear): photo goes away and a Google-sourced name returns to the
+ * profile's local name, so a disconnected profile never keeps
+ * presenting the previous account. A user-chosen local name stays.
+ */
 export async function clearActiveProfileIdentity() {
   await loadProfiles();
   registry = { ...registry, profiles: registry.profiles.map(p =>
-    p.id === registry.activeId ? { ...p, avatarUrl: '' } : p) };
+    p.id === registry.activeId
+      ? {
+        ...p,
+        name: p.googleName ? (p.localName || 'Perfil') : p.name,
+        avatarUrl: '',
+        googleName: false,
+        googleAvatar: false,
+      }
+      : p) };
   await persist();
   notify();
 }
@@ -204,4 +271,5 @@ export default {
   setActiveProfile,
   createProfile,
   updateActiveProfileIdentity,
+  clearActiveProfileIdentity,
 };
