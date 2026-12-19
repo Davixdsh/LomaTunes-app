@@ -5,29 +5,55 @@
 
 #include <windows.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
-#include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
-#include <winrt/Microsoft.UI.Xaml.Controls.h>
-#include <winrt/Windows.UI.Text.h>
-#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
-#include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Microsoft.Web.WebView2.Core.h>
 #include <winrt/Windows.Foundation.h>
 
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <thread>
+
+// Why Win32 + CoreWebView2 controller, not a WinUI Xaml Window:
+// this app is a ReactNativeWin32App (Win32 + Composition). It never
+// creates a Microsoft.UI.Xaml Application, so constructing a
+// Microsoft.UI.Xaml.Window on the UI thread fail-fasts the whole
+// process (0.4.2 crashed on "Entendi"). A plain Win32 window on its
+// own STA thread with a message loop — the same pattern the
+// miniplayer uses — hosts the WebView2 controller directly and any
+// failure becomes a visible error instead of closing the app.
 
 namespace lomatunes {
 namespace {
 
-using namespace winrt::Microsoft::UI::Xaml;
-using namespace winrt::Microsoft::UI::Xaml::Controls;
 namespace webview2 = winrt::Microsoft::Web::WebView2::Core;
 
 std::atomic<bool> g_open{false};
+
+constexpr int kIdBack = 101;
+constexpr int kIdConclude = 102;
+constexpr int kIdCancel = 103;
+constexpr int kTopHeight = 190;
+
+void WriteLog(const std::string& line) {
+  // Stage/HRESULT only — never cookies, headers or URLs with tokens.
+  try {
+    wchar_t localAppData[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
+      return;
+    }
+    const auto dir = std::filesystem::path(localAppData) / L"LomaTunes" /
+                     L"logs";
+    std::error_code error;
+    std::filesystem::create_directories(dir, error);
+    std::ofstream out(dir / L"startup.log", std::ios::app);
+    out << "web-session: " << line << "\n";
+  } catch (...) {
+  }
+}
 
 std::string JsonEscape(const std::string& text) {
   std::string out;
@@ -71,6 +97,7 @@ std::wstring Utf8ToWide(const std::string& text) {
   const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(),
                                        static_cast<int>(text.size()),
                                        nullptr, 0);
+  if (size <= 0) return L"";
   std::wstring wide(size, L'\0');
   MultiByteToWideChar(CP_UTF8, 0, text.data(),
                       static_cast<int>(text.size()), wide.data(), size);
@@ -108,6 +135,7 @@ std::filesystem::path TempProfileFolder(const std::string& profileId) {
 }
 
 void DeleteFolderWithRetries(std::filesystem::path folder) {
+  if (folder.empty()) return;
   std::thread([folder] {
     for (int attempt = 0; attempt < 20; ++attempt) {
       std::error_code error;
@@ -121,13 +149,11 @@ void DeleteFolderWithRetries(std::filesystem::path folder) {
 struct State {
   std::string profileId;
   std::function<void(std::string)> done;
-  Window window{nullptr};
-  WebView2 webView{nullptr};
-  TextBlock status{nullptr};
-  Button backButton{nullptr};
-  Button concludeButton{nullptr};
-  Button cancelButton{nullptr};
-  Image avatar{nullptr};
+  HWND hwnd = nullptr;
+  HWND statusLabel = nullptr;
+  HWND concludeButton = nullptr;
+  webview2::CoreWebView2Controller controller{nullptr};
+  winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
   std::filesystem::path tempFolder;
   std::string candidateJson;  // native-only, cleared after commit
   std::string detectedName;
@@ -135,43 +161,83 @@ struct State {
   long long generation = -1;
   bool committed = false;
   bool confirming = false;
+  bool closing = false;
   std::atomic<bool> resolved{false};
 
   void Resolve(std::string json) {
     if (resolved.exchange(true)) return;
     g_open = false;
-    if (done) done(std::move(json));
-  }
-
-  void SetStatus(const std::wstring& text) {
-    if (status) status.Text(winrt::hstring(text));
-  }
-
-  void CloseWindow() {
-    if (window) {
-      auto closing = window;
-      window = nullptr;
-      closing.Close();
+    if (done) {
+      try {
+        done(std::move(json));
+      } catch (...) {
+      }
     }
   }
 
+  void SetStatus(const std::wstring& text) {
+    if (statusLabel) SetWindowTextW(statusLabel, text.c_str());
+  }
+
+  void Layout() {
+    if (!hwnd) return;
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    const int width = client.right - client.left;
+    const int height = client.bottom - client.top;
+    if (controller) {
+      winrt::Windows::Foundation::Rect bounds{
+          0, static_cast<float>(kTopHeight), static_cast<float>(width),
+          static_cast<float>(height > kTopHeight ? height - kTopHeight
+                                                 : 0)};
+      try {
+        controller.Bounds(bounds);
+      } catch (...) {
+      }
+    }
+  }
+
+  // Terminal path: resolve the promise, clean the temporary profile
+  // and close the window. Safe to call from the window thread only.
   void Finish(std::string json) {
     candidateJson.assign(candidateJson.size(), '\0');
     candidateJson.clear();
     if (!committed) {
-      EmbeddedPython::instance().nativeRequest(
-          "youtube_web_session_cancel", "{}");
+      try {
+        EmbeddedPython::instance().nativeRequest(
+            "youtube_web_session_cancel", "{}");
+      } catch (...) {
+      }
     }
     DeleteFolderWithRetries(tempFolder);
     Resolve(std::move(json));
-    CloseWindow();
+    if (hwnd && !closing) {
+      closing = true;
+      DestroyWindow(hwnd);
+    }
   }
 
   void Cancel() {
     Finish("{\"success\":false,\"code\":\"WEB_SESSION_CANCELLED\","
            "\"error\":\"Login web cancelado. Nada foi guardado.\"}");
   }
+
+  void FailOpen(const char* stage, long long hr) {
+    WriteLog(std::string("open failed stage=") + stage +
+             " hr=" + std::to_string(hr));
+    Finish(
+        "{\"success\":false,\"code\":\"WEBVIEW2_RUNTIME_MISSING\","
+        "\"error\":\"Não consegui abrir a janela de login do Google "
+        "(componente WebView2 da Microsoft). Reinstale o LomaTunes "
+        "pelo instalador completo para baixá-lo; o resto do "
+        "aplicativo continua funcionando.\"}");
+  }
 };
+
+// The one open login window (g_open gates it); the window thread
+// owns this copy for the whole message loop so async helpers and
+// the window procedure always see a live State.
+std::shared_ptr<State> g_state;
 
 winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
   try {
@@ -184,8 +250,17 @@ winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
     options.ProfileName(
         winrt::hstring(L"lomatunes-" + Utf8ToWide(state->profileId)));
     options.IsInPrivateModeEnabled(false);
-    co_await state->webView.EnsureCoreWebView2Async(environment, options);
-    auto core = state->webView.CoreWebView2();
+    auto windowReference =
+        webview2::CoreWebView2ControllerWindowReference::
+            CreateFromWindowHandle(
+                static_cast<uint64_t>(
+                    reinterpret_cast<uintptr_t>(state->hwnd)));
+    state->controller = co_await environment
+                            .CreateCoreWebView2ControllerAsync(
+                                windowReference, options);
+    state->controller.IsVisible(true);
+    state->Layout();
+    auto core = state->controller.CoreWebView2();
     auto settings = core.Settings();
     settings.IsWebMessageEnabled(false);
     settings.AreDevToolsEnabled(false);
@@ -193,7 +268,9 @@ winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
     settings.AreDefaultContextMenusEnabled(false);
     // Default User-Agent: no disguise.
     core.NavigationStarting(
-        [state](auto const&, webview2::CoreWebView2NavigationStartingEventArgs const& args) {
+        [state](auto const&,
+                webview2::CoreWebView2NavigationStartingEventArgs const&
+                    args) {
           if (!AllowedHost(std::wstring(args.Uri()))) {
             args.Cancel(true);
             state->SetStatus(
@@ -202,7 +279,9 @@ winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
           }
         });
     core.NavigationCompleted(
-        [state](auto const&, webview2::CoreWebView2NavigationCompletedEventArgs const& args) {
+        [state](auto const&,
+                webview2::CoreWebView2NavigationCompletedEventArgs const&
+                    args) {
           if (args.IsSuccess() && state->beginOk && !state->confirming) {
             state->SetStatus(
                 L"Entre na sua conta e escolha o canal, se o Google "
@@ -211,37 +290,42 @@ winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
           }
         });
     core.NewWindowRequested(
-        [state](auto const&, webview2::CoreWebView2NewWindowRequestedEventArgs const& args) {
+        [state](auto const&,
+                webview2::CoreWebView2NewWindowRequestedEventArgs const&
+                    args) {
           args.Handled(true);
           const std::wstring uri(args.Uri());
-          if (AllowedHost(uri) && state->webView.CoreWebView2()) {
-            state->webView.CoreWebView2().Navigate(winrt::hstring(uri));
+          if (AllowedHost(uri) && state->controller) {
+            state->controller.CoreWebView2().Navigate(winrt::hstring(uri));
           }
         });
     core.DownloadStarting(
-        [](auto const&, webview2::CoreWebView2DownloadStartingEventArgs const& args) {
+        [](auto const&,
+           webview2::CoreWebView2DownloadStartingEventArgs const& args) {
           args.Cancel(true);
           args.Handled(true);
         });
     core.PermissionRequested(
-        [](auto const&, webview2::CoreWebView2PermissionRequestedEventArgs const& args) {
+        [](auto const&,
+           webview2::CoreWebView2PermissionRequestedEventArgs const& args) {
           args.State(webview2::CoreWebView2PermissionState::Deny);
         });
+    WriteLog("window open, navigating to Google sign-in");
     core.Navigate(winrt::hstring(
         L"https://accounts.google.com/ServiceLogin?service=youtube&"
         L"continue=https%3A%2F%2Fmusic.youtube.com%2F"));
+  } catch (winrt::hresult_error const& error) {
+    state->FailOpen("environment/controller",
+                    static_cast<long long>(error.code()));
   } catch (...) {
-    state->Finish(
-        "{\"success\":false,\"code\":\"WEBVIEW2_RUNTIME_MISSING\","
-        "\"error\":\"O componente WebView2 da Microsoft não está "
-        "disponível. Reinstale o LomaTunes pelo instalador completo "
-        "para baixá-lo; o resto do aplicativo continua funcionando.\"}");
+    state->FailOpen("environment/controller", 0);
   }
 }
 
 winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
   try {
-    auto core = state->webView.CoreWebView2();
+    if (!state->controller) throw std::runtime_error("no controller");
+    auto core = state->controller.CoreWebView2();
     if (!core) throw std::runtime_error("no core");
     static const wchar_t* kUris[] = {
         L"https://music.youtube.com/", L"https://www.youtube.com/",
@@ -268,8 +352,7 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
                        JsonEscape(winrt::to_string(cookie.Value())) +
                        "\",\"domain\":\"" + JsonEscape(domain) +
                        "\",\"path\":\"" + JsonEscape(path) +
-                       "\",\"expires\":" +
-                       std::to_string(expires) +
+                       "\",\"expires\":" + std::to_string(expires) +
                        ",\"secure\":" +
                        (cookie.IsSecure() ? "true" : "false") +
                        ",\"httpOnly\":" +
@@ -283,29 +366,21 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
                            std::to_string(state->generation) +
                            ",\"cookies\":" + cookiesJson + "}";
     state->SetStatus(L"Conferindo a conta detectada…");
-    auto dispatcher = state->window.DispatcherQueue();
+    auto dispatcher = state->dispatcher;
     std::thread([state, dispatcher] {
-      std::string result =
-          EmbeddedPython::instance()
-              .nativeRequest("youtube_web_session_validate",
-                             state->candidateJson)
-              .get();
+      std::string result;
+      try {
+        result = EmbeddedPython::instance()
+                     .nativeRequest("youtube_web_session_validate",
+                                    state->candidateJson)
+                     .get();
+      } catch (...) {
+        result = "{}";
+      }
       dispatcher.TryEnqueue([state, result] {
         if (JsonBoolField(result, "success")) {
           state->confirming = true;
           state->detectedName = JsonStringField(result, "accountName");
-          const std::string avatarUrl =
-              JsonStringField(result, "avatarUrl");
-          if (!avatarUrl.empty()) {
-            try {
-              state->avatar.Source(
-                  Media::Imaging::BitmapImage{
-                      winrt::Windows::Foundation::Uri{
-                          winrt::hstring(Utf8ToWide(avatarUrl))}});
-              state->avatar.Visibility(Visibility::Visible);
-            } catch (...) {
-            }
-          }
           state->SetStatus(
               L"Conta detectada: " +
               (state->detectedName.empty()
@@ -314,8 +389,8 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
               L". Confirmar guardar a sessão cifrada só neste "
               L"aparelho e perfil? Todos os dados da sessão ficam no "
               L"próprio dispositivo e não vão para nenhum outro lugar.");
-          state->concludeButton.Content(winrt::box_value(
-              winrt::hstring(L"Confirmar e guardar neste aparelho")));
+          SetWindowTextW(state->concludeButton,
+                         L"Confirmar e guardar neste aparelho");
         } else {
           const std::string error = JsonStringField(result, "error");
           state->SetStatus(
@@ -335,7 +410,7 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
 
 void Commit(std::shared_ptr<State> state) {
   state->SetStatus(L"Guardando a sessão cifrada neste aparelho…");
-  auto dispatcher = state->window.DispatcherQueue();
+  auto dispatcher = state->dispatcher;
   std::thread([state, dispatcher] {
     std::string payload = state->candidateJson;
     // Include the confirmed identity so a swapped account between
@@ -345,20 +420,25 @@ void Commit(std::shared_ptr<State> state) {
                      ",\"expectedName\":\"" +
                          JsonEscape(state->detectedName) + "\"");
     }
-    std::string result =
-        EmbeddedPython::instance()
-            .nativeRequest("youtube_web_session_commit", payload)
-            .get();
+    std::string result;
+    try {
+      result = EmbeddedPython::instance()
+                   .nativeRequest("youtube_web_session_commit", payload)
+                   .get();
+    } catch (...) {
+      result = "{}";
+    }
     payload.assign(payload.size(), '\0');
     dispatcher.TryEnqueue([state, result] {
       if (JsonBoolField(result, "success")) {
         state->committed = true;
+        WriteLog("session committed");
         state->Finish(result);
       } else {
         const std::string error = JsonStringField(result, "error");
         state->confirming = false;
-        state->concludeButton.Content(winrt::box_value(
-            winrt::hstring(L"Concluir e confirmar conta")));
+        SetWindowTextW(state->concludeButton,
+                       L"Concluir e confirmar conta");
         state->SetStatus(
             error.empty()
                 ? L"Não foi possível guardar a sessão. Tente de novo."
@@ -368,159 +448,253 @@ void Commit(std::shared_ptr<State> state) {
   }).detach();
 }
 
+LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
+                            LPARAM lParam) {
+  auto* raw = reinterpret_cast<State*>(
+      GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (message == WM_NCCREATE) {
+    auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+  }
+  if (!raw) return DefWindowProcW(hwnd, message, wParam, lParam);
+  // The window thread owns a shared_ptr copy (see WindowThread); the
+  // raw pointer stays valid until WM_DESTROY ends the message loop.
+  State& state = *raw;
+  switch (message) {
+    case WM_SIZE:
+      state.Layout();
+      return 0;
+    case WM_COMMAND: {
+      const int id = LOWORD(wParam);
+      try {
+        if (id == kIdBack) {
+          if (state.controller) {
+            auto core = state.controller.CoreWebView2();
+            if (core && core.CanGoBack()) core.GoBack();
+          }
+        } else if (id == kIdConclude) {
+          if (!state.beginOk) {
+            state.SetStatus(L"Aguarde a janela ficar pronta…");
+          } else if (state.confirming) {
+            Commit(g_state);
+          } else {
+            CaptureAndValidate(g_state);
+          }
+        } else if (id == kIdCancel) {
+          state.Cancel();
+        }
+      } catch (...) {
+        state.SetStatus(
+            L"Algo falhou nesta janela. Nada foi guardado; você pode "
+            L"cancelar e tentar de novo.");
+      }
+      return 0;
+    }
+    case WM_CLOSE:
+      if (!state.resolved.load()) {
+        state.Cancel();
+      } else if (!state.closing) {
+        state.closing = true;
+        DestroyWindow(hwnd);
+      }
+      return 0;
+    case WM_DESTROY:
+      state.hwnd = nullptr;
+      if (state.controller) {
+        try {
+          state.controller.Close();
+        } catch (...) {
+        }
+        state.controller = nullptr;
+      }
+      PostQuitMessage(0);
+      return 0;
+    default:
+      return DefWindowProcW(hwnd, message, wParam, lParam);
+  }
+}
+
+HWND MakeLabel(HWND parent, const wchar_t* text, int x, int y, int width,
+               int height) {
+  return CreateWindowExW(0, L"STATIC", text,
+                         WS_CHILD | WS_VISIBLE | SS_LEFT,
+                         x, y, width, height, parent, nullptr,
+                         GetModuleHandleW(nullptr), nullptr);
+}
+
+void WindowThread(std::shared_ptr<State> state) {
+  g_state = state;
+  try {
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+  } catch (...) {
+  }
+  try {
+    auto queueController =
+        winrt::Microsoft::UI::Dispatching::DispatcherQueueController::
+            CreateOnCurrentThread();
+    state->dispatcher = queueController.DispatcherQueue();
+
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.lpfnWndProc = WindowProc;
+    windowClass.hInstance = GetModuleHandleW(nullptr);
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hbrBackground =
+        reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    windowClass.lpszClassName = L"LomaTunesWebSessionWindow";
+    RegisterClassExW(&windowClass);
+
+    RECT workArea{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    const int width = 980;
+    const int height = 760;
+    const int x = workArea.left +
+                  ((workArea.right - workArea.left) - width) / 2;
+    const int y = workArea.top +
+                  ((workArea.bottom - workArea.top) - height) / 2;
+    state->hwnd = CreateWindowExW(
+        0, windowClass.lpszClassName,
+        L"Entrar no YouTube Music — página oficial do Google",
+        WS_OVERLAPPEDWINDOW, x, y, width, height, nullptr, nullptr,
+        windowClass.hInstance, state.get());
+    if (!state->hwnd) {
+      state->FailOpen("CreateWindowExW",
+                      static_cast<long long>(GetLastError()));
+      return;
+    }
+
+    MakeLabel(state->hwnd,
+              L"Página oficial do Google/YouTube Music dentro do "
+              L"LomaTunes",
+              16, 10, 920, 24);
+    MakeLabel(state->hwnd,
+              L"Sua senha e a verificação em duas etapas são digitadas "
+              L"só nesta página do Google. Ao concluir, o LomaTunes "
+              L"guarda a sessão web completa cifrada só neste aparelho "
+              L"e perfil, para a tela inicial e a fila. Todos os dados "
+              L"da sessão ficam no próprio dispositivo e não vão para "
+              L"nenhum outro lugar.",
+              16, 36, 920, 44);
+    state->statusLabel = MakeLabel(
+        state->hwnd, L"Abrindo a página oficial do Google…", 16, 84,
+        920, 44);
+    CreateWindowExW(0, L"BUTTON", L"Voltar",
+                    WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 16, 134, 110,
+                    36, state->hwnd,
+                    reinterpret_cast<HMENU>(
+                        static_cast<INT_PTR>(kIdBack)),
+                    windowClass.hInstance, nullptr);
+    state->concludeButton = CreateWindowExW(
+        0, L"BUTTON", L"Concluir e confirmar conta",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 136, 134, 300, 36,
+        state->hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdConclude)),
+        windowClass.hInstance, nullptr);
+    CreateWindowExW(0, L"BUTTON", L"Cancelar",
+                    WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 446, 134, 130,
+                    36, state->hwnd,
+                    reinterpret_cast<HMENU>(
+                        static_cast<INT_PTR>(kIdCancel)),
+                    windowClass.hInstance, nullptr);
+
+    ShowWindow(state->hwnd, SW_SHOW);
+    SetForegroundWindow(state->hwnd);
+    state->Layout();
+
+    // Capture barrier in Python before any conclusion is accepted.
+    auto dispatcher = state->dispatcher;
+    std::thread([state, dispatcher] {
+      std::string result;
+      try {
+        result = EmbeddedPython::instance()
+                     .nativeRequest("youtube_web_session_begin",
+                                    "{\"profileId\":\"" +
+                                        JsonEscape(state->profileId) +
+                                        "\"}")
+                     .get();
+      } catch (...) {
+        result = "{}";
+      }
+      dispatcher.TryEnqueue([state, result] {
+        if (JsonBoolField(result, "success")) {
+          const std::string needle = "\"generation\":";
+          const size_t pos = result.find(needle);
+          if (pos != std::string::npos) {
+            try {
+              state->generation =
+                  std::stoll(result.substr(pos + needle.size()));
+            } catch (...) {
+            }
+          }
+          state->beginOk = true;
+        } else {
+          state->Finish(
+              "{\"success\":false,\"code\":\"WEB_SESSION_ERROR\","
+              "\"error\":\"Não foi possível preparar o login web neste "
+              "perfil.\"}");
+        }
+      });
+    }).detach();
+
+    InitializeWebView(state);
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+    // Window closed without a terminal path (should not happen):
+    // never leave the JS promise hanging or the gate latched.
+    if (!state->resolved.load()) state->Cancel();
+    queueController.ShutdownQueue();
+  } catch (winrt::hresult_error const& error) {
+    state->FailOpen("window-thread",
+                    static_cast<long long>(error.code()));
+  } catch (...) {
+    state->FailOpen("window-thread", 0);
+  }
+  g_state = nullptr;
+  try {
+    winrt::uninit_apartment();
+  } catch (...) {
+  }
+}
+
 }  // namespace
 
 bool OpenWebSessionLogin(std::string profileId, double consentVersion,
                          std::function<void(std::string)> done) {
-  if (consentVersion != 1) {
-    done("{\"success\":false,\"code\":\"WEB_SESSION_CONSENT_REQUIRED\","
-         "\"error\":\"Confirme a transparência antes de abrir o login.\"}");
+  try {
+    if (consentVersion != 1) {
+      done("{\"success\":false,\"code\":\"WEB_SESSION_CONSENT_REQUIRED\","
+           "\"error\":\"Confirme a transparência antes de abrir o "
+           "login.\"}");
+      return true;
+    }
+    bool expected = false;
+    if (!g_open.compare_exchange_strong(expected, true)) return false;
+
+    auto state = std::make_shared<State>();
+    state->profileId = std::move(profileId);
+    state->done = std::move(done);
+    state->tempFolder = TempProfileFolder(state->profileId);
+    // Own STA thread + message loop, like the miniplayer: the RN
+    // Win32 UI thread has no XAML Application and must never be
+    // asked to create WinUI windows.
+    std::thread(WindowThread, state).detach();
+    return true;
+  } catch (...) {
+    g_open = false;
+    try {
+      done("{\"success\":false,\"code\":\"WEB_SESSION_ERROR\","
+           "\"error\":\"Não consegui abrir a janela de login do "
+           "Google. O resto do aplicativo continua funcionando.\"}");
+    } catch (...) {
+    }
     return true;
   }
-  bool expected = false;
-  if (!g_open.compare_exchange_strong(expected, true)) return false;
-
-  auto state = std::make_shared<State>();
-  state->profileId = std::move(profileId);
-  state->done = std::move(done);
-  state->tempFolder = TempProfileFolder(state->profileId);
-
-  Window window;
-  state->window = window;
-  window.Title(winrt::hstring(
-      L"Entrar no YouTube Music — página oficial do Google"));
-
-  Grid root;
-  RowDefinition topRow;
-  topRow.Height(GridLengthHelper::Auto());
-  RowDefinition webRow;
-  webRow.Height(GridLengthHelper::FromValueAndType(
-      1, GridUnitType::Star));
-  root.RowDefinitions().Append(topRow);
-  root.RowDefinitions().Append(webRow);
-
-  StackPanel top;
-  top.Orientation(Orientation::Vertical);
-  top.Padding(ThicknessHelper::FromLengths(16, 12, 16, 12));
-  top.Spacing(8);
-
-  TextBlock title;
-  title.Text(winrt::hstring(
-      L"Página oficial do Google/YouTube Music dentro do LomaTunes"));
-  title.FontSize(18);
-  title.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-  title.TextWrapping(TextWrapping::Wrap);
-  top.Children().Append(title);
-
-  TextBlock transparency;
-  transparency.Text(winrt::hstring(
-      L"Sua senha e a verificação em duas etapas são digitadas só "
-      L"nesta página do Google. Ao concluir, o LomaTunes guarda a "
-      L"sessão web completa cifrada só neste aparelho e perfil, "
-      L"para a tela inicial e a fila. Todos os dados da sessão "
-      L"ficam no próprio dispositivo e não vão para nenhum outro "
-      L"lugar."));
-  transparency.TextWrapping(TextWrapping::Wrap);
-  top.Children().Append(transparency);
-
-  StackPanel statusRow;
-  statusRow.Orientation(Orientation::Horizontal);
-  statusRow.Spacing(10);
-  Image avatar;
-  avatar.Width(40);
-  avatar.Height(40);
-  avatar.Visibility(Visibility::Collapsed);
-  state->avatar = avatar;
-  statusRow.Children().Append(avatar);
-  TextBlock status;
-  status.Text(winrt::hstring(L"Abrindo a página oficial do Google…"));
-  status.TextWrapping(TextWrapping::Wrap);
-  state->status = status;
-  statusRow.Children().Append(status);
-  top.Children().Append(statusRow);
-
-  StackPanel buttons;
-  buttons.Orientation(Orientation::Horizontal);
-  buttons.Spacing(10);
-  Button back;
-  back.Content(winrt::box_value(winrt::hstring(L"Voltar")));
-  state->backButton = back;
-  Button conclude;
-  conclude.Content(
-      winrt::box_value(winrt::hstring(L"Concluir e confirmar conta")));
-  state->concludeButton = conclude;
-  Button cancel;
-  cancel.Content(winrt::box_value(winrt::hstring(L"Cancelar")));
-  state->cancelButton = cancel;
-  buttons.Children().Append(back);
-  buttons.Children().Append(conclude);
-  buttons.Children().Append(cancel);
-  top.Children().Append(buttons);
-
-  Grid::SetRow(top, 0);
-  root.Children().Append(top);
-
-  WebView2 webView;
-  state->webView = webView;
-  Grid::SetRow(webView, 1);
-  root.Children().Append(webView);
-
-  back.Click([state](auto const&, auto const&) {
-    auto core = state->webView.CoreWebView2();
-    if (core && core.CanGoBack()) core.GoBack();
-  });
-  conclude.Click([state](auto const&, auto const&) {
-    if (!state->beginOk) {
-      state->SetStatus(L"Aguarde a janela ficar pronta…");
-      return;
-    }
-    if (state->confirming) {
-      Commit(state);
-    } else {
-      CaptureAndValidate(state);
-    }
-  });
-  cancel.Click([state](auto const&, auto const&) { state->Cancel(); });
-  window.Closed([state](auto const&, auto const&) {
-    if (!state->resolved.load()) {
-      state->window = nullptr;
-      state->Finish(
-          "{\"success\":false,\"code\":\"WEB_SESSION_CANCELLED\","
-          "\"error\":\"Login web cancelado. Nada foi guardado.\"}");
-    }
-  });
-
-  window.Content(root);
-  window.Activate();
-
-  // Capture barrier in Python before any conclusion is accepted.
-  auto dispatcher = window.DispatcherQueue();
-  std::thread([state, dispatcher] {
-    std::string result =
-        EmbeddedPython::instance()
-            .nativeRequest("youtube_web_session_begin",
-                           "{\"profileId\":\"" +
-                               JsonEscape(state->profileId) + "\"}")
-            .get();
-    dispatcher.TryEnqueue([state, result] {
-      if (JsonBoolField(result, "success")) {
-        const std::string needle = "\"generation\":";
-        const size_t pos = result.find(needle);
-        if (pos != std::string::npos) {
-          state->generation = std::stoll(result.substr(pos + needle.size()));
-        }
-        state->beginOk = true;
-      } else {
-        state->Finish(
-            "{\"success\":false,\"code\":\"WEB_SESSION_ERROR\","
-            "\"error\":\"Não foi possível preparar o login web neste "
-            "perfil.\"}");
-      }
-    });
-  }).detach();
-
-  InitializeWebView(state);
-  return true;
 }
 
 }  // namespace lomatunes

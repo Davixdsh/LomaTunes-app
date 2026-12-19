@@ -171,6 +171,14 @@ export default function HomeScreen({ navigation }) {
       if (stale()) return;
       const webSigned = status?.web?.signedIn === true;
       const oauthSigned = status?.oauth?.signedIn === true;
+      // Only a connected/expired WEB session counts as "tried the
+      // account" for the YouTube Music home. The official-code
+      // (OAuth TV) login alone never promised that home: when it
+      // returns nothing personal, fall through to local taste
+      // instead of presenting the anonymous regional shelf as if
+      // it were this person's taste (0.4.2 showed generic popular
+      // songs under a "your account failed" notice).
+      let accountNotice = '';
       if (webSigned || oauthSigned || status?.web?.state === 'expired') {
         const result = await youtubeHome(30).catch(() => null);
         if (stale()) return;
@@ -178,25 +186,24 @@ export default function HomeScreen({ navigation }) {
         const accountSource = diagnostics.source === 'web-music' || diagnostics.source === 'oauth-tv';
         const expired = diagnostics.accountState === 'expired' ||
           status?.web?.state === 'expired';
-        apply(result?.tracks || [], {
-          title: 'Recomendado para você',
-          subtitle: accountSource
-            ? (diagnostics.source === 'web-music'
+        if (accountSource && (result?.tracks || []).length) {
+          apply(result.tracks, {
+            title: 'Recomendado para você',
+            subtitle: diagnostics.source === 'web-music'
               ? 'Da sua conta do YouTube Music — toque para ouvir, sem pesquisar.'
-              : 'Da sua conta oficial do YouTube — toque para ouvir, sem pesquisar.')
-            : 'Baseado no que você ouve neste aparelho.',
-          notice: expired
-            ? 'Sua sessão web expirou. Entre de novo na tela de login para voltar às recomendações da sua conta.'
-            : (!accountSource
-              ? 'Não consegui carregar as recomendações da sua conta agora; mostrando sugestões deste aparelho.'
-              : (!(result?.tracks || []).length
-                ? 'Sua conta não devolveu recomendações agora. Tente atualizar daqui a pouco.'
-                : '')),
-          source: diagnostics.source || 'none',
-        }, diagnostics);
-        if ((result?.tracks || []).length) return;
-        // Account shelf empty: fall through to local taste below so
-        // Home still has music to enter directly.
+              : 'Da sua conta oficial do YouTube — toque para ouvir, sem pesquisar.',
+            source: diagnostics.source,
+          }, diagnostics);
+          return;
+        }
+        if (expired) {
+          accountNotice = 'Sua sessão web expirou. Entre de novo na tela de login para voltar às recomendações da sua conta.';
+        } else if (webSigned) {
+          accountNotice = 'Não consegui carregar as recomendações da sua conta agora; mostrando o que você ouve neste aparelho.';
+        }
+        // No personal account shelf: local taste / starter below,
+        // honestly labelled. The anonymous tracks in `result` are
+        // deliberately not shown as personal recommendations.
       }
       const seed = await localRecommendationSeed().catch(() => null);
       if (stale()) return;
@@ -210,6 +217,7 @@ export default function HomeScreen({ navigation }) {
           apply(tracks, {
             title: 'Recomendado para você',
             subtitle: 'Baseado no que você ouve neste aparelho — sem precisar de conta do YouTube.',
+            notice: accountNotice,
             source: radio?.diagnostics?.source || 'anonymous-radio',
           }, radio?.diagnostics);
           return;
@@ -220,10 +228,10 @@ export default function HomeScreen({ navigation }) {
       apply(starter?.tracks || [], {
         title: seed?.videoId ? 'Recomendado para você' : 'Para começar',
         subtitle: seed?.videoId
-          ? 'Músicas para entrar direto, sem pesquisar.'
-          : 'Músicas para entrar direto, sem pesquisar e sem conta. Conforme você ouvir, esta tela fica com a sua cara.',
-        notice: (starter?.tracks || []).length ? '' :
-          'Não consegui carregar músicas agora. Verifique a conexão e puxe para atualizar.',
+          ? 'Músicas populares para entrar direto, sem pesquisar.'
+          : 'Músicas populares para entrar direto, sem pesquisar e sem conta. Conforme você ouvir, esta tela fica com a sua cara.',
+        notice: accountNotice || ((starter?.tracks || []).length ? '' :
+          'Não consegui carregar músicas agora. Verifique a conexão e puxe para atualizar.'),
         source: starter?.diagnostics?.source || 'anonymous',
       }, starter?.diagnostics);
     } catch (_) {

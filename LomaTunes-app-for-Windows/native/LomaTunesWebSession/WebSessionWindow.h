@@ -16,7 +16,9 @@
 
 namespace lomatunes {
 
-// Opens the login window on the UI thread. `done` receives a JSON
+// Opens the login window on its own STA thread (Win32 window +
+// CoreWebView2 controller; never a WinUI Xaml Window, which this
+// Win32 app cannot create). `done` receives a JSON
 // string with sanitized account status / error only. Returns false
 // when a login window is already open.
 bool OpenWebSessionLogin(

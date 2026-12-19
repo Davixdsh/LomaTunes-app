@@ -101,23 +101,30 @@ struct LomaTunesPythonModule {
   REACT_METHOD(connectWebSession)
   void connectWebSession(std::string profileId, double consentVersion,
                          ReactPromise<std::string> promise) noexcept {
-    // Dedicated WebView2 login window on the UI thread. JS receives
+    // Dedicated WebView2 login window on its own STA thread (the
+    // RN Win32 UI thread has no XAML Application; creating WinUI
+    // windows there crashed the whole app in 0.4.2). JS receives
     // only sanitized status/identity/error; cookie values stay in
-    // native code and embedded Python.
-    m_reactContext.UIDispatcher().Post(
-        [profileId, consentVersion, promise]() mutable {
-          const bool opened = lomatunes::OpenWebSessionLogin(
-              profileId, consentVersion,
-              [promise](std::string json) mutable {
-                promise.Resolve(json);
-              });
-          if (!opened) {
-            promise.Resolve(
-                "{\"success\":false,\"code\":\"WEB_SESSION_BUSY\","
-                "\"error\":\"Já existe uma janela de login web "
-                "aberta.\"}");
-          }
-        });
+    // native code and embedded Python. Any native failure resolves
+    // with a visible error — it must never close the app.
+    try {
+      const bool opened = lomatunes::OpenWebSessionLogin(
+          profileId, consentVersion,
+          [promise](std::string json) mutable {
+            promise.Resolve(json);
+          });
+      if (!opened) {
+        promise.Resolve(
+            "{\"success\":false,\"code\":\"WEB_SESSION_BUSY\","
+            "\"error\":\"Já existe uma janela de login web "
+            "aberta.\"}");
+      }
+    } catch (...) {
+      promise.Resolve(
+          "{\"success\":false,\"code\":\"WEB_SESSION_ERROR\","
+          "\"error\":\"Não consegui abrir a janela de login do "
+          "Google. O resto do aplicativo continua funcionando.\"}");
+    }
   }
 
  private:

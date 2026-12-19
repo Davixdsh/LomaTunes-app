@@ -70,9 +70,23 @@ class WebSessionActivity : Activity() {
     private var detectedName: String = ""
     private var finished = false
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A missing/broken system WebView provider must become a
+        // visible error on the login screen, never an app crash.
+        try {
+            createLoginScreen()
+        } catch (_: Exception) {
+            finishWith(errorMap(
+                "WEBVIEW_UNAVAILABLE",
+                "O componente WebView do aparelho não está disponível. " +
+                    "O resto do aplicativo continua funcionando."
+            ))
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createLoginScreen() {
         profileId = intent.getStringExtra(EXTRA_PROFILE_ID) ?: "principal"
 
         val root = LinearLayout(this).apply {
@@ -374,7 +388,7 @@ class WebSessionActivity : Activity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (webView.canGoBack()) {
+            if (::webView.isInitialized && webView.canGoBack()) {
                 webView.goBack()
             } else {
                 cancel()

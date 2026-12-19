@@ -1823,11 +1823,13 @@ def home_recommendations_result(limit=30):
     # by the UI, and replaced by local taste as soon as it exists.
     tracks = attempt("anonymous-music", "music.youtube.com", "WEB_REMIX",
                      "FEmusic_home", "none", False)
+    # The account attempt is the first one (web) or the oauth-tv
+    # one — never the anonymous fallback appended after them.
     account_state = ""
-    if web["state"] in ("connected", "expired"):
-        account_state = attempts[0]["state"] if attempts else "error"
-    elif oauth:
-        account_state = attempts[-1]["state"] if attempts else "error"
+    for diag in attempts:
+        if diag["source"] in ("web-music", "oauth-tv"):
+            account_state = diag["state"]
+            break
     return {"success": True, "tracks": tracks, "count": len(tracks),
             "diagnostics": {
                 "source": "anonymous-music" if tracks else "none",

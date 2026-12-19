@@ -139,3 +139,43 @@ test('python copies identical and session scoped to home/queue', () => {
   assert.match(readme, /stays on the user's own device and goes nowhere/);
   assert.match(readme, /No absolute/);
 });
+
+test('windows login window never creates a WinUI Xaml Window (0.4.2 crash)', () => {
+  const cpp = readWindows(
+    'native/LomaTunesWebSession/WebSessionWindow.cpp');
+  // This app is ReactNativeWin32App with no Xaml Application:
+  // constructing Microsoft.UI.Xaml.Window fail-fasted the process
+  // when Davi tapped "Entendi". The login window is Win32 +
+  // CoreWebView2 controller on its own STA thread instead.
+  assert.doesNotMatch(cpp, /Microsoft::UI::Xaml/);
+  assert.doesNotMatch(cpp, /EnsureCoreWebView2Async/);
+  assert.match(cpp, /CreateWindowExW/);
+  assert.match(cpp, /CreateCoreWebView2ControllerAsync/);
+  assert.match(cpp, /CreateFromWindowHandle/);
+  assert.match(cpp, /std::thread\(WindowThread, state\)/);
+  assert.match(cpp, /GetMessageW/);
+  assert.match(cpp, /FailOpen/);
+  const module = readWindows(
+    'native/LomaTunesPython/LomaTunesPythonModule.h');
+  assert.doesNotMatch(module, /UIDispatcher\(\)\.Post/);
+  assert.match(module, /WEB_SESSION_ERROR/);
+});
+
+test('home fallback is honest when no web session is connected', () => {
+  const home = read('src/screens/Home.js');
+  // OAuth-only / no web session: never claim the account home was
+  // tried and failed, never present the anonymous regional shelf
+  // as personal taste.
+  assert.match(home, /Only a connected\/expired WEB session counts/);
+  assert.match(home, /Músicas populares para entrar direto/);
+  assert.doesNotMatch(home,
+    /mostrando sugestões deste aparelho/);
+  assert.match(home, /accountNotice/);
+});
+
+test('android login screen failure is an error, not a crash', () => {
+  const activity = read(
+    'android/app/src/main/java/com/lomatunes/app/WebSessionActivity.kt');
+  assert.match(activity, /WEBVIEW_UNAVAILABLE/);
+  assert.match(activity, /::webView\.isInitialized/);
+});
