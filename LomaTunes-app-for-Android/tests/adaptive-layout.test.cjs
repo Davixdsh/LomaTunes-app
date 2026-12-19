@@ -71,10 +71,10 @@ test('both player views render lyrics before bottom identity when stacked', () =
   const windowsView = readWindows('src/adapters/PlayerAudioView.windows.js');
   if (windowsView) views.push(windowsView);
   for (const view of views) {
-    assert.match(view, /stackedLyrics = lyricsVisible && adaptiveLayout\?\.playerStacked/);
+    assert.match(view, /stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout\?\.playerStacked/);
     assert.match(view, /styles\.identityRow/);
     assert.ok(
-      view.indexOf('{lyricsVisible && (!controlsVisible || stackedLyrics) && autoLyrics}') <
+      view.indexOf('{lyricsVisible && !controlsVisible && autoLyrics}') <
         view.indexOf('{identityRow}'),
       'lyrics render before the bottom identity row',
     );

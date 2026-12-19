@@ -24,6 +24,7 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
   const showAddToPlaylistRef = useRef(false);
   const showMusicPreferencesRef = useRef(false);
   const lyricsVisibleRef = useRef(false);
+  const visibilityChangedAtRef = useRef(0);
   const hudOpacity = useRef(new Animated.Value(1)).current;
 
   const clearControlsTimer = useCallback(() => {
@@ -44,6 +45,7 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
       if (finished && !controlsVisibleRef.current) {
         setControlsVisible(false);
         const showLyrics = mediaTypeRef.current !== 'video';
+        visibilityChangedAtRef.current = Date.now();
         lyricsVisibleRef.current = showLyrics;
         setLyricsVisible(showLyrics);
       }
@@ -57,6 +59,7 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
   }, [clearControlsTimer, hideControls]);
 
   const showControls = useCallback(() => {
+    visibilityChangedAtRef.current = Date.now();
     clearControlsTimer();
     lyricsVisibleRef.current = false; setLyricsVisible(false);
     controlsVisibleRef.current = true;
@@ -76,9 +79,24 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
     else if (!isPlaying) clearControlsTimer();
   }, [isPlaying, controlsVisible, restartControlsTimer, clearControlsTimer]);
 
-  const touchVisibleControls = useCallback(() => {
-    if (controlsVisibleRef.current) restartControlsTimer();
-  }, [restartControlsTimer]);
+  // Real interaction (button, click, scroll, focus): lyrics leave the
+  // screen and the idle timer restarts, so lyrics only come back after
+  // the user stops touching the Player. Pointer MOVE is not wired to
+  // this anywhere -- moving the mouse alone never hides the lyrics.
+  const touchVisibleControls = useCallback((source) => {
+    // The layout shift when lyrics/controls swap can fire a scroll
+    // event by itself; that is not the user exploring.
+    if (source === 'scroll' && Date.now() - visibilityChangedAtRef.current < 800) return;
+    if (!controlsVisibleRef.current) {
+      if (lyricsVisibleRef.current) showControls();
+      return;
+    }
+    if (lyricsVisibleRef.current) {
+      lyricsVisibleRef.current = false;
+      setLyricsVisible(false);
+    }
+    restartControlsTimer();
+  }, [restartControlsTimer, showControls]);
 
   // ---------------------------------------------------------------------------
   // "Adicionar à playlist" window (replaces the mute button)

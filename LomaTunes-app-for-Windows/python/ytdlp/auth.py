@@ -79,11 +79,28 @@ def clear_cookie():
     return {"success": True, "signedIn": False}
 
 
-def auth_headers(origin):
+def auth_headers(origin, client_name=None):
+    """Auth headers for one InnerTube client.
+
+    A TV/limited-input OAuth Bearer token is only accepted under the
+    TVHTML5 client context; sending it as WEB/WEB_REMIX makes the
+    endpoint answer HTTP 400 "invalid argument" (this is why the
+    connected account's recommendations never arrived: home was
+    requested as WEB_REMIX with a TV token). Web clients authenticate
+    with the legacy cookie session (SAPISIDHASH) instead.
+    """
+    if client_name == "TVHTML5":
+        token = _access_token()
+        return {"Authorization": f"Bearer {token}"} if token else {}
+    if client_name in ("WEB", "WEB_REMIX"):
+        return cookie_headers(origin)
+    # Tracking beacons and other web surfaces: cookie when present,
+    # otherwise the Bearer token.
+    cookie = cookie_headers(origin)
+    if cookie:
+        return cookie
     token = _access_token()
-    if token:
-        return {"Authorization": f"Bearer {token}"}
-    return cookie_headers(origin)
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 def cookie_headers(origin):

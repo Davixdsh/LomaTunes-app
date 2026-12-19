@@ -56,7 +56,13 @@ export default function AuthScreen({ navigation }) {
   const [ytHistoryChoice, setYtHistoryChoiceState] = useState(undefined);
   const ytPollRef = useRef(null);
   const ytPollingRef = useRef(false);
-  useEffect(() => { youtubeAuthStatus().then(setYtAccount).catch(() => {}); }, []);
+  useEffect(() => {
+    // Fresh name/avatar on open, announced so Profile/tab update too.
+    youtubeAuthStatus().then((status) => {
+      setYtAccount(status);
+      if (status?.signedIn) notifyYouTubeAccountChanged(status);
+    }).catch(() => {});
+  }, []);
   useEffect(() => { getYouTubeHistoryChoice().then(setYtHistoryChoiceState).catch(() => {}); }, []);
   const chooseYouTubeHistory = async (enabled) => {
     setYtHistoryChoiceState(await setYouTubeHistoryChoice(enabled));
@@ -452,14 +458,27 @@ export default function AuthScreen({ navigation }) {
               <Text style={{color: '#b3b3b3', marginBottom: 8}}>
                 As músicas ouvidas aqui entram no histórico da sua conta do YouTube com o progresso real assistido. Isso também melhora suas recomendações.
               </Text>
-              <TouchableOpacity focusable={false} style={styles.primaryButton} activeOpacity={0.8}
-                onPress={() => chooseYouTubeHistory(true)}>
-                <Text style={styles.primaryButtonText}>Sim, salvar no histórico</Text>
-              </TouchableOpacity>
-              <TouchableOpacity focusable={false} style={[styles.skipButton, {marginTop: 10}]} activeOpacity={0.8}
-                onPress={() => chooseYouTubeHistory(false)}>
-                <Text style={styles.skipButtonText}>Não salvar</Text>
-              </TouchableOpacity>
+              {ytHistoryChoice == null ? (
+                <>
+                  <TouchableOpacity focusable={false} style={styles.primaryButton} activeOpacity={0.8}
+                    onPress={() => chooseYouTubeHistory(true)}>
+                    <Text style={styles.primaryButtonText}>Sim, salvar no histórico</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity focusable={false} style={[styles.skipButton, {marginTop: 10}]} activeOpacity={0.8}
+                    onPress={() => chooseYouTubeHistory(false)}>
+                    <Text style={styles.skipButtonText}>Não salvar</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                /* After choosing, one toggle button only: Sim becomes
+                   Desativar (no separate Não button). */
+                <TouchableOpacity focusable={false} style={styles.primaryButton} activeOpacity={0.8}
+                  onPress={() => chooseYouTubeHistory(ytHistoryChoice !== 'yes')}>
+                  <Text style={styles.primaryButtonText}>
+                    {ytHistoryChoice === 'yes' ? 'Desativar salvamento no histórico' : 'Salvar no histórico'}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
 

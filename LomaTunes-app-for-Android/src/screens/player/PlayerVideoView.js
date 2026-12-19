@@ -48,7 +48,7 @@ export default function PlayerVideoView({
   navigation,
 }) {
   return (
-    <View style={styles.videoContainer} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
+    <View style={styles.videoContainer} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
       <Video
         key={videoSource.loadGeneration}
         ref={videoRef}

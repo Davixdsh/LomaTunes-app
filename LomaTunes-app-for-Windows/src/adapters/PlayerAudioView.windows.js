@@ -74,9 +74,10 @@ export default function PlayerAudioView({
   // Adaptive stacked lyrics: lyrics first at full width, then the
   // cover + title + artist identity row at the bottom. Side-by-side
   // (wide window/TV) keeps the large cover column on the left.
-  // Stacked whenever lyrics are on in a narrow window -- even with the
-  // controls visible (Davi's ~530px window showed only a giant cover).
-  const stackedLyrics = lyricsVisible && adaptiveLayout?.playerStacked;
+  // Stacked only in idle lyrics mode: while the user is touching the
+  // Player (buttons, scrolling) lyrics stay off screen entirely and
+  // only return after the idle timeout.
+  const stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout?.playerStacked;
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
       <TrackArtwork
@@ -101,13 +102,14 @@ export default function PlayerAudioView({
     </View>
   ) : null;
   return (
-  <View style={styles.container} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
+  <View style={styles.container} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
     {(
     <ScrollView
       style={layerStyles.scroll}
       ref={pageScrollRef}
       contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
       onScroll={event => {
+        touchVisibleControls('scroll');
         scrollY.setValue(event.nativeEvent.contentOffset.y);
         onQueueScroll(event, pageScrollRef, pageOffsetRef);
       }}
@@ -146,7 +148,7 @@ export default function PlayerAudioView({
             <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
           </View>}
 
-          {lyricsVisible && (!controlsVisible || stackedLyrics) && autoLyrics}
+          {lyricsVisible && !controlsVisible && autoLyrics}
           {identityRow}
           {controlsVisible && (
             <Animated.View style={{ opacity: hudOpacity }}>

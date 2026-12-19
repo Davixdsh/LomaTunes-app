@@ -235,6 +235,10 @@ function AppNavigator() {
     const controls = global.__playerControls;
     if (controls?.isControlsVisible && !controls.isControlsVisible()) {
       controls.revealControls?.();
+    } else {
+      // Clicking buttons / exploring with controls up is interaction:
+      // restart the idle timer so lyrics do not return mid-exploration.
+      controls?.touchControls?.();
     }
   }, []);
 

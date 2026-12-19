@@ -75,7 +75,8 @@ class InnerTubeTest(unittest.TestCase):
                 patch.object(innertube, "_account_player",
                              return_value=PLAYER) as account, \
                 patch.object(innertube, "_url_ok", return_value=True), \
-                patch.object(innertube._auth, "signed_in", return_value=True):
+                patch.object(innertube._auth, "access_token", return_value="tok"), \
+                patch.object(innertube._auth, "has_cookie", return_value=False):
             result = innertube.get_stream("abcdefghijk", "audio", "high")
         self.assertEqual(result["format_id"], "140")
         account.assert_called()
@@ -88,6 +89,7 @@ class AccountStatusTest(unittest.TestCase):
     def test_oauth_session_signed_in_without_profile(self):
         with patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_oauth_session", return_value=True), \
+                patch.object(innertube, "_tv_account_profile", side_effect=RuntimeError("tv off")), \
                 patch.object(innertube, "_oauth_profile", side_effect=RuntimeError("api off")), \
                 patch.object(innertube, "_account_menu_profile", return_value=("", "")):
             status = innertube.account_status()
@@ -96,7 +98,7 @@ class AccountStatusTest(unittest.TestCase):
     def test_oauth_profile_name_and_avatar(self):
         with patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_oauth_session", return_value=True), \
-                patch.object(innertube, "_oauth_profile",
+                patch.object(innertube, "_tv_account_profile",
                              return_value=("Davi", "https://img.example/a.jpg")):
             status = innertube.account_status()
         self.assertTrue(status["signedIn"])
@@ -315,7 +317,8 @@ class AnonymousExtractionTest(unittest.TestCase):
                              side_effect=innertube.InnerTubeError(
                                  "InnerTube HTTP 400: Request contains an invalid argument.",
                                  "YTDLP_PROVIDER_BLOCKED")), \
-                patch.object(innertube._auth, "signed_in", return_value=True):
+                patch.object(innertube._auth, "access_token", return_value="tok"), \
+                patch.object(innertube._auth, "has_cookie", return_value=False):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
         self.assertEqual(ctx.exception.code, "YTDLP_AUTH_REQUIRED")
@@ -344,6 +347,82 @@ class AnonymousExtractionTest(unittest.TestCase):
         self.assertEqual(tracks[0]["videoType"], "MUSIC_VIDEO_TYPE_OMV")
         self.assertEqual(tracks[0]["duration"], 258)
         self.assertEqual(tracks[0]["channel"], "Stray Kids")
+
+
+class AccountRecommendationsTest(unittest.TestCase):
+    """Connected-account recommendations: a TV/limited-input OAuth
+    token is only accepted as TVHTML5 -- asking WEB_REMIX with it
+    (the old home call) answers HTTP 400, so the section never
+    appeared even though the account was connected."""
+
+    def test_oauth_home_uses_tvhtml5_and_parses_tiles(self):
+        tile = {"tileRenderer": {
+            "onSelectCommand": {"watchEndpoint": {"videoId": "abcdefghijk"}},
+            "title": {"runs": [{"text": "Song"}]},
+            "subtitle": {"runs": [{"text": "Artist \u2022 1 mi"}]},
+            "header": {"tileHeaderRenderer": {"thumbnail": {"thumbnails": [
+                {"url": "https://img.example/x.jpg", "width": 320, "height": 180}]}}},
+        }}
+        calls = []
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+            calls.append((host, client, body.get("browseId"), account_required))
+            return {"contents": [tile]}
+        with patch.object(innertube, "_post", side_effect=fake_post), \
+                patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "has_cookie", return_value=False), \
+                patch.object(innertube._auth, "access_token", return_value="tok"):
+            tracks = innertube.home_recommendations(30)
+        self.assertEqual(calls[0][1], "TVHTML5")
+        self.assertTrue(calls[0][3])
+        self.assertEqual(tracks[0]["videoId"], "abcdefghijk")
+        self.assertEqual(tracks[0]["artist"], "Artist")
+
+    def test_oauth_home_falls_back_to_tv_feed(self):
+        calls = []
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+            calls.append(body.get("browseId"))
+            if body.get("browseId") == "FEmusic_home":
+                raise innertube.InnerTubeError("InnerTube HTTP 400", "YTDLP_PROVIDER_BLOCKED")
+            return {"contents": [{"videoRenderer": {
+                "videoId": "abcdefghijk",
+                "title": {"runs": [{"text": "Song"}]},
+                "shortBylineText": {"runs": [{"text": "Artist"}]},
+                "lengthText": {"simpleText": "3:00"},
+                "thumbnail": {"thumbnails": []}}}]}
+        with patch.object(innertube, "_post", side_effect=fake_post), \
+                patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "has_cookie", return_value=False), \
+                patch.object(innertube._auth, "access_token", return_value="tok"):
+            tracks = innertube.home_recommendations(30)
+        self.assertEqual(calls, ["FEmusic_home", "default"])
+        self.assertEqual(tracks[0]["duration"], 180)
+
+    def test_bearer_only_sent_as_tvhtml5(self):
+        with patch.object(auth, "_access_token", return_value="tok"), \
+                patch.object(auth, "cookie_headers", return_value={}):
+            self.assertEqual(auth.auth_headers("https://www.youtube.com", "TVHTML5"),
+                             {"Authorization": "Bearer tok"})
+            self.assertEqual(auth.auth_headers("https://music.youtube.com", "WEB_REMIX"), {})
+            self.assertEqual(auth.auth_headers("https://www.youtube.com", "WEB"), {})
+
+
+class HistoryTest(unittest.TestCase):
+    def test_watchtime_rt_covers_segment_after_recapture(self):
+        innertube._TRACKING.clear()
+        innertube._capture_tracking("abcdefghijk", {"playbackTracking": {
+            "videostatsPlaybackUrl": {"baseUrl": "https://s.example/playback"},
+            "videostatsWatchtimeUrl": {"baseUrl": "https://s.example/watchtime"}}},
+            authenticated=True)
+        sent = []
+        with patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube, "_tracking_get",
+                             side_effect=lambda url, params: sent.append((url, params))):
+            result = innertube.report_history("abcdefghijk", 60, 200, "paused")
+        self.assertTrue(result["recorded"])
+        watchtime = [params for url, params in sent if "watchtime" in url][0]
+        self.assertEqual(watchtime["st"], "0.000")
+        self.assertEqual(watchtime["et"], "60.000")
+        self.assertGreaterEqual(float(watchtime["rt"]), 60.0)
 
 
 if __name__ == "__main__":

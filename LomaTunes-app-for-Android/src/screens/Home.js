@@ -147,8 +147,13 @@ export default function HomeScreen({ navigation }) {
   }, []);
   useEffect(() => {
     loadAccountRecs();
-    return onYouTubeAccountChange(() => loadAccountRecs());
-  }, [loadAccountRecs]);
+    const unsubscribeAccount = onYouTubeAccountChange(() => loadAccountRecs());
+    // Home stays mounted under the login/player screens: returning to
+    // it must re-read the connected account's recommendations instead
+    // of keeping whatever (possibly empty) result mount produced.
+    const unsubscribeFocus = navigation?.addListener?.('focus', () => loadAccountRecs());
+    return () => { unsubscribeAccount(); unsubscribeFocus?.(); };
+  }, [loadAccountRecs, navigation]);
 
   // An artist confirmed in the background (MusicBrainz) is reflected in the
   // most-played list without reloading the whole screen.
@@ -165,7 +170,8 @@ export default function HomeScreen({ navigation }) {
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     loadData();
-  }, [loadData]);
+    loadAccountRecs();
+  }, [loadData, loadAccountRecs]);
 
   // Navigate to the player with a song
   const playTrack = useCallback((track) => {

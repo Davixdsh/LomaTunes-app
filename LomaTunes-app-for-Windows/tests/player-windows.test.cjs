@@ -238,3 +238,31 @@ test('windows recommendations grid full-width below cover/panel', () => {
   assert.ok(view.indexOf('{queueContent}') > view.indexOf('recommendationsWrap'));
   assert.equal((view.match(/\{queueContent\}/g) || []).length, 1);
 });
+
+
+test('lyrics only idle: interaction hides, mouse move does not', () => {
+  const hook = read('src/adapters/usePlayerControls.windows.js');
+  const audio = read('src/adapters/PlayerAudioView.windows.js');
+  const app = read('src/App.js');
+  assert.match(audio, /lyricsVisible && !controlsVisible && autoLyrics/);
+  assert.doesNotMatch(audio, /\|\| stackedLyrics\) && autoLyrics/);
+  assert.match(audio, /onTouchStart=\{touchVisibleControls\}/);
+  assert.match(audio, /touchVisibleControls\('scroll'\)/);
+  assert.match(hook, /lyricsVisibleRef\.current = false;\s*setLyricsVisible\(false\);\s*}\s*restartControlsTimer/);
+  assert.match(app, /controls\?\.touchControls\?\.\(\);/);
+  assert.doesNotMatch(app, /onPointerMove/);
+});
+
+test('account recommendations and history button contracts', () => {
+  const inner = read('python/ytdlp/innertube.py');
+  const authPy = read('python/ytdlp/auth.py');
+  const home = readAndroid('src/screens/Home.js');
+  const authScreen = readAndroid('src/screens/AuthScreen.js');
+  assert.match(inner, /"TVHTML5": \{/);
+  assert.match(inner, /\("music\.youtube\.com", "TVHTML5", \{"browseId": "FEmusic_home"\}\)/);
+  assert.match(inner, /account\/accounts_list", "TVHTML5"/);
+  assert.match(authPy, /client_name == "TVHTML5"/);
+  assert.match(home, /addListener\?\.\('focus'/);
+  assert.match(authScreen, /Desativar salvamento no histórico/);
+  assert.match(authScreen, /ytHistoryChoice == null/);
+});

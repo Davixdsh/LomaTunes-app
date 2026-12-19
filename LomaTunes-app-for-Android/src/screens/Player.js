@@ -1023,7 +1023,7 @@ export default function PlayerScreen({ route, navigation }) {
   // Stacked lyrics mode: the cover shrinks into the bottom identity row
   // (cover + title + artist under the lyrics). Side-by-side keeps the
   // large left cover. Rectangular artwork keeps its aspect either way.
-  const stackedLyrics = lyricsVisible && adaptiveLayout.playerStacked;
+  const stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout.playerStacked;
   const effectiveArtworkWidth = stackedLyrics
     ? Math.min(adaptiveLayout.lyricsArtworkSize, screenHeight * 0.40 * Math.max(0.4, artworkRatio))
     : artworkDisplayWidth;
