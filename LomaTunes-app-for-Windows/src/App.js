@@ -340,8 +340,11 @@ export default function App() {
     }).catch(() => {
       if (alive) setProfileGate({ready: true, chosen: true, activeId: null});
     });
-    const off = onProfileChange(snapshot => {
-      youtubeAuthSetProfile(snapshot.activeId).catch(() => {});
+    const off = onProfileChange(async snapshot => {
+      // Swap the Python Google session BEFORE remounting: remounting
+      // first let Home/Profile read the previous profile's account
+      // (recommendations, name, photo) under the new profile.
+      await youtubeAuthSetProfile(snapshot.activeId).catch(() => {});
       notifyYouTubeAccountChanged({signedIn: false});
       setProfileGate(gate => ({...gate, activeId: snapshot.activeId}));
     });

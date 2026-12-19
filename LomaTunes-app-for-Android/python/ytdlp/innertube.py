@@ -389,10 +389,44 @@ def _best_thumbnail(thumbnails: Any) -> str:
 # Search
 # ---------------------------------------------------------------------------
 
+def _tv_account_search(query: str, max_results: int, music: bool):
+    """Search as the connected account when only an OAuth token exists.
+
+    The TV/limited-input Bearer token is rejected by WEB/WEB_REMIX, so
+    an OAuth-only login previously searched anonymously despite being
+    connected. TVHTML5 is the token's own client; its tile/video
+    shapes are parsed by _home_tracks. Returns [] on any failure so
+    the caller falls back to the regular web search unchanged.
+    """
+    if not _auth.access_token() or _auth.has_cookie():
+        return []
+    host = "music.youtube.com" if music else "www.youtube.com"
+    body: Dict[str, Any] = {"query": query}
+    if music:
+        body["params"] = _MUSIC_SONGS_PARAMS
+    try:
+        data = _post(host, "search", "TVHTML5", body, timeout=8,
+                     account_required=True)
+    except InnerTubeError:
+        return []
+    tracks = _home_tracks(data, max_results)
+    if tracks:
+        _LAST_SEARCH_INFO.update({"account": True, "degraded": False})
+    return tracks
+
+
 def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
-    # Official YouTube Music search; when the user is signed in the
-    # account session rides along (WEB_REMIX), so results are the
-    # account's own. Short timeout: search must feel instant.
+    # Official YouTube Music search. A cookie session rides along as
+    # WEB_REMIX; an OAuth-only session searches as TVHTML5 (the only
+    # client its token is accepted under), so signed-in results are
+    # the account's own either way. Short timeout: search must feel
+    # instant, and a TV failure falls back to the web search below.
+    account_tracks = _tv_account_search(query, max_results, music=True)
+    if account_tracks:
+        return [{**track, "sourceName": "youtube_music",
+                 "resultType": "song",
+                 "videoType": "MUSIC_VIDEO_TYPE_ATV",
+                 "album": None} for track in account_tracks]
     signed_in = _auth.signed_in()
     data = _post("music.youtube.com", "search", "WEB_REMIX",
                  {"query": query, "params": _MUSIC_SONGS_PARAMS}, timeout=8)
@@ -477,6 +511,12 @@ def search_video(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
 
 
 def _search_video_web(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
+    account_tracks = _tv_account_search(query, max_results, music=False)
+    if account_tracks:
+        return [{**track, "album": None, "channel": track.get("artist", ""),
+                 "uploader": track.get("artist", ""),
+                 "url": track.get("uri", ""), "is_live": False}
+                for track in account_tracks]
     signed_in = _auth.signed_in()
     data = _post("www.youtube.com", "search", "WEB", {"query": query}, timeout=8)
     _LAST_SEARCH_INFO.update({"account": bool(signed_in and _LAST_POST_AUTHENTICATED and not _LAST_POST_DEGRADED),
@@ -919,7 +959,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                     "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED"),
                     use_account)
                 continue
-            _capture_tracking(video_id, data)
+            _capture_tracking(video_id, data, authenticated=use_account)
             if fmt.get("itag") == "hls":
                 # Real HLS identity: the Windows player must take the
                 # adaptive path, not progressive MP4.
@@ -998,23 +1038,33 @@ def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") ->
         raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
     wanted = str(format_id)
     last_error = None
-    for client_name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID"):
+    attempts = [(name, False)
+                for name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")]
+    if _auth.access_token():
+        attempts.append(("TVHTML5", True))
+    if _auth.has_cookie():
+        attempts += [("WEB_REMIX", True), ("WEB", True)]
+    for client_name, use_account in attempts:
         started = time.monotonic()
         try:
-            data = _player(video_id, client_name)
+            data = (_account_player(video_id, client_name) if use_account
+                    else _player(video_id, client_name))
         except InnerTubeError as exc:
-            _remember(exc, use_account)
+            if last_error is None or not use_account:
+                last_error = exc
             continue
         error = _playability_error(data)
         if error:
-            _remember(error, use_account)
+            if last_error is None or not use_account:
+                last_error = error
             continue
         for fmt in _formats(data):
             if str(fmt.get("itag")) == wanted:
                 kind = "audio" if str(fmt.get("mimeType", "")).startswith("audio/") else "video"
                 return _result(fmt, data, kind or media_type, client_name, started)
-        _remember(InnerTubeError("Formato de stream não encontrado",
-                                 "YTDLP_FORMAT_NOT_FOUND"), use_account)
+        if last_error is None:
+            last_error = InnerTubeError("Formato de stream não encontrado",
+                                        "YTDLP_FORMAT_NOT_FOUND")
     raise last_error or InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
 
 
@@ -1282,9 +1332,13 @@ def account_status():
             for lookup in (_tv_account_profile,
                            lambda: _oauth_profile(token)):
                 try:
-                    name, avatar = lookup()
+                    found_name, found_avatar = lookup()
                 except Exception:
-                    name, avatar = "", ""
+                    found_name, found_avatar = "", ""
+                # Merge, never overwrite: one source may know the name
+                # and the other only the photo.
+                name = name or found_name
+                avatar = avatar or found_avatar
                 if name and avatar:
                     break
             if (not name or not avatar) and _auth.has_cookie():
@@ -1517,6 +1571,12 @@ def account_playlist(playlist_id):
                     if isinstance(node.get('lockupViewModel'),dict):
                         track=_lockup_track(node['lockupViewModel'])
                         if track: tracks.append(track)
+                    # TVHTML5 (OAuth token) answers with tileRenderer;
+                    # without this the account playlist came back empty
+                    # and only the anonymous fallback could fill it.
+                    if isinstance(node.get('tileRenderer'),dict):
+                        tracks.extend(_home_tracks(
+                            {'tileRenderer': node['tileRenderer']}, 1))
                 token=_continuation_token(data)
                 if not token or token in seen or len(tracks)>=5000: break
                 seen.add(token); body={'continuation':token}
@@ -1592,9 +1652,17 @@ def report_history(video_id, position, duration=0, state="playing"):
         # attributed to the signed-in account; keep the anonymous
         # session only as a last resort.
         captured = False
-        for host, client_name in (("www.youtube.com", "TVHTML5"),
-                                  ("music.youtube.com", "WEB_REMIX"),
-                                  ("www.youtube.com", "WEB")):
+        # Only the client matching the stored session: an OAuth token
+        # is TVHTML5-only and a cookie is web-only. Trying the other
+        # shape sent an anonymous player call whose tracking was then
+        # marked authenticated, so history silently never recorded.
+        recapture = []
+        if _auth.access_token():
+            recapture.append(("www.youtube.com", "TVHTML5"))
+        if _auth.has_cookie():
+            recapture += [("music.youtube.com", "WEB_REMIX"),
+                          ("www.youtube.com", "WEB")]
+        for host, client_name in recapture:
             try:
                 data = _account_player(video_id, client_name)
             except InnerTubeError:

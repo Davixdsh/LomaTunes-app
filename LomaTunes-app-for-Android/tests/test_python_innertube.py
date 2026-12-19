@@ -499,3 +499,78 @@ class AccountPlaylistsTest(unittest.TestCase):
     def test_signed_out_no_account_playlists(self):
         with patch.object(innertube._auth, "signed_in", return_value=False):
             self.assertEqual(innertube.account_playlists(), [])
+
+
+class TokenAuditTest(unittest.TestCase):
+    """Theoretical audit: the Google token must actually be used for
+    search/recommendations/name/photo, and account surfaces must not
+    silently degrade to anonymous shapes."""
+
+    TILE = {"tileRenderer": {
+        "onSelectCommand": {"watchEndpoint": {"videoId": "abcdefghijk"}},
+        "title": {"runs": [{"text": "Song"}]},
+        "subtitle": {"runs": [{"text": "Artist • 1 mi"}]},
+        "header": {"tileHeaderRenderer": {"thumbnail": {"thumbnails": [
+            {"url": "https://img.example/x.jpg", "width": 320, "height": 180}]}}},
+    }}
+
+    def test_oauth_only_music_search_runs_as_account_tvhtml5(self):
+        calls = []
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+            calls.append((host, client, account_required))
+            return {"contents": [self.TILE]}
+        with patch.object(innertube, "_post", side_effect=fake_post), \
+                patch.object(innertube._auth, "access_token", return_value="tok"), \
+                patch.object(innertube._auth, "has_cookie", return_value=False):
+            tracks = innertube.search_music("song")
+        self.assertEqual(calls, [("music.youtube.com", "TVHTML5", True)])
+        self.assertEqual(tracks[0]["resultType"], "song")
+        self.assertTrue(innertube.last_search_info()["account"])
+
+    def test_account_status_merges_partial_name_and_avatar(self):
+        with patch.object(innertube._auth, "access_token", return_value="tok"), \
+                patch.object(innertube._auth, "has_oauth_session", return_value=True), \
+                patch.object(innertube, "_tv_account_profile",
+                             return_value=("Davi", "")), \
+                patch.object(innertube, "_oauth_profile",
+                             return_value=("", "https://img.example/a.jpg")), \
+                patch.object(innertube._auth, "has_cookie", return_value=False):
+            status = innertube.account_status()
+        self.assertEqual(status["accountName"], "Davi")
+        self.assertEqual(status["avatarUrl"], "https://img.example/a.jpg")
+
+    def test_get_stream_by_format_no_undefined_names(self):
+        with patch.object(innertube, "_player", return_value=PLAYER), \
+                patch.object(innertube._auth, "access_token", return_value=""), \
+                patch.object(innertube._auth, "has_cookie", return_value=False):
+            result = innertube.get_stream_by_format("abcdefghijk", 140)
+        self.assertEqual(result["format_id"], "140")
+
+    def test_account_playlist_parses_tv_tiles(self):
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False):
+            return {"contents": [self.TILE]}
+        with patch.object(innertube, "_post", side_effect=fake_post), \
+                patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "has_cookie", return_value=False), \
+                patch.object(innertube._auth, "access_token", return_value="tok"):
+            result = innertube.account_playlist("youtube:PLabc123")
+        self.assertEqual(result["tracks"][0]["videoId"], "abcdefghijk")
+
+    def test_history_recapture_only_matching_session_client(self):
+        innertube._TRACKING.clear()
+        clients = []
+        def fake_account_player(video_id, client):
+            clients.append(client)
+            return {"playabilityStatus": {"status": "OK"},
+                    "playbackTracking": {
+                        "videostatsPlaybackUrl": {"baseUrl": "https://s.example/playback"},
+                        "videostatsWatchtimeUrl": {"baseUrl": "https://s.example/watchtime"}}}
+        with patch.object(innertube._auth, "signed_in", return_value=True), \
+                patch.object(innertube._auth, "access_token", return_value="tok"), \
+                patch.object(innertube._auth, "has_cookie", return_value=False), \
+                patch.object(innertube, "_account_player",
+                             side_effect=fake_account_player), \
+                patch.object(innertube, "_tracking_get", return_value=None):
+            result = innertube.report_history("abcdefghijk", 30, 200, "paused")
+        self.assertEqual(clients, ["TVHTML5"])
+        self.assertTrue(result["recorded"])

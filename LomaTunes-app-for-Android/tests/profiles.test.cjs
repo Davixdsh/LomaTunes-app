@@ -105,3 +105,34 @@ test('picker gate, add-profile entry and per-profile Google session are wired', 
   assert.match(read('src/services/youtubeHistoryService.js'), /profileScopedKey\(KEY\)/);
   assert.match(read('src/services/offlineService.js'), /profileScopedKey\(STORAGE_KEY\)/);
 });
+
+test('disposable caches are shared between profiles, identity is Google-first', () => {
+  // Lyrics/cover/media caches carry no profile namespace: a lyric,
+  // cover or media file fetched under one profile serves the others.
+  assert.match(read('src/services/lyricsService.js'),
+    /const STORAGE_KEY = '@loma_lyrics_cache_v2';/);
+  assert.doesNotMatch(read('src/services/lyricsService.js'), /profileScopedKey/);
+  assert.match(read('src/services/coverCacheService.js'),
+    /COVER_CACHE_KEY = '@loma_cover_cache_v1'/);
+  assert.doesNotMatch(read('src/services/coverCacheService.js'), /profileScopedKey/);
+  assert.match(read('src/services/cacheMaintenanceService.js'),
+    /const REGISTRY_KEY = '@loma_cache_registry_v1';/);
+  assert.doesNotMatch(read('src/services/cacheMaintenanceService.js'), /profileScopedKey/);
+  // Native media folders are one shared audio_cache/video_cache.
+  const kotlin = read('android/app/src/main/java/com/lomatunes/app/YtDlpModule.kt');
+  assert.match(kotlin, /File\(context\.filesDir, "audio_cache"\)/);
+  assert.match(kotlin, /File\(context\.filesDir, "video_cache"\)/);
+  assert.doesNotMatch(kotlin, /audio_cache.*profile|profile.*audio_cache/i);
+
+  // Connected Google name/photo win over the LomaTunes login in the
+  // profile header, and switching profile swaps the Python session
+  // before remounting so no screen reads the previous account.
+  const header = read('src/screens/profile/ProfileHeader.js');
+  assert.match(header, /ytAccount\?\.signedIn \? ytAccount\?\.avatarUrl/);
+  assert.ok(header.indexOf('ytAccount?.avatarUrl') < header.indexOf('user?.photoURL'));
+  assert.ok(header.indexOf('ytAccount?.accountName') < header.indexOf('user?.displayName'));
+  for (const app of [read('App.js'), readWindows('src/App.js')]) {
+    assert.match(app, /onProfileChange\(async/);
+    assert.match(app, /await youtubeAuthSetProfile\(snapshot\.activeId\)/);
+  }
+});

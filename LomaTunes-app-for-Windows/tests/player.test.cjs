@@ -92,7 +92,8 @@ test('fabric video component registered and codegen present', () => {
   assert.ok(view.includes('SetContentIslandComponentViewInitializer'));
   assert.ok(view.includes('MediaPlayerElement'));
   assert.ok(view.includes('XamlIsland'));
-  assert.ok(view.includes('SetMediaPlayer(lomatunes::PlayerEngine::Instance().Player())'));
+  assert.ok(view.includes('auto player = lomatunes::PlayerEngine::Instance().Player();'));
+  assert.ok(view.includes('m_element.SetMediaPlayer(player);'));
   assert.ok(view.includes('AreTransportControlsEnabled(false)'));
   assert.ok(view.includes('IsHitTestVisible(false)'));
   assert.ok(view.includes('Stretch::UniformToFill'));

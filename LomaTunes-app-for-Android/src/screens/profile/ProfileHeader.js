@@ -39,8 +39,11 @@ export default function ProfileHeader({ user, stats }) {
     });
   }, [refreshYtAccount]);
   useFocusEffect(useCallback(() => { refreshYtAccount(); }, [refreshYtAccount]));
-  const photoURL = user?.photoURL || (ytAccount?.signedIn ? ytAccount?.avatarUrl : '') || '';
-  const displayName = user?.displayName || (ytAccount?.signedIn ? ytAccount?.accountName : '') || 'Usuário';
+  // Connected Google/YouTube identity wins: Davi asked for the
+  // account photo/name here, and a LomaTunes (Firebase) profile with
+  // its own name/photo was shadowing it so neither ever changed.
+  const photoURL = (ytAccount?.signedIn ? ytAccount?.avatarUrl : '') || user?.photoURL || '';
+  const displayName = (ytAccount?.signedIn ? ytAccount?.accountName : '') || user?.displayName || 'Usuário';
   return (
     <>
       {/* Avatar and Name */}
