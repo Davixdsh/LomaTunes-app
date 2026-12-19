@@ -17,6 +17,7 @@ export default function PlayerLyricsPanel({
   lyricsData,
   lyricsStatus,
   positionMs,
+  playbackClockRef,
   isPlaying,
   lyricsDisplay,
   lyricsViewRef,
@@ -43,6 +44,7 @@ export default function PlayerLyricsPanel({
           data={lyricsData}
           status={lyricsStatus}
           positionMs={positionMs}
+          playbackClockRef={playbackClockRef}
           isPlaying={isPlaying}
           style={styles.lyricsViewFill}
           onPressRetry={onRetry}

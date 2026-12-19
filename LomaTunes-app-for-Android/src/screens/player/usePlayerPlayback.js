@@ -26,7 +26,7 @@ import { identify as identifyTrackCentral } from '../../services/trackIdentifica
 import { getSongPreferences, sourcePairKey } from '../../services/musicPreferencesService';
 import { trackIdentityKey } from '../../services/recommendationService';
 import { alignedPlaybackPosition } from '../../utils/playbackAlignment';
-import { createFinishGuard, isAtTrackEnd } from '../../utils/playbackClock';
+import { createFinishGuard, isAtTrackEnd, reanchorPosition } from '../../utils/playbackClock';
 import { createPlaybackSource } from '../../utils/streamMetadata';
 import { createVideoLoadGate } from '../../utils/videoLoadGate';
 import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../../services/diagnosticsService';
@@ -78,6 +78,7 @@ export default function usePlayerPlayback({
   isPlayingRef,
   setPosition,
   positionRef,
+  playbackClockRef,
   setDuration,
   duration,
   setIsLoading,
@@ -224,7 +225,11 @@ export default function usePlayerPlayback({
   const loadAndPlay = async (track, requestedMediaType = 'audio', opts = {}) => {
     const isRetry = opts.retry === true;
     const retryAttempt = opts.retryAttempt || (isRetry ? 2 : 1);
-    const desiredPlayback = modeSwitchSeekRef.current?.shouldPlay ?? true;
+    // Queue advance (automatic or manual next/previous/pick) always
+    // autoplays: a stale paused flip seek must never leave the next
+    // song loaded paused waiting for a manual play press.
+    const desiredPlayback = opts.autoplay === true ? true : (modeSwitchSeekRef.current?.shouldPlay ?? true);
+    if (opts.autoplay === true) modeSwitchSeekRef.current = null;
     // Milestone of the total time until playback starts ([TOTAL] diagnostics).
     const loadStartedAtMono = monotonicNowMs();
     if (!isRetry) hasRetriedRef.current = 0;
@@ -715,7 +720,7 @@ export default function usePlayerPlayback({
     const nextIndex = idx + 1;
     queueIndexRef.current = nextIndex;
     setQueueIndex(nextIndex);
-    await loadAndPlay(q[nextIndex]);
+    await loadAndPlay(q[nextIndex], 'audio', { autoplay: true });
     scheduleQueuePrefetch();
   }, [touchVisibleControls, maybeExtendQueue]);
 
@@ -752,7 +757,7 @@ export default function usePlayerPlayback({
       const previousIndex = idx - 1;
       queueIndexRef.current = previousIndex;
       setQueueIndex(previousIndex);
-      await loadAndPlay(q[previousIndex]);
+      await loadAndPlay(q[previousIndex], 'audio', { autoplay: true });
       scheduleQueuePrefetch();
     }
   }, [touchVisibleControls, clearFinishGuard]);
@@ -765,6 +770,16 @@ export default function usePlayerPlayback({
       }
       const sampleMs = status.positionMillis || 0;
       positionRef.current = sampleMs;
+      // Fresh anchor for karaoke/progress on EVERY native sample
+      // (~4x/s), not only the 500ms React position publish below:
+      // interpolating from a half-second-old anchor made the fill
+      // jump in steps instead of flowing like the reference --p.
+      if (playbackClockRef) {
+        playbackClockRef.current = reanchorPosition(
+          playbackClockRef.current, sampleMs, monotonicNowMs(),
+          status.isPlaying === true, status.durationMillis || 0,
+        );
+      }
       const publishNow = monotonicNowMs();
       const lastPublished = lastPublishedPositionRef.current;
       if (!status.isPlaying || status.didJustFinish
@@ -951,7 +966,7 @@ export default function usePlayerPlayback({
 
     // Sequential: the chosen track plays first (download), then the queue is
     // rebuilt (search) and only then is prefetch scheduled.
-    await loadAndPlay(track);
+    await loadAndPlay(track, 'audio', { autoplay: true });
     if (differentArtist) {
       await rebuildQueueAround(track, index + 1);
     }

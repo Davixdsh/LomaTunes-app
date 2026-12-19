@@ -86,8 +86,10 @@ function SmoothProgressBar({
   onBlur,
   onTouchSeek,
   seekBarWidthRef,
+  playbackClockRef,
 }) {
-  const anchorRef = useRef({ pos: position || 0, at: monotonicNowMs() });
+  const localAnchorRef = useRef({ pos: position || 0, at: monotonicNowMs() });
+  const anchorRef = playbackClockRef || localAnchorRef;
   const displayMsRef = useRef(position || 0);
   const barWidthRef = useRef(0);
   const paintedWidthRef = useRef(-1);
@@ -117,9 +119,9 @@ function SmoothProgressBar({
   // sample is slightly behind what interpolation already painted.
   useEffect(() => {
     const now = monotonicNowMs();
-    anchorRef.current = reanchorPosition(anchorRef.current, position || 0, now, isPlaying, duration);
+    if (!playbackClockRef) anchorRef.current = reanchorPosition(anchorRef.current, position || 0, now, isPlaying, duration);
     if (!isPlaying && seekPreviewMs == null) paint(position || 0);
-  }, [position, isPlaying, duration, seekPreviewMs, paint]);
+  }, [position, isPlaying, duration, seekPreviewMs, paint, playbackClockRef, anchorRef]);
 
   useEffect(() => {
     if (seekPreviewMs != null) {
@@ -256,6 +258,11 @@ export default function PlayerScreen({ route, navigation }) {
   // IDs already played in this Player session (to never re-recommend).
   const isPlayingRef = useRef(reattaching ? ongoingStatus.isPlaying === true : false);
   const positionRef = useRef(reattaching ? ongoingStatus.position || 0 : 0);
+  // Shared real-position anchor: status samples (~4x/s) update this ref
+  // directly, without React state, so karaoke/progress interpolate from
+  // fresh samples instead of the 500ms-throttled position prop (the
+  // reference updates --p/--fill every frame from the media clock).
+  const playbackClockRef = useRef({ pos: positionRef.current, at: monotonicNowMs() });
   const currentTrackRef = useRef(reattaching ? ongoingTrack : initialTrack);
   const isLoadingRef = useRef(false);
   const loadGenerationRef = useRef(0);
@@ -491,6 +498,7 @@ export default function PlayerScreen({ route, navigation }) {
     isPlayingRef,
     setPosition,
     positionRef,
+    playbackClockRef,
     setDuration,
     duration,
     setIsLoading,
@@ -764,6 +772,7 @@ export default function PlayerScreen({ route, navigation }) {
       onBlur={clearSeekPreview}
       onTouchSeek={handleBarTouchSeek}
       seekBarWidthRef={seekBarWidthRef}
+      playbackClockRef={playbackClockRef}
     />
   );
 
@@ -1011,6 +1020,7 @@ export default function PlayerScreen({ route, navigation }) {
       lyricsData={lyricsDataNow}
       lyricsStatus={lyricsStatusNow}
       positionMs={position}
+      playbackClockRef={playbackClockRef}
       isPlaying={isPlaying}
       lyricsDisplay={lyricsDisplay}
       lyricsViewRef={lyricsViewRef}

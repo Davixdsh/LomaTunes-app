@@ -171,11 +171,27 @@ const SegmentText = React.memo(function SegmentText({ segments, lineText, clockR
     }
   }, [laidOut, fillValues]);
 
+  const paintedIndexRef = useRef(-1);
   const paintAll = useCallback((displayMs) => {
     displayMsRef.current = displayMs;
+    // Reference behaviour (JSON): only the ACTIVE word's --p changes per
+    // frame; finished words flip to a done class once. Painting every
+    // segment every frame was wasted Animated writes/layout on RNW.
+    let active = -1;
     for (let index = 0; index < laidOut.length; index += 1) {
-      paintSegment(index, displayMs);
+      if (displayMs < (Number(laidOut[index].endMs) || 0)) { active = index; break; }
     }
+    if (active === -1) active = laidOut.length - 1;
+    const previous = paintedIndexRef.current;
+    if (previous !== active) {
+      // Transition (or seek/line mount): settle every segment once.
+      for (let index = 0; index < laidOut.length; index += 1) {
+        paintSegment(index, displayMs);
+      }
+      paintedIndexRef.current = active;
+      return;
+    }
+    if (active >= 0) paintSegment(active, displayMs);
   }, [laidOut, paintSegment]);
 
   // Widths arrive from each segment's onLayout; painting right away with
@@ -344,6 +360,7 @@ const LyricsView = forwardRef(function LyricsView(
     data = null,
     status = 'loading', // 'loading' | 'ready' | 'unavailable' | 'error'
     positionMs = 0,
+    playbackClockRef = null,
     isPlaying = false,
     style,
     onPressRetry,
@@ -399,12 +416,14 @@ const LyricsView = forwardRef(function LyricsView(
 
   // Karaoke clock anchor: the last REAL position sample. SegmentText (active
   // line only) interpolates from this per frame.
-  const clockRef = useRef({ pos: positionMs, at: monotonicNowMs() });
+  const localClockRef = useRef({ pos: positionMs, at: monotonicNowMs() });
+  // Shared clock anchored by the Player on every native sample; the
+  // 500ms position prop alone made sync start late and fill jump.
+  const clockRef = playbackClockRef || localClockRef;
   useEffect(() => {
-    // Re-anchor on the real sample without stepping backwards when it is
-    // slightly behind what per-frame interpolation already painted.
+    if (playbackClockRef) return;
     clockRef.current = reanchorPosition(clockRef.current, positionMs, monotonicNowMs(), isPlaying);
-  }, [positionMs, isPlaying]);
+  }, [positionMs, isPlaying, playbackClockRef, clockRef]);
 
   // Active line follows the SAME interpolated clock as the green fill.
   // Position samples arrive only a few times a second; deriving the active
@@ -416,11 +435,19 @@ const LyricsView = forwardRef(function LyricsView(
   // per-frame re-render that caused the ~15 FPS karaoke bottleneck.
   const [tickMs, setTickMs] = useState(positionMs);
   const tickIndexRef = useRef(-1);
+  const tickLinesRef = useRef(null);
   useEffect(() => {
     if (!isPlaying || !synced) {
       tickIndexRef.current = activeLineIndex(lines, positionMs);
       setTickMs(positionMs);
       return undefined;
+    }
+    // New lyrics object (same source upgrading line->word sync, or data
+    // arriving mid-song): recompute the active line immediately from
+    // the shared clock instead of waiting for the next position publish.
+    if (tickLinesRef.current !== lines) {
+      tickLinesRef.current = lines;
+      tickIndexRef.current = -1;
     }
     let timer = null;
     let cancelled = false;
@@ -452,8 +479,10 @@ const LyricsView = forwardRef(function LyricsView(
   // Active line = last one whose timestamp has passed (reference: real
   // position, interpolated between samples). Binary search.
   const activeIndex = useMemo(
-    () => (synced ? activeLineIndex(lines, isPlaying ? Math.max(tickMs, positionMs) : positionMs) : -1),
-    [synced, lines, tickMs, positionMs, isPlaying]
+    () => (synced ? activeLineIndex(lines, isPlaying
+      ? Math.max(tickMs, positionMs, karaokeDisplayPosition(clockRef.current, monotonicNowMs(), true))
+      : positionMs) : -1),
+    [synced, lines, tickMs, positionMs, isPlaying, clockRef]
   );
   const karaoke = useMemo(
     () => synced && (data.syncLevel === 'word' || data.syncLevel === 'syllable' || lines.some(l => l.segments?.length)),

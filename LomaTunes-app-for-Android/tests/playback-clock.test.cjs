@@ -95,6 +95,13 @@ test('progress bar and karaoke fill paint per frame without React state', () => 
   assert.match(audioView, /backdropArtworkUrl\(currentTrack\.artworkUrl\)/);
   const playback = read('src/screens/player/usePlayerPlayback.js');
   assert.match(playback, /publishNow - lastPublished\.at >= 500/);
+  // Shared clock anchored every native sample; only active segment paints.
+  assert.match(playback, /playbackClockRef\.current = reanchorPosition/);
+  assert.match(lyrics, /paintedIndexRef/);
+  assert.match(lyrics, /playbackClockRef/);
+  // Queue advance autoplays; stale paused flip seek cannot pause next song.
+  assert.match(playback, /loadAndPlay\(q\[nextIndex\], 'audio', \{ autoplay: true \}\)/);
+  assert.match(playback, /opts\.autoplay === true/);
   assert.match(playback, /getPrefetchedStream\(track, 'video'\)/);
 });
 
