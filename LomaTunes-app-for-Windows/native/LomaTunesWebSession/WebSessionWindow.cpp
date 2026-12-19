@@ -37,6 +37,17 @@ constexpr int kIdBack = 101;
 constexpr int kIdConclude = 102;
 constexpr int kIdCancel = 103;
 constexpr int kTopHeight = 190;
+// Automatic end-of-login detection (Davi, 0.4.4 test: "ele não pode
+// detectar quando a gente terminar de fazer o login?"). When the
+// flow leaves Google's sign-in hosts and lands on YouTube
+// Music/YouTube, validation starts by itself — but the session is
+// still only stored after the person confirms the detected account
+// in the frame. Attempts are debounced and capped so a page that
+// is not logged in yet (account/channel choice, 2FA) is never
+// hammered; the manual button stays as the reserve path.
+constexpr int kMaxAutoDetectAttempts = 6;
+constexpr int kAutoDetectDebounceMs = 4000;
+constexpr int kAutoDetectRetryMs = 5000;
 
 void WriteLog(const std::string& line) {
   // Stage/HRESULT only — never cookies, headers or URLs with tokens.
@@ -140,18 +151,39 @@ std::wstring Utf8ToWide(const std::string& text) {
   return wide;
 }
 
+std::wstring UriHost(const std::wstring& uri) {
+  try {
+    const winrt::Windows::Foundation::Uri parsed{winrt::hstring(uri)};
+    if (parsed.SchemeName() != L"https") return L"";
+    return std::wstring(parsed.Host());
+  } catch (...) {
+    return L"";
+  }
+}
+
 bool AllowedHost(const std::wstring& uri) {
   static const std::set<std::wstring> kHosts = {
       L"accounts.google.com", L"myaccount.google.com",
       L"consent.google.com", L"www.google.com", L"accounts.youtube.com",
       L"music.youtube.com", L"www.youtube.com", L"youtube.com"};
-  try {
-    const winrt::Windows::Foundation::Uri parsed{winrt::hstring(uri)};
-    if (parsed.SchemeName() != L"https") return false;
-    return kHosts.count(std::wstring(parsed.Host())) > 0;
-  } catch (...) {
-    return false;
-  }
+  return kHosts.count(UriHost(uri)) > 0;
+}
+
+// Hosts where the person is still signing in, choosing the
+// account/channel or answering 2FA: never auto-detect here.
+bool IsSignInHost(const std::wstring& host) {
+  static const std::set<std::wstring> kHosts = {
+      L"accounts.google.com", L"myaccount.google.com",
+      L"consent.google.com", L"accounts.youtube.com"};
+  return kHosts.count(host) > 0;
+}
+
+// Landing here after the sign-in flow means the login finished;
+// the identity is still validated and confirmed before storing.
+bool IsPostLoginHost(const std::wstring& host) {
+  static const std::set<std::wstring> kHosts = {
+      L"music.youtube.com", L"www.youtube.com", L"youtube.com"};
+  return kHosts.count(host) > 0;
 }
 
 std::filesystem::path TempProfileFolder(const std::string& profileId) {
@@ -197,6 +229,12 @@ struct State {
   long long generation = -1;
   bool committed = false;
   bool confirming = false;
+  bool validating = false;
+  bool committing = false;
+  bool sawSignInFlow = false;
+  int autoDetectAttempts = 0;
+  bool autoRetryScheduled = false;
+  std::chrono::steady_clock::time_point lastAutoDetect{};
   bool closing = false;
   std::atomic<bool> resolved{false};
 
@@ -275,6 +313,19 @@ struct State {
 // the window procedure always see a live State.
 std::shared_ptr<State> g_state;
 
+void MaybeAutoDetectLogin(std::shared_ptr<State> state);
+
+std::wstring CurrentHost(const std::shared_ptr<State>& state) {
+  try {
+    if (!state->controller) return L"";
+    auto core = state->controller.CoreWebView2();
+    if (!core) return L"";
+    return UriHost(std::wstring(core.Source()));
+  } catch (...) {
+    return L"";
+  }
+}
+
 winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
   try {
     std::error_code error;
@@ -307,22 +358,54 @@ winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
         [state](auto const&,
                 webview2::CoreWebView2NavigationStartingEventArgs const&
                     args) {
-          if (!AllowedHost(std::wstring(args.Uri()))) {
+          const std::wstring uri(args.Uri());
+          if (!AllowedHost(uri)) {
             args.Cancel(true);
             state->SetStatus(
                 L"Esta página foi bloqueada: o login só navega em "
                 L"páginas do Google/YouTube.");
+            return;
+          }
+          if (IsSignInHost(UriHost(uri))) {
+            // Back in the sign-in/account-choice flow: a fresh
+            // round of auto-detection is allowed afterwards, and
+            // any earlier detected account is stale (the person
+            // may be switching account/channel).
+            state->sawSignInFlow = true;
+            state->autoDetectAttempts = 0;
+            if (state->confirming) {
+              state->confirming = false;
+              state->detectedName.clear();
+              SetWindowTextW(state->concludeButton,
+                             L"Concluir e confirmar conta");
+            }
           }
         });
     core.NavigationCompleted(
         [state](auto const&,
                 webview2::CoreWebView2NavigationCompletedEventArgs const&
                     args) {
-          if (args.IsSuccess() && state->beginOk && !state->confirming) {
-            state->SetStatus(
-                L"Entre na sua conta e escolha o canal, se o Google "
-                L"pedir. Quando o YouTube Music abrir, toque em "
-                L"\"Concluir e confirmar conta\".");
+          if (!args.IsSuccess()) return;
+          const std::wstring host = CurrentHost(state);
+          if (IsSignInHost(host)) state->sawSignInFlow = true;
+          // Leaving Google's flow and landing on YouTube
+          // Music/YouTube is the end of the login: validate by
+          // itself, still asking before anything is stored.
+          if (IsPostLoginHost(host)) MaybeAutoDetectLogin(state);
+          if (state->beginOk && !state->confirming &&
+              !state->validating) {
+            if (IsPostLoginHost(host) &&
+                state->autoDetectAttempts >= kMaxAutoDetectAttempts) {
+              state->SetStatus(
+                  L"Não confirmei o login automaticamente. Se você "
+                  L"já entrou, toque em \"Concluir e confirmar "
+                  L"conta\".");
+            } else {
+              state->SetStatus(
+                  L"Entre na sua conta e escolha o canal, se o "
+                  L"Google pedir. Quando o YouTube Music abrir, eu "
+                  L"detecto o login e confirmo a conta aqui em cima.");
+            }
           }
         });
     core.NewWindowRequested(
@@ -358,7 +441,55 @@ winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
   }
 }
 
-winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
+void ScheduleAutoDetectRetry(std::shared_ptr<State> state) {
+  if (state->autoRetryScheduled ||
+      state->autoDetectAttempts >= kMaxAutoDetectAttempts ||
+      state->resolved.load()) {
+    return;
+  }
+  state->autoRetryScheduled = true;
+  auto dispatcher = state->dispatcher;
+  std::thread([state, dispatcher] {
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(kAutoDetectRetryMs));
+    if (dispatcher) {
+      dispatcher.TryEnqueue([state] {
+        state->autoRetryScheduled = false;
+        MaybeAutoDetectLogin(state);
+      });
+    }
+  }).detach();
+}
+
+winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state,
+                                          bool automatic = false);
+
+void MaybeAutoDetectLogin(std::shared_ptr<State> state) {
+  if (!state->beginOk || state->confirming || state->validating ||
+      state->committing || state->committed || state->closing ||
+      state->resolved.load() || !state->sawSignInFlow) {
+    return;
+  }
+  if (!IsPostLoginHost(CurrentHost(state))) return;
+  if (state->autoDetectAttempts >= kMaxAutoDetectAttempts) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (state->lastAutoDetect.time_since_epoch().count() != 0 &&
+      now - state->lastAutoDetect <
+          std::chrono::milliseconds(kAutoDetectDebounceMs)) {
+    return;
+  }
+  ++state->autoDetectAttempts;
+  state->lastAutoDetect = now;
+  WriteLog("auto-detect login attempt=" +
+           std::to_string(state->autoDetectAttempts));
+  state->SetStatus(L"Detectei o login, confirmando a conta…");
+  CaptureAndValidate(state, true);
+}
+
+winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state,
+                                          bool automatic) {
+  if (state->validating) co_return;
+  state->validating = true;
   try {
     if (!state->controller) throw std::runtime_error("no controller");
     auto core = state->controller.CoreWebView2();
@@ -401,9 +532,11 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
                            "\",\"generation\":" +
                            std::to_string(state->generation) +
                            ",\"cookies\":" + cookiesJson + "}";
-    state->SetStatus(L"Conferindo a conta detectada…");
+    state->SetStatus(automatic
+                         ? L"Detectei o login, confirmando a conta…"
+                         : L"Conferindo a conta detectada…");
     auto dispatcher = state->dispatcher;
-    std::thread([state, dispatcher] {
+    std::thread([state, dispatcher, automatic] {
       std::string result;
       try {
         result = EmbeddedPython::instance()
@@ -413,7 +546,9 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
       } catch (...) {
         result = "{}";
       }
-      dispatcher.TryEnqueue([state, result] {
+      dispatcher.TryEnqueue([state, result, automatic] {
+        state->validating = false;
+        if (state->resolved.load() || state->closing) return;
         if (JsonBoolField(result, "success")) {
           state->confirming = true;
           state->detectedName = JsonStringField(result, "accountName");
@@ -427,6 +562,24 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
               L"próprio dispositivo e não vão para nenhum outro lugar.");
           SetWindowTextW(state->concludeButton,
                          L"Confirmar e guardar neste aparelho");
+        } else if (automatic) {
+          // Not confirmed yet (still choosing account/channel, or
+          // cookies settling): keep waiting quietly, retry a
+          // bounded number of times, manual button as reserve.
+          // Python's reason is not shown here on purpose.
+          WriteLog("auto-detect not confirmed attempt=" +
+                   std::to_string(state->autoDetectAttempts));
+          if (state->autoDetectAttempts < kMaxAutoDetectAttempts) {
+            state->SetStatus(
+                L"Ainda não confirmei o login. Continue escolhendo "
+                L"a conta ou o canal; eu tento de novo sozinho.");
+            ScheduleAutoDetectRetry(state);
+          } else {
+            state->SetStatus(
+                L"Não confirmei o login automaticamente. Se você "
+                L"já entrou, toque em \"Concluir e confirmar "
+                L"conta\".");
+          }
         } else {
           const std::string error = JsonStringField(result, "error");
           state->SetStatus(
@@ -438,13 +591,28 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state) {
       });
     }).detach();
   } catch (...) {
-    state->SetStatus(
-        L"Não consegui ler a sessão desta janela. Tente concluir de "
-        L"novo ou cancele — nada foi guardado.");
+    state->validating = false;
+    if (automatic &&
+        state->autoDetectAttempts < kMaxAutoDetectAttempts) {
+      state->SetStatus(
+          L"Ainda não confirmei o login. Continue escolhendo a "
+          L"conta ou o canal; eu tento de novo sozinho.");
+      ScheduleAutoDetectRetry(state);
+    } else if (automatic) {
+      state->SetStatus(
+          L"Não confirmei o login automaticamente. Se você já "
+          L"entrou, toque em \"Concluir e confirmar conta\".");
+    } else {
+      state->SetStatus(
+          L"Não consegui ler a sessão desta janela. Tente concluir "
+          L"de novo ou cancele — nada foi guardado.");
+    }
   }
 }
 
 void Commit(std::shared_ptr<State> state) {
+  if (state->committing || state->validating) return;
+  state->committing = true;
   state->SetStatus(L"Guardando a sessão cifrada neste aparelho…");
   auto dispatcher = state->dispatcher;
   std::thread([state, dispatcher] {
@@ -466,6 +634,8 @@ void Commit(std::shared_ptr<State> state) {
     }
     payload.assign(payload.size(), '\0');
     dispatcher.TryEnqueue([state, result] {
+      state->committing = false;
+      if (state->resolved.load() || state->closing) return;
       if (JsonBoolField(result, "success")) {
         state->committed = true;
         WriteLog("session committed");
@@ -473,6 +643,9 @@ void Commit(std::shared_ptr<State> state) {
       } else {
         const std::string error = JsonStringField(result, "error");
         state->confirming = false;
+        // Account may have been switched after detection; allow a
+        // fresh automatic round on the next post-login page.
+        state->autoDetectAttempts = 0;
         SetWindowTextW(state->concludeButton,
                        L"Concluir e confirmar conta");
         state->SetStatus(
@@ -513,6 +686,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
         } else if (id == kIdConclude) {
           if (!state.beginOk) {
             state.SetStatus(L"Aguarde a janela ficar pronta…");
+          } else if (state.validating || state.committing) {
+            state.SetStatus(L"Confirmando a conta detectada…");
           } else if (state.confirming) {
             Commit(g_state);
           } else {
@@ -666,6 +841,9 @@ void WindowThread(std::shared_ptr<State> state) {
           }
           state->beginOk = true;
           WriteLog("capture prepared");
+          // The page may already have landed on YouTube Music
+          // before the capture barrier answered.
+          MaybeAutoDetectLogin(state);
         } else {
           // Surface Python's real reason (profile mismatch, storage)
           // instead of one generic message; log stage/code only.

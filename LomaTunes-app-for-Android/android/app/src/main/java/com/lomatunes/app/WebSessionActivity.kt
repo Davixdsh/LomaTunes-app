@@ -7,6 +7,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -55,6 +58,24 @@ class WebSessionActivity : Activity() {
             "accounts.youtube.com", "music.youtube.com",
             "www.youtube.com", "youtube.com"
         )
+        // Still signing in / choosing account or channel / 2FA:
+        // never auto-detect here.
+        private val SIGN_IN_HOSTS = setOf(
+            "accounts.google.com", "myaccount.google.com",
+            "consent.google.com", "accounts.youtube.com"
+        )
+        // Landing here after the sign-in flow means the login
+        // finished; identity is still validated and confirmed
+        // before anything is stored.
+        private val POST_LOGIN_HOSTS = setOf(
+            "music.youtube.com", "www.youtube.com", "youtube.com"
+        )
+        // Automatic end-of-login detection: debounced and capped
+        // so a not-yet-logged-in page is never hammered; the
+        // manual button stays as the reserve path.
+        private const val MAX_AUTO_DETECT_ATTEMPTS = 6
+        private const val AUTO_DETECT_DEBOUNCE_MS = 4000L
+        private const val AUTO_DETECT_RETRY_MS = 5000L
     }
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -65,6 +86,17 @@ class WebSessionActivity : Activity() {
     private var beginOk = false
     private var generation: Int = -1
     private var confirming = false
+    private var validating = false
+    private var committing = false
+    private var sawSignInFlow = false
+    private var autoDetectAttempts = 0
+    private var lastAutoDetectMs = 0L
+    private var autoRetryScheduled = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val autoRetryRunnable = Runnable {
+        autoRetryScheduled = false
+        maybeAutoDetectLogin()
+    }
     private var committed = false
     private var candidateJson: String = ""
     private var detectedName: String = ""
@@ -128,6 +160,8 @@ class WebSessionActivity : Activity() {
             setOnClickListener {
                 when {
                     !beginOk -> statusText.text = "Aguarde a tela ficar pronta…"
+                    validating || committing ->
+                        statusText.text = "Confirmando a conta detectada…"
                     confirming -> commit()
                     else -> captureAndValidate()
                 }
@@ -172,11 +206,46 @@ class WebSessionActivity : Activity() {
                 return false
             }
 
+            override fun onPageStarted(
+                view: WebView?, url: String?, favicon: Bitmap?
+            ) {
+                val host = hostOf(url)
+                if (host in SIGN_IN_HOSTS) {
+                    // Back in the sign-in/account-choice flow: a
+                    // fresh automatic round is allowed afterwards,
+                    // and any earlier detected account is stale
+                    // (the person may be switching account/channel).
+                    sawSignInFlow = true
+                    autoDetectAttempts = 0
+                    if (confirming) {
+                        confirming = false
+                        detectedName = ""
+                        concludeButton.text = "Concluir e confirmar conta"
+                    }
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
-                if (beginOk && !confirming) {
-                    statusText.text = "Entre na sua conta e escolha o canal, " +
-                        "se o Google pedir. Quando o YouTube Music abrir, " +
-                        "toque em \"Concluir e confirmar conta\"."
+                val host = hostOf(url)
+                if (host in SIGN_IN_HOSTS) sawSignInFlow = true
+                // Leaving Google's flow and landing on YouTube
+                // Music/YouTube is the end of the login: validate
+                // by itself, still asking before anything is stored.
+                if (host in POST_LOGIN_HOSTS) maybeAutoDetectLogin()
+                if (beginOk && !confirming && !validating) {
+                    statusText.text =
+                        if (host in POST_LOGIN_HOSTS &&
+                            autoDetectAttempts >= MAX_AUTO_DETECT_ATTEMPTS
+                        ) {
+                            "Não confirmei o login automaticamente. Se " +
+                                "você já entrou, toque em " +
+                                "\"Concluir e confirmar conta\"."
+                        } else {
+                            "Entre na sua conta e escolha o canal, se o " +
+                                "Google pedir. Quando o YouTube Music " +
+                                "abrir, eu detecto o login e confirmo a " +
+                                "conta aqui em cima."
+                        }
                 }
             }
 
@@ -205,6 +274,9 @@ class WebSessionActivity : Activity() {
             if (result.optBoolean("success")) {
                 generation = result.optInt("generation", -1)
                 beginOk = true
+                // The page may already have landed on YouTube
+                // Music before the capture barrier answered.
+                maybeAutoDetectLogin()
             } else {
                 finishWith(errorMap(
                     "WEB_SESSION_ERROR",
@@ -220,6 +292,53 @@ class WebSessionActivity : Activity() {
 
     private fun allowed(uri: Uri): Boolean =
         uri.scheme == "https" && ALLOWED_HOSTS.contains(uri.host)
+
+    private fun hostOf(url: String?): String =
+        try {
+            val uri = Uri.parse(url ?: "")
+            if (uri.scheme == "https") uri.host ?: "" else ""
+        } catch (_: Exception) {
+            ""
+        }
+
+    private fun maybeAutoDetectLogin() {
+        if (!beginOk || confirming || validating || committing ||
+            committed || finished || !sawSignInFlow
+        ) return
+        if (hostOf(webView.url) !in POST_LOGIN_HOSTS) return
+        if (autoDetectAttempts >= MAX_AUTO_DETECT_ATTEMPTS) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastAutoDetectMs != 0L &&
+            now - lastAutoDetectMs < AUTO_DETECT_DEBOUNCE_MS
+        ) return
+        autoDetectAttempts++
+        lastAutoDetectMs = now
+        statusText.text = "Detectei o login, confirmando a conta…"
+        captureAndValidate(automatic = true)
+    }
+
+    private fun scheduleAutoDetectRetry() {
+        if (autoRetryScheduled || finished ||
+            autoDetectAttempts >= MAX_AUTO_DETECT_ATTEMPTS
+        ) return
+        autoRetryScheduled = true
+        mainHandler.postDelayed(autoRetryRunnable, AUTO_DETECT_RETRY_MS)
+    }
+
+    private fun autoDetectNotConfirmed() {
+        // Not confirmed yet (still choosing account/channel, or
+        // cookies settling): keep waiting quietly, retry a bounded
+        // number of times, manual button as reserve.
+        if (autoDetectAttempts < MAX_AUTO_DETECT_ATTEMPTS) {
+            statusText.text = "Ainda não confirmei o login. Continue " +
+                "escolhendo a conta ou o canal; eu tento de novo sozinho."
+            scheduleAutoDetectRetry()
+        } else {
+            statusText.text = "Não confirmei o login automaticamente. " +
+                "Se você já entrou, toque em " +
+                "\"Concluir e confirmar conta\"."
+        }
+    }
 
     private fun clearWebStorage() {
         try {
@@ -255,7 +374,9 @@ class WebSessionActivity : Activity() {
         }
     }
 
-    private fun captureAndValidate() {
+    private fun captureAndValidate(automatic: Boolean = false) {
+        if (validating) return
+        validating = true
         // Android's public CookieManager returns name=value pairs
         // only (no domain/path/expiry attributes); domain is inferred
         // from the queried host, path is "/". Python re-validates
@@ -271,7 +392,11 @@ class WebSessionActivity : Activity() {
         val cookies = JSONArray()
         val manager = CookieManager.getInstance()
         for ((url, domain) in queries) {
-            val header = manager.getCookie(url) ?: continue
+            val header = try {
+                manager.getCookie(url)
+            } catch (_: Exception) {
+                null
+            } ?: continue
             for (pair in header.split(";")) {
                 val trimmed = pair.trim()
                 val equals = trimmed.indexOf('=')
@@ -296,8 +421,13 @@ class WebSessionActivity : Activity() {
             .put("generation", generation)
             .put("cookies", cookies)
             .toString()
-        statusText.text = "Conferindo a conta detectada…"
+        statusText.text = if (automatic) {
+            "Detectei o login, confirmando a conta…"
+        } else {
+            "Conferindo a conta detectada…"
+        }
         nativeCall("youtube_web_session_validate", candidateJson) { result ->
+            validating = false
             if (result.optBoolean("success")) {
                 confirming = true
                 detectedName = result.optString("accountName")
@@ -307,6 +437,9 @@ class WebSessionActivity : Activity() {
                     "dados da sessão ficam no próprio dispositivo e não vão " +
                     "para nenhum outro lugar."
                 concludeButton.text = "Confirmar e guardar neste aparelho"
+            } else if (automatic) {
+                // Python's reason is not shown here on purpose.
+                autoDetectNotConfirmed()
             } else {
                 statusText.text = result.optString("error").ifEmpty {
                     "Não detectei login concluído. Entre na conta, abra o " +
@@ -317,6 +450,8 @@ class WebSessionActivity : Activity() {
     }
 
     private fun commit() {
+        if (committing || validating) return
+        committing = true
         statusText.text = "Guardando a sessão cifrada neste aparelho…"
         val payload = try {
             JSONObject(candidateJson).apply {
@@ -326,11 +461,16 @@ class WebSessionActivity : Activity() {
             candidateJson
         }
         nativeCall("youtube_web_session_commit", payload) { result ->
+            committing = false
             if (result.optBoolean("success")) {
                 committed = true
                 finishWith(jsonToWritable(result))
             } else {
                 confirming = false
+                // Account may have been switched after detection;
+                // allow a fresh automatic round on the next
+                // post-login page.
+                autoDetectAttempts = 0
                 concludeButton.text = "Concluir e confirmar conta"
                 statusText.text = result.optString("error").ifEmpty {
                     "Não foi possível guardar a sessão. Tente de novo."
@@ -375,6 +515,8 @@ class WebSessionActivity : Activity() {
     private fun finishWith(result: WritableMap) {
         if (finished) return
         finished = true
+        mainHandler.removeCallbacks(autoRetryRunnable)
+        autoRetryScheduled = false
         candidateJson = ""
         if (!committed) {
             nativeCall("youtube_web_session_cancel", "{}") {}
@@ -399,6 +541,8 @@ class WebSessionActivity : Activity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(autoRetryRunnable)
+        autoRetryScheduled = false
         if (!finished) {
             finished = true
             candidateJson = ""

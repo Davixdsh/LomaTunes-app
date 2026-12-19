@@ -225,3 +225,60 @@ test('android login screen failure is an error, not a crash', () => {
   assert.match(activity, /WEBVIEW_UNAVAILABLE/);
   assert.match(activity, /::webView\.isInitialized/);
 });
+
+test('login window auto-detects end of login, confirms before storing', () => {
+  // Davi, 0.4.4: "ele não pode detectar quando a gente terminar de
+  // fazer o login?" Leaving Google's sign-in hosts and landing on
+  // YouTube Music/YouTube starts the same validation the manual
+  // button ran — but storing still requires the person confirming
+  // the detected account in the frame. The manual button remains
+  // as reserve, attempts are debounced/capped, and a not-yet
+  // confirmed login (account/channel choice, 2FA) keeps waiting
+  // quietly instead of showing a scary error.
+  const cpp = readWindows(
+    'native/LomaTunesWebSession/WebSessionWindow.cpp');
+  assert.match(cpp, /IsSignInHost/);
+  assert.match(cpp, /IsPostLoginHost/);
+  assert.match(cpp, /kMaxAutoDetectAttempts = 6/);
+  assert.match(cpp, /kAutoDetectDebounceMs = 4000/);
+  assert.match(cpp, /kAutoDetectRetryMs = 5000/);
+  assert.match(cpp, /Detectei o login, confirmando a conta…/);
+  assert.match(cpp, /Ainda não confirmei o login/);
+  assert.match(cpp, /Não confirmei o login automaticamente/);
+  // Auto-detection validates; it never commits by itself.
+  const maybe = cpp.slice(cpp.indexOf('void MaybeAutoDetectLogin(std::shared_ptr<State> state) {'),
+    cpp.indexOf('winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state,\n                                          bool automatic) {'));
+  assert.match(maybe, /CaptureAndValidate\(state, true\)/);
+  assert.doesNotMatch(maybe, /Commit\(/);
+  assert.match(maybe, /sawSignInFlow/);
+  assert.match(maybe, /IsPostLoginHost\(CurrentHost\(state\)\)/);
+  // Confirmation gate: commit only from the button while confirming.
+  assert.match(cpp, /else if \(state\.confirming\) \{\s*Commit\(g_state\);/);
+  assert.match(cpp, /Conta detectada: /);
+  assert.match(cpp, /Confirmar e guardar neste aparelho/);
+  // Manual reserve button and its label survive.
+  assert.match(cpp, /L"Concluir e confirmar conta"/);
+  assert.doesNotMatch(cpp, /Ã|â€/);
+
+  const activity = read(
+    'android/app/src/main/java/com/lomatunes/app/WebSessionActivity.kt');
+  assert.match(activity, /SIGN_IN_HOSTS/);
+  assert.match(activity, /POST_LOGIN_HOSTS/);
+  assert.match(activity, /MAX_AUTO_DETECT_ATTEMPTS = 6/);
+  assert.match(activity, /AUTO_DETECT_DEBOUNCE_MS = 4000L/);
+  assert.match(activity, /AUTO_DETECT_RETRY_MS = 5000L/);
+  assert.match(activity, /Detectei o login, confirmando a conta…/);
+  assert.match(activity, /Ainda não confirmei o login/);
+  assert.match(activity, /Não confirmei o login automaticamente/);
+  const maybeKt = activity.slice(
+    activity.indexOf('private fun maybeAutoDetectLogin()'),
+    activity.indexOf('private fun scheduleAutoDetectRetry()'));
+  assert.match(maybeKt, /captureAndValidate\(automatic = true\)/);
+  assert.doesNotMatch(maybeKt, /commit\(\)/);
+  assert.match(maybeKt, /sawSignInFlow/);
+  assert.match(maybeKt, /POST_LOGIN_HOSTS/);
+  assert.match(activity, /confirming -> commit\(\)/);
+  assert.match(activity, /Conta detectada: \$shown/);
+  assert.match(activity, /"Concluir e confirmar conta"/);
+  assert.match(activity, /removeCallbacks\(autoRetryRunnable\)/);
+});
