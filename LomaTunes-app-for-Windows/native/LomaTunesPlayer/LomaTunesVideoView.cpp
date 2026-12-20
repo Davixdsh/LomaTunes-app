@@ -204,6 +204,22 @@ void LomaTunesVideoViewComponentView::Initialize(
         std::string("video-surface dispatcher captured=") +
         (m_dispatcher ? "1" : "0") +
         " thread=" + std::to_string(GetCurrentThreadId()));
+    // Subscribe to LayoutMetricsChanged directly, in addition to
+    // the codegen UpdateLayoutMetrics handler: with the custom
+    // ContentIsland initializer the handler alone left frame=0x0
+    // in Davi's 0.5.3 log while the island measured 1366x0.
+    // Subscribed before the island connects so the first layout
+    // pass is not missed; revoked in Teardown.
+    winrt::weak_ref<LomaTunesVideoViewComponentView> weakLayout{get_weak()};
+    m_layoutMetricsChanged = view.LayoutMetricsChanged(
+        winrt::auto_revoke,
+        [weakLayout](winrt::Windows::Foundation::IInspectable const&,
+                     winrt::Microsoft::ReactNative::
+                         LayoutMetricsChangedArgs const& args) {
+          if (auto self = weakLayout.get()) {
+            self->ApplyLayoutMetrics(args.NewLayoutMetrics(), "event");
+          }
+        });
     EnsureXamlApplication();
     m_element = winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement{};
     m_element.AreTransportControlsEnabled(false);
@@ -408,6 +424,7 @@ void LomaTunesVideoViewComponentView::Teardown() noexcept {
   m_forcedNaturalWidth = 0;
   m_forcedNaturalHeight = 0;
   try {
+    m_layoutMetricsChanged.revoke();
     m_loaded.revoke();
     m_elementSizeChanged.revoke();
     m_opened.revoke();
@@ -534,15 +551,17 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
 
 
 void LomaTunesVideoViewComponentView::ApplyFrameSize() {
-  if (m_frameWidth <= 0 || m_frameHeight <= 0) return;
+  // Width and height independently: a 1366x0 frame (Davi 0.5.3)
+  // must still pin the width, and a later height-only update must
+  // pin the height, instead of the pair being dropped together.
   try {
     if (m_root) {
-      m_root.Width(m_frameWidth);
-      m_root.Height(m_frameHeight);
+      if (m_frameWidth > 0) m_root.Width(m_frameWidth);
+      if (m_frameHeight > 0) m_root.Height(m_frameHeight);
     }
     if (m_element) {
-      m_element.Width(m_frameWidth);
-      m_element.Height(m_frameHeight);
+      if (m_frameWidth > 0) m_element.Width(m_frameWidth);
+      if (m_frameHeight > 0) m_element.Height(m_frameHeight);
     }
   } catch (...) {
     // Stretch alignment remains as fallback; attach log shows the
@@ -550,23 +569,41 @@ void LomaTunesVideoViewComponentView::ApplyFrameSize() {
   }
 }
 
-void LomaTunesVideoViewComponentView::UpdateLayoutMetrics(
-    winrt::Microsoft::ReactNative::ComponentView const&,
+void LomaTunesVideoViewComponentView::ApplyLayoutMetrics(
     winrt::Microsoft::ReactNative::LayoutMetrics const& newLayoutMetrics,
-    winrt::Microsoft::ReactNative::LayoutMetrics const&) noexcept {
+    const char* source) noexcept {
   try {
     double const width = newLayoutMetrics.Frame.Width;
     double const height = newLayoutMetrics.Frame.Height;
-    if (!(width > 0) || !(height > 0)) return;
-    bool const changed = width != m_frameWidth || height != m_frameHeight;
-    m_frameWidth = width;
-    m_frameHeight = height;
+    // Raw frame first, before any early return: 0x0 / 1366x0
+    // frames are exactly the evidence that distinguishes "layout
+    // never arrived" from "layout arrived with height 0".
+    // Deduped by value+source so resize ticks do not flood.
+    std::string const rawLog =
+        std::string("video-surface frame raw source=") + source +
+        " dip=" + std::to_string(static_cast<int64_t>(width)) + "x" +
+        std::to_string(static_cast<int64_t>(height)) + " scale=" +
+        std::to_string(
+            static_cast<int64_t>(newLayoutMetrics.PointScaleFactor * 100));
+    if (rawLog != m_lastRawFrameLog) {
+      m_lastRawFrameLog = rawLog;
+      lomatunes::player_log::Write(rawLog);
+    }
+    bool changed = false;
+    if (width > 0 && width != m_frameWidth) {
+      m_frameWidth = width;
+      changed = true;
+    }
+    if (height > 0 && height != m_frameHeight) {
+      m_frameHeight = height;
+      changed = true;
+    }
+    if (!changed) return;
     ApplyFrameSize();
-    int64_t const logWidth = static_cast<int64_t>(width);
-    int64_t const logHeight = static_cast<int64_t>(height);
-    if (changed &&
-        (!m_hasFrameLog || logWidth != m_lastFrameLogWidth ||
-         logHeight != m_lastFrameLogHeight)) {
+    int64_t const logWidth = static_cast<int64_t>(m_frameWidth);
+    int64_t const logHeight = static_cast<int64_t>(m_frameHeight);
+    if (!m_hasFrameLog || logWidth != m_lastFrameLogWidth ||
+        logHeight != m_lastFrameLogHeight) {
       m_hasFrameLog = true;
       m_lastFrameLogWidth = logWidth;
       m_lastFrameLogHeight = logHeight;
@@ -582,9 +619,16 @@ void LomaTunesVideoViewComponentView::UpdateLayoutMetrics(
           std::to_string(static_cast<int64_t>(
               m_element ? m_element.ActualHeight() : 0)));
     }
-    if (changed) AttachPlayer(false);
+    AttachPlayer(false);
   } catch (...) {
   }
+}
+
+void LomaTunesVideoViewComponentView::UpdateLayoutMetrics(
+    winrt::Microsoft::ReactNative::ComponentView const&,
+    winrt::Microsoft::ReactNative::LayoutMetrics const& newLayoutMetrics,
+    winrt::Microsoft::ReactNative::LayoutMetrics const&) noexcept {
+  ApplyLayoutMetrics(newLayoutMetrics, "codegen");
 }
 
 void LomaTunesVideoViewComponentView::ApplyProps() {

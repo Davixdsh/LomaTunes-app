@@ -630,7 +630,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_lastFailureLog.clear();
     }
   }
-  if (supersededAdaptive) supersededAdaptive.Close();
+  if (supersededAdaptive) {
+    m_downloadFailed.revoke();
+    supersededAdaptive.Close();
+  }
   m_loadCv.notify_all();
   player_log::Write("load_begin generation=" + std::to_string(generation) +
                     " mediaType=" + mediaType +
@@ -738,7 +741,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_adaptiveStatus = -1;
       m_lastEmittedStatus.clear();
     }
-    if (staleAdaptive) staleAdaptive.Close();
+    if (staleAdaptive) {
+      m_downloadFailed.revoke();
+      staleAdaptive.Close();
+    }
     m_player.Source(nullptr);
   };
   for (size_t attempt = 0; attempt < modes.size(); ++attempt) {
@@ -789,18 +795,69 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           co_return winrt::to_hstring(StatusJson());
         }
         {
-          // YouTube clip HLS is a DVR manifest: opening at the live
-          // edge makes MediaPlayer report MediaEnded immediately and
-          // the queue skips to the next song. A large desired live
-          // offset opens at the start of the DVR window instead; the
-          // pending aligned position is then applied on MediaOpened.
+          // DesiredLiveOffset only for a genuinely live/DVR
+          // manifest: opening at the live edge makes MediaPlayer
+          // report MediaEnded immediately and the queue skips to
+          // the next song, so a large offset opens at the start of
+          // the DVR window and the pending aligned position is
+          // applied on MediaOpened. On a VOD clip manifest (Davi
+          // 0.5.3: HLS bitrates fine, then a 30s load timeout) the
+          // 24h offset is meaningless and can stall the open
+          // waiting for a live edge that does not exist, so it is
+          // gated on IsLive() and the value is logged either way.
+          bool isLive = false;
           try {
-            result.MediaSource().DesiredLiveOffset(std::chrono::hours(24));
-          } catch (winrt::hresult_error const& error) {
-            player_log::Write("adaptiveSetterFailed name=DesiredLiveOffset hr=" +
-                              std::to_string(static_cast<int64_t>(error.code())));
+            isLive = result.MediaSource().IsLive();
+          } catch (...) {}
+          player_log::Write(
+              "adaptiveLive generation=" + std::to_string(generation) +
+              " isLive=" + (isLive ? "1" : "0"));
+          if (isLive) {
+            try {
+              result.MediaSource().DesiredLiveOffset(std::chrono::hours(24));
+            } catch (winrt::hresult_error const& error) {
+              player_log::Write("adaptiveSetterFailed name=DesiredLiveOffset hr=" +
+                                std::to_string(static_cast<int64_t>(error.code())));
+            } catch (...) {
+              player_log::Write("adaptiveSetterFailed name=DesiredLiveOffset unknown");
+            }
+          }
+          // Segment/manifest download failures are otherwise
+          // invisible until the load timeout: log the safe shape
+          // only (resource type, HTTP status, extended error).
+          // Never the resource URI, headers or signed query.
+          try {
+            m_downloadFailed.revoke();
+            uint64_t const downloadGeneration = generation;
+            m_downloadFailed = result.MediaSource().DownloadFailed(
+                winrt::auto_revoke,
+                [downloadGeneration](
+                    AdaptiveMediaSource const&,
+                    AdaptiveMediaSourceDownloadFailedEventArgs const& args) {
+                  int httpStatus = 0;
+                  try {
+                    if (auto response = args.HttpResponseMessage()) {
+                      httpStatus =
+                          static_cast<int>(response.StatusCode());
+                    }
+                  } catch (...) {}
+                  int resourceType = -1;
+                  int64_t extendedError = 0;
+                  try {
+                    resourceType =
+                        static_cast<int>(args.ResourceType());
+                    extendedError = static_cast<int64_t>(
+                        static_cast<uint32_t>(args.ExtendedError()));
+                  } catch (...) {}
+                  player_log::Write(
+                      "adaptiveDownloadFailed generation=" +
+                      std::to_string(downloadGeneration) +
+                      " resourceType=" + std::to_string(resourceType) +
+                      " httpStatus=" + std::to_string(httpStatus) +
+                      " hr=" + std::to_string(extendedError));
+                });
           } catch (...) {
-            player_log::Write("adaptiveSetterFailed name=DesiredLiveOffset unknown");
+            player_log::Write("adaptiveDownloadFailed subscribe failed");
           }
           // Bitrate selection, from the manifest's own list.
           // InitialBitrate must be one of AvailableBitrates: Davi's
@@ -963,11 +1020,59 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
         co_return winrt::to_hstring(StatusJson());
       }
       if (timedOut) {
-        player_log::Write("loadTimeout generation=" +
-                          std::to_string(generation) + " mode=" + mode +
-                          " cpuMs=" +
-                          std::to_string(player_log::ProcessCpuMs() -
-                                         m_loadCpuMs));
+        // Snapshot BEFORE resetForFallback closes the adaptive
+        // source / clears the player source: playback state,
+        // natural size/duration/position and adaptive bitrates
+        // separate "manifest opened, segment stalled" from
+        // "never opened" in one line (Davi 0.5.3: timeout30s
+        // cpuMs=53780 with no state evidence at all).
+        int playbackState = -1;
+        int64_t naturalWidth = 0;
+        int64_t naturalHeight = 0;
+        int64_t durationMs = 0;
+        int64_t positionMs = 0;
+        uint32_t downloadBitrate = 0;
+        uint32_t playbackBitrate = 0;
+        int adaptiveIsLive = -1;
+        try {
+          auto session = m_player.PlaybackSession();
+          playbackState = static_cast<int>(session.PlaybackState());
+          naturalWidth =
+              static_cast<int64_t>(session.NaturalVideoWidth());
+          naturalHeight =
+              static_cast<int64_t>(session.NaturalVideoHeight());
+          durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           session.NaturalDuration())
+                           .count();
+          positionMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           session.Position())
+                           .count();
+        } catch (...) {}
+        try {
+          AdaptiveMediaSource adaptive{nullptr};
+          {
+            std::lock_guard lock(m_mutex);
+            adaptive = m_adaptiveSource;
+          }
+          if (adaptive) {
+            downloadBitrate = adaptive.CurrentDownloadBitrate();
+            playbackBitrate = adaptive.CurrentPlaybackBitrate();
+            adaptiveIsLive = adaptive.IsLive() ? 1 : 0;
+          }
+        } catch (...) {}
+        player_log::Write(
+            "loadTimeout generation=" + std::to_string(generation) +
+            " mode=" + mode +
+            " playbackState=" + std::to_string(playbackState) +
+            " natural=" + std::to_string(naturalWidth) + "x" +
+            std::to_string(naturalHeight) +
+            " durationMs=" + std::to_string(durationMs) +
+            " positionMs=" + std::to_string(positionMs) +
+            " downloadBitrate=" + std::to_string(downloadBitrate) +
+            " playbackBitrate=" + std::to_string(playbackBitrate) +
+            " isLive=" + std::to_string(adaptiveIsLive) +
+            " cpuMs=" +
+            std::to_string(player_log::ProcessCpuMs() - m_loadCpuMs));
         if (!lastAttempt) {
           player_log::Write("load_fallback generation=" +
                             std::to_string(generation) + " from=" + mode +
@@ -1158,7 +1263,10 @@ std::string PlayerEngine::Unload() {
     m_adaptiveSource = nullptr;
   }
   if (!unloadLog.empty()) player_log::Write(unloadLog);
-  if (unloadingAdaptive) unloadingAdaptive.Close();
+  if (unloadingAdaptive) {
+    m_downloadFailed.revoke();
+    unloadingAdaptive.Close();
+  }
   player_log::Write("load_cancelled reason=unload");
   m_loadCv.notify_all();
   m_player.Pause();

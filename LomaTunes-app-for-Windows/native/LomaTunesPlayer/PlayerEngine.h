@@ -123,6 +123,12 @@ class PlayerEngine {
       m_seekCompleted;
   winrt::Windows::Media::SystemMediaTransportControls::ButtonPressed_revoker
       m_buttonPressed;
+  // AdaptiveMediaSource.DownloadFailed for the current adaptive
+  // source only; revoked whenever that source is superseded,
+  // reset for fallback, or unloaded, so a stale source cannot
+  // log against (or outlive) its replacement.
+  winrt::Windows::Media::Streaming::Adaptive::AdaptiveMediaSource::
+      DownloadFailed_revoker m_downloadFailed;
 };
 
 }  // namespace lomatunes

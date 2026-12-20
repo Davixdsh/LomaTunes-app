@@ -61,7 +61,7 @@ export default function PlayerVideoView({
         key={videoSource.loadGeneration}
         ref={videoRef}
         source={videoSource}
-        style={[StyleSheet.absoluteFillObject, layerStyles.surface]}
+        style={layerStyles.surface}
         shouldPlay={false}
         positionMillis={videoSource.initialPositionMillis || 0}
         useNativeControls={false}
@@ -148,7 +148,20 @@ const layerStyles = StyleSheet.create({
   // front, modals on top, regardless of absolute positioning.
   // No elevation: on RNW Composition it creates a separate opaque
   // shadow layer that can paint gray over the island surface.
-  surface: {zIndex: 0},
+  // Explicit absolute + 100%x100%, not absoluteFillObject
+  // (top/left/bottom/right 0): Davi's 0.5.3 log had the native
+  // surface frame at 1366x0, i.e. the Fabric component measured
+  // with height 0 under the fill insets. Percentage size against
+  // the flex:1 videoContainer gives Yoga a real height to hand
+  // the native component.
+  surface: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
+    zIndex: 0,
+  },
   hud: {zIndex: 1},
   modals: {zIndex: 2},
 });

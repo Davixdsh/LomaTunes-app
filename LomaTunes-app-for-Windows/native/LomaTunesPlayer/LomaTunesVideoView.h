@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 #endif
 
 namespace winrt::LomaTunesWindows::implementation {
@@ -52,6 +53,18 @@ struct LomaTunesVideoViewComponentView
  private:
   void ApplyProps();
   void ApplyFrameSize();
+  // Shared by the codegen UpdateLayoutMetrics handler and the
+  // ComponentView.LayoutMetricsChanged event subscription: Davi's
+  // 0.5.3 log had element/root/island at 1366x0 with frame=0x0, so
+  // the codegen handler alone never delivered a usable frame (the
+  // custom ContentIsland initializer replaces the codegen view
+  // initializer). Subscribing to the event as well covers both
+  // delivery paths; the raw frame is logged before any early
+  // return and width/height are applied independently, so a
+  // 1366x0 frame still pins the width instead of being dropped.
+  void ApplyLayoutMetrics(
+      winrt::Microsoft::ReactNative::LayoutMetrics const& metrics,
+      const char* source) noexcept;
   void AttachPlayer(bool forceFrame);
   // MediaPlayer events fire on media threads, never the XAML STA:
   // touching m_element there throws (swallowed) or no-ops, which is
@@ -84,7 +97,12 @@ struct LomaTunesVideoViewComponentView
   bool m_hasFrameLog = false;
   int64_t m_lastFrameLogWidth = -1;
   int64_t m_lastFrameLogHeight = -1;
+  // Last raw frame logged (either source), so 1366x0 / 0x0 frames
+  // are visible once instead of flooding or vanishing silently.
+  std::string m_lastRawFrameLog;
   winrt::Microsoft::ReactNative::ComponentView::Destroying_revoker m_destroying;
+  winrt::Microsoft::ReactNative::ComponentView::
+      LayoutMetricsChanged_revoker m_layoutMetricsChanged;
   winrt::Microsoft::UI::Xaml::FrameworkElement::Loaded_revoker m_loaded;
   winrt::Microsoft::UI::Xaml::FrameworkElement::SizeChanged_revoker m_elementSizeChanged;
   winrt::Windows::Media::Playback::MediaPlayer::MediaOpened_revoker m_opened;

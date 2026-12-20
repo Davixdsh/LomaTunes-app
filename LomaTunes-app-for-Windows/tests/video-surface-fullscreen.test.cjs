@@ -49,6 +49,34 @@ test('video element fills a root grid pinned to the Fabric frame size', () => {
   assert.match(src, /m_element\.Height\(m_frameHeight\)/);
   assert.match(src, /video-surface frame dip=/);
   assert.match(src, /island=/);
+  // 0.5.3: element/root/island 1366x0 with frame=0x0 -- the
+  // codegen handler alone never delivered. The view also
+  // subscribes LayoutMetricsChanged(auto_revoke), revoker is a
+  // member revoked in Teardown, the raw frame logs before any
+  // early return, and W/H apply independently.
+  assert.match(header, /LayoutMetricsChanged_revoker m_layoutMetricsChanged/);
+  assert.match(src, /view\.LayoutMetricsChanged\(\s*winrt::auto_revoke/);
+  assert.match(src, /args\.NewLayoutMetrics\(\), "event"/);
+  assert.match(src, /ApplyLayoutMetrics\(newLayoutMetrics, "codegen"\)/);
+  const teardown = src.slice(src.indexOf('::Teardown()'),
+    src.indexOf('::AttachPlayer'));
+  assert.match(teardown, /m_layoutMetricsChanged\.revoke\(\)/);
+  const apply = src.slice(src.indexOf('::ApplyLayoutMetrics'),
+    src.indexOf('::UpdateLayoutMetrics'));
+  assert.ok(apply.indexOf('frame raw source=') <
+    apply.indexOf('if (!changed) return;'),
+    'raw frame logged before early return');
+  assert.match(apply, /if \(width > 0 && width != m_frameWidth\)/);
+  assert.match(apply, /if \(height > 0 && height != m_frameHeight\)/);
+  assert.doesNotMatch(apply, /!\(width > 0\) \|\| !\(height > 0\)/);
+  const frameSize = src.slice(src.indexOf('::ApplyFrameSize'),
+    src.indexOf('::ApplyLayoutMetrics'));
+  assert.match(frameSize, /if \(m_frameWidth > 0\) m_root\.Width/);
+  assert.match(frameSize, /if \(m_frameHeight > 0\) m_element\.Height/);
+  // JS surface: absolute + 100%x100%, not absoluteFill insets.
+  const videoView = read('src/adapters/PlayerVideoView.windows.js');
+  assert.match(videoView, /position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%'/);
+  assert.doesNotMatch(videoView, /absoluteFillObject, layerStyles\.surface/);
   // Force-frame never consumes its one shot at height 0.
   assert.match(src, /elementWidth > 0 && elementHeight > 0/);
 });
@@ -66,6 +94,30 @@ test('initial bitrate is an exact available variant at or below the cap', () => 
   assert.match(src, /adaptiveBitrates generation=/);
   assert.match(src, /downloadBitrate=/);
   assert.match(src, /playbackBitrate=/);
+  // 0.5.3 HLS timeout: DesiredLiveOffset only when IsLive()
+  // (VOD clip manifest must not wait for a live edge), isLive
+  // logged, DownloadFailed logged safely, timeout carries
+  // playbackState/natural/bitrates.
+  assert.match(src, /isLive = result\.MediaSource\(\)\.IsLive\(\)/);
+  assert.match(src, /adaptiveLive generation=/);
+  const liveAt = src.indexOf('if (isLive) {');
+  const offsetAt = src.indexOf('DesiredLiveOffset(std::chrono::hours(24))');
+  assert.ok(liveAt > -1 && offsetAt > liveAt, 'offset gated on IsLive');
+  assert.match(src, /\.DownloadFailed\(\s*winrt::auto_revoke/);
+  assert.match(src, /adaptiveDownloadFailed generation=/);
+  assert.match(src, /resourceType=/);
+  assert.doesNotMatch(src, /ResourceUri\(\)/);
+  const header = read('native/LomaTunesPlayer/PlayerEngine.h');
+  assert.match(header, /DownloadFailed_revoker m_downloadFailed/);
+  assert.ok((src.match(/m_downloadFailed\.revoke\(\)/g) || []).length >= 4,
+    'revoked on supersede/reset/unload/resubscribe');
+  const timeout = src.slice(src.indexOf('if (timedOut) {'));
+  assert.match(timeout, /playbackState=/);
+  assert.match(timeout, /natural=/);
+  assert.match(timeout, /downloadBitrate=/);
+  assert.ok(timeout.indexOf('loadTimeout generation=') <
+    timeout.indexOf('resetForFallback()'),
+    'timeout diag snapshot before reset');
   // Arithmetic contract on Davi's manifest and siblings.
   const choose = (available, cap = 1400000) => {
     let chosen = 0;
