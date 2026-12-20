@@ -174,10 +174,14 @@ class PlaybackHandle {
     // can mistake this for playing before native MediaOpened.
     dispatch(loadingStatus(this.mediaType, generation), generation);
     startPolling();
-    const request = {...buildLoadRequest(source, initialStatus, this.mediaType), generation};
     let timeoutTimer = null;
     let status;
     try {
+      // Inside the try: the Windows MP4-only guard in
+      // buildLoadRequest throws STREAM_INCOMPATIBLE_FORMAT, which
+      // must surface as a load error (surface deactivated, audio
+      // restored), not as an unhandled rejection.
+      const request = {...buildLoadRequest(source, initialStatus, this.mediaType), generation};
       status = await Promise.race([
         call('load', JSON.stringify(request)),
         new Promise((_, reject) => {
@@ -354,8 +358,7 @@ export const Video = forwardRef(function Video(props, ref) {
       handle
         .loadAsync(source, {
           shouldPlay: shouldPlay === true,
-          // Flip opens the clip at the aligned position (HLS/DVR must
-          // not open at the live edge and end immediately).
+          // Flip opens the clip at the aligned position, not at 0.
           positionMillis: Number.isFinite(positionMillis)
             ? positionMillis
             : source?.initialPositionMillis,

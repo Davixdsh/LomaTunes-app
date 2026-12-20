@@ -2,9 +2,9 @@
 // Single native playback contract shared by the TurboModule and
 // the Fabric video component. Audio runs on one MediaPlayer;
 // the videoclip runs on WebVideoEngine (WebView2/Chromium,
-// isolated processes) because Media Foundation rejected the
-// YouTube HLS even as H.264 720p (0.5.7) after the 0.5.6 shell
-// collapse. Queue/position survive the flip through the aligned
+// isolated processes, progressive MP4 only) because Media
+// Foundation rejected the clip stream even as H.264 720p
+// (0.5.7) after the 0.5.6 shell collapse. Queue/position survive the flip through the aligned
 // position computed by shared JS (utils/playbackAlignment) and
 // this one status/SMTC surface, whichever engine is active.
 #include <winrt/Microsoft.UI.Composition.h>
@@ -73,7 +73,7 @@ class PlayerEngine {
   std::mutex m_mutex;
   // Serializes whole load/unload operations: detached JS load
   // threads must never drive the single MediaPlayer concurrently
-  // (0.5.6 shell/DWM collapse after overlapping HLS retries).
+  // (0.5.6 shell/DWM collapse after overlapping clip retries).
   std::atomic<bool> m_loadBusy{false};
   std::atomic<int> m_downloadFailureCount{0};
   std::recursive_mutex m_playerMutex;  // SMTC handlers re-enter EnsurePlayer

@@ -20,12 +20,34 @@ test('load request preserves yt-dlp url, headers and aligned position', () => {
   assert.equal(req.volume, 0.5);
 });
 
-test('hls source keeps protocol/mime for adaptive path', () => {
-  const req = buildLoadRequest(
+test('windows video is MP4-only; audio path unchanged', () => {
+  // Adaptive/WebM/non-AVC video is rejected before the native load
+  // with the specific code JS uses to restore audio.
+  for (const source of [
     {uri: 'https://cdn.example/manifest.m3u8', protocol: 'm3u8_native',
-     mime_type: 'application/vnd.apple.mpegurl'}, {}, 'video');
-  assert.equal(req.protocol, 'm3u8_native');
-  assert.match(req.mimeType, /mpegurl/);
+     mime_type: 'application/vnd.apple.mpegurl'},
+    {uri: 'https://cdn.example/clip.webm', ext: 'webm'},
+    {uri: 'https://cdn.example/videoplayback', ext: 'mp4',
+     format: {vcodec: 'vp09.00.10.08', acodec: 'opus'}},
+    {uri: 'https://cdn.example/videoplayback',
+     mimeType: 'video/mp4; codecs="av01.0.08M.08, opus"'},
+  ]) {
+    assert.throws(() => buildLoadRequest(source, {}, 'video'),
+      (error) => error.code === 'STREAM_INCOMPATIBLE_FORMAT');
+  }
+  // Muxed/remuxed MP4 and extensionless signed MP4 pass.
+  assert.equal(buildLoadRequest(
+    {uri: 'https://cdn.example/videoplayback?expire=1', ext: 'mp4',
+     format: {vcodec: 'avc1.640028', acodec: 'mp4a.40.2'}}, {}, 'video').ext,
+    'mp4');
+  assert.equal(buildLoadRequest(
+    {uri: 'file:///C:/cache/clip.mp4', ext: 'mp4'}, {}, 'video').mediaType,
+    'video');
+  // Audio keeps its existing contract, adaptive included.
+  const audio = buildLoadRequest(
+    {uri: 'https://cdn.example/manifest.m3u8', protocol: 'm3u8_native',
+     mime_type: 'application/vnd.apple.mpegurl'}, {}, 'audio');
+  assert.equal(audio.protocol, 'm3u8_native');
 });
 
 test('status normalization matches expo-av shape', () => {
@@ -88,7 +110,7 @@ test('fabric video component registered and codegen present', () => {
   const view = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
   // Real pixels: WebView2 (Chromium, isolated processes) in a
   // XamlIsland connected through the ContentIslandComponentView.
-  // Media Foundation rejected the YouTube HLS even as H.264 720p
+  // Media Foundation rejected the clip stream even as H.264 720p
   // (0.5.7) after the 0.5.6 shell collapse; audio keeps the
   // single MediaPlayer behind the same status contract.
   assert.ok(view.includes('SetContentIslandComponentViewInitializer'));

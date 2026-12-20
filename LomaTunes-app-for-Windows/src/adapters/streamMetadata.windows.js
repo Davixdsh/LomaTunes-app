@@ -11,8 +11,11 @@
  *   breaks byte ranges), Host, Range, Content-Length and Connection
  *   (the range reader sets its own).
  * - createPlaybackSource preserves mimeType/protocol/ext/mediaType so the
- *   native player can distinguish progressive, local and HLS/DASH sources
- *   instead of guessing from the URL alone.
+ *   native player can distinguish progressive and local sources instead
+ *   of guessing from the URL alone. The Windows videoclip is progressive
+ *   MP4 only (H.264/AAC, muxed or locally remuxed): adaptive manifests,
+ *   WebM/other containers and known non-AVC/non-AAC codecs are rejected
+ *   here with STREAM_INCOMPATIBLE_FORMAT, before any native load.
  */
 import {cleanArtistName} from '../../../LomaTunes-app-for-Android/src/services/artistService';
 
@@ -43,7 +46,47 @@ export function getUrlExpiryMs(url) {
   return Number.isFinite(value) && value > 0 ? (value < 1e12 ? value * 1000 : value) : null;
 }
 
-/** Container extension is not the source type: HLS can carry MP4/AAC. */
+function incompatibleVideoError() {
+  return Object.assign(
+    new Error('O videoclipe precisa ser MP4 progressivo (H.264/AAC) no Windows.'),
+    {code: 'STREAM_INCOMPATIBLE_FORMAT'},
+  );
+}
+
+/**
+ * Windows clip guard: MP4 container, AVC video, AAC audio whenever
+ * the extraction actually knows them. Signed googlevideo MP4 URLs
+ * carry no extension and sometimes no codec metadata; unknown is
+ * allowed through and the native decode error stays specific.
+ */
+function assertWindowsVideoMp4(stream, format, uri) {
+  const protocol = String(stream.protocol || format.protocol || '').toLowerCase();
+  const mimeType = String(stream.mimeType || stream.mime_type ||
+    format.mime_type || format.mimeType || '').toLowerCase();
+  const path = uri.split(/[?#]/)[0].toLowerCase();
+  if (/m3u8|mpegurl|dash|mpd|webm/.test(`${protocol} ${mimeType}`) ||
+      /\.(?:m3u8|mpd|webm|mkv|mov|avi)$/.test(path)) {
+    throw incompatibleVideoError();
+  }
+  const knownExt = String(stream.playback_ext || format.playback_ext ||
+    stream.ext || format.ext || '').toLowerCase().replace(/^\./, '');
+  const pathExt = (path.match(/\.([a-z0-9]{2,5})$/) || [])[1] || '';
+  const ext = knownExt || pathExt;
+  if (ext && ext !== 'mp4') throw incompatibleVideoError();
+  const vcodec = String(format.vcodec || stream.vcodec || '').toLowerCase();
+  if (vcodec && vcodec !== 'none' && !/^(?:avc1|avc3|h264)/.test(vcodec)) {
+    throw incompatibleVideoError();
+  }
+  const acodec = String(format.acodec || stream.acodec || '').toLowerCase();
+  if (acodec && acodec !== 'none' && !/^(?:mp4a|aac)/.test(acodec)) {
+    throw incompatibleVideoError();
+  }
+  if (/codecs\s*=/.test(mimeType) && !/avc1|avc3/.test(mimeType)) {
+    throw incompatibleVideoError();
+  }
+  if (/opus|vorbis/.test(mimeType)) throw incompatibleVideoError();
+}
+
 export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = null) {
   const uri = stream?.url || stream?.uri || '';
   if (!/^(https?|file):\/\//i.test(uri) || /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(uri)) {
@@ -59,15 +102,12 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
       {code: 'STREAM_INCOMPATIBLE_FORMAT'},
     );
   }
+  if (mediaType === 'video') assertWindowsVideoMp4(stream, format, uri);
   const protocol = stream.protocol || format.protocol || '';
   const mimeType = stream.mimeType || stream.mime_type || format.mime_type || format.mimeType || '';
-  const path = uri.split(/[?#]/)[0];
-  const extension = /m3u8|mpegurl|\/manifest\/hls/i.test(`${protocol} ${mimeType} ${path}`)
-    ? 'm3u8'
-    : /dash\+xml|\.mpd$/i.test(`${mimeType} ${path}`)
-      ? 'mpd'
-      : stream.playback_ext || format.playback_ext || stream.ext || format.ext ||
-        (mediaType === 'video' ? 'mp4' : 'm4a');
+  const extension = mediaType === 'video'
+    ? 'mp4'
+    : stream.playback_ext || format.playback_ext || stream.ext || format.ext || 'm4a';
   // Prefer the raw extraction headers (format.http_headers) over an
   // already-filtered copy, so User-Agent survives every shared-code path.
   const headers = normalizePlayerHeaders(

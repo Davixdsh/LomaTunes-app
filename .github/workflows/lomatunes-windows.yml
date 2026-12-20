@@ -282,6 +282,43 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\workflow-timing.ps1 mark distribution_end
 
+      # Bundled FFmpeg for the videoclip remux: a minimal static
+      # ffmpeg.exe (~2 MB, no DLLs) compiled from the pinned
+      # official FFmpeg source tarball (installer/ffmpeg-payload.json,
+      # LGPL-2.1-or-later; tools/build-ffmpeg.ps1) and staged into
+      # dist/LomaTunes/ffmpeg after the distribution is assembled
+      # (prepare-distribution recreates dist) and before the update
+      # manifest/NSIS packaging, so the ffmpeg folder rides the
+      # Setup (online and offline alike) and the delta manifest
+      # like every other distribution file. The staged folder is
+      # cached keyed by the pin + build script: on a hit the build
+      # script only re-runs its license gate and remux smoke
+      # against the committed fixtures; on a miss it downloads and
+      # SHA-256-verifies the tarball, builds with MSYS2 mingw64
+      # gcc, and proves static linking via objdump imports.
+      - name: Cache staged FFmpeg
+        id: cache_ffmpeg
+        if: inputs.target == 'installer' || inputs.target == 'all'
+        uses: actions/cache/restore@v4
+        with:
+          path: LomaTunes-app-for-Windows/dist/LomaTunes/ffmpeg
+          key: windows-x64-ffmpeg-${{ hashFiles('LomaTunes-app-for-Windows/installer/ffmpeg-payload.json', 'LomaTunes-app-for-Windows/tools/build-ffmpeg.ps1') }}
+
+      - name: Build pinned FFmpeg into distribution
+        if: inputs.target == 'installer' || inputs.target == 'all'
+        shell: pwsh
+        run: |
+          Write-Host "Staged FFmpeg cache hit: ${{ steps.cache_ffmpeg.outputs.cache-hit }}"
+          .\tools\build-ffmpeg.ps1 -Destination dist\LomaTunes\ffmpeg -CacheDir "$env:RUNNER_TEMP\lomatunes-ffmpeg-cache"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Save staged FFmpeg cache
+        if: (inputs.target == 'installer' || inputs.target == 'all') && steps.cache_ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: LomaTunes-app-for-Windows/dist/LomaTunes/ffmpeg
+          key: windows-x64-ffmpeg-${{ hashFiles('LomaTunes-app-for-Windows/installer/ffmpeg-payload.json', 'LomaTunes-app-for-Windows/tools/build-ffmpeg.ps1') }}
+
       # Delta update package: hash manifest of the whole distribution
       # (also shipped inside the app folder as update-manifest.json)
       # plus a zip with only the files changed versus the previous
@@ -419,9 +456,18 @@ jobs:
           $proc = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
           if ($proc.ExitCode -ne 0) { $plog = Join-Path $env:TEMP 'lomatunes-prerequisites.log'; if (Test-Path $plog) { Get-Content $plog }; throw "Setup failed: $($proc.ExitCode)" }
           $appDir = "$env:LOCALAPPDATA\Programs\LomaTunes"
-          foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py')) {
+          foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py','ffmpeg\ffmpeg.exe','ffmpeg\LICENSE.txt','ffmpeg\FFMPEG-NOTICE.txt')) {
             if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
           }
+          # Bundled FFmpeg must actually run from the installed
+          # folder, stay LGPL, and ship no DLLs (minimal static
+          # build: ffmpeg.exe + LICENSE.txt + FFMPEG-NOTICE.txt).
+          $ffmpegDlls = @(Get-ChildItem (Join-Path $appDir 'ffmpeg') -Filter '*.dll' -File)
+          if ($ffmpegDlls.Count -ne 0) { throw "Installed ffmpeg folder must contain no DLLs, found: $($ffmpegDlls.Name -join ', ')" }
+          $ffmpegVersion = & (Join-Path $appDir 'ffmpeg\ffmpeg.exe') -version 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or $ffmpegVersion -notmatch 'ffmpeg version') { throw "Installed ffmpeg.exe -version failed: $ffmpegVersion" }
+          if ($ffmpegVersion -match '--enable-gpl' -or $ffmpegVersion -match '--enable-nonfree') { throw 'Installed ffmpeg.exe is a GPL/nonfree build' }
+          Write-Host "Installed FFmpeg OK: $(($ffmpegVersion -split "`n")[0].Trim()) (static, no DLLs)"
           $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LomaTunes.lnk"
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing' }
           if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing by default' }
@@ -559,6 +605,16 @@ jobs:
           payload from the public LomaTunes-Python-dependances repository
           (SHA-256 verified). An internet connection is required to
           install. No certificate or Python to install by hand.
+
+          This setup embeds a minimal FFmpeg 8.1 (LGPL-2.1-or-later,
+          built from the official source tarball) in the ffmpeg
+          subfolder of the install folder; it remuxes the
+          videoclip's downloaded video/audio into one local MP4 for
+          playback. Its license (ffmpeg\LICENSE.txt), source link
+          and replacement instructions (ffmpeg\FFMPEG-NOTICE.txt)
+          ship inside the install folder, and
+          LOMATUNES_FFMPEG_PATH can point the app at your own
+          ffmpeg.exe instead.
 
           Installing this version clears disposable app cache only;
           playlists, favorites, history, account, settings and downloads

@@ -30,6 +30,17 @@ No Electron, no Tauri, no C#/WinUI, no Python sidecar or subprocess.
   `AdaptiveMediaSource` + `HttpClient`, progressive media via an HTTP
   Range stream. SMTC next/previous feed the JS queue. See
   [`docs/player-stage3.md`](docs/player-stage3.md).
+- **Videoclip MP4 + bundled FFmpeg:** the clip plays progressive
+  H.264/AAC MP4 in WebView2; when only separate video/audio exist,
+  embedded Python downloads them and a minimal static FFmpeg 8.1
+  remuxes them (stream copy) into one local MP4. FFmpeg is
+  (LGPL-2.1-or-later, ~2 MB, no DLLs) compiled from the pinned
+  official source tarball and shipped in the install folder's
+  `ffmpeg` subfolder (`tools/build-ffmpeg.ps1`, pin in
+  `installer/ffmpeg-payload.json`; replaceable via
+  `LOMATUNES_FFMPEG_PATH`). See
+  [`docs/windows-mp4-videoclip.md`](docs/windows-mp4-videoclip.md)
+  and [`docs/ffmpeg-license.md`](docs/ffmpeg-license.md).
 - **Integration:** the shared `PlayerScreen` (queue, lyrics,
   audio/video switching) runs on Windows; Metro redirects
   `native/YtDlpBridge` to the embedded CPython adapter. Details in
@@ -116,6 +127,7 @@ npm test
 npm run bundle:windows
 msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m
 .\scripts\prepare-distribution.ps1
+.\tools\build-ffmpeg.ps1
 .\scripts\download-prereqs.ps1
 makensis /DVERSION=0.3.2 /DDISTDIR=dist\LomaTunes /DOUTFILE=installer\Output\LomaTunes-Setup-0.3.2.exe installer\LomaTunes.nsi
 # -> installer\Output\LomaTunes-Setup-<version>.exe

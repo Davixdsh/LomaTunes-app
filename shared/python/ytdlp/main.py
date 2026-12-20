@@ -63,6 +63,9 @@ def _error_code(message: str) -> str:
         return "YTDLP_VIDEO_UNAVAILABLE"
     if "timed out" in text or "timeout" in text:
         return "YTDLP_TIMEOUT"
+    if "ffmpeg" in text and ("não encontrado" in text or "not found" in text
+                             or "unavailable" in text):
+        return "FFMPEG_UNAVAILABLE"
     if "format" in text:
         return "YTDLP_FORMAT_NOT_FOUND"
     if "python" in text or "chaquopy" in text:
@@ -215,7 +218,14 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             formats = search_api.get_video_formats(url)
             return {"success": True, "formats": formats, "count": len(formats)}
         if action == "stream_url":
-            return stream_api.get_stream_url(url, payload.get("formatId"), payload.get("type", "audio"))
+            # platform='windows' + type='video' must never return
+            # HLS/incompatible formats; no
+            # platform keeps the existing Android behaviour.
+            return stream_api.get_stream_url(
+                url, payload.get("formatId"), payload.get("type", "audio"),
+                platform=str(payload.get("platform", "") or "") or None,
+                quality=str(payload.get("quality", "1080p")),
+                alternate_client=payload.get("alternateClient") is True)
         if action == "audio_stream":
             return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True)
         if action == "video_stream":
@@ -223,6 +233,13 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             # flip retry (ANDROID_VR muxed MP4 before VISIONOS HLS),
             # exactly like audio_stream; it used to be dropped here, so
             # a rejected clip could only retry the identical source.
+            # platform='windows' selects the MP4-only preparation
+            # (progressive muxed or local ffmpeg remux, never HLS);
+            # without it the Android path is unchanged.
+            if str(payload.get("platform", "") or "") == "windows":
+                return stream_api.get_windows_video_stream_url(
+                    url, str(payload.get("quality", "1080p")),
+                    alternate_client=payload.get("alternateClient") is True)
             return stream_api.get_video_stream_url(
                 url, str(payload.get("quality", "1080p")),
                 alternate_client=payload.get("alternateClient") is True)
@@ -231,6 +248,7 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 url,
                 str(payload.get("quality", "720p")),
                 payload.get("downloadDir"),
+                platform=str(payload.get("platform", "") or "") or None,
             )
         if action == "audio_file":
             return stream_api.get_audio_file(

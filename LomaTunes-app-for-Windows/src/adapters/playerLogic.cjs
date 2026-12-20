@@ -8,7 +8,6 @@ const DROPPED_HEADERS = new Set([
 const MIME_BY_EXT = {
   m4a: 'audio/mp4', mp4: 'video/mp4', m4v: 'video/mp4', mp3: 'audio/mpeg',
   webm: 'video/webm', opus: 'audio/opus', ogg: 'audio/ogg', wav: 'audio/wav',
-  m3u8: 'application/vnd.apple.mpegurl', mpd: 'application/dash+xml',
 };
 
 function sanitizeWindowsHeaders(headers) {
@@ -81,14 +80,45 @@ function formatAlbumLine(album) {
   return name ? `${name} • LomaTunes` : 'LomaTunes';
 }
 
+/**
+ * Windows videoclip is progressive MP4 only (H.264/AAC). Reject an
+ * adaptive manifest, WebM/other container, known non-MP4 extension
+ * or known non-AVC/non-AAC codecs before the native load, with the
+ * specific code JS uses to restore audio. Unknown metadata passes:
+ * signed googlevideo MP4 URLs have no extension.
+ */
+function assertWindowsVideoMp4(source, format, uri, ext, protocol, mimeType) {
+  const path = String(uri || '').split(/[?#]/)[0].toLowerCase();
+  const protocolText = String(protocol || '').toLowerCase();
+  const mimeText = String(mimeType || '').toLowerCase();
+  const vcodec = String(format.vcodec || source?.vcodec || '').toLowerCase();
+  const acodec = String(format.acodec || source?.acodec || '').toLowerCase();
+  const incompatible =
+    /m3u8|mpegurl|dash|mpd|webm/.test(`${protocolText} ${mimeText}`) ||
+    /\.(?:m3u8|mpd|webm|mkv|mov|avi)$/.test(path) ||
+    (ext && ext !== 'mp4') ||
+    (vcodec && vcodec !== 'none' && !/^(?:avc1|avc3|h264)/.test(vcodec)) ||
+    (acodec && acodec !== 'none' && !/^(?:mp4a|aac)/.test(acodec)) ||
+    (/codecs\s*=/.test(mimeText) && !/avc1|avc3/.test(mimeText)) ||
+    /opus|vorbis/.test(mimeText);
+  if (incompatible) {
+    throw Object.assign(
+      new Error('O videoclipe precisa ser MP4 progressivo (H.264/AAC) no Windows.'),
+      {code: 'STREAM_INCOMPATIBLE_FORMAT'},
+    );
+  }
+}
+
 function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
   const uri = typeof source === 'string' ? source : source?.uri || source?.url || '';
   const format = source && typeof source.format === 'object' ? source.format || {} : {};
   const ext = extensionOf(source);
-  const protocol = source?.protocol || format.protocol ||
-    (ext === 'm3u8' ? 'm3u8_native' : ext === 'mpd' ? 'http_dash_segments' : '');
+  const protocol = source?.protocol || format.protocol || '';
   const mimeType = source?.mimeType || source?.mime_type ||
     format.mime_type || format.mimeType || MIME_BY_EXT[ext] || '';
+  if ((source?.mediaType || mediaType) === 'video') {
+    assertWindowsVideoMp4(source, format, uri, ext, protocol, mimeType);
+  }
   // Raw extraction headers win over any already-filtered copy so the
   // User-Agent/Referer/Origin yt-dlp issued the URL for reach HttpClient.
   const headers = sanitizeWindowsHeaders(

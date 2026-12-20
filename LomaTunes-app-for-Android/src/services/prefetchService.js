@@ -614,6 +614,9 @@ function buildWindowTasks(ahead, current, mode = 'audio') {
         track,
         mediaType,
         offset: index + 1,
+        // Prefetch stays 720p even on Windows (the flip itself asks
+        // 1080p): 720p is muxed-preferred, so prefetching never
+        // triggers a local remux for a track that may not play.
         quality: mediaType === 'video' && (mode !== 'video' || Platform.OS === 'windows')
           ? '720p' : null,
       });

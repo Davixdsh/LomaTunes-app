@@ -161,6 +161,13 @@ _ERROR_CATEGORIES = {
     "NETWORK_ERROR": "network",
     "PYTHON_ERROR": "python",
     "YTDLP_EXTRACTION_ERROR": "extraction",
+    "WINDOWS_MP4_NOT_FOUND": "format",
+    "WINDOWS_VIDEO_STREAM_UNAVAILABLE": "format",
+    "WINDOWS_AUDIO_STREAM_UNAVAILABLE": "format",
+    "FFMPEG_UNAVAILABLE": "ffmpeg",
+    "FFMPEG_REMUX_FAILED": "ffmpeg",
+    "FFMPEG_TIMEOUT": "ffmpeg",
+    "CANCELLED": "cancelled",
 }
 
 
@@ -1216,7 +1223,14 @@ def _account_player(video_id: str, client_name: str) -> Dict[str, Any]:
 
 def _url_ok(url: str, user_agent: str) -> bool:
     """HEAD-check a stream URL; a refused link rotates to the next client
-    instead of failing playback. Network trouble does not block."""
+    instead of failing playback. Network trouble does not block.
+
+    Only 401/403/404/410 count as a refusal. 405/501 mean the CDN
+    edge does not implement HEAD for this URL shape -- the GET the
+    player/download actually makes can still succeed, so they are
+    treated like network trouble (not a refusal), as is any other
+    status.
+    """
     try:
         request = urllib.request.Request(
             url, headers={"User-Agent": user_agent}, method="HEAD")
@@ -1534,6 +1548,293 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
         return result
     failure = (_pick_extraction_error(errors)
                or InnerTubeError("InnerTube extraction failed"))
+    failure.attempts = attempt_log
+    raise failure
+
+
+# ---------------------------------------------------------------------------
+# Windows videoclip: progressive MP4 or an AVC+AAC remux plan, never HLS
+# ---------------------------------------------------------------------------
+#
+# The Windows clip rejects HLS manifests (and the VP9/AV1/WebM
+# variants inside them) that the anonymous clients mostly offer, so
+# the Windows clip path compares EVERY client's formats instead of
+# stopping at the first success: a muxed avc1+mp4a MP4 plays
+# progressively as-is, and a separate avc1 video + mp4a audio pair
+# is remuxed locally (windows_video.py, stream copy only). HLS is
+# rejected outright here -- hlsManifestUrl is never read and a
+# .m3u8 format URL is never a candidate. Android keeps using
+# get_stream above, unchanged.
+
+def _windows_headers(client_name: str) -> Dict[str, str]:
+    # User-Agent of the client the signed URL was minted for, and
+    # nothing else: these are native-client URLs, and a web
+    # Referer/Origin pair would be inconsistent with that identity
+    # (the signed URL itself is the authorization). This matches
+    # the header set _result/_url_ok already use successfully.
+    return {"User-Agent": _CLIENTS[client_name]["user_agent"]}
+
+
+def _is_hls_url(url: str) -> bool:
+    return str(url or "").split("?")[0].split("#")[0].lower().endswith(".m3u8")
+
+
+def _windows_candidates(client_name, use_account, data, max_height,
+                        client_rank):
+    """Compatible candidates from one client's player response.
+
+    Returns (muxed, video_only, audio_only); each entry carries its
+    format, client and response so headers/title stay with the URL
+    they belong to. Compatible means MP4 container with avc1 video
+    and/or mp4a (AAC) audio -- VP9/AV1/WebM/opus never qualify, and
+    a format with no height cannot be proven within the cap.
+    """
+    muxed, video_only, audio_only = [], [], []
+    for fmt in _formats(data):
+        if _is_hls_url(fmt.get("url")):
+            continue
+        mime = str(fmt.get("mimeType") or "")
+        vcodec = _codec(mime, "video")
+        acodec = _codec(mime, "audio")
+        entry = {"fmt": fmt, "client": client_name,
+                 "account": bool(use_account), "data": data,
+                 "client_rank": client_rank}
+        if mime.startswith("video/mp4") and vcodec.startswith("avc1"):
+            height = int(fmt.get("height") or 0)
+            if height <= 0 or height > max_height:
+                continue
+            (muxed if acodec == "aac" else video_only).append(entry)
+        elif mime.startswith("audio/mp4") and acodec == "aac" \
+                and vcodec == "none":
+            audio_only.append(entry)
+    return muxed, video_only, audio_only
+
+
+def _candidate_rank(candidate):
+    """Highest height first; at equal height a muxed progressive
+    MP4 beats a separate pair (it plays instantly, no download or
+    remux); then fps, then total bitrate, then client order. A
+    separate pair at a higher height therefore beats a lower muxed
+    one, and nothing above the requested cap is ever a candidate.
+    """
+    fmt = candidate["video"]["fmt"]
+    bitrate = int(fmt.get("bitrate") or 0)
+    if candidate["audio"] is not None:
+        bitrate += int(candidate["audio"]["fmt"].get("bitrate") or 0)
+    return (int(fmt.get("height") or 0),
+            1 if candidate["audio"] is None else 0,
+            int(fmt.get("fps") or 0),
+            bitrate,
+            -candidate["video"]["client_rank"])
+
+
+def get_windows_video_stream(url: str, quality: str = "1080p",
+                             alternate_first: bool = False) -> Dict[str, Any]:
+    """Best Windows-playable MP4 at or below the requested height.
+
+    Returns either a progressive muxed result (the _result shape
+    plus preparation='progressive-mp4') or an internal remux plan
+    (preparation='ffmpeg-remux' with video_url/audio_url and their
+    headers) for stream.get_windows_video_stream_url to prepare.
+    The plan is internal: its signed URLs never reach JS or a log.
+    """
+    video_id = video_id_from_url(url)
+    if not video_id:
+        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+    max_height = {"360p": 360, "480p": 480, "720p": 720,
+                  "1080p": 1080, "1440p": 1440}.get(str(quality).strip(), 0)
+    if not max_height:
+        digits = re.sub(r"[^0-9]", "", str(quality or ""))
+        max_height = int(digits) if digits in (
+            "360", "480", "720", "1080", "1440") else 1080
+    clients = (["ANDROID_VR", "VISIONOS", "IOS", "ANDROID"] if alternate_first
+               else ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"])
+    attempts = [(name, False) for name in clients]
+    if _auth.access_token():
+        attempts += [("TVHTML5", True)]  # account client always last
+    errors = []
+    attempt_log = []
+    muxed, video_only, audio_only = [], [], []
+    started = time.monotonic()
+
+    def _log_attempt(client_name, use_account, outcome, **extra):
+        entry = {"client": client_name.lower(), "account": bool(use_account),
+                 "outcome": outcome}
+        entry.update(extra)
+        attempt_log.append(entry)
+        print(f"[InnerTube] extract type=windows-video "
+              f"client={client_name.lower()} account={bool(use_account)} "
+              f"outcome={outcome} " +
+              " ".join(f"{k}={v}" for k, v in extra.items()), flush=True)
+
+    for rank, (client_name, use_account) in enumerate(attempts):
+        try:
+            data = (_account_player(video_id, client_name) if use_account
+                    else _player(video_id, client_name))
+        except InnerTubeError as exc:
+            _log_attempt(client_name, use_account, exc.code,
+                         category=error_category(exc.code, exc),
+                         httpStatus=int(getattr(exc, "http_status", 0) or 0))
+            errors.append((exc, client_name, bool(use_account)))
+            continue
+        error = _playability_error(data)
+        if error:
+            _log_attempt(client_name, use_account, error.code,
+                         playabilityStatus=error.playability_status,
+                         reasonCategory=error.reason_category)
+            errors.append((error, client_name, bool(use_account)))
+            continue
+        found_muxed, found_video, found_audio = _windows_candidates(
+            client_name, use_account, data, max_height, rank)
+        muxed += found_muxed
+        video_only += found_video
+        audio_only += found_audio
+        _log_attempt(client_name, use_account, "candidates",
+                     muxed=len(found_muxed), video=len(found_video),
+                     audio=len(found_audio),
+                     hls=bool((data.get("streamingData") or {})
+                              .get("hlsManifestUrl")))
+
+    # Build the candidate list: every muxed format, plus each
+    # video-only format paired with the best AAC audio (same client
+    # preferred; the best other-client audio is kept as a second
+    # pairing so a refused audio URL falls back instead of failing
+    # the whole clip). Headers travel per URL, so a cross-client
+    # pair is still fetched with each side's own identity.
+    def _audio_rank(entry, video_client):
+        return (1 if entry["client"] == video_client else 0,
+                int(entry["fmt"].get("bitrate") or 0),
+                -entry["client_rank"])
+
+    candidates = [{"video": entry, "audio": None} for entry in muxed]
+    for entry in video_only:
+        ranked_audio = sorted(
+            audio_only, key=lambda a: _audio_rank(a, entry["client"]),
+            reverse=True)
+        pairings = []
+        for audio in ranked_audio:
+            if not pairings or (len(pairings) == 1
+                                and audio["client"] != pairings[0]["client"]):
+                pairings.append(audio)
+            if len(pairings) >= 2:
+                break
+        for audio in pairings:
+            candidates.append({"video": entry, "audio": audio})
+    candidates.sort(key=_candidate_rank, reverse=True)
+
+    # Cap HEAD validation: comparing every client can yield a dozen
+    # near-duplicate candidates, and when the CDN is refusing this
+    # extraction, HEADing all of them is a slow storm that only
+    # delays the specific unavailable error (measured: 12 refused
+    # candidates in a row). The best few are enough -- if they are
+    # all refused, the rest, minted the same way, would be too.
+    _MAX_HEAD_CANDIDATES = 4
+    if len(candidates) > _MAX_HEAD_CANDIDATES:
+        _log_attempt("windows", False, "head-validation-capped",
+                     candidates=len(candidates),
+                     validated=_MAX_HEAD_CANDIDATES)
+    refused_sides = set()
+    for candidate in candidates[:_MAX_HEAD_CANDIDATES]:
+        video, audio = candidate["video"], candidate["audio"]
+        video_fmt = video["fmt"]
+        if not _url_ok(video_fmt["url"],
+                       _CLIENTS[video["client"]]["user_agent"]):
+            refused_sides.add("video")
+            _log_attempt(video["client"], video["account"], "url-refused",
+                         format_id=str(video_fmt.get("itag", "")),
+                         category="url-refused", side="video")
+            continue
+        if audio is not None and not _url_ok(
+                audio["fmt"]["url"],
+                _CLIENTS[audio["client"]]["user_agent"]):
+            refused_sides.add("audio")
+            _log_attempt(audio["client"], audio["account"], "url-refused",
+                         format_id=str(audio["fmt"].get("itag", "")),
+                         category="url-refused", side="audio")
+            continue
+        _capture_tracking(video_id, video["data"],
+                          authenticated=video["account"])
+        if audio is None:
+            result = _result(video_fmt, video["data"], "video",
+                             video["client"], started)
+            result.update({
+                "preparation": "progressive-mp4",
+                "protocol": "https", "playback_ext": "mp4",
+                "ext": "mp4", "container": "mp4",
+                "mime_type": "video/mp4",
+                "http_headers": _windows_headers(video["client"]),
+                "video_id": video_id,
+                "extraction_attempts": attempt_log,
+            })
+            _log_attempt(video["client"], video["account"], "ok",
+                         format_id=result["format_id"],
+                         height=result["height"],
+                         preparation="progressive-mp4")
+            return result
+        audio_fmt = audio["fmt"]
+        details = video["data"].get("videoDetails") or {}
+        format_id = "%s+%s" % (video_fmt.get("itag", ""),
+                               audio_fmt.get("itag", ""))
+        plan = {
+            "success": True,
+            "preparation": "ffmpeg-remux",
+            "video_url": video_fmt["url"],
+            "audio_url": audio_fmt["url"],
+            "video_headers": _windows_headers(video["client"]),
+            "audio_headers": _windows_headers(audio["client"]),
+            "title": details.get("title", ""),
+            "duration": int(details.get("lengthSeconds") or 0),
+            "format": format_id, "format_id": format_id,
+            "ext": "mp4", "container": "mp4", "mime_type": "video/mp4",
+            "type": "video",
+            "player_client": video["client"].lower(),
+            "audio_player_client": audio["client"].lower(),
+            "provider": "innertube",
+            "height": int(video_fmt.get("height") or 0),
+            "width": int(video_fmt.get("width") or 0),
+            "fps": int(video_fmt.get("fps") or 0),
+            "vcodec": _codec(str(video_fmt.get("mimeType") or ""), "video"),
+            "acodec": _codec(str(audio_fmt.get("mimeType") or ""), "audio"),
+            "abr": round(int(audio_fmt.get("bitrate") or 0) / 1000),
+            "video_id": video_id,
+            "extraction_ms": int((time.monotonic() - started) * 1000),
+            "extraction_attempts": attempt_log,
+        }
+        _log_attempt(video["client"], video["account"], "ok",
+                     format_id=format_id, height=plan["height"],
+                     preparation="ffmpeg-remux")
+        return plan
+
+    # No candidate survived. If extraction itself was refused
+    # (bot/auth/unavailable), that refusal -- ranked exactly as in
+    # get_stream -- is the diagnosis: the missing MP4 may simply be
+    # behind the refusal, and the retry ladder keys off those codes.
+    failure = _pick_extraction_error(errors)
+    if failure is not None and failure.code in (
+            "YTDLP_PROVIDER_BLOCKED", "YTDLP_AUTH_REQUIRED",
+            "YTDLP_VIDEO_UNAVAILABLE"):
+        failure.attempts = attempt_log
+        raise failure
+    if candidates:
+        # Compatible formats existed but every URL was refused.
+        code = ("WINDOWS_AUDIO_STREAM_UNAVAILABLE"
+                if refused_sides == {"audio"}
+                else "WINDOWS_VIDEO_STREAM_UNAVAILABLE")
+        message = ("Stream de áudio do videoclipe indisponível"
+                   if code == "WINDOWS_AUDIO_STREAM_UNAVAILABLE"
+                   else "Stream de vídeo do videoclipe indisponível")
+    elif video_only and not audio_only:
+        code = "WINDOWS_AUDIO_STREAM_UNAVAILABLE"
+        message = "Nenhum áudio AAC compatível para o videoclipe"
+    elif audio_only and not video_only and not muxed:
+        code = "WINDOWS_VIDEO_STREAM_UNAVAILABLE"
+        message = "Nenhum vídeo AVC/MP4 compatível para o videoclipe"
+    else:
+        # HLS-only, VP9/AV1/WebM/opus-only, or nothing at all.
+        code = "WINDOWS_MP4_NOT_FOUND"
+        message = "Nenhum MP4 compatível encontrado para o videoclipe"
+    failure = InnerTubeError(message, code)
+    failure.reason_category = "windows-mp4"
     failure.attempts = attempt_log
     raise failure
 

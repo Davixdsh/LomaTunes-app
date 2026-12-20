@@ -732,10 +732,30 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     }
     auto webMime = GetString(request, L"mimeType");
     auto webProtocol = GetString(request, L"protocol");
-    bool adaptive = Contains(webProtocol, "m3u8") ||
-                    Contains(webProtocol, "hls") ||
-                    Contains(webMime, "mpegurl") ||
-                    Contains(uriText, ".m3u8");
+    auto webExt = GetString(request, L"ext");
+    std::transform(webExt.begin(), webExt.end(), webExt.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    // MP4 only for the Windows clip: an adaptive manifest, a
+    // WebM/other container, a known non-MP4 extension, or known
+    // non-AVC/non-AAC codecs are rejected here, before the
+    // WebView2 engine, with a specific code. There is no Media
+    // Foundation adaptive fallback for video (the adaptive path
+    // below is audio-only and unreachable from this branch).
+    // Unknown container/codec metadata is allowed through: signed
+    // googlevideo MP4 URLs carry no extension, and the page's
+    // decode error stays specific if the bytes are not playable.
+    std::string webPath = uriText.substr(0, uriText.find_first_of("?#"));
+    bool const incompatibleVideo =
+        Contains(webProtocol, "m3u8") || Contains(webProtocol, "hls") ||
+        Contains(webProtocol, "dash") || Contains(webMime, "mpegurl") ||
+        Contains(webMime, "dash+xml") || Contains(webMime, "webm") ||
+        Contains(webPath, ".m3u8") || Contains(webPath, ".mpd") ||
+        Contains(webPath, ".webm") || Contains(webPath, ".mkv") ||
+        Contains(webPath, ".mov") || Contains(webPath, ".avi") ||
+        (!webExt.empty() && webExt != "mp4") ||
+        (Contains(webMime, "codecs") && !Contains(webMime, "avc1") &&
+         !Contains(webMime, "avc3")) ||
+        Contains(webMime, "opus") || Contains(webMime, "vorbis");
     {
       std::lock_guard lock(m_mutex);
       ++m_generation;
@@ -771,8 +791,16 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           "A extracao nao retornou URL de midia.");
       co_return winrt::to_hstring(WebStatusJson());
     }
+    if (incompatibleVideo) {
+      player_log::Write("webvideo load rejected code="
+                        "STREAM_INCOMPATIBLE_FORMAT");
+      WebVideoEngine::Instance().ReportError(
+          "STREAM_INCOMPATIBLE_FORMAT",
+          "O videoclipe precisa ser MP4 progressivo no Windows.");
+      co_return winrt::to_hstring(WebStatusJson());
+    }
     auto web = WebVideoEngine::Instance().Load(
-        uriText, adaptive, std::move(webHeaders),
+        uriText, std::move(webHeaders),
         positionMs >= 0 ? positionMs : 0, shouldPlay, webVolume,
         webMuted, webRate);
     {

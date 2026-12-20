@@ -1,5 +1,12 @@
 # Stage 3 — Native Windows player
 
+> Videoclip update: the clip is progressive H.264/AAC MP4 in the
+> WebView2 `<video>` surface (remote muxed MP4, or separate
+> video/audio remuxed locally by bundled LGPL FFmpeg), never HLS.
+> Audio remains on `MediaPlayer`. See
+> [`windows-mp4-videoclip.md`](windows-mp4-videoclip.md)
+> and [`ffmpeg-license.md`](ffmpeg-license.md).
+
 ## Chosen mechanism: Windows.Media.Playback.MediaPlayer
 
 | Requirement | MediaPlayer (WinRT) | libmpv |

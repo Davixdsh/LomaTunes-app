@@ -5,3 +5,8 @@ runtime/python-app/
 dist/
 installer/prereqs/*.exe
 installer/Output/
+
+# Synthetic FFmpeg remux-smoke fixtures (tiny, committed on purpose;
+# the root .gitignore ignores media caches by extension).
+!tools/ffmpeg-test/video-only.mp4
+!tools/ffmpeg-test/audio-only.m4a

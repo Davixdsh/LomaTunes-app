@@ -2,7 +2,10 @@
 
 No third-party extractor: stream URLs come from innertube.py and files are
 downloaded from those URLs with the standard library. Video files are the
-muxed source the player uses; separate HD audio/video are not merged here.
+muxed source the player uses; separate HD audio/video are not merged here,
+except on the Windows videoclip path (get_windows_video_stream_url),
+where an AVC+AAC pair is remuxed to a local MP4 by windows_video.py
+because the Windows clip is progressive MP4 only.
 """
 import os
 import re
@@ -35,6 +38,10 @@ def _error(message: str, exception: Optional[BaseException] = None) -> Dict[str,
             code = "YTDLP_PROVIDER_BLOCKED"
         elif "timed out" in lowered or "timeout" in lowered:
             code = "YTDLP_TIMEOUT"
+        elif "ffmpeg" in lowered and ("não encontrado" in lowered
+                                      or "not found" in lowered
+                                      or "unavailable" in lowered):
+            code = "FFMPEG_UNAVAILABLE"
         elif "format" in lowered or "formato" in lowered:
             code = "YTDLP_FORMAT_NOT_FOUND"
     return {
@@ -52,6 +59,7 @@ def _error(message: str, exception: Optional[BaseException] = None) -> Dict[str,
         # Always a list: the JS log used to show attempts=null when a
         # bridge-level PYTHON_ERROR carried no field at all.
         "extraction_attempts": list(getattr(exception, "attempts", []) or []),
+        "cancelled": code == "CANCELLED",
     }
 
 def _detect_mime_type(ext: str, media_type: str) -> str:
@@ -77,8 +85,75 @@ def get_video_stream_url(url: str, quality: str = "1080p", alternate_client: boo
     except Exception as exc:
         return _error(str(exc), exc)
 
-def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = "audio") -> Dict[str, Any]:
+def get_windows_video_stream_url(url: str, quality: str = "1080p",
+                                 alternate_client: bool = False,
+                                 progress=None, cancelled=None,
+                                 cache_dir: Optional[str] = None,
+                                 ffmpeg_path: Optional[str] = None) -> Dict[str, Any]:
+    """Windows videoclip: progressive muxed MP4, or a locally
+    remuxed MP4 file. Never HLS/WebM/VP9/AV1; Android keeps
+    get_video_stream_url."""
     try:
+        plan = innertube.get_windows_video_stream(
+            url, quality, alternate_first=alternate_client)
+    except Exception as exc:
+        return _error(str(exc), exc)
+    if plan.get("preparation") == "progressive-mp4":
+        # Defence in depth: the selection already rejects manifests.
+        if plan.get("protocol") == "m3u8" or str(
+                plan.get("url", "")).split("?")[0].lower().endswith(".m3u8"):
+            return _error(
+                "Nenhum MP4 compatível encontrado para o videoclipe",
+                innertube.InnerTubeError(
+                    "Nenhum MP4 compatível encontrado para o videoclipe",
+                    "WINDOWS_MP4_NOT_FOUND"))
+        return plan
+    if plan.get("preparation") != "ffmpeg-remux":
+        return _error(
+            "Nenhum MP4 compatível encontrado para o videoclipe",
+            innertube.InnerTubeError(
+                "Nenhum MP4 compatível encontrado para o videoclipe",
+                "WINDOWS_MP4_NOT_FOUND"))
+    from . import windows_video
+    try:
+        return windows_video.prepare_remux(
+            plan, progress=progress, cancelled=cancelled,
+            cache_directory=cache_dir, ffmpeg_path=ffmpeg_path)
+    except Exception as exc:
+        # Keep the per-client extraction diagnostics with the
+        # preparation failure; the plan's signed URLs never leave.
+        if not getattr(exc, "attempts", None):
+            exc.attempts = list(plan.get("extraction_attempts") or [])
+        return _error(str(exc), exc)
+
+def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = "audio",
+                   platform: Optional[str] = None,
+                   quality: str = "1080p",
+                   alternate_client: bool = False) -> Dict[str, Any]:
+    try:
+        if platform == "windows" and media_type == "video":
+            if not format_id:
+                return get_windows_video_stream_url(
+                    url, quality, alternate_client=alternate_client)
+            # An exact-format request on Windows must still never
+            # hand the Windows clip a manifest or an incompatible
+            # codec/container: only a muxed AVC+AAC MP4 passes.
+            result = innertube.get_stream_by_format(url, format_id, media_type)
+            if (result.get("protocol") == "m3u8"
+                    or str(result.get("url", "")).split("?")[0]
+                    .lower().endswith(".m3u8")
+                    or result.get("ext") != "mp4"
+                    or not str(result.get("vcodec", "")).startswith(
+                        ("avc1", "avc3", "h264"))
+                    or not str(result.get("acodec", "")).startswith(
+                        ("aac", "mp4a"))):
+                raise innertube.InnerTubeError(
+                    "Formato incompatível com o videoclipe do Windows",
+                    "WINDOWS_MP4_NOT_FOUND")
+            result.update({"preparation": "progressive-mp4",
+                           "protocol": "https", "playback_ext": "mp4",
+                           "container": "mp4", "mime_type": "video/mp4"})
+            return result
         if format_id:
             return innertube.get_stream_by_format(url, format_id, media_type)
         return get_audio_stream_url(url) if media_type == "audio" else get_video_stream_url(url)
@@ -210,9 +285,40 @@ def _mp4_looks_complete(path: str, min_bytes: int = 256 * 1024) -> bool:
         return False
 
 def get_video_file(url: str, quality: str = "720p",
-                   download_dir: Optional[str] = None) -> Dict[str, Any]:
-    # Muxed InnerTube source needs no merge. HD separate streams are
-    # intentionally not merged.
+                   download_dir: Optional[str] = None,
+                   platform: Optional[str] = None) -> Dict[str, Any]:
+    # Android: muxed InnerTube source, no merge. Windows: the same
+    # MP4-only selection as playback (progressive muxed download or
+    # local AVC+AAC remux), never HLS/WebM.
+    if platform == "windows":
+        if not url.startswith(("https://", "http://")):
+            return _error("Unsupported URL")
+        stream = get_windows_video_stream_url(url, quality)
+        if not stream.get("success"):
+            return stream
+        if stream.get("preparation") == "ffmpeg-remux":
+            return stream
+        download_dir = download_dir or os.path.expanduser("~")
+        os.makedirs(download_dir, exist_ok=True)
+        path = os.path.join(download_dir, _video_id(url) + ".mp4")
+        from . import windows_video
+        if os.path.isfile(path) and windows_video.valid_mp4(path):
+            return _file_result(path, "video", from_cache=True, stream=stream)
+        try:
+            _download_direct(stream, path)
+        except Exception as exc:
+            return _error(str(exc), exc)
+        if not windows_video.valid_mp4(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return _error(
+                "MP4 do videoclipe incompleto ou inválido",
+                innertube.InnerTubeError(
+                    "MP4 do videoclipe incompleto ou inválido",
+                    "LOCAL_MP4_INVALID"))
+        return _file_result(path, "video", stream=stream)
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
     download_dir = download_dir or os.path.expanduser("~")

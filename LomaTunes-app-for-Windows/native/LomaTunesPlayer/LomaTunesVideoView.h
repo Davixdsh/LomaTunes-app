@@ -2,8 +2,8 @@
 // Fabric native component hosting the video surface.
 //
 // The clip renders in a WinUI WebView2 control inside a XamlIsland
-// (ContentIslandComponentView): Chromium decodes the YouTube HLS
-// that Media Foundation rejected even as H.264 720p (0.5.7 log),
+// (ContentIslandComponentView): Chromium decodes the progressive
+// MP4 that Media Foundation rejected even as H.264 720p (0.5.7),
 // and its renderer/GPU processes are isolated, so a clip failure
 // returns an error and JS restores audio instead of collapsing
 // the Windows shell (0.5.6). Audio keeps PlayerEngine's single

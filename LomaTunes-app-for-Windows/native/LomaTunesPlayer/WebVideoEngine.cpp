@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "WebVideoEngine.h"
+#include "HttpRangeProbe.h"
 #include "PlayerLog.h"
 
 #include <winrt/Windows.Data.Json.h>
@@ -10,12 +11,11 @@
 #include <winrt/Windows.Web.Http.Headers.h>
 
 #include <algorithm>
-#include <atomic>
+#include <cctype>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <cwctype>
-#include <thread>
+#include <optional>
 
 using namespace winrt::Windows::Data::Json;
 namespace webview2 = winrt::Microsoft::Web::WebView2::Core;
@@ -23,16 +23,34 @@ namespace webview2 = winrt::Microsoft::Web::WebView2::Core;
 namespace lomatunes {
 namespace {
 
-// Vendored hls.js 1.5.20 (Apache-2.0, HLS_JS_LICENSE), embedded so
-// the clip page works offline and never loads remote script.
-const unsigned char kHlsJs[] = {
-#include "HlsJs.inc"
-};
-
-// Local clip page: one <video>, our commands in, status out via
-// chrome.webview messages. No controls of its own (the approved RN
-// HUD stays on top), no navigation, object-fit mirrors ResizeMode.
-const char* kPageTail = R"PAGE(
+// Local clip page: one <video> with a single MP4 source, our
+// commands in, status out via chrome.webview messages. No
+// controls of its own (the approved RN HUD stays on top), no
+// navigation, object-fit mirrors ResizeMode. MP4 only: the
+// extraction returns a progressive H.264/AAC MP4 for Windows
+// (muxed, or remuxed locally), so there is no manifest, no MSE
+// and no player library in the page at all.
+//
+// Contracts the native side relies on:
+// - every message carries the load generation; commands for a
+//   stale generation are dropped here and again natively;
+// - loaded means canplay (readyState >= 3), never page-ready or
+//   loadedmetadata; firstFrameReady means loadeddata / playing /
+//   requestVideoFrameCallback, never metadata alone;
+// - error codes distinguish decode (element codes 3/4) from
+//   network (code 2 / aborted source); an expired signed URL is
+//   refined natively from the proxy's recorded HTTP status.
+const char* kPageHtml = R"PAGE(<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script>
+window.__lomaPost=function(o){try{chrome.webview.postMessage(JSON.stringify(o));}catch(e){}};
+window.addEventListener('error',function(e){
+  window.__lomaPost({type:'pageerror',generation:0,code:'WEBVIDEO_PAGE_ERROR',
+    name:(e&&e.error&&e.error.name)||'Error'});});
+window.addEventListener('unhandledrejection',function(e){
+  window.__lomaPost({type:'pageerror',generation:0,code:'WEBVIDEO_PAGE_ERROR',
+    name:(e&&e.reason&&e.reason.name)||'Rejection'});});
+</script>
 <style>
   html,body{margin:0;padding:0;background:#000;width:100%;height:100%;overflow:hidden}
   video{width:100%;height:100%;display:block;background:#000}
@@ -43,12 +61,18 @@ const char* kPageTail = R"PAGE(
 <script>
 (function(){
   var v=document.getElementById('v');
-  var hls=null, generation=0, lastPost=0, waitingLogged=0, firstFrame=false;
+  var generation=0,lastPost=0,waitingLogged=0,firstFrame=false;
+  var failed=false,unloading=false,shouldPlay=false,pendingSeek=-1;
   function post(obj){ obj.generation=generation;
     try{ chrome.webview.postMessage(JSON.stringify(obj)); }catch(e){} }
+  function clampVolume(x){ x=Number(x); if(!isFinite(x)) return 1;
+    return Math.min(1,Math.max(0,x)); }
+  function clampRate(x){ x=Number(x); if(!isFinite(x)||x<=0) return 1;
+    return Math.min(4,Math.max(0.25,x)); }
   function state(extra){
-    var o={type:'status',loaded:v.readyState>=3,firstFrameReady:firstFrame,playing:!v.paused&&!v.ended,
-      buffering:v.readyState<3&&!v.paused,ended:v.ended,
+    var o={type:'status',loaded:v.readyState>=3,firstFrameReady:firstFrame,
+      playing:!v.paused&&!v.ended,
+      buffering:v.readyState<3&&!v.paused&&!v.ended,ended:v.ended,
       positionMs:Math.round((v.currentTime||0)*1000),
       durationMs:isFinite(v.duration)?Math.round(v.duration*1000):0,
       volume:v.volume,muted:v.muted,rate:v.playbackRate,
@@ -58,247 +82,83 @@ const char* kPageTail = R"PAGE(
   }
   function stage(name,extra){ var o={type:'stage',name:name};
     if(extra) for(var k in extra) o[k]=extra[k]; post(o); }
-  function fail(code,http){ destroyHls(); v.pause(); v.removeAttribute('src'); v.load(); post({type:'error',code:code,httpStatus:http||0}); }
-  function destroyHls(){ if(hls){ try{hls.destroy();}catch(e){} hls=null; } }
-  // Davi 0.6.1: media-attached, master manifest proxied 200 in
-  // ~1.9s, then no manifest-parsed and no segment; hls.js timed
-  // the loader out at 15s, refetched the same master, and the
-  // native timeout killed the flip. The synthesized
-  // WebResourceRequested response never completed in the page
-  // (same delivery since the proxy landed in 0.6.0, never once
-  // parsed), so XHR/fetch + CORS + stream delivery is the broken
-  // layer, not the CDN, codec or start position. Adaptive loads
-  // therefore bypass that layer entirely: a custom hls.js loader
-  // asks the native side over the webview message bridge, native
-  // fetches with the allowlisted headers (manifest, variant,
-  // init and media segments, ranges included) and returns the
-  // bytes base64 in bounded chunks. No cross-origin request is
-  // made by the page at all, so CORS/preflight/synthesized-stream
-  // siblings cannot recur on this path. The proxy stays only for
-  // the progressive <video src> fallback.
-  var pendingFetches={}, fetchSeq=0, bridgeLoads=0;
-  function b64ToBytes(b64){
-    var bin=atob(b64||''), out=new Uint8Array(bin.length);
-    for(var i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i);
-    return out;
-  }
-  function BridgeLoader(config){
-    this.config=config||{};
-    this.context=null; this.callbacks=null; this.id=0;
-    this.timer=0; this.settled=false;
-    // LoadStats shape hls.js 1.5 reads (plus legacy aliases).
-    this.stats={aborted:false,loaded:0,total:0,retry:0,chunkCount:0,
-      bwEstimate:0,trequest:0,tfirst:0,tload:0,
-      loading:{start:0,first:0,end:0},parsing:{start:0,end:0},
-      buffering:{start:0,first:0,end:0}};
-  }
-  BridgeLoader.prototype.load=function(context,config,callbacks){
-    this.context=context; this.callbacks=callbacks;
-    var now=performance.now();
-    this.stats.loading.start=now; this.stats.trequest=now;
-    var id=++fetchSeq; this.id=id;
-    pendingFetches[id]={loader:this,context:context,
-      callbacks:callbacks,chunks:[],received:0,total:-1,status:0};
-    bridgeLoads++;
-    if(bridgeLoads<=3) stage('bridge-load',{count:bridgeLoads});
-    var timeout=(config&&config.timeout)||30000;
-    var self=this;
-    this.timer=setTimeout(function(){
-      if(self.settled) return;
-      self.settled=true; delete pendingFetches[id];
-      stage('bridge-timeout',{httpStatus:0});
-      callbacks.onTimeout(self.stats,context,null);
-    },timeout);
-    post({type:'fetch',id:id,url:context.url,
-      rangeStart:(typeof context.rangeStart==='number'?
-        context.rangeStart:-1),
-      rangeEnd:(typeof context.rangeEnd==='number'?
-        context.rangeEnd:-1)});
-  };
-  BridgeLoader.prototype.abort=function(){
-    if(this.timer) clearTimeout(this.timer);
-    if(this.id) delete pendingFetches[this.id];
-    if(!this.settled){
-      this.settled=true; this.stats.aborted=true;
-      if(this.callbacks&&this.callbacks.onAbort)
-        this.callbacks.onAbort(this.stats,this.context,null);
-    }
-  };
-  BridgeLoader.prototype.destroy=function(){
-    if(this.timer) clearTimeout(this.timer);
-    if(this.id) delete pendingFetches[this.id];
-    this.settled=true; this.callbacks=null;
-  };
-  function handleFetchChunk(msg){
-    var p=pendingFetches[msg.id];
-    if(!p||p.loader.settled) return;
-    var loader=p.loader;
-    if(msg.error||(msg.status&&msg.status>=400)){
-      loader.settled=true;
-      if(loader.timer) clearTimeout(loader.timer);
-      delete pendingFetches[msg.id];
-      stage('bridge-error',{httpStatus:msg.status||0});
-      p.callbacks.onError({code:msg.status||0,text:'bridge'},
-        p.context,null);
-      return;
-    }
-    if(p.total<0){
-      p.total=msg.total||1; p.status=msg.status||200;
-      loader.stats.loading.first=Math.max(performance.now(),
-        loader.stats.loading.start);
-      loader.stats.tfirst=loader.stats.loading.first;
-    }
-    if(!p.chunks[msg.seq]){
-      p.chunks[msg.seq]=b64ToBytes(msg.data);
-      p.received++;
-    }
-    if(p.received<p.total) return;
-    loader.settled=true;
-    if(loader.timer) clearTimeout(loader.timer);
-    delete pendingFetches[msg.id];
-    var len=0,i;
-    for(i=0;i<p.total;i++) len+=p.chunks[i].length;
-    var bytes=new Uint8Array(len), off=0;
-    for(i=0;i<p.total;i++){ bytes.set(p.chunks[i],off);
-      off+=p.chunks[i].length; }
-    var now=performance.now();
-    loader.stats.loading.end=Math.max(now,loader.stats.loading.first);
-    loader.stats.tload=loader.stats.loading.end;
-    loader.stats.loaded=len; loader.stats.total=len;
-    loader.stats.chunkCount=p.total;
-    var data=p.context.responseType==='arraybuffer'?bytes.buffer:
-      new TextDecoder('utf-8').decode(bytes);
-    p.callbacks.onSuccess({url:p.context.url,data:data},
-      loader.stats,p.context,null);
+  function clearSource(){ v.pause(); v.removeAttribute('src'); v.load(); }
+  function fail(code,http){
+    if(failed||unloading) return;
+    failed=true; shouldPlay=false; pendingSeek=-1;
+    clearSource();
+    post({type:'error',code:code,httpStatus:http||0});
   }
   function markFirstFrame(){
-    if(firstFrame) return;
+    if(firstFrame||failed||unloading) return;
     firstFrame=true;
     stage('first-frame',{readyState:v.readyState});
     state();
   }
-  function load(msg){
-    pendingFetches={}; bridgeLoads=0; firstFrame=false;
-    generation=msg.generation||0; waitingLogged=0;
-    destroyHls();
-    v.pause(); v.removeAttribute('src'); v.load();
-    v.volume=msg.volume; v.muted=!!msg.muted; v.playbackRate=msg.rate||1;
-    v.style.objectFit=msg.resizeMode==='cover'?'cover':
-      msg.resizeMode==='stretch'?'fill':'contain';
-    var startAt=Math.max(0,(msg.positionMs||0)/1000);
-    function tryPlay(){
-      if(!msg.shouldPlay||v.ended) return;
-      var p=v.play();
-      if(p) p.catch(function(e){
-        stage('play-rejected',{detail:(e&&e.name)||'Error'});
-      });
-    }
-    // Davi 0.6.0: master manifest proxied 200, then silence until
-    // the load timeout. The old path seeked+played on
-    // MANIFEST_PARSED, before any buffer existed, and never
-    // retried play (seeked latch), so a stalled start had no
-    // second chance and no log. Position now goes through
-    // hls.js startPosition (fragments load at the flip point,
-    // not from zero), play is attempted on loadedmetadata and
-    // again on canplay, and every stage posts a safe log line.
-    v.onloadedmetadata=function(){
-      stage('loadedmetadata',{positionMs:Math.round((v.currentTime||0)*1000),
-        durationMs:isFinite(v.duration)?Math.round(v.duration*1000):0});
-      if(!msg.adaptive&&startAt>0&&isFinite(v.duration)&&
-         startAt<v.duration-0.35&&Math.abs(v.currentTime-startAt)>0.35){
-        try{v.currentTime=startAt;}catch(e){}
-      }
-      tryPlay(); state();
-    };
-    v.oncanplay=function(){
-      stage('canplay',{readyState:v.readyState});
-      if(msg.shouldPlay&&v.paused&&!v.ended) tryPlay();
-      state();
-    };
-    if(msg.adaptive){
-      if(window.Hls&&Hls.isSupported()){
-        var recovered={network:false,media:false};
-        var frags=0;
-        // Worker off: the transmux worker is a blob script, one
-        // more silent-stall surface inside WebView2, and YouTube
-        // HLS is already fragmented MP4 (near-passthrough), so
-        // main-thread transmux costs little.
-        hls=new Hls({capLevelToPlayerSize:false,maxBufferLength:30,
-          backBufferLength:30,enableWorker:false,loader:BridgeLoader,
-          startPosition:startAt>0.35?startAt:-1,
-          manifestLoadingTimeOut:15000,levelLoadingTimeOut:15000,
-          fragLoadingTimeOut:20000,fragLoadingMaxRetry:2,
-          levelLoadingMaxRetry:2,manifestLoadingMaxRetry:1});
-        hls.on(Hls.Events.MEDIA_ATTACHED,function(){
-          stage('media-attached');
-          hls.loadSource(msg.uri);
-        });
-        hls.on(Hls.Events.MANIFEST_PARSED,function(ev,data){
-          // Containment cap kept: highest variant at or below
-          // 720p. Cap only: forcing currentLevel here flushed
-          // the start before any fragment existed.
-          var best=-1;
-          (data.levels||[]).forEach(function(level,i){
-            if(level.height&&level.height<=720&&
-               (best<0||level.height>data.levels[best].height)) best=i;
-          });
-          if(best>=0) hls.autoLevelCapping=best;
-          stage('manifest-parsed',{levels:(data.levels||[]).length,
-            capHeight:best>=0?data.levels[best].height:0});
-        });
-        hls.on(Hls.Events.LEVEL_LOADED,function(ev,data){
-          stage('level-loaded',{live:!!(data&&data.details&&data.details.live),
-            fragments:(data&&data.details&&data.details.fragments||[]).length});
-        });
-        hls.on(Hls.Events.FRAG_LOADED,function(){
-          frags++;
-          if(frags<=3) stage('frag-loaded',{count:frags});
-        });
-        hls.on(Hls.Events.BUFFER_APPENDED,function(){
-          if(frags<=3) stage('buffer-appended',{count:frags});
-        });
-        hls.on(Hls.Events.ERROR,function(ev,data){
-          if(!data) return;
-          var http=(data.response&&data.response.code)||0;
-          // details/type are hls.js enums, never URLs.
-          stage('hls-error',{detail:String(data.details||''),
-            fatal:!!data.fatal,httpStatus:http});
-          if(!data.fatal) return;
-          if(http===403||http===410){ fail('STREAM_URL_EXPIRED',http); return; }
-          // One bounded recovery per class inside the same
-          // attempt; the native timeout still bounds the flip.
-          if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&!recovered.network){
-            recovered.network=true;
-            setTimeout(function(){ if(hls) hls.startLoad(); },500);
-            return;
-          }
-          if(data.type===Hls.ErrorTypes.MEDIA_ERROR&&!recovered.media){
-            recovered.media=true;
-            try{ hls.recoverMediaError(); return; }catch(e){}
-          }
-          fail(data.type===Hls.ErrorTypes.NETWORK_ERROR?
-            'WEBVIDEO_NETWORK_ERROR':'WEBVIDEO_DECODE_ERROR',http);
-        });
-        hls.attachMedia(v);
-      }else if(v.canPlayType('application/vnd.apple.mpegurl')){
-        v.src=msg.uri;
-      }else{
-        fail('WEBVIDEO_MSE_UNSUPPORTED',0);
-      }
-    }else{
-      v.src=msg.uri;
-    }
+  function watchFrame(gen){
+    if(!v.requestVideoFrameCallback) return;
+    v.requestVideoFrameCallback(function(){
+      if(gen===generation) markFirstFrame();
+    });
   }
-  v.addEventListener('waiting',function(){ if(waitingLogged<3){ waitingLogged++; stage('waiting',{readyState:v.readyState}); } });
+  function tryPlay(){
+    if(!shouldPlay||v.ended||failed||unloading) return;
+    var p=v.play();
+    if(p) p.catch(function(e){
+      stage('play-rejected',{detail:(e&&e.name)||'Error'});
+    });
+  }
+  function applyResizeMode(mode){
+    v.style.objectFit=mode==='cover'?'cover':
+      mode==='stretch'?'fill':'contain';
+  }
+  function load(msg){
+    generation=msg.generation||0;
+    firstFrame=false; failed=false; unloading=false; waitingLogged=0;
+    shouldPlay=msg.shouldPlay===true;
+    pendingSeek=Math.max(0,(msg.positionMs||0)/1000);
+    clearSource();
+    v.volume=clampVolume(msg.volume);
+    v.muted=!!msg.muted;
+    v.playbackRate=clampRate(msg.rate);
+    applyResizeMode(msg.resizeMode);
+    watchFrame(generation);
+    stage('load',{positionMs:Math.round(pendingSeek*1000)});
+    v.src=msg.uri;
+  }
+  v.addEventListener('loadedmetadata',function(){
+    stage('loadedmetadata',{positionMs:Math.round((v.currentTime||0)*1000),
+      durationMs:isFinite(v.duration)?Math.round(v.duration*1000):0,
+      width:v.videoWidth||0,height:v.videoHeight||0});
+    watchFrame(generation);
+    if(pendingSeek>0.35&&isFinite(v.duration)&&
+       pendingSeek<v.duration-0.35&&
+       Math.abs(v.currentTime-pendingSeek)>0.35){
+      try{ v.currentTime=pendingSeek; }catch(e){ pendingSeek=-1; tryPlay(); }
+    }else{
+      pendingSeek=-1;
+      tryPlay();
+    }
+    state();
+  });
+  v.addEventListener('seeked',function(){
+    if(pendingSeek>=0){ pendingSeek=-1; tryPlay(); }
+    state();
+  });
+  v.addEventListener('canplay',function(){
+    stage('canplay',{readyState:v.readyState});
+    if(pendingSeek<0) tryPlay();
+    state();
+  });
   v.addEventListener('loadeddata',function(){ markFirstFrame(); });
   v.addEventListener('playing',function(){ markFirstFrame(); state(); });
-  if(v.requestVideoFrameCallback){
-    var watchFrame=function(){ if(firstFrame) return;
-      v.requestVideoFrameCallback(function(){ markFirstFrame(); }); };
-    v.addEventListener('loadedmetadata',watchFrame);
-  }
+  v.addEventListener('waiting',function(){
+    if(waitingLogged<3){ waitingLogged++;
+      stage('waiting',{readyState:v.readyState}); }
+    state();
+  });
+  v.addEventListener('stalled',function(){ stage('stalled'); });
   v.addEventListener('pause',function(){ state(); });
-  v.addEventListener('seeked',function(){ state(); });
   v.addEventListener('durationchange',function(){ state(); });
   v.addEventListener('volumechange',function(){ state(); });
   v.addEventListener('ratechange',function(){ state(); });
@@ -308,35 +168,38 @@ const char* kPageTail = R"PAGE(
     if(now-lastPost>=250){ lastPost=now; state(); }
   });
   v.addEventListener('error',function(){
+    if(failed||unloading) return;
     var code=v.error?v.error.code:0;
     stage('element-error',{detail:'code'+code});
-    // With hls.js driving MSE, the element error is a symptom;
-    // the hls ERROR handler decides (and can recover). Only a
-    // progressive source fails straight from the element.
-    if(hls) return;
-    fail(code===4?'WEBVIDEO_DECODE_ERROR':'WEBVIDEO_NETWORK_ERROR',0);
+    // 1 aborted / 2 network: transport failed (the native proxy
+    // refines 403/410 to STREAM_URL_EXPIRED). 3 decode / 4 source
+    // not supported: the bytes are not playable H.264/AAC MP4.
+    fail(code===3||code===4?'WEBVIDEO_DECODE_ERROR':
+      'WEBVIDEO_NETWORK_ERROR',0);
   },true);
   chrome.webview.addEventListener('message',function(ev){
     var msg=ev.data;
     if(typeof msg==='string'){ try{msg=JSON.parse(msg);}catch(e){return;} }
     if(!msg||!msg.type) return;
-    if(msg.type==='fetch-chunk'){ handleFetchChunk(msg); return; }
     if(msg.type==='load'){ load(msg); return; }
+    if(msg.type==='unload'){
+      unloading=true; shouldPlay=false; pendingSeek=-1;
+      if(msg.generation) generation=msg.generation;
+      clearSource();
+      return;
+    }
+    if(msg.type==='resizeMode'){ applyResizeMode(msg.resizeMode); return; }
     if(msg.generation&&msg.generation!==generation) return;
     switch(msg.type){
-      case 'play': var p=v.play(); if(p) p.catch(function(){}); break;
-      case 'pause': v.pause(); break;
-      case 'stop': v.pause(); try{v.currentTime=0;}catch(e){} state(); break;
-      case 'unload': pendingFetches={}; destroyHls(); v.pause();
-        v.removeAttribute('src'); v.load(); break;
+      case 'play': shouldPlay=true; tryPlay(); break;
+      case 'pause': shouldPlay=false; v.pause(); break;
+      case 'stop': shouldPlay=false; v.pause();
+        try{v.currentTime=0;}catch(e){} state(); break;
       case 'seek': try{v.currentTime=Math.max(0,msg.positionMs/1000);}catch(e){}
         state(); break;
-      case 'volume': v.volume=msg.volume; break;
+      case 'volume': v.volume=clampVolume(msg.volume); break;
       case 'muted': v.muted=!!msg.muted; break;
-      case 'rate': v.playbackRate=msg.rate; break;
-      case 'resizeMode':
-        v.style.objectFit=msg.resizeMode==='cover'?'cover':
-          msg.resizeMode==='stretch'?'fill':'contain'; break;
+      case 'rate': v.playbackRate=clampRate(msg.rate); break;
     }
   });
   post({type:'ready'});
@@ -345,32 +208,6 @@ const char* kPageTail = R"PAGE(
 </body>
 </html>
 )PAGE";
-
-// Davi 0.5.8: core ready, page ready never came, load timed out.
-// The page was one ~415 KB inline-string document with hls.js
-// inline. Serve it instead from a virtual host mapped to a local
-// folder (index.html + hls.min.js written from the embedded bytes):
-// a real https origin for MSE/CORS, no giant inline document, and
-// navigation/DOM/error stages each loggable. The error hook is
-// installed before hls.js so a script failure reports itself
-// (name only, never message/URL) instead of a silent timeout.
-std::string PageHtml() {
-  std::string html =
-      "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
-      "<meta name=\"viewport\" content=\"width=device-width,"
-      "initial-scale=1\"><script>"
-      "window.__lomaPost=function(o){try{chrome.webview.postMessage("
-      "JSON.stringify(o));}catch(e){}};"
-      "window.addEventListener('error',function(e){"
-      "window.__lomaPost({type:'pageerror',code:'WEBVIDEO_PAGE_ERROR',"
-      "name:(e&&e.error&&e.error.name)||'Error'});});"
-      "window.addEventListener('unhandledrejection',function(e){"
-      "window.__lomaPost({type:'pageerror',code:'WEBVIDEO_PAGE_ERROR',"
-      "name:(e&&e.reason&&e.reason.name)||'Rejection'});});"
-      "</script><script src=\"hls.min.js\"></script>";
-  html += kPageTail;
-  return html;
-}
 
 bool WriteFileBytes(std::wstring const& path, const void* data,
                     size_t size) {
@@ -385,7 +222,9 @@ bool WriteFileBytes(std::wstring const& path, const void* data,
   return ok;
 }
 
-// Returns the page folder, or empty on failure.
+// Returns the page folder, or empty on failure. The page is served
+// from a virtual host (a real https origin, no giant inline-string
+// document: Davi's 0.5.8 page-ready never arrived that way).
 std::wstring WritePageFiles() {
   wchar_t localAppData[MAX_PATH]{};
   if (!GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
@@ -395,35 +234,200 @@ std::wstring WritePageFiles() {
   std::wstring folder = base + L"\\webview2-video-page";
   CreateDirectoryW(base.c_str(), nullptr);
   CreateDirectoryW(folder.c_str(), nullptr);
-  auto html = PageHtml();
+  std::string html(kPageHtml);
   if (!WriteFileBytes(folder + L"\\index.html", html.data(), html.size())) {
-    return {};
-  }
-  if (!WriteFileBytes(folder + L"\\hls.min.js", kHlsJs, sizeof(kHlsJs))) {
     return {};
   }
   return folder;
 }
 
-// Davi 0.5.9: page ready, navigation completed, then the HLS
-// fetch died in ~1.5s as WEBVIDEO_NETWORK_ERROR httpStatus=0.
-// Appending Access-Control-Allow-Origin in
-// WebResourceResponseReceived is too late: that event only
-// observes the response, Chromium's CORS check on the
-// cross-origin fetch from https://lomatunes-video.local has
-// already failed (and a Range preflight to googlevideo fails
-// the same way). So media requests are proxied here instead:
-// intercepted in WebResourceRequested, fetched natively with
-// the extraction client's allowlisted headers (signed URLs can
-// be bound to them) plus the page's Range, and answered with a
-// synthesized response that carries CORS from the start. Only
-// *.googlevideo.com is intercepted (the filter below); the URL
-// and header values are never logged, only kind/status/bytes.
+std::string LowerAscii(std::string value) {
+  std::transform(value.begin(), value.end(), value.begin(),
+                 [](unsigned char c) {
+                   return static_cast<char>(std::tolower(c));
+                 });
+  return value;
+}
+
+bool StartsWith(std::string const& value, const char* prefix) {
+  return value.rfind(prefix, 0) == 0;
+}
+
+// URL path portion only (query/fragment dropped), lowercased, so
+// format checks never see signed-URL query parameters.
+std::string LowerPathPart(std::string const& uri) {
+  auto end = uri.find_first_of("?#");
+  return LowerAscii(uri.substr(0, end));
+}
+
+bool EndsWith(std::string const& value, const char* suffix) {
+  std::string tail(suffix);
+  return value.size() >= tail.size() &&
+         value.compare(value.size() - tail.size(), tail.size(), tail) == 0;
+}
+
+int HexValue(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// Percent-decodes a file URI path to a wide Windows path. Invalid
+// escapes stay literal; the result is validated by the caller.
+std::wstring PercentDecodePath(std::string const& value) {
+  std::string bytes;
+  bytes.reserve(value.size());
+  for (size_t i = 0; i < value.size(); ++i) {
+    if (value[i] == '%' && i + 2 < value.size() &&
+        HexValue(value[i + 1]) >= 0 && HexValue(value[i + 2]) >= 0) {
+      bytes += static_cast<char>(HexValue(value[i + 1]) * 16 +
+                                 HexValue(value[i + 2]));
+      i += 2;
+    } else {
+      bytes += value[i];
+    }
+  }
+  return winrt::to_hstring(bytes).c_str();
+}
+
+// Minimal percent-encoding for the virtual-host file name: the
+// remux cache names are generated safe, but spaces/unicode in a
+// folder-derived name must still form a valid URL path segment.
+std::string PercentEncodeSegment(std::wstring const& value) {
+  std::string utf8 = winrt::to_string(winrt::hstring(value));
+  std::string out;
+  static const char* hex = "0123456789ABCDEF";
+  for (unsigned char c : utf8) {
+    bool const unreserved = (c >= 'A' && c <= 'Z') ||
+                            (c >= 'a' && c <= 'z') ||
+                            (c >= '0' && c <= '9') || c == '-' ||
+                            c == '.' || c == '_' || c == '~';
+    if (unreserved) {
+      out += static_cast<char>(c);
+    } else {
+      out += '%';
+      out += hex[c >> 4];
+      out += hex[c & 15];
+    }
+  }
+  return out;
+}
+
+struct ResolvedSource {
+  std::string pageUri;      // what the page loads
+  std::wstring mediaFolder; // non-empty for a local remux MP4
+  std::string errorCode;    // non-empty on rejection
+  std::string error;
+};
+
+// Classifies a clip source before the page ever sees it: remote
+// MP4 over https (proxied), or a local remuxed .mp4 file (served
+// from its folder on lomatunes-media.local). Everything else is
+// rejected here so no adaptive/non-MP4 source can reach Chromium
+// through this engine, whatever the caller believed it extracted.
+ResolvedSource ResolveSource(std::string const& uri) {
+  ResolvedSource resolved;
+  std::string lower = LowerAscii(uri);
+  bool const remote = StartsWith(lower, "https://") ||
+                      StartsWith(lower, "http://");
+  if (remote) {
+    std::string path = LowerPathPart(uri);
+    if (EndsWith(path, ".m3u8") || EndsWith(path, ".mpd") ||
+        EndsWith(path, ".webm") || EndsWith(path, ".mkv") ||
+        EndsWith(path, ".mov") || EndsWith(path, ".avi")) {
+      resolved.errorCode = "STREAM_INCOMPATIBLE_FORMAT";
+      resolved.error =
+          "O videoclipe precisa ser MP4 progressivo no Windows.";
+      return resolved;
+    }
+    resolved.pageUri = uri;
+    return resolved;
+  }
+  // Local forms: file:///C:/..., file:/C:/..., file://host/share,
+  // a plain C:\... / C:/... path, or a UNC path.
+  std::wstring path;
+  if (StartsWith(lower, "file://")) {
+    std::string rest = uri.substr(7);
+    if (!rest.empty() && rest[0] == '/') {
+      path = PercentDecodePath(rest);
+      // /C:/... -> C:\...
+      if (path.size() >= 3 && path[0] == L'/' && path[2] == L':') {
+        path.erase(path.begin());
+      }
+    } else {
+      path = L"\\\\" + PercentDecodePath(rest);
+    }
+  } else if (StartsWith(lower, "file:")) {
+    path = PercentDecodePath(uri.substr(5));
+    if (path.size() >= 3 && path[0] == L'/' && path[2] == L':') {
+      path.erase(path.begin());
+    }
+  } else if ((uri.size() >= 3 &&
+              std::isalpha(static_cast<unsigned char>(uri[0])) &&
+              uri[1] == ':' && (uri[2] == '\\' || uri[2] == '/')) ||
+             StartsWith(uri, "\\\\")) {
+    path = winrt::to_hstring(uri).c_str();
+  } else {
+    resolved.errorCode = "STREAM_INCOMPATIBLE_FORMAT";
+    resolved.error = "O videoclipe precisa ser MP4 progressivo no Windows.";
+    return resolved;
+  }
+  std::replace(path.begin(), path.end(), L'/', L'\\');
+  auto slash = path.find_last_of(L'\\');
+  std::wstring folder =
+      slash == std::wstring::npos ? std::wstring{} : path.substr(0, slash);
+  std::wstring fileName =
+      slash == std::wstring::npos ? path : path.substr(slash + 1);
+  std::wstring lowerName = fileName;
+  std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(),
+                 [](wchar_t c) { return std::towlower(c); });
+  bool const mp4Name = lowerName.size() > 4 &&
+                       lowerName.compare(lowerName.size() - 4, 4,
+                                         L".mp4") == 0;
+  if (folder.empty() || fileName.empty() || !mp4Name) {
+    resolved.errorCode = "LOCAL_MP4_INVALID";
+    resolved.error = "O arquivo local do videoclipe nao e um MP4 valido.";
+    return resolved;
+  }
+  DWORD const attributes = GetFileAttributesW(path.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES ||
+      (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    resolved.errorCode = "LOCAL_MP4_MISSING";
+    resolved.error = "O arquivo local do videoclipe nao foi encontrado.";
+    return resolved;
+  }
+  resolved.mediaFolder = folder;
+  resolved.pageUri = "https://lomatunes-media.local/" +
+                     PercentEncodeSegment(fileName);
+  return resolved;
+}
+
+// Signed googlevideo URLs can be bound to the extraction client,
+// and the clip page is cross-origin to the CDN, so media requests
+// are proxied here: intercepted in WebResourceRequested, fetched
+// natively with the allowlisted headers plus a bounded slice of
+// the page's Range, and answered with a synthesized response that
+// carries CORS from the start. Only *.googlevideo.com is
+// intercepted (the filter in ConfigureCore); the URL and header
+// values are never logged, only kind/status/bytes/rangeStart.
+//
+// Bounded by construction: every upstream GET asks for at most
+// kProxyChunkBytes and the body read stops at that cap, so a
+// 1080p MP4 is streamed to Chromium in 4 MiB slices (Chromium
+// re-ranges for the next slice and for seeks) instead of being
+// buffered whole. 200/206 semantics are preserved exactly: an
+// upstream that ignores Range for a nonzero start is a 502, never
+// wrong bytes at a wrong offset.
 namespace http = winrt::Windows::Web::Http;
 namespace streams = winrt::Windows::Storage::Streams;
 
-// One shared client for proxy + bridge fetches: a fresh HttpClient
-// per segment paid a new TLS handshake to the CDN every fragment.
+constexpr uint64_t kProxyChunkBytes = 4ull * 1024ull * 1024ull;
+
+// One shared client for proxy fetches: a fresh HttpClient per
+// slice would pay a new TLS handshake to the CDN every 4 MiB.
+// Redirects are followed by default; only the final status is
+// handled below.
 http::HttpClient SharedHttpClient() {
   static http::HttpClient client;
   return client;
@@ -439,21 +443,24 @@ bool IsGoogleVideoUri(winrt::Windows::Foundation::Uri const& uri) {
           host.compare(host.size() - 16, 16, L".googlevideo.com") == 0);
 }
 
-std::string Base64Encode(const uint8_t* data, size_t size) {
-  static const char* table =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string out;
-  out.reserve(((size + 2) / 3) * 4);
-  for (size_t i = 0; i < size; i += 3) {
-    uint32_t value = static_cast<uint32_t>(data[i]) << 16;
-    if (i + 1 < size) value |= static_cast<uint32_t>(data[i + 1]) << 8;
-    if (i + 2 < size) value |= data[i + 2];
-    out += table[(value >> 18) & 63];
-    out += table[(value >> 12) & 63];
-    out += i + 1 < size ? table[(value >> 6) & 63] : '=';
-    out += i + 2 < size ? table[value & 63] : '=';
+// Header values forwarded into the synthesized response must not
+// break its newline-delimited header block.
+std::wstring CleanHeaderValue(std::wstring value) {
+  value.erase(std::remove_if(value.begin(), value.end(),
+                             [](wchar_t c) {
+                               return c == L'\r' || c == L'\n';
+                             }),
+              value.end());
+  return value;
+}
+
+std::optional<std::wstring> LookupHeader(
+    http::HttpResponseMessage const& response, const wchar_t* name) {
+  try {
+    return CleanHeaderValue(std::wstring(response.Headers().Lookup(name)));
+  } catch (...) {
+    return std::nullopt;
   }
-  return out;
 }
 
 // The bundled WebView2 projection has no named deferral type
@@ -465,15 +472,16 @@ winrt::fire_and_forget ProxyMediaRequest(
     webview2::CoreWebView2WebResourceRequestedEventArgs args,
     Deferral deferral,
     winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher,
-    std::vector<std::pair<std::wstring, std::wstring>> headers) {
+    std::vector<std::pair<std::wstring, std::wstring>> headers,
+    uint64_t generation,
+    std::function<void(int, uint64_t)> onHttpStatus) {
   // Everything read from the event args happens here, on the UI
   // STA that raised the event. The fetch and the response stream
   // are then built on a background thread (Microsoft: the content
   // stream "should be agile or be created from a background
   // thread"; WebView2 reads it from a background thread, and a
-  // UI-STA stream can stall that read -- Davi 0.6.1's manifest
-  // response never completed in the page). Setting the response
-  // and completing the deferral resume on the UI thread.
+  // UI-STA stream can stall that read). Setting the response and
+  // completing the deferral resume on the UI thread.
   std::wstring uri(args.Request().Uri());
   std::wstring method(args.Request().Method());
   std::wstring range;
@@ -481,20 +489,30 @@ winrt::fire_and_forget ProxyMediaRequest(
     range = std::wstring(args.Request().Headers().GetHeader(L"Range"));
   } catch (...) {
   }
-  bool const manifest = uri.find(L".m3u8") != std::wstring::npos ||
-                        uri.find(L"/api/manifest/") != std::wstring::npos;
-  const char* kind = manifest ? "manifest" : "media";
   auto respond = [&](streams::IRandomAccessStream const& stream, int status,
                      winrt::hstring const& reason,
                      std::wstring const& responseHeaders) {
     args.Response(environment.CreateWebResourceResponse(
         stream, status, reason, winrt::hstring(responseHeaders)));
   };
+  auto corsHeaders = []() {
+    return std::wstring(
+        L"Access-Control-Allow-Origin: *\n"
+        L"Access-Control-Expose-Headers: Content-Length, "
+        L"Content-Range, Accept-Ranges, ETag, Last-Modified\n"
+        L"Accept-Ranges: bytes\n");
+  };
+  auto logProxy = [](int status, uint64_t bytes, int64_t rangeStart) {
+    player_log::Write(std::string("webvideo proxy kind=mp4 status=") +
+                      std::to_string(status) + " bytes=" +
+                      std::to_string(bytes) + " rangeStart=" +
+                      std::to_string(rangeStart));
+  };
   try {
     if (method == L"OPTIONS") {
       // CORS preflight (Range requests): answer locally. Header
-      // lines are newline-delimited, as documented/sampled; the
-      // old CRLF form left a stray \r in every value.
+      // lines are newline-delimited, as documented/sampled; a
+      // CRLF form would leave a stray \r in every value.
       streams::InMemoryRandomAccessStream empty;
       respond(empty, 204, L"No Content",
               L"Access-Control-Allow-Origin: *\n"
@@ -504,101 +522,250 @@ winrt::fire_and_forget ProxyMediaRequest(
       deferral.Complete();
       co_return;
     }
+    bool const head = method == L"HEAD";
+    if (method != L"GET" && !head) {
+      streams::InMemoryRandomAccessStream empty;
+      respond(empty, 405, L"Method Not Allowed",
+              corsHeaders() + L"Content-Length: 0\n");
+      logProxy(405, 0, -1);
+      deferral.Complete();
+      co_return;
+    }
+    auto const parsed = http_range::ParseRangeHeader(range);
+    if (!parsed.valid) {
+      // Syntactically invalid range: 416 without an upstream
+      // round-trip. The total size is unknown here, so the
+      // unsatisfiable form carries * (RFC 9110 allows it).
+      streams::InMemoryRandomAccessStream empty;
+      respond(empty, 416, L"Range Not Satisfiable",
+              corsHeaders() + L"Content-Length: 0\nContent-Range: " +
+                  http_range::FormatUnsatisfiableRange(0, false) + L"\n");
+      logProxy(416, 0, -1);
+      deferral.Complete();
+      co_return;
+    }
+    auto const capped =
+        http_range::CapRangeRequest(parsed, kProxyChunkBytes);
+    int64_t const logRangeStart =
+        capped.suffix ? -1 : static_cast<int64_t>(capped.start);
     co_await winrt::resume_background();
     http::HttpRequestMessage request(
-        method == L"HEAD" ? http::HttpMethod::Head() : http::HttpMethod::Get(),
+        head ? http::HttpMethod::Head() : http::HttpMethod::Get(),
         winrt::Windows::Foundation::Uri(winrt::hstring(uri)));
     for (auto const& header : headers) {
       request.Headers().TryAppendWithoutValidation(
           winrt::hstring(header.first), winrt::hstring(header.second));
     }
-    if (!range.empty()) {
+    if (!head || parsed.present) {
+      std::wstring upstreamRange =
+          capped.suffix
+              ? L"bytes=-" + std::to_wstring(capped.suffixLength)
+              : L"bytes=" + std::to_wstring(capped.start) + L"-" +
+                    std::to_wstring(capped.end);
       request.Headers().TryAppendWithoutValidation(
-          L"Range", winrt::hstring(range));
+          L"Range", winrt::hstring(upstreamRange));
     }
-    auto const started = std::chrono::steady_clock::now();
     auto response = co_await SharedHttpClient().SendRequestAsync(
         request, http::HttpCompletionOption::ResponseHeadersRead);
     int const status = static_cast<int>(response.StatusCode());
-    streams::IBuffer buffer{nullptr};
-    if (method != L"HEAD") {
-      buffer = co_await response.Content().ReadAsBufferAsync();
+    if (status >= 400 && onHttpStatus) onHttpStatus(status, generation);
+    std::optional<uint64_t> contentLength;
+    if (auto length = response.Content().Headers().ContentLength()) {
+      contentLength = length.Value();
     }
-    auto const elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - started)
-                               .count();
-    std::wstring responseHeaders =
-        L"Access-Control-Allow-Origin: *\n"
-        L"Access-Control-Expose-Headers: Content-Length, "
-        L"Content-Range, Accept-Ranges\n"
-        L"Accept-Ranges: bytes\n";
-    // Content-Length always: the synthesized response otherwise
-    // leaves Chromium guessing the fragment size. Manifest and
-    // segment types are pinned when the CDN omits or genericizes
-    // them, so hls.js/MSE never sniff a wrong type.
-    responseHeaders += L"Content-Length: " +
-                       std::to_wstring(buffer ? buffer.Length() : 0) +
-                       L"\n";
     std::wstring contentType;
     try {
-      auto parsed = response.Content().Headers().ContentType();
-      if (parsed) contentType = std::wstring(parsed.ToString());
+      auto parsedType = response.Content().Headers().ContentType();
+      if (parsedType) contentType = CleanHeaderValue(
+          std::wstring(parsedType.ToString()));
     } catch (...) {
     }
     bool const genericType =
         contentType.empty() ||
         contentType.find(L"octet-stream") != std::wstring::npos ||
         contentType.find(L"text/plain") != std::wstring::npos;
-    if (manifest && genericType) {
-      contentType = L"application/vnd.apple.mpegurl";
-    } else if (!manifest && genericType) {
-      contentType = L"video/mp4";
-    }
-    if (!contentType.empty()) {
-      responseHeaders += L"Content-Type: " + contentType + L"\n";
-    }
-    try {
-      auto contentRange = response.Content().Headers().ContentRange();
-      if (contentRange) {
-        responseHeaders += L"Content-Range: " +
-                           std::wstring(contentRange.ToString()) + L"\n";
+    if (genericType) contentType = L"video/mp4";
+    auto etag = LookupHeader(response, L"ETag");
+    auto lastModified = LookupHeader(response, L"Last-Modified");
+    auto upstreamContentRange = LookupHeader(response, L"Content-Range");
+
+    int outStatus = status;
+    winrt::hstring reason = response.ReasonPhrase();
+    std::wstring outContentRange;
+    std::vector<uint8_t> bytes;
+    size_t bytesOffset = 0;
+    uint64_t outContentLength = 0;
+    bool failed = false;
+
+    if (head) {
+      // Headers only, exactly as upstream classified them.
+      outContentLength = contentLength.value_or(0);
+      if (upstreamContentRange) outContentRange = *upstreamContentRange;
+    } else if (status == 206) {
+      uint64_t rangeStart = 0, rangeEnd = 0, total = 0;
+      bool unknown = false;
+      bool const parsedRange =
+          upstreamContentRange &&
+          http_range::ParseContentRangeFull(*upstreamContentRange,
+                                            rangeStart, rangeEnd, total,
+                                            unknown);
+      uint64_t const slice = parsedRange ? rangeEnd - rangeStart + 1 : 0;
+      bool const startMatches =
+          capped.suffix || rangeStart == capped.start;
+      bool const endMatches =
+          !capped.suffix || unknown || rangeEnd == total - 1;
+      if (!parsedRange || !startMatches || !endMatches ||
+          slice > kProxyChunkBytes) {
+        failed = true;  // wrong/oversized slice: never serve it
+      } else {
+        uint64_t want = slice;
+        if (contentLength && *contentLength < want) {
+          want = *contentLength;
+        }
+        auto input = co_await response.Content().ReadAsInputStreamAsync();
+        bytes.reserve(static_cast<size_t>(want));
+        while (bytes.size() < want) {
+          uint32_t const chunkWanted = static_cast<uint32_t>(std::min<uint64_t>(
+              want - bytes.size(), 256ull * 1024ull));
+          streams::Buffer chunk(chunkWanted);
+          auto read = co_await input.ReadAsync(
+              chunk, chunkWanted, streams::InputStreamOptions::Partial);
+          if (!read || read.Length() == 0) break;
+          size_t const offset = bytes.size();
+          bytes.resize(offset + read.Length());
+          auto reader = streams::DataReader::FromBuffer(read);
+          reader.ReadBytes(winrt::array_view<uint8_t>(
+              bytes.data() + offset, bytes.data() + bytes.size()));
+        }
+        input.Close();
+        if (bytes.empty()) {
+          failed = true;
+        } else {
+          // A short read still serves a consistent shorter slice;
+          // Chromium ranges again for the remainder.
+          outStatus = 206;
+          reason = L"Partial Content";
+          outContentRange = http_range::FormatContentRange(
+              rangeStart, rangeStart + bytes.size() - 1, total, unknown);
+          outContentLength = bytes.size();
+        }
       }
-    } catch (...) {
+    } else if (status == 200) {
+      bool const suffixTooBig =
+          capped.suffix &&
+          (!contentLength || *contentLength > kProxyChunkBytes);
+      if (capped.start > 0 || suffixTooBig) {
+        // Upstream ignored Range: bytes from offset 0 at a nonzero
+        // start would corrupt the timeline. Fail specifically.
+        failed = true;
+      } else {
+        uint64_t const want = contentLength
+                                  ? std::min(*contentLength,
+                                             kProxyChunkBytes)
+                                  : kProxyChunkBytes;
+        auto input = co_await response.Content().ReadAsInputStreamAsync();
+        bytes.reserve(static_cast<size_t>(want));
+        while (bytes.size() < want) {
+          uint32_t const chunkWanted = static_cast<uint32_t>(std::min<uint64_t>(
+              want - bytes.size(), 256ull * 1024ull));
+          streams::Buffer chunk(chunkWanted);
+          auto read = co_await input.ReadAsync(
+              chunk, chunkWanted, streams::InputStreamOptions::Partial);
+          if (!read || read.Length() == 0) break;
+          size_t const offset = bytes.size();
+          bytes.resize(offset + read.Length());
+          auto reader = streams::DataReader::FromBuffer(read);
+          reader.ReadBytes(winrt::array_view<uint8_t>(
+              bytes.data() + offset, bytes.data() + bytes.size()));
+        }
+        input.Close();
+        if (bytes.empty() && (!contentLength || *contentLength > 0)) {
+          failed = true;
+        } else if (capped.suffix &&
+                   bytes.size() != contentLength.value_or(0)) {
+          failed = true;  // truncated body: tail bytes are unknown
+        } else if (capped.suffix) {
+          // Whole file fit the cap: slice the requested tail.
+          uint64_t const total = contentLength.value_or(bytes.size());
+          uint64_t const take =
+              std::min<uint64_t>(capped.suffixLength, bytes.size());
+          bytesOffset = bytes.size() - static_cast<size_t>(take);
+          outStatus = 206;
+          reason = L"Partial Content";
+          outContentRange = http_range::FormatContentRange(
+              total - take, total - 1, total, false);
+          outContentLength = take;
+        } else if (contentLength && *contentLength <= kProxyChunkBytes &&
+                   bytes.size() == *contentLength) {
+          outStatus = 200;
+          reason = L"OK";
+          outContentLength = bytes.size();
+        } else {
+          // First chunk of a larger (or unknown-length) file, or a
+          // truncated full read: synthesize the 206 Chromium can
+          // continue from.
+          bool const unknownTotal = !contentLength;
+          outStatus = 206;
+          reason = L"Partial Content";
+          outContentRange = http_range::FormatContentRange(
+              0, bytes.size() - 1, contentLength.value_or(0), unknownTotal);
+          outContentLength = bytes.size();
+        }
+      }
+    } else if (status == 416) {
+      // Start beyond EOF: forward the upstream total when given.
+      outContentLength = 0;
+      outContentRange = upstreamContentRange.value_or(
+          http_range::FormatUnsatisfiableRange(0, false));
+    } else {
+      // 403/410 (expired, recorded above) and every other upstream
+      // failure: status only, never the upstream body.
+      outContentLength = 0;
+    }
+    if (failed) {
+      outStatus = 502;
+      reason = L"Bad Gateway";
+      bytes.clear();
+      bytesOffset = 0;
+      outContentLength = 0;
+      outContentRange.clear();
+      if (onHttpStatus) onHttpStatus(502, generation);
+    }
+    std::wstring responseHeaders = corsHeaders();
+    responseHeaders += L"Content-Type: " + contentType + L"\n";
+    responseHeaders += L"Content-Length: " +
+                       std::to_wstring(outContentLength) + L"\n";
+    if (!outContentRange.empty()) {
+      responseHeaders += L"Content-Range: " + outContentRange + L"\n";
+    }
+    if (etag && !etag->empty()) {
+      responseHeaders += L"ETag: " + *etag + L"\n";
+    }
+    if (lastModified && !lastModified->empty()) {
+      responseHeaders += L"Last-Modified: " + *lastModified + L"\n";
     }
     streams::InMemoryRandomAccessStream stream;
-    if (buffer && buffer.Length() > 0) {
+    if (!head && bytes.size() > bytesOffset) {
       streams::DataWriter writer(stream);
-      writer.WriteBuffer(buffer);
+      writer.WriteBytes(winrt::array_view<uint8_t const>(
+          bytes.data() + bytesOffset, bytes.data() + bytes.size()));
       co_await writer.StoreAsync();
       co_await writer.FlushAsync();
       writer.DetachStream();
       stream.Seek(0);
     }
-    uint64_t const streamBytes = stream.Size();
+    uint64_t const served =
+        head ? 0 : static_cast<uint64_t>(bytes.size() - bytesOffset);
     if (dispatcher) co_await winrt::resume_foreground(dispatcher);
-    respond(stream, status, response.ReasonPhrase(), responseHeaders);
-    // Davi 0.6.0: media success was silent, so the log could not
-    // tell "no segment requested" from "segments fine, MSE
-    // stalled". Log every manifest, the first media responses of
-    // the process, and any failure/empty body, with elapsed time.
-    static std::atomic<int> mediaLogged{0};
-    bool const logMedia =
-        !manifest && (status >= 400 || !buffer || buffer.Length() == 0 ||
-                      mediaLogged.fetch_add(1) < 6);
-    if (manifest || logMedia) {
-      player_log::Write(std::string("webvideo proxy kind=") + kind +
-                        " status=" + std::to_string(status) + " bytes=" +
-                        std::to_string(buffer ? buffer.Length() : 0) +
-                        " streamBytes=" + std::to_string(streamBytes) +
-                        " elapsedMs=" + std::to_string(elapsedMs));
-    }
+    respond(stream, outStatus, reason, responseHeaders);
+    logProxy(outStatus, served, logRangeStart);
   } catch (...) {
-    player_log::Write(std::string("webvideo proxy error kind=") + kind);
+    player_log::Write("webvideo proxy kind=mp4 error");
     try {
       if (dispatcher) co_await winrt::resume_foreground(dispatcher);
       streams::InMemoryRandomAccessStream empty;
       respond(empty, 502, L"Bad Gateway",
-              L"Access-Control-Allow-Origin: *\n");
+              corsHeaders() + L"Content-Length: 0\n");
     } catch (...) {
     }
   }
@@ -701,6 +868,7 @@ void WebVideoEngine::Detach(
     m_coreReady = false;
     m_pageReady = false;
     m_pendingLoadJson.clear();
+    m_mediaFolder.clear();
     m_state = WebVideoState{};
     ++m_loadGeneration;
     m_loadSettled = true;
@@ -754,6 +922,10 @@ winrt::fire_and_forget WebVideoEngine::EnsureCore(
            "A pagina local do videoclipe nao foi preparada.");
       co_return;
     }
+    // Deny: only navigation to the page host itself is served;
+    // no other origin can read the page folder. The local remux
+    // folder uses Allow instead (see ApplyMediaMapping) because
+    // the page origin must load media cross-origin from it.
     core.SetVirtualHostNameToFolderMapping(
         L"lomatunes-video.local", winrt::hstring(folder),
         webview2::CoreWebView2HostResourceAccessKind::Deny);
@@ -815,7 +987,9 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
           m_coreReady = false;
           m_pageReady = false;
           m_coreFailed = true;
+          m_pendingLoadJson.clear();
         }
+        // Fail() settles and notifies any Load waiter.
         Fail("WEBVIEW2_PROCESS_FAILED",
              "O processo do videoclipe falhou; voltando ao audio.");
       });
@@ -840,7 +1014,13 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
             std::string("webvideo navigation completed success=") +
             (args.IsSuccess() ? "1" : "0") + " webErrorStatus=" +
             std::to_string(static_cast<int>(args.WebErrorStatus())));
-        if (!args.IsSuccess()) {
+        bool pageReady = false;
+        {
+          std::lock_guard lock(m_mutex);
+          pageReady = m_pageReady;
+          if (!args.IsSuccess() && !pageReady) m_coreFailed = true;
+        }
+        if (!args.IsSuccess() && !pageReady) {
           Fail("WEBVIDEO_PAGE_ERROR",
                "A pagina local do videoclipe nao carregou.");
         }
@@ -871,10 +1051,13 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
         args.State(webview2::CoreWebView2PermissionState::Deny);
       });
   // Signed googlevideo URLs can be bound to the extraction client:
-  // proxy media requests natively (see ProxyMediaRequest) so the
+  // proxy MP4 requests natively (see ProxyMediaRequest) so the
   // allowlisted User-Agent/Referer/Origin reach the CDN exactly as
-  // extracted and the synthesized response carries CORS from the
-  // start. Header values are never logged.
+  // extracted, ranges are capped to bounded chunks, and the
+  // synthesized response carries CORS from the start. Header
+  // values are never logged. Local remux files do not pass here:
+  // Chromium serves them from the media virtual host with its own
+  // range handling.
   core.AddWebResourceRequestedFilter(
       L"https://*.googlevideo.com/*",
       webview2::CoreWebView2WebResourceContext::All);
@@ -889,106 +1072,96 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
           std::vector<std::pair<std::wstring, std::wstring>> headers;
           winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{
               nullptr};
+          uint64_t generation = 0;
           {
             std::lock_guard lock(m_mutex);
             headers = m_headers;
             dispatcher = m_dispatcher;
+            generation = m_loadGeneration;
           }
-          ProxyMediaRequest(sender.Environment(), args, args.GetDeferral(),
-                            dispatcher, std::move(headers));
+          ProxyMediaRequest(
+              sender.Environment(), args, args.GetDeferral(), dispatcher,
+              std::move(headers), generation,
+              [this](int status, uint64_t proxyGeneration) {
+                RecordProxyHttpStatus(status, proxyGeneration);
+              });
         } catch (...) {
         }
       });
 }
 
-winrt::fire_and_forget WebVideoEngine::FetchForPage(
-    int64_t id, std::string uri, int64_t rangeStart, int64_t rangeEnd,
-    std::vector<std::pair<std::wstring, std::wstring>> headers) {
-  bool const manifest = uri.find(".m3u8") != std::string::npos ||
-                        uri.find("/api/manifest/") != std::string::npos;
-  const char* kind = manifest ? "manifest" : "media";
-  auto fail = [this, id](int status) {
-    PostCommand("{\"type\":\"fetch-chunk\",\"id\":" + std::to_string(id) +
-                ",\"seq\":0,\"total\":1,\"status\":" +
-                std::to_string(status) + ",\"error\":true,\"data\":\"\"}");
-  };
+void WebVideoEngine::RecordProxyHttpStatus(int status,
+                                           uint64_t generation) {
+  std::lock_guard lock(m_mutex);
+  if (generation != m_loadGeneration) return;
+  m_lastProxyHttpStatus = status;
+  m_lastProxyGeneration = generation;
+}
+
+void WebVideoEngine::ApplyMediaMapping() {
+  winrt::Microsoft::UI::Xaml::Controls::WebView2 control{nullptr};
+  std::wstring folder;
+  {
+    std::lock_guard lock(m_mutex);
+    control = m_control;
+    folder = m_mediaFolder;
+  }
+  if (!control || folder.empty()) return;
   try {
-    winrt::Windows::Foundation::Uri parsed(winrt::to_hstring(uri));
-    if (!IsGoogleVideoUri(parsed)) {
-      player_log::Write(std::string("webvideo bridge rejected kind=") +
-                        kind);
-      fail(0);
-      co_return;
-    }
-    co_await winrt::resume_background();
-    http::HttpRequestMessage request(http::HttpMethod::Get(), parsed);
-    for (auto const& header : headers) {
-      request.Headers().TryAppendWithoutValidation(
-          winrt::hstring(header.first), winrt::hstring(header.second));
-    }
-    if (rangeStart >= 0 && rangeEnd > rangeStart) {
-      request.Headers().TryAppendWithoutValidation(
-          L"Range",
-          winrt::hstring(L"bytes=" + std::to_wstring(rangeStart) + L"-" +
-                         std::to_wstring(rangeEnd - 1)));
-    }
-    auto const started = std::chrono::steady_clock::now();
-    auto response = co_await SharedHttpClient().SendRequestAsync(
-        request, http::HttpCompletionOption::ResponseHeadersRead);
-    int const status = static_cast<int>(response.StatusCode());
-    if (status >= 400) {
-      player_log::Write(std::string("webvideo bridge kind=") + kind +
-                        " status=" + std::to_string(status) +
-                        " bytes=0 chunks=0");
-      fail(status);
-      co_return;
-    }
-    auto buffer = co_await response.Content().ReadAsBufferAsync();
-    uint32_t const length = buffer ? buffer.Length() : 0;
-    // 720p fragments are a few MB; anything near this cap is not
-    // a clip segment and must not balloon memory/base64 messages.
-    if (length > 64u * 1024u * 1024u) {
-      player_log::Write(std::string("webvideo bridge oversize kind=") +
-                        kind + " bytes=" + std::to_string(length));
-      fail(0);
-      co_return;
-    }
-    std::vector<uint8_t> bytes(length);
-    if (length > 0) {
-      auto reader = streams::DataReader::FromBuffer(buffer);
-      reader.ReadBytes(winrt::array_view<uint8_t>(
-          bytes.data(), bytes.data() + bytes.size()));
-    }
-    auto const elapsedMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - started)
-            .count();
-    // 192 KiB raw per chunk (divisible by 3, so each chunk is
-    // independently base64-decodable in the page).
-    constexpr size_t kChunk = 192 * 1024;
-    size_t const total = length == 0 ? 1 : (length + kChunk - 1) / kChunk;
-    for (size_t seq = 0; seq < total; ++seq) {
-      size_t const offset = seq * kChunk;
-      size_t const count =
-          length == 0 ? 0 : std::min(kChunk, bytes.size() - offset);
-      PostCommand("{\"type\":\"fetch-chunk\",\"id\":" +
-                  std::to_string(id) + ",\"seq\":" + std::to_string(seq) +
-                  ",\"total\":" + std::to_string(total) +
-                  ",\"status\":" + std::to_string(status) +
-                  ",\"data\":\"" +
-                  Base64Encode(bytes.data() + offset, count) + "\"}");
-    }
-    static std::atomic<int> mediaLogged{0};
-    if (manifest || length == 0 || mediaLogged.fetch_add(1) < 6) {
-      player_log::Write(std::string("webvideo bridge kind=") + kind +
-                        " status=" + std::to_string(status) +
-                        " bytes=" + std::to_string(length) +
-                        " chunks=" + std::to_string(total) +
-                        " elapsedMs=" + std::to_string(elapsedMs));
-    }
+    auto core = control.CoreWebView2();
+    if (!core) return;
+    // Allow (not Deny): the page origin lomatunes-video.local
+    // must load the remux cross-origin from this host. The folder
+    // is the app's own remux cache, mapped only while a local
+    // clip is loaded and cleared on unload.
+    core.SetVirtualHostNameToFolderMapping(
+        L"lomatunes-media.local", winrt::hstring(folder),
+        webview2::CoreWebView2HostResourceAccessKind::Allow);
+    player_log::Write("webvideo media mapping applied");
   } catch (...) {
-    player_log::Write(std::string("webvideo bridge error kind=") + kind);
-    fail(0);
+    player_log::Write("webvideo media mapping failed");
+  }
+}
+
+void WebVideoEngine::QueueMediaMapping() {
+  winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
+  {
+    std::lock_guard lock(m_mutex);
+    if (m_mediaFolder.empty()) return;
+    dispatcher = m_dispatcher;
+  }
+  if (!dispatcher) return;  // ready handler applies it on the UI STA
+  if (!dispatcher.HasThreadAccess()) {
+    dispatcher.TryEnqueue([this] { ApplyMediaMapping(); });
+  } else {
+    ApplyMediaMapping();
+  }
+}
+
+void WebVideoEngine::QueueClearMediaMapping() {
+  winrt::Microsoft::UI::Xaml::Controls::WebView2 control{nullptr};
+  winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
+  {
+    std::lock_guard lock(m_mutex);
+    control = m_control;
+    dispatcher = m_dispatcher;
+  }
+  if (!control) return;
+  auto clear = [control] {
+    try {
+      auto core = control.CoreWebView2();
+      if (core) {
+        core.ClearVirtualHostNameToFolderMapping(
+            L"lomatunes-media.local");
+      }
+    } catch (...) {
+    }
+  };
+  if (!dispatcher) return;
+  if (!dispatcher.HasThreadAccess()) {
+    dispatcher.TryEnqueue(clear);
+  } else {
+    clear();
   }
 }
 
@@ -1000,40 +1173,32 @@ void WebVideoEngine::OnPageMessage(std::string json) {
     return;
   }
   auto type = Str(message, L"type");
-  if (type == "fetch") {
-    // Bridge loader request from the clip page. The URL is
-    // validated to googlevideo inside FetchForPage and never
-    // logged; headers are the extraction allowlist snapshot.
-    std::vector<std::pair<std::wstring, std::wstring>> headers;
-    {
-      std::lock_guard lock(m_mutex);
-      headers = m_headers;
-    }
-    FetchForPage(static_cast<int64_t>(Num(message, L"id", 0)),
-                 Str(message, L"url"),
-                 static_cast<int64_t>(Num(message, L"rangeStart", -1)),
-                 static_cast<int64_t>(Num(message, L"rangeEnd", -1)),
-                 std::move(headers));
-    return;
-  }
+  auto generation =
+      static_cast<uint64_t>(Num(message, L"generation", 0));
   bool ended = false;
   bool settled = false;
+  bool notify = false;
+  bool collapse = false;
+  std::string pendingLoad;
   {
     std::lock_guard lock(m_mutex);
     if (type == "ready") {
+      // Page-ready is not media-ready: it only releases the one
+      // queued load command. A ready stamped with a stale load
+      // generation is dropped; the initial ready carries 0.
+      if (generation != 0 && generation != m_loadGeneration) return;
       m_pageReady = true;
       player_log::Write("webvideo page ready");
       if (!m_pendingLoadJson.empty()) {
-        auto pending = m_pendingLoadJson;
+        pendingLoad = m_pendingLoadJson;
         m_pendingLoadJson.clear();
-        // Post outside the lock below via PostCommand.
-        std::thread([this, pending] { PostCommand(pending); }).detach();
       }
-      return;
-    }
-    if (type == "pageerror") {
-      // Script/hls.js failure before or during load: name only,
-      // never the message (it can carry the stream URL).
+      notify = true;
+    } else if (type == "pageerror") {
+      if (generation != 0 && generation != m_loadGeneration) return;
+      if (!m_state.active) return;
+      // Script failure before or during load: name only, never
+      // the message (it can carry the stream URL).
       auto name = Str(message, L"name");
       if (name.size() > 40) name = name.substr(0, 40);
       player_log::Write("webvideo page error name=" + name);
@@ -1043,100 +1208,128 @@ void WebVideoEngine::OnPageMessage(std::string json) {
       m_state.buffering = false;
       m_state.errorCode = "WEBVIDEO_PAGE_ERROR";
       m_state.error = "A pagina local do videoclipe falhou.";
-      m_loadSettled = true;
-      m_cv.notify_all();
-      return;
-    }
-    auto generation = static_cast<uint64_t>(Num(message, L"generation", 0));
-    if (generation != 0 && generation != m_loadGeneration) return;
-    if (type == "stage") {
-      // Page stage evidence (manifest/variant/fragment/MSE/
-      // autoplay), sanitized to enum-like tokens: no URL, no
-      // message text can reach the log through here.
-      auto clean = [](std::string value) {
-        if (value.size() > 48) value = value.substr(0, 48);
-        for (auto& c : value) {
-          bool const ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                          (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-                          c == '.';
-          if (!ok) c = '_';
-        }
-        return value;
-      };
-      std::string line = "webvideo stage=" + clean(Str(message, L"name"));
-      auto detail = clean(Str(message, L"detail"));
-      if (!detail.empty()) line += " detail=" + detail;
-      for (auto key : {L"levels", L"capHeight", L"fragments", L"count",
-                       L"readyState", L"httpStatus", L"positionMs",
-                       L"durationMs"}) {
-        if (message.HasKey(key)) {
-          line += " " + winrt::to_string(key) + "=" +
-                  std::to_string(static_cast<int64_t>(
-                      Num(message, key, 0)));
-        }
-      }
-      if (message.HasKey(L"fatal")) {
-        line += std::string(" fatal=") +
-                (Bool(message, L"fatal", false) ? "1" : "0");
-      }
-      if (message.HasKey(L"live")) {
-        line += std::string(" live=") +
-                (Bool(message, L"live", false) ? "1" : "0");
-      }
-      player_log::Write(line);
-      return;
-    }
-    if (type == "error") {
-      m_state.loaded = false;
-      m_state.firstFrameReady = false;
-      m_state.playing = false;
-      m_state.buffering = false;
-      m_state.errorCode = Str(message, L"code");
-      if (m_state.errorCode.empty()) m_state.errorCode = "WEBVIDEO_ERROR";
-      m_state.error = "O videoclipe nao carregou no WebView2.";
-      m_state.httpStatus = static_cast<int>(Num(message, L"httpStatus", 0));
       settled = true;
-      player_log::Write("webvideo load error code=" + m_state.errorCode +
-                        " httpStatus=" +
-                        std::to_string(m_state.httpStatus));
-    } else if (type == "status") {
-      bool wasLoaded = m_state.loaded;
-      m_state.loaded = Bool(message, L"loaded", false);
-      m_state.firstFrameReady = Bool(message, L"firstFrameReady", false);
-      m_state.playing = Bool(message, L"playing", false);
-      m_state.buffering = Bool(message, L"buffering", false);
-      m_state.ended = Bool(message, L"ended", false);
-      m_state.positionMs = Num(message, L"positionMs", m_state.positionMs);
-      m_state.durationMs = Num(message, L"durationMs", m_state.durationMs);
-      m_state.volume = Num(message, L"volume", m_state.volume);
-      m_state.muted = Bool(message, L"muted", m_state.muted);
-      m_state.rate = Num(message, L"rate", m_state.rate);
-      m_state.width = static_cast<int64_t>(Num(message, L"width", 0));
-      m_state.height = static_cast<int64_t>(Num(message, L"height", 0));
-      if (m_state.loaded && !wasLoaded) {
-        m_state.error.clear();
-        m_state.errorCode.clear();
-        m_state.httpStatus = 0;
-        settled = true;
-        player_log::Write("webvideo loaded natural=" +
-                          std::to_string(m_state.width) + "x" +
-                          std::to_string(m_state.height) +
-                          " durationMs=" +
-                          std::to_string(static_cast<int64_t>(
-                              m_state.durationMs)));
-      }
-      ended = m_state.ended;
+      notify = true;
+      collapse = true;
     } else {
-      return;
+      // Stage/status/error are only meaningful for the current
+      // load: stale generations (and anything after unload, when
+      // active is false) must not touch state or settle a waiter.
+      if (generation != m_loadGeneration || !m_state.active) return;
+      if (type == "stage") {
+        // Page stage evidence, sanitized to enum-like tokens: no
+        // URL, no message text can reach the log through here.
+        auto clean = [](std::string value) {
+          if (value.size() > 48) value = value.substr(0, 48);
+          for (auto& c : value) {
+            bool const ok = (c >= 'a' && c <= 'z') ||
+                            (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '-' ||
+                            c == '_' || c == '.';
+            if (!ok) c = '_';
+          }
+          return value;
+        };
+        std::string line = "webvideo stage=" + clean(Str(message, L"name"));
+        auto detail = clean(Str(message, L"detail"));
+        if (!detail.empty()) line += " detail=" + detail;
+        for (auto key : {L"count", L"readyState", L"httpStatus",
+                         L"positionMs", L"durationMs", L"width",
+                         L"height"}) {
+          if (message.HasKey(key)) {
+            line += " " + winrt::to_string(key) + "=" +
+                    std::to_string(static_cast<int64_t>(
+                        Num(message, key, 0)));
+          }
+        }
+        player_log::Write(line);
+        return;
+      }
+      if (type == "error") {
+        m_state.loaded = false;
+        m_state.firstFrameReady = false;
+        m_state.playing = false;
+        m_state.buffering = false;
+        m_state.errorCode = Str(message, L"code");
+        if (m_state.errorCode.empty()) m_state.errorCode = "WEBVIDEO_ERROR";
+        m_state.error = "O videoclipe nao carregou no WebView2.";
+        m_state.httpStatus =
+            static_cast<int>(Num(message, L"httpStatus", 0));
+        // The element cannot see the HTTP status behind a failed
+        // media fetch; the proxy recorded it for this generation.
+        // 403/410 is an expired signed URL, whatever the element
+        // called it; other statuses refine a network error.
+        if (m_lastProxyGeneration == generation &&
+            m_lastProxyHttpStatus >= 400) {
+          if (m_lastProxyHttpStatus == 403 ||
+              m_lastProxyHttpStatus == 410) {
+            m_state.errorCode = "STREAM_URL_EXPIRED";
+            m_state.error = "A URL do videoclipe expirou.";
+          }
+          if (m_state.httpStatus == 0) {
+            m_state.httpStatus = m_lastProxyHttpStatus;
+          }
+        }
+        settled = true;
+        notify = true;
+        collapse = true;
+        player_log::Write("webvideo load error code=" + m_state.errorCode +
+                          " httpStatus=" +
+                          std::to_string(m_state.httpStatus));
+      } else if (type == "status") {
+        bool const wasLoaded = m_state.loaded;
+        // loaded is canplay/readyState>=3 in the page, nothing
+        // weaker; firstFrameReady is loadeddata/playing/rVFC.
+        m_state.loaded = Bool(message, L"loaded", false);
+        m_state.firstFrameReady =
+            Bool(message, L"firstFrameReady", false);
+        m_state.playing = Bool(message, L"playing", false);
+        m_state.buffering = Bool(message, L"buffering", false);
+        m_state.ended = Bool(message, L"ended", false);
+        m_state.positionMs = Num(message, L"positionMs", m_state.positionMs);
+        m_state.durationMs = Num(message, L"durationMs", m_state.durationMs);
+        m_state.volume = Num(message, L"volume", m_state.volume);
+        m_state.muted = Bool(message, L"muted", m_state.muted);
+        m_state.rate = Num(message, L"rate", m_state.rate);
+        m_state.width = static_cast<int64_t>(Num(message, L"width", 0));
+        m_state.height = static_cast<int64_t>(Num(message, L"height", 0));
+        if (m_state.loaded && !wasLoaded) {
+          m_state.error.clear();
+          m_state.errorCode.clear();
+          m_state.httpStatus = 0;
+          settled = true;
+          player_log::Write("webvideo loaded natural=" +
+                            std::to_string(m_state.width) + "x" +
+                            std::to_string(m_state.height) +
+                            " durationMs=" +
+                            std::to_string(static_cast<int64_t>(
+                                m_state.durationMs)));
+        }
+        ended = m_state.ended;
+        notify = true;
+      } else {
+        return;
+      }
     }
     if (settled) m_loadSettled = true;
   }
-  if (settled) m_cv.notify_all();
-  if (type == "error") {
-    PostCommand("{\"type\":\"unload\"}");
+  // Notify outside the lock, always: a Load waiter parked on
+  // page-ready or on settle must wake even when no load command
+  // was queued (the old ready path returned under the lock and
+  // never notified).
+  if (notify || settled) m_cv.notify_all();
+  if (!pendingLoad.empty()) {
+    // Local remux mapping first (this handler runs on the UI
+    // thread), then the queued load exactly once.
+    ApplyMediaMapping();
+    PostCommand(pendingLoad);
+  }
+  if (collapse) {
+    PostCommand("{\"type\":\"unload\",\"generation\":" +
+                std::to_string(generation) + "}");
     SetSurfaceVisible(false);
   }
-  Notify(ended);
+  if (notify) Notify(ended);
 }
 
 void WebVideoEngine::Fail(std::string code, std::string message,
@@ -1153,6 +1346,13 @@ void WebVideoEngine::Fail(std::string code, std::string message,
     m_loadSettled = true;
   }
   m_cv.notify_all();
+  uint64_t generation = 0;
+  {
+    std::lock_guard lock(m_mutex);
+    generation = m_loadGeneration;
+  }
+  PostCommand("{\"type\":\"unload\",\"generation\":" +
+              std::to_string(generation) + "}");
   SetSurfaceVisible(false);
   Notify(false);
 }
@@ -1161,7 +1361,10 @@ void WebVideoEngine::SetSurfaceVisible(bool visible) {
   // Davi 0.5.8: audio came back but the grey surface stayed. Hiding
   // is owned here, not only by React unmount: failure/unload
   // collapse the control so cover/lyrics show again with no grey
-  // residue, even if the island outlives the component.
+  // residue, even if the island outlives the component. While
+  // loading, the shared cover/lyrics/loading overlay covers the
+  // surface until the first frame, so showing it at load start
+  // never paints grey over the cover.
   winrt::Microsoft::UI::Xaml::Controls::WebView2 control{nullptr};
   winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
   {
@@ -1211,18 +1414,26 @@ void WebVideoEngine::PostCommand(std::string json) {
 }
 
 WebVideoState WebVideoEngine::Load(
-    std::string uri, bool adaptive,
+    std::string uri,
     std::vector<std::pair<std::wstring, std::wstring>> headers,
     double positionMs, bool shouldPlay, double volume, bool muted,
     double rate) {
+  auto const resolved = ResolveSource(uri);
   uint64_t generation;
   std::string resizeMode;
+  bool pageReady = false;
+  WebVideoState rejected;
   {
     std::lock_guard lock(m_mutex);
     generation = ++m_loadGeneration;
     m_loadSettled = false;
+    m_pendingLoadJson.clear();
     m_headers = std::move(headers);
+    m_mediaFolder = resolved.mediaFolder;
+    m_lastProxyHttpStatus = 0;
+    m_lastProxyGeneration = 0;
     resizeMode = m_resizeMode;
+    pageReady = m_pageReady;
     m_state = WebVideoState{};
     m_state.active = true;
     m_state.buffering = true;
@@ -1230,17 +1441,32 @@ WebVideoState WebVideoEngine::Load(
     m_state.volume = std::clamp(volume, 0.0, 1.0);
     m_state.muted = muted;
     m_state.rate = std::clamp(rate, 0.25, 4.0);
-    if (m_coreFailed) {
+    if (!resolved.errorCode.empty()) {
+      m_state.buffering = false;
+      m_state.errorCode = resolved.errorCode;
+      m_state.error = resolved.error;
+      m_loadSettled = true;
+      rejected = m_state;
+    } else if (m_coreFailed) {
+      m_state.buffering = false;
       m_state.errorCode = "WEBVIEW2_RUNTIME_MISSING";
       m_state.error = "O componente WebView2 nao abriu o videoclipe.";
       m_loadSettled = true;
-      return m_state;
+      rejected = m_state;
     }
+  }
+  if (!rejected.errorCode.empty()) {
+    player_log::Write("webvideo load rejected code=" +
+                      rejected.errorCode);
+    PostCommand("{\"type\":\"unload\",\"generation\":" +
+                std::to_string(generation) + "}");
+    SetSurfaceVisible(false);
+    return rejected;
   }
   std::string json = "{\"type\":\"load\",\"generation\":" +
                      std::to_string(generation) + ",\"uri\":\"" +
-                     JsonEscape(uri) + "\",\"adaptive\":" +
-                     (adaptive ? "true" : "false") + ",\"positionMs\":" +
+                     JsonEscape(resolved.pageUri) +
+                     "\",\"positionMs\":" +
                      std::to_string(static_cast<int64_t>(positionMs)) +
                      ",\"shouldPlay\":" + (shouldPlay ? "true" : "false") +
                      ",\"volume\":" + std::to_string(volume) +
@@ -1248,34 +1474,55 @@ WebVideoState WebVideoEngine::Load(
                      ",\"rate\":" + std::to_string(rate) +
                      ",\"resizeMode\":\"" + JsonEscape(resizeMode) + "\"}";
   SetSurfaceVisible(true);
-  player_log::Write("webvideo load begin adaptive=" +
-                    std::string(adaptive ? "1" : "0") + " generation=" +
-                    std::to_string(generation));
+  player_log::Write(
+      std::string("webvideo load begin kind=") +
+      (resolved.mediaFolder.empty() ? "remote-mp4" : "local-mp4") +
+      " generation=" + std::to_string(generation));
   {
     std::lock_guard lock(m_mutex);
-    if (!m_pageReady) m_pendingLoadJson = json;
+    if (generation != m_loadGeneration) return m_state;
+    pageReady = m_pageReady;
+    // Exactly one delivery: post now when the page is ready, or
+    // queue for the ready handler to post once. Never both.
+    if (!pageReady) m_pendingLoadJson = json;
   }
-  PostCommand(json);
+  if (pageReady) {
+    // Mapping enqueued ahead of the load command on the same
+    // dispatcher queue, so the media host resolves before the
+    // page sets the local src.
+    QueueMediaMapping();
+    PostCommand(json);
+  }
   // Bounded wait for canplay/error. Two phases: first-flip core
-  // + page creation (Davi 0.6.0 spent ~4s of a single 15s budget
-  // before the manifest even arrived, leaving ~10s for variant,
-  // init and first fragment at the flip position), then the
-  // media itself. Total stays under the JS 35s bridge guard.
-  // Timeout is an error, never a retry loop: JS restores audio,
-  // same containment as 0.5.7.
+  // + page creation, then the media itself. Total stays under
+  // the JS 35s bridge guard. Timeout is an error, never a retry
+  // loop: JS restores audio, same containment as 0.5.7.
   std::unique_lock lock(m_mutex);
   m_cv.wait_for(lock, std::chrono::seconds(10), [this, generation] {
     return m_pageReady || m_loadSettled || generation != m_loadGeneration;
   });
-  bool settled = m_cv.wait_for(lock, std::chrono::seconds(20), [this, generation] {
-    return m_loadSettled || generation != m_loadGeneration;
-  });
+  bool settled = m_cv.wait_for(lock, std::chrono::seconds(20),
+                              [this, generation] {
+                                return m_loadSettled ||
+                                       generation != m_loadGeneration;
+                              });
   if (!settled && generation == m_loadGeneration) {
     m_state.loaded = false;
     m_state.firstFrameReady = false;
     m_state.buffering = false;
-    m_state.errorCode = "WEBVIDEO_LOAD_TIMEOUT";
-    m_state.error = "O videoclipe demorou demais para abrir.";
+    if (m_lastProxyGeneration == generation &&
+        (m_lastProxyHttpStatus == 403 || m_lastProxyHttpStatus == 410)) {
+      m_state.errorCode = "STREAM_URL_EXPIRED";
+      m_state.error = "A URL do videoclipe expirou.";
+      m_state.httpStatus = m_lastProxyHttpStatus;
+    } else {
+      m_state.errorCode = "WEBVIDEO_LOAD_TIMEOUT";
+      m_state.error = "O videoclipe demorou demais para abrir.";
+      if (m_lastProxyGeneration == generation &&
+          m_lastProxyHttpStatus >= 400) {
+        m_state.httpStatus = m_lastProxyHttpStatus;
+      }
+    }
     m_loadSettled = true;
     player_log::Write("webvideo load timeout generation=" +
                       std::to_string(generation) + " coreReady=" +
@@ -1291,34 +1538,53 @@ WebVideoState WebVideoEngine::Load(
 }
 
 void WebVideoEngine::Play() {
+  uint64_t generation = 0;
   {
     std::lock_guard lock(m_mutex);
     if (m_state.ended) return;  // never restart a finished clip
+    generation = m_loadGeneration;
   }
-  PostCommand("{\"type\":\"play\"}");
+  PostCommand("{\"type\":\"play\",\"generation\":" +
+              std::to_string(generation) + "}");
 }
-void WebVideoEngine::Pause() { PostCommand("{\"type\":\"pause\"}"); }
+void WebVideoEngine::Pause() {
+  uint64_t generation = 0;
+  {
+    std::lock_guard lock(m_mutex);
+    generation = m_loadGeneration;
+  }
+  PostCommand("{\"type\":\"pause\",\"generation\":" +
+              std::to_string(generation) + "}");
+}
 void WebVideoEngine::Stop() {
+  uint64_t generation = 0;
   {
     std::lock_guard lock(m_mutex);
     m_state.ended = false;
     m_state.positionMs = 0;
+    generation = m_loadGeneration;
   }
-  PostCommand("{\"type\":\"stop\"}");
+  PostCommand("{\"type\":\"stop\",\"generation\":" +
+              std::to_string(generation) + "}");
 }
 void WebVideoEngine::Unload() {
+  uint64_t generation = 0;
   {
     std::lock_guard lock(m_mutex);
-    ++m_loadGeneration;
+    generation = ++m_loadGeneration;
     m_loadSettled = true;
     m_pendingLoadJson.clear();
+    m_mediaFolder.clear();
     m_state = WebVideoState{};
   }
   m_cv.notify_all();
-  PostCommand("{\"type\":\"unload\"}");
+  PostCommand("{\"type\":\"unload\",\"generation\":" +
+              std::to_string(generation) + "}");
+  QueueClearMediaMapping();
   SetSurfaceVisible(false);
 }
 void WebVideoEngine::SeekTo(double positionMs) {
+  uint64_t generation = 0;
   {
     std::lock_guard lock(m_mutex);
     m_state.positionMs = std::max(0.0, positionMs);
@@ -1326,34 +1592,46 @@ void WebVideoEngine::SeekTo(double positionMs) {
         positionMs < m_state.durationMs - 350) {
       m_state.ended = false;
     }
+    generation = m_loadGeneration;
   }
-  PostCommand("{\"type\":\"seek\",\"positionMs\":" +
+  PostCommand("{\"type\":\"seek\",\"generation\":" +
+              std::to_string(generation) + ",\"positionMs\":" +
               std::to_string(static_cast<int64_t>(positionMs)) + "}");
 }
 void WebVideoEngine::SetVolume(double volume) {
   volume = std::clamp(volume, 0.0, 1.0);
+  uint64_t generation = 0;
   {
     std::lock_guard lock(m_mutex);
     m_state.volume = volume;
+    generation = m_loadGeneration;
   }
-  PostCommand("{\"type\":\"volume\",\"volume\":" + std::to_string(volume) +
-              "}");
+  PostCommand("{\"type\":\"volume\",\"generation\":" +
+              std::to_string(generation) + ",\"volume\":" +
+              std::to_string(volume) + "}");
 }
 void WebVideoEngine::SetMuted(bool muted) {
+  uint64_t generation = 0;
   {
     std::lock_guard lock(m_mutex);
     m_state.muted = muted;
+    generation = m_loadGeneration;
   }
-  PostCommand(std::string("{\"type\":\"muted\",\"muted\":") +
+  PostCommand("{\"type\":\"muted\",\"generation\":" +
+              std::to_string(generation) + ",\"muted\":" +
               (muted ? "true" : "false") + "}");
 }
 void WebVideoEngine::SetRate(double rate) {
   rate = std::clamp(rate, 0.25, 4.0);
+  uint64_t generation = 0;
   {
     std::lock_guard lock(m_mutex);
     m_state.rate = rate;
+    generation = m_loadGeneration;
   }
-  PostCommand("{\"type\":\"rate\",\"rate\":" + std::to_string(rate) + "}");
+  PostCommand("{\"type\":\"rate\",\"generation\":" +
+              std::to_string(generation) + ",\"rate\":" +
+              std::to_string(rate) + "}");
 }
 void WebVideoEngine::ReportError(std::string code, std::string message) {
   Fail(std::move(code), std::move(message));

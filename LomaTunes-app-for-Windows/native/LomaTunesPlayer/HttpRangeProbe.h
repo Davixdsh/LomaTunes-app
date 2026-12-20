@@ -105,4 +105,112 @@ inline ProbeSize ResolveProbeSize(
   return {0, false, false};
 }
 
+// --- Range request parsing for the WebView2 MP4 proxy -------------
+// The clip page's <video> element issues single-range GETs against
+// the signed googlevideo MP4. The proxy caps every upstream request
+// to one bounded chunk (never the whole file), so the request range
+// is parsed and re-issued explicitly instead of forwarded verbatim.
+struct RangeRequest {
+  bool present = false;  // a usable single byte-range was supplied
+  bool valid = true;     // false: syntactically invalid -> 416
+  bool suffix = false;   // bytes=-N (last N bytes)
+  uint64_t start = 0;
+  uint64_t end = 0;      // inclusive, only when hasEnd
+  bool hasEnd = false;
+  uint64_t suffixLength = 0;
+};
+
+inline RangeRequest ParseRangeHeader(std::wstring const& raw) {
+  RangeRequest result;
+  std::wstring value = Trim(raw);
+  if (value.empty()) return result;
+  // Unknown range units and multi-range requests are ignored per
+  // RFC 9110 (the proxy then serves its first chunk as a 206);
+  // Chromium's media stack only ever sends one byte-range.
+  if (value.size() < 6) return result;
+  std::wstring unit = value.substr(0, 6);
+  for (auto& c : unit) {
+    if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+  }
+  if (unit != L"bytes=") return result;
+  std::wstring spec = Trim(value.substr(6));
+  if (spec.find(L',') != std::wstring::npos) return result;
+  result.present = true;
+  auto dash = spec.find(L'-');
+  if (dash == std::wstring::npos ||
+      spec.find(L'-', dash + 1) != std::wstring::npos) {
+    result.valid = false;
+    return result;
+  }
+  std::wstring first = Trim(spec.substr(0, dash));
+  std::wstring last = Trim(spec.substr(dash + 1));
+  if (first.empty() && last.empty()) {
+    result.valid = false;
+    return result;
+  }
+  if (first.empty()) {
+    result.suffix = true;
+    if (!ParseUint64(last, result.suffixLength) ||
+        result.suffixLength == 0) {
+      result.valid = false;
+    }
+    return result;
+  }
+  if (!ParseUint64(first, result.start)) {
+    result.valid = false;
+    return result;
+  }
+  if (!last.empty()) {
+    result.hasEnd = true;
+    if (!ParseUint64(last, result.end) || result.end < result.start) {
+      result.valid = false;
+    }
+  }
+  return result;
+}
+
+// The bounded slice actually requested upstream: at most `cap`
+// bytes, whatever the page asked for. A suffix longer than the cap
+// becomes the last `cap` bytes (its Content-Range still tells the
+// element exactly which bytes arrived).
+struct CappedRange {
+  bool suffix = false;
+  uint64_t start = 0;
+  uint64_t end = 0;  // inclusive; unused for suffix
+  uint64_t suffixLength = 0;
+};
+
+inline CappedRange CapRangeRequest(RangeRequest const& request,
+                                   uint64_t cap) {
+  CappedRange capped;
+  if (cap == 0) cap = 1;
+  if (request.present && request.suffix) {
+    capped.suffix = true;
+    capped.suffixLength =
+        request.suffixLength < cap ? request.suffixLength : cap;
+    return capped;
+  }
+  capped.start = request.present ? request.start : 0;
+  uint64_t capEnd = capped.start > UINT64_MAX - (cap - 1)
+                        ? UINT64_MAX
+                        : capped.start + cap - 1;
+  capped.end = capEnd;
+  if (request.present && request.hasEnd && request.end < capEnd) {
+    capped.end = request.end;
+  }
+  return capped;
+}
+
+inline std::wstring FormatContentRange(uint64_t start, uint64_t end,
+                                       uint64_t total, bool unknown) {
+  return L"bytes " + std::to_wstring(start) + L"-" +
+         std::to_wstring(end) + L"/" +
+         (unknown ? std::wstring(L"*") : std::to_wstring(total));
+}
+
+inline std::wstring FormatUnsatisfiableRange(uint64_t total, bool known) {
+  return L"bytes */" +
+         (known ? std::to_wstring(total) : std::wstring(L"*"));
+}
+
 }  // namespace lomatunes::http_range

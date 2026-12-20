@@ -102,7 +102,7 @@ test('NSIS script: per-user install, shortcuts, prerequisites, data preserved', 
   // every non-ASCII LangString becomes mojibake (Korean finish page
   // with a garbled desktop-shortcut checkbox, 0.3.3).
   assert.equal(nsi.charCodeAt(0), 0xFEFF, 'LomaTunes.nsi must start with a UTF-8 BOM');
-  for (const key of ['createDesktop', 'componentsFailed', 'pythonIncomplete', 'removeUserData']) {
+  for (const key of ['createDesktop', 'componentsFailed', 'pythonIncomplete', 'ffmpegIncomplete', 'removeUserData']) {
     for (const lang of ['ENGLISH', 'PORTUGUESEBR', 'SPANISH', 'FRENCH', 'GERMAN', 'ITALIAN', 'JAPANESE', 'KOREAN', 'SIMPCHINESE']) {
       assert.ok(nsi.includes(`LangString ${key} \${LANG_${lang}}`), `missing ${key} ${lang}`);
     }
@@ -192,4 +192,110 @@ test('metro resolver rewrites react-native to react-native-windows', () => {
   const metro = read('metro.config.js');
   assert.match(metro, /moduleName = 'react-native-windows'/);
   assert.doesNotMatch(metro, /'react-native': path\.resolve/);
+});
+
+test('bundled FFmpeg: minimal static build from pinned source, CI gates', () => {
+  // Pin: official FFmpeg release tarball, exact size + SHA-256,
+  // minimal configure flags. No prebuilt bundle ships.
+  const pin = JSON.parse(read('installer/ffmpeg-payload.json'));
+  assert.equal(pin.asset, `ffmpeg-${pin.version}.tar.xz`);
+  assert.equal(pin.url, `https://ffmpeg.org/releases/${pin.asset}`);
+  assert.equal(pin.sourceUrl, pin.url);
+  assert.match(pin.sha256, /^[0-9a-f]{64}$/);
+  assert.ok(pin.size > 1_000_000, 'pinned tarball size recorded');
+  assert.equal(pin.license, 'LGPL-2.1-or-later');
+  for (const flag of [
+    '--disable-everything', '--disable-doc', '--disable-ffplay',
+    '--disable-ffprobe', '--disable-network', '--disable-autodetect',
+    '--disable-x86asm', '--enable-small', '--enable-demuxer=mov',
+    '--enable-muxer=mp4', '--enable-parser=h264,aac',
+    '--enable-bsf=aac_adtstoasc,extract_extradata',
+    '--enable-protocol=file', '--enable-filter=null,anull',
+  ]) {
+    assert.ok(pin.configureFlags.includes(flag), `pin must carry ${flag}`);
+  }
+  assert.ok(!pin.configureFlags.some((f) => /enable-(gpl|nonfree|version3)/.test(f)),
+    'pin must not enable GPL/nonfree/version3');
+
+  // Build script: verifies the tarball, builds static with MSYS2
+  // mingw64, stages only exe + license + notice, license gate,
+  // objdump static-import gate, fixture remux smoke.
+  assert.equal(exists('tools/fetch-ffmpeg.ps1'), false, 'prebuilt fetch script is gone');
+  const build = read('tools/build-ffmpeg.ps1');
+  assert.match(build, /ffmpeg-payload\.json/);
+  assert.match(build, /Get-FileHash -LiteralPath \$Path -Algorithm SHA256/);
+  assert.match(build, /MSYSTEM = 'MINGW64'/);
+  assert.match(build, /pacman -Sy --needed --noconfirm mingw-w64-x86_64-gcc/);
+  assert.match(build, /--target-os=mingw64/);
+  assert.match(build, /--extra-ldflags=-static/);
+  assert.match(build, /COPYING\.LGPLv2\.1/);
+  assert.match(build, /FFMPEG-NOTICE\.txt/);
+  assert.match(build, /LOMATUNES_FFMPEG_PATH/);
+  assert.match(build, /--enable-gpl/);
+  assert.match(build, /--enable-nonfree/);
+  assert.match(build, /objdump -p/);
+  assert.match(build, /libwinpthread/);
+  assert.match(build, /'-c', 'copy'/);
+  assert.match(build, /moov/);
+  assert.match(build, /must ship no DLLs/);
+  assert.match(build, /skipping compile/);
+
+  // Committed smoke fixtures: tiny synthetic h264 + aac pair.
+  for (const fixture of ['tools/ffmpeg-test/video-only.mp4', 'tools/ffmpeg-test/audio-only.m4a']) {
+    assert.ok(exists(fixture), `missing fixture ${fixture}`);
+    const size = fs.statSync(path.join(root, fixture)).size;
+    assert.ok(size > 0 && size < 60_000, `${fixture} must stay tiny, is ${size}`);
+  }
+  const video = fs.readFileSync(path.join(root, 'tools/ffmpeg-test/video-only.mp4'));
+  assert.ok(video.includes(Buffer.from('avc1')), 'video fixture must be h264');
+  const audio = fs.readFileSync(path.join(root, 'tools/ffmpeg-test/audio-only.m4a'));
+  assert.ok(audio.includes(Buffer.from('mp4a')), 'audio fixture must be aac');
+
+  // Workflow: staged folder cached keyed by pin + script, build
+  // after distribution assembly and before manifest/NSIS, install
+  // test proves the installed static ffmpeg runs with no DLLs,
+  // release notes disclose the LGPL component.
+  const workflow = read('../.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /path: LomaTunes-app-for-Windows\/dist\/LomaTunes\/ffmpeg/);
+  assert.match(workflow, /windows-x64-ffmpeg-\$\{\{ hashFiles\('LomaTunes-app-for-Windows\/installer\/ffmpeg-payload\.json', 'LomaTunes-app-for-Windows\/tools\/build-ffmpeg\.ps1'\) \}\}/);
+  assert.match(workflow, /build-ffmpeg\.ps1 -Destination dist\\LomaTunes\\ffmpeg/);
+  assert.doesNotMatch(workflow, /fetch-ffmpeg/);
+  const distAt = workflow.indexOf('prepare-distribution.ps1');
+  const buildAt = workflow.indexOf('build-ffmpeg.ps1 -Destination');
+  const manifestAt = workflow.indexOf('tools/delta-update.cjs manifest');
+  const nsisAt = workflow.indexOf('Build NSIS installer');
+  assert.ok(distAt < buildAt && buildAt < manifestAt && buildAt < nsisAt,
+    'FFmpeg build must run after distribution assembly, before manifest/NSIS');
+  assert.match(workflow, /'ffmpeg\\ffmpeg\.exe','ffmpeg\\LICENSE\.txt','ffmpeg\\FFMPEG-NOTICE\.txt'/);
+  assert.match(workflow, /must contain no DLLs/);
+  assert.match(workflow, /Installed FFmpeg OK/);
+  assert.match(workflow, /FFmpeg 8\.1 \(LGPL-2\.1-or-later/);
+  assert.match(workflow, /LOMATUNES_FFMPEG_PATH/);
+
+  // Installer refuses a distribution without FFmpeg or its license
+  // (both variants ride File /r DISTDIR, so dist/ffmpeg is in).
+  const nsi = read('installer/LomaTunes.nsi');
+  assert.match(nsi, /File \/r "\$\{DISTDIR\}\\\*\.\*"/);
+  assert.match(nsi, /IfFileExists "\$INSTDIR\\ffmpeg\\ffmpeg\.exe"/);
+  assert.match(nsi, /IfFileExists "\$INSTDIR\\ffmpeg\\LICENSE\.txt"/);
+  assert.match(nsi, /Abort "\$\(ffmpegIncomplete\)"/);
+  assert.doesNotMatch(nsi, /fetch-ffmpeg/);
+
+  // Docs carry license, corresponding source and replacement, and
+  // the accurate quality/muxed-vs-pair architecture.
+  const license = read('docs/ffmpeg-license.md');
+  assert.match(license, /LGPL-2\.1-or-later/);
+  assert.ok(license.includes(pin.sha256), 'license doc records the pinned SHA-256');
+  assert.ok(license.includes(pin.asset), 'license doc records the pinned tarball');
+  assert.match(license, /LOMATUNES_FFMPEG_PATH/);
+  assert.match(license, /Updating the pin/);
+  assert.doesNotMatch(license, /BtbN|LGPL-3/);
+  const clip = read('docs/windows-mp4-videoclip.md');
+  assert.match(clip, /ffmpeg\\ffmpeg\.exe/);
+  assert.match(clip, /1080p for\s+the flip/);
+  assert.match(clip, /720p for prefetch/);
+  assert.match(clip, /muxed MP4 preferred/);
+  assert.match(clip, /Range proxy/);
+  assert.match(read('README.md'), /ffmpeg-license\.md/);
+  assert.doesNotMatch(read('README.md'), /fetch-ffmpeg/);
 });

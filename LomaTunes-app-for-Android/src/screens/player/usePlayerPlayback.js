@@ -403,9 +403,12 @@ export default function usePlayerPlayback({
           }
           : await getStreamUrl(videoUri, 'video', {
             // Alternate recovery asks for a different local
-            // client/format (ANDROID_VR muxed MP4 at 720p before
-            // VISIONOS HLS), never the 30s remote server.
-            quality: opts.alternateVideo === true || Platform.OS === 'windows' ? '720p' : '1440p',
+            // client/format (ANDROID_VR muxed MP4 at 720p), never
+            // the 30s remote server. Windows flip is progressive
+            // MP4 in WebView2, so it asks 1080p (the old 720p cap
+            // was Media Foundation containment); Android unchanged.
+            quality: opts.alternateVideo === true ? '720p'
+              : Platform.OS === 'windows' ? '1080p' : '1440p',
             trackMeta: track,
             bypassCache: opts.cacheInvalidated === true,
             alternateClient: opts.alternateVideo === true,
@@ -437,11 +440,8 @@ export default function usePlayerPlayback({
         gate.generation = generation;
         pendingVideoLoadRef.current = gate;
         // Aligned position goes INTO the load, not only in a seek after
-        // MediaOpened: the clip is HLS (DVR manifest), and a player that
-        // opens it at the live edge reports MediaEnded immediately --
-        // the queue then advanced to the next song's audio instead of
-        // showing the clip. Opening paused at the aligned position
-        // keeps the flip on this track.
+        // MediaOpened: opening at the aligned position keeps the flip
+        // on this track instead of restarting the clip from zero.
         const pendingSeekAtLoad = modeSwitchSeekRef.current;
         const loadOffset = pendingSeekAtLoad?.offsets?.[sourcePairKey(pendingSeekAtLoad.audioSource, videoResolution)] || 0;
         const initialPositionMillis = pendingSeekAtLoad
@@ -639,6 +639,29 @@ export default function usePlayerPlayback({
         // full 30s timeout mid-flip; remote is now only for builds
         // without local extraction.
         const extractionFailed = !videoStream?.success;
+        // Windows MP4: exactly one recovery, only for an expired
+        // signed URL (403/410 from the native Range proxy). Fresh
+        // extraction at 720p (muxed-preferred) with every cached
+        // copy invalidated; any other failure keeps the one-attempt
+        // containment and returns to audio.
+        const expiredUrl = diagnostic.code === 'STREAM_URL_EXPIRED'
+          || err.code === 'STREAM_URL_EXPIRED'
+          || [403, 410].includes(getHttpStatus(diagnostic) || err.httpStatus);
+        if (Platform.OS === 'windows' && localAvailable && expiredUrl
+            && !opts.alternateVideo && videoStream?.success) {
+          invalidateStreamCache(videoResolution.uri, 'video');
+          clearPrefetchState(track, 'video');
+          logEvent('PLAYER', 'URL do videoclipe expirada; extraindo uma nova', {
+            level: 'warn',
+            detail: { code: diagnostic.code, httpStatus: getHttpStatus(diagnostic) || err.httpStatus || null },
+          });
+          return await loadAndPlay(track, 'video', {
+            retry: true, alternateVideo: true,
+            excludedVideoId: opts.excludedVideoId,
+            directVideo: opts.directVideo,
+            attempts, cacheInvalidated: true, _chainId: chainId,
+          });
+        }
         if (Platform.OS !== 'windows' && localAvailable && !opts.alternateVideo && !opts.remoteVideo
             && ((videoStream?.success && rejectedByPlayer)
               || (extractionFailed && ALTERNATE_VIDEO_CODES.has(diagnostic.code)))) {

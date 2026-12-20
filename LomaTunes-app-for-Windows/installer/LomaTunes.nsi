@@ -13,6 +13,11 @@
 ; link (Authenticode verified) and the embedded-Python payload from
 ; Davixdsh/LomaTunes-Python-dependances (SHA-256 pinned, verified).
 ; Offline build: runtime installer embedded, Python in distribution.
+; FFmpeg (minimal static LGPL build from pinned source, see
+; ffmpeg-payload.json and tools/build-ffmpeg.ps1) rides in the
+; distribution's ffmpeg subfolder in both variants, with its
+; LICENSE.txt and
+; FFMPEG-NOTICE.txt; see docs/ffmpeg-license.md.
 ; User data in %LOCALAPPDATA%\LomaTunes survives update/uninstall;
 ; only disposable cache folders are cleared on install.
 ;
@@ -128,6 +133,15 @@ LangString pythonIncomplete ${LANG_ITALIAN} "I componenti Python sono incompleti
 LangString pythonIncomplete ${LANG_JAPANESE} "Python コンポーネントが不完全です。"
 LangString pythonIncomplete ${LANG_KOREAN} "Python 구성 요소가 불완전합니다."
 LangString pythonIncomplete ${LANG_SIMPCHINESE} "Python 组件不完整。"
+LangString ffmpegIncomplete ${LANG_ENGLISH} "FFmpeg components are incomplete."
+LangString ffmpegIncomplete ${LANG_PORTUGUESEBR} "Os componentes do FFmpeg estão incompletos."
+LangString ffmpegIncomplete ${LANG_SPANISH} "Los componentes de FFmpeg están incompletos."
+LangString ffmpegIncomplete ${LANG_FRENCH} "Les composants FFmpeg sont incomplets."
+LangString ffmpegIncomplete ${LANG_GERMAN} "Die FFmpeg-Komponenten sind unvollständig."
+LangString ffmpegIncomplete ${LANG_ITALIAN} "I componenti FFmpeg sono incompleti."
+LangString ffmpegIncomplete ${LANG_JAPANESE} "FFmpeg コンポーネントが不完全です。"
+LangString ffmpegIncomplete ${LANG_KOREAN} "FFmpeg 구성 요소가 불완전합니다."
+LangString ffmpegIncomplete ${LANG_SIMPCHINESE} "FFmpeg 组件不完整。"
 LangString removeUserData ${LANG_ENGLISH} "Remove user data too (settings, cache and downloads)?"
 LangString removeUserData ${LANG_PORTUGUESEBR} "Remover também os dados do usuário (configurações, cache e downloads)?"
 LangString removeUserData ${LANG_SPANISH} "¿Eliminar también los datos del usuario (ajustes, caché y descargas)?"
@@ -242,6 +256,13 @@ Section "Install"
   ${EndIf}
   IfFileExists "$INSTDIR\python\python312.dll" +2
     Abort "$(pythonIncomplete)"
+  ; Bundled FFmpeg + its license must have landed with the
+  ; distribution (both variants); never install a clip-less app
+  ; silently.
+  IfFileExists "$INSTDIR\ffmpeg\ffmpeg.exe" +2
+    Abort "$(ffmpegIncomplete)"
+  IfFileExists "$INSTDIR\ffmpeg\LICENSE.txt" +2
+    Abort "$(ffmpegIncomplete)"
 
   CreateDirectory "$SMPROGRAMS"
   CreateShortCut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\LomaTunes.ico"

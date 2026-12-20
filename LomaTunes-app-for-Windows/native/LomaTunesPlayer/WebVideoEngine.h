@@ -2,19 +2,24 @@
 // Videoclip engine on WebView2 (Chromium, separate processes).
 //
 // Why: Davi's 0.5.6 log proved Media Foundation rejecting the
-// YouTube HLS segments (MF_E_INVALID_STREAM_DATA) even as H.264
+// YouTube clip stream (MF_E_INVALID_STREAM_DATA) even as H.264
 // 720p in 0.5.7, after the 0.5.6 retry chain collapsed the Windows
-// shell. Chromium decodes that HLS (via MSE + vendored hls.js) and
-// a renderer/GPU failure stays inside its own processes: the worst
-// case is an error status and JS restoring audio, never the shell.
+// shell. Chromium decodes the progressive MP4 (H.264/AAC) the
+// extraction now returns for Windows, and a renderer/GPU failure
+// stays inside its own processes: the worst case is an error
+// status and JS restoring audio, never the shell. MP4 only: no
+// adaptive manifest, no MSE player library, one <video src>.
 //
 // Scope is only the clip surface: audio keeps the single
 // MediaPlayer in PlayerEngine (SMTC, queue, position), and this
 // engine sits behind the same TurboModule status contract, so
 // shared JS, controls and the flip logic are unchanged. The page
-// is a local string with no navigation, no login profile (dedicated
-// user-data folder set by the view), no downloads/permissions, and
-// stream URLs/headers are never logged.
+// is a local file on a virtual host with no navigation, no login
+// profile (dedicated user-data folder set by the view), no
+// downloads/permissions, and stream URLs/headers are never logged.
+// Remote MP4 bytes arrive through the chunked Range proxy in the
+// .cpp; a local remuxed MP4 is served from its cache folder on a
+// second virtual host.
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.Web.WebView2.Core.h>
@@ -68,8 +73,10 @@ class WebVideoEngine {
   // Blocking load (worker thread, like PlayerEngine::LoadAsync):
   // posts the load to the page and waits for canplay/error with a
   // bounded timeout. One attempt only; failure returns an error
-  // state and JS restores audio (0.5.7 containment stays).
-  WebVideoState Load(std::string uri, bool adaptive,
+  // state and JS restores audio (0.5.7 containment stays). `uri`
+  // is a remote MP4 URL or a local remuxed MP4 (file:// URI or
+  // plain path); anything else is rejected before the page sees it.
+  WebVideoState Load(std::string uri,
                      std::vector<std::pair<std::wstring, std::wstring>> headers,
                      double positionMs, bool shouldPlay, double volume,
                      bool muted, double rate);
@@ -91,16 +98,21 @@ class WebVideoEngine {
   void ConfigureCore(
       winrt::Microsoft::Web::WebView2::Core::CoreWebView2 const& core);
   void OnPageMessage(std::string json);
-  // Bridge loader fetch (see page script): native GET of one
-  // googlevideo resource with the allowlisted headers, returned
-  // to the page base64 in bounded chunks. URL never logged.
-  winrt::fire_and_forget FetchForPage(
-      int64_t id, std::string uri, int64_t rangeStart, int64_t rangeEnd,
-      std::vector<std::pair<std::wstring, std::wstring>> headers);
   void Fail(std::string code, std::string message, int httpStatus = 0);
   void PostCommand(std::string json);
   void SetSurfaceVisible(bool visible);
   void Notify(bool ended = false);
+  // Proxy evidence for error specificity: the page only sees a
+  // media-element error, so a 403/410 from the CDN is recorded
+  // here (with its load generation) and mapped to
+  // STREAM_URL_EXPIRED when the element/load then fails.
+  void RecordProxyHttpStatus(int status, uint64_t generation);
+  // Local remux folder -> lomatunes-media.local mapping. Apply is
+  // UI-thread only; Queue marshals it ahead of the load command
+  // on the same dispatcher queue so order is preserved.
+  void ApplyMediaMapping();
+  void QueueMediaMapping();
+  void QueueClearMediaMapping();
 
   std::mutex m_mutex;
   std::condition_variable m_cv;
@@ -116,6 +128,9 @@ class WebVideoEngine {
   std::string m_pendingLoadJson;
   std::string m_resizeMode = "contain";
   std::vector<std::pair<std::wstring, std::wstring>> m_headers;
+  int m_lastProxyHttpStatus = 0;
+  uint64_t m_lastProxyGeneration = 0;
+  std::wstring m_mediaFolder;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
       WebMessageReceived_revoker m_message;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::

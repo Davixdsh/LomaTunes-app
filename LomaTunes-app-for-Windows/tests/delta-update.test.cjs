@@ -152,3 +152,46 @@ test('distribution ships the updater and workflow publishes delta assets', () =>
   assert.match(workflow, /update-manifest-\$version\.json/);
   assert.match(workflow, /gh release create \$tag @assets/);
 });
+
+test('delta carries the new ffmpeg folder (manifest, zip, updater)', () => {
+  // Previous release had no ffmpeg folder; the next one adds it.
+  // The manifest hashes every distribution file recursively, so
+  // ffmpeg/* must appear as new files and ride the delta zip --
+  // the installed updater creates parent folders for needed files
+  // and hash-verifies the whole tree afterwards.
+  const before = delta.buildManifest(
+    makeDist({ 'LomaTunes.exe': 'exe-v1' }),
+    '0.5.9',
+    null,
+  );
+  const dir = makeDist({
+    'LomaTunes.exe': 'exe-v2',
+    'ffmpeg/ffmpeg.exe': 'ffmpeg-exe',
+    'ffmpeg/LICENSE.txt': 'lgpl',
+    'ffmpeg/FFMPEG-NOTICE.txt': 'notice',
+  });
+  const after = delta.buildManifest(dir, '0.5.10', null);
+  assert.deepEqual(
+    after.files.map((f) => f.path),
+    [
+      'LomaTunes.exe',
+      'ffmpeg/FFMPEG-NOTICE.txt',
+      'ffmpeg/LICENSE.txt',
+      'ffmpeg/ffmpeg.exe',
+    ],
+  );
+  const diff = delta.diffManifests(before, after);
+  assert.deepEqual(diff.changed, after.files.map((f) => f.path));
+  assert.deepEqual(diff.removed, []);
+  const { zip, meta } = delta.buildDelta(dir, after, before);
+  const entries = unzipEntries(zip);
+  assert.equal(entries['ffmpeg/ffmpeg.exe'].toString(), 'ffmpeg-exe');
+  assert.equal(entries['ffmpeg/LICENSE.txt'].toString(), 'lgpl');
+  assert.ok(meta.files.includes('ffmpeg/FFMPEG-NOTICE.txt'));
+  // Unchanged pin: a later delta must not resend the FFmpeg tree.
+  const later = delta.buildManifest(dir, '0.5.11', null);
+  assert.deepEqual(delta.diffManifests(after, later).changed, []);
+  // Updater applies nested new files (creates parent dirs).
+  const ps1 = read('installer/LomaTunes-Update.ps1');
+  assert.match(ps1, /New-Item -ItemType Directory -Force \(Split-Path \$dest -Parent\)/);
+});

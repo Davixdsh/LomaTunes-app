@@ -187,7 +187,10 @@ test('0.5.6 shell containment: serialized fail-fast video, no retry storm', () =
   assert.match(src, /failures == 3/);
   assert.match(src, /mediaType == "video" \? 12000/);
   const playback = fs.readFileSync(path.join(root, '..', 'LomaTunes-app-for-Android/src/screens/player/usePlayerPlayback.js'), 'utf8');
-  assert.match(playback, /Platform\.OS === 'windows' \? '720p'/);
+  // MP4-only flip asks 1080p on Windows (WebView2 decode, isolated
+  // processes); the alternate recovery stays at 720p.
+  assert.match(playback, /Platform\.OS === 'windows' \? '1080p'/);
+  assert.match(playback, /alternateVideo === true \? '720p'/);
   assert.match(playback, /Platform\.OS !== 'windows' && localAvailable/);
   assert.match(playback, /Platform\.OS !== 'windows' && !opts\.excludedVideoId/);
   assert.match(playback, /Platform\.OS !== 'windows' && !opts\.remoteVideo/);

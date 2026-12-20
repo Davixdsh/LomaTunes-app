@@ -116,15 +116,18 @@ export async function extractInfo(url) {
 export const getVideoInfo = extractInfo;
 export async function getAudioFormats(url) { const r = await request('audio_formats', {url}); return r.success ? r : {...r, formats: []}; }
 export async function getVideoFormats(url) { const r = await request('video_formats', {url}); return r.success ? r : {...r, formats: []}; }
-export async function getStreamUrl(url, formatId = '', type = 'audio') { return request('stream_url', {url, formatId, type}); }
+export async function getStreamUrl(url, formatId = '', type = 'audio') { return request('stream_url', {url, formatId, type, ...(type === 'video' ? {platform: 'windows'} : {})}); }
 export async function getAudioStream(url, quality = 'high', options = {}) { return request('audio_stream', {url, quality, alternateClient: options?.alternateClient === true}); }
-export async function getVideoStream(url, quality = '720p', options = {}) { return request('video_stream', {url, quality, alternateClient: options?.alternateClient === true}); }
+// Windows clip is progressive MP4 only (muxed or locally remuxed);
+// platform tells Python to apply that selection instead of the
+// Android adaptive-capable one.
+export async function getVideoStream(url, quality = '720p', options = {}) { return request('video_stream', {url, quality, platform: 'windows', alternateClient: options?.alternateClient === true}); }
 export async function romanizeLyrics(lines, language = 'auto') {
   if (!isAvailable()) return unavailable();
   try { return logTiming(JSON.parse(await NativeLomaTunesPython.romanize(JSON.stringify({lines, language})))); }
   catch (e) { return {success: false, code: 'PYTHON_ERROR', error: String(e?.message ?? e)}; }
 }
-export async function getVideoFile(url, quality = '720p') { return request('video_file', {url, quality}); }
+export async function getVideoFile(url, quality = '720p') { return request('video_file', {url, quality, platform: 'windows'}); }
 export async function getAudioFile(url, quality = 'high') { return request('audio_file', {url, quality}); }
 export async function getStreamInfo(url) {
   const r = await request('stream_info', {url});
