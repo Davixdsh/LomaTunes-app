@@ -5,17 +5,35 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+// Real sibling modules (playlistStoreStorage/CloudSync/Imported) load
+// recursively and share one instance per fixture, so their module
+// state (the serialized lock) is the same one the facade uses; only
+// the listed imports are doubles.
 async function loadModule(file, mocks) {
-  const module = new vm.SourceTextModule(readFileSync(path.join(__dirname, '..', file), 'utf8'));
+  return (await loadModuleObject(file, mocks, new Map())).namespace;
+}
+
+async function loadModuleObject(file, mocks, cache) {
+  if (cache.has(file)) return cache.get(file);
+  const module = new vm.SourceTextModule(
+    readFileSync(path.join(__dirname, '..', file), 'utf8'));
+  cache.set(file, module);
   await module.link(async name => {
-    if (!(name in mocks)) throw new Error(`Unmocked import ${name} from ${file}`);
-    const values = mocks[name];
-    return new vm.SyntheticModule(Object.keys(values), function () {
-      for (const [key, value] of Object.entries(values)) this.setExport(key, value);
-    });
+    if (name in mocks) {
+      const values = mocks[name];
+      return new vm.SyntheticModule(Object.keys(values), function () {
+        for (const [key, value] of Object.entries(values)) this.setExport(key, value);
+      });
+    }
+    if (name.startsWith('.')) {
+      const sibling = path.join(path.dirname(file),
+        name.endsWith('.js') ? name : `${name}.js`);
+      return loadModuleObject(sibling, mocks, cache);
+    }
+    throw new Error(`Unmocked import ${name} from ${file}`);
   });
   await module.evaluate();
-  return module.namespace;
+  return module;
 }
 
 async function fixture() {
@@ -52,6 +70,11 @@ async function fixture() {
       getFirebaseAuth: () => ({ currentUser: null }),
     },
     './userService': { getUserId: async () => 'usr_guestlocal' },
+    './profileService': {
+      profileScopedScope: scope => scope,
+      isDefaultProfile: () => true,
+    },
+    './artistService': await loadModule('src/services/artistService.js', {}),
   });
   db.data = data;
   const service = await loadModule('src/services/playlistImport.js', {

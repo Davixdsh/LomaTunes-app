@@ -146,7 +146,8 @@ test('picker gate, add-profile entry and per-profile Google session are wired', 
   assert.match(readWindows('python/ytdlp/auth.py'), /def set_profile\(profile_id\)/);
 
   // Isolation wiring in the data services.
-  assert.match(read('src/services/playlistStore.js'), /profileScopedScope/);
+  // Scope resolution lives in the playlistStore storage sibling.
+  assert.match(read('src/services/playlistStore.js') + read('src/services/playlistStoreStorage.js'), /profileScopedScope/);
   assert.match(read('src/services/musicPreferencesService.js'), /profileScopedScope/);
   assert.match(read('src/services/youtubeHistoryService.js'), /profileScopedKey\(KEY\)/);
   assert.match(read('src/services/offlineService.js'), /profileScopedKey\(STORAGE_KEY\)/);
@@ -155,9 +156,10 @@ test('picker gate, add-profile entry and per-profile Google session are wired', 
 test('disposable caches are shared between profiles, identity is Google-first', () => {
   // Lyrics/cover/media caches carry no profile namespace: a lyric,
   // cover or media file fetched under one profile serves the others.
-  assert.match(read('src/services/lyricsService.js'),
-    /const STORAGE_KEY = '@loma_lyrics_cache_v2';/);
-  assert.doesNotMatch(read('src/services/lyricsService.js'), /profileScopedKey/);
+  // The lyrics cache key lives in the lyricsCache sibling.
+  const lyrics = read('src/services/lyricsService.js') + read('src/services/lyricsCache.js');
+  assert.match(lyrics, /const STORAGE_KEY = '@loma_lyrics_cache_v2';/);
+  assert.doesNotMatch(lyrics, /profileScopedKey/);
   assert.match(read('src/services/coverCacheService.js'),
     /COVER_CACHE_KEY = '@loma_cover_cache_v1'/);
   assert.doesNotMatch(read('src/services/coverCacheService.js'), /profileScopedKey/);

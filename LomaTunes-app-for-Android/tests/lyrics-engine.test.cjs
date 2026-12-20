@@ -7,6 +7,17 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '..', 'src/services/lyricsEngine.js'), 'utf8')
   .replace(/^export\s+/gm, '');
 const engine = new Function(`${source}; return { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, segmentProgress, layoutSegments, groupSegmentsIntoWords, activeLineIndex, karaokeDisplayPosition, webpDimensions, isValidIsrc, parseTtmlTime };`)();
+// LyricsView/lyricsService are split into sibling modules; the static
+// guards below read the whole surface, facade plus siblings.
+const readSrc = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
+const lyricsViewSource = () => [
+  'src/components/LyricsView.js', 'src/components/LyricsLines.js',
+  'src/components/LyricsKaraoke.js',
+].map(readSrc).join('\n');
+const lyricsServiceSource = () => [
+  'src/services/lyricsService.js', 'src/services/lyricsCache.js',
+  'src/services/lyricsProviders.js',
+].map(readSrc).join('\n');
 
 const TTML_WORD_KO = `<tt lrc:byModel="true" xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Word" xml:lang="en"><head><metadata>
 <translations><translation type="subtitle" xml:lang="en-US"><text for="L1">Ding dong</text></translation></translations>
@@ -165,11 +176,11 @@ test('webp dimensions and ISRC validation', () => {
 test('karaoke fill never ellipsizes segment text; cover is YouTube only for now', () => {
   const fs = require('fs');
   const path = require('path');
-  const view = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'LyricsView.js'), 'utf8');
+  const view = lyricsViewSource();
   assert.doesNotMatch(view, /ellipsizeMode=/);
   assert.doesNotMatch(view, /numberOfLines=\{1\}[^>]*segment\.text/);
   assert.match(view, /width: width \+ 4/);
-  const service = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'lyricsService.js'), 'utf8');
+  const service = lyricsServiceSource();
   assert.match(service, /const coverPromise = isrc && !YOUTUBE_COVER_ONLY \? fetchCover\(isrc, log\)/);
   assert.match(service, /options\.onCover\(cover\)/);
 });
@@ -199,7 +210,7 @@ test('Hall of Fame regression: LRC.RED word lyric beats line lyric, cover kept',
   assert.match(best.coverUrl, /size=2000/);
   // Service guards: transient LRC.RED miss must not cache the line lyric,
   // and a cached line lyric with known ISRC/cover is revalidated.
-  const service = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'lyricsService.js'), 'utf8');
+  const service = lyricsServiceSource();
   assert.match(service, /best\.noCache = true/);
   assert.match(service, /!data\.noCache\) writeCache/);
   assert.match(service, /v\.provider !== 'lrc\.red' && \(v\.isrc \|\| v\.coverUrl\)/);
@@ -238,7 +249,7 @@ test('TTML bare-second times before 1:00 are kept (CASE 143 first-half regressio
   assert.equal(engine.parseTtmlTime(''), null);
   // A truncated TTML lyric already in the cache must be refetched, not
   // served for 30 days; approved lyrics/user data are not in that cache.
-  const service = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'lyricsService.js'), 'utf8');
+  const service = lyricsServiceSource();
   assert.match(service, /payloadHasEarlierLine/);
   assert.match(service, /parseTtmlTime\(begin\)/);
 });
@@ -270,7 +281,7 @@ test('karaoke fill paints green from segment progress (b2cc900 regression guard)
   // lyrics stuttered on Windows. The fill is imperative again, with the
   // width registry reset synchronously on first registration of a new
   // line and painted immediately on registration — never from an effect.
-  const view = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'LyricsView.js'), 'utf8');
+  const view = lyricsViewSource();
   assert.match(view, /value\.setValue\(target\)/);
   assert.match(view, /registerWidth\(segmentIndex, measured\)/);
   assert.match(view, /paintSegment\(index, displayMsRef\.current\)/);

@@ -73,7 +73,8 @@ test('progress bar and karaoke fill paint per frame without React state', () => 
   assert.match(player, /fillValue\.setValue\(target\)/);
   assert.doesNotMatch(player, /setDisplayMs/);
 
-  const lyrics = read('src/components/LyricsView.js');
+  // LyricsView is split into siblings; karaoke fill lives in LyricsKaraoke.
+  const lyrics = read('src/components/LyricsView.js') + read('src/components/LyricsKaraoke.js');
   // Karaoke fill paints imperatively into Animated clip widths (no
   // per-frame React state); widths register from onLayout and paint
   // immediately, with no effect clearing the registry (b2cc900 bug).
