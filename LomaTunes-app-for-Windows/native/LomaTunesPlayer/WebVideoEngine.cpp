@@ -523,6 +523,7 @@ winrt::fire_and_forget ProxyMediaRequest(
                       std::to_string(bytes) + " rangeStart=" +
                       std::to_string(rangeStart));
   };
+  bool proxyFailed = false;
   try {
     if (method == L"OPTIONS") {
       // CORS preflight (Range requests): answer locally. Header
@@ -775,7 +776,12 @@ winrt::fire_and_forget ProxyMediaRequest(
     respond(stream, outStatus, reason, responseHeaders);
     logProxy(outStatus, served, logRangeStart);
   } catch (...) {
+    // co_await is illegal inside a catch block; record and respond
+    // after the try/catch instead.
     player_log::Write("webvideo proxy kind=mp4 error");
+    proxyFailed = true;
+  }
+  if (proxyFailed) {
     try {
       if (dispatcher) co_await ResumeOnDispatcher{dispatcher};
       streams::InMemoryRandomAccessStream empty;
