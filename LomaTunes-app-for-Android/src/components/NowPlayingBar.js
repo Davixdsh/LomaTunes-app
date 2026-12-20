@@ -15,7 +15,7 @@ import useCachedCover from './useCachedCover';
 import useMeasuredDimensions from './useMeasuredDimensions';
 import { sizedCoverUrl } from '../services/coverCacheService';
 import {
-  getCurrentTrack,
+  getNowPlayingTrack,
   getPlaybackStatus,
   onPlaybackStatusChange,
 } from '../services/mediaService';
@@ -66,7 +66,7 @@ export default function NowPlayingBar({ navigation, routeName }) {
   const bottomNav = layout.navPosition === 'bottom';
   const wide = width >= 700;
 
-  const [track, setTrack] = useState(() => getCurrentTrack());
+  const [trackState, setTrack] = useState(() => getNowPlayingTrack());
   const [status, setStatus] = useState(() => getPlaybackStatus());
   const statusRef = useRef(status);
   const [keyboardOpen, setKeyboardOpen] = useState(
@@ -82,7 +82,7 @@ export default function NowPlayingBar({ navigation, routeName }) {
   }, []);
 
   useEffect(() => onPlaybackStatusChange((nextStatus) => {
-    const nextTrack = getCurrentTrack();
+    const nextTrack = getNowPlayingTrack();
     setTrack((previous) => (sameTrack(previous, nextTrack) ? previous : nextTrack));
     // Native samples arrive every 50ms for karaoke; the bar only
     // needs a few frames per second, so re-render at most every
@@ -98,6 +98,11 @@ export default function NowPlayingBar({ navigation, routeName }) {
     }
   }), []);
 
+  // Read the identity live on every render too: leaving the Player
+  // re-renders this bar with the new route, but no playback status
+  // may have fired since the track was remembered (video mode), and
+  // a stale null state kept the bar off screen in the installed app.
+  const track = getNowPlayingTrack() || trackState;
   const cachedCoverUrl = useCachedCover(track);
   const coverUri = sizedCoverUrl(cachedCoverUrl) || track?.artworkUrl
     || track?.thumbnail || null;
@@ -146,7 +151,7 @@ export default function NowPlayingBar({ navigation, routeName }) {
   );
 
   return (
-    <View pointerEvents="box-none" style={StyleSheet.absoluteFill} onLayout={measured.onLayout}>
+    <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, styles.overlay]} onLayout={measured.onLayout}>
       <View style={[styles.bar, { bottom }]}>
         <Focusable
           id="now-playing-seek"
@@ -259,6 +264,13 @@ export default function NowPlayingBar({ navigation, routeName }) {
 }
 
 const styles = StyleSheet.create({
+  // Above the navigator scenes (the Player modal scene carries
+  // zIndex 2 on Windows); the inner bar's zIndex alone is not a
+  // sibling of those scenes, so the wrapper must carry it.
+  overlay: {
+    zIndex: 20,
+    elevation: 20,
+  },
   bar: {
     position: 'absolute',
     left: 0,

@@ -409,7 +409,16 @@ export default function HomeScreen({ navigation }) {
               <Text style={styles.emptyText}>{recMeta.notice}</Text>
             </View>
           )}
-          {accountShelves.map((shelf, shelfIndex) => (
+          {accountShelves.map((shelf, shelfIndex) => {
+            // One artwork proportion per shelf, as delivered: a shelf
+            // of video thumbnails (Favoritos antigos) is 16:9, album /
+            // playlist / mix shelves stay square. Majority decides so
+            // one odd card never breaks the row height.
+            const wideCount = shelf.items.filter(
+              (item) => Number(item.artworkAspect) > 1.3).length;
+            const shelfAspect = wideCount * 2 > shelf.items.length
+              ? 16 / 9 : 1;
+            return (
             <View key={`${shelfIndex}-${shelf.title}`} style={styles.section}>
               <Text style={styles.sectionTitle}>{shelf.title}</Text>
               {shelfIndex === 0 && !!recMeta.subtitle && (
@@ -434,12 +443,13 @@ export default function HomeScreen({ navigation }) {
                     scrollRefs={[{ ref: pageScrollRef, offsetRef: pageOffsetRef, direction: 'vertical' }]}
                     onPress={() => openShelfItem(item)}
                   >
-                    <MusicCard track={item} onPress={() => openShelfItem(item)} variant="compact" />
+                    <MusicCard track={item} onPress={() => openShelfItem(item)} variant="compact" artworkAspect={shelfAspect} />
                   </Focusable>
                 )}
               />
             </View>
-          ))}
+            );
+          })}
         </>
       ) : (
         <View style={styles.section}>

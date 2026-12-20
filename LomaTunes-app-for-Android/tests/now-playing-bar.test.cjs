@@ -65,3 +65,20 @@ test('transport drives the registered Player session, one queue only', () => {
   assert.match(player, /bottom now-playing bar sends its transport/);
   assert.doesNotMatch(player, /if \(!isMiniPlayerAvailable\(\)\) return undefined;\n    return onMiniPlayerAction/);
 });
+
+test('bar identity survives video mode and leaving the Player', () => {
+  // Video unloads global audio (currentTrack clears) and leaving
+  // the Player reloads audio async; the remembered track keeps the
+  // bar present outside the Player in the installed app.
+  const media = read('src/services/mediaService.js');
+  assert.match(media, /export function getNowPlayingTrack\(\) \{ return currentTrack \|\| lastPlaybackTrack; \}/);
+  assert.match(media, /lastPlaybackTrack = null;\n  await unloadCurrentSound\(\);/);
+  const bar = read('src/components/NowPlayingBar.js');
+  assert.match(bar, /getNowPlayingTrack\(\) \|\| trackState/);
+  // Wrapper carries the stacking above navigator scenes.
+  assert.match(bar, /overlay: \{\n    zIndex: 20,/);
+  const win = readWindows('src/App.js');
+  assert.match(win, /!!getNowPlayingTrack\(\)/);
+  const app = read('App.js');
+  assert.match(app, /!!getNowPlayingTrack\(\)/);
+});

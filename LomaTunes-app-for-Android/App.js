@@ -58,7 +58,7 @@ import TopTabBar, {
 } from './src/components/TopTabBar';
 import NowPlayingBar, { NOW_PLAYING_BAR_HEIGHT } from './src/components/NowPlayingBar';
 import { getAdaptiveLayout } from './src/utils/adaptiveLayout';
-import { getCurrentTrack, onPlaybackStatusChange } from './src/services/mediaService';
+import { getNowPlayingTrack, onPlaybackStatusChange } from './src/services/mediaService';
 
 // Navigators
 if (NativeModules.LomaTunesBox) AppRegistry.registerHeadlessTask('LomaTunesBoxBackground', () => runBoxBackground);
@@ -77,8 +77,8 @@ function MainTabs() {
   // The bottom now-playing bar overlays every main scene while a
   // track is loaded; reserve its height so list ends are never
   // under it (above the phone tab bar, at the screen bottom else).
-  const [hasTrack, setHasTrack] = useState(() => !!getCurrentTrack());
-  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getCurrentTrack())), []);
+  const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
+  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())), []);
   return (
     <Tab.Navigator
       tabBar={(props) => <TopTabBar {...props} />}
@@ -129,8 +129,8 @@ function AppNavigator() {
   const navigationRef = useNavigationContainerRef();
   const insets = useSafeAreaInsets();
   const [currentRoute, setCurrentRoute] = useState(null);
-  const [hasTrack, setHasTrack] = useState(() => !!getCurrentTrack());
-  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getCurrentTrack())), []);
+  const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
+  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())), []);
   // Stack scenes under the bottom bar reserve its height too; Main
   // reserves it in MainTabs, Player/Auth hide the bar entirely.
   const stackFrame = [

@@ -555,6 +555,26 @@ def _best_thumbnail(thumbnails: Any) -> str:
     return best
 
 
+def _thumbnail_aspect(thumbnails: Any) -> float:
+    """Width/height of the largest thumbnail (0 when unknown).
+
+    Home shelves mix square album/playlist art with 16:9 video
+    thumbnails; the UI sizes each shelf's artwork box from this so
+    a video cover is shown 16:9 instead of letterboxed in a square
+    (the grey band over Favoritos antigos in Davi's 0.6.1 photo).
+    """
+    best_aspect, best_area = 0.0, -1
+    for thumb in thumbnails or []:
+        if not isinstance(thumb, dict):
+            continue
+        width = int(thumb.get("width") or 0)
+        height = int(thumb.get("height") or 0)
+        if width > 0 and height > 0 and width * height >= best_area:
+            best_area = width * height
+            best_aspect = round(width / height, 4)
+    return best_aspect
+
+
 # ---------------------------------------------------------------------------
 # Search
 # ---------------------------------------------------------------------------
@@ -2214,7 +2234,12 @@ _PLAYLIST_CARD_ID_RE = re.compile(
 def _shelf_card(entry):
     songs = _collect_home_tracks(entry, 1)
     if songs:
-        return {**songs[0], "kind": "song"}
+        aspect = _thumbnail_aspect(songs[0].get("thumbnails"))
+        if not aspect and str(songs[0].get("musicVideoType")
+                              or songs[0].get("videoType") or "") \
+                .endswith("_OMV"):
+            aspect = round(16 / 9, 4)
+        return {**songs[0], "kind": "song", "artworkAspect": aspect}
     item = None
     if isinstance(entry, dict):
         for key in ("musicTwoRowItemRenderer",
@@ -2249,7 +2274,8 @@ def _shelf_card(entry):
     base = {"title": title, "subtitle": subtitle,
             "artist": _artist_from_subtitle(subtitle),
             "thumbnails": thumbs, "thumbnail": _best_thumbnail(thumbs),
-            "artworkUrl": _best_thumbnail(thumbs)}
+            "artworkUrl": _best_thumbnail(thumbs),
+            "artworkAspect": _thumbnail_aspect(thumbs)}
     if playlist_id:
         return {**base, "kind": "playlist", "id": playlist_id,
                 "playlistId": playlist_id}

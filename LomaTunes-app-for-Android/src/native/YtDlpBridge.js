@@ -506,6 +506,7 @@ export function sanitizeAccountTracks(tracks) {
       duration: Number(track?.duration) || 0,
       thumbnail: String(track?.thumbnail || ''),
       artworkUrl: track?.artworkUrl || track?.thumbnail || null,
+      artworkAspect: Number(track?.artworkAspect) || 0,
       uri: String(track?.uri || ''),
       videoType: String(track?.videoType || ''),
       musicVideoType: String(track?.musicVideoType || ''),
@@ -542,6 +543,7 @@ export function sanitizeHomeShelves(shelves) {
           subtitle: String(item?.subtitle || ''),
           thumbnail: String(item?.thumbnail || ''),
           artworkUrl: item?.artworkUrl || item?.thumbnail || null,
+          artworkAspect: Number(item?.artworkAspect) || 0,
         };
       }).filter(Boolean);
     return { title: String(shelf?.title || ''), items };

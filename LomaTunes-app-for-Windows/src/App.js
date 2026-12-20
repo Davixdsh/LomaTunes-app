@@ -42,7 +42,7 @@ import {startupCacheCheck} from '../../LomaTunes-app-for-Android/src/services/ca
 import {refreshImportedPlaylists} from '../../LomaTunes-app-for-Android/src/services/playlistImport';
 import {loadProfiles, onProfileChange} from '../../LomaTunes-app-for-Android/src/services/profileService';
 import {notifyYouTubeAccountChanged} from '../../LomaTunes-app-for-Android/src/services/youtubeAccountService';
-import {getCurrentTrack, onPlaybackStatusChange, stopAudio} from '../../LomaTunes-app-for-Android/src/services/mediaService';
+import {getNowPlayingTrack, onPlaybackStatusChange, stopAudio} from '../../LomaTunes-app-for-Android/src/services/mediaService';
 import {logEvent} from '../../LomaTunes-app-for-Android/src/services/diagnosticsService';
 import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Android/src/services/miniPlayerService';
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
@@ -128,8 +128,8 @@ function PlayerRoute({navigation, route}) {
 
 // Main Tab Navigator with a top bar (same structure as Android)
 function MainTabs() {
-  const [hasTrack, setHasTrack] = useState(() => !!getCurrentTrack());
-  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getCurrentTrack())), []);
+  const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
+  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())), []);
   return (
     <Tab.Navigator
       tabBar={props => <TopTabBar {...props} />}
@@ -154,8 +154,8 @@ function MainTabs() {
 // Stack scene under the bottom now-playing bar: reserve its height
 // so list ends are never covered (Player/Auth hide the bar).
 function BarredScene({component: Component, ...props}) {
-  const [hasTrack, setHasTrack] = useState(() => !!getCurrentTrack());
-  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getCurrentTrack())), []);
+  const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
+  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())), []);
   return (
     <View style={[styles.root, hasTrack ? {paddingBottom: NOW_PLAYING_BAR_HEIGHT} : null]}>
       <Component {...props} />

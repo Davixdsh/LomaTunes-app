@@ -60,6 +60,12 @@ let currentTrack = null;
 let lastPlaybackTrack = null;
 export function rememberPlaybackTrack(track) { lastPlaybackTrack = track ? { ...track } : null; }
 export function getLastPlaybackTrack() { return lastPlaybackTrack; }
+// Identity for the bottom now-playing bar: the live audio track, or
+// the last track the Player loaded. Video mode unloads the global
+// audio (currentTrack clears) and leaving the Player reloads audio
+// asynchronously, so currentTrack alone left the bar missing
+// outside the Player; the remembered track is the same song.
+export function getNowPlayingTrack() { return currentTrack || lastPlaybackTrack; }
 let currentMediaType = 'audio';
 let playbackStatus = { isLoaded: false, isPlaying: false, position: 0, duration: 0, rate: 1.0, shouldCorrectPitch: true, volume: 1.0, isMuted: false, didJustFinish: false, error: null, diagnostic: null };
 let statusCallbacks = [];
@@ -616,7 +622,14 @@ async function unloadCurrentSound() {
   } catch (error) {}
 }
 
-export async function stopAudio() { playGeneration += 1; await unloadCurrentSound(); }
+export async function stopAudio() {
+  playGeneration += 1;
+  // Explicit stop (profile switch, remote stop) ends the now-playing
+  // identity too; internal mode switches re-remember the track
+  // after a successful load, so the bar never leaks across profiles.
+  lastPlaybackTrack = null;
+  await unloadCurrentSound();
+}
 export async function seekTo(positionMs) {
   try {
     if (!currentSound) return { success: false, error: 'Nenhum áudio carregado.' };
@@ -664,4 +677,4 @@ export function getCurrentTrack() { return currentTrack; }
 export function getCurrentMediaType() { return currentMediaType; }
 export function getCurrentStreamDiagnostics() { return currentStreamDiagnostics ? { ...currentStreamDiagnostics } : null; }
 
-export default { isLocalYtDlpAvailable, setupAudioMode, getStreamUrl, getCachedStreamEntry, invalidateStreamCache, invalidateActiveStream, clearStreamCache, getVideoFile, getAudioFile, playAudio, startDownload, cancelDownload, getDownloadProgress, getDownloadPath, onDownloadEvent, onDownloadProgress, onDownloadComplete, onDownloadError, pauseAudio, resumeAudio, stopAudio, seekTo, setVolume, toggleMute, setPlaybackRate, onPlaybackStatusChange, getPlaybackStatus, getActiveMediaFilePath, getCurrentSound, getCurrentTrack, getCurrentMediaType, getCurrentStreamDiagnostics };
+export default { isLocalYtDlpAvailable, setupAudioMode, getStreamUrl, getCachedStreamEntry, invalidateStreamCache, invalidateActiveStream, clearStreamCache, getVideoFile, getAudioFile, playAudio, startDownload, cancelDownload, getDownloadProgress, getDownloadPath, onDownloadEvent, onDownloadProgress, onDownloadComplete, onDownloadError, pauseAudio, resumeAudio, stopAudio, seekTo, setVolume, toggleMute, setPlaybackRate, onPlaybackStatusChange, getPlaybackStatus, getActiveMediaFilePath, getCurrentSound, getCurrentTrack, getNowPlayingTrack, getCurrentMediaType, getCurrentStreamDiagnostics };

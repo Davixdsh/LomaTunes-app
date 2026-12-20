@@ -47,3 +47,23 @@ test('no generic shelf disguised as account; account change clears', () => {
   // Previous account shelves never stay on screen.
   assert.match(home, /setAccountShelves\(\[\]\);\s*\n\s*setAccountRecs\(\[\]\);/);
 });
+
+test('shelf artwork keeps delivered proportion: video 16:9, album square', () => {
+  // Davi 0.6.1 photo: Favoritos antigos video covers letterboxed in
+  // the square album box with a grey band on top.
+  for (const src of [readAndroid('src/native/YtDlpBridge.js'),
+                     read('src/adapters/YtDlpBridge.windows.js')]) {
+    assert.match(src, /artworkAspect: Number\(track\?\.artworkAspect\) \|\| 0/);
+    assert.match(src, /artworkAspect: Number\(item\?\.artworkAspect\) \|\| 0/);
+  }
+  const home = readAndroid('src/screens/Home.js');
+  assert.match(home, /wideCount \* 2 > shelf\.items\.length/);
+  assert.match(home, /artworkAspect=\{shelfAspect\}/);
+  const card = readAndroid('src/components/MusicCard.js');
+  assert.match(card, /wideArtwork \? 16 \/ 9 : 1/);
+  assert.match(card, /resizeMode="cover"/);
+  const py = fs.readFileSync(path.join(root, '..', 'shared', 'python',
+    'ytdlp', 'innertube.py'), 'utf8');
+  assert.match(py, /def _thumbnail_aspect/);
+  assert.match(py, /"artworkAspect": aspect/);
+});

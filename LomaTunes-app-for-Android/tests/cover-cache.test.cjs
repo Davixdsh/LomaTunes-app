@@ -85,7 +85,7 @@ test('NowPlayingBar: still cover + title/artist outside Player, click returns to
   const bar = read('src/components/NowPlayingBar.js');
   const top = read('src/components/TopTabBar.js');
   assert.match(bar, /onPlaybackStatusChange/);
-  assert.match(bar, /getCurrentTrack\(\)/);
+  assert.match(bar, /getNowPlayingTrack\(\)/);
   // Davi discarded the rotating cover outside the Player (2026-12-18):
   // no animation loop, no rotate transform, cover shown still in the
   // bottom now-playing bar; the top brand never duplicates the song.

@@ -1219,6 +1219,30 @@ class HomeShelvesTest(unittest.TestCase):
         self.assertEqual(kinds, [("playlist", "OLAK5uy_album"),
                                  ("artist", "UCartistchannel")])
 
+    def test_shelf_cards_carry_artwork_aspect(self):
+        # Video thumbnails are 16:9, album art square: the UI sizes
+        # each shelf from this instead of letterboxing video covers
+        # in a square box (grey band, Davi 0.6.1 photo).
+        video = self._song("ccccccccccc", "Clip")
+        renderer = video["musicTwoRowItemRenderer"]
+        renderer["navigationEndpoint"]["watchEndpoint"][
+            "watchEndpointMusicSupportedConfigs"][
+            "watchEndpointMusicConfig"]["musicVideoType"] = \
+            "MUSIC_VIDEO_TYPE_OMV"
+        renderer["thumbnailRenderer"]["musicThumbnailRenderer"][
+            "thumbnail"]["thumbnails"] = [
+                {"url": "https://i.ytimg.com/vi/x/hq.jpg",
+                 "width": 480, "height": 270}]
+        home = {"contents": {"sectionListRenderer": {"contents": [
+            self._shelf("Favoritos antigos", [video]),
+            self._shelf("Ouvir de novo",
+                        [self._song("bbbbbbbbbbb", "Again")]),
+        ]}}}
+        shelves = innertube._home_shelves(home, 30)
+        self.assertAlmostEqual(
+            shelves[0]["items"][0]["artworkAspect"], 16 / 9, places=3)
+        self.assertEqual(shelves[1]["items"][0]["artworkAspect"], 0)
+
     def test_flat_tracks_prefer_listen_again_over_first_shelf(self):
         tracks, kind = innertube._home_tracks_with_shelf(
             self._home(), 30)

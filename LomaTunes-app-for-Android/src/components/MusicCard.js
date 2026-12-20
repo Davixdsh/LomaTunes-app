@@ -28,12 +28,24 @@ import { sizedCoverUrl } from '../services/coverCacheService';
 import { useFocusTarget } from './Focusable';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 
-export default function MusicCard({ track, onPress, variant = 'full' }) {
+export default function MusicCard({ track, onPress, variant = 'full', artworkAspect }) {
   const isCompact = variant === 'compact';
   const { width, height } = useWindowDimensions();
   const adaptiveLayout = getAdaptiveLayout(width, height);
   const isTVLayout = isCompact && adaptiveLayout.playerSideBySide;
   const compactSize = adaptiveLayout.cardSize;
+  // Shelf artwork keeps the proportion the server delivered: album /
+  // playlist / artist art is square, video thumbnails are 16:9.
+  // Forcing a video cover into the square box letterboxed it with a
+  // grey band on top (Favoritos antigos, 0.6.1 photo); the shelf
+  // passes one aspect for the whole row so cards stay uniform.
+  const aspect = Number(artworkAspect) > 0
+    ? Number(artworkAspect)
+    : (Number(track.artworkAspect) > 0 ? Number(track.artworkAspect) : 1);
+  const wideArtwork = isCompact && aspect > 1.3;
+  const artworkHeight = isCompact
+    ? Math.round(compactSize / (wideArtwork ? 16 / 9 : 1))
+    : undefined;
   // Home cards prefer the cached hi-res cover (LRC.RED) over the
   // YouTube thumbnail whenever that cover is already known.
   const cachedCoverUrl = useCachedCover(track);
@@ -51,10 +63,15 @@ export default function MusicCard({ track, onPress, variant = 'full' }) {
     >
       {/* Song artwork: fills the reserved space even in formats
           different from the space (uses stretch + URL fallback). */}
-      <View style={[styles.artwork, isCompact && styles.artworkCompact, isCompact && { width: compactSize, height: compactSize }]}>
+      <View style={[styles.artwork, isCompact && styles.artworkCompact, isCompact && { width: compactSize, height: artworkHeight }]}>
         <TrackArtwork
-          uri={sizedCoverUrl(cachedCoverUrl) || track.artworkUrl}
-          extraUris={cachedCoverUrl ? track.artworkUrl : undefined}
+          resizeMode="cover"
+          uri={wideArtwork
+            ? (track.artworkUrl || sizedCoverUrl(cachedCoverUrl))
+            : (sizedCoverUrl(cachedCoverUrl) || track.artworkUrl)}
+          extraUris={wideArtwork
+            ? sizedCoverUrl(cachedCoverUrl)
+            : (cachedCoverUrl ? track.artworkUrl : undefined)}
           videoId={track.id || track.videoId}
           style={styles.artworkImage}
           placeholderText="♪"
