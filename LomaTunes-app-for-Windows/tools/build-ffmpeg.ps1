@@ -91,7 +91,7 @@ function Invoke-FFmpeg([string]$Exe, [string[]]$Arguments) {
 function Invoke-MsysBash([string]$Script, [switch]$Stream) {
   # bash -lc does not reliably put /mingw64/bin on PATH on the
   # runner (pacman installed gcc, command -v still failed).
-  $Script = 'export PATH=/mingw64/bin:$PATH; ' + $Script
+  $Script = 'export PATH=/mingw64/bin:/usr/bin:/bin; ' + $Script
   $bash = Join-Path $MsysRoot 'usr\bin\bash.exe'
   if (-not (Test-Path -LiteralPath $bash)) {
     throw "MSYS2 bash not found at $bash. Install MSYS2 (https://www.msys2.org) or pass -MsysRoot; the GitHub Windows runner ships it at C:\msys64."
@@ -223,7 +223,7 @@ $toolCheck = Invoke-MsysBash 'command -v x86_64-w64-mingw64-gcc >/dev/null && co
 if ($toolCheck.Output -notmatch 'toolchain-ok') {
   Write-Host '[ffmpeg] Installing mingw64 toolchain with pacman (gcc, make, xz)...'
   Invoke-MsysBash 'pacman -Sy --needed --noconfirm mingw-w64-x86_64-gcc make xz diffutils' -Stream | Out-Null
-  $toolCheck = Invoke-MsysBash 'command -v x86_64-w64-mingw64-gcc >/dev/null && command -v make >/dev/null && echo toolchain-ok'
+  $toolCheck = Invoke-MsysBash 'command -v x86_64-w64-mingw64-gcc >/dev/null && command -v make >/dev/null && echo toolchain-ok; echo PATH=$PATH; ls /mingw64/bin | head -20'
   if ($toolCheck.Output -notmatch 'toolchain-ok') {
     throw "mingw64 toolchain still unavailable after pacman install:`n$($toolCheck.Output)"
   }
