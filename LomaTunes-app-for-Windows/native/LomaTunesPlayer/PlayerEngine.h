@@ -1,9 +1,12 @@
 #pragma once
-// Single native playback engine shared by the TurboModule (audio + control)
-// and the Fabric video component (surface). One MediaPlayer for both modes
-// is what makes audio<->music-video switching keep queue and position: only
-// the source changes, at the aligned position computed by shared JS
-// (utils/playbackAlignment), never the player instance.
+// Single native playback contract shared by the TurboModule and
+// the Fabric video component. Audio runs on one MediaPlayer;
+// the videoclip runs on WebVideoEngine (WebView2/Chromium,
+// isolated processes) because Media Foundation rejected the
+// YouTube HLS even as H.264 720p (0.5.7) after the 0.5.6 shell
+// collapse. Queue/position survive the flip through the aligned
+// position computed by shared JS (utils/playbackAlignment) and
+// this one status/SMTC surface, whichever engine is active.
 #include <winrt/Microsoft.UI.Composition.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Playback.h>
@@ -60,6 +63,10 @@ class PlayerEngine {
                      std::wstring const& album, std::wstring const& artworkUrl);
   void UpdateTransportControls();
   void EmitStatus(bool didJustFinish = false);
+  // WebVideoEngine (clip) state changed: SMTC + status emit.
+  void OnWebVideoStatus(bool ended);
+  std::string WebStatusJson(bool didJustFinish = false);
+  bool WebActive();
   void Fail(std::string code, std::string message, int httpStatus = 0,
             uint64_t generation = 0);
 
@@ -94,6 +101,7 @@ class PlayerEngine {
   // failure stages stay attached to the error status JS receives.
   std::string m_lastFailureLog;
   bool m_loaded = false;
+  bool m_webVideoActive = false;
   bool m_shouldPlay = false;
   double m_pendingPositionMs = -1;
   uint64_t m_generation = 0;

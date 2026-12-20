@@ -1,15 +1,14 @@
 #pragma once
 // Fabric native component hosting the video surface.
 //
-// The single PlayerEngine MediaPlayer cannot hand its pixels to RNW's
-// Microsoft.UI.Composition tree directly (MediaPlayer.GetSurface only
-// accepts a Windows.UI.Composition compositor), which is why the old
-// empty CompositionSurfaceBrush showed a grey, frozen screen with audio
-// only. Instead this component is a ContentIslandComponentView hosting a
-// WinUI MediaPlayerElement inside a XamlIsland: the element renders the
-// very same MediaPlayer instance the TurboModule controls, so audio<->clip
-// switching keeps queue and position, and the HUD stays an RN sibling
-// painted above it.
+// The clip renders in a WinUI WebView2 control inside a XamlIsland
+// (ContentIslandComponentView): Chromium decodes the YouTube HLS
+// that Media Foundation rejected even as H.264 720p (0.5.7 log),
+// and its renderer/GPU processes are isolated, so a clip failure
+// returns an error and JS restores audio instead of collapsing
+// the Windows shell (0.5.6). Audio keeps PlayerEngine's single
+// MediaPlayer; WebVideoEngine sits behind the same status
+// contract, and the HUD stays an RN sibling painted above.
 // JS spec: src/specs/LomaTunesVideoViewNativeComponent.ts.
 #include "pch.h"
 
@@ -20,7 +19,6 @@
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 
-#include <atomic>
 #include <cstdint>
 #include <string>
 #endif
@@ -65,32 +63,13 @@ struct LomaTunesVideoViewComponentView
   void ApplyLayoutMetrics(
       winrt::Microsoft::ReactNative::LayoutMetrics const& metrics,
       const char* source) noexcept;
-  void AttachPlayer(bool forceFrame);
-  // MediaPlayer events fire on media threads, never the XAML STA:
-  // touching m_element there throws (swallowed) or no-ops, which is
-  // how the clip stayed a grey placeholder. Marshal to the UI
-  // dispatcher captured in Initialize, coalescing bursts.
-  // resetForce: MediaOpened is a new generation, so one force-frame
-  // is allowed again even at the same natural size as the last clip.
-  void QueueAttachPlayer(bool resetForce = false);
   void Teardown() noexcept;
   winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{nullptr};
-  std::atomic<bool> m_attachQueued{false};
-  std::atomic<bool> m_resetForcePending{false};
-  // Attach log dedup + force-frame gate (UI thread only).
-  bool m_hasAttachLog = false;
-  bool m_lastAttached = false;
-  int64_t m_lastNaturalWidth = -1;
-  int64_t m_lastNaturalHeight = -1;
-  int64_t m_lastElementWidth = -1;
-  int64_t m_lastElementHeight = -1;
-  int64_t m_forcedNaturalWidth = 0;
-  int64_t m_forcedNaturalHeight = 0;
   winrt::Microsoft::UI::Xaml::XamlIsland m_island{nullptr};
   // Root panel filling the island; the element stretches inside it
   // instead of being the island root that measured 1366x0.
   winrt::Microsoft::UI::Xaml::Controls::Grid m_root{nullptr};
-  winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement m_element{nullptr};
+  winrt::Microsoft::UI::Xaml::Controls::WebView2 m_element{nullptr};
   // Last Fabric frame size in DIP (0 until the first layout pass).
   double m_frameWidth = 0;
   double m_frameHeight = 0;
@@ -105,9 +84,6 @@ struct LomaTunesVideoViewComponentView
       LayoutMetricsChanged_revoker m_layoutMetricsChanged;
   winrt::Microsoft::UI::Xaml::FrameworkElement::Loaded_revoker m_loaded;
   winrt::Microsoft::UI::Xaml::FrameworkElement::SizeChanged_revoker m_elementSizeChanged;
-  winrt::Windows::Media::Playback::MediaPlayer::MediaOpened_revoker m_opened;
-  winrt::Windows::Media::Playback::MediaPlaybackSession::
-      NaturalVideoSizeChanged_revoker m_sizeChanged;
 };
 #endif
 

@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "PlayerEngine.h"
 #include "HttpRangeStream.h"
+#include "WebVideoEngine.h"
 #include "PlayerLog.h"
 
 #include <winrt/Windows.Data.Json.h>
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <vector>
 #include <cmath>
+#include <cwctype>
 #include <sstream>
 #include <thread>
 
@@ -127,9 +129,67 @@ PlayerEngine& PlayerEngine::Instance() {
 
 void PlayerEngine::SetCallbacks(std::function<void(std::string)> onStatus,
                                 std::function<void(std::string)> onMediaButton) {
+  {
+    std::lock_guard lock(m_mutex);
+    m_onStatus = std::move(onStatus);
+    m_onMediaButton = std::move(onMediaButton);
+  }
+  WebVideoEngine::Instance().SetStatusCallback(
+      [this](bool ended) { OnWebVideoStatus(ended); });
+}
+
+bool PlayerEngine::WebActive() {
   std::lock_guard lock(m_mutex);
-  m_onStatus = std::move(onStatus);
-  m_onMediaButton = std::move(onMediaButton);
+  return m_webVideoActive;
+}
+
+void PlayerEngine::OnWebVideoStatus(bool ended) {
+  if (!WebActive()) return;
+  if (ended) {
+    std::lock_guard lock(m_mutex);
+    if (m_endedGeneration == m_generation) return;
+    m_endedGeneration = m_generation;
+    m_shouldPlay = false;
+  }
+  UpdateTransportControls();
+  EmitStatus(ended);
+}
+
+std::string PlayerEngine::WebStatusJson(bool didJustFinish) {
+  auto web = WebVideoEngine::Instance().State();
+  uint64_t generation = 0;
+  {
+    std::lock_guard lock(m_mutex);
+    generation = m_clientGeneration ? m_clientGeneration : m_generation;
+  }
+  std::ostringstream out;
+  out << "{\"isLoaded\":" << (web.loaded ? "true" : "false")
+      << ",\"isPlaying\":" << (web.playing ? "true" : "false")
+      << ",\"isLoading\":" << (web.buffering && !web.loaded ? "true" : "false")
+      << ",\"generation\":" << generation
+      << ",\"isBuffering\":" << (web.buffering ? "true" : "false")
+      << ",\"positionMillis\":" << static_cast<int64_t>(web.positionMs)
+      << ",\"durationMillis\":" << static_cast<int64_t>(web.durationMs)
+      << ",\"playableDurationMillis\":" << static_cast<int64_t>(web.durationMs)
+      << ",\"rate\":" << web.rate
+      << ",\"volume\":" << web.volume
+      << ",\"isMuted\":" << (web.muted ? "true" : "false")
+      << ",\"didJustFinish\":" << (didJustFinish ? "true" : "false")
+      << ",\"mediaType\":\"video\""
+      << ",\"videoWidth\":" << web.width
+      << ",\"videoHeight\":" << web.height
+      << ",\"httpStatus\":" << web.httpStatus
+      << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines()) << "\"";
+  if (!web.error.empty()) {
+    out << ",\"error\":\"" << JsonEscape(web.error) << "\""
+        << ",\"errorCode\":\"" << JsonEscape(web.errorCode) << "\""
+        << ",\"nativeError\":-1,\"nativeHr\":0,\"adaptiveStatus\":-1"
+        << ",\"lastFailureLog\":\"\"";
+  } else {
+    out << ",\"error\":null,\"errorCode\":null";
+  }
+  out << "}";
+  return out.str();
 }
 
 namespace {
@@ -419,6 +479,32 @@ void PlayerEngine::ApplyMetadata(std::wstring const& title,
 
 void PlayerEngine::UpdateTransportControls() {
   if (!m_player) return;
+  if (WebActive()) {
+    // Clip mode: SMTC mirrors the WebView2 clock; buttons still
+    // route through Play/Pause/Stop below, which delegate.
+    auto web = WebVideoEngine::Instance().State();
+    auto controls = m_player.SystemMediaTransportControls();
+    if (web.durationMs > 0) {
+      SystemMediaTransportControlsTimelineProperties timeline;
+      timeline.StartTime(std::chrono::milliseconds(0));
+      timeline.EndTime(
+          std::chrono::milliseconds(static_cast<int64_t>(web.durationMs)));
+      timeline.MinSeekTime(std::chrono::milliseconds(0));
+      timeline.MaxSeekTime(
+          std::chrono::milliseconds(static_cast<int64_t>(web.durationMs)));
+      timeline.Position(
+          std::chrono::milliseconds(static_cast<int64_t>(web.positionMs)));
+      controls.UpdateTimelineProperties(timeline);
+    }
+    auto const webStatus = web.playing ? MediaPlaybackStatus::Playing
+                           : web.loaded ? MediaPlaybackStatus::Paused
+                                        : MediaPlaybackStatus::Changing;
+    if (static_cast<int>(webStatus) != m_lastTransportStatus) {
+      m_lastTransportStatus = static_cast<int>(webStatus);
+      controls.PlaybackStatus(webStatus);
+    }
+    return;
+  }
   auto session = m_player.PlaybackSession();
   auto state = session.PlaybackState();
   auto controls = m_player.SystemMediaTransportControls();
@@ -496,6 +582,7 @@ void PlayerEngine::EmitStatus(bool didJustFinish) {
 
 std::string PlayerEngine::StatusJson(bool didJustFinish) {
   EnsurePlayer();
+  if (WebActive()) return WebStatusJson(didJustFinish);
   auto session = m_player.PlaybackSession();
   auto state = session.PlaybackState();
   bool loaded;
@@ -620,6 +707,93 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
   double positionMs = GetNumber(request, L"positionMs", -1);
   auto clientGeneration = static_cast<uint64_t>(
       std::max(0.0, GetNumber(request, L"generation", 0)));
+  if (mediaType == "video") {
+    // Clip on WebView2 (see WebVideoEngine): one attempt, bounded
+    // wait, error status on failure so JS restores audio. The
+    // audio MediaPlayer is paused and detached first so the two
+    // clocks never sound together during the flip.
+    std::vector<std::pair<std::wstring, std::wstring>> webHeaders;
+    if (request.HasKey(L"headers") &&
+        request.GetNamedValue(L"headers").ValueType() ==
+            JsonValueType::Object) {
+      for (auto const& pair : request.GetNamedObject(L"headers")) {
+        if (pair.Value().ValueType() == JsonValueType::String) {
+          std::wstring name(pair.Key().c_str());
+          std::wstring lower = name;
+          std::transform(lower.begin(), lower.end(), lower.begin(),
+                         [](wchar_t c) { return std::towlower(c); });
+          if (lower == L"user-agent" || lower == L"referer" ||
+              lower == L"origin") {
+            webHeaders.emplace_back(name, pair.Value().GetString().c_str());
+          }
+        }
+      }
+    }
+    auto webMime = GetString(request, L"mimeType");
+    auto webProtocol = GetString(request, L"protocol");
+    bool adaptive = Contains(webProtocol, "m3u8") ||
+                    Contains(webProtocol, "hls") ||
+                    Contains(webMime, "mpegurl") ||
+                    Contains(uriText, ".m3u8");
+    {
+      std::lock_guard lock(m_mutex);
+      ++m_generation;
+      m_clientGeneration = clientGeneration;
+      m_mediaType = mediaType;
+      m_shouldPlay = shouldPlay;
+      m_uri = uriText;
+      m_loaded = false;
+      m_loadedSource = nullptr;
+      m_pendingSource = nullptr;
+      m_endedGeneration = 0;
+      m_webVideoActive = true;
+      m_error.clear();
+      m_errorCode.clear();
+      m_lastEmittedStatus.clear();
+    }
+    try { m_player.Pause(); } catch (...) {}
+    try { m_player.Source(nullptr); } catch (...) {}
+    ApplyMetadata(Widen(GetString(request, L"title")),
+                  Widen(GetString(request, L"artist")),
+                  Widen(GetString(request, L"album")),
+                  Widen(GetString(request, L"artworkUrl")));
+    double webVolume = std::clamp(
+        GetNumber(request, L"volume", m_player.Volume()), 0.0, 1.0);
+    bool webMuted = GetBool(request, L"muted", m_player.IsMuted());
+    double webRate =
+        std::clamp(GetNumber(request, L"rate", 1.0), 0.25, 4.0);
+    m_player.Volume(webVolume);
+    m_player.IsMuted(webMuted);
+    if (uriText.empty()) {
+      WebVideoEngine::Instance().ReportError(
+          "STREAM_INVALID_MEDIA_URL",
+          "A extracao nao retornou URL de midia.");
+      co_return winrt::to_hstring(WebStatusJson());
+    }
+    auto web = WebVideoEngine::Instance().Load(
+        uriText, adaptive, std::move(webHeaders),
+        positionMs >= 0 ? positionMs : 0, shouldPlay, webVolume,
+        webMuted, webRate);
+    {
+      std::lock_guard lock(m_mutex);
+      m_loaded = web.loaded;
+      if (!web.error.empty()) {
+        m_error = web.error;
+        m_errorCode = web.errorCode;
+        m_httpStatus = web.httpStatus;
+      }
+    }
+    UpdateTransportControls();
+    EmitStatus();
+    co_return winrt::to_hstring(WebStatusJson());
+  }
+  // Audio load: any clip still on the WebView2 surface stops, so
+  // flip-back never leaves two clocks running.
+  if (WebActive()) {
+    WebVideoEngine::Instance().Unload();
+    std::lock_guard lock(m_mutex);
+    m_webVideoActive = false;
+  }
   uint64_t generation;
   bool sameLoadedSource = false;
   AdaptiveMediaSource supersededAdaptive{nullptr};
@@ -1231,6 +1405,21 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
 
 std::string PlayerEngine::Play() {
   EnsurePlayer();
+  if (WebActive()) {
+    bool ended = false;
+    {
+      std::lock_guard lock(m_mutex);
+      ended = m_endedGeneration == m_generation;
+      m_shouldPlay = !ended;
+    }
+    if (ended) {
+      EmitStatus(true);
+      return WebStatusJson(true);
+    }
+    WebVideoEngine::Instance().Play();
+    EmitStatus();
+    return WebStatusJson();
+  }
   bool loaded = false;
   bool ended = false;
   {
@@ -1254,6 +1443,15 @@ std::string PlayerEngine::Play() {
 }
 std::string PlayerEngine::Pause() {
   EnsurePlayer();
+  if (WebActive()) {
+    {
+      std::lock_guard lock(m_mutex);
+      m_shouldPlay = false;
+    }
+    WebVideoEngine::Instance().Pause();
+    EmitStatus();
+    return WebStatusJson();
+  }
   bool loaded = false;
   {
     std::lock_guard lock(m_mutex);
@@ -1266,6 +1464,16 @@ std::string PlayerEngine::Pause() {
 }
 std::string PlayerEngine::Stop() {
   EnsurePlayer();
+  if (WebActive()) {
+    {
+      std::lock_guard lock(m_mutex);
+      m_shouldPlay = false;
+      if (m_endedGeneration == m_generation) m_endedGeneration = 0;
+    }
+    WebVideoEngine::Instance().Stop();
+    EmitStatus();
+    return WebStatusJson();
+  }
   bool loaded = false;
   {
     std::lock_guard lock(m_mutex);
@@ -1283,6 +1491,11 @@ std::string PlayerEngine::Stop() {
 }
 std::string PlayerEngine::Unload() {
   EnsurePlayer();
+  if (WebActive()) {
+    WebVideoEngine::Instance().Unload();
+    std::lock_guard lock(m_mutex);
+    m_webVideoActive = false;
+  }
   AdaptiveMediaSource unloadingAdaptive{nullptr};
   std::string unloadLog;
   {
@@ -1349,6 +1562,18 @@ std::string PlayerEngine::Unload() {
 }
 std::string PlayerEngine::SeekTo(double positionMs) {
   EnsurePlayer();
+  if (WebActive()) {
+    auto web = WebVideoEngine::Instance().State();
+    {
+      std::lock_guard lock(m_mutex);
+      if (web.durationMs <= 0 || positionMs < web.durationMs - 350) {
+        if (m_endedGeneration == m_generation) m_endedGeneration = 0;
+      }
+    }
+    WebVideoEngine::Instance().SeekTo(positionMs);
+    EmitStatus();
+    return WebStatusJson();
+  }
   bool loaded = false;
   {
     std::lock_guard lock(m_mutex);
@@ -1385,18 +1610,21 @@ std::string PlayerEngine::SeekTo(double positionMs) {
 std::string PlayerEngine::SetVolume(double volume) {
   EnsurePlayer();
   m_player.Volume(std::clamp(volume, 0.0, 1.0));
+  if (WebActive()) WebVideoEngine::Instance().SetVolume(volume);
   EmitStatus();
   return StatusJson();
 }
 std::string PlayerEngine::SetMuted(bool muted) {
   EnsurePlayer();
   m_player.IsMuted(muted);
+  if (WebActive()) WebVideoEngine::Instance().SetMuted(muted);
   EmitStatus();
   return StatusJson();
 }
 std::string PlayerEngine::SetRate(double rate) {
   EnsurePlayer();
   m_player.PlaybackSession().PlaybackRate(std::clamp(rate, 0.25, 4.0));
+  if (WebActive()) WebVideoEngine::Instance().SetRate(rate);
   EmitStatus();
   return StatusJson();
 }

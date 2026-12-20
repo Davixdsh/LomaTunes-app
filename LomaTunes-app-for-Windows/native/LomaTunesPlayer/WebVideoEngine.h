@@ -1,0 +1,129 @@
+#pragma once
+// Videoclip engine on WebView2 (Chromium, separate processes).
+//
+// Why: Davi's 0.5.6 log proved Media Foundation rejecting the
+// YouTube HLS segments (MF_E_INVALID_STREAM_DATA) even as H.264
+// 720p in 0.5.7, after the 0.5.6 retry chain collapsed the Windows
+// shell. Chromium decodes that HLS (via MSE + vendored hls.js) and
+// a renderer/GPU failure stays inside its own processes: the worst
+// case is an error status and JS restoring audio, never the shell.
+//
+// Scope is only the clip surface: audio keeps the single
+// MediaPlayer in PlayerEngine (SMTC, queue, position), and this
+// engine sits behind the same TurboModule status contract, so
+// shared JS, controls and the flip logic are unchanged. The page
+// is a local string with no navigation, no login profile (dedicated
+// user-data folder set by the view), no downloads/permissions, and
+// stream URLs/headers are never logged.
+#include <winrt/Microsoft.UI.Dispatching.h>
+#include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.Web.WebView2.Core.h>
+
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace lomatunes {
+
+struct WebVideoState {
+  bool active = false;
+  bool loaded = false;
+  bool playing = false;
+  bool buffering = false;
+  bool ended = false;
+  double positionMs = 0;
+  double durationMs = 0;
+  double volume = 1;
+  bool muted = false;
+  double rate = 1;
+  int64_t width = 0;
+  int64_t height = 0;
+  std::string error;
+  std::string errorCode;
+  int httpStatus = 0;
+};
+
+class WebVideoEngine {
+ public:
+  static WebVideoEngine& Instance();
+
+  // Status changes (including ended) for PlayerEngine to emit
+  // through the existing onPlaybackStatus bridge + SMTC update.
+  void SetStatusCallback(std::function<void(bool ended)> callback);
+
+  // Called by the Fabric video view on the UI STA when its
+  // WebView2 control mounts/unmounts. Detach stops playback so a
+  // torn-down island never keeps a clip (or its processes) alive.
+  void Attach(winrt::Microsoft::UI::Xaml::Controls::WebView2 const& control,
+              winrt::Microsoft::UI::Dispatching::DispatcherQueue const&
+                  dispatcher);
+  void Detach(winrt::Microsoft::UI::Xaml::Controls::WebView2 const& control);
+  void SetResizeMode(std::string mode);
+
+  // Blocking load (worker thread, like PlayerEngine::LoadAsync):
+  // posts the load to the page and waits for canplay/error with a
+  // bounded timeout. One attempt only; failure returns an error
+  // state and JS restores audio (0.5.7 containment stays).
+  WebVideoState Load(std::string uri, bool adaptive,
+                     std::vector<std::pair<std::wstring, std::wstring>> headers,
+                     double positionMs, bool shouldPlay, double volume,
+                     bool muted, double rate);
+  void Play();
+  void Pause();
+  void Stop();
+  void Unload();
+  void SeekTo(double positionMs);
+  void SetVolume(double volume);
+  void SetMuted(bool muted);
+  void SetRate(double rate);
+  WebVideoState State();
+  void ReportError(std::string code, std::string message);
+
+ private:
+  WebVideoEngine() = default;
+  winrt::fire_and_forget EnsureCore(
+      winrt::Microsoft::UI::Xaml::Controls::WebView2 control);
+  void ConfigureCore(
+      winrt::Microsoft::Web::WebView2::Core::CoreWebView2 const& core);
+  void OnPageMessage(std::string json);
+  void Fail(std::string code, std::string message, int httpStatus = 0);
+  void PostCommand(std::string json);
+  void Notify(bool ended = false);
+
+  std::mutex m_mutex;
+  std::condition_variable m_cv;
+  WebVideoState m_state;
+  std::function<void(bool)> m_onStatus;
+  winrt::Microsoft::UI::Xaml::Controls::WebView2 m_control{nullptr};
+  winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{nullptr};
+  bool m_coreReady = false;
+  bool m_pageReady = false;
+  bool m_coreFailed = false;
+  uint64_t m_loadGeneration = 0;
+  bool m_loadSettled = true;
+  std::string m_pendingLoadJson;
+  std::string m_resizeMode = "contain";
+  std::vector<std::pair<std::wstring, std::wstring>> m_headers;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      WebMessageReceived_revoker m_message;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      ProcessFailed_revoker m_processFailed;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      NavigationStarting_revoker m_navigation;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      NewWindowRequested_revoker m_newWindow;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      DownloadStarting_revoker m_download;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      PermissionRequested_revoker m_permission;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      WebResourceRequested_revoker m_resourceRequested;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      WebResourceResponseReceived_revoker m_resourceResponse;
+};
+
+}  // namespace lomatunes

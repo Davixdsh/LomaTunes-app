@@ -86,17 +86,17 @@ test('native engine covers SMTC, adaptive, range headers, no url logging', () =>
 
 test('fabric video component registered and codegen present', () => {
   const view = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  // Real pixels: MediaPlayerElement in a XamlIsland connected through the
-  // ContentIslandComponentView, rendering the engine's single MediaPlayer.
-  // The old empty composition brush was the grey frozen screen.
+  // Real pixels: WebView2 (Chromium, isolated processes) in a
+  // XamlIsland connected through the ContentIslandComponentView.
+  // Media Foundation rejected the YouTube HLS even as H.264 720p
+  // (0.5.7) after the 0.5.6 shell collapse; audio keeps the
+  // single MediaPlayer behind the same status contract.
   assert.ok(view.includes('SetContentIslandComponentViewInitializer'));
-  assert.ok(view.includes('MediaPlayerElement'));
+  assert.ok(view.includes('Controls::WebView2'));
+  assert.ok(!view.includes('MediaPlayerElement'));
   assert.ok(view.includes('XamlIsland'));
-  assert.ok(view.includes('auto player = lomatunes::PlayerEngine::Instance().Player();'));
-  assert.ok(view.includes('m_element.SetMediaPlayer(player);'));
-  assert.ok(view.includes('AreTransportControlsEnabled(false)'));
+  assert.ok(view.includes('WebVideoEngine::Instance().Attach(m_element, m_dispatcher)'));
   assert.ok(view.includes('IsHitTestVisible(false)'));
-  assert.ok(view.includes('Stretch::UniformToFill'));
   assert.ok(view.includes('Destroying'), 'island teardown tied to view lifetime');
   assert.ok(!view.includes('CreateSurfaceBrush'), 'no empty brush surface');
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
@@ -193,7 +193,7 @@ test('flip/history/token audit guards', () => {
   assert.match(engine, /mediaEnded ignored spurious/);
   assert.match(engine, /beyondReported/);
   const surface = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  assert.match(surface, /PosterSource\(nullptr\)/);
+  assert.match(surface, /DefaultBackgroundColor/);
   assert.match(surface, /HorizontalAlignment::Stretch/);
   // Token: web clients only, fresh-token retry, account recs wired.
   const innertube = read('../shared/python/ytdlp/innertube.py');

@@ -59,7 +59,7 @@ test('video element fills a root grid pinned to the Fabric frame size', () => {
   assert.match(src, /args\.NewLayoutMetrics\(\), "event"/);
   assert.match(src, /ApplyLayoutMetrics\(newLayoutMetrics, "codegen"\)/);
   const teardown = src.slice(src.indexOf('::Teardown()'),
-    src.indexOf('::AttachPlayer'));
+    src.indexOf('::ApplyFrameSize'));
   assert.match(teardown, /m_layoutMetricsChanged\.revoke\(\)/);
   const apply = src.slice(src.indexOf('::ApplyLayoutMetrics'),
     src.indexOf('::UpdateLayoutMetrics'));
@@ -77,8 +77,8 @@ test('video element fills a root grid pinned to the Fabric frame size', () => {
   const videoView = read('src/adapters/PlayerVideoView.windows.js');
   assert.match(videoView, /position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%'/);
   assert.doesNotMatch(videoView, /absoluteFillObject, layerStyles\.surface/);
-  // Force-frame never consumes its one shot at height 0.
-  assert.match(src, /elementWidth > 0 && elementHeight > 0/);
+  // WebView2 surface: no force-frame/seek-to-self machinery.
+  assert.doesNotMatch(src, /AttachPlayer|SetMediaPlayer/);
 });
 
 test('initial bitrate is an exact available variant at or below the cap', () => {

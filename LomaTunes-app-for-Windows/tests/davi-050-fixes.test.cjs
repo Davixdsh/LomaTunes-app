@@ -25,7 +25,9 @@ test('flip supersede is explicit and queue never moves mid-flip', () => {
 test('native stages marshal to the UI thread and carry real codes', () => {
   const view = read(W + 'native/LomaTunesPlayer/LomaTunesVideoView.cpp');
   assert.match(view, /DispatcherQueue::GetForCurrentThread/);
-  assert.match(view, /TryEnqueue/);
+  // Clip commands marshal to the WebView2 UI dispatcher.
+  const web = read(W + 'native/LomaTunesPlayer/WebVideoEngine.cpp');
+  assert.match(web, /TryEnqueue/);
   assert.match(view, /video-surface dispatcher captured=/);
   const engine = read(W + 'native/LomaTunesPlayer/PlayerEngine.cpp');
   assert.match(engine, /mediaFailed ignored stale-source/);

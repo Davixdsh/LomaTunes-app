@@ -1,0 +1,118 @@
+// Static contracts for the WebView2 videoclip proof.
+// Davi's 0.5.6 flip collapsed the Windows shell through Media
+// Foundation HLS retries; 0.5.7 contained it but the same HLS was
+// still rejected as H.264 720p (MF_E_INVALID_STREAM_DATA). The clip
+// now renders in Chromium (separate processes) behind the same JS
+// status contract; audio stays on the single MediaPlayer. Only a
+// real Windows build + Davi's PC prove pixels; these pin the
+// mechanisms so they cannot silently regress.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.join(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const web = () => read('native/LomaTunesPlayer/WebVideoEngine.cpp');
+const engine = () => read('native/LomaTunesPlayer/PlayerEngine.cpp');
+const view = () => read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
+
+test('clip surface is WebView2 in the island, not MediaPlayerElement', () => {
+  const src = view();
+  assert.match(src, /Controls::WebView2\{\}/);
+  assert.doesNotMatch(src, /MediaPlayerElement/);
+  assert.doesNotMatch(src, /SetMediaPlayer/);
+  assert.match(src, /WebVideoEngine::Instance\(\)\.Attach\(m_element, m_dispatcher\)/);
+  assert.match(src, /WebVideoEngine::Instance\(\)\.Detach\(m_element\)/);
+  assert.match(src, /m_element\.Close\(\)/);
+  assert.match(src, /IsHitTestVisible\(false\)/);
+  // Isolated profile, never the web-session login folder.
+  assert.match(src, /WEBVIEW2_USER_DATA_FOLDER/);
+  assert.match(src, /webview2-video/);
+  assert.doesNotMatch(src, /\\\\web-session|WebSessionWindow/);
+  assert.match(src, /--autoplay-policy=no-user-gesture-required/);
+});
+
+test('page is local, hls.js vendored, 720p cap and one attempt kept', () => {
+  const src = web();
+  assert.match(src, /NavigateToString/);
+  assert.doesNotMatch(src, /Navigate\(winrt::hstring\(L"https/);
+  assert.match(src, /#include "HlsJs\.inc"/);
+  assert.ok(fs.existsSync(path.join(root,
+    'native/LomaTunesPlayer/hls.min.js')));
+  assert.ok(fs.existsSync(path.join(root,
+    'native/LomaTunesPlayer/HLS_JS_LICENSE')));
+  assert.match(src, /level\.height<=720/);
+  assert.match(src, /autoLevelCapping/);
+  // Bounded wait, timeout is an error, never a retry loop.
+  assert.match(src, /wait_for\(lock, std::chrono::seconds\(15\)/);
+  assert.match(src, /WEBVIDEO_LOAD_TIMEOUT/);
+  assert.doesNotMatch(src, /for \(.*retry|while \(.*attempt/);
+});
+
+test('navigation, downloads and permissions are locked down', () => {
+  const src = web();
+  assert.match(src, /NavigationStarting/);
+  assert.match(src, /args\.Cancel\(true\)/);
+  assert.match(src, /NewWindowRequested/);
+  assert.match(src, /DownloadStarting/);
+  assert.match(src, /PermissionRequested/);
+  assert.match(src, /CoreWebView2PermissionState::Deny/);
+  assert.match(src, /AreDevToolsEnabled\(false\)/);
+  assert.match(src, /IsPasswordAutosaveEnabled\(false\)/);
+  // Process death becomes an error status (JS restores audio).
+  assert.match(src, /ProcessFailed/);
+  assert.match(src, /WEBVIEW2_PROCESS_FAILED/);
+});
+
+test('media headers replayed by allowlist, never logged', () => {
+  const src = web() + engine();
+  assert.match(src, /AddWebResourceRequestedFilter\(\s*L"https:\/\/\*\.googlevideo\.com\/\*"/);
+  assert.match(engine(), /lower == L"user-agent" \|\| lower == L"referer"/);
+  assert.match(web(), /Access-Control-Allow-Origin/);
+  // No log line carries the stream uri or header values.
+  for (const line of web().split('\n')) {
+    if (line.includes('player_log::Write')) {
+      assert.doesNotMatch(line, /uri|header/i, line);
+    }
+  }
+});
+
+test('player contract unchanged: flip, commands, SMTC delegate', () => {
+  const src = engine();
+  assert.match(src, /if \(mediaType == "video"\)/);
+  assert.match(src, /WebVideoEngine::Instance\(\)\.Load\(/);
+  // Audio detached before clip load; clip stopped on audio load.
+  assert.match(src, /m_player\.Source\(nullptr\)/);
+  assert.match(src, /WebVideoEngine::Instance\(\)\.Unload\(\)/);
+  for (const cmd of ['Play', 'Pause', 'Stop', 'SeekTo', 'SetVolume',
+                     'SetMuted', 'SetRate']) {
+    assert.match(src, new RegExp(
+      `WebVideoEngine::Instance\\(\\)\\.${cmd}\\(`), cmd);
+  }
+  // Ended reported once through the same status bridge.
+  assert.match(src, /OnWebVideoStatus\(bool ended\)/);
+  assert.match(src, /m_endedGeneration == m_generation\) return;/);
+  // SMTC timeline/status mirror the web clock in clip mode.
+  assert.match(src, /UpdateTimelineProperties\(timeline\)/);
+  assert.match(src, /web\.playing \? MediaPlaybackStatus::Playing/);
+  // Same status JSON shape as the MediaPlayer path.
+  const webStatus = src.slice(src.indexOf('WebStatusJson(bool'),
+    src.indexOf('void PlayerEngine::SetCallbacks') > -1
+      ? src.length : src.length);
+  for (const field of ['isLoaded', 'isPlaying', 'positionMillis',
+                       'durationMillis', 'didJustFinish', 'mediaType',
+                       'videoWidth', 'errorCode']) {
+    assert.ok(webStatus.includes(field), field);
+  }
+});
+
+test('vcxproj compiles the web engine; Android untouched by design', () => {
+  const proj = read('windows/LomaTunesWindows/LomaTunesWindows.vcxproj');
+  assert.match(proj, /WebVideoEngine\.cpp/);
+  assert.match(proj, /WebVideoEngine\.h/);
+  // Shared JS surface unchanged: same spec, same adapter contract.
+  const spec = read('src/specs/LomaTunesVideoViewNativeComponent.ts');
+  assert.match(spec, /resizeMode/);
+  assert.match(spec, /active/);
+});
