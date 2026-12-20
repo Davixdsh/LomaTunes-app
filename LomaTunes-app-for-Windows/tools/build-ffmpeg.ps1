@@ -89,6 +89,9 @@ function Invoke-FFmpeg([string]$Exe, [string[]]$Arguments) {
 # MSYS2 bash (mingw64 environment). -Stream lets long builds print
 # live into the CI log instead of buffering for minutes.
 function Invoke-MsysBash([string]$Script, [switch]$Stream) {
+  # bash -lc does not reliably put /mingw64/bin on PATH on the
+  # runner (pacman installed gcc, command -v still failed).
+  $Script = 'export PATH=/mingw64/bin:$PATH; ' + $Script
   $bash = Join-Path $MsysRoot 'usr\bin\bash.exe'
   if (-not (Test-Path -LiteralPath $bash)) {
     throw "MSYS2 bash not found at $bash. Install MSYS2 (https://www.msys2.org) or pass -MsysRoot; the GitHub Windows runner ships it at C:\msys64."
