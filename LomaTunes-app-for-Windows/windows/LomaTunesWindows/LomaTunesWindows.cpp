@@ -382,7 +382,9 @@ void FullscreenLateResize(int seq) {
                  std::to_wstring(r.right - r.left) + L"x" +
                  std::to_wstring(r.bottom - r.top));
       g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
-          r.left, r.top, r.right - r.left, r.bottom - r.top});
+          static_cast<int32_t>(r.left), static_cast<int32_t>(r.top),
+          static_cast<int32_t>(r.right - r.left),
+          static_cast<int32_t>(r.bottom - r.top)});
       LogWindowGeometry(g_appWindow, L"fullscreen geometry after");
       return;
     }
@@ -395,7 +397,9 @@ void FullscreenLateResize(int seq) {
                std::to_wstring(r.bottom - r.top - 1) +
                L" then restore");
     g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
-        r.left, r.top, r.right - r.left, r.bottom - r.top - 1});
+          static_cast<int32_t>(r.left), static_cast<int32_t>(r.top),
+          static_cast<int32_t>(r.right - r.left),
+          static_cast<int32_t>(r.bottom - r.top - 1)});
     PostToUi(g_bounceQueued, [seq, r] {
       using namespace winrt::Microsoft::UI::Windowing;
       try {
@@ -405,7 +409,9 @@ void FullscreenLateResize(int seq) {
           return;  // left fullscreen mid-bounce: never resize back
         }
         g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
-            r.left, r.top, r.right - r.left, r.bottom - r.top});
+          static_cast<int32_t>(r.left), static_cast<int32_t>(r.top),
+          static_cast<int32_t>(r.right - r.left),
+          static_cast<int32_t>(r.bottom - r.top)});
         StartupLog(L"fullscreen bounce restore seq=" +
                    std::to_wstring(seq));
         LogWindowGeometry(g_appWindow, L"fullscreen geometry after");
