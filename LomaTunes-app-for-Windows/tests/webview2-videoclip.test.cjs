@@ -10,6 +10,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -223,4 +224,112 @@ test('0.6.0 timeout: startPosition, stage logs, bounded recovery', () => {
       assert.doesNotMatch(line, /uri|header/i, line);
     }
   }
+});
+
+test('0.6.1 bridge loader: adaptive loads bypass synthesized response', () => {
+  const src = web();
+  // Davi 0.6.1: manifest proxied 200, loader timed out at 15s,
+  // same master refetched, no manifest-parsed/segment. Adaptive
+  // loads now go through the message bridge, never page XHR/CORS.
+  assert.match(src, /loader:BridgeLoader/);
+  assert.match(src, /type:'fetch'/);
+  assert.match(src, /fetch-chunk/);
+  assert.match(src, /FetchForPage/);
+  assert.match(src, /IsGoogleVideoUri/);
+  assert.match(src, /webvideo bridge kind=/);
+  // Proxy siblings fixed for the progressive fallback: stream
+  // built on a background thread, response set on the UI thread,
+  // newline-delimited headers (no stray \r in values).
+  assert.match(src, /resume_background\(\)/);
+  assert.match(src, /resume_foreground\(dispatcher\)/);
+  assert.doesNotMatch(src, /Access-Control-Allow-Origin: \*\\r\\n/);
+  for (const line of src.split('\n')) {
+    if (line.includes('player_log::Write') &&
+        (line.includes('bridge') || line.includes('proxy'))) {
+      assert.doesNotMatch(line, /uri|header/i, line);
+    }
+  }
+
+  // Run the actual page script with mocks and drive the loader.
+  const script = src.match(/<script>\n(\(function\(\)[\s\S]*?)<\/script>/)[1];
+  const posted = [];
+  let messageHandler = null;
+  let hlsConfig = null;
+  const handlers = {};
+  function Hls(config) {
+    hlsConfig = config;
+    this.on = (event, fn) => { handlers[event] = fn; };
+    this.attachMedia = () => handlers[Hls.Events.MEDIA_ATTACHED]();
+    this.loadSource = () => {};
+    this.destroy = () => {};
+  }
+  Hls.isSupported = () => true;
+  Hls.Events = {MEDIA_ATTACHED: 'ma', MANIFEST_PARSED: 'mp',
+    LEVEL_LOADED: 'll', FRAG_LOADED: 'fl', BUFFER_APPENDED: 'ba',
+    ERROR: 'err'};
+  Hls.ErrorTypes = {NETWORK_ERROR: 'networkError',
+    MEDIA_ERROR: 'mediaError'};
+  const video = {style: {}, readyState: 0, paused: true, ended: false,
+    currentTime: 0, duration: NaN, volume: 1, muted: false,
+    playbackRate: 1, videoWidth: 0, videoHeight: 0,
+    addEventListener() {}, pause() {}, load() {},
+    removeAttribute() {}, canPlayType: () => ''};
+  const sandbox = {
+    document: {getElementById: () => video},
+    chrome: {webview: {
+      postMessage: (json) => posted.push(JSON.parse(json)),
+      addEventListener: (name, fn) => { messageHandler = fn; },
+    }},
+    window: {Hls}, Hls, console, setTimeout, clearTimeout,
+    performance, TextDecoder, atob,
+  };
+  vm.runInNewContext(script, sandbox);
+  messageHandler({data: {type: 'load', generation: 1,
+    uri: 'https://manifest.googlevideo.com/api/manifest/x.m3u8',
+    adaptive: true, positionMs: 42000, shouldPlay: false,
+    volume: 1, muted: false, rate: 1, resizeMode: 'contain'}});
+  assert.equal(typeof hlsConfig.loader, 'function');
+
+  const b64 = (bytes) => Buffer.from(bytes).toString('base64');
+  const drive = (context, chunks, status = 200) => {
+    let result = null;
+    const loader = new hlsConfig.loader(hlsConfig);
+    loader.load(context, {timeout: 5000}, {
+      onSuccess: (response, stats) => { result = {response, stats}; },
+      onError: (error) => { result = {error}; },
+      onTimeout: () => { result = {timeout: true}; },
+    });
+    const fetchPost = posted.filter((m) => m.type === 'fetch').pop();
+    chunks.forEach((data, seq) => messageHandler({data: {
+      type: 'fetch-chunk', id: fetchPost.id, seq,
+      total: chunks.length, status,
+      error: status >= 400, data,
+    }}));
+    return {result, fetchPost, loader};
+  };
+
+  // Master/variant playlist: text response.
+  const manifest = drive(
+    {url: 'https://manifest.googlevideo.com/x.m3u8', responseType: ''},
+    [b64('#EXTM3U\n')]);
+  assert.equal(manifest.result.response.data, '#EXTM3U\n');
+  assert.equal(manifest.result.stats.loaded, 8);
+  assert.ok(manifest.result.stats.loading.end >=
+    manifest.result.stats.loading.start);
+
+  // Media segment: ranged arraybuffer reassembled from chunks.
+  const segment = drive(
+    {url: 'https://rr1.googlevideo.com/videoplayback',
+     responseType: 'arraybuffer', rangeStart: 10, rangeEnd: 20},
+    [b64([1, 2, 3]), b64([4, 5])]);
+  assert.equal(segment.fetchPost.rangeStart, 10);
+  assert.equal(segment.fetchPost.rangeEnd, 20);
+  assert.deepEqual([...new Uint8Array(segment.result.response.data)],
+    [1, 2, 3, 4, 5]);
+
+  // Expired signed URL surfaces as the HTTP code for hls.js.
+  const expired = drive(
+    {url: 'https://rr1.googlevideo.com/videoplayback',
+     responseType: 'arraybuffer'}, [''], 403);
+  assert.equal(expired.result.error.code, 403);
 });

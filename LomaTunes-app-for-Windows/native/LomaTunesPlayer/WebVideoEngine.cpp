@@ -5,6 +5,7 @@
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.System.Threading.h>
 #include <winrt/Windows.Web.Http.h>
 #include <winrt/Windows.Web.Http.Headers.h>
 
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cwctype>
 #include <thread>
 
 using namespace winrt::Windows::Data::Json;
@@ -58,7 +60,119 @@ const char* kPageTail = R"PAGE(
     if(extra) for(var k in extra) o[k]=extra[k]; post(o); }
   function fail(code,http){ destroyHls(); v.pause(); v.removeAttribute('src'); v.load(); post({type:'error',code:code,httpStatus:http||0}); }
   function destroyHls(){ if(hls){ try{hls.destroy();}catch(e){} hls=null; } }
+  // Davi 0.6.1: media-attached, master manifest proxied 200 in
+  // ~1.9s, then no manifest-parsed and no segment; hls.js timed
+  // the loader out at 15s, refetched the same master, and the
+  // native timeout killed the flip. The synthesized
+  // WebResourceRequested response never completed in the page
+  // (same delivery since the proxy landed in 0.6.0, never once
+  // parsed), so XHR/fetch + CORS + stream delivery is the broken
+  // layer, not the CDN, codec or start position. Adaptive loads
+  // therefore bypass that layer entirely: a custom hls.js loader
+  // asks the native side over the webview message bridge, native
+  // fetches with the allowlisted headers (manifest, variant,
+  // init and media segments, ranges included) and returns the
+  // bytes base64 in bounded chunks. No cross-origin request is
+  // made by the page at all, so CORS/preflight/synthesized-stream
+  // siblings cannot recur on this path. The proxy stays only for
+  // the progressive <video src> fallback.
+  var pendingFetches={}, fetchSeq=0, bridgeLoads=0;
+  function b64ToBytes(b64){
+    var bin=atob(b64||''), out=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i);
+    return out;
+  }
+  function BridgeLoader(config){
+    this.config=config||{};
+    this.context=null; this.callbacks=null; this.id=0;
+    this.timer=0; this.settled=false;
+    // LoadStats shape hls.js 1.5 reads (plus legacy aliases).
+    this.stats={aborted:false,loaded:0,total:0,retry:0,chunkCount:0,
+      bwEstimate:0,trequest:0,tfirst:0,tload:0,
+      loading:{start:0,first:0,end:0},parsing:{start:0,end:0},
+      buffering:{start:0,first:0,end:0}};
+  }
+  BridgeLoader.prototype.load=function(context,config,callbacks){
+    this.context=context; this.callbacks=callbacks;
+    var now=performance.now();
+    this.stats.loading.start=now; this.stats.trequest=now;
+    var id=++fetchSeq; this.id=id;
+    pendingFetches[id]={loader:this,context:context,
+      callbacks:callbacks,chunks:[],received:0,total:-1,status:0};
+    bridgeLoads++;
+    if(bridgeLoads<=3) stage('bridge-load',{count:bridgeLoads});
+    var timeout=(config&&config.timeout)||30000;
+    var self=this;
+    this.timer=setTimeout(function(){
+      if(self.settled) return;
+      self.settled=true; delete pendingFetches[id];
+      stage('bridge-timeout',{httpStatus:0});
+      callbacks.onTimeout(self.stats,context,null);
+    },timeout);
+    post({type:'fetch',id:id,url:context.url,
+      rangeStart:(typeof context.rangeStart==='number'?
+        context.rangeStart:-1),
+      rangeEnd:(typeof context.rangeEnd==='number'?
+        context.rangeEnd:-1)});
+  };
+  BridgeLoader.prototype.abort=function(){
+    if(this.timer) clearTimeout(this.timer);
+    if(this.id) delete pendingFetches[this.id];
+    if(!this.settled){
+      this.settled=true; this.stats.aborted=true;
+      if(this.callbacks&&this.callbacks.onAbort)
+        this.callbacks.onAbort(this.stats,this.context,null);
+    }
+  };
+  BridgeLoader.prototype.destroy=function(){
+    if(this.timer) clearTimeout(this.timer);
+    if(this.id) delete pendingFetches[this.id];
+    this.settled=true; this.callbacks=null;
+  };
+  function handleFetchChunk(msg){
+    var p=pendingFetches[msg.id];
+    if(!p||p.loader.settled) return;
+    var loader=p.loader;
+    if(msg.error||(msg.status&&msg.status>=400)){
+      loader.settled=true;
+      if(loader.timer) clearTimeout(loader.timer);
+      delete pendingFetches[msg.id];
+      stage('bridge-error',{httpStatus:msg.status||0});
+      p.callbacks.onError({code:msg.status||0,text:'bridge'},
+        p.context,null);
+      return;
+    }
+    if(p.total<0){
+      p.total=msg.total||1; p.status=msg.status||200;
+      loader.stats.loading.first=Math.max(performance.now(),
+        loader.stats.loading.start);
+      loader.stats.tfirst=loader.stats.loading.first;
+    }
+    if(!p.chunks[msg.seq]){
+      p.chunks[msg.seq]=b64ToBytes(msg.data);
+      p.received++;
+    }
+    if(p.received<p.total) return;
+    loader.settled=true;
+    if(loader.timer) clearTimeout(loader.timer);
+    delete pendingFetches[msg.id];
+    var len=0,i;
+    for(i=0;i<p.total;i++) len+=p.chunks[i].length;
+    var bytes=new Uint8Array(len), off=0;
+    for(i=0;i<p.total;i++){ bytes.set(p.chunks[i],off);
+      off+=p.chunks[i].length; }
+    var now=performance.now();
+    loader.stats.loading.end=Math.max(now,loader.stats.loading.first);
+    loader.stats.tload=loader.stats.loading.end;
+    loader.stats.loaded=len; loader.stats.total=len;
+    loader.stats.chunkCount=p.total;
+    var data=p.context.responseType==='arraybuffer'?bytes.buffer:
+      new TextDecoder('utf-8').decode(bytes);
+    p.callbacks.onSuccess({url:p.context.url,data:data},
+      loader.stats,p.context,null);
+  }
   function load(msg){
+    pendingFetches={}; bridgeLoads=0;
     generation=msg.generation||0; waitingLogged=0;
     destroyHls();
     v.pause(); v.removeAttribute('src'); v.load();
@@ -104,7 +218,7 @@ const char* kPageTail = R"PAGE(
         // HLS is already fragmented MP4 (near-passthrough), so
         // main-thread transmux costs little.
         hls=new Hls({capLevelToPlayerSize:false,maxBufferLength:30,
-          backBufferLength:30,enableWorker:false,
+          backBufferLength:30,enableWorker:false,loader:BridgeLoader,
           startPosition:startAt>0.35?startAt:-1,
           manifestLoadingTimeOut:15000,levelLoadingTimeOut:15000,
           fragLoadingTimeOut:20000,fragLoadingMaxRetry:2,
@@ -194,13 +308,14 @@ const char* kPageTail = R"PAGE(
     var msg=ev.data;
     if(typeof msg==='string'){ try{msg=JSON.parse(msg);}catch(e){return;} }
     if(!msg||!msg.type) return;
+    if(msg.type==='fetch-chunk'){ handleFetchChunk(msg); return; }
     if(msg.type==='load'){ load(msg); return; }
     if(msg.generation&&msg.generation!==generation) return;
     switch(msg.type){
       case 'play': var p=v.play(); if(p) p.catch(function(){}); break;
       case 'pause': v.pause(); break;
       case 'stop': v.pause(); try{v.currentTime=0;}catch(e){} state(); break;
-      case 'unload': destroyHls(); v.pause();
+      case 'unload': pendingFetches={}; destroyHls(); v.pause();
         v.removeAttribute('src'); v.load(); break;
       case 'seek': try{v.currentTime=Math.max(0,msg.positionMs/1000);}catch(e){}
         state(); break;
@@ -295,6 +410,40 @@ std::wstring WritePageFiles() {
 namespace http = winrt::Windows::Web::Http;
 namespace streams = winrt::Windows::Storage::Streams;
 
+// One shared client for proxy + bridge fetches: a fresh HttpClient
+// per segment paid a new TLS handshake to the CDN every fragment.
+http::HttpClient SharedHttpClient() {
+  static http::HttpClient client;
+  return client;
+}
+
+bool IsGoogleVideoUri(winrt::Windows::Foundation::Uri const& uri) {
+  if (uri.SchemeName() != L"https") return false;
+  std::wstring host(uri.Host());
+  std::transform(host.begin(), host.end(), host.begin(),
+                 [](wchar_t c) { return std::towlower(c); });
+  return host == L"googlevideo.com" ||
+         (host.size() > 16 &&
+          host.compare(host.size() - 16, 16, L".googlevideo.com") == 0);
+}
+
+std::string Base64Encode(const uint8_t* data, size_t size) {
+  static const char* table =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((size + 2) / 3) * 4);
+  for (size_t i = 0; i < size; i += 3) {
+    uint32_t value = static_cast<uint32_t>(data[i]) << 16;
+    if (i + 1 < size) value |= static_cast<uint32_t>(data[i + 1]) << 8;
+    if (i + 2 < size) value |= data[i + 2];
+    out += table[(value >> 18) & 63];
+    out += table[(value >> 12) & 63];
+    out += i + 1 < size ? table[(value >> 6) & 63] : '=';
+    out += i + 2 < size ? table[value & 63] : '=';
+  }
+  return out;
+}
+
 // The bundled WebView2 projection has no named deferral type
 // (C2039 in the 0.6.0 build), so take whatever GetDeferral
 // returns by deduction instead of naming it.
@@ -303,9 +452,23 @@ winrt::fire_and_forget ProxyMediaRequest(
     webview2::CoreWebView2Environment environment,
     webview2::CoreWebView2WebResourceRequestedEventArgs args,
     Deferral deferral,
+    winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher,
     std::vector<std::pair<std::wstring, std::wstring>> headers) {
+  // Everything read from the event args happens here, on the UI
+  // STA that raised the event. The fetch and the response stream
+  // are then built on a background thread (Microsoft: the content
+  // stream "should be agile or be created from a background
+  // thread"; WebView2 reads it from a background thread, and a
+  // UI-STA stream can stall that read -- Davi 0.6.1's manifest
+  // response never completed in the page). Setting the response
+  // and completing the deferral resume on the UI thread.
   std::wstring uri(args.Request().Uri());
   std::wstring method(args.Request().Method());
+  std::wstring range;
+  try {
+    range = std::wstring(args.Request().Headers().GetHeader(L"Range"));
+  } catch (...) {
+  }
   bool const manifest = uri.find(L".m3u8") != std::wstring::npos ||
                         uri.find(L"/api/manifest/") != std::wstring::npos;
   const char* kind = manifest ? "manifest" : "media";
@@ -317,19 +480,19 @@ winrt::fire_and_forget ProxyMediaRequest(
   };
   try {
     if (method == L"OPTIONS") {
-      // CORS preflight (hls.js Range requests): answer locally.
+      // CORS preflight (Range requests): answer locally. Header
+      // lines are newline-delimited, as documented/sampled; the
+      // old CRLF form left a stray \r in every value.
       streams::InMemoryRandomAccessStream empty;
       respond(empty, 204, L"No Content",
-              L"Access-Control-Allow-Origin: *\r\n"
-              L"Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
-              L"Access-Control-Allow-Headers: Range\r\n"
-              L"Access-Control-Max-Age: 86400\r\n");
+              L"Access-Control-Allow-Origin: *\n"
+              L"Access-Control-Allow-Methods: GET, HEAD, OPTIONS\n"
+              L"Access-Control-Allow-Headers: Range\n"
+              L"Access-Control-Max-Age: 86400\n");
       deferral.Complete();
       co_return;
     }
-    // One shared client: a fresh HttpClient per segment paid a
-    // new TLS handshake to the CDN for every fragment.
-    static http::HttpClient client;
+    co_await winrt::resume_background();
     http::HttpRequestMessage request(
         method == L"HEAD" ? http::HttpMethod::Head() : http::HttpMethod::Get(),
         winrt::Windows::Foundation::Uri(winrt::hstring(uri)));
@@ -337,15 +500,12 @@ winrt::fire_and_forget ProxyMediaRequest(
       request.Headers().TryAppendWithoutValidation(
           winrt::hstring(header.first), winrt::hstring(header.second));
     }
-    try {
-      auto range = args.Request().Headers().GetHeader(L"Range");
-      if (!range.empty()) {
-        request.Headers().TryAppendWithoutValidation(L"Range", range);
-      }
-    } catch (...) {
+    if (!range.empty()) {
+      request.Headers().TryAppendWithoutValidation(
+          L"Range", winrt::hstring(range));
     }
     auto const started = std::chrono::steady_clock::now();
-    auto response = co_await client.SendRequestAsync(
+    auto response = co_await SharedHttpClient().SendRequestAsync(
         request, http::HttpCompletionOption::ResponseHeadersRead);
     int const status = static_cast<int>(response.StatusCode());
     streams::IBuffer buffer{nullptr};
@@ -356,17 +516,17 @@ winrt::fire_and_forget ProxyMediaRequest(
                                std::chrono::steady_clock::now() - started)
                                .count();
     std::wstring responseHeaders =
-        L"Access-Control-Allow-Origin: *\r\n"
+        L"Access-Control-Allow-Origin: *\n"
         L"Access-Control-Expose-Headers: Content-Length, "
-        L"Content-Range, Accept-Ranges\r\n"
-        L"Accept-Ranges: bytes\r\n";
+        L"Content-Range, Accept-Ranges\n"
+        L"Accept-Ranges: bytes\n";
     // Content-Length always: the synthesized response otherwise
     // leaves Chromium guessing the fragment size. Manifest and
     // segment types are pinned when the CDN omits or genericizes
     // them, so hls.js/MSE never sniff a wrong type.
     responseHeaders += L"Content-Length: " +
                        std::to_wstring(buffer ? buffer.Length() : 0) +
-                       L"\r\n";
+                       L"\n";
     std::wstring contentType;
     try {
       auto parsed = response.Content().Headers().ContentType();
@@ -383,13 +543,13 @@ winrt::fire_and_forget ProxyMediaRequest(
       contentType = L"video/mp4";
     }
     if (!contentType.empty()) {
-      responseHeaders += L"Content-Type: " + contentType + L"\r\n";
+      responseHeaders += L"Content-Type: " + contentType + L"\n";
     }
     try {
       auto contentRange = response.Content().Headers().ContentRange();
       if (contentRange) {
         responseHeaders += L"Content-Range: " +
-                           std::wstring(contentRange.ToString()) + L"\r\n";
+                           std::wstring(contentRange.ToString()) + L"\n";
       }
     } catch (...) {
     }
@@ -402,6 +562,8 @@ winrt::fire_and_forget ProxyMediaRequest(
       writer.DetachStream();
       stream.Seek(0);
     }
+    uint64_t const streamBytes = stream.Size();
+    if (dispatcher) co_await winrt::resume_foreground(dispatcher);
     respond(stream, status, response.ReasonPhrase(), responseHeaders);
     // Davi 0.6.0: media success was silent, so the log could not
     // tell "no segment requested" from "segments fine, MSE
@@ -415,14 +577,16 @@ winrt::fire_and_forget ProxyMediaRequest(
       player_log::Write(std::string("webvideo proxy kind=") + kind +
                         " status=" + std::to_string(status) + " bytes=" +
                         std::to_string(buffer ? buffer.Length() : 0) +
+                        " streamBytes=" + std::to_string(streamBytes) +
                         " elapsedMs=" + std::to_string(elapsedMs));
     }
   } catch (...) {
     player_log::Write(std::string("webvideo proxy error kind=") + kind);
     try {
+      if (dispatcher) co_await winrt::resume_foreground(dispatcher);
       streams::InMemoryRandomAccessStream empty;
       respond(empty, 502, L"Bad Gateway",
-              L"Access-Control-Allow-Origin: *\r\n");
+              L"Access-Control-Allow-Origin: *\n");
     } catch (...) {
     }
   }
@@ -711,15 +875,109 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
              webview2::CoreWebView2WebResourceRequestedEventArgs const& args) {
         try {
           std::vector<std::pair<std::wstring, std::wstring>> headers;
+          winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{
+              nullptr};
           {
             std::lock_guard lock(m_mutex);
             headers = m_headers;
+            dispatcher = m_dispatcher;
           }
           ProxyMediaRequest(sender.Environment(), args, args.GetDeferral(),
-                            std::move(headers));
+                            dispatcher, std::move(headers));
         } catch (...) {
         }
       });
+}
+
+winrt::fire_and_forget WebVideoEngine::FetchForPage(
+    int64_t id, std::string uri, int64_t rangeStart, int64_t rangeEnd,
+    std::vector<std::pair<std::wstring, std::wstring>> headers) {
+  bool const manifest = uri.find(".m3u8") != std::string::npos ||
+                        uri.find("/api/manifest/") != std::string::npos;
+  const char* kind = manifest ? "manifest" : "media";
+  auto fail = [this, id](int status) {
+    PostCommand("{\"type\":\"fetch-chunk\",\"id\":" + std::to_string(id) +
+                ",\"seq\":0,\"total\":1,\"status\":" +
+                std::to_string(status) + ",\"error\":true,\"data\":\"\"}");
+  };
+  try {
+    winrt::Windows::Foundation::Uri parsed(winrt::to_hstring(uri));
+    if (!IsGoogleVideoUri(parsed)) {
+      player_log::Write(std::string("webvideo bridge rejected kind=") +
+                        kind);
+      fail(0);
+      co_return;
+    }
+    co_await winrt::resume_background();
+    http::HttpRequestMessage request(http::HttpMethod::Get(), parsed);
+    for (auto const& header : headers) {
+      request.Headers().TryAppendWithoutValidation(
+          winrt::hstring(header.first), winrt::hstring(header.second));
+    }
+    if (rangeStart >= 0 && rangeEnd > rangeStart) {
+      request.Headers().TryAppendWithoutValidation(
+          L"Range",
+          winrt::hstring(L"bytes=" + std::to_wstring(rangeStart) + L"-" +
+                         std::to_wstring(rangeEnd - 1)));
+    }
+    auto const started = std::chrono::steady_clock::now();
+    auto response = co_await SharedHttpClient().SendRequestAsync(
+        request, http::HttpCompletionOption::ResponseHeadersRead);
+    int const status = static_cast<int>(response.StatusCode());
+    if (status >= 400) {
+      player_log::Write(std::string("webvideo bridge kind=") + kind +
+                        " status=" + std::to_string(status) +
+                        " bytes=0 chunks=0");
+      fail(status);
+      co_return;
+    }
+    auto buffer = co_await response.Content().ReadAsBufferAsync();
+    uint32_t const length = buffer ? buffer.Length() : 0;
+    // 720p fragments are a few MB; anything near this cap is not
+    // a clip segment and must not balloon memory/base64 messages.
+    if (length > 64u * 1024u * 1024u) {
+      player_log::Write(std::string("webvideo bridge oversize kind=") +
+                        kind + " bytes=" + std::to_string(length));
+      fail(0);
+      co_return;
+    }
+    std::vector<uint8_t> bytes(length);
+    if (length > 0) {
+      auto reader = streams::DataReader::FromBuffer(buffer);
+      reader.ReadBytes(winrt::array_view<uint8_t>(
+          bytes.data(), bytes.data() + bytes.size()));
+    }
+    auto const elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started)
+            .count();
+    // 192 KiB raw per chunk (divisible by 3, so each chunk is
+    // independently base64-decodable in the page).
+    constexpr size_t kChunk = 192 * 1024;
+    size_t const total = length == 0 ? 1 : (length + kChunk - 1) / kChunk;
+    for (size_t seq = 0; seq < total; ++seq) {
+      size_t const offset = seq * kChunk;
+      size_t const count =
+          length == 0 ? 0 : std::min(kChunk, bytes.size() - offset);
+      PostCommand("{\"type\":\"fetch-chunk\",\"id\":" +
+                  std::to_string(id) + ",\"seq\":" + std::to_string(seq) +
+                  ",\"total\":" + std::to_string(total) +
+                  ",\"status\":" + std::to_string(status) +
+                  ",\"data\":\"" +
+                  Base64Encode(bytes.data() + offset, count) + "\"}");
+    }
+    static std::atomic<int> mediaLogged{0};
+    if (manifest || length == 0 || mediaLogged.fetch_add(1) < 6) {
+      player_log::Write(std::string("webvideo bridge kind=") + kind +
+                        " status=" + std::to_string(status) +
+                        " bytes=" + std::to_string(length) +
+                        " chunks=" + std::to_string(total) +
+                        " elapsedMs=" + std::to_string(elapsedMs));
+    }
+  } catch (...) {
+    player_log::Write(std::string("webvideo bridge error kind=") + kind);
+    fail(0);
+  }
 }
 
 void WebVideoEngine::OnPageMessage(std::string json) {
@@ -730,6 +988,22 @@ void WebVideoEngine::OnPageMessage(std::string json) {
     return;
   }
   auto type = Str(message, L"type");
+  if (type == "fetch") {
+    // Bridge loader request from the clip page. The URL is
+    // validated to googlevideo inside FetchForPage and never
+    // logged; headers are the extraction allowlist snapshot.
+    std::vector<std::pair<std::wstring, std::wstring>> headers;
+    {
+      std::lock_guard lock(m_mutex);
+      headers = m_headers;
+    }
+    FetchForPage(static_cast<int64_t>(Num(message, L"id", 0)),
+                 Str(message, L"url"),
+                 static_cast<int64_t>(Num(message, L"rangeStart", -1)),
+                 static_cast<int64_t>(Num(message, L"rangeEnd", -1)),
+                 std::move(headers));
+    return;
+  }
   bool ended = false;
   bool settled = false;
   {

@@ -90,6 +90,12 @@ class WebVideoEngine {
   void ConfigureCore(
       winrt::Microsoft::Web::WebView2::Core::CoreWebView2 const& core);
   void OnPageMessage(std::string json);
+  // Bridge loader fetch (see page script): native GET of one
+  // googlevideo resource with the allowlisted headers, returned
+  // to the page base64 in bounded chunks. URL never logged.
+  winrt::fire_and_forget FetchForPage(
+      int64_t id, std::string uri, int64_t rangeStart, int64_t rangeEnd,
+      std::vector<std::pair<std::wstring, std::wstring>> headers);
   void Fail(std::string code, std::string message, int httpStatus = 0);
   void PostCommand(std::string json);
   void SetSurfaceVisible(bool visible);
