@@ -17,7 +17,7 @@ import { getUserId, logoutUser } from './userService';
 import { clearCloudUserData } from './musicService';
 import { resetRecommendationProfileMemory } from './recommendationProfileService';
 import { resetMusicPreferencesMemory } from './musicPreferencesService';
-import { resetOfflineMemory } from './offlineService';
+import { resetOfflineMemory, deleteUnreferencedOfflineFiles } from './offlineService';
 import { clearSearchCache } from './searchService';
 import { clearAudioSourceCache } from './audioSourceService';
 import { youtubeAuthClearAll, youtubeAuthSetProfile, deleteOfflineFiles } from '../native/YtDlpBridge';
@@ -83,6 +83,18 @@ export async function clearProfileData() {
         && !text.startsWith('@loma_lyrics_cache')
         && text !== '@loma_cover_cache_v1';
     };
+    // Offline files of this profile (and orphans from older clears)
+    // go too, except files another profile still references: the
+    // same song in two profiles is one physical file. Sweep first,
+    // while every registry is still readable; a failure aborts the
+    // clear so it can be retried instead of orphaning files again.
+    const snapshot = await loadProfiles().catch(() => null);
+    const keepIds = (snapshot?.profiles || [])
+      .map(profile => profile.id).filter(id => id !== activeId);
+    const sweep = await deleteUnreferencedOfflineFiles(keepIds);
+    if (!sweep.success) {
+      return { success: false, error: 'Não foi possível apagar os downloads offline deste perfil. Tente de novo.' };
+    }
     const dataKeys = keys.filter(key =>
       DATA_KEY_PREFIXES.some(prefix => String(key).startsWith(prefix))
       && !belongsToOtherProfile(key));
@@ -246,6 +258,13 @@ export async function clearAppData() {
     await youtubeAuthSetProfile(DEFAULT_PROFILE_ID).catch(() => null);
     notifyYouTubeAccountChanged({ signedIn: false });
     await logoutUser().catch(() => null);
+    // Every offline file goes with the app data (no profile registry
+    // survives to reference one). Sweep before the keys so a failure
+    // can be retried with the registries still readable.
+    const sweep = await deleteUnreferencedOfflineFiles([]);
+    if (!sweep.success) {
+      return { success: false, error: 'Não foi possível apagar os downloads offline. Tente de novo.' };
+    }
     const keys = typeof AsyncStorage.getAllKeys === 'function'
       ? await AsyncStorage.getAllKeys() : [];
     const dataKeys = keys.filter(key =>

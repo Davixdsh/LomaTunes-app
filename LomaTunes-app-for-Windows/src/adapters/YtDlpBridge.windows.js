@@ -139,9 +139,25 @@ export async function cleanupCacheFiles(files = []) {
   return request('cache_cleanup', {files: Array.isArray(files) ? files : []});
 }
 export function logStreamEvent() { /* diagnostics hook; native logging lands with Stage 3 player */ }
-export async function downloadOfflineTrack(url, artworkUrl = '') {
+export async function downloadOfflineTrack(url, artworkUrl = '', downloadId = '') {
   // Python writes to %LOCALAPPDATA%\LomaTunes\offline (user data, not cache).
-  return request('offline_download', {url, artworkUrl: artworkUrl || null});
+  // The id enables per-song percent + cancel through the catalog lane
+  // while the download runs on the other catalog worker.
+  return request('offline_download', {url, artworkUrl: artworkUrl || null,
+    downloadId: downloadId || null});
+}
+export async function offlineDownloadStatus(downloadId) {
+  return request('offline_download_status', {downloadId: String(downloadId || '')});
+}
+export async function cancelOfflineDownload(downloadId) {
+  return request('offline_download_cancel', {downloadId: String(downloadId || '')});
+}
+export async function downloadOfflineArtwork(filePath, artworkUrl) {
+  return request('offline_artwork', {filePath: String(filePath || ''),
+    artworkUrl: artworkUrl || null});
+}
+export async function listOfflineFiles() {
+  return request('offline_list_files', {});
 }
 export async function deleteOfflineFiles(files = []) {
   const paths = Array.isArray(files) ? files.filter((path) => typeof path === 'string') : [];

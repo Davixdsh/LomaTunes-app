@@ -264,7 +264,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     // must never delete it). Runs on the catalog executor so a long
     // download never blocks playback extraction.
     @ReactMethod
-    fun downloadOffline(url: String, artworkUrl: String, promise: Promise) {
+    fun downloadOffline(url: String, artworkUrl: String, downloadId: String, promise: Promise) {
         val downloadDir = File(context.filesDir, "offline")
         if (!downloadDir.exists()) downloadDir.mkdirs()
         request(
@@ -272,8 +272,41 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
             mapOf(
                 "url" to url,
                 "artworkUrl" to artworkUrl,
+                "downloadId" to downloadId,
                 "downloadDir" to downloadDir.absolutePath
             ),
+            promise
+        )
+    }
+
+    // Progress/cancel of the running offline download. The catalog
+    // pool has two threads, so these run beside the download itself
+    // and only touch the Python job registry.
+    @ReactMethod
+    fun offlineDownloadStatus(downloadId: String, promise: Promise) {
+        request("offline_download_status", mapOf("downloadId" to downloadId), promise)
+    }
+
+    @ReactMethod
+    fun cancelOfflineDownload(downloadId: String, promise: Promise) {
+        request("offline_download_cancel", mapOf("downloadId" to downloadId), promise)
+    }
+
+    @ReactMethod
+    fun downloadOfflineArtwork(filePath: String, artworkUrl: String, promise: Promise) {
+        request(
+            "offline_artwork",
+            mapOf("filePath" to filePath, "artworkUrl" to artworkUrl),
+            promise
+        )
+    }
+
+    @ReactMethod
+    fun listOfflineFiles(promise: Promise) {
+        val downloadDir = File(context.filesDir, "offline")
+        request(
+            "offline_list_files",
+            mapOf("downloadDir" to downloadDir.absolutePath),
             promise
         )
     }
@@ -371,7 +404,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
             jsonToWritable(JSONTokener(result).nextValue())
         }
         when {
-            action == "offline_download" || action == "import_playlist" || (action == "search" && values["type"] == "music") ||
+            action.startsWith("offline_") || action == "import_playlist" || (action == "search" && values["type"] == "music") ||
                 action.startsWith("youtube_") -> runQueuedPython(promise, catalogExecutor, work)
             action == "status" -> runQueuedPython(promise, work = work)
             else -> runPython(promise, work)

@@ -138,19 +138,135 @@ def _download_artwork(artwork_url, base_path):
     except Exception:
         return None
 
-def download_offline_track(url, artwork_url=None, download_dir=None):
-    """Audio file + cover into the offline library; lyrics stay JS-side."""
+# Offline download jobs: progress + cancellation for the JS UI. The
+# download itself runs on one bridge thread/lane; status and cancel
+# arrive on another (Android catalog pool / Windows catalog workers)
+# and only touch this registry, so polling never blocks playback.
+_offline_jobs: Dict[str, Dict[str, Any]] = {}
+_offline_jobs_lock = threading.Lock()
+
+
+def _offline_job_update(download_id, **fields):
+    if not download_id:
+        return
+    with _offline_jobs_lock:
+        job = _offline_jobs.setdefault(str(download_id), {
+            "downloadId": str(download_id), "downloaded": 0, "total": 0,
+            "percent": 0, "status": "downloading", "cancelled": False,
+        })
+        job.update(fields)
+        total = job.get("total") or 0
+        if total:
+            job["percent"] = max(0, min(100, round(job["downloaded"] * 100 / total)))
+
+
+def offline_download_status(download_id):
+    with _offline_jobs_lock:
+        job = _offline_jobs.get(str(download_id or ""))
+        return {"success": True, **job} if job else {
+            "success": True, "downloadId": str(download_id or ""),
+            "downloaded": 0, "total": 0, "percent": 0,
+            "status": "unknown", "cancelled": False,
+        }
+
+
+def offline_download_cancel(download_id):
+    if not download_id:
+        return {"success": False, "error": "Download sem identificação."}
+    _offline_job_update(download_id, cancelled=True, status="cancelling")
+    return {"success": True, "cancelled": True}
+
+
+def _offline_cancelled(download_id):
+    if not download_id:
+        return False
+    with _offline_jobs_lock:
+        return bool(_offline_jobs.get(str(download_id), {}).get("cancelled"))
+
+
+def download_offline_track(url, artwork_url=None, download_dir=None,
+                           download_id=None):
+    """Audio file + cover into the offline library; lyrics stay JS-side.
+
+    The file name is the video id, so the same song downloaded by two
+    local profiles is one physical file (the JS registries are the
+    per-profile references). Cancelling removes the partial file; a
+    pre-existing file reused from another profile is never deleted.
+    """
     target_dir = _offline_dir(download_dir)
     os.makedirs(target_dir, exist_ok=True)
-    result = stream_api.get_audio_file(url, "high", target_dir, cleanup=False)
+    _offline_job_update(download_id, status="downloading", downloaded=0,
+                        total=0, percent=0, cancelled=False)
+
+    def progress(downloaded, total):
+        _offline_job_update(download_id, downloaded=downloaded, total=total)
+
+    result = stream_api.get_audio_file(
+        url, "high", target_dir, cleanup=False, progress=progress,
+        cancelled=lambda: _offline_cancelled(download_id))
     if not result.get("success") or not result.get("filePath"):
+        _offline_job_update(
+            download_id,
+            status="cancelled" if result.get("cancelled") else "error")
         return result
+    if _offline_cancelled(download_id):
+        # Cancel landed after the rename (e.g. during the cover step):
+        # a file this download created goes away; a reused file that
+        # another profile may reference stays.
+        if not result.get("fromCache"):
+            try:
+                os.remove(result["filePath"])
+            except OSError:
+                pass
+        _offline_job_update(download_id, status="cancelled")
+        return {"success": False, "code": "CANCELLED", "cancelled": True,
+                "error": "Download cancelado."}
     base_path = os.path.splitext(result["filePath"])[0]
+    artwork_path = _download_artwork(artwork_url, base_path)
+    size = result.get("fileSize") or 0
+    _offline_job_update(download_id, status="completed", downloaded=size,
+                        total=size, percent=100)
     return {
         **result, "offline": True,
-        "artworkPath": _download_artwork(artwork_url, base_path),
+        "artworkPath": artwork_path,
         "downloadDir": target_dir,
     }
+
+
+def download_offline_artwork(file_path, artwork_url):
+    """Fetch just the cover next to an already-downloaded audio file
+    (cover/lyrics arriving after the audio, or filling a gap)."""
+    if not isinstance(file_path, str) or not file_path:
+        return {"success": False, "error": "Arquivo offline não informado."}
+    parent = os.path.basename(os.path.dirname(file_path)) or ""
+    if parent != "offline":
+        return {"success": False, "error": "Arquivo fora da biblioteca offline."}
+    base_path = os.path.splitext(file_path)[0]
+    artwork_path = _download_artwork(artwork_url, base_path)
+    return {"success": bool(artwork_path), "artworkPath": artwork_path}
+
+
+def list_offline_files(download_dir=None, min_age_seconds=30):
+    """Every audio/cover file in the offline library, for the JS
+    orphan sweep after clear-data (it deletes only files no profile
+    registry references). Partial .part files are never listed: an
+    in-progress download owns them and cancel removes its own."""
+    target_dir = _offline_dir(download_dir)
+    files = []
+    try:
+        for name in os.listdir(target_dir):
+            path = os.path.join(target_dir, name)
+            if not (os.path.isfile(path) and name.lower().endswith(_OFFLINE_EXTS)):
+                continue
+            # A download that just renamed its file may not have its
+            # registry entry yet; never offer fresh files to the sweep.
+            import time as _time
+            if _time.time() - os.path.getmtime(path) < min_age_seconds:
+                continue
+            files.append(path)
+    except OSError:
+        pass
+    return {"success": True, "files": files, "downloadDir": target_dir}
 
 
 _OFFLINE_EXTS = (".m4a", ".mp4", ".webm", ".opus", ".aac", ".mp3",

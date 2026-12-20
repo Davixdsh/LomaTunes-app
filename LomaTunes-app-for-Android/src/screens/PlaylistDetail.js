@@ -33,6 +33,9 @@ import {
   getOfflineEntries,
   offlineTrackKey,
   downloadTracksOffline,
+  removeOfflineTrack,
+  getDownloadsPlaylistTracks,
+  DOWNLOADS_PLAYLIST_ID,
   fileUriForPath,
 } from '../services/offlineService';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
@@ -83,16 +86,21 @@ export default function PlaylistDetailScreen({ navigation, route }) {
   // sort row (Playlist/Título/Artista), whatever the header height is.
   const [backdropHeight, setBackdropHeight] = useState(340);
   const pageScrollRef = useRef(null);
+  const downloadControllerRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const userId = route.params?.userId || await getUserId();
+      const isDownloads = playlist.id === DOWNLOADS_PLAYLIST_ID;
       const [result, entries] = await Promise.all([
-        playlist.youtubePlaylistId
-          ? youtubePlaylist(playlist.youtubePlaylistId)
-          : getPlaylistTracks(userId, playlist.id),
+        isDownloads
+          ? getDownloadsPlaylistTracks(userId)
+            .then(tracks => ({ tracks })).catch(() => ({ tracks: [] }))
+          : playlist.youtubePlaylistId
+            ? youtubePlaylist(playlist.youtubePlaylistId)
+            : getPlaylistTracks(userId, playlist.id),
         getOfflineEntries().catch(() => ({})),
       ]);
       if (result.error) setError(result.error);
@@ -140,12 +148,21 @@ export default function PlaylistDetailScreen({ navigation, route }) {
 
   const downloadAll = async () => {
     if (!tracks.length || downloading) return;
-    setDownloading({ index: 0, total: tracks.length });
+    const controller = { cancelled: false, cancelCurrent: null };
+    downloadControllerRef.current = controller;
+    setDownloading({ index: 0, total: tracks.length, percent: 0 });
     try {
       const result = await downloadTracksOffline(tracks, progress => {
-        setDownloading({ index: progress.index, total: progress.total, title: progress.track?.title });
-      });
+        setDownloading({
+          index: progress.index, total: progress.total,
+          title: progress.track?.title, percent: progress.percent || 0,
+        });
+      }, controller);
       setOffline(await getOfflineEntries().catch(() => offline));
+      if (result.cancelled) {
+        Alert.alert('Download offline', 'Download cancelado. A música em andamento não foi salva.');
+        return;
+      }
       const parts = [];
       if (result.downloaded) parts.push(`${result.downloaded} baixada${result.downloaded === 1 ? '' : 's'}`);
       if (result.skipped) parts.push(`${result.skipped} já estava${result.skipped === 1 ? '' : 'm'} no aparelho`);
@@ -154,24 +171,61 @@ export default function PlaylistDetailScreen({ navigation, route }) {
     } catch (err) {
       Alert.alert('Download offline', err?.message || 'Falha ao baixar a playlist.');
     } finally {
+      downloadControllerRef.current = null;
       setDownloading(null);
     }
   };
 
   const downloadOne = async (track) => {
     if (downloading) return;
-    setDownloading({ index: 0, total: 1, title: track.title });
+    const controller = { cancelled: false, cancelCurrent: null };
+    downloadControllerRef.current = controller;
+    setDownloading({ index: 0, total: 1, title: track.title, percent: 0 });
     try {
       const result = await downloadTracksOffline([track], progress => {
-        setDownloading({ index: progress.index, total: 1, title: track.title });
-      });
+        setDownloading({
+          index: progress.index, total: 1, title: track.title,
+          percent: progress.percent || 0,
+        });
+      }, controller);
       setOffline(await getOfflineEntries().catch(() => offline));
       if (result.failed.length) {
         Alert.alert('Download offline', result.failed[0].error || 'Falha ao baixar a música.');
       }
     } finally {
+      downloadControllerRef.current = null;
       setDownloading(null);
     }
+  };
+
+  const cancelDownload = () => {
+    const controller = downloadControllerRef.current;
+    if (!controller) return;
+    controller.cancelled = true;
+    controller.cancelCurrent?.();
+  };
+
+  const confirmRemoveDownload = (track) => {
+    Alert.alert(
+      'Remover download',
+      `Apagar "${track.title || 'esta música'}" dos downloads offline? O arquivo é apagado do aparelho.`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Remover',
+          style: 'destructive',
+          onPress: async () => {
+            const result = await removeOfflineTrack(track)
+              .catch(error => ({ success: false, error: error?.message }));
+            setOffline(await getOfflineEntries().catch(() => offline));
+            if (playlist.id === DOWNLOADS_PLAYLIST_ID) load();
+            if (!result.success && result.error) {
+              Alert.alert('Download offline', result.error);
+            }
+          },
+        },
+      ],
+    );
   };
 
   const mosaic = tracks.slice(0, 4);
@@ -267,10 +321,17 @@ export default function PlaylistDetailScreen({ navigation, route }) {
             </Focusable>
           </View>
           {downloading && (
-            <Text style={styles.downloadStatus}>
-              {`Baixando ${Math.min(downloading.index + 1, downloading.total)} de ${downloading.total}`}
-              {downloading.title ? ` · ${downloading.title}` : ''}
-            </Text>
+            <View style={styles.downloadRow}>
+              <Text style={styles.downloadStatus}>
+                {`Baixando ${Math.min(downloading.index + 1, downloading.total)} de ${downloading.total}`}
+                {downloading.title ? ` · ${downloading.title}` : ''}
+                {` · ${downloading.percent || 0}%`}
+              </Text>
+              <TouchableOpacity focusable={false} style={styles.cancelDownload}
+                onPress={cancelDownload} accessibilityLabel="Cancelar download">
+                <Text style={styles.cancelDownloadText}>Cancelar</Text>
+              </TouchableOpacity>
+            </View>
           )}
         </View>
       </View>
@@ -323,8 +384,14 @@ export default function PlaylistDetailScreen({ navigation, route }) {
                   {[track.artist, album].filter(Boolean).join(' • ')}
                 </Text>
               </View>
-              {isDownloaded && <Text style={styles.offlineBadge} accessibilityLabel="Baixada para offline">↓</Text>}
               <Text style={styles.trackDuration}>{formatClock(durationToSeconds(track.duration))}</Text>
+              {isDownloaded && (
+                <TouchableOpacity focusable={false} style={styles.trackDownload}
+                  onPress={() => confirmRemoveDownload(track)}
+                  accessibilityLabel={`Remover download de ${track.title}`}>
+                  <Text style={styles.offlineBadge}>↓</Text>
+                </TouchableOpacity>
+              )}
               {!isDownloaded && (
                 <TouchableOpacity focusable={false} style={styles.trackDownload} onPress={() => downloadOne(track)}
                   accessibilityLabel={`Baixar ${track.title} para offline`}>
@@ -387,7 +454,10 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
   },
   playButtonText: { color: '#000', fontSize: 27, marginLeft: 4 },
-  downloadStatus: { color: '#1DB954', fontSize: 14, marginTop: 12, textAlign: 'center' },
+  downloadStatus: { color: '#1DB954', fontSize: 14, textAlign: 'center' },
+  downloadRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 12, flexWrap: 'wrap', justifyContent: 'center' },
+  cancelDownload: { borderWidth: 1, borderColor: '#3d3d3d', borderRadius: 16, paddingVertical: 5, paddingHorizontal: 14 },
+  cancelDownloadText: { color: '#fff', fontSize: 13, fontWeight: '600' },
   sortRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' },
   sortLabel: { color: '#fff', fontSize: 15, fontWeight: '700', marginRight: 4 },
   sortChip: { borderRadius: 16, paddingVertical: 6, paddingHorizontal: 13, backgroundColor: '#282828' },

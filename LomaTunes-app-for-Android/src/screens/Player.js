@@ -25,6 +25,7 @@ import {
   trackIdentityKey,
 } from '../services/recommendationService';
 import { fetchLyricsForTrack } from '../services/lyricsService';
+import { getOfflineEntry, fileUriForPath, onOfflineChange } from '../services/offlineService';
 import {
   isMiniPlayerAvailable,
   onMiniPlayerAction,
@@ -253,6 +254,24 @@ export default function PlayerScreen({ route, navigation }) {
   const [lyrics, setLyrics] = useState(null);
   // Hi-res LRC.RED cover delivered early, before the lyrics resolve.
   const [earlyCover, setEarlyCover] = useState(null);
+  // Local cover of an offline download: shown in the Player and the
+  // miniplayer (which receives displayTrack) with no internet.
+  const [offlineCover, setOfflineCover] = useState(null);
+  const [offlineCoverTick, setOfflineCoverTick] = useState(0);
+  useEffect(() => onOfflineChange(() => setOfflineCoverTick(t => t + 1)), []);
+  useEffect(() => {
+    let alive = true;
+    const track = currentTrack;
+    if (!track) { setOfflineCover(null); return undefined; }
+    getOfflineEntry(track).then(entry => {
+      if (!alive) return;
+      setOfflineCover(entry?.artworkPath
+        ? { key: trackKeyOf(track), url: fileUriForPath(entry.artworkPath) }
+        : null);
+    }).catch(() => { if (alive) setOfflineCover(null); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTrack?.uri, currentTrack?.videoId, currentTrack?.id, offlineCoverTick]);
   const [lyricsDisplay, setLyricsDisplay] = useState({ fontScale: 1, contrast: 'normal' });
   // Seek preview (position chosen with ← → before OK).
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
@@ -973,8 +992,14 @@ export default function PlayerScreen({ route, navigation }) {
   // Cover is YouTube's only for now (see YOUTUBE_COVER_ONLY): the
   // track's own YouTube artwork is always what shows.
   const hiResCoverUrl = null;
-  const displayTrack = currentTrack && hiResCoverUrl
-    ? { ...currentTrack, artworkUrl: hiResCoverUrl, artworkFallbackUrl: currentTrack.artworkUrl }
+  const offlineCoverUrl = offlineCover && offlineCover.key === lyricsKeyNow
+    ? offlineCover.url : null;
+  const displayTrack = currentTrack && (offlineCoverUrl || hiResCoverUrl)
+    ? {
+      ...currentTrack,
+      artworkUrl: offlineCoverUrl || hiResCoverUrl,
+      artworkFallbackUrl: currentTrack.artworkUrl,
+    }
     : currentTrack;
 
 
@@ -999,7 +1024,7 @@ export default function PlayerScreen({ route, navigation }) {
     // displayTrack is rebuilt per render when a hi-res cover exists; its
     // identity fields are the real dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [miniPlayerVisible, lyricsKeyNow, hiResCoverUrl, currentTrack?.title,
+  }, [miniPlayerVisible, lyricsKeyNow, hiResCoverUrl, offlineCoverUrl, currentTrack?.title,
     currentTrack?.artist, currentTrack?.artworkUrl, isPlaying, duration,
     lyricsDataNow, lyricsStatusNow]);
 

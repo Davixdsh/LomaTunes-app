@@ -186,7 +186,21 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 str(payload.get("url", "")).strip(),
                 payload.get("artworkUrl"),
                 payload.get("downloadDir"),
+                payload.get("downloadId"),
             )
+
+        if action == "offline_download_status":
+            return download_api.offline_download_status(payload.get("downloadId"))
+
+        if action == "offline_download_cancel":
+            return download_api.offline_download_cancel(payload.get("downloadId"))
+
+        if action == "offline_artwork":
+            return download_api.download_offline_artwork(
+                payload.get("filePath"), payload.get("artworkUrl"))
+
+        if action == "offline_list_files":
+            return download_api.list_offline_files(payload.get("downloadDir"))
 
         url = str(payload.get("url", "")).strip()
         if not url:

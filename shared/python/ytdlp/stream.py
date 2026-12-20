@@ -163,7 +163,7 @@ def _file_result(path: str, media_type: str, from_cache: bool = False,
 _AUDIO_EXTS = (".m4a", ".mp4", ".webm", ".opus", ".aac")
 
 def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] = None,
-                   cleanup: bool = True) -> Dict[str, Any]:
+                   cleanup: bool = True, progress=None, cancelled=None) -> Dict[str, Any]:
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
     download_dir = download_dir or os.path.expanduser("~")
@@ -175,12 +175,19 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
             return _file_result(cached, "audio", from_cache=True)
     if cleanup:
         _cleanup_old(download_dir, base, _AUDIO_EXTS)
+    if cancelled and cancelled():
+        return {"success": False, "code": "CANCELLED", "cancelled": True,
+                "error": "Download cancelado."}
     stream = get_audio_stream_url(url, quality)
     if not stream.get("success"):
         return stream
     path = base + "." + (stream.get("ext") or "m4a")
     try:
-        _download_direct(stream, path)
+        _download_direct(stream, path, progress=progress, cancelled=cancelled)
+    except InterruptedError:
+        # _download_direct already removed the .part file.
+        return {"success": False, "code": "CANCELLED", "cancelled": True,
+                "error": "Download cancelado."}
     except Exception as exc:
         return _error(str(exc), exc)
     return _file_result(path, "audio", stream=stream)

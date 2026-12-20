@@ -32,14 +32,18 @@ import { getUserId } from '../services/userService';
 import { youtubePlaylists, youtubeHistory } from '../native/YtDlpBridge';
 import { onYouTubeAccountChange } from '../services/youtubeAccountService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
-import { 
-  getPlaylists, 
+import {
+  getPlaylists,
   createPlaylist,
-  getHistory 
+  getHistory
 } from '../services/musicService';
+import {
+  getDownloadsPlaylistTracks, DOWNLOADS_PLAYLIST_ID,
+} from '../services/offlineService';
 
 export default function LibraryScreen({ navigation }) {
   const [playlists, setPlaylists] = useState([]);
+  const [downloadsCount, setDownloadsCount] = useState(0);
   const [youtubeAccountPlaylists, setYoutubeAccountPlaylists] = useState([]);
   const [youtubeHistoryTracks, setYoutubeHistoryTracks] = useState([]);
   const [history, setHistory] = useState([]);
@@ -59,9 +63,12 @@ export default function LibraryScreen({ navigation }) {
       const uid = await getUserId();
       setUserId(uid);
 
-      const [playlistsResult, historyResult, accountResult, ytHistoryResult] = await Promise.all([
+      const [playlistsResult, historyResult, downloadsTracks, accountResult, ytHistoryResult] = await Promise.all([
         getPlaylists(uid),
         getHistory(uid),
+        // Auto-generated Downloads playlist: downloaded songs that
+        // belong to no playlist of this profile.
+        getDownloadsPlaylistTracks(uid).catch(() => []),
         youtubePlaylists(100).catch(() => null),
         // Account watch history, music only (filtered in Python:
         // no normal videos, no Shorts).
@@ -69,6 +76,7 @@ export default function LibraryScreen({ navigation }) {
       ]);
 
       setPlaylists(playlistsResult.playlists);
+      setDownloadsCount((downloadsTracks || []).length);
       setYoutubeAccountPlaylists(accountResult?.playlists || []);
       setYoutubeHistoryTracks((ytHistoryResult?.tracks || []).map(t => ({
         ...t, id: t.videoId || t.id,
@@ -211,6 +219,16 @@ export default function LibraryScreen({ navigation }) {
           </View>
         )}
 
+        {downloadsCount > 0 && (
+          <Focusable id="library-downloads-playlist" group="library" order={5}
+            scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+            onPress={() => openPlaylist({ id: DOWNLOADS_PLAYLIST_ID, name: 'Downloads' })}>
+            <PlaylistItem
+              playlist={{ id: DOWNLOADS_PLAYLIST_ID, name: 'Downloads', trackCount: downloadsCount }}
+              onPress={() => openPlaylist({ id: DOWNLOADS_PLAYLIST_ID, name: 'Downloads' })} />
+          </Focusable>
+        )}
+
         {/* Playlist list */}
         {playlists.length > 0 ? (
           playlists.map((playlist, index) => (
@@ -221,7 +239,7 @@ export default function LibraryScreen({ navigation }) {
               </Focusable>
             </View>
           ))
-        ) : (
+        ) : downloadsCount > 0 ? null : (
           <Text style={styles.emptyText}>
             Nenhuma playlist ainda. Crie uma para organizar suas músicas!
           </Text>

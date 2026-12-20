@@ -30,6 +30,9 @@ import {
   addTrackToPlaylist,
   createPlaylistAndAddTrack,
 } from '../services/playlistService';
+import {
+  getOfflineEntry, downloadTrackOffline, removeOfflineTrack,
+} from '../services/offlineService';
 
 const FEEDBACK_DURATION_MS = 2000;
 const PLAYER_FOCUS_GROUP = 'player';
@@ -48,6 +51,10 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
   // Freeze the song that was playing when the window opened (it does not
   // change if the Player advances on its own while the window is open).
   const [openedTrack, setOpenedTrack] = useState(null);
+  // Offline download state for the opened song: null = unknown yet,
+  // { downloaded } or { percent } while downloading.
+  const [offlineState, setOfflineState] = useState(null);
+  const downloadControllerRef = useRef(null);
   const listScrollRef = useRef(null);
   const listOffsetRef = useRef(0);
   const createInputRef = useRef(null);
@@ -87,6 +94,12 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
     setFeedback(null);
     setLoadError(null);
     setOpenedTrack(track || null);
+    setOfflineState(null);
+    if (track) {
+      getOfflineEntry(track)
+        .then(entry => { if (mountedRef.current) setOfflineState({ downloaded: !!entry?.filePath }); })
+        .catch(() => { if (mountedRef.current) setOfflineState({ downloaded: false }); });
+    }
     loadPlaylists();
   }, [visible]);
 
@@ -144,6 +157,56 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
       if (mountedRef.current) setBusy(false);
     }
   }, [busy, userId, openedTrack, onClose, showFeedback]);
+
+  const handleDownload = useCallback(async () => {
+    if (!openedTrack || offlineState?.downloading) return;
+    const controller = { cancelled: false, cancelCurrent: null };
+    downloadControllerRef.current = controller;
+    setOfflineState({ downloading: true, percent: 0 });
+    setFeedback(null);
+    const result = await downloadTrackOffline(openedTrack, {
+      controller,
+      onProgress: ({ percent }) => {
+        if (mountedRef.current) setOfflineState({ downloading: true, percent });
+      },
+    }).catch(error => ({ success: false, error: error?.message }));
+    downloadControllerRef.current = null;
+    if (!mountedRef.current) return;
+    if (result.success) {
+      setOfflineState({ downloaded: true });
+      showFeedback('success', result.alreadyDownloaded
+        ? 'Essa música já está baixada.'
+        : 'Música baixada para ouvir offline.');
+    } else if (result.cancelled) {
+      setOfflineState({ downloaded: false });
+      showFeedback('info', 'Download cancelado.');
+    } else {
+      setOfflineState({ downloaded: false });
+      showFeedback('error', result.error || 'Falha ao baixar a música.');
+    }
+  }, [openedTrack, offlineState, showFeedback]);
+
+  const handleCancelDownload = useCallback(() => {
+    const controller = downloadControllerRef.current;
+    if (!controller) return;
+    controller.cancelled = true;
+    controller.cancelCurrent?.();
+  }, []);
+
+  const handleRemoveDownload = useCallback(async () => {
+    if (!openedTrack || busy) return;
+    setBusy(true);
+    const result = await removeOfflineTrack(openedTrack)
+      .catch(error => ({ success: false, error: error?.message }));
+    if (!mountedRef.current) return;
+    setBusy(false);
+    if (result.success) {
+      setOfflineState({ downloaded: false });
+      showFeedback('success', 'Download removido.');
+    } else {
+      showFeedback('error', result.error || 'Falha ao remover o download.');
+    }
+  }, [openedTrack, busy, showFeedback]);
 
   const openCreateView = useCallback(() => {
     setFeedback(null);
@@ -271,6 +334,36 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
             nestedScrollEnabled
             keyboardShouldPersistTaps="handled"
           >
+            <Focusable
+              id="playlist-modal-download"
+              group={MODAL_FOCUS_GROUP}
+              order={-1}
+              scrollRef={listScrollRef}
+              scrollOffsetRef={listOffsetRef}
+              onPress={offlineState?.downloading ? handleCancelDownload
+                : offlineState?.downloaded ? handleRemoveDownload : handleDownload}
+            >
+              <TouchableOpacity
+                focusable={false}
+                style={styles.downloadRow}
+                onPress={offlineState?.downloading ? handleCancelDownload
+                  : offlineState?.downloaded ? handleRemoveDownload : handleDownload}
+                accessibilityLabel={offlineState?.downloaded
+                  ? 'Remover download offline' : 'Baixar música para ouvir offline'}
+              >
+                <Text style={styles.downloadRowIcon}>
+                  {offlineState?.downloaded ? '↓' : '↓'}
+                </Text>
+                <Text style={styles.downloadRowText}>
+                  {offlineState?.downloading
+                    ? `Baixando música · ${offlineState.percent || 0}% · Cancelar`
+                    : offlineState?.downloaded
+                      ? 'Remover download'
+                      : 'Baixar música'}
+                </Text>
+              </TouchableOpacity>
+            </Focusable>
+
             {loading && (
               <View style={styles.statusRow}>
                 <ActivityIndicator size="small" color="#1DB954" />
@@ -477,6 +570,25 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '700',
     marginLeft: 8,
+  },
+  downloadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#2a2a2a',
+  },
+  downloadRowIcon: {
+    color: '#1DB954',
+    fontSize: 20,
+    fontWeight: '800',
+    marginRight: 12,
+  },
+  downloadRowText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
   },
   createRow: {
     flexDirection: 'row',

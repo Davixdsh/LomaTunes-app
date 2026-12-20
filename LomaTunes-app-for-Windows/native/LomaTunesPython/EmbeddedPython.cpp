@@ -177,6 +177,10 @@ bool IsPlaybackAction(const std::string& action) {
 int PriorityFor(const std::string& function, const std::string& action) {
   if (function == "status") return 100;
   if (IsPlaybackAction(action)) return 100;
+  // Offline progress/cancel must not wait behind catalog work: the
+  // download occupies one catalog worker, these run on the other.
+  if (action == "offline_download_status" ||
+      action == "offline_download_cancel") return 90;
   if (action == "search") return 50;
   if (action == "import_playlist") return 40;
   if (function == "romanize_json") return 50;

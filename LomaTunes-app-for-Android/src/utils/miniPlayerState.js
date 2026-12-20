@@ -78,8 +78,14 @@ export function buildMiniPlayerState({
     artist: cleanArtistName(track?.artist),
     // The native window decodes with GDI+, which has no WebP codec: prefer
     // the original (JPEG) artwork and keep the hi-res LRC.RED cover as the
-    // fallback the native side tries second.
-    coverUrl: String(track?.artworkFallbackUrl || track?.artworkUrl || ''),
+    // fallback the native side tries second. A local offline cover file
+    // wins over both (it works with no internet), except WebP, which
+    // GDI+ cannot decode.
+    coverUrl: String(
+      (/^file:\/\//i.test(track?.artworkUrl || '')
+        && !/\.webp(\?|$)/i.test(track?.artworkUrl || ''))
+        ? track.artworkUrl
+        : (track?.artworkFallbackUrl || track?.artworkUrl || '')),
     coverFallbackUrl: String(track?.artworkUrl || ''),
     isPlaying: isPlaying === true,
     positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),

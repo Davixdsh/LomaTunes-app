@@ -200,11 +200,47 @@ export async function getVideoFile(url, quality = '720p') {
 }
 
 /** Download one song + cover into the offline library (filesDir/offline). */
-export async function downloadOfflineTrack(url, artworkUrl = '') {
+export async function downloadOfflineTrack(url, artworkUrl = '', downloadId = '') {
   if (!isNativeAvailable || typeof YtDlpModule.downloadOffline !== 'function') {
     return { success: false, code: 'DOWNLOAD_UNAVAILABLE', error: 'Atualize o aplicativo para baixar músicas offline.' };
   }
-  return call('downloadOffline', url, artworkUrl || '');
+  // Older native builds take two arguments; the id only enables
+  // progress/cancel, so pass it only when the method accepts it.
+  return YtDlpModule.downloadOffline.length >= 3 || downloadId
+    ? call('downloadOffline', url, artworkUrl || '', downloadId || '')
+    : call('downloadOffline', url, artworkUrl || '');
+}
+
+/** Progress of the current offline download (percent of this song). */
+export async function offlineDownloadStatus(downloadId) {
+  if (!isNativeAvailable || typeof YtDlpModule.offlineDownloadStatus !== 'function') {
+    return { success: true, percent: 0, status: 'unknown' };
+  }
+  return call('offlineDownloadStatus', String(downloadId || ''));
+}
+
+/** Cancel the current offline download; Python deletes the partial. */
+export async function cancelOfflineDownload(downloadId) {
+  if (!isNativeAvailable || typeof YtDlpModule.cancelOfflineDownload !== 'function') {
+    return { success: false, code: 'DOWNLOAD_UNAVAILABLE' };
+  }
+  return call('cancelOfflineDownload', String(downloadId || ''));
+}
+
+/** Fetch only the cover next to an already-downloaded audio file. */
+export async function downloadOfflineArtwork(filePath, artworkUrl) {
+  if (!isNativeAvailable || typeof YtDlpModule.downloadOfflineArtwork !== 'function') {
+    return { success: false, artworkPath: null };
+  }
+  return call('downloadOfflineArtwork', String(filePath || ''), String(artworkUrl || ''));
+}
+
+/** Audio/cover files in the offline library (orphan sweep input). */
+export async function listOfflineFiles() {
+  if (!isNativeAvailable || typeof YtDlpModule.listOfflineFiles !== 'function') {
+    return { success: true, files: [] };
+  }
+  return call('listOfflineFiles');
 }
 
 /** Delete offline-library files (profile removal); native side only
@@ -615,6 +651,11 @@ export default {
   getVideoFile,
   getAudioFile,
   downloadOfflineTrack,
+  offlineDownloadStatus,
+  cancelOfflineDownload,
+  downloadOfflineArtwork,
+  listOfflineFiles,
+  deleteOfflineFiles,
   getStreamInfo,
   cancelCurrentRequest,
   cleanupCacheFiles,
