@@ -33,6 +33,7 @@ import {
   ScrollView,
   ActivityIndicator,
   AccessibilityInfo,
+  Platform,
   useWindowDimensions,
 } from 'react-native';
 
@@ -42,6 +43,7 @@ import { romanizeLyricsData } from '../services/lyricsService';
 import { monotonicNowMs } from '../services/diagnosticsService';
 import { reanchorPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout, lyricsFontSize } from '../utils/adaptiveLayout';
+import { lyricsContentPadding, lyricsDesiredOffset } from '../utils/lyricsScroll';
 import { activeLineIndex, karaokeDisplayPosition } from '../services/lyricsEngine';
 import { SyncedLines, CreditLine } from './LyricsLines';
 import { lyricsViewStyles as styles } from './LyricsView.styles';
@@ -65,6 +67,10 @@ const LyricsView = forwardRef(function LyricsView(
   const { width, height } = useWindowDimensions();
   const adaptiveLayout = getAdaptiveLayout(width, height);
   const isTV = adaptiveLayout.playerSideBySide;
+  // Windows landscape only: same scrolling, anchored higher so the
+  // lyrics appear further up (see utils/lyricsScroll). Android/TV
+  // and Windows portrait keep the centered anchor approved there.
+  const windowsWide = Platform.OS === 'windows' && adaptiveLayout.playerSideBySide;
   const scrollRef = useRef(null);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(0);
@@ -222,14 +228,8 @@ const LyricsView = forwardRef(function LyricsView(
     manualUntilRef.current = monotonicNowMs() + 5000;
   }, [stopScrollAnimation]);
   const syncedContentStyle = useMemo(
-    // Half-viewport breathing room at BOTH ends so even the first
-    // and last lines can sit centered, with previous/next lines
-    // visible around the active one.
-    () => [styles.syncedContent, {
-      paddingTop: viewportHeight / 2,
-      paddingBottom: viewportHeight / 2,
-    }],
-    [viewportHeight]
+    () => [styles.syncedContent, lyricsContentPadding(windowsWide, viewportHeight)],
+    [windowsWide, viewportHeight]
   );
 
   // Reset the metrics cache when the song/lyrics change.
@@ -253,14 +253,18 @@ const LyricsView = forwardRef(function LyricsView(
     const contentHeight = contentHeightRef.current;
     const scroll = scrollRef.current;
     if (!line || !viewport || !contentHeight || !scroll) return false;
-    const maxOffset = Math.max(0, contentHeight - viewport);
-    const targetCenter = line.y + line.height / 2;
-    const desired = Math.min(maxOffset, Math.max(0, targetCenter - viewport * 0.5));
+    const desired = lyricsDesiredOffset({
+      windowsWide,
+      viewport,
+      contentHeight,
+      lineY: line.y,
+      lineHeight: line.height,
+    });
     if (Math.abs(desired - offsetRef.current) < 2) return true;
     offsetRef.current = desired;
     scroll.scrollTo({ y: desired, animated: !reduceMotion });
     return true;
-  }, [activeIndex, synced, display.fontScale, display.contrast, display.script, romanized, reduceMotion, viewportHeight, stopScrollAnimation]);
+  }, [activeIndex, synced, windowsWide, display.fontScale, display.contrast, display.script, romanized, reduceMotion, viewportHeight, stopScrollAnimation]);
 
   useEffect(() => {
     if (!synced || activeIndex < 0) return;

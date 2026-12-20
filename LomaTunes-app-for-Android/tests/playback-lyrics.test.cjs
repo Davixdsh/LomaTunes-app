@@ -137,6 +137,18 @@ await test('mounted LyricsView applies font scale and high contrast to synced an
  renderer.act(()=>tree.update(React.createElement(C,{status:'ready',displayPreferences:{fontScale:1.5,contrast:'high'},data:{synced:false,plainText:'Plain'}})));
  const plain=tree.root.findAllByType('Text').find(node=>node.props.children==='Plain');assert.equal(flatten(plain.props.style).fontSize,63);assert.equal(flatten(plain.props.style).color,'#ffffff');renderer.act(()=>tree.unmount());
 });
+await test('windows wide lyrics anchor higher, other layouts stay centered',async()=>{
+ const {lyricsContentPadding,lyricsDesiredOffset}=harness().load('src/utils/lyricsScroll.js');
+ // Windows landscape: quarter-height top gap instead of half, so the
+ // lyrics appear further up; scrolling behavior itself is unchanged.
+ const widePadding=lyricsContentPadding(true,700);assert.equal(widePadding.paddingTop,175);assert.equal(widePadding.paddingBottom,525);
+ const centeredPadding=lyricsContentPadding(false,700);assert.equal(centeredPadding.paddingTop,350);assert.equal(centeredPadding.paddingBottom,350);
+ const base={viewport:700,contentHeight:5000,lineHeight:60};
+ // Active line held at 25% of the panel on Windows wide...
+ assert.equal(lyricsDesiredOffset({...base,windowsWide:true,lineY:3000}),3030-175);
+ // ...and still centered everywhere else.
+ assert.equal(lyricsDesiredOffset({...base,windowsWide:false,lineY:3000}),3030-350);
+});
 await test('mounted Player keeps audio on failed native clip load and switches only after native success',async()=>{
  const e=environment(),calls=[];let active=song(),status={isLoaded:true,isPlaying:true,position:30000},statusCallback;
  const rn=e.h.mocks['react-native'];class Value{setValue(){}stopAnimation(){}};
