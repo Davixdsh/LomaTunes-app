@@ -400,7 +400,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
 
     // STREAMING: prefetch only the direct URL + metadata. No file is
     // downloaded; ExoPlayer fetches the bytes on demand.
-    const result = await getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track });
+    const result = await getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track, prefetch: true });
 
     if (session !== activeSession || !enabled) {
       operation.warn('URL descartada: janela de pré-carga cancelada');
@@ -408,6 +408,13 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
     }
 
     if (!result?.success || !result.url) {
+      if (result?.code === 'WINDOWS_MP4_PREFETCH_REMUX_SKIPPED') {
+        // Windows clip would need a whole download+remux just to
+        // prefetch: never burn that CPU/disk during playback. The
+        // flip itself extracts (and remuxes) on demand.
+        setState(originalKey, { status: 'unavailable', error: null, latencyMs: elapsedSince(startedMono) });
+        return { status: 'unavailable' };
+      }
       if (result?.code === 'CANCELLED') {
         const latencyMs = elapsedSince(startedMono);
         setState(originalKey, { status: 'cancelled', error: null, latencyMs });

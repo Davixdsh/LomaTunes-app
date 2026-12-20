@@ -940,6 +940,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
         InvalidateRect(hwnd, nullptr, FALSE);
       } else if (g_visible) {
         auto state = Snapshot();
+        // 1ms timer resolution only while actually animating: held
+        // for a paused miniplayer it keeps the whole system waking
+        // at 1kHz for nothing.
+        SetFrameTimerPeriod(state->isPlaying || g_lyricTransition.active);
         if (state->isPlaying || g_lyricTransition.active) {
           Layout layout = ComputeLayout(hwnd);
           RECT frame = FrameInvalidateRect(layout);

@@ -89,14 +89,14 @@ test('progress bar and karaoke fill paint per frame without React state', () => 
   assert.doesNotMatch(lyrics, /position\.addListener/);
 
   // No cover-rotation loop outside the Player competing with the
-  // karaoke fill; backdrop uses a small rendition, position 500ms.
+  // karaoke fill; backdrop uses a small rendition, position 1000ms.
   const bar = read('src/components/TopTabBar.js');
   assert.doesNotMatch(bar, /Animated\.loop/);
   assert.doesNotMatch(bar, /rotate:/);
   const audioView = read('src/screens/player/PlayerAudioView.js');
   assert.match(audioView, /backdropArtworkUrl\(currentTrack\.artworkUrl\)/);
   const playback = read('src/screens/player/usePlayerPlayback.js');
-  assert.match(playback, /publishNow - lastPublished\.at >= 500/);
+  assert.match(playback, /publishNow - lastPublished\.at >= 1000/);
   // Shared clock anchored every native sample; only active segment paints.
   assert.match(playback, /playbackClockRef\.current = reanchorPosition/);
   assert.match(lyrics, /paintedIndexRef/);
@@ -121,13 +121,13 @@ test('finish handling is one-shot in shared JS and mediaService', () => {
 
 });
 
-test('native position samples every 50ms, React publish stays 500ms', () => {
+test('native position samples every 50ms, React publish stays 1000ms', () => {
   const media = read('src/services/mediaService.js');
   assert.match(media, /progressUpdateIntervalMillis: 50/);
   const video = read('src/screens/player/PlayerVideoView.js');
   assert.match(video, /progressUpdateIntervalMillis=\{50\}/);
   const playback = read('src/screens/player/usePlayerPlayback.js');
-  // Anchor re-anchors per sample; state publishes only on change/500ms.
-  assert.match(playback, /publishNow - lastPublished\.at >= 500/);
+  // Anchor re-anchors per sample; state publishes only on change/1000ms.
+  assert.match(playback, /publishNow - lastPublished\.at >= 1000/);
   assert.match(playback, /status\.isPlaying !== isPlayingRef\.current/);
 });

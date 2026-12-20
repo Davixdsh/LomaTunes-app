@@ -102,6 +102,7 @@ function SmoothProgressBar({
   // written imperatively per frame on the same rAF loop: animating
   // width forced layout every frame; scaleX is compositor-only.
   const [shownSecondMs, setShownSecondMs] = useState(position || 0);
+  const shownSecondRef = useRef(Math.floor((position || 0) / 1000));
 
   const paint = useCallback((ms) => {
     displayMsRef.current = ms;
@@ -112,9 +113,14 @@ function SmoothProgressBar({
         fillValue.setValue(target);
       }
     }
-    setShownSecondMs((previous) => (
-      Math.floor(previous / 1000) === Math.floor(ms / 1000) ? previous : ms
-    ));
+    // Guard BEFORE setState: calling the updater every frame (60x/s)
+    // still scheduled a render of this subtree each time, even when
+    // the second had not changed (playing-only CPU).
+    const second = Math.floor(ms / 1000);
+    if (second !== shownSecondRef.current) {
+      shownSecondRef.current = second;
+      setShownSecondMs(ms);
+    }
   }, [duration, fillValue]);
 
   // Re-anchor on every real sample without stepping backwards when the

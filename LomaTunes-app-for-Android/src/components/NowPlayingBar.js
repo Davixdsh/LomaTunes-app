@@ -81,7 +81,23 @@ export default function NowPlayingBar({ navigation, routeName }) {
     return () => { show.remove(); hide.remove(); };
   }, []);
 
+  const routeNameRef = useRef(routeName);
+  routeNameRef.current = routeName;
+  // Becoming visible again (leaving the Player): resync once from the
+  // live status, because updates are skipped while hidden and a
+  // paused track emits nothing to catch up with.
+  useEffect(() => {
+    if (HIDDEN_ROUTES.has(routeName)) return;
+    const live = getPlaybackStatus();
+    statusRef.current = live;
+    setStatus(live);
+    setTrack(getNowPlayingTrack());
+  }, [routeName]);
+
   useEffect(() => onPlaybackStatusChange((nextStatus) => {
+    // Hidden (Player/login/...): do not re-render 4x/s for a bar
+    // nobody sees; the route effect above resyncs on return.
+    if (HIDDEN_ROUTES.has(routeNameRef.current)) return;
     const nextTrack = getNowPlayingTrack();
     setTrack((previous) => (sameTrack(previous, nextTrack) ? previous : nextTrack));
     // Native samples arrive every 50ms for karaoke; the bar only

@@ -1006,7 +1006,7 @@ export default function usePlayerPlayback({
       const publishNow = monotonicNowMs();
       const lastPublished = lastPublishedPositionRef.current;
       if (!status.isPlaying || status.didJustFinish
-        || publishNow - lastPublished.at >= 500
+        || publishNow - lastPublished.at >= 1000
         || Math.abs(sampleMs - lastPublished.ms) > 1000) {
         lastPublishedPositionRef.current = { at: publishNow, ms: sampleMs };
         setPosition(sampleMs);

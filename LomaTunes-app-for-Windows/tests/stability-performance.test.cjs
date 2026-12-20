@@ -121,9 +121,10 @@ test('0.5.3 CPU: prefetch window, breaker, scaleX, memo, throttles', () => {
   assert.match(player, /const upcomingQueue = useMemo\(/);
   assert.match(android('src/screens/player/usePlayerQueue.js'),
     /const renderQueueItem = useCallback\(/);
-  // Position publish stays 500ms (memo makes it cheap enough).
+  // Position publish 1000ms: progress/lyrics interpolate from the
+  // shared clock, so 2 whole-Player renders/s bought nothing.
   assert.match(android('src/screens/player/usePlayerPlayback.js'),
-    /publishNow - lastPublished\.at >= 500/);
+    /publishNow - lastPublished\.at >= 1000/);
   // History: videoId cached by track identity, throttle first.
   const history = android('src/services/youtubeHistoryService.js');
   assert.match(history, /videoIdByTrack = new WeakMap\(\)/);
@@ -141,4 +142,33 @@ test('0.5.3 CPU: prefetch window, breaker, scaleX, memo, throttles', () => {
   assert.match(audioView, /backdropArtworkUrl\(currentTrack\.artworkUrl\)/);
   assert.match(audioView, /blurRadius=\{24\}/);
   assert.match(audioView, /const overscan = 384;/);
+});
+
+test('playing-only CPU: no per-frame setState, hidden bar idle, prefetch never remuxes', () => {
+  const android = rel => fs.readFileSync(
+    path.join(repo, 'LomaTunes-app-for-Android', rel), 'utf8');
+  const player = android('src/screens/Player.js');
+  // Progress time text: guard by second BEFORE setState (the updater
+  // form still rendered the subtree 60x/s while playing).
+  assert.match(player, /shownSecondRef/);
+  assert.doesNotMatch(player, /setShownSecondMs\(\(previous\)/);
+  // Bottom bar does not re-render while hidden behind the Player;
+  // it resyncs once when it becomes visible again.
+  const bar = android('src/components/NowPlayingBar.js');
+  assert.match(bar, /HIDDEN_ROUTES\.has\(routeNameRef\.current\)/);
+  assert.match(bar, /getPlaybackStatus\(\)/);
+  // Lyrics active-line timer is not torn down on every position publish.
+  const lyrics = android('src/components/LyricsView.js');
+  assert.match(lyrics, /positionMsRef/);
+  assert.doesNotMatch(lyrics, /\[isPlaying, synced, lines, positionMs\]/);
+  // Prefetch must never download+remux a whole clip during playback.
+  const prefetch = android('src/services/prefetchService.js');
+  assert.match(prefetch, /prefetch: true/);
+  assert.match(prefetch, /WINDOWS_MP4_PREFETCH_REMUX_SKIPPED/);
+  const stream = fs.readFileSync(path.join(repo, 'shared/python/ytdlp/stream.py'), 'utf8');
+  assert.match(stream, /allow_remux: bool = True/);
+  assert.match(stream, /WINDOWS_MP4_PREFETCH_REMUX_SKIPPED/);
+  // Miniplayer releases the 1ms system timer resolution when paused.
+  const mini = read('native/LomaTunesMiniPlayer/MiniPlayerWindow.cpp');
+  assert.match(mini, /SetFrameTimerPeriod\(state->isPlaying/);
 });

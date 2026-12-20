@@ -128,12 +128,14 @@ const LyricsView = forwardRef(function LyricsView(
   // SyncedLines/LineRow are memoized, so it is not the old whole-list
   // per-frame re-render that caused the ~15 FPS karaoke bottleneck.
   const [tickMs, setTickMs] = useState(positionMs);
+  const positionMsRef = useRef(positionMs);
+  positionMsRef.current = positionMs;
   const tickIndexRef = useRef(-1);
   const tickLinesRef = useRef(null);
   useEffect(() => {
     if (!isPlaying || !synced) {
-      tickIndexRef.current = activeLineIndex(lines, positionMs);
-      setTickMs(positionMs);
+      tickIndexRef.current = activeLineIndex(lines, positionMsRef.current);
+      setTickMs(positionMsRef.current);
       return undefined;
     }
     // New lyrics object (same source upgrading line->word sync, or data
@@ -168,7 +170,7 @@ const LyricsView = forwardRef(function LyricsView(
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [isPlaying, synced, lines, positionMs]);
+  }, [isPlaying, synced, lines]);
 
   // Active line = last one whose timestamp has passed (reference: real
   // position, interpolated between samples). Binary search.

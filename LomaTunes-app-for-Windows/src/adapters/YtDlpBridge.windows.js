@@ -121,7 +121,7 @@ export async function getAudioStream(url, quality = 'high', options = {}) { retu
 // Windows clip is progressive MP4 only (muxed or locally remuxed);
 // platform tells Python to apply that selection instead of the
 // Android adaptive-capable one.
-export async function getVideoStream(url, quality = '720p', options = {}) { return request('video_stream', {url, quality, platform: 'windows', alternateClient: options?.alternateClient === true}); }
+export async function getVideoStream(url, quality = '720p', options = {}) { return request('video_stream', {url, quality, platform: 'windows', alternateClient: options?.alternateClient === true, allowRemux: options?.allowRemux !== false}); }
 export async function romanizeLyrics(lines, language = 'auto') {
   if (!isAvailable()) return unavailable();
   try { return logTiming(JSON.parse(await NativeLomaTunesPython.romanize(JSON.stringify({lines, language})))); }

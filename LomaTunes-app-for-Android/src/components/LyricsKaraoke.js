@@ -93,7 +93,7 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
     const value = fillValues[index];
     if (!segment || !value) return;
     const target = width * segmentProgress(segment, displayMs);
-    if (Math.abs((paintedWidthsRef.current.get(index) || 0) - target) > 0.25) {
+    if (Math.abs((paintedWidthsRef.current.get(index) || 0) - target) > 0.5) {
       paintedWidthsRef.current.set(index, target);
       value.setValue(target);
     }

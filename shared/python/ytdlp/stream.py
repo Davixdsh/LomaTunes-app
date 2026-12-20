@@ -87,6 +87,7 @@ def get_video_stream_url(url: str, quality: str = "1080p", alternate_client: boo
 
 def get_windows_video_stream_url(url: str, quality: str = "1080p",
                                  alternate_client: bool = False,
+                                 allow_remux: bool = True,
                                  progress=None, cancelled=None,
                                  cache_dir: Optional[str] = None,
                                  ffmpeg_path: Optional[str] = None) -> Dict[str, Any]:
@@ -114,6 +115,15 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
             innertube.InnerTubeError(
                 "Nenhum MP4 compatível encontrado para o videoclipe",
                 "WINDOWS_MP4_NOT_FOUND"))
+    if not allow_remux:
+        # Prefetch: a separate-stream clip would need a whole
+        # download+remux during playback. Skip it; the flip itself
+        # extracts and remuxes on demand.
+        return _error(
+            "Videoclipe separado não é pré-carregado",
+            innertube.InnerTubeError(
+                "Videoclipe separado não é pré-carregado",
+                "WINDOWS_MP4_PREFETCH_REMUX_SKIPPED"))
     from . import windows_video
     try:
         return windows_video.prepare_remux(

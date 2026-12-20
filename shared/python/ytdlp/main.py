@@ -239,7 +239,8 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             if str(payload.get("platform", "") or "") == "windows":
                 return stream_api.get_windows_video_stream_url(
                     url, str(payload.get("quality", "1080p")),
-                    alternate_client=payload.get("alternateClient") is True)
+                    alternate_client=payload.get("alternateClient") is True,
+                    allow_remux=payload.get("allowRemux") is not False)
             return stream_api.get_video_stream_url(
                 url, str(payload.get("quality", "1080p")),
                 alternate_client=payload.get("alternateClient") is True)
