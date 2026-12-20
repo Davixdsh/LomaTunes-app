@@ -51,7 +51,6 @@ $ErrorActionPreference = 'Stop'
 $script:WindowsConfigureFlags = @(
   '--target-os=mingw64',
   '--arch=x86_64',
-  '--cross-prefix=x86_64-w64-mingw64-',
   '--extra-cflags=-static',
   '--extra-ldflags=-static'
 )
@@ -219,16 +218,16 @@ if (-not $Force -and (Test-Path -LiteralPath $stagedExe) -and
 }
 
 # --- Toolchain -------------------------------------------------------
-$toolCheck = Invoke-MsysBash 'command -v x86_64-w64-mingw64-gcc >/dev/null && command -v make >/dev/null && command -v tar >/dev/null && command -v xz >/dev/null && echo toolchain-ok'
+$toolCheck = Invoke-MsysBash 'command -v gcc >/dev/null && command -v make >/dev/null && command -v tar >/dev/null && command -v xz >/dev/null && echo toolchain-ok'
 if ($toolCheck.Output -notmatch 'toolchain-ok') {
   Write-Host '[ffmpeg] Installing mingw64 toolchain with pacman (gcc, make, xz)...'
   Invoke-MsysBash 'pacman -Sy --needed --noconfirm mingw-w64-x86_64-gcc make xz diffutils' -Stream | Out-Null
-  $toolCheck = Invoke-MsysBash 'command -v x86_64-w64-mingw64-gcc >/dev/null && command -v make >/dev/null && echo toolchain-ok; echo PATH=$PATH; ls /mingw64/bin | head -20'
+  $toolCheck = Invoke-MsysBash 'command -v gcc >/dev/null && command -v make >/dev/null && echo toolchain-ok; echo PATH=$PATH; ls /mingw64/bin | head -20'
   if ($toolCheck.Output -notmatch 'toolchain-ok') {
     throw "mingw64 toolchain still unavailable after pacman install:`n$($toolCheck.Output)"
   }
 }
-$gccVersion = (Invoke-MsysBash 'x86_64-w64-mingw64-gcc --version | head -1').Output.Trim()
+$gccVersion = (Invoke-MsysBash 'gcc --version | head -1').Output.Trim()
 Write-Host "[ffmpeg] Toolchain: $gccVersion"
 
 # --- Download (or reuse the verified cache) -------------------------
@@ -283,7 +282,7 @@ if (-not (Test-Path -LiteralPath $licenseSrc)) {
 
 $allFlags = @($pin.configureFlags) + $script:WindowsConfigureFlags
 Write-Host "[ffmpeg] Configure: $($allFlags -join ' ')"
-$buildScript = "set -e; cd '{0}'; ./configure {1}; make -j`"`$(nproc)`"; x86_64-w64-mingw64-strip ffmpeg.exe; ls -l ffmpeg.exe" -f `
+$buildScript = "set -e; cd '{0}'; ./configure {1}; make -j`"`$(nproc)`"; strip ffmpeg.exe; ls -l ffmpeg.exe" -f `
   (ConvertTo-MsysPath $srcDir), ($allFlags -join ' ')
 Invoke-MsysBash $buildScript -Stream | Out-Null
 $builtExe = Join-Path $srcDir 'ffmpeg.exe'
@@ -304,7 +303,7 @@ Write-Host "[ffmpeg] $($gate.VersionLine)"
 Write-Host '[ffmpeg] License gate passed: no --enable-gpl / --enable-nonfree.'
 
 # Static-link proof: only Windows system DLLs may be imported.
-$objdump = Invoke-MsysBash ("x86_64-w64-mingw64-objdump -p '{0}' | grep 'DLL Name:' || true" -f (ConvertTo-MsysPath $stagedExe))
+$objdump = Invoke-MsysBash ("objdump -p '{0}' | grep 'DLL Name:' || true" -f (ConvertTo-MsysPath $stagedExe))
 $imports = @($objdump.Output -split "`r?`n" |
   ForEach-Object { if ($_ -match 'DLL Name:\s*(\S+)') { $Matches[1] } } |
   Where-Object { $_ })
