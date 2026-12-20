@@ -3201,15 +3201,25 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                         meta.get("continuationPresent"))
                     # Continuation gate (web-account only): a
                     # continuation page must come from the queue
-                    # panel itself (continuation/queue-tab) with
-                    # an ATV majority. A walk-spliced or
-                    # OMV/unknown-majority page is a different
-                    # (generic) radio: end the queue WITHOUT
-                    # splicing it. A short Familiar page (~24)
-                    # then serves exhausted and labelled, and the
-                    # JS extension reseeds instead of the queue
-                    # silently becoming discovery (0.5.3).
+                    # panel itself (continuation/queue-tab), with
+                    # an ATV majority AND account markers of its
+                    # own. Panel+ATV alone proved nothing: Davi's
+                    # 0.6.0 log had the Familiar page (~25, markers
+                    # 0) forced to 50 by two gate=ok continuations
+                    # and the next songs were same-style artists he
+                    # does not listen to -- the continuation of a
+                    # tuned page is generic radio extension, not
+                    # the Familiar queue. Without markers the page
+                    # is unproven: end the queue WITHOUT splicing
+                    # it. The short Familiar page then serves
+                    # exhausted and labelled, and the JS extension
+                    # reseeds the account queue from the track
+                    # playing instead of discovery filling in.
                     gate = ""
+                    page_markers = (
+                        int(meta.get("likeStatusCount") or 0)
+                        + int(meta.get("feedbackTokenCount") or 0)
+                        + int(meta.get("inLibraryCount") or 0))
                     if is_continuation and \
                             buffer["source"] == "web-account":
                         atv = int(meta.get("atvCount") or 0)
@@ -3222,13 +3232,15 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                                 meta.get("panelSource") or "none")
                         elif typed <= 0 or atv < omv or atv * 2 < typed:
                             gate = "rejected-type"
+                        elif page_markers <= 0:
+                            gate = "rejected-unproven"
                         else:
                             gate = "ok"
                     if gate:
                         diag["continuationGate"] = gate
                     diag["pagesDetail"].append(
                         "p%d:%s,items=%d,recv=%d,atv=%d,omv=%d,"
-                        "unk=%d,wrap=%d,cp=%d,cont=%s,gate=%s" % (
+                        "unk=%d,wrap=%d,cp=%d,mk=%d,cont=%s,gate=%s" % (
                             diag["pages"],
                             meta.get("panelSource") or "-",
                             int(meta.get("panelItems") or 0),
@@ -3238,6 +3250,7 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                             int(meta.get("unknownTypeCount") or 0),
                             int(meta.get("wrapperCount") or 0),
                             int(meta.get("counterpartDiscarded") or 0),
+                            page_markers,
                             meta.get("continuationKind") or "-",
                             gate or "-"))
                     if gate.startswith("rejected"):

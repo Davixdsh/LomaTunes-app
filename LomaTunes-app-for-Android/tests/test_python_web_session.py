@@ -1019,6 +1019,52 @@ class RadioTest(WebSessionBase):
         self.assertEqual(attempt["continuationGate"], "ok")
         self.assertIn("gate=ok", attempt["pagesDetail"][1])
 
+    def test_familiar_continuation_without_markers_rejected(self):
+        # Davi 0.6.0: Familiar page ~25 forced to 50 by gate=ok
+        # continuations; next songs were same-style, not his
+        # artists. A continuation with no account markers of its
+        # own is generic radio extension: never spliced. The
+        # short Familiar page serves exhausted; JS reseeds.
+        self.connect()
+        familiar_ids = ["seedseedsee"] + [
+            f"{index:011d}" for index in range(24)]
+        pages = [
+            proven_radio_data(
+                ["seedseedsee", "aaaaaaaaaaa"], markers=False,
+                chips=[chip("Tudo", "RDAMVMseedseedsee",
+                            selected=True),
+                       chip("Conhecidas", "RDATfamseedseedsee",
+                            params="ggUFamiliarParams")]),
+            proven_radio_data(familiar_ids, "cont-1",
+                              markers=False),
+            proven_radio_data(
+                [f"g{index:010d}" for index in range(24)],
+                markers=False),
+        ]
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            return pages.pop(0), {"httpStatus": 200,
+                                  "authenticated": True,
+                                  "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue(
+                "seedseedsee", 50, reset=True,
+                context={"originKind": "home",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"})
+        self.assertEqual(
+            [t["videoId"] for t in result["tracks"]], familiar_ids)
+        self.assertEqual(result["diagnostics"]["source"],
+                         "web-account")
+        self.assertTrue(result["diagnostics"]["exhausted"])
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertEqual(attempt["continuationGate"],
+                         "rejected-unproven")
+        self.assertIn("mk=0", attempt["pagesDetail"][1])
+        self.assertIn("gate=rejected-unproven",
+                      attempt["pagesDetail"][1])
+
     def test_walk_panel_never_proves_account(self):
         self.connect()
 
