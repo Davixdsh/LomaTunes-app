@@ -127,7 +127,9 @@ chaquopy {
     }
     sourceSets {
         main {
-            srcDirs = ["../../python"]
+            // Single shared Python source for Android (Chaquopy) and
+            // Windows (copied to runtime/python-app at build time).
+            srcDirs = ["../../../shared/python"]
         }
     }
 }

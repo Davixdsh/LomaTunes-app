@@ -41,16 +41,14 @@ test('native stages marshal to the UI thread and carry real codes', () => {
 });
 
 test('account queue parser is panel-scoped and auth needs SAPISID proof', () => {
-  for (const copy of [A, W]) {
-    const innertube = read(copy + 'python/ytdlp/innertube.py');
-    assert.match(innertube, /playlistPanelRenderer/);
-    assert.match(innertube, /counterpartDiscarded/);
-    assert.match(innertube, /authProof/);
-    const auth = read(copy + 'python/ytdlp/auth.py');
-    assert.match(auth, /def auth_proof/);
-    // Bot check must classify as blocked, never as auth-required.
-    assert.match(innertube, /reason_category/);
-  }
+  const innertube = read('shared/python/ytdlp/innertube.py');
+  assert.match(innertube, /playlistPanelRenderer/);
+  assert.match(innertube, /counterpartDiscarded/);
+  assert.match(innertube, /authProof/);
+  const auth = read('shared/python/ytdlp/auth.py');
+  assert.match(auth, /def auth_proof/);
+  // Bot check must classify as blocked, never as auth-required.
+  assert.match(innertube, /reason_category/);
   const service = read(A + 'src/services/recommendationService.js');
   assert.match(service, /queueIdsHash/);
   const queue = read(A + 'src/screens/player/usePlayerQueue.js');

@@ -6,9 +6,9 @@ import types
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.modules.setdefault('yt_dlp', types.SimpleNamespace())
-spec = importlib.util.spec_from_file_location('search_under_test', ROOT / 'python/ytdlp/search.py')
+spec = importlib.util.spec_from_file_location('search_under_test', ROOT / 'shared/python/ytdlp/search.py')
 search = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(search)
 

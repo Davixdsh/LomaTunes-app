@@ -158,9 +158,9 @@ int main() {
   assert.match(execFileSync(exe, {encoding: 'utf8'}), /range-ok/);
 });
 
-test('windows python InnerTube rotates VISIONOS and ANDROID_VR clients', () => {
-  const stream = read('python/ytdlp/stream.py');
-  const inner = read('python/ytdlp/innertube.py');
+test('shared python InnerTube rotates VISIONOS and ANDROID_VR clients', () => {
+  const stream = read('../shared/python/ytdlp/stream.py');
+  const inner = read('../shared/python/ytdlp/innertube.py');
   assert.match(stream, /alternate_client: bool = False/);
   assert.match(inner, /"VISIONOS", "ANDROID_VR", "IOS", "ANDROID"/);
   assert.doesNotMatch(stream + inner, /import yt_dlp|from yt_dlp|ytmusicapi/);
@@ -261,8 +261,8 @@ test('lyrics only idle: interaction hides, mouse move does not', () => {
 });
 
 test('account recommendations and history button contracts', () => {
-  const inner = read('python/ytdlp/innertube.py');
-  const authPy = read('python/ytdlp/auth.py');
+  const inner = read('../shared/python/ytdlp/innertube.py');
+  const authPy = read('../shared/python/ytdlp/auth.py');
   const home = readAndroid('src/screens/Home.js');
   const authScreen = readAndroid('src/screens/AuthScreen.js');
   assert.match(inner, /"TVHTML5": \{/);

@@ -242,9 +242,9 @@ await test('generic Windows player load failure enters the automatic recovery la
  const hook=fs.readFileSync(path.join(__dirname,'../src/screens/player/usePlayerPlayback.js'),'utf8');
  assert.match(hook,/MAX_LOAD_ATTEMPTS = 3/);
  assert.match(hook,/alternateClient: retryAttempt \+ 1 >= MAX_LOAD_ATTEMPTS/);
- const stream=fs.readFileSync(path.join(__dirname,'../../LomaTunes-app-for-Windows/python/ytdlp/stream.py'),'utf8');
+ const stream=fs.readFileSync(path.join(__dirname,'../../shared/python/ytdlp/stream.py'),'utf8');
  assert.match(stream,/alternate_client: bool = False/);
- const main=fs.readFileSync(path.join(__dirname,'../../LomaTunes-app-for-Windows/python/ytdlp/main.py'),'utf8');
+ const main=fs.readFileSync(path.join(__dirname,'../../shared/python/ytdlp/main.py'),'utf8');
  assert.match(main,/alternate_client=payload\.get\("alternateClient"\) is True/);
 });
 console.log(`${count} playback/lyrics regression groups passed`);

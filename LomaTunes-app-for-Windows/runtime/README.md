@@ -3,7 +3,8 @@
 `scripts/prepare-python-runtime.ps1` fills this folder at build time:
 
 - `python/` — official CPython 3.12 x64 embeddable distribution
-  (`python312.dll`, stdlib zip) + `Lib/site-packages` with yt-dlp,
-  ytmusicapi and the romanization dependencies (same pins as Android).
-- `python-app/` — build-time copy of `LomaTunes-app-for-Android/python`
-  (the shared `ytdlp` package). Source of truth stays in the Android folder.
+  (`python312.dll`, stdlib zip) + an empty `Lib/site-packages`
+  (standard library only; no third-party packages).
+- `python-app/` — build-time copy of `shared/python` at the
+  repository root (the shared `ytdlp` package, also embedded in
+  Android with Chaquopy). Source of truth is `shared/python`.

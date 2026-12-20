@@ -1,4 +1,4 @@
-// Windows-owned Python + audio playback fix contracts (no build needed).
+// Shared Python + audio playback fix contracts (no build needed).
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -27,22 +27,29 @@ function loadStreamMetadataWindows() {
   return mod.exports;
 }
 
-test('windows python copy is complete and runtime prepares from it', () => {
-  for (const file of ['requirements.txt', 'ytdlp/__init__.py', 'ytdlp/cache.py',
-    'ytdlp/download.py', 'ytdlp/main.py', 'ytdlp/playlists.py',
+test('shared python is complete and runtime prepares from it', () => {
+  const sharedPython = path.join(root, '..', 'shared', 'python');
+  for (const file of ['requirements.txt', 'ytdlp/__init__.py', 'ytdlp/auth.py',
+    'ytdlp/cache.py', 'ytdlp/download.py', 'ytdlp/main.py', 'ytdlp/playlists.py',
     'ytdlp/romanization.py', 'ytdlp/search.py', 'ytdlp/stream.py', 'ytdlp/innertube.py']) {
-    assert.ok(fs.existsSync(path.join(root, 'python', file)), `missing python/${file}`);
+    assert.ok(fs.existsSync(path.join(sharedPython, file)), `missing shared/python/${file}`);
   }
-  assert.match(read('python/ytdlp/main.py'), /def request_json\(/);
+  assert.ok(!fs.existsSync(path.join(root, 'python')),
+    'no Windows-local python copy may come back');
+  assert.ok(!fs.existsSync(path.join(root, '..', 'LomaTunes-app-for-Android', 'python')),
+    'no Android-local python copy may come back');
+  assert.match(fs.readFileSync(path.join(sharedPython, 'ytdlp/main.py'), 'utf8'),
+    /def request_json\(/);
   const prep = read('scripts/prepare-python-runtime.ps1');
   assert.ok(!prep.includes('pip install'));
-  assert.ok(prep.includes('Copy-Item "$PSScriptRoot\\..\\python" $appDir'));
+  assert.ok(prep.includes('Copy-Item "$PSScriptRoot\\..\\..\\shared\\python" $appDir'));
   assert.ok(!prep.includes('LomaTunes-app-for-Android'),
-    'runtime preparation must not reference the Android python folder');
+    'runtime preparation must not reference the Android folder');
   const workflow = fs.readFileSync(
     path.join(root, '..', '.github/workflows/lomatunes-windows.yml'), 'utf8');
   assert.ok(!workflow.includes('yt-dlp'));
-  assert.match(read('python/requirements.txt'), /No third-party Python dependencies/);
+  assert.match(fs.readFileSync(path.join(sharedPython, 'requirements.txt'), 'utf8'),
+    /No third-party Python dependencies/);
   assert.ok(!workflow.includes('LomaTunes-app-for-Android/python'));
 });
 

@@ -7,7 +7,7 @@
 #                     extract the exe resource icon for the desktop shortcut)
 #   Bundle\index.windows.bundle
 #   python\          embedded CPython 3.12 x64 (no include\, no libs\)
-#   python-app\      shared Python code from LomaTunes-app-for-Android
+#   python-app\      shared Python code from shared/python (repo root)
 #   *.dll            native dependencies copied by the build (RNW/Hermes/
 #                    AsyncStorage/WindowsAppRuntime Bootstrap/VC runtime)
 #

@@ -11,9 +11,9 @@
 //      catalog:  2 workers (search/playlists/status)
 //      lyrics:   1 worker (romanization)
 //    CPython's GIL still serializes pure-Python bytecode, but network waits
-//    in requests/yt-dlp release it; each worker acquires the GIL per call
+//    release it; each worker acquires the GIL per call
 //    through PyGILState_Ensure. Catalog HTTP clients are thread-local in
-//    python/ytdlp/search.py, and yt-dlp objects are created per request.
+//    shared/python/ytdlp/search.py.
 //  - Contract preserved: ytdlp.main.request_json / romanize_json.
 #include <array>
 #include <chrono>

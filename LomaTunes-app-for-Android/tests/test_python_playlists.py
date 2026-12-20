@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-folder = Path(__file__).resolve().parents[1] / "python/ytdlp"
+folder = Path(__file__).resolve().parents[2] / "shared/python/ytdlp"
 name = "playlist_contracts"
 package = types.ModuleType(name)
 package.__path__ = [str(folder)]
@@ -70,7 +70,7 @@ class PublicLists(unittest.TestCase):
         self.assertEqual(result["tracks"][1]["artworkUrl"],
                          "https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg")
 
-    def test_deezer_cover_and_android_windows_copies_match(self):
+    def test_deezer_cover_and_shared_python_source(self):
         replies = [{"id": 42, "public": True, "title": "Teste",
                     "picture_medium": "https://cdn.example/medium.jpg",
                     "picture_xl": "https://cdn.example/xl.jpg"},
@@ -85,9 +85,11 @@ class PublicLists(unittest.TestCase):
         self.assertEqual(result["artworkUrl"], "https://cdn.example/xl.jpg")
         self.assertEqual(result["tracks"][0]["artworkUrl"],
                          "https://lh3.googleusercontent.com/a=s544")
-        android = (folder / "playlists.py").read_bytes()
-        windows = (folder.parents[2] / "LomaTunes-app-for-Windows/python/ytdlp/playlists.py").read_bytes()
-        self.assertEqual(android, windows, "both playlists.py copies must stay identical")
+        # Single shared source: no per-platform playlists.py copies.
+        repo = folder.parents[2]
+        self.assertTrue((folder / "playlists.py").is_file())
+        self.assertFalse((repo / "LomaTunes-app-for-Android/python").exists())
+        self.assertFalse((repo / "LomaTunes-app-for-Windows/python").exists())
 
     def test_deezer_pagination_and_catalog_matches(self):
         def item(title, artist):

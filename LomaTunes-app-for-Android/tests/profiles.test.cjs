@@ -6,6 +6,8 @@ const { test } = require('node:test');
 const read = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
 const readWindows = (relative) => fs.readFileSync(
   path.join(__dirname, '..', '..', 'LomaTunes-app-for-Windows', relative), 'utf8');
+const readShared = (relative) => fs.readFileSync(
+  path.join(__dirname, '..', '..', 'shared', relative), 'utf8');
 
 // Load profileService without a bundler (same pattern as cover-cache).
 function loadProfileService(storage) {
@@ -138,12 +140,11 @@ test('picker gate, add-profile entry and per-profile Google session are wired', 
 
   // Python keeps one Google session file per profile; the default
   // profile keeps the legacy file names.
-  const auth = read('python/ytdlp/auth.py');
+  const auth = readShared('python/ytdlp/auth.py');
   assert.match(auth, /def set_profile\(profile_id\)/);
   assert.match(auth, /youtube-oauth\{_profile_suffix\(\)\}\.bin/);
   assert.match(auth, /youtube-session\{_profile_suffix\(\)\}\.bin/);
-  assert.match(read('python/ytdlp/main.py'), /youtube_auth_set_profile/);
-  assert.match(readWindows('python/ytdlp/auth.py'), /def set_profile\(profile_id\)/);
+  assert.match(readShared('python/ytdlp/main.py'), /youtube_auth_set_profile/);
 
   // Isolation wiring in the data services.
   // Scope resolution lives in the playlistStore storage sibling.
@@ -270,18 +271,15 @@ test('delete profile UI and data wiring', () => {
   // Extra profiles never synced: no cloud deletion in this path.
   assert.doesNotMatch(body, /clearCloudUserData/);
 
-  // Offline file deletion exists on both bridges and both Python
-  // copies, restricted to the app offline directory.
+  // Offline file deletion exists on both bridges and in the shared
+  // Python, restricted to the app offline directory.
   assert.match(read('src/native/YtDlpBridge.js'), /deleteOfflineFiles/);
   assert.match(readWindows('src/adapters/YtDlpBridge.windows.js'),
     /offline_delete_files/);
-  for (const download of [read('python/ytdlp/download.py'),
-    readWindows('python/ytdlp/download.py')]) {
-    assert.match(download, /def delete_offline_files/);
-    assert.match(download, /parent != "offline"/);
-  }
-  assert.match(read('python/ytdlp/main.py'), /offline_delete_files/);
-  assert.match(readWindows('python/ytdlp/main.py'), /offline_delete_files/);
+  const download = readShared('python/ytdlp/download.py');
+  assert.match(download, /def delete_offline_files/);
+  assert.match(download, /parent != "offline"/);
+  assert.match(readShared('python/ytdlp/main.py'), /offline_delete_files/);
   assert.match(
     read('android/app/src/main/java/com/lomatunes/app/YtDlpModule.kt'),
     /fun deleteOfflineFiles/);

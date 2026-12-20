@@ -5,10 +5,10 @@ Status after the yt-dlp/ytmusicapi removal:
 - Search (music and regular video), suggestions, metadata, streams,
   playlist import (YouTube, YouTube Music, Deezer, ListenBrainz matching),
   offline/audio/video file downloads and cache cleanup run through
-  LomaTunes' own InnerTube provider (`python/ytdlp/innertube.py`, kept at
-  the historical package path) plus direct HTTP downloads.
-- No third-party Python packages remain: both `requirements.txt` files are
-  empty of dependencies, Chaquopy installs nothing from pip, and the
+  LomaTunes' own InnerTube provider (`shared/python/ytdlp/innertube.py`,
+  the single source for Android and Windows) plus direct HTTP downloads.
+- No third-party Python packages remain: `shared/python/requirements.txt`
+  is empty of dependencies, Chaquopy installs nothing from pip, and the
   Windows installer/distribution scripts strip legacy packages
   (yt_dlp, ytmusicapi, romanization dictionaries) from the immutable
   Python payload before the app runs. The Windows installer is still the

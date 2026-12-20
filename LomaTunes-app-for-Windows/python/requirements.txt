@@ -1,2 +1,0 @@
-# No third-party Python dependencies. InnerTube, downloads, playlists and
-# romanization fallback use only the Python standard library.

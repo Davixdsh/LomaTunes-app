@@ -94,9 +94,9 @@ coverage.xml
 .python-version
 
 # ==================== Chaquopy Build Artifacts ====================
-LomaTunes-app-for-Android/python/build/
-LomaTunes-app-for-Android/python/dist/
-LomaTunes-app-for-Android/python/*.egg-info/
+shared/python/build/
+shared/python/dist/
+shared/python/*.egg-info/
 
 # ==================== Build Outputs ====================
 *.jsbundle

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "LomaTunes-app-for-Windows/python"))
+sys.path.insert(0, str(ROOT / "shared/python"))
 from ytdlp import auth, innertube, main, stream
 
 PLAYER = {

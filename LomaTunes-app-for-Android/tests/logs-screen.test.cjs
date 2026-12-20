@@ -6,6 +6,8 @@ const { test } = require('node:test');
 const read = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
 const readWindows = (relative) => fs.readFileSync(
   path.join(__dirname, '..', '..', 'LomaTunes-app-for-Windows', relative), 'utf8');
+const readShared = (relative) => fs.readFileSync(
+  path.join(__dirname, '..', '..', 'shared', relative), 'utf8');
 
 test('logs are a button below About opening their own screen, not a giant Profile section', () => {
   const profile = read('src/screens/Profile.js');
@@ -37,13 +39,16 @@ test('Android parity: alternate-client extraction rotation reaches Python', () =
   const kotlin = read('android/app/src/main/java/com/lomatunes/app/YtDlpModule.kt');
   assert.ok(kotlin.includes('fun getAudioStreamWithOptions'));
   assert.ok(kotlin.includes('"alternateClient" to alternateClient'));
-  const androidMain = read('python/ytdlp/main.py');
-  const windowsMain = readWindows('python/ytdlp/main.py');
-  assert.equal(androidMain, windowsMain, 'Python entry copies stay identical');
+  // One shared Python source: Chaquopy reads shared/python and the
+  // Windows prepare script copies that same tree to python-app.
+  assert.ok(readShared('python/ytdlp/main.py').includes('def request_json('));
+  assert.ok(read('android/app/build.gradle').includes('"../../../shared/python"'));
+  assert.ok(readWindows('scripts/prepare-python-runtime.ps1')
+    .includes('Copy-Item "$PSScriptRoot\\..\\..\\shared\\python" $appDir'));
 });
 
 test('Android parity: local APK script generates the Google login client config', () => {
   const script = read('apk-generate.sh');
   assert.ok(script.includes('LOMATUNES_GOOGLE_CLIENT_ID'));
-  assert.ok(script.includes('python/ytdlp/oauth-client.json'));
+  assert.ok(script.includes('../shared/python/ytdlp/oauth-client.json'));
 });

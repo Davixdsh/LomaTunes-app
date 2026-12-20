@@ -193,14 +193,15 @@ test('android native: WebView, Keystore, backup exclusion', () => {
     /device-transfer/);
 });
 
-test('python copies identical and session scoped to home/queue', () => {
+test('single shared python source and session scoped to home/queue', () => {
   for (const file of ['auth.py', 'innertube.py', 'main.py']) {
-    assert.equal(
-      read(`python/ytdlp/${file}`),
-      readWindows(`python/ytdlp/${file}`),
-      `${file} copies must be identical`);
+    assert.ok(readRoot(`shared/python/ytdlp/${file}`).length > 0,
+      `shared/python/ytdlp/${file} must exist`);
   }
-  const auth = read('python/ytdlp/auth.py');
+  assert.ok(read('android/app/build.gradle').includes('"../../../shared/python"'));
+  assert.ok(readWindows('scripts/prepare-python-runtime.ps1')
+    .includes('shared\\python'));
+  const auth = readRoot('shared/python/ytdlp/auth.py');
   assert.match(auth, /DPAPI CurrentUser|CurrentUser/);
   assert.match(auth, /Flags 0: current-user scope, never LocalMachine/);
   const readme = readRoot('README.md');
@@ -241,7 +242,7 @@ test('windows login window parses Python json.dumps spacing (0.4.3 flash-close)'
   assert.doesNotMatch(cpp, /"\\\\":true"|"\\\\":\\\\""/);
   assert.match(cpp, /capture prepare failed code=/);
   assert.match(cpp, /JsonStringField\(result, "code"\)/);
-  const main = read('python/ytdlp/main.py');
+  const main = readRoot('shared/python/ytdlp/main.py');
   assert.match(main, /json\.dumps\(result, ensure_ascii=False\)/);
 });
 

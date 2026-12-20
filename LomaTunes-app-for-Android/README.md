@@ -7,8 +7,8 @@ the most complete one. The interface is currently in Portuguese only.
 
 - React Native + Expo (JavaScript interface in `src/`)
 - Kotlin/Java native modules in `android/`
-- standard-library-only Python services in `python/` (own InnerTube provider, downloads, playlists, romanization fallback),
-  embedded in the app with Chaquopy
+- standard-library-only Python services in [`../shared/python/`](../shared/python/) (own InnerTube provider, downloads, playlists, romanization fallback),
+  embedded in the app with Chaquopy (single source shared with Windows)
 - Firebase Authentication / Firestore for account and cloud sync
 - LRCLIB for synchronized lyrics
 
@@ -18,7 +18,7 @@ the most complete one. The interface is currently in Portuguese only.
 | --- | --- |
 | `src/` | Screens (Home, Search, Library, Profile, Player, Auth), components, hooks, and services shared with Windows |
 | `android/` | Native Android project and Kotlin/Java modules |
-| `python/` | Python package (`ytdlp/`) for search, extraction, playlists, and romanization |
+| `../shared/python/` | Shared Python package (`ytdlp/`) for search, extraction, playlists, and romanization |
 | `tests/` | JavaScript and Python test suites |
 | `reports/` | Historical development reports (in English) |
 

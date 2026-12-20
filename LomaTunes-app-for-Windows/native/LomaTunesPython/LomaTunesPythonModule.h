@@ -26,8 +26,9 @@ struct LomaTunesPythonModule {
     // Runtime layout inside the app package (prepared at build time by
     // scripts/prepare-python-runtime.ps1):
     //   python/            embeddable CPython 3.12 x64 (python312.dll, ...)
-    //   python/Lib/site-packages/   yt-dlp, ytmusicapi, romanization deps
-    //   python-app/        copy of LomaTunes-app-for-Windows/python (ytdlp/)
+    //   python/Lib/site-packages/   empty (standard library only)
+    //   python-app/        copy of shared/python (ytdlp/), made by
+    //                      scripts/prepare-python-runtime.ps1
     // Beside the executable, NOT the current directory: the installed
     // layout puts python\ and python-app\ next to LomaTunes.exe, and
     // the process working directory is not guaranteed to be that folder.

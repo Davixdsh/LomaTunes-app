@@ -79,11 +79,15 @@ if (-not (Test-Path "$OutDir\libs\python$minor.lib")) { throw "python$minor.lib 
 $sitePackages = "$OutDir\Lib\site-packages"
 New-Item -ItemType Directory -Force $sitePackages | Out-Null
 
-# 4. Windows-owned Python package -> runtime/python-app
+# 4. Shared Python package (single source: shared/python, also used
+# by Android/Chaquopy) -> runtime/python-app
 $appDir = "$PSScriptRoot\..\runtime\python-app"
 if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
-Copy-Item "$PSScriptRoot\..\python" $appDir -Recurse -Force
+Copy-Item "$PSScriptRoot\..\..\shared\python" $appDir -Recurse -Force
 Get-ChildItem $appDir -Recurse -Directory -Filter __pycache__ -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+# A locally generated Android oauth-client.json may sit in the shared
+# tree; Windows only ever gets that file from its own env below.
+if (Test-Path "$appDir\ytdlp\oauth-client.json") { Remove-Item "$appDir\ytdlp\oauth-client.json" -Force }
 
 # 4b. Google OAuth TV client (device-flow login), generated from CI
 # secrets/variables; never committed. Absence only disables YouTube login.

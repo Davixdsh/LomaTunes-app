@@ -6,9 +6,9 @@ import types
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.modules.setdefault('yt_dlp', types.SimpleNamespace())
-spec = importlib.util.spec_from_file_location('stream_under_test', ROOT / 'python/ytdlp/stream.py')
+spec = importlib.util.spec_from_file_location('stream_under_test', ROOT / 'shared/python/ytdlp/stream.py')
 stream = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stream)
 

@@ -371,13 +371,19 @@ fi
 # gets from GitHub variables/secrets. Put LOMATUNES_GOOGLE_CLIENT_ID
 # and LOMATUNES_GOOGLE_CLIENT_SECRET in .env (NOT the Drive-upload
 # GOOGLE_CLIENT_ID above, which is a different client). The file is
-# gitignored and packaged by Chaquopy from python/ytdlp/.
+# gitignored and packaged by Chaquopy from ../shared/python/ytdlp/.
+OAUTH_CLIENT_JSON="../shared/python/ytdlp/oauth-client.json"
 if [ -n "$LOMATUNES_GOOGLE_CLIENT_ID" ] && [ -n "$LOMATUNES_GOOGLE_CLIENT_SECRET" ]; then
     jq -n --arg id "$LOMATUNES_GOOGLE_CLIENT_ID" --arg secret "$LOMATUNES_GOOGLE_CLIENT_SECRET" \
-        '{client_id: $id, client_secret: $secret}' > python/ytdlp/oauth-client.json
+        '{client_id: $id, client_secret: $secret}' > "$OAUTH_CLIENT_JSON"
     echo "✅ Login Google/YouTube: oauth-client.json gerado para o APK (valores não exibidos)."
+elif [ -f "$OAUTH_CLIENT_JSON" ]; then
+    echo "✅ Login Google/YouTube: usando ../shared/python/ytdlp/oauth-client.json existente."
 elif [ -f python/ytdlp/oauth-client.json ]; then
-    echo "✅ Login Google/YouTube: usando python/ytdlp/oauth-client.json existente."
+    # Pre-shared/python layout: the old gitignored file survives the
+    # move in the working tree; migrate it so login keeps working.
+    cp python/ytdlp/oauth-client.json "$OAUTH_CLIENT_JSON"
+    echo "✅ Login Google/YouTube: oauth-client.json migrado de python/ytdlp/ para ../shared/python/ytdlp/."
 else
     echo "⚠️  Login Google/YouTube ficará indisponível neste APK: defina LOMATUNES_GOOGLE_CLIENT_ID e LOMATUNES_GOOGLE_CLIENT_SECRET no .env (cliente OAuth TVs and Limited Input devices, o mesmo do Windows)."
 fi

@@ -30,6 +30,7 @@ Documentation and code comments are in English.
 | Folder | What it is |
 | --- | --- |
 | [`LomaTunes-app-for-Android/`](LomaTunes-app-for-Android/) | The Android app: React Native + Expo, Kotlin/Java native modules, and standard-library-only Python services (own InnerTube provider) embedded with Chaquopy. |
+| [`shared/python/`](shared/python/) | The single shared Python source (`ytdlp/` package, standard library only): embedded in Android with Chaquopy and copied to `runtime/python-app` for Windows at build time. |
 | [`LomaTunes-app-for-Windows/`](LomaTunes-app-for-Windows/) | The Windows app under development: React Native for Windows (Fabric/New Architecture, Hermes), CPython embedded in-process through a C++ TurboModule, a native MediaPlayer-based player, and an NSIS installer. It imports the shared interface directly from the Android `src/` folder. |
 
 GitHub Actions workflows live in [`.github/workflows/`](.github/workflows/).

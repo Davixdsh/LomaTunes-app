@@ -3,7 +3,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-spec = importlib.util.spec_from_file_location('romanization_under_test', Path(__file__).resolve().parents[1] / 'python/ytdlp/romanization.py')
+spec = importlib.util.spec_from_file_location('romanization_under_test', Path(__file__).resolve().parents[2] / 'shared/python/ytdlp/romanization.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 

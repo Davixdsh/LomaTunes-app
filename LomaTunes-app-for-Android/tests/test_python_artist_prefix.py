@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "LomaTunes-app-for-Android/python"))
+sys.path.insert(0, str(ROOT / "shared/python"))
 from ytdlp import innertube, playlists, search  # noqa: E402
 
 

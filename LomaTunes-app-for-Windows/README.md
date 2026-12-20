@@ -22,8 +22,8 @@ No Electron, no Tauri, no C#/WinUI, no Python sidecar or subprocess.
   (`src/specs/NativeLomaTunesPython.ts`) and a JS adapter with the same
   exports as Android's `YtDlpBridge.js`. The Python contract is
   preserved: `ytdlp.main.request_json(action, payloadJson)`. The
-  Windows Python code is its own copy in `python/`, independent from
-  Android's.
+  Python code is the single shared source in `../shared/python/`,
+  the same tree Android embeds with Chaquopy.
 - **Native player:** WinRT `MediaPlayer` behind a TurboModule
   (`native/LomaTunesPlayer/`) plus a Fabric video component.
   InnerTube stream headers are forwarded: HLS/DASH via
@@ -97,9 +97,9 @@ npx react-native run-windows --arch x64
 ```
 
 `prepare-python-runtime.ps1` prepares the CPython 3.12.10 embeddable
-runtime plus official headers/lib, installs the dependencies from
-`python/requirements.txt`, and copies `python/` to
-`runtime/python-app` — it never reads the Android Python folder.
+runtime plus official headers/lib and copies the shared
+`../shared/python/` (standard library only, see its
+`requirements.txt`) to `runtime/python-app`.
 
 The native modules (Python and player) are already included in
 `windows/LomaTunesWindows/LomaTunesWindows.vcxproj`, linking
