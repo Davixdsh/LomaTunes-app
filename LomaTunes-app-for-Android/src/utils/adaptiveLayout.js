@@ -61,17 +61,31 @@ export function getAdaptiveLayout(width, height, options = {}) {
     // Stacked cover never fills a narrow window on its own (the ~530px
     // recording was cover-only): cap by width share and absolute size.
     : clamp(Math.min(safeWidth * 0.72, safeHeight * 0.44), 160, 340);
+  // Windows stacked (portrait/narrow): Davi's 0.5.3 portrait test
+  // had the lyrics squeezed at the top -- the generic stacked cap
+  // (62% of height, max 720) wastes a tall window. Windows
+  // stacked gives lyrics everything except the identity artwork
+  // and the fixed chrome (content padding + identity margin +
+  // bottom padding, mirrored in PlayerAudioView.windows), with a
+  // smaller artwork floor so short windows keep lyrics room.
+  // Android and side-by-side keep the exact previous numbers.
+  const windowsStacked = platformOS === 'windows' && playerStacked;
   // In stacked lyrics mode the cover becomes a bottom identity thumbnail:
   // large enough to recognize, small enough that lyrics keep the top.
   const lyricsArtworkSize = playerSideBySide
     ? artworkSize
-    : clamp(Math.min(safeWidth * 0.42, safeHeight * 0.30), 128, 220);
+    : windowsStacked
+      ? clamp(Math.min(safeWidth * 0.42, safeHeight * 0.24), 112, 220)
+      : clamp(Math.min(safeWidth * 0.42, safeHeight * 0.30), 128, 220);
   // Lyrics get most of the height (Davi): the cover/identity block
   // moved down, so more previous and next lines stay visible around
   // the centered active line.
+  const lyricsChrome = (isCompact ? 16 : 20) + 24 + 24;
   const lyricsHeight = playerSideBySide
     ? Math.max(220, safeHeight * 0.88)
-    : clamp(safeHeight * 0.62, 240, 720);
+    : windowsStacked
+      ? Math.max(240, safeHeight - lyricsArtworkSize - lyricsChrome)
+      : clamp(safeHeight * 0.62, 240, 720);
 
   // Player recommendations (Davi): 4 cards per row when there is room,
   // but on narrow screens 4 small covers are unreadable -- 2 per row

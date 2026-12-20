@@ -104,7 +104,7 @@ export default function PlayerAudioView({
     </View>
   );
   const identityRow = stackedLyrics ? (
-    <View style={styles.identityRow}>
+    <View style={[styles.identityRow, layerStyles.stackedIdentity]}>
       {artwork}
       <View style={[styles.trackInfo, styles.identityText]}>
         <Text style={[styles.title, styles.identityTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
@@ -118,7 +118,7 @@ export default function PlayerAudioView({
     <ScrollView
       style={layerStyles.scroll}
       ref={pageScrollRef}
-      contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, viewportWidth ? {width: viewportWidth, minWidth: viewportWidth, alignSelf: 'stretch', marginHorizontal: 0} : null, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
+      contentContainerStyle={[styles.content, adaptiveLayout?.playerStacked && layerStyles.stackedContent, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, viewportWidth ? {width: viewportWidth, minWidth: viewportWidth, alignSelf: 'stretch', marginHorizontal: 0} : null, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
       onScroll={event => {
         touchVisibleControls('scroll');
         scrollY.setValue(event.nativeEvent.contentOffset.y);
@@ -230,6 +230,13 @@ export default function PlayerAudioView({
 }
 
 const layerStyles = StyleSheet.create({
+  // Windows stacked portrait: identity marginTop 24 and content
+  // paddingBottom 24 are the exact chrome adaptiveLayout
+  // subtracts from the lyrics height (paddingTop 16/20 + 24 + 24),
+  // so lyrics + identity fill the tall window instead of the
+  // lyrics squeezing at the top (Davi 0.5.3 portrait).
+  stackedIdentity: {marginTop: 24},
+  stackedContent: {paddingBottom: 24},
   // Container/scroll/content all stretch to the measured root: the
   // shared contentTV centers its column (alignSelf:'center',
   // maxWidth:1700), and any centering left in this chain offsets the

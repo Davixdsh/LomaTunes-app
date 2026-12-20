@@ -6,6 +6,7 @@ import {
   ScrollView,
   ActivityIndicator,
   Animated,
+  Platform,
 } from 'react-native';
 import styles from './player/Player.styles';
 import usePlayerControls from './player/usePlayerControls';
@@ -193,7 +194,7 @@ export default function PlayerScreen({ route, navigation }) {
   // genuinely wide window. Narrowing Windows (or Android portrait) stacks
   // the player with lyrics on top and cover/title/artist at the bottom,
   // instead of squeezing the lyrics beside a fixed large cover.
-  const adaptiveLayout = getAdaptiveLayout(screenWidth, screenHeight);
+  const adaptiveLayout = getAdaptiveLayout(screenWidth, screenHeight, {platformOS: Platform.OS});
   const isTVLayout = adaptiveLayout.playerSideBySide;
   const artworkSize = adaptiveLayout.artworkSize;
   // Maximum height of the control panel over the video: anchored at the

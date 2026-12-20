@@ -81,7 +81,7 @@ test('both player views render lyrics before bottom identity when stacked', () =
     assert.match(view, /!stackedLyrics && \(/);
   }
   const player = read('src/screens/Player.js');
-  assert.match(player, /getAdaptiveLayout\(screenWidth, screenHeight\)/);
+  assert.match(player, /getAdaptiveLayout\(screenWidth, screenHeight, \{platformOS: Platform\.OS\}\)/);
   assert.match(player, /adaptiveLayout=\{adaptiveLayout\}/);
   assert.match(player, /height=\{adaptiveLayout\.lyricsHeight\}/);
   const lyrics = read('src/components/LyricsView.js');
@@ -215,4 +215,46 @@ test('narrow top bar never truncates tab labels to Ho.../Pes.../Bib.../Pe...', (
   // Wide/TV approved sizing untouched.
   assert.match(bar, /tabFocusTarget: \{\s+flex: 1,\s+maxWidth: 190,\s+minWidth: 74,/);
   assert.match(bar, /tabLabelTV: \{\s+fontSize: 16,/);
+});
+
+test('Windows portrait stacked: lyrics fill the tall window (0.5.3)', () => {
+  // Davi rotated to portrait and the lyrics squeezed at the top:
+  // generic stacked capped lyrics at 62%/720. Windows stacked
+  // now subtracts only artwork + chrome (20 + 24 + 24).
+  const portrait = layout.getAdaptiveLayout(768, 1366, {platformOS: 'windows'});
+  assert.equal(portrait.playerStacked, true);
+  assert.equal(portrait.lyricsArtworkSize, 220);
+  assert.equal(portrait.lyricsHeight, 1078); // 1366 - 220 - 68
+  const short = layout.getAdaptiveLayout(700, 600, {platformOS: 'windows'});
+  assert.equal(short.lyricsArtworkSize, 144); // min(294, 144)
+  assert.equal(short.lyricsHeight, 388); // 600 - 144 - 68
+  // Compact Windows: chrome is 16 + 24 + 24, artwork floor 112.
+  const compact = layout.getAdaptiveLayout(500, 500, {platformOS: 'windows'});
+  assert.equal(compact.lyricsArtworkSize, 120);
+  assert.equal(compact.lyricsHeight, 316); // 500 - 120 - 64
+  // Floor: lyrics never below 240 even when chrome eats the rest.
+  assert.equal(layout.getAdaptiveLayout(700, 320, {platformOS: 'windows'}).lyricsHeight, 240);
+});
+
+test('Android and wide layouts keep the exact previous lyrics numbers', () => {
+  const android = layout.getAdaptiveLayout(768, 1366, {platformOS: 'android'});
+  assert.equal(android.lyricsArtworkSize, 220);
+  assert.equal(android.lyricsHeight, 720); // old clamp(1366*0.62, 240, 720)
+  const noPlatform = layout.getAdaptiveLayout(768, 1366);
+  assert.equal(noPlatform.lyricsHeight, 720);
+  const phone = layout.getAdaptiveLayout(390, 844, {platformOS: 'android'});
+  assert.ok(Math.abs(phone.lyricsArtworkSize - 163.8) < 1e-9);
+  assert.ok(Math.abs(phone.lyricsHeight - 523.28) < 1e-9);
+  // Wide Windows side-by-side is untouched by the stacked rule.
+  const wide = layout.getAdaptiveLayout(1366, 768, {platformOS: 'windows'});
+  assert.equal(wide.playerSideBySide, true);
+  assert.equal(wide.lyricsArtworkSize, wide.artworkSize);
+  assert.equal(wide.lyricsHeight, Math.max(220, 768 * 0.88));
+  // Windows view mirrors the chrome the formula subtracts.
+  const view = readWindows('src/adapters/PlayerAudioView.windows.js');
+  if (view) {
+    assert.match(view, /stackedIdentity: \{marginTop: 24\}/);
+    assert.match(view, /stackedContent: \{paddingBottom: 24\}/);
+    assert.match(view, /adaptiveLayout\?\.playerStacked && layerStyles\.stackedContent/);
+  }
 });
