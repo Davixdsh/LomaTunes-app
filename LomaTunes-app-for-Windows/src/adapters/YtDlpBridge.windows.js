@@ -245,6 +245,9 @@ function sanitizeDiagnostics(diagnostics) {
     inLibraryCount: Number(item?.inLibraryCount) || 0,
     panelSourceFirst: String(item?.panelSourceFirst || ''),
     chipCount: Number(item?.chipCount) || 0,
+    chipLabels: Array.isArray(item?.chipLabels)
+      ? item.chipLabels.slice(0, 16).map((label) => String(label).slice(0, 40))
+      : [],
     familiarPresent: item?.familiarPresent === true,
     familiarSelected: item?.familiarSelected === true,
     selectedChipKind: String(item?.selectedChipKind || ''),

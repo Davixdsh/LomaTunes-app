@@ -570,7 +570,7 @@ async function radioQueueTracks(seedTrack, {
         feedbackTokenCount: a.feedbackTokenCount,
         inLibraryCount: a.inLibraryCount,
         panelSourceFirst: a.panelSourceFirst,
-        chipCount: a.chipCount,
+        chipCount: a.chipCount, chipLabels: a.chipLabels,
         familiarPresent: a.familiarPresent,
         familiarSelected: a.familiarSelected,
         selectedChipKind: a.selectedChipKind,

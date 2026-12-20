@@ -2609,6 +2609,7 @@ def _tuner_chips(data):
             key = _chip_label_key(label)
             params = str(endpoint.get("params") or "")
             parsed.append({
+                "label": label,
                 "labelKey": key,
                 "kind": ("familiar" if key in _FAMILIAR_CHIP_LABELS
                          else "all" if key in _ALL_CHIP_LABELS
@@ -2729,6 +2730,9 @@ def _radio_page(seed, continuation, auth_mode, spec, video_type):
     meta.update({
         "chips": chips,
         "chipCount": len(chips),
+        # Generic server chip labels only: they identify the exact
+        # localized Familiar wording in the log, never user data.
+        "chipLabels": [c["label"][:40] for c in chips[:16]],
         "familiarPresent": familiar is not None,
         "familiarSelected": bool(familiar and familiar["isSelected"]),
         "selectedChipKind": selected["kind"] if selected else "",
@@ -2848,6 +2852,7 @@ def _radio_first_page(seed, auth_mode, context):
                 tuned_meta["familiarSelected"] = True
                 tuned_meta["selectedChipKind"] = "familiar"
                 tuned_meta["chipCount"] = meta.get("chipCount", 0)
+                tuned_meta["chipLabels"] = meta.get("chipLabels", [])
                 tuned_meta["seedVideoType"] = video_type
                 tuned_meta["counterpartSeed"] = \
                     meta.get("counterpartSeed", False)
@@ -2939,6 +2944,9 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                             meta.get("panelSource") or "")
                         diag["chipCount"] = int(
                             meta.get("chipCount") or 0)
+                        diag["chipLabels"] = [
+                            str(label)[:40] for label in
+                            (meta.get("chipLabels") or [])[:16]]
                         diag["familiarPresent"] = bool(
                             meta.get("familiarPresent"))
                         diag["familiarSelected"] = bool(

@@ -272,18 +272,19 @@ export default function usePlayerQueue({
         meta.usedVariants = Array.isArray(extension.usedVariants)
           ? extension.usedVariants
           : meta.usedVariants;
-        // An empty extension must not overwrite the queue's real
-        // source: a failed/unproven page used to relabel a proven
-        // account queue, and the next click/feedback then treated
-        // it as generic and rebuilt/reranked it.
-        if (extension.radioSource && extension.tracks?.length) {
-          meta.radioSource = extension.radioSource;
-          setQueueSource(extension.radioSource);
-        }
-        meta.radioAccountState = extension.radioAccountState || meta.radioAccountState;
         if (!extension.tracks?.length) return 0;
         const nextQueue = appendUniqueToQueue(queueRef.current, extension.tracks);
         const added = nextQueue.length - queueRef.current.length;
+        // Only an extension that actually added tracks may relabel
+        // the queue: an empty or duplicate-only page used to
+        // overwrite a proven account source, and the next click or
+        // feedback then treated it as generic and rebuilt/reranked.
+        if (added > 0 && extension.radioSource) {
+          meta.radioSource = extension.radioSource;
+          setQueueSource(extension.radioSource);
+          meta.radioAccountState = extension.radioAccountState
+            || meta.radioAccountState;
+        }
         // Same identity proof as the grid build: next page after the
         // current track, counted and hashed after appendUnique.
         const upcoming = nextQueue.slice(
@@ -366,16 +367,20 @@ export default function usePlayerQueue({
 
   const preferencesChanged = async event => {
     if (event.type === 'feedback') {
-      const prefix = queueRef.current.slice(0, queueIndexRef.current + 1);
-      const future = await personalizeQueue(queueRef.current.slice(queueIndexRef.current + 1), {
-        // Account order is YouTube's and a playlist's order is the
-        // user's; liking a song must not reorder either future.
-        preserveOrder: playlistQueueRef.current
-          || queueMetaRef.current.radioSource === 'web-account',
-      });
-      queueRef.current = [...prefix, ...future]; setQueue(queueRef.current);
-      queueExtendAttemptedRef.current = -1;
-      queueBrowseThroughRef.current = 0;
+      // A playlist future is the user's closed list and an account
+      // future is YouTube's order: feedback is already recorded as
+      // a signal, but it must not reorder or remove either one.
+      const protectedQueue = playlistQueueRef.current
+        || queueMetaRef.current.radioSource === 'web-account';
+      if (!protectedQueue) {
+        const prefix = queueRef.current.slice(0, queueIndexRef.current + 1);
+        const future = await personalizeQueue(
+          queueRef.current.slice(queueIndexRef.current + 1), {});
+        queueRef.current = [...prefix, ...future];
+        setQueue(queueRef.current);
+        queueExtendAttemptedRef.current = -1;
+        queueBrowseThroughRef.current = 0;
+      }
     }
     scheduleQueuePrefetch();
   };
