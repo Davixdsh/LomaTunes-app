@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Text,
   TouchableOpacity,
@@ -100,10 +100,10 @@ export default function usePlayerQueue({
   const queueExtendAttemptedRef = useRef(-1);
   const queueBrowseThroughRef = useRef(0);
 
-  const scrollProps = {
+  const scrollProps = useMemo(() => ({
     scrollRef: pageScrollRef,
     scrollOffsetRef: pageOffsetRef,
-  };
+  }), [pageScrollRef, pageOffsetRef]);
 
   useEffect(() => {
     queueRef.current = queue;
@@ -398,16 +398,16 @@ export default function usePlayerQueue({
     }, 60);
   }, []);
 
-  const browseQueueFrom = (index) => {
+  const browseQueueFrom = useCallback((index) => {
     const currentIndex = queueIndexRef.current;
     const page = Math.floor((index - currentIndex) / QUEUE_PAGE_TRIGGER);
     const through = currentIndex + page * QUEUE_PAGE_TRIGGER;
     if (page < 1 || through <= queueBrowseThroughRef.current || queueExtendingRef.current || queueBuildingRef.current) return;
     queueBrowseThroughRef.current = through;
     void maybeExtendQueue({ force: true });
-  };
+  }, [maybeExtendQueue]);
 
-  const onQueueScroll = (event, scrollRef, offsetRef) => {
+  const onQueueScroll = useCallback((event, scrollRef, offsetRef) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     FocusManager.trackScroll(scrollRef, offsetRef, event);
     if (contentOffset.y > 0 && contentSize && layoutMeasurement &&
@@ -415,13 +415,13 @@ export default function usePlayerQueue({
       touchVisibleControls();
       browseQueueFrom(queueRef.current.length - QUEUE_EXTEND_THRESHOLD);
     }
-  };
+  }, [touchVisibleControls, browseQueueFrom]);
 
   // variant 'grid': recommendation card below the cover (cover, title,
   // artist, duration; 4 per row wide, 2 bigger per row narrow).
   // variant 'list': compact row inside
   // the video HUD. Same press/focus behavior in both.
-  const renderQueueItem = (track, index, queueScroll = scrollProps, variant = 'list') => (
+  const renderQueueItem = useCallback((track, index, queueScroll = scrollProps, variant = 'list') => (
     <Focusable
       key={track.id || index}
       id={`queue-item-${index}`}
@@ -473,7 +473,9 @@ export default function usePlayerQueue({
         </TouchableOpacity>
       )}
     </Focusable>
-  );
+  ), [queueIndex, recommendationColumns, scrollProps,
+    touchVisibleControls, ensureRowVisible, browseQueueFrom,
+    playQueueTrackRef]);
 
   return {
     queue,

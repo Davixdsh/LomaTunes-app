@@ -1,11 +1,14 @@
 import { onMusicPreferencesChange, getPreferenceScope } from './musicPreferencesService';
 import { getUrlExpiryMs } from '../utils/streamMetadata';
 /**
- * Prepare the audio AND music-video URLs for the next three queue
- * tracks, sequentially (one native extraction at a time, so prefetch
- * never competes with playback or the karaoke animation). Clicking
- * "ver videoclipe" on a track that was upcoming then starts from the
- * prefetched clip instead of searching/extracting only on click.
+ * Prepare upcoming URLs sequentially (one native extraction at a
+ * time, so prefetch never competes with playback or the karaoke
+ * animation). In AUDIO mode (the common case, Davi 0.5.3 CPU
+ * 40-50% while playing): audio for the next three tracks plus
+ * lyrics, and the music video only for the next track at 720p --
+ * extracting three 1440p clips nobody asked for yet was pure
+ * CPU/antibot burn. In video mode both versions of the next
+ * three stay ready at full quality, as before.
  */
 
 import { getStreamUrl } from './mediaService';
@@ -47,6 +50,28 @@ const MAX_BACKOFF_MS = 5 * 60 * 1000;
 // same antibot answer.
 const BLOCKED_COOLDOWN_MS = 3000;
 const BLOCKED_CODES = new Set(['YTDLP_PROVIDER_BLOCKED', 'YTDLP_AUTH_REQUIRED']);
+// Global circuit breaker: one PROVIDER_BLOCKED/AUTH refusal stops
+// ALL prefetch extraction for 5 minutes. Per-task backoff alone
+// still walked the window extracting every following track into
+// the same antibot answer (and kept it hot). Playback extraction
+// is never gated by this -- only prefetch.
+const CIRCUIT_BREAKER_MS = 5 * 60 * 1000;
+let circuitBreakerUntil = 0;
+let circuitBreakerCode = null;
+
+function tripCircuitBreaker(code) {
+  if (!BLOCKED_CODES.has(code)) return;
+  circuitBreakerUntil = Date.now() + CIRCUIT_BREAKER_MS;
+  circuitBreakerCode = code;
+  logEvent('PREFETCH', 'Circuito de pré-carga aberto por bloqueio do provedor', {
+    level: 'warn',
+    detail: { code, retryInMs: CIRCUIT_BREAKER_MS },
+  });
+}
+
+function circuitBreakerRemainingMs() {
+  return Math.max(0, circuitBreakerUntil - Date.now());
+}
 
 function backoffFor(code, errorCount) {
   const base = BLOCKED_CODES.has(code) ? BLOCKED_BACKOFF_MS : ERROR_BACKOFF_MS;
@@ -75,6 +100,11 @@ let consecutiveErrors = 0;
 let retryTimer = null;
 let retryPayload = null;
 let retryAttempts = 0;
+// Last explicitly scheduled window key: retryAttempts only reset
+// for a DIFFERENT window. Resetting on every explicit scheduling
+// of the same window (queue/playback effects reschedule often)
+// made the attempt cap unreachable and the retry loop endless.
+let lastScheduleKey = null;
 
 /**
  * Identity proof for the Next #N log detail: same FNV-1a hash as
@@ -282,7 +312,7 @@ function scheduleRetry(payload, delay = RETRY_DELAY_MS) {
   }, delay);
 }
 
-async function prepareTask(track, mediaType, role, displayRole, session) {
+async function prepareTask(track, mediaType, role, displayRole, session, qualityOverride = null) {
   const originalKey = taskKey(track, mediaType);
   let existing = states.get(originalKey);
   if ((existing?.status === 'ready' || existing?.status === 'unavailable')
@@ -310,6 +340,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
     if (resolvedSource?.uri) effectiveUri = resolvedSource.uri;
   } catch (error) {
     logEvent('PREFETCH', 'Falha ao identificar fonte', { level: 'error', detail: { error: error.message, code: error?.code || null } });
+    tripCircuitBreaker(error?.code);
     setState(originalKey, {
       key: originalKey, type: mediaType, status: 'error',
       title: track?.title || '', error: error?.message || 'Falha ao identificar fonte',
@@ -338,7 +369,8 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
     return { status: 'error', code: 'SOURCE_NOT_CONFIRMED' };
   }
 
-  const quality = mediaType === 'video' ? '1440p' : AUDIO_QUALITY;
+  const quality = qualityOverride
+    || (mediaType === 'video' ? '1440p' : AUDIO_QUALITY);
   const operation = startOperation(
     'PREFETCH',
     `Preparando ${mediaType} "${track?.title || ''}" (${displayRole})`,
@@ -382,6 +414,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
         return { status: 'cancelled' };
       }
       consecutiveErrors += 1;
+      tripCircuitBreaker(result?.code);
       const latencyMs = elapsedSince(startedMono);
       const category = result?.category || result?.diagnostic?.category || null;
       const patch = errorPatch(existing, result?.code, category);
@@ -441,6 +474,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
       return { status: 'cancelled' };
     }
     consecutiveErrors += 1;
+    tripCircuitBreaker(error?.code);
     const patch = errorPatch(existing, error?.code, error?.category);
     setState(originalKey, {
       status: 'error',
@@ -458,6 +492,24 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
   }
 }
 
+function scheduleBreakerRetry(payload) {
+  if (!enabled || !payload) return;
+  const remaining = circuitBreakerRemainingMs();
+  if (remaining <= 0) return;
+  retryPayload = payload;
+  clearRetryTimer();
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    const next = retryPayload;
+    retryPayload = null;
+    if (!enabled || !next) return;
+    logEvent('PREFETCH', 'Circuito de pré-carga fechado; retomando', {
+      detail: { code: circuitBreakerCode },
+    });
+    schedulePrefetch(next, { isRetry: true });
+  }, remaining);
+}
+
 async function runWindow(session, tasks, payload) {
   if (!tasks.length || !enabled) return;
   let cancelled = false;
@@ -470,12 +522,20 @@ async function runWindow(session, tasks, payload) {
     // An error in one song must not prevent trying the other two.
     if (totalCachedBytes() >= MAX_CACHE_BYTES) break;
 
+    if (circuitBreakerRemainingMs() > 0) {
+      // Breaker tripped (by this window or an earlier one): stop
+      // extracting and wake when it closes, without consuming a
+      // retry attempt for the wait itself.
+      scheduleBreakerRetry(payload);
+      return;
+    }
     const outcome = await prepareTask(
       task.track,
       task.mediaType,
       `FILA#${task.offset}`,
       `Next #${task.offset}`,
-      session
+      session,
+      task.quality || null
     );
 
     if (session !== activeSession || !enabled || pendingWindow) return;
@@ -520,7 +580,7 @@ async function runWindow(session, tasks, payload) {
   }
 }
 
-function buildWindowTasks(ahead, current) {
+function buildWindowTasks(ahead, current, mode = 'audio') {
   const tasks = [];
   const seen = new Set(current
     ? [taskKey(current, 'audio'), taskKey(current, 'video')]
@@ -530,7 +590,10 @@ function buildWindowTasks(ahead, current) {
     if (!track) continue;
     // Audio first, then the clip, per track: the imminent next song is
     // fully ready (both versions) before work starts on the one after.
-    for (const mediaType of ['audio', 'video']) {
+    // Audio mode: video only for Next #1 (720p); audio for all three.
+    const mediaTypes = mode === 'video' || index === 0
+      ? ['audio', 'video'] : ['audio'];
+    for (const mediaType of mediaTypes) {
       const key = taskKey(track, mediaType);
       let state = states.get(key);
       if ((state?.status === 'ready' || state?.status === 'unavailable')
@@ -546,7 +609,13 @@ function buildWindowTasks(ahead, current) {
         || (state?.status === 'error' && state.retryAfterAt > Date.now())
         || (state?.status === 'ready' && !isStreamExpired(state))) continue;
       seen.add(key);
-      tasks.push({ track, mediaType, offset: index + 1 });
+      tasks.push({
+        track,
+        mediaType,
+        offset: index + 1,
+        quality: mediaType === 'video' && mode !== 'video'
+          ? '720p' : null,
+      });
     }
   }
   return tasks;
@@ -558,6 +627,7 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
   const ahead = queue.slice(currentIndex + 1, currentIndex + 1 + MAX_AHEAD_TRACKS);
   const current = queue[currentIndex];
   const key = JSON.stringify([
+    mediaType,
     current ? taskKey(current, 'audio') : null,
     ...ahead.flatMap(track => (track
       ? [taskKey(track, 'audio'), taskKey(track, 'video')]
@@ -570,11 +640,18 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
   }
   if (retryTimer && retryPayload?.key === key && !options.isRetry) return;
 
+  if (!options.isRetry && circuitBreakerRemainingMs() > 0) {
+    // Global breaker open: no extraction at all until it closes.
+    scheduleBreakerRetry(payload);
+    return;
+  }
+
   if (!options.isRetry) {
-    // A new explicit scheduling is a clean attempt: never leave
-    // prefetch disabled forever because of old errors.
+    // A NEW window is a clean attempt; rescheduling the SAME
+    // window keeps its retryAttempts so the cap stays reachable.
     consecutiveErrors = 0;
-    retryAttempts = 0;
+    if (key !== lastScheduleKey) retryAttempts = 0;
+    lastScheduleKey = key;
     retryPayload = null;
     clearRetryTimer();
   }
@@ -583,7 +660,7 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
 
   const session = ++activeSession;
   pruneStaleStates(queue, currentIndex);
-  const tasks = buildWindowTasks(ahead, current);
+  const tasks = buildWindowTasks(ahead, current, mediaType);
 
   if (!tasks.length) {
     // Everything ahead is ready/unavailable or waiting out an error
@@ -648,6 +725,9 @@ export function clearPrefetchState(track, mediaType = 'audio') {
 }
 
 export function clearAllPrefetchStates() {
+  circuitBreakerUntil = 0;
+  circuitBreakerCode = null;
+  lastScheduleKey = null;
   pendingWindow = null;
   activeWindowKey = null;
   activeSession += 1;

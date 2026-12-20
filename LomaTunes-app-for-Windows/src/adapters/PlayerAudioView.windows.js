@@ -32,7 +32,7 @@ import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player
  * counter-translated by the scroll offset so it stays fixed exactly
  * like the Android backdrop while the page scrolls.
  */
-export default function PlayerAudioView({
+function PlayerAudioView({
   currentTrack,
   artworkBounds,
   artworkDisplayWidth,
@@ -228,6 +228,8 @@ export default function PlayerAudioView({
   </View>
   );
 }
+
+export default React.memo(PlayerAudioView);
 
 const layerStyles = StyleSheet.create({
   // Windows stacked portrait: identity marginTop 24 and content

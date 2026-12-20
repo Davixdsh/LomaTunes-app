@@ -11,11 +11,14 @@
  * placeholder instead of breaking the layout.
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, Image } from 'react-native';
 import { buildArtworkCandidates } from '../utils/artworkUrl';
 
-export default function TrackArtwork({
+// Memoized: queue grids render up to 50 artworks and the Player
+// re-renders on every 500ms position publish; identical props
+// must not re-render/rebuild candidates for every card.
+function TrackArtwork({
   uri,
   videoId,
   extraUris,
@@ -27,7 +30,9 @@ export default function TrackArtwork({
   blurRadius,
   children,
 }) {
-  const candidates = buildArtworkCandidates(uri, videoId, extraUris, highResolution);
+  const candidates = useMemo(
+    () => buildArtworkCandidates(uri, videoId, extraUris, highResolution),
+    [uri, videoId, extraUris, highResolution]);
   const [index, setIndex] = useState(0);
 
   // When the artwork changes (new song/artist in the same instance), restart
@@ -68,6 +73,8 @@ export default function TrackArtwork({
     </View>
   );
 }
+
+export default React.memo(TrackArtwork);
 
 const styles = {
   fill: {

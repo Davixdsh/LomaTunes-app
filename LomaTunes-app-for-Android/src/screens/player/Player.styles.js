@@ -57,7 +57,7 @@ const styles = StyleSheet.create({
   seekFocusStyle: { borderColor: '#1DB954' },
   progressTouch: { justifyContent: 'center', height: 26, width: '100%' },
   progressBar: { height: 5, backgroundColor: '#3d3d3d', borderRadius: 3, overflow: 'hidden', width: '100%' },
-  progressFill: { height: '100%', backgroundColor: '#1DB954', borderRadius: 3 },
+  progressFill: { width: '100%', height: '100%', backgroundColor: '#1DB954', borderRadius: 3, transformOrigin: 'left' },
   bottomControls: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 22, marginBottom: 24, maxWidth: '100%' },
   muteButton: { width: 58, height: 50, justifyContent: 'center', alignItems: 'center' },
   // Explicit white: without a color the fullwidth ＋ glyph painted

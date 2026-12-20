@@ -111,9 +111,11 @@ test('native engine confirms only the pending source and waits without polling',
   // Commands during loading remember intent instead of acting on old source.
   assert.match(engine, /if \(loaded\) m_player\.Play\(\)/);
   assert.match(engine, /if \(loaded\) m_player\.Pause\(\)/);
-  // 50ms position samples for the karaoke anchor; SMTC stays at 250ms.
+  // 50ms position samples for the karaoke anchor; SMTC timeline
+  // at most 1s and PlaybackStatus only on change (0.5.3 CPU).
   assert.match(engine, /now - m_lastEmitMs >= 50/);
-  assert.match(engine, /now - m_lastTransportMs >= 250/);
+  assert.match(engine, /now - m_lastTransportMs >= 1000/);
+  assert.match(engine, /m_lastTransportStatus/);
 });
 
 test('range stream: per-instance position, bounded reads, exact slice', () => {
@@ -205,7 +207,7 @@ test('player video view layers HUD above the native surface on Windows', () => {
   const metro = fs.readFileSync(path.join(__dirname, '..', 'metro.config.js'), 'utf8');
   // Same Android components/styles, explicit RNW stacking.
   assert.match(view, /PlayerControls/);
-  assert.match(view, /surface: \{zIndex: 0/);
+  assert.match(view, /surface: \{\s*position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%',\s*zIndex: 0,/);
   assert.match(view, /hud: \{zIndex: 1/);
   assert.match(view, /modals: \{zIndex: 2/);
   assert.match(metro, /PlayerVideoView\.windows\.js/);

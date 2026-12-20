@@ -97,6 +97,9 @@ class PlayerEngine {
   std::string m_lastEmittedStatus;
   int64_t m_lastEmitMs = 0;
   int64_t m_lastTransportMs = 0;
+  // Last SMTC PlaybackStatus sent (-1 = none): status is only
+  // re-sent on change, timeline at most once a second.
+  int m_lastTransportStatus = -1;
   int64_t m_loadStartedMs = 0;
   int64_t m_loadCpuMs = 0;
   bool m_firstPlayingLogged = false;

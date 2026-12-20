@@ -14,7 +14,10 @@ import styles from './Player.styles';
  *   artist, duration per card).
  * - video: list with its own scrolling inside the video HUD.
  */
-export default function PlayerQueueList({
+// Memoized with a stable upcomingQueue (useMemo in Player) and
+// stable renderQueueItem (useCallback in usePlayerQueue): the
+// 500ms position publish re-renders Player, not these 50 cards.
+function PlayerQueueList({
   variant,
   upcomingQueue,
   queueIndex,
@@ -79,3 +82,5 @@ export default function PlayerQueueList({
     </View>
   );
 }
+
+export default React.memo(PlayerQueueList);

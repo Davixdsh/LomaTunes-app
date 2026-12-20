@@ -12,9 +12,13 @@ let lastVideoId = null;
 let lastPosition = 0;
 let lastDuration = 0;
 let wasPlaying = false;
+let lastTrackRef = null;
+// videoId by track object identity: status updates arrive every
+// 500ms and the URI regex + id scan ran on every one of them.
+const videoIdByTrack = new WeakMap();
 // The opt-in belongs to the profile (and its Google account):
 // switching profiles must re-read it, never inherit the choice.
-onProfileChange(() => { cached = undefined; lastVideoId = null; wasPlaying = false; });
+onProfileChange(() => { cached = undefined; lastVideoId = null; lastTrackRef = null; wasPlaying = false; });
 
 export async function getYouTubeHistoryChoice() {
   if (cached !== undefined) return cached;
@@ -56,15 +60,29 @@ export function reportYouTubeHistory(track, status) {
     if (cached === undefined) getYouTubeHistoryChoice();
     return;
   }
-  // track.id is not always the video id (playlist items carry their
-  // own id); an invalid id made Python skip every report silently.
-  const uriMatch = String(track?.uri || '').match(/[?&]v=([A-Za-z0-9_-]{11})/);
-  const videoId = [track?.videoId, uriMatch?.[1], track?.id]
-    .find(id => /^[A-Za-z0-9_-]{11}$/.test(String(id || ''))) || null;
-  if (!videoId || !status?.isLoaded) return;
+  if (!track || !status?.isLoaded) return;
   const positionMs = status.positionMillis || 0;
   const durationMs = status.durationMillis || 0;
   const now = Date.now();
+  // Throttle before any regex: same track still playing inside
+  // the 15s report window only refreshes the flush position.
+  if (track === lastTrackRef && status.isPlaying && wasPlaying
+      && !status.didJustFinish && now - lastReportAt < 15000) {
+    lastPosition = positionMs;
+    lastDuration = durationMs;
+    return;
+  }
+  let videoId = videoIdByTrack.get(track);
+  if (videoId === undefined) {
+    // track.id is not always the video id (playlist items carry their
+    // own id); an invalid id made Python skip every report silently.
+    const uriMatch = String(track?.uri || '').match(/[?&]v=([A-Za-z0-9_-]{11})/);
+    videoId = [track?.videoId, uriMatch?.[1], track?.id]
+      .find(id => /^[A-Za-z0-9_-]{11}$/.test(String(id || ''))) || null;
+    videoIdByTrack.set(track, videoId);
+  }
+  if (!videoId) return;
+  lastTrackRef = track;
 
   if (lastVideoId && lastVideoId !== videoId) {
     send(lastVideoId, lastPosition, lastDuration, 'paused');
@@ -77,6 +95,7 @@ export function reportYouTubeHistory(track, status) {
   if (status.didJustFinish) {
     send(videoId, durationMs || positionMs, durationMs, 'ended');
     lastVideoId = null;
+    lastTrackRef = null;
     wasPlaying = false;
     return;
   }

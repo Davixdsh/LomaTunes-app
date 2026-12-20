@@ -342,8 +342,8 @@ void PlayerEngine::EnsurePlayer() {
                        .count();
         // 50ms position samples keep the karaoke/progress anchor fresh
         // (Davi's request); the SMTC flyout timeline does not need that
-        // rate, so it stays at 250ms to avoid 20 timeline updates/s.
-        if (now - m_lastTransportMs >= 250) {
+        // rate, so it updates at most once a second (0.5.3 CPU).
+        if (now - m_lastTransportMs >= 1000) {
           m_lastTransportMs = now;
           UpdateTransportControls();  // flyout timeline follows position
         }
@@ -433,7 +433,7 @@ void PlayerEngine::UpdateTransportControls() {
     timeline.Position(session.Position());
     controls.UpdateTimelineProperties(timeline);
   }
-  controls.PlaybackStatus(
+  auto const transportStatus =
       state == MediaPlaybackState::Playing
           ? MediaPlaybackStatus::Playing
           : state == MediaPlaybackState::Paused
@@ -441,7 +441,14 @@ void PlayerEngine::UpdateTransportControls() {
                 : state == MediaPlaybackState::Opening ||
                           state == MediaPlaybackState::Buffering
                       ? MediaPlaybackStatus::Changing
-                      : MediaPlaybackStatus::Stopped);
+                      : MediaPlaybackStatus::Stopped;
+  // Status only on change: UpdateTransportControls also runs for
+  // the 1s timeline, and re-sending the same PlaybackStatus is a
+  // needless SMTC round-trip every second.
+  if (static_cast<int>(transportStatus) != m_lastTransportStatus) {
+    m_lastTransportStatus = static_cast<int>(transportStatus);
+    controls.PlaybackStatus(transportStatus);
+  }
 }
 
 void PlayerEngine::Fail(std::string code, std::string message, int httpStatus,

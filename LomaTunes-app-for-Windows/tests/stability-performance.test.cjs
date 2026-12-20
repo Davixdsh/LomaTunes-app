@@ -88,3 +88,57 @@ test('profile firebase message is platform-neutral on windows', () => {
   assert.doesNotMatch(adapter, /configuração do APK/);
   assert.match(read('metro.config.js'), /useProfileData\.windows\.js/);
 });
+
+test('0.5.3 CPU: prefetch window, breaker, scaleX, memo, throttles', () => {
+  const android = rel => fs.readFileSync(
+    path.join(repo, 'LomaTunes-app-for-Android', rel), 'utf8');
+  // Prefetch audio mode: audio next3, video only next1 at 720p;
+  // global 5min breaker on PROVIDER_BLOCKED/AUTH; retryAttempts
+  // reset only for a different window key.
+  const prefetch = android('src/services/prefetchService.js');
+  assert.match(prefetch, /mode === 'video' \|\| index === 0/);
+  assert.match(prefetch, /\? '720p' : null/);
+  assert.match(prefetch, /CIRCUIT_BREAKER_MS = 5 \* 60 \* 1000/);
+  assert.match(prefetch, /tripCircuitBreaker\(result\?\.code\)/);
+  assert.match(prefetch, /scheduleBreakerRetry\(payload\)/);
+  assert.match(prefetch, /if \(key !== lastScheduleKey\) retryAttempts = 0;/);
+  assert.doesNotMatch(prefetch, /retryAttempts = 0;\n    retryPayload = null;/);
+  // Progress fill: transform scaleX origin left, same rAF loop.
+  const player = android('src/screens/Player.js');
+  assert.match(player, /transform: \[\{ scaleX: fillValue \}\]/);
+  assert.doesNotMatch(player, /\{ width: fillValue \}/);
+  assert.match(player, /requestFrame\(loop\)/);
+  const styles = android('src/screens/player/Player.styles.js');
+  assert.match(styles, /progressFill: \{ width: '100%'/);
+  assert.match(styles, /transformOrigin: 'left'/);
+  // Memo: artwork, queue list, Windows audio view, upcomingQueue.
+  assert.match(android('src/components/TrackArtwork.js'),
+    /export default React\.memo\(TrackArtwork\)/);
+  assert.match(android('src/screens/player/PlayerQueueList.js'),
+    /export default React\.memo\(PlayerQueueList\)/);
+  assert.match(read('src/adapters/PlayerAudioView.windows.js'),
+    /export default React\.memo\(PlayerAudioView\)/);
+  assert.match(player, /const upcomingQueue = useMemo\(/);
+  assert.match(android('src/screens/player/usePlayerQueue.js'),
+    /const renderQueueItem = useCallback\(/);
+  // Position publish stays 500ms (memo makes it cheap enough).
+  assert.match(android('src/screens/player/usePlayerPlayback.js'),
+    /publishNow - lastPublished\.at >= 500/);
+  // History: videoId cached by track identity, throttle first.
+  const history = android('src/services/youtubeHistoryService.js');
+  assert.match(history, /videoIdByTrack = new WeakMap\(\)/);
+  assert.ok(history.indexOf('track === lastTrackRef') <
+    history.indexOf("match(/[?&]v="), 'throttle before regex');
+  // Diagnostics persist 10s, scheduled once.
+  const diag = android('src/services/diagnosticsService.js');
+  assert.match(diag, /PERSIST_DELAY_MS = 10000/);
+  assert.doesNotMatch(diag, /ensureLoaded\(\)\.then\(schedulePersist\)/);
+  // Backdrop already reduced to <=512 for the blur; blur and
+  // overscan stay (approved look, no proof to remove).
+  const artwork = android('src/utils/artworkUrl.js');
+  assert.match(artwork, /Math\.max\(w, h\) <= 512/);
+  const audioView = read('src/adapters/PlayerAudioView.windows.js');
+  assert.match(audioView, /backdropArtworkUrl\(currentTrack\.artworkUrl\)/);
+  assert.match(audioView, /blurRadius=\{24\}/);
+  assert.match(audioView, /const overscan = 384;/);
+});

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -94,22 +94,20 @@ function SmoothProgressBar({
   const localAnchorRef = useRef({ pos: position || 0, at: monotonicNowMs() });
   const anchorRef = playbackClockRef || localAnchorRef;
   const displayMsRef = useRef(position || 0);
-  const barWidthRef = useRef(0);
-  const paintedWidthRef = useRef(-1);
+  const paintedRatioRef = useRef(-1);
   const fillValue = useRef(new Animated.Value(0)).current;
   // Only the elapsed-time TEXT is React state, and it changes once a
-  // second. The fill itself is an Animated width written imperatively
-  // per frame: the old per-frame setState re-rendered this subtree at
-  // 60fps on top of the karaoke fill doing the same.
+  // second. The fill is an Animated transform scaleX (origin left)
+  // written imperatively per frame on the same rAF loop: animating
+  // width forced layout every frame; scaleX is compositor-only.
   const [shownSecondMs, setShownSecondMs] = useState(position || 0);
 
   const paint = useCallback((ms) => {
     displayMsRef.current = ms;
-    const width = barWidthRef.current;
-    if (width > 0 && duration > 0) {
-      const target = width * Math.min(1, Math.max(0, ms / duration));
-      if (Math.abs(paintedWidthRef.current - target) > 0.25) {
-        paintedWidthRef.current = target;
+    if (duration > 0) {
+      const target = Math.min(1, Math.max(0, ms / duration));
+      if (Math.abs(paintedRatioRef.current - target) > 0.0005) {
+        paintedRatioRef.current = target;
         fillValue.setValue(target);
       }
     }
@@ -165,17 +163,11 @@ function SmoothProgressBar({
           disabled={!(duration > 0)}
           onPress={onTouchSeek}
           onLayout={(event) => {
-            const width = event.nativeEvent.layout.width;
-            seekBarWidthRef.current = width;
-            if (Math.abs(barWidthRef.current - width) > 0.5) {
-              barWidthRef.current = width;
-              paintedWidthRef.current = -1;
-              paint(displayMsRef.current);
-            }
+            seekBarWidthRef.current = event.nativeEvent.layout.width;
           }}
         >
           <View style={styles.progressBar}>
-            <Animated.View style={[styles.progressFill, { width: fillValue }]} />
+            <Animated.View style={[styles.progressFill, { transform: [{ scaleX: fillValue }] }]} />
           </View>
         </TouchableOpacity>
       </Focusable>
@@ -866,7 +858,8 @@ export default function PlayerScreen({ route, navigation }) {
 
 
   // Automatically generated next-songs list (part of the Player).
-  const upcomingQueue = queue.slice(queueIndex + 1);
+  const upcomingQueue = useMemo(
+    () => queue.slice(queueIndex + 1), [queue, queueIndex]);
   const queueContent = (
     <PlayerQueueList
       variant="audio"

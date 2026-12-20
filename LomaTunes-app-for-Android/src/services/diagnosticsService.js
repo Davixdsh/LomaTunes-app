@@ -36,7 +36,10 @@ const STORAGE_KEY = '@lomatunes/diagnostic-logs/v1';
 const MAX_ENTRIES = 500;
 const MAX_TEXT_CHARS = 400;
 const MAX_DETAIL_ENTRIES = 72;
-const PERSIST_DELAY_MS = 1200;
+// Persist at most every 10s: stringifying up to 500 entries and
+// writing AsyncStorage every 1.2s during playback was steady CPU
+// for a log nobody reads live; entries stay in memory meanwhile.
+const PERSIST_DELAY_MS = 10000;
 const NOTIFY_DELAY_MS = 120;
 
 let entries = [];
@@ -274,7 +277,8 @@ export function logEvent(category, message, options = {}) {
     };
     entries.push(entry);
     trimEntries();
-    ensureLoaded().then(schedulePersist).catch((error) => { console.warn('[Diagnostics] Storage operation failed', error?.name || 'Error'); });
+    // schedulePersist ensures loaded itself; scheduling twice
+    // (direct + after ensureLoaded) was duplicate work per entry.
     schedulePersist();
     emitChange();
     return entry;
