@@ -533,8 +533,17 @@ async function radioQueueTracks(seedTrack, {
     while (tracks.length < maxResults && pages < 8) {
       pages += 1;
       const wanted = maxResults - tracks.length;
+      // Enter like the site: the seed's click context (origin,
+      // real type, endpoint playlist/params) rides along instead
+      // of a bare videoId the Python side had to guess from.
+      const seedContext = seedTrack?.queueContext || {
+        originKind: 'unknown',
+        musicVideoType: seedTrack?.musicVideoType
+          || seedTrack?.videoType || '',
+      };
       const result = await youtubeRadio(
-        seedVideoId, Math.min(50, wanted + (first ? 1 : 0)), first && reset);
+        seedVideoId, Math.min(50, wanted + (first ? 1 : 0)),
+        first && reset, seedContext);
       const pageSource = result?.diagnostics?.source || 'none';
       accountState = result?.diagnostics?.accountState || accountState;
       state = result?.diagnostics?.state || state;
@@ -560,6 +569,16 @@ async function radioQueueTracks(seedTrack, {
         likeStatusCount: a.likeStatusCount,
         feedbackTokenCount: a.feedbackTokenCount,
         inLibraryCount: a.inLibraryCount,
+        panelSourceFirst: a.panelSourceFirst,
+        chipCount: a.chipCount,
+        familiarPresent: a.familiarPresent,
+        familiarSelected: a.familiarSelected,
+        selectedChipKind: a.selectedChipKind,
+        familiarApplyFailed: a.familiarApplyFailed,
+        originKind: a.originKind,
+        seedVideoType: a.seedVideoType,
+        counterpartSeed: a.counterpartSeed,
+        proofState: a.proofState,
       })));
       if (!first && pageSource !== source) {
         // Do not splice a different source onto this page; the
@@ -587,7 +606,8 @@ async function radioQueueTracks(seedTrack, {
     // A connected web session whose account queue failed or came
     // empty must be labelled in Diagnóstico e Logs, never silently
     // replaced by anonymous/local recommendations.
-    const accountFallback = Boolean(accountState) && source !== 'web-account';
+    const accountFallback = Boolean(accountState)
+      && source !== 'web-account';
     logEvent('PREFETCH',
       accountFallback
         ? 'Fila da conta indisponível; usando reserva rotulada'
@@ -705,6 +725,9 @@ async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants,
 // anonymous -- never silently local while a web account is connected.
 function gridSourceOf(radio, localMixed = false) {
   if (radio?.source === 'web-account') return 'account';
+  // Session sent but account recognition unproven: labelled as
+  // such, never as the account and never as plain anonymous.
+  if (radio?.source === 'web-unproven') return 'unproven';
   if (radio?.accountState) return 'fallback';
   return localMixed ? 'local' : 'anonymous';
 }

@@ -379,6 +379,16 @@ function sanitizeDiagnostics(diagnostics) {
     likeStatusCount: Number(item?.likeStatusCount) || 0,
     feedbackTokenCount: Number(item?.feedbackTokenCount) || 0,
     inLibraryCount: Number(item?.inLibraryCount) || 0,
+    panelSourceFirst: String(item?.panelSourceFirst || ''),
+    chipCount: Number(item?.chipCount) || 0,
+    familiarPresent: item?.familiarPresent === true,
+    familiarSelected: item?.familiarSelected === true,
+    selectedChipKind: String(item?.selectedChipKind || ''),
+    familiarApplyFailed: item?.familiarApplyFailed === true,
+    originKind: String(item?.originKind || ''),
+    seedVideoType: String(item?.seedVideoType || ''),
+    counterpartSeed: item?.counterpartSeed === true,
+    proofState: String(item?.proofState || ''),
   });
   return {
     source: String(diagnostics?.source || 'none'),
@@ -389,6 +399,34 @@ function sanitizeDiagnostics(diagnostics) {
       ? diagnostics.attempts.map(attempt) : [],
   };
 }
+
+// Click context the site would carry into next (origin kind, real
+// type, endpoint playlist/params/index). Values are opaque watch
+// data, validated by shape here and again in Python; never logged.
+function sanitizeQueueContext(context) {
+  if (!context || typeof context !== 'object') return undefined;
+  const originKind = ['search', 'home', 'album', 'artist',
+    'playlist', 'queue', 'unknown'].includes(context.originKind)
+    ? context.originKind : 'unknown';
+  const musicVideoType = String(context.musicVideoType || '');
+  const clean = {originKind, musicVideoType};
+  if (/^[A-Za-z0-9_-]{2,128}$/.test(String(context.playlistId || ''))) {
+    clean.playlistId = String(context.playlistId);
+  }
+  if (/^[A-Za-z0-9_\-=%+]{1,512}$/.test(String(context.params || ''))) {
+    clean.params = String(context.params);
+  }
+  if (Number.isInteger(context.index)
+      && context.index >= 0 && context.index <= 100000) {
+    clean.index = context.index;
+  }
+  if (/^[A-Za-z0-9_-]{11}$/.test(
+      String(context.counterpartVideoId || ''))) {
+    clean.counterpartVideoId = String(context.counterpartVideoId);
+  }
+  return clean;
+}
+
 function sanitizeAccountTracks(tracks) {
   return (Array.isArray(tracks) ? tracks : []).map((track) => ({
     id: String(track?.id || track?.videoId || ''),
@@ -407,6 +445,7 @@ function sanitizeAccountTracks(tracks) {
     isLive: track?.isLive === true || track?.is_live === true,
     sourceName: String(track?.sourceName || 'youtube_music'),
     resultType: String(track?.resultType || 'song'),
+    queueContext: sanitizeQueueContext(track?.queueContext),
   })).filter((track) => track.videoId && track.title);
 }
 
@@ -478,13 +517,15 @@ export async function youtubeWebSessionDisconnect() {
   return sanitizeYouTubeAccountStatus(
     await call('youtubeWebSessionDisconnect'));
 }
-export async function youtubeRadio(videoId, limit = 30, reset = false) {
+export async function youtubeRadio(videoId, limit = 30, reset = false,
+    queueContext = null) {
   if (typeof YtDlpModule?.youtubeRadio !== 'function') {
     return {success: false, tracks: [], count: 0,
       diagnostics: sanitizeDiagnostics({source: 'none', state: 'error'})};
   }
   const result = await call('youtubeRadio', String(videoId || ''),
-    Number(limit) || 30, reset === true);
+    Number(limit) || 30, reset === true,
+    JSON.stringify(sanitizeQueueContext(queueContext) || {}));
   const tracks = sanitizeAccountTracks(result?.tracks);
   return {success: result?.success === true, tracks, count: tracks.length,
     diagnostics: sanitizeDiagnostics(result?.diagnostics),

@@ -60,6 +60,10 @@ export default function PlayerQueueList({
           <Text style={styles.queueSubtitle} numberOfLines={1}>
             da sua conta do YouTube Music
           </Text>
+        ) : queueSource === 'web-unproven' ? (
+          <Text style={styles.queueSubtitle} numberOfLines={1}>
+            conta não reconhecida pelo YouTube Music
+          </Text>
         ) : seedArtist ? (
           <Text style={styles.queueSubtitle} numberOfLines={1}>
             relacionadas a {seedArtist}

@@ -192,6 +192,16 @@ async function test(name, fn) { await fn(); count++; console.log(`PASS ${name}`)
     });
     assert.equal(result.tracks.length, 0);
 
+    // Session sent but recognition unproven: discarded like
+    // generic radio, labelled unproven -- never as the account.
+    h = harness(bridgeFor('web-unproven', accountTracks, 'unproven'));
+    rec = h.load('src/services/recommendationService.js');
+    result = await rec.buildAutomaticQueue(seed, { maxResults: 6 });
+    assert.equal(result.tracks.length, 0);
+    assert.equal(result.gridSource, 'unproven');
+    assert.equal(result.radioSource, 'web-unproven');
+    assert.equal(result.radioAccountState, 'unproven');
+
     // No session at all: empty, not local.
     h = harness(bridgeFor('none', []));
     rec = h.load('src/services/recommendationService.js');

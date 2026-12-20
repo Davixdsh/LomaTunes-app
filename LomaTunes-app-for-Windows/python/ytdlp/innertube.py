@@ -19,6 +19,7 @@ import json
 import threading as _threading
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -402,7 +403,7 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
     def _minimal_payload():
         keep = ("videoId", "query", "params", "browseId", "continuation",
                 "playlistId", "isAudioOnly",
-                "enablePersistentPlaylistPanel", "tunerSettingValue",
+                "enablePersistentPlaylistPanel", "tunerSettingValue", "index",
                 "watchEndpointMusicSupportedConfigs",
                 "racyCheckOk", "contentCheckOk")
         minimal = {"context": _request_context(
@@ -586,6 +587,38 @@ def _endpoint_music_video_type(endpoint: Any) -> str:
                  .get("musicVideoType") or ""))
 
 
+_QUEUE_CONTEXT_ORIGINS = ("search", "home", "album", "artist",
+                          "playlist", "queue", "unknown")
+_PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,128}$")
+_WATCH_PARAMS_RE = re.compile(r"^[A-Za-z0-9_\-=%+]{1,512}$")
+
+
+def _queue_context(endpoint, origin_kind="unknown"):
+    """Watch context the site would carry from this click, if any.
+
+    Only the fields a next request needs: origin kind, the real
+    musicVideoType, and the endpoint's own playlistId/params/index.
+    Values are validated here and never logged (kinds/hash only).
+    A bare search song carries only videoId+type, which is exactly
+    the site's entry too: its queue is the RDAMVM automix.
+    """
+    if not isinstance(endpoint, dict):
+        endpoint = {}
+    context = {"originKind": origin_kind
+               if origin_kind in _QUEUE_CONTEXT_ORIGINS else "unknown",
+               "musicVideoType": _endpoint_music_video_type(endpoint)}
+    playlist_id = str(endpoint.get("playlistId") or "")
+    if _PLAYLIST_ID_RE.match(playlist_id):
+        context["playlistId"] = playlist_id
+    params = str(endpoint.get("params") or "")
+    if _WATCH_PARAMS_RE.match(params):
+        context["params"] = params
+    index = endpoint.get("index")
+    if isinstance(index, int) and 0 <= index <= 100000:
+        context["index"] = index
+    return context
+
+
 def _tv_account_search(query: str, max_results: int):
     """Regular-YouTube clip search as the connected account.
 
@@ -658,6 +691,7 @@ def _parse_music_search(data, max_results: int) -> List[Dict[str, Any]]:
             "resultType": "song",
             "videoType": video_type,
             "musicVideoType": video_type,
+            "queueContext": _queue_context(endpoint, "search"),
         })
         if len(tracks) >= max_results:
             break
@@ -899,6 +933,7 @@ def search_music_videos(query: str, max_results: int = 15) -> List[Dict[str, Any
             "resultType": "video",
             "sourceName": "youtube_music",
             "is_live": False,
+            "queueContext": _queue_context(endpoint, "search"),
         })
         if len(tracks) >= max_results:
             break
@@ -1496,7 +1531,8 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
     if music:
         overlay = (((item.get("overlay") or {}).get("musicItemThumbnailOverlayRenderer") or {})
                    .get("content") or {}).get("musicPlayButtonRenderer") or {}
-        video_id = ((overlay.get("playNavigationEndpoint") or {}).get("watchEndpoint") or {}).get("videoId", "")
+        endpoint = (overlay.get("playNavigationEndpoint") or {}).get("watchEndpoint") or {}
+        video_id = endpoint.get("videoId", "")
         columns = item.get("flexColumns") or []
         texts = []
         for column in columns:
@@ -1522,6 +1558,7 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
                   .get("thumbnail") or {}).get("thumbnails") or []
         title = texts[0]
     else:
+        endpoint = {}
         video_id = str(item.get("videoId") or "")
         title = _runs_text(item.get("title"))
         artist = _runs_text(item.get("shortBylineText")) or _runs_text(item.get("longBylineText"))
@@ -1541,6 +1578,9 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
         "thumbnails": thumbs,
         "thumbnail": _best_thumbnail(thumbs),
         "uri": f"https://www.youtube.com/watch?v={video_id}",
+        "videoType": _endpoint_music_video_type(endpoint),
+        "musicVideoType": _endpoint_music_video_type(endpoint),
+        "queueContext": _queue_context(endpoint, "playlist"),
     }
 
 
@@ -1933,6 +1973,9 @@ def _home_tracks(data, limit):
             if not isinstance(item, dict):
                 continue
             track = _playlist_track(item, True) if key.endswith("ListItemRenderer") else None
+            if track and isinstance(track.get("queueContext"), dict):
+                track["queueContext"] = {
+                    **track["queueContext"], "originKind": "home"}
             if track is None:
                 endpoint = ((item.get("navigationEndpoint") or {}).get("watchEndpoint") or {})
                 video_id = endpoint.get("videoId", "")
@@ -1944,7 +1987,10 @@ def _home_tracks(data, limit):
                              "artist": _runs_text(item.get("subtitle")),
                              "artists": [], "duration": 0, "thumbnails": thumbs,
                              "thumbnail": _best_thumbnail(thumbs),
-                             "uri": f"https://www.youtube.com/watch?v={video_id}"}
+                             "uri": f"https://www.youtube.com/watch?v={video_id}",
+                             "videoType": _endpoint_music_video_type(endpoint),
+                             "musicVideoType": _endpoint_music_video_type(endpoint),
+                             "queueContext": _queue_context(endpoint, "home")}
             if track:
                 track.setdefault("contentType", "LOCKUP_CONTENT_TYPE_MUSIC")
             add(track)
@@ -2275,7 +2321,8 @@ def _radio_track(item):
         "videoType": video_type, "musicVideoType": video_type,
         "contentType": "LOCKUP_CONTENT_TYPE_MUSIC" if video_type else "",
         "isLive": "LIVE" in badges.upper(), "is_live": "LIVE" in badges.upper(),
-        "sourceName": "youtube_music_radio", "resultType": "song"}
+        "sourceName": "youtube_music_radio", "resultType": "song",
+        "queueContext": _queue_context(endpoint, "queue")}
 
 def _queue_panels(data):
     """(panel contents lists, source label) for a next response.
@@ -2374,7 +2421,7 @@ def _radio_tracks_with_stats(data, seed=""):
              "seedSelected": False,
              "atvCount": 0, "omvCount": 0, "unknownTypeCount": 0,
              "likeStatusCount": 0, "feedbackTokenCount": 0,
-             "inLibraryCount": 0}
+             "inLibraryCount": 0, "seedCounterpartId": ""}
     for panel in panels:
         for item in panel["contents"]:
             if not isinstance(item, dict):
@@ -2388,6 +2435,26 @@ def _radio_tracks_with_stats(data, seed=""):
             lockup = item.get("lockupViewModel")
             if isinstance(wrapper, dict):
                 counterpart = wrapper.get("counterpart")
+                if counterpart and seed:
+                    primary = wrapper.get("primaryRenderer") or {}
+                    primary_raw = primary.get(
+                        "playlistPanelVideoRenderer") or primary
+                    primary_track = _radio_track(primary_raw) \
+                        if isinstance(primary_raw, dict) else None
+                    if primary_track and \
+                            primary_track["videoId"] == seed:
+                        for sub in _walk(counterpart):
+                            alt = sub.get(
+                                "playlistPanelVideoRenderer")
+                            if isinstance(alt, dict):
+                                alt_track = _radio_track(alt)
+                                if alt_track and str(
+                                        alt_track.get(
+                                            "musicVideoType") or ""
+                                ).endswith("_ATV"):
+                                    stats["seedCounterpartId"] = \
+                                        alt_track["videoId"]
+                                    break
                 if counterpart:
                     discarded = sum(
                         1 for sub in _walk(counterpart)
@@ -2479,25 +2546,159 @@ def _fnv_id_hash(video_id):
     value = (value * 0x01000193) & 0xFFFFFFFF
     return format(value, "08x")
 
-def _radio_page(seed, continuation, auth_mode):
-    # The watch queue YouTube Music shows when a song is pressed:
-    # RDAMVM<seed> automix pinned to the seed as an ATV (song) watch
-    # endpoint. Without watchEndpointMusicSupportedConfigs the seed
-    # is treated as a generic video and the answer is a discovery
-    # radio (OMV versions mixed in, mostly never-heard tracks), not
-    # the account's song queue -- even with a valid session. The
-    # radio variant (params="wAEB") is a different, reshuffled mix
-    # and is deliberately not sent. racyCheckOk/contentCheckOk are
-    # www watch fields, not Music next fields.
+# Tuner chips above the automix queue (All / Familiar / Popular /
+# Discover / Deep cuts / Party / genre...). The chip set and labels
+# are server data, localized; each chip carries its own tuned
+# playlistId+params in queueUpdateCommand.fetchContentsCommand.
+# Familiar only appears for a recognized account (it is built from
+# the listening history), so its presence is account evidence and
+# selecting it is how the queue becomes the familiar one instead
+# of the default All discovery mix. Labels observed: en "Familiar",
+# pt variants below; matching is accent/case-insensitive.
+_FAMILIAR_CHIP_LABELS = {
+    "familiar", "familiares", "conhecidas", "musicas conhecidas",
+    "listen again", "ouvir novamente", "ouvir de novo",
+    "escutar novamente", "familiar songs", "canciones conocidas",
+    "conocidas", "familieres", "bekannte", "vertraute",
+}
+_ALL_CHIP_LABELS = {"all", "tudo", "todo", "todos", "tous", "alle"}
+
+
+def _chip_label_key(text):
+    normalized = unicodedata.normalize("NFKD", str(text or ""))
+    plain = "".join(c for c in normalized
+                    if not unicodedata.combining(c))
+    return " ".join(plain.lower().split())
+
+
+def _tuner_chips(data):
+    """Chips from the queue panel's subHeaderChipCloud only.
+
+    Scoped to the first tab's musicQueueRenderer: other chip clouds
+    in the response (save/like actions, related tab) are not the
+    queue tuner and must not be read as Familiar evidence.
+    """
+    contents = data.get("contents") if isinstance(data, dict) else None
+    tabs = (((((contents if isinstance(contents, dict) else {})
+               .get("singleColumnMusicWatchNextResultsRenderer") or {})
+              .get("tabbedRenderer") or {})
+             .get("watchNextTabbedResultsRenderer") or {})
+            .get("tabs") or [])
+    for tab in tabs if isinstance(tabs, list) else []:
+        content = ((tab.get("tabRenderer") or {}).get("content") or {}) \
+            if isinstance(tab, dict) else {}
+        queue = content.get("musicQueueRenderer") or {}
+        if not isinstance(queue, dict) or not queue:
+            continue
+        chips = (((queue.get("subHeaderChipCloud") or {})
+                  .get("chipCloudRenderer") or {}).get("chips") or [])
+        parsed = []
+        for entry in chips if isinstance(chips, list) else []:
+            chip = (entry or {}).get("chipCloudChipRenderer") or {}
+            if not isinstance(chip, dict):
+                continue
+            endpoint = ((((chip.get("navigationEndpoint") or {})
+                          .get("queueUpdateCommand") or {})
+                         .get("fetchContentsCommand") or {})
+                        .get("watchEndpoint") or {})
+            playlist_id = str(endpoint.get("playlistId") or "")
+            if not _PLAYLIST_ID_RE.match(playlist_id):
+                continue
+            label = _runs_text(chip.get("text")) \
+                or str(chip.get("uniqueId") or "")
+            key = _chip_label_key(label)
+            params = str(endpoint.get("params") or "")
+            parsed.append({
+                "labelKey": key,
+                "kind": ("familiar" if key in _FAMILIAR_CHIP_LABELS
+                         else "all" if key in _ALL_CHIP_LABELS
+                         else "other"),
+                "isSelected": chip.get("isSelected") is True,
+                "playlistId": playlist_id,
+                "params": params if _WATCH_PARAMS_RE.match(params)
+                          else "",
+            })
+        return parsed
+    return []
+
+
+def _validate_queue_context(context):
+    """Whitelisted click context; anything else is dropped."""
+    if not isinstance(context, dict):
+        return {"originKind": "unknown", "musicVideoType": ""}
+    origin = str(context.get("originKind") or "unknown")
+    video_type = str(context.get("musicVideoType") or "")
+    if video_type not in ("MUSIC_VIDEO_TYPE_ATV",
+                          "MUSIC_VIDEO_TYPE_OMV",
+                          "MUSIC_VIDEO_TYPE_UGC",
+                          "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"):
+        video_type = ""
+    validated = {
+        "originKind": origin if origin in _QUEUE_CONTEXT_ORIGINS
+                      else "unknown",
+        "musicVideoType": video_type,
+    }
+    playlist_id = str(context.get("playlistId") or "")
+    if _PLAYLIST_ID_RE.match(playlist_id):
+        validated["playlistId"] = playlist_id
+    params = str(context.get("params") or "")
+    if _WATCH_PARAMS_RE.match(params):
+        validated["params"] = params
+    index = context.get("index")
+    if isinstance(index, int) and 0 <= index <= 100000:
+        validated["index"] = index
+    counterpart = str(context.get("counterpartVideoId") or "")
+    if _VIDEO_ID_RE.match(counterpart):
+        validated["counterpartVideoId"] = counterpart
+    return validated
+
+
+def _radio_request_spec(seed, context):
+    """(playlistId, params, index, paramsKind) as the site enters.
+
+    Outside a playlist, clicking a song on the site opens its
+    automix queue: RDAMVM<seed> when the click carried no playlist
+    of its own (search song), or the click's own playlist/params
+    when it did (Home shelf, album, artist mix). Playlist origin
+    never reaches here: a playlist queue is only the playlist.
+    """
+    origin_playlist = str(context.get("playlistId") or "")
+    if origin_playlist and not origin_playlist.startswith("RDAMVM"):
+        return {"playlistId": origin_playlist,
+                "params": str(context.get("params") or ""),
+                "index": context.get("index"),
+                "paramsKind": "origin-watch"}
+    video_type = str(context.get("musicVideoType") or "")
+    kind = ("atv-watch" if video_type.endswith("_ATV")
+            else "omv-watch" if video_type.endswith("_OMV")
+            else "unknown-watch")
+    return {"playlistId": "RDAMVM" + seed,
+            "params": str(context.get("params") or "")
+                      if origin_playlist else "",
+            "index": None, "paramsKind": kind}
+
+
+def _radio_page(seed, continuation, auth_mode, spec, video_type):
+    # The watch queue YouTube Music shows when a song is pressed.
+    # The seed's REAL musicVideoType is declared: stamping an OMV
+    # seed as ATV made the answer a generic discovery radio while
+    # the log claimed an ATV watch. Unknown type omits the field
+    # instead of fabricating one. hasPersistentPlaylistPanel is
+    # what makes this the song queue panel at all.
+    config = {"hasPersistentPlaylistPanel": True}
+    if video_type:
+        config["musicVideoType"] = video_type
     body = {
-        "videoId": seed, "playlistId": "RDAMVM" + seed,
+        "videoId": seed, "playlistId": spec["playlistId"],
         "isAudioOnly": True,
         "enablePersistentPlaylistPanel": True,
         "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
         "watchEndpointMusicSupportedConfigs": {
-            "watchEndpointMusicConfig": {
-                "hasPersistentPlaylistPanel": True,
-                "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}}}
+            "watchEndpointMusicConfig": config}}
+    if spec.get("params"):
+        body["params"] = spec["params"]
+    if isinstance(spec.get("index"), int):
+        body["index"] = spec["index"]
     query = ""
     if continuation:
         # Continuation resends the same watch body; the token rides
@@ -2509,12 +2710,11 @@ def _radio_page(seed, continuation, auth_mode):
         "music.youtube.com", "next", "WEB_REMIX", body, timeout=15,
         account_required=(auth_mode == "web"), auth_mode=auth_mode,
         query=query)
-    if auth_mode == "web" and not meta.get("authenticated"):
+    if auth_mode == "web" and (not meta.get("authenticated")
+                               or meta.get("authProof") != "sapisid"):
         # The session exists in storage but no SAPISID proof rode
-        # along (no cookie matched the Music host, or only
-        # visitor/preference cookies did), so this page is NOT the
-        # account queue. Say so instead of labelling anonymous
-        # results as the account's.
+        # along, so this page is NOT the account queue. Say so
+        # instead of labelling anonymous results as the account's.
         error = InnerTubeError(
             "Web session sent no SAPISID proof to Music",
             "WEB_SESSION_NO_COOKIES", http_status=401)
@@ -2522,78 +2722,264 @@ def _radio_page(seed, continuation, auth_mode):
         raise error
     tracks, stats = _radio_tracks_with_stats(data, seed)
     meta.update(stats)
+    chips = _tuner_chips(data)
+    familiar = next((c for c in chips if c["kind"] == "familiar"),
+                    None)
+    selected = next((c for c in chips if c["isSelected"]), None)
+    meta.update({
+        "chips": chips,
+        "chipCount": len(chips),
+        "familiarPresent": familiar is not None,
+        "familiarSelected": bool(familiar and familiar["isSelected"]),
+        "selectedChipKind": selected["kind"] if selected else "",
+    })
     token, kind = _radio_continuation(data)
     meta.update({
         "endpoint": "next", "seedIdHash": _fnv_id_hash(seed),
-        "playlistKind": "RDAMVM",
-        "paramsKind": "atv-watch+continuation" if continuation
-                      else "atv-watch",
+        "playlistKind": ("RDAMVM" if spec["playlistId"].startswith(
+            "RDAMVM") else "RDAT" if spec["playlistId"].startswith(
+            "RDAT") else "origin"),
+        "paramsKind": (spec["paramsKind"] + "+continuation"
+                       if continuation else spec["paramsKind"]),
         "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
         "isAudioOnly": True,
         "continuationPresent": bool(token),
         "continuationKind": kind})
     return tracks, token, meta
 
-def radio_queue(video_id, limit=30, reset=False):
+
+def _account_proof(meta):
+    """Gate: is this first page provably the account's queue?
+
+    Sending SAPISID is not proof the server recognized the
+    account: a generic discovery radio answers HTTP 200 too, and
+    labelling it web-account is how a queue of mostly never-heard
+    artists wore the account's name. Proof needs the queue panel
+    itself, the seed selected in it, Familiar selected or account
+    markers on the rows, and a typed majority matching the song
+    queue (ATV, or OMV only when the seed honestly is the clip).
+    """
+    if meta.get("authProof") != "sapisid":
+        return False
+    if meta.get("panelSource") != "queue-tab":
+        # walk mixes Related/shelves: never the account queue.
+        return False
+    if not meta.get("seedSelected"):
+        return False
+    markers = (int(meta.get("likeStatusCount") or 0)
+               + int(meta.get("feedbackTokenCount") or 0)
+               + int(meta.get("inLibraryCount") or 0))
+    if not meta.get("familiarSelected") and markers <= 0:
+        return False
+    atv = int(meta.get("atvCount") or 0)
+    omv = int(meta.get("omvCount") or 0)
+    unknown = int(meta.get("unknownTypeCount") or 0)
+    typed = atv + omv + unknown
+    if typed <= 0:
+        return False
+    if meta.get("seedVideoType") == "MUSIC_VIDEO_TYPE_OMV" \
+            and not meta.get("counterpartSeed"):
+        return omv >= atv and omv * 2 >= typed
+    return atv >= omv and atv * 2 >= typed
+
+
+def _radio_first_page(seed, auth_mode, context):
+    """First queue page, entered like the site, Familiar applied.
+
+    Returns (tracks, continuation, meta, effective_seed, spec).
+    With a web session, a Familiar chip that is present but not
+    selected is applied by re-issuing next with the chip's own
+    tuned playlistId+params, exactly what clicking it does; the
+    tuned response carries no chip row, so selection is by
+    construction and the gate judges that page. An OMV seed with
+    a known ATV counterpart (from the click context or the first
+    panel's counterpart) reseeds on the audio id declared ATV, so
+    seed, id and type coincide instead of stamping the clip ATV.
+    """
+    video_type = str(context.get("musicVideoType") or "")
+    counterpart = str(context.get("counterpartVideoId") or "")
+    effective_seed = seed
+    if video_type.endswith("_OMV") and counterpart \
+            and counterpart != seed:
+        effective_seed = counterpart
+        video_type = "MUSIC_VIDEO_TYPE_ATV"
+        context = {**context, "musicVideoType": video_type,
+                   "playlistId": "", "params": ""}
+    spec = _radio_request_spec(effective_seed, context)
+    tracks, token, meta = _radio_page(
+        effective_seed, "", auth_mode, spec, video_type)
+    meta["seedVideoType"] = video_type
+    meta["counterpartSeed"] = effective_seed != seed
+    meta["originKind"] = context.get("originKind") or "unknown"
+    if video_type.endswith("_OMV") and effective_seed == seed:
+        panel_counterpart = str(meta.get("seedCounterpartId") or "")
+        if _VIDEO_ID_RE.match(panel_counterpart) \
+                and panel_counterpart != seed:
+            effective_seed = panel_counterpart
+            video_type = "MUSIC_VIDEO_TYPE_ATV"
+            spec = _radio_request_spec(
+                effective_seed,
+                {**context, "musicVideoType": video_type,
+                 "playlistId": "", "params": ""})
+            tracks, token, meta = _radio_page(
+                effective_seed, "", auth_mode, spec, video_type)
+            meta["seedVideoType"] = video_type
+            meta["counterpartSeed"] = True
+            meta["originKind"] = context.get("originKind") or "unknown"
+    if auth_mode == "web" and meta.get("familiarPresent") \
+            and not meta.get("familiarSelected"):
+        chip = next((c for c in meta.get("chips") or []
+                     if c["kind"] == "familiar"), None)
+        if chip:
+            tuned_spec = {"playlistId": chip["playlistId"],
+                          "params": chip["params"], "index": None,
+                          "paramsKind": "familiar-watch"}
+            try:
+                tuned_tracks, tuned_token, tuned_meta = _radio_page(
+                    effective_seed, "", auth_mode, tuned_spec,
+                    video_type)
+            except InnerTubeError:
+                tuned_tracks = []
+                tuned_meta = None
+            if tuned_tracks and tuned_meta is not None:
+                # The tuned page has no chip row; Familiar is
+                # selected by construction, present from page one.
+                tuned_meta["familiarPresent"] = True
+                tuned_meta["familiarSelected"] = True
+                tuned_meta["selectedChipKind"] = "familiar"
+                tuned_meta["chipCount"] = meta.get("chipCount", 0)
+                tuned_meta["seedVideoType"] = video_type
+                tuned_meta["counterpartSeed"] = \
+                    meta.get("counterpartSeed", False)
+                tuned_meta["originKind"] = meta.get("originKind",
+                                                    "unknown")
+                return (tuned_tracks, tuned_token, tuned_meta,
+                        effective_seed, tuned_spec)
+            meta["familiarApplyFailed"] = True
+    return tracks, token, meta, effective_seed, spec
+
+
+def radio_queue(video_id, limit=30, reset=False, context=None):
     seed = video_id_from_url(str(video_id or ""))
     limit = max(1, min(int(limit or 30), 50))
     if not seed:
         return {"success": False, "code": "INVALID_VIDEO", "tracks": [], "count": 0,
                 "diagnostics": {"source": "none", "state": "error"}}
+    context = _validate_queue_context(context)
+    if context.get("originKind") == "playlist":
+        # Playlist exception: the queue is only the playlist; the
+        # automix never replaces or extends it from here.
+        return {"success": True, "tracks": [], "count": 0,
+                "diagnostics": {"source": "playlist-context",
+                                "state": "empty", "accountState": "",
+                                "exhausted": True, "attempts": []}}
     web = _auth.web_session_snapshot()
     modes = (["web"] if web["state"] in ("connected", "expired") else []) + ["none"]
     attempts = []
     account_state = ""
+    context_key = _fnv_id_hash(json.dumps(context, sort_keys=True))
     with _RADIO_LOCK:
         for auth_mode in modes:
-            source = "web-account" if auth_mode == "web" else "anonymous-radio"
-            key = (_auth.profile_id(), _auth.web_generation(), seed, auth_mode)
+            key = (_auth.profile_id(), _auth.web_generation(), seed,
+                   auth_mode, context_key)
             if reset:
                 _RADIO_BUFFERS.pop(key, None)
-            buffer = _RADIO_BUFFERS.setdefault(key, {"tracks": [], "continuation": "",
-                "exhausted": False, "seen": set(), "started": False, "served": 0})
-            diag = {"source": source, "client": "WEB_REMIX",
+            buffer = _RADIO_BUFFERS.setdefault(key, {
+                "tracks": [], "continuation": "", "exhausted": False,
+                "seen": set(), "started": False, "served": 0,
+                "source": "", "spec": None, "effectiveSeed": seed,
+                "videoType": str(context.get("musicVideoType") or "")})
+            diag = {"source": "", "client": "WEB_REMIX",
                     "endpoint": "next", "state": "error",
                     "httpStatus": 0, "received": 0, "kept": 0, "code": "",
                     "authProof": "", "panelItems": 0,
                     "counterpartDiscarded": 0,
                     "outsidePanelDiscarded": 0,
                     "seedIdHash": _fnv_id_hash(seed),
-                    "playlistKind": "RDAMVM", "paramsKind": "",
+                    "playlistKind": "", "paramsKind": "",
                     "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
                     "isAudioOnly": True, "pages": 0,
                     "continuationPresent": False,
                     "continuationKind": "", "panelSource": "",
+                    "panelSourceFirst": "",
                     "seedPosition": -1, "seedSelected": False,
                     "selectedCount": 0, "atvCount": 0, "omvCount": 0,
                     "unknownTypeCount": 0, "likeStatusCount": 0,
-                    "feedbackTokenCount": 0, "inLibraryCount": 0}
+                    "feedbackTokenCount": 0, "inLibraryCount": 0,
+                    "chipCount": 0, "familiarPresent": False,
+                    "familiarSelected": False, "selectedChipKind": "",
+                    "familiarApplyFailed": False,
+                    "originKind": context.get("originKind") or "unknown",
+                    "seedVideoType": str(
+                        context.get("musicVideoType") or ""),
+                    "counterpartSeed": False, "proofState": ""}
             try:
                 while len(buffer["tracks"]) < limit and not buffer["exhausted"]:
                     if buffer["started"] and not buffer["continuation"]:
                         buffer["exhausted"] = True; break
-                    tracks, continuation, meta = _radio_page(seed, buffer["continuation"], auth_mode)
+                    if not buffer["started"]:
+                        tracks, continuation, meta, effective, spec = \
+                            _radio_first_page(seed, auth_mode, context)
+                        buffer["effectiveSeed"] = effective
+                        buffer["spec"] = spec
+                        buffer["videoType"] = str(
+                            meta.get("seedVideoType") or "")
+                        # The label is decided by proof on the
+                        # first page, never by intent to auth.
+                        if auth_mode == "web":
+                            proven = _account_proof(meta)
+                            buffer["source"] = ("web-account" if proven
+                                                else "web-unproven")
+                            diag["proofState"] = ("proven" if proven
+                                                  else "unproven")
+                        else:
+                            buffer["source"] = "anonymous-radio"
+                            diag["proofState"] = "anonymous"
+                        diag["panelSourceFirst"] = str(
+                            meta.get("panelSource") or "")
+                        diag["chipCount"] = int(
+                            meta.get("chipCount") or 0)
+                        diag["familiarPresent"] = bool(
+                            meta.get("familiarPresent"))
+                        diag["familiarSelected"] = bool(
+                            meta.get("familiarSelected"))
+                        diag["selectedChipKind"] = str(
+                            meta.get("selectedChipKind") or "")
+                        diag["familiarApplyFailed"] = bool(
+                            meta.get("familiarApplyFailed"))
+                        diag["seedVideoType"] = str(
+                            meta.get("seedVideoType") or "")
+                        diag["counterpartSeed"] = bool(
+                            meta.get("counterpartSeed"))
+                        diag["seedPosition"] = int(
+                            meta.get("seedPosition", -1))
+                        diag["seedSelected"] = bool(
+                            meta.get("seedSelected"))
+                        for field in ("panelItems",
+                                      "counterpartDiscarded",
+                                      "outsidePanelDiscarded",
+                                      "selectedCount", "atvCount",
+                                      "omvCount", "unknownTypeCount",
+                                      "likeStatusCount",
+                                      "feedbackTokenCount",
+                                      "inLibraryCount"):
+                            diag[field] = int(meta.get(field) or 0)
+                    else:
+                        tracks, continuation, meta = _radio_page(
+                            buffer["effectiveSeed"],
+                            buffer["continuation"], auth_mode,
+                            buffer["spec"], buffer["videoType"])
                     buffer["started"] = True
+                    diag["source"] = buffer["source"]
                     diag["httpStatus"] = meta.get("httpStatus", 0)
                     diag["authProof"] = meta.get("authProof", "")
                     diag["pages"] += 1
                     for field in ("paramsKind", "continuationKind",
-                                  "panelSource"):
+                                  "panelSource", "playlistKind"):
                         if meta.get(field):
                             diag[field] = meta[field]
                     diag["continuationPresent"] = bool(
                         meta.get("continuationPresent"))
-                    if diag["seedPosition"] < 0:
-                        diag["seedPosition"] = int(
-                            meta.get("seedPosition", -1))
-                    diag["seedSelected"] = bool(
-                        diag["seedSelected"] or meta.get("seedSelected"))
-                    for field in ("panelItems", "counterpartDiscarded",
-                                  "outsidePanelDiscarded", "selectedCount",
-                                  "atvCount", "omvCount",
-                                  "unknownTypeCount", "likeStatusCount",
-                                  "feedbackTokenCount", "inLibraryCount"):
-                        diag[field] += int(meta.get(field) or 0)
                     diag["received"] += len(tracks)
                     for track in tracks:
                         if track["videoId"] not in buffer["seen"]:
@@ -2607,6 +2993,9 @@ def radio_queue(video_id, limit=30, reset=False):
                 diag.update(httpStatus=exc.http_status, code=exc.code,
                             authProof=(getattr(exc, "meta", None)
                                        or {}).get("authProof", ""),
+                            source=buffer["source"] or (
+                                "web-unproven" if auth_mode == "web"
+                                else "anonymous-radio"),
                             state="expired" if exc.http_status == 401 else "error")
                 attempts.append(diag)
                 if auth_mode == "web":
@@ -2617,32 +3006,31 @@ def radio_queue(video_id, limit=30, reset=False):
                         _auth.mark_web_session_error(exc.code or "WEB_SESSION_ERROR")
                     continue
                 break
+            source = buffer["source"] or "anonymous-radio"
+            diag["source"] = source
             page = buffer["tracks"][:limit]
             buffer["tracks"] = buffer["tracks"][limit:]
             buffer["served"] = buffer.get("served", 0) + len(page)
             diag.update(kept=len(page), state="ok" if page else "empty")
             attempts.append(diag)
             if auth_mode == "web":
-                account_state = diag["state"]
+                account_state = ("unproven" if source == "web-unproven"
+                                 else diag["state"])
             if page:
                 return {"success": True, "tracks": page, "count": len(page),
                         "diagnostics": {"source": source,
                             # A connected account that failed/emptied
                             # and fell back is labelled, never silent.
                             "state": "fallback" if account_state
-                                and source != "web-account" else "ok",
+                                and source == "anonymous-radio" else "ok",
                             "accountState": account_state,
                             "exhausted": bool(buffer["exhausted"] and not buffer["tracks"]),
                             "attempts": attempts}}
             if auth_mode == "web" and buffer.get("served", 0) > 0:
-                # The account queue really ran out: report exhausted
-                # web-account so JS reseeds from the current track.
-                # Falling through to anonymous here spliced anonymous
-                # tracks onto the visible account queue (0.4.5 log).
-                # Only a first-page failure/empty (served == 0) or an
-                # error/401 above may use the labelled fallback.
+                # The account queue really ran out: report the
+                # proven label it earned, never a stamped one.
                 return {"success": True, "tracks": [], "count": 0,
-                        "diagnostics": {"source": "web-account",
+                        "diagnostics": {"source": source,
                             "state": "empty",
                             "accountState": account_state or "empty",
                             "exhausted": True,

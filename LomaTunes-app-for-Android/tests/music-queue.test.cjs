@@ -276,5 +276,23 @@ await test('audio/video flip keeps the same queue and recommendations',async()=>
  assert.doesNotMatch(flip,/rebuildQueueAround|setQueue\(|setQueueIndex\(|buildAutomaticQueue/);
  assert.match(flip,/scheduleQueuePrefetch\(\)/);
 });
+await test('queue proof fields stay visible in diagnostics log',async()=>{
+ const h=harness();
+ const diag=h.load('src/services/diagnosticsService.js');
+ diag.logInfo('queue','Next queue ready',{attempts:[{
+  source:'web-account',authProof:'sapisid',paramsKind:'familiar-watch',
+  seedSelected:true,atvCount:49,panelSourceFirst:'queue-tab',
+  familiarPresent:true,familiarSelected:true,
+  selectedChipKind:'familiar',proofState:'proven',
+  accountState:'connected',feedbackTokenCount:12,
+  cookie:'SECRETVALUE',params:'SECRETVALUE'}]});
+ const line=diag.getLogsText();
+ assert.match(line,/authProof":"sapisid/);
+ assert.match(line,/familiarSelected":true/);
+ assert.match(line,/selectedChipKind":"familiar/);
+ assert.match(line,/accountState":"connected/);
+ assert.doesNotMatch(line,/SECRETVALUE/);
+});
+
 console.log(`${count} music/queue regression groups passed`);
 })().catch(e=>{console.error(e);process.exitCode=1;});

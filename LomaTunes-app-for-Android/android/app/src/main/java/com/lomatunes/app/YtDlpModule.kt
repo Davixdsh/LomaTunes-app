@@ -118,12 +118,17 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         request("youtube_web_session_disconnect", emptyMap(), promise)
 
     @ReactMethod
-    fun youtubeRadio(videoId: String, limit: Int, reset: Boolean, promise: Promise) =
-        request(
-            "youtube_radio",
-            mapOf("videoId" to videoId, "limit" to limit, "reset" to reset),
-            promise
-        )
+    fun youtubeRadio(
+        videoId: String, limit: Int, reset: Boolean,
+        queueContextJson: String, promise: Promise
+    ) = request(
+        "youtube_radio",
+        mapOf(
+            "videoId" to videoId, "limit" to limit, "reset" to reset,
+            "queueContext" to try { JSONObject(queueContextJson) } catch (_: Exception) { JSONObject() }
+        ),
+        promise
+    )
 
     /**
      * Opens the dedicated WebView login screen. JS receives only

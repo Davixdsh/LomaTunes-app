@@ -272,7 +272,11 @@ export default function usePlayerQueue({
         meta.usedVariants = Array.isArray(extension.usedVariants)
           ? extension.usedVariants
           : meta.usedVariants;
-        if (extension.radioSource) {
+        // An empty extension must not overwrite the queue's real
+        // source: a failed/unproven page used to relabel a proven
+        // account queue, and the next click/feedback then treated
+        // it as generic and rebuilt/reranked it.
+        if (extension.radioSource && extension.tracks?.length) {
           meta.radioSource = extension.radioSource;
           setQueueSource(extension.radioSource);
         }
@@ -364,8 +368,10 @@ export default function usePlayerQueue({
     if (event.type === 'feedback') {
       const prefix = queueRef.current.slice(0, queueIndexRef.current + 1);
       const future = await personalizeQueue(queueRef.current.slice(queueIndexRef.current + 1), {
-        // Account order is YouTube's; liking a song must not reorder it.
-        preserveOrder: queueMetaRef.current.radioSource === 'web-account',
+        // Account order is YouTube's and a playlist's order is the
+        // user's; liking a song must not reorder either future.
+        preserveOrder: playlistQueueRef.current
+          || queueMetaRef.current.radioSource === 'web-account',
       });
       queueRef.current = [...prefix, ...future]; setQueue(queueRef.current);
       queueExtendAttemptedRef.current = -1;

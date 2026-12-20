@@ -131,7 +131,8 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             return innertube.radio_queue(
                 str(payload.get("videoId", "")),
                 max(1, min(int(payload.get("limit", 30)), 50)),
-                reset=payload.get("reset") is True)
+                reset=payload.get("reset") is True,
+                context=payload.get("queueContext"))
         if action == "youtube_auth_start":
             from . import auth
             return auth.oauth_start()

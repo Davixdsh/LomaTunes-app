@@ -35,7 +35,7 @@ export const DIAGNOSTIC_LEVELS = Object.freeze(['info', 'success', 'warn', 'erro
 const STORAGE_KEY = '@lomatunes/diagnostic-logs/v1';
 const MAX_ENTRIES = 500;
 const MAX_TEXT_CHARS = 400;
-const MAX_DETAIL_ENTRIES = 16;
+const MAX_DETAIL_ENTRIES = 48;
 const PERSIST_DELAY_MS = 1200;
 const NOTIFY_DELAY_MS = 120;
 
@@ -87,10 +87,19 @@ const SENSITIVE_WORDS = [
   'credential', 'signature', 'apikey', 'api_key', 'account', 'bearer',
 ];
 
+// Safe diagnostic labels that merely contain a sensitive word:
+// accountState/authProof are categorical proof, feedbackTokenCount
+// is a count. Redacting them hid exactly the queue proof.
+const SAFE_DIAGNOSTIC_KEYS = new Set([
+  'accountstate', 'authproof', 'feedbacktokencount',
+]);
+
 function isSensitiveKey(key) {
   const lower = String(key || '').toLowerCase();
+  if (SAFE_DIAGNOSTIC_KEYS.has(lower)) return false;
   if (!lower) return false;
-  if (lower === 'key' || lower === 'auth' || lower === 'sig') return true;
+  if (lower === 'key' || lower === 'auth' || lower === 'sig' ||
+      lower === 'params' || lower === 'continuation') return true;
   return SENSITIVE_WORDS.some((word) => lower.includes(word));
 }
 
@@ -117,9 +126,12 @@ function sanitizeText(value) {
 
 function sanitizeDetail(detail, depth = 0) {
   if (detail == null) return null;
-  if (depth > 2) return '[…]';
+  // Primitives are always safe to show, however nested: the old
+  // depth check ran first, so detail.attempts[0].authProof (depth
+  // 3) logged as […] and the queue proof was invisible.
   if (typeof detail === 'string') return sanitizeText(detail);
   if (typeof detail === 'number' || typeof detail === 'boolean') return detail;
+  if (depth > 3) return '[…]';
   if (Array.isArray(detail)) {
     return detail.slice(0, 12).map((item) => sanitizeDetail(item, depth + 1));
   }

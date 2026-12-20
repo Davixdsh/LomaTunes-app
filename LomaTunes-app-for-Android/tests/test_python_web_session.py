@@ -341,6 +341,43 @@ def radio_data(ids, continuation=""):
     return {"contents": [{"playlistPanelRenderer": panel}]}
 
 
+def chip(label, playlist_id, params="ggU", selected=False):
+    return {"chipCloudChipRenderer": {
+        "text": {"runs": [{"text": label}]},
+        "uniqueId": label, "isSelected": selected,
+        "navigationEndpoint": {"queueUpdateCommand": {
+            "fetchContentsCommand": {"watchEndpoint": {
+                "playlistId": playlist_id, "params": params}}}}}}
+
+
+def proven_radio_data(ids, continuation="", chips=None, markers=True):
+    """Queue-tab page that can prove account recognition: seed
+    selected, ATV rows, account markers, optional tuner chips."""
+    contents = []
+    for index, video_id in enumerate(ids):
+        item = panel_item(video_id)
+        renderer = item["playlistPanelVideoRenderer"]
+        if index == 0:
+            renderer["selected"] = True
+        if markers:
+            renderer["likeStatus"] = "INDIFFERENT"
+            renderer["feedbackTokens"] = {"add": "x"}
+        contents.append(item)
+    panel = {"contents": contents}
+    if continuation:
+        panel["continuations"] = [{"nextRadioContinuationData": {
+            "continuation": continuation}}]
+    queue = {"content": {"playlistPanelRenderer": panel}}
+    if chips is not None:
+        queue["subHeaderChipCloud"] = {"chipCloudRenderer": {
+            "chips": chips}}
+    return {"contents": {
+        "singleColumnMusicWatchNextResultsRenderer": {
+            "tabbedRenderer": {"watchNextTabbedResultsRenderer": {
+                "tabs": [{"tabRenderer": {"content": {
+                    "musicQueueRenderer": queue}}}]}}}}}
+
+
 def lockup_item(video_id):
     return {"lockupViewModel": {
         "contentId": video_id,
@@ -399,7 +436,10 @@ class RadioTest(WebSessionBase):
         with patch.object(innertube, "_post_with_metadata",
                           side_effect=fake_meta):
             tracks, _continuation, meta = innertube._radio_page(
-                "seedseedsee", "", "web")
+                "seedseedsee", "", "web", innertube._radio_request_spec(
+                    "seedseedsee",
+                    {"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}),
+                "MUSIC_VIDEO_TYPE_ATV")
         self.assertEqual(len(tracks), 5)
         self.assertEqual(meta["authProof"], "sapisid")
         self.assertEqual(meta["counterpartDiscarded"], 1)
@@ -447,7 +487,7 @@ class RadioTest(WebSessionBase):
         self.assertEqual(result["diagnostics"]["state"], "fallback")
         self.assertEqual(result["diagnostics"]["accountState"], "expired")
         self.assertEqual(result["diagnostics"]["attempts"][0]["source"],
-                         "web-account")
+                         "web-unproven")
         self.assertEqual(auth.web_session_snapshot()["state"], "expired")
 
     def test_web_radio_uses_account_session_and_order(self):
@@ -456,17 +496,22 @@ class RadioTest(WebSessionBase):
 
         def fake_meta(host, endpoint, client, body, **kwargs):
             seen.update(host=host, endpoint=endpoint, body=body, **kwargs)
-            return radio_data(["bbbbbbbbbbb", "aaaaaaaaaaa"]), {
+            return proven_radio_data(
+                ["seedseedsee", "bbbbbbbbbbb", "aaaaaaaaaaa"]), {
                 "httpStatus": 200, "authenticated": True,
-                "authProof": "sapisid", "panelItems": 2,
-                "counterpartDiscarded": 0, "outsidePanelDiscarded": 0}
+                "authProof": "sapisid"}
 
         with patch.object(innertube, "_post_with_metadata",
                           side_effect=fake_meta):
-            result = innertube.radio_queue("seedseedsee", 5, reset=True)
+            result = innertube.radio_queue(
+                "seedseedsee", 5, reset=True,
+                context={"originKind": "search",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"})
         attempt = result["diagnostics"]["attempts"][0]
         self.assertEqual(attempt["authProof"], "sapisid")
-        self.assertEqual(attempt["panelItems"], 2)
+        self.assertEqual(attempt["panelItems"], 3)
+        self.assertEqual(attempt["proofState"], "proven")
+        self.assertEqual(attempt["panelSourceFirst"], "queue-tab")
         self.assertNotIn(SECRET, json.dumps(result["diagnostics"]))
         self.assertEqual(seen["auth_mode"], "web")
         self.assertTrue(seen["account_required"])
@@ -493,7 +538,7 @@ class RadioTest(WebSessionBase):
                          innertube._fnv_id_hash("seedseedsee"))
         self.assertNotIn("seedseedsee", json.dumps(result["diagnostics"]))
         self.assertEqual([t["videoId"] for t in result["tracks"]],
-                         ["bbbbbbbbbbb", "aaaaaaaaaaa"])
+                         ["seedseedsee", "bbbbbbbbbbb", "aaaaaaaaaaa"])
         self.assertEqual(result["diagnostics"]["source"], "web-account")
         self.assertEqual(result["diagnostics"]["accountState"], "ok")
 
@@ -505,8 +550,10 @@ class RadioTest(WebSessionBase):
 
         def fake_meta(host, endpoint, client, body, **kwargs):
             modes.append(kwargs.get("auth_mode"))
-            return radio_data(["aaaaaaaaaaa", "bbbbbbbbbbb"]), {
-                "httpStatus": 200, "authenticated": True}
+            return proven_radio_data(
+                ["seedseedsee", "aaaaaaaaaaa"]), {
+                "httpStatus": 200, "authenticated": True,
+                "authProof": "sapisid"}
 
         with patch.object(innertube, "_post_with_metadata",
                           side_effect=fake_meta):
@@ -568,7 +615,10 @@ class RadioTest(WebSessionBase):
         with patch.object(innertube, "_post_with_metadata",
                           side_effect=fake_meta):
             _tracks, _token, meta = innertube._radio_page(
-                "seedseedsee", "tok/en+=", "none")
+                "seedseedsee", "tok/en+=", "none", innertube._radio_request_spec(
+                    "seedseedsee",
+                    {"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}),
+                "MUSIC_VIDEO_TYPE_ATV")
         self.assertEqual(seen["body"]["playlistId"], "RDAMVMseedseedsee")
         self.assertIn("watchEndpointMusicSupportedConfigs", seen["body"])
         self.assertIn("ctoken=tok%2Fen%2B%3D", seen["query"])
@@ -660,7 +710,10 @@ class RadioTest(WebSessionBase):
 
         with patch.object(innertube.urllib.request, "urlopen",
                           side_effect=fake_urlopen):
-            innertube._radio_page("seedseedsee", "", "web")
+            innertube._radio_page("seedseedsee", "", "web", innertube._radio_request_spec(
+                    "seedseedsee",
+                    {"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}),
+                "MUSIC_VIDEO_TYPE_ATV")
         headers = {k.lower(): v for k, v in captured["headers"].items()}
         self.assertEqual(headers["origin"], "https://music.youtube.com")
         self.assertEqual(headers["x-origin"], "https://music.youtube.com")
@@ -678,8 +731,8 @@ class RadioTest(WebSessionBase):
         self.connect()
         first_ids = ["seedseedsee"] + [
             f"{index:011d}" for index in range(49)]
-        pages = [radio_data(first_ids, "cont-1"),
-                 radio_data(["zzzzzzzzzzz"])]
+        pages = [proven_radio_data(first_ids, "cont-1"),
+                 proven_radio_data(["zzzzzzzzzzz"])]
 
         def fake_meta(host, endpoint, client, body, **kwargs):
             self.assertEqual(kwargs.get("auth_mode"), "web")
@@ -689,8 +742,12 @@ class RadioTest(WebSessionBase):
 
         with patch.object(innertube, "_post_with_metadata",
                           side_effect=fake_meta):
-            first = innertube.radio_queue("seedseedsee", 50, reset=True)
-            second = innertube.radio_queue("seedseedsee", 1)
+            ctx = {"originKind": "search",
+                   "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}
+            first = innertube.radio_queue(
+                "seedseedsee", 50, reset=True, context=ctx)
+            second = innertube.radio_queue(
+                "seedseedsee", 1, context=ctx)
         self.assertEqual(len(first["tracks"]), 50)
         self.assertFalse(first["diagnostics"]["exhausted"])
         self.assertEqual([t["videoId"] for t in second["tracks"]],
@@ -699,6 +756,158 @@ class RadioTest(WebSessionBase):
         attempt = second["diagnostics"]["attempts"][0]
         self.assertEqual(attempt["paramsKind"], "atv-watch+continuation")
         self.assertNotIn("cont-1", json.dumps(second["diagnostics"]))
+
+
+    def test_familiar_chip_applied_and_proves_account(self):
+        self.connect()
+        bodies = []
+        pages = [
+            proven_radio_data(
+                ["seedseedsee", "aaaaaaaaaaa"], markers=False,
+                chips=[chip("Tudo", "RDAMVMseedseedsee", selected=True),
+                       chip("Familiares", "RDATfamseedseedsee",
+                            params="ggUFamiliarParams")]),
+            proven_radio_data(
+                ["seedseedsee", "ffffffffff1"], markers=False),
+        ]
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            bodies.append(body)
+            return pages.pop(0), {"httpStatus": 200,
+                                  "authenticated": True,
+                                  "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue(
+                "seedseedsee", 5, reset=True,
+                context={"originKind": "search",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"})
+        self.assertEqual(len(bodies), 2)
+        self.assertEqual(bodies[1]["playlistId"], "RDATfamseedseedsee")
+        self.assertEqual(bodies[1]["params"], "ggUFamiliarParams")
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["seedseedsee", "ffffffffff1"])
+        self.assertEqual(result["diagnostics"]["source"], "web-account")
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertTrue(attempt["familiarPresent"])
+        self.assertTrue(attempt["familiarSelected"])
+        self.assertEqual(attempt["selectedChipKind"], "familiar")
+        self.assertEqual(attempt["paramsKind"], "familiar-watch")
+        self.assertEqual(attempt["proofState"], "proven")
+
+    def test_no_familiar_no_markers_is_web_unproven(self):
+        self.connect()
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            return proven_radio_data(
+                ["seedseedsee", "aaaaaaaaaaa"], markers=False,
+                chips=[chip("Tudo", "RDAMVMseedseedsee", selected=True),
+                       chip("Descobrir", "RDATdiscseedseed")]), {
+                "httpStatus": 200, "authenticated": True,
+                "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue("seedseedsee", 5, reset=True)
+        self.assertEqual(result["diagnostics"]["source"], "web-unproven")
+        self.assertEqual(result["diagnostics"]["accountState"], "unproven")
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertFalse(attempt["familiarPresent"])
+        self.assertEqual(attempt["proofState"], "unproven")
+
+    def test_walk_panel_never_proves_account(self):
+        self.connect()
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            return radio_data(["seedseedsee", "aaaaaaaaaaa"]), {
+                "httpStatus": 200, "authenticated": True,
+                "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue("seedseedsee", 5, reset=True)
+        self.assertEqual(result["diagnostics"]["source"], "web-unproven")
+        self.assertEqual(
+            result["diagnostics"]["attempts"][0]["panelSourceFirst"],
+            "walk")
+
+    def test_omv_seed_with_counterpart_reseeds_atv(self):
+        self.connect()
+        bodies = []
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            bodies.append(body)
+            return proven_radio_data([body["videoId"], "aaaaaaaaaaa"]), {
+                "httpStatus": 200, "authenticated": True,
+                "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue(
+                "seedseedsee", 5, reset=True,
+                context={"originKind": "search",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_OMV",
+                         "counterpartVideoId": "atvatvatvat"})
+        self.assertEqual(bodies[0]["videoId"], "atvatvatvat")
+        self.assertEqual(bodies[0]["playlistId"], "RDAMVM" + "atvatvatvat")
+        config = bodies[0]["watchEndpointMusicSupportedConfigs"][
+            "watchEndpointMusicConfig"]
+        self.assertEqual(config["musicVideoType"], "MUSIC_VIDEO_TYPE_ATV")
+        self.assertTrue(
+            result["diagnostics"]["attempts"][0]["counterpartSeed"])
+        self.assertEqual(result["diagnostics"]["source"], "web-account")
+
+    def test_origin_context_and_playlist_exception(self):
+        self.connect()
+        bodies = []
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            bodies.append(body)
+            return proven_radio_data(["seedseedsee", "aaaaaaaaaaa"]), {
+                "httpStatus": 200, "authenticated": True,
+                "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue(
+                "seedseedsee", 5, reset=True,
+                context={"originKind": "home",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV",
+                         "playlistId": "RDCLAK5uy_home",
+                         "params": "wAEB", "index": 3})
+            playlist = innertube.radio_queue(
+                "seedseedsee", 5, reset=True,
+                context={"originKind": "playlist",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV",
+                         "playlistId": "PL123"})
+        self.assertEqual(bodies[0]["playlistId"], "RDCLAK5uy_home")
+        self.assertEqual(bodies[0]["params"], "wAEB")
+        self.assertEqual(bodies[0]["index"], 3)
+        self.assertEqual(
+            result["diagnostics"]["attempts"][0]["paramsKind"],
+            "origin-watch")
+        self.assertEqual(len(bodies), 1)
+        self.assertEqual(playlist["diagnostics"]["source"],
+                         "playlist-context")
+        self.assertEqual(playlist["tracks"], [])
+
+    def test_unknown_seed_type_not_stamped_atv(self):
+        bodies = []
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            bodies.append(body)
+            return radio_data(["seedseedsee"]), {"httpStatus": 200}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue("seedseedsee", 5, reset=True)
+        config = bodies[0]["watchEndpointMusicSupportedConfigs"][
+            "watchEndpointMusicConfig"]
+        self.assertNotIn("musicVideoType", config)
+        self.assertEqual(
+            result["diagnostics"]["attempts"][0]["paramsKind"],
+            "unknown-watch")
 
 
 if __name__ == "__main__":
