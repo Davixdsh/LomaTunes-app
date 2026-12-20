@@ -156,8 +156,14 @@ test('SMTC identity survives the Windows streamMetadata adapter', () => {
   // argument, but the Windows adapter dropped it, so the flyout only ever
   // showed "LomaTunes". Load the adapter and prove identity flows through
   // createPlaybackSource into the native load request.
-  const adapterSource = read('src/adapters/streamMetadata.windows.js')
+  const artistSource = fs.readFileSync(path.join(__dirname, '..', '..',
+    'LomaTunes-app-for-Android/src/services/artistService.js'), 'utf8')
+    .replace(/^export\s+default\s+/gm, 'const __artistDefault = ')
     .replace(/^export\s+/gm, '');
+  const adapterSource = artistSource + '\n' +
+    read('src/adapters/streamMetadata.windows.js')
+      .replace(/^import[^;]+;\s*$/m, '')
+      .replace(/^export\s+/gm, '');
   const adapter = new Function(
     `${adapterSource}; return { createPlaybackSource };`)();
   const source = adapter.createPlaybackSource(

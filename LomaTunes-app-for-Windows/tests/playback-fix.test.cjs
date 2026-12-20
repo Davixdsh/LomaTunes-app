@@ -13,7 +13,12 @@ const root = path.join(__dirname, '..');
 const read = p => fs.readFileSync(path.join(root, p), 'utf8');
 
 function loadStreamMetadataWindows() {
-  const src = read('src/adapters/streamMetadata.windows.js')
+  const artist = fs.readFileSync(path.join(root, '..',
+    'LomaTunes-app-for-Android/src/services/artistService.js'), 'utf8')
+    .replace(/^export\s+default\s+/gm, 'const __artistDefault = ')
+    .replace(/^export\s+/gm, '');
+  const src = artist + '\n' + read('src/adapters/streamMetadata.windows.js')
+    .replace(/^import[^;]+;\s*$/m, '')
     .replace(/export function/g, 'function');
   const mod = {exports: {}};
   const fn = new Function('module', 'exports',
