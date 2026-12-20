@@ -15,18 +15,50 @@ const recentActions = new Map();
 
 // Actions arrive twice by design (event bridge + queue drained on the
 // position tick); deliver each physical click once.
-function dispatchAction(parsed) {
-  if (!parsed) return;
-  const key = `${parsed.action}:${parsed.positionMs || ''}`;
-  const now = Date.now();
-  if (now - (recentActions.get(key) || 0) < 700) return;
-  recentActions.set(key, now);
+function dispatchAction(parsed, dedupe = true) {
+  if (!parsed) return false;
+  if (dedupe) {
+    const key = `${parsed.action}:${parsed.positionMs || ''}`;
+    const now = Date.now();
+    if (now - (recentActions.get(key) || 0) < 700) return true;
+    recentActions.set(key, now);
+  }
   if (parsed.action === 'close') setMiniVisible(false);
-  actionListeners.forEach((cb) => cb(parsed));
+  let handled = false;
+  actionListeners.forEach((cb) => { handled = true; cb(parsed); });
   // Detached (outside Player): the registered session still drives
   // toggle/next/previous/seek. While the Player is mounted its own
   // listener handles actions, so never deliver twice.
-  if (sessionDetached) playerSession?.onAction?.(parsed);
+  if (!handled && playerSession?.onAction) {
+    handled = true;
+    playerSession.onAction(parsed);
+  }
+  return handled;
+}
+
+/**
+ * In-app transport request from the bottom now-playing bar. It drives
+ * the same registered Player session as the floating miniplayer (one
+ * queue, one player); with no session, toggle/seek fall back to the
+ * global audio instance and next/previous honestly do nothing.
+ */
+export async function requestPlaybackAction(action, positionMs) {
+  const parsed = { action };
+  if (action === 'seek') parsed.positionMs = Math.max(0, Math.round(Number(positionMs) || 0));
+  if (dispatchAction(parsed, false)) return true;
+  try {
+    const media = await import('./mediaService');
+    if (action === 'toggle') {
+      if (media.getPlaybackStatus().isPlaying) await media.pauseAudio();
+      else await media.resumeAudio();
+      return true;
+    }
+    if (action === 'seek') {
+      await media.seekTo(parsed.positionMs);
+      return true;
+    }
+  } catch (_) {}
+  return false;
 }
 
 function nativeModule() {

@@ -621,7 +621,8 @@ export default function PlayerScreen({ route, navigation }) {
   const miniPlayerActionsRef = useRef({});
   miniPlayerActionsRef.current = { togglePlayPause, next, previous, commitSeek };
   useEffect(() => {
-    if (!isMiniPlayerAvailable()) return undefined;
+    // Also on Android: the bottom now-playing bar sends its transport
+    // actions through this same channel while the Player is mounted.
     return onMiniPlayerAction(({ action, positionMs }) => {
       const controls = miniPlayerActionsRef.current;
       if (action === 'toggle') controls.togglePlayPause?.();

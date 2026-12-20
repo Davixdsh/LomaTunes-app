@@ -42,7 +42,7 @@ import {startupCacheCheck} from '../../LomaTunes-app-for-Android/src/services/ca
 import {refreshImportedPlaylists} from '../../LomaTunes-app-for-Android/src/services/playlistImport';
 import {loadProfiles, onProfileChange} from '../../LomaTunes-app-for-Android/src/services/profileService';
 import {notifyYouTubeAccountChanged} from '../../LomaTunes-app-for-Android/src/services/youtubeAccountService';
-import {stopAudio} from '../../LomaTunes-app-for-Android/src/services/mediaService';
+import {getCurrentTrack, onPlaybackStatusChange, stopAudio} from '../../LomaTunes-app-for-Android/src/services/mediaService';
 import {logEvent} from '../../LomaTunes-app-for-Android/src/services/diagnosticsService';
 import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Android/src/services/miniPlayerService';
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
@@ -64,6 +64,9 @@ import LogsScreen from '../../LomaTunes-app-for-Android/src/screens/Logs';
 import TopTabBar, {
   MAIN_NAV_HEIGHT,
 } from '../../LomaTunes-app-for-Android/src/components/TopTabBar';
+import NowPlayingBar, {
+  NOW_PLAYING_BAR_HEIGHT,
+} from '../../LomaTunes-app-for-Android/src/components/NowPlayingBar';
 import FocusManager from '../../LomaTunes-app-for-Android/src/native/FocusManager';
 
 import {
@@ -125,6 +128,8 @@ function PlayerRoute({navigation, route}) {
 
 // Main Tab Navigator with a top bar (same structure as Android)
 function MainTabs() {
+  const [hasTrack, setHasTrack] = useState(() => !!getCurrentTrack());
+  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getCurrentTrack())), []);
   return (
     <Tab.Navigator
       tabBar={props => <TopTabBar {...props} />}
@@ -134,12 +139,27 @@ function MainTabs() {
         // layer; TopTabBar draws the menu at the top.
         tabBarStyle: styles.tabBarSlot,
       }}
-      sceneContainerStyle={styles.mainScene}>
+      sceneContainerStyle={[
+        styles.mainScene,
+        hasTrack ? {paddingBottom: NOW_PLAYING_BAR_HEIGHT} : null,
+      ]}>
       <Tab.Screen name="Home" component={HomeScreen} />
       <Tab.Screen name="Search" component={SearchScreen} />
       <Tab.Screen name="Library" component={LibraryScreen} />
       <Tab.Screen name="Profile" component={ProfileScreen} />
     </Tab.Navigator>
+  );
+}
+
+// Stack scene under the bottom now-playing bar: reserve its height
+// so list ends are never covered (Player/Auth hide the bar).
+function BarredScene({component: Component, ...props}) {
+  const [hasTrack, setHasTrack] = useState(() => !!getCurrentTrack());
+  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getCurrentTrack())), []);
+  return (
+    <View style={[styles.root, hasTrack ? {paddingBottom: NOW_PLAYING_BAR_HEIGHT} : null]}>
+      <Component {...props} />
+    </View>
   );
 }
 
@@ -315,18 +335,15 @@ function AppNavigator() {
             name="ProfilePicker"
             component={ProfilePickerScreen}
           />
-          <Stack.Screen
-            name="DataManagement"
-            component={DataManagementScreen}
-          />
-          <Stack.Screen
-            name="Logs"
-            component={LogsScreen}
-          />
-          <Stack.Screen
-            name="PlaylistDetail"
-            component={PlaylistDetailScreen}
-          />
+          <Stack.Screen name="DataManagement">
+            {props => <BarredScene component={DataManagementScreen} {...props} />}
+          </Stack.Screen>
+          <Stack.Screen name="Logs">
+            {props => <BarredScene component={LogsScreen} {...props} />}
+          </Stack.Screen>
+          <Stack.Screen name="PlaylistDetail">
+            {props => <BarredScene component={PlaylistDetailScreen} {...props} />}
+          </Stack.Screen>
           <Stack.Screen
             name="Player"
             component={PlayerRoute}
@@ -344,6 +361,9 @@ function AppNavigator() {
             }}
           />
         </Stack.Navigator>
+
+        {/* Bottom now-playing bar: one surface outside the Player. */}
+        <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
       </NavigationContainer>
     </View>
   );

@@ -81,25 +81,24 @@ test('data management screen: cache buttons moved from Profile, clear data/cache
   assert.match(app, /name="DataManagement"/);
 });
 
-test('TopTabBar: still cover + title/artist outside Player, click returns to Player', () => {
-  const bar = read('src/components/TopTabBar.js');
+test('NowPlayingBar: still cover + title/artist outside Player, click returns to Player', () => {
+  const bar = read('src/components/NowPlayingBar.js');
+  const top = read('src/components/TopTabBar.js');
   assert.match(bar, /onPlaybackStatusChange/);
   assert.match(bar, /getCurrentTrack\(\)/);
   // Davi discarded the rotating cover outside the Player (2026-12-18):
-  // no animation loop, no rotate transform, cover shown still in both
-  // the top bar (Windows/TV/tablet) and the phone now-playing bar.
+  // no animation loop, no rotate transform, cover shown still in the
+  // bottom now-playing bar; the top brand never duplicates the song.
   assert.doesNotMatch(bar, /Animated\.loop/);
   assert.doesNotMatch(bar, /rotate:/);
   assert.doesNotMatch(bar, /SpinningCover|spinValue/);
-  assert.match(bar, /function NowPlayingCover/);
-  assert.match(bar, /renderNowPlayingCover\(40\)/);
-  assert.match(bar, /renderNowPlayingCover\(isTVLayout \? 52 : 42\)/);
-  assert.match(bar, /nowPlayingTrack\.title/);
-  assert.match(bar, /nowPlayingTrack\.artist/);
-  assert.match(bar, /navigate\('Player', \{ reattachTrackUri:/);
+  assert.doesNotMatch(top, /nowPlayingTrack/);
+  assert.match(bar, /track\.title/);
+  assert.match(bar, /track\.artist/);
+  assert.match(bar, /navigate\?\.\('Player', \{ reattachTrackUri:/);
   // Idle brand stays exactly as before.
-  assert.match(bar, />LomaTunes<\/Text>/);
-  assert.match(bar, />♪<\/Text>/);
+  assert.match(top, />LomaTunes<\/Text>/);
+  assert.match(top, />♪<\/Text>/);
 });
 
 test('returning to Player reattaches instead of reloading from 0:00', () => {

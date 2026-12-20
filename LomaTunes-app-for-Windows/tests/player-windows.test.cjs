@@ -218,17 +218,17 @@ test('player video view layers HUD above the native surface on Windows', () => {
   assert.match(view, /positionMillis=\{videoSource\.initialPositionMillis/);
 });
 
-test('now-playing bar centers song name; cover still inside its circle', () => {
-  const bar = readAndroid('src/components/TopTabBar.js');
-  // Song name more towards the middle: brand group centered in its half.
-  assert.match(bar, /brand: \{[^}]*justifyContent: 'center',\s*flex: 1/);
-  assert.match(bar, /brandFocusTarget: \{\s*flex: 1/);
-  // Exact circular cover (size = logo, radius = half), shown still
-  // outside the Player; no 100%/999 geometry painting corners outside.
+test('bottom now-playing bar; top brand never duplicates the song', () => {
+  const top = readAndroid('src/components/TopTabBar.js');
+  const bar = readAndroid('src/components/NowPlayingBar.js');
+  // Brand centered in its half, always LomaTunes; the playing song
+  // moved to the bottom bar (Davi, YouTube Music style).
+  assert.match(top, /brand: \{[^}]*justifyContent: 'center',\s*flex: 1/);
+  assert.doesNotMatch(top, /nowPlayingTrack|tab-now-playing/);
+  assert.match(bar, /NOW_PLAYING_BAR_HEIGHT = 76/);
+  assert.match(bar, /requestPlaybackAction\('toggle'\)/);
   assert.doesNotMatch(bar, /Animated\.loop/);
   assert.doesNotMatch(bar, /rotate:/);
-  assert.match(bar, /logoCover: \{\s*width: 42,\s*height: 42,\s*borderRadius: 21/);
-  assert.match(bar, /logoCoverTV: \{\s*width: 52,\s*height: 52,\s*borderRadius: 26/);
   assert.doesNotMatch(bar, /borderRadius: 999/);
   assert.match(bar, /resizeMode="cover"/);
   // The + (add to playlist) glyph is white, not black on dark.

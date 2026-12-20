@@ -56,6 +56,7 @@ import RemoteControlProvider from './src/components/RemoteControlProvider';
 import TopTabBar, {
   MAIN_NAV_HEIGHT,
 } from './src/components/TopTabBar';
+import NowPlayingBar, { NOW_PLAYING_BAR_HEIGHT } from './src/components/NowPlayingBar';
 import { getAdaptiveLayout } from './src/utils/adaptiveLayout';
 import { getCurrentTrack, onPlaybackStatusChange } from './src/services/mediaService';
 
@@ -73,8 +74,9 @@ function MainTabs() {
     platformOS: Platform.OS,
   });
   const bottomNav = layout.navPosition === 'bottom';
-  // The mobile bottom shell grows a now-playing row while a track is
-  // loaded; reserve its height so list ends are never under it.
+  // The bottom now-playing bar overlays every main scene while a
+  // track is loaded; reserve its height so list ends are never
+  // under it (above the phone tab bar, at the screen bottom else).
   const [hasTrack, setHasTrack] = useState(() => !!getCurrentTrack());
   useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getCurrentTrack())), []);
   return (
@@ -92,9 +94,12 @@ function MainTabs() {
         bottomNav
           ? {
             paddingTop: insets.top,
-            paddingBottom: layout.navHeight + insets.bottom + (hasTrack ? 55 : 0),
+            paddingBottom: layout.navHeight + insets.bottom + (hasTrack ? NOW_PLAYING_BAR_HEIGHT : 0),
           }
-          : { paddingTop: MAIN_NAV_HEIGHT + 8 },
+          : {
+            paddingTop: MAIN_NAV_HEIGHT + 8,
+            paddingBottom: hasTrack ? NOW_PLAYING_BAR_HEIGHT + insets.bottom : 0,
+          },
       ]}
     >
       <Tab.Screen
@@ -122,7 +127,16 @@ function MainTabs() {
 // shown when the user chooses "Fazer Login" in Profile.
 function AppNavigator() {
   const navigationRef = useNavigationContainerRef();
+  const insets = useSafeAreaInsets();
   const [currentRoute, setCurrentRoute] = useState(null);
+  const [hasTrack, setHasTrack] = useState(() => !!getCurrentTrack());
+  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getCurrentTrack())), []);
+  // Stack scenes under the bottom bar reserve its height too; Main
+  // reserves it in MainTabs, Player/Auth hide the bar entirely.
+  const stackFrame = [
+    styles.frame,
+    hasTrack ? { paddingBottom: NOW_PLAYING_BAR_HEIGHT + insets.bottom } : null,
+  ];
 
   const updateCurrentRoute = useCallback(() => {
     setCurrentRoute(navigationRef.getCurrentRoute()?.name || null);
@@ -165,21 +179,21 @@ function AppNavigator() {
         </Stack.Screen>
         <Stack.Screen name="DataManagement">
           {(props) => (
-            <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
+            <SafeAreaView style={stackFrame} edges={['top', 'left', 'right']}>
               <DataManagementScreen {...props} />
             </SafeAreaView>
           )}
         </Stack.Screen>
         <Stack.Screen name="Logs">
           {(props) => (
-            <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
+            <SafeAreaView style={stackFrame} edges={['top', 'left', 'right']}>
               <LogsScreen {...props} />
             </SafeAreaView>
           )}
         </Stack.Screen>
         <Stack.Screen name="PlaylistDetail">
           {(props) => (
-            <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
+            <SafeAreaView style={stackFrame} edges={['top', 'left', 'right']}>
               <PlaylistDetailScreen {...props} />
             </SafeAreaView>
           )}
@@ -211,6 +225,10 @@ function AppNavigator() {
           )}
         </Stack.Screen>
       </Stack.Navigator>
+
+      {/* Bottom now-playing bar: one surface outside the Player,
+          across the main scenes and playlist/data/logs stack. */}
+      <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
     </NavigationContainer>
   );
 }

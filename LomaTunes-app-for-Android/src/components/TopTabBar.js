@@ -14,13 +14,6 @@ import Focusable from './Focusable';
 import useMeasuredDimensions from './useMeasuredDimensions';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import { getCurrentUser, onAuthChange } from '../services/userService';
-import {
-  getCurrentTrack,
-  onPlaybackStatusChange,
-} from '../services/mediaService';
-import useCachedCover from './useCachedCover';
-import { sizedCoverUrl } from '../services/coverCacheService';
-import { buildArtworkCandidates } from '../utils/artworkUrl';
 
 import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/youtubeAccountService';
 import { getProfilesSnapshot, onProfileChange } from '../services/profileService';
@@ -46,41 +39,6 @@ const icons = {
  * because of the navigator's custom slot. The slot takes the whole screen, but
  * pointerEvents="box-none" keeps the content below normally interactive.
  */
-
-/**
- * The now-playing cover outside the Player: an exact circle (size =
- * diameter, radius = half) clipped by an identical circular wrapper,
- * shown still -- Davi discarded the cover-rotation animation outside
- * the Player (2026-12-18). It never disappears: artwork candidates
- * fall back one by one (upgraded YouTube rendition, original, YouTube
- * thumbnails for the video id) and the final fallback is the music
- * note on the green circle, not an empty transparent image.
- */
-function NowPlayingCover({ track, uri, size }) {
-  const videoId = track?.videoId || track?.id || '';
-  const candidates = buildArtworkCandidates(uri, videoId, [], false);
-  const candidateKey = candidates.join('|');
-  const [candidateIndex, setCandidateIndex] = useState(0);
-  useEffect(() => { setCandidateIndex(0); }, [candidateKey]);
-  const currentUri = candidates[candidateIndex] || null;
-  const circle = { width: size, height: size, borderRadius: size / 2 };
-  return (
-    <View style={[circle, styles.coverClip]}>
-      {currentUri ? (
-        <Image
-          source={{ uri: currentUri }}
-          resizeMode="cover"
-          onError={() => setCandidateIndex((index) => index + 1)}
-          style={[circle, styles.coverImage]}
-        />
-      ) : (
-        <View style={[circle, styles.coverFallback]}>
-          <Text style={styles.logoText}>♪</Text>
-        </View>
-      )}
-    </View>
-  );
-}
 
 export default function TopTabBar({ state, navigation }) {
   const insets = useSafeAreaInsets();
@@ -121,36 +79,6 @@ export default function TopTabBar({ state, navigation }) {
   const [user, setUser] = useState(null);
   const [ytAccount, setYtAccount] = useState(null);
   const [profileSnapshot, setProfileSnapshot] = useState(() => getProfilesSnapshot());
-  // Now playing: while a song is loaded outside the Player, the brand
-  // circle shows its cover still and the name/artist replace
-  // "LomaTunes"; clicking returns to the Player (which reattaches to
-  // the playback without restarting it).
-  const [nowPlayingTrack, setNowPlayingTrack] = useState(() => getCurrentTrack());
-  const cachedCoverUrl = useCachedCover(nowPlayingTrack);
-
-  useEffect(() => onPlaybackStatusChange(() => {
-    const track = getCurrentTrack();
-    setNowPlayingTrack((previous) => (previous === track ? previous : track));
-  }), []);
-
-  const coverUri = sizedCoverUrl(cachedCoverUrl) || nowPlayingTrack?.artworkUrl
-    || nowPlayingTrack?.thumbnail || null;
-  const renderNowPlayingCover = (size) => (
-    <NowPlayingCover track={nowPlayingTrack} uri={coverUri} size={size} />
-  );
-
-  const openPlayer = () => {
-    let navigator = navigation;
-    while (navigator) {
-      const routeNames = navigator.getState?.()?.routeNames || [];
-      if (routeNames.includes('Player')) {
-        navigator.navigate('Player', { reattachTrackUri: nowPlayingTrack?.uri || null });
-        return;
-      }
-      navigator = navigator.getParent?.();
-    }
-    navigation.navigate('Player', { reattachTrackUri: nowPlayingTrack?.uri || null });
-  };
   const headerHeight = isTVLayout ? 92 : MAIN_NAV_HEIGHT;
 
   useEffect(() => {
@@ -224,28 +152,6 @@ export default function TopTabBar({ state, navigation }) {
     return (
       <View pointerEvents="box-none" style={StyleSheet.absoluteFill} onLayout={measured.onLayout}>
         <View style={[styles.bottomShell, { paddingBottom: insets.bottom }]}>
-          {nowPlayingTrack ? (
-            <TouchableOpacity
-              focusable={false}
-              onPress={openPlayer}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel={`Voltar ao player: ${nowPlayingTrack.title || ''}`}
-              style={styles.miniNowPlaying}
-            >
-              <View style={styles.miniLogo}>
-                {renderNowPlayingCover(40)}
-              </View>
-              <View style={styles.nowPlayingInfo}>
-                <Text style={styles.miniTitle} numberOfLines={1}>
-                  {nowPlayingTrack.title || 'Sem título'}
-                </Text>
-                <Text style={styles.nowPlayingArtist} numberOfLines={1}>
-                  {nowPlayingTrack.artist || nowPlayingTrack.author || ''}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          ) : null}
           <View style={styles.bottomTabs}>{renderTabs(true)}</View>
         </View>
       </View>
@@ -264,46 +170,12 @@ export default function TopTabBar({ state, navigation }) {
           },
         ]}
       >
-        {nowPlayingTrack ? (
-          <Focusable
-            id="tab-now-playing"
-            group="default"
-            order={-1}
-            style={styles.brandFocusTarget}
-            onPress={openPlayer}
-          >
-            <TouchableOpacity
-              focusable={false}
-              onPress={openPlayer}
-              activeOpacity={0.75}
-              accessibilityRole="button"
-              accessibilityLabel={`Voltar ao player: ${nowPlayingTrack.title || ''}`}
-              style={[styles.brand, narrowTop && styles.brandNarrow]}
-            >
-              <View style={[styles.logo, isTVLayout && styles.logoTV]}>
-                {renderNowPlayingCover(isTVLayout ? 52 : 42)}
-              </View>
-              <View style={styles.nowPlayingInfo}>
-                <Text
-                  style={[styles.nowPlayingTitle, isTVLayout && styles.nowPlayingTitleTV]}
-                  numberOfLines={1}
-                >
-                  {nowPlayingTrack.title || 'Sem título'}
-                </Text>
-                <Text style={styles.nowPlayingArtist} numberOfLines={1}>
-                  {nowPlayingTrack.artist || nowPlayingTrack.author || ''}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          </Focusable>
-        ) : (
-          <View style={[styles.brand, narrowTop && styles.brandNarrow]}>
-            <View style={[styles.logo, isTVLayout && styles.logoTV]}>
-              <Text style={[styles.logoText, isTVLayout && styles.logoTextTV]}>♪</Text>
-            </View>
-            <Text style={[styles.brandName, isTVLayout && styles.brandNameTV]}>LomaTunes</Text>
+        <View style={[styles.brand, narrowTop && styles.brandNarrow]}>
+          <View style={[styles.logo, isTVLayout && styles.logoTV]}>
+            <Text style={[styles.logoText, isTVLayout && styles.logoTextTV]}>♪</Text>
           </View>
-        )}
+          <Text style={[styles.brandName, isTVLayout && styles.brandNameTV]}>LomaTunes</Text>
+        </View>
 
         <View style={styles.tabs}>{renderTabs(false)}</View>
       </View>
@@ -398,51 +270,6 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#303030',
   },
-  miniNowPlaying: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 54,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#282828',
-    backgroundColor: '#1f1f1f',
-  },
-  miniLogo: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#1DB954',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 10,
-    overflow: 'hidden',
-  },
-  miniCover: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-  },
-  coverClip: {
-    overflow: 'hidden',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  coverImage: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-  },
-  coverFallback: {
-    backgroundColor: '#1DB954',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  miniTitle: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '800',
-  },
   bottomTabs: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -470,9 +297,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#303030',
   },
-  // The brand / now-playing group sits centered in the left half of
-  // the bar (song name more towards the middle, Davi), tabs keep the
-  // right half.
+  // The brand sits centered in the left half of the bar, tabs keep
+  // the right half. The playing song lives in the bottom
+  // NowPlayingBar, never duplicated up here.
   brand: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -485,41 +312,9 @@ const styles = StyleSheet.create({
     minWidth: 0,
     marginRight: 8,
   },
-  brandFocusTarget: {
-    flex: 1,
-    flexShrink: 1,
-  },
   // Exact circle geometry (size = logo, radius = half): a 100% box
   // with borderRadius 999 let the cover's corners paint outside the
   // green circle on RNW Composition.
-  logoCover: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-  },
-  logoCoverTV: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-  },
-  nowPlayingInfo: {
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  nowPlayingTitle: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '800',
-  },
-  nowPlayingTitleTV: {
-    fontSize: 19,
-  },
-  nowPlayingArtist: {
-    color: '#b3b3b3',
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 1,
-  },
   logo: {
     width: 42,
     height: 42,

@@ -169,7 +169,7 @@ test('mobile bottom shell is wired without losing now-playing or Windows top bar
   const bar = read('src/components/TopTabBar.js');
   assert.match(bar, /navPosition === 'bottom'/);
   assert.match(bar, /styles\.bottomShell/);
-  assert.match(bar, /styles\.miniNowPlaying/);
+  assert.doesNotMatch(bar, /miniNowPlaying/); // song lives in the bottom NowPlayingBar
   assert.match(bar, /keyboardDidShow/);
   const app = read('App.js');
   assert.match(app, /bottomNav/);
