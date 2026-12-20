@@ -92,6 +92,7 @@ class WebVideoEngine {
   void OnPageMessage(std::string json);
   void Fail(std::string code, std::string message, int httpStatus = 0);
   void PostCommand(std::string json);
+  void SetSurfaceVisible(bool visible);
   void Notify(bool ended = false);
 
   std::mutex m_mutex;
@@ -114,6 +115,10 @@ class WebVideoEngine {
       ProcessFailed_revoker m_processFailed;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
       NavigationStarting_revoker m_navigation;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      NavigationCompleted_revoker m_navigationCompleted;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      DOMContentLoaded_revoker m_domContentLoaded;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
       NewWindowRequested_revoker m_newWindow;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::

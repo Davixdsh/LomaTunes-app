@@ -35,8 +35,7 @@ test('clip surface is WebView2 in the island, not MediaPlayerElement', () => {
 
 test('page is local, hls.js vendored, 720p cap and one attempt kept', () => {
   const src = web();
-  assert.match(src, /NavigateToString/);
-  assert.doesNotMatch(src, /Navigate\(winrt::hstring\(L"https/);
+  assert.doesNotMatch(src, /NavigateToString/);
   assert.match(src, /#include "HlsJs\.inc"/);
   assert.ok(fs.existsSync(path.join(root,
     'native/LomaTunesPlayer/hls.min.js')));
@@ -115,4 +114,44 @@ test('vcxproj compiles the web engine; Android untouched by design', () => {
   const spec = read('src/specs/LomaTunesVideoViewNativeComponent.ts');
   assert.match(spec, /resizeMode/);
   assert.match(spec, /active/);
+});
+
+test('0.5.8 handshake: virtual host page, stage logs, page errors', () => {
+  const src = web();
+  // No giant inline-string document anymore.
+  assert.doesNotMatch(src, /NavigateToString/);
+  assert.match(src, /SetVirtualHostNameToFolderMapping\(\s*L"lomatunes-video\.local"/);
+  assert.match(src, /CoreWebView2HostResourceAccessKind::Deny/);
+  assert.match(src, /Navigate\(winrt::hstring\(L"https:\/\/lomatunes-video\.local\/index\.html"\)\)/);
+  assert.match(src, /webview2-video-page/);
+  assert.match(src, /hls\.min\.js/);
+  // Only the virtual host (and about:) may navigate.
+  assert.match(src, /https:\/\/lomatunes-video\.local\//);
+  // Every stage logs, so one log distinguishes the failure point.
+  for (const stage of ['webvideo navigate virtual-host',
+                       'webvideo navigation starting local=',
+                       'webvideo navigation completed success=',
+                       'webvideo dom content loaded',
+                       'webvideo page ready',
+                       'webvideo page error name=']) {
+    assert.ok(src.includes(stage), stage);
+  }
+  // Error hook installed before hls.js; name only, never message.
+  assert.ok(src.indexOf("addEventListener('error'") <
+            src.indexOf('src=\\"hls.min.js\\"'));
+  assert.match(src, /WEBVIDEO_PAGE_ERROR/);
+  // Load stays queued until page ready; timeout logs both flags.
+  assert.match(src, /if \(!m_pageReady\) m_pendingLoadJson = json;/);
+  assert.match(src, /coreReady=/);
+  assert.match(src, /pageReady=/);
+});
+
+test('failed clip hides the surface: no grey residue over audio', () => {
+  const src = web();
+  assert.match(src, /SetSurfaceVisible\(false\)/);
+  assert.match(src, /Visibility::Collapsed/);
+  assert.match(src, /SetSurfaceVisible\(true\)/);
+  const adapter = read('src/adapters/expo-av.windows.js');
+  assert.match(adapter, /active=\{surfaceActive\}/);
+  assert.match(adapter, /setSurfaceActive\(false\)/);
 });

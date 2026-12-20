@@ -10,7 +10,7 @@
  * audio<->music-video only swaps the source at the aligned position the
  * shared playbackAlignment logic computed, keeping queue and position.
  */
-import React, {forwardRef, useEffect, useImperativeHandle, useRef} from 'react';
+import React, {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import LomaTunesVideoView from '../specs/LomaTunesVideoViewNativeComponent';
 import {buildLoadRequest, normalizeStatus, statusError, loadingStatus, nativeDiagnostics} from './playerLogic.cjs';
@@ -317,6 +317,12 @@ export const Video = forwardRef(function Video(props, ref) {
   const {source, style, resizeMode, shouldPlay, positionMillis, onLoad, onError,
     onPlaybackStatusUpdate} = props;
   const sourceKey = `${source?.uri || ''}#${source?.loadGeneration ?? ''}`;
+  // Davi 0.5.8: audio restored but the grey clip surface stayed.
+  // The native view collapses on active=false; a failed load must
+  // deactivate it here too, not rely only on React unmounting the
+  // island (which can outlive the component on RNW Composition).
+  const [surfaceActive, setSurfaceActive] = useState(true);
+  useEffect(() => { setSurfaceActive(true); }, [sourceKey]);
 
   useImperativeHandle(ref, () => handle, [handle]);
 
@@ -326,6 +332,7 @@ export const Video = forwardRef(function Video(props, ref) {
       if (!alive) return;
       onPlaybackStatusUpdate?.(status);
       if (status.error && !status.isLoaded) {
+        setSurfaceActive(false);
         onError?.({
           message: status.error,
           code: status.errorCode || 'PLAYER_LOAD_ERROR',
@@ -346,7 +353,7 @@ export const Video = forwardRef(function Video(props, ref) {
             : source?.initialPositionMillis,
         })
         .then(status => { if (alive) onLoad?.(status); })
-        .catch(error => { if (alive) onError?.(error); });
+        .catch(error => { setSurfaceActive(false); if (alive) onError?.(error); });
     }
     return () => { alive = false; };
     // sourceKey captures uri+generation; callbacks are read fresh via refs
@@ -358,7 +365,7 @@ export const Video = forwardRef(function Video(props, ref) {
     <LomaTunesVideoView
       style={style}
       resizeMode={resizeMode || ResizeMode.CONTAIN}
-      active
+      active={surfaceActive}
     />
   );
 });

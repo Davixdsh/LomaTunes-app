@@ -26,7 +26,6 @@ const unsigned char kHlsJs[] = {
 // chrome.webview messages. No controls of its own (the approved RN
 // HUD stays on top), no navigation, object-fit mirrors ResizeMode.
 const char* kPageTail = R"PAGE(
-</script>
 <style>
   html,body{margin:0;padding:0;background:#000;width:100%;height:100%;overflow:hidden}
   video{width:100%;height:100%;display:block;background:#000}
@@ -148,14 +147,63 @@ const char* kPageTail = R"PAGE(
 </html>
 )PAGE";
 
+// Davi 0.5.8: core ready, page ready never came, load timed out.
+// The page was one ~415 KB inline-string document with hls.js
+// inline. Serve it instead from a virtual host mapped to a local
+// folder (index.html + hls.min.js written from the embedded bytes):
+// a real https origin for MSE/CORS, no giant inline document, and
+// navigation/DOM/error stages each loggable. The error hook is
+// installed before hls.js so a script failure reports itself
+// (name only, never message/URL) instead of a silent timeout.
 std::string PageHtml() {
   std::string html =
       "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
       "<meta name=\"viewport\" content=\"width=device-width,"
-      "initial-scale=1\"><script>";
-  html.append(reinterpret_cast<const char*>(kHlsJs), sizeof(kHlsJs));
+      "initial-scale=1\"><script>"
+      "window.__lomaPost=function(o){try{chrome.webview.postMessage("
+      "JSON.stringify(o));}catch(e){}};"
+      "window.addEventListener('error',function(e){"
+      "window.__lomaPost({type:'pageerror',code:'WEBVIDEO_PAGE_ERROR',"
+      "name:(e&&e.error&&e.error.name)||'Error'});});"
+      "window.addEventListener('unhandledrejection',function(e){"
+      "window.__lomaPost({type:'pageerror',code:'WEBVIDEO_PAGE_ERROR',"
+      "name:(e&&e.reason&&e.reason.name)||'Rejection'});});"
+      "</script><script src=\"hls.min.js\"></script>";
   html += kPageTail;
   return html;
+}
+
+bool WriteFileBytes(std::wstring const& path, const void* data,
+                    size_t size) {
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  DWORD written = 0;
+  bool ok = WriteFile(file, data, static_cast<DWORD>(size), &written,
+                      nullptr) &&
+            written == size;
+  CloseHandle(file);
+  return ok;
+}
+
+// Returns the page folder, or empty on failure.
+std::wstring WritePageFiles() {
+  wchar_t localAppData[MAX_PATH]{};
+  if (!GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
+    return {};
+  }
+  std::wstring base = std::wstring(localAppData) + L"\\LomaTunes";
+  std::wstring folder = base + L"\\webview2-video-page";
+  CreateDirectoryW(base.c_str(), nullptr);
+  CreateDirectoryW(folder.c_str(), nullptr);
+  auto html = PageHtml();
+  if (!WriteFileBytes(folder + L"\\index.html", html.data(), html.size())) {
+    return {};
+  }
+  if (!WriteFileBytes(folder + L"\\hls.min.js", kHlsJs, sizeof(kHlsJs))) {
+    return {};
+  }
+  return folder;
 }
 
 std::string JsonEscape(std::string const& value) {
@@ -262,6 +310,8 @@ void WebVideoEngine::Detach(
   m_message.revoke();
   m_processFailed.revoke();
   m_navigation.revoke();
+  m_navigationCompleted.revoke();
+  m_domContentLoaded.revoke();
   m_newWindow.revoke();
   m_download.revoke();
   m_permission.revoke();
@@ -295,7 +345,22 @@ winrt::fire_and_forget WebVideoEngine::EnsureCore(
       m_coreReady = true;
     }
     player_log::Write("webvideo core ready");
-    core.NavigateToString(winrt::to_hstring(PageHtml()));
+    auto folder = WritePageFiles();
+    if (folder.empty()) {
+      player_log::Write("webvideo page files failed");
+      {
+        std::lock_guard lock(m_mutex);
+        m_coreFailed = true;
+      }
+      Fail("WEBVIDEO_PAGE_ERROR",
+           "A pagina local do videoclipe nao foi preparada.");
+      co_return;
+    }
+    core.SetVirtualHostNameToFolderMapping(
+        L"lomatunes-video.local", winrt::hstring(folder),
+        webview2::CoreWebView2HostResourceAccessKind::Deny);
+    player_log::Write("webvideo navigate virtual-host");
+    core.Navigate(winrt::hstring(L"https://lomatunes-video.local/index.html"));
   } catch (winrt::hresult_error const& error) {
     player_log::Write("webvideo core failed hr=" +
                       std::to_string(static_cast<int64_t>(error.code())));
@@ -362,7 +427,31 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
       [](webview2::CoreWebView2 const&,
          webview2::CoreWebView2NavigationStartingEventArgs const& args) {
         std::wstring uri(args.Uri());
-        if (uri.rfind(L"about:", 0) != 0) args.Cancel(true);
+        bool const local =
+            uri.rfind(L"https://lomatunes-video.local/", 0) == 0 ||
+            uri.rfind(L"about:", 0) == 0;
+        player_log::Write(std::string("webvideo navigation starting local=") +
+                          (local ? "1" : "0"));
+        if (!local) args.Cancel(true);
+      });
+  m_navigationCompleted = core.NavigationCompleted(
+      winrt::auto_revoke,
+      [this](webview2::CoreWebView2 const&,
+             webview2::CoreWebView2NavigationCompletedEventArgs const& args) {
+        player_log::Write(
+            std::string("webvideo navigation completed success=") +
+            (args.IsSuccess() ? "1" : "0") + " webErrorStatus=" +
+            std::to_string(static_cast<int>(args.WebErrorStatus())));
+        if (!args.IsSuccess()) {
+          Fail("WEBVIDEO_PAGE_ERROR",
+               "A pagina local do videoclipe nao carregou.");
+        }
+      });
+  m_domContentLoaded = core.DOMContentLoaded(
+      winrt::auto_revoke,
+      [](webview2::CoreWebView2 const&,
+         webview2::CoreWebView2DOMContentLoadedEventArgs const&) {
+        player_log::Write("webvideo dom content loaded");
       });
   m_newWindow = core.NewWindowRequested(
       winrt::auto_revoke,
@@ -447,6 +536,21 @@ void WebVideoEngine::OnPageMessage(std::string json) {
       }
       return;
     }
+    if (type == "pageerror") {
+      // Script/hls.js failure before or during load: name only,
+      // never the message (it can carry the stream URL).
+      auto name = Str(message, L"name");
+      if (name.size() > 40) name = name.substr(0, 40);
+      player_log::Write("webvideo page error name=" + name);
+      m_state.loaded = false;
+      m_state.playing = false;
+      m_state.buffering = false;
+      m_state.errorCode = "WEBVIDEO_PAGE_ERROR";
+      m_state.error = "A pagina local do videoclipe falhou.";
+      m_loadSettled = true;
+      m_cv.notify_all();
+      return;
+    }
     auto generation = static_cast<uint64_t>(Num(message, L"generation", 0));
     if (generation != 0 && generation != m_loadGeneration) return;
     if (type == "error") {
@@ -493,6 +597,7 @@ void WebVideoEngine::OnPageMessage(std::string json) {
     if (settled) m_loadSettled = true;
   }
   if (settled) m_cv.notify_all();
+  if (type == "error") SetSurfaceVisible(false);
   Notify(ended);
 }
 
@@ -509,7 +614,38 @@ void WebVideoEngine::Fail(std::string code, std::string message,
     m_loadSettled = true;
   }
   m_cv.notify_all();
+  SetSurfaceVisible(false);
   Notify(false);
+}
+
+void WebVideoEngine::SetSurfaceVisible(bool visible) {
+  // Davi 0.5.8: audio came back but the grey surface stayed. Hiding
+  // is owned here, not only by React unmount: failure/unload
+  // collapse the control so cover/lyrics show again with no grey
+  // residue, even if the island outlives the component.
+  winrt::Microsoft::UI::Xaml::Controls::WebView2 control{nullptr};
+  winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
+  {
+    std::lock_guard lock(m_mutex);
+    control = m_control;
+    dispatcher = m_dispatcher;
+  }
+  if (!control) return;
+  auto apply = [control, visible] {
+    try {
+      control.Visibility(visible
+                             ? winrt::Microsoft::UI::Xaml::Visibility::Visible
+                             : winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
+    } catch (...) {
+    }
+  };
+  if (dispatcher && !dispatcher.HasThreadAccess()) {
+    dispatcher.TryEnqueue(apply);
+  } else {
+    apply();
+  }
+  player_log::Write(std::string("webvideo surface visible=") +
+                    (visible ? "1" : "0"));
 }
 
 void WebVideoEngine::PostCommand(std::string json) {
@@ -572,6 +708,7 @@ WebVideoState WebVideoEngine::Load(
                      ",\"muted\":" + (muted ? "true" : "false") +
                      ",\"rate\":" + std::to_string(rate) +
                      ",\"resizeMode\":\"" + JsonEscape(resizeMode) + "\"}";
+  SetSurfaceVisible(true);
   player_log::Write("webvideo load begin adaptive=" +
                     std::string(adaptive ? "1" : "0") + " generation=" +
                     std::to_string(generation));
@@ -594,10 +731,13 @@ WebVideoState WebVideoEngine::Load(
     m_state.error = "O videoclipe demorou demais para abrir.";
     m_loadSettled = true;
     player_log::Write("webvideo load timeout generation=" +
-                      std::to_string(generation));
+                      std::to_string(generation) + " coreReady=" +
+                      (m_coreReady ? "1" : "0") + " pageReady=" +
+                      (m_pageReady ? "1" : "0"));
     lock.unlock();
     PostCommand("{\"type\":\"unload\",\"generation\":" +
                 std::to_string(generation) + "}");
+    SetSurfaceVisible(false);
     lock.lock();
   }
   return m_state;
@@ -629,6 +769,7 @@ void WebVideoEngine::Unload() {
   }
   m_cv.notify_all();
   PostCommand("{\"type\":\"unload\"}");
+  SetSurfaceVisible(false);
 }
 void WebVideoEngine::SeekTo(double positionMs) {
   {
