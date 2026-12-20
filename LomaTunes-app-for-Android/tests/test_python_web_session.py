@@ -412,20 +412,55 @@ class RadioTest(WebSessionBase):
     def test_radio_tracks_scoped_to_panel_contents(self):
         tracks, stats = innertube._radio_tracks_with_stats(
             scoped_radio_data())
-        # Panel order, then the continuation panel. The wrapper
-        # contributes only its primaryRenderer; responsive/lockup
-        # items inside the panel stay, the ones outside do not.
-        self.assertEqual([t["videoId"] for t in tracks], [
-            "aaaaaaaaaaa", "ccccccccccc", "hhhhhhhhhhh",
-            "iiiiiiiiiii", "ddddddddddd"])
-        self.assertEqual(stats["panelItems"], 5)
-        self.assertEqual(stats["counterpartDiscarded"], 1)
-        self.assertEqual(stats["outsidePanelDiscarded"], 3)
-        self.assertEqual(stats["panelSource"], "walk")
+        # continuationContents wins over the walk even with a
+        # contents tree present: ONLY the continuation panel is
+        # the queue. Splicing every panel the walk found is how a
+        # Familiar first page became a generic 50 (0.5.3).
+        self.assertEqual([t["videoId"] for t in tracks],
+                         ["ddddddddddd"])
+        self.assertEqual(stats["panelItems"], 1)
+        self.assertEqual(stats["counterpartDiscarded"], 0)
+        self.assertEqual(stats["outsidePanelDiscarded"], 7)
+        self.assertEqual(stats["panelSource"], "continuation")
         self.assertEqual(
             [t["videoId"] for t in
              innertube._radio_tracks(scoped_radio_data())],
             [t["videoId"] for t in tracks])
+
+    def test_walk_fallback_takes_one_panel_only(self):
+        data = {"contents": [
+            {"playlistPanelRenderer": {"contents": [
+                panel_item("aaaaaaaaaaa")]}},
+            {"playlistPanelRenderer": {"contents": [
+                panel_item("bbbbbbbbbbb")]}}]}
+        tracks, stats = innertube._radio_tracks_with_stats(data)
+        self.assertEqual([t["videoId"] for t in tracks],
+                         ["aaaaaaaaaaa"])
+        self.assertEqual(stats["panelSource"], "walk")
+        self.assertEqual(stats["outsidePanelDiscarded"], 1)
+
+    def test_wrapper_count_and_nested_markers(self):
+        item = panel_item("aaaaaaaaaaa")
+        renderer = item["playlistPanelVideoRenderer"]
+        # Markers nested under menu/badges, not at the top level.
+        renderer["menu"] = {"menuRenderer": {"items": [
+            {"menuServiceItemRenderer": {
+                "feedbackTokens": {"add": "x"}}}]}}
+        renderer["badges"] = [{"musicInlineBadgeRenderer": {
+            "likeStatus": "LIKE", "inLibrary": True}}]
+        data = {"contents": [{"playlistPanelRenderer": {"contents": [
+            {"playlistPanelVideoWrapperRenderer": {
+                "primaryRenderer": item,
+                "counterpart": [panel_item("bbbbbbbbbbb")]}},
+            panel_item("ccccccccccc")]}}]}
+        tracks, stats = innertube._radio_tracks_with_stats(data)
+        self.assertEqual([t["videoId"] for t in tracks],
+                         ["aaaaaaaaaaa", "ccccccccccc"])
+        self.assertEqual(stats["wrapperCount"], 1)
+        self.assertEqual(stats["counterpartDiscarded"], 1)
+        self.assertEqual(stats["likeStatusCount"], 1)
+        self.assertEqual(stats["feedbackTokenCount"], 1)
+        self.assertEqual(stats["inLibraryCount"], 1)
 
     def test_radio_page_meta_carries_counts_and_proof(self):
         def fake_meta(host, endpoint, client, body, **kwargs):
@@ -440,11 +475,15 @@ class RadioTest(WebSessionBase):
                     "seedseedsee",
                     {"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}),
                 "MUSIC_VIDEO_TYPE_ATV")
-        self.assertEqual(len(tracks), 5)
+        self.assertEqual(len(tracks), 1)
         self.assertEqual(meta["authProof"], "sapisid")
-        self.assertEqual(meta["counterpartDiscarded"], 1)
-        self.assertEqual(meta["outsidePanelDiscarded"], 3)
-        self.assertEqual(meta["panelItems"], 5)
+        self.assertEqual(meta["counterpartDiscarded"], 0)
+        self.assertEqual(meta["outsidePanelDiscarded"], 7)
+        self.assertEqual(meta["panelItems"], 1)
+        self.assertEqual(meta["panelSource"], "continuation")
+        self.assertEqual(meta["headerKind"], "other")
+        self.assertFalse(meta["chipParamsPresent"])
+        self.assertEqual(meta["chipParamsLen"], 0)
 
     def test_anonymous_radio_order_and_continuation_buffer(self):
         pages = [radio_data(["aaaaaaaaaaa", "bbbbbbbbbbb"], "cont-1"),
@@ -815,6 +854,170 @@ class RadioTest(WebSessionBase):
         attempt = result["diagnostics"]["attempts"][0]
         self.assertFalse(attempt["familiarPresent"])
         self.assertEqual(attempt["proofState"], "unproven")
+
+    def test_empty_chip_params_fails_apply_and_proof(self):
+        self.connect()
+        bodies = []
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            bodies.append(body)
+            return proven_radio_data(
+                ["seedseedsee", "aaaaaaaaaaa"], markers=True,
+                chips=[chip("Tudo", "RDAMVMseedseedsee",
+                            selected=True),
+                       chip("Conhecidas", "RDATfamseedseedsee",
+                            params="")]), {
+                "httpStatus": 200, "authenticated": True,
+                "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue(
+                "seedseedsee", 5, reset=True,
+                context={"originKind": "search",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"})
+        # No tuned request issued, selected never forced, and
+        # markers do not rescue the All page's proof.
+        self.assertEqual(len(bodies), 1)
+        self.assertEqual(result["diagnostics"]["source"],
+                         "web-unproven")
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertTrue(attempt["familiarPresent"])
+        self.assertFalse(attempt["familiarSelected"])
+        self.assertTrue(attempt["familiarApplyFailed"])
+        self.assertFalse(attempt["chipParamsPresent"])
+        self.assertEqual(attempt["chipParamsLen"], 0)
+        self.assertEqual(attempt["proofState"], "unproven")
+        self.assertEqual(attempt["overlapAllFamiliar"], -1)
+        self.assertEqual(len(attempt["pagesDetail"]), 1)
+        self.assertIn("gate=-", attempt["pagesDetail"][0])
+
+    def test_familiar_overlap_and_header_kind_diag(self):
+        self.connect()
+        pages = [
+            proven_radio_data(
+                ["seedseedsee", "aaaaaaaaaaa", "bbbbbbbbbbb"],
+                markers=False,
+                chips=[chip("Tudo", "RDAMVMseedseedsee",
+                            selected=True),
+                       chip("Conhecidas", "RDATfamseedseedsee",
+                            params="ggUFamiliarParams")]),
+            proven_radio_data(
+                ["seedseedsee", "aaaaaaaaaaa", "ffffffffff1"],
+                markers=False),
+        ]
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            return pages.pop(0), {"httpStatus": 200,
+                                  "authenticated": True,
+                                  "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue(
+                "seedseedsee", 5, reset=True,
+                context={"originKind": "search",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"})
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertEqual(attempt["overlapAllFamiliar"], 2)
+        self.assertTrue(attempt["chipParamsPresent"])
+        self.assertEqual(attempt["chipParamsLen"],
+                         len("ggUFamiliarParams"))
+        self.assertEqual(attempt["headerKind"], "familiar")
+        self.assertNotIn("ggUFamiliarParams",
+                         json.dumps(result["diagnostics"]))
+
+    def test_continuation_gate_rejects_walk_without_splicing(self):
+        self.connect()
+        first_ids = ["seedseedsee"] + [
+            f"{index:011d}" for index in range(23)]
+        pages = [proven_radio_data(first_ids, "cont-1"),
+                 radio_data(["zzzzzzzzzzz", "yyyyyyyyyyy"])]
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            return pages.pop(0), {"httpStatus": 200,
+                                  "authenticated": True,
+                                  "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue(
+                "seedseedsee", 50, reset=True,
+                context={"originKind": "search",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"})
+        # Short Familiar page serves as-is, exhausted + labelled;
+        # the walk continuation is never spliced onto it.
+        self.assertEqual(len(result["tracks"]), 24)
+        self.assertEqual(result["diagnostics"]["source"],
+                         "web-account")
+        self.assertTrue(result["diagnostics"]["exhausted"])
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertEqual(attempt["continuationGate"],
+                         "rejected-walk")
+        self.assertEqual(attempt["received"], 24)
+        self.assertEqual(len(attempt["pagesDetail"]), 2)
+        self.assertIn("p2:walk", attempt["pagesDetail"][1])
+        self.assertIn("gate=rejected-walk",
+                      attempt["pagesDetail"][1])
+
+    def test_continuation_gate_rejects_non_atv_majority(self):
+        self.connect()
+        omv_page = proven_radio_data(["zzzzzzzzzzz", "yyyyyyyyyyy"])
+        queue = omv_page["contents"][
+            "singleColumnMusicWatchNextResultsRenderer"][
+            "tabbedRenderer"]["watchNextTabbedResultsRenderer"][
+            "tabs"][0]["tabRenderer"]["content"]["musicQueueRenderer"]
+        for item in queue["content"]["playlistPanelRenderer"][
+                "contents"]:
+            config = item["playlistPanelVideoRenderer"][
+                "navigationEndpoint"]["watchEndpoint"][
+                "watchEndpointMusicSupportedConfigs"][
+                "watchEndpointMusicConfig"]
+            config["musicVideoType"] = "MUSIC_VIDEO_TYPE_OMV"
+        pages = [proven_radio_data(
+                     ["seedseedsee", "aaaaaaaaaaa"], "cont-1"),
+                 omv_page]
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            return pages.pop(0), {"httpStatus": 200,
+                                  "authenticated": True,
+                                  "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue(
+                "seedseedsee", 50, reset=True,
+                context={"originKind": "search",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"})
+        self.assertEqual(
+            [t["videoId"] for t in result["tracks"]],
+            ["seedseedsee", "aaaaaaaaaaa"])
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertEqual(attempt["continuationGate"],
+                         "rejected-type")
+        self.assertTrue(result["diagnostics"]["exhausted"])
+
+    def test_continuation_gate_accepts_queue_tab_atv(self):
+        self.connect()
+        pages = [proven_radio_data(
+                     ["seedseedsee", "aaaaaaaaaaa"], "cont-1"),
+                 proven_radio_data(["bbbbbbbbbbb"])]
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            return pages.pop(0), {"httpStatus": 200,
+                                  "authenticated": True,
+                                  "authProof": "sapisid"}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue(
+                "seedseedsee", 50, reset=True,
+                context={"originKind": "search",
+                         "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"})
+        self.assertEqual(len(result["tracks"]), 3)
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertEqual(attempt["continuationGate"], "ok")
+        self.assertIn("gate=ok", attempt["pagesDetail"][1])
 
     def test_walk_panel_never_proves_account(self):
         self.connect()

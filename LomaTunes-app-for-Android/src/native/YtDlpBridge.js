@@ -390,6 +390,16 @@ function sanitizeDiagnostics(diagnostics) {
     familiarSelected: item?.familiarSelected === true,
     selectedChipKind: String(item?.selectedChipKind || ''),
     familiarApplyFailed: item?.familiarApplyFailed === true,
+    chipParamsPresent: item?.chipParamsPresent === true,
+    chipParamsLen: Number(item?.chipParamsLen) || 0,
+    headerKind: String(item?.headerKind || ''),
+    overlapAllFamiliar: Number.isFinite(item?.overlapAllFamiliar)
+      ? item.overlapAllFamiliar : -1,
+    wrapperCount: Number(item?.wrapperCount) || 0,
+    pagesDetail: Array.isArray(item?.pagesDetail)
+      ? item.pagesDetail.slice(0, 8).map((page) => String(page).slice(0, 160))
+      : [],
+    continuationGate: String(item?.continuationGate || ''),
     originKind: String(item?.originKind || ''),
     seedVideoType: String(item?.seedVideoType || ''),
     counterpartSeed: item?.counterpartSeed === true,

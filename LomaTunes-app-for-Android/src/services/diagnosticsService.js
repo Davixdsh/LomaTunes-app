@@ -35,7 +35,7 @@ export const DIAGNOSTIC_LEVELS = Object.freeze(['info', 'success', 'warn', 'erro
 const STORAGE_KEY = '@lomatunes/diagnostic-logs/v1';
 const MAX_ENTRIES = 500;
 const MAX_TEXT_CHARS = 400;
-const MAX_DETAIL_ENTRIES = 48;
+const MAX_DETAIL_ENTRIES = 72;
 const PERSIST_DELAY_MS = 1200;
 const NOTIFY_DELAY_MS = 120;
 

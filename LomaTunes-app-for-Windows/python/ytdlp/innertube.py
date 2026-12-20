@@ -2442,23 +2442,28 @@ def _queue_panels(data):
             if isinstance(panel, dict) and isinstance(
                     panel.get("contents"), list):
                 return [panel], "queue-tab"
-        # A real continuation page carries no contents/tab tree;
-        # with one present, the walk below decides (mixed shapes).
-        if "contents" not in data:
-            continuation = ((data.get("continuationContents") or {})
-                            .get("playlistPanelContinuation") or {})
-            if isinstance(continuation, dict) and isinstance(
-                    continuation.get("contents"), list):
-                return [continuation], "continuation"
-    panels = []
+        # continuationContents before the walk, even when a
+        # contents tree is also present: a continuation answer
+        # that also carries shelves/related panels must contribute
+        # ONLY its continuation panel. The old walk spliced every
+        # panel it found (first page + continuation + decoys)
+        # into one queue -- one way a Familiar first page of ~25
+        # became 50 mostly-unknown tracks over 3 pages (0.5.3:
+        # pages=3 received=73 kept=50 panelItems=25).
+        continuation = ((data.get("continuationContents") or {})
+                        .get("playlistPanelContinuation") or {})
+        if isinstance(continuation, dict) and isinstance(
+                continuation.get("contents"), list):
+            return [continuation], "continuation"
+    # Walk fallback: ONE panel only, never a splice of several.
     for node in _walk(data):
         for key in ("playlistPanelRenderer",
                     "playlistPanelContinuation"):
             panel = node.get(key)
             if isinstance(panel, dict) and isinstance(
                     panel.get("contents"), list):
-                panels.append(panel)
-    return panels, "walk" if panels else "none"
+                return [panel], "walk"
+    return [], "none"
 
 
 def _radio_tracks_with_stats(data, seed=""):
@@ -2505,7 +2510,8 @@ def _radio_tracks_with_stats(data, seed=""):
         return 0
 
     tracks, seen = [], set()
-    stats = {"panelItems": 0, "counterpartDiscarded": 0,
+    stats = {"panelItems": 0, "wrapperCount": 0,
+             "counterpartDiscarded": 0,
              "outsidePanelDiscarded": count_outside(data),
              "panelSource": panel_source,
              "selectedCount": 0, "seedPosition": -1,
@@ -2525,6 +2531,7 @@ def _radio_tracks_with_stats(data, seed=""):
             responsive = item.get("musicResponsiveListItemRenderer")
             lockup = item.get("lockupViewModel")
             if isinstance(wrapper, dict):
+                stats["wrapperCount"] += 1
                 counterpart = wrapper.get("counterpart")
                 if counterpart and seed:
                     primary = wrapper.get("primaryRenderer") or {}
@@ -2569,12 +2576,28 @@ def _radio_tracks_with_stats(data, seed=""):
             if isinstance(raw, dict):
                 if raw.get("selected") is True:
                     stats["selectedCount"] += 1
-                if raw.get("likeStatus"):
+                # Account markers nest: likeStatus/feedbackTokens/
+                # inLibrary also live under menu/badges renderers
+                # inside the row, not only at its top level.
+                # Counting only the top level under-reported the
+                # account proof. Each row counts once per marker;
+                # raw is the primary renderer, so a counterpart's
+                # markers never leak into the count.
+                marker_keys = set()
+                for sub in _walk(raw):
+                    for marker in ("likeStatus", "feedbackTokens",
+                                   "inLibrary"):
+                        value = sub.get(marker)
+                        if value is True or (value and value is not False):
+                            if marker == "feedbackTokens" and not (
+                                    isinstance(value, dict) and value):
+                                continue
+                            marker_keys.add(marker)
+                if "likeStatus" in marker_keys:
                     stats["likeStatusCount"] += 1
-                if isinstance(raw.get("feedbackTokens"), dict) and \
-                        raw["feedbackTokens"]:
+                if "feedbackTokens" in marker_keys:
                     stats["feedbackTokenCount"] += 1
-                if raw.get("inLibrary") is True:
+                if "inLibrary" in marker_keys:
                     stats["inLibraryCount"] += 1
             if track:
                 video_type = str(track.get("musicVideoType") or "")
@@ -2714,6 +2737,54 @@ def _tuner_chips(data):
     return []
 
 
+def _queue_header_kind(data, chips):
+    """familiar/all/other from the queue header, else selected chip.
+
+    The panel header/title text is server data like the chip
+    labels; classifying it (never logging it) separates a page
+    the server itself heads as the familiar queue from the All
+    discovery page wearing a Familiar chip row. Falls back to the
+    selected chip kind, then "other".
+    """
+    texts = []
+    contents = data.get("contents") if isinstance(data, dict) else None
+    tabs = (((((contents if isinstance(contents, dict) else {})
+               .get("singleColumnMusicWatchNextResultsRenderer") or {})
+              .get("tabbedRenderer") or {})
+             .get("watchNextTabbedResultsRenderer") or {})
+            .get("tabs") or [])
+    for tab in tabs if isinstance(tabs, list) else []:
+        content = ((tab.get("tabRenderer") or {}).get("content") or {}) \
+            if isinstance(tab, dict) else {}
+        queue = content.get("musicQueueRenderer") or {}
+        if not isinstance(queue, dict) or not queue:
+            continue
+        panel = ((queue.get("content") or {})
+                 .get("playlistPanelRenderer") or {})
+        for holder in (queue, panel if isinstance(panel, dict) else {}):
+            for key in ("header", "title", "subHeader"):
+                node = holder.get(key)
+                if isinstance(node, dict):
+                    for sub in _walk(node):
+                        for text_key in ("title", "text", "simpleText"):
+                            value = sub.get(text_key)
+                            if isinstance(value, (dict, str)):
+                                texts.append(_runs_text(value)
+                                             if isinstance(value, dict)
+                                             else value)
+        break
+    for text in texts:
+        key = _chip_label_key(text)
+        if key in _FAMILIAR_CHIP_LABELS:
+            return "familiar"
+        if key in _ALL_CHIP_LABELS:
+            return "all"
+    selected = next((c for c in chips if c.get("isSelected")), None)
+    if selected and selected.get("kind") in ("familiar", "all"):
+        return selected["kind"]
+    return "other"
+
+
 def _validate_queue_context(context):
     """Whitelisted click context; anything else is dropped."""
     if not isinstance(context, dict):
@@ -2820,6 +2891,12 @@ def _radio_page(seed, continuation, auth_mode, spec, video_type):
     selected = next((c for c in chips if c["isSelected"]), None)
     meta.update({
         "chips": chips,
+        # Familiar chip params presence/length only, never the
+        # value: empty params means the chip cannot be applied
+        # and the All page must not be stamped Familiar.
+        "chipParamsPresent": bool(familiar and familiar["params"]),
+        "chipParamsLen": len(familiar["params"]) if familiar else 0,
+        "headerKind": _queue_header_kind(data, chips),
         "chipCount": len(chips),
         # Generic server chip labels only: they identify the exact
         # localized Familiar wording in the log, never user data.
@@ -2860,6 +2937,14 @@ def _account_proof(meta):
         # walk mixes Related/shelves: never the account queue.
         return False
     if not meta.get("seedSelected"):
+        return False
+    if meta.get("familiarApplyFailed"):
+        return False
+    if meta.get("familiarPresent") and not meta.get("familiarSelected"):
+        # The server offered Familiar but this page is the All
+        # discovery mix: markers alone must not stamp it as the
+        # account's familiar queue (0.5.3: proven + Conhecidas
+        # chip, yet mostly never-heard artists).
         return False
     markers = (int(meta.get("likeStatusCount") or 0)
                + int(meta.get("feedbackTokenCount") or 0)
@@ -2921,11 +3006,18 @@ def _radio_first_page(seed, auth_mode, context):
             meta["seedVideoType"] = video_type
             meta["counterpartSeed"] = True
             meta["originKind"] = context.get("originKind") or "unknown"
+    meta.setdefault("overlapAllFamiliar", -1)
     if auth_mode == "web" and meta.get("familiarPresent") \
             and not meta.get("familiarSelected"):
         chip = next((c for c in meta.get("chips") or []
                      if c["kind"] == "familiar"), None)
-        if chip:
+        if chip and not chip.get("params"):
+            # Empty chip params: the tuned request cannot be
+            # issued as the site issues it. Label the failure and
+            # let the proof gate fail -- never force
+            # familiarSelected on the All page.
+            meta["familiarApplyFailed"] = True
+        elif chip:
             tuned_spec = {"playlistId": chip["playlistId"],
                           "params": chip["params"], "index": None,
                           "paramsKind": "familiar-watch"}
@@ -2944,6 +3036,19 @@ def _radio_first_page(seed, auth_mode, context):
                 tuned_meta["selectedChipKind"] = "familiar"
                 tuned_meta["chipCount"] = meta.get("chipCount", 0)
                 tuned_meta["chipLabels"] = meta.get("chipLabels", [])
+                tuned_meta["chipParamsPresent"] = meta.get(
+                    "chipParamsPresent", False)
+                tuned_meta["chipParamsLen"] = meta.get(
+                    "chipParamsLen", 0)
+                if tuned_meta.get("headerKind") in ("", "other"):
+                    tuned_meta["headerKind"] = "familiar"
+                # How much of the Familiar page was already on the
+                # All page (count only): near-total overlap means
+                # the chip changed nothing; -1 = not measured.
+                all_ids = {t["videoId"] for t in tracks}
+                tuned_meta["overlapAllFamiliar"] = sum(
+                    1 for t in tuned_tracks
+                    if t["videoId"] in all_ids)
                 tuned_meta["seedVideoType"] = video_type
                 tuned_meta["counterpartSeed"] = \
                     meta.get("counterpartSeed", False)
@@ -3005,6 +3110,10 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                     "chipCount": 0, "familiarPresent": False,
                     "familiarSelected": False, "selectedChipKind": "",
                     "familiarApplyFailed": False,
+                    "chipParamsPresent": False, "chipParamsLen": 0,
+                    "headerKind": "", "overlapAllFamiliar": -1,
+                    "wrapperCount": 0, "pagesDetail": [],
+                    "continuationGate": "",
                     "originKind": context.get("originKind") or "unknown",
                     "seedVideoType": str(
                         context.get("musicVideoType") or ""),
@@ -3013,6 +3122,7 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                 while len(buffer["tracks"]) < limit and not buffer["exhausted"]:
                     if buffer["started"] and not buffer["continuation"]:
                         buffer["exhausted"] = True; break
+                    is_continuation = bool(buffer["started"])
                     if not buffer["started"]:
                         tracks, continuation, meta, effective, spec = \
                             _radio_first_page(seed, auth_mode, context)
@@ -3046,6 +3156,16 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                             meta.get("selectedChipKind") or "")
                         diag["familiarApplyFailed"] = bool(
                             meta.get("familiarApplyFailed"))
+                        diag["chipParamsPresent"] = bool(
+                            meta.get("chipParamsPresent"))
+                        diag["chipParamsLen"] = int(
+                            meta.get("chipParamsLen") or 0)
+                        diag["headerKind"] = str(
+                            meta.get("headerKind") or "")
+                        overlap = meta.get("overlapAllFamiliar", -1)
+                        diag["overlapAllFamiliar"] = (
+                            int(overlap) if isinstance(overlap, int)
+                            else -1)
                         diag["seedVideoType"] = str(
                             meta.get("seedVideoType") or "")
                         diag["counterpartSeed"] = bool(
@@ -3054,7 +3174,7 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                             meta.get("seedPosition", -1))
                         diag["seedSelected"] = bool(
                             meta.get("seedSelected"))
-                        for field in ("panelItems",
+                        for field in ("panelItems", "wrapperCount",
                                       "counterpartDiscarded",
                                       "outsidePanelDiscarded",
                                       "selectedCount", "atvCount",
@@ -3079,6 +3199,51 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                             diag[field] = meta[field]
                     diag["continuationPresent"] = bool(
                         meta.get("continuationPresent"))
+                    # Continuation gate (web-account only): a
+                    # continuation page must come from the queue
+                    # panel itself (continuation/queue-tab) with
+                    # an ATV majority. A walk-spliced or
+                    # OMV/unknown-majority page is a different
+                    # (generic) radio: end the queue WITHOUT
+                    # splicing it. A short Familiar page (~24)
+                    # then serves exhausted and labelled, and the
+                    # JS extension reseeds instead of the queue
+                    # silently becoming discovery (0.5.3).
+                    gate = ""
+                    if is_continuation and \
+                            buffer["source"] == "web-account":
+                        atv = int(meta.get("atvCount") or 0)
+                        omv = int(meta.get("omvCount") or 0)
+                        typed = atv + omv + int(
+                            meta.get("unknownTypeCount") or 0)
+                        if meta.get("panelSource") not in (
+                                "continuation", "queue-tab"):
+                            gate = "rejected-" + str(
+                                meta.get("panelSource") or "none")
+                        elif typed <= 0 or atv < omv or atv * 2 < typed:
+                            gate = "rejected-type"
+                        else:
+                            gate = "ok"
+                    if gate:
+                        diag["continuationGate"] = gate
+                    diag["pagesDetail"].append(
+                        "p%d:%s,items=%d,recv=%d,atv=%d,omv=%d,"
+                        "unk=%d,wrap=%d,cp=%d,cont=%s,gate=%s" % (
+                            diag["pages"],
+                            meta.get("panelSource") or "-",
+                            int(meta.get("panelItems") or 0),
+                            len(tracks),
+                            int(meta.get("atvCount") or 0),
+                            int(meta.get("omvCount") or 0),
+                            int(meta.get("unknownTypeCount") or 0),
+                            int(meta.get("wrapperCount") or 0),
+                            int(meta.get("counterpartDiscarded") or 0),
+                            meta.get("continuationKind") or "-",
+                            gate or "-"))
+                    if gate.startswith("rejected"):
+                        buffer["exhausted"] = True
+                        buffer["continuation"] = ""
+                        break
                     diag["received"] += len(tracks)
                     for track in tracks:
                         if track["videoId"] not in buffer["seen"]:

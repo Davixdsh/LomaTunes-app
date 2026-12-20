@@ -284,6 +284,10 @@ await test('queue proof fields stay visible in diagnostics log',async()=>{
   seedSelected:true,atvCount:49,panelSourceFirst:'queue-tab',
   familiarPresent:true,familiarSelected:true,
   selectedChipKind:'familiar',proofState:'proven',
+  chipParamsPresent:true,chipParamsLen:17,headerKind:'familiar',
+  overlapAllFamiliar:3,wrapperCount:22,continuationGate:'ok',
+  pagesDetail:['p1:queue-tab,items=25,recv=25,atv=25,omv=0,unk=0,wrap=22,cp=22,cont=radio,gate=-',
+               'p2:continuation,items=25,recv=25,atv=25,omv=0,unk=0,wrap=0,cp=0,cont=-,gate=ok'],
   accountState:'connected',feedbackTokenCount:12,
   cookie:'SECRETVALUE',params:'SECRETVALUE'}]});
  const line=diag.getLogsText();
@@ -291,7 +295,30 @@ await test('queue proof fields stay visible in diagnostics log',async()=>{
  assert.match(line,/familiarSelected":true/);
  assert.match(line,/selectedChipKind":"familiar/);
  assert.match(line,/accountState":"connected/);
+ assert.match(line,/chipParamsLen":17/);
+ assert.match(line,/headerKind":"familiar/);
+ assert.match(line,/overlapAllFamiliar":3/);
+ assert.match(line,/wrapperCount":22/);
+ assert.match(line,/continuationGate":"ok/);
+ assert.match(line,/p2:continuation/);
  assert.doesNotMatch(line,/SECRETVALUE/);
+ // Bridges + recommendationService pass the new proof fields
+ // through their allowlists (never by spread).
+ const fs=require('node:fs');const path=require('node:path');
+ for (const rel of ['src/native/YtDlpBridge.js',
+   '../../LomaTunes-app-for-Windows/src/adapters/YtDlpBridge.windows.js']) {
+   const bridge=fs.readFileSync(path.join(__dirname,'..',rel),'utf8');
+   for (const field of ['chipParamsPresent','chipParamsLen','headerKind',
+     'overlapAllFamiliar','wrapperCount','pagesDetail','continuationGate']) {
+     assert.match(bridge,new RegExp(field),rel+' '+field);
+   }
+ }
+ const rec=fs.readFileSync(path.join(__dirname,'..',
+   'src/services/recommendationService.js'),'utf8');
+ for (const field of ['chipParamsPresent','headerKind','overlapAllFamiliar',
+   'wrapperCount','pagesDetail','continuationGate']) {
+   assert.match(rec,new RegExp(field+': a\\.'+field),field);
+ }
 });
 
 console.log(`${count} music/queue regression groups passed`);
