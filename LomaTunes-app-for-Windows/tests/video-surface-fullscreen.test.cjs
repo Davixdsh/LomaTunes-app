@@ -151,10 +151,14 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
   // Changed only enqueues chrome/geometry.
   assert.match(src, /PostToUi\(g_chromeQueued, \[sender\] \{ ApplyWindowChrome\(sender\); \}\)/);
   assert.match(src, /PostToUi\(g_geometryQueued,/);
-  // Correction budget + reentrancy guard stop resize loops.
-  assert.match(src, /g_fullscreenCorrections < 3/);
-  assert.match(src, /if \(g_inGeometryForce\) return;/);
-  assert.match(src, /correction budget exhausted/);
+  // 0.5.3: no SetWindowPos/correction budget on entry or Changed;
+  // settle observer + one late bounce MoveAndResize instead.
+  assert.doesNotMatch(src, /SetWindowPos\(/);
+  assert.doesNotMatch(src, /g_fullscreenCorrections/);
+  assert.match(src, /FullscreenLateResize/);
+  assert.match(src, /fullscreen bounce seq=/);
+  const toggleBody = toggle;
+  assert.doesNotMatch(toggleBody, /MoveAndResize/);
   // Icon via PostMessage, never synchronous SendMessage.
   assert.match(src, /PostMessageW\(hwnd, WM_SETICON/);
   assert.doesNotMatch(src, /SendMessageW\(hwnd, WM_SETICON/);
@@ -168,6 +172,10 @@ test('root DIP size is logged and backdrop chain stretches full width', () => {
   const app = read('src/App.js');
   assert.match(app, /root layout dip=/);
   assert.match(app, /onLayout=\{onRootLayout\}/);
+  // Root layout also lands in Diagnostico e Logs with Dimensions.
+  assert.match(app, /logEvent\('UI', line/);
+  assert.match(app, /Dimensions\.get\('window'\)/);
+  assert.match(app, /Dimensions\.get\('screen'\)/);
   const audio = read('src/adapters/PlayerAudioView.windows.js');
   assert.match(audio, /alignSelf: 'stretch', marginHorizontal: 0/);
   assert.match(audio, /containerFull: \{flex: 1, width: '100%', alignSelf: 'stretch'/);

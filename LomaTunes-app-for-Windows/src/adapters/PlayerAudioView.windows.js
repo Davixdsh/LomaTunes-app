@@ -118,7 +118,7 @@ export default function PlayerAudioView({
     <ScrollView
       style={layerStyles.scroll}
       ref={pageScrollRef}
-      contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, viewportWidth ? {width: viewportWidth, minWidth: viewportWidth, maxWidth: viewportWidth, alignSelf: 'stretch', marginHorizontal: 0} : null, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
+      contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, viewportWidth ? {width: viewportWidth, minWidth: viewportWidth, alignSelf: 'stretch', marginHorizontal: 0} : null, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
       onScroll={event => {
         touchVisibleControls('scroll');
         scrollY.setValue(event.nativeEvent.contentOffset.y);
@@ -246,7 +246,7 @@ const layerStyles = StyleSheet.create({
   // viewport+2*overscan width. The layout itself stays centered via
   // audioLayoutTV. This style remains only as the first-frame
   // fallback before the root onLayout measurement arrives.
-  fullWidthContent: {maxWidth: '100%', width: '100%', alignSelf: 'stretch'},
+  fullWidthContent: {width: '100%', alignSelf: 'stretch'},
   // Backdrop inside the scroll content (see header): absolute over the
   // content box, one viewport tall, counter-translated on scroll.
   // Overscan 384 on every side: covers the content padding, the blur

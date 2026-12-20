@@ -21,6 +21,7 @@
  */
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  Dimensions,
   PixelRatio,
   Pressable,
   StatusBar,
@@ -42,6 +43,7 @@ import {refreshImportedPlaylists} from '../../LomaTunes-app-for-Android/src/serv
 import {loadProfiles, onProfileChange} from '../../LomaTunes-app-for-Android/src/services/profileService';
 import {notifyYouTubeAccountChanged} from '../../LomaTunes-app-for-Android/src/services/youtubeAccountService';
 import {stopAudio} from '../../LomaTunes-app-for-Android/src/services/mediaService';
+import {logEvent} from '../../LomaTunes-app-for-Android/src/services/diagnosticsService';
 import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Android/src/services/miniPlayerService';
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
 import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
@@ -158,6 +160,24 @@ function AppNavigator() {
     if (line !== rootLayoutLogRef.current) {
       rootLayoutLogRef.current = line;
       console.log(line);
+      // Same evidence in Diagnostico e Logs (startup.log alone
+      // was not in the log Davi sends), with Dimensions window/
+      // screen beside the measured root: root < window means the
+      // RN canvas lagged the presenter (grey bands), window <
+      // screen means the window itself is short of the monitor.
+      const windowSize = Dimensions.get('window');
+      const screenSize = Dimensions.get('screen');
+      logEvent('UI', line, {
+        detail: {
+          rootWidth: Math.round(width),
+          rootHeight: Math.round(height),
+          windowWidth: Math.round(windowSize.width),
+          windowHeight: Math.round(windowSize.height),
+          screenWidth: Math.round(screenSize.width),
+          screenHeight: Math.round(screenSize.height),
+          scale: PixelRatio.get(),
+        },
+      });
     }
   }, []);
   const [currentRoute, setCurrentRoute] = useState(null);

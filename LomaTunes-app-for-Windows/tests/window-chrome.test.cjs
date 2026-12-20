@@ -76,23 +76,27 @@ test('chrome is re-applied on show and presenter change; F11 preserved', () => {
   assert.doesNotMatch(src, /HideIconAndSystemMenu/);
 });
 
-test('full screen erases dark and forces monitor-size relayout (no white strip)', () => {
+test('full screen erases dark; no SetWindowPos forcing (0.5.3 bands)', () => {
   const src = cpp();
   assert.match(src, /GCLP_HBRBACKGROUND/);
   assert.match(src, /CreateSolidBrush\(RGB\(0x12, 0x12, 0x12\)\)/);
   assert.match(src, /GetMonitorInfoW\(monitor, &info\)/);
-  assert.match(src, /SWP_FRAMECHANGED \| SWP_SHOWWINDOW \| SWP_NOACTIVATE/);
+  // 0.5.3: budgeted SetWindowPos corrections on entry/Changed did
+  // not cure the bands; rotation did (late surface resize). Entry
+  // and Changed do no geometry work now.
+  assert.doesNotMatch(src, /SetWindowPos\(/);
+  assert.doesNotMatch(src, /g_fullscreenCorrections/);
+  assert.doesNotMatch(src, /ForceFullscreenMonitorRect/);
   // No synthetic WM_SIZE and no erase-invalidate during the presenter
   // switch: the fake SIZE_RESTORED ran re-entrantly inside
   // AppWindow.Changed, and erasing to the class brush while the
   // composition surface still had the pre-F11 size painted the flat
-  // grey band itself (Davi 0.5.0). The real SetWindowPos delivers
-  // the true WM_SIZE the RN canvas resizes from.
+  // grey band itself (Davi 0.5.0).
   assert.doesNotMatch(src, /SendMessageW\(hwnd, WM_SIZE/);
   assert.doesNotMatch(src, /InvalidateRect\(hwnd, nullptr, TRUE\)/);
 });
 
-test('fullscreen geometry: DPI first, settle re-assert, logged rects', () => {
+test('fullscreen geometry: DPI first, settle observer + bounce, logged rects', () => {
   const src = cpp();
   // Per-monitor DPI awareness before the Bootstrapper (no manifest
   // declares it; a virtualized process disagrees with the monitor
@@ -103,15 +107,26 @@ test('fullscreen geometry: DPI first, settle re-assert, logged rects', () => {
     'DPI awareness must be set before bootstrap');
   assert.equal(src.match(/SetProcessDpiAwarenessContext\(/g).length, 1);
   assert.match(src, /dpi awareness per-monitor-v2 set=/);
-  // Presenter resizes asynchronously: re-assert while it settles,
-  // stop on leaving full screen, rect equality keeps ticks no-ops.
+  // Presenter resizes asynchronously: settle ticks only log; at
+  // ~600ms one late MoveAndResize (correction if rect != monitor,
+  // else height-1 bounce + restore on a separate dispatcher turn).
   assert.match(src, /ScheduleFullscreenSettle\(\)/);
   assert.match(src, /CreateTimer\(\)/);
-  assert.match(src, /g_fullscreenSettleTicks > 5/);
+  assert.match(src, /\+\+g_fullscreenSettleTicks >= 5/);
   assert.match(src, /timer\.Stop\(\)/);
+  assert.match(src, /FullscreenLateResize\(g_fullscreenSettleSeq\)/);
+  assert.match(src, /fullscreen bounce seq=/);
+  assert.match(src, /r\.bottom - r\.top - 1/);
+  assert.match(src, /fullscreen bounce restore seq=/);
+  assert.match(src, /fullscreen late correction seq=/);
+  assert.match(src, /PostToUi\(g_bounceQueued/);
+  // Toggle bumps seq + resets dedupe; bounce re-checks both.
+  assert.match(src, /\+\+g_fullscreenSeq;/);
+  assert.match(src, /g_lastGeometryLog\.clear\(\);/);
+  assert.match(src, /seq != g_fullscreenSeq/);
   // One log line proves monitor vs window vs client vs DPI
   // (prefix + " monitor=" in WindowGeometryLine).
-  assert.match(src, /L"fullscreen geometry", corrected/);
+  assert.match(src, /L"fullscreen geometry"\)/);
   assert.match(src, /L" monitor="/);
   assert.match(src, /clientDip=/);
   assert.match(src, /GetDpiForWindow\(hwnd\)/);
@@ -126,7 +141,9 @@ test('player backdrop geometry is explicit DIP, not ScrollView percentages', () 
   // Content box pinned to the measured viewport width: inside an RNW
   // ScrollView, width/maxWidth '100%' is measured against children
   // and never proved viewport width on a wide fullscreen monitor.
-  assert.match(audio, /width: viewportWidth, minWidth: viewportWidth, maxWidth: viewportWidth/);
+  assert.match(audio, /width: viewportWidth, minWidth: viewportWidth, alignSelf: 'stretch', marginHorizontal: 0/);
+  assert.doesNotMatch(audio, /maxWidth: viewportWidth/);
+  assert.doesNotMatch(audio, /fullWidthContent: \{maxWidth/);
   assert.match(audio, /const overscan = 384;/);
   assert.match(audio, /width: fullBleedWidth, height: screenHeight \+ overscan \* 2/);
   assert.match(audio, /backdrop: \{position: 'absolute', top: -384, left: -384/);
