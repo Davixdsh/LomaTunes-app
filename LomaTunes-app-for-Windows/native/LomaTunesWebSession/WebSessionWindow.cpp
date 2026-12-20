@@ -784,7 +784,8 @@ void WindowThread(std::shared_ptr<State> state) {
               L"Sua senha e a verificação em duas etapas são digitadas "
               L"só nesta página do Google. Ao concluir, o LomaTunes "
               L"guarda a sessão web completa cifrada só neste aparelho "
-              L"e perfil, para a tela inicial e a fila. Todos os dados "
+              L"e perfil, para a tela inicial, a fila e a busca de "
+              L"músicas. Todos os dados "
               L"da sessão ficam no próprio dispositivo e não vão para "
               L"nenhum outro lugar.",
               16, 36, 920, 44);

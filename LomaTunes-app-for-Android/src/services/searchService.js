@@ -2,15 +2,20 @@
  * SearchService - LomaTunes Mobile
  *
  * Default rule: music search always searches YouTube Music
- * (WEB_REMIX, official Songs filter, proven ATV items only), signed
- * in or out -- never regular YouTube, TVHTML5/OAuth or the web
- * session. Clip (video) search always searches regular YouTube and
- * keeps its existing behaviour.
+ * (WEB_REMIX, official Songs filter, proven ATV items only) --
+ * never regular YouTube or TVHTML5/OAuth. Only the user-facing
+ * Músicas search opts in (personalized) to authenticating that same
+ * request with the active profile's web session, so its ranking is
+ * the account's; without a session it is the anonymous search, and
+ * a failed/expired session falls back to anonymous labelled as
+ * such. Internal matching searches stay anonymous. Clip (video)
+ * search always searches regular YouTube, unchanged.
  */
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import { pickLargestArtworkUrl } from '../utils/artworkUrl';
-import { onYouTubeAccountChange } from './youtubeAccountService';
+import { onYouTubeAccountChange, getYouTubeAccountStatus } from './youtubeAccountService';
+import { getActiveProfileId, onProfileChange } from './profileService';
 import {
   startOperation,
   logEvent,
@@ -24,10 +29,16 @@ const cache = new Map();
 const pendingSearches = new Map();
 const searchVersions = new Map();
 const CACHE_TTL = 10 * 60 * 1000;
-// v2: pre-fix music results could come from the account/TV search
-// with stamped song types and contaminated artists. The versioned
-// key never reads those entries; user data is untouched.
-export const SEARCH_CACHE_VERSION = 'v2';
+// v3: keys now also carry the local profile and the auth scope
+// (web-account vs anonymous), so personalized results never leak
+// across profiles and anonymous results are never served as the
+// account's (v2 keys had neither dimension). The versioned key
+// never reads older entries; user data is untouched.
+export const SEARCH_CACHE_VERSION = 'v3';
+// Bumped on every clear (account/profile change): a search that
+// started before the clear must not write its results afterwards,
+// even if a same-key search since reused its version number.
+let cacheGeneration = 0;
 const useLocalYtDlp = YtDlpBridge.isAvailable();
 
 function makeError(code, message, cause = null) {
@@ -203,12 +214,20 @@ export async function checkServerHealth() {
   }
 }
 
-async function searchLocal(query, maxResults, type = 'music') {
+const MUSIC_SEARCH_SOURCES = [
+  'youtube-music', 'youtube-music-account',
+  'youtube-music-anonymous-fallback',
+];
+
+async function searchLocal(query, maxResults, type = 'music', personalized = false) {
   const startedAt = monotonicNowMs();
   try {
     console.log(`[SearchService] Busca local (${type}):`, query);
-    const result = await YtDlpBridge.search(query, maxResults, type);
-    console.log(`[SEARCH] type=${type} ms=${elapsedSince(startedAt)} success=${result?.success === true}`);
+    const result = await YtDlpBridge.search(query, maxResults, type, personalized);
+    // Safe labels only (source/authProof/accountState): never a
+    // cookie, token or secret. The fallback source makes a failed
+    // or expired web session visible instead of masked.
+    console.log(`[SEARCH] type=${type} ms=${elapsedSince(startedAt)} success=${result?.success === true} source=${result?.accountSearch?.source || ''} authProof=${result?.accountSearch?.authProof || ''} accountState=${result?.accountSearch?.accountState || ''}`);
     if (!result?.success) {
       return {
         success: false,
@@ -218,15 +237,19 @@ async function searchLocal(query, maxResults, type = 'music') {
     }
 
     const tracks = normalizeTracks(result.tracks || result.results || [], maxResults, type);
+    // Music search is always YouTube Music; its source says whether
+    // the account ranking ran (youtube-music-account), plain
+    // anonymous, or the labelled anonymous fallback after a failed
+    // session -- never the TV/OAuth account search. Clips keep
+    // reporting the regular-YouTube account search when it ran.
+    const musicSource = MUSIC_SEARCH_SOURCES.includes(result.accountSearch?.source)
+      ? result.accountSearch.source : 'youtube-music';
     return {
       success: true,
       tracks,
       count: tracks.length,
       query,
-      // Music search is always YouTube Music, signed in or out, so
-      // its source never reports the account/TV search. Clips keep
-      // reporting the regular-YouTube account search when it ran.
-      source: type === 'music' ? 'youtube-music'
+      source: type === 'music' ? musicSource
         : result.accountSearch?.account ? 'youtube-account' : 'local-ytdlp',
       accountSearch: result.accountSearch || null,
     };
@@ -275,10 +298,28 @@ export async function searchTracks(query, options = {}) {
 
   const safeMaxResults = Math.max(1, Math.min(Number(maxResults) || 15, 50));
   const engine = forceLocal || options.engine === 'local' || (type === 'music' && useLocalYtDlp) ? 'local' : 'remote';
-  const cacheKey = `search:${SEARCH_CACHE_VERSION}:${engine}:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
+  // Only the user-facing Músicas search opts in to the web session;
+  // it can only authenticate on the local engine (the remote server
+  // never sees the session and stays anonymous).
+  const personalized = options.personalized === true && type === 'music' && engine === 'local';
+  // Expected auth scope for the cache key: a stored web session
+  // (connected, or expired-but-present like Home/queue attempt)
+  // means the account ranking is expected. The write below re-keys
+  // by what actually ran, so a labelled anonymous fallback is never
+  // stored -- or later served -- as the account's results.
+  let expectedScope = 'anonymous';
+  if (personalized) {
+    const status = await getYouTubeAccountStatus().catch(() => null);
+    if (status?.web?.signedIn === true || status?.web?.state === 'expired') {
+      expectedScope = 'web-account';
+    }
+  }
+  const profileId = getActiveProfileId();
+  const keyFor = (scope) => `search:${SEARCH_CACHE_VERSION}:${profileId}:${scope}:${engine}:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
+  const cacheKey = keyFor(expectedScope);
   const operation = startOperation(options.refresh ? 'REFRESH' : 'SEARCH', 'Busca iniciada', {
     operationId: options.operationId,
-    detail: { engine, type, query: trimmedQuery, maxResults: safeMaxResults },
+    detail: { engine, type, query: trimmedQuery, maxResults: safeMaxResults, personalized, expectedScope },
   });
   const present = (result, fromCache) => {
     const tracks = result.tracks.slice(0, safeMaxResults);
@@ -296,18 +337,18 @@ export async function searchTracks(query, options = {}) {
   }
   if (cached) cache.delete(cacheKey);
   operation.info(type === 'music' ? 'Buscando no catálogo de músicas' : 'Buscando no YouTube normal');
-  const pendingKey = `${cacheKey}:${useCache ? 'normal' : 'refresh'}:${options.timeoutMs || REQUEST_TIMEOUT_MS}`;
+  const pendingKey = `${cacheKey}:${personalized ? 'personalized' : 'plain'}:${useCache ? 'normal' : 'refresh'}:${options.timeoutMs || REQUEST_TIMEOUT_MS}`;
   let pending = useCache ? pendingSearches.get(pendingKey) : null;
   if (!pending) {
     const version = (searchVersions.get(cacheKey) || 0) + 1;
     searchVersions.set(cacheKey, version);
     const request = engine === 'local'
-      ? useLocalYtDlp ? searchLocal(trimmedQuery, safeMaxResults, type) : Promise.resolve({ success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' })
+      ? useLocalYtDlp ? searchLocal(trimmedQuery, safeMaxResults, type, personalized) : Promise.resolve({ success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' })
       : searchRemote(trimmedQuery, type, operation, options.timeoutMs);
-    pending = { request, version };
+    pending = { request, version, generation: cacheGeneration };
     pendingSearches.set(pendingKey, pending);
   }
-  const { version } = pending;
+  const { version, generation } = pending;
   let attempt;
   try { attempt = await pending.request; } finally {
     if (pendingSearches.get(pendingKey) === pending) pendingSearches.delete(pendingKey);
@@ -316,14 +357,28 @@ export async function searchTracks(query, options = {}) {
     operation.fail('Busca falhou', { code: attempt.code, error: attempt.error });
     return { ...attempt, tracks: [], count: 0, operationId: operation.id };
   }
-  operation.info('Resposta recebida e normalizada', { count: attempt.count, source: attempt.source });
+  operation.info('Resposta recebida e normalizada', {
+    count: attempt.count, source: attempt.source,
+    authProof: attempt.accountSearch?.authProof || '',
+    accountState: attempt.accountSearch?.accountState || '',
+  });
+  // Store under the scope that ACTUALLY ran: account results only
+  // under web-account, anonymous/fallback only under anonymous --
+  // whichever scope was expected when the search started. A clear
+  // (connect/disconnect/profile switch) or a profile move since
+  // the search started also blocks the write.
+  const actualScope = attempt.source === 'youtube-music-account' ? 'web-account' : 'anonymous';
+  const writeKey = keyFor(actualScope);
+  const mayCache = generation === cacheGeneration
+    && getActiveProfileId() === profileId
+    && searchVersions.get(cacheKey) === version && attempt.count > 0;
   // Bypass affects reads only: refresh must replace the cached value too.
-  if (searchVersions.get(cacheKey) === version && attempt.count > 0) {
-    cache.set(cacheKey, { data: attempt, timestamp: Date.now() });
+  if (mayCache) {
+    cache.set(writeKey, { data: attempt, timestamp: Date.now() });
     if (cache.size > 200) cache.delete(cache.keys().next().value);
   }
   const result = present(attempt, false);
-  logEvent('CACHE', attempt.count === 0 ? 'Resposta vazia não armazenada' : searchVersions.get(cacheKey) === version ? 'Cache atualizado' : 'Gravação de cache antiga ignorada', { detail: { operationId: operation.id, count: attempt.count } });
+  logEvent('CACHE', attempt.count === 0 ? 'Resposta vazia não armazenada' : mayCache ? 'Cache atualizado' : 'Gravação de cache antiga ignorada', { detail: { operationId: operation.id, count: attempt.count, expectedScope, actualScope, source: attempt.source } });
   operation.success('Resultados enviados à interface', { count: result.count, source: attempt.source, performanceStage: engine === 'remote' ? 'remoteSearch' : null });
   return result;
 }
@@ -353,15 +408,19 @@ export async function getVideoInfo(url, options = {}) {
 }
 
 export function clearSearchCache() {
+  cacheGeneration += 1;
   cache.clear();
   searchVersions.clear();
   pendingSearches.clear();
 }
 
-// Clip results can differ signed-in (account search) vs signed-out:
-// never serve one state's cached results in the other. Music search
-// is account-independent, but clearing both keeps one simple rule.
+// Results can differ by account state (personalized music ranking,
+// clip account search) and by local profile: never serve one
+// state's cached results in another. Connecting, disconnecting or
+// switching profile invalidates everything, on top of the
+// profile+scope cache keys.
 onYouTubeAccountChange(() => clearSearchCache());
+onProfileChange(() => clearSearchCache());
 
 export function getCacheStats() {
   return { size: cache.size, keys: Array.from(cache.keys()) };

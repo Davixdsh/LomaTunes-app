@@ -75,13 +75,33 @@ async function request(action, payload = {}) {
   return pending;
 }
 
-export async function search(query, maxResults = 15, type = 'music') {
-  const r = await request('search', {query, maxResults, type: type === 'video' ? 'video' : 'music'});
+// Safe labels only: which source ran and whether the web session
+// authenticated it. Rebuilt field by field so no future native
+// field (cookie/token/secret) can leak into JS by spread.
+function sanitizeAccountSearch(info) {
+  if (!info || typeof info !== 'object') return null;
+  return {
+    account: info.account === true,
+    degraded: info.degraded === true,
+    source: String(info.source || ''),
+    client: String(info.client || ''),
+    authProof: String(info.authProof || ''),
+    accountState: String(info.accountState || ''),
+    code: String(info.code || ''),
+  };
+}
+export async function search(query, maxResults = 15, type = 'music', personalized = false) {
+  // personalized is only the user-facing Músicas search: the active
+  // profile's web session may authenticate it in Python. Clips and
+  // internal searches never send it.
+  const r = await request('search', {query, maxResults,
+    type: type === 'video' ? 'video' : 'music',
+    personalized: personalized === true && type !== 'video'});
   const raw = r.tracks || r.results || [];
   const tracks = raw.map(t => ({...t, id: t.id || t.video_id, uri: t.uri || t.url || t.webpage_url,
     artworkUrl: t.artworkUrl || t.thumbnail || null, duration: t.duration || 0, sourceName: t.sourceName || 'youtube'}));
-  if (!r.success) return {...r, tracks: [], count: 0, query, source: 'local-python'};
-  return {...r, tracks, count: r.count || tracks.length, query: r.query || query, source: 'local-python'};
+  if (!r.success) return {...r, accountSearch: sanitizeAccountSearch(r.accountSearch), tracks: [], count: 0, query, source: 'local-python'};
+  return {...r, accountSearch: sanitizeAccountSearch(r.accountSearch), tracks, count: r.count || tracks.length, query: r.query || query, source: 'local-python'};
 }
 export async function readPublicPlaylist(provider, id) {
   const r = await request('import_playlist', {provider, id});

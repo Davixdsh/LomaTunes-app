@@ -83,14 +83,36 @@ export async function getPythonStatus() {
   };
 }
 
-export async function search(query, maxResults = 15, type = 'music') {
-  // `searchTyped` (newer native) carries the search type to Python: 'music' →
-  // YouTube Music; 'video' → regular YouTube. On old builds, it falls back to
-  // the 2-argument `search` so search does not break.
+// Safe labels only: which source ran and whether the web session
+// authenticated it. Rebuilt field by field so no future native
+// field (cookie/token/secret) can leak into JS by spread.
+function sanitizeAccountSearch(info) {
+  if (!info || typeof info !== 'object') return null;
+  return {
+    account: info.account === true,
+    degraded: info.degraded === true,
+    source: String(info.source || ''),
+    client: String(info.client || ''),
+    authProof: String(info.authProof || ''),
+    accountState: String(info.accountState || ''),
+    code: String(info.code || ''),
+  };
+}
+
+export async function search(query, maxResults = 15, type = 'music', personalized = false) {
+  // `searchScoped` (newer native) also carries the personalized flag:
+  // only the user-facing Músicas search may authenticate with the
+  // web session. `searchTyped` carries just the type ('music' →
+  // YouTube Music; 'video' → regular YouTube) and the 2-argument
+  // `search` is the oldest fallback; both run anonymous, and the
+  // result then honestly reports the anonymous source.
+  const scoped = isNativeAvailable && typeof YtDlpModule.searchScoped === 'function';
   const typed = isNativeAvailable && typeof YtDlpModule.searchTyped === 'function';
-  const result = typed
-    ? await call('searchTyped', query, maxResults, type === 'video' ? 'video' : 'music')
-    : await call('search', query, maxResults);
+  const result = scoped
+    ? await call('searchScoped', query, maxResults, type === 'video' ? 'video' : 'music', personalized === true && type !== 'video')
+    : typed
+      ? await call('searchTyped', query, maxResults, type === 'video' ? 'video' : 'music')
+      : await call('search', query, maxResults);
   const rawTracks = result.tracks || result.results || [];
   const tracks = rawTracks.map((track) => ({
     ...track,
@@ -102,6 +124,7 @@ export async function search(query, maxResults = 15, type = 'music') {
   }));
   return {
     ...result,
+    accountSearch: sanitizeAccountSearch(result.accountSearch),
     tracks,
     count: result.count || tracks.length,
     query: result.query || query,

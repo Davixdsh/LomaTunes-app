@@ -135,7 +135,8 @@ class WebSessionActivity : Activity() {
             text = "Sua senha e a verificação em duas etapas são digitadas só " +
                 "nesta página do Google. Ao concluir, o LomaTunes guarda a " +
                 "sessão web completa cifrada só neste aparelho e perfil, " +
-                "para a tela inicial e a fila. Todos os dados da sessão " +
+                "para a tela inicial, a fila e a busca de músicas. Todos os " +
+                "dados da sessão " +
                 "ficam no próprio dispositivo e não vão para nenhum outro lugar."
             setTextColor(Color.parseColor("#e8e8e8"))
             setPadding(32, 0, 32, 8)

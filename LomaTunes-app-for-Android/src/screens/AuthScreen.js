@@ -180,7 +180,7 @@ export default function AuthScreen({ navigation }) {
       clearPlayerQueueSession(getActiveProfileId());
       setYtAccount(result);
       setWebOpen(false);
-      setWebStatus(`Sessão web conectada${result.web.accountName ? ` como ${result.web.accountName}` : ''}. Tela inicial e fila do seu YouTube Music ativas.`);
+      setWebStatus(`Sessão web conectada${result.web.accountName ? ` como ${result.web.accountName}` : ''}. Tela inicial, fila e busca de músicas do seu YouTube Music ativas.`);
       updateActiveProfileWebIdentity({
         name: result.web.accountName, avatarUrl: result.web.avatarUrl,
       }, { profileId: getActiveProfileId() }).catch(() => {});
@@ -570,7 +570,7 @@ export default function AuthScreen({ navigation }) {
                 </Text>
               </View>
               <Text style={{color: '#b3b3b3', marginBottom: 10}}>
-                Todos os dados da sessão ficam no próprio dispositivo e não vão para nenhum outro lugar.
+                Todos os dados da sessão ficam no próprio dispositivo e não vão para nenhum outro lugar. Ela é usada só na tela inicial, na fila de próximas músicas e na busca de músicas do seu YouTube Music — nunca para baixar, extrair ou salvar histórico.
               </Text>
               <Focusable id="auth-web-disconnect" group="auth" order={20} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={disconnectWebSession}>
                 <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}
@@ -583,7 +583,7 @@ export default function AuthScreen({ navigation }) {
             <View style={{width: '100%'}}>
               {ytAccount?.web?.state === 'expired' && (
                 <Text style={{color: '#ffb86b', marginBottom: 10}}>
-                  A sessão web expirou. Entre de novo para voltar a ter a tela inicial e a fila da sua conta; sem ela, o LomaTunes usa seu perfil local.
+                  A sessão web expirou. Entre de novo para voltar a ter a tela inicial, a fila e a busca de músicas da sua conta; sem ela, o LomaTunes usa seu perfil local e a busca sem conta.
                 </Text>
               )}
               <Focusable id="auth-web-open" group="auth" order={20} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => setWebOpen(!webOpen)}>

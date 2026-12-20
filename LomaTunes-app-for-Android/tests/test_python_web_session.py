@@ -90,7 +90,9 @@ class JarAndStorageTest(WebSessionBase):
         self.assertIn("SID=", google["Cookie"])
         self.assertNotIn("SAPISID=", google["Cookie"])
 
-    def test_web_session_only_for_home_queue_purpose(self):
+    def test_web_session_only_for_home_queue_search_purpose(self):
+        # purpose="web" is the only door (Home, queue, music search);
+        # default/oauth purposes and TVHTML5 never get the session.
         self.connect()
         self.assertEqual(
             auth.auth_headers("https://music.youtube.com", "WEB_REMIX"), {})

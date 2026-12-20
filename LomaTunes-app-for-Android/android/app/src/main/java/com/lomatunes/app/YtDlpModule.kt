@@ -63,9 +63,24 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
      */
     @ReactMethod
     fun searchTyped(query: String, maxResults: Int, type: String, promise: Promise) {
+        searchScoped(query, maxResults, type, false, promise)
+    }
+
+    /**
+     * Search with type + personalized scope. personalized is only
+     * the user-facing Músicas search: Python may authenticate that
+     * YouTube Music request with the active profile's web session.
+     * Clips/internal searches pass false and stay as before. Kept
+     * separate from `searchTyped` for old JS bundles.
+     */
+    @ReactMethod
+    fun searchScoped(query: String, maxResults: Int, type: String, personalized: Boolean, promise: Promise) {
         request(
             "search",
-            mapOf("query" to query, "maxResults" to maxResults, "type" to type),
+            mapOf(
+                "query" to query, "maxResults" to maxResults, "type" to type,
+                "personalized" to (personalized && type != "video")
+            ),
             promise
         )
     }

@@ -21,6 +21,14 @@ test('transparency text: data stays on the device, nowhere else', () => {
   assert.match(service, /não revoga a sessão no Google/);
   assert.match(service, /opcional e desligado por padrão/);
   assert.match(service, /Não prometemos proteção absoluta/);
+  // Scope: Home, queue AND music search; never extraction/download/
+  // history. Consent version bumped for the wider notice.
+  assert.match(service, /tela inicial, a fila de próximas músicas e os resultados da busca de músicas/);
+  assert.match(service, /personalizar a busca de músicas/);
+  assert.match(service, /não é usada para baixar, extrair nem tocar/);
+  assert.match(service, /busca de músicas funciona sem conta/);
+  assert.match(service, /WEB_SESSION_CONSENT_VERSION = 2/);
+  assert.doesNotMatch(service, /serve só para a tela inicial personalizada e para a fila/);
   const auth = read('src/screens/AuthScreen.js');
   assert.match(auth, /WEB_SESSION_TRANSPARENCY/);
   assert.match(auth, /transparência total/);
@@ -32,8 +40,42 @@ test('transparency text: data stays on the device, nowhere else', () => {
   assert.ok(handler.indexOf('setWebSessionConsent') <
     handler.indexOf('youtubeWebSessionConnect'));
   assert.doesNotMatch(auth, /Alert,/);
+  assert.match(auth, /Tela inicial, fila e busca de músicas do seu YouTube Music ativas/);
+  assert.match(auth, /usada só na tela inicial, na fila de próximas músicas e na busca de músicas/);
+  assert.match(auth, /tela inicial, a fila e a busca de músicas da sua conta/);
   assert.match(auth, /auth-web-confirm/);
   assert.match(auth, /Focusable id="auth-web-open"/);
+  const readme = readRoot('README.md');
+  assert.match(readme, /personalized Home, next-song queue\s+and music-search ranking/);
+  assert.match(readme, /never for extraction, downloads or history/);
+  assert.match(readme, /music search is\s+the same anonymous YouTube Music search/);
+  // Only the user-facing Músicas search opts in; clips and the
+  // internal matching searches never send personalized.
+  const search = read('src/screens/Search.js');
+  assert.match(search, /personalized: true/);
+  assert.match(search, /Resultados da sua conta do YouTube Music/);
+  assert.match(search, /mostrando resultados sem a sua conta/);
+  for (const file of ['src/services/audioSourceService.js',
+                      'src/services/boxCompanion.js',
+                      'src/services/recommendationService.js']) {
+    assert.doesNotMatch(read(file), /personalized/, file);
+  }
+  const bridge = read('src/native/YtDlpBridge.js');
+  assert.match(bridge, /searchScoped/);
+  assert.match(bridge, /sanitizeAccountSearch/);
+  const windowsBridge = readWindows('src/adapters/YtDlpBridge.windows.js');
+  assert.match(windowsBridge, /personalized: personalized === true && type !== 'video'/);
+  assert.match(windowsBridge, /sanitizeAccountSearch/);
+  assert.match(read(
+    'android/app/src/main/java/com/lomatunes/app/WebSessionActivity.kt'),
+    /para a tela inicial, a fila e a busca de músicas/);
+  assert.match(readWindows(
+    'native/LomaTunesWebSession/WebSessionWindow.cpp'),
+    /para a tela inicial, a fila e a busca de/);
+  const kotlin = read(
+    'android/app/src/main/java/com/lomatunes/app/YtDlpModule.kt');
+  assert.match(kotlin, /fun searchScoped/);
+  assert.match(kotlin, /personalized && type != "video"/);
 });
 
 test('JS never sees cookie values or a set-cookie action', () => {
@@ -43,6 +85,8 @@ test('JS never sees cookie values or a set-cookie action', () => {
     'src/screens/Home.js',
     'src/services/recommendationService.js',
     'src/services/youtubeWebSessionService.js',
+    'src/services/searchService.js',
+    'src/screens/Search.js',
   ];
   for (const file of jsFiles) {
     const source = read(file);

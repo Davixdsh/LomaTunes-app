@@ -46,6 +46,84 @@ await test('music search is YouTube Music ATV-only even signed in; clips stay re
  assert.equal(clips.source, 'youtube-account');
  assert.equal(clips.tracks.length, 2);
 });
+await test('personalized music search cache is isolated by profile and auth scope', async () => {
+  let status = { web: { signedIn: true, state: 'connected' } };
+  let accountListener = null;
+  const h = harness({ './youtubeAccountService': {
+    onYouTubeAccountChange: (cb) => { accountListener = cb; return () => {}; },
+    getYouTubeAccountStatus: async () => status,
+  } });
+  const calls = [];
+  let bridgeMode = 'account';
+  h.bridge.search = async (query, limit, type, personalized) => {
+    calls.push({ query, type, personalized });
+    const source = !personalized ? 'youtube-music'
+      : bridgeMode === 'account' ? 'youtube-music-account'
+      : bridgeMode === 'fallback' ? 'youtube-music-anonymous-fallback'
+      : 'youtube-music';
+    return { success: true,
+      accountSearch: { account: source === 'youtube-music-account',
+        degraded: source.endsWith('fallback'), source,
+        client: 'WEB_REMIX',
+        authProof: source === 'youtube-music-account' ? 'sapisid' : '',
+        accountState: source.endsWith('fallback') ? 'expired' : 'ok' },
+      tracks: [{ ...song('abcdefghijk', `${query} ${source}`) }] };
+  };
+  const service = h.load('src/services/searchService.js');
+  const profiles = h.load('src/services/profileService.js');
+
+  // Connected: account ranking, cached under web-account scope.
+  const account = await service.searchTracks('maniac', { personalized: true });
+  assert.equal(account.source, 'youtube-music-account');
+  assert.deepEqual(calls, [{ query: 'maniac', type: 'music', personalized: true }]);
+  assert.equal((await service.searchTracks('maniac', { personalized: true })).fromCache, true);
+  assert.equal(calls.length, 1);
+  assert.ok(service.getCacheStats().keys.some(k => k.includes(':principal:web-account:')));
+
+  // Signed out: the account entry is never served; anonymous runs
+  // and caches separately.
+  status = { web: { signedIn: false, state: 'disconnected' } };
+  bridgeMode = 'anonymous';
+  const anon = await service.searchTracks('maniac', { personalized: true });
+  assert.equal(anon.source, 'youtube-music');
+  assert.equal(calls.length, 2);
+  assert.equal((await service.searchTracks('maniac', { personalized: true })).fromCache, true);
+  assert.equal(calls.length, 2);
+  assert.ok(service.getCacheStats().keys.some(k => k.includes(':principal:anonymous:')));
+
+  // Internal (non-personalized) search never opts in.
+  const internal = await service.searchTracks('internal query');
+  assert.equal(internal.source, 'youtube-music');
+  assert.equal(calls[calls.length - 1].personalized, false);
+
+  // Connect/disconnect notification invalidates everything.
+  accountListener({ signedIn: false });
+  assert.equal(service.getCacheStats().size, 0);
+
+  // Expired session: labelled fallback, never cached as account --
+  // the next search retries the account instead of serving it.
+  status = { web: { signedIn: false, state: 'expired' } };
+  bridgeMode = 'fallback';
+  const fallback = await service.searchTracks('topline', { personalized: true });
+  assert.equal(fallback.source, 'youtube-music-anonymous-fallback');
+  assert.equal(fallback.accountSearch.accountState, 'expired');
+  const before = calls.length;
+  assert.equal((await service.searchTracks('topline', { personalized: true })).source,
+    'youtube-music-anonymous-fallback');
+  assert.equal(calls.length, before + 1);
+  assert.ok(!service.getCacheStats().keys.some(k => k.includes('web-account')));
+
+  // Profile switch invalidates and re-keys: no leak across profiles.
+  await profiles.createProfile('Outra pessoa');
+  assert.equal(service.getCacheStats().size, 0);
+  status = { web: { signedIn: false, state: 'disconnected' } };
+  bridgeMode = 'anonymous';
+  const other = await service.searchTracks('maniac', { personalized: true });
+  assert.equal(other.source, 'youtube-music');
+  assert.ok(service.getCacheStats().keys.every(k => !k.includes(':principal:')));
+  await profiles.setActiveProfile('principal');
+  assert.equal(service.getCacheStats().size, 0);
+});
 await test('simultaneous identical catalog queries share one request',async()=>{
  const h=harness();let calls=0,resolve;h.remote(()=>{calls++;return new Promise(r=>resolve=r);});
  const s=h.load('src/services/searchService.js');const a=s.searchTracks('same'),b=s.searchTracks('same');

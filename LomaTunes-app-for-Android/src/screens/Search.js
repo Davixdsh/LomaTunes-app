@@ -47,6 +47,10 @@ export default function SearchScreen({ navigation, route }) {
   const [searched, setSearched] = useState(false);
   // 'music' = YouTube Music catalog (songs only); 'video' = regular YouTube clips.
   const [searchMode, setSearchMode] = useState('music');
+  // Which source actually answered the music search: the account
+  // ranking, plain anonymous, or the labelled anonymous fallback
+  // after a failed/expired web session. Never masked.
+  const [searchSource, setSearchSource] = useState('');
   const { width } = useWindowDimensions();
   const isTVLayout = width >= 800;
   const listRef = useRef(null);
@@ -91,11 +95,13 @@ export default function SearchScreen({ navigation, route }) {
     // response arrives, without flashing empty mid-search.
 
     try {
-      // Clips come from regular YouTube through the local bridge; the music
-      // catalog keeps its exact previous call (songs only, OMV filtered out).
+      // Clips come from regular YouTube through the local bridge,
+      // unchanged. Músicas is the one user-facing search that opts
+      // in to the web session (personalized): same YouTube Music
+      // Songs/ATV catalog, ranked by the account when connected.
       const result = await searchTracks(trimmedQuery, {
         maxResults: 20, useCache: !options.refresh, refresh: options.refresh, operationId: operation.id,
-        ...(mode === 'video' ? { type: 'video', forceLocal: true } : {}),
+        ...(mode === 'video' ? { type: 'video', forceLocal: true } : { personalized: true }),
       });
       if (!mountedRef.current || requestId !== searchRequestRef.current) {
         operation.warn('Resposta descartada', { reason: mountedRef.current ? 'superseded' : 'unmounted', requestId });
@@ -111,7 +117,9 @@ export default function SearchScreen({ navigation, route }) {
           error: message,
           searched: true,
           requestId,
+          source: '',
         };
+        setSearchSource('');
         setError(message);
         setResults([]);
         setSearched(true);
@@ -129,7 +137,9 @@ export default function SearchScreen({ navigation, route }) {
           error: '',
           searched: true,
           requestId,
+          source: result.source || '',
         };
+        setSearchSource(result.source || '');
         setResults(tracks);
         setSearched(true);
         pendingPresentationRef.current = { operation, requestId, count: tracks.length };
@@ -187,6 +197,7 @@ export default function SearchScreen({ navigation, route }) {
       if (!latest || latest.query !== queryRef.current || latest.mode !== searchModeRef.current) return cleanup;
       if (latest.requestId !== searchRequestRef.current) return cleanup;
       setResults(latest.tracks);
+      setSearchSource(latest.source || '');
       setError(latest.error);
       setSearched(latest.searched);
       setLoading(false);
@@ -227,6 +238,7 @@ export default function SearchScreen({ navigation, route }) {
     latestResultRef.current = null;
     setQuery('');
     setResults([]);
+    setSearchSource('');
     setError('');
     setSearched(false);
     setLoading(false);
@@ -241,6 +253,7 @@ export default function SearchScreen({ navigation, route }) {
     // tab: clear them, then re-run the current query in the new mode.
     latestResultRef.current = null;
     setResults([]);
+    setSearchSource('');
     setError('');
     setSearched(false);
     if (queryRef.current) handleSearch(queryRef.current, { mode });
@@ -467,6 +480,13 @@ export default function SearchScreen({ navigation, route }) {
         ))}
       </View>
 
+      {searchMode === 'music' && searchSource === 'youtube-music-account' && (
+        <Text style={styles.searchSourceText}>Resultados da sua conta do YouTube Music</Text>
+      )}
+      {searchMode === 'music' && searchSource === 'youtube-music-anonymous-fallback' && (
+        <Text style={styles.searchSourceText}>Sessão web indisponível ou expirada — mostrando resultados sem a sua conta</Text>
+      )}
+
       {/* Results list */}
       <FlatList
         ref={listRef}
@@ -619,6 +639,12 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: '#B3B3B3',
+  },
+  searchSourceText: {
+    color: '#b3b3b3',
+    fontSize: 13,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
   },
   modeButtonTextActive: {
     color: '#FFFFFF',

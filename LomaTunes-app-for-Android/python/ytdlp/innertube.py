@@ -16,6 +16,7 @@ client rotation (VISIONOS, then ANDROID_VR) is what supplies direct URLs.
 
 import gzip
 import json
+import threading as _threading
 import re
 import time
 import urllib.error
@@ -263,12 +264,19 @@ def _remember_visitor(key, value):
 
 _LAST_POST_DEGRADED = False
 _LAST_POST_AUTHENTICATED = False
-_LAST_SEARCH_INFO: Dict[str, Any] = {}
+# Per-thread: catalog searches run on worker threads, and one
+# search's source label must never be read as another's (the JS
+# cache scope is keyed by it).
+_SEARCH_INFO_LOCAL = _threading.local()
+
+
+def _set_search_info(info: Dict[str, Any]) -> None:
+    _SEARCH_INFO_LOCAL.info = dict(info)
 
 
 def last_search_info() -> Dict[str, Any]:
-    """Whether the last search actually ran as the signed-in account."""
-    return dict(_LAST_SEARCH_INFO)
+    """Whether the last search on this thread ran as the account."""
+    return dict(getattr(_SEARCH_INFO_LOCAL, "info", {}) or {})
 
 
 def _set_cookie_headers(headers):
@@ -303,7 +311,9 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
 
     auth_mode decides which credential may ride along:
     - "oauth": TVHTML5 Bearer only; web clients go anonymous;
-    - "web": the YouTube Music web session (home/radio/menu only);
+    - "web": the YouTube Music web session (home/radio/menu and the
+      user-facing music search only -- never extraction, downloads,
+      history or library);
     - "none": anonymous.
     Metadata carries status and Set-Cookie headers (values stay in
     Python; they are persisted to the jar or discarded, never logged
@@ -593,24 +603,12 @@ def _tv_account_search(query: str, max_results: int):
         return []
     tracks = _home_tracks(data, max_results)
     if tracks:
-        _LAST_SEARCH_INFO.update({"account": True, "degraded": False})
+        _set_search_info({"account": True, "degraded": False})
     return tracks
 
 
-def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
-    # Default rule: music search always searches YouTube Music
-    # (WEB_REMIX with the official Songs filter) and clip search
-    # always searches regular YouTube (search_video). Music search is
-    # the same signed in or out: the OAuth token (TVHTML5, a
-    # non-music client whose generic videos are not songs) and the
-    # web session (scoped to home/queue) never ride on it, so
-    # everything here also works with no YouTube login at all.
-    data = _post("music.youtube.com", "search", "WEB_REMIX",
-                 {"query": query, "params": _MUSIC_SONGS_PARAMS}, timeout=8,
-                 auth_mode="none")
-    _LAST_SEARCH_INFO.update({"account": False, "degraded": False,
-                              "source": "youtube-music",
-                              "client": "WEB_REMIX"})
+def _parse_music_search(data, max_results: int) -> List[Dict[str, Any]]:
+    """Songs from a WEB_REMIX Songs-filter response, ATV-proven only."""
     tracks: List[Dict[str, Any]] = []
     seen = set()
     for node in _walk(data):
@@ -663,6 +661,90 @@ def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
         })
         if len(tracks) >= max_results:
             break
+    return tracks
+
+
+def _music_search_post(query: str, auth_mode: str):
+    return _post_with_metadata(
+        "music.youtube.com", "search", "WEB_REMIX",
+        {"query": query, "params": _MUSIC_SONGS_PARAMS}, timeout=8,
+        account_required=(auth_mode == "web"), auth_mode=auth_mode)
+
+
+def search_music(query: str, max_results: int = 15,
+                 personalized: bool = False) -> List[Dict[str, Any]]:
+    # Default rule: music search always searches YouTube Music
+    # (WEB_REMIX with the official Songs filter, proven ATV only) and
+    # clip search always searches regular YouTube (search_video). The
+    # OAuth token (TVHTML5, a non-music client whose generic videos
+    # are not songs) never rides on it, signed in or out.
+    #
+    # Only the user-facing Músicas search opts in with
+    # personalized=True: then a connected web session of the active
+    # profile authenticates the very same WEB_REMIX Songs request
+    # through the same SAPISID-proof mechanism as Home/queue, so the
+    # ranking is the account's. Internal matching searches (flip,
+    # playlist import, recommendations) stay anonymous, and with no
+    # web session this is exactly the anonymous search. A failed or
+    # expired session falls back to anonymous LABELLED as such
+    # (source youtube-music-anonymous-fallback, degraded, safe
+    # accountState/code) -- never masked as the account.
+    account_state = ""
+    account_code = ""
+    if personalized:
+        web = _auth.web_session_snapshot()
+        if web["state"] in ("connected", "expired"):
+            try:
+                data, meta = _music_search_post(query, "web")
+                if not meta.get("authenticated") \
+                        or meta.get("authProof") != "sapisid":
+                    # Stored session, but no SAPISID proof rode along:
+                    # this answer is NOT the account's ranking.
+                    error = InnerTubeError(
+                        "Web session sent no SAPISID proof to Music",
+                        "WEB_SESSION_NO_COOKIES", http_status=401)
+                    error.meta = meta
+                    raise error
+                tracks = _parse_music_search(data, max_results)
+                if tracks:
+                    if web["state"] == "expired":
+                        _auth.mark_web_session_validated(
+                            web["accountName"], web["avatarUrl"])
+                    _set_search_info({
+                        "account": True, "degraded": False,
+                        "source": "youtube-music-account",
+                        "client": "WEB_REMIX", "authProof": "sapisid",
+                        "accountState": "ok", "code": ""})
+                    print("[InnerTube] music search "
+                          "source=youtube-music-account authProof=sapisid",
+                          flush=True)
+                    return tracks
+                account_state, account_code = "empty", ""
+            except InnerTubeError as exc:
+                account_code = exc.code
+                if exc.http_status == 401:
+                    account_state = "expired"
+                    _auth.mark_web_session_expired()
+                else:
+                    account_state = "error"
+                    _auth.mark_web_session_error(
+                        exc.code or "WEB_SESSION_ERROR")
+        else:
+            account_state = "disconnected"
+    data, _meta = _music_search_post(query, "none")
+    degraded = account_state in ("expired", "error", "empty")
+    _set_search_info({
+        "account": False, "degraded": degraded,
+        "source": ("youtube-music-anonymous-fallback" if degraded
+                   else "youtube-music"),
+        "client": "WEB_REMIX", "authProof": "",
+        "accountState": account_state, "code": account_code})
+    if degraded:
+        print("[InnerTube] music search "
+              "source=youtube-music-anonymous-fallback "
+              f"accountState={account_state} code={account_code}",
+              flush=True)
+    tracks = _parse_music_search(data, max_results)
     if not tracks:
         raise InnerTubeError("InnerTube music search returned no songs", "YTDLP_FORMAT_NOT_FOUND")
     return tracks
@@ -706,7 +788,7 @@ def _search_video_web(query: str, max_results: int = 15) -> List[Dict[str, Any]]
                 for track in account_tracks]
     data = _post("www.youtube.com", "search", "WEB", {"query": query},
                  timeout=8, auth_mode="none")
-    _LAST_SEARCH_INFO.update({"account": False, "degraded": False})
+    _set_search_info({"account": False, "degraded": False})
     tracks: List[Dict[str, Any]] = []
     seen = set()
     for node in _walk(data):
@@ -979,8 +1061,9 @@ def _player(video_id: str, client_name: str) -> Dict[str, Any]:
 def _account_player(video_id: str, client_name: str) -> Dict[str, Any]:
     """Player with the OAuth account, as TVHTML5 only.
 
-    The web session is scoped to home/queue and is never used for
-    extraction or history, so there is no web-client account player.
+    The web session is scoped to home/queue/music search and is
+    never used for extraction or history, so there is no web-client
+    account player.
     """
     if client_name != "TVHTML5":
         raise InnerTubeError("Account player is TVHTML5-only",
@@ -2023,7 +2106,8 @@ def _is_music_track(track):
 def account_history(limit=50):
     """The connected account's YouTube watch history, music only.
 
-    OAuth only: the web session is scoped to home/queue. The TV
+    OAuth only: the web session is scoped to home/queue/music
+    search, never history. The TV
     token reads FEhistory as TVHTML5 and the mixed feed is filtered
     to songs (no normal videos, no Shorts). Never anonymous.
     """
@@ -2101,7 +2185,8 @@ def _account_playlist_items(data, limit=100):
 def account_playlists(limit=100):
     """The connected account's own/saved YouTube playlists for Library.
 
-    OAuth only as TVHTML5; the web session is scoped to home/queue.
+    OAuth only as TVHTML5; the web session is scoped to
+    home/queue/music search, never the library.
     Never anonymous: another person's/visitor shelves must not appear
     as the user's playlists.
     """
@@ -2166,7 +2251,6 @@ def account_playlist(playlist_id):
 # web session it is the account's own queue; without any YouTube
 # account the same radio runs anonymously seeded by current/local
 # taste. Continuations stay in Python keyed by profile+generation+seed.
-import threading as _threading
 _RADIO_LOCK = _threading.RLock()
 _RADIO_BUFFERS = {}
 

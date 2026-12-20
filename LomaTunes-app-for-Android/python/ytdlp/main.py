@@ -93,7 +93,14 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 return {"success": False, "code": "INVALID_QUERY", "error": "Informe o nome da música."}
             # "music" (audio default → YouTube Music) or "video" (regular YouTube).
             search_type = "video" if str(payload.get("type", "music")) == "video" else "music"
-            tracks = search_api.search_youtube(query, max_results, search_type)
+            # Only the user-facing Músicas search sends personalized:
+            # the active profile's web session (never OAuth) may
+            # authenticate that WEB_REMIX Songs request. Clips and
+            # internal searches stay exactly as before.
+            personalized = payload.get("personalized") is True \
+                and search_type == "music"
+            tracks = search_api.search_youtube(query, max_results, search_type,
+                                               personalized=personalized)
             return {"success": True, "results": tracks, "tracks": tracks, "count": len(tracks),
                     "query": query, "accountSearch": search_api.last_search_info()}
 

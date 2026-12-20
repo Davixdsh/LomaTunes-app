@@ -53,11 +53,12 @@ streams and downloads use LomaTunes' own InnerTube provider
 
 ## YouTube account and the optional web session (transparency)
 
-Everything — audio, music video, lyrics, Home recommendations and
-the next-song queue — works with no YouTube account at all: Home and
-queue then follow the local profile on the device (listened songs,
-favorites, playlists, searches), plus anonymous radio seeded by
-that local taste. A brand-new person with no history sees a starter
+Everything — audio, music video, lyrics, music search, Home
+recommendations and the next-song queue — works with no YouTube
+account at all: Home and queue then follow the local profile on
+the device (listened songs, favorites, playlists, searches), plus
+anonymous radio seeded by that local taste, and music search is
+the same anonymous YouTube Music search for everyone. A brand-new person with no history sees a starter
 shelf on Home that becomes personal as they listen. There is no
 Spotify/Deezer/Apple Music login or import.
 
@@ -74,8 +75,9 @@ the login screen:
    complete web session — it is a full browser credential, not a
    scoped token — encrypted on that device and local profile only
    (DPAPI CurrentUser on Windows, AndroidKeyStore AES-GCM on
-   Android), used only for the personalized Home and next-song
-   queue, in direct requests from the device to YouTube/Google.
+   Android), used only for the personalized Home, next-song queue
+   and music-search ranking, in direct requests from the device to
+   YouTube/Google — never for extraction, downloads or history.
    All session data stays on the user's own device and goes nowhere
    else: no LomaTunes server, no cloud, no third parties, no
    telemetry. It can be deleted in the app at any time; deleting it

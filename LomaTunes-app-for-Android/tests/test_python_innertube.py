@@ -443,8 +443,9 @@ class TokenUseTest(unittest.TestCase):
         def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             calls.append((host, endpoint, client, body, timeout,
                           account_required, kwargs.get("auth_mode")))
-            return {"contents": [item]}
-        with patch.object(innertube, "_post", side_effect=fake_post), \
+            return {"contents": [item]}, {"authenticated": False,
+                                          "authProof": ""}
+        with patch.object(innertube, "_post_with_metadata", side_effect=fake_post), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             tracks = innertube.search_music("maniac")
         self.assertEqual(calls, [("music.youtube.com", "search", "WEB_REMIX",
@@ -458,7 +459,8 @@ class TokenUseTest(unittest.TestCase):
         self.assertEqual(tracks[0]["videoType"], "MUSIC_VIDEO_TYPE_ATV")
         self.assertEqual(innertube.last_search_info(),
                          {"account": False, "degraded": False,
-                          "source": "youtube-music", "client": "WEB_REMIX"})
+                          "source": "youtube-music", "client": "WEB_REMIX",
+                          "authProof": "", "accountState": "", "code": ""})
 
     def test_search_music_rejects_non_atv_and_untyped_items(self):
         items = [
@@ -471,13 +473,15 @@ class TokenUseTest(unittest.TestCase):
             _music_item("ddddddddddd", "Generic", "Artist \u2022 3:00", None),
             _music_item("eeeeeeeeeee", "Song", "Music \u2022 Artist \u2022 3:00"),
         ]
-        with patch.object(innertube, "_post", return_value={"contents": items}), \
+        meta = {"authenticated": False, "authProof": ""}
+        with patch.object(innertube, "_post_with_metadata",
+                          return_value=({"contents": items}, meta)), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
             tracks = innertube.search_music("x")
         self.assertEqual([t["videoId"] for t in tracks], ["eeeeeeeeeee"])
         self.assertEqual(tracks[0]["artist"], "Artist")
-        with patch.object(innertube, "_post",
-                          return_value={"contents": items[:4]}), \
+        with patch.object(innertube, "_post_with_metadata",
+                          return_value=({"contents": items[:4]}, meta)), \
                 patch.object(innertube._auth, "access_token", return_value=None):
             with self.assertRaises(innertube.InnerTubeError):
                 innertube.search_music("x")
@@ -514,12 +518,193 @@ class TokenUseTest(unittest.TestCase):
         title = "TOPLINE (Feat. Tiger JK) (part. Tiger JK)"
         item = _music_item("PiE6xDpbAjU", title,
                            "M\u00fasica \u2022 Stray Kids \u2022 3:24")
-        with patch.object(innertube, "_post", return_value={"contents": [item]}), \
+        with patch.object(innertube, "_post_with_metadata",
+                          return_value=({"contents": [item]},
+                                        {"authenticated": False,
+                                         "authProof": ""})), \
                 patch.object(innertube._auth, "access_token", return_value=None):
             tracks = innertube.search_music("topline")
         self.assertEqual(tracks[0]["title"], title)
         self.assertEqual(tracks[0]["artist"], "Stray Kids")
         self.assertEqual(tracks[0]["artists"], [{"name": "Stray Kids"}])
+
+
+class MusicSearchWebSessionTest(unittest.TestCase):
+    """User-facing Músicas search may authenticate with the web
+    session (same SAPISID proof as Home/queue); everything else
+    about it -- WEB_REMIX Songs, ATV-only, no OAuth/TVHTML5 -- is
+    unchanged, and a failed session falls back labelled."""
+
+    SONG = None  # built per test via _music_item
+
+    def _snapshot(self, state):
+        return {"state": state, "signedIn": state == "connected",
+                "accountName": "Davi", "avatarUrl": "",
+                "connectedAt": 0, "lastValidatedAt": 0, "code": ""}
+
+    def _run(self, responses, state="connected", personalized=True):
+        """responses: list of (data, meta) or InnerTubeError per POST."""
+        calls = []
+        queue = list(responses)
+        def fake_post(host, endpoint, client, body, timeout=12,
+                      account_required=False, **kwargs):
+            calls.append((host, endpoint, client, body.get("params"),
+                          account_required, kwargs.get("auth_mode")))
+            result = queue.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        marks = {"expired": [], "error": [], "validated": []}
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_post), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value=self._snapshot(state)), \
+                patch.object(innertube._auth, "access_token",
+                             side_effect=AssertionError(
+                                 "OAuth must not ride music search")), \
+                patch.object(innertube._auth, "mark_web_session_expired",
+                             side_effect=lambda *a: marks["expired"].append(a)), \
+                patch.object(innertube._auth, "mark_web_session_error",
+                             side_effect=lambda code: marks["error"].append(code)), \
+                patch.object(innertube._auth, "mark_web_session_validated",
+                             side_effect=lambda *a: marks["validated"].append(a)):
+            tracks = innertube.search_music("maniac", personalized=personalized)
+        return tracks, calls, marks
+
+    def _songs(self):
+        return {"contents": [
+            _music_item("abcdefghijk", "MANIAC",
+                        "Música • Stray Kids • 3:00"),
+            _music_item("bcdefghijkl", "MANIAC MV",
+                        "Stray Kids • 3:00", "MUSIC_VIDEO_TYPE_OMV"),
+        ]}
+
+    def test_connected_session_authenticates_web_remix_songs_atv_only(self):
+        tracks, calls, _marks = self._run([
+            (self._songs(), {"authenticated": True,
+                             "authProof": "sapisid"})])
+        self.assertEqual(calls, [("music.youtube.com", "search",
+                                  "WEB_REMIX",
+                                  innertube._MUSIC_SONGS_PARAMS,
+                                  True, "web")])
+        # OMV rejected even in the account ranking; artist clean.
+        self.assertEqual([t["videoId"] for t in tracks], ["abcdefghijk"])
+        self.assertEqual(tracks[0]["artist"], "Stray Kids")
+        self.assertEqual(tracks[0]["musicVideoType"],
+                         "MUSIC_VIDEO_TYPE_ATV")
+        info = innertube.last_search_info()
+        self.assertEqual(info["source"], "youtube-music-account")
+        self.assertEqual(info["authProof"], "sapisid")
+        self.assertTrue(info["account"])
+        self.assertFalse(info["degraded"])
+
+    def test_no_session_is_plain_anonymous(self):
+        tracks, calls, _marks = self._run(
+            [(self._songs(), {"authenticated": False, "authProof": ""})],
+            state="disconnected")
+        self.assertEqual(calls, [("music.youtube.com", "search",
+                                  "WEB_REMIX",
+                                  innertube._MUSIC_SONGS_PARAMS,
+                                  False, "none")])
+        self.assertEqual(len(tracks), 1)
+        info = innertube.last_search_info()
+        self.assertEqual(info["source"], "youtube-music")
+        self.assertEqual(info["accountState"], "disconnected")
+        self.assertFalse(info["degraded"])
+
+    def test_internal_search_never_uses_the_session(self):
+        _tracks, calls, _marks = self._run(
+            [(self._songs(), {"authenticated": False, "authProof": ""})],
+            state="connected", personalized=False)
+        self.assertEqual([c[5] for c in calls], ["none"])
+        self.assertEqual(innertube.last_search_info()["source"],
+                         "youtube-music")
+
+    def test_expired_session_falls_back_labelled(self):
+        expired = innertube.InnerTubeError("HTTP 401", "YTDLP_PROVIDER_BLOCKED",
+                                           http_status=401)
+        tracks, calls, marks = self._run([
+            expired,
+            (self._songs(), {"authenticated": False, "authProof": ""})])
+        self.assertEqual([c[5] for c in calls], ["web", "none"])
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(len(marks["expired"]), 1)
+        info = innertube.last_search_info()
+        self.assertEqual(info["source"],
+                         "youtube-music-anonymous-fallback")
+        self.assertTrue(info["degraded"])
+        self.assertFalse(info["account"])
+        self.assertEqual(info["accountState"], "expired")
+
+    def test_session_error_falls_back_labelled_and_keeps_credential(self):
+        blocked = innertube.InnerTubeError("HTTP 403", "YTDLP_PROVIDER_BLOCKED",
+                                           http_status=403)
+        _tracks, calls, marks = self._run([
+            blocked,
+            (self._songs(), {"authenticated": False, "authProof": ""})])
+        self.assertEqual([c[5] for c in calls], ["web", "none"])
+        self.assertEqual(marks["expired"], [])
+        self.assertEqual(marks["error"], ["YTDLP_PROVIDER_BLOCKED"])
+        info = innertube.last_search_info()
+        self.assertEqual(info["source"],
+                         "youtube-music-anonymous-fallback")
+        self.assertEqual(info["accountState"], "error")
+        self.assertEqual(info["code"], "YTDLP_PROVIDER_BLOCKED")
+
+    def test_no_sapisid_proof_is_not_the_account(self):
+        _tracks, calls, marks = self._run([
+            (self._songs(), {"authenticated": False, "authProof": ""}),
+            (self._songs(), {"authenticated": False, "authProof": ""})])
+        self.assertEqual([c[5] for c in calls], ["web", "none"])
+        self.assertEqual(len(marks["expired"]), 1)
+        info = innertube.last_search_info()
+        self.assertEqual(info["source"],
+                         "youtube-music-anonymous-fallback")
+        self.assertEqual(info["accountState"], "expired")
+        self.assertEqual(info["code"], "WEB_SESSION_NO_COOKIES")
+
+    def test_empty_account_answer_falls_back_labelled(self):
+        only_clip = {"contents": [_music_item(
+            "bcdefghijkl", "Clip", "Artist \\u2022 3:00",
+            "MUSIC_VIDEO_TYPE_OMV")]}
+        tracks, calls, _marks = self._run([
+            (only_clip, {"authenticated": True, "authProof": "sapisid"}),
+            (self._songs(), {"authenticated": False, "authProof": ""})])
+        self.assertEqual([c[5] for c in calls], ["web", "none"])
+        self.assertEqual([t["videoId"] for t in tracks], ["abcdefghijk"])
+        info = innertube.last_search_info()
+        self.assertEqual(info["source"],
+                         "youtube-music-anonymous-fallback")
+        self.assertEqual(info["accountState"], "empty")
+
+    def test_fallback_failure_is_visible_not_masked(self):
+        expired = innertube.InnerTubeError("HTTP 401", "YTDLP_PROVIDER_BLOCKED",
+                                           http_status=401)
+        down = innertube.InnerTubeError("network", "NETWORK_ERROR")
+        with self.assertRaises(innertube.InnerTubeError):
+            self._run([expired, down])
+        info = innertube.last_search_info()
+        self.assertEqual(info["source"],
+                         "youtube-music-anonymous-fallback")
+        self.assertTrue(info["degraded"])
+
+    def test_main_dispatch_personalized_only_for_music(self):
+        seen = []
+        def fake_search(query, max_results, search_type, personalized=False):
+            seen.append((search_type, personalized))
+            return []
+        with patch.object(main.search_api, "search_youtube",
+                          side_effect=fake_search), \
+                patch.object(main.search_api, "last_search_info",
+                             return_value={}):
+            main.request("search", json.dumps(
+                {"query": "x", "type": "music", "personalized": True}))
+            main.request("search", json.dumps(
+                {"query": "x", "type": "video", "personalized": True}))
+            main.request("search", json.dumps(
+                {"query": "x", "type": "music"}))
+        self.assertEqual(seen, [("music", True), ("video", False),
+                                ("music", False)])
 
 
 class AnonymousExtractionTest(unittest.TestCase):
@@ -848,14 +1033,17 @@ class TokenAuditTest(unittest.TestCase):
         # with a token, and a generic TV tile is not a song.
         calls = []
         def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
-            calls.append((host, client, account_required))
+            calls.append((host, client, account_required,
+                          kwargs.get("auth_mode")))
             return {"contents": [_music_item("abcdefghijk", "Song",
-                                             "Artist \u2022 3:00")]}
-        with patch.object(innertube, "_post", side_effect=fake_post), \
+                                             "Artist \u2022 3:00")]}, \
+                {"authenticated": False, "authProof": ""}
+        with patch.object(innertube, "_post_with_metadata", side_effect=fake_post), \
                 patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             tracks = innertube.search_music("song")
-        self.assertEqual(calls, [("music.youtube.com", "WEB_REMIX", False)])
+        self.assertEqual(calls, [("music.youtube.com", "WEB_REMIX",
+                                  False, "none")])
         self.assertEqual(tracks[0]["resultType"], "song")
         self.assertFalse(innertube.last_search_info()["account"])
 

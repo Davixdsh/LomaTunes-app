@@ -704,8 +704,9 @@ def auth_headers(origin, client_name=None, purpose="oauth"):
 
     OAuth Bearer only as TVHTML5. The web session is sent only when
     the caller explicitly asks for purpose="web" (Music home, radio
-    queue, account-menu validation): search, extraction, library and
-    history never ride on the web credential.
+    queue, account-menu validation and the user-facing music
+    search): extraction, downloads, library and history never ride
+    on the web credential.
     """
     if client_name == "TVHTML5":
         token = _access_token()

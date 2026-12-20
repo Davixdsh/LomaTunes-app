@@ -6,13 +6,19 @@ def last_search_info() -> Dict:
     return innertube.last_search_info()
 
 def _search_music(query: str, max_results: int) -> List[Dict]:
+    # Internal matching (flip, playlist import): always anonymous.
     return innertube.search_music(query, max_results)
 
-def search_youtube(query: str, max_results: int = 15, search_type: str = "music") -> List[Dict]:
+def search_youtube(query: str, max_results: int = 15, search_type: str = "music",
+                   personalized: bool = False) -> List[Dict]:
     if not query or not query.strip():
         raise ValueError("INVALID_QUERY: Informe o nome da música.")
     if search_type == "music":
-        return _search_music(query.strip(), max_results)
+        # personalized=True is only the user-facing Músicas search:
+        # a connected web session may authenticate it (see
+        # innertube.search_music). Clips never take this path.
+        return innertube.search_music(query.strip(), max_results,
+                                      personalized=personalized)
     tracks = innertube.search_video(query.strip(), max_results)
     for track in tracks:
         track["duration"] = format_duration(track.get("duration"))
