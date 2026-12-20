@@ -658,7 +658,7 @@ export default function usePlayerPlayback({
           });
         }
         if (!localAvailable && videoStream?.success && rejectedByPlayer
-            && !opts.remoteVideo && videoStream.source !== 'remote-server') {
+            && Platform.OS !== 'windows' && !opts.remoteVideo && videoStream.source !== 'remote-server') {
           invalidateStreamCache(videoResolution.uri, 'video');
           return await loadAndPlay(track, 'video', {
             retry: true, remoteVideo: true,
