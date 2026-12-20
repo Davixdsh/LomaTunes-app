@@ -20,14 +20,18 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
         return innertube.search_music(query.strip(), max_results,
                                       personalized=personalized)
     tracks = innertube.search_video(query.strip(), max_results)
+    cleaned = []
     for track in tracks:
+        track = innertube._clean_track_artist_fields(track)
         track["duration"] = format_duration(track.get("duration"))
         track["artist"] = track.get("artist") or "Desconhecido"
         track["uploader"] = track.get("uploader") or track["artist"]
-    return tracks
+        track["channel"] = track.get("channel") or track["artist"]
+        cleaned.append(track)
+    return cleaned
 
 def extract_info(url: str) -> Dict:
-    info = innertube.extract_info(url)
+    info = innertube._clean_track_artist_fields(innertube.extract_info(url))
     info["duration"] = format_duration(info.get("duration"))
     return info
 

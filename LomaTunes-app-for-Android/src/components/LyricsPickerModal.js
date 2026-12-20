@@ -5,6 +5,7 @@ import FocusManager from '../native/FocusManager';
 import { searchLyricsVersions } from '../services/lyricsService';
 import { approveLyricsVersion, clearApprovedLyrics, getPlayerPreferences, getPreferenceScope, setLyricsDisplay } from '../services/musicPreferencesService';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
+import { cleanArtistName } from '../services/artistService';
 
 export default function LyricsPickerModal({ visible, track, currentLyrics, onClose, onChanged, returnGroup = 'player', returnFocusId = 'player-lyrics-toggle' }) {
   const [openedTrack, setOpenedTrack] = useState(null), [query, setQuery] = useState('');
@@ -20,7 +21,7 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     const currentSession = ++session.current;
     scope.current = getPreferenceScope();
     setOpenedTrack(track); setRecords([]); setSelected(currentLyrics || null); setMessage(''); setSaving(false);
-    const text = `${track?.artist || ''} ${track?.title || ''}`.trim(); setQuery(text);
+    const text = `${cleanArtistName(track?.artist)} ${track?.title || ''}`.trim(); setQuery(text);
     FocusManager.setActiveGroups(['lyrics-picker'], 'lyrics-picker');
     getPlayerPreferences().then(value => { if (session.current === currentSession) setDisplay(normalizeLyricsDisplay(value.lyricsDisplay)); }).catch(error => { if (session.current === currentSession) setMessage(error.message); });
     if (track) search(text, track);

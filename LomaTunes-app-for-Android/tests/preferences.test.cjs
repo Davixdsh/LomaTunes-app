@@ -99,7 +99,7 @@ await test('readiness labels distinguish a reusable URL from an unavailable sour
  const e=environment();e.h.mocks['../services/prefetchService']={onPrefetchChange:()=>()=>{},getPrefetchedStream:(_t,type)=>type==='audio'?{url:'https://media.test/a'}:null,getPrefetchState:(_t,type)=>type==='video'?{status:'error'}:{latencyMs:15}};
  const C=e.h.load('src/components/PlaybackReadiness.js').default;let tree;
  renderer.act(()=>tree=renderer.create(React.createElement(C,{track:song(),mediaType:'audio',loading:false})));
- const texts=tree.root.findAllByType('Text').map(t=>t.props.children).join(' ');assert.ok(texts.includes('Áudio: URL pronta'));assert.ok(texts.includes('Clipe: sob demanda'));
+ const texts=tree.root.findAllByType('Text').map(t=>t.props.children).join(' ');assert.ok(texts.includes('Áudio: URL pronta'));assert.ok(texts.includes('Clipe: indisponível nesta tentativa'));
  renderer.act(()=>tree.unmount());
 });
 await test('cancelling a prefetch releases preparing states so the next window can run',async()=>{
@@ -113,7 +113,7 @@ await test('cancelling a prefetch releases preparing states so the next window c
  for(let i=0;i<15&&!finish;i++)await tick();assert.equal(p.getPrefetchState(song()).status,'downloading');
  p.cancelPrefetch();assert.equal(p.getPrefetchState(song()).status,'cancelled');
  p.schedulePrefetch(window);finish({success:true,url:'https://media.test/old',obtainedAt:Date.now()});
- for(let i=0;i<15;i++)await tick();assert.equal(p.getPrefetchedStream(song()).url,'https://media.test/new');assert.equal(calls,2);p.cancelPrefetch();
+ for(let i=0;i<15;i++)await tick();assert.equal(p.getPrefetchedStream(song()).url,'https://media.test/new');assert.equal(calls,3); // cancelled audio + retried audio + clipp.cancelPrefetch();
 });
 await test('player ignores a prefetched URL for a different recording and exposes the track actually played',async()=>{
  const e=environment();let extracted;

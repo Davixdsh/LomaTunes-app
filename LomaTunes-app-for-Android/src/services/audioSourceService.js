@@ -1,6 +1,6 @@
 import { publisherEvidence, sameArtist } from '../utils/sourceIdentity';
 import { searchTracks, isLocalYtDlpAvailable } from './searchService';
-import { getVideoId, getChannelName, normalizeName, cleanTitleText, parseArtistFromTrack } from './artistService';
+import { getVideoId, getChannelName, normalizeName, cleanTitleText, parseArtistFromTrack, cleanArtistName, isContaminatedArtistName } from './artistService';
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
 import { startOperation, logEvent } from './diagnosticsService';
 
@@ -25,7 +25,7 @@ function trackCacheKey(track) {
   const uri = track.uri || track.id || '';
   if (uri) return `uri:${String(uri)}`;
   const title = String(track.title || '').trim();
-  const artist = String(track.artist || track.author || '').trim();
+  const artist = cleanArtistName(track.artist) || cleanArtistName(track.author);
   if (title || artist) return `ta:${normalizeName(artist)}::${normalizeName(title)}`;
   return null;
 }
@@ -46,7 +46,15 @@ function isCacheValid(entry) {
 function readCache(cache, key, force, query = null) {
   if (force || !key) return null;
   const entry = cache.get(key);
-  if (entry && query && ((query.artist && normalizeName(query.artist) !== normalizeName(entry.artist)) ||
+  // Self-healing: an entry resolved under a contaminated artist
+  // ("M\u00fasica \u2022 X", or the category alone) was searched with the
+  // wrong query and may hold the wrong clip; never serve it again.
+  if (entry && (isContaminatedArtistName(entry.artist)
+      || isContaminatedArtistName(entry.channel))) {
+    cache.delete(key);
+    return null;
+  }
+  if (entry && query && ((query.artist && normalizeName(cleanArtistName(query.artist)) !== normalizeName(entry.artist)) ||
       (query.title && normalizeName(query.title) !== normalizeName(entry.title)))) {
     cache.delete(key);
     return null;
@@ -99,28 +107,34 @@ function identificationTitle(raw) {
 }
 
 function resolveQuery(track) {
-  if (track?.resultType === 'song' && track.artist && track.title) {
-    return { artist: track.artist, title: track.title };
-  }
+  // No verbatim shortcut for resultType 'song': Home/queue/playlist/
+  // history/cache copies of a song can carry a contaminated artist
+  // ("M\u00fasica \u2022 X", the whole subtitle, or "M\u00fasica" alone), and
+  // trusting it verbatim poisoned the clip query and the
+  // artist-mismatch gate. The central identity cleans the structured
+  // artist; the fallback below cleans again.
   const central = getCentralQueryData(track);
-  if (central?.artist && central?.title) {
+  const centralArtist = cleanArtistName(central?.artist);
+  if (centralArtist && central?.title) {
+    const artist = centralArtist.replace(TOPIC_CHANNEL_PATTERN, '$1').trim();
     return {
-      artist: central.artist.trim().replace(TOPIC_CHANNEL_PATTERN, '$1').trim(),
+      artist: cleanArtistName(artist),
       title: identificationTitle(central.titleClean || central.title),
-      rawArtist: central.artist,
+      rawArtist: cleanArtistName(artist),
       rawTitle: central.title,
     };
   }
   const parsed = parseArtistFromTrack(track);
   const channel = getChannelName(track);
-  let rawArtist = String(
-    parsed?.artist || (track?.artist && track.artist !== 'Desconhecido' ? track.artist : '')
-  ).trim();
+  let rawArtist = cleanArtistName(parsed?.artist)
+    || (track?.artist && track.artist !== 'Desconhecido'
+      ? cleanArtistName(track.artist) : '');
   rawArtist = rawArtist.match(TOPIC_CHANNEL_PATTERN)?.[1]?.trim() || rawArtist;
+  rawArtist = cleanArtistName(rawArtist);
   const rawTitle = String(parsed?.title || track?.title || '').trim();
   const title = identificationTitle(rawTitle) || rawTitle;
   const artist = rawArtist || (channel && !/vevo|official|topic|labels|records|entertainment|company/i.test(channel) ? channel : '');
-  return { artist: artist.trim(), title: String(title).trim(), rawArtist, rawTitle };
+  return { artist: cleanArtistName(artist), title: String(title).trim(), rawArtist, rawTitle };
 }
 
 const VARIANT_TERMS = [
@@ -329,8 +343,8 @@ export function getSelectedAudioSource(input) {
     uri: /^https?:\/\//i.test(uri || '') ? uri : `https://www.youtube.com/watch?v=${videoId}`,
     videoId,
     title: track.title || '',
-    artist: track.artist || '',
-    channel: track.channel || '',
+    artist: cleanArtistName(track.artist),
+    channel: cleanArtistName(track.channel),
     kind: catalog ? 'catalog' : 'selected',
     sourceType: catalog ? 'YouTube Music' : 'Faixa selecionada',
     fallback: false,

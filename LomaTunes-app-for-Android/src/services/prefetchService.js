@@ -9,7 +9,7 @@ import { getUrlExpiryMs } from '../utils/streamMetadata';
  */
 
 import { getStreamUrl } from './mediaService';
-import { getVideoId } from './artistService';
+import { getVideoId, cleanArtistName, isContaminatedArtistName } from './artistService';
 import { prefetchLyricsForTrack } from './lyricsService';
 import { resolveAudioSource, resolveVideoSource } from './audioSourceService';
 import {
@@ -166,8 +166,34 @@ export function getPrefetchState(track, mediaType = 'audio') {
   return states.get(taskKey(track, mediaType)) || null;
 }
 
+// A ready/unavailable prefetch is only valid for the exact clean
+// artist/title it was resolved under. A state resolved while the
+// track carried a contaminated artist ("M\u00fasica \u2022 X") searched the
+// wrong clip query, so it must be revalidated, never reused.
+function stateMatchesTrack(state, track) {
+  if (!state || !track) return false;
+  if (state.sourceArtist == null || state.sourceTitle == null) return false;
+  if (isContaminatedArtistName(state.sourceArtist)
+      || isContaminatedArtistName(state.queryArtist)) return false;
+  return cleanArtistName(state.sourceArtist) === cleanArtistName(track.artist)
+    && String(state.sourceTitle) === String(track.title || '');
+}
+
+function identityPatch(track, resolvedSource = null) {
+  return {
+    sourceArtist: cleanArtistName(track?.artist),
+    sourceTitle: String(track?.title || ''),
+    queryArtist: cleanArtistName(resolvedSource?.artist) || cleanArtistName(track?.artist),
+    queryTitle: String(resolvedSource?.title || track?.title || ''),
+  };
+}
+
 export function isPrefetched(track, mediaType = 'audio') {
   const state = getPrefetchState(track, mediaType);
+  if (state?.status === 'ready' && !stateMatchesTrack(state, track)) {
+    states.delete(taskKey(track, mediaType));
+    return false;
+  }
   return state?.status === 'ready' && !isStreamExpired(state);
 }
 
@@ -177,6 +203,10 @@ export function isPrefetched(track, mediaType = 'audio') {
  */
 export function getPrefetchedStream(track, mediaType = 'audio') {
   const state = getPrefetchState(track, mediaType);
+  if (state?.status === 'ready' && !stateMatchesTrack(state, track)) {
+    states.delete(taskKey(track, mediaType));
+    return null;
+  }
   if (!state || state.status !== 'ready' || isStreamExpired(state)) return null;
   return {
     url: state.streamUrl,
@@ -254,7 +284,12 @@ function scheduleRetry(payload, delay = RETRY_DELAY_MS) {
 
 async function prepareTask(track, mediaType, role, displayRole, session) {
   const originalKey = taskKey(track, mediaType);
-  const existing = states.get(originalKey);
+  let existing = states.get(originalKey);
+  if ((existing?.status === 'ready' || existing?.status === 'unavailable')
+      && !stateMatchesTrack(existing, track)) {
+    removeState(originalKey);
+    existing = null;
+  }
 
   if (existing?.status === 'ready' && !isStreamExpired(existing)) return { status: 'ready' };
   if (existing?.status === 'downloading') return { status: 'downloading' };
@@ -290,7 +325,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
       // No official clip for this track: a settled answer, not an error.
       // Retrying it every window would burn searches for nothing; the
       // state is pruned when the track leaves the next-three window.
-      setState(originalKey, { key: originalKey, type: mediaType, status: 'unavailable', title: track?.title || '', error: null });
+      setState(originalKey, { key: originalKey, type: mediaType, status: 'unavailable', title: track?.title || '', error: null, ...identityPatch(track, resolvedSource) });
       logEvent('PREFETCH', 'Clipe indisponível para a faixa (sem nova tentativa na janela)', { level: 'warn' });
       return { status: 'unavailable' };
     }
@@ -320,6 +355,7 @@ async function prepareTask(track, mediaType, role, displayRole, session) {
       uri: effectiveUri || null,
       originalUri: track?.uri || null,
       title: track?.title || '',
+      ...identityPatch(track, resolvedSource),
       fileSize: 0,
       error: null,
       resolvedSource: resolvedSource || null,
@@ -496,7 +532,12 @@ function buildWindowTasks(ahead, current) {
     // fully ready (both versions) before work starts on the one after.
     for (const mediaType of ['audio', 'video']) {
       const key = taskKey(track, mediaType);
-      const state = states.get(key);
+      let state = states.get(key);
+      if ((state?.status === 'ready' || state?.status === 'unavailable')
+          && !stateMatchesTrack(state, track)) {
+        states.delete(key);
+        state = null;
+      }
       if (seen.has(key) || state?.status === 'downloading'
         || state?.status === 'unavailable'
         // Error backoff: a blocked/failed task is not re-extracted
@@ -598,7 +639,8 @@ export function cancelPrefetch() {
 export function clearPrefetchState(track, mediaType = 'audio') {
   const key = taskKey(track, mediaType);
   const state = states.get(key);
-  if (state && (state.status === 'ready' || state.status === 'error')) {
+  if (state && (state.status === 'ready' || state.status === 'error'
+      || state.status === 'unavailable')) {
     removeState(key);
     return true;
   }

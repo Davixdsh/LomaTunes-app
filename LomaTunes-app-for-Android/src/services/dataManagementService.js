@@ -19,12 +19,15 @@ import { resetRecommendationProfileMemory } from './recommendationProfileService
 import { resetMusicPreferencesMemory } from './musicPreferencesService';
 import { resetOfflineMemory } from './offlineService';
 import { clearSearchCache } from './searchService';
+import { clearAudioSourceCache } from './audioSourceService';
 import { youtubeAuthClearAll, youtubeAuthSetProfile, deleteOfflineFiles } from '../native/YtDlpBridge';
 import { clearWebSessionConsent } from './youtubeWebSessionService';
 import { notifyYouTubeAccountChanged } from './youtubeAccountService';
 import { clearPlayerQueueSession } from './playerQueueSession';
 
 export async function clearAllCache() {
+  clearAudioSourceCache();
+  clearSearchCache();
   const results = await Promise.allSettled([
     clearLyricsCache(),
     clearMediaCache('audio'),
@@ -98,6 +101,7 @@ export async function clearProfileData() {
   resetMusicPreferencesMemory();
   resetOfflineMemory();
   clearSearchCache();
+  clearAudioSourceCache();
   const cache = await clearAllCache();
   return { success: true, removed: removedKeys + cloudRemoved + (cache.removed || 0), removedKeys, cloudRemoved };
 }
@@ -209,6 +213,7 @@ export async function deleteProfile(profileId) {
       resetMusicPreferencesMemory();
       resetOfflineMemory();
       clearSearchCache();
+      clearAudioSourceCache();
       notifyYouTubeAccountChanged({ signedIn: false });
     }
     const removed = await removeProfile(profileId);
@@ -256,6 +261,7 @@ export async function clearAppData() {
     resetMusicPreferencesMemory();
     resetOfflineMemory();
     clearSearchCache();
+    clearAudioSourceCache();
     const cache = await clearAllCache();
     return { success: true, removed: dataKeys.length + (cloud.removed || 0) + (cache.removed || 0),
              removedKeys: dataKeys.length, cloudRemoved: cloud.removed || 0 };

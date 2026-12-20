@@ -42,7 +42,7 @@ import {
   topProfileEntries,
 } from './recommendationProfileService';
 import { getDb, isFirebaseUnavailableError } from '../config/firebase';
-import { getChannelName } from './artistService';
+import { getChannelName, cleanArtistName, cleanArtistList, cleanTrackArtistFields } from './artistService';
 import {
   addTrackToLocalPlaylist,
   createLocalPlaylist,
@@ -54,7 +54,7 @@ import {
 function sourceMetadata(track) {
   return { channel: getChannelName(track), originalTitle: track.originalTitle || track.title || '', duration: track.duration || '00:00',
     track: typeof track.track === 'string' ? track.track : '',
-    artists: Array.isArray(track.artists) ? track.artists.map(artist => typeof artist === 'string' ? artist : artist?.name || '').filter(Boolean) : [],
+    artists: cleanArtistList(track.artists),
     resultType: track.resultType || '', videoType: track.videoType || track.video_type || '' };
 }
 
@@ -95,7 +95,10 @@ function jsonSafe(value) {
 async function readHomeCache(kind, userId) {
   try {
     const parsed = JSON.parse(await AsyncStorage.getItem(homeCacheKey(kind, userId)) || 'null');
-    return Array.isArray(parsed) ? parsed : [];
+    // Old Home snapshots can carry contaminated artists; clean on read.
+    return Array.isArray(parsed)
+      ? parsed.map(item => (item && typeof item === 'object'
+        ? cleanTrackArtistFields(item) : item)) : [];
   } catch (_) {
     return [];
   }
@@ -117,7 +120,7 @@ function localTrack(track, count) {
   return {
     id: String(id),
     title: track.title,
-    artist: track.artist || track.author || '',
+    artist: cleanArtistName(track.artist) || cleanArtistName(track.author),
     artworkUrl: track.artworkUrl || '',
     uri,
     isMusicTrack: track.isMusicTrack === true,
@@ -195,7 +198,7 @@ async function localMyMix(userId, maxResults) {
     if (!key) continue;
     if (!groups.has(key)) {
       groups.set(key, {
-        artist: track.artist || track.author || key,
+        artist: cleanArtistName(track.artist) || cleanArtistName(track.author) || key,
         trackIds: new Set(),
         totalPlays: 0,
         artworkUrl: '',
@@ -210,7 +213,7 @@ async function localMyMix(userId, maxResults) {
   const fromProfile = topProfileEntries(profile?.artists, maxResults).map(entry => {
     const group = groups.get(entry.key);
     return {
-      artist: entry.label || entry.key,
+      artist: cleanArtistName(entry.label) || entry.key,
       trackCount: group ? group.trackIds.size : entry.count,
       totalPlays: group ? Math.max(group.totalPlays, entry.count) : entry.count,
       artworkUrl: group?.artworkUrl || '',
@@ -221,7 +224,7 @@ async function localMyMix(userId, maxResults) {
     // the mix instead of being hidden by the older cloud snapshot.
     const seen = new Set(cached.map(entry =>
       recommendationArtistKey({ artist: entry.artist })));
-    const merged = [...cached];
+    const merged = cached.map(entry => ({ ...entry, artist: cleanArtistName(entry.artist) || entry.artist }));
     for (const entry of fromProfile) {
       if (merged.length >= maxResults) break;
       const key = recommendationArtistKey({ artist: entry.artist });
@@ -289,6 +292,7 @@ function degradedResult(items, error) {
  * Increment the track's play counter.
  */
 export async function reportPlay(userId, trackData) {
+  trackData = cleanTrackArtistFields(trackData || {});
   try {
     const db = getDb();
     const trackRef = doc(db, 'users', userId, 'Most played songs', trackData.id || trackData.uri);
@@ -297,6 +301,11 @@ export async function reportPlay(userId, trackData) {
     
     if (existing.exists()) {
       await updateDoc(trackRef, {
+        // Heal a contaminated artist/title stored by an older build.
+        title: trackData.title,
+        artist: cleanArtistName(trackData.artist) || cleanArtistName(trackData.author),
+        artworkUrl: trackData.artworkUrl || '',
+        uri: trackData.uri,
         isMusicTrack: isMusicContent(trackData),
         ...sourceMetadata(trackData),
         count: increment(1),
@@ -305,7 +314,7 @@ export async function reportPlay(userId, trackData) {
     } else {
       await setDoc(trackRef, {
         title: trackData.title,
-        artist: trackData.artist || trackData.author || '',
+        artist: cleanArtistName(trackData.artist) || cleanArtistName(trackData.author),
         artworkUrl: trackData.artworkUrl || '',
         uri: trackData.uri,
       isMusicTrack: isMusicContent(trackData),
@@ -338,13 +347,14 @@ export async function reportPlay(userId, trackData) {
  * Add a song to the playback history.
  */
 async function addToHistory(userId, trackData) {
+  trackData = cleanTrackArtistFields(trackData || {});
   try {
     const db = getDb();
     const historyRef = doc(collection(db, 'users', userId, 'History'));
     
     await setDoc(historyRef, {
       title: trackData.title,
-      artist: trackData.artist || trackData.author || '',
+      artist: cleanArtistName(trackData.artist) || cleanArtistName(trackData.author),
       artworkUrl: trackData.artworkUrl || '',
       uri: trackData.uri,
       isMusicTrack: isMusicContent(trackData),
@@ -398,7 +408,7 @@ export async function getMostPlayed(userId, maxResults = 20) {
       tracks.push({
         id: docSnap.id,
         title: data.title,
-        artist: data.artist || '',
+        artist: cleanArtistName(data.artist) || cleanArtistName(data.author),
         artworkUrl: data.artworkUrl || '',
         uri: data.uri,
         isMusicTrack: data.isMusicTrack === true,
@@ -438,7 +448,7 @@ export async function getMyMix(userId, maxResults = 10) {
 
     snapshot.forEach((docSnap) => {
       const data = docSnap.data();
-      const artist = data.artist || 'Desconhecido';
+      const artist = cleanArtistName(data.artist) || cleanArtistName(data.author) || 'Desconhecido';
 
       if (!artistMap.has(artist)) {
         artistMap.set(artist, {
@@ -507,7 +517,7 @@ export async function getHistory(userId, maxResults = 50) {
       history.push({
         id: docSnap.id,
         title: data.title,
-        artist: data.artist || '',
+        artist: cleanArtistName(data.artist) || cleanArtistName(data.author),
         artworkUrl: data.artworkUrl || '',
         uri: data.uri,
         isMusicTrack: data.isMusicTrack === true,
@@ -567,7 +577,7 @@ export async function addToPlaylist(userId, playlistId, trackData) {
       id: trackData.id || docId,
       videoId: trackData.videoId || null,
       title: trackData.title,
-      artist: trackData.artist || trackData.author || '',
+      artist: cleanArtistName(trackData.artist) || cleanArtistName(trackData.author),
       artworkUrl: trackData.artworkUrl || '',
       uri: trackData.uri,
       isMusicTrack: isMusicContent(trackData),

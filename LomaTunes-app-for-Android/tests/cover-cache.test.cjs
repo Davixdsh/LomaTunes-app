@@ -13,16 +13,16 @@ function loadService(storage) {
     .replace(/^export\s+/gm, '');
   const artist = new Function(
     'AsyncStorage',
-    `${artistSource}; return { getVideoId, normalizeName, cleanTitleText, parseArtistFromTrack };`,
+    `${artistSource}; return { getVideoId, normalizeName, cleanTitleText, parseArtistFromTrack, cleanArtistName, cleanNormalizedArtistKey };`,
   )(storage);
   const coverSource = read('src/services/coverCacheService.js')
     .replace(/^import[\s\S]*?;\n/gm, '')
     .replace(/export default \{[\s\S]*?\};?\s*$/, '')
     .replace(/^export\s+/gm, '');
   return new Function(
-    'AsyncStorage', 'getVideoId', 'normalizeName', 'cleanTitleText', 'parseArtistFromTrack',
+    'AsyncStorage', 'getVideoId', 'normalizeName', 'cleanTitleText', 'parseArtistFromTrack', 'cleanArtistName', 'cleanNormalizedArtistKey',
     `${coverSource}; return { COVER_CACHE_KEY, YOUTUBE_COVER_ONLY, coverKeysForTrack, warmCoverCache, getCachedCoverUrl, rememberCover, clearCoverCache, sizedCoverUrl };`,
-  )(storage, artist.getVideoId, artist.normalizeName, artist.cleanTitleText, artist.parseArtistFromTrack);
+  )(storage, artist.getVideoId, artist.normalizeName, artist.cleanTitleText, artist.parseArtistFromTrack, artist.cleanArtistName, artist.cleanNormalizedArtistKey);
 }
 
 function fakeStorage(initial = {}) {

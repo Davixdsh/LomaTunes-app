@@ -1,4 +1,5 @@
 import { getUrlExpiryMs, normalizePlayerHeaders, createPlaybackSource } from '../utils/streamMetadata';
+import { cleanArtistName } from './artistService';
 /**
  * MediaService - LomaTunes Mobile  
  * 
@@ -249,7 +250,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
           mediaType: type,
           quality,
           title: result.title || trackMeta?.title || '',
-          artist: trackMeta?.artist || '',
+          artist: cleanArtistName(trackMeta?.artist),
           duration: result.duration || 0,
         };
         currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
@@ -332,7 +333,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
       mediaType: type,
       quality,
       title: data.title || trackMeta?.title || '',
-      artist: trackMeta?.artist || '',
+      artist: cleanArtistName(trackMeta?.artist),
       duration: data.duration || 0,
     };
     createPlaybackSource(streamData, type); // Validate before caching a remote response.

@@ -8,6 +8,7 @@
  * actions back. Android never shows the button and never loads the module;
  * these helpers stay platform-free so they are unit-testable in Node.
  */
+import { cleanArtistName } from '../services/artistService';
 
 export const MINI_PLAYER_ACTIONS = [
   'toggle',
@@ -74,7 +75,7 @@ export function buildMiniPlayerState({
     : '';
   return {
     title: String(track?.title || '—'),
-    artist: String(track?.artist || ''),
+    artist: cleanArtistName(track?.artist),
     // The native window decodes with GDI+, which has no WebP codec: prefer
     // the original (JPEG) artwork and keep the hi-res LRC.RED cover as the
     // fallback the native side tries second.

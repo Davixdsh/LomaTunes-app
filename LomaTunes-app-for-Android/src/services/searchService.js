@@ -16,6 +16,7 @@ import * as YtDlpBridge from '../native/YtDlpBridge';
 import { pickLargestArtworkUrl } from '../utils/artworkUrl';
 import { onYouTubeAccountChange, getYouTubeAccountStatus } from './youtubeAccountService';
 import { getActiveProfileId, onProfileChange } from './profileService';
+import { cleanArtistName, cleanTrackArtistFields } from './artistService';
 import {
   startOperation,
   logEvent,
@@ -29,12 +30,12 @@ const cache = new Map();
 const pendingSearches = new Map();
 const searchVersions = new Map();
 const CACHE_TTL = 10 * 60 * 1000;
-// v3: keys now also carry the local profile and the auth scope
-// (web-account vs anonymous), so personalized results never leak
-// across profiles and anonymous results are never served as the
-// account's (v2 keys had neither dimension). The versioned key
-// never reads older entries; user data is untouched.
-export const SEARCH_CACHE_VERSION = 'v3';
+// v4: artist/channel fields are cleaned of shelf category prefixes
+// ("M\u00fasica \u2022 Artist") on every surface, so results cached by older
+// builds with a contaminated artist must never be served again.
+// (v3 added the local profile + auth scope to the key.) The versioned
+// key never reads older entries; user data is untouched.
+export const SEARCH_CACHE_VERSION = 'v4';
 // Bumped on every clear (account/profile change): a search that
 // started before the clear must not write its results afterwards,
 // even if a same-key search since reused its version number.
@@ -105,15 +106,9 @@ function textValue(value) {
   return typeof value === 'string' ? value : value?.name || value?.title || value?.text || '';
 }
 
-// Category labels YouTube prefixes to the artist line ("Song • Artist",
-// localized, bullet-separated) are shelf metadata, not the artist: a
-// contaminated artist breaks lyrics and the audio/clip flip search.
-const CATEGORY_PREFIX = /^(?:song|music|m\u00fasica|musica|canci\u00f3n|cancion|chanson|video|v\u00eddeo|clip|clipe)\s*\u2022\s*/i;
-export function cleanArtistName(value) {
-  let cleaned = String(value || '').trim();
-  while (CATEGORY_PREFIX.test(cleaned)) cleaned = cleaned.replace(CATEGORY_PREFIX, '').trim();
-  return cleaned;
-}
+// The category-strip lives in artistService (single source of truth
+// for every surface); re-exported here for existing importers.
+export { cleanArtistName };
 
 function normalizeTrack(track) {
   if (!track || typeof track !== 'object') return null;
@@ -137,16 +132,22 @@ function normalizeTrack(track) {
   const id = String(track.id || videoId || track.encoded || uri);
   const artists = Array.isArray(track.artists)
     ? track.artists.map(textValue).map(cleanArtistName).filter(Boolean) : [];
-  const channel = textValue(track.channel) || textValue(track.channelTitle) || textValue(track.uploader) || textValue(track.author);
+  const channel = cleanArtistName(textValue(track.channel))
+    || cleanArtistName(textValue(track.channelTitle))
+    || cleanArtistName(textValue(track.uploader))
+    || cleanArtistName(textValue(track.author));
   return {
     ...track,
     id,
     videoId,
     channel,
+    channelTitle: cleanArtistName(textValue(track.channelTitle)) || channel,
+    uploader: cleanArtistName(textValue(track.uploader)) || channel,
+    author: cleanArtistName(textValue(track.author)) || channel,
     channel_is_verified: track.channel_is_verified === true || track.channelIsVerified === true || track.author?.isVerified === true,
     title: textValue(track.title) || track.track || 'Sem título',
     artist: cleanArtistName(textValue(track.artist)) || artists.join(' feat. ')
-      || cleanArtistName(textValue(track.author)) || channel || 'Desconhecido',
+      || channel || 'Desconhecido',
     artists,
     album: textValue(track.album),
     duration: formatDuration(track.duration_seconds || track.duration),
@@ -389,7 +390,7 @@ export async function getVideoInfo(url, options = {}) {
   if (useLocalYtDlp && !options.remoteOnly) {
     try {
       const result = await YtDlpBridge.extractInfo(url);
-      if (result?.success) return { success: true, info: result.info, source: 'local-ytdlp' };
+      if (result?.success) return { success: true, info: cleanTrackArtistFields(result.info || {}), source: 'local-ytdlp' };
       if (result?.code === 'CANCELLED') return result;
     } catch (error) {
       console.warn('[SearchService] Info local falhou:', error.message);
@@ -401,7 +402,7 @@ export async function getVideoInfo(url, options = {}) {
     const data = await readJsonResponse(response, 'Informações do vídeo');
     const info = data.info || data;
     if (data.success === false || data.error || !info?.title) return { success: false, code: 'INVALID_VIDEO_INFO', error: 'O provedor não retornou metadados de vídeo válidos.' };
-    return { success: true, info, source: 'remote-server' };
+    return { success: true, info: cleanTrackArtistFields(info), source: 'remote-server' };
   } catch (error) {
     return { success: false, code: error.code || 'REMOTE_INFO_ERROR', error: error.message };
   }

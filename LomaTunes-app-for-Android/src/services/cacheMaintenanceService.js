@@ -386,6 +386,16 @@ export async function forgetDownloadedFile({ filePath } = {}) {
  * favorites, history and user downloads are untouched. */
 export async function clearMediaCache(type) {
   const mediaType = type === 'video' ? 'video' : 'audio';
+  if (mediaType === 'video') {
+    // Clearing videoclipes also drops the in-memory clip resolution
+    // and the search cache, so a clip resolved/searched under a
+    // contaminated artist cannot survive the clear. Lazy requires:
+    // audioSourceService imports searchService, and a static cycle
+    // through here would break module loading.
+    try { require('./audioSourceService').clearAudioSourceCache(); } catch (_) {}
+    try { require('./searchService').clearSearchCache(); } catch (_) {}
+    try { require('./prefetchService').clearAllPrefetchStates(); } catch (_) {}
+  }
   await loadRegistry();
   const entries = Object.values(memoryRegistry || {}).filter(e => e?.type === mediaType && e.filePath && e.emReproducao !== true);
   if (!entries.length) return { success: true, removed: 0, freedBytes: 0 };

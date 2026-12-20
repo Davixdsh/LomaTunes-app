@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { collection, doc, getDocs, runTransaction } from 'firebase/firestore';
 import { getDb, getFirebaseAuth, ensurePreferencesSession } from '../config/firebase';
 import { getQueryData } from './trackIdentificationService';
-import { normalizeName, getVideoId } from './artistService';
+import { normalizeName, getVideoId, cleanArtistName, cleanNormalizedArtistKey } from './artistService';
 import { logEvent, startOperation } from './diagnosticsService';
 import { normalizeLyricsChoice, normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 import { profileScopedScope, isDefaultProfile } from './profileService';
@@ -27,7 +27,7 @@ function normalizePreferences(data = {}) {
   const saved = data.approved;
   if (saved && validId(saved.videoId)) result.approved = {
     videoId: saved.videoId, uri: `https://www.youtube.com/watch?v=${saved.videoId}`,
-    title: String(saved.title || ''), artist: String(saved.artist || ''), channel: String(saved.channel || ''),
+    title: String(saved.title || ''), artist: cleanArtistName(saved.artist), channel: cleanArtistName(saved.channel),
     kind: 'user-approved', sourceType: 'User', confidence: 100, userApproved: true, fallback: false,
   };
   result.rejectedAudioIds = Array.isArray(data.rejectedAudioIds) ? data.rejectedAudioIds.filter(validId) : [];
@@ -41,18 +41,27 @@ function normalizePreferences(data = {}) {
   return result;
 }
 
-export function resetMusicPreferencesMemory() { entries.clear(); loads.clear(); libraries.clear(); }
+export function resetMusicPreferencesMemory() {
+  entries.clear(); loads.clear(); libraries.clear();
+  aliasChecked.clear(); aliasLoads.clear(); allKeysPromise = null;
+}
 
 export function getPreferenceScope() {
   // Extra local profiles keep their own preferences/likes/feedback and
   // never sync them into the shared Firebase account.
   try { const user = getFirebaseAuth().currentUser; return profileScopedScope(user && !user.isAnonymous ? user.uid : 'guest'); } catch (_) { return profileScopedScope('guest'); }
 }
-export function recordingPreferenceId(track) {
+function identityParts(track) {
   const query = getQueryData(track);
-  const artist = normalizeName(query.artist || track?.artist || '').replace(/\s+topic$/, '');
+  const artist = cleanNormalizedArtistKey(
+    normalizeName(cleanArtistName(query.artist) || cleanArtistName(track?.artist))
+      .replace(/\s+topic$/, ''));
   const title = normalizeName(query.titleClean || query.title || track?.title || '');
-  const identity = `${artist}::${title || getVideoId(track) || ''}`;
+  return { artist, title: title || getVideoId(track) || '', query };
+}
+
+function idFromIdentity(artist, title) {
+  const identity = `${artist}::${title}`;
   const id = `song_${encodeURIComponent(identity)}`;
   if (id.length <= 1200) return id;
   // Firestore limits document IDs to 1500 bytes. Keep Unicode code points
@@ -60,6 +69,125 @@ export function recordingPreferenceId(track) {
   let left = 0x811c9dc5, right = 0x9e3779b9;
   for (let index = 0; index < identity.length; index++) { left = Math.imul(left ^ identity.charCodeAt(index), 16777619); right = Math.imul(right ^ identity.charCodeAt(index), 2246822519); }
   return `song_${encodeURIComponent([...identity].slice(0, 80).join(''))}_${(left >>> 0).toString(16).padStart(8, '0')}${(right >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export function recordingPreferenceId(track) {
+  const { artist, title } = identityParts(track);
+  return idFromIdentity(artist, title);
+}
+
+// Ids an older build may have written for this recording while the
+// artist was contaminated ("M\u00fasica \u2022 X" -> "musica x", the whole
+// subtitle, or the category alone). Reading them is an ALIAS only:
+// knowledge is copied into the clean id, the legacy local entry and
+// the legacy Firestore documents are never deleted or rewritten.
+const LEGACY_CATEGORY_PREFIXES = ['musica', 'song', 'music', 'video',
+  'clipe', 'clip', 'cancion', 'chanson', 'single', 'album', 'ep', 'playlist'];
+export function legacyRecordingPreferenceIds(track) {
+  const { artist, title, query } = identityParts(track);
+  const forms = [];
+  const add = (form) => { if (form && !forms.includes(form)) forms.push(form); };
+  // Exact contaminated form, when the caller still holds the old track.
+  add(normalizeName(query.artist || '').replace(/\s+topic$/, ''));
+  add(normalizeName(track?.artist || '').replace(/\s+topic$/, ''));
+  for (const category of LEGACY_CATEGORY_PREFIXES) {
+    if (artist) add(`${category} ${artist}`);
+  }
+  for (const category of ['musica', 'song', 'music', 'video']) add(category);
+  if (artist) {
+    add(`${artist} album`); add(`${artist} single`); add(`${artist} ep`);
+    add(`musica ${artist} album`); add(`musica ${artist} single`);
+  }
+  const cleanId = idFromIdentity(artist, title);
+  return forms
+    .filter(form => form && form !== artist)
+    .map(form => idFromIdentity(form, title))
+    .filter(id => id !== cleanId);
+}
+
+/** Primary wins; fallback only fills what primary does not know. */
+function mergePreferenceData(primary, fallback) {
+  const main = normalizePreferences(primary);
+  const extra = normalizePreferences(fallback);
+  return normalizePreferences({
+    approved: main.approved || extra.approved,
+    rejectedAudioIds: [...new Set([...main.rejectedAudioIds, ...extra.rejectedAudioIds])],
+    feedback: main.feedback !== 'neutral' ? main.feedback : extra.feedback,
+    offsets: { ...extra.offsets, ...main.offsets },
+    dataSaver: main.dataSaver,
+    approvedLyrics: main.approvedLyrics || extra.approvedLyrics,
+    lyricsDisplay: main.lyricsDisplay,
+  });
+}
+
+const aliasChecked = new Set();
+const aliasLoads = new Map();
+let allKeysPromise = null;
+function existingStorageKeys() {
+  if (!allKeysPromise) {
+    allKeysPromise = (typeof AsyncStorage.getAllKeys === 'function'
+      ? AsyncStorage.getAllKeys() : Promise.resolve(null))
+      .then(keys => (Array.isArray(keys) ? new Set(keys.map(String)) : null))
+      .catch(() => null);
+  }
+  return allKeysPromise;
+}
+function invalidateAliasIndex() {
+  aliasChecked.clear();
+  allKeysPromise = null;
+}
+
+/**
+ * Copy any legacy contaminated-id knowledge for this track into the
+ * clean id (local storage; Firestore legacy docs are merged in sync()).
+ * Runs once per song per session; the storage key list is scanned
+ * once, so a queue full of songs does not fan out into per-song reads
+ * when no legacy entry exists.
+ */
+async function ensureLegacyAlias(track) {
+  const scope = getPreferenceScope();
+  const id = recordingPreferenceId(track);
+  const entry = await load(id, scope);
+  entry.legacyIds = legacyRecordingPreferenceIds(track);
+  const checkKey = `${scope}/${id}`;
+  // Concurrent callers must wait for the same alias run: returning
+  // early here would let a later mutation overtake an earlier one
+  // that is still waiting for the alias merge.
+  if (aliasLoads.has(checkKey)) return aliasLoads.get(checkKey);
+  if (aliasChecked.has(checkKey)) return entry;
+  const run = (async () => {
+    const scopes = [scope];
+    if (scope !== 'guest' && isDefaultProfile()) scopes.push('guest');
+    const knownKeys = await existingStorageKeys();
+    for (const legacyScope of scopes) {
+      for (const legacyId of entry.legacyIds) {
+        const key = entryKey(legacyScope, legacyId);
+        if (knownKeys && !knownKeys.has(key)) continue;
+        let stored = null;
+        try { stored = JSON.parse(await AsyncStorage.getItem(key) || 'null'); }
+        catch (_) { stored = null; }
+        if (!stored?.data) continue;
+        const legacyData = normalizePreferences(stored.data);
+        const legacyPending = (Array.isArray(stored.pending) ? stored.pending : [])
+          .filter(action => SHARED_ACTIONS.has(action.type));
+        if (!hasKnowledge(legacyData) && legacyData.feedback === 'neutral'
+            && !legacyPending.length) continue;
+        await serialized(entryKey(scope, id), async () => {
+          const previous = entry.data;
+          entry.data = mergePreferenceData(entry.data, legacyData);
+          const known = new Set(entry.pending.map(action => action.id));
+          entry.pending = [...entry.pending,
+            ...legacyPending.filter(action => !known.has(action.id))];
+          await persist(entry);
+          notify(entry, previous);
+        });
+      }
+    }
+    aliasChecked.add(checkKey);
+    return entry;
+  })().catch(() => entry).finally(() => aliasLoads.delete(checkKey));
+  aliasLoads.set(checkKey, run);
+  return run;
 }
 function entryKey(scope, id) { return `${PREFIX}${scope}/${id}`; }
 function notify(entry, previous = entry.data) {
@@ -128,16 +256,53 @@ async function sync(entry) {
       const cloudData = await runTransaction(getDb(), async transaction => {
         const personalSnapshot = await transaction.get(reference);
         const communitySnapshot = shared ? await transaction.get(shared) : null;
+        // Legacy contaminated-id documents (this recording under
+        // "musica x::title" etc.) merge UNDER the clean documents:
+        // knowledge is copied to the clean id, legacy documents are
+        // never deleted or rewritten. A clean shared document that
+        // exists but is empty is a clear-knowledge tombstone, and a
+        // clean personal document owns the feedback: in both cases
+        // the legacy copy must not resurrect what was cleared.
+        let legacyFallback = null;
+        if (shared && entry.legacyIds?.length && !entry.legacyCloudChecked) {
+          let fallback = blank();
+          for (const legacyId of entry.legacyIds) {
+            const legacyPersonal = await transaction.get(
+              doc(getDb(), 'users', user.uid, 'MusicPreferences', legacyId));
+            const legacyShared = await transaction.get(
+              doc(getDb(), 'MusicKnowledge', legacyId));
+            if (legacyPersonal.exists()) {
+              fallback = mergePreferenceData(fallback, legacyPersonal.data());
+            }
+            if (legacyShared.exists()) {
+              fallback = mergePreferenceData(fallback, legacyShared.data());
+            }
+          }
+          if (communitySnapshot?.exists() && !hasKnowledge(communitySnapshot.data())) {
+            Object.assign(fallback, sharedData(blank()));
+          }
+          if (personalSnapshot.exists()) fallback.feedback = 'neutral';
+          if (hasKnowledge(fallback) || fallback.feedback !== 'neutral') {
+            legacyFallback = fallback;
+          }
+          entry.legacyCloudChecked = true;
+        }
         const legacy = { ...entry.data, ...(personalSnapshot.exists() ? personalSnapshot.data() : {}) };
-        const base = normalizePreferences({ ...legacy, ...(communitySnapshot?.exists() ? communitySnapshot.data() : {}) });
+        let base = normalizePreferences({ ...legacy, ...(communitySnapshot?.exists() ? communitySnapshot.data() : {}) });
+        if (legacyFallback) base = mergePreferenceData(base, legacyFallback);
         const updated = sent.reduce(applyMusicPreference, base);
         const stamp = { updatedAt: new Date().toISOString() };
         // A cleared shared document is retained as a tombstone, so an older
         // device cannot restore deleted approvals merely by reading its cache.
-        if (shared && (sent.some(action => SHARED_ACTIONS.has(action.type)) || (!communitySnapshot.exists() && hasKnowledge(updated)))) {
+        if (shared && (sent.some(action => SHARED_ACTIONS.has(action.type))
+            || (!communitySnapshot.exists() && hasKnowledge(updated))
+            || (legacyFallback && hasKnowledge(legacyFallback) && hasKnowledge(updated)))) {
           transaction.set(shared, { ...sharedData(updated), ...stamp }, { merge: true });
         }
-        if (sent.some(action => !SHARED_ACTIONS.has(action.type)) || (!shared && !personalSnapshot.exists())) {
+        if (sent.some(action => !SHARED_ACTIONS.has(action.type))
+            || (!shared && !personalSnapshot.exists())
+            || (legacyFallback && legacyFallback.feedback !== 'neutral'
+              && !personalSnapshot.exists())) {
           transaction.set(reference, { feedback: updated.feedback, dataSaver: updated.dataSaver, lyricsDisplay: updated.lyricsDisplay, ...stamp }, { merge: true });
         }
         return updated;
@@ -158,6 +323,7 @@ async function sync(entry) {
       return true;
     } catch (error) {
       entry.cloud = 'pending';
+      entry.legacyCloudChecked = false;
       operation.warn('Preferências locais; sincronização pendente', { code: error.code || error.name });
       return false;
     }
@@ -182,7 +348,14 @@ async function read(id, options = {}) {
   if (entry.scope !== getPreferenceScope() && !options.scopeRetry) return read(id, { ...options, scopeRetry: true });
   return snapshot(entry);
 }
-export function getSongPreferences(track, options) { return read(recordingPreferenceId(track), options); }
+export async function getSongPreferences(track, options) {
+  await ensureLegacyAlias(track).catch(() => null);
+  return read(recordingPreferenceId(track), options);
+}
+async function mutateForTrack(track, action) {
+  await ensureLegacyAlias(track).catch(() => null);
+  return mutate(recordingPreferenceId(track), action);
+}
 export function getPlayerPreferences(options) { return read('player_settings', options); }
 async function mutate(id, action) {
   const entry = await load(id);
@@ -210,19 +383,19 @@ export function approveStudioVersion(track, source) {
   const videoId = getVideoId(source) || source?.videoId;
   if (!validId(videoId)) return Promise.reject(new Error('Versão sem ID de vídeo válido.'));
   const saved = { videoId, uri: `https://www.youtube.com/watch?v=${videoId}`, title: String(source.title || track.title || ''),
-    artist: String(source.artist || track.artist || ''), channel: String(source.channel || ''), kind: 'user-approved', sourceType: 'User', confidence: 100, fallback: false, userApproved: true };
-  return mutate(recordingPreferenceId(track), { type: 'approve', source: saved });
+    artist: cleanArtistName(source.artist) || cleanArtistName(track.artist), channel: cleanArtistName(source.channel), kind: 'user-approved', sourceType: 'User', confidence: 100, fallback: false, userApproved: true };
+  return mutateForTrack(track, { type: 'approve', source: saved });
 }
 export function rejectStudioVersion(track, source) {
   const videoId = getVideoId(source) || source?.videoId;
   if (!validId(videoId)) return Promise.reject(new Error('Versão sem ID de vídeo válido.'));
-  return mutate(recordingPreferenceId(track), { type: 'reject', videoId });
+  return mutateForTrack(track, { type: 'reject', videoId });
 }
-export function allowStudioVersion(track, videoId) { return mutate(recordingPreferenceId(track), { type: 'allow', videoId }); }
-export function clearApprovedStudio(track) { return mutate(recordingPreferenceId(track), { type: 'unpin' }); }
+export function allowStudioVersion(track, videoId) { return mutateForTrack(track, { type: 'allow', videoId }); }
+export function clearApprovedStudio(track) { return mutateForTrack(track, { type: 'unpin' }); }
 export function setSongFeedback(track, value) {
   if (!['liked', 'blocked', 'neutral'].includes(value)) return Promise.reject(new Error('Preferência inválida.'));
-  return mutate(recordingPreferenceId(track), { type: 'feedback', value });
+  return mutateForTrack(track, { type: 'feedback', value });
 }
 export function sourcePairKey(audio, video) {
   const a = audio?.videoId || getVideoId(audio), v = video?.videoId || getVideoId(video);
@@ -231,22 +404,23 @@ export function sourcePairKey(audio, video) {
 export function setPairOffset(track, audio, video, offsetMs) {
   const pair = sourcePairKey(audio, video);
   if (!pair) return Promise.reject(new Error('Prepare áudio e clipe antes de ajustar.'));
-  return mutate(recordingPreferenceId(track), { type: 'offset', pair, value: offsetMs });
+  return mutateForTrack(track, { type: 'offset', pair, value: offsetMs });
 }
 export function setDataSaver(value) { return mutate('player_settings', { type: 'dataSaver', value }); }
 export function approveLyricsVersion(track, value) {
   const lyrics = normalizeLyricsChoice(value);
   if (!lyrics) return Promise.reject(new Error('A letra está vazia, inválida ou excede o limite de tamanho.'));
-  return mutate(recordingPreferenceId(track), { type: 'lyrics', value: lyrics });
+  return mutateForTrack(track, { type: 'lyrics', value: lyrics });
 }
-export function clearApprovedLyrics(track) { return mutate(recordingPreferenceId(track), { type: 'lyrics', value: null }); }
+export function clearApprovedLyrics(track) { return mutateForTrack(track, { type: 'lyrics', value: null }); }
 export function clearSavedChoice(id, type = 'all') {
   if (!String(id).startsWith('song_')) return Promise.reject(new Error('Registro musical inválido.'));
   return mutate(id, { type: type === 'audio' ? 'unpin' : type === 'lyrics' ? 'lyrics' : 'clearKnowledge', value: null });
 }
 export function setLyricsDisplay(value) { return mutate('player_settings', { type: 'lyricsDisplay', value }); }
 export async function retryMusicPreferenceSync(track) {
-  const entry = await load(recordingPreferenceId(track));
+  const entry = await ensureLegacyAlias(track).catch(
+    () => load(recordingPreferenceId(track)));
   await bounded(sync(entry), 1500);
   const settings = await load('player_settings');
   await bounded(sync(settings), 1500);
@@ -275,6 +449,7 @@ async function syncLibrary() {
         });
       })()));
       await Promise.all(merges);
+      invalidateAliasIndex();
     } catch (error) { logEvent('CACHE', 'Feedback da fila sem sincronização', { level: 'warn', detail: { code: error.code || error.name } }); }
   })();
   libraries.set(scope, { at: Date.now(), promise });
@@ -339,12 +514,25 @@ export async function listApprovedChoices() {
     cloudError = error.code || error.message;
     logEvent('CACHE', 'Catálogo compartilhado sem sincronização', { level: 'warn', detail: { error: cloudError } });
   }
-  const records = [...entries.values()].filter(entry => entry.scope === scope && entry.id.startsWith('song_') && hasKnowledge(entry.data)).map(entry => {
+  invalidateAliasIndex();
+  const byIdentity = new Map();
+  for (const entry of entries.values()) {
+    if (entry.scope !== scope || !entry.id.startsWith('song_') || !hasKnowledge(entry.data)) continue;
     let name = entry.id.slice(5);
     try { name = decodeURIComponent(name); } catch (error) { console.warn('[MusicPreferences] Identidade antiga inválida:', error.name); }
-    const [artist, title] = name.split('::');
-    return { id: entry.id, artist, title, ...snapshot(entry) };
-  }).sort((a, b) => String(a.artist).localeCompare(String(b.artist)) || String(a.title).localeCompare(String(b.title)));
+    const [rawArtist, title] = name.split('::');
+    // A legacy contaminated id and its clean copy are one recording:
+    // list it once, under the cleaned artist, preferring the clean id.
+    const artist = cleanNormalizedArtistKey(rawArtist) || rawArtist;
+    const record = { id: entry.id, artist, title, ...snapshot(entry) };
+    const identity = `${artist}::${title}`;
+    const existing = byIdentity.get(identity);
+    if (!existing || (rawArtist === artist && existing._legacy)) {
+      byIdentity.set(identity, { ...record, _legacy: rawArtist !== artist });
+    }
+  }
+  const records = [...byIdentity.values()].map(({ _legacy, ...record }) => record)
+    .sort((a, b) => String(a.artist).localeCompare(String(b.artist)) || String(a.title).localeCompare(String(b.title)));
   return { records, cloudError };
 }
 export async function personalizeQueue(tracks, {preserveOrder = false} = {}) {

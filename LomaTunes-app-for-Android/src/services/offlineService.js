@@ -14,7 +14,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import { fetchLyricsForTrack } from './lyricsService';
-import { getVideoId } from './artistService';
+import { getVideoId, cleanArtistName, cleanTrackArtistFields } from './artistService';
 import { resolveAudioSource } from './audioSourceService';
 import { profileScopedKey, onProfileChange } from './profileService';
 
@@ -44,6 +44,13 @@ async function loadRegistry() {
     if (!registryCache || typeof registryCache !== 'object') registryCache = {};
   } catch (_) {
     registryCache = {};
+  }
+  // Offline entries saved by older builds can carry a contaminated
+  // artist; clean on read (files/lyrics snapshots are untouched).
+  for (const entry of Object.values(registryCache)) {
+    if (entry?.track && typeof entry.track === 'object') {
+      entry.track = cleanTrackArtistFields(entry.track);
+    }
   }
   return registryCache;
 }
@@ -115,7 +122,7 @@ export async function downloadTrackOffline(track) {
       videoId: track.videoId || track.id || null,
       uri: track.uri || url,
       title: track.title || '',
-      artist: track.artist || '',
+      artist: cleanArtistName(track.artist) || cleanArtistName(track.author),
       album: track.album || null,
       duration: track.duration || 0,
       artworkUrl: track.artworkUrl || track.thumbnail || null,
@@ -157,14 +164,14 @@ export async function downloadTracksOffline(tracks, onProgress) {
 /** Track enriched with its offline file/cover when downloaded. */
 export async function withOfflineData(track) {
   const entry = await getOfflineEntry(track).catch(() => null);
-  if (!entry?.filePath) return track;
-  return {
+  if (!entry?.filePath) return cleanTrackArtistFields(track);
+  return cleanTrackArtistFields({
     ...track,
     offlineFilePath: entry.filePath,
     offlineArtworkPath: entry.artworkPath || null,
     artworkUrl: entry.artworkPath ? fileUriForPath(entry.artworkPath) : track.artworkUrl,
     artworkFallbackUrl: track.artworkUrl || null,
-  };
+  });
 }
 
 export default {

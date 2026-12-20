@@ -78,8 +78,8 @@ export function getTrackKey(track) {
 export function getChannelName(track) {
   if (!track) return '';
   for (const value of [track.channel, track.channelTitle, track.uploader, track.author, track.artist]) {
-    const name = typeof value === 'string' ? value : value?.name || value?.title || value?.text;
-    if (typeof name === 'string' && name.trim()) return name.trim();
+    const name = cleanArtistName(value);
+    if (name) return name;
   }
   return '';
 }
@@ -95,6 +95,139 @@ export function normalizeName(name) {
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
     .replace(/\s+/g, ' ');
+}
+
+// ---------------------------------------------------------------------------
+// Category-prefix defence (single source of truth)
+// ---------------------------------------------------------------------------
+//
+// YouTube shelf subtitles read "Song \u2022 Artist \u2022 Album \u2022 3:45"
+// (localized). Only the music search used to strip the category, so Home,
+// the account queue, playlists, history and old caches delivered the
+// whole subtitle -- or the category alone -- as the artist. That broke
+// the clip query ("M\u00fasica \u2022 X Song") and the artist-mismatch gate
+// rejected the real OMV (STREAM_VIDEO_NOT_FOUND). Every surface now
+// cleans through cleanArtistName() here; searchService only imports it.
+//
+// Rules: a category label alone is not an artist (''); with a bullet /
+// middot / pipe separator the artist is the first non-category segment
+// (the rest of a subtitle is album/year/duration metadata); without a
+// separator the name is kept verbatim, so a real artist called
+// "Music ..." / "Single ..." / "Album ..." is never erased.
+const CATEGORY_LABELS = new Set([
+  'song', 'songs', 'music', 'musica', 'musicas', 'cancion', 'canciones',
+  'chanson', 'chansons', 'video', 'videos', 'clip', 'clips', 'clipe',
+  'clipes', 'single', 'singles', 'album', 'albums', 'ep', 'eps',
+  'playlist', 'playlists', 'audio', 'track', 'faixa', 'tema', 'titre',
+  'titel', 'lied', 'musik', 'canzone', 'brano', 'nummer', 'videoclipe',
+  'official video', 'video oficial', 'official audio', 'audio oficial',
+  'music video', 'official music video', 'clipe oficial',
+]);
+const CATEGORY_SEPARATOR = /[\u2022\u00b7|]/;
+
+function artistNameText(value) {
+  const name = typeof value === 'string'
+    ? value : value?.name || value?.title || value?.text;
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+/** Is this whole segment just a shelf category label ("M\u00fasica", "EP")? */
+export function isCategoryLabel(value) {
+  const text = artistNameText(value);
+  return !!text && CATEGORY_LABELS.has(normalizeName(text));
+}
+
+function isSubtitleMetadataSegment(segment) {
+  const text = String(segment || '').trim();
+  return isCategoryLabel(text)
+    || /^\d{4}$/.test(text)
+    || /^\d+(:\d{2})+$/.test(text)
+    || /^[\d.,]+\s*(?:mi|mil|k|m|b)?\s*(?:de\s+)?(?:visualiza\w*|views?|reprodu\w*|plays?)$/i.test(text);
+}
+
+/**
+ * The real artist from a possibly contaminated artist/channel/subtitle
+ * value, or '' when the value is only a category label. See the rules
+ * above; a name without a separator is returned verbatim.
+ */
+export function cleanArtistName(value) {
+  const text = artistNameText(value);
+  if (!text) return '';
+  if (!CATEGORY_SEPARATOR.test(text)) {
+    return isCategoryLabel(text) ? '' : text;
+  }
+  const segments = text.split(CATEGORY_SEPARATOR)
+    .map((segment) => segment.trim()).filter(Boolean);
+  for (const segment of segments) {
+    if (!isSubtitleMetadataSegment(segment)) return segment;
+  }
+  return '';
+}
+
+/** Cleaned artist list (strings), category-only entries dropped. */
+export function cleanArtistList(values) {
+  if (!Array.isArray(values)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const value of values) {
+    const name = cleanArtistName(value);
+    const key = normalizeName(name);
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    result.push(name);
+  }
+  return result;
+}
+
+/** True when the value carries category/subtitle contamination. */
+export function isContaminatedArtistName(value) {
+  const text = artistNameText(value);
+  return !!text && cleanArtistName(text) !== text;
+}
+
+/**
+ * Copy of a track with every artist-shaped field cleaned (artist,
+ * artists, channel, channelTitle, uploader, author). A category-only
+ * artist falls back to the cleaned artists list; it is never replaced
+ * by a label channel here, so title parsing still gets its chance.
+ */
+export function cleanTrackArtistFields(track) {
+  if (!track || typeof track !== 'object') return track;
+  const artists = Array.isArray(track.artists)
+    ? track.artists.map((entry) => {
+      const name = cleanArtistName(entry);
+      if (!name) return null;
+      return typeof entry === 'string' ? name : { ...entry, name };
+    }).filter(Boolean)
+    : track.artists;
+  const cleaned = { ...track, artists };
+  for (const field of ['channel', 'channelTitle', 'uploader', 'author']) {
+    if (typeof track[field] === 'string' || (track[field] && typeof track[field] === 'object')) {
+      cleaned[field] = cleanArtistName(track[field]);
+    }
+  }
+  const artistNames = cleanArtistList(Array.isArray(track.artists) ? track.artists : []);
+  cleaned.artist = cleanArtistName(track.artist)
+    || artistNames.join(' feat. ')
+    || '';
+  return cleaned;
+}
+
+/**
+ * Cleaned form of a NORMALIZED artist key segment (lyrics/cover cache
+ * keys, preference ids, recommendation profile keys). The separator is
+ * already lost there ("musica stray kids"), so this only ever builds an
+ * ALIAS key: callers copy/merge into it and keep the original entry, so
+ * a real artist literally named "Music X" keeps its own key too.
+ */
+export function cleanNormalizedArtistKey(value) {
+  let tokens = normalizeName(value).split(' ').filter(Boolean);
+  while (tokens.length && CATEGORY_LABELS.has(tokens[0])) tokens = tokens.slice(1);
+  while (tokens.length > 1 && (CATEGORY_LABELS.has(tokens[tokens.length - 1])
+      || /^\d{4}$/.test(tokens[tokens.length - 1]))) {
+    tokens = tokens.slice(0, -1);
+  }
+  return tokens.join(' ');
 }
 
 /** Remove common video markers (MV, Official, etc.) from a text. */
@@ -164,7 +297,7 @@ export function parseArtistFromTrack(track) {
   const sepMatch = rawTitle.match(/^\s*(.+?)\s*(?:-\s|–\s|—\s|_\s|\|\s?)\s*(.+?)\s*$/);
 
   const build = (artistSegment, titleSegment) => {
-    const artists = splitFeaturing(artistSegment);
+    const artists = splitFeaturing(cleanArtistName(artistSegment));
     const artist = artists.length ? artists.join(' feat. ') : null;
     const title = cleanTitleText(titleSegment) || cleanTitleText(rawTitle);
     if (!artist) {
@@ -242,11 +375,6 @@ const KNOWN_PUBLISHER_NAMES = new Set([
 const ORGANIZATION_SUFFIX = /\b(labels?|records?|entertainment|company|distribut\w*|network|productions?|studios?|media|corp|inc)\b/i;
 const TOPIC_SUFFIX = /^(.*?)\s*(?:[-\u2013\u2014\u2212]\s*|\s+)topic(?:\s*\(\d+\))?$/i;
 
-function nameText(value) {
-  const name = typeof value === 'string' ? value : value?.name || value?.title || value?.text;
-  return typeof name === 'string' ? name.trim() : '';
-}
-
 /**
  * The structured artist of a track, or '' when track.artist is missing or is
  * only the publishing channel copied in as a fallback (label/distributor).
@@ -254,11 +382,11 @@ function nameText(value) {
  */
 function structuredArtist(track) {
   if (!track || typeof track !== 'object') return '';
-  const channel = nameText(track.channel) || nameText(track.channelTitle) ||
-    nameText(track.uploader) || nameText(track.author);
-  const candidates = [nameText(track.artist)];
+  const channel = cleanArtistName(track.channel) || cleanArtistName(track.channelTitle) ||
+    cleanArtistName(track.uploader) || cleanArtistName(track.author);
+  const candidates = [cleanArtistName(track.artist)];
   if (Array.isArray(track.artists) && track.artists.length) {
-    candidates.push(track.artists.map(nameText).filter(Boolean).join(' feat. '));
+    candidates.push(cleanArtistList(track.artists).join(' feat. '));
   }
   for (const candidate of candidates) {
     let artist = candidate;
@@ -336,7 +464,7 @@ export function resolveQueryIdentity(track) {
   const artist = structuredArtist(track);
   if (artist) {
     const artists = Array.isArray(track.artists) && track.artists.length
-      ? track.artists.map(nameText).filter(Boolean)
+      ? cleanArtistList(track.artists)
       : [artist];
     return {
       artist,
@@ -377,7 +505,8 @@ export async function identifyTrack(track) {
  * nothing here may rename the displayed track or a queue item.
  */
 export function enrichTrack(track, _identification = null) {
-  const base = track && typeof track === 'object' ? { ...track } : { title: '' };
+  const raw = track && typeof track === 'object' ? { ...track } : { title: '' };
+  const base = cleanTrackArtistFields(raw);
   const channel = base.channel || base.channelTitle || base.uploader || base.author ||
     (typeof base.artist === 'string' ? base.artist : '');
   return {
@@ -427,6 +556,12 @@ export default {
   getVideoId,
   getTrackKey,
   getChannelName,
+  cleanArtistName,
+  cleanArtistList,
+  cleanTrackArtistFields,
+  cleanNormalizedArtistKey,
+  isCategoryLabel,
+  isContaminatedArtistName,
   normalizeName,
   cleanTitleText,
   parseArtistFromTrack,

@@ -26,6 +26,7 @@ import { collection, deleteDoc, doc, getDocs, writeBatch } from 'firebase/firest
 import { getDb, getFirebaseAuth } from '../config/firebase';
 import { getUserId } from './userService';
 import { profileScopedScope, isDefaultProfile } from './profileService';
+import { cleanTrackArtistFields } from './artistService';
 
 const PREFIX = '@loma/playlists/v1/';
 const GUEST_SCOPE = 'guest';
@@ -146,7 +147,12 @@ function summaryFromRecord(record) {
 
 function normalizeRecord(raw, playlistId) {
   if (!raw || typeof raw !== 'object') return null;
-  const tracks = Array.isArray(raw.tracks) ? raw.tracks.filter(track => track && typeof track === 'object') : [];
+  // Reading a stored playlist cleans contaminated artists in memory
+  // (old saves can carry "M\u00fasica \u2022 X" or the whole subtitle); the
+  // stored record itself is only rewritten by the next real save.
+  const tracks = Array.isArray(raw.tracks)
+    ? raw.tracks.filter(track => track && typeof track === 'object')
+      .map(track => cleanTrackArtistFields(track)) : [];
   return {
     ...raw,
     id: String(raw.id || playlistId),
@@ -353,7 +359,7 @@ export async function addTrackToLocalPlaylist(userId, playlistId, trackData) {
     const index = await loadIndex(scope);
     const record = await loadRecord(scope, playlistId);
     if (!record || record.deleted) return null;
-    const incoming = sanitize({ ...trackData });
+    const incoming = cleanTrackArtistFields(sanitize({ ...trackData }));
     incoming.docId = String(incoming.docId || incoming.id || incoming.uri || '');
     if (!incoming.docId) throw new Error('Música inválida.');
     const keys = new Set(trackIdentityKeys(incoming));
@@ -461,7 +467,7 @@ export async function saveImportedPlaylist({
   const seen = new Set();
   for (let start = 0; start < tracks.length; start += SYNC_TRACK_BATCH) {
     for (let i = start; i < Math.min(start + SYNC_TRACK_BATCH, tracks.length); i++) {
-      const track = sanitize({ ...tracks[i] });
+      const track = cleanTrackArtistFields(sanitize({ ...tracks[i] }));
       const baseKey = String(track.docId || track.id || track.uri || i);
       track.docId = seen.has(baseKey) ? `${baseKey}-${i}` : baseKey;
       seen.add(baseKey);
@@ -537,7 +543,7 @@ export async function refreshImportedPlaylist({
     const addedTracks = [];
     const seenDocIds = new Set();
     tracks.forEach((rawTrack, position) => {
-      const incoming = sanitize({ ...rawTrack });
+      const incoming = cleanTrackArtistFields(sanitize({ ...rawTrack }));
       const keys = new Set(trackIdentityKeys(incoming));
       const at = unused.findIndex(track =>
         trackIdentityKeys(track).some(key => keys.has(key)));
@@ -545,14 +551,18 @@ export async function refreshImportedPlaylist({
       const baseKey = String(existing?.docId || incoming.docId || incoming.id || incoming.uri || position);
       const docId = seenDocIds.has(baseKey) ? `${baseKey}-${position}` : baseKey;
       seenDocIds.add(baseKey);
-      const track = {
+      const track = cleanTrackArtistFields({
         ...existing,
         ...incoming,
+        // A refreshed copy without an artist must not erase the
+        // artist already stored locally.
+        artist: incoming.artist || existing?.artist || '',
+        artists: incoming.artists?.length ? incoming.artists : existing?.artists,
         docId,
         videoId: incoming.videoId || incoming.id || existing?.videoId,
         importPosition: position,
         addedAt: existing?.addedAt ?? now + position,
-      };
+      });
       merged.push(track);
       if (!existing) addedTracks.push(track);
     });
@@ -704,7 +714,7 @@ export async function syncPendingPlaylists(userId) {
 }
 
 function cloudTrackData(track) {
-  const { docId, ...rest } = sanitize(track);
+  const { docId, ...rest } = sanitize(cleanTrackArtistFields(track));
   if (typeof rest.addedAt === 'number') rest.addedAt = new Date(rest.addedAt).toISOString();
   return rest;
 }

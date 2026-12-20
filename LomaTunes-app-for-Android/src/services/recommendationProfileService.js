@@ -8,7 +8,7 @@
  * recording weights used by recommendationService's ranking.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { cleanTitleText, getChannelName, normalizeName, parseArtistFromTrack } from './artistService';
+import { cleanTitleText, getChannelName, normalizeName, parseArtistFromTrack, cleanArtistName, cleanNormalizedArtistKey } from './artistService';
 import { getPreferenceScope } from './musicPreferencesService';
 import { isDefaultProfile } from './profileService';
 
@@ -44,9 +44,13 @@ const blank = () => ({
 
 export function recommendationArtistKey(track) {
   const parsed = parseArtistFromTrack(track || {});
-  const raw = parsed?.artist || track?.artist || track?.author || track?.uploader ||
-    track?.channelTitle || getChannelName(track) || '';
-  return normalizeName(raw).replace(/\s+(vevo|official|topic|hq|channel)$/g, '').trim();
+  const raw = cleanArtistName(parsed?.artist) || cleanArtistName(track?.artist)
+    || cleanArtistName(track?.author) || cleanArtistName(track?.uploader)
+    || cleanArtistName(track?.channelTitle) || getChannelName(track) || '';
+  const key = normalizeName(raw).replace(/\s+(vevo|official|topic|hq|channel)$/g, '').trim();
+  // A key built from a contaminated artist ("musica stray kids") and
+  // the clean key must be the same key, or the profile splits.
+  return cleanNormalizedArtistKey(key);
 }
 
 export function recommendationSongKey(track) {
@@ -85,21 +89,59 @@ function prune(map) {
   return Object.fromEntries(entries);
 }
 
+function cleanProfileKey(field, key) {
+  if (field === 'artists') return cleanNormalizedArtistKey(key);
+  if (field === 'tracks') {
+    const at = String(key).indexOf('::');
+    if (at < 0) return String(key);
+    const artist = cleanNormalizedArtistKey(String(key).slice(0, at)) || '?';
+    return `${artist}::${String(key).slice(at + 2)}`;
+  }
+  return String(key);
+}
+
 export function normalizeRecommendationProfile(raw, now = Date.now()) {
   const profile = { ...blank(), ...(raw && typeof raw === 'object' ? raw : {}) };
   const factor = decayFactor(Number(profile.updatedAt) || 0, now);
   for (const field of ['artists', 'genres', 'tracks', 'searches']) {
     const source = profile[field] && typeof profile[field] === 'object' ? profile[field] : {};
-    profile[field] = prune(Object.fromEntries(Object.entries(source).map(([key, value]) => [key, {
-      score: (Number(value?.score) || 0) * factor,
-      count: Math.max(0, Number(value?.count) || 0),
-      skips: Math.max(0, Number(value?.skips) || 0),
-      lastAt: Math.max(0, Number(value?.lastAt) || 0),
-      label: String(value?.label || key).slice(0, 120),
-    }])));
+    // Merge keys that only differ by category contamination
+    // ("musica stray kids" + "stray kids"): scores/counts add up,
+    // nothing learned is dropped, and re-normalizing the merged
+    // profile is a no-op (keys are already clean).
+    const merged = {};
+    for (const [rawKey, value] of Object.entries(source)) {
+      const key = cleanProfileKey(field, rawKey);
+      if (!key) continue;
+      const label = field === 'artists'
+        ? cleanArtistName(value?.label) || key
+        : String(value?.label || key);
+      const entry = {
+        score: (Number(value?.score) || 0) * factor,
+        count: Math.max(0, Number(value?.count) || 0),
+        skips: Math.max(0, Number(value?.skips) || 0),
+        lastAt: Math.max(0, Number(value?.lastAt) || 0),
+        label: label.slice(0, 120),
+      };
+      const existing = merged[key];
+      if (!existing) { merged[key] = entry; continue; }
+      existing.score += entry.score;
+      existing.count += entry.count;
+      existing.skips += entry.skips;
+      existing.lastAt = Math.max(existing.lastAt, entry.lastAt);
+      if (entry.label && entry.label !== key
+          && (existing.label === key || entry.lastAt >= existing.lastAt)) {
+        existing.label = entry.label;
+      }
+    }
+    profile[field] = prune(merged);
   }
+  const recentSeen = new Set();
   profile.recentSongs = Array.isArray(profile.recentSongs)
-    ? profile.recentSongs.filter(item => item?.key).slice(0, 100)
+    ? profile.recentSongs.filter(item => item?.key)
+      .map(item => ({ ...item, key: cleanProfileKey('tracks', item.key) }))
+      .filter(item => !recentSeen.has(item.key) && recentSeen.add(item.key))
+      .slice(0, 100)
     : [];
   profile.updatedAt = now;
   return profile;
@@ -125,7 +167,9 @@ export function applyRecommendationSignal(profile, signal, now = Date.now()) {
   if (track) {
     const artist = recommendationArtistKey(track);
     const parsed = parseArtistFromTrack(track);
-    bump(next.artists, artist, weight, now, parsed?.artist || track.artist || artist, type === 'skip');
+    bump(next.artists, artist, weight, now,
+      cleanArtistName(parsed?.artist) || cleanArtistName(track.artist) || artist,
+      type === 'skip');
     for (const genre of recommendationGenres(track)) bump(next.genres, genre, weight * 0.7, now, genre, type === 'skip');
     bump(next.tracks, recommendationSongKey(track), weight, now, track.title, type === 'skip');
     if (weight > 0 && ['play', 'complete', 'repeat', 'favorite', 'playlist'].includes(type)) {

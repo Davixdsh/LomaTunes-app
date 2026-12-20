@@ -2,7 +2,9 @@ const assert = require('node:assert/strict');
 const { harness } = require('./regression.cjs');
 const song = (id, title, artist, extra = {}) => ({
   id, videoId: id, uri: `https://youtube.com/watch?v=${id}`,
-  title, artist, channel: `${artist} - Topic`, resultType: 'song', duration: '03:00', ...extra,
+  title, artist, channel: `${artist} - Topic`, resultType: 'song',
+  videoType: 'MUSIC_VIDEO_TYPE_ATV', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+  duration: '03:00', ...extra,
 });
 let count = 0;
 async function test(name, fn) { await fn(); count++; console.log(`PASS ${name}`); }

@@ -1,4 +1,5 @@
 /** Shared stream metadata rules for player, cache and prefetch. */
+import { cleanArtistName } from '../services/artistService';
 const MANAGED_HEADERS = new Set(['user-agent', 'accept-encoding']);
 
 export function normalizePlayerHeaders(headers) {
@@ -42,7 +43,8 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
   const meta = trackMeta || stream.trackMeta || stream;
   const album = typeof meta?.album === 'string' ? meta.album : meta?.album?.name;
   if (meta?.title) source.title = String(meta.title);
-  if (meta?.artist) source.artist = String(meta.artist);
+  const cleanArtist = cleanArtistName(meta?.artist);
+  if (cleanArtist) source.artist = cleanArtist;
   if (album) source.album = String(album);
   const artwork = meta?.artworkUrl || meta?.thumbnail;
   if (artwork) source.artworkUrl = String(artwork);

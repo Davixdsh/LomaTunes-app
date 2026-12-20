@@ -14,6 +14,8 @@
  *   native player can distinguish progressive, local and HLS/DASH sources
  *   instead of guessing from the URL alone.
  */
+import {cleanArtistName} from '../../../LomaTunes-app-for-Android/src/services/artistService';
+
 const DROPPED_HEADERS = new Set([
   'accept-encoding',
   'host',
@@ -87,7 +89,8 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
   const meta = trackMeta || stream.trackMeta || stream;
   const album = typeof meta?.album === 'string' ? meta.album : meta?.album?.name;
   if (meta?.title) source.title = String(meta.title);
-  if (meta?.artist) source.artist = String(meta.artist);
+  const cleanArtist = cleanArtistName(meta?.artist);
+  if (cleanArtist) source.artist = cleanArtist;
   if (album) source.album = String(album);
   const artwork = meta?.artworkUrl || meta?.thumbnail;
   if (artwork) source.artworkUrl = String(artwork);

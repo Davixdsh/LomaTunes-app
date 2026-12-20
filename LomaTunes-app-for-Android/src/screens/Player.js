@@ -50,7 +50,7 @@ import { logEvent, monotonicNowMs } from '../services/diagnosticsService';
 import { cancelFrame, interpolatedPosition, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
-import { sameTrack } from '../services/artistService';
+import { sameTrack, cleanArtistName } from '../services/artistService';
 import { restorePlayerQueueSession, savePlayerQueueSession } from '../services/playerQueueSession';
 import { getActiveProfileId } from '../services/profileService';
 import {
@@ -408,7 +408,7 @@ export default function PlayerScreen({ route, navigation }) {
     if (!track || (!track.title && !track.uri)) return;
     const key = trackKeyOf(track);
     if (!key) return;
-    const artist = track?.artist && track.artist !== 'Desconhecido' ? String(track.artist) : '';
+    const artist = track?.artist && track.artist !== 'Desconhecido' ? cleanArtistName(track.artist) : '';
     const sig = `${key}::${artist}::${String(track.title || '').trim()}`;
     if (!options.force && lyricsQuerySigRef.current === sig) return;
     lyricsQuerySigRef.current = sig;

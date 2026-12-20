@@ -16,6 +16,7 @@ client rotation (VISIONOS, then ANDROID_VR) is what supplies direct URLs.
 
 import gzip
 import json
+import unicodedata
 import threading as _threading
 import re
 import time
@@ -558,24 +559,111 @@ def _best_thumbnail(thumbnails: Any) -> str:
 # Search
 # ---------------------------------------------------------------------------
 
-# Category labels YouTube prefixes to the artist line ("Song • Artist",
+# Category labels YouTube prefixes to the artist line ("Song \u2022 Artist",
 # localized). They are shelf metadata, never part of the artist name:
-# a contaminated artist ("Música • Stray Kids") breaks lyrics lookup
-# and the audio/clip flip search built from it.
-_CATEGORY_PREFIX_RE = re.compile(
-    r"^(?:song|music|m\u00fasica|musica|canci\u00f3n|cancion|chanson|"
-    r"video|v\u00eddeo|clip|clipe)\s*\u2022\s*",
-    re.IGNORECASE)
+# a contaminated artist ("M\u00fasica \u2022 Stray Kids", the whole subtitle,
+# or "M\u00fasica" alone) breaks lyrics lookup and the audio/clip flip
+# search built from it. Only the music search used to strip it; every
+# parser below now cleans through this single helper (mirrors
+# cleanArtistName in the shared JS artistService).
+#
+# Rules: a category label alone is not an artist (""); with a bullet /
+# middot / pipe separator the artist is the first non-category segment
+# (the rest of a subtitle is album/year/duration/views metadata);
+# without a separator the name is kept verbatim, so a real artist
+# called "Music ..." / "Single ..." / "Album ..." is never erased.
+_CATEGORY_LABELS = {
+    "song", "songs", "music", "musica", "musicas", "cancion",
+    "canciones", "chanson", "chansons", "video", "videos", "clip",
+    "clips", "clipe", "clipes", "single", "singles", "album", "albums",
+    "ep", "eps", "playlist", "playlists", "audio", "track", "faixa",
+    "tema", "titre", "titel", "lied", "musik", "canzone", "brano",
+    "nummer", "videoclipe", "official video", "video oficial",
+    "official audio", "audio oficial", "music video",
+    "official music video", "clipe oficial",
+}
+_CATEGORY_SEPARATOR_RE = re.compile(r"[\u2022\u00b7|]")
 
 
-def _clean_artist_name(artist: str) -> str:
-    """Strip a leading category prefix, keeping the real artist verbatim."""
-    cleaned = str(artist or "").strip()
-    while True:
-        stripped = _CATEGORY_PREFIX_RE.sub("", cleaned).strip()
-        if stripped == cleaned:
-            return cleaned
-        cleaned = stripped
+def _fold_label(text: str) -> str:
+    plain = unicodedata.normalize("NFKD", str(text or "").casefold())
+    plain = "".join(c for c in plain if not unicodedata.combining(c))
+    return " ".join(re.findall(r"[^\W_]+", plain, flags=re.UNICODE))
+
+
+def _is_category_label(text) -> bool:
+    return _fold_label(text) in _CATEGORY_LABELS
+
+
+def _is_subtitle_metadata(segment) -> bool:
+    text = str(segment or "").strip()
+    return (_is_category_label(text)
+            or re.fullmatch(r"\d{4}", text) is not None
+            or re.fullmatch(r"\d+(:\d{2})+", text) is not None
+            or re.fullmatch(
+                r"[\d.,]+\s*(?:mi|mil|k|m|b)?\s*(?:de\s+)?"
+                r"(?:visualiza\w*|views?|reprodu\w*|plays?)",
+                text, re.IGNORECASE) is not None)
+
+
+def _clean_artist_name(artist) -> str:
+    """The real artist from a possibly contaminated value, or ""."""
+    if isinstance(artist, dict):
+        artist = artist.get("name") or artist.get("title") or artist.get("text") or ""
+    text = str(artist or "").strip()
+    if not text:
+        return ""
+    if not _CATEGORY_SEPARATOR_RE.search(text):
+        return "" if _is_category_label(text) else text
+    for segment in _CATEGORY_SEPARATOR_RE.split(text):
+        segment = segment.strip()
+        if segment and not _is_subtitle_metadata(segment):
+            return segment
+    return ""
+
+
+def _artist_from_subtitle(text) -> str:
+    """Artist from a whole shelf subtitle/byline string."""
+    return _clean_artist_name(text)
+
+
+def _artist_from_parts(parts):
+    """(artist, remaining parts) from subtitle segments.
+
+    Category/metadata segments are skipped wherever they lead, so
+    ["M\u00fasica", "Stray Kids", "Album"] and ["Stray Kids", "Album"]
+    both yield the artist, and ["M\u00fasica"] alone yields "" instead of
+    the category posing as the artist.
+    """
+    segments = [str(part or "").strip() for part in (parts or [])]
+    for index, segment in enumerate(segments):
+        if not segment or _is_subtitle_metadata(segment):
+            continue
+        artist = _clean_artist_name(segment)
+        if artist:
+            return artist, [part for part in segments[index + 1:] if part]
+    return "", []
+
+
+def _clean_track_artist_fields(track):
+    """Copy of a track dict with artist-shaped fields cleaned."""
+    if not isinstance(track, dict):
+        return track
+    cleaned = dict(track)
+    artists = []
+    for entry in track.get("artists") or []:
+        name = _clean_artist_name(entry)
+        if name and name not in artists:
+            artists.append({"name": name} if isinstance(entry, dict) else name)
+    if "artists" in track:
+        cleaned["artists"] = artists
+    for field in ("channel", "channelTitle", "uploader", "author"):
+        if field in track:
+            cleaned[field] = _clean_artist_name(track.get(field))
+    names = [_clean_artist_name(entry) for entry in artists]
+    cleaned["artist"] = (_clean_artist_name(track.get("artist"))
+                         or " feat. ".join(name for name in names if name))
+    return cleaned
 
 
 def _endpoint_music_video_type(endpoint: Any) -> str:
@@ -670,10 +758,8 @@ def _parse_music_search(data, max_results: int) -> List[Dict[str, Any]]:
         duration = 0
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
-        if parts and parts[0].lower() in ("song", "music", "música", "musica", "canción", "cancion", "chanson", "video", "vídeo", "clip", "clipe"):
-            parts.pop(0)
-        artist = _clean_artist_name(parts[0]) if parts else ""
-        album = parts[1] if len(parts) > 1 else None
+        artist, rest = _artist_from_parts(parts)
+        album = rest[0] if rest and not _is_subtitle_metadata(rest[0]) else None
         thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
                   .get("thumbnail") or {}).get("thumbnails") or []
         seen.add(video_id)
@@ -833,7 +919,8 @@ def _search_video_web(query: str, max_results: int = 15) -> List[Dict[str, Any]]
         title = _runs_text(item.get("title"))
         if not _VIDEO_ID_RE.match(video_id) or video_id in seen or not title:
             continue
-        channel = _runs_text(item.get("ownerText")) or _runs_text(item.get("longBylineText"))
+        channel = (_clean_artist_name(_runs_text(item.get("ownerText")))
+                   or _clean_artist_name(_runs_text(item.get("longBylineText"))))
         duration = _duration_seconds(_runs_text(item.get("lengthText")))
         badges = json.dumps(item.get("ownerBadges") or [])
         seen.add(video_id)
@@ -902,14 +989,13 @@ def search_music_videos(query: str, max_results: int = 15) -> List[Dict[str, Any
             texts.append(_runs_text(renderer.get("text")))
         if not _VIDEO_ID_RE.match(video_id or "") or video_id in seen or not texts or not texts[0]:
             continue
-        # Second column reads "Artist • 205 mi de visualizações • 4:18".
+        # Second column reads "Vídeo • Artist • 205 mi de
+        # visualizações • 4:18" (category may lead, vary, or be alone).
         parts = [part.strip() for part in (texts[1] if len(texts) > 1 else "").split("•") if part.strip()]
         duration = 0
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
-        if parts and parts[0].lower() in ("video", "vídeo", "song", "música", "musica"):
-            parts.pop(0)
-        artist = parts[0] if parts else ""
+        artist, _rest = _artist_from_parts(parts)
         thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
                   .get("thumbnail") or {}).get("thumbnails") or []
         seen.add(video_id)
@@ -1451,16 +1537,17 @@ def extract_info(url: str) -> Dict[str, Any]:
             continue
         micro = ((data.get("microformat") or {}).get("microformatDataRenderer") or {})
         duration = int(details.get("lengthSeconds") or 0)
+        author = _clean_artist_name(details.get("author", ""))
         return {
             "id": video_id,
             "title": details.get("title", ""),
-            "artist": details.get("author", ""),
-            "artists": [{"name": details.get("author", "")}] if details.get("author") else [],
+            "artist": author,
+            "artists": [{"name": author}] if author else [],
             "track": None,
             "album": None,
             "channel_is_verified": False,
-            "uploader": details.get("author", ""),
-            "channel": details.get("author", ""),
+            "uploader": author,
+            "channel": author,
             "channel_id": details.get("channelId", ""),
             "description": details.get("shortDescription", ""),
             "duration": duration,
@@ -1544,9 +1631,7 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
         duration = 0
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
-        if parts and parts[0].lower() in ("song", "música", "musica", "video", "vídeo"):
-            parts.pop(0)
-        artist = parts[0] if parts else ""
+        artist, _rest = _artist_from_parts(parts)
         if not duration:
             for column in item.get("fixedColumns") or []:
                 renderer = (column or {}).get("musicResponsiveListItemFixedColumnRenderer") or {}
@@ -1561,7 +1646,8 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
         endpoint = {}
         video_id = str(item.get("videoId") or "")
         title = _runs_text(item.get("title"))
-        artist = _runs_text(item.get("shortBylineText")) or _runs_text(item.get("longBylineText"))
+        artist = (_clean_artist_name(_runs_text(item.get("shortBylineText")))
+                  or _clean_artist_name(_runs_text(item.get("longBylineText"))))
         duration = int(item.get("lengthSeconds") or 0) or _duration_seconds(_runs_text(item.get("lengthText")))
         thumbs = (item.get("thumbnail") or {}).get("thumbnails") or []
     if not _VIDEO_ID_RE.match(video_id or "") or not title:
@@ -1629,8 +1715,11 @@ def _lockup_track(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             .get("metadataRows") or [])
     if rows:
         parts = (rows[0] or {}).get("metadataParts") or []
-        if parts:
-            artist = str(((parts[0] or {}).get("text") or {}).get("content") or "")
+        texts = [str(((part or {}).get("text") or {}).get("content") or "")
+                 for part in parts]
+        # First part may be the category alone, the whole subtitle, or
+        # the channel: skip metadata segments to the real artist.
+        artist, _rest = _artist_from_parts(texts)
     thumbs = (((item.get("contentImage") or {}).get("thumbnailViewModel") or {})
               .get("image") or {}).get("sources") or []
     duration = 0
@@ -1983,9 +2072,12 @@ def _home_tracks(data, limit):
                 if _VIDEO_ID_RE.match(video_id or "") and title:
                     thumbs = (((item.get("thumbnailRenderer") or {}).get("musicThumbnailRenderer") or {})
                               .get("thumbnail") or {}).get("thumbnails") or []
+                    subtitle_artist = _artist_from_subtitle(
+                        _runs_text(item.get("subtitle")))
                     track = {"id": video_id, "videoId": video_id, "title": title,
-                             "artist": _runs_text(item.get("subtitle")),
-                             "artists": [], "duration": 0, "thumbnails": thumbs,
+                             "artist": subtitle_artist,
+                             "artists": [{"name": subtitle_artist}] if subtitle_artist else [],
+                             "duration": 0, "thumbnails": thumbs,
                              "thumbnail": _best_thumbnail(thumbs),
                              "uri": f"https://www.youtube.com/watch?v={video_id}",
                              "videoType": _endpoint_music_video_type(endpoint),
@@ -2013,11 +2105,10 @@ def _home_tracks(data, limit):
             title = _runs_text(item.get("title"))
             if not _VIDEO_ID_RE.match(video_id or "") or not title:
                 continue
-            artist = (_runs_text(item.get("subtitle"))
-                      or _runs_text(item.get("shortBylineText"))
-                      or _runs_text(item.get("longBylineText"))
-                      or _runs_text(item.get("ownerText")))
-            artist = artist.split("\u2022")[0].strip()
+            artist = (_artist_from_subtitle(_runs_text(item.get("subtitle")))
+                      or _clean_artist_name(_runs_text(item.get("shortBylineText")))
+                      or _clean_artist_name(_runs_text(item.get("longBylineText")))
+                      or _clean_artist_name(_runs_text(item.get("ownerText"))))
             thumbs = ((item.get("thumbnail") or {}).get("thumbnails")
                       or (((item.get("header") or {}).get("tileHeaderRenderer") or {})
                           .get("thumbnail") or {}).get("thumbnails") or [])
@@ -2308,8 +2399,8 @@ def _radio_track(item):
     title = _runs_text(item.get("title"))
     if not _VIDEO_ID_RE.match(video_id) or not title:
         return None
-    artist = (_runs_text(item.get("longBylineText")) or _runs_text(item.get("shortBylineText")))
-    artist = artist.split("\u2022")[0].strip()
+    artist = (_artist_from_subtitle(_runs_text(item.get("longBylineText")))
+              or _artist_from_subtitle(_runs_text(item.get("shortBylineText"))))
     thumbs = ((item.get("thumbnail") or {}).get("thumbnails") or [])
     video_type = (((endpoint.get("watchEndpointMusicSupportedConfigs") or {}).get("watchEndpointMusicConfig") or {}).get("musicVideoType") or "")
     badges = json.dumps(item.get("badges") or [])

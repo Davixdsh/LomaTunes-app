@@ -73,7 +73,12 @@ def _largest_thumbnail(source):
 
 
 def _names(track):
-    return [a["name"] for a in track.get("artists") or [] if isinstance(a, dict) and a.get("name")]
+    names = []
+    for entry in track.get("artists") or []:
+        name = innertube._clean_artist_name(entry)
+        if name and name not in names:
+            names.append(name)
+    return names
 
 
 def _playable(track):
@@ -84,7 +89,10 @@ def _playable(track):
             ("private", "needs_auth", "subscriber_only", "premium_only")):
         return None
     artists = _names(track)
-    artist = track.get("artist") or ", ".join(artists) or track.get("uploader") or track.get("channel") or ""
+    artist = (innertube._clean_artist_name(track.get("artist"))
+              or ", ".join(artists)
+              or innertube._clean_artist_name(track.get("uploader"))
+              or innertube._clean_artist_name(track.get("channel")))
     return {"id": video, "title": title, "artist": artist, "artists": artists,
             "uri": f"https://www.youtube.com/watch?v={video}",
             "artworkUrl": _largest_thumbnail(track) or f"https://i.ytimg.com/vi/{video}/hqdefault.jpg",
@@ -148,11 +156,13 @@ def _key(value):
 
 def _match_track(pair):
     title, artist = pair
+    artist = innertube._clean_artist_name(artist)
     if not title or not artist:
         return None
     for candidate in _search_music(f"{artist} {title}", 8):
         names = _names(candidate)
-        credits = names + [", ".join(names), candidate.get("artist") or ""]
+        credits = names + [", ".join(names),
+                           innertube._clean_artist_name(candidate.get("artist"))]
         if _key(candidate["title"]) == _key(title) and any(_key(a) == _key(artist) for a in credits):
             return _playable(candidate)
     return None

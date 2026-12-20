@@ -6,6 +6,7 @@
  * Python contract preserved: ytdlp.main.request_json(action, payloadJson).
  */
 import NativeLomaTunesPython from '../specs/NativeLomaTunesPython';
+import {cleanArtistName, cleanArtistList, cleanTrackArtistFields} from '../../../LomaTunes-app-for-Android/src/services/artistService';
 
 // Module registration only proves the TurboModule exists. CPython being
 // initialized, dependencies importing and search being ready are separate
@@ -98,7 +99,7 @@ export async function search(query, maxResults = 15, type = 'music', personalize
     type: type === 'video' ? 'video' : 'music',
     personalized: personalized === true && type !== 'video'});
   const raw = r.tracks || r.results || [];
-  const tracks = raw.map(t => ({...t, id: t.id || t.video_id, uri: t.uri || t.url || t.webpage_url,
+  const tracks = raw.map(t => cleanTrackArtistFields({...t, id: t.id || t.video_id, uri: t.uri || t.url || t.webpage_url,
     artworkUrl: t.artworkUrl || t.thumbnail || null, duration: t.duration || 0, sourceName: t.sourceName || 'youtube'}));
   if (!r.success) return {...r, accountSearch: sanitizeAccountSearch(r.accountSearch), tracks: [], count: 0, query, source: 'local-python'};
   return {...r, accountSearch: sanitizeAccountSearch(r.accountSearch), tracks, count: r.count || tracks.length, query: r.query || query, source: 'local-python'};
@@ -106,11 +107,11 @@ export async function search(query, maxResults = 15, type = 'music', personalize
 export async function readPublicPlaylist(provider, id) {
   const r = await request('import_playlist', {provider, id});
   if (!r.success) throw new Error(r.error || 'Não foi possível ler a playlist.');
-  return r;
+  return sanitizeTrackList(r);
 }
 export async function extractInfo(url) {
   const r = await request('info', {url});
-  return r.success ? {success: true, info: r.info || {}} : r;
+  return r.success ? {success: true, info: cleanTrackArtistFields(r.info || {})} : r;
 }
 export const getVideoInfo = extractInfo;
 export async function getAudioFormats(url) { const r = await request('audio_formats', {url}); return r.success ? r : {...r, formats: []}; }
@@ -266,7 +267,6 @@ function sanitizeDiagnostics(diagnostics) {
       ? diagnostics.attempts.map(attempt) : [],
   };
 }
-
 // Click context the site would carry into next (origin kind, real
 // type, endpoint playlist/params/index). Values are opaque watch
 // data, validated by shape here and again in Python; never logged.
@@ -294,26 +294,55 @@ function sanitizeQueueContext(context) {
   return clean;
 }
 
-function sanitizeAccountTracks(tracks) {
-  return (Array.isArray(tracks) ? tracks : []).map((track) => ({
-    id: String(track?.id || track?.videoId || ''),
-    videoId: String(track?.videoId || track?.id || ''),
-    title: String(track?.title || ''),
-    artist: String(track?.artist || ''),
-    artists: Array.isArray(track?.artists)
-      ? track.artists.map((a) => ({name: String(a?.name || '')})) : [],
-    duration: Number(track?.duration) || 0,
-    thumbnail: String(track?.thumbnail || ''),
-    artworkUrl: track?.artworkUrl || track?.thumbnail || null,
-    uri: String(track?.uri || ''),
-    videoType: String(track?.videoType || ''),
-    musicVideoType: String(track?.musicVideoType || ''),
-    contentType: String(track?.contentType || ''),
-    isLive: track?.isLive === true || track?.is_live === true,
-    sourceName: String(track?.sourceName || 'youtube_music'),
-    resultType: String(track?.resultType || 'song'),
-    queueContext: sanitizeQueueContext(track?.queueContext),
-  })).filter((track) => track.videoId && track.title);
+// Home/queue/history/playlist tracks cross this bridge: their artist
+// can be the whole shelf subtitle ("M\u00fasica \u2022 X \u2022 Album"), the
+// category alone, or clean -- clean every artist-shaped field here so
+// no surface downstream ever sees the contamination.
+export function sanitizeAccountTracks(tracks) {
+  return (Array.isArray(tracks) ? tracks : []).map((track) => {
+    const artists = cleanArtistList(track?.artists);
+    const channel = cleanArtistName(track?.channel)
+      || cleanArtistName(track?.channelTitle);
+    const uploader = cleanArtistName(track?.uploader);
+    const author = cleanArtistName(track?.author);
+    return {
+      id: String(track?.id || track?.videoId || ''),
+      videoId: String(track?.videoId || track?.id || ''),
+      title: String(track?.title || ''),
+      artist: cleanArtistName(track?.artist) || artists.join(' feat. ')
+        || channel || uploader || author,
+      artists: artists.map((name) => ({name})),
+      channel,
+      channelTitle: cleanArtistName(track?.channelTitle) || channel,
+      uploader,
+      author,
+      duration: Number(track?.duration) || 0,
+      thumbnail: String(track?.thumbnail || ''),
+      artworkUrl: track?.artworkUrl || track?.thumbnail || null,
+      uri: String(track?.uri || ''),
+      videoType: String(track?.videoType || ''),
+      musicVideoType: String(track?.musicVideoType || ''),
+      contentType: String(track?.contentType || ''),
+      isLive: track?.isLive === true || track?.is_live === true,
+      sourceName: String(track?.sourceName || 'youtube_music'),
+      resultType: String(track?.resultType || 'song'),
+      queueContext: sanitizeQueueContext(track?.queueContext),
+    };
+  }).filter((track) => track.videoId && track.title);
+}
+
+// History/playlist payloads keep their extra fields; only the
+// artist-shaped ones are cleaned, in place on a copy.
+function sanitizeTrackList(result) {
+  if (!result || typeof result !== 'object') return result;
+  const tracks = Array.isArray(result.tracks)
+    ? result.tracks.map((track) => cleanTrackArtistFields(track)) : result.tracks;
+  const playlists = Array.isArray(result.playlists)
+    ? result.playlists.map((playlist) => (
+      playlist && (playlist.artist || playlist.artists || playlist.channel)
+        ? cleanTrackArtistFields(playlist) : playlist))
+    : result.playlists;
+  return { ...result, tracks, playlists };
 }
 
 export async function youtubeAuthSetProfile(profileId) {
@@ -389,11 +418,11 @@ export async function youtubeHome(limit = 30) {
     diagnostics: sanitizeDiagnostics(result?.diagnostics)};
 }
 export async function youtubeHistory(limit = 50) {
-  return request('youtube_history', {limit});
+  return sanitizeTrackList(await request('youtube_history', {limit}));
 }
 export async function youtubePlaylists(limit = 100) {
-  return request('youtube_playlists', {limit});
+  return sanitizeTrackList(await request('youtube_playlists', {limit}));
 }
 export async function youtubePlaylist(id) {
-  return request('youtube_playlist', {id: String(id || '')});
+  return sanitizeTrackList(await request('youtube_playlist', {id: String(id || '')}));
 }

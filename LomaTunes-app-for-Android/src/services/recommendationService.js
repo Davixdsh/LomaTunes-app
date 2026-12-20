@@ -36,6 +36,8 @@ import {
   cleanTitleText,
   getChannelName,
   sameTrack,
+  cleanArtistName,
+  cleanTrackArtistFields,
 } from './artistService';
 
 /**
@@ -96,7 +98,7 @@ export function musicIdentityKey(track) {
 
 /** Remove channel suffixes (vevo, official, topic...) before comparing. */
 export function normalizeArtistAlias(name) {
-  let value = normalizeName(name);
+  let value = normalizeName(cleanArtistName(name));
   value = value
     .replace(/\s*(vevo|official|topic|hq|channel)\s*$/g, '')
     .trim();
@@ -176,8 +178,8 @@ export function rankRecommendationCandidates(candidates, {
       if (adjusted > bestAdjusted) { best = item; bestAdjusted = adjusted; }
     }
     scored.splice(scored.indexOf(best), 1);
-    const { __recSource, __recRank, ...cleanTrack } = best.track;
-    selected.push(cleanTrack);
+    const { __recSource, __recRank, ...restTrack } = best.track;
+    selected.push(cleanTrackArtistFields(restTrack));
     if (best.artist) selectedArtists.set(best.artist, (selectedArtists.get(best.artist) || 0) + 1);
     for (const genre of best.genres) selectedGenres.set(genre, (selectedGenres.get(genre) || 0) + 1);
   }
@@ -219,7 +221,7 @@ function dedupeAndSlice(tracks, seen, limit) {
     if (!track || !track.uri || !isMusicCandidate(track)) continue;
     if (isSeen(seen, track)) continue;
     markSeen(seen, track);
-    result.push(track);
+    result.push(cleanTrackArtistFields(track));
     if (result.length >= limit) break;
   }
   return result;
@@ -269,8 +271,9 @@ export function belongsToArtist(candidate, referenceTrack) {
  */
 export function pickArtistQueryName(track) {
   const parsed = parseArtistFromTrack(track);
-  if (parsed?.artist && !/vevo|official|topic|labels|records|music|entertainment/i.test(parsed.artist)) {
-    return parsed.artist;
+  const parsedArtist = cleanArtistName(parsed?.artist);
+  if (parsedArtist && !/vevo|official|topic|labels|records|music|entertainment/i.test(parsedArtist)) {
+    return parsedArtist;
   }
   const namedArtist = normalizeArtistAlias(track?.artist || '');
   if (namedArtist && !/labels|records|entertainment|company|distribut/i.test(namedArtist)) return namedArtist;
@@ -466,13 +469,13 @@ export async function filterRadioTracks(tracks, {
     if (/SHORTS/i.test(String(track.contentType || ''))) continue;
     if (RADIO_HARD_REJECT.test(String(track.title))) continue;
     if (!isMusicCandidate(track)) continue;
-    const normalized = {
+    const normalized = cleanTrackArtistFields({
       ...track,
       id: videoId,
       videoId,
       uri: track.uri || `https://www.youtube.com/watch?v=${videoId}`,
       artworkUrl: track.artworkUrl || track.thumbnail || null,
-    };
+    });
     const videoKey = trackIdentityKey(normalized);
     const songKey = musicIdentityKey(normalized);
     if (blocked.has(videoKey) || seenVideos.has(videoKey)) continue;
@@ -496,7 +499,7 @@ export async function localRecommendationSeed(userId = null) {
     for (const track of ordered) {
       const videoId = validVideoId(track);
       if (videoId && track?.title && isMusicCandidate(track)) {
-        return {...track, id: videoId, videoId};
+        return cleanTrackArtistFields({...track, id: videoId, videoId});
       }
     }
   } catch (_) {}
@@ -651,7 +654,7 @@ async function radioQueueTracks(seedTrack, {
  * single-search cost; full queue pages get the diversified pool.
  */
 async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants, seen, existingTracks = [] }) {
-  const artistName = pickArtistQueryName(seedTrack) || seedTrack?.artist || null;
+  const artistName = pickArtistQueryName(seedTrack) || cleanArtistName(seedTrack?.artist) || null;
   let profile = await getRecommendationProfile().catch(() => null);
   const pool = [];
   const poolLimit = Math.max(maxResults * 3, 18);
@@ -699,7 +702,7 @@ async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants,
       .slice(0, 2);
     for (const entry of favouriteArtists) {
       if (pool.length >= poolLimit) break;
-      pool.push(...annotateSource(await searchArtistTracks(`${entry.label || entry.key} top hits`, seen, 12, { requireRelated: false }), 'favourite-top'));
+      pool.push(...annotateSource(await searchArtistTracks(`${cleanArtistName(entry.label) || entry.key} top hits`, seen, 12, { requireRelated: false }), 'favourite-top'));
     }
     const genre = recommendationGenres(seedTrack)[0] || topProfileEntries(profile?.genres, 1)[0]?.key;
     if (genre && pool.length < poolLimit) {

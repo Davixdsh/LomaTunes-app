@@ -11,7 +11,7 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getVideoId, normalizeName, cleanTitleText, parseArtistFromTrack } from './artistService';
+import { getVideoId, normalizeName, cleanTitleText, parseArtistFromTrack, cleanArtistName, cleanNormalizedArtistKey } from './artistService';
 
 export const COVER_CACHE_KEY = '@loma_cover_cache_v1';
 // Davi, 2026-12-18: cover is YouTube's only for now. The LRC.RED clean
@@ -43,7 +43,8 @@ export function coverKeysForTrack(track, identity = null) {
   const videoId = getVideoId(track);
   if (videoId) keys.push(`vid:${videoId}`);
   const parsed = track ? parseArtistFromTrack(track) : null;
-  const artist = identity?.artist || track?.artist || parsed?.artist || '';
+  const artist = cleanArtistName(identity?.artist) || cleanArtistName(track?.artist)
+    || cleanArtistName(parsed?.artist);
   const title = identity?.title || track?.title || parsed?.title || '';
   const cleanTitle = cleanTitleText(title) || title;
   if (cleanTitle) {
@@ -63,6 +64,20 @@ async function loadCache() {
     } catch (_) {
       memoryCache = {};
     }
+    // Alias migration, covers are NEVER cleared here: entries keyed by
+    // a contaminated artist ("cover:musica stray kids::...") are
+    // copied to the cleaned key, originals kept, existing cleaned
+    // entries win.
+    let migrated = false;
+    for (const [key, entry] of Object.entries(memoryCache)) {
+      const match = key.match(/^cover:(.+?)::(.*)$/);
+      if (!match) continue;
+      const cleanKey = `cover:${cleanNormalizedArtistKey(match[1]) || 'unknown'}::${match[2]}`;
+      if (cleanKey === key || memoryCache[cleanKey]) continue;
+      memoryCache[cleanKey] = entry;
+      migrated = true;
+    }
+    if (migrated) persistCache().catch(() => {});
     // Seed from covers already sitting in the lyrics cache so Home benefits
     // immediately, before any new lyrics search runs.
     if (!Object.keys(memoryCache).length) {
@@ -74,7 +89,7 @@ async function loadCache() {
           const value = entry?.value;
           const url = value?.coverUrl || value?.cover?.url;
           if (!url || !value?.queriedTitle) return;
-          const key = `cover:${normalizeName(value.queriedArtist || 'unknown')}::${normalizeName(value.queriedTitle)}`;
+          const key = `cover:${normalizeName(cleanArtistName(value.queriedArtist) || 'unknown')}::${normalizeName(value.queriedTitle)}`;
           memoryCache[key] = { url, savedAt: entry.savedAt || Date.now(), source: 'lrc.red' };
           seeded += 1;
         });

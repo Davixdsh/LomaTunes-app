@@ -88,6 +88,7 @@ async function fixture(options = {}) {
       cloud.delete(key);
     },
   };
+  const artistService = await loadModule('src/services/artistService.js', {});
   const store = await loadModule('src/services/playlistStore.js', {
     '@react-native-async-storage/async-storage': { default: storage },
     'firebase/firestore': firestore,
@@ -98,6 +99,11 @@ async function fixture(options = {}) {
     './userService': {
       getUserId: async () => state.auth.currentUser?.uid || 'usr_guestlocal',
     },
+    './profileService': {
+      profileScopedScope: scope => scope,
+      isDefaultProfile: () => true,
+    },
+    './artistService': artistService,
   });
   const importer = await loadModule('src/services/playlistImport.js', {
     '../native/YtDlpBridge': {

@@ -29,6 +29,8 @@ import {
   cleanTitleText,
   parseArtistFromTrack,
   getChannelName,
+  cleanArtistName,
+  cleanNormalizedArtistKey,
 } from './artistService';
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
 import { getSongPreferences, getPreferenceScope } from './musicPreferencesService';
@@ -85,10 +87,31 @@ async function loadCache() {
     try {
       const raw = await AsyncStorage.getItem(STORAGE_KEY);
       memoryCache = raw ? JSON.parse(raw) : {};
+      if (!memoryCache || typeof memoryCache !== 'object') memoryCache = {};
     } catch (error) {
       console.warn('[LyricsService] Falha ao ler cache local:', error?.message);
       memoryCache = {};
     }
+    // Alias migration: entries cached under a contaminated artist key
+    // ("lrc:musica stray kids::...") are COPIED to the cleaned key so
+    // the fixed lookup finds them; the original entry is kept (a real
+    // artist literally named "Music X" keeps its own key) and nothing
+    // is deleted. An existing cleaned entry always wins.
+    let migrated = false;
+    for (const [key, entry] of Object.entries(memoryCache)) {
+      const match = key.match(/^lrc:(.+?)::(.*)$/);
+      if (!match) continue;
+      const cleanKey = `lrc:${cleanNormalizedArtistKey(match[1]) || 'unknown'}::${match[2]}`;
+      if (cleanKey === key || memoryCache[cleanKey]) continue;
+      const value = entry?.value && typeof entry.value === 'object'
+        ? { ...entry.value,
+            ...(entry.value.queriedArtist
+              ? { queriedArtist: cleanArtistName(entry.value.queriedArtist) } : {}) }
+        : entry?.value;
+      memoryCache[cleanKey] = { ...entry, value };
+      migrated = true;
+    }
+    if (migrated) persistCache().catch(() => {});
     return memoryCache;
   })();
   try {
@@ -189,26 +212,26 @@ function writeCache(key, value, found) {
 
 function resolveQuery(track) {
   const central = getCentralQueryData(track);
-  if (central?.artist && central?.title) {
+  const centralArtist = cleanArtistName(central?.artist);
+  if (centralArtist && central?.title) {
     return {
-      artist: central.artist.trim(),
+      artist: centralArtist,
       title: central.titleClean || central.title,
-      rawArtist: central.artist,
+      rawArtist: centralArtist,
       rawTitle: central.title,
     };
   }
   const parsed = parseArtistFromTrack(track);
   const channel = getChannelName(track);
-  const artist = String(
-    track?.artist && track.artist !== 'Desconhecido'
-      ? track.artist
-      : parsed?.artist || ''
-  ).trim();
+  const artist = (track?.artist && track.artist !== 'Desconhecido'
+    ? cleanArtistName(track.artist) : '') || cleanArtistName(parsed?.artist);
   const title = String(track?.title || parsed?.title || '').trim();
+  const fallback = artist
+    || (channel && !/vevo|official|topic|labels|records|entertainment|company/i.test(channel) ? channel : '');
   return {
-    artist: artist || (channel && !/vevo|official|topic|labels|records|entertainment|company/i.test(channel) ? channel : ''),
+    artist: cleanArtistName(fallback),
     title: cleanTitleText(title) || title,
-    rawArtist: artist,
+    rawArtist: cleanArtistName(fallback),
     rawTitle: title,
   };
 }

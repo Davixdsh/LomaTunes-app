@@ -1,5 +1,5 @@
 import { ensurePreferencesSession, initializeFirebase } from '../config/firebase';
-import { getVideoId } from './artistService';
+import { getVideoId, cleanArtistName } from './artistService';
 import { fetchLyricsForTrack, romanizeLyricsData } from './lyricsService';
 import { getHistory, getMostPlayed, getPlaylists, getPlaylistTracks } from './musicService';
 import { getCurrentUser } from './userService';
@@ -31,7 +31,7 @@ function compact(raw, maxBytes) {
 export function toBoxTrack(item) {
   const id = VIDEO_ID.test(item?.videoId ?? '') ? item.videoId : getVideoId(item);
   if (!VIDEO_ID.test(id ?? '')) return null;
-  return { id, title: compact(item.title, 96) || 'Sem título', artist: compact(item.artist, 80) };
+  return { id, title: compact(item.title, 96) || 'Sem título', artist: compact(cleanArtistName(item.artist), 80) };
 }
 
 function tracksForBox(list) {
