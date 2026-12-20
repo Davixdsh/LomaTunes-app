@@ -34,8 +34,9 @@ test('home page scrolls with a visible persistent bar, shelves stay horizontal',
   assert.match(page, /scrollEnabled/);
   assert.match(page, /showsVerticalScrollIndicator/);
   assert.match(page, /persistentScrollbar/);
-  // Content/recommendations untouched: three horizontal shelves remain.
-  assert.strictEqual((home.match(/horizontal\n/g) || []).length, 3);
+  // Horizontal shelves remain: delivered Home shelves (mapped), the
+  // single fallback shelf, Most Played and Meu Mix.
+  assert.strictEqual((home.match(/horizontal\n/g) || []).length, 4);
   assert.match(home, /accountRecs/);
   assert.match(home, /Recomendado para você|recMeta\.title/);
 });

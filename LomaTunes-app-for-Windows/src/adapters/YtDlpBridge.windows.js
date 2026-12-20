@@ -283,12 +283,16 @@ function sanitizeDiagnostics(diagnostics) {
     seedVideoType: String(item?.seedVideoType || ''),
     counterpartSeed: item?.counterpartSeed === true,
     proofState: String(item?.proofState || ''),
+    shelf: String(item?.shelf || ''),
+    shelfCount: Number(item?.shelfCount) || 0,
   });
   return {
     source: String(diagnostics?.source || 'none'),
     state: String(diagnostics?.state || 'empty'),
     accountState: String(diagnostics?.accountState || ''),
     exhausted: diagnostics?.exhausted === true,
+    shelf: String(diagnostics?.shelf || ''),
+    shelfCount: Number(diagnostics?.shelfCount) || 0,
     attempts: Array.isArray(diagnostics?.attempts)
       ? diagnostics.attempts.map(attempt) : [],
   };
@@ -355,6 +359,36 @@ export function sanitizeAccountTracks(tracks) {
       queueContext: sanitizeQueueContext(track?.queueContext),
     };
   }).filter((track) => track.videoId && track.title);
+}
+
+// Whole Home, shelf by shelf as the server delivered it: titles and
+// order preserved, every item tappable (song plays, playlist/album
+// opens, artist searches). Unknown/dead cards are dropped here too.
+export function sanitizeHomeShelves(shelves) {
+  return (Array.isArray(shelves) ? shelves : []).map((shelf) => {
+    const items = (Array.isArray(shelf?.items) ? shelf.items : [])
+      .map((item) => {
+        const kind = ['song', 'playlist', 'artist'].includes(item?.kind)
+          ? item.kind : 'song';
+        if (kind === 'song') {
+          const song = sanitizeAccountTracks([item])[0];
+          return song ? { ...song, kind } : null;
+        }
+        const id = String(item?.playlistId || item?.id || '');
+        const title = String(item?.title || '');
+        if (!id || !title) return null;
+        return {
+          kind, id, title,
+          playlistId: kind === 'playlist' ? id : '',
+          artist: kind === 'artist' ? title
+            : cleanArtistName(item?.artist),
+          subtitle: String(item?.subtitle || ''),
+          thumbnail: String(item?.thumbnail || ''),
+          artworkUrl: item?.artworkUrl || item?.thumbnail || null,
+        };
+      }).filter(Boolean);
+    return { title: String(shelf?.title || ''), items };
+  }).filter((shelf) => shelf.title && shelf.items.length);
 }
 
 // History/playlist payloads keep their extra fields; only the
@@ -440,7 +474,9 @@ export async function youtubeHistoryProgress(payload) {
 export async function youtubeHome(limit = 30) {
   const result = await request('youtube_home', {limit});
   const tracks = sanitizeAccountTracks(result?.tracks);
-  return {success: result?.success === true, tracks, count: tracks.length,
+  return {success: result?.success === true, tracks,
+    shelves: sanitizeHomeShelves(result?.shelves),
+    count: tracks.length,
     diagnostics: sanitizeDiagnostics(result?.diagnostics)};
 }
 export async function youtubeHistory(limit = 50) {

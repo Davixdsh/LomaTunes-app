@@ -2041,7 +2041,7 @@ def account_status():
                and not oauth_connected else {})}
 
 
-def _home_tracks(data, limit):
+def _collect_home_tracks(data, limit):
     """Tracks from a home browse response, music or TV shape.
 
     WEB_REMIX (cookie session) answers with musicResponsiveListItem /
@@ -2123,6 +2123,204 @@ def _home_tracks(data, limit):
     return tracks[:limit]
 
 
+# The account Home is a stack of server shelves (Listen again,
+# Forgotten favorites, mixes...). Collecting the whole response in
+# document order let whichever shelf came first fill the limit --
+# in practice "Favoritos antigos" -- while the shelf the user
+# actually replays from, "Ouvir de novo" (Listen again), sat below
+# it. The Home recommendation shelf therefore comes from Listen
+# again when the account home carries it; other shelves and the
+# anonymous/TV shapes keep the previous document-order behaviour.
+# Labels are server data, localized; matching is accent/case
+# insensitive and titles are never logged, only the shelf kind.
+_LISTEN_AGAIN_SHELF_LABELS = {
+    "listen again", "ouvir de novo", "ouvir novamente",
+    "escute novamente", "escutar novamente", "ouca de novo",
+    "escuchar de nuevo", "volver a escuchar", "escuchalo de nuevo",
+    "ecouter a nouveau", "reecouter", "erneut anhoren",
+    "noch einmal anhoren", "ascolta di nuovo", "luister opnieuw",
+}
+
+_SHELF_RENDERER_KEYS = ("musicCarouselShelfRenderer",
+                        "musicImmersiveCarouselShelfRenderer",
+                        "musicShelfRenderer")
+
+
+def _shelf_label_key(text):
+    normalized = unicodedata.normalize("NFKD", str(text or ""))
+    plain = "".join(c for c in normalized
+                    if not unicodedata.combining(c))
+    return " ".join(plain.lower().split())
+
+
+def _shelf_title(shelf):
+    """Shelf header title only; item titles never count."""
+    direct = shelf.get("title")
+    if isinstance(direct, (dict, str)):
+        text = _runs_text(direct) if isinstance(direct, dict) else direct
+        if text:
+            return text
+    header = shelf.get("header")
+    if isinstance(header, dict):
+        for node in _walk(header):
+            title = node.get("title")
+            if isinstance(title, (dict, str)):
+                text = (_runs_text(title) if isinstance(title, dict)
+                        else title)
+                if text:
+                    return text
+    return ""
+
+
+def _home_tracks_with_shelf(data, limit):
+    """(tracks, shelf_kind) for the Home recommendation shelf.
+
+    shelf_kind is "listen-again" when the account home's Listen
+    again shelf supplied the tracks, else "document-order" (the
+    honest fallback: no such shelf, or it parsed empty, so the
+    previous whole-response collection fills the shelf and the
+    diagnostics say so instead of claiming Listen again).
+    """
+    seen_shelves = set()
+    for node in _walk(data):
+        for key in _SHELF_RENDERER_KEYS:
+            shelf = node.get(key)
+            if not isinstance(shelf, dict) or id(shelf) in seen_shelves:
+                continue
+            seen_shelves.add(id(shelf))
+            if _shelf_label_key(_shelf_title(shelf)) \
+                    not in _LISTEN_AGAIN_SHELF_LABELS:
+                continue
+            tracks = _collect_home_tracks(
+                shelf.get("contents") or shelf, limit)
+            if tracks:
+                return tracks, "listen-again"
+    return _collect_home_tracks(data, limit), "document-order"
+
+
+def _home_tracks(data, limit):
+    return _collect_home_tracks(data, limit)
+
+
+# The whole account Home, shelf by shelf as the server delivers it:
+# titles and order are the server's, items stay in shelf order, and
+# every item is tappable in our UI -- songs play, album/playlist/mix
+# cards open that playlist, artist cards open artist search. Cards
+# with no playable/openable target are dropped, never shown dead.
+_PLAYLIST_CARD_ID_RE = re.compile(
+    r"^(PL|OLAK|RDCLAK|UU|LL|FL|OL|RD)[A-Za-z0-9_-]+$")
+
+
+def _shelf_card(entry):
+    songs = _collect_home_tracks(entry, 1)
+    if songs:
+        return {**songs[0], "kind": "song"}
+    item = None
+    if isinstance(entry, dict):
+        for key in ("musicTwoRowItemRenderer",
+                    "musicResponsiveListItemRenderer"):
+            if isinstance(entry.get(key), dict):
+                item = entry[key]
+                break
+    if item is None:
+        return None
+    title = _runs_text(item.get("title"))
+    if not title:
+        return None
+    subtitle = _runs_text(item.get("subtitle"))
+    thumbs = (((item.get("thumbnailRenderer") or {})
+               .get("musicThumbnailRenderer") or {})
+              .get("thumbnail") or {}).get("thumbnails") or []
+    if not thumbs:
+        thumbs = (((item.get("thumbnail") or {})
+                   .get("musicThumbnailRenderer") or {})
+                  .get("thumbnail") or {}).get("thumbnails") or []
+    browse_id, playlist_id = "", ""
+    for node in _walk(item):
+        browse = node.get("browseEndpoint")
+        if isinstance(browse, dict) and not browse_id:
+            browse_id = str(browse.get("browseId") or "")
+        watch = node.get("watchEndpoint")
+        if isinstance(watch, dict) and not playlist_id:
+            playlist_id = str(watch.get("playlistId") or "")
+    if not _PLAYLIST_CARD_ID_RE.match(playlist_id):
+        playlist_id = browse_id if _PLAYLIST_CARD_ID_RE.match(
+            browse_id) else ""
+    base = {"title": title, "subtitle": subtitle,
+            "artist": _artist_from_subtitle(subtitle),
+            "thumbnails": thumbs, "thumbnail": _best_thumbnail(thumbs),
+            "artworkUrl": _best_thumbnail(thumbs)}
+    if playlist_id:
+        return {**base, "kind": "playlist", "id": playlist_id,
+                "playlistId": playlist_id}
+    if browse_id.startswith("UC"):
+        return {**base, "kind": "artist", "id": browse_id,
+                "artist": title}
+    return None
+
+
+def _home_shelves(data, per_shelf_limit=30, max_shelves=24):
+    """[{title, items}] in server order; empty shelves skipped."""
+    shelves, seen_shelves = [], set()
+    for node in _walk(data):
+        for key in _SHELF_RENDERER_KEYS + ("richShelfRenderer",
+                                           "shelfRenderer"):
+            shelf = node.get(key)
+            if not isinstance(shelf, dict) or id(shelf) in seen_shelves:
+                continue
+            seen_shelves.add(id(shelf))
+            title = _shelf_title(shelf)
+            contents = shelf.get("contents") or shelf.get("items") or []
+            if not title or not isinstance(contents, list):
+                continue
+            items, seen_items = [], set()
+            for entry in contents:
+                card = _shelf_card(entry)
+                if not card:
+                    continue
+                identity = (card.get("kind"),
+                            card.get("videoId") or card.get("id"))
+                if identity in seen_items:
+                    continue
+                seen_items.add(identity)
+                items.append(card)
+                if len(items) >= per_shelf_limit:
+                    break
+            if items:
+                shelves.append({"title": title, "items": items})
+                if len(shelves) >= max_shelves:
+                    return shelves
+    return shelves
+
+
+def _home_continuation_token(data):
+    """Next-shelves token from the section list only.
+
+    Shelf-internal continuations (more items in one carousel) must
+    not be followed as if they were more shelves.
+    """
+    for node in _walk(data):
+        for key in ("sectionListRenderer", "sectionListContinuation"):
+            section = node.get(key)
+            if not isinstance(section, dict):
+                continue
+            for sub in _walk(section.get("continuations") or []):
+                token = str((sub.get("nextContinuationData") or {})
+                            .get("continuation") or "")
+                if token:
+                    return token
+            contents = section.get("contents") or []
+            if contents and isinstance(contents[-1], dict):
+                renderer = contents[-1].get("continuationItemRenderer")
+                if isinstance(renderer, dict):
+                    endpoint = renderer.get("continuationEndpoint") or {}
+                    token = str(((endpoint.get("continuationCommand")
+                                  or {}).get("token")) or "")
+                    if token:
+                        return token
+    return ""
+
+
 def home_recommendations_result(limit=30):
     """Home shelves with honest diagnostics (no secrets, no titles).
 
@@ -2141,7 +2339,8 @@ def home_recommendations_result(limit=30):
                 account_required):
         diag = {"source": source, "client": client, "browseId": browse_id,
                 "state": "error", "httpStatus": 0, "received": 0,
-                "kept": 0, "code": "", "authProof": ""}
+                "kept": 0, "code": "", "authProof": "", "shelf": "",
+                "shelfCount": 0, "pages": 0}
         try:
             data, meta = _post_with_metadata(
                 host, "browse", client, {"browseId": browse_id},
@@ -2149,12 +2348,60 @@ def home_recommendations_result(limit=30):
                 auth_mode=auth_mode)
             diag["httpStatus"] = meta.get("httpStatus", 0)
             diag["authProof"] = meta.get("authProof", "")
-            tracks = _home_tracks(data, limit)
+            pages = [data]
+            # The Music home delivers its shelves over continuation
+            # pages; follow a bounded number so the Home shows the
+            # shelves the server sent, in order. A failed page keeps
+            # the shelves already received (pages says how many).
+            if browse_id == "FEmusic_home":
+                seen_tokens = set()
+                for _page in range(3):
+                    token = _home_continuation_token(pages[-1])
+                    if not token or token in seen_tokens:
+                        break
+                    seen_tokens.add(token)
+                    try:
+                        more, _meta = _post_with_metadata(
+                            host, "browse", client,
+                            {"continuation": token}, timeout=20,
+                            account_required=account_required,
+                            auth_mode=auth_mode)
+                    except InnerTubeError:
+                        break
+                    pages.append(more)
+            diag["pages"] = len(pages)
+            shelves, seen_shelf_keys = [], set()
+            for page in pages:
+                for shelf in _home_shelves(page, limit):
+                    first = shelf["items"][0]
+                    key = (shelf["title"], first.get("kind"),
+                           first.get("videoId") or first.get("id"))
+                    if key in seen_shelf_keys:
+                        continue
+                    seen_shelf_keys.add(key)
+                    shelves.append(shelf)
+            shelves = shelves[:24]
+            diag["shelfCount"] = len(shelves)
+            # Flat tracks stay for existing surfaces: the Listen
+            # again songs when that shelf exists, else the previous
+            # document-order collection.
+            tracks = []
+            for shelf in shelves:
+                if _shelf_label_key(shelf["title"]) in \
+                        _LISTEN_AGAIN_SHELF_LABELS:
+                    tracks = [item for item in shelf["items"]
+                              if item.get("kind") == "song"][:limit]
+                    if tracks:
+                        diag["shelf"] = "listen-again"
+                        break
+            if not tracks:
+                tracks, diag["shelf"] = _home_tracks_with_shelf(
+                    pages[0], limit)
             diag["received"] = len(tracks)
             diag["kept"] = len(tracks)
-            diag["state"] = "ok" if tracks else "empty"
+            diag["state"] = "ok" if tracks or shelves else "empty"
             attempts.append(diag)
-            return tracks
+            return tracks, shelves
         except InnerTubeError as exc:
             diag["httpStatus"] = exc.http_status
             diag["code"] = exc.code
@@ -2163,18 +2410,22 @@ def home_recommendations_result(limit=30):
             diag["state"] = ("expired" if exc.http_status == 401
                              else "error")
             attempts.append(diag)
-            return []
+            return [], []
 
     if web["state"] in ("connected", "expired"):
-        tracks = attempt("web-music", "music.youtube.com", "WEB_REMIX",
-                         "FEmusic_home", "web", True)
-        if tracks:
+        tracks, shelves = attempt(
+            "web-music", "music.youtube.com", "WEB_REMIX",
+            "FEmusic_home", "web", True)
+        if tracks or shelves:
             if web["state"] == "expired":
                 _auth.mark_web_session_validated(
                     web["accountName"], web["avatarUrl"])
             return {"success": True, "tracks": tracks,
+                    "shelves": shelves,
                     "count": len(tracks),
                     "diagnostics": {"source": "web-music", "state": "ok",
+                                    "shelf": attempts[-1]["shelf"],
+                                    "shelfCount": attempts[-1]["shelfCount"],
                                     "attempts": attempts}}
         last = attempts[-1]
         if last["state"] == "expired" or (
@@ -2183,19 +2434,24 @@ def home_recommendations_result(limit=30):
         elif last["state"] == "error":
             _auth.mark_web_session_error(last["code"] or "WEB_SESSION_ERROR")
     if oauth:
-        tracks = attempt("oauth-tv", "www.youtube.com", "TVHTML5",
-                         "FEwhat_to_watch", "oauth", True)
-        if tracks:
+        tracks, shelves = attempt(
+            "oauth-tv", "www.youtube.com", "TVHTML5",
+            "FEwhat_to_watch", "oauth", True)
+        if tracks or shelves:
             return {"success": True, "tracks": tracks,
+                    "shelves": shelves,
                     "count": len(tracks),
                     "diagnostics": {"source": "oauth-tv", "state": "ok",
+                                    "shelf": attempts[-1]["shelf"],
+                                    "shelfCount": attempts[-1]["shelfCount"],
                                     "attempts": attempts}}
     # No usable account home: anonymous Music home. This is the
     # no-YouTube path (Spotify/Deezer/Apple Music people, new users):
     # direct music on the home screen, labelled as a starting point
     # by the UI, and replaced by local taste as soon as it exists.
-    tracks = attempt("anonymous-music", "music.youtube.com", "WEB_REMIX",
-                     "FEmusic_home", "none", False)
+    tracks, shelves = attempt(
+        "anonymous-music", "music.youtube.com", "WEB_REMIX",
+        "FEmusic_home", "none", False)
     # The account attempt is the first one (web) or the oauth-tv
     # one — never the anonymous fallback appended after them.
     account_state = ""
@@ -2203,11 +2459,14 @@ def home_recommendations_result(limit=30):
         if diag["source"] in ("web-music", "oauth-tv"):
             account_state = diag["state"]
             break
-    return {"success": True, "tracks": tracks, "count": len(tracks),
+    return {"success": True, "tracks": tracks, "shelves": shelves,
+            "count": len(tracks),
             "diagnostics": {
-                "source": "anonymous-music" if tracks else "none",
-                "state": "ok" if tracks else "empty",
+                "source": "anonymous-music" if tracks or shelves else "none",
+                "state": "ok" if tracks or shelves else "empty",
                 "accountState": account_state,
+                "shelf": attempts[-1]["shelf"] if attempts else "",
+                "shelfCount": attempts[-1]["shelfCount"] if attempts else 0,
                 "attempts": attempts}}
 
 

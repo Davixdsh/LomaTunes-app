@@ -63,6 +63,9 @@ function getGreeting() {
 export default function HomeScreen({ navigation }) {
   const [mostPlayed, setMostPlayed] = useState([]);
   const [accountRecs, setAccountRecs] = useState([]);
+  // Whole Home shelves as delivered (titles/order are the server's);
+  // empty means the single local/starter shelf below is shown.
+  const [accountShelves, setAccountShelves] = useState([]);
   const [recMeta, setRecMeta] = useState({title: 'Para começar', subtitle: '', notice: '', loading: true});
   const recGenerationRef = useRef(0);
   // Last non-empty shelf applied + when; in-flight load and a forced
@@ -171,25 +174,38 @@ export default function HomeScreen({ navigation }) {
         artworkUrl: t.artworkUrl || t.thumbnail || null,
         uri: t.uri || `https://www.youtube.com/watch?v=${t.videoId || t.id}`,
       }));
-    const apply = (tracks, meta, diagnostics) => {
+    const apply = (tracks, meta, diagnostics, shelves = []) => {
       if (stale()) return;
       // Only a non-empty shelf starts the TTL: an empty/failed result
       // must be retried on the next focus, never served from cache.
       const normalized = normalize(tracks);
+      const normalizedShelves = (shelves || [])
+        .map((shelf) => ({
+          title: shelf.title,
+          items: (shelf.items || []).map((item) => (
+            item.kind === 'song' || !item.kind
+              ? normalize([item])[0]
+              : item)).filter(Boolean),
+        }))
+        .filter((shelf) => shelf.title && shelf.items.length);
       recCacheRef.current = {
-        at: normalized.length ? Date.now() : 0,
-        hasTracks: normalized.length > 0,
+        at: normalized.length || normalizedShelves.length ? Date.now() : 0,
+        hasTracks: normalized.length > 0 || normalizedShelves.length > 0,
       };
       setAccountRecs(normalized);
+      setAccountShelves(normalizedShelves);
       setRecMeta({loading: false, notice: '', ...meta});
       try {
         logEvent('INNERTUBE', 'Home: recomendações carregadas', {detail: {
           source: diagnostics?.source || meta.source || 'none',
           state: diagnostics?.state || 'ok',
           kept: tracks?.length || 0,
+          shelf: diagnostics?.shelf || '',
+          shelfCount: diagnostics?.shelfCount || normalizedShelves.length,
           attempts: (diagnostics?.attempts || []).map(a => ({
             source: a.source, state: a.state, httpStatus: a.httpStatus,
             received: a.received, kept: a.kept, code: a.code,
+            shelf: a.shelf || '',
           })),
         }});
       } catch (_) {}
@@ -214,14 +230,15 @@ export default function HomeScreen({ navigation }) {
         const accountSource = diagnostics.source === 'web-music' || diagnostics.source === 'oauth-tv';
         const expired = diagnostics.accountState === 'expired' ||
           status?.web?.state === 'expired';
-        if (accountSource && (result?.tracks || []).length) {
+        if (accountSource && ((result?.tracks || []).length
+            || (result?.shelves || []).length)) {
           apply(result.tracks, {
             title: 'Recomendado para você',
             subtitle: diagnostics.source === 'web-music'
               ? 'Da sua conta do YouTube Music — toque para ouvir, sem pesquisar.'
               : 'Da sua conta oficial do YouTube — toque para ouvir, sem pesquisar.',
             source: diagnostics.source,
-          }, diagnostics);
+          }, diagnostics, result.shelves || []);
           return;
         }
         if (expired) {
@@ -261,7 +278,7 @@ export default function HomeScreen({ navigation }) {
         notice: accountNotice || ((starter?.tracks || []).length ? '' :
           'Não consegui carregar músicas agora. Verifique a conexão e puxe para atualizar.'),
         source: starter?.diagnostics?.source || 'anonymous',
-      }, starter?.diagnostics);
+      }, starter?.diagnostics, starter?.shelves || []);
     } catch (_) {
       if (!stale()) {
         setRecMeta(previous => ({...previous, loading: false,
@@ -279,7 +296,13 @@ export default function HomeScreen({ navigation }) {
     loadAccountRecs();
     // Account changes always reload: the cached shelf belongs to the
     // previous account state.
-    const unsubscribeAccount = onYouTubeAccountChange(() => loadAccountRecs({ force: true }));
+    const unsubscribeAccount = onYouTubeAccountChange(() => {
+      // Never keep the previous account's shelves on screen.
+      setAccountShelves([]);
+      setAccountRecs([]);
+      recCacheRef.current = { at: 0, hasTracks: false };
+      loadAccountRecs({ force: true });
+    });
     // Home stays mounted under the login/player screens: returning to
     // it re-reads the recommendations instead of keeping whatever
     // (possibly empty) result mount produced — but a non-empty shelf
@@ -306,6 +329,25 @@ export default function HomeScreen({ navigation }) {
       },
     });
   }, [navigation]);
+
+  // Shelf items: songs play, album/playlist/mix cards open that
+  // playlist, artist cards open artist search.
+  const openShelfItem = useCallback((item) => {
+    if (item.kind === 'playlist' && item.playlistId) {
+      navigation.navigate('PlaylistDetail', {
+        playlist: {
+          id: item.playlistId,
+          youtubePlaylistId: item.playlistId,
+          name: item.title,
+          artworkUrl: item.artworkUrl || item.thumbnail || null,
+        },
+      });
+    } else if (item.kind === 'artist') {
+      navigation.navigate('Search', { query: item.title });
+    } else {
+      playTrack(item);
+    }
+  }, [navigation, playTrack]);
 
   // Navigate to artist search
   const searchArtist = useCallback((artist) => {
@@ -358,8 +400,48 @@ export default function HomeScreen({ navigation }) {
         </View>
       )}
 
-      {/* Recommendations: account, local taste, or starter shelf */}
-      {(
+      {/* Recommendations: whole Home shelves as delivered, or the
+          single local/starter shelf when there are no shelves */}
+      {accountShelves.length > 0 ? (
+        <>
+          {!!recMeta.notice && (
+            <View style={styles.section}>
+              <Text style={styles.emptyText}>{recMeta.notice}</Text>
+            </View>
+          )}
+          {accountShelves.map((shelf, shelfIndex) => (
+            <View key={`${shelfIndex}-${shelf.title}`} style={styles.section}>
+              <Text style={styles.sectionTitle}>{shelf.title}</Text>
+              {shelfIndex === 0 && !!recMeta.subtitle && (
+                <Text style={styles.emptyText}>{recMeta.subtitle}</Text>
+              )}
+              <FlatList
+                data={shelf.items}
+                keyExtractor={(item, index) => `${item.kind || 'song'}-${item.id}-${index}`}
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                nestedScrollEnabled
+                removeClippedSubviews={false}
+                initialNumToRender={30}
+                maxToRenderPerBatch={30}
+                windowSize={21}
+                contentContainerStyle={styles.horizontalList}
+                renderItem={({ item, index }) => (
+                  <Focusable
+                    id={`home-shelf-${shelfIndex}-${index}`}
+                    group="home"
+                    order={5 + shelfIndex * 40 + index}
+                    scrollRefs={[{ ref: pageScrollRef, offsetRef: pageOffsetRef, direction: 'vertical' }]}
+                    onPress={() => openShelfItem(item)}
+                  >
+                    <MusicCard track={item} onPress={() => openShelfItem(item)} variant="compact" />
+                  </Focusable>
+                )}
+              />
+            </View>
+          ))}
+        </>
+      ) : (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>{recMeta.title}</Text>
           {!!recMeta.subtitle && <Text style={styles.emptyText}>{recMeta.subtitle}</Text>}
@@ -417,7 +499,7 @@ export default function HomeScreen({ navigation }) {
               <Focusable
                 id={`most-played-${index}`}
                 group="home"
-                order={10 + index}
+                order={1000 + index}
                 scrollRef={mostPlayedRef}
                 scrollOffsetRef={mostPlayedOffsetRef}
                 scrollDirection="horizontal"
@@ -461,7 +543,7 @@ export default function HomeScreen({ navigation }) {
               <Focusable
                 id={`my-mix-${index}`}
                 group="home"
-                order={20 + index}
+                order={2000 + index}
                 scrollRef={myMixRef}
                 scrollOffsetRef={myMixOffsetRef}
                 scrollDirection="horizontal"

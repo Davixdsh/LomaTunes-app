@@ -1142,6 +1142,133 @@ class TokenAuditTest(unittest.TestCase):
         self.assertEqual([t["videoId"] for t in tracks], ["abcdefghijk"])
 
 
+
+class HomeShelvesTest(unittest.TestCase):
+    """Whole Home shelf by shelf: titles/order as delivered."""
+
+    @staticmethod
+    def _song(video_id, title):
+        return {"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": title}]},
+            "subtitle": {"runs": [{"text": "Música • Artist"}]},
+            "navigationEndpoint": {"watchEndpoint": {
+                "videoId": video_id,
+                "watchEndpointMusicSupportedConfigs": {
+                    "watchEndpointMusicConfig": {
+                        "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}}}},
+            "thumbnailRenderer": {"musicThumbnailRenderer": {
+                "thumbnail": {"thumbnails": []}}},
+        }}
+
+    @staticmethod
+    def _shelf(title, contents):
+        return {"musicCarouselShelfRenderer": {
+            "header": {"musicCarouselShelfBasicHeaderRenderer": {
+                "title": {"runs": [{"text": title}]}}},
+            "contents": contents,
+        }}
+
+    def _home(self):
+        album = {"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": "Album X"}]},
+            "subtitle": {"runs": [{"text": "Álbum • Artist • 2024"}]},
+            "navigationEndpoint": {"browseEndpoint": {
+                "browseId": "MPREb_album"}},
+            "overlay": {"musicItemThumbnailOverlayRenderer": {
+                "content": {"musicPlayButtonRenderer": {
+                    "playNavigationEndpoint": {"watchEndpoint": {
+                        "videoId": "12345678901",
+                        "playlistId": "OLAK5uy_album"}}}}}},
+            "thumbnailRenderer": {"musicThumbnailRenderer": {
+                "thumbnail": {"thumbnails": []}}},
+        }}
+        artist = {"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": "Artist"}]},
+            "subtitle": {"runs": [{"text": "Artista"}]},
+            "navigationEndpoint": {"browseEndpoint": {
+                "browseId": "UCartistchannel"}},
+            "thumbnailRenderer": {"musicThumbnailRenderer": {
+                "thumbnail": {"thumbnails": []}}},
+        }}
+        dead = {"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": "Podcast"}]},
+            "subtitle": {"runs": [{"text": "Podcast"}]},
+            "navigationEndpoint": {"browseEndpoint": {
+                "browseId": "MPSPpodcast"}},
+        }}
+        return {"contents": {"sectionListRenderer": {"contents": [
+            self._shelf("Favoritos antigos",
+                        [self._song("aaaaaaaaaaa", "Old")]),
+            self._shelf("Ouvir de novo",
+                        [self._song("bbbbbbbbbbb", "Again")]),
+            self._shelf("Álbuns para você", [album, artist, dead]),
+            self._shelf("Vazia", [dead]),
+        ], "continuations": [{"nextContinuationData": {
+            "continuation": "tok2"}}]}}}
+
+    def test_shelves_keep_titles_order_and_tappable_kinds(self):
+        shelves = innertube._home_shelves(self._home(), 30)
+        self.assertEqual([s["title"] for s in shelves],
+                         ["Favoritos antigos", "Ouvir de novo",
+                          "Álbuns para você"])
+        self.assertEqual(shelves[1]["items"][0]["kind"], "song")
+        self.assertEqual(shelves[1]["items"][0]["videoId"],
+                         "bbbbbbbbbbb")
+        kinds = [(i["kind"], i.get("playlistId") or i["id"])
+                 for i in shelves[2]["items"]]
+        self.assertEqual(kinds, [("playlist", "OLAK5uy_album"),
+                                 ("artist", "UCartistchannel")])
+
+    def test_flat_tracks_prefer_listen_again_over_first_shelf(self):
+        tracks, kind = innertube._home_tracks_with_shelf(
+            self._home(), 30)
+        self.assertEqual(kind, "listen-again")
+        self.assertEqual([t["videoId"] for t in tracks],
+                         ["bbbbbbbbbbb"])
+
+    def test_no_listen_again_falls_back_document_order(self):
+        data = {"contents": [self._shelf(
+            "Favoritos antigos", [self._song("aaaaaaaaaaa", "Old")])]}
+        tracks, kind = innertube._home_tracks_with_shelf(data, 30)
+        self.assertEqual(kind, "document-order")
+        self.assertEqual([t["videoId"] for t in tracks],
+                         ["aaaaaaaaaaa"])
+
+    def test_home_result_follows_shelf_continuation(self):
+        page2 = {"continuationContents": {
+            "sectionListContinuation": {"contents": [
+                self._shelf("Descobrir",
+                            [self._song("ccccccccccc", "New")])]}}}
+        calls = []
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            calls.append(body)
+            if body.get("continuation"):
+                return page2, {"httpStatus": 200}
+            return self._home(), {"httpStatus": 200}
+
+        snap = {"state": "connected", "signedIn": True,
+                "accountName": "Davi", "avatarUrl": "",
+                "connectedAt": 0, "lastValidatedAt": 0, "code": ""}
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value=snap), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            result = innertube.home_recommendations_result(30)
+        self.assertEqual([s["title"] for s in result["shelves"]],
+                         ["Favoritos antigos", "Ouvir de novo",
+                          "Álbuns para você", "Descobrir"])
+        self.assertEqual(result["diagnostics"]["shelf"],
+                         "listen-again")
+        self.assertEqual(result["diagnostics"]["shelfCount"], 4)
+        self.assertEqual(
+            result["diagnostics"]["attempts"][0]["pages"], 2)
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["bbbbbbbbbbb"])
+
+
 class VisionosPlayerHostTest(unittest.TestCase):
     """The clip depends on VISIONOS HLS: other anonymous clients answer
     adaptive-only/ciphered/LOGIN_REQUIRED. Its large player body can
