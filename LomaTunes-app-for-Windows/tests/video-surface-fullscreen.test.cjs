@@ -66,8 +66,8 @@ test('video element fills a root grid pinned to the Fabric frame size', () => {
   assert.ok(apply.indexOf('frame raw source=') <
     apply.indexOf('if (!changed) return;'),
     'raw frame logged before early return');
-  assert.match(apply, /if \(width > 0 && width != m_frameWidth\)/);
-  assert.match(apply, /if \(height > 0 && height != m_frameHeight\)/);
+  assert.match(apply, /width - m_frameWidth > 1/);
+  assert.match(apply, /height - m_frameHeight > 1/);
   assert.doesNotMatch(apply, /!\(width > 0\) \|\| !\(height > 0\)/);
   const frameSize = src.slice(src.indexOf('::ApplyFrameSize'),
     src.indexOf('::ApplyLayoutMetrics'));
@@ -136,14 +136,14 @@ test('initial bitrate is an exact available variant at or below the cap', () => 
 
 test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', () => {
   const src = win();
-  const hook = src.slice(src.indexOf('KeyboardHookProc'));
+  const hook = src.slice(src.indexOf('WindowSubclassProc'));
   assert.match(hook, /PostToUi\(g_toggleQueued/);
   // No presenter/window/file work inline in the low-level hook.
-  const hookBody = hook.slice(0, hook.indexOf('CallNextHookEx'));
+  const hookBody = hook.slice(0, hook.indexOf('DefSubclassProc'));
   assert.doesNotMatch(hookBody, /SetPresenter|SetWindowPos|ApplyWindowChrome|StartupLog/);
   // Leaving stops settle first and maximizes deferred.
   const toggle = src.slice(src.indexOf('void ToggleFullscreen()'),
-    src.indexOf('HHOOK g_keyboardHook'));
+    src.indexOf('WindowSubclassProc'));
   assert.ok(toggle.indexOf('StopFullscreenSettle()') <
     toggle.indexOf('SetPresenter(AppWindowPresenterKind::Overlapped)'));
   assert.match(toggle, /PostToUi\(g_restoreQueued/);
@@ -156,7 +156,7 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
   assert.doesNotMatch(src, /SetWindowPos\(/);
   assert.doesNotMatch(src, /g_fullscreenCorrections/);
   assert.match(src, /FullscreenLateResize/);
-  assert.match(src, /fullscreen bounce seq=/);
+  assert.doesNotMatch(src, /g_appWindow\.MoveAndResize/);
   const toggleBody = toggle;
   assert.doesNotMatch(toggleBody, /MoveAndResize/);
   // Icon via PostMessage, never synchronous SendMessage.
@@ -179,4 +179,16 @@ test('root DIP size is logged and backdrop chain stretches full width', () => {
   const audio = read('src/adapters/PlayerAudioView.windows.js');
   assert.match(audio, /alignSelf: 'stretch', marginHorizontal: 0/);
   assert.match(audio, /containerFull: \{flex: 1, width: '100%', alignSelf: 'stretch'/);
+});
+
+test('0.5.6 shell containment: serialized fail-fast video, no retry storm', () => {
+  const src = engine();
+  assert.match(src, /m_loadBusy\.compare_exchange_strong/);
+  assert.match(src, /failures == 3/);
+  assert.match(src, /mediaType == "video" \? 12000/);
+  const playback = fs.readFileSync(path.join(root, '..', 'LomaTunes-app-for-Android/src/screens/player/usePlayerPlayback.js'), 'utf8');
+  assert.match(playback, /Platform\.OS === 'windows' \? '720p'/);
+  assert.match(playback, /Platform\.OS !== 'windows' && localAvailable/);
+  assert.match(playback, /Platform\.OS !== 'windows' && !opts\.excludedVideoId/);
+  assert.doesNotMatch(view(), /session\.Position\(position\)/);
 });

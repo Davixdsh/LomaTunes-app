@@ -15,8 +15,8 @@ const cpp = () => read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
 test('window icon is set at runtime from the embedded IDI_ICON1 resource', () => {
   const src = cpp();
   // The exe resource alone does not give the AppWindow an icon.
-  assert.match(src, /LoadIconW\(g_instance, MAKEINTRESOURCEW\(IDI_ICON1\)\)/);
-  assert.match(src, /appWindow\.SetIcon\(winrt::Microsoft::UI::GetIconIdFromIcon\(icon\)\)/);
+  assert.match(src, /LoadImageW\(/); assert.match(src, /IMAGE_ICON, 32, 32/); assert.match(src, /IMAGE_ICON, 16, 16/);
+  assert.match(src, /appWindow\.SetIcon\(winrt::Microsoft::UI::GetIconIdFromIcon\(iconBig\)\)/);
   assert.match(src, /WM_SETICON, ICON_BIG/);
   assert.match(src, /WM_SETICON, ICON_SMALL/);
   assert.match(src, /IconShowOptions::ShowIconAndSystemMenu/);
@@ -62,12 +62,12 @@ test('chrome is re-applied on show and presenter change; F11 preserved', () => {
   assert.match(src, /ApplyWindowChrome\(sender\)/);
   // F11 toggles full screen and back to maximized, re-pinning chrome,
   // with the native caption buttons untouched in windowed mode.
-  assert.match(src, /info->vkCode == VK_F11/);
+  assert.match(src, /wParam == VK_F11/);
   // Global hook must ignore F11 when LomaTunes is minimized/background:
   // only our foreground, visible, non-minimized window reacts.
-  assert.match(src, /GetForegroundWindow\(\) == ourHwnd/);
-  assert.match(src, /!IsIconic\(ourHwnd\)/);
-  assert.match(src, /vkCode == VK_F11 && oursForeground/);
+  assert.match(src, /GetForegroundWindow\(\) == hwnd/);
+  assert.match(src, /!IsIconic\(hwnd\)/);
+  assert.match(src, /wParam == VK_F11/); assert.doesNotMatch(src, /SetWindowsHookExW/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::FullScreen\)/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::Overlapped\)/);
   assert.match(src, /overlapped\.Maximize\(\)/);
@@ -78,8 +78,8 @@ test('chrome is re-applied on show and presenter change; F11 preserved', () => {
 
 test('full screen erases dark; no SetWindowPos forcing (0.5.3 bands)', () => {
   const src = cpp();
-  assert.match(src, /GCLP_HBRBACKGROUND/);
-  assert.match(src, /CreateSolidBrush\(RGB\(0x12, 0x12, 0x12\)\)/);
+  assert.doesNotMatch(src, /SetClassLongPtrW\(/);
+  assert.match(src, /IsIconic\(hwnd0\)/);
   assert.match(src, /GetMonitorInfoW\(monitor, &info\)/);
   // 0.5.3: budgeted SetWindowPos corrections on entry/Changed did
   // not cure the bands; rotation did (late surface resize). Entry
@@ -115,15 +115,11 @@ test('fullscreen geometry: DPI first, settle observer + bounce, logged rects', (
   assert.match(src, /\+\+g_fullscreenSettleTicks >= 5/);
   assert.match(src, /timer\.Stop\(\)/);
   assert.match(src, /FullscreenLateResize\(g_fullscreenSettleSeq\)/);
-  assert.match(src, /fullscreen bounce seq=/);
-  assert.match(src, /r\.bottom - r\.top - 1/);
-  assert.match(src, /fullscreen bounce restore seq=/);
-  assert.match(src, /fullscreen late correction seq=/);
-  assert.match(src, /PostToUi\(g_bounceQueued/);
+  assert.doesNotMatch(src, /g_appWindow\.MoveAndResize/);
   // Toggle bumps seq + resets dedupe; bounce re-checks both.
   assert.match(src, /\+\+g_fullscreenSeq;/);
   assert.match(src, /g_lastGeometryLog\.clear\(\);/);
-  assert.match(src, /seq != g_fullscreenSeq/);
+  assert.match(src, /seq == g_fullscreenSeq/);
   // One log line proves monitor vs window vs client vs DPI
   // (prefix + " monitor=" in WindowGeometryLine).
   assert.match(src, /L"fullscreen geometry"\)/);

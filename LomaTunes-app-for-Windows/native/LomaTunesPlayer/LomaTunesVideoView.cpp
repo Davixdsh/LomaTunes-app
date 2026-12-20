@@ -424,12 +424,15 @@ void LomaTunesVideoViewComponentView::Teardown() noexcept {
   m_forcedNaturalWidth = 0;
   m_forcedNaturalHeight = 0;
   try {
+    m_destroying.revoke();
     m_layoutMetricsChanged.revoke();
     m_loaded.revoke();
     m_elementSizeChanged.revoke();
     m_opened.revoke();
     m_sizeChanged.revoke();
+    if (m_root) m_root.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
     if (m_element) {
+      m_element.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
       m_element.SetMediaPlayer(nullptr);
       m_element = nullptr;
     }
@@ -535,7 +538,9 @@ void LomaTunesVideoViewComponentView::AttachPlayer(bool forceFrame) {
       // hiccup (or finish near the end).
       if (session.NaturalVideoWidth() > 0 && duration.count() > 0 &&
           position.count() >= 0 && position < duration) {
-        session.Position(position);
+        // No seek-to-self: on a failing HLS/GPU path it added
+        // decoder/DWM stress during the 0.5.6 shell collapse.
+        (void)position;
         m_forcedNaturalWidth = naturalWidth;
         m_forcedNaturalHeight = naturalHeight;
       }
@@ -589,12 +594,13 @@ void LomaTunesVideoViewComponentView::ApplyLayoutMetrics(
       m_lastRawFrameLog = rawLog;
       lomatunes::player_log::Write(rawLog);
     }
+    if (!(width >= 0 && width <= 8192 && height >= 0 && height <= 8192)) return;
     bool changed = false;
-    if (width > 0 && width != m_frameWidth) {
+    if (width > 0 && (m_frameWidth <= 0 || width - m_frameWidth > 1 || m_frameWidth - width > 1)) {
       m_frameWidth = width;
       changed = true;
     }
-    if (height > 0 && height != m_frameHeight) {
+    if (height > 0 && (m_frameHeight <= 0 || height - m_frameHeight > 1 || m_frameHeight - height > 1)) {
       m_frameHeight = height;
       changed = true;
     }

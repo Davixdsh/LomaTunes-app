@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -63,6 +64,11 @@ class PlayerEngine {
             uint64_t generation = 0);
 
   std::mutex m_mutex;
+  // Serializes whole load/unload operations: detached JS load
+  // threads must never drive the single MediaPlayer concurrently
+  // (0.5.6 shell/DWM collapse after overlapping HLS retries).
+  std::atomic<bool> m_loadBusy{false};
+  std::atomic<int> m_downloadFailureCount{0};
   std::recursive_mutex m_playerMutex;  // SMTC handlers re-enter EnsurePlayer
   std::condition_variable m_loadCv;
   winrt::Windows::Media::Playback::MediaPlayer m_player{nullptr};

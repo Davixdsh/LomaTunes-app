@@ -405,7 +405,7 @@ export default function usePlayerPlayback({
             // Alternate recovery asks for a different local
             // client/format (ANDROID_VR muxed MP4 at 720p before
             // VISIONOS HLS), never the 30s remote server.
-            quality: opts.alternateVideo === true ? '720p' : '1440p',
+            quality: opts.alternateVideo === true || Platform.OS === 'windows' ? '720p' : '1440p',
             trackMeta: track,
             bypassCache: opts.cacheInvalidated === true,
             alternateClient: opts.alternateVideo === true,
@@ -639,7 +639,7 @@ export default function usePlayerPlayback({
         // full 30s timeout mid-flip; remote is now only for builds
         // without local extraction.
         const extractionFailed = !videoStream?.success;
-        if (localAvailable && !opts.alternateVideo && !opts.remoteVideo
+        if (Platform.OS !== 'windows' && localAvailable && !opts.alternateVideo && !opts.remoteVideo
             && ((videoStream?.success && rejectedByPlayer)
               || (extractionFailed && ALTERNATE_VIDEO_CODES.has(diagnostic.code)))) {
           invalidateStreamCache(videoResolution.uri, 'video');
@@ -666,7 +666,7 @@ export default function usePlayerPlayback({
             attempts, cacheInvalidated: true, _chainId: chainId,
           });
         }
-        if (!opts.excludedVideoId && isCurrentChain()) {
+        if (Platform.OS !== 'windows' && !opts.excludedVideoId && isCurrentChain()) {
           logEvent('IDENTIFICATION', 'Tentando outro videoclipe da mesma faixa', { detail: { videoId: videoResolution.videoId, code: diagnostic.code } });
           return await loadAndPlay(track, 'video', { retry: true, excludedVideoId: videoResolution.videoId, attempts, cacheInvalidated: true, _chainId: chainId });
         }

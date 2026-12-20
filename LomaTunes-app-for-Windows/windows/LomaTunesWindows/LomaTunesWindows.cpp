@@ -14,6 +14,8 @@
 #include <MddBootstrap.h>
 #include <WindowsAppSDK-VersionInfo.h>
 #include <dwmapi.h>
+#include <commctrl.h>
+#pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdi32.lib") // CreateSolidBrush (dark window erase)
 #include <shlobj.h>
 #include <atomic>
@@ -166,6 +168,10 @@ bool PostToUi(std::atomic<bool> &queued, Work &&work) {
 void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWindow) {
   CaptureUiQueue();
   if (!appWindow) return;
+  // Never repaint chrome/icon while minimized: DWM thumbnail
+  // showed white/pixelated caption after visibility churn.
+  if (HWND hwnd0 = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id());
+      hwnd0 && IsIconic(hwnd0)) return;
   using namespace winrt::Microsoft::UI::Windowing;
   bool iconApplied = false;
   try {
@@ -195,14 +201,20 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
     // Runtime icon from the resource embedded in this exe (no loose
     // .ico file needs to ship next to LomaTunes.exe). LoadIcon returns
     // a shared handle owned by the system: never DestroyIcon it.
-    if (HICON icon = LoadIconW(g_instance, MAKEINTRESOURCEW(IDI_ICON1))) {
-      appWindow.SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(icon));
+    // Exact sizes avoid DWM scaling a single icon into the
+    // pixelated minimized thumbnail Davi reported.
+    static HICON iconBig = static_cast<HICON>(LoadImageW(
+        g_instance, MAKEINTRESOURCEW(IDI_ICON1), IMAGE_ICON, 32, 32,
+        LR_DEFAULTCOLOR | LR_SHARED));
+    static HICON iconSmall = static_cast<HICON>(LoadImageW(
+        g_instance, MAKEINTRESOURCEW(IDI_ICON1), IMAGE_ICON, 16, 16,
+        LR_DEFAULTCOLOR | LR_SHARED));
+    if (iconBig) {
+      appWindow.SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(iconBig));
       iconApplied = true;
       if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
-        // Post, never Send: a synchronous WM_SETICON re-enters the
-        // RNW window procedure from inside presenter changes.
-        PostMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
-        PostMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+        PostMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(iconBig));
+        if (iconSmall) PostMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(iconSmall));
       }
     }
   } catch (...) {
@@ -214,23 +226,8 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
   // Windows 11. Older builds reject unknown attributes, harmlessly.
   try {
     if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
-      // Dark class background: any client area the RN canvas has not
-      // repainted yet (presenter switches resize the window before the
-      // canvas follows) must erase to the app background, never white.
-      // This was the white strip on the right/bottom in full screen.
-      static HBRUSH darkBrush = CreateSolidBrush(RGB(0x12, 0x12, 0x12));
-      static bool darkBrushSet = false;
-      if (!darkBrushSet) {
-        SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND,
-                         reinterpret_cast<LONG_PTR>(darkBrush));
-        darkBrushSet = true;
-      }
-      // No InvalidateRect(erase) here: ApplyWindowChrome runs on every
-      // presenter change, and erasing the whole client to the class
-      // brush while the composition surface still has the old size
-      // painted a flat band over the not-yet-resized canvas during
-      // the F11 switch. The brush only matters for genuinely
-      // uncovered client area, which Windows erases on its own.
+      // No SetClassLongPtr class brush: it mutates the shared
+      // window class, not just this HWND.
       BOOL dark = TRUE;
       if (FAILED(DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
                                        &dark, sizeof(dark)))) {
@@ -351,74 +348,13 @@ void LogWindowGeometry(
 // One late size change after the presenter settles (see above).
 // Runs on the UI dispatcher; the restore half of the bounce is a
 // separate dispatcher turn so each size is really delivered.
-std::atomic<bool> g_bounceQueued{false};
 void FullscreenLateResize(int seq) {
-  using namespace winrt::Microsoft::UI::Windowing;
-  try {
-    if (!g_appWindow || seq != g_fullscreenSeq ||
-        g_appWindow.Presenter().Kind() !=
-            AppWindowPresenterKind::FullScreen) {
-      return;
-    }
-    HWND hwnd =
-        winrt::Microsoft::UI::GetWindowFromWindowId(g_appWindow.Id());
-    if (!hwnd) return;
-    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    if (!monitor) return;
-    MONITORINFO info{sizeof(MONITORINFO)};
-    if (!GetMonitorInfoW(monitor, &info)) return;
-    RECT const &r = info.rcMonitor;
-    RECT windowRect{};
-    GetWindowRect(hwnd, &windowRect);
-    bool const mismatch =
-        windowRect.left != r.left || windowRect.top != r.top ||
-        windowRect.right != r.right || windowRect.bottom != r.bottom;
-    LogWindowGeometry(g_appWindow, L"fullscreen geometry");
-    if (mismatch) {
-      // Single late correction to the monitor rect; the size
-      // change itself is what forces the surface relayout.
-      StartupLog(L"fullscreen late correction seq=" +
-                 std::to_wstring(seq) + L" MoveAndResize monitor=" +
-                 std::to_wstring(r.right - r.left) + L"x" +
-                 std::to_wstring(r.bottom - r.top));
-      g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
-          static_cast<int32_t>(r.left), static_cast<int32_t>(r.top),
-          static_cast<int32_t>(r.right - r.left),
-          static_cast<int32_t>(r.bottom - r.top)});
-      LogWindowGeometry(g_appWindow, L"fullscreen geometry after");
-      return;
-    }
-    // Rect already exact: bounce height-1 and restore, the
-    // portrait->landscape rotation equivalent that cured the
-    // bands in Davi's 0.5.3 test.
-    StartupLog(L"fullscreen bounce seq=" + std::to_wstring(seq) +
-               L" MoveAndResize monitor=" +
-               std::to_wstring(r.right - r.left) + L"x" +
-               std::to_wstring(r.bottom - r.top - 1) +
-               L" then restore");
-    g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
-          static_cast<int32_t>(r.left), static_cast<int32_t>(r.top),
-          static_cast<int32_t>(r.right - r.left),
-          static_cast<int32_t>(r.bottom - r.top - 1)});
-    PostToUi(g_bounceQueued, [seq, r] {
-      using namespace winrt::Microsoft::UI::Windowing;
-      try {
-        if (!g_appWindow || seq != g_fullscreenSeq ||
-            g_appWindow.Presenter().Kind() !=
-                AppWindowPresenterKind::FullScreen) {
-          return;  // left fullscreen mid-bounce: never resize back
-        }
-        g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
-          static_cast<int32_t>(r.left), static_cast<int32_t>(r.top),
-          static_cast<int32_t>(r.right - r.left),
-          static_cast<int32_t>(r.bottom - r.top)});
-        StartupLog(L"fullscreen bounce restore seq=" +
-                   std::to_wstring(seq));
-        LogWindowGeometry(g_appWindow, L"fullscreen geometry after");
-      } catch (...) {
-      }
-    });
-  } catch (...) {
+  // Containment after 0.5.6: no MoveAndResize bounce. Resizing a
+  // FullScreen presenter window while XamlIsland/MediaPlayer/DWM
+  // were stressed coincided with shell collapse and corrupt
+  // minimized thumbnail; grey bands are preferable to that risk.
+  if (seq == g_fullscreenSeq && g_appWindow) {
+    LogWindowGeometry(g_appWindow, L"fullscreen geometry settled");
   }
 }
 
@@ -520,30 +456,21 @@ void ToggleFullscreen() {
 }
 
 
-HHOOK g_keyboardHook = nullptr;
-LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
-  if (code == HC_ACTION && wParam == WM_KEYDOWN && g_appWindow) {
-    auto const *info = reinterpret_cast<KBDLLHOOKSTRUCT const *>(lParam);
-    // This is a GLOBAL low-level hook: without a foreground check, F11
-    // pressed in another app (or while LomaTunes is minimized in the
-    // background) toggled OUR window to full screen. Only react when our
-    // window is the foreground window, visible and not minimized; in
-    // every other case the key passes through untouched.
-    HWND const ourHwnd = winrt::Microsoft::UI::GetWindowFromWindowId(g_appWindow.Id());
-    bool const oursForeground = ourHwnd && GetForegroundWindow() == ourHwnd &&
-                                IsWindowVisible(ourHwnd) && !IsIconic(ourHwnd);
-    if (info && info->vkCode == VK_F11 && oursForeground) {
-      // Enqueue only: a low-level hook must return immediately.
-      // Doing presenter/window/file work inline blocked input and
-      // re-entered the window procedure (leave-fullscreen freeze);
-      // Windows also drops hooks that exceed its timeout. Swallow
-      // the key only when the toggle was actually queued.
-      if (PostToUi(g_toggleQueued, [] { ToggleFullscreen(); })) {
-        return 1;
-      }
-    }
+// Own-window subclass only. A WH_KEYBOARD_LL global hook runs on
+// this UI thread for every key system-wide; if video/layout work
+// saturates it, keyboard input and the shell appear frozen.
+LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
+                                    LPARAM lParam, UINT_PTR subclassId,
+                                    DWORD_PTR) {
+  if (message == WM_KEYDOWN && wParam == VK_F11 && g_appWindow &&
+      GetForegroundWindow() == hwnd && IsWindowVisible(hwnd) &&
+      !IsIconic(hwnd)) {
+    if (PostToUi(g_toggleQueued, [] { ToggleFullscreen(); })) return 0;
   }
-  return CallNextHookEx(g_keyboardHook, code, wParam, lParam);
+  if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, WindowSubclassProc, subclassId);
+  }
+  return DefSubclassProc(hwnd, message, wParam, lParam);
 }
 } // namespace
 
@@ -724,7 +651,9 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   } catch (...) {
     StartupLog(L"window presenter/titlebar setup failed; continuing windowed");
   }
-  g_keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHookProc, instance, 0);
+  if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
+    SetWindowSubclass(hwnd, WindowSubclassProc, 1, 0);
+  }
 
   // Get the ReactViewOptions so we can set the initial RN component to load
   auto viewOptions{reactNativeWin32App.ReactViewOptions()};
@@ -736,7 +665,6 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   // the app window and dispatcher go away.
   StopFullscreenSettle();
   appWindow.Changed(chromeChangedToken);
-  if (g_keyboardHook) UnhookWindowsHookEx(g_keyboardHook);
   g_appWindow = nullptr;
   g_uiQueue = nullptr;
   StartupLog(L"ReactNativeWin32App exited");

@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { onMusicPreferencesChange, getPreferenceScope } from './musicPreferencesService';
 import { getUrlExpiryMs } from '../utils/streamMetadata';
 /**
@@ -613,7 +614,7 @@ function buildWindowTasks(ahead, current, mode = 'audio') {
         track,
         mediaType,
         offset: index + 1,
-        quality: mediaType === 'video' && mode !== 'video'
+        quality: mediaType === 'video' && (mode !== 'video' || Platform.OS === 'windows')
           ? '720p' : null,
       });
     }

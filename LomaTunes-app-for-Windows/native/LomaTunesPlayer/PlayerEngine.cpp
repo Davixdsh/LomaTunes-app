@@ -15,6 +15,7 @@
 #include <vector>
 #include <cmath>
 #include <sstream>
+#include <thread>
 
 using namespace winrt::Windows::Data::Json;
 using namespace winrt::Windows::Foundation;
@@ -70,16 +71,16 @@ int HttpStatusFrom(winrt::hresult_error const& error) {
              ? static_cast<int>(code & 0xFFFFu)
              : 0;
 }
-IAsyncOperation<AdaptiveMediaSourceCreationResult> AdaptiveTimer() {
+IAsyncOperation<AdaptiveMediaSourceCreationResult> AdaptiveTimer(int timeoutMs) {
   (co_await winrt::get_cancellation_token()).enable_propagation();
-  co_await winrt::resume_after(std::chrono::milliseconds(15000));
+  co_await winrt::resume_after(std::chrono::milliseconds(timeoutMs));
   co_return nullptr;
 }
 
 IAsyncOperation<AdaptiveMediaSourceCreationResult> CreateAdaptiveWithTimeout(
-    Uri uri, HttpClient client) {
+    Uri uri, HttpClient client, int timeoutMs) {
   auto operation = AdaptiveMediaSource::CreateFromUriAsync(uri, client);
-  auto timer = AdaptiveTimer();
+  auto timer = AdaptiveTimer(timeoutMs);
   try {
     auto result = co_await winrt::when_any(operation, timer);
     bool timedOut = timer.Status() == AsyncStatus::Completed;
@@ -577,6 +578,33 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
 }
 
 IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson) {
+  // One load at a time on the single MediaPlayer. A superseded
+  // load is cancelled by generation and returns from its wait;
+  // this bounded wait prevents detached retry threads from
+  // concurrently setting/closing sources (0.5.6 incident).
+  bool expectedBusy = false;
+  // Atomic (not mutex): coroutine continuations may resume on a
+  // different thread, where unlocking a std::mutex is UB.
+  struct LoadBusyGuard {
+    std::atomic<bool>& busy;
+    bool armed = false;
+    ~LoadBusyGuard() { if (armed) busy = false; }
+  };
+  LoadBusyGuard loadGuard{m_loadBusy};
+  // Cancel incumbent before waiting, else it runs to timeout.
+  { std::lock_guard<std::mutex> lock(m_mutex); ++m_generation; }
+  m_loadCv.notify_all();
+  for (int i = 0; i < 300; ++i) {
+    expectedBusy = false;
+    if (m_loadBusy.compare_exchange_strong(expectedBusy, true)) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  if (!m_loadBusy || expectedBusy) {
+    player_log::Write("load_rejected reason=busy");
+    co_return winrt::hstring(
+        L"{\"error\":\"PLAYER_BUSY\",\"errorMessage\":\"Player ocupado.\"}");
+  }
+  loadGuard.armed = true;
   EnsurePlayer();
   JsonObject request;
   try {
@@ -635,6 +663,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_nativeHr = 0;
       m_adaptiveStatus = -1;
       m_lastFailureLog.clear();
+      m_downloadFailureCount = 0;
     }
   }
   if (supersededAdaptive) {
@@ -748,11 +777,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_adaptiveStatus = -1;
       m_lastEmittedStatus.clear();
     }
-    if (staleAdaptive) {
-      m_downloadFailed.revoke();
-      staleAdaptive.Close();
-    }
-    m_player.Source(nullptr);
+    m_downloadFailed.revoke();
+    try { m_player.Pause(); } catch (...) {}
+    try { m_player.Source(nullptr); } catch (...) {}
+    if (staleAdaptive) staleAdaptive.Close();
   };
   for (size_t attempt = 0; attempt < modes.size(); ++attempt) {
     const std::string mode = modes[attempt];
@@ -781,7 +809,8 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
           client.DefaultRequestHeaders().TryAppendWithoutValidation(name, value);
         }
         auto result = co_await CreateAdaptiveWithTimeout(
-            Uri(Widen(uriText)), client);
+            Uri(Widen(uriText)), client,
+            mediaType == "video" ? 8000 : 15000);
         if (result.Status() != AdaptiveMediaSourceCreationStatus::Success) {
           player_log::Write(
               "adaptiveFailed generation=" + std::to_string(generation) +
@@ -838,7 +867,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
             uint64_t const downloadGeneration = generation;
             m_downloadFailed = result.MediaSource().DownloadFailed(
                 winrt::auto_revoke,
-                [downloadGeneration](
+                [this, downloadGeneration](
                     AdaptiveMediaSource const&,
                     AdaptiveMediaSourceDownloadFailedEventArgs const& args) {
                   int httpStatus = 0;
@@ -856,12 +885,24 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
                     extendedError = static_cast<int64_t>(
                         static_cast<uint32_t>(args.ExtendedError()));
                   } catch (...) {}
-                  player_log::Write(
-                      "adaptiveDownloadFailed generation=" +
-                      std::to_string(downloadGeneration) +
-                      " resourceType=" + std::to_string(resourceType) +
-                      " httpStatus=" + std::to_string(httpStatus) +
-                      " hr=" + std::to_string(extendedError));
+                  int const failures = ++m_downloadFailureCount;
+                  if (failures <= 3) {
+                    player_log::Write(
+                        "adaptiveDownloadFailed generation=" +
+                        std::to_string(downloadGeneration) +
+                        " count=" + std::to_string(failures) +
+                        " resourceType=" + std::to_string(resourceType) +
+                        " httpStatus=" + std::to_string(httpStatus) +
+                        " hr=" + std::to_string(extendedError));
+                  }
+                  // Fail fast on a burst: 0.5.6 logged repeated
+                  // MF_E_INVALID_STREAM_DATA then burned ~50s CPU
+                  // before timeout, and JS retried twice more.
+                  if (failures == 3) {
+                    Fail("PLAYER_LOAD_ERROR",
+                         "O stream de video falhou ao baixar segmentos.",
+                         httpStatus, downloadGeneration);
+                  }
                 });
           } catch (...) {
             player_log::Write("adaptiveDownloadFailed subscribe failed");
@@ -1001,7 +1042,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       // expo-av contract: loadAsync resolves only after MediaOpened, or
       // with the MediaFailed error. Two transport attempts share the JS
       // 35s guard: 15s each; a single attempt keeps the full 30s.
-      const int64_t loadTimeoutMs = modes.size() > 1 ? 15000 : 30000;
+      const int64_t loadTimeoutMs = mediaType == "video" ? 12000 : (modes.size() > 1 ? 15000 : 30000);
       bool timedOut = false;
       {
         std::unique_lock lock(m_mutex);
@@ -1106,11 +1147,16 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
         resetForFallback();
         continue;
       }
+      // Abort MF now (fail-fast DownloadFailed path): Pause +
+      // Source(nullptr) + adaptive Close, then restore error.
+      resetForFallback();
       {
         std::lock_guard lock(m_mutex);
         if (generation == m_generation) m_fallbackPending = false;
       }
-      EmitStatus();
+      Fail(attemptErrorCode.empty() ? "PLAYER_LOAD_ERROR" : attemptErrorCode,
+           "O player nativo falhou ao abrir a midia.", attemptHttp,
+           generation);
       co_return winrt::to_hstring(StatusJson());
     } catch (winrt::hresult_error const& error) {
       int http = HttpStatusFrom(error);
@@ -1270,14 +1316,24 @@ std::string PlayerEngine::Unload() {
     m_adaptiveSource = nullptr;
   }
   if (!unloadLog.empty()) player_log::Write(unloadLog);
-  if (unloadingAdaptive) {
-    m_downloadFailed.revoke();
-    unloadingAdaptive.Close();
-  }
+  m_downloadFailed.revoke();
   player_log::Write("load_cancelled reason=unload");
   m_loadCv.notify_all();
-  m_player.Pause();
-  m_player.Source(nullptr);
+  // Wait (bounded) for an in-flight load thread to observe the
+  // generation cancellation before touching the player here.
+  for (int i = 0; i < 60 && m_loadBusy; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  if (m_loadBusy) {
+    player_log::Write("unload_deferred reason=load-busy");
+    // Owner load thread closes its adaptive source; closing here
+    // races it. Generation already bumped above.
+    (void)unloadingAdaptive;
+    return StatusJson();
+  }
+  try { m_player.Pause(); } catch (...) {}
+  try { m_player.Source(nullptr); } catch (...) {}
+  if (unloadingAdaptive) unloadingAdaptive.Close();
   {
     auto updater = m_player.SystemMediaTransportControls().DisplayUpdater();
     updater.ClearAll();
