@@ -43,11 +43,11 @@ const char* kPageTail = R"PAGE(
 <script>
 (function(){
   var v=document.getElementById('v');
-  var hls=null, generation=0, lastPost=0, waitingLogged=0;
+  var hls=null, generation=0, lastPost=0, waitingLogged=0, firstFrame=false;
   function post(obj){ obj.generation=generation;
     try{ chrome.webview.postMessage(JSON.stringify(obj)); }catch(e){} }
   function state(extra){
-    var o={type:'status',loaded:v.readyState>=3,playing:!v.paused&&!v.ended,
+    var o={type:'status',loaded:v.readyState>=3,firstFrameReady:firstFrame,playing:!v.paused&&!v.ended,
       buffering:v.readyState<3&&!v.paused,ended:v.ended,
       positionMs:Math.round((v.currentTime||0)*1000),
       durationMs:isFinite(v.duration)?Math.round(v.duration*1000):0,
@@ -171,8 +171,14 @@ const char* kPageTail = R"PAGE(
     p.callbacks.onSuccess({url:p.context.url,data:data},
       loader.stats,p.context,null);
   }
+  function markFirstFrame(){
+    if(firstFrame) return;
+    firstFrame=true;
+    stage('first-frame',{readyState:v.readyState});
+    state();
+  }
   function load(msg){
-    pendingFetches={}; bridgeLoads=0;
+    pendingFetches={}; bridgeLoads=0; firstFrame=false;
     generation=msg.generation||0; waitingLogged=0;
     destroyHls();
     v.pause(); v.removeAttribute('src'); v.load();
@@ -284,7 +290,13 @@ const char* kPageTail = R"PAGE(
     }
   }
   v.addEventListener('waiting',function(){ if(waitingLogged<3){ waitingLogged++; stage('waiting',{readyState:v.readyState}); } });
-  v.addEventListener('playing',function(){ state(); });
+  v.addEventListener('loadeddata',function(){ markFirstFrame(); });
+  v.addEventListener('playing',function(){ markFirstFrame(); state(); });
+  if(v.requestVideoFrameCallback){
+    var watchFrame=function(){ if(firstFrame) return;
+      v.requestVideoFrameCallback(function(){ markFirstFrame(); }); };
+    v.addEventListener('loadedmetadata',watchFrame);
+  }
   v.addEventListener('pause',function(){ state(); });
   v.addEventListener('seeked',function(){ state(); });
   v.addEventListener('durationchange',function(){ state(); });
@@ -1026,6 +1038,7 @@ void WebVideoEngine::OnPageMessage(std::string json) {
       if (name.size() > 40) name = name.substr(0, 40);
       player_log::Write("webvideo page error name=" + name);
       m_state.loaded = false;
+      m_state.firstFrameReady = false;
       m_state.playing = false;
       m_state.buffering = false;
       m_state.errorCode = "WEBVIDEO_PAGE_ERROR";
@@ -1075,6 +1088,7 @@ void WebVideoEngine::OnPageMessage(std::string json) {
     }
     if (type == "error") {
       m_state.loaded = false;
+      m_state.firstFrameReady = false;
       m_state.playing = false;
       m_state.buffering = false;
       m_state.errorCode = Str(message, L"code");
@@ -1088,6 +1102,7 @@ void WebVideoEngine::OnPageMessage(std::string json) {
     } else if (type == "status") {
       bool wasLoaded = m_state.loaded;
       m_state.loaded = Bool(message, L"loaded", false);
+      m_state.firstFrameReady = Bool(message, L"firstFrameReady", false);
       m_state.playing = Bool(message, L"playing", false);
       m_state.buffering = Bool(message, L"buffering", false);
       m_state.ended = Bool(message, L"ended", false);
@@ -1129,6 +1144,7 @@ void WebVideoEngine::Fail(std::string code, std::string message,
   {
     std::lock_guard lock(m_mutex);
     m_state.loaded = false;
+    m_state.firstFrameReady = false;
     m_state.playing = false;
     m_state.buffering = false;
     m_state.errorCode = std::move(code);
@@ -1256,6 +1272,7 @@ WebVideoState WebVideoEngine::Load(
   });
   if (!settled && generation == m_loadGeneration) {
     m_state.loaded = false;
+    m_state.firstFrameReady = false;
     m_state.buffering = false;
     m_state.errorCode = "WEBVIDEO_LOAD_TIMEOUT";
     m_state.error = "O videoclipe demorou demais para abrir.";

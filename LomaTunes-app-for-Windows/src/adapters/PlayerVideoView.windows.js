@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import { Video } from 'expo-av';
 import PlayerControls from '../../../LomaTunes-app-for-Android/src/components/PlayerControls';
 import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/components/AddToPlaylistModal';
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
+import PlayerVideoLoadingOverlay from '../../../LomaTunes-app-for-Android/src/screens/player/PlayerVideoLoadingOverlay';
 import { nativeDiagnostics } from './playerLogic.cjs';
 
 /**
@@ -53,8 +54,15 @@ export default function PlayerVideoView({
   preferencesModal,
   showAddToPlaylist,
   closeAddToPlaylist,
+  autoLyrics,
   navigation,
 }) {
+  // Cover/lyrics/loading until the first frame is ready for
+  // display; the empty WebView2 surface (the grey screen Davi
+  // saw while the clip could not play) loads underneath and is
+  // only revealed by the native first-frame signal.
+  const [firstFrameReady, setFirstFrameReady] = useState(false);
+  useEffect(() => { setFirstFrameReady(false); }, [videoSource.loadGeneration]);
   return (
     <View style={styles.videoContainer} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
       <Video
@@ -66,7 +74,9 @@ export default function PlayerVideoView({
         positionMillis={videoSource.initialPositionMillis || 0}
         useNativeControls={false}
         resizeMode="contain"
+        onReadyForDisplay={() => setFirstFrameReady(true)}
         onLoad={status => {
+          if (status?.firstFrameReady) setFirstFrameReady(true);
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) pending.resolve(status);
         }}
@@ -86,6 +96,7 @@ export default function PlayerVideoView({
           }
         }}
         onPlaybackStatusUpdate={status => {
+          if (status?.firstFrameReady) setFirstFrameReady(true);
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) {
             if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: status.errorCode || 'PLAYER_LOAD_ERROR', httpStatus: status.httpStatus || 0, nativeLog: status.nativeLog || '', ...nativeDiagnostics(status) }));
@@ -95,6 +106,9 @@ export default function PlayerVideoView({
           if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
         }}
       />
+      {!firstFrameReady && (
+        <PlayerVideoLoadingOverlay currentTrack={currentTrack} autoLyrics={autoLyrics} />
+      )}
       {controlsVisible && (
           <Animated.View style={[styles.videoHud, layerStyles.hud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
             {/* Flexible area (top of the panel): the queue scrolls/shrinks when the
@@ -162,6 +176,6 @@ const layerStyles = StyleSheet.create({
     height: '100%',
     zIndex: 0,
   },
-  hud: {zIndex: 1},
-  modals: {zIndex: 2},
+  hud: {zIndex: 2},
+  modals: {zIndex: 3},
 });

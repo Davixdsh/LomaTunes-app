@@ -32,6 +32,7 @@ namespace lomatunes {
 struct WebVideoState {
   bool active = false;
   bool loaded = false;
+  bool firstFrameReady = false;
   bool playing = false;
   bool buffering = false;
   bool ended = false;

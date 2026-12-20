@@ -333,3 +333,54 @@ test('0.6.1 bridge loader: adaptive loads bypass synthesized response', () => {
      responseType: 'arraybuffer'}, [''], 403);
   assert.equal(expired.result.error.code, 403);
 });
+
+test('loading clip shows cover/lyrics/loading, never grey surface', () => {
+  // Davi: while the clip could not play it stayed on a grey
+  // screen. The surface now loads underneath an opaque
+  // cover/lyrics/loading overlay revealed only by first frame.
+  const overlay = fs.readFileSync(path.join(root,
+    '../LomaTunes-app-for-Android/src/screens/player/PlayerVideoLoadingOverlay.js'), 'utf8');
+  assert.match(overlay, /TrackArtwork/);
+  assert.match(overlay, /ActivityIndicator/);
+  assert.match(overlay, /Carregando videoclipe/);
+  assert.match(overlay, /autoLyrics/);
+  assert.match(overlay, /pointerEvents="none"/);
+  assert.match(overlay, /backgroundColor: '#121212'/);
+
+  const winView = read('src/adapters/PlayerVideoView.windows.js');
+  assert.match(winView, /PlayerVideoLoadingOverlay/);
+  assert.match(winView, /!firstFrameReady/);
+  assert.match(winView, /onReadyForDisplay/);
+  assert.match(winView, /status\?\.firstFrameReady/);
+  // Reset per load generation: a new clip starts covered again,
+  // buffering after the first frame never brings the overlay back.
+  assert.match(winView, /setFirstFrameReady\(false\)[\s\S]*videoSource\.loadGeneration/);
+  assert.match(winView, /hud: \{zIndex: 2\}/);
+
+  const androidView = fs.readFileSync(path.join(root,
+    '../LomaTunes-app-for-Android/src/screens/player/PlayerVideoView.js'), 'utf8');
+  assert.match(androidView, /PlayerVideoLoadingOverlay/);
+  assert.match(androidView, /onReadyForDisplay/);
+  assert.match(androidView, /!firstFrameReady/);
+
+  const player = fs.readFileSync(path.join(root,
+    '../LomaTunes-app-for-Android/src/screens/Player.js'), 'utf8');
+  assert.match(player, /autoLyrics=\{autoLyrics\}/);
+
+  // First-frame signal end to end: page loadeddata/playing/rVFC ->
+  // native state -> status JSON -> normalize -> adapter callback.
+  const src = web();
+  assert.match(src, /firstFrameReady:firstFrame/);
+  assert.match(src, /loadeddata/);
+  assert.match(src, /requestVideoFrameCallback/);
+  assert.match(src, /stage\('first-frame'/);
+  assert.match(src, /m_state\.firstFrameReady = Bool\(message, L"firstFrameReady"/);
+  assert.match(engine(), /firstFrameReady/);
+  const logic = read('src/adapters/playerLogic.cjs');
+  assert.match(logic, /firstFrameReady: status\.firstFrameReady === true/);
+  const adapter = read('src/adapters/expo-av.windows.js');
+  assert.match(adapter, /onReadyForDisplay/);
+  assert.match(adapter, /firstFrameNotifiedRef/);
+  // Failure still unmounts the island: audio returns with no grey.
+  assert.match(adapter, /if \(!surfaceActive\) return null;/);
+});

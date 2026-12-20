@@ -1209,6 +1209,7 @@ export default function PlayerScreen({ route, navigation }) {
         preferencesModal={preferencesModal}
         showAddToPlaylist={showAddToPlaylist}
         closeAddToPlaylist={closeAddToPlaylist}
+        autoLyrics={autoLyrics}
         navigation={navigation}
       />
       </View>

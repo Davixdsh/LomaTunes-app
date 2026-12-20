@@ -164,6 +164,7 @@ std::string PlayerEngine::WebStatusJson(bool didJustFinish) {
   }
   std::ostringstream out;
   out << "{\"isLoaded\":" << (web.loaded ? "true" : "false")
+      << ",\"firstFrameReady\":" << (web.firstFrameReady ? "true" : "false")
       << ",\"isPlaying\":" << (web.playing ? "true" : "false")
       << ",\"isLoading\":" << (web.buffering && !web.loaded ? "true" : "false")
       << ",\"generation\":" << generation

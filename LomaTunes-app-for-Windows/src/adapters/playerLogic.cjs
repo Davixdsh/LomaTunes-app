@@ -137,6 +137,7 @@ function normalizeStatus(raw) {
   const isLoaded = status.isLoaded === true;
   return {
     isLoaded,
+    firstFrameReady: status.firstFrameReady === true,
     // Never report playing before the native MediaOpened confirmation.
     isPlaying: isLoaded && status.isPlaying === true,
     isBuffering: status.isBuffering === true || status.isLoading === true,

@@ -59,7 +59,7 @@ function dispatch(status, generation = status?.generation || session.generation,
   // Native PositionChanged already arrives ~4x/s; identical repeats only
   // re-render the whole player (lyrics, queue, HUD) for nothing.
   const signature = [
-    generation, status.isLoaded, status.isPlaying, status.isBuffering,
+    generation, status.isLoaded, status.firstFrameReady, status.isPlaying, status.isBuffering,
     status.positionMillis, status.durationMillis, status.didJustFinish,
     status.errorCode || '',
   ].join('|');
@@ -314,7 +314,7 @@ export const Video = forwardRef(function Video(props, ref) {
   const handleRef = useRef(null);
   if (!handleRef.current) handleRef.current = new PlaybackHandle('video');
   const handle = handleRef.current;
-  const {source, style, resizeMode, shouldPlay, positionMillis, onLoad, onError,
+  const {source, style, resizeMode, shouldPlay, positionMillis, onLoad, onError, onReadyForDisplay,
     onPlaybackStatusUpdate} = props;
   const sourceKey = `${source?.uri || ''}#${source?.loadGeneration ?? ''}`;
   // Davi 0.5.8: audio restored but the grey clip surface stayed.
@@ -322,7 +322,11 @@ export const Video = forwardRef(function Video(props, ref) {
   // deactivate it here too, not rely only on React unmounting the
   // island (which can outlive the component on RNW Composition).
   const [surfaceActive, setSurfaceActive] = useState(true);
-  useEffect(() => { setSurfaceActive(true); }, [sourceKey]);
+  const firstFrameNotifiedRef = useRef(false);
+  useEffect(() => {
+    setSurfaceActive(true);
+    firstFrameNotifiedRef.current = false;
+  }, [sourceKey]);
 
   useImperativeHandle(ref, () => handle, [handle]);
 
@@ -330,6 +334,10 @@ export const Video = forwardRef(function Video(props, ref) {
     let alive = true;
     handle.onStatus = status => {
       if (!alive) return;
+      if (status.firstFrameReady && !firstFrameNotifiedRef.current) {
+        firstFrameNotifiedRef.current = true;
+        onReadyForDisplay?.(status);
+      }
       onPlaybackStatusUpdate?.(status);
       if (status.error && !status.isLoaded) {
         setSurfaceActive(false);
@@ -352,7 +360,14 @@ export const Video = forwardRef(function Video(props, ref) {
             ? positionMillis
             : source?.initialPositionMillis,
         })
-        .then(status => { if (alive) onLoad?.(status); })
+        .then(status => {
+          if (!alive) return;
+          if (status?.firstFrameReady && !firstFrameNotifiedRef.current) {
+            firstFrameNotifiedRef.current = true;
+            onReadyForDisplay?.(status);
+          }
+          onLoad?.(status);
+        })
         .catch(error => { setSurfaceActive(false); if (alive) onError?.(error); });
     }
     return () => { alive = false; };

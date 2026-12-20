@@ -208,8 +208,9 @@ test('player video view layers HUD above the native surface on Windows', () => {
   // Same Android components/styles, explicit RNW stacking.
   assert.match(view, /PlayerControls/);
   assert.match(view, /surface: \{\s*position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%',\s*zIndex: 0,/);
-  assert.match(view, /hud: \{zIndex: 1/);
-  assert.match(view, /modals: \{zIndex: 2/);
+  // HUD above surface AND above the cover/lyrics loading overlay (zIndex 1).
+  assert.match(view, /hud: \{zIndex: 2/);
+  assert.match(view, /modals: \{zIndex: 3/);
   assert.match(metro, /PlayerVideoView\.windows\.js/);
   // No elevation/full-screen modal wrapper painting gray over the clip.
   assert.doesNotMatch(view, /elevation: [0-9]/);

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import { Video } from 'expo-av';
 import PlayerControls from '../../components/PlayerControls';
 import AddToPlaylistModal from '../../components/AddToPlaylistModal';
 import styles from './Player.styles';
+import PlayerVideoLoadingOverlay from './PlayerVideoLoadingOverlay';
 
 /**
  * Player video branch: native player + HUD (queue, track, controls).
@@ -45,8 +46,14 @@ export default function PlayerVideoView({
   preferencesModal,
   showAddToPlaylist,
   closeAddToPlaylist,
+  autoLyrics,
   navigation,
 }) {
+  // Cover/lyrics/loading until the first frame is ready for
+  // display; the empty native surface is never what Davi sees
+  // while the clip loads (or fails and returns to audio).
+  const [firstFrameReady, setFirstFrameReady] = useState(false);
+  useEffect(() => { setFirstFrameReady(false); }, [videoSource.loadGeneration]);
   return (
     <View style={styles.videoContainer} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
       <Video
@@ -59,6 +66,7 @@ export default function PlayerVideoView({
         positionMillis={videoSource.initialPositionMillis || 0}
         useNativeControls={false}
         resizeMode="contain"
+        onReadyForDisplay={() => setFirstFrameReady(true)}
         onLoad={status => {
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) pending.resolve(status);
@@ -69,6 +77,7 @@ export default function PlayerVideoView({
           else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current({ isLoaded: false, error: String(message) });
         }}
         onPlaybackStatusUpdate={status => {
+          if (status?.isLoaded) setFirstFrameReady(true);
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) {
             if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: 'PLAYER_LOAD_ERROR' }));
@@ -78,6 +87,9 @@ export default function PlayerVideoView({
           if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
         }}
       />
+      {!firstFrameReady && (
+        <PlayerVideoLoadingOverlay currentTrack={currentTrack} autoLyrics={autoLyrics} />
+      )}
       {controlsVisible && (
           <Animated.View style={[styles.videoHud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
             {/* Flexible area (top of the panel): the queue scrolls/shrinks when the
