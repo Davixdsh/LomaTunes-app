@@ -44,7 +44,8 @@ test('page is local, hls.js vendored, 720p cap and one attempt kept', () => {
   assert.match(src, /level\.height<=720/);
   assert.match(src, /autoLevelCapping/);
   // Bounded wait, timeout is an error, never a retry loop.
-  assert.match(src, /wait_for\(lock, std::chrono::seconds\(15\)/);
+  assert.match(src, /wait_for\(lock, std::chrono::seconds\(10\)/);
+  assert.match(src, /wait_for\(lock, std::chrono::seconds\(20\)/);
   assert.match(src, /WEBVIDEO_LOAD_TIMEOUT/);
   assert.doesNotMatch(src, /for \(.*retry|while \(.*attempt/);
 });
@@ -188,4 +189,38 @@ test('0.5.9 grey residue: failure unmounts island, not just collapse', () => {
   assert.match(view, /video-surface teardown/);
   // Page error destroys hls and clears the element source.
   assert.match(web(), /function fail\(code,http\)\{ destroyHls\(\);/);
+});
+
+test('0.6.0 timeout: startPosition, stage logs, bounded recovery', () => {
+  const src = web();
+  // Master manifest proxied 200, then silence: position must go
+  // through hls.js (fragments at the flip point), play retried
+  // on canplay, worker blob removed, cap without forced switch.
+  assert.match(src, /startPosition:startAt>0\.35\?startAt:-1/);
+  assert.match(src, /enableWorker:false/);
+  assert.doesNotMatch(src, /hls\.currentLevel=best/);
+  assert.match(src, /MEDIA_ATTACHED/);
+  assert.match(src, /stage\('manifest-parsed'/);
+  assert.match(src, /stage\('level-loaded'/);
+  assert.match(src, /stage\('frag-loaded'/);
+  assert.match(src, /stage\('buffer-appended'/);
+  assert.match(src, /stage\('hls-error'/);
+  assert.match(src, /stage\('play-rejected'/);
+  assert.match(src, /recoverMediaError/);
+  assert.match(src, /hls\.startLoad\(\)/);
+  // Element error must not kill a recoverable hls.js session.
+  assert.match(src, /if\(hls\) return;/);
+  // Proxy: shared client, explicit length/type, media evidence.
+  assert.match(src, /static http::HttpClient client;/);
+  assert.match(src, /Content-Length: /);
+  assert.match(src, /application\/vnd\.apple\.mpegurl/);
+  assert.match(src, /elapsedMs=/);
+  assert.match(src, /https:\/\/googlevideo\.com\/\*/);
+  // Stage logs are enum tokens only, sanitized natively.
+  assert.match(src, /webvideo stage=/);
+  for (const line of src.split('\n')) {
+    if (line.includes('player_log::Write') && line.includes('stage')) {
+      assert.doesNotMatch(line, /uri|header/i, line);
+    }
+  }
 });

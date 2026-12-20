@@ -9,6 +9,7 @@
 #include <winrt/Windows.Web.Http.Headers.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -40,7 +41,7 @@ const char* kPageTail = R"PAGE(
 <script>
 (function(){
   var v=document.getElementById('v');
-  var hls=null, generation=0, lastPost=0;
+  var hls=null, generation=0, lastPost=0, waitingLogged=0;
   function post(obj){ obj.generation=generation;
     try{ chrome.webview.postMessage(JSON.stringify(obj)); }catch(e){} }
   function state(extra){
@@ -53,48 +54,111 @@ const char* kPageTail = R"PAGE(
     if(extra) for(var k in extra) o[k]=extra[k];
     post(o);
   }
+  function stage(name,extra){ var o={type:'stage',name:name};
+    if(extra) for(var k in extra) o[k]=extra[k]; post(o); }
   function fail(code,http){ destroyHls(); v.pause(); v.removeAttribute('src'); v.load(); post({type:'error',code:code,httpStatus:http||0}); }
   function destroyHls(){ if(hls){ try{hls.destroy();}catch(e){} hls=null; } }
   function load(msg){
-    generation=msg.generation||0;
+    generation=msg.generation||0; waitingLogged=0;
     destroyHls();
     v.pause(); v.removeAttribute('src'); v.load();
     v.volume=msg.volume; v.muted=!!msg.muted; v.playbackRate=msg.rate||1;
     v.style.objectFit=msg.resizeMode==='cover'?'cover':
       msg.resizeMode==='stretch'?'fill':'contain';
     var startAt=Math.max(0,(msg.positionMs||0)/1000);
-    var seeked=false;
-    function applyStart(){
-      if(seeked) return; seeked=true;
-      if(startAt>0&&isFinite(v.duration)&&startAt<v.duration-0.35){
+    function tryPlay(){
+      if(!msg.shouldPlay||v.ended) return;
+      var p=v.play();
+      if(p) p.catch(function(e){
+        stage('play-rejected',{detail:(e&&e.name)||'Error'});
+      });
+    }
+    // Davi 0.6.0: master manifest proxied 200, then silence until
+    // the load timeout. The old path seeked+played on
+    // MANIFEST_PARSED, before any buffer existed, and never
+    // retried play (seeked latch), so a stalled start had no
+    // second chance and no log. Position now goes through
+    // hls.js startPosition (fragments load at the flip point,
+    // not from zero), play is attempted on loadedmetadata and
+    // again on canplay, and every stage posts a safe log line.
+    v.onloadedmetadata=function(){
+      stage('loadedmetadata',{positionMs:Math.round((v.currentTime||0)*1000),
+        durationMs:isFinite(v.duration)?Math.round(v.duration*1000):0});
+      if(!msg.adaptive&&startAt>0&&isFinite(v.duration)&&
+         startAt<v.duration-0.35&&Math.abs(v.currentTime-startAt)>0.35){
         try{v.currentTime=startAt;}catch(e){}
       }
-      if(msg.shouldPlay){ var p=v.play(); if(p) p.catch(function(){}); }
+      tryPlay(); state();
+    };
+    v.oncanplay=function(){
+      stage('canplay',{readyState:v.readyState});
+      if(msg.shouldPlay&&v.paused&&!v.ended) tryPlay();
       state();
-    }
-    v.onloadedmetadata=applyStart;
+    };
     if(msg.adaptive){
       if(window.Hls&&Hls.isSupported()){
+        var recovered={network:false,media:false};
+        var frags=0;
+        // Worker off: the transmux worker is a blob script, one
+        // more silent-stall surface inside WebView2, and YouTube
+        // HLS is already fragmented MP4 (near-passthrough), so
+        // main-thread transmux costs little.
         hls=new Hls({capLevelToPlayerSize:false,maxBufferLength:30,
-          backBufferLength:30,enableWorker:true});
+          backBufferLength:30,enableWorker:false,
+          startPosition:startAt>0.35?startAt:-1,
+          manifestLoadingTimeOut:15000,levelLoadingTimeOut:15000,
+          fragLoadingTimeOut:20000,fragLoadingMaxRetry:2,
+          levelLoadingMaxRetry:2,manifestLoadingMaxRetry:1});
+        hls.on(Hls.Events.MEDIA_ATTACHED,function(){
+          stage('media-attached');
+          hls.loadSource(msg.uri);
+        });
         hls.on(Hls.Events.MANIFEST_PARSED,function(ev,data){
-          // Containment cap kept: highest variant at or below 720p.
+          // Containment cap kept: highest variant at or below
+          // 720p. Cap only: forcing currentLevel here flushed
+          // the start before any fragment existed.
           var best=-1;
           (data.levels||[]).forEach(function(level,i){
             if(level.height&&level.height<=720&&
                (best<0||level.height>data.levels[best].height)) best=i;
           });
-          if(best>=0){ hls.autoLevelCapping=best; hls.currentLevel=best; }
-          applyStart();
+          if(best>=0) hls.autoLevelCapping=best;
+          stage('manifest-parsed',{levels:(data.levels||[]).length,
+            capHeight:best>=0?data.levels[best].height:0});
+        });
+        hls.on(Hls.Events.LEVEL_LOADED,function(ev,data){
+          stage('level-loaded',{live:!!(data&&data.details&&data.details.live),
+            fragments:(data&&data.details&&data.details.fragments||[]).length});
+        });
+        hls.on(Hls.Events.FRAG_LOADED,function(){
+          frags++;
+          if(frags<=3) stage('frag-loaded',{count:frags});
+        });
+        hls.on(Hls.Events.BUFFER_APPENDED,function(){
+          if(frags<=3) stage('buffer-appended',{count:frags});
         });
         hls.on(Hls.Events.ERROR,function(ev,data){
-          if(!data||!data.fatal) return;
+          if(!data) return;
           var http=(data.response&&data.response.code)||0;
-          fail(http===403||http===410?'STREAM_URL_EXPIRED':
-            data.type===Hls.ErrorTypes.NETWORK_ERROR?
-              'WEBVIDEO_NETWORK_ERROR':'WEBVIDEO_DECODE_ERROR',http);
+          // details/type are hls.js enums, never URLs.
+          stage('hls-error',{detail:String(data.details||''),
+            fatal:!!data.fatal,httpStatus:http});
+          if(!data.fatal) return;
+          if(http===403||http===410){ fail('STREAM_URL_EXPIRED',http); return; }
+          // One bounded recovery per class inside the same
+          // attempt; the native timeout still bounds the flip.
+          if(data.type===Hls.ErrorTypes.NETWORK_ERROR&&!recovered.network){
+            recovered.network=true;
+            setTimeout(function(){ if(hls) hls.startLoad(); },500);
+            return;
+          }
+          if(data.type===Hls.ErrorTypes.MEDIA_ERROR&&!recovered.media){
+            recovered.media=true;
+            try{ hls.recoverMediaError(); return; }catch(e){}
+          }
+          fail(data.type===Hls.ErrorTypes.NETWORK_ERROR?
+            'WEBVIDEO_NETWORK_ERROR':'WEBVIDEO_DECODE_ERROR',http);
         });
-        hls.loadSource(msg.uri);
         hls.attachMedia(v);
       }else if(v.canPlayType('application/vnd.apple.mpegurl')){
         v.src=msg.uri;
@@ -105,10 +169,9 @@ const char* kPageTail = R"PAGE(
       v.src=msg.uri;
     }
   }
-  v.addEventListener('canplay',function(){ state(); });
+  v.addEventListener('waiting',function(){ if(waitingLogged<3){ waitingLogged++; stage('waiting',{readyState:v.readyState}); } });
   v.addEventListener('playing',function(){ state(); });
   v.addEventListener('pause',function(){ state(); });
-  v.addEventListener('waiting',function(){ state(); });
   v.addEventListener('seeked',function(){ state(); });
   v.addEventListener('durationchange',function(){ state(); });
   v.addEventListener('volumechange',function(){ state(); });
@@ -120,6 +183,11 @@ const char* kPageTail = R"PAGE(
   });
   v.addEventListener('error',function(){
     var code=v.error?v.error.code:0;
+    stage('element-error',{detail:'code'+code});
+    // With hls.js driving MSE, the element error is a symptom;
+    // the hls ERROR handler decides (and can recover). Only a
+    // progressive source fails straight from the element.
+    if(hls) return;
     fail(code===4?'WEBVIDEO_DECODE_ERROR':'WEBVIDEO_NETWORK_ERROR',0);
   },true);
   chrome.webview.addEventListener('message',function(ev){
@@ -259,7 +327,9 @@ winrt::fire_and_forget ProxyMediaRequest(
       deferral.Complete();
       co_return;
     }
-    http::HttpClient client;
+    // One shared client: a fresh HttpClient per segment paid a
+    // new TLS handshake to the CDN for every fragment.
+    static http::HttpClient client;
     http::HttpRequestMessage request(
         method == L"HEAD" ? http::HttpMethod::Head() : http::HttpMethod::Get(),
         winrt::Windows::Foundation::Uri(winrt::hstring(uri)));
@@ -274,22 +344,46 @@ winrt::fire_and_forget ProxyMediaRequest(
       }
     } catch (...) {
     }
+    auto const started = std::chrono::steady_clock::now();
     auto response = co_await client.SendRequestAsync(
         request, http::HttpCompletionOption::ResponseHeadersRead);
     int const status = static_cast<int>(response.StatusCode());
-    auto buffer = co_await response.Content().ReadAsBufferAsync();
+    streams::IBuffer buffer{nullptr};
+    if (method != L"HEAD") {
+      buffer = co_await response.Content().ReadAsBufferAsync();
+    }
+    auto const elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - started)
+                               .count();
     std::wstring responseHeaders =
         L"Access-Control-Allow-Origin: *\r\n"
         L"Access-Control-Expose-Headers: Content-Length, "
         L"Content-Range, Accept-Ranges\r\n"
         L"Accept-Ranges: bytes\r\n";
+    // Content-Length always: the synthesized response otherwise
+    // leaves Chromium guessing the fragment size. Manifest and
+    // segment types are pinned when the CDN omits or genericizes
+    // them, so hls.js/MSE never sniff a wrong type.
+    responseHeaders += L"Content-Length: " +
+                       std::to_wstring(buffer ? buffer.Length() : 0) +
+                       L"\r\n";
+    std::wstring contentType;
     try {
-      auto contentType = response.Content().Headers().ContentType();
-      if (contentType) {
-        responseHeaders += L"Content-Type: " +
-                           std::wstring(contentType.ToString()) + L"\r\n";
-      }
+      auto parsed = response.Content().Headers().ContentType();
+      if (parsed) contentType = std::wstring(parsed.ToString());
     } catch (...) {
+    }
+    bool const genericType =
+        contentType.empty() ||
+        contentType.find(L"octet-stream") != std::wstring::npos ||
+        contentType.find(L"text/plain") != std::wstring::npos;
+    if (manifest && genericType) {
+      contentType = L"application/vnd.apple.mpegurl";
+    } else if (!manifest && genericType) {
+      contentType = L"video/mp4";
+    }
+    if (!contentType.empty()) {
+      responseHeaders += L"Content-Type: " + contentType + L"\r\n";
     }
     try {
       auto contentRange = response.Content().Headers().ContentRange();
@@ -309,10 +403,19 @@ winrt::fire_and_forget ProxyMediaRequest(
       stream.Seek(0);
     }
     respond(stream, status, response.ReasonPhrase(), responseHeaders);
-    if (manifest || status >= 400) {
+    // Davi 0.6.0: media success was silent, so the log could not
+    // tell "no segment requested" from "segments fine, MSE
+    // stalled". Log every manifest, the first media responses of
+    // the process, and any failure/empty body, with elapsed time.
+    static std::atomic<int> mediaLogged{0};
+    bool const logMedia =
+        !manifest && (status >= 400 || !buffer || buffer.Length() == 0 ||
+                      mediaLogged.fetch_add(1) < 6);
+    if (manifest || logMedia) {
       player_log::Write(std::string("webvideo proxy kind=") + kind +
                         " status=" + std::to_string(status) + " bytes=" +
-                        std::to_string(buffer ? buffer.Length() : 0));
+                        std::to_string(buffer ? buffer.Length() : 0) +
+                        " elapsedMs=" + std::to_string(elapsedMs));
     }
   } catch (...) {
     player_log::Write(std::string("webvideo proxy error kind=") + kind);
@@ -599,6 +702,9 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
   core.AddWebResourceRequestedFilter(
       L"https://*.googlevideo.com/*",
       webview2::CoreWebView2WebResourceContext::All);
+  core.AddWebResourceRequestedFilter(
+      L"https://googlevideo.com/*",
+      webview2::CoreWebView2WebResourceContext::All);
   m_resourceRequested = core.WebResourceRequested(
       winrt::auto_revoke,
       [this](webview2::CoreWebView2 const& sender,
@@ -656,6 +762,43 @@ void WebVideoEngine::OnPageMessage(std::string json) {
     }
     auto generation = static_cast<uint64_t>(Num(message, L"generation", 0));
     if (generation != 0 && generation != m_loadGeneration) return;
+    if (type == "stage") {
+      // Page stage evidence (manifest/variant/fragment/MSE/
+      // autoplay), sanitized to enum-like tokens: no URL, no
+      // message text can reach the log through here.
+      auto clean = [](std::string value) {
+        if (value.size() > 48) value = value.substr(0, 48);
+        for (auto& c : value) {
+          bool const ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                          c == '.';
+          if (!ok) c = '_';
+        }
+        return value;
+      };
+      std::string line = "webvideo stage=" + clean(Str(message, L"name"));
+      auto detail = clean(Str(message, L"detail"));
+      if (!detail.empty()) line += " detail=" + detail;
+      for (auto key : {L"levels", L"capHeight", L"fragments", L"count",
+                       L"readyState", L"httpStatus", L"positionMs",
+                       L"durationMs"}) {
+        if (message.HasKey(key)) {
+          line += " " + winrt::to_string(key) + "=" +
+                  std::to_string(static_cast<int64_t>(
+                      Num(message, key, 0)));
+        }
+      }
+      if (message.HasKey(L"fatal")) {
+        line += std::string(" fatal=") +
+                (Bool(message, L"fatal", false) ? "1" : "0");
+      }
+      if (message.HasKey(L"live")) {
+        line += std::string(" live=") +
+                (Bool(message, L"live", false) ? "1" : "0");
+      }
+      player_log::Write(line);
+      return;
+    }
     if (type == "error") {
       m_state.loaded = false;
       m_state.playing = false;
@@ -823,11 +966,18 @@ WebVideoState WebVideoEngine::Load(
     if (!m_pageReady) m_pendingLoadJson = json;
   }
   PostCommand(json);
-  // Bounded wait for canplay/error (surface may still be creating
-  // its core on first flip). Timeout is an error, never a retry:
-  // JS restores audio, same containment as 0.5.7.
+  // Bounded wait for canplay/error. Two phases: first-flip core
+  // + page creation (Davi 0.6.0 spent ~4s of a single 15s budget
+  // before the manifest even arrived, leaving ~10s for variant,
+  // init and first fragment at the flip position), then the
+  // media itself. Total stays under the JS 35s bridge guard.
+  // Timeout is an error, never a retry loop: JS restores audio,
+  // same containment as 0.5.7.
   std::unique_lock lock(m_mutex);
-  bool settled = m_cv.wait_for(lock, std::chrono::seconds(15), [this, generation] {
+  m_cv.wait_for(lock, std::chrono::seconds(10), [this, generation] {
+    return m_pageReady || m_loadSettled || generation != m_loadGeneration;
+  });
+  bool settled = m_cv.wait_for(lock, std::chrono::seconds(20), [this, generation] {
     return m_loadSettled || generation != m_loadGeneration;
   });
   if (!settled && generation == m_loadGeneration) {
