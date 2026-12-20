@@ -356,6 +356,7 @@ void LomaTunesVideoViewComponentView::Teardown() noexcept {
       m_root = nullptr;
     }
     if (m_island) {
+      lomatunes::player_log::Write("video-surface teardown");
       m_island.Content(nullptr);
       m_island.Close();
       m_island = nullptr;
@@ -457,6 +458,19 @@ void LomaTunesVideoViewComponentView::ApplyProps() {
       : winrt::Microsoft::UI::Xaml::Visibility::Collapsed;
   m_element.Visibility(visibility);
   if (m_root) m_root.Visibility(visibility);
+  // Davi 0.5.9: collapsed element+root still left a grey island
+  // painting over the restored audio player. Visibility alone is
+  // not trusted: inactive also detaches the island content (and
+  // active reattaches it), so nothing of this surface can paint.
+  try {
+    if (m_island) {
+      if (active) m_island.Content(m_root);
+      else m_island.Content(nullptr);
+    }
+  } catch (...) {
+  }
+  lomatunes::player_log::Write(
+      std::string("video-surface active=") + (active ? "1" : "0"));
   auto mode = props && props->resizeMode ? *props->resizeMode : "contain";
   lomatunes::WebVideoEngine::Instance().SetResizeMode(mode);
 }

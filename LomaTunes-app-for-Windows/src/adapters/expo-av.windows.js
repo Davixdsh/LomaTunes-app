@@ -361,6 +361,12 @@ export const Video = forwardRef(function Video(props, ref) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceKey]);
 
+  // Davi 0.5.9: audio restored but the grey surface persisted
+  // despite native Visibility.Collapsed. Do not keep the island
+  // mounted at all after a failure: returning null unmounts the
+  // Fabric component (island teardown), and the next flip's
+  // sourceKey reactivates and remounts it.
+  if (!surfaceActive) return null;
   return (
     <LomaTunesVideoView
       style={style}

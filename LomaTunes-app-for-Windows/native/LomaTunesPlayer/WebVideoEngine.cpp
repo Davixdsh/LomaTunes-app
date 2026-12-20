@@ -3,6 +3,9 @@
 #include "PlayerLog.h"
 
 #include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Web.Http.h>
 
 #include <algorithm>
 #include <chrono>
@@ -49,7 +52,7 @@ const char* kPageTail = R"PAGE(
     if(extra) for(var k in extra) o[k]=extra[k];
     post(o);
   }
-  function fail(code,http){ post({type:'error',code:code,httpStatus:http||0}); }
+  function fail(code,http){ destroyHls(); v.pause(); v.removeAttribute('src'); v.load(); post({type:'error',code:code,httpStatus:http||0}); }
   function destroyHls(){ if(hls){ try{hls.destroy();}catch(e){} hls=null; } }
   function load(msg){
     generation=msg.generation||0;
@@ -206,6 +209,118 @@ std::wstring WritePageFiles() {
   return folder;
 }
 
+// Davi 0.5.9: page ready, navigation completed, then the HLS
+// fetch died in ~1.5s as WEBVIDEO_NETWORK_ERROR httpStatus=0.
+// Appending Access-Control-Allow-Origin in
+// WebResourceResponseReceived is too late: that event only
+// observes the response, Chromium's CORS check on the
+// cross-origin fetch from https://lomatunes-video.local has
+// already failed (and a Range preflight to googlevideo fails
+// the same way). So media requests are proxied here instead:
+// intercepted in WebResourceRequested, fetched natively with
+// the extraction client's allowlisted headers (signed URLs can
+// be bound to them) plus the page's Range, and answered with a
+// synthesized response that carries CORS from the start. Only
+// *.googlevideo.com is intercepted (the filter below); the URL
+// and header values are never logged, only kind/status/bytes.
+namespace http = winrt::Windows::Web::Http;
+namespace streams = winrt::Windows::Storage::Streams;
+
+winrt::fire_and_forget ProxyMediaRequest(
+    webview2::CoreWebView2Environment environment,
+    webview2::CoreWebView2WebResourceRequestedEventArgs args,
+    webview2::CoreWebView2Deferral deferral,
+    std::vector<std::pair<std::wstring, std::wstring>> headers) {
+  std::wstring uri(args.Request().Uri());
+  std::wstring method(args.Request().Method());
+  bool const manifest = uri.find(L".m3u8") != std::wstring::npos ||
+                        uri.find(L"/api/manifest/") != std::wstring::npos;
+  const char* kind = manifest ? "manifest" : "media";
+  auto respond = [&](streams::IRandomAccessStream const& stream, int status,
+                     winrt::hstring const& reason,
+                     std::wstring const& responseHeaders) {
+    args.Response(environment.CreateWebResourceResponse(
+        stream, status, reason, winrt::hstring(responseHeaders)));
+  };
+  try {
+    if (method == L"OPTIONS") {
+      // CORS preflight (hls.js Range requests): answer locally.
+      streams::InMemoryRandomAccessStream empty;
+      respond(empty, 204, L"No Content",
+              L"Access-Control-Allow-Origin: *\r\n"
+              L"Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
+              L"Access-Control-Allow-Headers: Range\r\n"
+              L"Access-Control-Max-Age: 86400\r\n");
+      deferral.Complete();
+      co_return;
+    }
+    http::HttpClient client;
+    http::HttpRequestMessage request(
+        method == L"HEAD" ? http::HttpMethod::Head() : http::HttpMethod::Get(),
+        winrt::Windows::Foundation::Uri(winrt::hstring(uri)));
+    for (auto const& header : headers) {
+      request.Headers().TryAppendWithoutValidation(
+          winrt::hstring(header.first), winrt::hstring(header.second));
+    }
+    try {
+      auto range = args.Request().Headers().GetHeader(L"Range");
+      if (!range.empty()) {
+        request.Headers().TryAppendWithoutValidation(L"Range", range);
+      }
+    } catch (...) {
+    }
+    auto response = co_await client.SendRequestAsync(
+        request, http::HttpCompletionOption::ResponseHeadersRead);
+    int const status = static_cast<int>(response.StatusCode());
+    auto buffer = co_await response.Content().ReadAsBufferAsync();
+    std::wstring responseHeaders =
+        L"Access-Control-Allow-Origin: *\r\n"
+        L"Access-Control-Expose-Headers: Content-Length, "
+        L"Content-Range, Accept-Ranges\r\n"
+        L"Accept-Ranges: bytes\r\n";
+    try {
+      auto contentType = response.Content().Headers().ContentType();
+      if (contentType) {
+        responseHeaders += L"Content-Type: " +
+                           std::wstring(contentType.ToString()) + L"\r\n";
+      }
+    } catch (...) {
+    }
+    try {
+      auto contentRange = response.Content().Headers().ContentRange();
+      if (contentRange) {
+        responseHeaders += L"Content-Range: " +
+                           std::wstring(contentRange.ToString()) + L"\r\n";
+      }
+    } catch (...) {
+    }
+    streams::InMemoryRandomAccessStream stream;
+    if (buffer && buffer.Length() > 0) {
+      streams::DataWriter writer(stream);
+      writer.WriteBuffer(buffer);
+      co_await writer.StoreAsync();
+      co_await writer.FlushAsync();
+      writer.DetachStream();
+      stream.Seek(0);
+    }
+    respond(stream, status, response.ReasonPhrase(), responseHeaders);
+    if (manifest || status >= 400) {
+      player_log::Write(std::string("webvideo proxy kind=") + kind +
+                        " status=" + std::to_string(status) + " bytes=" +
+                        std::to_string(buffer ? buffer.Length() : 0));
+    }
+  } catch (...) {
+    player_log::Write(std::string("webvideo proxy error kind=") + kind);
+    try {
+      streams::InMemoryRandomAccessStream empty;
+      respond(empty, 502, L"Bad Gateway",
+              L"Access-Control-Allow-Origin: *\r\n");
+    } catch (...) {
+    }
+  }
+  deferral.Complete();
+}
+
 std::string JsonEscape(std::string const& value) {
   std::string out;
   for (char c : value) {
@@ -316,7 +431,6 @@ void WebVideoEngine::Detach(
   m_download.revoke();
   m_permission.revoke();
   m_resourceRequested.revoke();
-  m_resourceResponse.revoke();
   player_log::Write("webvideo detach");
 }
 
@@ -473,14 +587,16 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
         args.State(webview2::CoreWebView2PermissionState::Deny);
       });
   // Signed googlevideo URLs can be bound to the extraction client:
-  // replay its User-Agent/Referer/Origin (allowlist only, never
-  // logged) on media requests, like the native transports did.
+  // proxy media requests natively (see ProxyMediaRequest) so the
+  // allowlisted User-Agent/Referer/Origin reach the CDN exactly as
+  // extracted and the synthesized response carries CORS from the
+  // start. Header values are never logged.
   core.AddWebResourceRequestedFilter(
       L"https://*.googlevideo.com/*",
       webview2::CoreWebView2WebResourceContext::All);
   m_resourceRequested = core.WebResourceRequested(
       winrt::auto_revoke,
-      [this](webview2::CoreWebView2 const&,
+      [this](webview2::CoreWebView2 const& sender,
              webview2::CoreWebView2WebResourceRequestedEventArgs const& args) {
         try {
           std::vector<std::pair<std::wstring, std::wstring>> headers;
@@ -488,26 +604,8 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
             std::lock_guard lock(m_mutex);
             headers = m_headers;
           }
-          auto requestHeaders = args.Request().Headers();
-          for (auto const& header : headers) {
-            requestHeaders.SetHeader(winrt::hstring(header.first),
-                                     winrt::hstring(header.second));
-          }
-        } catch (...) {
-        }
-      });
-  // hls.js fetches manifest/segments cross-origin from the local
-  // page; allow that one origin read on media responses.
-  m_resourceResponse = core.WebResourceResponseReceived(
-      winrt::auto_revoke,
-      [](webview2::CoreWebView2 const&,
-         webview2::CoreWebView2WebResourceResponseReceivedEventArgs const&
-             args) {
-        try {
-          std::wstring uri(args.Request().Uri());
-          if (uri.find(L".googlevideo.com/") == std::wstring::npos) return;
-          args.Response().Headers().AppendHeader(
-              L"Access-Control-Allow-Origin", L"*");
+          ProxyMediaRequest(sender.Environment(), args, args.GetDeferral(),
+                            std::move(headers));
         } catch (...) {
         }
       });
@@ -597,7 +695,10 @@ void WebVideoEngine::OnPageMessage(std::string json) {
     if (settled) m_loadSettled = true;
   }
   if (settled) m_cv.notify_all();
-  if (type == "error") SetSurfaceVisible(false);
+  if (type == "error") {
+    PostCommand("{\"type\":\"unload\"}");
+    SetSurfaceVisible(false);
+  }
   Notify(ended);
 }
 

@@ -155,3 +155,37 @@ test('failed clip hides the surface: no grey residue over audio', () => {
   assert.match(adapter, /active=\{surfaceActive\}/);
   assert.match(adapter, /setSurfaceActive\(false\)/);
 });
+
+test('0.5.9 network: media proxied natively with CORS from the start', () => {
+  const src = web();
+  // ResponseReceived header append was too late for CORS
+  // (WEBVIDEO_NETWORK_ERROR httpStatus=0 with page ready).
+  assert.doesNotMatch(src, /core\.WebResourceResponseReceived\(/);
+  assert.match(src, /ProxyMediaRequest/);
+  assert.match(src, /args\.GetDeferral\(\)/);
+  assert.match(src, /CreateWebResourceResponse/);
+  assert.match(src, /Access-Control-Allow-Origin: \*/);
+  assert.match(src, /Access-Control-Allow-Headers: Range/);
+  assert.match(src, /TryAppendWithoutValidation/);
+  assert.match(src, /GetHeader\(L"Range"\)/);
+  assert.match(src, /Content-Range: /);
+  assert.match(src, /webvideo proxy kind=/);
+  assert.match(src, /webvideo proxy error kind=/);
+  // Proxy logs carry kind/status/bytes only, never the signed URL.
+  for (const line of src.split('\n')) {
+    if (line.includes('player_log::Write') && line.includes('proxy')) {
+      assert.doesNotMatch(line, /uri|header/i, line);
+    }
+  }
+});
+
+test('0.5.9 grey residue: failure unmounts island, not just collapse', () => {
+  const adapter = read('src/adapters/expo-av.windows.js');
+  assert.match(adapter, /if \(!surfaceActive\) return null;/);
+  const view = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
+  assert.match(view, /m_island\.Content\(nullptr\)/);
+  assert.match(view, /video-surface active=/);
+  assert.match(view, /video-surface teardown/);
+  // Page error destroys hls and clears the element source.
+  assert.match(web(), /function fail\(code,http\)\{ destroyHls\(\);/);
+});
