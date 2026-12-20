@@ -6,6 +6,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.Web.Http.h>
+#include <winrt/Windows.Web.Http.Headers.h>
 
 #include <algorithm>
 #include <chrono>
@@ -226,10 +227,14 @@ std::wstring WritePageFiles() {
 namespace http = winrt::Windows::Web::Http;
 namespace streams = winrt::Windows::Storage::Streams;
 
+// The bundled WebView2 projection has no named deferral type
+// (C2039 in the 0.6.0 build), so take whatever GetDeferral
+// returns by deduction instead of naming it.
+template <typename Deferral>
 winrt::fire_and_forget ProxyMediaRequest(
     webview2::CoreWebView2Environment environment,
     webview2::CoreWebView2WebResourceRequestedEventArgs args,
-    webview2::CoreWebView2Deferral deferral,
+    Deferral deferral,
     std::vector<std::pair<std::wstring, std::wstring>> headers) {
   std::wstring uri(args.Request().Uri());
   std::wstring method(args.Request().Method());
