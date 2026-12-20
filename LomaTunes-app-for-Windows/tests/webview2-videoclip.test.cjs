@@ -328,7 +328,7 @@ test('JS Windows: platform, MP4 guards, flip 1080p, prefetch 720p', () => {
 
 test('page script: MP4 load, seek, first frame, errors, generation', () => {
   const src = web();
-  const script = src.match(/<script>\n(\(function\(\)[\s\S]*?)<\/script>/)[1];
+  const script = src.match(/<script>\r?\n(\(function\(\)[\s\S]*?)<\/script>/)[1];
   const posted = [];
   let messageHandler = null;
   const listeners = {};
