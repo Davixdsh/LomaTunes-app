@@ -547,24 +547,48 @@ def _best_thumbnail(thumbnails: Any) -> str:
 # Search
 # ---------------------------------------------------------------------------
 
-def _tv_account_search(query: str, max_results: int, music: bool):
-    """Search as the connected account when only an OAuth token exists.
+# Category labels YouTube prefixes to the artist line ("Song • Artist",
+# localized). They are shelf metadata, never part of the artist name:
+# a contaminated artist ("Música • Stray Kids") breaks lyrics lookup
+# and the audio/clip flip search built from it.
+_CATEGORY_PREFIX_RE = re.compile(
+    r"^(?:song|music|m\u00fasica|musica|canci\u00f3n|cancion|chanson|"
+    r"video|v\u00eddeo|clip|clipe)\s*\u2022\s*",
+    re.IGNORECASE)
 
-    The TV/limited-input Bearer token is rejected by WEB/WEB_REMIX, so
-    an OAuth-only login previously searched anonymously despite being
-    connected. TVHTML5 is the token's own client; its tile/video
-    shapes are parsed by _home_tracks. Returns [] on any failure so
-    the caller falls back to the regular web search unchanged.
+
+def _clean_artist_name(artist: str) -> str:
+    """Strip a leading category prefix, keeping the real artist verbatim."""
+    cleaned = str(artist or "").strip()
+    while True:
+        stripped = _CATEGORY_PREFIX_RE.sub("", cleaned).strip()
+        if stripped == cleaned:
+            return cleaned
+        cleaned = stripped
+
+
+def _endpoint_music_video_type(endpoint: Any) -> str:
+    """The item's real musicVideoType, or "" when it carries none."""
+    if not isinstance(endpoint, dict):
+        return ""
+    return str((((endpoint.get("watchEndpointMusicSupportedConfigs") or {})
+                  .get("watchEndpointMusicConfig") or {})
+                 .get("musicVideoType") or ""))
+
+
+def _tv_account_search(query: str, max_results: int):
+    """Regular-YouTube clip search as the connected account.
+
+    Only the Clips mode uses this: clips search regular YouTube, and
+    TVHTML5 is the OAuth token's own client there. Music search never
+    comes here (see search_music). Returns [] on any failure so the
+    caller falls back to the regular web search unchanged.
     """
     if not _auth.access_token():
         return []
-    host = "music.youtube.com" if music else "www.youtube.com"
-    body: Dict[str, Any] = {"query": query}
-    if music:
-        body["params"] = _MUSIC_SONGS_PARAMS
     try:
-        data = _post(host, "search", "TVHTML5", body, timeout=8,
-                     account_required=True)
+        data = _post("www.youtube.com", "search", "TVHTML5",
+                     {"query": query}, timeout=8, account_required=True)
     except InnerTubeError:
         return []
     tracks = _home_tracks(data, max_results)
@@ -574,36 +598,40 @@ def _tv_account_search(query: str, max_results: int, music: bool):
 
 
 def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
-    # Official YouTube Music search. The web session is scoped to
-    # home/queue and never rides on search; an OAuth session searches
-    # as TVHTML5 (the only client its token is accepted under), and
-    # everyone else searches anonymously. Short timeout: search must
-    # feel instant, and a TV failure falls back to web search below.
-    account_tracks = _tv_account_search(query, max_results, music=True)
-    if account_tracks:
-        return [{**track, "sourceName": "youtube_music",
-                 "resultType": "song",
-                 "videoType": "MUSIC_VIDEO_TYPE_ATV",
-                 "album": None} for track in account_tracks]
+    # Default rule: music search always searches YouTube Music
+    # (WEB_REMIX with the official Songs filter) and clip search
+    # always searches regular YouTube (search_video). Music search is
+    # the same signed in or out: the OAuth token (TVHTML5, a
+    # non-music client whose generic videos are not songs) and the
+    # web session (scoped to home/queue) never ride on it, so
+    # everything here also works with no YouTube login at all.
     data = _post("music.youtube.com", "search", "WEB_REMIX",
                  {"query": query, "params": _MUSIC_SONGS_PARAMS}, timeout=8,
                  auth_mode="none")
-    _LAST_SEARCH_INFO.update({"account": False, "degraded": False})
+    _LAST_SEARCH_INFO.update({"account": False, "degraded": False,
+                              "source": "youtube-music",
+                              "client": "WEB_REMIX"})
     tracks: List[Dict[str, Any]] = []
     seen = set()
     for node in _walk(data):
         item = node.get("musicResponsiveListItemRenderer")
         if not isinstance(item, dict):
             continue
-        video_id = ""
         overlay = (((item.get("overlay") or {}).get("musicItemThumbnailOverlayRenderer") or {})
                    .get("content") or {}).get("musicPlayButtonRenderer") or {}
-        video_id = ((overlay.get("playNavigationEndpoint") or {}).get("watchEndpoint") or {}).get("videoId", "")
+        endpoint = (overlay.get("playNavigationEndpoint") or {}).get("watchEndpoint") or {}
+        video_id = endpoint.get("videoId", "")
+        video_type = _endpoint_music_video_type(endpoint)
         columns = item.get("flexColumns") or []
         texts = []
         for column in columns:
             renderer = (column or {}).get("musicResponsiveListItemFlexColumnRenderer") or {}
             texts.append(_runs_text(renderer.get("text")))
+        # Only a proven ATV (audio track) is a song. OMV/UGC/
+        # OFFICIAL_SOURCE/generic or untyped items are rejected, never
+        # stamped as songs: the type shown is the item's real type.
+        if video_type != "MUSIC_VIDEO_TYPE_ATV":
+            continue
         if not _VIDEO_ID_RE.match(video_id or "") or video_id in seen or not texts or not texts[0]:
             continue
         # Second column reads "Song • Artist • Album • 3:45" (parts vary).
@@ -611,9 +639,9 @@ def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
         duration = 0
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
-        if parts and parts[0].lower() in ("song", "música", "musica", "video", "vídeo"):
+        if parts and parts[0].lower() in ("song", "music", "música", "musica", "canción", "cancion", "chanson", "video", "vídeo", "clip", "clipe"):
             parts.pop(0)
-        artist = parts[0] if parts else ""
+        artist = _clean_artist_name(parts[0]) if parts else ""
         album = parts[1] if len(parts) > 1 else None
         thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
                   .get("thumbnail") or {}).get("thumbnails") or []
@@ -622,6 +650,7 @@ def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
             "id": video_id,
             "videoId": video_id,
             "title": texts[0],
+            "artist": artist,
             "artists": [{"name": artist}] if artist else [],
             "album": {"name": album} if album else None,
             "duration": duration,
@@ -629,7 +658,8 @@ def search_music(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
             "uri": f"https://www.youtube.com/watch?v={video_id}",
             "sourceName": "youtube_music",
             "resultType": "song",
-            "videoType": "MUSIC_VIDEO_TYPE_ATV",
+            "videoType": video_type,
+            "musicVideoType": video_type,
         })
         if len(tracks) >= max_results:
             break
@@ -668,7 +698,7 @@ def search_video(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
 
 
 def _search_video_web(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
-    account_tracks = _tv_account_search(query, max_results, music=False)
+    account_tracks = _tv_account_search(query, max_results)
     if account_tracks:
         return [{**track, "album": None, "channel": track.get("artist", ""),
                  "uploader": track.get("artist", ""),
@@ -783,6 +813,7 @@ def search_music_videos(query: str, max_results: int = 15) -> List[Dict[str, Any
             "thumbnail": _best_thumbnail(thumbs),
             "thumbnails": thumbs,
             "videoType": video_type,
+            "musicVideoType": video_type,
             "resultType": "video",
             "sourceName": "youtube_music",
             "is_live": False,

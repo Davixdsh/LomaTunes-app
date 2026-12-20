@@ -20,7 +20,7 @@ function harness(extra = {}) {
     const result = await remote(`https://catalog.test/search?q=${encodeURIComponent(query)}&type=${type}&limit=${limit}`);
     return { success: true, ...result };
   }, getAudioStream: async () => ({success:true,url:'https://media.test/audio?expire=9999999999',ext:'m4a'})};
-  let remote = async () => ({ tracks: [{id:'abcdefghijk', resultType:'song', title:'Dynamite', artist:'BTS', channel:'BTS – Topic', duration:199, url:'https://www.youtube.com/watch?v=abcdefghijk'}] });
+  let remote = async () => ({ tracks: [{id:'abcdefghijk', resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV', title:'Dynamite', artist:'BTS', channel:'BTS – Topic', duration:199, url:'https://www.youtube.com/watch?v=abcdefghijk'}] });
   const rn = {StyleSheet:{create:x=>x}, useWindowDimensions:()=>({width:1000}), Keyboard:{dismiss(){}}, Platform:{OS:'android'}, NativeModules:{}};
   rn.BackHandler={addEventListener:()=>({remove(){}})};
   rn.AccessibilityInfo = { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) };
@@ -81,7 +81,7 @@ await test('catalog search keeps provider order and metadata through cache and r
    let calls = 0;
    h.bridge.search = async (query, limit, type) => {
      assert.equal(type, 'music');
-     return { success: true, tracks: [{ id: 'abcdefghijk', resultType: 'song', title: `${query} ${++calls}`, artists: [{ name: 'BTS' }], album: { name: 'BE' }, duration: 199 }] };
+     return { success: true, tracks: [{ id: 'abcdefghijk', resultType: 'song', videoType: 'MUSIC_VIDEO_TYPE_ATV', title: `${query} ${++calls}`, artists: [{ name: 'BTS' }], album: { name: 'BE' }, duration: 199 }] };
    };
    const first = await service.searchTracks('cold');
    assert.equal(first.source, 'youtube-music');
@@ -118,7 +118,7 @@ await test('selected catalog and saved tracks retain their exact video ID withou
    const h = harness();
    h.remote(async () => { throw Error('Playback must not search again'); });
    const resolver = h.load('src/services/audioSourceService.js');
-   const chosen = { videoId: 'abcdefghijk', resultType: 'song', title: 'Dynamite', artist: 'BTS' };
+   const chosen = { videoId: 'abcdefghijk', resultType: 'song', videoType: 'MUSIC_VIDEO_TYPE_ATV', title: 'Dynamite', artist: 'BTS' };
    const source = await resolver.resolveAudioSource(chosen);
    assert.equal(source.uri, 'https://www.youtube.com/watch?v=abcdefghijk');
    assert.equal(source.kind, 'catalog');
@@ -138,8 +138,8 @@ await test('mounted Search lists same-title songs and opens the Player only afte
      calls++;
      assert.equal(type, 'music');
      return { success: true, tracks: [
-       {id:'abcdefghijk', resultType:'song', title:query, artist:'BTS', album:'BE', duration:199},
-       {id:'bcdefghijkl', resultType:'song', title:query, artist:'Outro artista', album:'Outro álbum', duration:211},
+       {id:'abcdefghijk', resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV', title:query, artist:'BTS', album:'BE', duration:199},
+       {id:'bcdefghijkl', resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV', title:query, artist:'Outro artista', album:'Outro álbum', duration:211},
      ] };
    };
    await act(async()=>{tree=renderer.create(React.createElement(Screen,{navigation:{navigate:(...args)=>navigation.push(args)}}));});
@@ -175,15 +175,15 @@ await test('mounted Search lists same-title songs and opens the Player only afte
    await act(async()=>input().props.onChangeText('old'));let old;
    act(()=>{old=input().props.onSubmitEditing();});await act(async()=>sleep(0));
    await act(async()=>input().props.onChangeText('new'));
-   await act(async()=>{pending[0]({tracks:[{id:'abcdefghijk',resultType:'song',title:'old',url:'https://youtube.com/watch?v=abcdefghijk'}]});await sleep(0);});
+   await act(async()=>{pending[0]({tracks:[{id:'abcdefghijk',resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV',title:'old',url:'https://youtube.com/watch?v=abcdefghijk'}]});await sleep(0);});
    assert.equal(list().props.data.length,0);
    act(()=>input().props.onSubmitEditing());await act(async()=>sleep(0));
-   await act(async()=>{pending[1]({tracks:[{id:'abcdefghijk',resultType:'song',title:'new',url:'https://youtube.com/watch?v=abcdefghijk'}]});await sleep(0);});
+   await act(async()=>{pending[1]({tracks:[{id:'abcdefghijk',resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV',title:'new',url:'https://youtube.com/watch?v=abcdefghijk'}]});await sleep(0);});
    assert.equal(list().props.data[0].title,'new');
    await act(async()=>input().props.onChangeText('third'));act(()=>input().props.onSubmitEditing());await act(async()=>sleep(0));
    assert.equal(list().props.data[0].title,'new', 'Previous results stay while loading');
    await act(async()=>input().props.onChangeText('fourth'));act(()=>input().props.onSubmitEditing());await act(async()=>sleep(0));
-   const row=title=>({tracks:[{id:'abcdefghijk',resultType:'song',title,url:'https://youtube.com/watch?v=abcdefghijk'}]});
+   const row=title=>({tracks:[{id:'abcdefghijk',resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV',title,url:'https://youtube.com/watch?v=abcdefghijk'}]});
    await act(async()=>{pending[3](row('fourth'));await sleep(0);});
    await act(async()=>{pending[2](row('third'));await sleep(0);});
    assert.equal(list().props.data[0].title,'fourth','Late old response cannot replace newest');
@@ -194,7 +194,7 @@ await test('mounted Search lists same-title songs and opens the Player only afte
    const queries=[];
    h.bridge.search=async(query)=>{
      queries.push(query);
-     return {success:true,tracks:[{id:'abcdefghijk',resultType:'song',title:query,artist:'Stray Kids',duration:204}]};
+     return {success:true,tracks:[{id:'abcdefghijk',resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV',title:query,artist:'Stray Kids',duration:204}]};
    };
    let tree;
    await act(async()=>{tree=renderer.create(React.createElement(Screen,{navigation:{navigate(){}}}));});

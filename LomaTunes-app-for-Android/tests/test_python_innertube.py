@@ -30,6 +30,26 @@ PLAYER = {
 }
 
 
+
+def _music_item(video_id, title, subtitle, video_type="MUSIC_VIDEO_TYPE_ATV"):
+    endpoint = {"videoId": video_id}
+    if video_type is not None:
+        endpoint["watchEndpointMusicSupportedConfigs"] = {
+            "watchEndpointMusicConfig": {"musicVideoType": video_type}}
+    return {"musicResponsiveListItemRenderer": {
+        "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {
+            "musicPlayButtonRenderer": {"playNavigationEndpoint": {
+                "watchEndpoint": endpoint}}}}},
+        "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer":
+                {"text": {"runs": [{"text": title}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer":
+                {"text": {"runs": [{"text": subtitle}]}}},
+        ],
+        "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": []}}},
+    }}
+
+
 class InnerTubeTest(unittest.TestCase):
     def test_audio_prefers_aac(self):
         with patch.object(innertube, "_player", return_value=PLAYER):
@@ -412,54 +432,93 @@ class TokenUseTest(unittest.TestCase):
         with self.assertRaises(innertube.InnerTubeError):
             self._run_post([_http_error(401)], account_required=True)
 
-    def test_search_music_reports_account_and_fast_timeout(self):
-        item = {"musicResponsiveListItemRenderer": {
-            "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {
-                "musicPlayButtonRenderer": {"playNavigationEndpoint": {
-                    "watchEndpoint": {"videoId": "abcdefghijk"}}}}}},
-            "flexColumns": [
-                {"musicResponsiveListItemFlexColumnRenderer":
-                    {"text": {"runs": [{"text": "Song"}]}}},
-                {"musicResponsiveListItemFlexColumnRenderer":
-                    {"text": {"runs": [{"text": "Song \u2022 Artist \u2022 3:00"}]}}},
-            ],
-            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": []}}},
-        }}
-        captured = {}
+    def test_search_music_signed_in_still_youtube_music_web_remix(self):
+        # Default rule: music search always searches YouTube Music
+        # (WEB_REMIX, Songs filter, ATV only), signed in or out. The
+        # OAuth token must not divert it to TVHTML5/regular YouTube,
+        # whose generic videos are not songs.
+        item = _music_item("abcdefghijk", "MANIAC",
+                           "M\u00fasica \u2022 Stray Kids \u2022 3:00")
+        calls = []
         def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
-            captured.update(host=host, endpoint=endpoint, client=client, timeout=timeout)
-            innertube._LAST_POST_DEGRADED = False
+            calls.append((host, endpoint, client, body, timeout,
+                          account_required, kwargs.get("auth_mode")))
             return {"contents": [item]}
         with patch.object(innertube, "_post", side_effect=fake_post), \
                 patch.object(innertube._auth, "access_token", return_value="tok"):
-            tracks = innertube.search_music("song")
+            tracks = innertube.search_music("maniac")
+        self.assertEqual(calls, [("music.youtube.com", "search", "WEB_REMIX",
+                                  {"query": "maniac",
+                                   "params": innertube._MUSIC_SONGS_PARAMS},
+                                  8, False, "none")])
         self.assertEqual(tracks[0]["videoId"], "abcdefghijk")
-        self.assertEqual(captured["client"], "TVHTML5")
-        self.assertEqual(captured["timeout"], 8)
+        self.assertEqual(tracks[0]["artist"], "Stray Kids")
+        self.assertEqual(tracks[0]["artists"], [{"name": "Stray Kids"}])
+        self.assertEqual(tracks[0]["musicVideoType"], "MUSIC_VIDEO_TYPE_ATV")
+        self.assertEqual(tracks[0]["videoType"], "MUSIC_VIDEO_TYPE_ATV")
         self.assertEqual(innertube.last_search_info(),
-                         {"account": True, "degraded": False})
+                         {"account": False, "degraded": False,
+                          "source": "youtube-music", "client": "WEB_REMIX"})
+
+    def test_search_music_rejects_non_atv_and_untyped_items(self):
+        items = [
+            _music_item("aaaaaaaaaaa", "Clip", "Artist \u2022 3:00",
+                        "MUSIC_VIDEO_TYPE_OMV"),
+            _music_item("bbbbbbbbbbb", "Upload", "Artist \u2022 3:00",
+                        "MUSIC_VIDEO_TYPE_UGC"),
+            _music_item("ccccccccccc", "Official", "Artist \u2022 3:00",
+                        "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"),
+            _music_item("ddddddddddd", "Generic", "Artist \u2022 3:00", None),
+            _music_item("eeeeeeeeeee", "Song", "Music \u2022 Artist \u2022 3:00"),
+        ]
+        with patch.object(innertube, "_post", return_value={"contents": items}), \
+                patch.object(innertube._auth, "access_token", return_value="tok"):
+            tracks = innertube.search_music("x")
+        self.assertEqual([t["videoId"] for t in tracks], ["eeeeeeeeeee"])
+        self.assertEqual(tracks[0]["artist"], "Artist")
+        with patch.object(innertube, "_post",
+                          return_value={"contents": items[:4]}), \
+                patch.object(innertube._auth, "access_token", return_value=None):
+            with self.assertRaises(innertube.InnerTubeError):
+                innertube.search_music("x")
+
+    def test_search_video_clips_still_regular_youtube(self):
+        # Other side of the rule: clips search regular YouTube
+        # (www.youtube.com WEB), unchanged, never the Songs shelf.
+        calls = []
+        def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
+            calls.append((host, client, body.get("params")))
+            if client == "WEB_REMIX":
+                return {"contents": [_music_item(
+                    "aaaaaaaaaaa", "Clip", "Artist \u2022 3:00",
+                    "MUSIC_VIDEO_TYPE_OMV")]}
+            return {"contents": [{"videoRenderer": {
+                "videoId": "bbbbbbbbbbb",
+                "title": {"runs": [{"text": "Regular video"}]},
+                "ownerText": {"runs": [{"text": "Channel"}]},
+                "lengthText": {"simpleText": "3:00"},
+                "thumbnail": {"thumbnails": []}}}]}
+        with patch.object(innertube, "_post", side_effect=fake_post), \
+                patch.object(innertube._auth, "access_token", return_value=""):
+            tracks = innertube.search_video("clip")
+        self.assertIn(("www.youtube.com", "WEB", None), calls)
+        self.assertNotIn(innertube._MUSIC_SONGS_PARAMS,
+                         [params for _h, _c, params in calls])
+        self.assertEqual([t["id"] for t in tracks],
+                         ["aaaaaaaaaaa", "bbbbbbbbbbb"])
 
     def test_search_music_keeps_youtube_title_verbatim(self):
         # YouTube Music (hl=pt/gl=BR) itself delivers this duplicated
         # featuring credit; the parser must not rename or "fix" the
         # original title locally.
         title = "TOPLINE (Feat. Tiger JK) (part. Tiger JK)"
-        item = {"musicResponsiveListItemRenderer": {
-            "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {
-                "musicPlayButtonRenderer": {"playNavigationEndpoint": {
-                    "watchEndpoint": {"videoId": "PiE6xDpbAjU"}}}}}},
-            "flexColumns": [
-                {"musicResponsiveListItemFlexColumnRenderer":
-                    {"text": {"runs": [{"text": title}]}}},
-                {"musicResponsiveListItemFlexColumnRenderer":
-                    {"text": {"runs": [{"text": "Música • Stray Kids • 3:24"}]}}},
-            ],
-            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": []}}},
-        }}
+        item = _music_item("PiE6xDpbAjU", title,
+                           "M\u00fasica \u2022 Stray Kids \u2022 3:24")
         with patch.object(innertube, "_post", return_value={"contents": [item]}), \
                 patch.object(innertube._auth, "access_token", return_value=None):
             tracks = innertube.search_music("topline")
         self.assertEqual(tracks[0]["title"], title)
+        self.assertEqual(tracks[0]["artist"], "Stray Kids")
         self.assertEqual(tracks[0]["artists"], [{"name": "Stray Kids"}])
 
 
@@ -772,7 +831,7 @@ class AccountPlaylistsTest(unittest.TestCase):
 
 class TokenAuditTest(unittest.TestCase):
     """Theoretical audit: the Google token must actually be used for
-    search/recommendations/name/photo, and account surfaces must not
+    recommendations/name/photo/history (not music search), and account surfaces must not
     silently degrade to anonymous shapes."""
 
     TILE = {"tileRenderer": {
@@ -783,18 +842,22 @@ class TokenAuditTest(unittest.TestCase):
             {"url": "https://img.example/x.jpg", "width": 320, "height": 180}]}}},
     }}
 
-    def test_oauth_only_music_search_runs_as_account_tvhtml5(self):
+    def test_oauth_music_search_never_runs_as_account_tvhtml5(self):
+        # The token is for Home/playlists/name/photo/history and clip
+        # search; music search stays YouTube Music WEB_REMIX even
+        # with a token, and a generic TV tile is not a song.
         calls = []
         def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             calls.append((host, client, account_required))
-            return {"contents": [self.TILE]}
+            return {"contents": [_music_item("abcdefghijk", "Song",
+                                             "Artist \u2022 3:00")]}
         with patch.object(innertube, "_post", side_effect=fake_post), \
                 patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             tracks = innertube.search_music("song")
-        self.assertEqual(calls, [("music.youtube.com", "TVHTML5", True)])
+        self.assertEqual(calls, [("music.youtube.com", "WEB_REMIX", False)])
         self.assertEqual(tracks[0]["resultType"], "song")
-        self.assertTrue(innertube.last_search_info()["account"])
+        self.assertFalse(innertube.last_search_info()["account"])
 
     def test_account_status_merges_partial_name_and_avatar(self):
         with patch.object(innertube._auth, "access_token", return_value="tok"), \

@@ -1,8 +1,11 @@
 /**
  * SearchService - LomaTunes Mobile
  *
- * The YouTube Music song catalog feeds the track lists.
- * Video mode queries regular YouTube to identify music videos.
+ * Default rule: music search always searches YouTube Music
+ * (WEB_REMIX, official Songs filter, proven ATV items only), signed
+ * in or out -- never regular YouTube, TVHTML5/OAuth or the web
+ * session. Clip (video) search always searches regular YouTube and
+ * keeps its existing behaviour.
  */
 
 import * as YtDlpBridge from '../native/YtDlpBridge';
@@ -21,6 +24,10 @@ const cache = new Map();
 const pendingSearches = new Map();
 const searchVersions = new Map();
 const CACHE_TTL = 10 * 60 * 1000;
+// v2: pre-fix music results could come from the account/TV search
+// with stamped song types and contaminated artists. The versioned
+// key never reads those entries; user data is untouched.
+export const SEARCH_CACHE_VERSION = 'v2';
 const useLocalYtDlp = YtDlpBridge.isAvailable();
 
 function makeError(code, message, cause = null) {
@@ -87,6 +94,16 @@ function textValue(value) {
   return typeof value === 'string' ? value : value?.name || value?.title || value?.text || '';
 }
 
+// Category labels YouTube prefixes to the artist line ("Song • Artist",
+// localized, bullet-separated) are shelf metadata, not the artist: a
+// contaminated artist breaks lyrics and the audio/clip flip search.
+const CATEGORY_PREFIX = /^(?:song|music|m\u00fasica|musica|canci\u00f3n|cancion|chanson|video|v\u00eddeo|clip|clipe)\s*\u2022\s*/i;
+export function cleanArtistName(value) {
+  let cleaned = String(value || '').trim();
+  while (CATEGORY_PREFIX.test(cleaned)) cleaned = cleaned.replace(CATEGORY_PREFIX, '').trim();
+  return cleaned;
+}
+
 function normalizeTrack(track) {
   if (!track || typeof track !== 'object') return null;
   // Lavalink wraps playable metadata in info; encoded stays opaque.
@@ -107,7 +124,8 @@ function normalizeTrack(track) {
   if (!uri) return null;
 
   const id = String(track.id || videoId || track.encoded || uri);
-  const artists = Array.isArray(track.artists) ? track.artists.map(textValue).filter(Boolean) : [];
+  const artists = Array.isArray(track.artists)
+    ? track.artists.map(textValue).map(cleanArtistName).filter(Boolean) : [];
   const channel = textValue(track.channel) || textValue(track.channelTitle) || textValue(track.uploader) || textValue(track.author);
   return {
     ...track,
@@ -116,7 +134,8 @@ function normalizeTrack(track) {
     channel,
     channel_is_verified: track.channel_is_verified === true || track.channelIsVerified === true || track.author?.isVerified === true,
     title: textValue(track.title) || track.track || 'Sem título',
-    artist: textValue(track.artist) || artists.join(' feat. ') || textValue(track.author) || channel || 'Desconhecido',
+    artist: cleanArtistName(textValue(track.artist)) || artists.join(' feat. ')
+      || cleanArtistName(textValue(track.author)) || channel || 'Desconhecido',
     artists,
     album: textValue(track.album),
     duration: formatDuration(track.duration_seconds || track.duration),
@@ -139,14 +158,21 @@ function normalizeTracks(data, maxResults, type) {
 
   const songs = new Map();
   for (const track of tracks) {
-    const videoType = track.videoType || track.video_type;
-    const isSong = (track.resultType || track.result_type) === 'song' || videoType === 'MUSIC_VIDEO_TYPE_ATV';
-    if (!isSong || videoType === 'MUSIC_VIDEO_TYPE_OMV' || !/^[A-Za-z0-9_-]{11}$/.test(track.videoId || '') || songs.has(track.videoId)) continue;
+    // Only a proven ATV (audio track) is a song: OMV/UGC/
+    // OFFICIAL_SOURCE/generic or untyped items are rejected even
+    // when a stamped resultType claims "song". The type kept is the
+    // item's real musicVideoType, so seed/flip logic sees ATV.
+    const videoType = track.musicVideoType || track.videoType || track.video_type;
+    const resultType = track.resultType || track.result_type;
+    if (videoType !== 'MUSIC_VIDEO_TYPE_ATV' || (resultType && resultType !== 'song')
+      || !/^[A-Za-z0-9_-]{11}$/.test(track.videoId || '') || songs.has(track.videoId)) continue;
     songs.set(track.videoId, {
       ...track,
       id: track.videoId,
       uri: `https://www.youtube.com/watch?v=${track.videoId}`,
       resultType: 'song',
+      videoType,
+      musicVideoType: videoType,
       sourceName: 'youtube_music',
       isMusicTrack: true,
     });
@@ -197,9 +223,11 @@ async function searchLocal(query, maxResults, type = 'music') {
       tracks,
       count: tracks.length,
       query,
-      // Signed in, the internal API search runs as the account
-      // (official YouTube results); accountSearch proves it per call.
-      source: result.accountSearch?.account ? 'youtube-account' : type === 'music' ? 'youtube-music' : 'local-ytdlp',
+      // Music search is always YouTube Music, signed in or out, so
+      // its source never reports the account/TV search. Clips keep
+      // reporting the regular-YouTube account search when it ran.
+      source: type === 'music' ? 'youtube-music'
+        : result.accountSearch?.account ? 'youtube-account' : 'local-ytdlp',
       accountSearch: result.accountSearch || null,
     };
   } catch (error) {
@@ -247,7 +275,7 @@ export async function searchTracks(query, options = {}) {
 
   const safeMaxResults = Math.max(1, Math.min(Number(maxResults) || 15, 50));
   const engine = forceLocal || options.engine === 'local' || (type === 'music' && useLocalYtDlp) ? 'local' : 'remote';
-  const cacheKey = `search:${engine}:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
+  const cacheKey = `search:${SEARCH_CACHE_VERSION}:${engine}:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
   const operation = startOperation(options.refresh ? 'REFRESH' : 'SEARCH', 'Busca iniciada', {
     operationId: options.operationId,
     detail: { engine, type, query: trimmedQuery, maxResults: safeMaxResults },
@@ -330,8 +358,9 @@ export function clearSearchCache() {
   pendingSearches.clear();
 }
 
-// Results differ signed-in (account search) vs signed-out: never serve
-// one state's cached results in the other.
+// Clip results can differ signed-in (account search) vs signed-out:
+// never serve one state's cached results in the other. Music search
+// is account-independent, but clearing both keeps one simple rule.
 onYouTubeAccountChange(() => clearSearchCache());
 
 export function getCacheStats() {

@@ -82,7 +82,7 @@ await test('liked songs rank first, blocked songs leave recommendations but manu
  const e=environment(),a=song('abcdefghijk','A'),b=song('bcdefghijkl','B'),c=song('cdefghijklm','C');
  await e.prefs.setSongFeedback(a,'blocked');await e.prefs.setSongFeedback(c,'liked');
  const result=await e.prefs.personalizeQueue([a,b,c]);assert.equal(result.map(t=>t.title).join(','),'C,B');
- e.h.remote(async()=>({tracks:[a,b,c].map(track=>({...track,resultType:'song'}))}));assert.equal((await e.h.load('src/services/searchService.js').searchTracks('BTS')).count,3);
+ e.h.remote(async()=>({tracks:[a,b,c].map(track=>({...track,resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV'}))}));assert.equal((await e.h.load('src/services/searchService.js').searchTracks('BTS')).count,3);
  await e.prefs.setSongFeedback(a,'neutral');assert.equal((await e.prefs.personalizeQueue([a,b,c])).length,3);
 });
 await test('manual alignment is pair-specific, bidirectional, bounded and optional',async()=>{

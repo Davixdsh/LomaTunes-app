@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { harness } = require('./regression.cjs');
-const song=(id,title='Song')=>({id,uri:`https://youtube.com/watch?v=${id}`,title,resultType:'song',artist:'BTS',channel:'BTS - Topic',duration:'03:19'});
+const song=(id,title='Song')=>({id,uri:`https://youtube.com/watch?v=${id}`,title,resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV',artist:'BTS',channel:'BTS - Topic',duration:'03:19'});
 const tick=()=>new Promise(r=>setTimeout(r,0));
 let count=0;
 async function test(name, fn){await fn();count++;console.log(`PASS ${name}`);}
@@ -12,6 +12,39 @@ await test('catalog search keeps distinct recordings and discards videos, duplic
     {...song('defghijklmn'), resultType:'video'}, song('bad-id')]}));
  const result = await h.load('src/services/searchService.js').searchTracks('Song');
  assert.equal(result.tracks.map(t=>t.videoId).join(','),'abcdefghijk,bcdefghijkl');
+});
+await test('music search is YouTube Music ATV-only even signed in; clips stay regular YouTube', async () => {
+ // Default rule: Músicas = YouTube Music (proven ATV only), signed in
+ // or out; Clipes = regular YouTube, behaviour unchanged.
+ const h = harness();
+ h.bridge.search = async (query, limit, type) => ({ success: true,
+   accountSearch: { account: true },
+   tracks: type === 'music' ? [
+     {...song('abcdefghijk','MANIAC'), artist:'M\u00fasica \u2022 Stray Kids',
+      artists:[{name:'M\u00fasica \u2022 Stray Kids'}]},
+     {...song('bcdefghijkl','Generic humour video'), videoType:undefined, musicVideoType:undefined},
+     {...song('cdefghijklm','Clip'), videoType:'MUSIC_VIDEO_TYPE_OMV'},
+     {...song('defghijklmn','Upload'), musicVideoType:'MUSIC_VIDEO_TYPE_UGC'},
+     {...song('efghijklmno','Official source'), musicVideoType:'MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC'},
+   ] : [
+     {id:'abcdefghijk',uri:'https://youtube.com/watch?v=abcdefghijk',title:'Regular video',artist:'Channel',duration:199},
+     {id:'bcdefghijkl',uri:'https://youtube.com/watch?v=bcdefghijkl',title:'Another video',artist:'Other',duration:180},
+   ]});
+ const service = h.load('src/services/searchService.js');
+ const music = await service.searchTracks('maniac');
+ assert.equal(music.source, 'youtube-music');
+ assert.equal(music.tracks.length, 1);
+ assert.equal(music.tracks[0].artist, 'Stray Kids');
+ assert.equal(music.tracks[0].musicVideoType, 'MUSIC_VIDEO_TYPE_ATV');
+ assert.equal(music.tracks[0].videoType, 'MUSIC_VIDEO_TYPE_ATV');
+ // Versioned cache key: pre-fix account/TV entries are never read.
+ const keys = service.getCacheStats().keys;
+ assert.ok(keys.length > 0 && keys.every(k => k.startsWith(`search:${service.SEARCH_CACHE_VERSION}:`)), keys.join(','));
+ assert.ok(!keys.some(k => /^search:(local|remote):/.test(k)));
+ assert.equal((await service.searchTracks('maniac')).fromCache, true);
+ const clips = await service.searchTracks('maniac', {type:'video', forceLocal:true});
+ assert.equal(clips.source, 'youtube-account');
+ assert.equal(clips.tracks.length, 2);
 });
 await test('simultaneous identical catalog queries share one request',async()=>{
  const h=harness();let calls=0,resolve;h.remote(()=>{calls++;return new Promise(r=>resolve=r);});
