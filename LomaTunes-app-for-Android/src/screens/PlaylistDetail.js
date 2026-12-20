@@ -250,6 +250,10 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       onScroll={event => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
+      scrollEnabled
+      showsVerticalScrollIndicator
+      persistentScrollbar
+      keyboardShouldPersistTaps="handled"
     >
       {/* Blurred playlist cover behind the header, fading into the page
           background just above the sort row. No gradient library in the

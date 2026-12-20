@@ -330,6 +330,10 @@ export default function HomeScreen({ navigation }) {
       onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
+      scrollEnabled
+      showsVerticalScrollIndicator
+      persistentScrollbar
+      keyboardShouldPersistTaps="handled"
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
       }

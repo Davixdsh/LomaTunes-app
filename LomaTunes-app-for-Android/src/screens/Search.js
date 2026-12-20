@@ -507,7 +507,9 @@ export default function SearchScreen({ navigation, route }) {
         contentContainerStyle={
           results.length === 0 ? styles.emptyList : styles.listContent
         }
-        showsVerticalScrollIndicator={false}
+        showsVerticalScrollIndicator
+        persistentScrollbar
+        scrollEnabled
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="none"
       />

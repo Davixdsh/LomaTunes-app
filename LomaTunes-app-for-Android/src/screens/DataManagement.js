@@ -73,6 +73,11 @@ export default function DataManagementScreen({ navigation }) {
       contentContainerStyle={styles.content}
       onScroll={event => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
+      nestedScrollEnabled
+      scrollEnabled
+      showsVerticalScrollIndicator
+      persistentScrollbar
+      keyboardShouldPersistTaps="handled"
     >
       <Text style={styles.title}>Gerenciamento de dados e cache</Text>
       <Text style={styles.info}>

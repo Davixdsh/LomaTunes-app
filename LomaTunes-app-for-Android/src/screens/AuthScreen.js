@@ -362,6 +362,9 @@ export default function AuthScreen({ navigation }) {
         onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
         scrollEventThrottle={16}
         nestedScrollEnabled
+        scrollEnabled
+        showsVerticalScrollIndicator
+        persistentScrollbar
       >
         {/* Logo and Title */}
         <View style={styles.header}>

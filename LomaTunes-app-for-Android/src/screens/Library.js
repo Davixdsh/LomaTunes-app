@@ -166,6 +166,9 @@ export default function LibraryScreen({ navigation }) {
       onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
+      scrollEnabled
+      showsVerticalScrollIndicator
+      persistentScrollbar
       keyboardShouldPersistTaps="handled"
     >
       {/* Playlists Section */}
