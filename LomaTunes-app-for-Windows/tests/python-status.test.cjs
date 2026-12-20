@@ -44,8 +44,9 @@ test('app logs real python state; shared search keeps explicit remote fallback',
   const search = fs.readFileSync(path.join(__dirname, '../../LomaTunes-app-for-Android/src/services/searchService.js'), 'utf8');
   assert.match(search, /\[SEARCH\] type=/);
   assert.match(search, /searchRemote/);
-  assert.match(search, /accountSearch\?\.account \? 'youtube-account'/);
-  assert.match(search, /type === 'music' \? 'youtube-music'/);
+  assert.match(search, /result\.accountSearch\?\.account \? 'youtube-account'/);
+  assert.match(search, /source: type === 'music' \? musicSource/);
+  assert.match(search, /'youtube-music-account'/);
 });
 
 test('ci drives real search and gates on python status', () => {
