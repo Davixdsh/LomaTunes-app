@@ -173,7 +173,7 @@ test('remote MP4 proxy: chunked ranges, exact 200/206, expired status', () => {
   // Stream built on a background thread, response set on the UI
   // thread, newline-delimited headers.
   assert.match(src, /resume_background\(\)/);
-  assert.match(src, /resume_foreground\(dispatcher\)/);
+  assert.match(src, /ResumeOnDispatcher\{dispatcher\}/);
   assert.doesNotMatch(src, /Access-Control-Allow-Origin: \*\\r\\n/);
   // Proxy logs carry kind/status/bytes/rangeStart only.
   assert.match(src, /webvideo proxy kind=mp4 status=/);

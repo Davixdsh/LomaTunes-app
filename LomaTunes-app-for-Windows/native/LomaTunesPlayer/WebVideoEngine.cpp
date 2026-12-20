@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <coroutine>
 #include <cstdio>
 #include <cwctype>
 #include <optional>
@@ -22,6 +23,20 @@ namespace webview2 = winrt::Microsoft::Web::WebView2::Core;
 
 namespace lomatunes {
 namespace {
+
+// winrt::resume_foreground only accepts Windows.System's
+// DispatcherQueue; the UI queue here is WinUI's
+// Microsoft.UI.Dispatching one, so hop back through TryEnqueue.
+struct ResumeOnDispatcher {
+  winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher;
+  bool await_ready() const noexcept { return !dispatcher; }
+  void await_suspend(std::coroutine_handle<> handle) const {
+    if (!dispatcher.TryEnqueue([handle] { handle.resume(); })) {
+      handle.resume();
+    }
+  }
+  void await_resume() const noexcept {}
+};
 
 // Local clip page: one <video> with a single MP4 source, our
 // commands in, status out via chrome.webview messages. No
@@ -756,13 +771,13 @@ winrt::fire_and_forget ProxyMediaRequest(
     }
     uint64_t const served =
         head ? 0 : static_cast<uint64_t>(bytes.size() - bytesOffset);
-    if (dispatcher) co_await winrt::resume_foreground(dispatcher);
+    if (dispatcher) co_await ResumeOnDispatcher{dispatcher};
     respond(stream, outStatus, reason, responseHeaders);
     logProxy(outStatus, served, logRangeStart);
   } catch (...) {
     player_log::Write("webvideo proxy kind=mp4 error");
     try {
-      if (dispatcher) co_await winrt::resume_foreground(dispatcher);
+      if (dispatcher) co_await ResumeOnDispatcher{dispatcher};
       streams::InMemoryRandomAccessStream empty;
       respond(empty, 502, L"Bad Gateway",
               corsHeaders() + L"Content-Length: 0\n");
