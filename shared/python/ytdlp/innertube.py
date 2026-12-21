@@ -927,12 +927,9 @@ def search_video(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
 
 
 def _search_video_web(query: str, max_results: int = 15) -> List[Dict[str, Any]]:
-    account_tracks = _tv_account_search(query, max_results)
-    if account_tracks:
-        return [{**track, "album": None, "channel": track.get("artist", ""),
-                 "uploader": track.get("artist", ""),
-                 "url": track.get("uri", ""), "is_live": False}
-                for track in account_tracks]
+    # Anonymous always: an authenticated TVHTML5 search lands in
+    # the account's YouTube search history (Davi 0.7.0 saw clip
+    # searches he never typed). Clip search needs no account.
     data = _post("www.youtube.com", "search", "WEB", {"query": query},
                  timeout=8, auth_mode="none")
     _set_search_info({"account": False, "degraded": False})
