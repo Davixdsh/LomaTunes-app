@@ -374,14 +374,41 @@ void FullscreenLateResize(int seq) {
     MONITORINFO info{sizeof(MONITORINFO)};
     RECT windowRect{};
     if (hwnd && monitor && GetMonitorInfoW(monitor, &info) &&
-        GetWindowRect(hwnd, &windowRect) &&
-        !EqualRect(&windowRect, &info.rcMonitor)) {
+        GetWindowRect(hwnd, &windowRect)) {
       RECT const &r = info.rcMonitor;
-      g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
+      auto const monitorRect = winrt::Windows::Graphics::RectInt32{
           static_cast<int32_t>(r.left), static_cast<int32_t>(r.top),
           static_cast<int32_t>(r.right - r.left),
-          static_cast<int32_t>(r.bottom - r.top)});
-      StartupLog(L"fullscreen geometry corrected once to monitor rect");
+          static_cast<int32_t>(r.bottom - r.top)};
+      if (!EqualRect(&windowRect, &info.rcMonitor)) {
+        g_appWindow.MoveAndResize(monitorRect);
+        StartupLog(L"fullscreen geometry corrected once to monitor rect");
+      } else {
+        // Window already covers the monitor but the RN surface did
+        // not follow the presenter (dark grey bands, Davi 0.6.5;
+        // rotating the monitor cured it in 0.5.3). One deliberate
+        // late size change -- height-1, then restore on a separate
+        // dispatcher turn -- forces the surface resize. Sequence +
+        // presenter are re-checked before restoring.
+        auto bounce = monitorRect;
+        bounce.Height -= 1;
+        g_appWindow.MoveAndResize(bounce);
+        StartupLog(L"fullscreen surface bounce height-1");
+        PostToUi(g_restoreQueued, [seq, monitorRect] {
+          try {
+            using namespace winrt::Microsoft::UI::Windowing;
+            if (seq == g_fullscreenSeq && g_appWindow &&
+                g_appWindow.Presenter().Kind() ==
+                    AppWindowPresenterKind::FullScreen) {
+              g_appWindow.MoveAndResize(monitorRect);
+              StartupLog(L"fullscreen surface bounce restored");
+              LogWindowGeometry(g_appWindow,
+                                L"fullscreen geometry settled");
+            }
+          } catch (...) {
+          }
+        });
+      }
     }
   } catch (...) {
     StartupLog(L"fullscreen geometry correction failed; continuing");

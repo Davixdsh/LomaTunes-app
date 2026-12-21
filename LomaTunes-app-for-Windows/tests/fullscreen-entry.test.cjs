@@ -57,17 +57,20 @@ test('F11 enters, F11/Esc leave, auto-repeat ignored, no global hook', () => {
   assert.match(toggle, /fullscreen toggle FAILED hr=0x/);
 });
 
-test('no white/grey borders: dark erase + one bounded correction, no bounce', () => {
+test('no white/grey borders: dark erase + bounded correction + surface bounce', () => {
   // Uncovered client area paints #121212, never the white class
   // brush; per-window erase, no shared class mutation.
   assert.match(proc, /message == WM_ERASEBKGND && root == g_mainHwnd/);
   assert.match(proc, /CreateSolidBrush\(RGB\(0x12, 0x12, 0x12\)\)/);
   assert.match(proc, /FillRect\(reinterpret_cast<HDC>\(wParam\), &client, darkBrush\)/);
   assert.doesNotMatch(src, /SetClassLongPtrW\(/);
-  // Exactly one MoveAndResize in the whole file: the settled
-  // correction when the window rect is short of the monitor rect.
-  // No height-1 bounce, no SetWindowPos, no correction loop.
-  assert.equal(src.match(/MoveAndResize\(/g).length, 1);
+  // Three MoveAndResize, all in the settled late-resize: correct
+  // to the monitor rect when short, or one height-1 bounce +
+  // restore when the window covers the monitor but the RN surface
+  // did not follow (dark grey bands, Davi 0.6.5). No SetWindowPos,
+  // no correction loop.
+  assert.equal(src.match(/MoveAndResize\(/g).length, 3);
+  assert.match(src, /bounce\.Height -= 1/);
   assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);
   assert.doesNotMatch(src, /SetWindowPos\(/);
   const late = src.slice(src.indexOf('void FullscreenLateResize(int seq)'),
