@@ -125,10 +125,10 @@ await test('selected catalog and saved tracks retain their exact video ID withou
    const saved = await resolver.resolveAudioSource('https://youtube.com/watch?v=original123');
    assert.equal(saved.videoId, 'original123');
  });
- await test('video resolver uses normal YouTube and never accepts Topic as a clip',async()=>{
+ await test('video resolver never searches a clip version without counterpart',async()=>{
    const h=harness();let calls=[];h.remote(async(url)=>{calls.push(url);return {tracks:[{id:'abcdefghijk',title:'Dynamite (Official MV)',channel:'BTS Official',artist:'BTS',duration:199,url:'https://youtube.com/watch?v=abcdefghijk'}]};});
    const r=await h.load('src/services/audioSourceService.js').resolveVideoSource({uri:'https://youtube.com/watch?v=original123',title:'Dynamite',artist:'BTS',duration:'03:19'});
-   assert.equal(r.fallback,false);assert.ok(calls.every(x=>x.includes('type=video')));
+   assert.equal(r.fallback,true);assert.equal(r.fallbackReason,'no-counterpart');assert.equal(calls.length,0);
  });
 await test('mounted Search lists same-title songs and opens the Player only after a choice', async () => {
    const h = harness(), Screen = h.load('src/screens/Search.js').default;

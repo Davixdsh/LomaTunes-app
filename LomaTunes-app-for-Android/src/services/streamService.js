@@ -172,18 +172,19 @@ export async function getAudioStream(input, options = {}) {
 }
 
 /**
- * Video NEVER uses audio resolution: the official clip is searched on regular
- * YouTube (resolveVideoSource) and only then is the streaming URL extracted.
+ * Video NEVER uses audio resolution and never searches a clip
+ * version: only the official counterpart delivered by YouTube
+ * Music (resolveVideoSource) is extracted.
  */
 export async function getVideoStream(input, options = {}) {
   const { quality = '1080p', useCache = true, trackMeta = null, alternateClient = false } = options;
   const operation = startOperation('STREAMING', 'Extraindo stream de vídeo');
   const track = toTrack(input, trackMeta);
-  const resolved = await resolveVideoSource(track, { allowLocalSearch: true });
+  const resolved = await resolveVideoSource(track);
   const mediaUrl = resolved?.fallback ? null : resolved?.uri;
   if (!mediaUrl) {
     operation.fail('Sem URL de mídia para o vídeo');
-    return { success: false, code: 'STREAM_VIDEO_NOT_FOUND', error: 'Nenhum videoclipe oficial foi encontrado.' };
+    return { success: false, code: 'STREAM_VIDEO_NOT_FOUND', error: 'Esta música não tem videoclipe oficial entregue pelo YouTube Music.' };
   }
   const result = await getStream(mediaUrl, 'video', quality, useCache, { alternateClient });
   if (result?.success) {

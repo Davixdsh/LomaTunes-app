@@ -69,7 +69,7 @@ export function enrichWithIdentification(track) {
  * Normalized INTERNAL search data for a track. Synchronous: structured
  * track.artist first, title parse only when there is no structured artist.
  *
- * @returns {{ artist, title, artistTopic, artistVideo, titleClean, channel, videoId, duration }}
+ * @returns {{ artist, title, artistVideo, titleClean, channel, videoId, duration }}
  */
 export function getQueryData(track) {
   const id = track ? resolveQueryIdentity(track) : null;
@@ -81,10 +81,9 @@ export function getQueryData(track) {
   const title = id?.title || track?.title || '';
   const titleClean = cleanTitleText(title) || title;
 
-  // For audio search: "Artist Song "Topic""
-  const artistTopic = artist ? `${artist} "${titleClean}" "Topic"` : '';
-
-  // For video search: "Artist Song"
+  // For the explicit Clipes search identity: "Artist Song". There
+  // is no audio-version query anymore (Davi's rule, 2026-12-20):
+  // a music track already is the studio ATV.
   const artistVideo = artist ? `${artist} ${titleClean}` : titleClean;
 
   return {
@@ -92,7 +91,6 @@ export function getQueryData(track) {
     artists: id?.artists || (artist ? [artist] : []),
     title,
     titleClean,
-    artistTopic,
     artistVideo,
     confidence: id?.confidence || 0,
     verified: !!id?.verified,

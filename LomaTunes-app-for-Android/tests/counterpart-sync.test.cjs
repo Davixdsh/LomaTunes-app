@@ -10,7 +10,7 @@ const source = fs.readFileSync(
   .replace(/^export\s+/gm, '');
 const sync = new Function(
   `${source}; return { sanitizeSegmentMap, sanitizeCounterpart,`
-  + ' trackCounterpart, officialClipCounterpart,'
+  + ' trackCounterpart, officialClipCounterpart, officialAudioCounterpart, audioClipSegmentMap,'
   + ' translateSegmentPosition, translateSegmentPositionMs, clipAvailability, showMediaToggle };',
 )();
 const read = (relative) => fs.readFileSync(
@@ -143,14 +143,14 @@ test('wiring: bridges preserve counterpart, flip uses it first', () => {
     assert.match(bridge, /segmentMapCount/);
   }
   const audioSource = read('src/services/audioSourceService.js');
-  // Counterpart resolves before cache/search; excluded retry falls back.
-  const officialAt = audioSource.indexOf('getOfficialCounterpartVideoSource(track)');
-  const searchAt = audioSource.indexOf('await searchClips({');
-  assert.ok(officialAt > 0 && searchAt > officialAt);
-  assert.match(audioSource, /official\.videoId !== excludedVideoId/);
-  // Prefetch resolves through the same counterpart-first path.
+  // Counterpart only: no clip search exists to fall back to, and an
+  // excluded counterpart never triggers another search.
+  assert.match(audioSource, /official\.videoId !== options\?\.excludedVideoId/);
+  assert.doesNotMatch(audioSource, /searchClips|searchTracks|allowLocalSearch/);
+  // Prefetch resolves through the same counterpart-only path.
   const prefetch = read('src/services/prefetchService.js');
-  assert.match(prefetch, /resolveVideoSource\(track, \{ allowLocalSearch: true \}\)/);
+  assert.match(prefetch, /resolveVideoSource\(track\)/);
+  assert.doesNotMatch(prefetch, /allowLocalSearch/);
   assert.match(prefetch, /'720p'/);
 });
 
@@ -176,33 +176,60 @@ test('wiring: flip translation, seed merge and lyrics clock', () => {
   assert.match(session, /cleanTrackArtistFields\(track\)/);
 });
 
-test('clip availability: available / authoritative absent / unknown', () => {
-  // Counterpart present: button shows.
+test('clip availability: counterpart only, no button without it', () => {
+  // ATV slot with OMV counterpart: button shows.
   assert.equal(sync.clipAvailability(TRACK), 'available');
   assert.equal(sync.showMediaToggle(TRACK, 'audio'), true);
-  // Authoritative absence (proven account queue slot): hide.
-  const absent = { videoId: 'ccccccccccc', counterpartAbsent: true,
-    counterpartAbsentAuthoritative: true };
-  assert.equal(sync.clipAvailability(absent), 'unavailable');
-  assert.equal(sync.showMediaToggle(absent, 'audio'), false);
-  // Absence without authority (no session/playlist/search): unknown,
-  // button stays and the search fallback resolves on click.
-  const unknown = { videoId: 'ccccccccccc', counterpartAbsent: true };
-  assert.equal(sync.clipAvailability(unknown), 'unknown');
-  assert.equal(sync.showMediaToggle(unknown, 'audio'), true);
-  assert.equal(sync.showMediaToggle({ videoId: 'ddddddddddd' }, 'audio'), true);
-  // Completed search found no clip: hide for that track.
-  assert.equal(sync.showMediaToggle(unknown, 'audio',
-    { searchUnavailable: true }), false);
-  // Resolved clip wins over a stale unavailable flag.
-  assert.equal(sync.clipAvailability(absent,
-    { resolvedVideo: true }), 'available');
-  // Back to audio always shows, even when unavailable.
-  assert.equal(sync.showMediaToggle(absent, 'video'), true);
-  // Track change: availability is per track, nothing leaks.
-  assert.equal(sync.showMediaToggle(TRACK, 'audio'), true);
-  assert.equal(sync.showMediaToggle(absent, 'audio'), false);
-  assert.equal(sync.showMediaToggle(unknown, 'audio'), true);
+  // OMV slot with ATV counterpart: pair known, button shows.
+  const omvSlot = {
+    videoId: 'bbbbbbbbbbb', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV',
+    counterpart: { videoId: 'aaaaaaaaaaa',
+      musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' },
+  };
+  assert.equal(sync.clipAvailability(omvSlot), 'available');
+  assert.equal(sync.showMediaToggle(omvSlot, 'audio'), true);
+  // No counterpart delivered -- authoritative absence, no session,
+  // playlist or plain search alike: no button, nothing searched.
+  for (const track of [
+    { videoId: 'ccccccccccc', counterpartAbsent: true,
+      counterpartAbsentAuthoritative: true },
+    { videoId: 'ccccccccccc', counterpartAbsent: true },
+    { videoId: 'ddddddddddd' },
+    { videoId: 'eeeeeeeeeee', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' },
+    null,
+  ]) {
+    assert.equal(sync.clipAvailability(track), 'unavailable');
+    assert.equal(sync.showMediaToggle(track, 'audio'), false);
+    // Back to audio always shows in video mode.
+    assert.equal(sync.showMediaToggle(track, 'video'), true);
+  }
+});
+
+test('audio counterpart and normalized segmentMap (OMV slot)', () => {
+  const omvSlot = {
+    videoId: 'bbbbbbbbbbb', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV',
+    duration: 181,
+    counterpart: {
+      videoId: 'aaaaaaaaaaa', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+      durationMs: 154000,
+      // Delivered orientation: primary = clip, counterpart = audio.
+      segmentMap: MAP.map((segment) => ({
+        primaryStartMs: segment.counterpartStartMs,
+        counterpartStartMs: segment.primaryStartMs,
+        durationMs: segment.durationMs,
+      })),
+    },
+  };
+  assert.equal(sync.officialAudioCounterpart(omvSlot).videoId,
+    'aaaaaaaaaaa');
+  assert.equal(sync.officialClipCounterpart(omvSlot), null);
+  // Normalized map reads exactly like the ATV slot's map.
+  assert.deepEqual(sync.audioClipSegmentMap(omvSlot), MAP);
+  assert.deepEqual(sync.audioClipSegmentMap(TRACK), MAP);
+  assert.equal(sync.audioClipSegmentMap({ videoId: 'ccccccccccc' }), null);
+  // Audio 42s -> clip 48.394s in both orientations.
+  assert.equal(sync.translateSegmentPositionMs(
+    42000, sync.audioClipSegmentMap(omvSlot), 'primary'), 48394);
 });
 
 test('wiring: availability rule reaches every flip surface', () => {
@@ -221,8 +248,8 @@ test('wiring: availability rule reaches every flip surface', () => {
     assert.match(readWindows(view), /showMediaToggle=\{showMediaToggle\}/);
   }
   const player = read('src/screens/Player.js');
-  assert.match(player, /clipToggleVisible\(currentTrack, mediaType/);
-  assert.match(player, /no-official-video/);
+  assert.match(player, /clipToggleVisible\(toggleTrack, mediaType\)/);
+  assert.doesNotMatch(player, /probeClipAvailability|clipProbe/);
   const recommendations = read('src/services/recommendationService.js');
   // Authoritative only on a proven account page that delivered
   // counterparts for other slots.
@@ -230,33 +257,30 @@ test('wiring: availability rule reaches every flip surface', () => {
   assert.match(recommendations, /pageCounterparts > 0/);
   assert.match(recommendations, /counterpartAbsentAuthoritative: true/);
   const prefetch = read('src/services/prefetchService.js');
-  assert.match(prefetch, /unavailableReason: 'no-official-video'/);
+  assert.match(prefetch, /unavailableReason: 'no-counterpart'/);
   // Windows remux-skip is NOT "no videoclip" and must not hide it.
   assert.match(prefetch, /unavailableReason: 'prefetch-remux-skipped'/);
 });
 
-test('current track probe: unknown resolves in background, no extraction', () => {
+test('no background version search anywhere behind the flip', () => {
+  const audio = read('src/services/audioSourceService.js');
+  assert.doesNotMatch(audio,
+    /searchTracks|searchClips|isLocalYtDlpAvailable|videoCache|videoUnavailable/);
+  assert.match(audio, /fallbackReason: 'no-counterpart'/);
+  assert.match(audio, /counterpart: false/);
   const player = read('src/screens/Player.js');
-  assert.match(player, /probeClipAvailability\(trackSnapshot\)/);
-  assert.match(player, /counterpartAbsentAuthoritative === true/);
-  assert.match(player, /clipProbeKeyRef/);
-  const audio = read('src/services/audioSourceService.js');
-  assert.match(audio, /export async function probeClipAvailability/);
-  // Probe is identification only: it must not extract/download.
-  const probe = audio.slice(audio.indexOf('probeClipAvailability'));
-  assert.doesNotMatch(probe, /getStreamUrl|download|remux/i);
-});
-
-test('inconclusive search never proves absence', () => {
-  const audio = read('src/services/audioSourceService.js');
-  assert.match(audio, /answeredWithCandidates/);
-  assert.match(audio, /conclusive[\s\S]*no-official-video[\s\S]*video-search-error/);
-  assert.match(audio, /if \(conclusive && cacheKey\)/);
-  assert.match(audio, /NEGATIVE_TTL_MS/);
+  assert.doesNotMatch(player, /probeClipAvailability|hasKnownNoOfficialVideo/);
+  const playback = read('src/screens/player/usePlayerPlayback.js');
+  assert.doesNotMatch(playback,
+    /allowLocalSearch|Tentando outro videoclipe/);
   const prefetch = read('src/services/prefetchService.js');
-  assert.match(prefetch,
-    /fallbackReason === 'no-official-video'/);
-  assert.match(prefetch, /VIDEO_SEARCH_INCONCLUSIVE/);
+  assert.match(prefetch, /fallbackReason === 'no-counterpart'/);
+  assert.doesNotMatch(prefetch, /VIDEO_SEARCH_INCONCLUSIVE/);
+  const stream = read('src/services/streamService.js');
+  assert.doesNotMatch(stream, /allowLocalSearch/);
+  // Explicit Clipes search stays: user search on regular YouTube.
+  const search = read('src/screens/Search.js');
+  assert.match(search, /searchTracks\(trimmedQuery/);
 });
 
 test('no-clip flip is a notice, audio preserved, seed absence in queue', () => {

@@ -53,8 +53,6 @@ import { logEvent, monotonicNowMs } from '../services/diagnosticsService';
 import { interpolatedPosition, reanchorPosition, smoothDisplayPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import { translateSegmentPosition, showMediaToggle as clipToggleVisible } from '../utils/counterpartSync';
-import { hasKnownNoOfficialVideo, getCachedVideoSource, probeClipAvailability } from '../services/audioSourceService';
-import { getPrefetchState, onPrefetchChange } from '../services/prefetchService';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
 import { sameTrack, cleanArtistName } from '../services/artistService';
 import { restorePlayerQueueSession, savePlayerQueueSession } from '../services/playerQueueSession';
@@ -1210,68 +1208,19 @@ export default function PlayerScreen({ route, navigation }) {
   const lyricsClockRef = lyricsTranslatedMs !== null
     ? lyricsClockAnchorRef : playbackClockRef;
 
-  // Videoclip availability for the flip button: counterpart known
-  // -> show; authoritative absence (proven account queue slot
-  // without counterpart, or a completed search/prefetch that found
-  // no official clip) -> hide; unknown (no session/playlist/search)
-  // -> show and let the search fallback resolve on click.
-  const [, setPrefetchTick] = useState(0);
-  useEffect(() => onPrefetchChange(
-    () => setPrefetchTick((value) => value + 1)), []);
-  const clipSearchUnavailable = hasKnownNoOfficialVideo(currentTrack)
-    || getPrefetchState(currentTrack, 'video')?.unavailableReason
-      === 'no-official-video';
-  // The prefetch window only identifies the NEXT tracks, so a
-  // current track from search/Home/playlist (or without session)
-  // stayed 'unknown' until the click -- and the click then failed
-  // with "not found" on songs that simply have no clip. Probe the
-  // current track's clip identity in the background (search only:
-  // no extraction, download or remux) shortly after it starts, so
-  // a conclusive "no official clip" hides the button before any
-  // click. Authoritative counterpart absence already hides it and
-  // needs no probe; an inconclusive probe keeps the button and
-  // may retry when the track is entered again.
-  const clipProbeKeyRef = useRef(null);
-  const clipProbeTrackKey = currentTrack
-    ? String(currentTrack.videoId || currentTrack.id
-      || currentTrack.uri || '') : '';
-  useEffect(() => {
-    if (mediaType !== 'audio' || !currentTrack || !clipProbeTrackKey) {
-      return undefined;
-    }
-    if (currentTrack.counterpartAbsentAuthoritative === true) {
-      return undefined;
-    }
-    if (hasKnownNoOfficialVideo(currentTrack)
-        || getCachedVideoSource(currentTrack)) return undefined;
-    if (clipProbeKeyRef.current === clipProbeTrackKey) return undefined;
-    clipProbeKeyRef.current = clipProbeTrackKey;
-    const trackSnapshot = currentTrack;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      probeClipAvailability(trackSnapshot)
-        .then((availability) => {
-          if (cancelled) return;
-          if (availability === 'unknown'
-              && clipProbeKeyRef.current === clipProbeTrackKey) {
-            clipProbeKeyRef.current = null;
-          }
-          setPrefetchTick((value) => value + 1);
-        })
-        .catch(() => {
-          if (!cancelled
-              && clipProbeKeyRef.current === clipProbeTrackKey) {
-            clipProbeKeyRef.current = null;
-          }
-        });
-    }, 2000);
-    return () => { cancelled = true; clearTimeout(timer); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clipProbeTrackKey, mediaType]);
-  const showMediaToggle = clipToggleVisible(currentTrack, mediaType, {
-    searchUnavailable: clipSearchUnavailable,
-    resolvedVideo: Boolean(getCachedVideoSource(currentTrack)),
-  });
+  // Videoclip availability for the flip button (Davi's rule,
+  // 2026-12-20): only the official counterpart YouTube Music
+  // delivered with the slot shows the button. No counterpart --
+  // no session, playlist, plain search -- means no button and no
+  // background clip search/probe of any kind. The queue slot may
+  // carry the counterpart before the playing track copy does, so
+  // the button reads the slot too (same merge the flip performs).
+  const queueSlot = queue?.[queueIndex];
+  const toggleTrack = currentTrack && !currentTrack.counterpart
+    && queueSlot?.counterpart && sameTrack(queueSlot, currentTrack)
+    ? { ...currentTrack, counterpart: queueSlot.counterpart }
+    : currentTrack;
+  const showMediaToggle = clipToggleVisible(toggleTrack, mediaType);
 
   const autoLyrics = (
     <PlayerLyricsPanel

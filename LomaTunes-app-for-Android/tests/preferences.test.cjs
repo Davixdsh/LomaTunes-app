@@ -39,10 +39,11 @@ await test('shared approval is saved but never replaces a selected track',async(
 });
 await test('marking a recording as non-studio does not prevent a deliberate playback or MV choice',async()=>{
  const e=environment();await e.prefs.rejectStudioVersion(song(),{...clip});
- e.h.remote(async()=>({tracks:[clip,studio]}));
+ let searches=0;e.h.remote(async()=>{searches++;return {tracks:[clip,studio]};});
  const sources=e.h.load('src/services/audioSourceService.js');
  assert.equal((await sources.resolveAudioSource(clip)).videoId,'bcdefghijkl');
- assert.equal((await sources.resolveVideoSource(song())).videoId,'bcdefghijkl');
+ assert.equal((await sources.resolveVideoSource(song())).fallbackReason,'no-counterpart');
+ assert.equal(searches,0,'old approvals/rejections never resurrect a version search');
  const rejected=await e.prefs.getSongPreferences(song());assert.ok(rejected.rejectedAudioIds.includes('bcdefghijkl'));
  await e.prefs.allowStudioVersion(song(),'bcdefghijkl');assert.equal((await e.prefs.getSongPreferences(song())).rejectedAudioIds.length,0);
 });

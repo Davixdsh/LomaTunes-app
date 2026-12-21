@@ -76,10 +76,10 @@ test('profile tab visible narrow with name and photo or note', () => {
   assert.match(bar, /♪/);
 });
 
-test('clip search remote only when local found nothing, short timeout', () => {
+test('no background clip search at all: counterpart only', () => {
   const audio = read(A + 'src/services/audioSourceService.js');
-  assert.match(audio, /1500/);
-  assert.match(audio, /remoteClipSearchTimedOut/);
+  assert.doesNotMatch(audio, /remoteClipSearchTimedOut|searchTracks|searchClips/);
+  assert.match(audio, /fallbackReason: 'no-counterpart'/);
 });
 
 test('fullscreen geometry explicit, no synthetic WM_SIZE erase', () => {

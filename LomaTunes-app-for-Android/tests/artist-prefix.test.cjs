@@ -62,18 +62,11 @@ await test('cleanArtistName: category, subtitle, alone, real Music artist', asyn
   assert.equal(a.resolveQueryIdentity(contaminated()).artist, 'Stray Kids');
 });
 
-await test('flip: contaminated song resolves the OMV with a clean query', async () => {
+await test('flip: contaminated song uses only the delivered counterpart, clean artist, zero search', async () => {
   const h = harness();
-  const queries = [];
-  h.remote(async (url) => {
-    queries.push(new URL(url).searchParams.get('q'));
-    return { tracks: [{
-      id: 'abcdefghijk', uri: 'https://youtube.com/watch?v=abcdefghijk',
-      title: 'Stray Kids "MANIAC" M/V', artist: 'Vídeo • Stray Kids',
-      channel: 'JYP Entertainment', duration: 180,
-      videoType: 'MUSIC_VIDEO_TYPE_OMV',
-    }] };
-  });
+  let searches = 0;
+  h.remote(async () => { searches++; return { tracks: [] }; });
+  h.bridge.search = async () => { searches++; return { success: true, tracks: [] }; };
   const resolver = h.load('src/services/audioSourceService.js');
   for (const track of [
     contaminated(),
@@ -81,21 +74,17 @@ await test('flip: contaminated song resolves the OMV with a clean query', async 
     contaminated({ artist: 'Música • Stray Kids • ODDINARY • 2022' }),
     contaminated({ artist: 'Stray Kids • ODDINARY' }),
   ]) {
-    resolver.clearAudioSourceCache();
-    const result = await resolver.resolveVideoSource(track);
+    const withPair = { ...track, musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+      counterpart: { videoId: 'abcdefghijk',
+        musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' } };
+    const result = await resolver.resolveVideoSource(withPair);
     assert.equal(result.fallback, false, track.artist);
     assert.equal(result.videoId, 'abcdefghijk');
     assert.equal(result.artist, 'Stray Kids');
+    const bare = await resolver.resolveVideoSource(track);
+    assert.equal(bare.fallbackReason, 'no-counterpart');
   }
-  assert.ok(queries.length > 0);
-  assert.ok(queries.every(q => q.startsWith('Stray Kids MANIAC')), queries.join(' | '));
-  // A cached clip resolved under contamination is never served again:
-  // resolve clean, then ask with the same video but a different clean
-  // artist/title identity -- the entry must be revalidated away.
-  const cached = resolver.getCachedVideoSource(contaminated());
-  assert.equal(cached.videoId, 'abcdefghijk');
-  assert.equal(resolver.getCachedVideoSource(
-    contaminated({ artist: 'Song • BTS', title: 'Dynamite' })), null);
+  assert.equal(searches, 0);
 });
 
 await test('search normalize cleans channel/author/uploader and cache is v4', async () => {

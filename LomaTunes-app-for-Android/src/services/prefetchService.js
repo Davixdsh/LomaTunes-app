@@ -336,7 +336,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
 
   try {
     resolvedSource = mediaType === 'video'
-      ? await resolveVideoSource(track, { allowLocalSearch: true })
+      ? await resolveVideoSource(track)
       : await resolveAudioSource(track);
     if (resolvedSource?.uri) effectiveUri = resolvedSource.uri;
   } catch (error) {
@@ -349,33 +349,20 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
     });
     return { status: 'error', code: error?.code || null };
   }
-  // The remote search may have finished after the user changed tracks.
+  // Resolution is local now; still never start native extraction
+  // for an already-canceled window.
   // Never start native extraction for an already-canceled window.
   if (session !== activeSession || !enabled || pendingWindow) return { status: 'cancelled' };
   if (!resolvedSource?.uri || resolvedSource.fallback) {
     if (mediaType === 'video'
-        && resolvedSource?.fallbackReason === 'no-official-video') {
-      // No official clip for this track: a settled, conclusive
-      // answer, not an error. Retrying it every window would burn
-      // searches for nothing; the state is pruned when the track
-      // leaves the next-three window.
-      setState(originalKey, { key: originalKey, type: mediaType, status: 'unavailable', unavailableReason: 'no-official-video', title: track?.title || '', error: null, ...identityPatch(track, resolvedSource) });
-      logEvent('PREFETCH', 'Clipe indisponível para a faixa (sem nova tentativa na janela)', { level: 'warn' });
+        && resolvedSource?.fallbackReason === 'no-counterpart') {
+      // No official counterpart delivered for this track: a
+      // settled answer, not an error, and never a reason to search
+      // a clip version (Davi's rule, 2026-12-20). The state is
+      // pruned when the track leaves the next-three window.
+      setState(originalKey, { key: originalKey, type: mediaType, status: 'unavailable', unavailableReason: 'no-counterpart', title: track?.title || '', error: null, ...identityPatch(track, resolvedSource) });
+      logEvent('PREFETCH', 'Clipe sem counterpart oficial (sem busca, sem nova tentativa na janela)', { level: 'warn' });
       return { status: 'unavailable' };
-    }
-    if (mediaType === 'video') {
-      // Inconclusive identification (network/provider failure or
-      // missing artist/title): NOT proof the clip does not exist.
-      // Retryable error state; the flip button must stay visible.
-      const patch = errorPatch(existing, 'VIDEO_SEARCH_INCONCLUSIVE', 'network');
-      setState(originalKey, {
-        key: originalKey, type: mediaType, status: 'error',
-        title: track?.title || '',
-        error: 'Busca de videoclipe inconclusiva',
-        ...patch,
-      });
-      logEvent('PREFETCH', 'Busca de videoclipe inconclusiva; nova tentativa depois', { level: 'warn' });
-      return { status: 'error', code: 'VIDEO_SEARCH_INCONCLUSIVE', retryAfterAt: patch.retryAfterAt };
     }
     setState(originalKey, {
       key: originalKey, type: mediaType, status: 'error', title: track?.title || '',

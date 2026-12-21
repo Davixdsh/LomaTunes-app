@@ -7,94 +7,61 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 let count=0;
 async function test(name,fn){await fn();count++;console.log('PASS '+name);}
 (async()=>{
-await test('Korean/Japanese names, quoted apostrophes and bilingual titles retain their identity',async()=>{
+await test('Korean/Japanese names retain identity and no clip version is searched',async()=>{
  const h=harness(),a=h.load('src/services/artistService.js');
  assert.equal(a.normalizeName('스트레이 키즈'),'스트레이 키즈');assert.equal(a.normalizeName('神메뉴'),'神메뉴');
  assert.equal(a.parseArtistFromTrack({title:'Stray Kids(스트레이 키즈) "God\'s Menu" M/V',channel:'JYP Entertainment'}).title,"God's Menu");
  const e=environment(),long={artist:'가'.repeat(200),title:'노래'.repeat(200)};assert.ok(e.prefs.recordingPreferenceId(long).length<1200);assert.notEqual(e.prefs.recordingPreferenceId(long),e.prefs.recordingPreferenceId({...long,title:long.title+'끝'}));
- h.remote(async()=>({tracks:[{...song('abcdefghijk','Stray Kids(스트레이 키즈) "소리꾼 (Thunderous)" M/V'),artist:'Stray Kids',channel:'JYP Entertainment'}]}));
- const result=await h.load('src/services/audioSourceService.js').resolveVideoSource({...song('original123','Thunderous'),artist:'Stray Kids',resultType:'song'});
- assert.equal(result.videoId,'abcdefghijk');
+ let calls=0;h.remote(async()=>{calls++;return {tracks:[{...song('abcdefghijk','Stray Kids "소리꾼 (Thunderous)" M/V'),artist:'Stray Kids',channel:'JYP Entertainment'}]};});
+ const resolver=h.load('src/services/audioSourceService.js');
+ const track={...song('original123','Thunderous'),artist:'Stray Kids',resultType:'song',musicVideoType:'MUSIC_VIDEO_TYPE_ATV'};
+ assert.equal((await resolver.resolveAudioSource(track)).videoId,'original123');
+ const result=await resolver.resolveVideoSource(track);
+ assert.equal(result.fallback,true);assert.equal(result.fallbackReason,'no-counterpart');
+ assert.equal(calls,0,'zero background version searches');
 });
-await test('company music videos are selected and an enriched original clip needs no new search',async()=>{
- for(const publisher of ['HYBE LABELS','SMTOWN','JYP Entertainment','1theK']){
-  const h=harness(),a=h.load('src/services/artistService.js');let calls=0;
-  const clip={...song('bcdefghijkl','[MV] BTS "Dynamite" Official MV'),channel:publisher};
-  h.remote(async()=>{calls++;return {tracks:[clip]};});
-  const resolver=h.load('src/services/audioSourceService.js');
-  assert.equal((await resolver.resolveVideoSource({...song('original123'),channel:'BTS - Topic'})).videoId,'bcdefghijkl',publisher);
-  const enriched=a.enrichTrack(clip,a.parseArtistFromTrack(clip));
-  const before=calls;assert.equal((await resolver.resolveVideoSource(enriched)).verifiedOrigin,true);assert.equal(calls,before);
- }
+await test('counterpart pair flips both ways; without it nothing is searched',async()=>{
+ const h=harness();let calls=0;
+ h.remote(async()=>{calls++;return {tracks:[]};});
+ h.bridge.search=async()=>{calls++;return {success:true,tracks:[]};};
+ const resolver=h.load('src/services/audioSourceService.js');
+ const atv={...song('original123'),resultType:'song',musicVideoType:'MUSIC_VIDEO_TYPE_ATV',
+  counterpart:{videoId:'bcdefghijkl',musicVideoType:'MUSIC_VIDEO_TYPE_OMV',durationMs:221000,
+   segmentMap:[{primaryStartMs:0,counterpartStartMs:6394,durationMs:45106}]}};
+ assert.equal((await resolver.resolveAudioSource(atv)).videoId,'original123');
+ const clip=await resolver.resolveVideoSource(atv);
+ assert.equal(clip.videoId,'bcdefghijkl');assert.equal(clip.kind,'counterpart');
+ assert.equal(clip.segmentMap[0].counterpartStartMs,6394);
+ // Excluded counterpart: honest fallback, never another search.
+ const excluded=await resolver.resolveVideoSource(atv,{excludedVideoId:'bcdefghijkl'});
+ assert.equal(excluded.fallbackReason,'no-counterpart');
+ const omv={...song('bcdefghijkl','Dynamite (Official MV)'),musicVideoType:'MUSIC_VIDEO_TYPE_OMV',
+  counterpart:{videoId:'original123',musicVideoType:'MUSIC_VIDEO_TYPE_ATV',durationMs:199000,
+   segmentMap:[{primaryStartMs:6394,counterpartStartMs:0,durationMs:45106}]}};
+ const audio=await resolver.resolveAudioSource(omv);
+ assert.equal(audio.videoId,'original123');assert.equal(audio.kind,'counterpart');
+ assert.equal(audio.segmentMap[0].primaryStartMs,0,'segmentMap normalized audio-primary');
+ assert.equal((await resolver.resolveVideoSource(omv)).videoId,'bcdefghijkl');
+ const bare={...song('bcdefghijkl','Dynamite (Official MV)'),musicVideoType:'MUSIC_VIDEO_TYPE_OMV'};
+ assert.equal((await resolver.resolveAudioSource(bare)).videoId,'bcdefghijkl','own audio, no search');
+ assert.equal((await resolver.resolveVideoSource(bare)).fallbackReason,'no-counterpart');
+ assert.equal(await resolver.probeClipAvailability(bare),'unavailable');
+ assert.equal(await resolver.probeClipAvailability(atv),'available');
+ assert.equal(calls,0,'zero background version searches');
 });
-await test('remote object metadata is normalized and official publishers outrank fan uploads',async()=>{
+await test('explicit Clipes search still normalizes remote metadata',async()=>{
  const h=harness();h.remote(async()=>({tracks:[{...song('abcdefghijk','Dynamite (Official MV)'),channel:'Fan upload'},
   {...song('bcdefghijkl','BTS "Dynamite" Official MV'),channel:{name:'HYBE LABELS'},author:{name:'HYBE LABELS',isVerified:true},artist:{name:'BTS'}}]}));
  const result=await h.load('src/services/searchService.js').searchTracks('BTS',{type:'video'});assert.equal(result.tracks[1].channel,'HYBE LABELS');
- const sources=h.load('src/services/audioSourceService.js');assert.equal((await sources.resolveVideoSource(song())).videoId,'bcdefghijkl');
 });
 await test('enrichment preserves the original title and channel of an explicit clip', async()=>{
  const h=harness(),artists=h.load('src/services/artistService.js');
  const clip={...song('bcdefghijkl','BTS - Dynamite (Official Music Video)'),channel:'HYBE LABELS',track:'Dynamite'};
  const enriched=artists.enrichTrack(clip,artists.parseArtistFromTrack(clip));
  assert.equal(enriched.originalTitle,clip.title);assert.equal(enriched.channel,'HYBE LABELS');
- assert.equal((await h.load('src/services/audioSourceService.js').resolveVideoSource(enriched)).videoId,'bcdefghijkl');
-});
-await test('normal music video wins over official audio and structured art tracks',async()=>{
- const h=harness();h.remote(async()=>({tracks:[{...song('abcdefghijk','Dynamite (Official Audio)'),channel:'BTS Official'},
- {...song('cdefghijklm'),channel:'BTS',resultType:'song',artists:['BTS']},
- {...song('bcdefghijkl','BTS "Dynamite" Official MV'),channel:'HYBE LABELS'}]}));
- const result=await h.load('src/services/audioSourceService.js').resolveVideoSource(song('original123'));assert.equal(result.videoId,'bcdefghijkl');
-});
-await test('video search uses the selected artist and title, excludes other sources, and can retry another MV',async()=>{
- const h=harness();const queries=[];
- const clips=[{...song('barevideo01'),channel:'BTS',duration:199},
-  {...song('abcdefghijk','BTS "Dynamite" M/V'),channel:'BTS Official',duration:199},
-  {...song('wrongfilm01','Outro artista - Dynamite (Official Music Video)'),artist:'Outro artista',channel:'Outro artista'},
-  {...song('bcdefghijkl','BTS "Dynamite" Official Music Video'),channel:'HYBE LABELS',duration:221}];
- h.remote(async url=>{queries.push(new URL(url).searchParams);return {tracks:clips};});
- const resolver=h.load('src/services/audioSourceService.js'), track={...song('original123'),resultType:'song'};
- assert.equal((await resolver.resolveAudioSource(track)).videoId,'original123');assert.equal(queries.length,0);
- assert.equal((await resolver.resolveVideoSource(track)).videoId,'abcdefghijk');
- assert.equal((await resolver.resolveVideoSource(track,{excludedVideoId:'abcdefghijk'})).videoId,'bcdefghijkl');
- assert.ok(queries.every(q=>q.get('type')==='video'&&q.get('q').startsWith('BTS Dynamite')));
-});
-await test('foreground video search recovers from an empty remote catalog without accepting a Topic video', async () => {
- const h = harness();
- h.remote(async () => ({ tracks: [] }));
- let localSearches = 0;
- h.bridge.search = async (_query, _limit, type) => {
-   localSearches++;
-   assert.equal(type, 'video');
-   return { success: true, tracks: [
-     { ...song('abcdefghijk'), channel: 'BTS - Topic' },
-     { ...song('bcdefghijkl', 'Dynamite [Official Music Video]'), channel: 'BTS' },
-   ] };
- };
- const track = { ...song('original123'), channel: 'BTS - Topic' };
- const resolver = h.load('src/services/audioSourceService.js');
- assert.equal((await resolver.resolveVideoSource(track)).uri, null);
- assert.equal(localSearches, 0);
- assert.equal((await resolver.resolveVideoSource(track, { allowLocalSearch: true })).videoId, 'bcdefghijkl');
- assert.equal(localSearches, 1);
-});
-await test('verified channel with a non-artist name and a second local phrasing still find the clip', async () => {
-  const h = harness();
-  h.remote(async () => ({ tracks: [] }));
-  const queries = [];
-  h.bridge.search = async (query, _limit, type) => {
-    queries.push(query);
-    assert.equal(type, 'video');
-    if (!query.endsWith('M/V')) return { success: true, tracks: [] };
-    return { success: true, tracks: [
-      { ...song('bcdefghijkl', 'BTS - Dynamite (Official Clip)'), channel: '방탄소년단', channel_is_verified: true, duration: 199 },
-      { ...song('abcdefghijk', 'Outro - Dynamite (Official Video)'), channel: 'Canal Verificado', channel_is_verified: true, duration: 199 },
-    ] };
-  };
-  const resolver = h.load('src/services/audioSourceService.js');
-  const result = await resolver.resolveVideoSource({ ...song('original123'), channel: 'BTS - Topic' }, { allowLocalSearch: true });
-  assert.equal(result.videoId, 'bcdefghijkl');
-  assert.equal(queries.length, 2, 'first local phrasing missed, second found it without the remote catalog');
+ // An explicit clip without a delivered counterpart is not flipped
+ // to by search; it plays as itself through directVideo instead.
+ assert.equal((await h.load('src/services/audioSourceService.js').resolveVideoSource(enriched)).fallbackReason,'no-counterpart');
 });
 await test('history, playlists and most-played retain source evidence after saving a cleaned title',async()=>{
  const writes=[];const firestore={doc:(...parts)=>parts.slice(1).join('/'),collection:(...parts)=>parts.slice(1).join('/'),getDoc:async()=>({exists:()=>false}),

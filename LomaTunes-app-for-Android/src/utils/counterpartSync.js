@@ -240,30 +240,51 @@ export function translateSegmentPositionMs(positionMs, segmentMap, from, options
 }
 
 /**
- * Honest videoclip availability for the flip button:
- * - 'available': official counterpart known (or a clip already
- *   resolved by search/prefetch).
- * - 'unavailable': authoritative absence -- the track came from a
- *   proven account queue page that delivered counterparts for other
- *   slots but none for this one (`counterpartAbsentAuthoritative`),
- *   or a completed clip search found no official videoclip
- *   (`searchUnavailable`). The button is hidden.
- * - 'unknown': no authoritative metadata (no session, playlist,
- *   plain search). Absence of a counterpart proves nothing here;
- *   the button stays and the search fallback resolves on click.
+ * The pair's segmentMap normalized to audio-primary orientation
+ * (primary = studio audio timeline, counterpart = clip timeline),
+ * whichever side the queue slot delivered. An ATV slot carries the
+ * map as-is; an OMV slot (clip primary, ATV counterpart) has its
+ * segment starts swapped, so flip/lyrics translation always reads
+ * 'primary' as audio and 'counterpart' as clip. Null without an
+ * official pair or a usable map.
  */
-export function clipAvailability(track, {
-  searchUnavailable = false,
-  resolvedVideo = false,
-} = {}) {
-  if (officialClipCounterpart(track) || resolvedVideo) return 'available';
-  if (track?.counterpartAbsentAuthoritative === true) return 'unavailable';
-  if (searchUnavailable) return 'unavailable';
-  return 'unknown';
+export function audioClipSegmentMap(track) {
+  const clip = officialClipCounterpart(track);
+  if (clip) return clip.segmentMap || null;
+  const audio = officialAudioCounterpart(track);
+  if (!audio?.segmentMap) return null;
+  return audio.segmentMap.map((segment) => ({
+    primaryStartMs: segment.counterpartStartMs,
+    counterpartStartMs: segment.primaryStartMs,
+    durationMs: segment.durationMs,
+  }));
 }
 
-/** Back-to-audio always shows; to-clip hides only when unavailable. */
-export function showMediaToggle(track, mediaType, options) {
+/**
+ * Honest videoclip availability for the flip button (Davi's rule,
+ * 2026-12-20): the app never searches a videoclip version in the
+ * background -- YouTube Music delivers the official counterpart or
+ * there is no clip to flip to.
+ * - 'available': official counterpart pair known (ATV slot with OMV
+ *   counterpart, or OMV slot with ATV counterpart).
+ * - 'unavailable': no counterpart delivered (no session, playlist,
+ *   plain search, authoritative absence -- all the same now). The
+ *   button is hidden and nothing is searched on click, because
+ *   there is no click.
+ */
+export function clipAvailability(track) {
+  if (officialClipCounterpart(track)
+      || officialAudioCounterpart(track)) return 'available';
+  return 'unavailable';
+}
+
+/**
+ * Back-to-audio always shows in video mode (the audio is the ATV
+ * counterpart when one exists, otherwise the clip's own audio --
+ * never a searched version). To-clip shows only with a known
+ * official counterpart pair.
+ */
+export function showMediaToggle(track, mediaType) {
   if (mediaType === 'video') return true;
-  return clipAvailability(track, options) !== 'unavailable';
+  return clipAvailability(track) === 'available';
 }

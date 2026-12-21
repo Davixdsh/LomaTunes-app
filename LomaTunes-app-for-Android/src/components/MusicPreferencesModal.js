@@ -37,7 +37,7 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
     const generation = ++request.current;
     const data = await getSongPreferences(openedTrack);
     if (!alive.current || generation !== request.current) return;
-    const a = openedAudio || getCachedAudioSource(openedTrack) || data.approved, v = getCachedVideoSource(openedTrack);
+    const a = openedAudio || getCachedAudioSource(openedTrack), v = getCachedVideoSource(openedTrack); // old approved pairs never resurrect a searched version
     setAudio(a); setVideo(v); setPreferences(data);
     const identity = `${openedTrack.uri}:${sourcePairKey(a, v)}`;
     if (!offsetDirty.current || offsetIdentity.current !== identity) setOffset(data.offsets?.[sourcePairKey(a, v)] || 0);

@@ -27,7 +27,7 @@ import { identify as identifyTrackCentral } from '../../services/trackIdentifica
 import { getSongPreferences, sourcePairKey } from '../../services/musicPreferencesService';
 import { trackIdentityKey } from '../../services/recommendationService';
 import { alignedPlaybackPosition } from '../../utils/playbackAlignment';
-import { officialClipCounterpart, translateSegmentPositionMs } from '../../utils/counterpartSync';
+import { officialClipCounterpart, officialAudioCounterpart, audioClipSegmentMap, translateSegmentPositionMs } from '../../utils/counterpartSync';
 import { createFinishGuard, isAtTrackEnd, reanchorPosition } from '../../utils/playbackClock';
 import { createPlaybackSource } from '../../utils/streamMetadata';
 import { createVideoLoadGate } from '../../utils/videoLoadGate';
@@ -362,12 +362,13 @@ export default function usePlayerPlayback({
         const videoStartedMono = monotonicNowMs();
         const previousAudioPosition = getCurrentTrack()?.uri === track?.uri ? getPlaybackStatus().position || 0 : null;
 
-        // VIDEO: resolve the OFFICIAL CLIP on regular YouTube. Never reuse the
-        // YouTube Music result (Topic channel = static audio video). The one
-        // exception is a clip the user picked explicitly in clip search
-        // (directVideo): that exact video plays, with the same extraction
-        // below; if it fails, the excludedVideoId retry drops directVideo
-        // and searches for another clip as before.
+        // VIDEO: only the OFFICIAL COUNTERPART YouTube Music
+        // delivered with the slot -- never a searched clip version
+        // (Davi's rule, 2026-12-20). The one exception is a clip
+        // the user picked explicitly in the Clipes search area
+        // (directVideo): that exact video plays, with the same
+        // extraction below; if it fails, only same-clip extraction
+        // recovery runs, never a search for another clip.
         // The next-three prefetch window already resolved and extracted
         // this track's clip while it was upcoming: clicking "ver
         // videoclipe" then starts immediately instead of searching and
@@ -381,17 +382,17 @@ export default function usePlayerPlayback({
           ? { uri: track.uri, videoId: track.videoId || track.id || null, kind: 'selected', fallback: false }
           : prefetchedVideo?.resolvedSource?.uri
             ? prefetchedVideo.resolvedSource
-            : await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
+            : await resolveVideoSource(track, { excludedVideoId: opts.excludedVideoId });
         if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         if (!videoResolution?.uri || videoResolution.fallback) {
-          // No official clip is an expected state, not a player
-          // error; an inconclusive search is retryable and also
-          // keeps the audio untouched. The button hides from the
-          // conclusive negative cache after this.
+          // No delivered counterpart is an expected state, not a
+          // player error, and never a reason to search: the audio
+          // keeps playing untouched (the button is not even shown
+          // in this state; this is only a defensive path).
           const noClip = videoResolution?.fallbackReason
-            === 'no-official-video';
+            === 'no-counterpart';
           const error = new Error(noClip
-            ? 'Esta música não tem videoclipe oficial. O áudio continua tocando.'
+            ? 'Esta música não tem videoclipe oficial entregue pelo YouTube Music. O áudio continua tocando.'
             : 'Não foi possível verificar o videoclipe agora. O áudio continua tocando.');
           error.code = noClip
             ? 'STREAM_VIDEO_NOT_FOUND' : 'STREAM_VIDEO_SEARCH_ERROR';
@@ -457,8 +458,8 @@ export default function usePlayerPlayback({
         const loadOffset = pendingSeekAtLoad?.offsets?.[sourcePairKey(pendingSeekAtLoad.audioSource, videoResolution)] || 0;
         // Official segmentMap translation wins over the manual
         // offset, but only when the clip that actually resolved IS
-        // the counterpart the map belongs to (a search fallback or
-        // alternate clip keeps the previous alignment).
+        // the counterpart the map belongs to (an explicit Clipes
+        // pick keeps the previous alignment).
         const segmentInitial = pendingSeekAtLoad?.segmentMap
           && videoResolution.videoId === pendingSeekAtLoad.counterpartVideoId
           ? translateSegmentPositionMs(
@@ -481,8 +482,8 @@ export default function usePlayerPlayback({
           counterpartVideoId: videoResolution.kind === 'counterpart'
             ? videoResolution.videoId : null,
           segmentMap: videoResolution.kind === 'counterpart'
-            ? (videoResolution.counterpart?.segmentMap
-              || officialClipCounterpart(track)?.segmentMap || null)
+            ? (videoResolution.segmentMap
+              || audioClipSegmentMap(track) || null)
             : null,
         });
         try { await gate.promise; }
@@ -747,10 +748,6 @@ export default function usePlayerPlayback({
             excludedVideoId: opts.excludedVideoId,
             attempts, cacheInvalidated: true, _chainId: chainId,
           });
-        }
-        if (Platform.OS !== 'windows' && !opts.excludedVideoId && isCurrentChain()) {
-          logEvent('IDENTIFICATION', 'Tentando outro videoclipe da mesma faixa', { detail: { videoId: videoResolution.videoId, code: diagnostic.code } });
-          return await loadAndPlay(track, 'video', { retry: true, excludedVideoId: videoResolution.videoId, attempts, cacheInvalidated: true, _chainId: chainId });
         }
       }
 
@@ -1244,19 +1241,28 @@ export default function usePlayerPlayback({
         return;
       }
       const counterpart = officialClipCounterpart(track);
+      const audioCounterpart = officialAudioCounterpart(track);
+      // Normalized audio-primary segmentMap of the delivered pair,
+      // whichever side the slot carried (ATV+OMV or OMV+ATV).
+      const pairSegmentMap = audioClipSegmentMap(track);
+      const pairClipVideoId = counterpart?.videoId
+        || (audioCounterpart ? (track.videoId || track.id || null) : null);
+      const pairClipDurationMs = counterpart?.durationMs
+        || (Number(track?.duration) || 0) * 1000;
       // SegmentMap of the clip actually on screen (return flip) --
-      // a search-fallback clip has none and keeps manual alignment.
+      // an explicit Clipes pick has none and keeps manual alignment.
       const playingSegmentMap = previousType === 'video'
         ? (videoSource?.segmentMap || null) : null;
-      const segmentTarget = nextType === 'video' && counterpart?.segmentMap
+      const segmentTarget = nextType === 'video' && pairSegmentMap
         ? translateSegmentPositionMs(
-          positionRef.current, counterpart.segmentMap, 'primary',
-          { replayMs: SEEK_OFFSET_MS, targetDurationMs: counterpart.durationMs })
+          positionRef.current, pairSegmentMap, 'primary',
+          { replayMs: SEEK_OFFSET_MS, targetDurationMs: pairClipDurationMs })
         : nextType === 'audio' && playingSegmentMap
           ? translateSegmentPositionMs(
             positionRef.current, playingSegmentMap, 'counterpart',
             { replayMs: SEEK_OFFSET_MS,
-              targetDurationMs: (Number(track?.duration) || 0) * 1000 })
+              targetDurationMs: audioCounterpart?.durationMs
+                || (Number(track?.duration) || 0) * 1000 })
           : null;
       targetPositionMs = segmentTarget !== null
         ? segmentTarget
@@ -1267,10 +1273,10 @@ export default function usePlayerPlayback({
         audioSource,
         offsets,
         shouldPlay: wasPlaying,
-        counterpartVideoId: counterpart?.videoId || null,
-        counterpartDurationMs: counterpart?.durationMs || 0,
+        counterpartVideoId: pairClipVideoId,
+        counterpartDurationMs: pairClipDurationMs,
         segmentMap: nextType === 'video'
-          ? (counterpart?.segmentMap || null) : playingSegmentMap,
+          ? pairSegmentMap : playingSegmentMap,
       };
       if (segmentTarget !== null) {
         logEvent('PLAYER', 'Flip alinhado pelo segmentMap oficial', {

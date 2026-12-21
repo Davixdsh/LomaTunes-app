@@ -56,16 +56,16 @@ import {
  */
 export const LOCAL_QUEUE_ENABLED = false;
 
-// Query variations to find more songs by the same artist. The
-// first is the most direct; the others are used in queue extensions.
+// Query variations to find more songs by the same artist (music
+// search on YouTube Music, ATV only -- never an audio-version
+// search like "official audio"/"- topic", Davi's rule 2026-12-20).
+// The first is the most direct; the others are used in queue extensions.
 // Ordered so the artist's most famous songs come first: a plain artist
 // search on YouTube Music returns the top songs in popularity order, and
 // "top hits" reinforces that. Obscure variants only fill later pages.
 const QUERY_VARIANTS = [
   (artist) => artist,
   (artist) => `${artist} top hits`,
-  (artist) => `${artist} official audio`,
-  (artist) => `${artist} - topic`,
   (artist) => `${artist} música`,
 ];
 

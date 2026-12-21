@@ -192,7 +192,7 @@ test('0.5.6 shell containment: serialized fail-fast video, no retry storm', () =
   assert.match(playback, /Platform\.OS === 'windows' \? '1080p'/);
   assert.match(playback, /alternateVideo === true \? '720p'/);
   assert.match(playback, /Platform\.OS !== 'windows' && localAvailable/);
-  assert.match(playback, /Platform\.OS !== 'windows' && !opts\.excludedVideoId/);
+  assert.doesNotMatch(playback, /Tentando outro videoclipe/);
   assert.match(playback, /Platform\.OS !== 'windows' && !opts\.remoteVideo/);
   assert.doesNotMatch(view(), /session\.Position\(position\)/);
 });
