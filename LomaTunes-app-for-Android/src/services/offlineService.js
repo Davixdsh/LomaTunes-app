@@ -405,7 +405,12 @@ export async function downloadTracksOffline(tracks, onProgress, controller) {
     if (result.success && result.warning) {
       results.warnings.push({ track, warning: result.warning });
     }
-    else results.failed.push({ track, error: result.error });
+    // Not an else of the warning check: a plain success without a
+    // warning was also counted as failed (Davi's 31-track playlist
+    // reported "29 baixadas · 31 falharam").
+    if (!result.success) {
+      results.failed.push({ track, error: result.error });
+    }
     onProgress?.({
       index: index + 1,
       total: list.length,
