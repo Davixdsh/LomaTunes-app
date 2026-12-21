@@ -15,6 +15,7 @@
 #include <WindowsAppSDK-VersionInfo.h>
 #include <dwmapi.h>
 #include <commctrl.h>
+#include <windowsx.h> // GET_X_LPARAM/GET_WHEEL_DELTA_WPARAM
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdi32.lib") // CreateSolidBrush (dark window erase)
 #include <shlobj.h>
@@ -35,6 +36,7 @@
 #include "../../native/LomaTunesPlayer/LomaTunesPlayerModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesVideoView.h"
 #include "../../native/LomaTunesMiniPlayer/LomaTunesMiniPlayerModule.h"
+#include "../../native/LomaTunesHomeScroll/LomaTunesHomeScrollModule.h"
 
 // A PackageProvider containing any turbo modules you define within this app project
 struct CompReactPackageProvider
@@ -466,6 +468,33 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
       GetForegroundWindow() == hwnd && IsWindowVisible(hwnd) &&
       !IsIconic(hwnd)) {
     if (PostToUi(g_toggleQueued, [] { ToggleFullscreen(); })) return 0;
+  }
+  // Home wheel routing: RNW ships as precompiled NuGet packages,
+  // so the horizontal shelves consume the vertical wheel in code
+  // this app cannot patch. While JS marks the Home route active,
+  // forward ticks to JS (page vs. shelf decided from cached
+  // layout there) and consume them. Ctrl+wheel is never touched,
+  // and outside Home the message falls through untouched.
+  if ((message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) &&
+      lomatunes::home_scroll::IsActive() &&
+      !(GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) &&
+      GetForegroundWindow() == hwnd && IsWindowVisible(hwnd) &&
+      !IsIconic(hwnd)) {
+    POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+    if (ScreenToClient(hwnd, &point)) {
+      UINT const dpi = GetDpiForWindow(hwnd);
+      long const xDip = dpi ? MulDiv(point.x, 96, static_cast<int>(dpi)) : point.x;
+      long const yDip = dpi ? MulDiv(point.y, 96, static_cast<int>(dpi)) : point.y;
+      char payload[160];
+      snprintf(payload, sizeof(payload),
+               "{\"delta\":%d,\"horizontal\":%s,\"shift\":%s,"
+               "\"ctrl\":false,\"x\":%ld,\"y\":%ld}",
+               GET_WHEEL_DELTA_WPARAM(wParam),
+               message == WM_MOUSEHWHEEL ? "true" : "false",
+               (GET_KEYSTATE_WPARAM(wParam) & MK_SHIFT) ? "true" : "false",
+               xDip, yDip);
+      if (lomatunes::home_scroll::ForwardWheel(payload)) return 0;
+    }
   }
   if (message == WM_NCDESTROY) {
     RemoveWindowSubclass(hwnd, WindowSubclassProc, subclassId);

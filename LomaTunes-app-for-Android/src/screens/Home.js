@@ -37,6 +37,7 @@ import { youtubeHome, youtubeRadio } from '../native/YtDlpBridge';
 import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/youtubeAccountService';
 import { localRecommendationSeed, filterRadioTracks } from '../services/recommendationService';
 import { logEvent } from '../services/diagnosticsService';
+import useHomeScroll from '../utils/homeScroll';
 
 // Recommendations shelf freshness: returning to Home (focus) reuses a
 // non-empty shelf younger than this instead of refetching the account
@@ -87,6 +88,25 @@ export default function HomeScreen({ navigation }) {
   const mostPlayedOffsetRef = useRef(0);
   const myMixRef = useRef(null);
   const myMixOffsetRef = useRef(0);
+  // Windows mouse-wheel routing for this page and its shelves
+  // (no-op on Android; see utils/homeScroll). Shelf ids mirror the
+  // sections rendered below so stale shelves never receive ticks.
+  const homeScroll = useHomeScroll({
+    navigation,
+    pageRef: pageScrollRef,
+    pageOffsetRef,
+    activeShelfIds: [
+      ...(accountShelves.length > 0
+        ? accountShelves.map((_, index) => `account-shelf-${index}`)
+        : ['account-recs']),
+      'most-played',
+      'my-mix',
+    ],
+  });
+  const onHomePageLayout = useCallback((event) => {
+    onHomeLayout(event);
+    homeScroll.pageLayout(event);
+  }, [onHomeLayout, homeScroll]);
 
   // Load user data and songs
   const homeRefreshRef = useRef(null);
@@ -366,7 +386,8 @@ export default function HomeScreen({ navigation }) {
   return (
     <ScrollView
       ref={pageScrollRef}
-      onLayout={onHomeLayout}
+      onLayout={onHomePageLayout}
+      onContentSizeChange={homeScroll.pageContentSize}
       style={styles.container}
       contentContainerStyle={[styles.contentContainer, { paddingHorizontal: adaptiveLayout.pagePadding }, isTVLayout && styles.contentContainerTV]}
       onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
@@ -418,13 +439,15 @@ export default function HomeScreen({ navigation }) {
               (item) => Number(item.artworkAspect) > 1.3).length;
             const shelfAspect = wideCount * 2 > shelf.items.length
               ? 16 / 9 : 1;
+            const shelfScroll = homeScroll.shelfProps(`account-shelf-${shelfIndex}`);
             return (
-            <View key={`${shelfIndex}-${shelf.title}`} style={styles.section}>
+            <View key={`${shelfIndex}-${shelf.title}`} style={styles.section} {...shelfScroll.sectionProps}>
               <Text style={styles.sectionTitle}>{shelf.title}</Text>
               {shelfIndex === 0 && !!recMeta.subtitle && (
                 <Text style={styles.emptyText}>{recMeta.subtitle}</Text>
               )}
               <FlatList
+                {...shelfScroll.listProps}
                 data={shelf.items}
                 keyExtractor={(item, index) => `${item.kind || 'song'}-${item.id}-${index}`}
                 horizontal
@@ -452,7 +475,7 @@ export default function HomeScreen({ navigation }) {
           })}
         </>
       ) : (
-        <View style={styles.section}>
+        <View style={styles.section} {...homeScroll.shelfProps('account-recs').sectionProps}>
           <Text style={styles.sectionTitle}>{recMeta.title}</Text>
           {!!recMeta.subtitle && <Text style={styles.emptyText}>{recMeta.subtitle}</Text>}
           {!!recMeta.notice && <Text style={styles.emptyText}>{recMeta.notice}</Text>}
@@ -462,6 +485,7 @@ export default function HomeScreen({ navigation }) {
             </Text>
           )}
           <FlatList
+            {...homeScroll.shelfProps('account-recs').listProps}
             data={accountRecs}
             keyExtractor={(item) => item.id}
             horizontal
@@ -488,11 +512,11 @@ export default function HomeScreen({ navigation }) {
       )}
 
       {/* Most Played */}
-      <View style={styles.section}>
+      <View style={styles.section} {...homeScroll.shelfProps('most-played', {ref: mostPlayedRef, offsetRef: mostPlayedOffsetRef}).sectionProps}>
         <Text style={styles.sectionTitle}>Suas Mais Tocadas</Text>
         {mostPlayed.length > 0 ? (
           <FlatList
-            ref={mostPlayedRef}
+            {...homeScroll.shelfProps('most-played', {ref: mostPlayedRef, offsetRef: mostPlayedOffsetRef}).listProps}
             data={mostPlayed}
             keyExtractor={(item) => item.id}
             horizontal
@@ -502,8 +526,6 @@ export default function HomeScreen({ navigation }) {
             initialNumToRender={30}
             maxToRenderPerBatch={30}
             windowSize={21}
-            onScroll={(event) => { mostPlayedOffsetRef.current = event.nativeEvent.contentOffset.x; }}
-            scrollEventThrottle={16}
             contentContainerStyle={styles.horizontalList}
             renderItem={({ item, index }) => (
               <Focusable
@@ -532,11 +554,11 @@ export default function HomeScreen({ navigation }) {
       </View>
 
       {/* Meu Mix */}
-      <View style={styles.section}>
+      <View style={styles.section} {...homeScroll.shelfProps('my-mix', {ref: myMixRef, offsetRef: myMixOffsetRef}).sectionProps}>
         <Text style={styles.sectionTitle}>Meu Mix</Text>
         {myMix.length > 0 ? (
           <FlatList
-            ref={myMixRef}
+            {...homeScroll.shelfProps('my-mix', {ref: myMixRef, offsetRef: myMixOffsetRef}).listProps}
             data={myMix}
             keyExtractor={(item) => item.artist}
             horizontal
@@ -546,8 +568,6 @@ export default function HomeScreen({ navigation }) {
             initialNumToRender={30}
             maxToRenderPerBatch={30}
             windowSize={21}
-            onScroll={(event) => { myMixOffsetRef.current = event.nativeEvent.contentOffset.x; }}
-            scrollEventThrottle={16}
             contentContainerStyle={styles.horizontalList}
             renderItem={({ item, index }) => (
               <Focusable

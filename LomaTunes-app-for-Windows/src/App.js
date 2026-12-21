@@ -74,6 +74,7 @@ import {
   createWindowsTabNavigator,
 } from './navigation/WindowsNavigators';
 import {shouldShowNowPlayingBar} from './navigation/nowPlayingBarLayout.cjs';
+import NativeLomaTunesHomeScroll from './specs/NativeLomaTunesHomeScroll';
 import {getPythonStatus, youtubeAuthSetProfile} from './adapters/YtDlpBridge.windows';
 import {
   getPlayerSession,
@@ -228,6 +229,13 @@ function AppNavigator() {
     syncHasTrack();
   }, [navigationRef, syncHasTrack]);
 
+  // Native wheel forwarding is armed only on the Home route;
+  // every other screen keeps the default wheel behavior.
+  useEffect(() => {
+    NativeLomaTunesHomeScroll?.setHomeActive?.(currentRoute === 'Home')
+      ?.catch?.(() => {});
+  }, [currentRoute]);
+
   // The keyboard shell lives on the root View, so the root must hold
   // native focus for Escape/Backspace to reach it after a mouse click
   // opens the Player (the click can leave focus on the search field
@@ -264,7 +272,18 @@ function AppNavigator() {
     if (direction) {
       // No D-pad focus navigation on Windows; arrows only reveal the
       // player controls (seek/volume stay on the visible controls).
+      // On Home, vertical arrows scroll the page instead.
+      if (routeName === 'Home' && !editingText &&
+          (key === 'ArrowUp' || key === 'ArrowDown')) {
+        global.__lomaHomeScrollKey?.(key);
+        return;
+      }
       revealIfHidden();
+      return;
+    }
+    if (routeName === 'Home' && !editingText &&
+        ['PageUp', 'PageDown', 'Home', 'End'].includes(key)) {
+      global.__lomaHomeScrollKey?.(key);
       return;
     }
     if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
@@ -335,6 +354,7 @@ function AppNavigator() {
         {code: 'MediaPlayPause'}, {code: 'MediaTrackNext'},
         {code: 'MediaTrackPrevious'}, {code: 'BrowserBack'},
         {code: 'KeyK'}, {code: 'KeyN'}, {code: 'KeyP'}, {code: 'KeyM'},
+        {code: 'PageUp'}, {code: 'PageDown'}, {code: 'Home'}, {code: 'End'},
         {code: 'Equal'}, {code: 'Minus'},
       ]}
       onPointerDown={handlePointerDown}>

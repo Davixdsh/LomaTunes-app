@@ -145,6 +145,9 @@
     <ClInclude Include="..\..\native\LomaTunesMiniPlayer\MiniPlayerWindow.h" />
     <ClInclude Include="..\..\native\LomaTunesMiniPlayer\LomaTunesMiniPlayerModule.h" />
     <ClInclude Include="codegen\NativeLomaTunesMiniPlayerSpec.g.h" />
+    <ClInclude Include="..\..\native\LomaTunesHomeScroll\HomeScrollBridge.h" />
+    <ClInclude Include="..\..\native\LomaTunesHomeScroll\LomaTunesHomeScrollModule.h" />
+    <ClInclude Include="codegen\NativeLomaTunesHomeScrollSpec.g.h" />
     <ClInclude Include="codegen\react\components\LomaTunesWindowsSpec\LomaTunesVideoView.g.h" />
   </ItemGroup>
   <ItemGroup>

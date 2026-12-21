@@ -116,6 +116,12 @@ const config = {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/PlayerVideoView.windows.js')};
       }
+      // Shared Home wheel contract is a no-op on Android; Windows
+      // routes native wheel ticks to the page/shelves.
+      if (/(^|\/)utils\/homeScroll(\.js)?$/.test(moduleName)) {
+        return {type: 'sourceFile',
+          filePath: path.resolve(projectRoot, 'src/adapters/homeScroll.windows.js')};
+      }
       if (/(^|\/)profile\/useProfileData(\.js)?$/.test(moduleName)) {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/useProfileData.windows.js')};
