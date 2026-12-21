@@ -6,7 +6,12 @@
 // causes a React render.
 
 function clampOffset(offset, contentSize, viewportSize) {
-  const max = Math.max(0, (contentSize || 0) - (viewportSize || 0));
+  // Unknown content size (layout callback not fired yet) must not
+  // clamp every tick to 0; ScrollView clamps the real offset.
+  if (!contentSize || contentSize <= (viewportSize || 0)) {
+    return Math.max(0, offset || 0);
+  }
+  const max = contentSize - (viewportSize || 0);
   return Math.min(max, Math.max(0, offset || 0));
 }
 

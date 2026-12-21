@@ -62,7 +62,11 @@ export default function useHomeScroll({navigation, pageRef, pageOffsetRef, activ
     const emitter = NativeLomaTunesHomeScroll?.onHomeWheel;
     if (!emitter || typeof emitter.addListener !== 'function') return undefined;
     const subscription = emitter.addListener(payload => {
-      if (!focusedRef.current) return;
+      // Ask navigation directly: the focus/blur listener pair can
+      // miss the refocus after the Player modal closes, which left
+      // focusedRef false and killed Home scrolling for the session
+      // (Davi, 0.6.5). Native already gates ticks to the Home route.
+      if (navigation?.isFocused && !navigation.isFocused()) return;
       let event = null;
       try { event = JSON.parse(payload); } catch (_) { return; }
       apply(resolveHomeWheel(event, geometry()));
@@ -74,7 +78,7 @@ export default function useHomeScroll({navigation, pageRef, pageOffsetRef, activ
   // this only on the Home route and never while editing text.
   useEffect(() => {
     const handler = key => {
-      if (!focusedRef.current) return false;
+      if (navigation?.isFocused && !navigation.isFocused()) return false;
       return apply(resolveHomeKey(key, geometry()));
     };
     global.__lomaHomeScrollKey = handler;
