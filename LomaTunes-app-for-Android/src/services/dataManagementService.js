@@ -17,13 +17,39 @@ import { getUserId, logoutUser } from './userService';
 import { clearCloudUserData } from './musicService';
 import { resetRecommendationProfileMemory } from './recommendationProfileService';
 import { resetMusicPreferencesMemory } from './musicPreferencesService';
-import { resetOfflineMemory, deleteUnreferencedOfflineFiles } from './offlineService';
+import { resetOfflineMemory, deleteUnreferencedOfflineFiles, getOfflineUsage } from './offlineService';
 import { clearSearchCache } from './searchService';
 import { clearAudioSourceCache } from './audioSourceService';
 import { youtubeAuthClearAll, youtubeAuthSetProfile, deleteOfflineFiles } from '../native/YtDlpBridge';
 import { clearWebSessionConsent } from './youtubeWebSessionService';
 import { notifyYouTubeAccountChanged } from './youtubeAccountService';
 import { clearPlayerQueueSession } from './playerQueueSession';
+
+const CACHE_KEY_HINTS = ['cache', 'lyrics', 'cover', 'home', 'search'];
+
+/**
+ * Storage usage for the management screen: downloaded songs (count +
+ * bytes from the offline registry), cache keys and total app data in
+ * AsyncStorage (key + value bytes).
+ */
+export async function getStorageUsage() {
+  const downloads = await getOfflineUsage().catch(() => ({ count: 0, bytes: 0 }));
+  let cacheBytes = 0;
+  let dataBytes = 0;
+  try {
+    const keys = typeof AsyncStorage.getAllKeys === 'function'
+      ? await AsyncStorage.getAllKeys() : [];
+    const pairs = typeof AsyncStorage.multiGet === 'function'
+      ? await AsyncStorage.multiGet(keys) : [];
+    for (const [key, value] of pairs) {
+      const bytes = String(key).length + String(value || '').length;
+      dataBytes += bytes;
+      const lower = String(key).toLowerCase();
+      if (CACHE_KEY_HINTS.some(hint => lower.includes(hint))) cacheBytes += bytes;
+    }
+  } catch (_) {}
+  return { downloads, cacheBytes, dataBytes };
+}
 
 export async function clearAllCache() {
   clearAudioSourceCache();

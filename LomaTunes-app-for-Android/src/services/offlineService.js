@@ -561,6 +561,44 @@ export async function withOfflineData(track) {
   });
 }
 
+/** Downloaded songs of the active profile: count and total bytes. */
+export async function getOfflineUsage() {
+  const registry = await loadRegistry();
+  const entries = Object.values(registry).filter(entry => entry?.filePath);
+  return {
+    count: entries.length,
+    bytes: entries.reduce((sum, entry) => sum + (Number(entry.fileSize) || 0), 0),
+  };
+}
+
+/**
+ * Delete every downloaded song of the active profile. Physical files
+ * still referenced by another profile stay on disk for that profile.
+ */
+export async function deleteAllOfflineDownloads() {
+  const registry = await loadRegistry();
+  const entries = Object.values(registry).filter(entry => entry?.filePath);
+  if (!entries.length) return { success: true, removed: 0 };
+  for (const key of Object.keys(registry)) delete registry[key];
+  await persistRegistry();
+  emitOfflineChange();
+  const referenced = await pathsReferencedByOtherProfiles();
+  const paths = entries.flatMap(entry => [entry.filePath, entry.artworkPath])
+    .filter(path => path && !referenced.has(String(path)));
+  let filesRemoved = [];
+  if (paths.length) {
+    const result = await YtDlpBridge.deleteOfflineFiles(paths).catch(() => null);
+    filesRemoved = result?.removed || [];
+    if (!result || result.success === false) {
+      return {
+        success: false, removed: entries.length, filesRemoved,
+        error: 'Downloads removidos da lista, mas alguns arquivos não puderam ser apagados.',
+      };
+    }
+  }
+  return { success: true, removed: entries.length, filesRemoved };
+}
+
 export default {
   offlineTrackKey,
   getOfflineEntry,
@@ -569,6 +607,8 @@ export default {
   downloadTracksOffline,
   removeOfflineTrack,
   deleteUnreferencedOfflineFiles,
+  getOfflineUsage,
+  deleteAllOfflineDownloads,
   getDownloadsPlaylistTracks,
   withOfflineData,
   fileUriForPath,

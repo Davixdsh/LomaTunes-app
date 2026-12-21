@@ -5,14 +5,23 @@
  * here, together with clear-all-cache and clear-app-data. Every action
  * confirms first and says exactly what it removes.
  */
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
 
 import Focusable from '../components/Focusable';
 import { clearLyricsCache } from '../services/lyricsService';
 import { clearMediaCache } from '../services/cacheMaintenanceService';
 import { clearCoverCache } from '../services/coverCacheService';
-import { clearAllCache, clearProfileData, clearAppData } from '../services/dataManagementService';
+import { clearAllCache, clearProfileData, clearAppData, getStorageUsage } from '../services/dataManagementService';
+import { deleteAllOfflineDownloads } from '../services/offlineService';
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 const ACTIONS = [
   {
@@ -36,6 +45,10 @@ const ACTIONS = [
     confirm: 'Apagar somente: cache de capas? Os outros caches e seus dados permanecem.',
   },
   {
+    id: 'downloads', label: 'Apagar todas as músicas baixadas', run: deleteAllOfflineDownloads, danger: true,
+    confirm: 'Apagar todas as músicas baixadas deste perfil, incluindo os arquivos de áudio e capa? As playlists e os outros dados permanecem.',
+  },
+  {
     id: 'profile-data', label: 'Limpar dados do perfil', run: clearProfileData, danger: true,
     confirm: 'Apagar os dados do perfil ativo (playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache), incluindo a cópia sincronizada na conta, e sair da conta Google e apagar a sessão web deste perfil? Os outros perfis não são afetados.',
   },
@@ -49,6 +62,9 @@ export default function DataManagementScreen({ navigation }) {
   const [confirming, setConfirming] = useState(null);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [usage, setUsage] = useState(null);
+  const refreshUsage = () => { getStorageUsage().then(setUsage).catch(() => {}); };
+  useEffect(refreshUsage, []);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
@@ -61,7 +77,7 @@ export default function DataManagementScreen({ navigation }) {
         : `${action.label}: concluído${result?.removed != null ? ` (${result.removed} item(ns))` : ''}.`);
     } catch (error) {
       setStatus(`${action.label}: erro — ${error?.message || error}`);
-    } finally { setBusy(false); }
+    } finally { setBusy(false); refreshUsage(); }
   };
 
   const confirmingAction = ACTIONS.find(a => a.id === confirming);
@@ -84,6 +100,13 @@ export default function DataManagementScreen({ navigation }) {
         Cache é descartável e volta sozinho ao usar o aplicativo. Dados são suas
         playlists locais, favoritos, histórico, recomendações e preferências.
       </Text>
+      {!!usage && (
+        <Text style={styles.info}>
+          {`Músicas baixadas: ${usage.downloads.count} (${formatBytes(usage.downloads.bytes)})\n`}
+          {`Cache: ${formatBytes(usage.cacheBytes)}\n`}
+          {`Dados do aplicativo: ${formatBytes(usage.dataBytes)}`}
+        </Text>
+      )}
 
       {ACTIONS.map((action, index) => (
         <Focusable key={action.id} id={`data-management-${action.id}`} group="profile"
