@@ -472,7 +472,10 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     // Never download the song file before playing.
     const quality = diagnosticOptions.quality || 'high';
     const urlStartMono = monotonicNowMs();
-    let streamResult = offlineStream || (prefetchedStream
+    // Online first (Davi 0.7.0): a downloaded song still streams
+    // from YouTube when there is internet; the local file is the
+    // fallback when extraction fails or there is no network.
+    let streamResult = (prefetchedStream
       ? {
         success: true,
         url: prefetchedStream.url,
@@ -494,10 +497,16 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         alternateClient: diagnosticOptions.alternateClient === true,
       }));
     if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
-    if (!offlineStream && !streamResult?.success && streamResult?.code !== 'CANCELLED' && !PERMANENT_AUDIO_ERRORS.has(streamResult?.code)) {
+    if (!streamResult?.success && offlineStream && streamResult?.code !== 'CANCELLED') {
+      streamResult = offlineStream;
+    }
+    if (!streamResult?.success && streamResult?.code !== 'CANCELLED' && !PERMANENT_AUDIO_ERRORS.has(streamResult?.code)) {
       // SINGLE renewal: the cached URL may have expired (403).
       console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
       streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true, alternateClient: diagnosticOptions.alternateClient === true });
+    }
+    if (!streamResult?.success && offlineStream && streamResult?.code !== 'CANCELLED') {
+      streamResult = offlineStream;
     }
     if (streamResult?.code === 'CANCELLED') return streamResult;
     console.log(`[URL] type=audio ms=${elapsedSince(urlStartMono)} success=${streamResult?.success === true}`);

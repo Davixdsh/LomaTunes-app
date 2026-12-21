@@ -1024,7 +1024,7 @@ export default function PlayerScreen({ route, navigation }) {
   const displayTrack = currentTrack && (offlineCoverUrl || hiResCoverUrl)
     ? {
       ...currentTrack,
-      artworkUrl: offlineCoverUrl || hiResCoverUrl,
+      artworkUrl: hiResCoverUrl || offlineCoverUrl,
       artworkFallbackUrl: currentTrack.artworkUrl,
     }
     : currentTrack;
