@@ -573,7 +573,7 @@ export default function AuthScreen({ navigation }) {
                 </Text>
               </View>
               <Text style={{color: '#b3b3b3', marginBottom: 10}}>
-                Todos os dados da sessão ficam no próprio dispositivo e não vão para nenhum outro lugar. Ela é usada só na tela inicial, na fila de próximas músicas e na busca de músicas do seu YouTube Music — nunca para baixar, extrair ou salvar histórico.
+                Todos os dados da sessão ficam no próprio dispositivo e não vão para nenhum outro lugar. Ela é usada na tela inicial, na fila de próximas músicas, na busca de músicas do seu YouTube Music e, só quando o YouTube bloqueia a reprodução sem conta, como reserva para tocar a música ou o videoclipe — nunca para salvar histórico.
               </Text>
               <Focusable id="auth-web-disconnect" group="auth" order={20} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={disconnectWebSession}>
                 <TouchableOpacity focusable={false} style={styles.skipButton} activeOpacity={0.8}

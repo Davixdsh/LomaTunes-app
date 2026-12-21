@@ -1204,14 +1204,20 @@ def _player(video_id: str, client_name: str) -> Dict[str, Any]:
 
 
 def _account_player(video_id: str, client_name: str) -> Dict[str, Any]:
-    """Player with the OAuth account, as TVHTML5 only.
+    """Player with the connected account (Davi 2026-12-21).
 
-    The web session is scoped to home/queue/music search and is
-    never used for extraction or history, so there is no web-client
-    account player.
+    Anonymous extraction always runs first and must keep working
+    with no account at all; the account is only the reserve when
+    the antibot refuses every anonymous client. TVHTML5 carries
+    the OAuth device token; WEB carries the web session.
     """
+    if client_name == "WEB":
+        return _post("www.youtube.com", "player", client_name, {
+            "videoId": video_id, "racyCheckOk": True,
+            "contentCheckOk": True,
+        }, account_required=True, auth_mode="web")
     if client_name != "TVHTML5":
-        raise InnerTubeError("Account player is TVHTML5-only",
+        raise InnerTubeError("Account player is TVHTML5/WEB only",
                              "YTDLP_AUTH_REQUIRED")
     return _post("www.youtube.com", "player", client_name, {
         "videoId": video_id, "racyCheckOk": True, "contentCheckOk": True,
@@ -1439,6 +1445,10 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     # account session is the last resort, on the client that accepts
     # it: TVHTML5 for the OAuth device token, web for a cookie session.
     attempts = [(name, False) for name in clients]
+    # Logged in: account reserve after every anonymous client, so
+    # playback never depends on an account existing.
+    if _auth.web_session_snapshot()["state"] in ("connected", "expired"):
+        attempts += [("WEB", True)]
     if _auth.access_token():
         attempts += [("TVHTML5", True)]
     errors = []  # (error, client_name, use_account), ranked at the end
@@ -1656,6 +1666,10 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     clients = (["ANDROID_VR", "VISIONOS", "IOS", "ANDROID"] if alternate_first
                else ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"])
     attempts = [(name, False) for name in clients]
+    # Logged in: account reserve after every anonymous client, so
+    # playback never depends on an account existing.
+    if _auth.web_session_snapshot()["state"] in ("connected", "expired"):
+        attempts += [("WEB", True)]
     if _auth.access_token():
         attempts += [("TVHTML5", True)]  # account client always last
     errors = []
