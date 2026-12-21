@@ -224,11 +224,14 @@ const LyricsView = forwardRef(function LyricsView(
     manualUntilRef.current = monotonicNowMs() + 5000;
   }, [stopScrollAnimation]);
   const syncedContentStyle = useMemo(
-    // Half-viewport breathing room at BOTH ends so even the first
-    // and last lines can sit centered, with previous/next lines
-    // visible around the active one.
+    // Davi 0.7.0: the song starts with the first line where the
+    // third already-sung line sits (three lines above the middle),
+    // and the list does not scroll until the green focus reaches
+    // the middle; from there it scrolls keeping the active line
+    // centered. Half-viewport at the bottom so the last line can
+    // still reach the middle.
     () => [styles.syncedContent, {
-      paddingTop: viewportHeight / 2,
+      paddingTop: viewportHeight * 0.36,
       paddingBottom: viewportHeight / 2,
     }],
     [viewportHeight]
