@@ -43,14 +43,18 @@ export default function MusicCard({ track, onPress, variant = 'full', artworkAsp
     ? Number(artworkAspect)
     : (Number(track.artworkAspect) > 0 ? Number(track.artworkAspect) : 1);
   const wideArtwork = isCompact && aspect > 1.3;
-  const artworkHeight = isCompact
-    ? Math.round(compactSize / (wideArtwork ? 16 / 9 : 1))
+  // Video covers keep the square covers' height and grow wider
+  // instead of shrinking into the square width (Davi, 2026-12-21):
+  // same height as the square icons, still rectangular 16:9.
+  const artworkHeight = isCompact ? compactSize : undefined;
+  const artworkWidth = isCompact
+    ? Math.round(compactSize * (wideArtwork ? 16 / 9 : 1))
     : undefined;
   // Home cards prefer the cached hi-res cover (LRC.RED) over the
   // YouTube thumbnail whenever that cover is already known.
   const cachedCoverUrl = useCachedCover(track);
 
-  const surfaceStyle = [styles.container, isCompact && styles.containerCompact, isCompact && { width: compactSize }];
+  const surfaceStyle = [styles.container, isCompact && styles.containerCompact, isCompact && { width: artworkWidth }];
   const onSurfaceLayout = useFocusTarget(surfaceStyle);
 
   return (
@@ -63,7 +67,7 @@ export default function MusicCard({ track, onPress, variant = 'full', artworkAsp
     >
       {/* Song artwork: fills the reserved space even in formats
           different from the space (uses stretch + URL fallback). */}
-      <View style={[styles.artwork, isCompact && styles.artworkCompact, isCompact && { width: compactSize, height: artworkHeight }]}>
+      <View style={[styles.artwork, isCompact && styles.artworkCompact, isCompact && { width: artworkWidth, height: artworkHeight }]}>
         <TrackArtwork
           resizeMode="cover"
           uri={wideArtwork

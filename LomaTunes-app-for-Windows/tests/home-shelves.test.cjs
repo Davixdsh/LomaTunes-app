@@ -61,6 +61,9 @@ test('shelf artwork keeps delivered proportion: video 16:9, album square', () =>
   assert.match(home, /artworkAspect=\{shelfAspect\}/);
   const card = readAndroid('src/components/MusicCard.js');
   assert.match(card, /wideArtwork \? 16 \/ 9 : 1/);
+  // Video covers: same height as square covers, wider card.
+  assert.match(card, /const artworkHeight = isCompact \? compactSize : undefined;/);
+  assert.match(card, /Math\.round\(compactSize \* \(wideArtwork \? 16 \/ 9 : 1\)\)/);
   assert.match(card, /resizeMode="cover"/);
   const py = fs.readFileSync(path.join(root, '..', 'shared', 'python',
     'ytdlp', 'innertube.py'), 'utf8');
