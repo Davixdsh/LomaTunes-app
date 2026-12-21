@@ -134,11 +134,17 @@ function PlayerAudioView({
           pointerEvents="none"
           collapsable={false}
           style={[layerStyles.backdrop, {width: fullBleedWidth, height: screenHeight + overscan * 2, transform: [{translateY: scrollY}]}]}>
+          {/* Pre-blurred by construction: a 128px rendition upscaled
+              across the window is already a blur, so no blurRadius
+              effect and no separate full-screen tint layer are
+              recomposed over the backdrop while playing (0.6.3:
+              40-50% CPU playing vs 0-0.7% paused). Opacity 0.26
+              over #121212 matches the old 0.42 image under a
+              rgba(12,12,15,0.38) tint (0.42 * 0.62 ~= 0.26). */}
           <View style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage]} collapsable={false}>
-            <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
-              blurRadius={24} resizeMode="cover" placeholderText="" />
+            <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl, 128)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl, 128)} videoId={currentTrack.videoId || currentTrack.id}
+              resizeMode="cover" placeholderText="" />
           </View>
-          <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint, layerStyles.backdropTint]} collapsable={false} />
         </Animated.View>
       )}
       <View collapsable={false} style={[styles.audioLayout, layerStyles.content, adaptiveLayout?.playerStacked && styles.audioLayoutStacked, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
@@ -265,11 +271,10 @@ const layerStyles = StyleSheet.create({
   // by up to 384 DIP on either axis (192 was not enough in Davi's
   // 0.5.0 retest). Width/height are set explicitly at render time.
   backdrop: {position: 'absolute', top: -384, left: -384, zIndex: 0, elevation: 0},
-  // Dim the blurred cover itself: on RNW the Composition image can paint
-  // above its tint sibling, so alpha on the image over the #121212
-  // container is the reliable dark layer (blur stays visible).
-  backdropImage: {zIndex: 0, elevation: 0, opacity: 0.42},
-  backdropTint: {zIndex: 1, elevation: 1, backgroundColor: 'rgba(12,12,15,0.38)'},
+  // Dim the pre-blurred cover itself: alpha on the image over the
+  // #121212 container is the dark layer (see render comment); no
+  // tint sibling, so composition blends one full-screen layer less.
+  backdropImage: {zIndex: 0, elevation: 0, opacity: 0.26},
   content: {position: 'relative', zIndex: 1, elevation: 1},
   // Explicit app background: any strip the backdrop has not covered
   // yet during a presenter resize paints #121212, never the XAML

@@ -103,11 +103,13 @@ test('0.5.3 CPU: prefetch window, breaker, scaleX, memo, throttles', () => {
   assert.match(prefetch, /scheduleBreakerRetry\(payload\)/);
   assert.match(prefetch, /if \(key !== lastScheduleKey\) retryAttempts = 0;/);
   assert.doesNotMatch(prefetch, /retryAttempts = 0;\n    retryPayload = null;/);
-  // Progress fill: transform scaleX origin left, same rAF loop.
+  // Progress fill: transform scaleX origin left, native driver
+  // (the JS rAF loop that used to write it is gone; see the
+  // playing-CPU contract below).
   const player = android('src/screens/Player.js');
   assert.match(player, /transform: \[\{ scaleX: fillValue \}\]/);
   assert.doesNotMatch(player, /\{ width: fillValue \}/);
-  assert.match(player, /requestFrame\(loop\)/);
+  assert.doesNotMatch(player, /requestFrame\(loop\)/);
   const styles = android('src/screens/player/Player.styles.js');
   assert.match(styles, /progressFill: \{ width: '100%'/);
   assert.match(styles, /transformOrigin: 'left'/);
@@ -134,13 +136,16 @@ test('0.5.3 CPU: prefetch window, breaker, scaleX, memo, throttles', () => {
   const diag = android('src/services/diagnosticsService.js');
   assert.match(diag, /PERSIST_DELAY_MS = 10000/);
   assert.doesNotMatch(diag, /ensureLoaded\(\)\.then\(schedulePersist\)/);
-  // Backdrop already reduced to <=512 for the blur; blur and
-  // overscan stay (approved look, no proof to remove).
+  // Backdrop: shared cap stays 512 (Android keeps its blur);
+  // Windows pre-blurs by upscaling a 128px rendition, no
+  // blurRadius effect and no tint layer to recompose per frame.
   const artwork = android('src/utils/artworkUrl.js');
-  assert.match(artwork, /Math\.max\(w, h\) <= 512/);
+  assert.match(artwork, /backdropArtworkUrl\(uri, maxPx = 512\)/);
   const audioView = read('src/adapters/PlayerAudioView.windows.js');
-  assert.match(audioView, /backdropArtworkUrl\(currentTrack\.artworkUrl\)/);
-  assert.match(audioView, /blurRadius=\{24\}/);
+  assert.match(audioView, /backdropArtworkUrl\(currentTrack\.artworkUrl, 128\)/);
+  assert.doesNotMatch(audioView, /blurRadius=/);
+  assert.doesNotMatch(audioView, /backdropTint/);
+  assert.match(audioView, /opacity: 0\.26/);
   assert.match(audioView, /const overscan = 384;/);
 });
 
@@ -215,4 +220,68 @@ test('prefetch remux-skip keeps its code end to end (Davi 0.6.3)', async () => {
   assert.match(playback, /WINDOWS_MP4_INVALID_OUTPUT/);
   assert.match(playback, /expiredUrl \|\| decodeRejected \|\| invalidRemux/);
   assert.match(playback, /!opts\.alternateVideo/);
+});
+
+test('playing CPU: zero JS Animated commits per frame (native driver only)', async () => {
+  const android = rel => fs.readFileSync(
+    path.join(repo, 'LomaTunes-app-for-Android', rel), 'utf8');
+  const karaoke = android('src/components/LyricsKaraoke.js');
+  const player = android('src/screens/Player.js');
+  // No rAF paint loop remains in either per-frame surface: the old
+  // loops wrote Animated values from JS every display frame, and
+  // each write was a Fabric commit (+ Yoga layout for the karaoke
+  // clip width) over the full-screen backdrop -- 40-50% CPU
+  // playing vs 0-0.7% paused in Davi's 0.6.3 test.
+  for (const [name, source] of [['karaoke', karaoke], ['player', player]]) {
+    assert.doesNotMatch(source, /requestFrame\(/, `${name}: no rAF loop`);
+    assert.doesNotMatch(source, /requestAnimationFrame\(/, `${name}: no rAF loop`);
+  }
+  // Karaoke reveal is counter-translated transforms driven by one
+  // native-driver timing per segment; no layout property animates.
+  assert.doesNotMatch(karaoke, /width: fillValue/);
+  assert.match(karaoke, /outputRange: \[-width, 0\]/);
+  assert.match(karaoke, /outputRange: \[width, 0\]/);
+  assert.match(karaoke, /Animated\.timing\(value, \{[\s\S]*?useNativeDriver: true/);
+  assert.match(karaoke, /easing: Easing\.linear/);
+  // Drift correction is a 500ms check that only reschedules on a
+  // real clock disagreement (seek/buffering), never per frame.
+  assert.match(karaoke, /Math\.abs\(actual - expected\) > 180/);
+  assert.match(karaoke, /\}, 500\);/);
+  // Progress fill: one native-driver timing over the remaining
+  // duration, re-anchored on publish; elapsed text checks 5x/s
+  // and renders only when the second changes.
+  assert.match(player, /Animated\.timing\(fillValue, \{[\s\S]*?useNativeDriver: true/);
+  assert.match(player, /duration: Math\.max\(0, duration - displayMs\)/);
+  assert.match(player, /\}, 200\);/);
+  // Frequency budget while playing, by construction: JS Animated
+  // writes happen only on publish (1x/s), line change, seek and
+  // pause -- the per-frame work is compositor-only. Count the
+  // setValue call sites so a per-frame writer cannot sneak back.
+  const karaokeWrites = (karaoke.match(/\.setValue\(/g) || []).length;
+  assert.equal(karaokeWrites, 1, 'karaoke setValue only inside schedule()');
+  const progressWrites = (player.match(/fillValue\.setValue\(/g) || []).length;
+  assert.equal(progressWrites, 3, 'progress setValue only seek/pause/re-anchor');
+  // Segment progress math the schedule seeds from (pure engine).
+  const engine = await import(
+    `file://${path.join(repo, 'LomaTunes-app-for-Android/src/services/lyricsEngine.js')}`);
+  const segment = {startMs: 1000, endMs: 2000};
+  assert.equal(engine.segmentProgress(segment, 500), 0);
+  assert.equal(engine.segmentProgress(segment, 1500), 0.5);
+  assert.equal(engine.segmentProgress(segment, 2500), 1);
+  // Backdrop rendition caps: shared default unchanged, Windows
+  // 128px pre-blurred upscale.
+  const artwork = await import(
+    `file://${path.join(repo, 'LomaTunes-app-for-Android/src/utils/artworkUrl.js')}`);
+  assert.match(
+    artwork.backdropArtworkUrl('https://lh3.googleusercontent.com/x=w1080-h1080'),
+    /w512-h512/);
+  assert.match(
+    artwork.backdropArtworkUrl('https://lh3.googleusercontent.com/x=w1080-h1080', 128),
+    /w128-h128/);
+  assert.match(
+    artwork.backdropArtworkUrl('https://i.ytimg.com/vi/abc/maxresdefault.jpg', 128),
+    /\/default\.jpg/);
+  assert.match(
+    artwork.backdropArtworkUrl('https://i.ytimg.com/vi/abc/maxresdefault.jpg'),
+    /\/hqdefault\.jpg/);
 });
