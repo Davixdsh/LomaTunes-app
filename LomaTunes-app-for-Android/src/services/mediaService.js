@@ -501,6 +501,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       detail: {
         tentativa: retryAttempt,
         fromCache: streamResult?.fromCache === true,
+        offline: streamResult?.offline === true,
         prefetch: streamResult?.prefetched === true,
         code: streamResult?.success ? null : streamResult?.code || 'UNKNOWN',
       },
