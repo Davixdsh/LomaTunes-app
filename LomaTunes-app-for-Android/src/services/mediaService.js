@@ -620,11 +620,17 @@ async function unloadCurrentSound() {
   try {
     if (activeAudioFilePath) { cacheReleaseInUse({ filePath: activeAudioFilePath }).catch(() => {}); activeAudioFilePath = null; }
     activeAudioStream = null;
-    if (currentSound) { await currentSound.stopAsync(); await currentSound.unloadAsync(); currentSound = null; }
+    if (currentSound) { await currentSound.stopAsync(); await currentSound.unloadAsync(); }
+  } catch (error) {
+  } finally {
+    // Identity clears even if the native stop/unload rejects, so an
+    // explicit stop or profile switch can never leave the previous
+    // profile's song in the now-playing bar.
+    currentSound = null;
     currentTrack = null; currentMediaType = 'audio';
     playbackStatus = { ...playbackStatus, isLoaded: false, isPlaying: false, position: 0, didJustFinish: false, error: null, diagnostic: null };
     statusCallbacks.forEach(cb => cb(playbackStatus));
-  } catch (error) {}
+  }
 }
 
 export async function stopAudio() {

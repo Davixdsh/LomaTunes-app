@@ -48,7 +48,11 @@ test('bar is global on Android and Windows, scenes reserve its height', () => {
   assert.match(app, /paddingBottom: NOW_PLAYING_BAR_HEIGHT \+ insets\.bottom/);
   const win = readWindows('src/App.js');
   assert.match(win, /<NowPlayingBar navigation=\{navigationRef\} routeName=\{currentRoute\} \/>/);
-  assert.match(win, /hasTrack \? \{paddingBottom: NOW_PLAYING_BAR_HEIGHT\} : null/);
+  // Windows: in-flow slot below navigation (the global overlay was
+  // covered on the main tabs); the slot reserves the exact height.
+  assert.match(win, /shouldShowNowPlayingBar\(currentRoute, hasTrack\)/);
+  assert.match(win, /nowPlayingBarSlot: \{\n    height: NOW_PLAYING_BAR_HEIGHT,/);
+  assert.doesNotMatch(win, /paddingBottom: NOW_PLAYING_BAR_HEIGHT/);
   assert.match(win, /BarredScene component=\{PlaylistDetailScreen\}/);
 });
 
@@ -73,6 +77,7 @@ test('bar identity survives video mode and leaving the Player', () => {
   const media = read('src/services/mediaService.js');
   assert.match(media, /export function getNowPlayingTrack\(\) \{ return currentTrack \|\| lastPlaybackTrack; \}/);
   assert.match(media, /lastPlaybackTrack = null;\n  await unloadCurrentSound\(\);/);
+  assert.match(media, /\} finally \{\n    \/\/ Identity clears even if the native stop\/unload rejects/);
   const bar = read('src/components/NowPlayingBar.js');
   assert.match(bar, /getNowPlayingTrack\(\) \|\| trackState/);
   // Wrapper carries the stacking above navigator scenes.

@@ -73,6 +73,7 @@ import {
   createWindowsStackNavigator,
   createWindowsTabNavigator,
 } from './navigation/WindowsNavigators';
+import {shouldShowNowPlayingBar} from './navigation/nowPlayingBarLayout.cjs';
 import {getPythonStatus, youtubeAuthSetProfile} from './adapters/YtDlpBridge.windows';
 import {
   getPlayerSession,
@@ -128,8 +129,6 @@ function PlayerRoute({navigation, route}) {
 
 // Main Tab Navigator with a top bar (same structure as Android)
 function MainTabs() {
-  const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
-  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())), []);
   return (
     <Tab.Navigator
       tabBar={props => <TopTabBar {...props} />}
@@ -139,10 +138,7 @@ function MainTabs() {
         // layer; TopTabBar draws the menu at the top.
         tabBarStyle: styles.tabBarSlot,
       }}
-      sceneContainerStyle={[
-        styles.mainScene,
-        hasTrack ? {paddingBottom: NOW_PLAYING_BAR_HEIGHT} : null,
-      ]}>
+      sceneContainerStyle={styles.mainScene}>
       <Tab.Screen name="Home" component={HomeScreen} />
       <Tab.Screen name="Search" component={SearchScreen} />
       <Tab.Screen name="Library" component={LibraryScreen} />
@@ -151,13 +147,12 @@ function MainTabs() {
   );
 }
 
-// Stack scene under the bottom now-playing bar: reserve its height
-// so list ends are never covered (Player/Auth hide the bar).
+// Secondary stack scenes share the same in-flow now-playing bar
+// below the navigation area; no scene reserves padding for an
+// overlay that could cover list ends.
 function BarredScene({component: Component, ...props}) {
-  const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
-  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())), []);
   return (
-    <View style={[styles.root, hasTrack ? {paddingBottom: NOW_PLAYING_BAR_HEIGHT} : null]}>
+    <View style={styles.root}>
       <Component {...props} />
     </View>
   );
@@ -201,7 +196,16 @@ function AppNavigator() {
     }
   }, []);
   const [currentRoute, setCurrentRoute] = useState(null);
+  const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
   const routeRef = useRef(null);
+
+  // Boolean identity only: status samples can arrive every 50ms for
+  // karaoke, but this state changes only when a track appears or is
+  // explicitly stopped, so the shell does not re-render while playing.
+  useEffect(
+    () => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())),
+    [],
+  );
 
   const updateCurrentRoute = useCallback(() => {
     const name = navigationRef.getCurrentRoute()?.name || null;
@@ -210,6 +214,10 @@ function AppNavigator() {
     }
     routeRef.current = name;
     setCurrentRoute(name);
+    // Leaving the Player may not emit a playback status (paused
+    // track, video failure, remembered identity): sync the bar's
+    // presence once from the live identity on every route change.
+    setHasTrack(!!getNowPlayingTrack());
   }, [navigationRef]);
 
   // The keyboard shell lives on the root View, so the root must hold
@@ -329,41 +337,52 @@ function AppNavigator() {
         onStateChange={updateCurrentRoute}>
         <StatusBar barStyle="light-content" backgroundColor="#121212" />
 
-        <Stack.Navigator screenOptions={{headerShown: false}}>
-          <Stack.Screen name="Main" component={MainTabs} />
-          <Stack.Screen
-            name="ProfilePicker"
-            component={ProfilePickerScreen}
-          />
-          <Stack.Screen name="DataManagement">
-            {props => <BarredScene component={DataManagementScreen} {...props} />}
-          </Stack.Screen>
-          <Stack.Screen name="Logs">
-            {props => <BarredScene component={LogsScreen} {...props} />}
-          </Stack.Screen>
-          <Stack.Screen name="PlaylistDetail">
-            {props => <BarredScene component={PlaylistDetailScreen} {...props} />}
-          </Stack.Screen>
-          <Stack.Screen
-            name="Player"
-            component={PlayerRoute}
-            options={{
-              presentation: 'modal',
-              animation: 'slide_from_bottom',
-            }}
-          />
-          <Stack.Screen
-            name="Auth"
-            component={AuthScreen}
-            options={{
-              presentation: 'modal',
-              animation: 'slide_from_bottom',
-            }}
-          />
-        </Stack.Navigator>
+        <View style={styles.navigationArea}>
+          <Stack.Navigator screenOptions={{headerShown: false}}>
+            <Stack.Screen name="Main" component={MainTabs} />
+            <Stack.Screen
+              name="ProfilePicker"
+              component={ProfilePickerScreen}
+            />
+            <Stack.Screen name="DataManagement">
+              {props => <BarredScene component={DataManagementScreen} {...props} />}
+            </Stack.Screen>
+            <Stack.Screen name="Logs">
+              {props => <BarredScene component={LogsScreen} {...props} />}
+            </Stack.Screen>
+            <Stack.Screen name="PlaylistDetail">
+              {props => <BarredScene component={PlaylistDetailScreen} {...props} />}
+            </Stack.Screen>
+            <Stack.Screen
+              name="Player"
+              component={PlayerRoute}
+              options={{
+                presentation: 'modal',
+                animation: 'slide_from_bottom',
+              }}
+            />
+            <Stack.Screen
+              name="Auth"
+              component={AuthScreen}
+              options={{
+                presentation: 'modal',
+                animation: 'slide_from_bottom',
+              }}
+            />
+          </Stack.Navigator>
+        </View>
 
-        {/* Bottom now-playing bar: one surface outside the Player. */}
-        <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
+        {/* Bottom now-playing bar in flow below navigation, not an
+            absolute overlay over it. The global overlay painted on
+            playlist/logs/data (Main hidden) but not on the main
+            tabs, whose opaque scene/TopTabBar layers covered it in
+            Fabric/RNW despite zIndex. In flow it cannot be covered
+            and its slot is the exact space reservation. */}
+        {shouldShowNowPlayingBar(currentRoute, hasTrack) ? (
+          <View style={styles.nowPlayingBarSlot}>
+            <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
+          </View>
+        ) : null}
       </NavigationContainer>
     </View>
   );
@@ -527,6 +546,11 @@ const darkTheme = {
 
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: '#121212'},
+  navigationArea: {flex: 1, backgroundColor: '#121212'},
+  nowPlayingBarSlot: {
+    height: NOW_PLAYING_BAR_HEIGHT,
+    backgroundColor: '#1f1f1f',
+  },
   tabBarSlot: {
     position: 'absolute',
     height: 0,
