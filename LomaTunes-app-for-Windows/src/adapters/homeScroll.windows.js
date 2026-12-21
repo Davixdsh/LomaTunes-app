@@ -58,6 +58,14 @@ export default function useHomeScroll({navigation, pageRef, pageOffsetRef, activ
     return () => { offFocus?.(); offBlur?.(); };
   }, [navigation]);
 
+  // Re-arm native routing when shelves (dis)appear so their child
+  // windows get subclassed for wheel forwarding.
+  const shelfCount = (activeShelfIds || []).length;
+  useEffect(() => {
+    if (navigation?.isFocused && !navigation.isFocused()) return;
+    NativeLomaTunesHomeScroll?.setHomeActive?.(true)?.catch?.(() => {});
+  }, [shelfCount, navigation]);
+
   useEffect(() => {
     const emitter = NativeLomaTunesHomeScroll?.onHomeWheel;
     if (!emitter || typeof emitter.addListener !== 'function') return undefined;

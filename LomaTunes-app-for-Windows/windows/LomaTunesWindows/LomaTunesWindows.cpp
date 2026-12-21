@@ -569,6 +569,14 @@ void SubclassWindowTree(HWND root) {
 void QueueSubclassWindowTree() {
   PostToUi(g_subclassQueued, [] { SubclassWindowTree(g_mainHwnd); });
 }
+// Re-cover the tree whenever JS (re)arms Home wheel routing.
+struct HomeScrollActiveHook {
+  HomeScrollActiveHook() {
+    lomatunes::home_scroll::SetActiveCallback(
+        [] { QueueSubclassWindowTree(); });
+  }
+};
+HomeScrollActiveHook g_homeScrollActiveHook;
 
 LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
                                     LPARAM lParam, UINT_PTR subclassId,

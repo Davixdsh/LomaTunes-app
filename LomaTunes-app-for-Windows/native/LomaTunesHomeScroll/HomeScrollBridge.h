@@ -32,7 +32,31 @@ inline std::function<void(std::string)> &Callback() {
   return callback;
 }
 
-inline void SetActive(bool active) { ActiveFlag().store(active); }
+inline std::function<void()> &ActiveCallback() {
+  static std::function<void()> callback;
+  return callback;
+}
+
+inline void SetActiveCallback(std::function<void()> callback) {
+  std::lock_guard<std::mutex> lock(CallbackMutex());
+  ActiveCallback() = std::move(callback);
+}
+
+inline void SetActive(bool active) {
+  ActiveFlag().store(active);
+  if (!active) return;
+  // Shelves create child windows after Home activates; re-cover the
+  // window tree so wheel ticks over shelf cards reach the subclass
+  // instead of being consumed by the horizontal lists (Davi 0.6.5:
+  // with account shelves the page would not wheel-scroll, offline
+  // it scrolled normally).
+  std::function<void()> callback;
+  {
+    std::lock_guard<std::mutex> lock(CallbackMutex());
+    callback = ActiveCallback();
+  }
+  if (callback) callback();
+}
 inline bool IsActive() { return ActiveFlag().load(); }
 
 inline void SetCallback(std::function<void(std::string)> callback) {
