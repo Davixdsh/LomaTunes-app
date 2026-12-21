@@ -13,7 +13,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, Image } from 'react-native';
-import { buildArtworkCandidates } from '../utils/artworkUrl';
+import { buildArtworkCandidates, squareArtworkUrl } from '../utils/artworkUrl';
 
 // Memoized: queue grids render up to 50 artworks and the Player
 // re-renders on every 500ms position publish; identical props
@@ -27,12 +27,16 @@ function TrackArtwork({
   resizeMode = 'contain',
   onAspectRatio,
   highResolution = false,
+  squareCrop = false,
   blurRadius,
   children,
 }) {
-  const candidates = useMemo(
-    () => buildArtworkCandidates(uri, videoId, extraUris, highResolution),
-    [uri, videoId, extraUris, highResolution]);
+  const candidates = useMemo(() => {
+    const list = buildArtworkCandidates(uri, videoId, extraUris, highResolution);
+    if (!squareCrop) return list;
+    const square = squareArtworkUrl(uri);
+    return square ? [square, ...list.filter(item => item !== square)] : list;
+  }, [uri, videoId, extraUris, highResolution, squareCrop]);
   const [index, setIndex] = useState(0);
 
   // When the artwork changes (new song/artist in the same instance), restart

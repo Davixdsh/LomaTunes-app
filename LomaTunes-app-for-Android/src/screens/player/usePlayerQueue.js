@@ -583,6 +583,7 @@ export default function usePlayerQueue({
               videoId={track.videoId || track.id}
               style={styles.artwork}
               resizeMode="cover"
+              squareCrop
               placeholderText="♪"
             />
           </View>

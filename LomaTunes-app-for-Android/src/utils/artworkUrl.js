@@ -182,3 +182,15 @@ export function backdropArtworkUrl(uri) {
     },
   );
 }
+
+/** Same Google artwork cropped square by the CDN (album art in a
+ * 16:9 thumbnail is padded with bars; the square crop removes
+ * them instead of letterboxing the card). */
+export function squareArtworkUrl(uri, size = LIST_ARTWORK_TARGET) {
+  if (typeof uri !== 'string' || !GOOGLE_ARTWORK_HOST.test(uri)) return null;
+  if (/[=-]w\d+-h\d+/.test(uri)) {
+    return uri.replace(/([=-])w\d+-h\d+/, `$1w${size}-h${size}-c`);
+  }
+  if (/[=-]s\d+/.test(uri)) return uri.replace(/([=-])s\d+/, `$1s${size}-c`);
+  return null;
+}
