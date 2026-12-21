@@ -32,7 +32,7 @@ export async function getPythonStatus() {
       available: s?.search_ready === true || s?.success === true,
       initialized: s?.python_initialized === true,
       pythonVersion: s?.python_version || '',
-      providerVersion: s?.provider || '',
+      providerVersion: s?.provider_version || '',
       appVersion,
     };
   } catch (e) {

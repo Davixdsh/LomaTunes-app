@@ -472,6 +472,7 @@ std::string EmbeddedPython::callPython(Job& job) {
         ",\"stage\":\"" + (ready ? "ready" : "import") + "\"" +
         ",\"python_version\":\"" + jsonEscape(Py_GetVersion()) + "\"" +
         ",\"provider\":\"innertube\"" +
+        ",\"provider_version\":\"" + jsonEscape(mainVersion) + "\"" +
         ",\"imports\":{\"ytdlp_main\":" + (shared ? "true" : "false") + "}" +
         (ready ? "" : ",\"code\":\"PYTHON_IMPORT_FAILED\",\"error\":\"" +
                           jsonEscape(importError) + "\"") +
