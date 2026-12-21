@@ -115,8 +115,12 @@ test('fullscreen geometry: DPI first, settle observer + bounce, logged rects', (
   assert.match(src, /\+\+g_fullscreenSettleTicks >= 5/);
   assert.match(src, /timer\.Stop\(\)/);
   assert.match(src, /FullscreenLateResize\(g_fullscreenSettleSeq\)/);
-  // One bounded correction only: settled rect short of monitor.
-  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 1);
+  // Three bounded sites only (Davi 0.6.5 grey bands): correction
+  // when the settled rect is short of the monitor, else the
+  // height-1 surface bounce and its restore on a separate turn.
+  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 3);
+  assert.match(src, /bounce\.Height -= 1/);
+  assert.match(src, /fullscreen surface bounce restored/);
   assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);
   // Toggle bumps seq + resets dedupe; bounce re-checks both.
   assert.match(src, /\+\+g_fullscreenSeq;/);

@@ -103,8 +103,11 @@ export default function DataManagementScreen({ navigation }) {
       {!!usage && (
         <Text style={styles.info}>
           {`Músicas baixadas: ${usage.downloads.count} (${formatBytes(usage.downloads.bytes)})\n`}
-          {`Cache: ${formatBytes(usage.cacheBytes)}\n`}
-          {`Dados do aplicativo: ${formatBytes(usage.dataBytes)}`}
+          {`Cache de músicas: ${formatBytes(usage.media?.audio?.bytes)}\n`}
+          {`Cache de videoclipes: ${formatBytes(usage.media?.video?.bytes)}\n`}
+          {`Cache de letras, capas e buscas: ${formatBytes(usage.keyCacheBytes)}\n`}
+          {`Dados do aplicativo: ${formatBytes(usage.dataBytes)}\n`}
+          {`Total: ${formatBytes(usage.totalBytes)}`}
         </Text>
       )}
 

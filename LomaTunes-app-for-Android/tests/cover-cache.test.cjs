@@ -77,6 +77,15 @@ test('data management screen: cache buttons moved from Profile, clear data/cache
     'Limpar cache de capas', 'Limpar dados do aplicativo']) {
     assert.ok(screen.includes(label), label);
   }
+  // Storage usage must count the media cache FILES, not only
+  // AsyncStorage keys, and offer deleting every download.
+  assert.ok(screen.includes('Apagar todas as músicas baixadas'));
+  assert.ok(screen.includes('Cache de músicas:'));
+  assert.ok(screen.includes('Cache de videoclipes:'));
+  assert.ok(screen.includes('Total:'));
+  const usage = read('src/services/dataManagementService.js');
+  assert.match(usage, /mediaCacheStats\(\)/);
+  assert.match(usage, /totalBytes = downloads\.bytes \+ mediaCacheBytes \+ storageBytes/);
   const app = read('App.js');
   assert.match(app, /name="DataManagement"/);
 });

@@ -408,7 +408,8 @@ export async function clearMediaCache(type) {
   return { success: true, removed: removed.size, freedBytes };
 }
 
-export function mediaCacheStats() {
+export async function mediaCacheStats() {
+  await loadRegistry();
   const stats = { audio: { files: 0, bytes: 0 }, video: { files: 0, bytes: 0 } };
   Object.values(memoryRegistry || {}).forEach(e => {
     if (stats[e?.type]) { stats[e.type].files += 1; stats[e.type].bytes += Number(e.fileSize) || 0; }

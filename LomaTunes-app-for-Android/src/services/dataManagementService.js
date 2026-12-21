@@ -10,7 +10,7 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearLyricsCache } from './lyricsService';
-import { clearMediaCache } from './cacheMaintenanceService';
+import { clearMediaCache, mediaCacheStats } from './cacheMaintenanceService';
 import { clearCoverCache } from './coverCacheService';
 import { getActiveProfileId, DEFAULT_PROFILE_ID, clearActiveProfileIdentity, loadProfiles, resetProfilesMemory, profileScopedKeyFor, removeProfile } from './profileService';
 import { getUserId, logoutUser } from './userService';
@@ -28,14 +28,19 @@ import { clearPlayerQueueSession } from './playerQueueSession';
 const CACHE_KEY_HINTS = ['cache', 'lyrics', 'cover', 'home', 'search'];
 
 /**
- * Storage usage for the management screen: downloaded songs (count +
- * bytes from the offline registry), cache keys and total app data in
- * AsyncStorage (key + value bytes).
+ * Storage usage for the management screen. Downloads and the media
+ * cache are FILES, so their bytes come from their registries; lyrics,
+ * covers and search caches live in AsyncStorage keys. App data is the
+ * non-cache AsyncStorage (playlists, favorites, preferences...), and
+ * the total is everything known added once, without double counting.
  */
 export async function getStorageUsage() {
   const downloads = await getOfflineUsage().catch(() => ({ count: 0, bytes: 0 }));
-  let cacheBytes = 0;
-  let dataBytes = 0;
+  const media = await mediaCacheStats().catch(() => ({
+    audio: { files: 0, bytes: 0 }, video: { files: 0, bytes: 0 },
+  }));
+  let keyCacheBytes = 0;
+  let storageBytes = 0;
   try {
     const keys = typeof AsyncStorage.getAllKeys === 'function'
       ? await AsyncStorage.getAllKeys() : [];
@@ -43,12 +48,17 @@ export async function getStorageUsage() {
       ? await AsyncStorage.multiGet(keys) : [];
     for (const [key, value] of pairs) {
       const bytes = String(key).length + String(value || '').length;
-      dataBytes += bytes;
+      storageBytes += bytes;
       const lower = String(key).toLowerCase();
-      if (CACHE_KEY_HINTS.some(hint => lower.includes(hint))) cacheBytes += bytes;
+      if (CACHE_KEY_HINTS.some(hint => lower.includes(hint))) keyCacheBytes += bytes;
     }
   } catch (_) {}
-  return { downloads, cacheBytes, dataBytes };
+  const mediaCacheBytes = (Number(media.audio?.bytes) || 0)
+    + (Number(media.video?.bytes) || 0);
+  const cacheBytes = mediaCacheBytes + keyCacheBytes;
+  const dataBytes = Math.max(0, storageBytes - keyCacheBytes);
+  const totalBytes = downloads.bytes + mediaCacheBytes + storageBytes;
+  return { downloads, media, keyCacheBytes, cacheBytes, dataBytes, totalBytes };
 }
 
 export async function clearAllCache() {

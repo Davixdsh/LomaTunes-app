@@ -351,16 +351,14 @@ void LogWindowGeometry(
 // Runs on the UI dispatcher; the restore half of the bounce is a
 // separate dispatcher turn so each size is really delivered.
 void FullscreenLateResize(int seq) {
-  // Containment after 0.5.6: no MoveAndResize bounce (height-1
-  // then restore). Resizing a FullScreen presenter window while
-  // XamlIsland/MediaPlayer/DWM were stressed coincided with shell
-  // collapse and corrupt minimized thumbnail. The only geometry
-  // work left is one bounded correction: if the settled window
-  // rect is still short of the monitor rect (white/grey border on
-  // the short side, Davi 0.6.3), move/resize once to the monitor
-  // rect. Sequence + presenter are re-checked so leaving
-  // fullscreen mid-settle can never resize the restored window,
-  // and a window already covering the monitor is never touched.
+  // One bounded late geometry step, after the presenter settles:
+  // if the settled window rect is still short of the monitor rect
+  // (white/grey border on the short side, Davi 0.6.3), move/resize
+  // once to the monitor rect; if it already covers the monitor but
+  // the surface did not follow (dark grey bands, Davi 0.6.5), one
+  // height-1 bounce + restore forces the surface resize. Sequence
+  // + presenter are re-checked before every step, so leaving
+  // fullscreen mid-settle can never resize the restored window.
   if (seq != g_fullscreenSeq || !g_appWindow) return;
   try {
     using namespace winrt::Microsoft::UI::Windowing;
