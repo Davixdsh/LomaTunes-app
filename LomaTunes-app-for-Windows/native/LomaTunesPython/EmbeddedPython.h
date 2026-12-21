@@ -10,6 +10,8 @@
 //      playback: 1 dedicated worker (stream extraction, highest priority)
 //      catalog:  2 workers (search/playlists/status)
 //      lyrics:   1 worker (romanization)
+//      offline:  1 dedicated worker (user download; never queued
+//                behind or evicted by catalog work)
 //    CPython's GIL still serializes pure-Python bytecode, but network waits
 //    release it; each worker acquires the GIL per call
 //    through PyGILState_Ensure. Catalog HTTP clients are thread-local in
@@ -64,8 +66,8 @@ class EmbeddedPython {
   EmbeddedPython& operator=(const EmbeddedPython&) = delete;
 
  private:
-  enum class Lane : size_t { Playback = 0, Catalog = 1, Lyrics = 2 };
-  static constexpr size_t kLaneCount = 3;
+  enum class Lane : size_t { Playback = 0, Catalog = 1, Lyrics = 2, Offline = 3 };
+  static constexpr size_t kLaneCount = 4;
 
   struct Job {
     std::string function;  // request_json | romanize_json | status

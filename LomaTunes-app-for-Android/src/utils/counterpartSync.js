@@ -120,6 +120,27 @@ export function officialClipCounterpart(track) {
 }
 
 /**
+ * The official studio-audio counterpart of a videoclip track, or
+ * null. Mirror of officialClipCounterpart: only an ATV counterpart
+ * counts as the audio; an unknown-type counterpart is accepted only
+ * when the track itself is declared OMV (the pair of a clip slot).
+ * This is the ONLY way back from a clip to its audio -- Davi's rule
+ * (2026-12-20) forbids searching another audio version by
+ * title/artist; Músicas/Home/queue tracks already are the ATV.
+ */
+export function officialAudioCounterpart(track) {
+  const counterpart = trackCounterpart(track);
+  if (!counterpart) return null;
+  if (counterpart.musicVideoType.endsWith('_ATV')) return counterpart;
+  const primaryType = String(
+    track?.musicVideoType || track?.videoType || '');
+  if (!counterpart.musicVideoType && primaryType.endsWith('_OMV')) {
+    return counterpart;
+  }
+  return null;
+}
+
+/**
  * Translate a position between the primary and counterpart timelines.
  *
  * Policy (no invented timestamps, never skips music, never lands past

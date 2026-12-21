@@ -28,12 +28,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import { fetchLyricsForTrack } from './lyricsService';
 import { getVideoId, cleanArtistName, cleanTrackArtistFields } from './artistService';
-import { resolveAudioSource } from './audioSourceService';
+import { officialAudioCounterpart } from '../utils/counterpartSync';
 import {
   profileScopedKey, profileScopedKeyFor, getActiveProfileId,
   loadProfiles, onProfileChange,
 } from './profileService';
 import { listLocalPlaylists, getLocalPlaylistTracks } from './playlistStore';
+import { logEvent } from './diagnosticsService';
 
 const STORAGE_KEY = '@lomatunes_offline_v1';
 export const DOWNLOADS_PLAYLIST_ID = '__lomatunes_downloads__';
@@ -86,8 +87,13 @@ async function loadRegistry() {
 function persistRegistry() {
   const snapshot = JSON.stringify(registryCache || {});
   const key = profileScopedKey(STORAGE_KEY);
-  writeChain = writeChain.then(() => AsyncStorage.setItem(key, snapshot)).catch(() => {});
-  return writeChain;
+  // The caller sees a failed write (a download whose registry never
+  // reached disk must not report success); the chain itself recovers
+  // so the next write is not poisoned by this one.
+  const write = writeChain.catch(() => {})
+    .then(() => AsyncStorage.setItem(key, snapshot));
+  writeChain = write.catch(() => {});
+  return write;
 }
 
 export async function getOfflineEntry(track) {
@@ -125,14 +131,18 @@ export function offlineCoverUrl(track) {
 }
 
 /** Fill missing lyrics/cover of an existing entry (cache first, then
- * a real request). Failures keep the entry as it was. */
+ * a real request). Returns the entry plus why a gap stayed open, so
+ * the UI never calls an incomplete download a complete success. */
 async function fillEntryGaps(track, entry) {
   let changed = false;
+  let lyricsError = null;
+  let artworkError = null;
   if (!entry.lyrics) {
     const lyrics = await fetchLyricsForTrack(track)
       .then(result => (result?.ok ? result.data : null))
       .catch(() => null);
     if (lyrics) { entry.lyrics = lyrics; changed = true; }
+    else lyricsError = 'Não foi possível salvar a letra agora.';
   }
   if (!entry.artworkPath && entry.filePath) {
     const cover = offlineCoverUrl(track);
@@ -140,6 +150,10 @@ async function fillEntryGaps(track, entry) {
       const result = await YtDlpBridge.downloadOfflineArtwork(entry.filePath, cover)
         .catch(() => null);
       if (result?.artworkPath) { entry.artworkPath = result.artworkPath; changed = true; }
+      else artworkError = result?.error || result?.artworkError?.error
+        || 'Não foi possível salvar a capa agora.';
+    } else {
+      artworkError = 'A música não tem capa para baixar.';
     }
   }
   if (changed) {
@@ -148,7 +162,7 @@ async function fillEntryGaps(track, entry) {
     await persistRegistry();
     emitOfflineChange();
   }
-  return entry;
+  return { entry, lyricsError, artworkError };
 }
 
 /**
@@ -166,20 +180,37 @@ export async function downloadTrackOffline(track, options = {}) {
   const key = offlineTrackKey(track);
   if (!key) return { success: false, error: 'Faixa sem identificação para download.' };
   const existing = await getOfflineEntry(track);
-  if (existing?.filePath) {
-    const filled = await fillEntryGaps(track, existing).catch(() => existing);
-    options.onProgress?.({ percent: 100, status: 'skipped' });
-    return { success: true, entry: filled, alreadyDownloaded: true };
-  }
   if (options.controller?.cancelled) {
     return { success: false, cancelled: true, error: 'Download cancelado.' };
   }
 
-  const resolved = await resolveAudioSource(track).catch(() => null);
-  const url = resolved?.uri || track.uri;
+  // Davi's rule (2026-12-20): never search/identify another audio
+  // version. A Músicas/Home/queue track already IS the studio ATV,
+  // so the download extracts this very videoId. A videoclip (OMV)
+  // goes back to audio only through its official counterpart; with
+  // no counterpart it downloads its own audio stream -- still no
+  // title/artist search, no identification delay, no wrong version.
+  const primaryType = String(track.musicVideoType || track.videoType || '');
+  const audioCounterpart = primaryType.endsWith('_OMV')
+    ? officialAudioCounterpart(track) : null;
+  const downloadVideoId = audioCounterpart?.videoId
+    || getVideoId(track) || track.videoId || track.id || null;
+  const url = downloadVideoId && /^[A-Za-z0-9_-]{11}$/.test(String(downloadVideoId))
+    ? `https://www.youtube.com/watch?v=${downloadVideoId}`
+    : track.uri;
+  const downloadSource = audioCounterpart ? 'counterpart'
+    : primaryType.endsWith('_OMV') ? 'selected-omv' : 'selected-atv';
   if (!url || !/^https?:\/\//i.test(url)) {
     return { success: false, error: 'Faixa sem endereço para download.' };
   }
+
+  // An existing registry entry is NOT proof: the file may be missing
+  // or truncated (the old shortcut marked it downloaded anyway).
+  // Always go through Python, which reuses a validated file on disk
+  // instantly and really re-downloads a missing/invalid one.
+  logEvent('CACHE', 'Download offline iniciado', {
+    detail: { key, alreadyRegistered: !!existing?.filePath, downloadSource },
+  });
 
   // Lyrics in parallel with the audio download, while there is
   // internet: cache hit resolves instantly, a miss is requested.
@@ -202,14 +233,18 @@ export async function downloadTrackOffline(track, options = {}) {
   let settled = false;
   downloadPromise.then(() => { settled = true; }, () => { settled = true; });
   // Poll this song's percent without blocking anything: status runs
-  // on the other catalog worker/thread beside the download.
+  // beside the dedicated download lane/thread. Percent is monotonic
+  // even when a retry restarts the byte count.
+  let maxPercent = 0;
   while (!settled) {
     if (options.controller?.cancelled) requestCancel();
     const status = await YtDlpBridge.offlineDownloadStatus(downloadId)
       .catch(() => null);
     if (status && !settled) {
+      maxPercent = Math.max(maxPercent,
+        Math.max(0, Math.min(100, Math.round(Number(status.percent) || 0))));
       options.onProgress?.({
-        percent: Math.max(0, Math.min(100, Math.round(Number(status.percent) || 0))),
+        percent: maxPercent,
         downloaded: Number(status.downloaded) || 0,
         total: Number(status.total) || 0,
         status: status.status || 'downloading',
@@ -223,22 +258,56 @@ export async function downloadTrackOffline(track, options = {}) {
   if (options.controller?.cancelCurrent === requestCancel) {
     options.controller.cancelCurrent = null;
   }
-  if (!result?.success || !result.filePath) {
+  if (!result?.success || !result.filePath || !(Number(result.fileSize) > 0)) {
     if (result?.cancelled || cancelRequested) {
+      logEvent('CACHE', 'Download offline cancelado', {
+        level: 'warn', detail: { key },
+      });
       return { success: false, cancelled: true, error: 'Download cancelado.' };
     }
-    return { success: false, error: result?.error || 'Falha ao baixar a música.', code: result?.code };
+    // Python proved there is no validated audio file: a stale
+    // registry entry must not keep claiming this song is downloaded.
+    if (existing?.filePath) {
+      const registry = await loadRegistry();
+      if (registry[key]?.filePath === existing.filePath) {
+        delete registry[key];
+        await persistRegistry().catch(() => {});
+        emitOfflineChange();
+      }
+    }
+    const error = result?.success
+      ? 'O áudio não foi salvo no aparelho. Tente baixar de novo.'
+      : (result?.error || 'Falha ao baixar a música.');
+    logEvent('CACHE', 'Download offline falhou', {
+      level: 'error',
+      detail: {
+        key, code: result?.code || null, stage: result?.stage || null,
+        artworkSaved: !!result?.artworkPath,
+      },
+    });
+    return {
+      success: false, error, code: result?.code || 'OFFLINE_AUDIO_MISSING',
+      stage: result?.stage || null,
+    };
   }
   options.onProgress?.({ percent: 100, status: 'downloaded' });
 
-  const lyrics = await lyricsPromise;
+  // Lyrics ran in parallel the whole download; cap the extra wait
+  // so a slow lyrics provider cannot hold a finished audio hostage
+  // (the gap warning + safe retry cover the rest).
+  const lyricsWaitStarted = Date.now();
+  const lyrics = await Promise.race([
+    lyricsPromise,
+    new Promise(resolve => { const t = setTimeout(() => resolve(null), 10000); t?.unref?.(); }),
+  ]);
+  const lyricsWaitMs = Date.now() - lyricsWaitStarted;
   const entry = {
     key,
     filePath: result.filePath,
     artworkPath: result.artworkPath || null,
     ext: result.ext || 'm4a',
     fileSize: result.fileSize || 0,
-    downloadedAt: Date.now(),
+    downloadedAt: existing?.downloadedAt || Date.now(),
     track: {
       id: track.id || track.videoId || null,
       videoId: track.videoId || track.id || null,
@@ -250,16 +319,61 @@ export async function downloadTrackOffline(track, options = {}) {
       artworkUrl: track.artworkUrl || track.thumbnail || null,
     },
     // Snapshot so lyrics survive even a lyrics-cache clear on update.
-    lyrics: lyrics || null,
+    lyrics: lyrics || existing?.lyrics || null,
   };
   const registry = await loadRegistry();
+  const previous = registry[key];
   registry[key] = entry;
-  await persistRegistry();
+  try {
+    await persistRegistry();
+  } catch (_) {
+    if (previous) registry[key] = previous; else delete registry[key];
+    logEvent('CACHE', 'Download offline sem registro salvo', {
+      level: 'error', detail: { key, code: 'OFFLINE_REGISTRY_WRITE_ERROR' },
+    });
+    return {
+      success: false, code: 'OFFLINE_REGISTRY_WRITE_ERROR',
+      error: 'O áudio baixou, mas não foi possível salvar o registro no aparelho. Tente de novo.',
+    };
+  }
   emitOfflineChange();
-  // Cover still missing (the parallel request failed): one more try
-  // now that the audio is safe; failure keeps the download.
-  if (!entry.artworkPath) await fillEntryGaps(track, entry).catch(() => {});
-  return { success: true, entry };
+  // Cover/lyrics still missing: one more try now that the audio is
+  // safe. A remaining gap is a visible warning with a safe retry
+  // (tapping Baixar again fills only the gap), never a silent
+  // "complete" success.
+  let artworkError = result.artworkError?.error || null;
+  let lyricsError = entry.lyrics ? null : 'Não foi possível salvar a letra agora.';
+  if (!entry.artworkPath || !entry.lyrics) {
+    const filled = await fillEntryGaps(track, entry).catch(() => null);
+    if (filled) {
+      artworkError = entry.artworkPath ? null : filled.artworkError;
+      lyricsError = entry.lyrics ? null : filled.lyricsError;
+    }
+  }
+  const warnings = [artworkError, lyricsError].filter(Boolean);
+  logEvent('CACHE', warnings.length
+    ? 'Download offline salvo com aviso' : 'Download offline concluído', {
+    level: warnings.length ? 'warn' : 'success',
+    detail: {
+      key, fileSize: entry.fileSize, fromCache: result.fromCache === true,
+      artworkSaved: !!entry.artworkPath, lyricsSaved: !!entry.lyrics,
+      downloadAttempts: result.downloadAttempts || null,
+      extractionMs: result.timings?.extractionMs ?? null,
+      cdnDownloadMs: result.timings?.cdnDownloadMs ?? null,
+      artworkMs: result.timings?.artworkMs ?? null,
+      pythonTotalMs: result.timings?.totalMs ?? null,
+      lyricsWaitMs,
+    },
+  });
+  return {
+    success: true, entry,
+    alreadyDownloaded: !!(existing?.filePath && result.fromCache),
+    complete: warnings.length === 0,
+    warnings,
+    warning: warnings.length
+      ? `Áudio baixado, mas ${warnings.join(' ')} Toque em Baixar de novo para tentar completar.`
+      : null,
+  };
 }
 
 /**
@@ -270,7 +384,7 @@ export async function downloadTrackOffline(track, options = {}) {
  */
 export async function downloadTracksOffline(tracks, onProgress, controller) {
   const list = (tracks || []).filter(Boolean);
-  const results = { downloaded: 0, skipped: 0, failed: [], cancelled: false };
+  const results = { downloaded: 0, skipped: 0, failed: [], warnings: [], cancelled: false };
   for (let index = 0; index < list.length; index += 1) {
     if (controller?.cancelled) { results.cancelled = true; break; }
     const track = list[index];
@@ -288,6 +402,9 @@ export async function downloadTracksOffline(tracks, onProgress, controller) {
     }
     if (result.success && result.alreadyDownloaded) results.skipped += 1;
     else if (result.success) results.downloaded += 1;
+    if (result.success && result.warning) {
+      results.warnings.push({ track, warning: result.warning });
+    }
     else results.failed.push({ track, error: result.error });
     onProgress?.({
       index: index + 1,
@@ -333,7 +450,15 @@ export async function removeOfflineTrack(track) {
   const entry = registry[key];
   if (!entry) return { success: true, removed: false };
   delete registry[key];
-  await persistRegistry();
+  try {
+    await persistRegistry();
+  } catch (_) {
+    registry[key] = entry;
+    return {
+      success: false, removed: false,
+      error: 'Não foi possível atualizar o registro de downloads.',
+    };
+  }
   emitOfflineChange();
   const referenced = await pathsReferencedByOtherProfiles();
   const paths = [entry.filePath, entry.artworkPath]

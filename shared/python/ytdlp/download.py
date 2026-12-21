@@ -113,30 +113,83 @@ def _offline_dir(download_dir=None):
         return os.path.join(local_app_data, "LomaTunes", "offline")
     return os.path.join(os.path.expanduser("~"), ".lomatunes", "offline")
 
-def _download_artwork(artwork_url, base_path):
+def _artwork_ext_for(data):
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def _valid_artwork_file(path):
+    try:
+        if os.path.getsize(path) <= 0:
+            return False
+        with open(path, "rb") as handle:
+            return _artwork_ext_for(handle.read(16)) is not None
+    except OSError:
+        return False
+
+
+def _download_artwork_detailed(artwork_url, base_path):
+    """(path, error): the cover is validated by signature (never by
+    Content-Type alone), written atomically, and a failure says why
+    instead of silently returning None."""
+    import urllib.error
     import urllib.request
-    if not artwork_url or not str(artwork_url).startswith(("https://", "http://")):
-        return None
     for ext in (".jpg", ".png", ".webp"):
         existing = base_path + ext
-        if os.path.isfile(existing) and os.path.getsize(existing) > 0:
-            return existing
+        if os.path.isfile(existing):
+            if _valid_artwork_file(existing):
+                return existing, None
+            try:
+                os.remove(existing)
+            except OSError:
+                pass
+    if not artwork_url or not str(artwork_url).startswith(("https://", "http://")):
+        return None, {"code": "OFFLINE_ARTWORK_UNAVAILABLE",
+                      "error": "A música não tem capa para baixar."}
     try:
         request = urllib.request.Request(
             str(artwork_url),
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-        with urllib.request.urlopen(request, timeout=20) as response:
-            content_type = (response.headers.get("Content-Type") or "").lower()
+        with urllib.request.urlopen(request, timeout=8) as response:
             data = response.read(10 * 1024 * 1024 + 1)
-        if not data or len(data) > 10 * 1024 * 1024:
-            return None
-        ext = ".png" if "png" in content_type else ".webp" if "webp" in content_type else ".jpg"
-        path = base_path + ext
-        with open(path, "wb") as handle:
+    except urllib.error.HTTPError as exc:
+        return None, {"code": "OFFLINE_ARTWORK_NETWORK",
+                      "error": f"Não foi possível baixar a capa (HTTP {exc.code})."}
+    except OSError:
+        return None, {"code": "OFFLINE_ARTWORK_NETWORK",
+                      "error": "Falha de rede ao baixar a capa."}
+    if not data or len(data) > 10 * 1024 * 1024:
+        return None, {"code": "OFFLINE_ARTWORK_INVALID",
+                      "error": "A capa baixada veio vazia ou grande demais."}
+    ext = _artwork_ext_for(data)
+    if not ext:
+        return None, {"code": "OFFLINE_ARTWORK_INVALID",
+                      "error": "A capa baixada não é uma imagem válida."}
+    path = base_path + ext
+    part = path + ".part"
+    try:
+        with open(part, "wb") as handle:
             handle.write(data)
-        return path
-    except Exception:
-        return None
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(part, path)
+    except OSError:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        return None, {"code": "OFFLINE_WRITE_ERROR",
+                      "error": "Não foi possível gravar a capa no disco."}
+    return path, None
+
+
+def _download_artwork(artwork_url, base_path):
+    return _download_artwork_detailed(artwork_url, base_path)[0]
 
 # Offline download jobs: progress + cancellation for the JS UI. The
 # download itself runs on one bridge thread/lane; status and cancel
@@ -194,9 +247,52 @@ def download_offline_track(url, artwork_url=None, download_dir=None,
     pre-existing file reused from another profile is never deleted.
     """
     target_dir = _offline_dir(download_dir)
-    os.makedirs(target_dir, exist_ok=True)
     _offline_job_update(download_id, status="downloading", downloaded=0,
                         total=0, percent=0, cancelled=False)
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError:
+        error = {"success": False, "code": "OFFLINE_WRITE_ERROR",
+                 "stage": "OFFLINE_DOWNLOAD",
+                 "error": "Não foi possível criar a pasta de downloads offline."}
+        _offline_job_update(download_id, status="error",
+                            code=error["code"], error=error["error"])
+        return error
+
+    # Cover independently AND in parallel with the audio: it used to
+    # run only after the audio, so one audio failure also lost the
+    # cover; running it first in series would instead delay the
+    # audio by the cover request. A cover saved here is reused by
+    # the retry; its failure is reported, never silently swallowed.
+    import time as _time
+    total_started = _time.monotonic()
+    base_path = os.path.join(target_dir, stream_api._video_id(url))
+    artwork_existed = any(
+        os.path.isfile(base_path + ext) and _valid_artwork_file(base_path + ext)
+        for ext in (".jpg", ".png", ".webp"))
+    artwork_box = {}
+
+    def fetch_artwork():
+        started = _time.monotonic()
+        path, error = _download_artwork_detailed(artwork_url, base_path)
+        artwork_box.update(path=path, error=error,
+                           ms=int((_time.monotonic() - started) * 1000))
+
+    artwork_thread = None
+    if not _offline_cancelled(download_id):
+        artwork_thread = threading.Thread(target=fetch_artwork, daemon=True)
+        artwork_thread.start()
+
+    def join_artwork():
+        if artwork_thread is not None:
+            # The cover request itself times out in 8s; never let it
+            # hold the finished audio hostage beyond that.
+            artwork_thread.join(timeout=9)
+        if artwork_thread is not None and artwork_thread.is_alive():
+            return None, {"code": "OFFLINE_ARTWORK_NETWORK",
+                          "error": "A capa demorou demais para baixar."}, 9000
+        return (artwork_box.get("path"), artwork_box.get("error"),
+                artwork_box.get("ms", 0))
 
     def progress(downloaded, total):
         _offline_job_update(download_id, downloaded=downloaded, total=total)
@@ -204,31 +300,63 @@ def download_offline_track(url, artwork_url=None, download_dir=None,
     result = stream_api.get_audio_file(
         url, "high", target_dir, cleanup=False, progress=progress,
         cancelled=lambda: _offline_cancelled(download_id))
+    artwork_path, artwork_error, artwork_ms = join_artwork()
     if not result.get("success") or not result.get("filePath"):
         _offline_job_update(
             download_id,
-            status="cancelled" if result.get("cancelled") else "error")
-        return result
-    if _offline_cancelled(download_id):
-        # Cancel landed after the rename (e.g. during the cover step):
-        # a file this download created goes away; a reused file that
-        # another profile may reference stays.
+            status="cancelled" if result.get("cancelled") else "error",
+            code=result.get("code"), error=result.get("error"))
+        return {**result, "stage": result.get("stage") or "OFFLINE_DOWNLOAD",
+                "artworkPath": artwork_path, "artworkError": artwork_error,
+                "timings": {"artworkMs": artwork_ms,
+                            "totalMs": int((_time.monotonic() - total_started) * 1000)}}
+    # Success means a real validated audio file on disk, not a path.
+    if not stream_api.valid_audio_file(result["filePath"]):
         if not result.get("fromCache"):
             try:
                 os.remove(result["filePath"])
             except OSError:
                 pass
+        error = {"success": False, "code": "OFFLINE_AUDIO_INVALID",
+                 "stage": "OFFLINE_DOWNLOAD",
+                 "error": "O áudio baixado veio incompleto ou inválido.",
+                 "artworkPath": artwork_path, "artworkError": artwork_error}
+        _offline_job_update(download_id, status="error",
+                            code=error["code"], error=error["error"])
+        return error
+    if _offline_cancelled(download_id):
+        # Cancel landed after the rename: files this download created
+        # go away; reused files another profile may reference stay.
+        if not result.get("fromCache"):
+            try:
+                os.remove(result["filePath"])
+            except OSError:
+                pass
+        if artwork_path and not artwork_existed:
+            try:
+                os.remove(artwork_path)
+            except OSError:
+                pass
         _offline_job_update(download_id, status="cancelled")
         return {"success": False, "code": "CANCELLED", "cancelled": True,
                 "error": "Download cancelado."}
-    base_path = os.path.splitext(result["filePath"])[0]
-    artwork_path = _download_artwork(artwork_url, base_path)
-    size = result.get("fileSize") or 0
-    _offline_job_update(download_id, status="completed", downloaded=size,
-                        total=size, percent=100)
+    size = result.get("fileSize") or os.path.getsize(result["filePath"])
+    _offline_job_update(
+        download_id,
+        status="completed" if artwork_path else "completed_with_warning",
+        downloaded=size, total=size, percent=100,
+        code=(artwork_error or {}).get("code"),
+        error=(artwork_error or {}).get("error"))
     return {
-        **result, "offline": True,
-        "artworkPath": artwork_path,
+        **result, "offline": True, "fileSize": size,
+        "artworkPath": artwork_path, "artworkError": artwork_error,
+        "complete": bool(artwork_path),
+        "timings": {
+            "extractionMs": result.get("extractionMs"),
+            "cdnDownloadMs": result.get("cdnDownloadMs"),
+            "artworkMs": artwork_ms,
+            "totalMs": int((_time.monotonic() - total_started) * 1000),
+        },
         "downloadDir": target_dir,
     }
 
@@ -242,8 +370,12 @@ def download_offline_artwork(file_path, artwork_url):
     if parent != "offline":
         return {"success": False, "error": "Arquivo fora da biblioteca offline."}
     base_path = os.path.splitext(file_path)[0]
-    artwork_path = _download_artwork(artwork_url, base_path)
-    return {"success": bool(artwork_path), "artworkPath": artwork_path}
+    artwork_path, artwork_error = _download_artwork_detailed(
+        artwork_url, base_path)
+    return {"success": bool(artwork_path), "artworkPath": artwork_path,
+            "artworkError": artwork_error,
+            "code": (artwork_error or {}).get("code"),
+            "error": (artwork_error or {}).get("error")}
 
 
 def list_offline_files(download_dir=None, min_age_seconds=30):

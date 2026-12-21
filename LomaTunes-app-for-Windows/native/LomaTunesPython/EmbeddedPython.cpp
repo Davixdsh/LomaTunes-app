@@ -159,6 +159,11 @@ bool EmbeddedPython::initialize(const EmbeddedPythonConfig& config,
     workers_.emplace_back(&EmbeddedPython::workerLoop, this, Lane::Catalog);
     workers_.emplace_back(&EmbeddedPython::workerLoop, this, Lane::Catalog);
     workers_.emplace_back(&EmbeddedPython::workerLoop, this, Lane::Lyrics);
+    // The user's offline download gets its own worker: on the catalog
+    // lane it sat at priority 20 behind searches and could be evicted
+    // when the bounded queue filled (its own status polls included),
+    // which saved lyrics but never started the audio/cover.
+    workers_.emplace_back(&EmbeddedPython::workerLoop, this, Lane::Offline);
   });
   error = initError_;
   return initialized_;
@@ -177,10 +182,12 @@ bool IsPlaybackAction(const std::string& action) {
 int PriorityFor(const std::string& function, const std::string& action) {
   if (function == "status") return 100;
   if (IsPlaybackAction(action)) return 100;
-  // Offline progress/cancel must not wait behind catalog work: the
-  // download occupies one catalog worker, these run on the other.
+  // Offline progress/cancel must not wait behind catalog work; the
+  // download itself runs on the dedicated offline lane.
   if (action == "offline_download_status" ||
       action == "offline_download_cancel") return 90;
+  if (action == "offline_download") return 80;
+  if (action.rfind("offline_", 0) == 0) return 85;
   if (action == "search") return 50;
   if (action == "import_playlist") return 40;
   if (function == "romanize_json") return 50;
@@ -188,7 +195,12 @@ int PriorityFor(const std::string& function, const std::string& action) {
 }
 
 const char* LaneName(int lane) {
-  return lane == 0 ? "playback" : lane == 1 ? "catalog" : "lyrics";
+  return lane == 0 ? "playback" : lane == 1 ? "catalog"
+         : lane == 2 ? "lyrics" : "offline";
+}
+
+bool IsOfflineAction(const std::string& action) {
+  return action == "offline_download";
 }
 
 std::string WithTiming(std::string output, const char* lane,
@@ -294,11 +306,18 @@ std::future<std::string> EmbeddedPython::enqueue(std::shared_ptr<Job> job) {
     // bounded: stale low-priority work is dropped instead of accumulating
     // behind typing/recommendations.
     if (job->lane == Lane::Catalog && queue.size() >= 16) {
-      auto victim = std::min_element(
-          queue.begin(), queue.end(), [](const auto& a, const auto& b) {
-            return a->priority != b->priority ? a->priority < b->priority
-                                              : a->sequence < b->sequence;
-          });
+      // Offline control work (status/cancel/artwork/list/delete) is
+      // user-initiated and never a victim, whatever the backlog.
+      auto victim = queue.end();
+      for (auto it = queue.begin(); it != queue.end(); ++it) {
+        if ((*it)->action.rfind("offline_", 0) == 0) continue;
+        if (victim == queue.end() ||
+            (*it)->priority < (*victim)->priority ||
+            ((*it)->priority == (*victim)->priority &&
+             (*it)->sequence < (*victim)->sequence)) {
+          victim = it;
+        }
+      }
       if (victim != queue.end() && (*victim)->priority <= job->priority) {
         (*victim)->cancelled = true;
         inFlight_.erase((*victim)->key);
@@ -349,7 +368,8 @@ std::future<std::string> EmbeddedPython::request(std::string action,
   job->function = "request_json";
   job->action = action;
   job->payloadJson = payloadJson;
-  job->lane = IsPlaybackAction(action) ? Lane::Playback : Lane::Catalog;
+  job->lane = IsPlaybackAction(action) ? Lane::Playback
+              : IsOfflineAction(action) ? Lane::Offline : Lane::Catalog;
   job->priority = PriorityFor(job->function, action);
   job->key = job->function + ":" + action + ":" + payloadJson;
   return enqueue(std::move(job));
@@ -553,7 +573,7 @@ void EmbeddedPython::shutdown() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (stopping_) return;
     stopping_ = true;
-    for (auto lane : {Lane::Playback, Lane::Catalog, Lane::Lyrics}) {
+    for (auto lane : {Lane::Playback, Lane::Catalog, Lane::Lyrics, Lane::Offline}) {
       cancelQueuedLocked(lane, "", cancelled);
       for (auto tid : runningThreadIds_[static_cast<size_t>(lane)]) {
         running.push_back(tid);

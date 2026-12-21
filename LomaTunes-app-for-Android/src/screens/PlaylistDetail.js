@@ -167,6 +167,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       if (result.downloaded) parts.push(`${result.downloaded} baixada${result.downloaded === 1 ? '' : 's'}`);
       if (result.skipped) parts.push(`${result.skipped} já estava${result.skipped === 1 ? '' : 'm'} no aparelho`);
       if (result.failed.length) parts.push(`${result.failed.length} falhou${result.failed.length === 1 ? '' : 'ram'}`);
+      if (result.warnings?.length) parts.push(`${result.warnings.length} sem capa ou letra (toque em baixar de novo para completar)`);
       Alert.alert('Download offline', parts.join(' · ') || 'Nada para baixar.');
     } catch (err) {
       Alert.alert('Download offline', err?.message || 'Falha ao baixar a playlist.');
@@ -191,6 +192,8 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       setOffline(await getOfflineEntries().catch(() => offline));
       if (result.failed.length) {
         Alert.alert('Download offline', result.failed[0].error || 'Falha ao baixar a música.');
+      } else if (result.warnings?.length) {
+        Alert.alert('Download offline', result.warnings[0].warning);
       }
     } finally {
       downloadControllerRef.current = null;

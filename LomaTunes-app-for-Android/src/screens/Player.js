@@ -480,6 +480,19 @@ export default function PlayerScreen({ route, navigation }) {
       });
     }
 
+    // Offline snapshot first: a downloaded song shows its saved
+    // lyrics immediately with no internet; a fresher online result
+    // below may still replace it, a failure never erases it.
+    let offlineLyrics = null;
+    try {
+      const { getOfflineEntry } = await import('../services/offlineService');
+      const entry = await getOfflineEntry(track);
+      if (entry?.lyrics && lyricsReqIdRef.current === requestId && displayed) {
+        offlineLyrics = entry.lyrics;
+        setLyrics({ status: 'ready', key, data: entry.lyrics });
+      }
+    } catch (_) {}
+
     const result = await fetchLyricsForTrack(track, {
       force: options.force === true,
       onCover: (cover) => {
@@ -491,16 +504,7 @@ export default function PlayerScreen({ route, navigation }) {
     // Response from an old request/song change: never apply.
     if (lyricsReqIdRef.current !== requestId || !displayed) return;
     if (result.ok) { setLyrics({ status: 'ready', key, data: result.data }); return; }
-    // Offline download snapshot: lyrics saved with the song win over an
-    // unavailable/error state when there is no internet.
-    try {
-      const { getOfflineEntry } = await import('../services/offlineService');
-      const entry = await getOfflineEntry(track);
-      if (entry?.lyrics && lyricsReqIdRef.current === requestId) {
-        setLyrics({ status: 'ready', key, data: entry.lyrics });
-        return;
-      }
-    } catch (_) {}
+    if (offlineLyrics) return; // saved lyrics already on screen
     if (result.status === 'unavailable') setLyrics({ status: 'unavailable', key, data: null });
     else setLyrics({ status: 'error', key, data: null });
   }, []);

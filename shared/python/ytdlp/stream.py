@@ -177,41 +177,265 @@ def _video_id(url: str) -> str:
     import hashlib
     return "vid_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:12]
 
+def valid_audio_file(path: str) -> bool:
+    """A downloaded/cached audio file is real: non-trivial size and a
+    container signature matching its extension. A truncated or HTML
+    error body renamed to .m4a must never count as downloaded."""
+    try:
+        size = os.path.getsize(path)
+        if size < 512:
+            return False
+        with open(path, "rb") as handle:
+            head = handle.read(64)
+            ext = os.path.splitext(path)[1].lower()
+            if ext in (".m4a", ".mp4", ".aac"):
+                if len(head) >= 8 and head[4:8] == b"ftyp":
+                    # moov may sit at the end (non-faststart): scan
+                    # head + tail instead of trusting size alone.
+                    if b"moov" in head:
+                        return True
+                    tail = min(4 * 1024 * 1024, size)
+                    handle.seek(size - tail)
+                    return b"moov" in handle.read()
+                # Raw ADTS AAC.
+                return len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xF6) == 0xF0
+            if ext in (".webm", ".opus"):
+                return head[:4] in (b"\x1a\x45\xdf\xa3", b"OggS")
+            if ext == ".mp3":
+                return head[:3] == b"ID3" or (
+                    len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0)
+            return size > 0
+    except OSError:
+        return False
+
+
+_RANGE_CHUNK = 1024 * 1024
+_RANGE_WORKERS = 4
+
+
 def _download_direct(result: Dict[str, Any], path: str,
                      progress: Optional[Callable[[int, int], None]] = None,
                      cancelled: Optional[Callable[[], bool]] = None) -> str:
-    """Stream a direct CDN URL to path atomically (.part then rename)."""
+    """Download a direct CDN URL to path atomically (.part then rename).
+
+    Speed and reliability, measured against the old single full-body
+    GET: googlevideo throttles/refuses some plain GETs even when
+    extraction and its HEAD check succeeded -- the exact shape of a
+    download that saved lyrics but no audio, slowly. Fetch 1 MiB
+    Range chunks with the extraction headers, four in parallel once
+    the total is known (the same trick the Windows clip download
+    uses), validate every chunk length and the final total, and
+    only rename a complete file. A server that answers 200 to a
+    Range request gets the plain stream path.
+    """
     if result.get("protocol") == "m3u8" or str(result.get("url", "")).split("?")[0].endswith(".m3u8"):
         raise innertube.InnerTubeError("Formato de stream não encontrado para download direto",
                                        "YTDLP_FORMAT_NOT_FOUND")
     headers = {str(k): str(v) for k, v in (result.get("http_headers") or {}).items()}
-    request = urllib.request.Request(result["url"], headers=headers)
+    expected = 0
+    for field in ("filesize", "fileSize", "contentLength"):
+        try:
+            expected = int(result.get(field) or 0)
+        except (TypeError, ValueError):
+            expected = 0
+        if expected:
+            break
     part = path + ".part"
-    downloaded = 0
+    state = {"downloaded": 0, "total": expected}
+    import threading
+    lock = threading.Lock()
+
+    def check_cancelled():
+        if cancelled and cancelled():
+            raise InterruptedError("Download cancelado")
+
+    def report(amount):
+        with lock:
+            state["downloaded"] += amount
+            downloaded, total = state["downloaded"], state["total"]
+        if progress:
+            progress(downloaded, total)
+
+    def fetch_chunk(start, end):
+        """One validated Range chunk: (data, total_or_0)."""
+        last_error = None
+        for _attempt in range(3):
+            check_cancelled()
+            try:
+                request_headers = dict(headers)
+                request_headers["Range"] = f"bytes={start}-{end}"
+                request = urllib.request.Request(
+                    result["url"], headers=request_headers)
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    status = int(getattr(response, "status", 200) or 200)
+                    if status != 206:
+                        raise innertube.InnerTubeError(
+                            f"CDN recusou o download do áudio (HTTP {status})",
+                            "NETWORK_ERROR")
+                    match = re.match(
+                        r"bytes\s+(\d+)-(\d+)/(\d+|\*)",
+                        str(response.headers.get("Content-Range") or ""))
+                    if not match or int(match.group(1)) != start:
+                        raise innertube.InnerTubeError(
+                            "CDN devolveu um trecho inválido do áudio",
+                            "NETWORK_ERROR")
+                    want = int(match.group(2)) - start + 1
+                    data = response.read(want + 1)
+                    if len(data) != want:
+                        raise innertube.InnerTubeError(
+                            "Download do áudio veio truncado", "NETWORK_ERROR")
+                    total = int(match.group(3)) if match.group(3) != "*" else 0
+                    return data, total
+            except InterruptedError:
+                raise
+            except urllib.error.HTTPError as exc:
+                code = ("YTDLP_PROVIDER_BLOCKED"
+                        if exc.code in (403, 410) else "NETWORK_ERROR")
+                last_error = innertube.InnerTubeError(
+                    f"CDN recusou o download do áudio (HTTP {exc.code})", code)
+                if exc.code in (400, 401, 403, 404, 410, 416):
+                    raise last_error
+            except innertube.InnerTubeError as exc:
+                last_error = exc
+            except OSError as exc:
+                last_error = innertube.InnerTubeError(
+                    "Falha de rede ao baixar o áudio", "NETWORK_ERROR")
+                last_error.__cause__ = exc
+        raise last_error
+
+    def write_at(handle, offset, data):
+        with lock:
+            try:
+                handle.seek(offset)
+                handle.write(data)
+            except OSError as exc:
+                raise innertube.InnerTubeError(
+                    "Não foi possível gravar o áudio no disco",
+                    "OFFLINE_WRITE_ERROR") from exc
+
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            total = int(response.headers.get("Content-Length") or 0)
-            with open(part, "wb") as handle:
-                while True:
-                    if cancelled and cancelled():
-                        raise InterruptedError("Download cancelado")
-                    chunk = response.read(256 * 1024)
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    downloaded += len(chunk)
-                    if progress:
-                        progress(downloaded, total)
+        check_cancelled()
+        with open(part, "wb") as handle:
+            # First chunk doubles as the Range probe. A 200 answer
+            # means Range is ignored and this body IS the file.
+            first_end = _RANGE_CHUNK - 1
+            if expected:
+                first_end = min(first_end, expected - 1)
+            probe_headers = dict(headers)
+            probe_headers["Range"] = f"bytes=0-{first_end}"
+            probe = urllib.request.Request(result["url"], headers=probe_headers)
+            try:
+                response = urllib.request.urlopen(probe, timeout=20)
+            except urllib.error.HTTPError as exc:
+                code = ("YTDLP_PROVIDER_BLOCKED"
+                        if exc.code in (403, 410) else "NETWORK_ERROR")
+                raise innertube.InnerTubeError(
+                    f"CDN recusou o download do áudio (HTTP {exc.code})", code)
+            except OSError as exc:
+                raise innertube.InnerTubeError(
+                    "Falha de rede ao baixar o áudio", "NETWORK_ERROR") from exc
+            with response:
+                status = int(getattr(response, "status", 200) or 200)
+                if status == 200:
+                    state["total"] = int(
+                        response.headers.get("Content-Length") or expected or 0)
+                    while True:
+                        check_cancelled()
+                        try:
+                            chunk = response.read(256 * 1024)
+                        except OSError as exc:
+                            raise innertube.InnerTubeError(
+                                "Falha de rede ao baixar o áudio",
+                                "NETWORK_ERROR") from exc
+                        if not chunk:
+                            break
+                        write_at(handle, state["downloaded"], chunk)
+                        report(len(chunk))
+                elif status == 206:
+                    match = re.match(
+                        r"bytes\s+(\d+)-(\d+)/(\d+|\*)",
+                        str(response.headers.get("Content-Range") or ""))
+                    if not match or int(match.group(1)) != 0:
+                        raise innertube.InnerTubeError(
+                            "CDN devolveu um trecho inválido do áudio",
+                            "NETWORK_ERROR")
+                    if match.group(3) != "*":
+                        state["total"] = int(match.group(3))
+                    want = int(match.group(2)) + 1
+                    data = response.read(want + 1)
+                    if len(data) != want:
+                        raise innertube.InnerTubeError(
+                            "Download do áudio veio truncado", "NETWORK_ERROR")
+                    write_at(handle, 0, data)
+                    report(len(data))
+                    total = state["total"]
+                    if total and len(data) < total:
+                        handle.truncate(total)
+                        ranges = []
+                        offset = len(data)
+                        while offset < total:
+                            ranges.append(
+                                (offset, min(offset + _RANGE_CHUNK, total) - 1))
+                            offset += _RANGE_CHUNK
+                        if len(ranges) == 1:
+                            chunk, _ = fetch_chunk(*ranges[0])
+                            write_at(handle, ranges[0][0], chunk)
+                            report(len(chunk))
+                        else:
+                            from concurrent.futures import ThreadPoolExecutor
+                            def fetch_and_write(bounds):
+                                chunk, _ = fetch_chunk(*bounds)
+                                write_at(handle, bounds[0], chunk)
+                                report(len(chunk))
+                            with ThreadPoolExecutor(
+                                    max_workers=_RANGE_WORKERS) as pool:
+                                futures = [pool.submit(fetch_and_write, bounds)
+                                           for bounds in ranges]
+                                for future in futures:
+                                    future.result()
+                    elif not total:
+                        # Total unknown: sequential chunks until a
+                        # short one marks EOF.
+                        offset = len(data)
+                        while len(data) == _RANGE_CHUNK:
+                            data, _ = fetch_chunk(
+                                offset, offset + _RANGE_CHUNK - 1)
+                            write_at(handle, offset, data)
+                            report(len(data))
+                            offset += len(data)
+                else:
+                    raise innertube.InnerTubeError(
+                        f"CDN recusou o download do áudio (HTTP {status})",
+                        "NETWORK_ERROR")
+            handle.flush()
+            os.fsync(handle.fileno())
+        downloaded, total = state["downloaded"], state["total"]
         if downloaded <= 0:
-            raise innertube.InnerTubeError("Download vazio", "NETWORK_ERROR")
+            raise innertube.InnerTubeError("Download do áudio veio vazio",
+                                           "NETWORK_ERROR")
+        if total and downloaded != total:
+            raise innertube.InnerTubeError(
+                "Download do áudio veio truncado", "NETWORK_ERROR")
+        if expected and downloaded != expected:
+            raise innertube.InnerTubeError(
+                "Download do áudio veio com tamanho diferente do esperado",
+                "NETWORK_ERROR")
         os.replace(part, path)
         return path
-    except BaseException:
+    except (InterruptedError, innertube.InnerTubeError):
         try:
             os.remove(part)
         except OSError:
             pass
         raise
+    except OSError as exc:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise innertube.InnerTubeError(
+            "Não foi possível gravar o áudio no disco",
+            "OFFLINE_WRITE_ERROR") from exc
 
 def _cleanup_old(download_dir: str, keep_prefix: str, exts) -> None:
     try:
@@ -252,30 +476,89 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
     download_dir = download_dir or os.path.expanduser("~")
-    os.makedirs(download_dir, exist_ok=True)
+    try:
+        os.makedirs(download_dir, exist_ok=True)
+    except OSError as exc:
+        result = _error(
+            "Não foi possível criar a pasta de downloads offline",
+            innertube.InnerTubeError(
+                "Não foi possível criar a pasta de downloads offline",
+                "OFFLINE_WRITE_ERROR"))
+        result["stage"] = "OFFLINE_DOWNLOAD"
+        result["exceptionClass"] = type(exc).__name__
+        return result
     base = os.path.join(download_dir, _video_id(url))
     for ext in _AUDIO_EXTS:
         cached = base + ext
-        if os.path.isfile(cached) and os.path.getsize(cached) > 0:
-            return _file_result(cached, "audio", from_cache=True)
+        if os.path.isfile(cached):
+            if valid_audio_file(cached):
+                return _file_result(cached, "audio", from_cache=True)
+            # A zero/truncated/error-body file is not a download:
+            # remove it so this attempt really re-downloads instead
+            # of the registry claiming a song that cannot play.
+            try:
+                os.remove(cached)
+            except OSError:
+                pass
     if cleanup:
         _cleanup_old(download_dir, base, _AUDIO_EXTS)
     if cancelled and cancelled():
         return {"success": False, "code": "CANCELLED", "cancelled": True,
                 "error": "Download cancelado."}
-    stream = get_audio_stream_url(url, quality)
-    if not stream.get("success"):
-        return stream
-    path = base + "." + (stream.get("ext") or "m4a")
-    try:
-        _download_direct(stream, path, progress=progress, cancelled=cancelled)
-    except InterruptedError:
-        # _download_direct already removed the .part file.
-        return {"success": False, "code": "CANCELLED", "cancelled": True,
-                "error": "Download cancelado."}
-    except Exception as exc:
-        return _error(str(exc), exc)
-    return _file_result(path, "audio", stream=stream)
+    # One fresh extraction with the alternate client order when the
+    # first extraction OR its CDN download fails: a refused/expired
+    # signed URL must not end the user's download while another
+    # client can serve the same studio audio. Permanent refusals
+    # (private/unavailable) and disk-write failures do not retry.
+    last_result = None
+    for attempt, alternate in enumerate((False, True)):
+        if cancelled and cancelled():
+            return {"success": False, "code": "CANCELLED", "cancelled": True,
+                    "error": "Download cancelado."}
+        extract_started = time.monotonic()
+        stream = get_audio_stream_url(url, quality, alternate_client=alternate)
+        extraction_ms = int((time.monotonic() - extract_started) * 1000)
+        if not stream.get("success"):
+            last_result = stream
+            if stream.get("code") in ("YTDLP_VIDEO_UNAVAILABLE", "CANCELLED"):
+                break
+            continue
+        path = base + "." + (stream.get("ext") or "m4a")
+        download_started = time.monotonic()
+        try:
+            _download_direct(stream, path, progress=progress, cancelled=cancelled)
+        except InterruptedError:
+            # _download_direct already removed the .part file.
+            return {"success": False, "code": "CANCELLED", "cancelled": True,
+                    "error": "Download cancelado."}
+        except Exception as exc:
+            last_result = _error(str(exc), exc)
+            last_result["stage"] = "OFFLINE_DOWNLOAD"
+            if last_result.get("code") == "OFFLINE_WRITE_ERROR":
+                break
+            continue
+        if not valid_audio_file(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            last_result = _error(
+                "O áudio baixado veio incompleto ou inválido",
+                innertube.InnerTubeError(
+                    "O áudio baixado veio incompleto ou inválido",
+                    "OFFLINE_AUDIO_INVALID"))
+            last_result["stage"] = "OFFLINE_DOWNLOAD"
+            continue
+        result = _file_result(path, "audio", stream=stream)
+        result["downloadAttempts"] = attempt + 1
+        result["extractionMs"] = extraction_ms
+        result["cdnDownloadMs"] = int(
+            (time.monotonic() - download_started) * 1000)
+        return result
+    if last_result is not None:
+        last_result.setdefault("stage", "OFFLINE_DOWNLOAD")
+        return last_result
+    return _error("Não foi possível baixar o áudio")
 
 def _mp4_looks_complete(path: str, min_bytes: int = 256 * 1024) -> bool:
     try:

@@ -30,6 +30,10 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val catalogExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val lyricsExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    // The user's offline download never queues behind catalog work
+    // (search/home/radio could occupy both catalog threads and the
+    // download simply never started, while lyrics saved fine).
+    private val offlineExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val requestLock = Any()
     @Volatile private var currentRequest: Future<*>? = null
     @Volatile private var currentState: RequestState? = null
@@ -41,6 +45,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         executor.shutdownNow()
         catalogExecutor.shutdownNow()
         lyricsExecutor.shutdownNow()
+        offlineExecutor.shutdownNow()
         super.invalidate()
     }
 
@@ -261,8 +266,8 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
 
     // Offline library download: audio file + cover into filesDir/offline
     // (user data, not cache: cache maintenance and update cache-clear
-    // must never delete it). Runs on the catalog executor so a long
-    // download never blocks playback extraction.
+    // must never delete it). Runs on its dedicated executor so a long
+    // download never blocks playback extraction or catalog work.
     @ReactMethod
     fun downloadOffline(url: String, artworkUrl: String, downloadId: String, promise: Promise) {
         val downloadDir = File(context.filesDir, "offline")
@@ -279,9 +284,9 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         )
     }
 
-    // Progress/cancel of the running offline download. The catalog
-    // pool has two threads, so these run beside the download itself
-    // and only touch the Python job registry.
+    // Progress/cancel of the running offline download run on the
+    // catalog pool beside the dedicated download thread and only
+    // touch the Python job registry.
     @ReactMethod
     fun offlineDownloadStatus(downloadId: String, promise: Promise) {
         request("offline_download_status", mapOf("downloadId" to downloadId), promise)
@@ -404,6 +409,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
             jsonToWritable(JSONTokener(result).nextValue())
         }
         when {
+            action == "offline_download" -> runQueuedPython(promise, offlineExecutor, work)
             action.startsWith("offline_") || action == "import_playlist" || (action == "search" && values["type"] == "music") ||
                 action.startsWith("youtube_") -> runQueuedPython(promise, catalogExecutor, work)
             action == "status" -> runQueuedPython(promise, work = work)

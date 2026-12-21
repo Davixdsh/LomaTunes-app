@@ -174,9 +174,13 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
     if (!mountedRef.current) return;
     if (result.success) {
       setOfflineState({ downloaded: true });
-      showFeedback('success', result.alreadyDownloaded
-        ? 'Essa música já está baixada.'
-        : 'Música baixada para ouvir offline.');
+      if (result.warning) {
+        showFeedback('error', result.warning);
+      } else {
+        showFeedback('success', result.alreadyDownloaded
+          ? 'Essa música já está baixada.'
+          : 'Música baixada para ouvir offline.');
+      }
     } else if (result.cancelled) {
       setOfflineState({ downloaded: false });
       showFeedback('info', 'Download cancelado.');

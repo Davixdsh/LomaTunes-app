@@ -18,10 +18,10 @@ function loadOfflineService({ storage, bridge, lyrics, playlists }) {
   const clean = (track) => ({ ...track });
   return new Function(
     'AsyncStorage', 'YtDlpBridge', 'fetchLyricsForTrack', 'getVideoId',
-    'cleanArtistName', 'cleanTrackArtistFields', 'resolveAudioSource',
+    'cleanArtistName', 'cleanTrackArtistFields', 'officialAudioCounterpart',
     'profileScopedKey', 'profileScopedKeyFor', 'getActiveProfileId',
     'loadProfiles', 'onProfileChange', 'listLocalPlaylists',
-    'getLocalPlaylistTracks',
+    'getLocalPlaylistTracks', 'logEvent',
     `${source}; return { offlineTrackKey, getOfflineEntry, getOfflineEntries,
       downloadTrackOffline, downloadTracksOffline, removeOfflineTrack,
       deleteUnreferencedOfflineFiles, getDownloadsPlaylistTracks,
@@ -32,7 +32,14 @@ function loadOfflineService({ storage, bridge, lyrics, playlists }) {
     (track) => track?.videoId || track?.id || null,
     (name) => name || '',
     clean,
-    async (track) => ({ uri: track.uri }),
+    (track) => {
+      const cp = track?.counterpart;
+      if (!cp?.videoId) return null;
+      if (String(cp.musicVideoType || '').endsWith('_ATV')) return cp;
+      if (!cp.musicVideoType
+        && String(track.musicVideoType || '').endsWith('_OMV')) return cp;
+      return null;
+    },
     (key) => key,
     (id, key) => (id === 'principal' ? key : `${key}::profile:${id}`),
     () => 'principal',
@@ -42,6 +49,7 @@ function loadOfflineService({ storage, bridge, lyrics, playlists }) {
     async (userId, playlistId) => ({
       tracks: (playlists || []).find(p => p.id === playlistId)?.tracks || [],
     }),
+    () => {},
   );
 }
 
@@ -195,6 +203,15 @@ test('already downloaded fills missing lyrics and cover', async () => {
   const entry = { key: 'vid:abc123XYZ', filePath: '/data/offline/abc123XYZ.m4a',
     artworkPath: null, lyrics: null, track };
   const bridge = {
+    async downloadOfflineTrack() {
+      // Python validated the file on disk and reused it.
+      return { success: true, fromCache: true,
+        filePath: '/data/offline/abc123XYZ.m4a', artworkPath: null,
+        ext: 'm4a', fileSize: 10,
+        artworkError: { code: 'OFFLINE_ARTWORK_NETWORK', error: 'sem rede' } };
+    },
+    async offlineDownloadStatus() { return { success: true, percent: 100 }; },
+    async cancelOfflineDownload() { return { success: true }; },
     async downloadOfflineArtwork(filePath, url) {
       assert.match(url, /ytimg/);
       return { success: true, artworkPath: '/data/offline/abc123XYZ.jpg' };
@@ -209,6 +226,143 @@ test('already downloaded fills missing lyrics and cover', async () => {
   assert.equal(result.alreadyDownloaded, true);
   assert.deepEqual(result.entry.lyrics, { lines: [2] });
   assert.equal(result.entry.artworkPath, '/data/offline/abc123XYZ.jpg');
+});
+
+test('audio failure registers nothing and reports the specific error', async () => {
+  const bridge = {
+    async downloadOfflineTrack() {
+      return { success: false, code: 'YTDLP_PROVIDER_BLOCKED',
+        stage: 'OFFLINE_DOWNLOAD',
+        error: 'CDN recusou o download do áudio (HTTP 403)',
+        artworkPath: '/data/offline/abc123XYZ.jpg' };
+    },
+    async offlineDownloadStatus() { return { success: true, percent: 0 }; },
+    async cancelOfflineDownload() { return { success: true }; },
+    async downloadOfflineArtwork() { return { success: false }; },
+  };
+  const storage = fakeStorage();
+  const svc = loadOfflineService({ storage, bridge });
+  const result = await svc.downloadTrackOffline(track);
+  assert.equal(result.success, false);
+  assert.equal(result.code, 'YTDLP_PROVIDER_BLOCKED');
+  assert.match(result.error, /CDN recusou/);
+  assert.equal(await svc.getOfflineEntry(track), null);
+});
+
+test('cover failure warns instead of faking complete success', async () => {
+  const bridge = {
+    async downloadOfflineTrack() {
+      return { success: true, filePath: '/data/offline/abc123XYZ.m4a',
+        artworkPath: null, ext: 'm4a', fileSize: 10, complete: false,
+        artworkError: { code: 'OFFLINE_ARTWORK_NETWORK',
+          error: 'Não foi possível baixar a capa (HTTP 404).' } };
+    },
+    async offlineDownloadStatus() { return { success: true, percent: 100 }; },
+    async cancelOfflineDownload() { return { success: true }; },
+    async downloadOfflineArtwork() {
+      return { success: false, error: 'Não foi possível baixar a capa (HTTP 404).' };
+    },
+  };
+  const svc = loadOfflineService({ storage: fakeStorage(), bridge });
+  const result = await svc.downloadTrackOffline(track);
+  assert.equal(result.success, true); // audio really saved
+  assert.equal(result.complete, false);
+  assert.match(result.warning, /capa/);
+  assert.match(result.warning, /Baixar de novo/);
+  assert.equal((await svc.getOfflineEntry(track)).filePath,
+    '/data/offline/abc123XYZ.m4a');
+});
+
+test('stale registry entry is revalidated and really re-downloaded', async () => {
+  const entry = { key: 'vid:abc123XYZ', filePath: '/data/offline/abc123XYZ.m4a',
+    artworkPath: '/data/offline/abc123XYZ.jpg', lyrics: { lines: [1] }, track };
+  let downloads = 0;
+  const bridge = {
+    async downloadOfflineTrack() {
+      downloads += 1;
+      return { success: true, fromCache: false,
+        filePath: '/data/offline/abc123XYZ.m4a',
+        artworkPath: '/data/offline/abc123XYZ.jpg', ext: 'm4a', fileSize: 10 };
+    },
+    async offlineDownloadStatus() { return { success: true, percent: 100 }; },
+    async cancelOfflineDownload() { return { success: true }; },
+    async downloadOfflineArtwork() { return { success: false }; },
+  };
+  const svc = loadOfflineService({
+    storage: fakeStorage({ '@lomatunes_offline_v1': JSON.stringify({ 'vid:abc123XYZ': entry }) }),
+    bridge,
+  });
+  const result = await svc.downloadTrackOffline(track);
+  assert.equal(downloads, 1); // registry alone was not trusted
+  assert.equal(result.success, true);
+  assert.equal(result.alreadyDownloaded, false);
+});
+
+test('registry write failure is not reported as downloaded', async () => {
+  const bridge = {
+    async downloadOfflineTrack() {
+      return { success: true, filePath: '/data/offline/abc123XYZ.m4a',
+        artworkPath: '/data/offline/abc123XYZ.jpg', ext: 'm4a', fileSize: 10 };
+    },
+    async offlineDownloadStatus() { return { success: true, percent: 100 }; },
+    async cancelOfflineDownload() { return { success: true }; },
+    async downloadOfflineArtwork() { return { success: false }; },
+  };
+  const storage = fakeStorage();
+  storage.setItem = async () => { throw new Error('disk full'); };
+  const svc = loadOfflineService({ storage, bridge });
+  const result = await svc.downloadTrackOffline(track);
+  assert.equal(result.success, false);
+  assert.equal(result.code, 'OFFLINE_REGISTRY_WRITE_ERROR');
+  assert.equal(await svc.getOfflineEntry(track), null);
+});
+
+test('download uses the selected ATV itself, never searches another audio', async () => {
+  const urls = [];
+  const bridge = {
+    async downloadOfflineTrack(url) {
+      urls.push(url);
+      return { success: true, filePath: '/data/offline/abc123XYZ.m4a',
+        artworkPath: '/data/offline/abc123XYZ.jpg', ext: 'm4a', fileSize: 10 };
+    },
+    async offlineDownloadStatus() { return { success: true, percent: 100 }; },
+    async cancelOfflineDownload() { return { success: true }; },
+    async downloadOfflineArtwork() { return { success: false }; },
+  };
+  const svc = loadOfflineService({ storage: fakeStorage(), bridge });
+  const atv = { ...track, id: 'abc123XYZ_1', videoId: 'abc123XYZ_1',
+    musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+    uri: 'https://music.youtube.com/watch?v=abc123XYZ_1' };
+  const result = await svc.downloadTrackOffline(atv);
+  assert.equal(result.success, true);
+  assert.deepEqual(urls, ['https://www.youtube.com/watch?v=abc123XYZ_1']);
+});
+
+test('OMV downloads its official ATV counterpart; without one, its own audio', async () => {
+  const urls = [];
+  const bridge = {
+    async downloadOfflineTrack(url) {
+      urls.push(url);
+      return { success: true, filePath: '/data/offline/x.m4a',
+        artworkPath: '/data/offline/x.jpg', ext: 'm4a', fileSize: 10 };
+    },
+    async offlineDownloadStatus() { return { success: true, percent: 100 }; },
+    async cancelOfflineDownload() { return { success: true }; },
+    async downloadOfflineArtwork() { return { success: false }; },
+  };
+  const svc = loadOfflineService({ storage: fakeStorage(), bridge });
+  const omv = { ...track, id: 'clip123XYZ0', videoId: 'clip123XYZ0',
+    uri: 'https://www.youtube.com/watch?v=clip123XYZ0',
+    musicVideoType: 'MUSIC_VIDEO_TYPE_OMV',
+    counterpart: { videoId: 'audio123XY1', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' } };
+  await svc.downloadTrackOffline(omv);
+  const bare = { ...omv, id: 'clip999XYZ0', videoId: 'clip999XYZ0',
+    uri: 'https://www.youtube.com/watch?v=clip999XYZ0', counterpart: null };
+  await svc.downloadTrackOffline(bare);
+  assert.deepEqual(urls, [
+    'https://www.youtube.com/watch?v=audio123XY1',
+    'https://www.youtube.com/watch?v=clip999XYZ0',
+  ]);
 });
 
 test('UI and bridge wiring for percent, cancel, remove, Downloads', () => {
@@ -234,6 +388,12 @@ test('UI and bridge wiring for percent, cancel, remove, Downloads', () => {
     assert.match(androidBridge, new RegExp(name));
     assert.match(windowsBridge, new RegExp(name));
   }
+  const windowsNative = readWindows('native/LomaTunesPython/EmbeddedPython.cpp');
+  assert.match(windowsNative, /Lane::Offline/);
+  assert.match(windowsNative, /workerLoop, this, Lane::Offline/);
+  const androidNative = read(
+    'android/app/src/main/java/com/lomatunes/app/YtDlpModule.kt');
+  assert.match(androidNative, /offlineExecutor/);
   const main = readShared('python/ytdlp/main.py');
   for (const action of ['offline_download_status', 'offline_download_cancel',
     'offline_artwork', 'offline_list_files']) {

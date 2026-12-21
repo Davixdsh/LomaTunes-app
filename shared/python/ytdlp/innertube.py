@@ -1380,6 +1380,10 @@ def _result(fmt: Dict[str, Any], data: Dict[str, Any], media_type: str,
         "width": int(fmt.get("width") or 0),
         "fps": int(fmt.get("fps") or 0),
         "extraction_ms": int((time.monotonic() - started) * 1000),
+        # Expected byte count so a file download can prove it is
+        # complete instead of renaming a truncated body.
+        "filesize": int(fmt["contentLength"])
+        if str(fmt.get("contentLength", "")).isdigit() else 0,
     }
 
 
@@ -1449,7 +1453,8 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
 
     def _log_attempt(client_name, use_account, outcome, **extra):
         entry = {"client": client_name.lower(), "account": bool(use_account),
-                 "outcome": outcome}
+                 "outcome": outcome,
+                 "ms": int((time.monotonic() - attempt_started) * 1000)}
         entry.update(extra)
         attempt_log.append(entry)
         print(f"[InnerTube] extract type={media_type} "
@@ -1466,6 +1471,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
 
     for client_name, use_account in attempts:
         started = time.monotonic()
+        attempt_started = started
         try:
             data = (_account_player(video_id, client_name) if use_account
                     else _player(video_id, client_name))
@@ -1523,6 +1529,9 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                 result.update({"protocol": "m3u8", "playback_ext": "m3u8",
                                "ext": "mp4",
                                "mime_type": "application/vnd.apple.mpegurl"})
+            # extraction_ms includes the HEAD validation above.
+            result["extraction_ms"] = int(
+                (time.monotonic() - started) * 1000)
             _log_attempt(client_name, use_account, "ok",
                          format_id=result["format_id"],
                          height=result["height"])
@@ -1659,7 +1668,8 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
 
     def _log_attempt(client_name, use_account, outcome, **extra):
         entry = {"client": client_name.lower(), "account": bool(use_account),
-                 "outcome": outcome}
+                 "outcome": outcome,
+                 "ms": int((time.monotonic() - attempt_started) * 1000)}
         entry.update(extra)
         attempt_log.append(entry)
         print(f"[InnerTube] extract type=windows-video "
@@ -1668,6 +1678,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
               " ".join(f"{k}={v}" for k, v in extra.items()), flush=True)
 
     for rank, (client_name, use_account) in enumerate(attempts):
+        attempt_started = time.monotonic()
         try:
             data = (_account_player(video_id, client_name) if use_account
                     else _player(video_id, client_name))
@@ -1909,6 +1920,7 @@ def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") ->
         attempts.append(("TVHTML5", True))
     for client_name, use_account in attempts:
         started = time.monotonic()
+        attempt_started = started
         try:
             data = (_account_player(video_id, client_name) if use_account
                     else _player(video_id, client_name))
