@@ -28,6 +28,16 @@ test('transparency text: data stays on the device, nowhere else', () => {
   assert.match(service, /não é usada para baixar, extrair nem tocar/);
   assert.match(service, /busca de músicas funciona sem conta/);
   assert.match(service, /WEB_SESSION_CONSENT_VERSION = 2/);
+  // Native gates must accept the current notice version, not only v1:
+  // rejecting v2 made "Entendi" loop back to "confirm transparency".
+  const winNative = fs.readFileSync(path.join(__dirname,
+    '../../LomaTunes-app-for-Windows/native/LomaTunesWebSession/WebSessionWindow.cpp'), 'utf8');
+  assert.match(winNative, /consentVersion < 1/);
+  assert.doesNotMatch(winNative, /consentVersion != 1/);
+  const androidNative = fs.readFileSync(path.join(__dirname,
+    '../android/app/src/main/java/com/lomatunes/app/YtDlpModule.kt'), 'utf8');
+  assert.match(androidNative, /consentVersion < 1/);
+  assert.doesNotMatch(androidNative, /consentVersion != 1/);
   assert.doesNotMatch(service, /serve só para a tela inicial personalizada e para a fila/);
   const auth = read('src/screens/AuthScreen.js');
   assert.match(auth, /WEB_SESSION_TRANSPARENCY/);

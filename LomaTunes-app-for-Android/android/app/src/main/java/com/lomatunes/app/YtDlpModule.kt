@@ -141,7 +141,9 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
      */
     @ReactMethod
     fun youtubeWebSessionConnect(profileId: String, consentVersion: Int, promise: Promise) {
-        if (consentVersion != 1) {
+        // Any recorded consent version opens; JS owns the current
+        // notice version (v2 added music search). Reject only none.
+        if (consentVersion < 1) {
             promise.resolve(errorMap(
                 "WEB_SESSION_CONSENT_REQUIRED",
                 "Confirme a transparência antes de abrir o login."

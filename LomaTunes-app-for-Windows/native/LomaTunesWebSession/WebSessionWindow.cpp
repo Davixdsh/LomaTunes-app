@@ -894,7 +894,9 @@ void WindowThread(std::shared_ptr<State> state) {
 bool OpenWebSessionLogin(std::string profileId, double consentVersion,
                          std::function<void(std::string)> done) {
   try {
-    if (consentVersion != 1) {
+    // Any recorded consent version opens; JS owns the current
+    // notice version (v2 added music search). Reject only none.
+    if (consentVersion < 1) {
       done("{\"success\":false,\"code\":\"WEB_SESSION_CONSENT_REQUIRED\","
            "\"error\":\"Confirme a transparência antes de abrir o "
            "login.\"}");
