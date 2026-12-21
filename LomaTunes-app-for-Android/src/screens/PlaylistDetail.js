@@ -231,9 +231,12 @@ export default function PlaylistDetailScreen({ navigation, route }) {
     );
   };
 
-  const mosaic = tracks.slice(0, 4);
-  const backdropUri = playlist.artworkUrl
-    || mosaic[0]?.artworkUrl || mosaic[0]?.thumbnail || null;
+  // The playlist's own cover, as YouTube provides it -- never a
+  // mosaic rebuilt from the first tracks (Davi, 2026-12-21). Only a
+  // playlist with no cover of its own falls back to the first track.
+  const coverUri = playlist.artworkUrl
+    || tracks[0]?.artworkUrl || tracks[0]?.thumbnail || null;
+  const backdropUri = coverUri;
   const totalDuration = formatTotalDuration(tracks);
   const downloadedCount = tracks.filter(track => offline[offlineTrackKey(track)]?.filePath).length;
   const meta = [
@@ -289,15 +292,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
 
       <View style={[styles.header, isWide && styles.headerWide]}>
         <View style={[styles.mosaic, { width: adaptiveLayout.playlistMosaicSize, height: adaptiveLayout.playlistMosaicSize }]}>
-          {mosaic.length ? mosaic.map((track, index) => (
-            <View key={index} style={styles.mosaicCell}>
-              <TrackArtwork uri={track.artworkUrl || track.thumbnail} style={styles.mosaicImage} placeholderText="♫" />
-            </View>
-          )) : (
-            <View style={styles.mosaicCell}>
-              <TrackArtwork uri={playlist.artworkUrl} style={styles.mosaicImage} placeholderText="♫" />
-            </View>
-          )}
+          <TrackArtwork uri={coverUri} style={styles.mosaicImage} placeholderText="♫" />
         </View>
         <View style={[styles.headerInfo, isWide && styles.headerInfoWide]}>
           <Text style={styles.kind}>Playlist</Text>
