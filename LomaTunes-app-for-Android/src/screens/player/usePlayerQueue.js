@@ -121,6 +121,7 @@ export default function usePlayerQueue({
   const queueExtendPromiseRef = useRef(null);
   const queueExtendAttemptedRef = useRef(-1);
   const queueBrowseThroughRef = useRef(0);
+  const counterpartAttemptedRef = useRef(new Set());
 
   const scrollProps = useMemo(() => ({
     scrollRef: pageScrollRef,
@@ -244,6 +245,78 @@ export default function usePlayerQueue({
       setQueue(nextQueue);
     }
   }, [computeBlockedKeys]);
+
+  // Counterpart-only fetch (Davi's 0.6.5 log): a queue that came
+  // from a Home shelf, a playlist or a restored session never ran
+  // the next request, so no slot carried the official counterpart
+  // and the videoclip button never appeared on any song. When the
+  // current slot lacks it, ask YouTube Music's next panel for this
+  // seed once and keep ONLY the counterpart metadata (seed + any
+  // queue items the panel also covers); queue order, identity and
+  // recommendations are untouched, and nothing is searched by
+  // title/artist.
+  useEffect(() => {
+    const current = queue[queueIndex];
+    const videoId = current?.videoId || current?.id;
+    if (!current || !videoId || current.counterpart
+        || current.counterpartAbsentAuthoritative
+        || counterpartAttemptedRef.current.has(videoId)) return;
+    counterpartAttemptedRef.current.add(videoId);
+    let cancelled = false;
+    buildRelatedQueue(current, {
+      userId: userIdRef.current,
+      maxResults: QUEUE_PAGE_SIZE,
+      usedVariants: [],
+      blockedKeys: [],
+    }).then((build) => {
+      if (cancelled || !build) return;
+      const byVideoId = new Map();
+      (build.tracks || []).forEach((item) => {
+        const id = item?.videoId || item?.id;
+        if (id && item.counterpart) byVideoId.set(id, item.counterpart);
+      });
+      if (build.seedCounterpart) {
+        byVideoId.set(build.seedCounterpartVideoId || videoId,
+          build.seedCounterpart);
+        onSeedCounterpart?.(build.seedCounterpartVideoId || videoId,
+          build.seedCounterpart);
+      } else if (build.seedCounterpartAbsentAuthoritative) {
+        onSeedCounterpart?.(build.seedCounterpartVideoId || videoId,
+          null, true);
+      }
+      logEvent('IDENTIFICATION', 'Counterpart do slot atual', {
+        detail: {
+          counterpart: Boolean(build.seedCounterpart),
+          absentAuthoritative: Boolean(
+            build.seedCounterpartAbsentAuthoritative),
+          queueSlotsCovered: byVideoId.size,
+        },
+      });
+      if (!byVideoId.size
+          && !build.seedCounterpartAbsentAuthoritative) return;
+      setQueue((previous) => {
+        let changed = false;
+        const next = previous.map((item) => {
+          const id = item?.videoId || item?.id;
+          if (id && byVideoId.has(id) && !item.counterpart) {
+            changed = true;
+            return { ...item, counterpart: byVideoId.get(id) };
+          }
+          if (id === videoId
+              && build.seedCounterpartAbsentAuthoritative
+              && !item.counterpartAbsentAuthoritative) {
+            changed = true;
+            return { ...item, counterpartAbsentAuthoritative: true };
+          }
+          return item;
+        });
+        if (changed) queueRef.current = next;
+        return changed ? next : previous;
+      });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queue, queueIndex]);
 
   // Generate new songs in the background when nearing the end of the queue.
   // Returns how many songs were added; with force=true it ignores the
