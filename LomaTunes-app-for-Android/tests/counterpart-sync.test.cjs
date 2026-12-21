@@ -234,3 +234,39 @@ test('wiring: availability rule reaches every flip surface', () => {
   // Windows remux-skip is NOT "no videoclip" and must not hide it.
   assert.match(prefetch, /unavailableReason: 'prefetch-remux-skipped'/);
 });
+
+test('current track probe: unknown resolves in background, no extraction', () => {
+  const player = read('src/screens/Player.js');
+  assert.match(player, /probeClipAvailability\(trackSnapshot\)/);
+  assert.match(player, /counterpartAbsentAuthoritative === true/);
+  assert.match(player, /clipProbeKeyRef/);
+  const audio = read('src/services/audioSourceService.js');
+  assert.match(audio, /export async function probeClipAvailability/);
+  // Probe is identification only: it must not extract/download.
+  const probe = audio.slice(audio.indexOf('probeClipAvailability'));
+  assert.doesNotMatch(probe, /getStreamUrl|download|remux/i);
+});
+
+test('inconclusive search never proves absence', () => {
+  const audio = read('src/services/audioSourceService.js');
+  assert.match(audio, /answeredWithCandidates/);
+  assert.match(audio, /conclusive[\s\S]*no-official-video[\s\S]*video-search-error/);
+  assert.match(audio, /if \(conclusive && cacheKey\)/);
+  assert.match(audio, /NEGATIVE_TTL_MS/);
+  const prefetch = read('src/services/prefetchService.js');
+  assert.match(prefetch,
+    /fallbackReason === 'no-official-video'/);
+  assert.match(prefetch, /VIDEO_SEARCH_INCONCLUSIVE/);
+});
+
+test('no-clip flip is a notice, audio preserved, seed absence in queue', () => {
+  const playback = read('src/screens/player/usePlayerPlayback.js');
+  assert.match(playback, /não tem videoclipe oficial/);
+  assert.match(playback, /STREAM_VIDEO_SEARCH_ERROR/);
+  assert.match(playback,
+    /diagnostic\.code === 'STREAM_VIDEO_NOT_FOUND'[\s\S]*setError\(diagnostic\.message\)/);
+  const queue = read('src/screens/player/usePlayerQueue.js');
+  assert.match(queue, /absentAuthoritative = false/);
+  assert.match(queue, /counterpartAbsentAuthoritative: true/);
+  assert.match(queue, /seedCounterpartAbsentAuthoritative\)/);
+});

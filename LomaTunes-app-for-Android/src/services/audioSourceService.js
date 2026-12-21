@@ -12,10 +12,13 @@ const CLIP_TITLE = /(?:\b(?:official\s*(?:music\s*)?(?:video|clip|mv|pv)|officia
 const AUDIO_ONLY_TITLE = /\b(?:official\s*audio|[aá]udio\s*oficial|lyrics?|letra|visuali[sz]er|art\s*track|audio\s*only)\b/i;
 const videoCache = new Map();
 const videoInFlight = new Map();
-// Session-only proof that a completed clip search found no
+// Proof that a completed, conclusive clip search found no
 // official videoclip for a track (button hides for that track).
-// Errors/timeouts never land here.
-const videoUnavailable = new Set();
+// Errors/timeouts/inconclusive searches never land here. Entries
+// expire so a clip published later can be found again, and
+// invalidateAudioSourceCache drops them explicitly.
+const NEGATIVE_TTL_MS = 6 * 60 * 60 * 1000;
+const videoUnavailable = new Map();
 // Session circuit breaker for the remote (Lavalink) clip search: one
 // timeout means the remote server is not answering usefully (cold
 // start / down), so no later clip search this session pays for it
@@ -260,6 +263,14 @@ async function searchClips(context) {
   const title = cleanTitleText(context.title);
   const query = `${context.artist} ${title}`;
   let best = null;
+  // Conclusiveness of a negative answer: only a search that
+  // actually answered (candidates evaluated, or every attempt
+  // succeeding empty) proves there is no official clip. A failed
+  // attempt (network/provider/timeout) with no candidate-bearing
+  // answer is inconclusive and must never hide the button.
+  let answeredWithCandidates = false;
+  let anyAttemptFailed = false;
+  let anyAttemptSucceeded = false;
 
   // One attempt: counts returned/accepted/rejected-by-reason for the
   // diagnostics log. Never logs the query, titles or URLs.
@@ -293,7 +304,14 @@ async function searchClips(context) {
         rejected,
       },
     });
-    return { returned: tracks.length, success: result.success !== false, code: result.code || null };
+    const success = result.success !== false;
+    if (success) {
+      anyAttemptSucceeded = true;
+      if (tracks.length > 0) answeredWithCandidates = true;
+    } else {
+      anyAttemptFailed = true;
+    }
+    return { returned: tracks.length, success, code: result.code || null };
   };
 
   // Local first when the caller allows it and the bridge exists (the
@@ -307,9 +325,9 @@ async function searchClips(context) {
     for (const suffix of ['official music video', 'M/V', '']) {
       const local = await attempt('local', suffix, 25);
       if (local.returned > 0) localReturnedCandidates = true;
-      if (best?.similarity >= 0.95) return best;
+      if (best?.similarity >= 0.95) return { selection: best, conclusive: true };
     }
-    if (best) return best;
+    if (best) return { selection: best, conclusive: true };
     // Local search answered with candidates and every one was
     // rejected by the acceptance filter: the remote (Lavalink)
     // catalog searches the same YouTube and would only re-offer
@@ -319,7 +337,7 @@ async function searchClips(context) {
       logEvent('IDENTIFICATION', 'Busca de clipe remota pulada: candidatos locais rejeitados', {
         detail: { operationId: context.operationId || null },
       });
-      return best;
+      return { selection: best, conclusive: true };
     }
   }
   // Remote is only a last resort for when local search failed or
@@ -330,11 +348,19 @@ async function searchClips(context) {
     logEvent('IDENTIFICATION', 'Busca de clipe remota pulada: circuito aberto após timeout', {
       detail: { operationId: context.operationId || null },
     });
-    return best;
+    return {
+      selection: best,
+      conclusive: answeredWithCandidates
+        || (anyAttemptSucceeded && !anyAttemptFailed),
+    };
   }
   const remote = await attempt('remote', 'official music video', 25, 1500);
   if (remote.code === 'TIMEOUT') remoteClipSearchTimedOut = true;
-  return best;
+  return {
+    selection: best,
+    conclusive: Boolean(best) || answeredWithCandidates
+      || (anyAttemptSucceeded && !anyAttemptFailed),
+  };
 }
 
 /** The chosen track is the audio source, including for already saved items. */
@@ -471,7 +497,7 @@ export async function resolveVideoSource(track, options = {}) {
     );
 
     try {
-      const selection = await searchClips({
+      const { selection, conclusive } = await searchClips({
         artist: query.artist,
         title: query.title,
         durationSec: parseDurationToSec(track.duration),
@@ -512,10 +538,17 @@ export async function resolveVideoSource(track, options = {}) {
         sourceType: 'fallback',
         kind: 'fallback',
         fallback: true,
-        fallbackReason: 'no-official-video',
+        // Inconclusive (network/provider failure): not proof of
+        // absence, never cached as negative, button stays.
+        fallbackReason: conclusive
+          ? 'no-official-video' : 'video-search-error',
       };
-      if (cacheKey) videoUnavailable.add(cacheKey);
-      operation.warn('Nenhum videoclipe confiável encontrado');
+      if (conclusive && cacheKey) {
+        videoUnavailable.set(cacheKey, Date.now());
+      }
+      operation.warn(conclusive
+        ? 'Nenhum videoclipe oficial encontrado'
+        : 'Busca de videoclipe inconclusiva (falha de rede/provedor)');
       return fallback;
     } catch (error) {
       operation.fail('Falha ao buscar videoclipe', { erro: error?.message || 'exceção' });
@@ -545,7 +578,9 @@ export async function resolveVideoSource(track, options = {}) {
 
 export function invalidateAudioSourceCache(track) {
   const key = trackCacheKey(track);
-  return key ? videoCache.delete(key) : false;
+  if (!key) return false;
+  videoUnavailable.delete(key);
+  return videoCache.delete(key);
 }
 
 export function clearAudioSourceCache() {
@@ -557,7 +592,34 @@ export function clearAudioSourceCache() {
 export function hasKnownNoOfficialVideo(track) {
   if (getOfficialCounterpartVideoSource(track)) return false;
   const key = trackCacheKey(track);
-  return Boolean(key && videoUnavailable.has(key));
+  if (!key || !videoUnavailable.has(key)) return false;
+  if (Date.now() - videoUnavailable.get(key) >= NEGATIVE_TTL_MS) {
+    videoUnavailable.delete(key);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Background availability probe for the CURRENT track: resolves
+ * only the clip's identity (counterpart/cache/search) -- never
+ * extracts, downloads or remuxes -- so the flip button can hide
+ * before the click when a conclusive search finds no official
+ * clip. Returns 'available' | 'unavailable' | 'unknown'; an
+ * inconclusive search stays 'unknown' and may retry on re-entry.
+ */
+export async function probeClipAvailability(track) {
+  if (!track || typeof track !== 'object') return 'unknown';
+  if (getOfficialCounterpartVideoSource(track)) return 'available';
+  if (hasKnownNoOfficialVideo(track)) return 'unavailable';
+  if (getCachedVideoSource(track)) return 'available';
+  const resolved = await resolveVideoSource(
+    track, { allowLocalSearch: true }).catch(() => null);
+  if (resolved?.uri && !resolved.fallback) return 'available';
+  if (resolved?.fallbackReason === 'no-official-video') {
+    return 'unavailable';
+  }
+  return 'unknown';
 }
 
 export const getCachedAudioSource = getSelectedAudioSource;
@@ -569,4 +631,4 @@ export function getCachedVideoSource(track) {
   return key ? readCache(videoCache, key, false, resolveQuery(track)) : null;
 }
 
-export default { resolveAudioSource, resolveVideoSource, getCachedAudioSource, getCachedVideoSource, invalidateAudioSourceCache, clearAudioSourceCache };
+export default { resolveAudioSource, resolveVideoSource, probeClipAvailability, getCachedAudioSource, getCachedVideoSource, invalidateAudioSourceCache, clearAudioSourceCache };

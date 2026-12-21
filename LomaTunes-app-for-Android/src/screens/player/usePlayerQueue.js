@@ -62,15 +62,21 @@ const QUEUE_EXTEND_THRESHOLD = QUEUE_PAGE_SIZE - QUEUE_PAGE_TRIGGER + 1;
  */
 // Attach a seed slot's official counterpart to the matching queue
 // item (metadata only; order and identity unchanged).
-function withSeedCounterpart(queue, videoId, counterpart) {
-  if (!counterpart || !videoId) return queue;
+function withSeedCounterpart(queue, videoId, counterpart,
+    absentAuthoritative = false) {
+  if ((!counterpart && !absentAuthoritative) || !videoId) return queue;
   let changed = false;
   const next = queue.map((item) => {
-    if ((item?.videoId || item?.id) === videoId && !item.counterpart) {
+    if ((item?.videoId || item?.id) !== videoId || item.counterpart) {
+      return item;
+    }
+    if (counterpart) {
       changed = true;
       return { ...item, counterpart };
     }
-    return item;
+    if (item.counterpartAbsentAuthoritative === true) return item;
+    changed = true;
+    return { ...item, counterpartAbsentAuthoritative: true };
   });
   return changed ? next : queue;
 }
@@ -224,7 +230,8 @@ export default function usePlayerQueue({
     }
     const nextQueue = withSeedCounterpart(
       appendUniqueToQueue(prefix, build.tracks || []),
-      build.seedCounterpartVideoId, build.seedCounterpart);
+      build.seedCounterpartVideoId, build.seedCounterpart,
+      build.seedCounterpartAbsentAuthoritative);
     // Identity proof of the grid as shown: the next page after the
     // chosen track (queue[index+1..index+50]), counted and hashed
     // after appendUnique, so dedupe drops are visible in the log.
@@ -306,7 +313,8 @@ export default function usePlayerQueue({
         }
         const baseQueue = withSeedCounterpart(
           queueRef.current, extension.seedCounterpartVideoId,
-          extension.seedCounterpart);
+          extension.seedCounterpart,
+          extension.seedCounterpartAbsentAuthoritative);
         if (!extension.tracks?.length) {
           if (baseQueue !== queueRef.current) {
             queueRef.current = baseQueue;

@@ -384,8 +384,18 @@ export default function usePlayerPlayback({
             : await resolveVideoSource(track, { allowLocalSearch: true, excludedVideoId: opts.excludedVideoId });
         if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         if (!videoResolution?.uri || videoResolution.fallback) {
-          const error = new Error('Nenhum videoclipe foi encontrado para esta música. O áudio pode continuar tocando.');
-          error.diagnostic = createStreamDiagnostic({ code: 'STREAM_VIDEO_NOT_FOUND', message: error.message }, { stage: 'IDENTIFICATION', source: 'SEARCH', mediaType: 'video' });
+          // No official clip is an expected state, not a player
+          // error; an inconclusive search is retryable and also
+          // keeps the audio untouched. The button hides from the
+          // conclusive negative cache after this.
+          const noClip = videoResolution?.fallbackReason
+            === 'no-official-video';
+          const error = new Error(noClip
+            ? 'Esta música não tem videoclipe oficial. O áudio continua tocando.'
+            : 'Não foi possível verificar o videoclipe agora. O áudio continua tocando.');
+          error.code = noClip
+            ? 'STREAM_VIDEO_NOT_FOUND' : 'STREAM_VIDEO_SEARCH_ERROR';
+          error.diagnostic = createStreamDiagnostic({ code: error.code, message: error.message }, { stage: 'IDENTIFICATION', source: 'SEARCH', mediaType: 'video' });
           throw error;
         }
         const videoUri = videoResolution.uri;
@@ -645,8 +655,11 @@ export default function usePlayerPlayback({
       });
       const attempts = [...(opts.attempts || []), diagnostic];
       if (requestedMediaType === 'video') {
-        logEvent('PLAYER', 'Videoclipe falhou no player', {
-          level: 'error',
+        logEvent('PLAYER', diagnostic.code === 'STREAM_VIDEO_NOT_FOUND'
+          ? 'Música sem videoclipe oficial; áudio continua'
+          : 'Videoclipe falhou no player', {
+          level: diagnostic.code === 'STREAM_VIDEO_NOT_FOUND'
+            ? 'warn' : 'error',
           durationMs: elapsedSince(loadStartedAtMono),
           detail: {
             code: diagnostic.code || err.code || 'UNKNOWN',
@@ -786,7 +799,12 @@ export default function usePlayerPlayback({
           level: 'warn',
           detail: { code: diagnostic.code, category: diagnostic.category || null, videoSourceApplied },
         });
-        showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
+        if (diagnostic.code === 'STREAM_VIDEO_NOT_FOUND') {
+          setErrorDiagnostic(null);
+          setError(diagnostic.message);
+        } else {
+          showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
+        }
         return { success: false, mediaType: 'audio', reason: 'video-failed-audio-preserved', diagnostic, preservedAudio: true, chainId };
       }
       if (requestedMediaType === 'video' && isCurrentChain()) {
@@ -809,7 +827,12 @@ export default function usePlayerPlayback({
           if (recovered?.success) {
             setMediaType('audio');
             mediaTypeRef.current = 'audio';
-            showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
+            if (diagnostic.code === 'STREAM_VIDEO_NOT_FOUND') {
+              setErrorDiagnostic(null);
+              setError(diagnostic.message);
+            } else {
+              showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
+            }
             return { success: false, mediaType: 'audio', reason: 'video-failed-audio-restored', diagnostic, chainId };
           }
           return recovered || { success: false, mediaType: 'audio', reason: 'video-and-audio-failed', diagnostic, chainId };
