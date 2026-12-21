@@ -32,6 +32,13 @@ test('adapter separates module, python and search readiness', () => {
   assert.match(js, /isPythonReady/);
   assert.match(js, /search_ready/);
   assert.match(js, /source: 'local-python'/);
+  // About section contract: normalized availability + Windows version.
+  assert.match(js, /available: s\?\.search_ready === true/);
+  assert.match(js, /pythonVersion: s\?\.python_version/);
+  assert.match(js, /appVersion,/);
+  const profile = fs.readFileSync(path.join(__dirname,
+    '../../LomaTunes-app-for-Android/src/screens/Profile.js'), 'utf8');
+  assert.match(profile, /runtimeInfo\?\.appVersion \|\| '1\.0\.65'/);
 });
 
 test('app logs real python state; shared search keeps explicit remote fallback', () => {

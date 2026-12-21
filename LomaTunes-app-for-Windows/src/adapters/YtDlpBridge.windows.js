@@ -6,6 +6,7 @@
  * Python contract preserved: ytdlp.main.request_json(action, payloadJson).
  */
 import NativeLomaTunesPython from '../specs/NativeLomaTunesPython';
+import {version as appVersion} from '../../package.json';
 import {cleanArtistName, cleanArtistList, cleanTrackArtistFields} from '../../../LomaTunes-app-for-Android/src/services/artistService';
 import {sanitizeCounterpart} from '../../../LomaTunes-app-for-Android/src/utils/counterpartSync';
 
@@ -23,7 +24,17 @@ export async function getPythonStatus() {
   try {
     const s = JSON.parse(await NativeLomaTunesPython.getStatus());
     statusCache = s;
-    return s;
+    // Same normalized shape Android's bridge returns, so the shared
+    // Profile About section reads real values instead of always
+    // showing processing unavailable and the Android version.
+    return {
+      ...s,
+      available: s?.search_ready === true || s?.success === true,
+      initialized: s?.python_initialized === true,
+      pythonVersion: s?.python_version || '',
+      providerVersion: s?.provider || '',
+      appVersion,
+    };
   } catch (e) {
     return {success: false, module_registered: true, python_initialized: false,
       dependencies_ready: false, search_ready: false, stage: 'status-call',
