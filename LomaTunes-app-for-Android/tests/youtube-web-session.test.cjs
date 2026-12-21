@@ -51,7 +51,7 @@ test('transparency text: data stays on the device, nowhere else', () => {
     handler.indexOf('youtubeWebSessionConnect'));
   assert.doesNotMatch(auth, /Alert,/);
   assert.match(auth, /Tela inicial, fila e busca de músicas do seu YouTube Music ativas/);
-  assert.match(auth, /usada só na tela inicial, na fila de próximas músicas e na busca de músicas/);
+  assert.match(auth, /usada na tela inicial, na fila de próximas músicas, na busca de músicas/);
   assert.match(auth, /tela inicial, a fila e a busca de músicas da sua conta/);
   assert.match(auth, /auth-web-confirm/);
   assert.match(auth, /Focusable id="auth-web-open"/);
