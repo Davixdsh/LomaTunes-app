@@ -542,9 +542,10 @@ export async function getDownloadsPlaylistTracks(userId) {
       ...entry.track,
       offlineFilePath: entry.filePath,
       offlineArtworkPath: entry.artworkPath || null,
-      artworkUrl: entry.artworkPath
-        ? fileUriForPath(entry.artworkPath) : entry.track.artworkUrl,
-      artworkFallbackUrl: entry.track.artworkUrl || null,
+      artworkUrl: entry.track.artworkUrl
+        || (entry.artworkPath ? fileUriForPath(entry.artworkPath) : null),
+      artworkFallbackUrl: entry.artworkPath
+        ? fileUriForPath(entry.artworkPath) : null,
     }));
 }
 
@@ -556,8 +557,10 @@ export async function withOfflineData(track) {
     ...track,
     offlineFilePath: entry.filePath,
     offlineArtworkPath: entry.artworkPath || null,
-    artworkUrl: entry.artworkPath ? fileUriForPath(entry.artworkPath) : track.artworkUrl,
-    artworkFallbackUrl: track.artworkUrl || null,
+    artworkUrl: track.artworkUrl
+      || (entry.artworkPath ? fileUriForPath(entry.artworkPath) : null),
+    artworkFallbackUrl: entry.artworkPath
+      ? fileUriForPath(entry.artworkPath) : null,
   });
 }
 

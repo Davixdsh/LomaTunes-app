@@ -1,5 +1,6 @@
 """Direct downloads from InnerTube stream URLs (standard library only)."""
 import os
+import re
 import threading
 from typing import Any, Dict, Optional
 from . import stream as stream_api
@@ -142,7 +143,10 @@ def _download_artwork_detailed(artwork_url, base_path):
     for ext in (".jpg", ".png", ".webp"):
         existing = base_path + ext
         if os.path.isfile(existing):
-            if _valid_artwork_file(existing):
+            # A tiny saved cover is the old low-resolution one:
+            # refetch it large instead of reusing it forever.
+            if _valid_artwork_file(existing) \
+                    and os.path.getsize(existing) >= 50 * 1024:
                 return existing, None
             try:
                 os.remove(existing)
@@ -151,6 +155,12 @@ def _download_artwork_detailed(artwork_url, base_path):
     if not artwork_url or not str(artwork_url).startswith(("https://", "http://")):
         return None, {"code": "OFFLINE_ARTWORK_UNAVAILABLE",
                       "error": "A música não tem capa para baixar."}
+    # Saved covers must be high resolution (Davi 0.7.1: downloaded
+    # songs showed low-quality covers): ask Google's CDN for the
+    # large square rendition instead of the small thumbnail URL.
+    artwork_url = re.sub(r"([=-])w\d+-h\d+", r"\g<1>w1080-h1080-c",
+                         str(artwork_url))
+    artwork_url = re.sub(r"([=-])s\d+", r"\g<1>s1080-c", artwork_url)
     try:
         request = urllib.request.Request(
             str(artwork_url),
