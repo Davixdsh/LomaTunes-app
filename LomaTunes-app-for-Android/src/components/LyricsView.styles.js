@@ -56,13 +56,11 @@ export const lyricsViewStyles = StyleSheet.create({
     lineHeight: 27,
     textAlign: 'center',
   },
-  // Green karaoke fill clip: absolute inset over the segment; the
-  // reveal inside it is counter-translated transforms (native
-  // driver), so no layout property changes per frame.
+  // Green karaoke fill clip: absolute, so per-frame width changes never
+  // relayout the segment row or its siblings.
   segmentClip: {
     position: 'absolute',
     left: 0,
-    right: 0,
     top: 0,
     bottom: 0,
     overflow: 'hidden',

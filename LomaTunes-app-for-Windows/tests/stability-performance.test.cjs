@@ -222,31 +222,20 @@ test('prefetch remux-skip keeps its code end to end (Davi 0.6.3)', async () => {
   assert.match(playback, /!opts\.alternateVideo/);
 });
 
-test('playing CPU: zero JS Animated commits per frame (native driver only)', async () => {
+test('playing CPU: karaoke back to 0.6.2 width clip, progress native driver', async () => {
   const android = rel => fs.readFileSync(
     path.join(repo, 'LomaTunes-app-for-Android', rel), 'utf8');
   const karaoke = android('src/components/LyricsKaraoke.js');
   const player = android('src/screens/Player.js');
-  // No rAF paint loop remains in either per-frame surface: the old
-  // loops wrote Animated values from JS every display frame, and
-  // each write was a Fabric commit (+ Yoga layout for the karaoke
-  // clip width) over the full-screen backdrop -- 40-50% CPU
-  // playing vs 0-0.7% paused in Davi's 0.6.3 test.
-  for (const [name, source] of [['karaoke', karaoke], ['player', player]]) {
-    assert.doesNotMatch(source, /requestFrame\(/, `${name}: no rAF loop`);
-    assert.doesNotMatch(source, /requestAnimationFrame\(/, `${name}: no rAF loop`);
-  }
-  // Karaoke reveal is counter-translated transforms driven by one
-  // native-driver timing per segment; no layout property animates.
-  assert.doesNotMatch(karaoke, /width: fillValue/);
-  assert.match(karaoke, /outputRange: \[-width, 0\]/);
-  assert.match(karaoke, /outputRange: \[width, 0\]/);
-  assert.match(karaoke, /Animated\.timing\(value, \{[\s\S]*?useNativeDriver: true/);
-  assert.match(karaoke, /easing: Easing\.linear/);
-  // Drift correction is a 500ms check that only reschedules on a
-  // real clock disagreement (seek/buffering), never per frame.
-  assert.match(karaoke, /Math\.abs\(actual - expected\) > 180/);
-  assert.match(karaoke, /\}, 500\);/);
+  // The native-driver counter-translated karaoke reveal (9a1cddb)
+  // broke the fill on Davi's PC in 0.6.5 (only first letters green,
+  // sung text grey) and CPU rose, so karaoke reverted to the 0.6.2
+  // width-clip rAF painting on 2026-12-21. Progress keeps native
+  // driver below.
+  assert.match(karaoke, /width: fillValue/);
+  assert.match(karaoke, /requestFrame\(/);
+  assert.doesNotMatch(player, /requestFrame\(/, 'player: no rAF loop');
+  assert.doesNotMatch(player, /requestAnimationFrame\(/, 'player: no rAF loop');
   // Progress fill: one native-driver timing over the remaining
   // duration, re-anchored on publish; elapsed text checks 5x/s
   // and renders only when the second changes.
@@ -257,8 +246,6 @@ test('playing CPU: zero JS Animated commits per frame (native driver only)', asy
   // writes happen only on publish (1x/s), line change, seek and
   // pause -- the per-frame work is compositor-only. Count the
   // setValue call sites so a per-frame writer cannot sneak back.
-  const karaokeWrites = (karaoke.match(/\.setValue\(/g) || []).length;
-  assert.equal(karaokeWrites, 1, 'karaoke setValue only inside schedule()');
   const progressWrites = (player.match(/fillValue\.setValue\(/g) || []).length;
   assert.equal(progressWrites, 3, 'progress setValue only seek/pause/re-anchor');
   // Segment progress math the schedule seeds from (pure engine).
