@@ -276,17 +276,15 @@ test('LyricsPlus and LiriQo lines are sorted for the active-line binary search',
 test('karaoke fill paints green from segment progress (b2cc900 regression guard)', () => {
   // b2cc900 moved the fill to imperative Animated widths, but an effect
   // cleared the widths children had just registered, so the green clip
-  // stayed at width 0 and only the dimmed gray base showed. The fill is
-  // now progress (0..1) seeded from the real clock at line mount and
-  // scheduled per segment on the native driver -- no width registry
-  // to clear, no JS write per frame (0.6.3 playing-CPU fix), and an
-  // already-sung segment is green on the first frame.
+  // stayed at width 0 and only the dimmed gray base showed; reverting to
+  // displayMs state then re-rendered the active line every frame and the
+  // lyrics stuttered on Windows. The fill is imperative again, with the
+  // width registry reset synchronously on first registration of a new
+  // line and painted immediately on registration — never from an effect.
   const view = lyricsViewSource();
-  assert.match(view, /new Animated\.Value\(segmentProgress\(segment, displayMs\)\)/);
-  assert.match(view, /value\.setValue\(segmentProgress\(segment, displayMs\)\)/);
-  assert.match(view, /Animated\.timing\(value, \{[\s\S]*?useNativeDriver: true/);
-  assert.match(view, /outputRange: \[-width, 0\]/);
+  assert.match(view, /value\.setValue\(target\)/);
+  assert.match(view, /registerWidth\(segmentIndex, measured\)/);
+  assert.match(view, /paintSegment\(index, displayMsRef\.current\)/);
   assert.match(view, /color: '#1db954'/);
   assert.doesNotMatch(view, /setDisplayMs/);
-  assert.doesNotMatch(view, /width: fillValue/);
 });

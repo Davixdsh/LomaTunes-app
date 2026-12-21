@@ -198,22 +198,14 @@ function AppNavigator() {
   }, []);
   const [currentRoute, setCurrentRoute] = useState(null);
   const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
-  const hasTrackRef = useRef(hasTrack);
-  const syncHasTrack = useCallback(() => {
-    const next = !!getNowPlayingTrack();
-    if (hasTrackRef.current !== next) {
-      hasTrackRef.current = next;
-      setHasTrack(next);
-    }
-  }, []);
   const routeRef = useRef(null);
 
   // Boolean identity only: status samples can arrive every 50ms for
   // karaoke, but this state changes only when a track appears or is
   // explicitly stopped, so the shell does not re-render while playing.
   useEffect(
-    () => onPlaybackStatusChange(syncHasTrack),
-    [syncHasTrack],
+    () => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())),
+    [],
   );
 
   const updateCurrentRoute = useCallback(() => {
@@ -226,8 +218,8 @@ function AppNavigator() {
     // Leaving the Player may not emit a playback status (paused
     // track, video failure, remembered identity): sync the bar's
     // presence once from the live identity on every route change.
-    syncHasTrack();
-  }, [navigationRef, syncHasTrack]);
+    setHasTrack(!!getNowPlayingTrack());
+  }, [navigationRef]);
 
   // Native wheel forwarding is armed only on the Home route;
   // every other screen keeps the default wheel behavior.

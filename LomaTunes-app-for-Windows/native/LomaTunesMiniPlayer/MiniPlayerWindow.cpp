@@ -904,7 +904,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
       SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
       g_visible = true;
-      SetTimer(hwnd, kTimerId, kFrameTimerMs, nullptr);
       SetFrameTimerPeriod(true);
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
@@ -912,7 +911,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
     case WM_MINIPLAYER_HIDE:
       ShowWindow(hwnd, SW_HIDE);
       g_visible = false;
-      KillTimer(hwnd, kTimerId);
       SetFrameTimerPeriod(false);
       return 0;
     case WM_MINIPLAYER_COVER: {
@@ -980,7 +978,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
       if (PointIn(layout.closeButton, point)) {
         ShowWindow(hwnd, SW_HIDE);
         g_visible = false;
-        KillTimer(hwnd, kTimerId);
         SetFrameTimerPeriod(false);
         EmitAction("{\"action\":\"close\"}");
       } else if (PointIn(layout.lyricsButton, point)) {
@@ -1068,9 +1065,7 @@ void WindowThread() {
   DWORD cornerPreference = 2; // DWMWCP_ROUND
   DwmSetWindowAttribute(g_hwnd, static_cast<DWMWINDOWATTRIBUTE>(33),
                         &cornerPreference, sizeof(cornerPreference));
-  // No frame timer while hidden: it starts on WM_MINIPLAYER_SHOW
-  // and is killed on hide/close, instead of waking 62.5x/s forever
-  // after the miniplayer was opened once.
+  SetTimer(g_hwnd, kTimerId, kFrameTimerMs, nullptr);
 
   MSG msg{};
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

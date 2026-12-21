@@ -62,28 +62,24 @@ test('isAtTrackEnd + finish guard: advance exactly once per finished load', () =
   assert.equal(guard.claim('7:audio:track-a'), true);
 });
 
-test('progress bar and karaoke fill animate natively without React state or JS per frame', () => {
+test('progress bar and karaoke fill paint per frame without React state', () => {
   const player = read('src/screens/Player.js');
   assert.match(player, /function SmoothProgressBar/);
-  // No JS rAF paint loop: every JS Animated write was a Fabric
-  // commit over the full-screen backdrop while playing (0.6.3:
-  // 40-50% CPU playing, 0-0.7% paused). Native driver only.
-  assert.doesNotMatch(player, /requestFrame\(/);
-  assert.match(player, /Animated\.timing\(fillValue, \{[\s\S]*?useNativeDriver: true/);
+  assert.match(player, /requestFrame\(loop\)/);
   assert.match(player, /smoothDisplayPosition/);
   assert.match(player, /reanchorPosition/);
+  // Fill is an Animated width written imperatively; per-frame setState
+  // in the bar + karaoke was the low-FPS feel in Davi's 0.3.1 video.
+  assert.match(player, /fillValue\.setValue\(target\)/);
   assert.doesNotMatch(player, /setDisplayMs/);
 
   // LyricsView is split into siblings; karaoke fill lives in LyricsKaraoke.
   const lyrics = read('src/components/LyricsView.js') + read('src/components/LyricsKaraoke.js');
-  // Karaoke fill is a counter-translated transform clip driven by
-  // one native-driver timing per segment (no per-frame React state,
-  // no layout property animated, no JS writes per frame).
-  assert.doesNotMatch(lyrics, /requestFrame\(loop\)/);
-  assert.doesNotMatch(lyrics, /width: fillValue/);
-  assert.match(lyrics, /outputRange: \[-width, 0\]/);
-  assert.match(lyrics, /outputRange: \[width, 0\]/);
-  assert.match(lyrics, /Animated\.timing\(value, \{[\s\S]*?useNativeDriver: true/);
+  // Karaoke fill paints imperatively into Animated clip widths (no
+  // per-frame React state); widths register from onLayout and paint
+  // immediately, with no effect clearing the registry (b2cc900 bug).
+  assert.match(lyrics, /value\.setValue\(target\)/);
+  assert.match(lyrics, /registerWidth\(segmentIndex, measured\)/);
   assert.doesNotMatch(lyrics, /setDisplayMs/);
   // Active line wakes at the next line boundary, not every frame.
   assert.doesNotMatch(lyrics, /requestFrame\(step\)/);
@@ -101,10 +97,9 @@ test('progress bar and karaoke fill animate natively without React state or JS p
   assert.match(audioView, /backdropArtworkUrl\(currentTrack\.artworkUrl\)/);
   const playback = read('src/screens/player/usePlayerPlayback.js');
   assert.match(playback, /publishNow - lastPublished\.at >= 1000/);
-  // Shared clock anchored every native sample; segment fills are
-  // scheduled from it and drift-checked twice a second.
+  // Shared clock anchored every native sample; only active segment paints.
   assert.match(playback, /playbackClockRef\.current = reanchorPosition/);
-  assert.match(lyrics, /Math\.abs\(actual - expected\) > 180/);
+  assert.match(lyrics, /paintedIndexRef/);
   assert.match(lyrics, /playbackClockRef/);
   // Queue advance autoplays; stale paused flip seek cannot pause next song.
   assert.match(playback, /loadAndPlay\(q\[nextIndex\], 'audio', \{ autoplay: true \}\)/);

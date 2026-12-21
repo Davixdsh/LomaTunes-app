@@ -152,16 +152,11 @@ export function pickLargestArtworkUrl(track) {
  * dimmed under the whole screen; feeding it the 2000px LRC.RED cover (or a
  * 1080 Google rendition) makes composition repaint a huge blurred image
  * whenever the karaoke fill moves. 500px blurred looks the same.
- * Windows passes maxPx=128 and no blurRadius: upscaling a 128px
- * rendition across the window is already a blur, so the backdrop
- * needs no per-invalidation Gaussian effect at all.
  */
-export function backdropArtworkUrl(uri, maxPx = 512) {
+export function backdropArtworkUrl(uri) {
   if (typeof uri !== 'string' || !uri) return uri;
-  const cap = Math.max(32, Math.round(maxPx) || 512);
-  const sized = uri.replace(/([?&]size=)\d+/i, `$1${cap}`)
-    .replace(/\/(?:maxresdefault|sddefault)\.jpg(?=[?#]|$)/i,
-      cap <= 160 ? '/default.jpg' : '/hqdefault.jpg');
+  const sized = uri.replace(/([?&]size=)\d+/i, '$1500')
+    .replace(/\/(?:maxresdefault|sddefault)\.jpg(?=[?#]|$)/i, '/hqdefault.jpg');
   if (sized !== uri) return sized;
   return sized.replace(
     /([=-])w(\d+)-h(\d+)(?=[-&#?]|$)|([=-])([swh])(\d+)(?=[-&#?]|$)/g,
@@ -169,13 +164,13 @@ export function backdropArtworkUrl(uri, maxPx = 512) {
       if (pairPrefix) {
         const w = Number(width);
         const h = Number(height);
-        if (!w || !h || Math.max(w, h) <= cap) return part;
-        const scale = cap / Math.max(w, h);
+        if (!w || !h || Math.max(w, h) <= 512) return part;
+        const scale = 512 / Math.max(w, h);
         return `${pairPrefix}w${Math.max(1, Math.round(w * scale))}-h${Math.max(1, Math.round(h * scale))}`;
       }
       const value = Number(pixels);
-      if (!value || value <= cap) return part;
-      return `${singlePrefix}${dimension}${cap}`;
+      if (!value || value <= 512) return part;
+      return `${singlePrefix}${dimension}512`;
     },
   );
 }

@@ -114,8 +114,7 @@ test('miniplayer paints the karaoke fill and repaints only the cover region', ()
   assert.match(src, /0x1D, 0xB9, 0x54/);
   // Frame tick invalidating only the cover/progress region, clipped
   // paint + BitBlt.
-  assert.match(src, /SetTimer\(hwnd, kTimerId, kFrameTimerMs, nullptr\)/);
-  assert.match(src, /KillTimer\(hwnd, kTimerId\)/);
+  assert.match(src, /SetTimer\(g_hwnd, kTimerId, kFrameTimerMs, nullptr\)/);
   assert.match(src, /FrameInvalidateRect/);
   assert.match(src, /paint\.rcPaint\.left/);
   const state = fs.readFileSync(path.join(root, '..',

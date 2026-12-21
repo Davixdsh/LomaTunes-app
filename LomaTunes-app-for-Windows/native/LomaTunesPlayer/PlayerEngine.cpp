@@ -179,13 +179,8 @@ std::string PlayerEngine::WebStatusJson(bool didJustFinish) {
       << ",\"mediaType\":\"video\""
       << ",\"videoWidth\":" << web.width
       << ",\"videoHeight\":" << web.height
-      << ",\"httpStatus\":" << web.httpStatus;
-  // The 80-line native log is only read on failure; joining and
-  // escaping it into every status emit while a clip plays is waste.
-  if (!web.error.empty() || didJustFinish) {
-    out << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines())
-        << "\"";
-  }
+      << ",\"httpStatus\":" << web.httpStatus
+      << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines()) << "\"";
   if (!web.error.empty()) {
     out << ",\"error\":\"" << JsonEscape(web.error) << "\""
         << ",\"errorCode\":\"" << JsonEscape(web.errorCode) << "\""
@@ -652,7 +647,7 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
       << ",\"videoWidth\":" << session.NaturalVideoWidth()
       << ",\"videoHeight\":" << session.NaturalVideoHeight()
       << ",\"httpStatus\":" << http;
-  if (!error.empty() || didJustFinish) {
+  if (!error.empty() || mediaType == "video") {
     out << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines())
         << "\"";
   }

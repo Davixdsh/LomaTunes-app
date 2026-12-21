@@ -6,7 +6,6 @@ import {
   ScrollView,
   ActivityIndicator,
   Animated,
-  Easing,
   Platform,
 } from 'react-native';
 import styles from './player/Player.styles';
@@ -50,7 +49,7 @@ import {
   getActiveAudioSource,
 } from '../services/mediaService';
 import { logEvent, monotonicNowMs } from '../services/diagnosticsService';
-import { interpolatedPosition, reanchorPosition, smoothDisplayPosition } from '../utils/playbackClock';
+import { cancelFrame, interpolatedPosition, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import { translateSegmentPosition, showMediaToggle as clipToggleVisible } from '../utils/counterpartSync';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
@@ -71,16 +70,13 @@ function trackKeyOf(track) {
 }
 
 /**
- * Progress bar fill animated on the native driver (scaleX, linear,
- * over the remaining duration), re-anchored on every position
- * publish/seek/pause from the shared playback clock. The previous
- * JS rAF loop wrote the Animated value from JS ~11-16x/s, and every
- * write was a Fabric shadow-tree commit + composition invalidation
- * over the full-screen blurred backdrop while playing (Davi's
- * 0.6.3 test: 40-50% CPU playing, 0-0.7% paused). Native-driver
- * transform runs on the compositor: zero JS/commit work per frame,
- * same per-frame smoothness. Pausing freezes at the real sample; a
- * seek preview wins over playback.
+ * Progress bar painted every display frame, like the reference player Davi
+ * recorded (fill updated ~every 16-17ms). Native status samples only arrive
+ * a few times per second, so this component interpolates from the last real
+ * sample with the shared playback clock. It is isolated on purpose: the
+ * per-frame state lives here, so only the bar re-renders per frame — never
+ * the whole Player (queue/lyrics/HUD), which was the old karaoke bottleneck.
+ * Pausing freezes at the real sample; a seek preview wins over playback.
  */
 function SmoothProgressBar({
   position,
@@ -100,72 +96,57 @@ function SmoothProgressBar({
   const localAnchorRef = useRef({ pos: position || 0, at: monotonicNowMs() });
   const anchorRef = playbackClockRef || localAnchorRef;
   const displayMsRef = useRef(position || 0);
+  const paintedRatioRef = useRef(-1);
   const fillValue = useRef(new Animated.Value(0)).current;
   // Only the elapsed-time TEXT is React state, and it changes once a
   // second. The fill is an Animated transform scaleX (origin left)
-  // driven natively; JS only re-anchors it on publish/seek/pause.
+  // written imperatively per frame on the same rAF loop: animating
+  // width forced layout every frame; scaleX is compositor-only.
   const [shownSecondMs, setShownSecondMs] = useState(position || 0);
   const shownSecondRef = useRef(Math.floor((position || 0) / 1000));
 
-  const showSecond = useCallback((ms) => {
-    // Guard BEFORE setState: an updater call per tick still
-    // schedules a render of this subtree even when the second has
-    // not changed (playing-only CPU).
+  const paint = useCallback((ms) => {
+    displayMsRef.current = ms;
+    if (duration > 0) {
+      const target = Math.min(1, Math.max(0, ms / duration));
+      if (Math.abs(paintedRatioRef.current - target) > 0.0005) {
+        paintedRatioRef.current = target;
+        fillValue.setValue(target);
+      }
+    }
+    // Guard BEFORE setState: calling the updater every frame (60x/s)
+    // still scheduled a render of this subtree each time, even when
+    // the second had not changed (playing-only CPU).
     const second = Math.floor(ms / 1000);
     if (second !== shownSecondRef.current) {
       shownSecondRef.current = second;
       setShownSecondMs(ms);
     }
-  }, []);
+  }, [duration, fillValue]);
 
+  // Re-anchor on every real sample without stepping backwards when the
+  // sample is slightly behind what interpolation already painted.
   useEffect(() => {
     const now = monotonicNowMs();
-    if (!playbackClockRef) {
-      anchorRef.current = reanchorPosition(anchorRef.current, position || 0, now, isPlaying, duration);
-    }
+    if (!playbackClockRef) anchorRef.current = reanchorPosition(anchorRef.current, position || 0, now, isPlaying, duration);
+    if (!isPlaying && seekPreviewMs == null) paint(position || 0);
+  }, [position, isPlaying, duration, seekPreviewMs, paint, playbackClockRef, anchorRef]);
+
+  useEffect(() => {
     if (seekPreviewMs != null) {
-      displayMsRef.current = seekPreviewMs;
-      fillValue.stopAnimation();
-      if (duration > 0) fillValue.setValue(Math.min(1, Math.max(0, seekPreviewMs / duration)));
-      showSecond(seekPreviewMs);
+      paint(seekPreviewMs);
       return undefined;
     }
-    if (!isPlaying) {
-      displayMsRef.current = position || 0;
-      fillValue.stopAnimation();
-      if (duration > 0) fillValue.setValue(Math.min(1, Math.max(0, (position || 0) / duration)));
-      showSecond(position || 0);
-      return undefined;
-    }
-    if (!(duration > 0)) return undefined;
-    // Re-anchor on every publish (1x/s) without stepping backwards
-    // when the sample is slightly behind what interpolation already
-    // painted, then let the compositor run the fill to the end.
-    const displayMs = smoothDisplayPosition(displayMsRef.current, anchorRef.current, now, true, duration);
-    displayMsRef.current = displayMs;
-    fillValue.stopAnimation();
-    fillValue.setValue(Math.min(1, Math.max(0, displayMs / duration)));
-    showSecond(displayMs);
-    const animation = Animated.timing(fillValue, {
-      toValue: 1,
-      duration: Math.max(0, duration - displayMs),
-      easing: Easing.linear,
-      useNativeDriver: true,
-      isInteraction: false,
-    });
-    animation.start();
-    // Elapsed-time text: check 5x/s, render only when the second
-    // actually changes. No rAF loop anywhere in the Player now.
-    const timer = setInterval(() => {
-      showSecond(smoothDisplayPosition(
-        displayMsRef.current, anchorRef.current, monotonicNowMs(), true, duration,
-      ));
-    }, 200);
-    return () => {
-      animation.stop();
-      clearInterval(timer);
+    if (!isPlaying) return undefined;
+    let frame;
+    const loop = () => {
+      const now = monotonicNowMs();
+      paint(smoothDisplayPosition(displayMsRef.current, anchorRef.current, now, true, duration));
+      frame = requestFrame(loop);
     };
-  }, [position, isPlaying, duration, seekPreviewMs, fillValue, showSecond, playbackClockRef, anchorRef]);
+    frame = requestFrame(loop);
+    return () => cancelFrame(frame);
+  }, [isPlaying, seekPreviewMs, duration, paint]);
 
   const shownMs = seekPreviewMs != null ? seekPreviewMs : shownSecondMs;
   return (
