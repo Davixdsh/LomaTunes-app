@@ -285,3 +285,27 @@ test('playing CPU: zero JS Animated commits per frame (native driver only)', asy
     artwork.backdropArtworkUrl('https://i.ytimg.com/vi/abc/maxresdefault.jpg'),
     /\/hqdefault\.jpg/);
 });
+
+test('sibling per-sample work stays throttled or guarded', () => {
+  const readRepo = p => fs.readFileSync(path.join(repo, p), 'utf8');
+  const miniService = readRepo('LomaTunes-app-for-Android/src/services/miniPlayerService.js');
+  const nowPlayingBar = readRepo('LomaTunes-app-for-Android/src/components/NowPlayingBar.js');
+  const windowsApp = read('src/App.js');
+  const playerEngine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  const miniWindow = read('native/LomaTunesMiniPlayer/MiniPlayerWindow.cpp');
+  // Detached session: whole-queue copy+clean at most every 5s
+  // (snapshot has no position), plus finish/pause/error.
+  assert.match(miniService, /now - lastQueueSaveAt >= 5000/);
+  assert.equal((miniService.match(/playerSession\.saveQueue/g) || []).length, 1);
+  // Bottom bar / shell: identity guarded before setState, so no
+  // updater runs on every status sample.
+  assert.match(nowPlayingBar, /if \(!sameTrack\(trackRef\.current, nextTrack\)\)/);
+  assert.doesNotMatch(nowPlayingBar, /setTrack\(\(previous\)/);
+  assert.match(windowsApp, /hasTrackRef\.current !== next/);
+  // Native log (80 lines) only on error/finish, never per emit.
+  assert.doesNotMatch(playerEngine, /mediaType == "video"\) \{\s*out <</);
+  assert.equal((playerEngine.match(/nativeLog/g) || []).length, 2);
+  // Miniplayer frame timer starts on show and dies on hide/close.
+  assert.equal((miniWindow.match(/KillTimer\(hwnd, kTimerId\)/g) || []).length, 2);
+  assert.doesNotMatch(miniWindow, /SetTimer\(g_hwnd/);
+});

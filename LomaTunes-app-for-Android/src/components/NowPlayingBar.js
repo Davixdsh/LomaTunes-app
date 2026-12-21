@@ -69,6 +69,7 @@ export default function NowPlayingBar({ navigation, routeName }) {
   const [trackState, setTrack] = useState(() => getNowPlayingTrack());
   const [status, setStatus] = useState(() => getPlaybackStatus());
   const statusRef = useRef(status);
+  const trackRef = useRef(trackState);
   const [keyboardOpen, setKeyboardOpen] = useState(
     () => Platform.OS === 'android' && Keyboard.isVisible(),
   );
@@ -91,7 +92,8 @@ export default function NowPlayingBar({ navigation, routeName }) {
     const live = getPlaybackStatus();
     statusRef.current = live;
     setStatus(live);
-    setTrack(getNowPlayingTrack());
+    trackRef.current = getNowPlayingTrack();
+    setTrack(trackRef.current);
   }, [routeName]);
 
   useEffect(() => onPlaybackStatusChange((nextStatus) => {
@@ -99,7 +101,12 @@ export default function NowPlayingBar({ navigation, routeName }) {
     // nobody sees; the route effect above resyncs on return.
     if (HIDDEN_ROUTES.has(routeNameRef.current)) return;
     const nextTrack = getNowPlayingTrack();
-    setTrack((previous) => (sameTrack(previous, nextTrack) ? previous : nextTrack));
+    // Guard before setState: an updater runs on every sample even
+    // when it returns the previous value.
+    if (!sameTrack(trackRef.current, nextTrack)) {
+      trackRef.current = nextTrack;
+      setTrack(nextTrack);
+    }
     // Native samples arrive every 50ms for karaoke; the bar only
     // needs a few frames per second, so re-render at most every
     // 250ms of position (immediately on play/pause/track/duration).

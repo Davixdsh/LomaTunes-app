@@ -228,6 +228,8 @@ export function detachPlayerSession() {
   // advances the queue and autoplays (finish guard dedupes).
   import('./mediaService').then(({ onPlaybackStatusChange }) => {
     if (!sessionDetached || !playerSession) return;
+    let lastQueueSaveAt = 0;
+    let wasPlaying = false;
     detachedStatusUnsubscribe = onPlaybackStatusChange((status) => {
       if (!sessionDetached || !playerSession) return;
       playerSession.onStatus?.({
@@ -239,7 +241,18 @@ export function detachPlayerSession() {
         error: status.error,
         diagnostic: status.diagnostic,
       });
-      playerSession.saveQueue?.();
+      // The queue snapshot carries no position, so saving it on
+      // every status sample (copying and artist-cleaning the whole
+      // queue each time) only burned CPU while playing outside the
+      // Player. Save on finish/pause/error and at most every 5s.
+      const now = Date.now();
+      if (status.didJustFinish || status.error
+        || (wasPlaying && !status.isPlaying)
+        || now - lastQueueSaveAt >= 5000) {
+        lastQueueSaveAt = now;
+        playerSession.saveQueue?.();
+      }
+      wasPlaying = !!status.isPlaying;
     });
   }).catch(() => {});
   if (miniVisible) startMiniTick();
