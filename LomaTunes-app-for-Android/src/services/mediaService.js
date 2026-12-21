@@ -450,7 +450,13 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       if (entry?.filePath) {
         offlineStream = {
           success: true,
-          url: fileUriForPath(entry.filePath),
+          // Windows native player opens a plain path via StorageFile;
+          // a file:// URI round-trip percent-encodes and can break on
+          // spaces/accents in the profile path (Davi 0.6.5: downloaded
+          // songs would not play offline). Android keeps file://.
+          url: /^[A-Za-z]:[\\/]/.test(String(entry.filePath))
+            ? String(entry.filePath)
+            : fileUriForPath(entry.filePath),
           ext: entry.ext || 'm4a',
           protocol: 'local-file',
           offline: true,

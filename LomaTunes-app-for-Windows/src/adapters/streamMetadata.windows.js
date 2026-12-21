@@ -89,7 +89,7 @@ function assertWindowsVideoMp4(stream, format, uri) {
 
 export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = null) {
   const uri = stream?.url || stream?.uri || '';
-  if (!/^(https?|file):\/\//i.test(uri) || /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(uri)) {
+  if (!/^(https?|file):\/\//i.test(uri) && !/^[A-Za-z]:[\\/]/.test(uri) || /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(uri)) {
     throw Object.assign(
       new Error('A extração não retornou uma URL de mídia reproduzível.'),
       {code: 'STREAM_INVALID_MEDIA_URL'},

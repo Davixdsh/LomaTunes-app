@@ -47,6 +47,14 @@ function isHttpUrl(value) {
   return typeof value === 'string' && /^https?:\/\//i.test(value);
 }
 
+// Offline downloads save the cover as a local file; its file:// URI
+// must be a candidate too, or the Player silently falls back to the
+// remote artwork and shows nothing without internet (Davi 0.6.5).
+function isArtworkUri(value) {
+  return isHttpUrl(value)
+    || (typeof value === 'string' && /^file:\/\//i.test(value));
+}
+
 /**
  * Ordered artwork candidates for TrackArtwork: the upgraded Google
  * rendition first (1080 in the player, a moderate 512 in lists), then
@@ -57,7 +65,7 @@ export function buildArtworkCandidates(uri, videoId, extraUris, highResolution) 
   const target = highResolution ? PLAYER_ARTWORK_TARGET : LIST_ARTWORK_TARGET;
   const list = [];
   const push = (value) => {
-    if (isHttpUrl(value) && !list.includes(value)) list.push(value);
+    if (isArtworkUri(value) && !list.includes(value)) list.push(value);
   };
   const pushWithUpgrade = (value) => {
     push(upgradeArtworkUrl(value, target));
