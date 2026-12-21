@@ -3001,6 +3001,84 @@ def _radio_track(item):
         "sourceName": "youtube_music_radio", "resultType": "song",
         "queueContext": _queue_context(endpoint, "queue")}
 
+def _segment_map(raw):
+    """Validated segmentMap list or None.
+
+    Each segment says where a stretch of shared music starts on the
+    primary timeline, where it starts on the counterpart timeline and
+    how long it lasts. Values arrive as strings. A malformed or
+    overlapping map is dropped whole: a wrong jump is worse than the
+    plain same-position flip. Gaps are legitimate (extra scene in
+    one version); overlaps on either timeline are not.
+    """
+    if not isinstance(raw, dict):
+        return None
+    entries = raw.get("segment")
+    if not isinstance(entries, list) or not entries \
+            or len(entries) > 64:
+        return None
+    segments = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        try:
+            primary = int(entry.get(
+                "primaryVideoStartTimeMilliseconds"))
+            counterpart = int(entry.get(
+                "counterpartVideoStartTimeMilliseconds"))
+            duration = int(entry.get("durationMilliseconds"))
+        except (TypeError, ValueError):
+            return None
+        if primary < 0 or counterpart < 0 or duration <= 0 \
+                or primary > 86400000 or counterpart > 86400000 \
+                or duration > 86400000:
+            return None
+        segments.append({"primaryStartMs": primary,
+                         "counterpartStartMs": counterpart,
+                         "durationMs": duration})
+    segments.sort(key=lambda item: item["primaryStartMs"])
+    for previous, current in zip(segments, segments[1:]):
+        if current["primaryStartMs"] < previous["primaryStartMs"] \
+                + previous["durationMs"]:
+            return None
+        if current["counterpartStartMs"] \
+                < previous["counterpartStartMs"] \
+                + previous["durationMs"]:
+            return None
+    return segments
+
+
+def _counterpart_metadata(wrapper, primary_video_id=""):
+    """Official counterpart of one queue slot, or None.
+
+    The wrapper's counterpart is the alternate version of the SAME
+    slot (ATV studio audio <-> OMV official clip) with the
+    segmentMap that aligns the two timelines. It is slot metadata
+    only: never queued, never reordered into recommendations. It
+    may be absent -- anonymous answers, imported playlists and
+    slots without a pair simply carry none, and the flip keeps its
+    search fallback. No login or Premium is required by the app.
+    """
+    counterparts = wrapper.get("counterpart") \
+        if isinstance(wrapper, dict) else None
+    if not isinstance(counterparts, list) or not counterparts:
+        return None
+    first = counterparts[0]
+    if not isinstance(first, dict):
+        return None
+    renderer = ((first.get("counterpartRenderer") or {})
+                .get("playlistPanelVideoRenderer"))
+    if not isinstance(renderer, dict):
+        return None
+    alt = _radio_track(renderer)
+    if not alt or alt["videoId"] == primary_video_id:
+        return None
+    return {"videoId": alt["videoId"],
+            "musicVideoType": alt.get("musicVideoType") or "",
+            "durationMs": int(alt.get("duration") or 0) * 1000,
+            "segmentMap": _segment_map(first.get("segmentMap"))}
+
+
 def _queue_panels(data):
     """(panel contents lists, source label) for a next response.
 
@@ -3056,9 +3134,11 @@ def _radio_tracks_with_stats(data, seed=""):
     """Queue tracks from a next response, scoped to the queue panel.
 
     Only the queue panel's contents are the queue, in panel order.
-    A wrapper contributes only its primaryRenderer; its counterpart
-    (the alternate audio/video version of the same slot) is discarded
-    and counted, never queued as an extra track. Renderers elsewhere
+    A wrapper contributes only its primaryRenderer as a queue entry;
+    its counterpart (the alternate audio/video version of the same
+    slot) is kept as slot metadata on that track -- with its
+    segmentMap -- and counted, never queued as an extra track.
+    Renderers elsewhere
     in the response (related tab, shelves, headers) are not queue
     entries and are discarded and counted too.
 
@@ -3097,7 +3177,8 @@ def _radio_tracks_with_stats(data, seed=""):
 
     tracks, seen = [], set()
     stats = {"panelItems": 0, "wrapperCount": 0,
-             "counterpartDiscarded": 0,
+             "counterpartDiscarded": 0, "counterpartCount": 0,
+             "segmentMapCount": 0,
              "outsidePanelDiscarded": count_outside(data),
              "panelSource": panel_source,
              "selectedCount": 0, "seedPosition": -1,
@@ -3149,6 +3230,14 @@ def _radio_tracks_with_stats(data, seed=""):
                 if isinstance(primary, dict):
                     raw = primary.get("playlistPanelVideoRenderer") or primary
                     track = _radio_track(raw)
+                    if track:
+                        metadata = _counterpart_metadata(
+                            wrapper, track["videoId"])
+                        if metadata:
+                            track["counterpart"] = metadata
+                            stats["counterpartCount"] += 1
+                            if metadata.get("segmentMap"):
+                                stats["segmentMapCount"] += 1
             elif isinstance(panel_video, dict):
                 raw = panel_video
                 track = _radio_track(panel_video)
@@ -3198,6 +3287,13 @@ def _radio_tracks_with_stats(data, seed=""):
                         stats["seedPosition"] = len(tracks)
                     if isinstance(raw, dict) and raw.get("selected") is True:
                         stats["seedSelected"] = True
+            if track and "counterpart" not in track:
+                # Absence marker for this queue slot. It only becomes
+                # authoritative ("no official clip") in JS when the
+                # page is a proven account queue that delivered
+                # counterparts for other slots; anonymous/playlist
+                # absence proves nothing.
+                track["counterpartAbsent"] = True
             if track and track.get("videoId") not in seen:
                 seen.add(track["videoId"]); tracks.append(track)
     return tracks, stats
@@ -3680,7 +3776,8 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                     "endpoint": "next", "state": "error",
                     "httpStatus": 0, "received": 0, "kept": 0, "code": "",
                     "authProof": "", "panelItems": 0,
-                    "counterpartDiscarded": 0,
+                    "counterpartDiscarded": 0, "counterpartCount": 0,
+                    "segmentMapCount": 0,
                     "outsidePanelDiscarded": 0,
                     "seedIdHash": _fnv_id_hash(seed),
                     "playlistKind": "", "paramsKind": "",
@@ -3785,6 +3882,14 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                             diag[field] = meta[field]
                     diag["continuationPresent"] = bool(
                         meta.get("continuationPresent"))
+                    # Counterpart proof per auth mode: counts only,
+                    # so a manual test can show whether the pair
+                    # arrived with the web session, anonymously, or
+                    # not at all. Never ids or titles.
+                    diag["counterpartCount"] += int(
+                        meta.get("counterpartCount") or 0)
+                    diag["segmentMapCount"] += int(
+                        meta.get("segmentMapCount") or 0)
                     # Continuation gate (web-account only): a
                     # continuation page must come from the queue
                     # panel itself (continuation/queue-tab), with

@@ -38,6 +38,7 @@ export default function PlayerVideoView({
   next,
   previous,
   handleMediaTypeChange,
+  showMediaToggle,
   mediaType,
   isLoading,
   touchVisibleControls,
@@ -114,6 +115,7 @@ export default function PlayerVideoView({
               onNext={next}
               onPrevious={previous}
               onMediaTypeChange={handleMediaTypeChange}
+                showMediaToggle={showMediaToggle}
               mediaType={mediaType}
               isLoading={isLoading}
               compact

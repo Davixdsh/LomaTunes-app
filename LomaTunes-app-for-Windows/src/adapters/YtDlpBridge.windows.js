@@ -7,6 +7,7 @@
  */
 import NativeLomaTunesPython from '../specs/NativeLomaTunesPython';
 import {cleanArtistName, cleanArtistList, cleanTrackArtistFields} from '../../../LomaTunes-app-for-Android/src/services/artistService';
+import {sanitizeCounterpart} from '../../../LomaTunes-app-for-Android/src/utils/counterpartSync';
 
 // Module registration only proves the TurboModule exists. CPython being
 // initialized, dependencies importing and search being ready are separate
@@ -250,6 +251,8 @@ function sanitizeDiagnostics(diagnostics) {
     panelSource: String(item?.panelSource || ''),
     panelItems: Number(item?.panelItems) || 0,
     counterpartDiscarded: Number(item?.counterpartDiscarded) || 0,
+    counterpartCount: Number(item?.counterpartCount) || 0,
+    segmentMapCount: Number(item?.segmentMapCount) || 0,
     outsidePanelDiscarded: Number(item?.outsidePanelDiscarded) || 0,
     continuationPresent: item?.continuationPresent === true,
     continuationKind: String(item?.continuationKind || ''),
@@ -361,6 +364,9 @@ export function sanitizeAccountTracks(tracks) {
       sourceName: String(track?.sourceName || 'youtube_music'),
       resultType: String(track?.resultType || 'song'),
       queueContext: sanitizeQueueContext(track?.queueContext),
+      counterpart: sanitizeCounterpart(
+        track?.counterpart, String(track?.videoId || track?.id || '')),
+      counterpartAbsent: track?.counterpartAbsent === true,
     };
   }).filter((track) => track.videoId && track.title);
 }

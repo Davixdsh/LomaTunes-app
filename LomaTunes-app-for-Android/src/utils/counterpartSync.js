@@ -1,0 +1,248 @@
+/**
+ * Official audio <-> videoclip counterpart metadata from the YouTube
+ * Music queue (`next`) response.
+ *
+ * A queue slot may carry a `counterpart`: the alternate version of the
+ * SAME slot (studio audio ATV <-> official music video OMV) plus a
+ * `segmentMap` describing which stretches of the two timelines are the
+ * same music. The counterpart is slot metadata only -- it is never a
+ * queue entry, never changes queue order and never feeds
+ * recommendations. It may be absent (no web session, imported
+ * playlist, plain search result, or a slot without a pair); every
+ * consumer must keep working without it, falling back to the regular
+ * videoclip search. No login and no Premium are required by the app:
+ * when the server sends the pair it is used, when it does not the
+ * search fallback behaves exactly as before.
+ *
+ * Segment shape (milliseconds, primary = the queued track itself):
+ *   { primaryStartMs, counterpartStartMs, durationMs }
+ */
+
+const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
+const MAX_SEGMENTS = 64;
+const MAX_TIME_MS = 24 * 60 * 60 * 1000;
+
+function cleanTimeMs(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > MAX_TIME_MS) {
+    return null;
+  }
+  return Math.round(number);
+}
+
+/**
+ * Validate a raw segment list. Returns a sorted, non-overlapping copy
+ * or null when anything is malformed: a partial/invalid map is worse
+ * than none, because a wrong jump is more confusing than the plain
+ * same-position flip. Gaps between segments are legitimate (extra
+ * scene in one version); overlaps on either timeline are not.
+ */
+export function sanitizeSegmentMap(raw) {
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_SEGMENTS) {
+    return null;
+  }
+  const segments = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') return null;
+    const primaryStartMs = cleanTimeMs(
+      entry.primaryStartMs ?? entry.primaryVideoStartTimeMilliseconds);
+    const counterpartStartMs = cleanTimeMs(
+      entry.counterpartStartMs
+        ?? entry.counterpartVideoStartTimeMilliseconds);
+    const durationMs = cleanTimeMs(
+      entry.durationMs ?? entry.durationMilliseconds);
+    if (primaryStartMs === null || counterpartStartMs === null
+        || !durationMs) {
+      return null;
+    }
+    segments.push({ primaryStartMs, counterpartStartMs, durationMs });
+  }
+  segments.sort((a, b) => a.primaryStartMs - b.primaryStartMs);
+  for (let i = 1; i < segments.length; i += 1) {
+    const previous = segments[i - 1];
+    const current = segments[i];
+    if (current.primaryStartMs
+        < previous.primaryStartMs + previous.durationMs) return null;
+    if (current.counterpartStartMs
+        < previous.counterpartStartMs + previous.durationMs) return null;
+  }
+  return segments;
+}
+
+/**
+ * Validate counterpart metadata attached to a track. `primaryVideoId`
+ * guards against a pair pointing at the track itself. The segment map
+ * is optional: a counterpart without a usable map still identifies
+ * the official clip, only the position translation falls back.
+ */
+export function sanitizeCounterpart(raw, primaryVideoId = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const videoId = String(raw.videoId || '');
+  if (!VIDEO_ID_PATTERN.test(videoId) || videoId === primaryVideoId) {
+    return null;
+  }
+  const musicVideoType = String(raw.musicVideoType || raw.videoType || '');
+  const durationMs = cleanTimeMs(
+    raw.durationMs ?? (Number(raw.duration) > 0
+      ? Number(raw.duration) * 1000 : null));
+  return {
+    videoId,
+    musicVideoType,
+    durationMs: durationMs || 0,
+    segmentMap: sanitizeSegmentMap(raw.segmentMap),
+  };
+}
+
+/** Counterpart of a track, validated, or null. */
+export function trackCounterpart(track) {
+  if (!track || typeof track !== 'object') return null;
+  return sanitizeCounterpart(
+    track.counterpart, String(track.videoId || track.id || ''));
+}
+
+/**
+ * The official videoclip counterpart of an audio track, or null.
+ * Only an OMV counterpart counts as the clip: an ATV counterpart is
+ * the studio audio of a clip slot and must never be opened as video.
+ * A counterpart with unknown type is accepted only when the track
+ * itself is declared ATV (the pair of a studio-audio slot).
+ */
+export function officialClipCounterpart(track) {
+  const counterpart = trackCounterpart(track);
+  if (!counterpart) return null;
+  if (counterpart.musicVideoType.endsWith('_OMV')) return counterpart;
+  const primaryType = String(
+    track?.musicVideoType || track?.videoType || '');
+  if (!counterpart.musicVideoType && primaryType.endsWith('_ATV')) {
+    return counterpart;
+  }
+  return null;
+}
+
+/**
+ * Translate a position between the primary and counterpart timelines.
+ *
+ * Policy (no invented timestamps, never skips music, never lands past
+ * the target end):
+ * - inside a segment: exact offset within the segment. The replay
+ *   margin stays inside the segment, so flipping just after an extra
+ *   scene does not drop back into the scene.
+ * - before the first segment (intro): keep the distance to the first
+ *   mapped music, clamped at 0. Audio 0 with a 6.4s clip intro lands
+ *   at the clip start; flipping back from inside the intro lands at
+ *   the audio start.
+ * - in a gap between segments (extra scene / section missing from
+ *   the other version): clamp to the end of the previous segment on
+ *   the target timeline, so the other version resumes from the last
+ *   shared music point instead of skipping ahead.
+ * - after the last segment (outro): keep the distance past the last
+ *   shared music, clamped so the flip cannot finish the track by
+ *   itself (at most duration - 1s when the target duration is known).
+ *
+ * Returns { positionMs, region, segmentIndex } or null without a
+ * usable map (caller falls back to the previous behaviour).
+ */
+export function translateSegmentPosition(positionMs, segmentMap, from, {
+  replayMs = 0,
+  targetDurationMs = 0,
+} = {}) {
+  const segments = sanitizeSegmentMap(segmentMap);
+  if (!segments || (from !== 'primary' && from !== 'counterpart')) {
+    return null;
+  }
+  const position = Math.max(0, Number(positionMs) || 0);
+  const replay = Math.max(0, Number(replayMs) || 0);
+  const sourceStart = (segment) => (from === 'primary'
+    ? segment.primaryStartMs : segment.counterpartStartMs);
+  const targetStart = (segment) => (from === 'primary'
+    ? segment.counterpartStartMs : segment.primaryStartMs);
+
+  let result = null;
+  const first = segments[0];
+  const last = segments[segments.length - 1];
+  if (position < sourceStart(first)) {
+    result = {
+      positionMs: Math.max(
+        0, targetStart(first) - (sourceStart(first) - position) - replay),
+      region: 'before',
+      segmentIndex: 0,
+    };
+  } else if (position >= sourceStart(last) + last.durationMs) {
+    result = {
+      positionMs: targetStart(last) + last.durationMs
+        + (position - (sourceStart(last) + last.durationMs)) - replay,
+      region: 'after',
+      segmentIndex: segments.length - 1,
+    };
+  } else {
+    for (let i = 0; i < segments.length; i += 1) {
+      const segment = segments[i];
+      const start = sourceStart(segment);
+      const end = start + segment.durationMs;
+      if (position >= start && position < end) {
+        result = {
+          positionMs: Math.max(
+            targetStart(segment),
+            targetStart(segment) + (position - start) - replay),
+          region: 'inside',
+          segmentIndex: i,
+        };
+        break;
+      }
+      const next = segments[i + 1];
+      if (next && position >= end && position < sourceStart(next)) {
+        result = {
+          positionMs: Math.max(
+            targetStart(segment),
+            targetStart(segment) + segment.durationMs - replay),
+          region: 'gap',
+          segmentIndex: i,
+        };
+        break;
+      }
+    }
+  }
+  if (!result) return null;
+  result.positionMs = Math.max(0, Math.round(result.positionMs));
+  const duration = Number(targetDurationMs) || 0;
+  if (duration > 1000) {
+    result.positionMs = Math.min(result.positionMs, duration - 1000);
+  }
+  return result;
+}
+
+/** Convenience: translated milliseconds or null. */
+export function translateSegmentPositionMs(positionMs, segmentMap, from, options) {
+  const translated = translateSegmentPosition(
+    positionMs, segmentMap, from, options);
+  return translated ? translated.positionMs : null;
+}
+
+/**
+ * Honest videoclip availability for the flip button:
+ * - 'available': official counterpart known (or a clip already
+ *   resolved by search/prefetch).
+ * - 'unavailable': authoritative absence -- the track came from a
+ *   proven account queue page that delivered counterparts for other
+ *   slots but none for this one (`counterpartAbsentAuthoritative`),
+ *   or a completed clip search found no official videoclip
+ *   (`searchUnavailable`). The button is hidden.
+ * - 'unknown': no authoritative metadata (no session, playlist,
+ *   plain search). Absence of a counterpart proves nothing here;
+ *   the button stays and the search fallback resolves on click.
+ */
+export function clipAvailability(track, {
+  searchUnavailable = false,
+  resolvedVideo = false,
+} = {}) {
+  if (officialClipCounterpart(track) || resolvedVideo) return 'available';
+  if (track?.counterpartAbsentAuthoritative === true) return 'unavailable';
+  if (searchUnavailable) return 'unavailable';
+  return 'unknown';
+}
+
+/** Back-to-audio always shows; to-clip hides only when unavailable. */
+export function showMediaToggle(track, mediaType, options) {
+  if (mediaType === 'video') return true;
+  return clipAvailability(track, options) !== 'unavailable';
+}

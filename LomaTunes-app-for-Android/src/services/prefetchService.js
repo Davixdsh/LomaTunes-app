@@ -357,7 +357,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
       // No official clip for this track: a settled answer, not an error.
       // Retrying it every window would burn searches for nothing; the
       // state is pruned when the track leaves the next-three window.
-      setState(originalKey, { key: originalKey, type: mediaType, status: 'unavailable', title: track?.title || '', error: null, ...identityPatch(track, resolvedSource) });
+      setState(originalKey, { key: originalKey, type: mediaType, status: 'unavailable', unavailableReason: 'no-official-video', title: track?.title || '', error: null, ...identityPatch(track, resolvedSource) });
       logEvent('PREFETCH', 'Clipe indisponível para a faixa (sem nova tentativa na janela)', { level: 'warn' });
       return { status: 'unavailable' };
     }
@@ -412,7 +412,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
         // Windows clip would need a whole download+remux just to
         // prefetch: never burn that CPU/disk during playback. The
         // flip itself extracts (and remuxes) on demand.
-        setState(originalKey, { status: 'unavailable', error: null, latencyMs: elapsedSince(startedMono) });
+        setState(originalKey, { status: 'unavailable', unavailableReason: 'prefetch-remux-skipped', error: null, latencyMs: elapsedSince(startedMono) });
         return { status: 'unavailable' };
       }
       if (result?.code === 'CANCELLED') {

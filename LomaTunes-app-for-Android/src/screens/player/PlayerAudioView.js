@@ -40,6 +40,7 @@ export default function PlayerAudioView({
   next,
   previous,
   handleMediaTypeChange,
+  showMediaToggle,
   mediaType,
   isLoading,
   touchVisibleControls,
@@ -142,6 +143,7 @@ export default function PlayerAudioView({
                 onNext={next}
                 onPrevious={previous}
                 onMediaTypeChange={handleMediaTypeChange}
+                showMediaToggle={showMediaToggle}
                 mediaType={mediaType}
                 isLoading={isLoading}
                 {...scrollProps}

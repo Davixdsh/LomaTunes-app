@@ -51,6 +51,9 @@ import {
 import { logEvent, monotonicNowMs } from '../services/diagnosticsService';
 import { cancelFrame, interpolatedPosition, reanchorPosition, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
+import { translateSegmentPosition, showMediaToggle as clipToggleVisible } from '../utils/counterpartSync';
+import { hasKnownNoOfficialVideo, getCachedVideoSource } from '../services/audioSourceService';
+import { getPrefetchState, onPrefetchChange } from '../services/prefetchService';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
 import { sameTrack, cleanArtistName } from '../services/artistService';
 import { restorePlayerQueueSession, savePlayerQueueSession } from '../services/playerQueueSession';
@@ -399,6 +402,21 @@ export default function PlayerScreen({ route, navigation }) {
     isLoading,
     isPlaying,
     recommendationColumns: adaptiveLayout.recommendationColumns,
+    // The queue build learned the current slot's official
+    // counterpart from the next response: attach it to the playing
+    // track so flip/lyrics use it without a search.
+    onSeedCounterpart: (videoId, counterpart, absentAuthoritative) => {
+      setCurrentTrack((prev) => {
+        if (!prev || (prev.videoId || prev.id) !== videoId) return prev;
+        if (!counterpart && !absentAuthoritative) return prev;
+        if (counterpart && prev.counterpart) return prev;
+        const merged = counterpart
+          ? { ...prev, counterpart }
+          : { ...prev, counterpartAbsentAuthoritative: true };
+        currentTrackRef.current = merged;
+        return merged;
+      });
+    },
   });
 
   useEffect(() => {
@@ -1140,15 +1158,60 @@ export default function PlayerScreen({ route, navigation }) {
     currentTrack?.artworkUrl, isPlaying, duration, lyricsDataNow, lyricsStatusNow]);
   toggleMiniPlayerRef.current = toggleMiniPlayer;
 
+  // Lyrics are timed to the studio audio. While the official
+  // counterpart clip plays, translate the clip position back to the
+  // audio timeline with the segmentMap (intro/extra scene/outro
+  // hold the lyric at the shared-music boundary) on a separate
+  // clock anchor, so the progress bar keeps showing clip time.
+  // Audio mode and search-fallback clips keep the shared clock.
+  const lyricsSegmentMap = mediaType === 'video'
+    ? (videoSource?.segmentMap || null) : null;
+  const lyricsTranslation = lyricsSegmentMap
+    ? translateSegmentPosition(position, lyricsSegmentMap, 'counterpart')
+    : null;
+  const lyricsTranslatedMs = lyricsTranslation
+    ? lyricsTranslation.positionMs : null;
+  // Intro/extra scene/outro: the shared music is not advancing, so
+  // the lyric holds at the boundary instead of interpolating ahead.
+  const lyricsIsPlaying = isPlaying
+    && (!lyricsTranslation || lyricsTranslation.region === 'inside');
+  const lyricsPositionMs = lyricsTranslatedMs !== null
+    ? lyricsTranslatedMs : position;
+  const lyricsClockAnchorRef = useRef({ pos: 0, at: monotonicNowMs() });
+  useEffect(() => {
+    if (lyricsTranslatedMs === null) return;
+    lyricsClockAnchorRef.current = reanchorPosition(
+      lyricsClockAnchorRef.current, lyricsTranslatedMs,
+      monotonicNowMs(), isPlaying);
+  }, [lyricsTranslatedMs, isPlaying]);
+  const lyricsClockRef = lyricsTranslatedMs !== null
+    ? lyricsClockAnchorRef : playbackClockRef;
+
+  // Videoclip availability for the flip button: counterpart known
+  // -> show; authoritative absence (proven account queue slot
+  // without counterpart, or a completed search/prefetch that found
+  // no official clip) -> hide; unknown (no session/playlist/search)
+  // -> show and let the search fallback resolve on click.
+  const [, setPrefetchTick] = useState(0);
+  useEffect(() => onPrefetchChange(
+    () => setPrefetchTick((value) => value + 1)), []);
+  const clipSearchUnavailable = hasKnownNoOfficialVideo(currentTrack)
+    || getPrefetchState(currentTrack, 'video')?.unavailableReason
+      === 'no-official-video';
+  const showMediaToggle = clipToggleVisible(currentTrack, mediaType, {
+    searchUnavailable: clipSearchUnavailable,
+    resolvedVideo: Boolean(getCachedVideoSource(currentTrack)),
+  });
+
   const autoLyrics = (
     <PlayerLyricsPanel
       height={adaptiveLayout.lyricsHeight}
       lyricsKey={lyricsKeyNow}
       lyricsData={lyricsDataNow}
       lyricsStatus={lyricsStatusNow}
-      positionMs={position}
-      playbackClockRef={playbackClockRef}
-      isPlaying={isPlaying}
+      positionMs={lyricsPositionMs}
+      playbackClockRef={lyricsClockRef}
+      isPlaying={lyricsIsPlaying}
       lyricsDisplay={lyricsDisplay}
       lyricsViewRef={lyricsViewRef}
       onRetry={() => requestLyrics(currentTrack, { force: true })}
@@ -1207,6 +1270,7 @@ export default function PlayerScreen({ route, navigation }) {
         next={next}
         previous={previous}
         handleMediaTypeChange={handleMediaTypeChange}
+        showMediaToggle={showMediaToggle}
         mediaType={mediaType}
         isLoading={isLoading}
         touchVisibleControls={touchVisibleControls}
@@ -1248,6 +1312,7 @@ export default function PlayerScreen({ route, navigation }) {
       next={next}
       previous={previous}
       handleMediaTypeChange={handleMediaTypeChange}
+      showMediaToggle={showMediaToggle}
       mediaType={mediaType}
       isLoading={isLoading}
       touchVisibleControls={touchVisibleControls}

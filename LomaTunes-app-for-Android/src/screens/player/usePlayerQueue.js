@@ -60,6 +60,21 @@ const QUEUE_EXTEND_THRESHOLD = QUEUE_PAGE_SIZE - QUEUE_PAGE_TRIGGER + 1;
  * here via playQueueTrackRef, assigned during render — the same pattern the
  * original file already uses for statusHandlerRef.
  */
+// Attach a seed slot's official counterpart to the matching queue
+// item (metadata only; order and identity unchanged).
+function withSeedCounterpart(queue, videoId, counterpart) {
+  if (!counterpart || !videoId) return queue;
+  let changed = false;
+  const next = queue.map((item) => {
+    if ((item?.videoId || item?.id) === videoId && !item.counterpart) {
+      changed = true;
+      return { ...item, counterpart };
+    }
+    return item;
+  });
+  return changed ? next : queue;
+}
+
 export default function usePlayerQueue({
   initialQueue,
   initialTrack,
@@ -76,6 +91,7 @@ export default function usePlayerQueue({
   isLoading,
   isPlaying,
   recommendationColumns = 4,
+  onSeedCounterpart,
 }) {
   const [queue, setQueue] = useState(initialQueue.length ? initialQueue : (initialTrack ? [initialTrack] : []));
   const [queueIndex, setQueueIndex] = useState(initialIndex || 0);
@@ -199,7 +215,16 @@ export default function usePlayerQueue({
     const prefix = prefixLength > 0 && prefixLength <= queueRef.current.length
       ? queueRef.current.slice(0, prefixLength)
       : [seedTrack];
-    const nextQueue = appendUniqueToQueue(prefix, build.tracks || []);
+    if (build.seedCounterpart) {
+      meta.seedTrack = { ...seedTrack, counterpart: build.seedCounterpart };
+      onSeedCounterpart?.(build.seedCounterpartVideoId, build.seedCounterpart);
+    } else if (build.seedCounterpartAbsentAuthoritative) {
+      meta.seedTrack = { ...seedTrack, counterpartAbsentAuthoritative: true };
+      onSeedCounterpart?.(build.seedCounterpartVideoId, null, true);
+    }
+    const nextQueue = withSeedCounterpart(
+      appendUniqueToQueue(prefix, build.tracks || []),
+      build.seedCounterpartVideoId, build.seedCounterpart);
     // Identity proof of the grid as shown: the next page after the
     // chosen track (queue[index+1..index+50]), counted and hashed
     // after appendUnique, so dedupe drops are visible in the log.
@@ -272,8 +297,24 @@ export default function usePlayerQueue({
         meta.usedVariants = Array.isArray(extension.usedVariants)
           ? extension.usedVariants
           : meta.usedVariants;
-        if (!extension.tracks?.length) return 0;
-        const nextQueue = appendUniqueToQueue(queueRef.current, extension.tracks);
+        if (extension.seedCounterpart) {
+          onSeedCounterpart?.(
+            extension.seedCounterpartVideoId, extension.seedCounterpart);
+        } else if (extension.seedCounterpartAbsentAuthoritative) {
+          onSeedCounterpart?.(
+            extension.seedCounterpartVideoId, null, true);
+        }
+        const baseQueue = withSeedCounterpart(
+          queueRef.current, extension.seedCounterpartVideoId,
+          extension.seedCounterpart);
+        if (!extension.tracks?.length) {
+          if (baseQueue !== queueRef.current) {
+            queueRef.current = baseQueue;
+            setQueue(baseQueue);
+          }
+          return 0;
+        }
+        const nextQueue = appendUniqueToQueue(baseQueue, extension.tracks);
         const added = nextQueue.length - queueRef.current.length;
         // Only an extension that actually added tracks may relabel
         // the queue: an empty or duplicate-only page used to
@@ -292,7 +333,7 @@ export default function usePlayerQueue({
         logEvent('PREFETCH', 'Grade de recomendações do Player (extensão)', {
           detail: { source: extension.gridSource || 'local', radioSource: meta.radioSource, localQueue: extension.localQueue || 'enabled', count: upcoming.length, idsHash: queueIdsHash(upcoming) },
         });
-        if (added > 0) {
+        if (added > 0 || baseQueue !== queueRef.current) {
           queueRef.current = nextQueue;
           setQueue(nextQueue);
         }

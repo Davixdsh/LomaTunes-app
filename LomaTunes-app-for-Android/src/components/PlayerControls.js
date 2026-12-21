@@ -59,6 +59,9 @@ export default function PlayerControls({
   compact = false,
   // Narrow Player: play exactly centered, previous/next symmetric.
   narrow = false,
+  // False only when the track is known to have no videoclip;
+  // back-to-audio (mediaType video) always shows.
+  showMediaToggle = true,
 }) {
   // The loading state does NOT remove the controls from the focus tree or
   // disable the actions: each callback handles internally the case where the
@@ -92,7 +95,7 @@ export default function PlayerControls({
     { id: 'player-next', order: 3, action: onNext, style: styles.button, compactStyle: styles.buttonCompact, content: <NextIcon /> },
   ];
 
-  if (onMediaTypeChange) {
+  if (onMediaTypeChange && (showMediaToggle || mediaType === 'video')) {
     controls.push({
       id: 'player-media-toggle',
       order: 4,

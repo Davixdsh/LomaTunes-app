@@ -3,6 +3,7 @@ import { searchTracks, isLocalYtDlpAvailable } from './searchService';
 import { getVideoId, getChannelName, normalizeName, cleanTitleText, parseArtistFromTrack, cleanArtistName, isContaminatedArtistName } from './artistService';
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
 import { startOperation, logEvent } from './diagnosticsService';
+import { officialClipCounterpart } from '../utils/counterpartSync';
 
 const POSITIVE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 300;
@@ -11,6 +12,10 @@ const CLIP_TITLE = /(?:\b(?:official\s*(?:music\s*)?(?:video|clip|mv|pv)|officia
 const AUDIO_ONLY_TITLE = /\b(?:official\s*audio|[aá]udio\s*oficial|lyrics?|letra|visuali[sz]er|art\s*track|audio\s*only)\b/i;
 const videoCache = new Map();
 const videoInFlight = new Map();
+// Session-only proof that a completed clip search found no
+// official videoclip for a track (button hides for that track).
+// Errors/timeouts never land here.
+const videoUnavailable = new Set();
 // Session circuit breaker for the remote (Lavalink) clip search: one
 // timeout means the remote server is not answering usefully (cold
 // start / down), so no later clip search this session pays for it
@@ -367,6 +372,35 @@ function isLikelyOfficialMusicVideo(track, artist) {
  * @param {object} track - Track playing (even if it is the Topic version)
  * @param {object} options - { force: boolean }
  */
+
+/**
+ * The official counterpart clip the queue slot already carries, as a
+ * resolved video source. This is the same pair the YouTube Music
+ * Song/Video toggle switches to: no search, no title matching. It
+ * only exists when the server sent it (typically with the web
+ * session); without it the search below runs exactly as before, so
+ * no login and no Premium are ever required to flip.
+ */
+export function getOfficialCounterpartVideoSource(track) {
+  const counterpart = officialClipCounterpart(track);
+  if (!counterpart) return null;
+  const query = resolveQuery(track);
+  return {
+    uri: `https://www.youtube.com/watch?v=${counterpart.videoId}`,
+    videoId: counterpart.videoId,
+    title: query.title,
+    artist: query.artist,
+    channel: '',
+    confidence: 100,
+    score: 100,
+    kind: 'counterpart',
+    sourceType: 'YouTube Music',
+    verifiedOrigin: true,
+    fallback: false,
+    counterpart,
+  };
+}
+
 export async function resolveVideoSource(track, options = {}) {
   const excludedVideoId = options?.excludedVideoId || null;
   const force = options?.force === true || Boolean(excludedVideoId);
@@ -376,6 +410,17 @@ export async function resolveVideoSource(track, options = {}) {
 
   const cacheKey = trackCacheKey(track);
   const query = resolveQuery(track);
+  // Official counterpart first: the queue slot already knows its
+  // clip. An excluded-id retry (the counterpart itself failed) and
+  // only that falls through to the regular YouTube search.
+  const official = getOfficialCounterpartVideoSource(track);
+  if (official && official.videoId !== excludedVideoId) {
+    writeCache(videoCache, cacheKey, official);
+    logEvent('IDENTIFICATION', 'Videoclipe: counterpart oficial da fila', {
+      detail: { kind: 'counterpart', segmentMap: Boolean(official.counterpart.segmentMap) },
+    });
+    return { ...official, fromCache: false };
+  }
   const cached = readCache(videoCache, cacheKey, force, query);
   if (cached) {
     logEvent('CACHE', 'Fonte identificada reutilizada', { detail: { kind: cached.kind } });
@@ -469,6 +514,7 @@ export async function resolveVideoSource(track, options = {}) {
         fallback: true,
         fallbackReason: 'no-official-video',
       };
+      if (cacheKey) videoUnavailable.add(cacheKey);
       operation.warn('Nenhum videoclipe confiável encontrado');
       return fallback;
     } catch (error) {
@@ -505,11 +551,20 @@ export function invalidateAudioSourceCache(track) {
 export function clearAudioSourceCache() {
   videoCache.clear();
   videoInFlight.clear();
+  videoUnavailable.clear();
+}
+
+export function hasKnownNoOfficialVideo(track) {
+  if (getOfficialCounterpartVideoSource(track)) return false;
+  const key = trackCacheKey(track);
+  return Boolean(key && videoUnavailable.has(key));
 }
 
 export const getCachedAudioSource = getSelectedAudioSource;
 
 export function getCachedVideoSource(track) {
+  const official = getOfficialCounterpartVideoSource(track);
+  if (official) return official;
   const key = trackCacheKey(track);
   return key ? readCache(videoCache, key, false, resolveQuery(track)) : null;
 }

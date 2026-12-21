@@ -408,6 +408,24 @@ def scoped_radio_data():
     }
 
 
+def counterpart_wrapper(primary_id, counterpart_id, segments=None,
+                        counterpart_type="MUSIC_VIDEO_TYPE_OMV"):
+    """Synthetic queue slot with the real counterpart shape."""
+    alt = panel_item(counterpart_id)
+    alt["playlistPanelVideoRenderer"]["navigationEndpoint"][
+        "watchEndpoint"]["watchEndpointMusicSupportedConfigs"][
+        "watchEndpointMusicConfig"]["musicVideoType"] = counterpart_type
+    alt["playlistPanelVideoRenderer"]["lengthText"] = {
+        "runs": [{"text": "3:01"}]}
+    entry = {"counterpartRenderer": alt}
+    if segments is not None:
+        entry["segmentMap"] = {"segment": segments}
+    return {"playlistPanelVideoWrapperRenderer": {
+        "primaryRenderer": panel_item(primary_id),
+        "counterpart": [entry]}}
+
+
+
 class RadioTest(WebSessionBase):
     def test_radio_tracks_scoped_to_panel_contents(self):
         tracks, stats = innertube._radio_tracks_with_stats(
@@ -461,6 +479,85 @@ class RadioTest(WebSessionBase):
         self.assertEqual(stats["likeStatusCount"], 1)
         self.assertEqual(stats["feedbackTokenCount"], 1)
         self.assertEqual(stats["inLibraryCount"], 1)
+
+    def test_counterpart_and_segment_map_kept_as_slot_metadata(self):
+        # Synthetic shape of the captured next response: audio
+        # 0-45.106s -> clip 6.394-51.500s, then an extra scene,
+        # audio 45.107-152.074s -> clip 58.033-165.000s.
+        segments = [
+            {"primaryVideoStartTimeMilliseconds": "0",
+             "counterpartVideoStartTimeMilliseconds": "6394",
+             "durationMilliseconds": "45106"},
+            {"primaryVideoStartTimeMilliseconds": "45107",
+             "counterpartVideoStartTimeMilliseconds": "58033",
+             "durationMilliseconds": "106967"}]
+        data = {"contents": [{"playlistPanelRenderer": {"contents": [
+            counterpart_wrapper("aaaaaaaaaaa", "bbbbbbbbbbb", segments),
+            panel_item("ccccccccccc")]}}]}
+        tracks, stats = innertube._radio_tracks_with_stats(data)
+        # The counterpart never becomes a queue entry or reorders it.
+        self.assertEqual([t["videoId"] for t in tracks],
+                         ["aaaaaaaaaaa", "ccccccccccc"])
+        counterpart = tracks[0]["counterpart"]
+        self.assertEqual(counterpart["videoId"], "bbbbbbbbbbb")
+        self.assertEqual(counterpart["musicVideoType"],
+                         "MUSIC_VIDEO_TYPE_OMV")
+        self.assertEqual(counterpart["durationMs"], 181000)
+        self.assertEqual(counterpart["segmentMap"], [
+            {"primaryStartMs": 0, "counterpartStartMs": 6394,
+             "durationMs": 45106},
+            {"primaryStartMs": 45107, "counterpartStartMs": 58033,
+             "durationMs": 106967}])
+        self.assertNotIn("counterpart", tracks[1])
+        self.assertTrue(tracks[1]["counterpartAbsent"])
+        self.assertEqual(stats["counterpartCount"], 1)
+        self.assertEqual(stats["segmentMapCount"], 1)
+        self.assertEqual(stats["counterpartDiscarded"], 1)
+
+    def test_invalid_segment_map_dropped_but_counterpart_kept(self):
+        overlapping = [
+            {"primaryVideoStartTimeMilliseconds": "0",
+             "counterpartVideoStartTimeMilliseconds": "0",
+             "durationMilliseconds": "60000"},
+            {"primaryVideoStartTimeMilliseconds": "30000",
+             "counterpartVideoStartTimeMilliseconds": "60000",
+             "durationMilliseconds": "60000"}]
+        data = {"contents": [{"playlistPanelRenderer": {"contents": [
+            counterpart_wrapper("aaaaaaaaaaa", "bbbbbbbbbbb",
+                                overlapping)]}}]}
+        tracks, stats = innertube._radio_tracks_with_stats(data)
+        self.assertEqual(tracks[0]["counterpart"]["videoId"],
+                         "bbbbbbbbbbb")
+        self.assertIsNone(tracks[0]["counterpart"]["segmentMap"])
+        self.assertEqual(stats["counterpartCount"], 1)
+        self.assertEqual(stats["segmentMapCount"], 0)
+
+    def test_anonymous_next_counterpart_preserved_and_counted(self):
+        # No session: if an anonymous next answer carries the pair
+        # it is preserved and counted; nothing requires login.
+        segments = [{"primaryVideoStartTimeMilliseconds": "0",
+                     "counterpartVideoStartTimeMilliseconds": "5000",
+                     "durationMilliseconds": "180000"}]
+        data = {"contents": [{"playlistPanelRenderer": {"contents": [
+            counterpart_wrapper("seedseedsee", "bbbbbbbbbbb",
+                                segments),
+            panel_item("ccccccccccc")]}}]}
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            self.assertEqual(kwargs.get("auth_mode"), "none")
+            return data, {"httpStatus": 200}
+
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta):
+            result = innertube.radio_queue("seedseedsee", 2, reset=True)
+        self.assertEqual(result["diagnostics"]["source"],
+                         "anonymous-radio")
+        self.assertEqual(result["tracks"][0]["counterpart"]["videoId"],
+                         "bbbbbbbbbbb")
+        attempt = result["diagnostics"]["attempts"][0]
+        self.assertEqual(attempt["counterpartCount"], 1)
+        self.assertEqual(attempt["segmentMapCount"], 1)
+
 
     def test_radio_page_meta_carries_counts_and_proof(self):
         def fake_meta(host, endpoint, client, body, **kwargs):

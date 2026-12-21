@@ -27,6 +27,7 @@ import { identify as identifyTrackCentral } from '../../services/trackIdentifica
 import { getSongPreferences, sourcePairKey } from '../../services/musicPreferencesService';
 import { trackIdentityKey } from '../../services/recommendationService';
 import { alignedPlaybackPosition } from '../../utils/playbackAlignment';
+import { officialClipCounterpart, translateSegmentPositionMs } from '../../utils/counterpartSync';
 import { createFinishGuard, isAtTrackEnd, reanchorPosition } from '../../utils/playbackClock';
 import { createPlaybackSource } from '../../utils/streamMetadata';
 import { createVideoLoadGate } from '../../utils/videoLoadGate';
@@ -444,12 +445,36 @@ export default function usePlayerPlayback({
         // on this track instead of restarting the clip from zero.
         const pendingSeekAtLoad = modeSwitchSeekRef.current;
         const loadOffset = pendingSeekAtLoad?.offsets?.[sourcePairKey(pendingSeekAtLoad.audioSource, videoResolution)] || 0;
-        const initialPositionMillis = pendingSeekAtLoad
-          ? alignedPlaybackPosition(pendingSeekAtLoad.audioPositionMs, 'audio', 'video', loadOffset)
-          : 0;
+        // Official segmentMap translation wins over the manual
+        // offset, but only when the clip that actually resolved IS
+        // the counterpart the map belongs to (a search fallback or
+        // alternate clip keeps the previous alignment).
+        const segmentInitial = pendingSeekAtLoad?.segmentMap
+          && videoResolution.videoId === pendingSeekAtLoad.counterpartVideoId
+          ? translateSegmentPositionMs(
+            pendingSeekAtLoad.audioPositionMs,
+            pendingSeekAtLoad.segmentMap, 'primary',
+            { replayMs: 2000, targetDurationMs: pendingSeekAtLoad.counterpartDurationMs })
+          : null;
+        const initialPositionMillis = segmentInitial !== null
+          ? segmentInitial
+          : pendingSeekAtLoad
+            ? alignedPlaybackPosition(pendingSeekAtLoad.audioPositionMs, 'audio', 'video', loadOffset)
+            : 0;
         setMediaType('video');
         videoSourceApplied = true;
-        setVideoSource({ ...videoPayload, loadGeneration: generation, initialPositionMillis });
+        setVideoSource({
+          ...videoPayload, loadGeneration: generation, initialPositionMillis,
+          // Which clip is actually playing, for the return flip and
+          // the lyrics clock: the segmentMap only applies while the
+          // counterpart itself is on screen.
+          counterpartVideoId: videoResolution.kind === 'counterpart'
+            ? videoResolution.videoId : null,
+          segmentMap: videoResolution.kind === 'counterpart'
+            ? (videoResolution.counterpart?.segmentMap
+              || officialClipCounterpart(track)?.segmentMap || null)
+            : null,
+        });
         try { await gate.promise; }
         finally { if (pendingVideoLoadRef.current === gate) pendingVideoLoadRef.current = null; }
         if (generation !== loadGenerationRef.current) return supersededResult(chainId);
@@ -457,7 +482,16 @@ export default function usePlayerPlayback({
         const referencePosition = pendingSeek?.audioPositionMs ?? previousAudioPosition;
         const advancedMs = pendingSeek?.shouldPlay && referencePosition !== null ? Math.max(0, (getPlaybackStatus().position || 0) - referencePosition) : 0;
         const offset = pendingSeek?.offsets?.[sourcePairKey(pendingSeek.audioSource, videoResolution)] || 0;
-        const clipPosition = pendingSeek ? alignedPlaybackPosition(pendingSeek.audioPositionMs, 'audio', 'video', offset) + advancedMs : 0;
+        const segmentClip = pendingSeek?.segmentMap
+          && videoResolution.videoId === pendingSeek.counterpartVideoId
+          ? translateSegmentPositionMs(
+            pendingSeek.audioPositionMs, pendingSeek.segmentMap,
+            'primary',
+            { replayMs: 2000, targetDurationMs: pendingSeek.counterpartDurationMs })
+          : null;
+        const clipPosition = segmentClip !== null
+          ? segmentClip + advancedMs
+          : pendingSeek ? alignedPlaybackPosition(pendingSeek.audioPositionMs, 'audio', 'video', offset) + advancedMs : 0;
         const audioWasPlaying = getPlaybackStatus().isPlaying;
         await pauseAudio();
         try {
@@ -1149,7 +1183,20 @@ export default function usePlayerPlayback({
     });
 
     try {
-      const track = currentTrackRef.current;
+      let track = currentTrackRef.current;
+      // The seed track clicked from search/Home may not carry the
+      // counterpart yet; its queue slot (built from the next
+      // response) does. Merge it so this flip and the lyrics clock
+      // see the official pair.
+      if (track && !track.counterpart) {
+        const slot = (queueRef.current || []).find(
+          (item) => item?.counterpart && sameTrack(item, track));
+        if (slot) {
+          track = { ...track, counterpart: slot.counterpart };
+          currentTrackRef.current = track;
+          setCurrentTrack(track);
+        }
+      }
       const generation = loadGenerationRef.current;
       const preferences = await getSongPreferences(track, { cloud: false });
       const audioSource = getActiveAudioSource(track) || getSelectedAudioSource(track);
@@ -1161,14 +1208,42 @@ export default function usePlayerPlayback({
         });
         return;
       }
-      targetPositionMs = alignedPlaybackPosition(positionRef.current, previousType, nextType, offsetMs);
+      const counterpart = officialClipCounterpart(track);
+      // SegmentMap of the clip actually on screen (return flip) --
+      // a search-fallback clip has none and keeps manual alignment.
+      const playingSegmentMap = previousType === 'video'
+        ? (videoSource?.segmentMap || null) : null;
+      const segmentTarget = nextType === 'video' && counterpart?.segmentMap
+        ? translateSegmentPositionMs(
+          positionRef.current, counterpart.segmentMap, 'primary',
+          { replayMs: SEEK_OFFSET_MS, targetDurationMs: counterpart.durationMs })
+        : nextType === 'audio' && playingSegmentMap
+          ? translateSegmentPositionMs(
+            positionRef.current, playingSegmentMap, 'counterpart',
+            { replayMs: SEEK_OFFSET_MS,
+              targetDurationMs: (Number(track?.duration) || 0) * 1000 })
+          : null;
+      targetPositionMs = segmentTarget !== null
+        ? segmentTarget
+        : alignedPlaybackPosition(positionRef.current, previousType, nextType, offsetMs);
       modeSwitchSeekRef.current = {
         positionMs: targetPositionMs,
         audioPositionMs: nextType === 'video' ? positionRef.current : null,
         audioSource,
         offsets,
         shouldPlay: wasPlaying,
+        counterpartVideoId: counterpart?.videoId || null,
+        counterpartDurationMs: counterpart?.durationMs || 0,
+        segmentMap: nextType === 'video'
+          ? (counterpart?.segmentMap || null) : playingSegmentMap,
       };
+      if (segmentTarget !== null) {
+        logEvent('PLAYER', 'Flip alinhado pelo segmentMap oficial', {
+          detail: { from: previousType, to: nextType,
+            posicaoMs: Math.round(positionRef.current),
+            destinoMs: Math.round(targetPositionMs) },
+        });
+      }
 
       showControls();
       seekPreviewRef.current = null;

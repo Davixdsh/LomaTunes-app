@@ -7,6 +7,7 @@
 import { NativeModules, Platform } from 'react-native';
 import { safeErrorText } from '../utils/errors';
 import { cleanArtistName, cleanArtistList, cleanTrackArtistFields } from '../services/artistService';
+import { sanitizeCounterpart } from '../utils/counterpartSync';
 
 const { YtDlpModule } = NativeModules;
 const isNativeAvailable = Platform.OS === 'android' && YtDlpModule != null;
@@ -404,6 +405,8 @@ function sanitizeDiagnostics(diagnostics) {
     panelSource: String(item?.panelSource || ''),
     panelItems: Number(item?.panelItems) || 0,
     counterpartDiscarded: Number(item?.counterpartDiscarded) || 0,
+    counterpartCount: Number(item?.counterpartCount) || 0,
+    segmentMapCount: Number(item?.segmentMapCount) || 0,
     outsidePanelDiscarded: Number(item?.outsidePanelDiscarded) || 0,
     continuationPresent: item?.continuationPresent === true,
     continuationKind: String(item?.continuationKind || ''),
@@ -515,6 +518,11 @@ export function sanitizeAccountTracks(tracks) {
       sourceName: String(track?.sourceName || 'youtube_music'),
       resultType: String(track?.resultType || 'song'),
       queueContext: sanitizeQueueContext(track?.queueContext),
+      // Official audio<->clip pair of this queue slot (metadata
+      // only, never a queue entry); absent without a pair.
+      counterpart: sanitizeCounterpart(
+        track?.counterpart, String(track?.videoId || track?.id || '')),
+      counterpartAbsent: track?.counterpartAbsent === true,
     };
   }).filter((track) => track.videoId && track.title);
 }

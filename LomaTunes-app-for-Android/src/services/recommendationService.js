@@ -531,6 +531,8 @@ async function radioQueueTracks(seedTrack, {
     let state = 'empty';
     let filteredOut = 0;
     const attempts = [];
+    let seedCounterpart = null;
+    let seedCounterpartAbsentAuthoritative = false;
     let first = true;
     let pages = 0;
     while (tracks.length < maxResults && pages < 8) {
@@ -548,6 +550,25 @@ async function radioQueueTracks(seedTrack, {
         seedVideoId, Math.min(50, wanted + (first ? 1 : 0)),
         first && reset, seedContext);
       const pageSource = result?.diagnostics?.source || 'none';
+      // The seed slot of the next response carries its official
+      // counterpart; the seed itself is filtered out of the next
+      // songs below, so keep the pair aside for the current track.
+      // Authoritative absence needs a proven account page that
+      // DID deliver counterparts for other slots: if a page ever
+      // carries none at all (client limitation), absence on it
+      // proves nothing and the button must stay.
+      const pageCounterparts = (result?.diagnostics?.attempts || [])
+        .reduce((sum, a) => sum + (Number(a.counterpartCount) || 0), 0);
+      const authoritativeAbsence = pageSource === 'web-account'
+        && pageCounterparts > 0;
+      if (!seedCounterpart) {
+        const seedSlot = (result?.tracks || []).find(
+          (item) => validVideoId(item) === seedVideoId);
+        if (seedSlot?.counterpart) seedCounterpart = seedSlot.counterpart;
+        else if (seedSlot && authoritativeAbsence) {
+          seedCounterpartAbsentAuthoritative = true;
+        }
+      }
       accountState = result?.diagnostics?.accountState || accountState;
       state = result?.diagnostics?.state || state;
       attempts.push(...(result?.diagnostics?.attempts || []).map((a) => ({
@@ -563,6 +584,8 @@ async function radioQueueTracks(seedTrack, {
         pages: a.pages, panelSource: a.panelSource,
         panelItems: a.panelItems,
         counterpartDiscarded: a.counterpartDiscarded,
+        counterpartCount: a.counterpartCount,
+        segmentMapCount: a.segmentMapCount,
         outsidePanelDiscarded: a.outsidePanelDiscarded,
         continuationPresent: a.continuationPresent,
         continuationKind: a.continuationKind,
@@ -606,7 +629,10 @@ async function radioQueueTracks(seedTrack, {
         blockedKeys,
       });
       const kept = dedupeAndSlice(
-        annotateSource(filtered, source), seen, wanted);
+        annotateSource(filtered, source), seen, wanted)
+        .map((item) => (authoritativeAbsence && item.counterpartAbsent
+          && !item.counterpart
+          ? { ...item, counterpartAbsentAuthoritative: true } : item));
       filteredOut += Math.max(0, (result?.tracks?.length || 0) - kept.length);
       tracks.push(...kept);
       exhausted = result?.diagnostics?.exhausted === true;
@@ -648,6 +674,10 @@ async function radioQueueTracks(seedTrack, {
       exhausted,
       source,
       accountState,
+      seedCounterpart,
+      seedCounterpartVideoId: seedCounterpart
+        || seedCounterpartAbsentAuthoritative ? seedVideoId : '',
+      seedCounterpartAbsentAuthoritative,
     };
   } catch (_) {
     return {tracks: [], exhausted: false, source: 'none'};
@@ -773,6 +803,10 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
       usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
       radioAccountState: radio.accountState || '',
+      seedCounterpart: radio.seedCounterpart || null,
+      seedCounterpartVideoId: radio.seedCounterpartVideoId || '',
+      seedCounterpartAbsentAuthoritative:
+        radio.seedCounterpartAbsentAuthoritative === true,
       localQueue: 'disabled',
       gridSource: gridSourceOf(radio)};
   }
@@ -782,6 +816,10 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
       usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
       radioAccountState: radio.accountState || '',
+      seedCounterpart: radio.seedCounterpart || null,
+      seedCounterpartVideoId: radio.seedCounterpartVideoId || '',
+      seedCounterpartAbsentAuthoritative:
+        radio.seedCounterpartAbsentAuthoritative === true,
       gridSource: gridSourceOf(radio)};
   }
   const result = await collectRankedQueue(seedTrack, {
@@ -795,6 +833,10 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
     radioSource: radio.source,
     radioExhausted: radio.exhausted,
     radioAccountState: radio.accountState || '',
+    seedCounterpart: radio.seedCounterpart || null,
+    seedCounterpartVideoId: radio.seedCounterpartVideoId || '',
+      seedCounterpartAbsentAuthoritative:
+        radio.seedCounterpartAbsentAuthoritative === true,
     gridSource: gridSourceOf(radio, true),
   };
 }
@@ -842,6 +884,10 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     return {tracks: accountTracks, usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
       radioAccountState: radio.accountState || '',
+      seedCounterpart: radio.seedCounterpart || null,
+      seedCounterpartVideoId: radio.seedCounterpartVideoId || '',
+      seedCounterpartAbsentAuthoritative:
+        radio.seedCounterpartAbsentAuthoritative === true,
       localQueue: 'disabled',
       gridSource: gridSourceOf(radio)};
   }
@@ -856,6 +902,10 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     return {tracks: radio.tracks, usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
       radioAccountState: radio.accountState || '',
+      seedCounterpart: radio.seedCounterpart || null,
+      seedCounterpartVideoId: radio.seedCounterpartVideoId || '',
+      seedCounterpartAbsentAuthoritative:
+        radio.seedCounterpartAbsentAuthoritative === true,
       gridSource: gridSourceOf(radio)};
   }
   const result = await collectRankedQueue(currentTrack || seedTrack, {
@@ -869,6 +919,10 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     radioSource: radio.source,
     radioExhausted: radio.exhausted,
     radioAccountState: radio.accountState || '',
+    seedCounterpart: radio.seedCounterpart || null,
+    seedCounterpartVideoId: radio.seedCounterpartVideoId || '',
+      seedCounterpartAbsentAuthoritative:
+        radio.seedCounterpartAbsentAuthoritative === true,
     gridSource: gridSourceOf(radio, true),
   };
 }
