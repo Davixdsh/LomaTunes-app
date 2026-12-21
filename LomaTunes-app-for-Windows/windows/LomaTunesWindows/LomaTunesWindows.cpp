@@ -351,13 +351,42 @@ void LogWindowGeometry(
 // Runs on the UI dispatcher; the restore half of the bounce is a
 // separate dispatcher turn so each size is really delivered.
 void FullscreenLateResize(int seq) {
-  // Containment after 0.5.6: no MoveAndResize bounce. Resizing a
-  // FullScreen presenter window while XamlIsland/MediaPlayer/DWM
-  // were stressed coincided with shell collapse and corrupt
-  // minimized thumbnail; grey bands are preferable to that risk.
-  if (seq == g_fullscreenSeq && g_appWindow) {
-    LogWindowGeometry(g_appWindow, L"fullscreen geometry settled");
+  // Containment after 0.5.6: no MoveAndResize bounce (height-1
+  // then restore). Resizing a FullScreen presenter window while
+  // XamlIsland/MediaPlayer/DWM were stressed coincided with shell
+  // collapse and corrupt minimized thumbnail. The only geometry
+  // work left is one bounded correction: if the settled window
+  // rect is still short of the monitor rect (white/grey border on
+  // the short side, Davi 0.6.3), move/resize once to the monitor
+  // rect. Sequence + presenter are re-checked so leaving
+  // fullscreen mid-settle can never resize the restored window,
+  // and a window already covering the monitor is never touched.
+  if (seq != g_fullscreenSeq || !g_appWindow) return;
+  try {
+    using namespace winrt::Microsoft::UI::Windowing;
+    if (g_appWindow.Presenter().Kind() !=
+        AppWindowPresenterKind::FullScreen) {
+      return;
+    }
+    HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(g_appWindow.Id());
+    HMONITOR monitor =
+        hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
+    MONITORINFO info{sizeof(MONITORINFO)};
+    RECT windowRect{};
+    if (hwnd && monitor && GetMonitorInfoW(monitor, &info) &&
+        GetWindowRect(hwnd, &windowRect) &&
+        !EqualRect(&windowRect, &info.rcMonitor)) {
+      RECT const &r = info.rcMonitor;
+      g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
+          static_cast<int32_t>(r.left), static_cast<int32_t>(r.top),
+          static_cast<int32_t>(r.right - r.left),
+          static_cast<int32_t>(r.bottom - r.top)});
+      StartupLog(L"fullscreen geometry corrected once to monitor rect");
+    }
+  } catch (...) {
+    StartupLog(L"fullscreen geometry correction failed; continuing");
   }
+  LogWindowGeometry(g_appWindow, L"fullscreen geometry settled");
 }
 
 // Settle observer: the FullScreen presenter resizes
@@ -422,12 +451,19 @@ void ScheduleFullscreenSettle() {
 // rects log fresh. Esc keeps its JS meaning (close modal / go
 // back) and X keeps the native close; neither is intercepted.
 void ToggleFullscreen() {
-  if (!g_appWindow) return;
+  if (!g_appWindow) {
+    StartupLog(L"fullscreen key received but no app window; ignored");
+    return;
+  }
   try {
     using namespace winrt::Microsoft::UI::Windowing;
     ++g_fullscreenSeq;
     g_lastGeometryLog.clear();
-    if (g_appWindow.Presenter().Kind() == AppWindowPresenterKind::FullScreen) {
+    bool const wasFullscreen =
+        g_appWindow.Presenter().Kind() == AppWindowPresenterKind::FullScreen;
+    StartupLog(std::wstring(L"fullscreen key received presenterBefore=") +
+               (wasFullscreen ? L"fullscreen" : L"overlapped"));
+    if (wasFullscreen) {
       StopFullscreenSettle();
       g_appWindow.SetPresenter(AppWindowPresenterKind::Overlapped);
       PostToUi(g_restoreQueued, [] {
@@ -453,7 +489,18 @@ void ToggleFullscreen() {
         if (g_appWindow) ApplyWindowChrome(g_appWindow);
       });
     }
+    StartupLog(std::wstring(L"fullscreen presenterAfter=") +
+               (g_appWindow.Presenter().Kind() ==
+                        AppWindowPresenterKind::FullScreen
+                    ? L"fullscreen"
+                    : L"overlapped"));
+    LogWindowGeometry(g_appWindow, L"fullscreen geometry");
+  } catch (winrt::hresult_error const &error) {
+    StartupLog(L"fullscreen toggle FAILED hr=0x" +
+               std::to_wstring(
+                   static_cast<unsigned long>(error.code().value)));
   } catch (...) {
+    StartupLog(L"fullscreen toggle FAILED unknown");
   }
 }
 
@@ -461,13 +508,69 @@ void ToggleFullscreen() {
 // Own-window subclass only. A WH_KEYBOARD_LL global hook runs on
 // this UI thread for every key system-wide; if video/layout work
 // saturates it, keyboard input and the shell appear frozen.
+//
+// The subclass must cover the whole own window TREE, not just the
+// top-level HWND: keyboard focus lives in the React Native island
+// child window, so WM_KEYDOWN is delivered there and a subclass on
+// the parent alone never sees F11 -- that is why F11 stopped
+// entering full screen after the post-0.5.6 containment replaced
+// the global hook with a parent-only subclass (Davi 0.6.3: "F11
+// nem entra"). Descendants are (re)subclassed when a child is
+// created (WM_PARENTNOTIFY), when the window activates, and on
+// visibility/presenter changes, coalesced on the dispatcher.
+// Windows owned by other processes (WebView2) simply refuse the
+// subclass and are skipped. The same tree coverage is what lets
+// the Home wheel routing see ticks over the island.
+HWND g_mainHwnd = nullptr;
+std::atomic<bool> g_subclassQueued{false};
+LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
+                                    LPARAM lParam, UINT_PTR subclassId,
+                                    DWORD_PTR);
+
+void SubclassWindowTree(HWND root) {
+  if (!root) return;
+  SetWindowSubclass(root, WindowSubclassProc, 1, 0);
+  EnumChildWindows(
+      root,
+      [](HWND child, LPARAM) -> BOOL {
+        // Same proc + id replaces in place: re-subclassing an
+        // already covered window is a no-op, never a second layer.
+        SetWindowSubclass(child, WindowSubclassProc, 1, 0);
+        return TRUE;
+      },
+      0);
+}
+
+void QueueSubclassWindowTree() {
+  PostToUi(g_subclassQueued, [] { SubclassWindowTree(g_mainHwnd); });
+}
+
 LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
                                     LPARAM lParam, UINT_PTR subclassId,
                                     DWORD_PTR) {
-  if (message == WM_KEYDOWN && wParam == VK_F11 && g_appWindow &&
-      GetForegroundWindow() == hwnd && IsWindowVisible(hwnd) &&
-      !IsIconic(hwnd)) {
-    if (PostToUi(g_toggleQueued, [] { ToggleFullscreen(); })) return 0;
+  HWND const root = GetAncestor(hwnd, GA_ROOT);
+  bool const oursForeground =
+      root && GetForegroundWindow() == root && IsWindowVisible(root) &&
+      !IsIconic(root);
+  if (message == WM_PARENTNOTIFY &&
+      LOWORD(wParam) == WM_CREATE) {
+    // A new island/control child appeared: cover it (deferred and
+    // coalesced) before it can take keyboard focus unsubclassed.
+    QueueSubclassWindowTree();
+  }
+  if (message == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE) {
+    QueueSubclassWindowTree();
+  }
+  if (message == WM_KEYDOWN && g_appWindow && oursForeground &&
+      !(lParam & (1LL << 30))) {  // ignore key auto-repeat
+    using namespace winrt::Microsoft::UI::Windowing;
+    bool const isFullscreen =
+        g_appWindow.Presenter().Kind() == AppWindowPresenterKind::FullScreen;
+    // F11 toggles; Esc only leaves full screen (in windowed mode it
+    // keeps its JS meaning: close modal / go back).
+    if (wParam == VK_F11 || (wParam == VK_ESCAPE && isFullscreen)) {
+      if (PostToUi(g_toggleQueued, [] { ToggleFullscreen(); })) return 0;
+    }
   }
   // Home wheel routing: RNW ships as precompiled NuGet packages,
   // so the horizontal shelves consume the vertical wheel in code
@@ -477,12 +580,10 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
   // and outside Home the message falls through untouched.
   if ((message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) &&
       lomatunes::home_scroll::IsActive() &&
-      !(GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) &&
-      GetForegroundWindow() == hwnd && IsWindowVisible(hwnd) &&
-      !IsIconic(hwnd)) {
+      !(GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) && oursForeground) {
     POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-    if (ScreenToClient(hwnd, &point)) {
-      UINT const dpi = GetDpiForWindow(hwnd);
+    if (ScreenToClient(root, &point)) {
+      UINT const dpi = GetDpiForWindow(root);
       long const xDip = dpi ? MulDiv(point.x, 96, static_cast<int>(dpi)) : point.x;
       long const yDip = dpi ? MulDiv(point.y, 96, static_cast<int>(dpi)) : point.y;
       char payload[160];
@@ -494,6 +595,19 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
                (GET_KEYSTATE_WPARAM(wParam) & MK_SHIFT) ? "true" : "false",
                xDip, yDip);
       if (lomatunes::home_scroll::ForwardWheel(payload)) return 0;
+    }
+  }
+  if (message == WM_ERASEBKGND && root == g_mainHwnd) {
+    // Erase dark to the edges: any client area the RN surface has
+    // not covered yet (presenter switch, surface lagging the
+    // monitor rect) must paint the app background #121212, never
+    // the white class brush Davi saw as white borders in full
+    // screen. Per-window erase only -- no shared class brush.
+    RECT client{};
+    if (GetClientRect(hwnd, &client)) {
+      static HBRUSH const darkBrush = CreateSolidBrush(RGB(0x12, 0x12, 0x12));
+      FillRect(reinterpret_cast<HDC>(wParam), &client, darkBrush);
+      return 1;
     }
   }
   if (message == WM_NCDESTROY) {
@@ -650,6 +764,10 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
         CaptureUiQueue();
         if (args.DidPresenterChange() || args.DidVisibilityChange()) {
           PostToUi(g_chromeQueued, [sender] { ApplyWindowChrome(sender); });
+          // The island child can be (re)created around show and
+          // presenter switches; keep the F11/wheel subclass tree
+          // covering it.
+          QueueSubclassWindowTree();
         }
         if (args.DidPresenterChange() || args.DidSizeChange()) {
           // Observer only: log the rects, never correct geometry
@@ -681,7 +799,8 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
     StartupLog(L"window presenter/titlebar setup failed; continuing windowed");
   }
   if (HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(appWindow.Id())) {
-    SetWindowSubclass(hwnd, WindowSubclassProc, 1, 0);
+    g_mainHwnd = hwnd;
+    SubclassWindowTree(hwnd);
   }
 
   // Get the ReactViewOptions so we can set the initial RN component to load
@@ -694,6 +813,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   // the app window and dispatcher go away.
   StopFullscreenSettle();
   appWindow.Changed(chromeChangedToken);
+  g_mainHwnd = nullptr;
   g_appWindow = nullptr;
   g_uiQueue = nullptr;
   StartupLog(L"ReactNativeWin32App exited");

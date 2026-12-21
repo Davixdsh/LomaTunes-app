@@ -65,8 +65,8 @@ test('chrome is re-applied on show and presenter change; F11 preserved', () => {
   assert.match(src, /wParam == VK_F11/);
   // Global hook must ignore F11 when LomaTunes is minimized/background:
   // only our foreground, visible, non-minimized window reacts.
-  assert.match(src, /GetForegroundWindow\(\) == hwnd/);
-  assert.match(src, /!IsIconic\(hwnd\)/);
+  assert.match(src, /GetForegroundWindow\(\) == root/);
+  assert.match(src, /!IsIconic\(root\)/);
   assert.match(src, /wParam == VK_F11/); assert.doesNotMatch(src, /SetWindowsHookExW/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::FullScreen\)/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::Overlapped\)/);
@@ -115,11 +115,13 @@ test('fullscreen geometry: DPI first, settle observer + bounce, logged rects', (
   assert.match(src, /\+\+g_fullscreenSettleTicks >= 5/);
   assert.match(src, /timer\.Stop\(\)/);
   assert.match(src, /FullscreenLateResize\(g_fullscreenSettleSeq\)/);
-  assert.doesNotMatch(src, /g_appWindow\.MoveAndResize/);
+  // One bounded correction only: settled rect short of monitor.
+  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 1);
+  assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);
   // Toggle bumps seq + resets dedupe; bounce re-checks both.
   assert.match(src, /\+\+g_fullscreenSeq;/);
   assert.match(src, /g_lastGeometryLog\.clear\(\);/);
-  assert.match(src, /seq == g_fullscreenSeq/);
+  assert.match(src, /seq != g_fullscreenSeq/);
   // One log line proves monitor vs window vs client vs DPI
   // (prefix + " monitor=" in WindowGeometryLine).
   assert.match(src, /L"fullscreen geometry"\)/);

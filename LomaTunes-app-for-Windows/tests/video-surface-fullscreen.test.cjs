@@ -156,7 +156,9 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
   assert.doesNotMatch(src, /SetWindowPos\(/);
   assert.doesNotMatch(src, /g_fullscreenCorrections/);
   assert.match(src, /FullscreenLateResize/);
-  assert.doesNotMatch(src, /g_appWindow\.MoveAndResize/);
+  // One bounded correction only: settled rect short of monitor.
+  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 1);
+  assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);
   const toggleBody = toggle;
   assert.doesNotMatch(toggleBody, /MoveAndResize/);
   // Icon via PostMessage, never synchronous SendMessage.
