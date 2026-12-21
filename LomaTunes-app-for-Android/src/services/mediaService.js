@@ -235,7 +235,13 @@ async function resolveStreamUrl(mediaUrl, type, options) {
   const extractionStartedAt = monotonicNowMs();
   if (useLocalYtDlp && !preferRemote) {
     try {
-      const result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true }) : await YtDlpBridge.getVideoStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, allowRemux: options.prefetch !== true });
+      let result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true }) : await YtDlpBridge.getVideoStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, allowRemux: options.prefetch !== true });
+      // Antibot refusal on the clip (Davi 0.7.1, Drunk-Dazed):
+      // one contained retry at 720p before giving up to audio.
+      if (type === 'video' && !result?.success
+        && result?.code === 'YTDLP_PROVIDER_BLOCKED' && quality !== '720p') {
+        result = await YtDlpBridge.getVideoStream(mediaUrl, '720p', { alternateClient: true, allowRemux: options.prefetch !== true });
+      }
       if (result?.success && result.url) {
         createPlaybackSource({ ...result, format: result }, type);
         const streamData = {
