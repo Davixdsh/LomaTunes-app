@@ -172,7 +172,8 @@ window.addEventListener('unhandledrejection',function(e){
       stage('waiting',{readyState:v.readyState}); }
     state();
   });
-  v.addEventListener('stalled',function(){ stage('stalled'); });
+  v.addEventListener('stalled',function(){
+    stage('stalled',{readyState:v.readyState,networkState:v.networkState}); });
   v.addEventListener('pause',function(){ state(); });
   v.addEventListener('durationchange',function(){ state(); });
   v.addEventListener('volumechange',function(){ state(); });
@@ -185,7 +186,8 @@ window.addEventListener('unhandledrejection',function(e){
   v.addEventListener('error',function(){
     if(failed||unloading) return;
     var code=v.error?v.error.code:0;
-    stage('element-error',{detail:'code'+code});
+    stage('element-error',{detail:'code'+code,readyState:v.readyState,
+      networkState:v.networkState});
     // 1 aborted / 2 network: transport failed (the native proxy
     // refines 403/410 to STREAM_URL_EXPIRED). 3 decode / 4 source
     // not supported: the bytes are not playable H.264/AAC MP4.
@@ -330,15 +332,16 @@ std::string PercentEncodeSegment(std::wstring const& value) {
 }
 
 struct ResolvedSource {
-  std::string pageUri;      // what the page loads
-  std::wstring mediaFolder; // non-empty for a local remux MP4
-  std::string errorCode;    // non-empty on rejection
+  std::string pageUri;       // what the page loads
+  std::wstring mediaPath;    // non-empty for a local remux MP4
+  std::string mediaSegment;  // percent-encoded file name in pageUri
+  std::string errorCode;     // non-empty on rejection
   std::string error;
 };
 
 // Classifies a clip source before the page ever sees it: remote
 // MP4 over https (proxied), or a local remuxed .mp4 file (served
-// from its folder on lomatunes-media.local). Everything else is
+// natively on lomatunes-media.local). Everything else is
 // rejected here so no adaptive/non-MP4 source can reach Chromium
 // through this engine, whatever the caller believed it extracted.
 ResolvedSource ResolveSource(std::string const& uri) {
@@ -412,9 +415,10 @@ ResolvedSource ResolveSource(std::string const& uri) {
     resolved.error = "O arquivo local do videoclipe nao foi encontrado.";
     return resolved;
   }
-  resolved.mediaFolder = folder;
-  resolved.pageUri = "https://lomatunes-media.local/" +
-                     PercentEncodeSegment(fileName);
+  resolved.mediaPath = path;
+  resolved.mediaSegment = PercentEncodeSegment(fileName);
+  resolved.pageUri =
+      "https://lomatunes-media.local/" + resolved.mediaSegment;
   return resolved;
 }
 
@@ -793,6 +797,197 @@ winrt::fire_and_forget ProxyMediaRequest(
   deferral.Complete();
 }
 
+// Local remux delivery. This used to be a virtual-host folder
+// mapping (SetVirtualHostNameToFolderMapping Allow) applied while
+// the clip page was still navigating. Davi's 0.6.3 log shows that
+// mapping landing mid-navigation, then stalled + element code4
+// with no loadedmetadata and no evidence any byte was served:
+// Microsoft documents that mapping changes may not apply to the
+// current page (resource loaders already exist; a reload may be
+// needed) and that media through a virtual host can be very slow.
+// So the local MP4 is now answered here, in WebResourceRequested,
+// exactly like the remote proxy: only the one file resolved for
+// the current load generation is readable (the request segment
+// must match it; no folder, no traversal, no other cache file),
+// bounded 4 MiB slices, exact 200/206/416, video/mp4 + CORS from
+// the start. Logs carry kind/status/bytes/rangeStart/total only,
+// never the path or file name.
+template <typename Deferral>
+winrt::fire_and_forget ServeLocalMediaRequest(
+    webview2::CoreWebView2Environment environment,
+    webview2::CoreWebView2WebResourceRequestedEventArgs args,
+    Deferral deferral,
+    winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher,
+    std::wstring mediaPath, bool segmentMatches, uint64_t generation) {
+  std::wstring method(args.Request().Method());
+  std::wstring range;
+  try {
+    range = std::wstring(args.Request().Headers().GetHeader(L"Range"));
+  } catch (...) {
+  }
+  auto respond = [&](streams::IRandomAccessStream const& stream, int status,
+                     winrt::hstring const& reason,
+                     std::wstring const& responseHeaders) {
+    args.Response(environment.CreateWebResourceResponse(
+        stream, status, reason, winrt::hstring(responseHeaders)));
+  };
+  auto corsHeaders = []() {
+    return std::wstring(
+        L"Access-Control-Allow-Origin: *\n"
+        L"Access-Control-Expose-Headers: Content-Length, "
+        L"Content-Range, Accept-Ranges\n"
+        L"Accept-Ranges: bytes\n"
+        L"Content-Type: video/mp4\n");
+  };
+  auto logLocal = [generation](int status, uint64_t bytes,
+                               int64_t rangeStart, uint64_t total) {
+    player_log::Write(
+        std::string("webvideo local kind=local-mp4 status=") +
+        std::to_string(status) + " bytes=" + std::to_string(bytes) +
+        " rangeStart=" + std::to_string(rangeStart) +
+        " total=" + std::to_string(total) +
+        " generation=" + std::to_string(generation));
+  };
+  bool failed = false;
+  try {
+    if (method == L"OPTIONS") {
+      streams::InMemoryRandomAccessStream empty;
+      respond(empty, 204, L"No Content",
+              L"Access-Control-Allow-Origin: *\n"
+              L"Access-Control-Allow-Methods: GET, HEAD, OPTIONS\n"
+              L"Access-Control-Allow-Headers: Range\n"
+              L"Access-Control-Max-Age: 86400\n");
+      deferral.Complete();
+      co_return;
+    }
+    bool const head = method == L"HEAD";
+    if (method != L"GET" && !head) {
+      streams::InMemoryRandomAccessStream empty;
+      respond(empty, 405, L"Method Not Allowed",
+              corsHeaders() + L"Content-Length: 0\n");
+      logLocal(405, 0, -1, 0);
+      deferral.Complete();
+      co_return;
+    }
+    if (!segmentMatches || mediaPath.empty()) {
+      streams::InMemoryRandomAccessStream empty;
+      respond(empty, 404, L"Not Found",
+              corsHeaders() + L"Content-Length: 0\n");
+      logLocal(404, 0, -1, 0);
+      deferral.Complete();
+      co_return;
+    }
+    auto const parsed = http_range::ParseRangeHeader(range);
+    co_await winrt::resume_background();
+    HANDLE file = CreateFileW(
+        mediaPath.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      if (dispatcher) co_await ResumeOnDispatcher{dispatcher};
+      streams::InMemoryRandomAccessStream empty;
+      respond(empty, 404, L"Not Found",
+              corsHeaders() + L"Content-Length: 0\n");
+      logLocal(404, 0, -1, 0);
+      deferral.Complete();
+      co_return;
+    }
+    LARGE_INTEGER size{};
+    bool const sized = GetFileSizeEx(file, &size) && size.QuadPart > 0;
+    uint64_t const total =
+        sized ? static_cast<uint64_t>(size.QuadPart) : 0;
+    auto const slice =
+        http_range::ResolveLocalRange(parsed, total, kProxyChunkBytes);
+    std::vector<uint8_t> bytes;
+    bool readOk = true;
+    if (slice.status == 200 || slice.status == 206) {
+      uint64_t const length = slice.end - slice.start + 1;
+      if (!head) {
+        LARGE_INTEGER offset{};
+        offset.QuadPart = static_cast<LONGLONG>(slice.start);
+        if (!SetFilePointerEx(file, offset, nullptr, FILE_BEGIN)) {
+          readOk = false;
+        } else {
+          bytes.resize(static_cast<size_t>(length));
+          uint64_t done = 0;
+          while (done < length) {
+            DWORD chunk = static_cast<DWORD>(std::min<uint64_t>(
+                length - done, 1024ull * 1024ull));
+            DWORD read = 0;
+            if (!ReadFile(file, bytes.data() + done, chunk, &read,
+                          nullptr) ||
+                read == 0) {
+              readOk = false;
+              break;
+            }
+            done += read;
+          }
+          if (done != length) readOk = false;
+        }
+      }
+    }
+    CloseHandle(file);
+    int outStatus = slice.status;
+    winrt::hstring reason = outStatus == 200   ? L"OK"
+                            : outStatus == 206 ? L"Partial Content"
+                                               : L"Range Not Satisfiable";
+    uint64_t contentLength = 0;
+    std::wstring contentRange;
+    if (!readOk) {
+      outStatus = 502;
+      reason = L"Bad Gateway";
+      bytes.clear();
+    } else if (outStatus == 200 || outStatus == 206) {
+      contentLength = slice.end - slice.start + 1;
+      if (outStatus == 206) {
+        contentRange = http_range::FormatContentRange(
+            slice.start, slice.end, total, false);
+      }
+    } else {
+      contentRange =
+          http_range::FormatUnsatisfiableRange(total, total > 0);
+    }
+    std::wstring responseHeaders = corsHeaders();
+    responseHeaders += L"Content-Length: " +
+                       std::to_wstring(contentLength) + L"\n";
+    if (!contentRange.empty()) {
+      responseHeaders += L"Content-Range: " + contentRange + L"\n";
+    }
+    streams::InMemoryRandomAccessStream stream;
+    if (!head && !bytes.empty()) {
+      streams::DataWriter writer(stream);
+      writer.WriteBytes(winrt::array_view<uint8_t const>(
+          bytes.data(), bytes.data() + bytes.size()));
+      co_await writer.StoreAsync();
+      co_await writer.FlushAsync();
+      writer.DetachStream();
+      stream.Seek(0);
+    }
+    uint64_t const served = head ? 0 : bytes.size();
+    int64_t const rangeStart =
+        (outStatus == 200 || outStatus == 206)
+            ? static_cast<int64_t>(slice.start)
+            : -1;
+    if (dispatcher) co_await ResumeOnDispatcher{dispatcher};
+    respond(stream, outStatus, reason, responseHeaders);
+    logLocal(outStatus, served, rangeStart, total);
+  } catch (...) {
+    player_log::Write("webvideo local kind=local-mp4 error generation=" +
+                      std::to_string(generation));
+    failed = true;
+  }
+  if (failed) {
+    try {
+      if (dispatcher) co_await ResumeOnDispatcher{dispatcher};
+      streams::InMemoryRandomAccessStream empty;
+      respond(empty, 502, L"Bad Gateway",
+              corsHeaders() + L"Content-Length: 0\n");
+    } catch (...) {
+    }
+  }
+  deferral.Complete();
+}
+
 std::string JsonEscape(std::string const& value) {
   std::string out;
   for (char c : value) {
@@ -889,7 +1084,8 @@ void WebVideoEngine::Detach(
     m_coreReady = false;
     m_pageReady = false;
     m_pendingLoadJson.clear();
-    m_mediaFolder.clear();
+    m_localMediaPath.clear();
+    m_localMediaSegment.clear();
     m_state = WebVideoState{};
     ++m_loadGeneration;
     m_loadSettled = true;
@@ -945,8 +1141,8 @@ winrt::fire_and_forget WebVideoEngine::EnsureCore(
     }
     // Deny: only navigation to the page host itself is served;
     // no other origin can read the page folder. The local remux
-    // folder uses Allow instead (see ApplyMediaMapping) because
-    // the page origin must load media cross-origin from it.
+    // MP4 is not folder-mapped at all: ServeLocalMediaRequest
+    // answers it natively (see there for why).
     core.SetVirtualHostNameToFolderMapping(
         L"lomatunes-video.local", winrt::hstring(folder),
         webview2::CoreWebView2HostResourceAccessKind::Deny);
@@ -1076,29 +1272,51 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
   // allowlisted User-Agent/Referer/Origin reach the CDN exactly as
   // extracted, ranges are capped to bounded chunks, and the
   // synthesized response carries CORS from the start. Header
-  // values are never logged. Local remux files do not pass here:
-  // Chromium serves them from the media virtual host with its own
-  // range handling.
+  // values are never logged. Local remux files pass here too and
+  // are answered from disk by ServeLocalMediaRequest.
   core.AddWebResourceRequestedFilter(
       L"https://*.googlevideo.com/*",
       webview2::CoreWebView2WebResourceContext::All);
   core.AddWebResourceRequestedFilter(
       L"https://googlevideo.com/*",
       webview2::CoreWebView2WebResourceContext::All);
+  core.AddWebResourceRequestedFilter(
+      L"https://lomatunes-media.local/*",
+      webview2::CoreWebView2WebResourceContext::All);
   m_resourceRequested = core.WebResourceRequested(
       winrt::auto_revoke,
       [this](webview2::CoreWebView2 const& sender,
              webview2::CoreWebView2WebResourceRequestedEventArgs const& args) {
         try {
+          std::wstring uri(args.Request().Uri());
           std::vector<std::pair<std::wstring, std::wstring>> headers;
           winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{
               nullptr};
           uint64_t generation = 0;
+          std::wstring localPath;
+          std::string localSegment;
           {
             std::lock_guard lock(m_mutex);
             headers = m_headers;
             dispatcher = m_dispatcher;
             generation = m_loadGeneration;
+            localPath = m_localMediaPath;
+            localSegment = m_localMediaSegment;
+          }
+          std::wstring const localPrefix =
+              L"https://lomatunes-media.local/";
+          if (uri.rfind(localPrefix, 0) == 0) {
+            // Only the exact segment resolved for this load is
+            // readable; anything else on the host is a 404, never
+            // another cache file and never a DNS lookup.
+            std::string segment =
+                winrt::to_string(winrt::hstring(uri.substr(localPrefix.size())));
+            bool const matches =
+                !localSegment.empty() && segment == localSegment;
+            ServeLocalMediaRequest(
+                sender.Environment(), args, args.GetDeferral(),
+                dispatcher, std::move(localPath), matches, generation);
+            return;
           }
           ProxyMediaRequest(
               sender.Environment(), args, args.GetDeferral(), dispatcher,
@@ -1117,73 +1335,6 @@ void WebVideoEngine::RecordProxyHttpStatus(int status,
   if (generation != m_loadGeneration) return;
   m_lastProxyHttpStatus = status;
   m_lastProxyGeneration = generation;
-}
-
-void WebVideoEngine::ApplyMediaMapping() {
-  winrt::Microsoft::UI::Xaml::Controls::WebView2 control{nullptr};
-  std::wstring folder;
-  {
-    std::lock_guard lock(m_mutex);
-    control = m_control;
-    folder = m_mediaFolder;
-  }
-  if (!control || folder.empty()) return;
-  try {
-    auto core = control.CoreWebView2();
-    if (!core) return;
-    // Allow (not Deny): the page origin lomatunes-video.local
-    // must load the remux cross-origin from this host. The folder
-    // is the app's own remux cache, mapped only while a local
-    // clip is loaded and cleared on unload.
-    core.SetVirtualHostNameToFolderMapping(
-        L"lomatunes-media.local", winrt::hstring(folder),
-        webview2::CoreWebView2HostResourceAccessKind::Allow);
-    player_log::Write("webvideo media mapping applied");
-  } catch (...) {
-    player_log::Write("webvideo media mapping failed");
-  }
-}
-
-void WebVideoEngine::QueueMediaMapping() {
-  winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
-  {
-    std::lock_guard lock(m_mutex);
-    if (m_mediaFolder.empty()) return;
-    dispatcher = m_dispatcher;
-  }
-  if (!dispatcher) return;  // ready handler applies it on the UI STA
-  if (!dispatcher.HasThreadAccess()) {
-    dispatcher.TryEnqueue([this] { ApplyMediaMapping(); });
-  } else {
-    ApplyMediaMapping();
-  }
-}
-
-void WebVideoEngine::QueueClearMediaMapping() {
-  winrt::Microsoft::UI::Xaml::Controls::WebView2 control{nullptr};
-  winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
-  {
-    std::lock_guard lock(m_mutex);
-    control = m_control;
-    dispatcher = m_dispatcher;
-  }
-  if (!control) return;
-  auto clear = [control] {
-    try {
-      auto core = control.CoreWebView2();
-      if (core) {
-        core.ClearVirtualHostNameToFolderMapping(
-            L"lomatunes-media.local");
-      }
-    } catch (...) {
-    }
-  };
-  if (!dispatcher) return;
-  if (!dispatcher.HasThreadAccess()) {
-    dispatcher.TryEnqueue(clear);
-  } else {
-    clear();
-  }
 }
 
 void WebVideoEngine::OnPageMessage(std::string json) {
@@ -1254,9 +1405,9 @@ void WebVideoEngine::OnPageMessage(std::string json) {
         std::string line = "webvideo stage=" + clean(Str(message, L"name"));
         auto detail = clean(Str(message, L"detail"));
         if (!detail.empty()) line += " detail=" + detail;
-        for (auto key : {L"count", L"readyState", L"httpStatus",
-                         L"positionMs", L"durationMs", L"width",
-                         L"height"}) {
+        for (auto key : {L"count", L"readyState", L"networkState",
+                         L"httpStatus", L"positionMs", L"durationMs",
+                         L"width", L"height"}) {
           if (message.HasKey(key)) {
             line += " " + winrt::to_string(key) + "=" +
                     std::to_string(static_cast<int64_t>(
@@ -1267,6 +1418,8 @@ void WebVideoEngine::OnPageMessage(std::string json) {
         return;
       }
       if (type == "error") {
+        m_localMediaPath.clear();
+        m_localMediaSegment.clear();
         m_state.loaded = false;
         m_state.firstFrameReady = false;
         m_state.playing = false;
@@ -1340,9 +1493,6 @@ void WebVideoEngine::OnPageMessage(std::string json) {
   // never notified).
   if (notify || settled) m_cv.notify_all();
   if (!pendingLoad.empty()) {
-    // Local remux mapping first (this handler runs on the UI
-    // thread), then the queued load exactly once.
-    ApplyMediaMapping();
     PostCommand(pendingLoad);
   }
   if (collapse) {
@@ -1357,6 +1507,8 @@ void WebVideoEngine::Fail(std::string code, std::string message,
                           int httpStatus) {
   {
     std::lock_guard lock(m_mutex);
+    m_localMediaPath.clear();
+    m_localMediaSegment.clear();
     m_state.loaded = false;
     m_state.firstFrameReady = false;
     m_state.playing = false;
@@ -1450,7 +1602,8 @@ WebVideoState WebVideoEngine::Load(
     m_loadSettled = false;
     m_pendingLoadJson.clear();
     m_headers = std::move(headers);
-    m_mediaFolder = resolved.mediaFolder;
+    m_localMediaPath = resolved.mediaPath;
+    m_localMediaSegment = resolved.mediaSegment;
     m_lastProxyHttpStatus = 0;
     m_lastProxyGeneration = 0;
     resizeMode = m_resizeMode;
@@ -1497,7 +1650,7 @@ WebVideoState WebVideoEngine::Load(
   SetSurfaceVisible(true);
   player_log::Write(
       std::string("webvideo load begin kind=") +
-      (resolved.mediaFolder.empty() ? "remote-mp4" : "local-mp4") +
+      (resolved.mediaPath.empty() ? "remote-mp4" : "local-mp4") +
       " generation=" + std::to_string(generation));
   {
     std::lock_guard lock(m_mutex);
@@ -1508,10 +1661,9 @@ WebVideoState WebVideoEngine::Load(
     if (!pageReady) m_pendingLoadJson = json;
   }
   if (pageReady) {
-    // Mapping enqueued ahead of the load command on the same
-    // dispatcher queue, so the media host resolves before the
-    // page sets the local src.
-    QueueMediaMapping();
+    // The local file (if any) was recorded under the lock above,
+    // before the page can set its src, so the intercepted media
+    // request always resolves against this load's file.
     PostCommand(json);
   }
   // Bounded wait for canplay/error. Two phases: first-flip core
@@ -1595,13 +1747,13 @@ void WebVideoEngine::Unload() {
     generation = ++m_loadGeneration;
     m_loadSettled = true;
     m_pendingLoadJson.clear();
-    m_mediaFolder.clear();
+    m_localMediaPath.clear();
+    m_localMediaSegment.clear();
     m_state = WebVideoState{};
   }
   m_cv.notify_all();
   PostCommand("{\"type\":\"unload\",\"generation\":" +
               std::to_string(generation) + "}");
-  QueueClearMediaMapping();
   SetSurfaceVisible(false);
 }
 void WebVideoEngine::SeekTo(double positionMs) {

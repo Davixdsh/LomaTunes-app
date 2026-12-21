@@ -18,8 +18,10 @@
 // profile (dedicated user-data folder set by the view), no
 // downloads/permissions, and stream URLs/headers are never logged.
 // Remote MP4 bytes arrive through the chunked Range proxy in the
-// .cpp; a local remuxed MP4 is served from its cache folder on a
-// second virtual host.
+// .cpp; a local remuxed MP4 is answered from disk by the same
+// interception on a second host name (never folder-mapped: a
+// mapping applied mid-navigation may not reach the current page,
+// which is how the 0.6.3 local clip stalled into code4).
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.Web.WebView2.Core.h>
@@ -107,12 +109,6 @@ class WebVideoEngine {
   // here (with its load generation) and mapped to
   // STREAM_URL_EXPIRED when the element/load then fails.
   void RecordProxyHttpStatus(int status, uint64_t generation);
-  // Local remux folder -> lomatunes-media.local mapping. Apply is
-  // UI-thread only; Queue marshals it ahead of the load command
-  // on the same dispatcher queue so order is preserved.
-  void ApplyMediaMapping();
-  void QueueMediaMapping();
-  void QueueClearMediaMapping();
 
   std::mutex m_mutex;
   std::condition_variable m_cv;
@@ -130,7 +126,12 @@ class WebVideoEngine {
   std::vector<std::pair<std::wstring, std::wstring>> m_headers;
   int m_lastProxyHttpStatus = 0;
   uint64_t m_lastProxyGeneration = 0;
-  std::wstring m_mediaFolder;
+  // The one local remux file the current load may read through
+  // lomatunes-media.local (path + its percent-encoded segment).
+  // Cleared on unload/failure/detach and replaced per load, so a
+  // stale request can never reach another clip's file.
+  std::wstring m_localMediaPath;
+  std::string m_localMediaSegment;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
       WebMessageReceived_revoker m_message;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::

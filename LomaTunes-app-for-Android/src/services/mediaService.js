@@ -270,6 +270,11 @@ async function resolveStreamUrl(mediaUrl, type, options) {
         return stored;
       }
       if (result?.code === 'CANCELLED') { refreshOp?.warn('Renovação cancelada', { code: 'CANCELLED' }); return { success: false, code: 'CANCELLED', error: 'Cancelado.', diagnostic: createStreamDiagnostic(result, { stage: 'NATIVE_MODULE', source: 'NATIVE_MODULE' }) }; }
+      // Expected Windows prefetch skip (separate streams would need
+      // a download+remux during playback): not a failure, so it
+      // must reach prefetch with its own code, without the failure
+      // log/retry classification below. The user flip still remuxes.
+      if (result?.code === 'WINDOWS_MP4_PREFETCH_REMUX_SKIPPED') return { success: false, code: result.code, error: result.error || 'Videoclipe separado não é pré-carregado.', diagnostic: createStreamDiagnostic(result, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type }) };
       logEvent('INNERTUBE', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
         level: 'warn',
         durationMs: elapsedSince(extractionStartedAt),

@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import stat
+import struct
 import sys
 import tempfile
 import threading
@@ -24,8 +25,40 @@ sys.path.insert(0, str(ROOT / "shared/python"))
 from ytdlp import innertube, main, stream, windows_video
 
 VIDEO_URL = "https://www.youtube.com/watch?v=abcdefghijk"
-MP4_BYTES = (b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2"
-             b"\x00\x00\x00\x08moov" + b"\x00" * 64)
+def _box(name, payload=b""):
+    return struct.pack(">I4s", 8 + len(payload), name) + payload
+
+
+def _track(handler, entry, chunk_offset):
+    mdhd = _box(b"mdhd", b"\x00" * 4 + struct.pack(">IIII", 0, 0, 1000, 200000)
+                + b"\x00" * 4)
+    hdlr = _box(b"hdlr", b"\x00" * 8 + handler + b"\x00" * 12)
+    stsd = _box(b"stsd", b"\x00" * 4 + struct.pack(">I", 1)
+                + _box(entry, b"\x00" * 8))
+    stts = _box(b"stts", b"\x00" * 4 + struct.pack(">III", 1, 6000, 33))
+    stsz = _box(b"stsz", b"\x00" * 4 + struct.pack(">II", 100, 6000))
+    stco = _box(b"stco", b"\x00" * 4 + struct.pack(">II", 1, chunk_offset))
+    stbl = _box(b"stbl", stsd + stts + stsz + stco)
+    minf = _box(b"minf", stbl)
+    mdia = _box(b"mdia", mdhd + hdlr + minf)
+    return _box(b"trak", mdia)
+
+
+def make_mp4(chunk_offset=None):
+    """Structurally valid faststart avc1+mp4a MP4 (synthetic)."""
+    ftyp = _box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2avc1mp41")
+    mvhd = _box(b"mvhd", b"\x00" * 4
+                + struct.pack(">IIII", 0, 0, 1000, 200000) + b"\x00" * 80)
+    if chunk_offset is None:
+        probe = _box(b"moov", mvhd + _track(b"vide", b"avc1", 0)
+                     + _track(b"soun", b"mp4a", 0))
+        chunk_offset = len(ftyp) + len(probe) + 8  # mdat payload
+    moov = _box(b"moov", mvhd + _track(b"vide", b"avc1", chunk_offset)
+                + _track(b"soun", b"mp4a", chunk_offset))
+    return ftyp + moov + _box(b"mdat", b"\x00" * 4096)
+
+
+MP4_BYTES = make_mp4()
 
 
 def fmt(itag, mime, url=None, **extra):
@@ -283,7 +316,7 @@ def range_opener(body, record=None, fail_once=(), refuse_ranges=(),
     return opener
 
 
-def write_fake_ffmpeg(directory, fail=False, record=None):
+def write_fake_ffmpeg(directory, fail=False, record=None, output=None):
     path = os.path.join(directory, "ffmpeg")
     script = (
         "#!/usr/bin/env python3\n"
@@ -292,7 +325,8 @@ def write_fake_ffmpeg(directory, fail=False, record=None):
            % record if record else "")
         + ("sys.stderr.write('boom https://cdn.example/x?sig=secret\\n')\n"
            "sys.exit(1)\n" if fail else
-           "open(sys.argv[-1], 'wb').write(%r)\n" % MP4_BYTES))
+           "open(sys.argv[-1], 'wb').write(%r)\n"
+           % (MP4_BYTES if output is None else output)))
     with open(path, "w") as handle:
         handle.write(script)
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
@@ -480,6 +514,104 @@ class WindowsRemuxTest(unittest.TestCase):
             self.assertIn("clip-00.mp4", remaining)   # protected
             self.assertIn("fresh.mp4", remaining)     # in-use grace
             self.assertLess(len(remaining), 11)       # bounds applied
+
+    def test_ffmpeg_never_opens_a_console_window(self):
+        # Davi 0.6.3: the GUI host has no console, so a plain Popen
+        # of ffmpeg.exe allocated a visible Command Prompt.
+        kwargs = windows_video._no_window_kwargs("win32")
+        self.assertEqual(kwargs["creationflags"], 0x08000000)
+        self.assertEqual(windows_video._no_window_kwargs("linux"), {})
+        captured = {}
+
+        class FakeProcess:
+            returncode = 0
+
+            def poll(self):
+                return 0
+
+        def fake_popen(command, **kw):
+            captured.update(kw)
+            return FakeProcess()
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(sys, "platform", "win32"), \
+                patch.object(windows_video.subprocess, "Popen",
+                             side_effect=fake_popen):
+            windows_video._run_ffmpeg(
+                "ffmpeg", "v.mp4", "a.m4a", "out.mp4", tmp, None, 10)
+        self.assertEqual(captured["creationflags"], 0x08000000)
+        self.assertIs(captured["stdin"],
+                      windows_video.subprocess.DEVNULL)
+        self.assertIs(captured["stdout"],
+                      windows_video.subprocess.DEVNULL)
+
+    def test_valid_mp4_rejects_structural_defects(self):
+        variants = {
+            "truncated": MP4_BYTES[:len(MP4_BYTES) // 2],
+            "wrong-video-codec": MP4_BYTES.replace(b"avc1", b"vp09"),
+            "missing-audio-codec": MP4_BYTES.replace(b"mp4a", b"xxxx"),
+            "bad-chunk-offset": make_mp4(chunk_offset=10),
+            "offset-past-eof": make_mp4(chunk_offset=10 ** 9),
+            "html": b"<html>error</html>" + b" " * 128,
+            "empty": b"",
+        }
+        # Non-faststart: mdat before moov.
+        ftyp_len = struct.unpack_from(">I", MP4_BYTES, 0)[0]
+        moov_len = struct.unpack_from(">I", MP4_BYTES, ftyp_len)[0]
+        variants["not-faststart"] = (
+            MP4_BYTES[:ftyp_len]
+            + MP4_BYTES[ftyp_len + moov_len:]
+            + MP4_BYTES[ftyp_len:ftyp_len + moov_len])
+        with tempfile.TemporaryDirectory() as tmp:
+            good = os.path.join(tmp, "good.mp4")
+            with open(good, "wb") as handle:
+                handle.write(MP4_BYTES)
+            self.assertTrue(windows_video.valid_mp4(good))
+            for name, data in variants.items():
+                path = os.path.join(tmp, name + ".mp4")
+                with open(path, "wb") as handle:
+                    handle.write(data)
+                self.assertFalse(windows_video.valid_mp4(path), name)
+
+    def test_invalid_remux_output_is_specific(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = os.path.join(tmp, "cache")
+            ffmpeg = write_fake_ffmpeg(tmp, output=b"not an mp4" * 64)
+            with self.assertRaises(windows_video.WindowsVideoError) as ctx:
+                windows_video.prepare_remux(
+                    remux_plan(), cache_directory=cache,
+                    ffmpeg_path=ffmpeg,
+                    opener=lambda *_a, **_k: FakeResponse(MP4_BYTES))
+            self.assertEqual(ctx.exception.code,
+                             "WINDOWS_MP4_INVALID_OUTPUT")
+            self.assertEqual(
+                [n for n in os.listdir(cache) if n.endswith(".mp4")], [])
+
+    def test_invalid_cached_mp4_is_reprepared_not_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = os.path.join(tmp, "cache")
+            os.makedirs(cache)
+            final = os.path.join(
+                cache, windows_video.cache_key(remux_plan()) + ".mp4")
+            with open(final, "wb") as handle:
+                handle.write(b"\x00\x00\x00\x18ftypisom"
+                             b"\x00\x00\x00\x08moov" + b"\x00" * 64)
+            result = windows_video.prepare_remux(
+                remux_plan(), cache_directory=cache,
+                ffmpeg_path=write_fake_ffmpeg(tmp),
+                opener=lambda *_a, **_k: FakeResponse(MP4_BYTES))
+            self.assertFalse(result["fromCache"])
+            self.assertTrue(windows_video.valid_mp4(result["filePath"]))
+
+    def test_prefetch_remux_skip_code_is_specific(self):
+        plan = remux_plan()
+        with patch.object(innertube, "get_windows_video_stream",
+                          return_value=plan):
+            result = stream.get_windows_video_stream_url(
+                VIDEO_URL, "720p", allow_remux=False)
+        self.assertFalse(result["success"])
+        self.assertEqual(result["code"],
+                         "WINDOWS_MP4_PREFETCH_REMUX_SKIPPED")
 
     def test_cache_dir_uses_localappdata(self):
         with patch.dict(os.environ, {"LOCALAPPDATA": "C:/Users/x/AppData/Local"}):
@@ -688,7 +820,8 @@ class WindowsRoutingTest(unittest.TestCase):
                 {"url": VIDEO_URL, "quality": "720p",
                  "platform": "windows", "alternateClient": True}))
             windows.assert_called_once_with(
-                VIDEO_URL, "720p", alternate_client=True)
+                VIDEO_URL, "720p", alternate_client=True,
+                allow_remux=True)
             android.assert_not_called()
             main.request("video_stream", json.dumps({"url": VIDEO_URL}))
             android.assert_called_once()

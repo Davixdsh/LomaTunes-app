@@ -413,6 +413,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
         // prefetch: never burn that CPU/disk during playback. The
         // flip itself extracts (and remuxes) on demand.
         setState(originalKey, { status: 'unavailable', unavailableReason: 'prefetch-remux-skipped', error: null, latencyMs: elapsedSince(startedMono) });
+        operation.warn('Pré-carga pulada: clipe separado só é remuxado no flip');
         return { status: 'unavailable' };
       }
       if (result?.code === 'CANCELLED') {

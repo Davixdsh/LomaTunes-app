@@ -6,7 +6,7 @@
 // status contract; audio stays on the single MediaPlayer. The
 // Windows clip is progressive MP4 only (H.264/AAC, muxed or
 // locally remuxed): one <video src>, a chunked Range proxy for the
-// signed remote MP4, a virtual host for the local remux. Only a
+// signed remote MP4, native Range serving for the local remux. Only a
 // real Windows build + Davi's PC prove pixels; these pin the
 // mechanisms so they cannot silently regress.
 const test = require('node:test');
@@ -228,6 +228,22 @@ int main() {
   assert(FormatContentRange(0, 99, 0, true) == L"bytes 0-99/*");
   assert(FormatUnsatisfiableRange(1000, true) == L"bytes */1000");
   assert(FormatUnsatisfiableRange(0, false) == L"bytes */*");
+  // Local file of known size: exact 200/206/416, bounded slices.
+  auto whole = ResolveLocalRange(ParseRangeHeader(L""), 1000, 4194304);
+  assert(whole.status == 200 && whole.start == 0 && whole.end == 999);
+  auto firstSlice = ResolveLocalRange(ParseRangeHeader(L""), 10000000, 4194304);
+  assert(firstSlice.status == 206 && firstSlice.start == 0 &&
+         firstSlice.end == 4194303);
+  auto seek = ResolveLocalRange(ParseRangeHeader(L"bytes=4500000-"), 10000000, 4194304);
+  assert(seek.status == 206 && seek.start == 4500000 &&
+         seek.end == 4500000 + 4194303);
+  auto tail = ResolveLocalRange(ParseRangeHeader(L"bytes=-500"), 10000, 4194304);
+  assert(tail.status == 206 && tail.start == 9500 && tail.end == 9999);
+  auto clamped = ResolveLocalRange(ParseRangeHeader(L"bytes=9000-999999"), 10000, 4194304);
+  assert(clamped.status == 206 && clamped.end == 9999);
+  assert(ResolveLocalRange(ParseRangeHeader(L"bytes=10000-"), 10000, 4194304).status == 416);
+  assert(ResolveLocalRange(ParseRangeHeader(L"bytes=200-100"), 10000, 4194304).status == 416);
+  assert(ResolveLocalRange(ParseRangeHeader(L""), 0, 4194304).status == 416);
   std::cout << "mp4-range-ok\\n";
 }`);
   const exe = path.join(dir, 'range_test');
@@ -236,22 +252,42 @@ int main() {
   assert.match(execFileSync(exe, {encoding: 'utf8'}), /mp4-range-ok/);
 });
 
-test('local remux MP4: media virtual host, validation, cleanup', () => {
+test('local remux MP4: native Range serving, no folder mapping', () => {
   const src = web();
   assert.match(src, /lomatunes-media\.local/);
-  assert.match(src, /CoreWebView2HostResourceAccessKind::Allow/);
+  assert.match(src, /AddWebResourceRequestedFilter\(\s*L"https:\/\/lomatunes-media\.local\/\*"/);
+  assert.match(src, /ServeLocalMediaRequest/);
+  assert.match(src, /http_range::ResolveLocalRange\(parsed, total, kProxyChunkBytes\)/);
+  assert.match(src, /Content-Type: video\/mp4/);
+  assert.match(src, /webvideo local kind=local-mp4 status=/);
+  assert.match(src, /rangeStart=/);
+  // Davi 0.6.3: the folder mapping was applied mid-navigation and
+  // the clip stalled into code4 with no byte served. The media
+  // host must never be folder-mapped again (page host Deny stays).
+  assert.doesNotMatch(src, /ApplyMediaMapping|QueueMediaMapping|ClearVirtualHostNameToFolderMapping/);
+  assert.doesNotMatch(src,
+    /SetVirtualHostNameToFolderMapping\(\s*L"lomatunes-media\.local"/);
+  assert.match(src, /CoreWebView2HostResourceAccessKind::Deny/);
+  // Only the exact segment resolved for the current load is
+  // readable; the path is recorded before the load command posts.
+  assert.match(src, /segment == localSegment/);
+  assert.match(src, /m_localMediaPath = resolved\.mediaPath;/);
+  const load = src.slice(src.indexOf('WebVideoState WebVideoEngine::Load'));
+  assert.ok(load.indexOf('m_localMediaPath = resolved.mediaPath;') <
+            load.indexOf('PostCommand(json);'));
   assert.match(src, /LOCAL_MP4_MISSING/);
   assert.match(src, /LOCAL_MP4_INVALID/);
   assert.match(src, /GetFileAttributesW/);
   assert.match(src, /PercentEncodeSegment\(fileName\)/);
-  assert.match(src, /ClearVirtualHostNameToFolderMapping/);
-  // Mapping is queued ahead of the load command on the dispatcher.
-  const load = src.slice(src.indexOf('WebVideoState WebVideoEngine::Load'));
-  assert.ok(load.indexOf('QueueMediaMapping();') <
-            load.indexOf('PostCommand(json);'));
+  // Stale requests after unload/failure reach nothing.
+  assert.match(src, /m_localMediaPath\.clear\(\);/);
+  assert.match(src, /m_localMediaSegment\.clear\(\);/);
   // Non-MP4 remote/local sources rejected before the page.
   assert.match(src, /STREAM_INCOMPATIBLE_FORMAT/);
   assert.match(src, /EndsWith\(path, "\.webm"\)/);
+  // Element error/stalled stages carry ready/network state so the
+  // next log separates transport from decode without URLs.
+  assert.match(src, /networkState:v\.networkState/);
 });
 
 test('player contract: MP4 guard before load, commands, SMTC delegate', () => {

@@ -188,11 +188,19 @@ function inferCode(input, context, stage, source, httpStatus) {
   // HTTP status must not overwrite it (HTTP 400 used to become
   // STREAM_HTTP_400, which the ladder treated as non-retryable).
   if (supplied && YTDLP_CODES.has(supplied)) return supplied;
+  // Same for the Windows clip codes below: their retry semantics
+  // (prefetch-skip is not a failure) must survive any HTTP digits
+  // that happen to appear in the message text.
+  if (supplied && (supplied.startsWith('WINDOWS_') || supplied.startsWith('FFMPEG_') || supplied.startsWith('WEBVIDEO_') || supplied.startsWith('WEBVIEW2_') || supplied.startsWith('LOCAL_'))) return supplied;
   if (httpStatus) {
     if (source === 'BACKEND') return `BACKEND_HTTP_${httpStatus}`;
     return HTTP_CODE_BY_STATUS[httpStatus] || `STREAM_HTTP_${httpStatus}`;
   }
-  if (supplied && (YTDLP_CODES.has(supplied) || supplied.startsWith('STUDIO_') || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied === 'NATIVE_MODULE_ERROR')) {
+  // WINDOWS_/FFMPEG_/WEBVIDEO_/LOCAL_ are the Windows clip codes:
+  // dropping them here turned WINDOWS_MP4_PREFETCH_REMUX_SKIPPED
+  // (an expected prefetch skip) into a generic extraction error
+  // that prefetch then retried as a failure (Davi, 0.6.3).
+  if (supplied && (YTDLP_CODES.has(supplied) || supplied.startsWith('STUDIO_') || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied.startsWith('WINDOWS_') || supplied.startsWith('FFMPEG_') || supplied.startsWith('WEBVIDEO_') || supplied.startsWith('WEBVIEW2_') || supplied.startsWith('LOCAL_') || supplied === 'NATIVE_MODULE_ERROR')) {
     return supplied;
   }
   if (text.includes('timeout') || text.includes('timed out') || text.includes('abort')) return 'STREAM_TIMEOUT';
@@ -217,6 +225,16 @@ const CATEGORY_BY_CODE = {
   NETWORK_ERROR: 'network',
   PYTHON_ERROR: 'python',
   YTDLP_EXTRACTION_ERROR: 'extraction',
+  WINDOWS_MP4_PREFETCH_REMUX_SKIPPED: 'prefetch-skip',
+  WINDOWS_MP4_INVALID_OUTPUT: 'format',
+  WINDOWS_MP4_NOT_FOUND: 'format',
+  WINDOWS_VIDEO_STREAM_UNAVAILABLE: 'unavailable',
+  WINDOWS_AUDIO_STREAM_UNAVAILABLE: 'unavailable',
+  FFMPEG_UNAVAILABLE: 'format',
+  FFMPEG_REMUX_FAILED: 'format',
+  FFMPEG_TIMEOUT: 'timeout',
+  WEBVIDEO_DECODE_ERROR: 'format',
+  WEBVIDEO_NETWORK_ERROR: 'network',
 };
 
 /** Safe short cause label for logs/diagnostics (never raw provider text). */

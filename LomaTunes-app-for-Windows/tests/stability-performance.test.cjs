@@ -172,3 +172,47 @@ test('playing-only CPU: no per-frame setState, hidden bar idle, prefetch never r
   const mini = read('native/LomaTunesMiniPlayer/MiniPlayerWindow.cpp');
   assert.match(mini, /SetFrameTimerPeriod\(state->isPlaying/);
 });
+
+test('prefetch remux-skip keeps its code end to end (Davi 0.6.3)', async () => {
+  const android = rel => fs.readFileSync(
+    path.join(repo, 'LomaTunes-app-for-Android', rel), 'utf8');
+  // mediaService returns the skip before the failure log/classify.
+  const media = android('src/services/mediaService.js');
+  const skipAt = media.indexOf(
+    "result?.code === 'WINDOWS_MP4_PREFETCH_REMUX_SKIPPED'");
+  assert.ok(skipAt > 0);
+  assert.ok(skipAt < media.indexOf('Extração local (${type}) falhou'));
+  // Prefetch settles it unavailable: no error state, no retry, and
+  // unavailable tasks are excluded from later windows.
+  const prefetch = android('src/services/prefetchService.js');
+  assert.match(prefetch, /unavailableReason: 'prefetch-remux-skipped'/);
+  assert.match(prefetch, /state\?\.status === 'unavailable'/);
+  // The diagnostic layer preserves the specific code (it used to
+  // become YTDLP_EXTRACTION_ERROR, which prefetch retried).
+  const errors = await import(
+    `file://${path.join(repo, 'LomaTunes-app-for-Android/src/utils/errors.js')}`);
+  const diagnostic = errors.createStreamDiagnostic(
+    {code: 'WINDOWS_MP4_PREFETCH_REMUX_SKIPPED',
+     error: 'Videoclipe separado não é pré-carregado'},
+    {stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'video'});
+  assert.equal(diagnostic.code, 'WINDOWS_MP4_PREFETCH_REMUX_SKIPPED');
+  assert.equal(diagnostic.category, 'prefetch-skip');
+  for (const code of ['WINDOWS_MP4_INVALID_OUTPUT', 'FFMPEG_REMUX_FAILED',
+                      'WEBVIDEO_DECODE_ERROR', 'LOCAL_MP4_MISSING']) {
+    assert.equal(errors.createStreamDiagnostic(
+      {code, error: 'x'}, {stage: 'PLAYER_LOAD'}).code, code);
+  }
+  // FFmpeg subprocess: no console window, controlled stdio.
+  const windowsVideo = fs.readFileSync(
+    path.join(repo, 'shared/python/ytdlp/windows_video.py'), 'utf8');
+  assert.match(windowsVideo, /CREATE_NO_WINDOW/);
+  assert.match(windowsVideo, /\*\*_no_window_kwargs\(\)/);
+  assert.match(windowsVideo, /stdin=subprocess\.DEVNULL/);
+  // One contained Windows recovery for decode/invalid remux: same
+  // clip at 720p, alternateVideo bars a second attempt.
+  const playback = android('src/screens/player/usePlayerPlayback.js');
+  assert.match(playback, /WEBVIDEO_DECODE_ERROR/);
+  assert.match(playback, /WINDOWS_MP4_INVALID_OUTPUT/);
+  assert.match(playback, /expiredUrl \|\| decodeRejected \|\| invalidRemux/);
+  assert.match(playback, /!opts\.alternateVideo/);
+});

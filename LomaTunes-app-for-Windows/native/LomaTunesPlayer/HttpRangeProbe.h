@@ -201,6 +201,44 @@ inline CappedRange CapRangeRequest(RangeRequest const& request,
   return capped;
 }
 
+// Exact slice for serving a local file of known size: the same
+// bounded-chunk discipline as the remote proxy, but with the total
+// known up front, so 200 vs 206 and unsatisfiable ranges are exact
+// instead of synthesized. `status` is the HTTP status to answer;
+// start/end are inclusive and only meaningful for 200/206.
+struct LocalRange {
+  int status = 200;
+  uint64_t start = 0;
+  uint64_t end = 0;  // inclusive
+};
+
+inline LocalRange ResolveLocalRange(RangeRequest const& request,
+                                    uint64_t total, uint64_t cap) {
+  if (cap == 0) cap = 1;
+  if (!request.valid) return {416, 0, 0};
+  if (total == 0) return {416, 0, 0};
+  if (!request.present) {
+    // No Range: 200 when the whole file fits the cap, otherwise
+    // the first bounded slice as a 206 Chromium can continue from.
+    if (total <= cap) return {200, 0, total - 1};
+    return {206, 0, cap - 1};
+  }
+  if (request.suffix) {
+    uint64_t take = request.suffixLength;
+    if (take > total) take = total;
+    if (take > cap) take = cap;
+    return {206, total - take, total - 1};
+  }
+  if (request.start >= total) return {416, 0, 0};
+  uint64_t end = total - 1;
+  if (request.hasEnd && request.end < end) end = request.end;
+  uint64_t capEnd = request.start > UINT64_MAX - (cap - 1)
+                        ? UINT64_MAX
+                        : request.start + cap - 1;
+  if (end > capEnd) end = capEnd;
+  return {206, request.start, end};
+}
+
 inline std::wstring FormatContentRange(uint64_t start, uint64_t end,
                                        uint64_t total, bool unknown) {
   return L"bytes " + std::to_wstring(start) + L"-" +

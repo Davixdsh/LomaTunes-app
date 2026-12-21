@@ -16,6 +16,7 @@ import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -124,25 +125,233 @@ def cache_dir(explicit: Optional[str] = None) -> str:
     return os.path.join(tempfile.gettempdir(), "LomaTunes", "cache", "video-remux")
 
 
-def valid_mp4(path: str) -> bool:
-    """ftyp at the head, moov present, non-empty. A truncated remux
-    (no moov) or an HTML/error body saved as .mp4 is rejected."""
+def _box_header(handle, offset: int, limit: int):
+    """(type, start, size, payload_start) for one ISO-BMFF box."""
+    if offset < 0 or limit - offset < 8:
+        return None
+    handle.seek(offset)
+    raw = handle.read(8)
+    if len(raw) != 8:
+        return None
+    size, box_type = struct.unpack(">I4s", raw)
+    header = 8
+    if size == 1:
+        raw = handle.read(8)
+        if len(raw) != 8:
+            return None
+        size = struct.unpack(">Q", raw)[0]
+        header = 16
+    elif size == 0:
+        size = limit - offset
+    if size < header or offset + size > limit:
+        return None
     try:
-        size = os.path.getsize(path)
-        if size <= 0:
+        name = box_type.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    return name, offset, size, offset + header
+
+
+def _child_boxes(data: bytes, start: int, end: int):
+    """Direct children of a container box held in memory."""
+    children = []
+    offset = start
+    while offset < end:
+        if end - offset < 8:
+            return None
+        size, box_type = struct.unpack_from(">I4s", data, offset)
+        header = 8
+        if size == 1:
+            if end - offset < 16:
+                return None
+            size = struct.unpack_from(">Q", data, offset + 8)[0]
+            header = 16
+        elif size == 0:
+            size = end - offset
+        if size < header or offset + size > end:
+            return None
+        try:
+            name = box_type.decode("ascii")
+        except UnicodeDecodeError:
+            return None
+        children.append((name, offset, size, offset + header))
+        offset += size
+    return children if offset == end else None
+
+
+def _find_child(data: bytes, start: int, end: int, name: str):
+    children = _child_boxes(data, start, end)
+    if children is None:
+        return None
+    for child in children:
+        if child[0] == name:
+            return child
+    return None
+
+
+def _duration_fields(data: bytes, box) -> bool:
+    """mvhd/mdhd: version-aware timescale + duration, both > 0."""
+    _name, _start, size, payload = box
+    if size < 8 + 20 or payload + 20 > len(data):
+        return False
+    version = data[payload]
+    if version == 1:
+        if payload + 32 > len(data):
+            return False
+        timescale, duration = struct.unpack_from(">IQ", data, payload + 20)
+    elif version == 0:
+        timescale, duration = struct.unpack_from(">II", data, payload + 12)
+    else:
+        return False
+    return timescale > 0 and duration > 0
+
+
+def _valid_track(data: bytes, trak, mdat_payload: int,
+                 file_size: int) -> Optional[str]:
+    """Handler type ('vide'/'soun') for a structurally sound track."""
+    _name, start, size, payload = trak
+    mdia = _find_child(data, payload, start + size, "mdia")
+    if not mdia:
+        return None
+    _n, mdia_start, mdia_size, mdia_payload = mdia
+    mdia_end = mdia_start + mdia_size
+    mdhd = _find_child(data, mdia_payload, mdia_end, "mdhd")
+    hdlr = _find_child(data, mdia_payload, mdia_end, "hdlr")
+    minf = _find_child(data, mdia_payload, mdia_end, "minf")
+    if not mdhd or not _duration_fields(data, mdhd) or not hdlr or not minf:
+        return None
+    # hdlr payload: version/flags(4) + pre_defined(4) + handler(4).
+    if hdlr[3] + 12 > len(data):
+        return None
+    handler = data[hdlr[3] + 8:hdlr[3] + 12]
+    expected_entry = {b"vide": b"avc1", b"soun": b"mp4a"}.get(handler)
+    if expected_entry is None:
+        return None
+    stbl = _find_child(data, minf[3], minf[1] + minf[2], "stbl")
+    if not stbl:
+        return None
+    stbl_end = stbl[1] + stbl[2]
+    stsd = _find_child(data, stbl[3], stbl_end, "stsd")
+    stts = _find_child(data, stbl[3], stbl_end, "stts")
+    stsz = _find_child(data, stbl[3], stbl_end, "stsz")
+    offsets_box = (_find_child(data, stbl[3], stbl_end, "stco")
+                   or _find_child(data, stbl[3], stbl_end, "co64"))
+    if not stsd or not stts or not stsz or not offsets_box:
+        return None
+    # stsd: version/flags + entry_count, then the first sample
+    # entry box. The codec must be exactly the MP4 pair Chromium is
+    # promised (avc1 video, mp4a audio), never a renamed WebM/VP9.
+    if stsd[3] + 16 > len(data):
+        return None
+    entry_count = struct.unpack_from(">I", data, stsd[3] + 4)[0]
+    entry_size, entry_type = struct.unpack_from(">I4s", data, stsd[3] + 8)
+    if entry_count < 1 or entry_type != expected_entry \
+            or entry_size < 8 or stsd[3] + 8 + entry_size > stsd[1] + stsd[2]:
+        return None
+    # stts: at least one entry with samples and a nonzero delta.
+    if stts[3] + 8 > len(data):
+        return None
+    stts_count = struct.unpack_from(">I", data, stts[3] + 4)[0]
+    if stts_count < 1 or stts[3] + 8 + stts_count * 8 > stts[1] + stts[2]:
+        return None
+    total_samples = 0
+    total_duration = 0
+    for index in range(stts_count):
+        count, delta = struct.unpack_from(
+            ">II", data, stts[3] + 8 + index * 8)
+        total_samples += count
+        total_duration += count * delta
+    if total_samples <= 0 or total_duration <= 0:
+        return None
+    # stsz: sample_count > 0 (and a table that fits when sizes vary).
+    if stsz[3] + 12 > len(data):
+        return None
+    sample_size, sample_count = struct.unpack_from(
+        ">II", data, stsz[3] + 4)
+    if sample_count <= 0:
+        return None
+    if sample_size == 0 and \
+            stsz[3] + 12 + sample_count * 4 > stsz[1] + stsz[2]:
+        return None
+    # Chunk offsets must land inside this file's mdat payload: an
+    # offset table pointing elsewhere is exactly the kind of remux
+    # Chromium rejects with a bare MEDIA_ERR_SRC_NOT_SUPPORTED.
+    if offsets_box[3] + 8 > len(data):
+        return None
+    offset_count = struct.unpack_from(">I", data, offsets_box[3] + 4)[0]
+    width = 8 if offsets_box[0] == "co64" else 4
+    if offset_count < 1 or offsets_box[3] + 8 + offset_count * width \
+            > offsets_box[1] + offsets_box[2]:
+        return None
+    fmt = ">Q" if width == 8 else ">I"
+    for index in range(offset_count):
+        offset = struct.unpack_from(
+            fmt, data, offsets_box[3] + 8 + index * width)[0]
+        if offset < mdat_payload or offset >= file_size:
+            return None
+    return handler.decode("ascii")
+
+
+def valid_mp4(path: str) -> bool:
+    """Structural proof a remuxed clip is the faststart H.264/AAC
+    MP4 the Windows page is promised.
+
+    FFmpeg exiting 0 is not enough, and neither was the old check
+    (ftyp + the bytes 'moov' somewhere): a truncated, non-faststart,
+    wrong-codec or bad-offset file passed it and Chromium answered
+    with a generic code4. This parses the box tree instead: ftyp
+    first, moov before a non-empty mdat, movie/track durations, one
+    avc1 video track and one mp4a audio track whose sample tables
+    and chunk offsets all land inside the file. The bundled minimal
+    ffmpeg has no decoders/ffprobe, so structural validation here
+    is the decode-adjacent gate; actual decode stays Chromium's.
+    """
+    try:
+        file_size = os.path.getsize(path)
+        if file_size <= 0:
             return False
         with open(path, "rb") as handle:
-            head = handle.read(min(size, 1024 * 1024))
-            if b"ftyp" not in head[:12]:
+            top = []
+            offset = 0
+            while offset < file_size:
+                box = _box_header(handle, offset, file_size)
+                if box is None:
+                    return False
+                top.append(box)
+                offset += box[2]
+            if offset != file_size or not top or top[0][0] != "ftyp":
                 return False
-            if b"moov" in head:
-                return True
-            if size <= len(head):
+            moov = next((b for b in top if b[0] == "moov"), None)
+            mdat = next((b for b in top if b[0] == "mdat"), None)
+            if not moov or not mdat:
                 return False
-            tail = min(size, 8 * 1024 * 1024)
-            handle.seek(size - tail)
-            return b"moov" in handle.read()
-    except OSError:
+            # Faststart: metadata before media, so the element can
+            # read duration/seek from the first range slice.
+            if moov[1] > mdat[1] or mdat[2] <= (mdat[3] - mdat[1]):
+                return False
+            if moov[2] > 128 * 1024 * 1024:
+                return False
+            handle.seek(moov[1])
+            data = handle.read(moov[2])
+            if len(data) != moov[2]:
+                return False
+        # Rebase: moov payload inside `data` starts at its header.
+        moov_local = ("moov", 0, moov[2], moov[3] - moov[1])
+        children = _child_boxes(data, moov_local[3], moov_local[2])
+        if children is None:
+            return False
+        mvhd = next((b for b in children if b[0] == "mvhd"), None)
+        if not mvhd or not _duration_fields(data, mvhd):
+            return False
+        handlers = []
+        for child in children:
+            if child[0] == "trak":
+                handler = _valid_track(data, child, mdat[3], file_size)
+                if handler is None:
+                    return False
+                handlers.append(handler)
+        return "vide" in handlers and "soun" in handlers
+    except (OSError, struct.error, IndexError):
         return False
 
 
@@ -551,6 +760,31 @@ def _sanitize_ffmpeg_tail(text: str, op_dir: str) -> str:
     return " | ".join(lines[-6:])[:600]
 
 
+def _no_window_kwargs(platform_name: Optional[str] = None) -> Dict[str, Any]:
+    """Subprocess kwargs that keep a console child invisible.
+
+    The host app is a GUI process with no console of its own, so a
+    plain Popen of the console-subsystem ffmpeg.exe makes Windows
+    allocate a visible Command Prompt showing the executable path
+    (Davi, 0.6.3). CREATE_NO_WINDOW prevents the console entirely;
+    the hidden STARTUPINFO is belt-and-braces for any window the
+    child might still try to show. Same pattern auth.py already
+    uses for icacls.
+    """
+    if (platform_name or sys.platform) != "win32":
+        return {}
+    kwargs: Dict[str, Any] = {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+    }
+    startupinfo = getattr(subprocess, "STARTUPINFO", None)
+    if startupinfo is not None:
+        info = startupinfo()
+        info.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0x1)
+        info.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
 def _run_ffmpeg(ffmpeg: str, video_path: str, audio_path: str,
                 out_path: str, op_dir: str,
                 cancelled: Optional[Callable[[], bool]],
@@ -568,7 +802,8 @@ def _run_ffmpeg(ffmpeg: str, video_path: str, audio_path: str,
         try:
             process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=stderr_handle)
+                stdout=subprocess.DEVNULL, stderr=stderr_handle,
+                **_no_window_kwargs())
         except OSError as exc:
             raise WindowsVideoError(
                 "Não foi possível executar o ffmpeg (%s)" % type(exc).__name__,
@@ -702,7 +937,8 @@ def _prepare_once(plan, directory, key, final_path, ffmpeg,
                     cancelled, timeout)
         if not valid_mp4(out_path):
             raise WindowsVideoError(
-                "ffmpeg produziu um MP4 inválido", "FFMPEG_REMUX_FAILED")
+                "ffmpeg produziu um MP4 inválido",
+                "WINDOWS_MP4_INVALID_OUTPUT")
         if valid_mp4(final_path):
             # Another process prepared the same clip meanwhile; do
             # not overwrite a file the player may already have open.

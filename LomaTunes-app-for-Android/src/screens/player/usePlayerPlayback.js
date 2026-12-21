@@ -673,19 +673,31 @@ export default function usePlayerPlayback({
         // full 30s timeout mid-flip; remote is now only for builds
         // without local extraction.
         const extractionFailed = !videoStream?.success;
-        // Windows MP4: exactly one recovery, only for an expired
-        // signed URL (403/410 from the native Range proxy). Fresh
-        // extraction at 720p (muxed-preferred) with every cached
-        // copy invalidated; any other failure keeps the one-attempt
-        // containment and returns to audio.
+        // Windows MP4: exactly one recovery for the failures a
+        // different height/client can plausibly fix -- an expired
+        // signed URL (403/410 from the native Range proxy), a
+        // decode rejection of the delivered MP4 (element code3/4),
+        // or a remux whose output failed structural validation.
+        // Fresh extraction of the SAME clip (counterpart identity
+        // and excludedVideoId preserved, never a new search) at
+        // 720p, muxed-preferred, with every cached copy
+        // invalidated; alternateVideo bars a second recovery, and
+        // any other failure keeps the one-attempt containment and
+        // returns to audio.
         const expiredUrl = diagnostic.code === 'STREAM_URL_EXPIRED'
           || err.code === 'STREAM_URL_EXPIRED'
           || [403, 410].includes(getHttpStatus(diagnostic) || err.httpStatus);
-        if (Platform.OS === 'windows' && localAvailable && expiredUrl
-            && !opts.alternateVideo && videoStream?.success) {
+        const decodeRejected = diagnostic.code === 'WEBVIDEO_DECODE_ERROR'
+          || err.code === 'WEBVIDEO_DECODE_ERROR';
+        const invalidRemux = ['WINDOWS_MP4_INVALID_OUTPUT', 'FFMPEG_REMUX_FAILED']
+          .includes(diagnostic.code) || ['WINDOWS_MP4_INVALID_OUTPUT', 'FFMPEG_REMUX_FAILED'].includes(err.code);
+        if (Platform.OS === 'windows' && localAvailable
+            && (expiredUrl || decodeRejected || invalidRemux)
+            && !opts.alternateVideo
+            && (videoStream?.success || invalidRemux)) {
           invalidateStreamCache(videoResolution.uri, 'video');
           clearPrefetchState(track, 'video');
-          logEvent('PLAYER', 'URL do videoclipe expirada; extraindo uma nova', {
+          logEvent('PLAYER', 'Videoclipe recusado; tentando o mesmo clipe em 720p', {
             level: 'warn',
             detail: { code: diagnostic.code, httpStatus: getHttpStatus(diagnostic) || err.httpStatus || null },
           });
