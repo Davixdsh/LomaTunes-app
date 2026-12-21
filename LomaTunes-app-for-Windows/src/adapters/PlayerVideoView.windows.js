@@ -97,7 +97,14 @@ export default function PlayerVideoView({
           }
         }}
         onPlaybackStatusUpdate={status => {
-          if (status?.firstFrameReady) setFirstFrameReady(true);
+          // Reveal on first frame, or on loaded+playing: the clip
+          // can be audibly playing while the first-frame signal is
+          // lost, leaving the grey loading overlay over the image
+          // (Davi 0.7.0, clip sound effects audible, no picture).
+          if (status?.firstFrameReady
+            || (status?.isLoaded && status?.isPlaying)) {
+            setFirstFrameReady(true);
+          }
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) {
             if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: status.errorCode || 'PLAYER_LOAD_ERROR', httpStatus: status.httpStatus || 0, nativeLog: status.nativeLog || '', ...nativeDiagnostics(status) }));
