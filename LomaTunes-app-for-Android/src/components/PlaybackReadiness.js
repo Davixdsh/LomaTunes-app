@@ -14,11 +14,19 @@ export default function PlaybackReadiness({ track, mediaType, loading }) {
   const label = type => {
     const name = type === 'audio' ? 'Áudio' : 'Clipe';
     const state = getPrefetchState(track, type);
+    // Honest labels only (Davi, 0.6.5): "preparando" is a real
+    // downloading state, never the default. The current mode is the
+    // current mode even while something else loads, and a clip with
+    // no delivered counterpart says so instead of preparing forever.
+    if (mediaType === type) return `${name}: modo atual`;
     if (type === 'video' && state?.status === 'unavailable') return 'Clipe: sem videoclipe oficial';
     if (getPrefetchedStream(track, type)) return `${name}: URL pronta${state?.latencyMs != null ? ` · ${state.latencyMs} ms` : ''}`;
-    if (mediaType === type && !loading) return `${name}: modo atual`;
+    if (state?.status === 'downloading') return `${name}: preparando`;
     if (state?.status === 'error') return `${name}: indisponível nesta tentativa`;
-    return `${name}: preparando`;
+    if (type === 'video') {
+      return track.counterpart ? 'Clipe: disponível' : 'Clipe: sem videoclipe oficial';
+    }
+    return `${name}: não preparado`;
   };
   return <View style={styles.container}><Text style={styles.text}>{label('audio')}</Text><Text style={styles.text}>{label('video')}</Text></View>;
 }
