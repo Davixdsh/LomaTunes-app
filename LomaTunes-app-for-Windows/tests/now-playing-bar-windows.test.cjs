@@ -5,10 +5,10 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const repo = path.join(root, '..');
-const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 const readAndroid = (file) => fs.readFileSync(
   path.join(repo, 'LomaTunes-app-for-Android', file), 'utf8',
-);
+).replace(/\r\n/g, '\n');
 const {
   shouldShowNowPlayingBar,
 } = require('../src/navigation/nowPlayingBarLayout.cjs');
