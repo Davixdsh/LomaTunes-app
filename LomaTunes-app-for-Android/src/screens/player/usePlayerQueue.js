@@ -256,64 +256,76 @@ export default function usePlayerQueue({
   // recommendations are untouched, and nothing is searched by
   // title/artist.
   useEffect(() => {
-    const current = queue[queueIndex];
-    const videoId = current?.videoId || current?.id;
-    if (!current || !videoId || current.counterpart
-        || current.counterpartAbsentAuthoritative
-        || counterpartAttemptedRef.current.has(videoId)) return;
-    counterpartAttemptedRef.current.add(videoId);
+    // Current + next three (same window as the media prefetch), so
+    // the button is already there when each song starts.
+    const targets = queue.slice(queueIndex, queueIndex + 4).filter((item) => {
+      const id = item?.videoId || item?.id;
+      return id && !item.counterpart
+        && !item.counterpartAbsentAuthoritative
+        && !counterpartAttemptedRef.current.has(id);
+    });
+    if (!targets.length) return undefined;
+    targets.forEach((item) => {
+      counterpartAttemptedRef.current.add(item.videoId || item.id);
+    });
     let cancelled = false;
-    buildRelatedQueue(current, {
-      userId: userIdRef.current,
-      maxResults: QUEUE_PAGE_SIZE,
-      usedVariants: [],
-      blockedKeys: [],
-    }).then((build) => {
-      if (cancelled || !build) return;
-      const byVideoId = new Map();
-      (build.tracks || []).forEach((item) => {
-        const id = item?.videoId || item?.id;
-        if (id && item.counterpart) byVideoId.set(id, item.counterpart);
-      });
-      if (build.seedCounterpart) {
-        byVideoId.set(build.seedCounterpartVideoId || videoId,
-          build.seedCounterpart);
-        onSeedCounterpart?.(build.seedCounterpartVideoId || videoId,
-          build.seedCounterpart);
-      } else if (build.seedCounterpartAbsentAuthoritative) {
-        onSeedCounterpart?.(build.seedCounterpartVideoId || videoId,
-          null, true);
-      }
-      logEvent('IDENTIFICATION', 'Counterpart do slot atual', {
-        detail: {
-          counterpart: Boolean(build.seedCounterpart),
-          absentAuthoritative: Boolean(
-            build.seedCounterpartAbsentAuthoritative),
-          queueSlotsCovered: byVideoId.size,
-        },
-      });
-      if (!byVideoId.size
-          && !build.seedCounterpartAbsentAuthoritative) return;
-      setQueue((previous) => {
-        let changed = false;
-        const next = previous.map((item) => {
+    (async () => {
+      for (const target of targets) {
+        if (cancelled) return;
+        const videoId = target.videoId || target.id;
+        // eslint-disable-next-line no-await-in-loop
+        const build = await buildRelatedQueue(target, {
+          userId: userIdRef.current,
+          maxResults: QUEUE_PAGE_SIZE,
+          usedVariants: [],
+          blockedKeys: [],
+        }).catch(() => null);
+        if (cancelled || !build) continue;
+        const byVideoId = new Map();
+        (build.tracks || []).forEach((item) => {
           const id = item?.videoId || item?.id;
-          if (id && byVideoId.has(id) && !item.counterpart) {
-            changed = true;
-            return { ...item, counterpart: byVideoId.get(id) };
-          }
-          if (id === videoId
-              && build.seedCounterpartAbsentAuthoritative
-              && !item.counterpartAbsentAuthoritative) {
-            changed = true;
-            return { ...item, counterpartAbsentAuthoritative: true };
-          }
-          return item;
+          if (id && item.counterpart) byVideoId.set(id, item.counterpart);
         });
-        if (changed) queueRef.current = next;
-        return changed ? next : previous;
-      });
-    }).catch(() => {});
+        if (build.seedCounterpart) {
+          byVideoId.set(build.seedCounterpartVideoId || videoId,
+            build.seedCounterpart);
+          onSeedCounterpart?.(build.seedCounterpartVideoId || videoId,
+            build.seedCounterpart);
+        } else if (build.seedCounterpartAbsentAuthoritative) {
+          onSeedCounterpart?.(build.seedCounterpartVideoId || videoId,
+            null, true);
+        }
+        logEvent('IDENTIFICATION', 'Counterpart do slot', {
+          detail: {
+            counterpart: Boolean(build.seedCounterpart),
+            absentAuthoritative: Boolean(
+              build.seedCounterpartAbsentAuthoritative),
+            queueSlotsCovered: byVideoId.size,
+          },
+        });
+        if (!byVideoId.size
+            && !build.seedCounterpartAbsentAuthoritative) continue;
+        setQueue((previous) => {
+          let changed = false;
+          const next = previous.map((item) => {
+            const id = item?.videoId || item?.id;
+            if (id && byVideoId.has(id) && !item.counterpart) {
+              changed = true;
+              return { ...item, counterpart: byVideoId.get(id) };
+            }
+            if (id === videoId
+                && build.seedCounterpartAbsentAuthoritative
+                && !item.counterpartAbsentAuthoritative) {
+              changed = true;
+              return { ...item, counterpartAbsentAuthoritative: true };
+            }
+            return item;
+          });
+          if (changed) queueRef.current = next;
+          return changed ? next : previous;
+        });
+      }
+    })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queue, queueIndex]);
