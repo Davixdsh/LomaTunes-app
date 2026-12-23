@@ -48,7 +48,7 @@ function TrackArtwork({
   }, [uri, videoId, highResolution]);
 
   const current = candidates[index];
-  useEffect(() => { if (!current) onArtworkError?.(); }, [current, onArtworkError]);
+  useEffect(() => { if (!current) onArtworkError?.(null); }, [current, onArtworkError]);
 
   if (!current) {
     return (
@@ -74,9 +74,9 @@ function TrackArtwork({
             return;
           }
           if (width > 0 && height > 0) onAspectRatio?.(width / height);
-          onArtworkLoad?.();
+          onArtworkLoad?.(current);
         }}
-        onError={() => { const next = Math.min(index + 1, candidates.length); if (next >= candidates.length) onArtworkError?.(); setIndex(next); }}
+        onError={() => { const next = Math.min(index + 1, candidates.length); if (next >= candidates.length) onArtworkError?.(current); setIndex(next); }}
       />
     </View>
   );

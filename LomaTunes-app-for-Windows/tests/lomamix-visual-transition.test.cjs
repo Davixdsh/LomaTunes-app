@@ -41,7 +41,7 @@ function loadUtil() {
   vm.runInNewContext(src + `
     this.api = {trackIdentity, shouldTransition, createTransitionPlan,
       layerOpacities, transitionAction, isCurrentGeneration,
-      readinessAfter, initialArtworkReadiness, artworkReadinessAfter, artworkSettled,
+      readinessAfter, initialArtworkReadiness, artworkReadinessAfter, artworkSettled, artworkEventAccepted,
       createTransitionController, LOMAMIX_VISUAL_DURATION_MS, LOMAMIX_INCOMING_WAIT_MS};`,
     sandbox);
   return sandbox.api;
@@ -224,7 +224,7 @@ test('LomaMix lifecycle: artwork settling while waiting starts fade once', () =>
 
 test('LomaMix hook: identity dependency, backdrop callbacks wired both views', () => {
   const hook = read(A + 'src/screens/player/useLomaMixTransition.js');
-  assert.match(hook, /\[currentId, controller, readinessFor\]/);
+  assert.match(hook, /\[currentTrack, currentId, controller, readinessFor\]/);
   assert.doesNotMatch(hook, /return \(\) => animation\.stop\(\)/);
   assert.match(hook, /prefetch-unavailable/);
   assert.match(hook, /backdrop-load/);
@@ -234,4 +234,64 @@ test('LomaMix hook: identity dependency, backdrop callbacks wired both views', (
     assert.match(src, /onArtworkLoad=\{onIncomingBackdropLoad\}/);
     assert.match(src, /onArtworkLoad=\{onIncomingArtworkLoad\}/);
   }
+});
+
+test('LomaMix lifecycle: outgoing layer uses latest same-id version of A', () => {
+  const h = harness(new Set(['bbbbbbbbbbb', 'ccccccccccc']));
+  h.controller.trackChanged(null, trackA()); // first track, no fade
+  // A updates cover URL, metadata and counterpart while playing.
+  const aLatest = {...trackA(), title: 'A (remaster)',
+    artworkUrl: 'https://x/a-hi-res', counterpart: {videoId: 'zzzzzzzzzzz'}};
+  h.controller.metadataUpdated(aLatest);
+  assert.equal(h.controller.generation, 0); // no new generation
+  assert.equal(h.controller.latestTrack, aLatest);
+  // B starts; caller still passes the stale A object.
+  h.controller.trackChanged(trackA(), trackB());
+  assert.equal(h.outgoingLog[0], 'aaaaaaaaaaa');
+  assert.equal(h.controller.generation, 1);
+  // B updates during the active animation: no interruption.
+  const bLatest = {...trackB(), artworkUrl: 'https://x/b-hi-res',
+    counterpart: {videoId: 'yyyyyyyyyyy'}};
+  h.controller.metadataUpdated(bLatest);
+  assert.equal(h.animations[0].stopped, false);
+  assert.equal(h.controller.generation, 1);
+  h.animations[0].finish(); // animation completes, layer removed
+  assert.deepEqual(h.outgoingLog, ['aaaaaaaaaaa', null]);
+  // Next transition outgoing is latest B, not stale B.
+  h.controller.trackChanged(trackB(), trackC());
+  assert.equal(h.controller.generation, 2);
+  assert.deepEqual(h.outgoingLog, ['aaaaaaaaaaa', null, 'bbbbbbbbbbb']);
+  h.animations[1].finish();
+  assert.equal(h.outgoingLog[3], null);
+});
+
+test('LomaMix lifecycle: outgoing object is the latest A version', () => {
+  const u = loadUtil();
+  const outgoing = [];
+  const c = u.createTransitionController({
+    startAnimation: () => ({stop() {}}),
+    onOutgoingChange: t => outgoing.push(t),
+    schedule: () => () => {},
+    isArtworkSettled: () => true,
+  });
+  c.trackChanged(null, trackA());
+  const aLatest = {...trackA(), artworkUrl: 'https://x/a-new'};
+  c.metadataUpdated(aLatest);
+  c.trackChanged(trackA(), trackB()); // stale previous argument
+  assert.equal(outgoing[0], aLatest);
+});
+
+test('LomaMix readiness: late old-image events are discarded', () => {
+  const u = loadUtil();
+  const state = u.initialArtworkReadiness('new-url|');
+  assert.equal(u.artworkEventAccepted(state, 'old-url|'), false);
+  assert.equal(u.artworkEventAccepted(state, 'new-url|'), true);
+  assert.equal(u.artworkEventAccepted(state, null), false);
+  assert.equal(u.artworkEventAccepted(null, 'new-url|'), false);
+  // Cover failure never settles backdrop and vice versa.
+  let s = u.artworkReadinessAfter(state, 'cover-error');
+  assert.equal(s.backdrop, 'pending');
+  assert.equal(u.artworkSettled(s), false);
+  s = u.artworkReadinessAfter(s, 'backdrop-error');
+  assert.equal(u.artworkSettled(s), true);
 });

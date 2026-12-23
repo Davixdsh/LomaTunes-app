@@ -123,6 +123,14 @@ export function artworkReadinessAfter(state, event) {
 /** Reveal only when both layers are component-proven (ready or
  * definitively failed -> fallback) or the bounded wait expired.
  * Prefetch state never settles a layer. */
+/** A component load/error event only counts for the artwork
+ * signature it was requested under. Late events from a previous URL
+ * (same track, new cover) or a previous track are discarded. */
+export function artworkEventAccepted(state, eventSignature) {
+  return Boolean(state) && Boolean(eventSignature) &&
+    state.signature === eventSignature;
+}
+
 export function artworkSettled(state) {
   if (!state) return false;
   if (state.timedOut) return true;
@@ -152,6 +160,7 @@ export function createTransitionController(deps) {
   let cancelWait = null;
   let disposed = false;
   let currentId = null;
+  let latestTrack = null;
 
   const stopWaiting = () => {
     if (cancelWait) cancelWait();
@@ -176,13 +185,19 @@ export function createTransitionController(deps) {
       if (disposed) return null;
       const nextId = trackIdentity(nextTrack);
       if (!shouldTransition(previousTrack, nextTrack)) {
-        if (nextId) currentId = nextId;
+        if (nextId) { currentId = nextId; latestTrack = nextTrack; }
         return null;
       }
+      // Outgoing layer is the latest valid version of the previous
+      // track, even if the caller still holds a stale object.
+      const outgoingTrack = latestTrack &&
+        trackIdentity(latestTrack) === trackIdentity(previousTrack)
+        ? latestTrack : previousTrack;
       generation += 1;
       const plan = createTransitionPlan(previousTrack, nextTrack, generation);
       currentId = nextId;
-      deps.onOutgoingChange(previousTrack);
+      latestTrack = nextTrack;
+      deps.onOutgoingChange(outgoingTrack);
       if (deps.isArtworkSettled(nextId)) {
         startFade(plan);
       } else {
@@ -204,7 +219,7 @@ export function createTransitionController(deps) {
     metadataUpdated(track) {
       if (disposed) return;
       const id = trackIdentity(track);
-      if (id && id === currentId) return;
+      if (id && id === currentId) { latestTrack = track; return; }
       // Identity actually changed without trackChanged: ignore here;
       // the identity effect owns real changes.
     },
@@ -222,6 +237,7 @@ export function createTransitionController(deps) {
       activePlan = null;
     },
     get generation() { return generation; },
+    get latestTrack() { return latestTrack; },
     get activePlan() { return activePlan; },
     get waitingPlan() { return waitingPlan; },
   };

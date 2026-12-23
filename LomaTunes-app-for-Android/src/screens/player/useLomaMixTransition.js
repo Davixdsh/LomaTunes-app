@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Animated, Easing, Image } from 'react-native';
 import {
+  artworkEventAccepted,
   artworkReadinessAfter,
   artworkSettled,
   createTransitionController,
@@ -28,6 +29,10 @@ import { backdropArtworkUrl, buildArtworkCandidates } from '../../utils/artworkU
  * opaque until both settle or the 1500 ms wait expires, then fades
  * with the fallback. Playback is never blocked by artwork.
  */
+const signatureOf = track => [
+  track?.artworkUrl || '', track?.artworkFallbackUrl || '',
+].join('|');
+
 export default function useLomaMixTransition(currentTrack, nextTrack) {
   const progress = useRef(new Animated.Value(1)).current;
   const mountedRef = useRef(true);
@@ -42,10 +47,6 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
   currentTrackRef.current = currentTrack;
   const nextTrackRef = useRef(nextTrack);
   nextTrackRef.current = nextTrack;
-
-  const signatureOf = track => [
-    track?.artworkUrl || '', track?.artworkFallbackUrl || '',
-  ].join('|');
 
   const readinessFor = useCallback((track) => {
     const id = trackIdentity(track);
@@ -140,17 +141,25 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
       return undefined;
     }
     markArtwork(track, 'prefetch-start');
+    const requestedSignature = signatureOf(track);
     let cancelled = false;
     Promise.allSettled(uris.map(uri => Image.prefetch(uri))).then(results => {
       if (cancelled || !mountedRef.current) return;
+      // Late prefetch for a superseded next-track artwork version
+      // must not reset readiness of the current signature.
+      if (trackIdentity(nextTrackRef.current) !== nextId ||
+          signatureOf(nextTrackRef.current) !== requestedSignature) return;
       const ok = results.some(r => r.status === 'fulfilled' && r.value !== false);
       markArtwork(track, ok ? 'prefetch-done' : 'prefetch-failed');
     }).catch(() => { if (!cancelled) markArtwork(track, 'prefetch-failed'); });
     return () => { cancelled = true; };
   }, [nextId, nextSignature, markArtwork, readinessFor]);
 
-  // Identity change only. Metadata object identity is deliberately
-  // not a dependency, so same-id updates cannot interrupt the fade.
+  // Runs on every track object, but with NO cleanup: same-id
+  // metadata/counterpart/cover updates only refresh the reference
+  // the next transition will use as its outgoing layer; they never
+  // stop a running animation or create a generation. Only a real
+  // identity change transitions.
   useLayoutEffect(() => {
     const track = currentTrackRef.current;
     const previous = previousRef.current;
@@ -164,16 +173,34 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
     readinessFor(track);
     controller.trackChanged(previous, track);
     previousRef.current = track;
-  }, [currentId, controller, readinessFor]);
+  }, [currentTrack, currentId, controller, readinessFor]);
 
+  // Component events carry the exact URI that loaded/failed. A late
+  // event from a previous track or a previous cover URL is not in
+  // the current layer's candidate set and is discarded; cover and
+  // backdrop validate against their own candidates independently.
+  const markIncoming = useCallback((layer, event, uri) => {
+    const track = currentTrackRef.current;
+    if (!track) return;
+    const id = track.videoId || track.id;
+    const expected = layer === 'cover'
+      ? buildArtworkCandidates(track.artworkUrl, id,
+          track.artworkFallbackUrl, true)
+      : buildArtworkCandidates(backdropArtworkUrl(track.artworkUrl), id,
+          backdropArtworkUrl(track.artworkFallbackUrl), false);
+    if (uri ? !expected.includes(uri) : expected.length > 0) return;
+    const state = readinessFor(track);
+    if (!artworkEventAccepted(state, signatureOf(track))) return;
+    markArtwork(track, event);
+  }, [markArtwork, readinessFor]);
   const onIncomingArtworkLoad = useCallback(
-    () => markArtwork(currentTrackRef.current, 'cover-load'), [markArtwork]);
+    uri => markIncoming('cover', 'cover-load', uri), [markIncoming]);
   const onIncomingArtworkError = useCallback(
-    () => markArtwork(currentTrackRef.current, 'cover-error'), [markArtwork]);
+    uri => markIncoming('cover', 'cover-error', uri), [markIncoming]);
   const onIncomingBackdropLoad = useCallback(
-    () => markArtwork(currentTrackRef.current, 'backdrop-load'), [markArtwork]);
+    uri => markIncoming('backdrop', 'backdrop-load', uri), [markIncoming]);
   const onIncomingBackdropError = useCallback(
-    () => markArtwork(currentTrackRef.current, 'backdrop-error'), [markArtwork]);
+    uri => markIncoming('backdrop', 'backdrop-error', uri), [markIncoming]);
 
   return {
     outgoing,
