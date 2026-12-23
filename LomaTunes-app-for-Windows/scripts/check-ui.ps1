@@ -9,7 +9,9 @@
 # not proof of visibility).
 param([Parameter(Mandatory = $true)][string]$ExpectedName,
       [int]$TimeoutSeconds = 60,
-      [string]$SearchQuery = '')
+      [string]$SearchQuery = '',
+      [string]$AppName = 'LomaTunes',
+      [string]$ProcName = 'LomaTunes')
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
@@ -24,7 +26,7 @@ function Get-AppWindow {
   $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children,
     [System.Windows.Automation.Condition]::TrueCondition)
   foreach ($win in $windows) {
-    if ($win.Current.Name -eq 'LomaTunes') { return $win }
+    if ($win.Current.Name -eq $AppName) { return $win }
   }
   return $null
 }
@@ -59,7 +61,7 @@ function Wait-ByName([string]$Name, [int]$Seconds = 30) {
 }
 
 function Bring-AppForward {
-  $proc = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue |
+  $proc = Get-Process -Name $ProcName -ErrorAction SilentlyContinue |
     Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
   if (-not $proc) { return $null }
   if (-not ('LomaTunesCI.U32' -as [type])) {
@@ -234,7 +236,7 @@ function Assert-Bright([string]$Label, [string]$ShotName) {
     # Force a repaint (restore + maximize) and recapture once before
     # trusting the gate; a still-identical frame fails as before.
     Write-Host "$Label screenshot identical to previous screen; forcing repaint and recapturing"
-    $proc = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue |
+    $proc = Get-Process -Name $ProcName -ErrorAction SilentlyContinue |
       Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
     if ($proc) {
       [void][LomaTunesCI.U32]::ShowWindow($proc.MainWindowHandle, 9)
@@ -347,7 +349,7 @@ Write-Host 'UI Automation search result row found'
 # runner IPs (YTDLP_AUTH_REQUIRED), which says nothing about
 # playback on a user's machine. Interface, embedded Python and
 # search remain hard gates; real audio is validated manually.
-$procBefore = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+$procBefore = Get-Process -Name $ProcName -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $procBefore) { Write-Host 'playback: app process missing'; exit 1 }
 $cpuBefore = $procBefore.TotalProcessorTime.TotalMilliseconds
 $wallBefore = Get-Date
@@ -392,7 +394,7 @@ while ((Get-Date) -lt $playDeadline) {
   }
   Start-Sleep -Seconds 1
 }
-$procAfter = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+$procAfter = Get-Process -Name $ProcName -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $procAfter) { Write-Host 'playback: app exited during playback'; exit 1 }
 $wallMs = ((Get-Date) - $wallBefore).TotalMilliseconds
 $cpuMs = $procAfter.TotalProcessorTime.TotalMilliseconds - $cpuBefore

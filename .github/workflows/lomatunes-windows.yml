@@ -519,7 +519,7 @@ jobs:
           # exe), not just keep a process alive.
           $expected = if ('${{ inputs.ui_variant }}' -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Biblioteca' }
           $searchQuery = if ('${{ inputs.ui_variant }}' -eq 'minimal') { '' } else { 'lofi beats' }
-          & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery
+          & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery -AppName $appName -ProcName $procName
           $uiOk = ($LASTEXITCODE -eq 0)
           $log = "$env:LOCALAPPDATA\$appName\logs\startup.log"
           if (Test-Path $log) { Write-Host '--- startup.log ---'; Get-Content $log }
