@@ -6,6 +6,9 @@
 // AppUserModelID, never touching the main app's data. Testing
 // versions always end in "Testing" (e.g. 0.1.0Testing).
 #include <string>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
 namespace lomatunes_identity {
