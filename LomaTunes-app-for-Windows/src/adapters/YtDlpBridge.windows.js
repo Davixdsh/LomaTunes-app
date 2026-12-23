@@ -9,7 +9,7 @@ import NativeLomaTunesPython from '../specs/NativeLomaTunesPython';
 import {version as packageVersion} from '../../package.json';
 import appIdentity from '../appIdentity.json';
 // Testing builds rewrite appIdentity.json in CI before bundling, so
-// About shows e.g. 0.1.1Testing instead of the main app version
+// About shows e.g. 0.1.2Testing instead of the main app version
 // (Davi Testing 0.1.0Testing showed 0.7.2). Main builds keep the
 // committed {testing:false} and show package.json's version.
 const appVersion = appIdentity?.testing && appIdentity?.versionDisplay

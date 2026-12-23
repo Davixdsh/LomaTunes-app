@@ -194,3 +194,19 @@ export function squareArtworkUrl(uri, size = LIST_ARTWORK_TARGET) {
   if (/[=-]s\d+/.test(uri)) return uri.replace(/([=-])s\d+/, `$1s${size}-c`);
   return null;
 }
+
+/**
+ * Next candidate index after `eventUri` failed (or proved to be a
+ * tiny placeholder). An event for any URI other than the candidate
+ * currently being attempted is stale -- previous track, previous
+ * cover URL, duplicate error -- and must not advance the list,
+ * otherwise repeated/stale errors exhaust every candidate and the
+ * Player shows the grey placeholder while the same artwork loads
+ * fine in the queue (Davi 0.1.1Testing).
+ */
+export function advanceArtworkCandidate(index, candidates, eventUri) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  if (!Number.isInteger(index) || index < 0 || index >= list.length) return index;
+  if (list[index] !== eventUri) return index;
+  return Math.min(index + 1, list.length);
+}

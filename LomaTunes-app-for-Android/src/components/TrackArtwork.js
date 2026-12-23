@@ -13,7 +13,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, Image } from 'react-native';
-import { buildArtworkCandidates, squareArtworkUrl } from '../utils/artworkUrl';
+import { advanceArtworkCandidate, buildArtworkCandidates, squareArtworkUrl } from '../utils/artworkUrl';
 
 // Memoized: queue grids render up to 50 artworks and the Player
 // re-renders on every 500ms position publish; identical props
@@ -39,16 +39,31 @@ function TrackArtwork({
     const square = squareArtworkUrl(uri);
     return square ? [square, ...list.filter(item => item !== square)] : list;
   }, [uri, videoId, extraUris, highResolution, squareCrop]);
-  const [index, setIndex] = useState(0);
-
-  // When the artwork changes (new song/artist in the same instance), restart
-  // the attempt from the first available URL.
-  useEffect(() => {
-    setIndex(0);
-  }, [uri, videoId, highResolution]);
-
-  const current = candidates[index];
+  // Candidate state is keyed by the exact candidate list and reset
+  // SYNCHRONOUSLY during render when it changes. The old useEffect
+  // reset rendered one frame of the new track with the previous
+  // track's exhausted index (grey placeholder), and a stale onError
+  // from the previous image could then advance the new list to the
+  // placeholder permanently (Davi 0.1.1Testing: cover <1s, then grey
+  // cover + backdrop while queue covers loaded fine).
+  const signature = candidates.join('|');
+  const [attempt, setAttempt] = useState({ signature, index: 0, loaded: null });
+  if (attempt.signature !== signature) {
+    setAttempt({ signature, index: 0, loaded: null });
+  }
+  const index = attempt.signature === signature ? attempt.index : 0;
+  const loaded = attempt.signature === signature ? attempt.loaded : null;
+  // A candidate that already loaded stays on screen if later
+  // candidates fail; placeholder only when nothing ever loaded.
+  const current = candidates[index] || loaded;
   useEffect(() => { if (!current) onArtworkError?.(null); }, [current, onArtworkError]);
+  const advanceFrom = (candidate) => {
+    setAttempt(previous => {
+      if (previous.signature !== signature) return previous;
+      const nextIndex = advanceArtworkCandidate(previous.index, candidates, candidate);
+      return nextIndex === previous.index ? previous : { ...previous, index: nextIndex };
+    });
+  };
 
   if (!current) {
     return (
@@ -70,13 +85,21 @@ function TrackArtwork({
         onLoad={event => {
           const { width, height } = event.nativeEvent?.source || {};
           if (width > 0 && width <= 120 && /\/(?:maxresdefault|sddefault)\.jpg$/.test(current)) {
-            setIndex(previous => Math.min(previous + 1, candidates.length));
+            advanceFrom(current);
             return;
           }
           if (width > 0 && height > 0) onAspectRatio?.(width / height);
+          setAttempt(previous => (previous.signature === signature && previous.loaded !== current
+            ? { ...previous, loaded: current } : previous));
           onArtworkLoad?.(current);
         }}
-        onError={() => { const next = Math.min(index + 1, candidates.length); if (next >= candidates.length) onArtworkError?.(current); setIndex(next); }}
+        onError={() => {
+          // Stale error from a previous track/URL must not advance
+          // (or exhaust) the current candidate list.
+          if (candidates[index] !== current) return;
+          if (index + 1 >= candidates.length && !loaded) onArtworkError?.(current);
+          advanceFrom(current);
+        }}
       />
     </View>
   );

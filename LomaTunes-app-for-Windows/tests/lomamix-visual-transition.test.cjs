@@ -337,3 +337,43 @@ test('LomaMix next preload settles readiness before the change', () => {
   assert.equal(animations.length, 1); // immediate fade, no wait
   assert.equal(c.waitingPlan, null);
 });
+
+// --- 0.1.1Testing grey cover/backdrop regression ---
+function loadArtworkUrl() {
+  const src = read(A + 'src/utils/artworkUrl.js').replace(/^export /gm, '');
+  const sandbox = {};
+  vm.runInNewContext(src + `\nthis.api = {advanceArtworkCandidate, buildArtworkCandidates};`, sandbox);
+  return sandbox.api;
+}
+
+test('artwork candidates: stale/duplicate errors never exhaust the list', () => {
+  const u = loadArtworkUrl();
+  const cands = ['https://x/a1080', 'https://x/a', 'https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg'];
+  // Error for previous track's URI: ignored.
+  assert.equal(u.advanceArtworkCandidate(0, cands, 'https://x/previous-track'), 0);
+  // Real failure advances once; duplicate same error ignored after.
+  assert.equal(u.advanceArtworkCandidate(0, cands, cands[0]), 1);
+  assert.equal(u.advanceArtworkCandidate(1, cands, cands[0]), 1);
+  assert.equal(u.advanceArtworkCandidate(1, cands, cands[1]), 2);
+  assert.equal(u.advanceArtworkCandidate(2, cands, cands[2]), 3);
+  assert.equal(u.advanceArtworkCandidate(3, cands, cands[2]), 3);
+  // Rapid skips: each new list starts at 0, old events cannot touch it.
+  const next = u.buildArtworkCandidates('https://yt3.googleusercontent.com/abc=s120', 'bbbbbbbbbbb', null, true);
+  assert.ok(next.length > 1);
+  assert.equal(u.advanceArtworkCandidate(0, next, cands[0]), 0);
+});
+
+test('artwork layers are role-keyed and candidate reset is synchronous', () => {
+  for (const rel of [A + 'src/screens/player/PlayerAudioView.js',
+                     'LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js']) {
+    const view = read(rel);
+    for (const key of ['lomamix-preload-cover', 'lomamix-current-cover', 'lomamix-outgoing-cover',
+                       'lomamix-preload-backdrop', 'lomamix-current-backdrop', 'lomamix-outgoing-backdrop']) {
+      assert.match(view, new RegExp('key="' + key + '"'), rel + ' ' + key);
+    }
+  }
+  const art = read(A + 'src/components/TrackArtwork.js');
+  assert.match(art, /attempt\.signature !== signature/);
+  assert.doesNotMatch(art, /useEffect\(\(\) => \{\s*setIndex\(0\)/);
+  assert.match(art, /candidates\[index\] \|\| loaded/);
+});
