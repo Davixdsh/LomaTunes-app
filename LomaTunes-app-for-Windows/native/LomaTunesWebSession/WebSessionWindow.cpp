@@ -259,6 +259,12 @@ struct State {
     GetClientRect(hwnd, &client);
     const int width = client.right - client.left;
     const int height = client.bottom - client.top;
+    if (concludeButton) {
+      // Davi 2026-12-23: manual reserve stays discreet in the
+      // top-right corner; auto-detection is the normal path.
+      MoveWindow(concludeButton, width > 142 ? width - 126 : 16, 8,
+                 110, 28, TRUE);
+    }
     if (controller) {
       winrt::Windows::Foundation::Rect bounds{
           0, static_cast<float>(kTopHeight), static_cast<float>(width),
@@ -378,7 +384,7 @@ winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
               state->confirming = false;
               state->detectedName.clear();
               SetWindowTextW(state->concludeButton,
-                             L"Concluir e confirmar conta");
+                             L"Já fiz login");
             }
           }
         });
@@ -399,8 +405,8 @@ winrt::fire_and_forget InitializeWebView(std::shared_ptr<State> state) {
                 state->autoDetectAttempts >= kMaxAutoDetectAttempts) {
               state->SetStatus(
                   L"Não confirmei o login automaticamente. Se você "
-                  L"já entrou, toque em \"Concluir e confirmar "
-                  L"conta\".");
+                  L"já entrou, toque em \"Já fiz login\" no canto "
+                  L"superior direito.");
             } else {
               state->SetStatus(
                   L"Entre na sua conta e escolha o canal, se o "
@@ -577,8 +583,8 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state,
           } else {
             state->SetStatus(
                 L"Não confirmei o login automaticamente. Se você "
-                L"já entrou, toque em \"Concluir e confirmar "
-                L"conta\".");
+                L"já entrou, toque em \"Já fiz login\" no canto "
+                L"superior direito.");
           }
         } else {
           const std::string error = JsonStringField(result, "error");
@@ -601,7 +607,7 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state,
     } else if (automatic) {
       state->SetStatus(
           L"Não confirmei o login automaticamente. Se você já "
-          L"entrou, toque em \"Concluir e confirmar conta\".");
+          L"entrou, toque em \"Já fiz login\" no canto superior direito.");
     } else {
       state->SetStatus(
           L"Não consegui ler a sessão desta janela. Tente concluir "
@@ -647,7 +653,7 @@ void Commit(std::shared_ptr<State> state) {
         // fresh automatic round on the next post-login page.
         state->autoDetectAttempts = 0;
         SetWindowTextW(state->concludeButton,
-                       L"Concluir e confirmar conta");
+                       L"Já fiz login");
         state->SetStatus(
             error.empty()
                 ? L"Não foi possível guardar a sessão. Tente de novo."
@@ -779,7 +785,7 @@ void WindowThread(std::shared_ptr<State> state) {
     MakeLabel(state->hwnd,
               L"Página oficial do Google/YouTube Music dentro do "
               L"LomaTunes",
-              16, 10, 920, 24);
+              16, 10, 800, 24);
     MakeLabel(state->hwnd,
               L"Sua senha e a verificação em duas etapas são digitadas "
               L"só nesta página do Google. Ao concluir, o LomaTunes "
@@ -799,13 +805,13 @@ void WindowThread(std::shared_ptr<State> state) {
                         static_cast<INT_PTR>(kIdBack)),
                     windowClass.hInstance, nullptr);
     state->concludeButton = CreateWindowExW(
-        0, L"BUTTON", L"Concluir e confirmar conta",
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 136, 134, 300, 36,
+        0, L"BUTTON", L"Já fiz login",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 838, 8, 110, 28,
         state->hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdConclude)),
         windowClass.hInstance, nullptr);
     CreateWindowExW(0, L"BUTTON", L"Cancelar",
-                    WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 446, 134, 130,
+                    WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 136, 134, 130,
                     36, state->hwnd,
                     reinterpret_cast<HMENU>(
                         static_cast<INT_PTR>(kIdCancel)),

@@ -279,6 +279,10 @@ export default function usePlayerQueue({
           maxResults: QUEUE_PAGE_SIZE,
           usedVariants: [],
           blockedKeys: [],
+          // Counterpart metadata only ever comes from YouTube
+          // Music's next panel, whatever the recommendation
+          // source choice is; queue itself stays untouched.
+          recommendationSource: 'youtube-music',
         }).catch(() => null);
         if (cancelled || !build) continue;
         const byVideoId = new Map();
@@ -505,7 +509,7 @@ export default function usePlayerQueue({
       // future is YouTube's order: feedback is already recorded as
       // a signal, but it must not reorder or remove either one.
       const protectedQueue = playlistQueueRef.current
-        || queueMetaRef.current.radioSource === 'web-account';
+        || ['web-account', 'web-youtube'].includes(queueMetaRef.current.radioSource);
       if (!protectedQueue) {
         const prefix = queueRef.current.slice(0, queueIndexRef.current + 1);
         const future = await personalizeQueue(

@@ -1370,7 +1370,7 @@ export default function usePlayerPlayback({
     const seedKey = trackIdentityKey(track) || track.uri || null;
     // Account queue: clicking a next song keeps YouTube's following
     // order exactly; rebuilding destroyed positions after the click.
-    const differentArtist = meta.radioSource !== 'web-account' &&
+    const differentArtist = !['web-account', 'web-youtube'].includes(meta.radioSource) &&
       !!(meta.seedKey && seedKey && meta.seedKey !== seedKey);
 
     // Sequential: the chosen track plays first (download), then the queue is

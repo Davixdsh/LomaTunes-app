@@ -129,10 +129,10 @@ test('home always has music: account, local taste, or starter', () => {
 
 test('queue radio preserves account order and hard-filters', () => {
   const service = read('src/services/recommendationService.js');
-  assert.match(service, /preserveOrder: source === 'web-account'/);
+  assert.match(service, /preserveOrder: isAccountQueueSource\(source\)/);
   assert.match(service, /Fila da conta indisponível; usando reserva rotulada/);
   assert.match(service, /radioAccountState/);
-  assert.match(service, /radio\.source === 'web-account' && radio\.tracks\.length > 0/);
+  assert.match(service, /isAccountQueueSource\(radio\.source\) && radio\.tracks\.length > 0/);
   const auth = read('src/screens/AuthScreen.js');
   assert.match(auth, /clearPlayerQueueSession\(getActiveProfileId\(\)\)/);
   assert.match(service, /RADIO_HARD_REJECT/);
@@ -147,7 +147,7 @@ test('queue radio preserves account order and hard-filters', () => {
   assert.match(service, /export const LOCAL_QUEUE_ENABLED = false/);
   assert.match(service, /localQueue: localQueueEnabled \? 'enabled' : 'disabled'/);
   assert.match(service, /Fila local desativada; sem fila da conta, próximas vazias/);
-  assert.match(service, /radio\.source === 'web-account' \? radio\.tracks : \[\]/);
+  assert.match(service, /isAccountQueueSource\(radio\.source\) \? radio\.tracks : \[\]/);
   assert.match(service, /seedIdHash/);
   assert.match(service, /seedVideoType/);
   // Bridges keep the safe queue proof through sanitization.
@@ -286,7 +286,7 @@ test('windows native sources compile as UTF-8, no mojibake frame (0.4.4)', () =>
   assert.match(cpp, /L"Página oficial do Google\/YouTube Music/);
   assert.match(cpp, /verificação em duas etapas são digitadas/);
   assert.match(cpp,
-    /Todos os dados da sessão ficam no "\s*L"próprio dispositivo/);
+    /Todos os dados "\s*L"da sessão ficam no próprio dispositivo/);
   assert.match(cpp, /L"Abrindo a página oficial do Google…"/);
   assert.match(cpp, /Conta detectada: /);
   assert.doesNotMatch(cpp, /Ã|â€/);
@@ -324,19 +324,20 @@ test('login window auto-detects end of login, confirms before storing', () => {
   assert.match(cpp, /Detectei o login, confirmando a conta…/);
   assert.match(cpp, /Ainda não confirmei o login/);
   assert.match(cpp, /Não confirmei o login automaticamente/);
-  // Auto-detection validates; it never commits by itself.
+  // Auto-detection validates and concludes by itself (Davi
+  // 2026-12-23); the manual button is only a discreet reserve.
   const maybe = cpp.slice(cpp.indexOf('void MaybeAutoDetectLogin(std::shared_ptr<State> state) {'),
     cpp.indexOf('winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state,\n                                          bool automatic) {'));
   assert.match(maybe, /CaptureAndValidate\(state, true\)/);
   assert.doesNotMatch(maybe, /Commit\(/);
   assert.match(maybe, /sawSignInFlow/);
   assert.match(maybe, /IsPostLoginHost\(CurrentHost\(state\)\)/);
-  // Confirmation gate: commit only from the button while confirming.
-  assert.match(cpp, /else if \(state\.confirming\) \{\s*Commit\(g_state\);/);
   assert.match(cpp, /Conta detectada: /);
-  assert.match(cpp, /Confirmar e guardar neste aparelho/);
-  // Manual reserve button and its label survive.
-  assert.match(cpp, /L"Concluir e confirmar conta"/);
+  assert.match(cpp, /Guardando a sessão cifrada só neste aparelho/);
+  // Manual reserve button: discreet, top-right, "Já fiz login".
+  assert.match(cpp, /L"Já fiz login"/);
+  assert.doesNotMatch(cpp, /Concluir e confirmar conta/);
+  assert.match(cpp, /MoveWindow\(concludeButton, width > 142 \? width - 126/);
   assert.doesNotMatch(cpp, /Ã|â€/);
 
   const activity = read(

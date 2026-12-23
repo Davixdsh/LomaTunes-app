@@ -59,6 +59,10 @@ function PlayerQueueList({
           <Text style={styles.queueSubtitle} numberOfLines={1}>
             da playlist {playlistName}
           </Text>
+        ) : queueSource === 'web-youtube' ? (
+          <Text style={styles.queueSubtitle} numberOfLines={1}>
+            da sua conta do YouTube
+          </Text>
         ) : queueSource === 'web-account' ? (
           <Text style={styles.queueSubtitle} numberOfLines={1}>
             da sua conta do YouTube Music

@@ -1369,5 +1369,63 @@ class VisionosPlayerHostTest(unittest.TestCase):
         self.assertEqual(outcomes[-1], ("visionos", "deferred-used"))
 
 
+
+class YouTubeRecommendationSourceTests(unittest.TestCase):
+    def _next_data(self):
+        def compact(video_id, title, artist):
+            return {"compactVideoRenderer": {
+                "videoId": video_id,
+                "title": {"runs": [{"text": title}]},
+                "longBylineText": {"runs": [{"text": artist}]},
+                "lengthText": {"runs": [{"text": "3:00"}]},
+                "thumbnail": {"thumbnails": [
+                    {"url": "https://i.ytimg.com/x.jpg",
+                     "width": 336, "height": 188}]},
+                "navigationEndpoint": {"watchEndpoint": {
+                    "videoId": video_id}}}}
+        return {"contents": {"twoColumnWatchNextResults": {
+            "secondaryResults": {"secondaryResults": {"results": [
+                compact("AAAAAAAAAAA", "Song One", "Artist A"),
+                compact("BBBBBBBBBBB", "Song Two", "Artist B"),
+                {"continuationItemRenderer": {
+                    "continuationEndpoint": {
+                        "continuationCommand": {"token": "tok123"}}}},
+            ]}}}}}
+
+    def test_parse_preserves_order_and_continuation(self):
+        tracks, token = innertube._youtube_next_tracks(self._next_data())
+        self.assertEqual([t["videoId"] for t in tracks],
+                         ["AAAAAAAAAAA", "BBBBBBBBBBB"])
+        self.assertEqual(tracks[0]["artist"], "Artist A")
+        self.assertEqual(token, "tok123")
+
+    def test_context_choice_validated(self):
+        ctx = innertube._validate_queue_context(
+            {"recommendationSource": "youtube"})
+        self.assertEqual(ctx["recommendationSource"], "youtube")
+        ctx = innertube._validate_queue_context(
+            {"recommendationSource": "spotify"})
+        self.assertNotIn("recommendationSource", ctx)
+
+    def test_radio_queue_youtube_uses_web_client_and_label(self):
+        meta = {"httpStatus": 200, "authProof": "sapisid",
+                "authenticated": True}
+        with patch.object(innertube._auth, "web_session_snapshot",
+                          return_value={"state": "connected"}), \
+             patch.object(innertube, "_post_with_metadata",
+                          return_value=(self._next_data(), dict(meta))) as post:
+            result = innertube.radio_queue(
+                "CCCCCCCCCCC", limit=2, reset=True,
+                context={"recommendationSource": "youtube"})
+        host, endpoint, client = post.call_args.args[:3]
+        self.assertEqual((host, endpoint, client),
+                         ("www.youtube.com", "next", "WEB"))
+        self.assertEqual(post.call_args.args[3]["playlistId"],
+                         "RDCCCCCCCCCCC")
+        self.assertEqual(result["diagnostics"]["source"], "web-youtube")
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["AAAAAAAAAAA", "BBBBBBBBBBB"])
+
+
 if __name__ == "__main__":
     unittest.main()

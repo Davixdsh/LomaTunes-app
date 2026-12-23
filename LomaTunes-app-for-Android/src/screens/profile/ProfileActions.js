@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,9 @@ import {
 
 import Focusable from '../../components/Focusable';
 import styles from './Profile.styles';
+import {
+  getRecommendationSource, setRecommendationSource,
+} from '../../services/recommendationSourceService';
 
 /**
  * Internet / Wi-Fi shortcut (kiosk mode). Also used by the Profile loading
@@ -42,6 +45,19 @@ export default function ProfileActions({
   pageScrollRef,
   pageOffsetRef,
 }) {
+  const [recommendationSource, setSourceState] = useState('youtube-music');
+  useEffect(() => {
+    let alive = true;
+    getRecommendationSource().then((value) => {
+      if (alive) setSourceState(value);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const toggleRecommendationSource = async () => {
+    const next = recommendationSource === 'youtube'
+      ? 'youtube-music' : 'youtube';
+    setSourceState(await setRecommendationSource(next));
+  };
   return (
     <>
       {/* Action Buttons */}
@@ -92,6 +108,14 @@ export default function ProfileActions({
           </TouchableOpacity>
         </Focusable>
       )}
+
+      <Focusable id="profile-recommendation-source" group="profile" order={3.5} scrollRef={pageScrollRef}
+        scrollOffsetRef={pageOffsetRef} onPress={toggleRecommendationSource}>
+        <TouchableOpacity focusable={false} style={styles.loginButton} onPress={toggleRecommendationSource}>
+          <Text style={styles.loginButtonText}>{recommendationSource === 'youtube'
+            ? 'Recomendações: YouTube' : 'Recomendações: YouTube Music'}</Text>
+        </TouchableOpacity>
+      </Focusable>
 
       <Focusable id="profile-firebase-check" group="profile" order={4} scrollRef={pageScrollRef}
         scrollOffsetRef={pageOffsetRef} onPress={probeFirebase}>

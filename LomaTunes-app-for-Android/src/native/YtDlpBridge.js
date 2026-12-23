@@ -467,6 +467,10 @@ function sanitizeQueueContext(context) {
     ? context.originKind : 'unknown';
   const musicVideoType = String(context.musicVideoType || '');
   const clean = {originKind, musicVideoType};
+  if (context.recommendationSource === 'youtube'
+      || context.recommendationSource === 'youtube-music') {
+    clean.recommendationSource = context.recommendationSource;
+  }
   if (/^[A-Za-z0-9_-]{2,128}$/.test(String(context.playlistId || ''))) {
     clean.playlistId = String(context.playlistId);
   }

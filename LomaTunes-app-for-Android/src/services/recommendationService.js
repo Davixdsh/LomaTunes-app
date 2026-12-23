@@ -30,6 +30,7 @@ import { isMusicCandidate } from './musicContentPolicy';
 import { logEvent } from './diagnosticsService';
 import { searchTracks } from './searchService';
 import { youtubeRadio } from '../native/YtDlpBridge';
+import { getRecommendationSource } from './recommendationSourceService';
 import {
   parseArtistFromTrack,
   normalizeName,
@@ -55,6 +56,14 @@ import {
  * shelf is not governed by this flag and never feeds the queue.
  */
 export const LOCAL_QUEUE_ENABLED = false;
+
+// Proven account queue labels: YouTube Music (web-account) or, when
+// Davi's choice says so, normal YouTube (web-youtube). Both keep
+// the account's exact order and are the only queues allowed while
+// the local queue is disabled.
+export function isAccountQueueSource(source) {
+  return source === 'web-account' || source === 'web-youtube';
+}
 
 // Query variations to find more songs by the same artist (music
 // search on YouTube Music, ATV only -- never an audio-version
@@ -509,7 +518,10 @@ export async function localRecommendationSeed(userId = null) {
 async function radioQueueTracks(seedTrack, {
   maxResults, seen, blockedKeys = [], reset = false,
   localQueueEnabled = LOCAL_QUEUE_ENABLED,
+  recommendationSource = null,
 }) {
+  const sourceChoice = recommendationSource
+    || await getRecommendationSource().catch(() => 'youtube-music');
   const seedVideoId = validVideoId(seedTrack);
   if (!seedVideoId) return {tracks: [], exhausted: true, source: 'none'};
   try {
@@ -541,10 +553,13 @@ async function radioQueueTracks(seedTrack, {
       // Enter like the site: the seed's click context (origin,
       // real type, endpoint playlist/params) rides along instead
       // of a bare videoId the Python side had to guess from.
-      const seedContext = seedTrack?.queueContext || {
-        originKind: 'unknown',
-        musicVideoType: seedTrack?.musicVideoType
-          || seedTrack?.videoType || '',
+      const seedContext = {
+        ...(seedTrack?.queueContext || {
+          originKind: 'unknown',
+          musicVideoType: seedTrack?.musicVideoType
+            || seedTrack?.videoType || '',
+        }),
+        recommendationSource: sourceChoice,
       };
       const result = await youtubeRadio(
         seedVideoId, Math.min(50, wanted + (first ? 1 : 0)),
@@ -625,7 +640,7 @@ async function radioQueueTracks(seedTrack, {
         seedVideoId,
         // Account radio: YouTube's order is the recommendation.
         // Anonymous radio: light local taste may reorder.
-        preserveOrder: source === 'web-account',
+        preserveOrder: isAccountQueueSource(source),
         blockedKeys,
       });
       const kept = dedupeAndSlice(
@@ -643,7 +658,7 @@ async function radioQueueTracks(seedTrack, {
     // empty must be labelled in Diagnóstico e Logs, never silently
     // replaced by anonymous/local recommendations.
     const accountFallback = Boolean(accountState)
-      && source !== 'web-account';
+      && !isAccountQueueSource(source);
     logEvent('PREFETCH',
       accountFallback
         ? 'Fila da conta indisponível; usando reserva rotulada'
@@ -764,6 +779,7 @@ async function collectRankedQueue(seedTrack, { userId, maxResults, usedVariants,
 // IS the queue, so its source is account / fallback / local /
 // anonymous -- never silently local while a web account is connected.
 function gridSourceOf(radio, localMixed = false) {
+  if (radio?.source === 'web-youtube') return 'account-youtube';
   if (radio?.source === 'web-account') return 'account';
   // Session sent but account recognition unproven: labelled as
   // such, never as the account and never as plain anonymous.
@@ -781,13 +797,14 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
   // fills what radio could not provide (and only when enabled).
   const radio = await radioQueueTracks(seedTrack, {
     maxResults, seen, blockedKeys, reset: true, localQueueEnabled,
+    recommendationSource: options.recommendationSource || null,
   });
   if (!localQueueEnabled) {
     // Local queue disabled: only the account queue may appear. A
     // short account page stays short (continuation fills it inside
     // radioQueueTracks); failure/exhaustion/no session is an empty,
     // honestly labelled queue -- never local, never generic radio.
-    const accountTracks = radio.source === 'web-account' ? radio.tracks : [];
+    const accountTracks = isAccountQueueSource(radio.source) ? radio.tracks : [];
     if (!accountTracks.length) {
       logEvent('PREFETCH',
         'Fila local desativada; sem fila da conta, próximas vazias', {
@@ -811,7 +828,7 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
       gridSource: gridSourceOf(radio)};
   }
   if (radio.tracks.length >= maxResults || radio.accountState ||
-      (radio.source === 'web-account' && radio.tracks.length > 0)) {
+      (isAccountQueueSource(radio.source) && radio.tracks.length > 0)) {
     return {tracks: radio.tracks, artistName: null,
       usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
@@ -856,14 +873,15 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
   markSeen(seen, seedTrack);
   let radio = await radioQueueTracks(seedTrack, {
     maxResults, seen, blockedKeys, reset: false, localQueueEnabled,
+    recommendationSource: options.recommendationSource || null,
   });
   // Account queue exhausted (or Python already fell back): first
   // reseed the ACCOUNT radio from the track playing now. Anonymous
   // tracks must not be spliced onto a visible account queue just
   // because the original seed ran out.
-  const accountQueue = queueSource === 'web-account';
+  const accountQueue = isAccountQueueSource(queueSource);
   if (((!radio.tracks.length && radio.exhausted) ||
-        (accountQueue && radio.source !== 'web-account')) &&
+        (accountQueue && !isAccountQueueSource(radio.source))) &&
       currentTrack &&
       validVideoId(currentTrack) !== validVideoId(seedTrack)) {
     // Fresh seen registry: tracks from a discarded fallback page
@@ -873,6 +891,7 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     const reseeded = await radioQueueTracks(currentTrack, {
       maxResults, seen: reseedSeen, blockedKeys, reset: true,
       localQueueEnabled,
+      recommendationSource: options.recommendationSource || null,
     });
     if (reseeded.tracks.length || !radio.tracks.length) radio = reseeded;
   }
@@ -880,7 +899,7 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
     // Local queue disabled: extension is account-only too. Anything
     // else is an honestly labelled empty extension; autoplay then
     // only plays tracks already in the queue.
-    const accountTracks = radio.source === 'web-account' ? radio.tracks : [];
+    const accountTracks = isAccountQueueSource(radio.source) ? radio.tracks : [];
     return {tracks: accountTracks, usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
       radioAccountState: radio.accountState || '',
@@ -891,14 +910,14 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
       localQueue: 'disabled',
       gridSource: gridSourceOf(radio)};
   }
-  if (accountQueue && radio.source !== 'web-account' && !allowFallback) {
+  if (accountQueue && !isAccountQueueSource(radio.source) && !allowFallback) {
     return {tracks: [], usedVariants: usedVariants || [],
-      radioSource: 'web-account', radioExhausted: true,
+      radioSource: queueSource, radioExhausted: true,
       radioAccountState: radio.accountState || 'empty',
       gridSource: 'account'};
   }
   if (radio.tracks.length >= maxResults || radio.accountState ||
-      (radio.source === 'web-account' && radio.tracks.length > 0)) {
+      (isAccountQueueSource(radio.source) && radio.tracks.length > 0)) {
     return {tracks: radio.tracks, usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
       radioAccountState: radio.accountState || '',

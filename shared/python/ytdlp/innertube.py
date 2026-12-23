@@ -3518,6 +3518,10 @@ def _validate_queue_context(context):
     counterpart = str(context.get("counterpartVideoId") or "")
     if _VIDEO_ID_RE.match(counterpart):
         validated["counterpartVideoId"] = counterpart
+    # Davi 2026-12-23: recommendation source choice. Default is
+    # YouTube Music; "youtube" asks normal YouTube's next instead.
+    if context.get("recommendationSource") == "youtube":
+        validated["recommendationSource"] = "youtube"
     return validated
 
 
@@ -3765,6 +3769,221 @@ def _radio_first_page(seed, auth_mode, context):
     return tracks, token, meta, effective_seed, spec
 
 
+
+def _youtube_next_tracks(data):
+    """Normal-YouTube next recommendations, in delivered order.
+
+    The watch page's secondary results (compactVideoRenderer /
+    lockupViewModel) are YouTube's own recommendation order for
+    the account when the web session rides along. This is the
+    next/radio surface, never search: nothing here can land in
+    search history. Music filtering stays in JS (existing radio
+    hard filters), exactly as for the Music queue.
+    """
+    tracks, seen = [], set()
+    continuation = ""
+    results = (((data.get("contents") or {})
+                .get("twoColumnWatchNextResults") or {})
+               .get("secondaryResults") or {})
+    items = ((results.get("secondaryResults") or {}).get("results")
+             if isinstance(results, dict) else None)
+    if not isinstance(items, list):
+        # Continuation answers nest the same renderer shapes under
+        # onResponseReceivedEndpoints; walk only that subtree.
+        items = []
+        for node in _walk(data.get("onResponseReceivedEndpoints") or []):
+            for key in ("compactVideoRenderer", "lockupViewModel",
+                        "continuationItemRenderer"):
+                if isinstance(node.get(key), dict):
+                    items.append({key: node[key]})
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        renderer = item.get("continuationItemRenderer")
+        if isinstance(renderer, dict):
+            endpoint = renderer.get("continuationEndpoint") or {}
+            token = ((endpoint.get("continuationCommand") or {})
+                     .get("token") or "")
+            if token:
+                continuation = str(token)
+            continue
+        track = None
+        compact = item.get("compactVideoRenderer")
+        lockup = item.get("lockupViewModel")
+        if isinstance(compact, dict):
+            track = _radio_track(compact)
+            if track:
+                track["sourceName"] = "youtube_radio"
+        elif isinstance(lockup, dict) and "SHORTS" not in str(
+                lockup.get("contentType") or ""):
+            track = _lockup_track(lockup)
+            if track:
+                track.setdefault("videoType", "")
+                track.setdefault("musicVideoType", "")
+                track.setdefault("isLive", False)
+                track.setdefault("is_live", False)
+                track["sourceName"] = "youtube_radio"
+                track["resultType"] = "song"
+        if track and track["videoId"] not in seen:
+            seen.add(track["videoId"])
+            tracks.append(track)
+    return tracks, continuation
+
+
+def _youtube_radio_page(seed, continuation, auth_mode):
+    """One normal-YouTube next page (WEB client, mix RD<seed>)."""
+    if continuation:
+        body = {"continuation": continuation}
+    else:
+        body = {"videoId": seed, "playlistId": "RD" + seed,
+                "racyCheckOk": True, "contentCheckOk": True}
+    data, meta = _post_with_metadata(
+        "www.youtube.com", "next", "WEB", body, timeout=15,
+        account_required=(auth_mode == "web"), auth_mode=auth_mode)
+    if auth_mode == "web" and (not meta.get("authenticated")
+                               or meta.get("authProof") != "sapisid"):
+        error = InnerTubeError(
+            "Web session sent no SAPISID proof to YouTube",
+            "WEB_SESSION_NO_COOKIES", http_status=401)
+        error.meta = meta
+        raise error
+    tracks, token = _youtube_next_tracks(data)
+    meta.update({
+        "endpoint": "next", "client": "WEB",
+        "seedIdHash": _fnv_id_hash(seed),
+        "playlistKind": "RD", "paramsKind": "youtube-watch",
+        "continuationPresent": bool(token),
+        "panelSource": "secondary-results",
+        "panelItems": len(tracks),
+        "counterpartCount": 0, "segmentMapCount": 0,
+    })
+    return tracks, token, meta
+
+
+def _youtube_radio_queue(seed, limit, reset, context):
+    """Next-up queue from normal YouTube (Davi's source choice).
+
+    Same contract as radio_queue: account order preserved, honest
+    label (web-youtube only with SAPISID proof, else
+    youtube-radio), no local completion, no search. Counterpart
+    metadata is not in this answer; the JS counterpart-only fetch
+    still asks YouTube Music for it without touching the queue.
+    """
+    web = _auth.web_session_snapshot()
+    modes = (["web"] if web["state"] in ("connected", "expired")
+             else []) + ["none"]
+    attempts = []
+    account_state = ""
+    with _RADIO_LOCK:
+        for auth_mode in modes:
+            key = (_auth.profile_id(), _auth.web_generation(), seed,
+                   auth_mode, "youtube")
+            if reset:
+                _RADIO_BUFFERS.pop(key, None)
+            buffer = _RADIO_BUFFERS.setdefault(key, {
+                "tracks": [], "continuation": "", "exhausted": False,
+                "seen": set(), "started": False, "served": 0,
+                "source": "", "spec": None, "effectiveSeed": seed,
+                "videoType": ""})
+            diag = {"source": "", "client": "WEB", "endpoint": "next",
+                    "state": "error", "httpStatus": 0, "received": 0,
+                    "kept": 0, "code": "", "authProof": "",
+                    "panelItems": 0, "counterpartCount": 0,
+                    "segmentMapCount": 0, "seedIdHash": _fnv_id_hash(seed),
+                    "playlistKind": "RD", "paramsKind": "youtube-watch",
+                    "pages": 0, "continuationPresent": False,
+                    "panelSource": "secondary-results",
+                    "originKind": context.get("originKind") or "unknown",
+                    "proofState": ""}
+            try:
+                while len(buffer["tracks"]) < limit \
+                        and not buffer["exhausted"]:
+                    if buffer["started"] and not buffer["continuation"]:
+                        buffer["exhausted"] = True
+                        break
+                    tracks, continuation, meta = _youtube_radio_page(
+                        seed, buffer["continuation"], auth_mode)
+                    if not buffer["started"]:
+                        proven = auth_mode == "web" and \
+                            meta.get("authProof") == "sapisid"
+                        buffer["source"] = ("web-youtube" if proven
+                                            else "youtube-radio")
+                        diag["proofState"] = ("proven" if proven
+                                              else "anonymous")
+                    buffer["started"] = True
+                    diag["source"] = buffer["source"]
+                    diag["httpStatus"] = meta.get("httpStatus", 0)
+                    diag["authProof"] = meta.get("authProof", "")
+                    diag["pages"] += 1
+                    diag["panelItems"] += int(meta.get("panelItems") or 0)
+                    diag["continuationPresent"] = bool(
+                        meta.get("continuationPresent"))
+                    diag["received"] += len(tracks)
+                    for track in tracks:
+                        if track["videoId"] not in buffer["seen"]:
+                            buffer["seen"].add(track["videoId"])
+                            buffer["tracks"].append(track)
+                    if not continuation or \
+                            continuation == buffer["continuation"]:
+                        buffer["exhausted"] = True
+                    buffer["continuation"] = continuation
+                    if not tracks:
+                        buffer["exhausted"] = True
+            except InnerTubeError as exc:
+                diag.update(
+                    httpStatus=exc.http_status, code=exc.code,
+                    authProof=(getattr(exc, "meta", None) or {}).get(
+                        "authProof", ""),
+                    source=buffer["source"] or (
+                        "web-youtube" if auth_mode == "web"
+                        else "youtube-radio"),
+                    state="expired" if exc.http_status == 401 else "error")
+                attempts.append(diag)
+                if auth_mode == "web":
+                    account_state = diag["state"]
+                    if exc.http_status == 401:
+                        _auth.mark_web_session_expired()
+                    else:
+                        _auth.mark_web_session_error(
+                            exc.code or "WEB_SESSION_ERROR")
+                    continue
+                break
+            source = buffer["source"] or "youtube-radio"
+            diag["source"] = source
+            page = buffer["tracks"][:limit]
+            buffer["tracks"] = buffer["tracks"][limit:]
+            buffer["served"] = buffer.get("served", 0) + len(page)
+            diag.update(kept=len(page), state="ok" if page else "empty")
+            attempts.append(diag)
+            if auth_mode == "web":
+                account_state = diag["state"]
+            if page:
+                return {"success": True, "tracks": page,
+                        "count": len(page),
+                        "diagnostics": {
+                            "source": source,
+                            "state": "fallback" if account_state
+                                and source == "youtube-radio" else "ok",
+                            "accountState": account_state,
+                            "exhausted": bool(buffer["exhausted"]
+                                              and not buffer["tracks"]),
+                            "attempts": attempts}}
+            if auth_mode == "web" and buffer.get("served", 0) > 0:
+                return {"success": True, "tracks": [], "count": 0,
+                        "diagnostics": {"source": source,
+                                        "state": "empty",
+                                        "accountState": account_state
+                                            or "empty",
+                                        "exhausted": True,
+                                        "attempts": attempts}}
+    return {"success": True, "tracks": [], "count": 0,
+            "diagnostics": {"source": "none",
+                            "state": "fallback" if account_state
+                                else "empty",
+                            "accountState": account_state,
+                            "exhausted": True, "attempts": attempts}}
+
+
 def radio_queue(video_id, limit=30, reset=False, context=None):
     seed = video_id_from_url(str(video_id or ""))
     limit = max(1, min(int(limit or 30), 50))
@@ -3779,6 +3998,8 @@ def radio_queue(video_id, limit=30, reset=False, context=None):
                 "diagnostics": {"source": "playlist-context",
                                 "state": "empty", "accountState": "",
                                 "exhausted": True, "attempts": []}}
+    if context.get("recommendationSource") == "youtube":
+        return _youtube_radio_queue(seed, limit, reset, context)
     web = _auth.web_session_snapshot()
     modes = (["web"] if web["state"] in ("connected", "expired") else []) + ["none"]
     attempts = []

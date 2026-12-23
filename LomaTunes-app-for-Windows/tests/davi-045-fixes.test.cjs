@@ -22,10 +22,10 @@ test('queue accepts all 50 account tracks, grid is account, no local fill', () =
   assert.match(service, /radio\.tracks\.length >= maxResults \|\| radio\.accountState/);
   assert.match(service, /gridSourceOf\(radio\)/);
   assert.match(service, /source: 'local'/);
-  assert.match(service, /queueSource === 'web-account'/);
+  assert.match(service, /isAccountQueueSource\(queueSource\)/);
   // Clicking an account next song keeps the following order.
   const playback = read(A + 'src/screens/player/usePlayerPlayback.js');
-  assert.match(playback, /meta\.radioSource !== 'web-account'/);
+  assert.match(playback, /\['web-account', 'web-youtube'\]\.includes\(meta\.radioSource\)/);
   const list = read(A + 'src/screens/player/PlayerQueueList.js');
   assert.match(list, /da sua conta do YouTube Music/);
 });
