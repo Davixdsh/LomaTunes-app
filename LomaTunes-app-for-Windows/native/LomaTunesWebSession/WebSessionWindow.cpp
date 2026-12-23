@@ -314,6 +314,7 @@ struct State {
 std::shared_ptr<State> g_state;
 
 void MaybeAutoDetectLogin(std::shared_ptr<State> state);
+void Commit(std::shared_ptr<State> state);
 
 std::wstring CurrentHost(const std::shared_ptr<State>& state) {
   try {
@@ -550,18 +551,17 @@ winrt::fire_and_forget CaptureAndValidate(std::shared_ptr<State> state,
         state->validating = false;
         if (state->resolved.load() || state->closing) return;
         if (JsonBoolField(result, "success")) {
-          state->confirming = true;
+          // Davi 2026-12-23: detected login concludes by itself,
+          // no extra click. Consent was already given on the
+          // transparency screen before this window opened.
           state->detectedName = JsonStringField(result, "accountName");
           state->SetStatus(
               L"Conta detectada: " +
               (state->detectedName.empty()
                    ? std::wstring(L"conta do YouTube")
                    : Utf8ToWide(state->detectedName)) +
-              L". Confirmar guardar a sessão cifrada só neste "
-              L"aparelho e perfil? Todos os dados da sessão ficam no "
-              L"próprio dispositivo e não vão para nenhum outro lugar.");
-          SetWindowTextW(state->concludeButton,
-                         L"Confirmar e guardar neste aparelho");
+              L". Guardando a sessão cifrada só neste aparelho…");
+          Commit(state);
         } else if (automatic) {
           // Not confirmed yet (still choosing account/channel, or
           // cookies settling): keep waiting quietly, retry a
