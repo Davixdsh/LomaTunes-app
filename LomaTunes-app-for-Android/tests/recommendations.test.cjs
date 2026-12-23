@@ -138,7 +138,7 @@ async function test(name, fn) { await fn(); count++; console.log(`PASS ${name}`)
     assert.ok(ranked.every(t => !('__recSource' in t) && !('__recRank' in t)));
   });
 
-  await test('local queue disabled by default: only account queue, never local or generic radio', async () => {
+  await test('local queue re-enabled (Davi 2026-12-23): account preferred, local only fallback', async () => {
     const seed = song('seedseed123', 'Seed', 'BTS');
     const accountTracks = [
       song('aaaaaaaaaaa', 'Account One', 'BTS'),
@@ -163,17 +163,17 @@ async function test(name, fn) { await fn(); count++; console.log(`PASS ${name}`)
         getPlaylistTracks: async () => ({ tracks: [] }) },
     });
 
-    // Flag default is off.
+    // Flag default is ON again.
     let h = harness(bridgeFor('web-account', accountTracks));
     let rec = h.load('src/services/recommendationService.js');
-    assert.equal(rec.LOCAL_QUEUE_ENABLED, false);
+    assert.equal(rec.LOCAL_QUEUE_ENABLED, true); // religada por Davi 2026-12-23
     // Short account page stays short: no local completion/rerank.
     let result = await rec.buildAutomaticQueue(seed, { maxResults: 6 });
     assert.equal(result.tracks.map(t => t.videoId).join(','),
       'aaaaaaaaaaa,bbbbbbbbbbb');
     assert.equal(result.gridSource, 'account');
-    assert.equal(result.localQueue, 'disabled');
-    // Extension is account-only too.
+    assert.notEqual(result.localQueue, 'disabled');
+    // Extension keeps the account queue too.
     result = await rec.extendAutomaticQueue(seed, {
       existingTracks: [seed], maxResults: 6,
       currentTrack: accountTracks[0], queueSource: 'web-account',
@@ -181,35 +181,33 @@ async function test(name, fn) { await fn(); count++; console.log(`PASS ${name}`)
     assert.equal(result.tracks.map(t => t.videoId).join(','),
       'aaaaaaaaaaa,bbbbbbbbbbb');
 
-    // Generic anonymous radio is discarded, honestly labelled.
+    // Expired session: generic radio may fill, honestly labelled
+    // fallback -- never as the account queue.
     h = harness(bridgeFor('anonymous-radio', accountTracks, 'expired'));
     rec = h.load('src/services/recommendationService.js');
     result = await rec.buildAutomaticQueue(seed, { maxResults: 6 });
-    assert.equal(result.tracks.length, 0);
+    assert.equal(result.tracks.length, 2);
     assert.equal(result.gridSource, 'fallback');
     assert.equal(result.radioAccountState, 'expired');
-    result = await rec.extendAutomaticQueue(seed, {
-      existingTracks: [seed], maxResults: 6, currentTrack: seed,
-      queueSource: 'web-account', allowFallback: true,
-    });
-    assert.equal(result.tracks.length, 0);
 
-    // Session sent but recognition unproven: discarded like
-    // generic radio, labelled unproven -- never as the account.
+    // Session sent but recognition unproven: labelled unproven,
+    // never as the account.
     h = harness(bridgeFor('web-unproven', accountTracks, 'unproven'));
     rec = h.load('src/services/recommendationService.js');
     result = await rec.buildAutomaticQueue(seed, { maxResults: 6 });
-    assert.equal(result.tracks.length, 0);
+    assert.equal(result.tracks.length, 2);
     assert.equal(result.gridSource, 'unproven');
     assert.equal(result.radioSource, 'web-unproven');
     assert.equal(result.radioAccountState, 'unproven');
 
-    // No session at all: empty, not local.
+    // No session at all: local algorithm runs (search mock is
+    // empty here, so no tracks, but labelled local, not disabled).
     h = harness(bridgeFor('none', []));
     rec = h.load('src/services/recommendationService.js');
     result = await rec.buildAutomaticQueue(seed, { maxResults: 6 });
     assert.equal(result.tracks.length, 0);
-    assert.equal(result.localQueue, 'disabled');
+    assert.equal(result.gridSource, 'local');
+    assert.notEqual(result.localQueue, 'disabled');
   });
 
   console.log(`${count} recommendation groups passed`);

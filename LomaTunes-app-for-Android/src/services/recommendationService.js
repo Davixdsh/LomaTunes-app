@@ -42,20 +42,16 @@ import {
 } from './artistService';
 
 /**
- * TEMPORARY (Davi): the local recommendation queue is DISABLED.
- * Flip this single flag back to true to re-enable it; all local
- * algorithm code below is preserved untouched.
- *
- * While disabled, the Player queue/grid/next songs come ONLY from
- * the connected YouTube Music account queue (web-account). No local
- * recommendation completes, reranks or appears in the queue, and a
- * generic anonymous radio is never shown disguised as the account
- * queue: account failure/exhaustion/no session means an honestly
- * labelled empty queue (autoplay only plays what already exists).
- * Playlists stay playlists (closed queue, untouched). The Home
- * shelf is not governed by this flag and never feeds the queue.
+ * Local recommendation queue RE-ENABLED by Davi 2026-12-23 (it was
+ * temporarily disabled 2026-12-19; without an account there was no
+ * queue at all). The connected account queue (web-account /
+ * web-youtube) stays preferred in its exact order whenever present;
+ * local recommendations only fill when radio/account cannot provide
+ * (no account, failure or exhaustion) and are labelled local/
+ * anonymous honestly, never as the account queue. Playlists stay
+ * playlists (closed queue, untouched).
  */
-export const LOCAL_QUEUE_ENABLED = false;
+export const LOCAL_QUEUE_ENABLED = true;
 
 // Proven account queue labels: YouTube Music (web-account) or, when
 // Davi's choice says so, normal YouTube (web-youtube). Both keep

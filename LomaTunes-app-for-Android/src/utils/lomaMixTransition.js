@@ -18,6 +18,22 @@
 
 export const LOMAMIX_VISUAL_DURATION_MS = 900;
 
+/** RNW Animated native driver does not animate opacity reliably
+ * (Davi Testing 0.1.0Testing: dry swap, no visible fade; the Windows
+ * controls adapter already forces the JS driver for hudOpacity).
+ * Android keeps the native driver. */
+export function useNativeDriverForPlatform(os) {
+  return os !== 'windows';
+}
+
+/** A component load/error URI counts only if it is one of the exact
+ * candidates requested for that layer; no-URI events count only when
+ * there were no candidates (placeholder/fallback settled). */
+export function artworkEventUriAccepted(uri, candidates) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  return uri ? list.includes(uri) : list.length === 0;
+}
+
 /** Stable identity of a track across audio<->videoclip flips. */
 export function trackIdentity(track) {
   if (!track) return null;

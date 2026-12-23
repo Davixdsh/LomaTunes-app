@@ -63,11 +63,17 @@ export default function PlayerAudioView({
   // Stacked only in idle lyrics mode: while the user is touching the
   // Player (buttons, scrolling) lyrics stay off screen entirely and
   // only return after the idle timeout.
-  const { outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError } = useLomaMixTransition(currentTrack, nextTrack);
+  const { outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError, onNextArtworkLoad, onNextArtworkError, onNextBackdropLoad, onNextBackdropError } = useLomaMixTransition(currentTrack, nextTrack);
+  const preloadNext = nextTrack && (nextTrack.videoId || nextTrack.id) !== (currentTrack?.videoId || currentTrack?.id) ? nextTrack : null;
   const outgoingOpacity = mixProgress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
   const stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout?.playerStacked;
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
+      {preloadNext && (
+        <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, {opacity: 0}]}>
+          <TrackArtwork uri={preloadNext.artworkUrl} extraUris={preloadNext.artworkFallbackUrl} videoId={preloadNext.videoId || preloadNext.id} highResolution style={styles.artwork} resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'} onArtworkLoad={onNextArtworkLoad} onArtworkError={onNextArtworkError} placeholderText="" />
+        </View>
+      )}
       <TrackArtwork
         uri={currentTrack?.artworkUrl}
         extraUris={currentTrack?.artworkFallbackUrl}
@@ -108,6 +114,11 @@ export default function PlayerAudioView({
   <View style={styles.container} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
     {currentTrack && (
       <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
+        {preloadNext && (
+          <View pointerEvents="none" style={[styles.backdropOverscan, {opacity: 0}]}>
+            <TrackArtwork uri={backdropArtworkUrl(preloadNext.artworkUrl)} extraUris={backdropArtworkUrl(preloadNext.artworkFallbackUrl)} videoId={preloadNext.videoId || preloadNext.id} blurRadius={24} resizeMode="cover" placeholderText="" onArtworkLoad={onNextBackdropLoad} onArtworkError={onNextBackdropError} />
+          </View>
+        )}
         <View style={styles.backdropOverscan}>
           <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
             blurRadius={24} resizeMode="cover" placeholderText=""

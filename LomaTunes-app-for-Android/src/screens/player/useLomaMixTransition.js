@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Animated, Easing, Image } from 'react-native';
+import { Animated, Easing, Image, Platform } from 'react-native';
 import {
   artworkEventAccepted,
+  artworkEventUriAccepted,
   artworkReadinessAfter,
   artworkSettled,
   createTransitionController,
   initialArtworkReadiness,
   trackIdentity,
+  useNativeDriverForPlatform,
 } from '../../utils/lomaMixTransition';
 import { backdropArtworkUrl, buildArtworkCandidates } from '../../utils/artworkUrl';
 
@@ -34,7 +36,7 @@ const signatureOf = track => [
 ].join('|');
 
 export default function useLomaMixTransition(currentTrack, nextTrack) {
-  const progress = useRef(new Animated.Value(1)).current;
+  const progress = useRef(new Animated.Value(0)).current;
   const mountedRef = useRef(true);
   const readinessRef = useRef(new Map());
   const previousRef = useRef(currentTrack || null);
@@ -72,12 +74,16 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
           toValue: 1,
           duration: plan.durationMs,
           easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
+          useNativeDriver: useNativeDriverForPlatform(Platform.OS),
         });
         animation.start(({ finished }) => { if (finished) onFinished(); });
         return animation;
       },
       onOutgoingChange: track => {
+        // Reset BEFORE mounting the outgoing layer: with progress at
+        // its previous end value (1) the layer mounted transparent
+        // and the incoming cover showed dry (Davi Testing video).
+        if (track) progress.setValue(0);
         if (mountedRef.current) setOutgoing(track);
       },
       schedule: (fn, ms) => {
@@ -179,8 +185,7 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
   // event from a previous track or a previous cover URL is not in
   // the current layer's candidate set and is discarded; cover and
   // backdrop validate against their own candidates independently.
-  const markIncoming = useCallback((layer, event, uri) => {
-    const track = currentTrackRef.current;
+  const markLayer = useCallback((track, layer, event, uri) => {
     if (!track) return;
     const id = track.videoId || track.id;
     const expected = layer === 'cover'
@@ -188,11 +193,21 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
           track.artworkFallbackUrl, true)
       : buildArtworkCandidates(backdropArtworkUrl(track.artworkUrl), id,
           backdropArtworkUrl(track.artworkFallbackUrl), false);
-    if (uri ? !expected.includes(uri) : expected.length > 0) return;
+    if (!artworkEventUriAccepted(uri, expected)) return;
     const state = readinessFor(track);
     if (!artworkEventAccepted(state, signatureOf(track))) return;
     markArtwork(track, event);
   }, [markArtwork, readinessFor]);
+  const markIncoming = useCallback((layer, event, uri) => {
+    markLayer(currentTrackRef.current, layer, event, uri);
+  }, [markLayer]);
+  // Hidden pre-rendered next layers prove drawable readiness before
+  // the change (Image.prefetch is NYI on RNW), so the fade can start
+  // immediately instead of holding the outgoing cover over new
+  // title/controls while waiting.
+  const markNext = useCallback((layer, event, uri) => {
+    markLayer(nextTrackRef.current, layer, event, uri);
+  }, [markLayer]);
   const onIncomingArtworkLoad = useCallback(
     uri => markIncoming('cover', 'cover-load', uri), [markIncoming]);
   const onIncomingArtworkError = useCallback(
@@ -201,6 +216,14 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
     uri => markIncoming('backdrop', 'backdrop-load', uri), [markIncoming]);
   const onIncomingBackdropError = useCallback(
     uri => markIncoming('backdrop', 'backdrop-error', uri), [markIncoming]);
+  const onNextArtworkLoad = useCallback(
+    uri => markNext('cover', 'cover-load', uri), [markNext]);
+  const onNextArtworkError = useCallback(
+    uri => markNext('cover', 'cover-error', uri), [markNext]);
+  const onNextBackdropLoad = useCallback(
+    uri => markNext('backdrop', 'backdrop-load', uri), [markNext]);
+  const onNextBackdropError = useCallback(
+    uri => markNext('backdrop', 'backdrop-error', uri), [markNext]);
 
   return {
     outgoing,
@@ -209,5 +232,9 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
     onIncomingArtworkError,
     onIncomingBackdropLoad,
     onIncomingBackdropError,
+    onNextArtworkLoad,
+    onNextArtworkError,
+    onNextBackdropLoad,
+    onNextBackdropError,
   };
 }

@@ -26,7 +26,7 @@ test('LomaMix stage 1: one progress drives cover and backdrop layers', () => {
   assert.match(view, /blurRadius=\{24\}/);
   const hook = read(A + 'src/screens/player/useLomaMixTransition.js');
   assert.match(hook, /Animated\.timing\(progress/);
-  assert.match(hook, /useNativeDriver: true/);
+  assert.match(hook, /useNativeDriver: useNativeDriverForPlatform\(Platform\.OS\)/);
   assert.match(hook, /controller\.trackChanged\(previous, track\)/);
   // No zoom/movement exaggeration.
   assert.doesNotMatch(hook, /scale|translate/);
@@ -41,7 +41,7 @@ function loadUtil() {
   vm.runInNewContext(src + `
     this.api = {trackIdentity, shouldTransition, createTransitionPlan,
       layerOpacities, transitionAction, isCurrentGeneration,
-      readinessAfter, initialArtworkReadiness, artworkReadinessAfter, artworkSettled, artworkEventAccepted,
+      readinessAfter, initialArtworkReadiness, artworkReadinessAfter, artworkSettled, artworkEventAccepted, artworkEventUriAccepted, useNativeDriverForPlatform,
       createTransitionController, LOMAMIX_VISUAL_DURATION_MS, LOMAMIX_INCOMING_WAIT_MS};`,
     sandbox);
   return sandbox.api;
@@ -294,4 +294,46 @@ test('LomaMix readiness: late old-image events are discarded', () => {
   assert.equal(u.artworkSettled(s), false);
   s = u.artworkReadinessAfter(s, 'backdrop-error');
   assert.equal(u.artworkSettled(s), true);
+});
+
+test('LomaMix Windows fade: JS driver on RNW, native on Android', () => {
+  const u = loadUtil();
+  // Davi Testing 0.1.0Testing video: dry swap, no visible fade.
+  // RNW Animated native driver does not animate opacity reliably;
+  // the Windows controls adapter already forces the JS driver.
+  assert.equal(u.useNativeDriverForPlatform('windows'), false);
+  assert.equal(u.useNativeDriverForPlatform('android'), true);
+  assert.equal(u.useNativeDriverForPlatform('ios'), true);
+});
+
+test('LomaMix artwork event URI validation per layer', () => {
+  const u = loadUtil();
+  assert.equal(u.artworkEventUriAccepted('https://x/a', ['https://x/a', 'https://x/b']), true);
+  assert.equal(u.artworkEventUriAccepted('https://x/old', ['https://x/a']), false);
+  assert.equal(u.artworkEventUriAccepted(null, []), true);
+  assert.equal(u.artworkEventUriAccepted(null, ['https://x/a']), false);
+});
+
+test('LomaMix next preload settles readiness before the change', () => {
+  const u = loadUtil();
+  // Hidden next cover+backdrop component loads settle both layers,
+  // so trackChanged fades immediately instead of holding outgoing
+  // opaque over the new title/controls.
+  let s = u.initialArtworkReadiness('sig');
+  assert.equal(u.artworkSettled(s), false);
+  s = u.artworkReadinessAfter(s, 'cover-load');
+  assert.equal(u.artworkSettled(s), false);
+  s = u.artworkReadinessAfter(s, 'backdrop-load');
+  assert.equal(u.artworkSettled(s), true);
+  const animations = [];
+  const c = u.createTransitionController({
+    startAnimation: (plan, onFinished) => { animations.push(plan); return {stop() {}}; },
+    onOutgoingChange() {},
+    schedule: () => () => {},
+    isArtworkSettled: () => u.artworkSettled(s),
+  });
+  c.trackChanged(null, trackA());
+  c.trackChanged(trackA(), trackB());
+  assert.equal(animations.length, 1); // immediate fade, no wait
+  assert.equal(c.waitingPlan, null);
 });

@@ -144,7 +144,7 @@ test('queue radio preserves account order and hard-filters', () => {
   // Temporary (Davi): local queue disabled behind one named flag,
   // algorithm preserved; only the account queue may appear and the
   // log says so (localQueue=disabled) with the real source.
-  assert.match(service, /export const LOCAL_QUEUE_ENABLED = false/);
+  assert.match(service, /export const LOCAL_QUEUE_ENABLED = true/);
   assert.match(service, /localQueue: localQueueEnabled \? 'enabled' : 'disabled'/);
   assert.match(service, /Fila local desativada; sem fila da conta, próximas vazias/);
   assert.match(service, /isAccountQueueSource\(radio\.source\) \? radio\.tracks : \[\]/);
