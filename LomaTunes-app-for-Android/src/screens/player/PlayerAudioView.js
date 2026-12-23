@@ -19,6 +19,7 @@ import useLomaMixTransition from './useLomaMixTransition';
  */
 export default function PlayerAudioView({
   currentTrack,
+  nextTrack,
   artworkBounds,
   artworkDisplayWidth,
   adaptiveLayout,
@@ -62,7 +63,7 @@ export default function PlayerAudioView({
   // Stacked only in idle lyrics mode: while the user is touching the
   // Player (buttons, scrolling) lyrics stay off screen entirely and
   // only return after the idle timeout.
-  const { outgoing, progress: mixProgress } = useLomaMixTransition(currentTrack);
+  const { outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError } = useLomaMixTransition(currentTrack, nextTrack);
   const outgoingOpacity = mixProgress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
   const stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout?.playerStacked;
   const artwork = (
@@ -75,6 +76,8 @@ export default function PlayerAudioView({
         style={styles.artwork}
         resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
         onAspectRatio={setArtworkRatio}
+        onArtworkLoad={onIncomingArtworkLoad}
+        onArtworkError={onIncomingArtworkError}
         placeholderText="♪"
       />
       {outgoing && (

@@ -55,3 +55,34 @@ export function layerOpacities(progress) {
   const t = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0));
   return { outgoing: 1 - t, incoming: 1 };
 }
+
+/** How long the outgoing layer may cover a still-loading incoming
+ * cover before the fade runs anyway with the fallback artwork.
+ * Playback is never blocked by artwork. */
+export const LOMAMIX_INCOMING_WAIT_MS = 1500;
+
+/**
+ * Decide what a track change does, given incoming artwork readiness
+ * ('ready' | 'failed' | 'pending' | 'unknown'). Real change + ready
+ * or failed artwork fades now (failed uses the placeholder/fallback
+ * already rendered behind); pending artwork waits under the outgoing
+ * layer instead of revealing an empty image.
+ */
+export function transitionAction(previousTrack, nextTrack, incomingReadiness) {
+  if (!shouldTransition(previousTrack, nextTrack)) return 'none';
+  return incomingReadiness === 'pending' ? 'wait' : 'fade';
+}
+
+/** A finished animation only clears the outgoing layer of its own
+ * generation; interrupted/older generations are stale. */
+export function isCurrentGeneration(plan, generation) {
+  return Boolean(plan) && plan.generation === generation;
+}
+
+/** Readiness bookkeeping for preloaded artwork, keyed by track. */
+export function readinessAfter(current, event) {
+  if (event === 'load') return 'ready';
+  if (event === 'error') return 'failed';
+  if (event === 'timeout') return current === 'ready' ? 'ready' : 'failed';
+  return current || 'unknown';
+}

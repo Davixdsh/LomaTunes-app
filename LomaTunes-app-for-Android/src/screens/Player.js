@@ -1290,6 +1290,7 @@ export default function PlayerScreen({ route, navigation }) {
     <View style={styles.measuredRoot} onLayout={onPlayerLayout}>
     <PlayerAudioView
       currentTrack={displayTrack}
+      nextTrack={upcomingQueue[0] || null}
       artworkBounds={effectiveArtworkBounds}
       artworkDisplayWidth={effectiveArtworkWidth}
       adaptiveLayout={adaptiveLayout}

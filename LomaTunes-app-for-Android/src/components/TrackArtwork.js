@@ -29,6 +29,8 @@ function TrackArtwork({
   highResolution = false,
   squareCrop = false,
   blurRadius,
+  onArtworkLoad,
+  onArtworkError,
   children,
 }) {
   const candidates = useMemo(() => {
@@ -46,6 +48,7 @@ function TrackArtwork({
   }, [uri, videoId, highResolution]);
 
   const current = candidates[index];
+  useEffect(() => { if (!current) onArtworkError?.(); }, [current, onArtworkError]);
 
   if (!current) {
     return (
@@ -71,8 +74,9 @@ function TrackArtwork({
             return;
           }
           if (width > 0 && height > 0) onAspectRatio?.(width / height);
+          onArtworkLoad?.();
         }}
-        onError={() => setIndex((previous) => Math.min(previous + 1, candidates.length))}
+        onError={() => { const next = Math.min(index + 1, candidates.length); if (next >= candidates.length) onArtworkError?.(); setIndex(next); }}
       />
     </View>
   );

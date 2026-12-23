@@ -12,6 +12,7 @@ import {backdropArtworkUrl} from '../../../LomaTunes-app-for-Android/src/utils/a
 import PlayerControls from '../../../LomaTunes-app-for-Android/src/components/PlayerControls';
 import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/components/AddToPlaylistModal';
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
+import useLomaMixTransition from '../../../LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition';
 
 /**
  * Windows adaptation of the shared Android audio player view: identical
@@ -34,6 +35,7 @@ import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player
  */
 function PlayerAudioView({
   currentTrack,
+  nextTrack,
   artworkBounds,
   artworkDisplayWidth,
   adaptiveLayout,
@@ -72,6 +74,15 @@ function PlayerAudioView({
   navigation,
 }) {
   const scrollY = useRef(new Animated.Value(0)).current;
+  // LomaMix stage 1, same shared hook/contract as Android: outgoing
+  // cover over the incoming cover, outgoing backdrop over the new
+  // backdrop but below the dark tint, one shared progress.
+  const {outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError} =
+    useLomaMixTransition(currentTrack, nextTrack);
+  const outgoingOpacity = mixProgress.interpolate({inputRange: [0, 1], outputRange: [1, 0]});
+  // Backdrop image alpha is 0.42 (see backdropImage); multiply so the
+  // outgoing backdrop fades from its normal dimmed level, in sync.
+  const outgoingBackdropOpacity = Animated.multiply(outgoingOpacity, 0.42);
   // Adaptive stacked lyrics: lyrics first at full width, then the
   // cover + title + artist identity row at the bottom. Side-by-side
   // (wide window/TV) keeps the large cover column on the left.
@@ -100,8 +111,23 @@ function PlayerAudioView({
         style={styles.artwork}
         resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
         onAspectRatio={setArtworkRatio}
+        onArtworkLoad={onIncomingArtworkLoad}
+        onArtworkError={onIncomingArtworkError}
         placeholderText="♪"
       />
+      {outgoing && (
+        <Animated.View pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, {opacity: outgoingOpacity}]}>
+          <TrackArtwork
+            uri={outgoing.artworkUrl}
+            extraUris={outgoing.artworkFallbackUrl}
+            videoId={outgoing.videoId || outgoing.id}
+            highResolution
+            style={styles.artwork}
+            resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
+            placeholderText="♪"
+          />
+        </Animated.View>
+      )}
     </View>
   );
   const identityRow = stackedLyrics ? (
@@ -138,6 +164,12 @@ function PlayerAudioView({
             <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
               blurRadius={24} resizeMode="cover" placeholderText="" />
           </View>
+          {outgoing && (
+            <Animated.View pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage, {opacity: outgoingBackdropOpacity}]}>
+              <TrackArtwork uri={backdropArtworkUrl(outgoing.artworkUrl)} extraUris={backdropArtworkUrl(outgoing.artworkFallbackUrl)} videoId={outgoing.videoId || outgoing.id}
+                blurRadius={24} resizeMode="cover" placeholderText="" />
+            </Animated.View>
+          )}
           <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint, layerStyles.backdropTint]} collapsable={false} />
         </Animated.View>
       )}
