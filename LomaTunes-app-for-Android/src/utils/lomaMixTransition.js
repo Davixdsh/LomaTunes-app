@@ -86,3 +86,143 @@ export function readinessAfter(current, event) {
   if (event === 'timeout') return current === 'ready' ? 'ready' : 'failed';
   return current || 'unknown';
 }
+
+/**
+ * Artwork readiness, split by proof level (Davi review 2026-12-23):
+ * Image.prefetch success is NOT drawable proof -- on React Native
+ * Windows 0.85.4 it is NYI and resolves true without downloading
+ * (ImageViewManagerModule.cpp). Only the rendered image component's
+ * onLoad proves a layer can be revealed. Cover and backdrop confirm
+ * separately; prefetch absence/failure is never definitive failure.
+ *
+ * state: { signature, prefetch, cover, backdrop, timedOut }
+ *   prefetch: 'idle'|'started'|'done'|'unavailable'|'failed'
+ *   cover/backdrop: 'pending'|'ready'|'failed'
+ */
+export function initialArtworkReadiness(signature) {
+  return { signature: signature || null, prefetch: 'idle',
+    cover: 'pending', backdrop: 'pending', timedOut: false };
+}
+
+export function artworkReadinessAfter(state, event) {
+  const current = state || initialArtworkReadiness(null);
+  switch (event) {
+    case 'prefetch-start': return { ...current, prefetch: 'started' };
+    case 'prefetch-done': return { ...current, prefetch: 'done' };
+    case 'prefetch-unavailable': return { ...current, prefetch: 'unavailable' };
+    case 'prefetch-failed': return { ...current, prefetch: 'failed' };
+    case 'cover-load': return { ...current, cover: 'ready' };
+    case 'cover-error': return { ...current, cover: 'failed' };
+    case 'backdrop-load': return { ...current, backdrop: 'ready' };
+    case 'backdrop-error': return { ...current, backdrop: 'failed' };
+    case 'timeout': return { ...current, timedOut: true };
+    default: return current;
+  }
+}
+
+/** Reveal only when both layers are component-proven (ready or
+ * definitively failed -> fallback) or the bounded wait expired.
+ * Prefetch state never settles a layer. */
+export function artworkSettled(state) {
+  if (!state) return false;
+  if (state.timedOut) return true;
+  const settled = value => value === 'ready' || value === 'failed';
+  return settled(state.cover) && settled(state.backdrop);
+}
+
+/**
+ * Transition lifecycle controller, pure and testable. Identity is
+ * separated from the metadata object: metadata/counterpart/cover-URL
+ * updates for the same track id never interrupt a running animation.
+ * A real new track interrupts in a controlled way with a new
+ * generation; only the current generation may clear its outgoing
+ * layer. Final cleanup is animation end or dispose() (unmount).
+ *
+ * deps: startAnimation(plan, onFinished) -> { stop() }
+ *       onOutgoingChange(trackOrNull)
+ *       schedule(fn, ms) -> cancelFn
+ *       isArtworkSettled(trackId) -> boolean
+ *       onWaitTimeout(plan)
+ */
+export function createTransitionController(deps) {
+  let generation = 0;
+  let activeAnimation = null;
+  let activePlan = null;
+  let waitingPlan = null;
+  let cancelWait = null;
+  let disposed = false;
+  let currentId = null;
+
+  const stopWaiting = () => {
+    if (cancelWait) cancelWait();
+    cancelWait = null;
+    waitingPlan = null;
+  };
+  const startFade = (plan) => {
+    stopWaiting();
+    if (activeAnimation) activeAnimation.stop();
+    activePlan = plan;
+    activeAnimation = deps.startAnimation(plan, () => {
+      if (disposed || plan.generation !== generation) return;
+      activeAnimation = null;
+      activePlan = null;
+      deps.onOutgoingChange(null);
+    });
+  };
+
+  return {
+    /** Real identity change (or first track). Returns the plan. */
+    trackChanged(previousTrack, nextTrack) {
+      if (disposed) return null;
+      const nextId = trackIdentity(nextTrack);
+      if (!shouldTransition(previousTrack, nextTrack)) {
+        if (nextId) currentId = nextId;
+        return null;
+      }
+      generation += 1;
+      const plan = createTransitionPlan(previousTrack, nextTrack, generation);
+      currentId = nextId;
+      deps.onOutgoingChange(previousTrack);
+      if (deps.isArtworkSettled(nextId)) {
+        startFade(plan);
+      } else {
+        // Hold outgoing opaque; a previous animation is interrupted
+        // in a controlled way, its generation is now stale.
+        if (activeAnimation) { activeAnimation.stop(); activeAnimation = null; }
+        activePlan = null;
+        stopWaiting();
+        waitingPlan = plan;
+        cancelWait = deps.schedule(() => {
+          if (disposed || plan.generation !== generation) return;
+          if (deps.onWaitTimeout) deps.onWaitTimeout(plan);
+          startFade(plan);
+        }, LOMAMIX_INCOMING_WAIT_MS);
+      }
+      return plan;
+    },
+    /** Same-id metadata/counterpart/cover update: never interrupts. */
+    metadataUpdated(track) {
+      if (disposed) return;
+      const id = trackIdentity(track);
+      if (id && id === currentId) return;
+      // Identity actually changed without trackChanged: ignore here;
+      // the identity effect owns real changes.
+    },
+    /** Incoming artwork settled while waiting: fade now. */
+    artworkSettled(trackId) {
+      if (disposed || !waitingPlan) return;
+      if (waitingPlan.incomingTrackId !== trackId) return;
+      if (waitingPlan.generation !== generation) return;
+      startFade(waitingPlan);
+    },
+    dispose() {
+      disposed = true;
+      stopWaiting();
+      if (activeAnimation) { activeAnimation.stop(); activeAnimation = null; }
+      activePlan = null;
+    },
+    get generation() { return generation; },
+    get activePlan() { return activePlan; },
+    get waitingPlan() { return waitingPlan; },
+  };
+}

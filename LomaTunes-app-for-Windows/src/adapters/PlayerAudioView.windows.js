@@ -77,7 +77,7 @@ function PlayerAudioView({
   // LomaMix stage 1, same shared hook/contract as Android: outgoing
   // cover over the incoming cover, outgoing backdrop over the new
   // backdrop but below the dark tint, one shared progress.
-  const {outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError} =
+  const {outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError} =
     useLomaMixTransition(currentTrack, nextTrack);
   const outgoingOpacity = mixProgress.interpolate({inputRange: [0, 1], outputRange: [1, 0]});
   // Backdrop image alpha is 0.42 (see backdropImage); multiply so the
@@ -162,7 +162,8 @@ function PlayerAudioView({
           style={[layerStyles.backdrop, {width: fullBleedWidth, height: screenHeight + overscan * 2, transform: [{translateY: scrollY}]}]}>
           <View style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage]} collapsable={false}>
             <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
-              blurRadius={24} resizeMode="cover" placeholderText="" />
+              blurRadius={24} resizeMode="cover" placeholderText=""
+              onArtworkLoad={onIncomingBackdropLoad} onArtworkError={onIncomingBackdropError} />
           </View>
           {outgoing && (
             <Animated.View pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage, {opacity: outgoingBackdropOpacity}]}>

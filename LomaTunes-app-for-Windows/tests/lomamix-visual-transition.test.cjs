@@ -27,7 +27,7 @@ test('LomaMix stage 1: one progress drives cover and backdrop layers', () => {
   const hook = read(A + 'src/screens/player/useLomaMixTransition.js');
   assert.match(hook, /Animated\.timing\(progress/);
   assert.match(hook, /useNativeDriver: true/);
-  assert.match(hook, /shouldTransition\(previous, currentTrack\)/);
+  assert.match(hook, /controller\.trackChanged\(previous, track\)/);
   // No zoom/movement exaggeration.
   assert.doesNotMatch(hook, /scale|translate/);
 });
@@ -41,7 +41,8 @@ function loadUtil() {
   vm.runInNewContext(src + `
     this.api = {trackIdentity, shouldTransition, createTransitionPlan,
       layerOpacities, transitionAction, isCurrentGeneration,
-      readinessAfter, LOMAMIX_VISUAL_DURATION_MS, LOMAMIX_INCOMING_WAIT_MS};`,
+      readinessAfter, initialArtworkReadiness, artworkReadinessAfter, artworkSettled,
+      createTransitionController, LOMAMIX_VISUAL_DURATION_MS, LOMAMIX_INCOMING_WAIT_MS};`,
     sandbox);
   return sandbox.api;
 }
@@ -124,5 +125,113 @@ test('Metro resolves PlayerAudioView to the Windows adapter', () => {
     assert.equal(resolved.type, 'sourceFile');
     assert.ok(resolved.filePath.endsWith(
       path.join('src', 'adapters', 'PlayerAudioView.windows.js')), resolved.filePath);
+  }
+});
+
+// --- Davi review 2026-12-23: identity vs metadata, prefetch vs ready ---
+function harness(settledIds = new Set()) {
+  const u = loadUtil();
+  const animations = []; const outgoingLog = []; const timers = [];
+  const controller = u.createTransitionController({
+    startAnimation: (plan, onFinished) => {
+      const anim = {plan, stopped: false, finish: onFinished,
+        stop() { this.stopped = true; }};
+      animations.push(anim); return anim;
+    },
+    onOutgoingChange: t => outgoingLog.push(t ? t.videoId : null),
+    schedule: (fn, ms) => { const t = {fn, ms, cancelled: false};
+      timers.push(t); return () => { t.cancelled = true; }; },
+    isArtworkSettled: id => settledIds.has(id),
+    onWaitTimeout: () => {},
+  });
+  return {u, controller, animations, outgoingLog, timers, settledIds};
+}
+const trackA = () => track('aaaaaaaaaaa'); const trackB = (x={}) => track('bbbbbbbbbbb', x);
+const trackC = () => track('ccccccccccc');
+
+test('LomaMix lifecycle: B metadata/counterpart/cover update does not stop A->B', () => {
+  const h = harness(new Set(['bbbbbbbbbbb']));
+  h.controller.trackChanged(trackA(), trackB());
+  assert.equal(h.animations.length, 1);
+  h.controller.metadataUpdated(trackB({title: 'new'}));
+  h.controller.metadataUpdated(trackB({counterpart: {videoId: 'x'}}));
+  h.controller.metadataUpdated(trackB({artworkUrl: 'https://x/hi-res'}));
+  assert.equal(h.animations[0].stopped, false);
+  h.animations[0].finish(); // existing animation ends, layer removed
+  assert.deepEqual(h.outgoingLog, ['aaaaaaaaaaa', null]);
+});
+
+test('LomaMix lifecycle: B->C interrupts A->B, stale finish cannot clear', () => {
+  const h = harness(new Set(['bbbbbbbbbbb', 'ccccccccccc']));
+  h.controller.trackChanged(trackA(), trackB());
+  h.controller.trackChanged(trackB(), trackC());
+  assert.equal(h.animations[0].stopped, true);
+  assert.equal(h.controller.generation, 2);
+  h.animations[0].finish();
+  assert.deepEqual(h.outgoingLog, ['aaaaaaaaaaa', 'bbbbbbbbbbb']);
+  h.animations[1].finish();
+  assert.deepEqual(h.outgoingLog, ['aaaaaaaaaaa', 'bbbbbbbbbbb', null]);
+});
+
+test('LomaMix readiness: prefetch done/unavailable never proves drawable', () => {
+  const u = loadUtil();
+  let s = u.initialArtworkReadiness('sig');
+  s = u.artworkReadinessAfter(s, 'prefetch-start');
+  s = u.artworkReadinessAfter(s, 'prefetch-done');
+  assert.equal(u.artworkSettled(s), false); // done before component load
+  let w = u.artworkReadinessAfter(u.initialArtworkReadiness('s'), 'prefetch-unavailable');
+  assert.equal(w.cover, 'pending'); // Windows: not definitive failure
+  assert.equal(u.artworkSettled(w), false);
+  // Cover ready, backdrop pending -> wait; and vice versa.
+  s = u.artworkReadinessAfter(s, 'cover-load');
+  assert.equal(u.artworkSettled(s), false);
+  s = u.artworkReadinessAfter(s, 'backdrop-load');
+  assert.equal(u.artworkSettled(s), true);
+  let r = u.artworkReadinessAfter(u.initialArtworkReadiness('s'), 'backdrop-load');
+  assert.equal(u.artworkSettled(r), false);
+  r = u.artworkReadinessAfter(r, 'cover-error'); // failure -> fallback settles
+  assert.equal(u.artworkSettled(r), true);
+  // Timeout settles with fallback.
+  const t = u.artworkReadinessAfter(u.initialArtworkReadiness('s'), 'timeout');
+  assert.equal(u.artworkSettled(t), true);
+  assert.equal(u.LOMAMIX_INCOMING_WAIT_MS, 1500);
+});
+
+test('LomaMix lifecycle: waits for artwork, timeout fades, unmount disposes', () => {
+  const h = harness(new Set()); // B not settled
+  h.controller.trackChanged(trackA(), trackB());
+  assert.equal(h.animations.length, 0); // outgoing held, no early fade
+  assert.equal(h.timers[0].ms, 1500);
+  h.timers[0].fn(); // timeout -> fade with fallback
+  assert.equal(h.animations.length, 1);
+  h.controller.dispose(); // unmount during transition
+  assert.equal(h.animations[0].stopped, true);
+  h.animations[0].finish();
+  assert.deepEqual(h.outgoingLog, ['aaaaaaaaaaa']); // no setState after dispose
+});
+
+test('LomaMix lifecycle: artwork settling while waiting starts fade once', () => {
+  const h = harness(new Set());
+  h.controller.trackChanged(trackA(), trackB());
+  h.controller.artworkSettled('ccccccccccc'); // wrong track: ignored
+  assert.equal(h.animations.length, 0);
+  h.controller.artworkSettled('bbbbbbbbbbb');
+  assert.equal(h.animations.length, 1);
+  assert.equal(h.timers[0].cancelled, true);
+  h.controller.artworkSettled('bbbbbbbbbbb'); // no double fade
+  assert.equal(h.animations.length, 1);
+});
+
+test('LomaMix hook: identity dependency, backdrop callbacks wired both views', () => {
+  const hook = read(A + 'src/screens/player/useLomaMixTransition.js');
+  assert.match(hook, /\[currentId, controller, readinessFor\]/);
+  assert.doesNotMatch(hook, /return \(\) => animation\.stop\(\)/);
+  assert.match(hook, /prefetch-unavailable/);
+  assert.match(hook, /backdrop-load/);
+  for (const view of [A + 'src/screens/player/PlayerAudioView.js',
+      'LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js']) {
+    const src = read(view);
+    assert.match(src, /onArtworkLoad=\{onIncomingBackdropLoad\}/);
+    assert.match(src, /onArtworkLoad=\{onIncomingArtworkLoad\}/);
   }
 });

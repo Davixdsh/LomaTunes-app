@@ -63,7 +63,7 @@ export default function PlayerAudioView({
   // Stacked only in idle lyrics mode: while the user is touching the
   // Player (buttons, scrolling) lyrics stay off screen entirely and
   // only return after the idle timeout.
-  const { outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError } = useLomaMixTransition(currentTrack, nextTrack);
+  const { outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError } = useLomaMixTransition(currentTrack, nextTrack);
   const outgoingOpacity = mixProgress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
   const stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout?.playerStacked;
   const artwork = (
@@ -110,7 +110,8 @@ export default function PlayerAudioView({
       <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
         <View style={styles.backdropOverscan}>
           <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
-            blurRadius={24} resizeMode="cover" placeholderText="" />
+            blurRadius={24} resizeMode="cover" placeholderText=""
+              onArtworkLoad={onIncomingBackdropLoad} onArtworkError={onIncomingBackdropError} />
         </View>
         {outgoing && (
           <Animated.View style={[styles.backdropOverscan, { opacity: outgoingOpacity }]}>

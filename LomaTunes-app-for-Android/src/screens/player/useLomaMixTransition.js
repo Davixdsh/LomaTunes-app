@@ -1,159 +1,186 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Animated, Easing, Image } from 'react-native';
 import {
-  createTransitionPlan,
-  isCurrentGeneration,
-  LOMAMIX_INCOMING_WAIT_MS,
-  readinessAfter,
-  shouldTransition,
+  artworkReadinessAfter,
+  artworkSettled,
+  createTransitionController,
+  initialArtworkReadiness,
   trackIdentity,
-  transitionAction,
 } from '../../utils/lomaMixTransition';
 import { backdropArtworkUrl, buildArtworkCandidates } from '../../utils/artworkUrl';
 
 /**
- * LomaMix stage 1 (corrective review): cover + backdrop crossfade on
- * real track change, shared by Android and the Windows adapter.
+ * LomaMix stage 1: cover + backdrop crossfade on real track change,
+ * shared by Android and the Windows adapter.
  *
- * - useLayoutEffect, not useEffect: the outgoing layer is committed
- *   before paint, so the incoming cover never flashes for one frame
- *   before the old layer covers it.
- * - The next queue track's artwork is prepared ahead of the change
- *   with Image.prefetch, guarded: RN Android supports it, RN Windows
- *   may settle differently, so failure only marks readiness 'failed'
- *   and the rendered incoming layer's onLoad is the drawable proof.
- *   HTTP cache alone is never assumed drawable.
- * - If the incoming cover is still pending at the change, the
- *   outgoing layer stays opaque until onLoad/onError or a bounded
- *   wait, then fades with whatever fallback is rendered. Playback is
- *   never blocked by artwork.
- * - Rapid changes interrupt: generation increments, the previous
- *   animation stops, and only the current generation may clear the
- *   outgoing layer. Same-track metadata/cover-resolution updates
- *   refresh the remembered track without transitioning (flip-safe).
+ * Identity vs metadata (Davi review 2026-12-23): the transition
+ * effect depends only on the track identity string, never on the
+ * whole currentTrack object. Title/artist/counterpart/cover-URL
+ * updates for the same id therefore cannot clean up or stop a
+ * running animation; the explicit animation + generation live in
+ * the pure controller. Final cleanup is animation end or unmount.
+ *
+ * Prefetch vs drawable: Image.prefetch only warms a cache. On React
+ * Native Windows 0.85.4 it is NYI and resolves true without
+ * downloading, so its success proves nothing and its absence is not
+ * failure. Cover and backdrop each prove readiness through their
+ * rendered TrackArtwork onLoad/onError; the outgoing layer holds
+ * opaque until both settle or the 1500 ms wait expires, then fades
+ * with the fallback. Playback is never blocked by artwork.
  */
 export default function useLomaMixTransition(currentTrack, nextTrack) {
   const progress = useRef(new Animated.Value(1)).current;
-  const generationRef = useRef(0);
-  const previousRef = useRef(currentTrack || null);
-  const readinessRef = useRef(new Map());
   const mountedRef = useRef(true);
-  const waitTimerRef = useRef(null);
-  const waitingPlanRef = useRef(null);
+  const readinessRef = useRef(new Map());
+  const previousRef = useRef(currentTrack || null);
   const [outgoing, setOutgoing] = useState(null);
   const [, setReadinessTick] = useState(0);
 
+  const currentId = trackIdentity(currentTrack);
+  const nextId = trackIdentity(nextTrack);
+  const currentTrackRef = useRef(currentTrack);
+  currentTrackRef.current = currentTrack;
+  const nextTrackRef = useRef(nextTrack);
+  nextTrackRef.current = nextTrack;
+
+  const signatureOf = track => [
+    track?.artworkUrl || '', track?.artworkFallbackUrl || '',
+  ].join('|');
+
+  const readinessFor = useCallback((track) => {
+    const id = trackIdentity(track);
+    if (!id) return null;
+    const signature = signatureOf(track);
+    let state = readinessRef.current.get(id);
+    if (!state || state.signature !== signature) {
+      // New artwork URL for the same track: component proof from the
+      // old URL does not cover the new image.
+      state = initialArtworkReadiness(signature);
+      readinessRef.current.set(id, state);
+    }
+    return state;
+  }, []);
+
+  const controllerRef = useRef(null);
+  if (!controllerRef.current) {
+    controllerRef.current = createTransitionController({
+      startAnimation: (plan, onFinished) => {
+        progress.stopAnimation();
+        progress.setValue(0);
+        const animation = Animated.timing(progress, {
+          toValue: 1,
+          duration: plan.durationMs,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        });
+        animation.start(({ finished }) => { if (finished) onFinished(); });
+        return animation;
+      },
+      onOutgoingChange: track => {
+        if (mountedRef.current) setOutgoing(track);
+      },
+      schedule: (fn, ms) => {
+        const timer = setTimeout(fn, ms);
+        return () => clearTimeout(timer);
+      },
+      isArtworkSettled: id => artworkSettled(readinessRef.current.get(id)),
+      onWaitTimeout: plan => {
+        const state = readinessRef.current.get(plan.incomingTrackId);
+        if (state) {
+          readinessRef.current.set(plan.incomingTrackId,
+            artworkReadinessAfter(state, 'timeout'));
+        }
+      },
+    });
+  }
+  const controller = controllerRef.current;
+
+  // Unmount only: stop animation/timer, block later setState.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (waitTimerRef.current) clearTimeout(waitTimerRef.current);
+      controller.dispose();
       progress.stopAnimation();
     };
-  }, [progress]);
+  }, [controller, progress]);
 
-  const markReadiness = useCallback((track, event) => {
+  const markArtwork = useCallback((track, event) => {
     const id = trackIdentity(track);
     if (!id) return;
-    const next = readinessAfter(readinessRef.current.get(id), event);
-    if (readinessRef.current.get(id) !== next) {
+    const state = readinessFor(track);
+    const next = artworkReadinessAfter(state, event);
+    if (next !== state) {
       readinessRef.current.set(id, next);
       if (mountedRef.current) setReadinessTick(tick => tick + 1);
     }
-  }, []);
+    if (artworkSettled(next)) controller.artworkSettled(id);
+  }, [controller, readinessFor]);
 
-  // Prepare the next track's cover + backdrop before it becomes
-  // current, whenever the queue already knows it.
+  // Prepare the next track's artwork ahead of the change. Prefetch
+  // state is recorded separately and never marks a layer ready.
+  const nextSignature = signatureOf(nextTrack);
   useEffect(() => {
-    const id = trackIdentity(nextTrack);
-    if (!id || readinessRef.current.has(id)) return undefined;
-    readinessRef.current.set(id, 'pending');
+    const track = nextTrackRef.current;
+    if (!nextId || !track) return undefined;
+    const state = readinessFor(track);
+    if (state.prefetch === 'started' || state.prefetch === 'done') {
+      return undefined;
+    }
     const candidates = buildArtworkCandidates(
-      nextTrack.artworkUrl, nextTrack.videoId || nextTrack.id,
-      nextTrack.artworkFallbackUrl, true);
-    const backdrop = backdropArtworkUrl(nextTrack.artworkUrl);
+      track.artworkUrl, track.videoId || track.id,
+      track.artworkFallbackUrl, true);
+    const backdrop = backdropArtworkUrl(track.artworkUrl);
     const uris = [...new Set([...candidates.slice(0, 2), backdrop].filter(
       uri => typeof uri === 'string' && /^https?:/i.test(uri)))];
     if (!uris.length || typeof Image.prefetch !== 'function') {
-      markReadiness(nextTrack, 'error');
+      // Unavailable prefetch is not image failure: wait for the
+      // rendered components or the bounded timeout.
+      markArtwork(track, 'prefetch-unavailable');
       return undefined;
     }
+    markArtwork(track, 'prefetch-start');
     let cancelled = false;
     Promise.allSettled(uris.map(uri => Image.prefetch(uri))).then(results => {
       if (cancelled || !mountedRef.current) return;
       const ok = results.some(r => r.status === 'fulfilled' && r.value !== false);
-      markReadiness(nextTrack, ok ? 'load' : 'error');
-    }).catch(() => { if (!cancelled) markReadiness(nextTrack, 'error'); });
+      markArtwork(track, ok ? 'prefetch-done' : 'prefetch-failed');
+    }).catch(() => { if (!cancelled) markArtwork(track, 'prefetch-failed'); });
     return () => { cancelled = true; };
-  }, [nextTrack, markReadiness]);
+  }, [nextId, nextSignature, markArtwork, readinessFor]);
 
-  const startFade = useCallback((plan) => {
-    waitingPlanRef.current = null;
-    progress.stopAnimation();
-    progress.setValue(0);
-    const animation = Animated.timing(progress, {
-      toValue: 1,
-      duration: plan.durationMs,
-      easing: Easing.inOut(Easing.ease),
-      useNativeDriver: true,
-    });
-    animation.start(({ finished }) => {
-      if (finished && mountedRef.current &&
-          isCurrentGeneration(plan, generationRef.current)) {
-        setOutgoing(null);
-      }
-    });
-    return animation;
-  }, [progress]);
-
+  // Identity change only. Metadata object identity is deliberately
+  // not a dependency, so same-id updates cannot interrupt the fade.
   useLayoutEffect(() => {
+    const track = currentTrackRef.current;
     const previous = previousRef.current;
-    if (!shouldTransition(previous, currentTrack)) {
-      // First track, flip, or same-track metadata/resolution update:
-      // remember the freshest object, never transition.
-      if (trackIdentity(currentTrack)) previousRef.current = currentTrack;
-      return undefined;
+    if (trackIdentity(previous) === currentId) {
+      if (currentId) {
+        previousRef.current = track;
+        controller.metadataUpdated(track);
+      }
+      return;
     }
-    generationRef.current += 1;
-    const plan = createTransitionPlan(previous, currentTrack, generationRef.current);
-    previousRef.current = currentTrack;
-    setOutgoing(previous);
-    progress.stopAnimation();
-    progress.setValue(0);
-    if (waitTimerRef.current) clearTimeout(waitTimerRef.current);
-
-    const readiness = readinessRef.current.get(trackIdentity(currentTrack)) || 'unknown';
-    if (transitionAction(previous, currentTrack, readiness) === 'fade') {
-      const animation = startFade(plan);
-      return () => animation.stop();
-    }
-    // Incoming artwork pending: hold the outgoing layer opaque until
-    // the rendered incoming cover reports load/error or the bounded
-    // wait expires, then fade with the fallback.
-    waitingPlanRef.current = plan;
-    waitTimerRef.current = setTimeout(() => {
-      if (!mountedRef.current ||
-          !isCurrentGeneration(plan, generationRef.current)) return;
-      markReadiness(currentTrack, 'timeout');
-      startFade(plan);
-    }, LOMAMIX_INCOMING_WAIT_MS);
-    return undefined;
-  }, [currentTrack, progress, startFade, markReadiness]);
-
-  // A waited-on incoming cover became ready/failed: fade now.
-  const currentReadiness = readinessRef.current.get(trackIdentity(currentTrack));
-  useLayoutEffect(() => {
-    const plan = waitingPlanRef.current;
-    if (!plan || !currentReadiness || currentReadiness === 'pending') return;
-    if (!isCurrentGeneration(plan, generationRef.current)) return;
-    if (waitTimerRef.current) clearTimeout(waitTimerRef.current);
-    startFade(plan);
-  }, [currentReadiness, startFade]);
+    readinessFor(track);
+    controller.trackChanged(previous, track);
+    previousRef.current = track;
+  }, [currentId, controller, readinessFor]);
 
   const onIncomingArtworkLoad = useCallback(
-    () => markReadiness(currentTrack, 'load'), [currentTrack, markReadiness]);
+    () => markArtwork(currentTrackRef.current, 'cover-load'), [markArtwork]);
   const onIncomingArtworkError = useCallback(
-    () => markReadiness(currentTrack, 'error'), [currentTrack, markReadiness]);
+    () => markArtwork(currentTrackRef.current, 'cover-error'), [markArtwork]);
+  const onIncomingBackdropLoad = useCallback(
+    () => markArtwork(currentTrackRef.current, 'backdrop-load'), [markArtwork]);
+  const onIncomingBackdropError = useCallback(
+    () => markArtwork(currentTrackRef.current, 'backdrop-error'), [markArtwork]);
 
-  return { outgoing, progress, onIncomingArtworkLoad, onIncomingArtworkError };
+  return {
+    outgoing,
+    progress,
+    onIncomingArtworkLoad,
+    onIncomingArtworkError,
+    onIncomingBackdropLoad,
+    onIncomingBackdropError,
+  };
 }
