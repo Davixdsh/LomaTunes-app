@@ -31,8 +31,8 @@ inline std::wstring LogPath() {
   wchar_t local[MAX_PATH] = {};
   DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
   if (length == 0 || length >= MAX_PATH) return L"";
-  std::wstring dir = std::wstring(local) + L"\\" + lomatunes_identity::DataDirName() + L"\\logs";
-  CreateDirectoryW((std::wstring(local) + L"\\" + lomatunes_identity::DataDirName()).c_str(), nullptr);
+  std::wstring dir = std::wstring(local) + L"\\" + lomatunes_identity::DataFolderName() + L"\\logs";
+  CreateDirectoryW((std::wstring(local) + L"\\" + lomatunes_identity::DataFolderName()).c_str(), nullptr);
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir + L"\\startup.log";
 }

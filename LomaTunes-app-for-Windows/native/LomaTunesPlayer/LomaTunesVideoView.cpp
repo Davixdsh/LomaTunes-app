@@ -231,7 +231,7 @@ void LomaTunesVideoViewComponentView::Initialize(
       wchar_t localAppData[MAX_PATH]{};
       if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
         std::wstring folder = std::wstring(localAppData) +
-                              L"\\" + lomatunes_identity::DataDirName() + L"\\webview2-video";
+                              L"\\" + lomatunes_identity::DataFolderName() + L"\\webview2-video";
         SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER", folder.c_str());
       }
       SetEnvironmentVariableW(

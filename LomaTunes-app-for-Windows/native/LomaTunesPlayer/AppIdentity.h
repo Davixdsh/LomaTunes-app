@@ -15,10 +15,10 @@ inline bool IsTesting() {
   std::wstring name(path);
   return name.find(L"Testing") != std::wstring::npos;
 }
-inline std::wstring DataDirName() {
+inline std::wstring DataFolderName() {
   return IsTesting() ? L"LomaTunes Testing" : L"LomaTunes";
 }
-inline std::wstring DisplayName() {
+inline std::wstring DisplayTitle() {
   return IsTesting() ? L"LomaTunes Testing" : L"LomaTunes";
 }
 inline const wchar_t* AppUserModelId() {

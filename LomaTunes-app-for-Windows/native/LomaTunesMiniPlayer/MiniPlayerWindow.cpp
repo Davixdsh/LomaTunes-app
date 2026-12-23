@@ -1002,7 +1002,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
     }
     case WM_NCLBUTTONDBLCLK: {
       // Double-click the miniplayer: bring the main window forward.
-      if (HWND main = FindWindowW(nullptr, lomatunes_identity::DisplayName().c_str())) {
+      if (HWND main = FindWindowW(nullptr, lomatunes_identity::DisplayTitle().c_str())) {
         if (IsIconic(main)) ShowWindow(main, SW_RESTORE);
         SetForegroundWindow(main);
       }

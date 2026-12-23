@@ -57,7 +57,7 @@ void WriteLog(const std::string& line) {
     if (!GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
       return;
     }
-    const auto dir = std::filesystem::path(localAppData) / lomatunes_identity::DataDirName() /
+    const auto dir = std::filesystem::path(localAppData) / lomatunes_identity::DataFolderName() /
                      L"logs";
     std::error_code error;
     std::filesystem::create_directories(dir, error);
@@ -198,7 +198,7 @@ std::filesystem::path TempProfileFolder(const std::string& profileId) {
   }
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  return std::filesystem::path(localAppData) / lomatunes_identity::DataDirName() /
+  return std::filesystem::path(localAppData) / lomatunes_identity::DataFolderName() /
          L"web-session-login" /
          (Utf8ToWide(safe) + L"-" + std::to_wstring(stamp));
 }

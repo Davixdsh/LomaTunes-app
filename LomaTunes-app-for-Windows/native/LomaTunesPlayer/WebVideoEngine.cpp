@@ -248,7 +248,7 @@ std::wstring WritePageFiles() {
   if (!GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
     return {};
   }
-  std::wstring base = std::wstring(localAppData) + L"\\" + lomatunes_identity::DataDirName();
+  std::wstring base = std::wstring(localAppData) + L"\\" + lomatunes_identity::DataFolderName();
   std::wstring folder = base + L"\\webview2-video-page";
   CreateDirectoryW(base.c_str(), nullptr);
   CreateDirectoryW(folder.c_str(), nullptr);

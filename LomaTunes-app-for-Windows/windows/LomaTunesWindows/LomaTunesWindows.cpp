@@ -62,7 +62,7 @@ std::wstring StartupLogPath() {
   }
   std::wstring dir{localAppData};
   CoTaskMemFree(localAppData);
-  dir += L"\\" + lomatunes_identity::DataDirName();
+  dir += L"\\" + lomatunes_identity::DataFolderName();
   CreateDirectoryW(dir.c_str(), nullptr);
   dir += L"\\logs";
   CreateDirectoryW(dir.c_str(), nullptr);
@@ -95,7 +95,7 @@ void ConfigureAsyncStoragePath() {
   }
   std::wstring dir{localAppData};
   CoTaskMemFree(localAppData);
-  dir += L"\\" + lomatunes_identity::DataDirName();
+  dir += L"\\" + lomatunes_identity::DataFolderName();
   CreateDirectoryW(dir.c_str(), nullptr);
   auto properties = winrt::Windows::ApplicationModel::Core::CoreApplication::Properties();
   properties.Insert(L"React-Native-Community-Async-Storage-Database-Path",
@@ -784,7 +784,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   // Get the AppWindow so we can configure its initial title and size
   auto appWindow{reactNativeWin32App.AppWindow()};
-  appWindow.Title(lomatunes_identity::DisplayName());
+  appWindow.Title(lomatunes_identity::DisplayTitle());
   g_appWindow = appWindow;
   CaptureUiQueue();
   // Re-apply the chrome after Start() actually shows the window and on
