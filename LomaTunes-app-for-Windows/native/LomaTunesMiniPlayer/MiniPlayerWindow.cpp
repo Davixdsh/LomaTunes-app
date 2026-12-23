@@ -4,6 +4,7 @@
 // sends the original JPEG artwork first because GDI+ has no WebP codec,
 // keeping the hi-res LRC.RED WebP only as a second try).
 #include "MiniPlayerWindow.h"
+#include "../LomaTunesPlayer/AppIdentity.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1001,7 +1002,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam,
     }
     case WM_NCLBUTTONDBLCLK: {
       // Double-click the miniplayer: bring the main window forward.
-      if (HWND main = FindWindowW(nullptr, L"LomaTunes")) {
+      if (HWND main = FindWindowW(nullptr, lomatunes_identity::DisplayName().c_str())) {
         if (IsIconic(main)) ShowWindow(main, SW_RESTORE);
         SetForegroundWindow(main);
       }

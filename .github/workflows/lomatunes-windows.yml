@@ -17,6 +17,11 @@ on:
         type: choice
         options: [original, minimal]
         default: original
+      app_variant:
+        description: App identity (testing = independent LomaTunes Testing, never published)
+        type: choice
+        options: [main, testing]
+        default: main
       publish:
         description: Publish prerelease after all tests pass
         type: boolean
@@ -414,19 +419,32 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           }
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $testing = '${{ inputs.app_variant }}' -eq 'testing'
+          # Testing versions ALWAYS end in "Testing" (permanent rule);
+          # numeric VERSION stays platform-compatible.
+          $version = if ($testing) { '0.1.0' } else { (Get-Content package.json -Raw | ConvertFrom-Json).version }
+          $versionDisplay = if ($testing) { '0.1.0Testing' } else { $version }
+          $setupName = if ($testing) { "LomaTunes-Testing-Setup-$versionDisplay.exe" } else { "LomaTunes-Setup-$version.exe" }
           New-Item -ItemType Directory -Force installer\Output | Out-Null
-          $outFile = (Join-Path (Resolve-Path installer\Output).Path "LomaTunes-Setup-$version.exe")
+          $outFile = (Join-Path (Resolve-Path installer\Output).Path $setupName)
           $distDir = (Resolve-Path dist\LomaTunes).Path
+          $identityDefs = @()
+          if ($testing) {
+            # Own executable identity: same binary renamed, identity
+            # (data dir/title/AUMID) derives from the exe name.
+            Rename-Item (Join-Path $distDir 'LomaTunes.exe') 'LomaTunesTesting.exe'
+            # Testing never self-updates into the main app.
+            Remove-Item (Join-Path $distDir 'LomaTunes-Update.ps1') -ErrorAction SilentlyContinue
+            $identityDefs = @('/DPRODUCTNAME=LomaTunes Testing','/DEXENAME=LomaTunesTesting.exe','/DDATADIRNAME=LomaTunes Testing','/DINSTALLDIRNAME=LomaTunes Testing',"/DVERSIONDISPLAY=$versionDisplay")
+          }
           if ('${{ inputs.installer_variant }}' -eq 'online') {
             $payload = Get-Content installer\python-payload.json -Raw | ConvertFrom-Json
             Write-Host "Online installer: Python payload $($payload.version) $($payload.url)"
-            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" installer\LomaTunes.nsi
+            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" @identityDefs installer\LomaTunes.nsi
           } else {
-            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" installer\LomaTunes.nsi
+            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" @identityDefs installer\LomaTunes.nsi
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setupName = "LomaTunes-Setup-$version.exe"
           $setup = "installer\Output\$setupName"
           if (-not (Test-Path $setup)) { throw "Installer not produced: $setup" }
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
@@ -443,11 +461,16 @@ jobs:
         if: success() && (inputs.target == 'installer' || inputs.target == 'all')
         shell: pwsh
         run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $setup = (Resolve-Path "installer\Output\LomaTunes-Setup-$version.exe").Path
+          $testing = '${{ inputs.app_variant }}' -eq 'testing'
+          $appName = if ($testing) { 'LomaTunes Testing' } else { 'LomaTunes' }
+          $exeName = if ($testing) { 'LomaTunesTesting.exe' } else { 'LomaTunes.exe' }
+          $procName = if ($testing) { 'LomaTunesTesting' } else { 'LomaTunes' }
+          $version = if ($testing) { '0.1.0Testing' } else { (Get-Content package.json -Raw | ConvertFrom-Json).version }
+          $setupFile = if ($testing) { "LomaTunes-Testing-Setup-$version.exe" } else { "LomaTunes-Setup-$version.exe" }
+          $setup = (Resolve-Path "installer\Output\$setupFile").Path
           # Seed disposable cache + user data before installing: setup
           # must clear only cache folders and preserve user data.
-          $dataDir = "$env:LOCALAPPDATA\LomaTunes"
+          $dataDir = "$env:LOCALAPPDATA\$appName"
           foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
             New-Item -ItemType Directory -Force (Join-Path $dataDir $cacheDir) | Out-Null
             Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
@@ -455,8 +478,8 @@ jobs:
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
           $proc = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
           if ($proc.ExitCode -ne 0) { $plog = Join-Path $env:TEMP 'lomatunes-prerequisites.log'; if (Test-Path $plog) { Get-Content $plog }; throw "Setup failed: $($proc.ExitCode)" }
-          $appDir = "$env:LOCALAPPDATA\Programs\LomaTunes"
-          foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py','ffmpeg\ffmpeg.exe','ffmpeg\LICENSE.txt','ffmpeg\FFMPEG-NOTICE.txt')) {
+          $appDir = "$env:LOCALAPPDATA\Programs\$appName"
+          foreach ($must in @($exeName,'Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py','ffmpeg\ffmpeg.exe','ffmpeg\LICENSE.txt','ffmpeg\FFMPEG-NOTICE.txt')) {
             if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
           }
           # Bundled FFmpeg must actually run from the installed
@@ -468,23 +491,23 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $ffmpegVersion -notmatch 'ffmpeg version') { throw "Installed ffmpeg.exe -version failed: $ffmpegVersion" }
           if ($ffmpegVersion -match '--enable-gpl' -or $ffmpegVersion -match '--enable-nonfree') { throw 'Installed ffmpeg.exe is a GPL/nonfree build' }
           Write-Host "Installed FFmpeg OK: $(($ffmpegVersion -split "`n")[0].Trim()) (static, no DLLs)"
-          $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LomaTunes.lnk"
+          $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$appName.lnk"
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing' }
-          if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing by default' }
+          if (-not (Test-Path "$env:USERPROFILE\Desktop\$appName.lnk")) { throw 'Desktop shortcut missing by default' }
           foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
             if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Installer did not clear $cacheDir" }
           }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'Installer removed user data while clearing cache' }
           $installedVersion = Get-Content (Join-Path $dataDir 'installed-version.txt') -Raw
-          $packageVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $packageVersion = $version
           if ($installedVersion.Trim() -ne $packageVersion) { throw "Installed version marker mismatch: $installedVersion vs $packageVersion" }
           Write-Host "Installer cache clear OK; user data preserved; version $packageVersion"
           .\scripts\workflow-timing.ps1 mark install_end
-          Start-Process (Join-Path $appDir 'LomaTunes.exe') -WorkingDirectory $appDir
+          Start-Process (Join-Path $appDir $exeName) -WorkingDirectory $appDir
           $app = $null
           foreach ($i in 1..20) {
             Start-Sleep -Seconds 1
-            $app = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $app = Get-Process -Name $procName -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($app) { break }
           }
           if (-not $app) { throw 'LomaTunes process did not start' }
@@ -498,7 +521,7 @@ jobs:
           $searchQuery = if ('${{ inputs.ui_variant }}' -eq 'minimal') { '' } else { 'lofi beats' }
           & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery
           $uiOk = ($LASTEXITCODE -eq 0)
-          $log = "$env:LOCALAPPDATA\LomaTunes\logs\startup.log"
+          $log = "$env:LOCALAPPDATA\$appName\logs\startup.log"
           if (Test-Path $log) { Write-Host '--- startup.log ---'; Get-Content $log }
           if (-not $uiOk) { throw "Interface/search check failed (see check-ui output above; expected element '$expected')" }
           if ('${{ inputs.ui_variant }}' -ne 'minimal') {
@@ -531,14 +554,14 @@ jobs:
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
           .\scripts\workflow-timing.ps1 mark launch_end
           # User data must survive uninstall by default.
-          $dataDir = "$env:LOCALAPPDATA\LomaTunes"
+          $dataDir = "$env:LOCALAPPDATA\$appName"
           New-Item -ItemType Directory -Force $dataDir | Out-Null
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
           $uninstaller = Get-ChildItem $appDir -Filter 'uninstall.exe' | Select-Object -First 1
           if (-not $uninstaller) { throw 'Uninstaller missing' }
           $un = Start-Process $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
           if ($un.ExitCode -ne 0) { throw "Uninstall failed: $($un.ExitCode)" }
-          if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after uninstall' }
+          if (Test-Path (Join-Path $appDir $exeName)) { throw 'App executable remains after uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by uninstall' }
           .\scripts\workflow-timing.ps1 mark uninstall_end
           # Reinstall (update path) opting out of the desktop shortcut:
@@ -550,9 +573,9 @@ jobs:
           }
           $proc2 = Start-Process $setup -ArgumentList '/S','/DESKTOPICON=0' -Wait -PassThru
           if ($proc2.ExitCode -ne 0) { throw "Reinstall failed: $($proc2.ExitCode)" }
-          if (-not (Test-Path (Join-Path $appDir 'LomaTunes.exe'))) { throw 'Reinstall missing LomaTunes.exe' }
+          if (-not (Test-Path (Join-Path $appDir $exeName))) { throw 'Reinstall missing LomaTunes.exe' }
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing after reinstall' }
-          if (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk") { throw 'Desktop shortcut remains after opting out' }
+          if (Test-Path "$env:USERPROFILE\Desktop\$appName.lnk") { throw 'Desktop shortcut remains after opting out' }
           # The desktop shortcut once rendered blank because it relied on
           # Explorer extracting the exe's embedded icon; it must carry an
           # explicit IconLocation to the shipped LomaTunes.ico.
@@ -571,7 +594,7 @@ jobs:
           $uninstaller2 = Get-ChildItem $appDir -Filter 'uninstall.exe' | Select-Object -First 1
           $un2 = Start-Process $uninstaller2.FullName -ArgumentList '/S' -Wait -PassThru
           if ($un2.ExitCode -ne 0) { throw "Second uninstall failed: $($un2.ExitCode)" }
-          if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after second uninstall' }
+          if (Test-Path (Join-Path $appDir $exeName)) { throw 'App executable remains after second uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by second uninstall' }
           .\scripts\workflow-timing.ps1 mark reinstall_end
 
@@ -579,13 +602,12 @@ jobs:
       # uninstall/reinstall tests all passed. The Setup is the main
       # Release asset; a SHA256 file accompanies it.
       - name: Publish prerelease with installer
-        if: success() && inputs.publish && inputs.ui_variant == 'original' && (inputs.target == 'installer' || inputs.target == 'all')
+        if: success() && inputs.publish && inputs.app_variant == 'main' && inputs.ui_variant == 'original' && (inputs.target == 'installer' || inputs.target == 'all')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $setupName = "LomaTunes-Setup-$version.exe"
           $setup = "installer\Output\$setupName"
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
           "$hash  $setupName" | Set-Content "installer\Output\$setupName.sha256"
@@ -649,7 +671,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: LomaTunes-Setup-${{ github.sha }}
-          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes-Setup-*.exe
+          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes*-Setup-*.exe
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

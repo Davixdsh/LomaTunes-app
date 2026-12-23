@@ -84,7 +84,9 @@ test('NSIS script: per-user install, shortcuts, prerequisites, data preserved', 
   const nsi = read('installer/LomaTunes.nsi');
   const ps1 = read('installer/install-prerequisites.ps1');
   assert.match(nsi, /LomaTunes-Setup-\$\{VERSION\}\.exe/);
-  assert.match(nsi, /InstallDir "\$LOCALAPPDATA\\Programs\\LomaTunes"/);
+  assert.match(nsi, /InstallDir "\$LOCALAPPDATA\\Programs\\\$\{INSTALLDIRNAME\}"/);
+  assert.match(nsi, /!define INSTALLDIRNAME "LomaTunes"/);
+  assert.match(nsi, /Testing versions ALWAYS end in/);
   assert.match(nsi, /RequestExecutionLevel user/);
   assert.match(nsi, /CreateShortCut "\$SMPROGRAMS\\\$\{PRODUCTNAME\}\.lnk"/);
   assert.doesNotMatch(nsi, /MUI_FINISHPAGE_SHOWREADME_NOTCHECKED/);

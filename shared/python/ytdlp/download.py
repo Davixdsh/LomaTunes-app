@@ -111,7 +111,7 @@ def _offline_dir(download_dir=None):
         return download_dir
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
-        return os.path.join(local_app_data, "LomaTunes", "offline")
+        return os.path.join(local_app_data, os.environ.get("LOMATUNES_DATA_DIR_NAME", "LomaTunes"), "offline")
     return os.path.join(os.path.expanduser("~"), ".lomatunes", "offline")
 
 def _artwork_ext_for(data):

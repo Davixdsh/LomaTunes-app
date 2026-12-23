@@ -74,7 +74,7 @@ def _profile_suffix():
 
 def _folder():
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    folder = (os.path.join(base, "LomaTunes")
+    folder = (os.path.join(base, os.environ.get("LOMATUNES_DATA_DIR_NAME", "LomaTunes"))
               if os.environ.get("LOCALAPPDATA")
               else os.path.join(base, ".lomatunes"))
     os.makedirs(folder, exist_ok=True)

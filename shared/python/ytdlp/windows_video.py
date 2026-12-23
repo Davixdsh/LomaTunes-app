@@ -88,7 +88,7 @@ def _ffmpeg_candidates():
     dirs.append(os.getcwd())
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app_data:
-        dirs.append(os.path.join(local_app_data, "LomaTunes"))
+        dirs.append(os.path.join(local_app_data, os.environ.get("LOMATUNES_DATA_DIR_NAME", "LomaTunes")))
     names = ("ffmpeg.exe", "ffmpeg") if os.name == "nt" else ("ffmpeg", "ffmpeg.exe")
     candidates = []
     for directory in dirs:
@@ -121,7 +121,7 @@ def cache_dir(explicit: Optional[str] = None) -> str:
         return explicit
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app_data:
-        return os.path.join(local_app_data, "LomaTunes", "cache", "video-remux")
+        return os.path.join(local_app_data, os.environ.get("LOMATUNES_DATA_DIR_NAME", "LomaTunes"), "cache", "video-remux")
     return os.path.join(tempfile.gettempdir(), "LomaTunes", "cache", "video-remux")
 
 

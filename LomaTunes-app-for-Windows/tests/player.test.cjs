@@ -165,7 +165,11 @@ test('SMTC flyout metadata: song, artist, album line and cover reach native', ()
 
 test('SMTC identity: explicit AUMID in process and process', () => {
   const main = read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
-  assert.match(main, /SetCurrentProcessExplicitAppUserModelID\(L"ThisIsLoma\.LomaTunes"\)/);
+  assert.match(main, /SetCurrentProcessExplicitAppUserModelID\(lomatunes_identity::AppUserModelId\(\)\)/);
+  const identity = read('native/LomaTunesPlayer/AppIdentity.h');
+  assert.match(identity, /ThisIsLoma\.LomaTunes"/);
+  assert.match(identity, /ThisIsLoma\.LomaTunesTesting/);
+  assert.match(identity, /LomaTunes Testing/);
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
   assert.match(engine, /IsNextEnabled\(true\)/);
   assert.match(engine, /IsPreviousEnabled\(true\)/);

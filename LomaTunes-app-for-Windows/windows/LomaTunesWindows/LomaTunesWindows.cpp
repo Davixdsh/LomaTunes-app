@@ -2,6 +2,7 @@
 //
 
 #include "pch.h"
+#include "../../native/LomaTunesPlayer/AppIdentity.h"
 #include "LomaTunesWindows.h"
 
 #include "AutolinkedNativeModules.g.h"
@@ -61,7 +62,7 @@ std::wstring StartupLogPath() {
   }
   std::wstring dir{localAppData};
   CoTaskMemFree(localAppData);
-  dir += L"\\LomaTunes";
+  dir += L"\\" + lomatunes_identity::DataDirName();
   CreateDirectoryW(dir.c_str(), nullptr);
   dir += L"\\logs";
   CreateDirectoryW(dir.c_str(), nullptr);
@@ -94,7 +95,7 @@ void ConfigureAsyncStoragePath() {
   }
   std::wstring dir{localAppData};
   CoTaskMemFree(localAppData);
-  dir += L"\\LomaTunes";
+  dir += L"\\" + lomatunes_identity::DataDirName();
   CreateDirectoryW(dir.c_str(), nullptr);
   auto properties = winrt::Windows::ApplicationModel::Core::CoreApplication::Properties();
   properties.Insert(L"React-Native-Community-Async-Storage-Database-Path",
@@ -678,7 +679,11 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   // SMTC volume flyout ("LomaTunes.exe"). The installer stamps the same
   // ID on the Start Menu/desktop shortcuts so Windows resolves the app
   // name and icon from them.
-  SetCurrentProcessExplicitAppUserModelID(L"ThisIsLoma.LomaTunes");
+  SetCurrentProcessExplicitAppUserModelID(lomatunes_identity::AppUserModelId());
+  if (lomatunes_identity::IsTesting()) {
+    SetEnvironmentVariableW(L"LOMATUNES_DATA_DIR_NAME", L"LomaTunes Testing");
+    SetEnvironmentVariableW(L"LOMATUNES_APP_VERSION_DISPLAY", L"0.1.0Testing");
+  }
   winrt::init_apartment(winrt::apartment_type::single_threaded);
 
   // Join the Windows App SDK Framework package (1.8) to this process.
@@ -779,7 +784,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   // Get the AppWindow so we can configure its initial title and size
   auto appWindow{reactNativeWin32App.AppWindow()};
-  appWindow.Title(L"LomaTunes");
+  appWindow.Title(lomatunes_identity::DisplayName());
   g_appWindow = appWindow;
   CaptureUiQueue();
   // Re-apply the chrome after Start() actually shows the window and on

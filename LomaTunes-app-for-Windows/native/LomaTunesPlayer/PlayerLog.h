@@ -4,6 +4,7 @@
 // Callers pass only stage/status/size/mime/protocol/timing fields: never
 // signed URLs, header values, cookies or tokens.
 #include <windows.h>
+#include "AppIdentity.h"
 
 #include <chrono>
 #include <cstdio>
@@ -30,8 +31,8 @@ inline std::wstring LogPath() {
   wchar_t local[MAX_PATH] = {};
   DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
   if (length == 0 || length >= MAX_PATH) return L"";
-  std::wstring dir = std::wstring(local) + L"\\LomaTunes\\logs";
-  CreateDirectoryW((std::wstring(local) + L"\\LomaTunes").c_str(), nullptr);
+  std::wstring dir = std::wstring(local) + L"\\" + lomatunes_identity::DataDirName() + L"\\logs";
+  CreateDirectoryW((std::wstring(local) + L"\\" + lomatunes_identity::DataDirName()).c_str(), nullptr);
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir + L"\\startup.log";
 }

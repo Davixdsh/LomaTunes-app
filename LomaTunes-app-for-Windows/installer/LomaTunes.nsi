@@ -48,10 +48,28 @@ SetCompressor /SOLID lzma
   !endif
 !endif
 
-!define PRODUCTNAME "LomaTunes"
+; Identity defines: main defaults; Testing build overrides all of
+; them (/DPRODUCTNAME="LomaTunes Testing" /DEXENAME=LomaTunesTesting.exe
+; /DDATADIRNAME="LomaTunes Testing" /DINSTALLDIRNAME="LomaTunes Testing"
+; /DVERSIONDISPLAY=0.1.0Testing). Testing versions ALWAYS end in
+; "Testing"; VERSION stays numeric for Windows metadata.
+!ifndef PRODUCTNAME
+  !define PRODUCTNAME "LomaTunes"
+!endif
+!ifndef EXENAME
+  !define EXENAME "LomaTunes.exe"
+!endif
+!ifndef DATADIRNAME
+  !define DATADIRNAME "LomaTunes"
+!endif
+!ifndef INSTALLDIRNAME
+  !define INSTALLDIRNAME "LomaTunes"
+!endif
+!ifndef VERSIONDISPLAY
+  !define VERSIONDISPLAY "${VERSION}"
+!endif
 !define PUBLISHER "ThisIsLoma"
-!define EXENAME "LomaTunes.exe"
-!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LomaTunes"
+!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define ICONFILE "..\windows\LomaTunesWindows\LomaTunesWindows.ico"
 
 !include MUI2.nsh
@@ -61,7 +79,7 @@ SetCompressor /SOLID lzma
 Name "${PRODUCTNAME}"
 BrandingText "${PUBLISHER}"
 OutFile "${OUTFILE}"
-InstallDir "$LOCALAPPDATA\Programs\LomaTunes"
+InstallDir "$LOCALAPPDATA\Programs\${INSTALLDIRNAME}"
 RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
@@ -71,8 +89,8 @@ VIAddVersionKey "ProductName" "${PRODUCTNAME}"
 VIAddVersionKey "FileDescription" "${PRODUCTNAME} Setup"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
-VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "${VERSIONDISPLAY}"
+VIAddVersionKey "ProductVersion" "${VERSIONDISPLAY}"
 
 !define MUI_ICON "${ICONFILE}"
 !define MUI_UNICON "${ICONFILE}"
@@ -274,7 +292,7 @@ Section "Install"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-  WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSIONDISPLAY}"
   WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "${PUBLISHER}"
   WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\LomaTunes.ico"
@@ -287,13 +305,13 @@ Section "Install"
   WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" $0
 
   ; Disposable caches only; user data preserved.
-  RMDir /r "$LOCALAPPDATA\LomaTunes\audio_cache"
-  RMDir /r "$LOCALAPPDATA\LomaTunes\video_cache"
-  RMDir /r "$LOCALAPPDATA\LomaTunes\cache"
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\audio_cache"
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\video_cache"
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\cache"
   RMDir /r "$INSTDIR\python-app\ytdlp\__pycache__"
-  CreateDirectory "$LOCALAPPDATA\LomaTunes"
-  FileOpen $0 "$LOCALAPPDATA\LomaTunes\installed-version.txt" w
-  FileWrite $0 "${VERSION}"
+  CreateDirectory "$LOCALAPPDATA\${DATADIRNAME}"
+  FileOpen $0 "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" w
+  FileWrite $0 "${VERSIONDISPLAY}"
   FileClose $0
 SectionEnd
 
@@ -311,7 +329,7 @@ Section "Uninstall"
   ; User data kept by default; ask only when interactive.
   ${IfNot} ${Silent}
     MessageBox MB_YESNO|MB_DEFBUTTON2 "$(removeUserData)" /SD IDNO IDNO keepData
-    RMDir /r "$LOCALAPPDATA\LomaTunes"
+    RMDir /r "$LOCALAPPDATA\${DATADIRNAME}"
     keepData:
   ${EndIf}
 SectionEnd

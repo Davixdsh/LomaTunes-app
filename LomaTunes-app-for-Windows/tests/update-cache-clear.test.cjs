@@ -84,7 +84,7 @@ test('cache classification never matches user-data prefixes', () => {
 test('installer clears physical cache folders and preserves data directory', () => {
   const nsi = read('installer/LomaTunes.nsi');
   for (const folder of ['audio_cache', 'video_cache', 'cache']) {
-    assert.ok(nsi.includes(`RMDir /r "$LOCALAPPDATA\\LomaTunes\\${folder}"`), folder);
+    assert.ok(nsi.includes(`RMDir /r "$LOCALAPPDATA\\\${DATADIRNAME}\\${folder}"`), folder);
   }
   assert.match(nsi, /installed-version\.txt/);
   assert.doesNotMatch(nsi, /AsyncStorage\.db/);
