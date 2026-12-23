@@ -12,6 +12,7 @@ import { backdropArtworkUrl } from '../../utils/artworkUrl';
 import PlayerControls from '../../components/PlayerControls';
 import AddToPlaylistModal from '../../components/AddToPlaylistModal';
 import styles from './Player.styles';
+import useLomaMixTransition from './useLomaMixTransition';
 
 /**
  * Player audio branch: artwork, controls, lyrics and queue.
@@ -61,6 +62,8 @@ export default function PlayerAudioView({
   // Stacked only in idle lyrics mode: while the user is touching the
   // Player (buttons, scrolling) lyrics stay off screen entirely and
   // only return after the idle timeout.
+  const { outgoing, progress: mixProgress } = useLomaMixTransition(currentTrack);
+  const outgoingOpacity = mixProgress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
   const stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout?.playerStacked;
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
@@ -74,6 +77,19 @@ export default function PlayerAudioView({
         onAspectRatio={setArtworkRatio}
         placeholderText="♪"
       />
+      {outgoing && (
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { opacity: outgoingOpacity }]}>
+          <TrackArtwork
+            uri={outgoing.artworkUrl}
+            extraUris={outgoing.artworkFallbackUrl}
+            videoId={outgoing.videoId || outgoing.id}
+            highResolution
+            style={styles.artwork}
+            resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
+            placeholderText="♪"
+          />
+        </Animated.View>
+      )}
     </View>
   );
   const identityRow = stackedLyrics ? (
@@ -93,6 +109,12 @@ export default function PlayerAudioView({
           <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
             blurRadius={24} resizeMode="cover" placeholderText="" />
         </View>
+        {outgoing && (
+          <Animated.View style={[styles.backdropOverscan, { opacity: outgoingOpacity }]}>
+            <TrackArtwork uri={backdropArtworkUrl(outgoing.artworkUrl)} extraUris={backdropArtworkUrl(outgoing.artworkFallbackUrl)} videoId={outgoing.videoId || outgoing.id}
+              blurRadius={24} resizeMode="cover" placeholderText="" />
+          </Animated.View>
+        )}
         <View style={[styles.backdropOverscan, styles.lyricsBackdropTint]} />
       </View>
     )}
