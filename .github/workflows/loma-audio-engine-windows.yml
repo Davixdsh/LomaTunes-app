@@ -5,10 +5,21 @@ name: LomaAudioEngine Windows MSVC/WASAPI smoke
 # target, then a WASAPI shared-mode probe and a real facade
 # load/play/pause/seek/unload of a generated WAV through the
 # pinned bundled FFmpeg payload. No npm, no installer, no
-# Release, no merge. Manual dispatch only, like the main
-# Windows workflow, so pushes do not burn attempts.
+# Release, no merge. workflow_dispatch only works once this file
+# reaches the default branch, so on the feature branch it runs
+# on pushes that touch the engine/facade/smoke paths below --
+# nothing else burns a runner.
 on:
   workflow_dispatch:
+  push:
+    branches: [feature/lomamix-visual-transition]
+    paths:
+      - 'shared/native/loma-audio-engine/**'
+      - 'LomaTunes-app-for-Windows/native/LomaTunesPlayer/AudioEngineFacade.*'
+      - 'LomaTunes-app-for-Windows/tools/loma-audio-engine-smoke/**'
+      - 'LomaTunes-app-for-Windows/installer/ffmpeg-payload.json'
+      - 'LomaTunes-app-for-Windows/tools/build-ffmpeg.ps1'
+      - '.github/workflows/loma-audio-engine-windows.yml'
 
 permissions:
   contents: read
