@@ -52,6 +52,11 @@ def enableProguardInReleaseBuilds = (findProperty('android.enableProguardInRelea
 def jscFlavor = 'org.webkit:android-jsc:+'
 
 def lomaKiosk = providers.gradleProperty("lomaKiosk").orElse("false").get().toBoolean()
+// LomaAudioEngine (Testing opt-in): native build only when Davi
+// explicitly builds with -PlomaAudioEngineTesting=true, so the
+// default APK build never compiles the engine or needs the NDK
+// CMake path. The JS toggle also stays hidden without it.
+def lomaAudioEngineTesting = providers.gradleProperty("lomaAudioEngineTesting").orElse("false").get().toBoolean()
 def kioskSigningValue = { String property ->
     def value = findProperty(property)?.toString()
     if (!value) throw new GradleException("Defina " + property + " no gradle.properties privado para assinar o quiosque.")
@@ -75,6 +80,7 @@ android {
         applicationId (lomaKiosk ? 'com.lomatunes.app.box' : 'com.lomatunes.app')
         minSdkVersion (lomaKiosk ? 30 : rootProject.ext.minSdkVersion)
         buildConfigField "boolean", "LOMA_KIOSK", lomaKiosk.toString()
+        buildConfigField "boolean", "LOMA_AUDIO_ENGINE_TESTING", lomaAudioEngineTesting.toString()
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 67
         versionName "1.0.65"
@@ -110,6 +116,21 @@ android {
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
             crunchPngs (findProperty('android.enablePngCrunchInReleaseBuilds')?.toBoolean() ?: true)
+        }
+    }
+    if (lomaAudioEngineTesting) {
+        externalNativeBuild {
+            cmake {
+                path "src/main/cpp/CMakeLists.txt"
+                version "3.22.1"
+            }
+        }
+        defaultConfig {
+            externalNativeBuild {
+                cmake {
+                    cppFlags "-std=c++20"
+                }
+            }
         }
     }
     packagingOptions {
