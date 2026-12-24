@@ -95,6 +95,19 @@ export function layerOpacities(progress, options = {}) {
   const t = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0));
   const leadRaw = Number(options.leadProgress);
   const lead = Math.min(1, Math.max(0, Number.isFinite(leadRaw) ? leadRaw : 0));
+  // Windows (Davi 0.1.16Testing): a preview Image mounted under the
+  // current cover still PAINTS OVER it on RNW Fabric (Composition
+  // visual order is not tree order), so the next cover appeared the
+  // moment the track started. The proven Windows blend is the
+  // preview fading IN over the opaque current layer (0.1.6Testing,
+  // Davi saw the crossfade); the visual result is the same gradual
+  // reveal, and the current cover stays fully visible until the
+  // lead window. Android tree order is honoured, so there the
+  // current layer fades OUT over the untouched preview (Davi's
+  // exact design).
+  if (options.os === 'windows' && !options.hasOutgoing) {
+    return { outgoing: 1 - t, incoming: 1, preview: lead, current: 1 };
+  }
   return {
     outgoing: 1 - t,
     incoming: 1,

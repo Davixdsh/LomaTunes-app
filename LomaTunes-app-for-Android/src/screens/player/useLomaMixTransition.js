@@ -323,28 +323,27 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       stopLead(true);
       return undefined;
     }
-    // Davi's design, exactly: the next cover/backdrop are mounted
-    // UNDERNEATH from when the track starts playing, already at
-    // 100%. The transition is only the current layers' opacity
-    // lowering in the lead window -- no incoming animation, no
-    // late mount. On Windows the current layer's key includes the
-    // preview id, so it remounts over the preview and paints on
-    // top; Android tree order already puts current above preview.
+    // Preview mounts ONLY inside the lead window. Mounting it under
+    // the current cover from track start made the NEXT cover paint
+    // over the current one on RNW (Davi 0.1.16Testing: cover jumped
+    // straight to the next track as soon as the track started), and
+    // two extra large images (cover + blurred backdrop) composited
+    // for the whole track while the karaoke froze and jumped ahead.
+    // Inside the window the blend is layerOpacities' per-platform
+    // assignment; before it, nothing extra is mounted at all.
     if (proofTimerRef.current) return undefined;
-    if (previewIdRef.current !== nextId) {
-      previewIdRef.current = nextId;
-      if (mountedRef.current) setPreview(nextTrackRef.current);
-    }
     if (!playback.isPlaying) {
-      // Paused: preview stays mounted, progress frozen at position.
       if (leadAnimationRef.current) {
         leadAnimationRef.current.stop();
         leadAnimationRef.current = null;
       }
       return undefined;
     }
+    let cancelled = false;
+    let timer = null;
+    let frame = null;
     const tick = () => {
-      if (proofTimerRef.current) return;
+      if (cancelled || proofTimerRef.current) return;
       const clock = playbackRef.current.clockRef?.current;
       const positionMs = interpolatedPosition(
         clock, monotonicNowMs(), true, playbackRef.current.durationMs);
@@ -354,36 +353,37 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
         leadMs,
         hasNext: Boolean(nextTrackRef.current),
       });
-      // Before the lead window the preview simply waits underneath
-      // at progress 0; seeking back returns progress to 0 without
-      // unmounting it.
       if (state.phase === 'idle') {
-        if (mountedRef.current) setLeadProgress(0);
+        // Outside the lead window: no preview, no per-frame work.
+        // A slow 250 ms check is enough to enter the window; the
+        // old rAF loop ran the whole track competing with the
+        // karaoke clock (lyrics froze, then jumped to the correct
+        // position -- Davi 0.1.16Testing vs fluent main).
+        if (previewIdRef.current !== null) {
+          previewIdRef.current = null;
+          if (mountedRef.current) { setPreview(null); setLeadProgress(0); }
+        }
+        timer = setTimeout(tick, 250);
         return;
       }
       if (previewIdRef.current !== nextId) {
         previewIdRef.current = nextId;
         if (mountedRef.current) setPreview(nextTrackRef.current);
       }
-      // Progress straight from the playback clock every frame-ish
-      // tick: pause freezes it (position stops), seek moves it,
-      // and it can never jump 0->1 unless the position does.
       if (mountedRef.current) {
         const nextProgress = easeInOutProgress(state.progress);
         setLeadProgress((previous) =>
           Math.abs(previous - nextProgress) > 0.002 || nextProgress >= 1
             ? nextProgress : previous);
       }
+      frame = requestFrame(tick);
     };
-    let frame = null;
-    let cancelled = false;
-    const loop = () => {
-      if (cancelled) return;
-      tick();
-      frame = requestFrame(loop);
+    tick();
+    return () => {
+      cancelled = true;
+      if (timer != null) clearTimeout(timer);
+      if (frame != null) cancelFrame(frame);
     };
-    loop();
-    return () => { cancelled = true; if (frame != null) cancelFrame(frame); };
   }, [playback.isPlaying, playback.durationMs, leadMs, nextId, currentId,
     stopLead]);
   // Track actually changed: if it is the revealed preview, land

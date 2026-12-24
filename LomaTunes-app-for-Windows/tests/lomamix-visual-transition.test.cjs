@@ -540,15 +540,23 @@ test('manual list: local queue on, About version 0.1.8Testing', () => {
   assert.match(ui, /player cover colour diagnostic/);
 });
 
-test('LomaMix direction: current fades OUT, next untouched at 100% behind', () => {
+test('LomaMix direction: current visible until lead, gradual reveal', () => {
   const u = loadUtil();
-  // Davi 2026-12-24: current cover/backdrop opacity lowers to zero
-  // revealing the next already at 100% behind, on BOTH platforms.
+  // Davi 0.1.16Testing: preview mounted under current from track
+  // start PAINTED OVER it on RNW -- next cover appeared at track
+  // start. Windows proven blend: preview fades in over opaque
+  // current (0.1.6Testing). Android: current fades out over the
+  // untouched preview (Davi exact design, tree order honoured).
+  for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+    const win = u.layerOpacities(0, {os: 'windows', leadProgress: p});
+    assert.equal(win.current, 1, 'windows current opaque until change');
+    assert.equal(win.preview, p, 'windows preview reveals gradually');
+    const and = u.layerOpacities(0, {os: 'android', leadProgress: p});
+    assert.equal(and.preview, 1, 'android preview untouched');
+    assert.equal(and.current, 1 - p, 'android current fades out');
+  }
   for (const os of ['windows', 'android']) {
     for (const p of [0, 0.25, 0.5, 0.75, 1]) {
-      const lead = u.layerOpacities(0, {os, leadProgress: p});
-      assert.equal(lead.preview, 1, os + ' preview untouched');
-      assert.equal(lead.current, 1 - p, os + ' current fades out');
       const skip = u.layerOpacities(p, {os, hasOutgoing: true});
       assert.equal(skip.current, 1, os + ' incoming untouched');
       assert.equal(skip.outgoing, 1 - p, os + ' outgoing fades out');
@@ -572,4 +580,17 @@ test('LomaMix direction: current fades OUT, next untouched at 100% behind', () =
   assert.equal(u.easeInOutProgress(1), 1);
   assert.ok(Math.abs(u.easeInOutProgress(0.5) - 0.5) < 1e-9);
   assert.ok(u.easeInOutProgress(0.25) < 0.25);
+});
+
+test('preview mounts only in lead window; lyrics match main drivers', () => {
+  const hook = read('LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition.js');
+  assert.match(hook, /Preview mounts ONLY inside the lead window/);
+  assert.match(hook, /setTimeout\(tick, 250\)/);
+  // Main lyrics behaviour: native-driver line opacity, 0.5px karaoke
+  // paint threshold. Branch JS-driver + 0.25px froze lyrics then
+  // jumped ahead (Davi 0.1.16Testing).
+  const lines = read('LomaTunes-app-for-Android/src/components/LyricsLines.js');
+  assert.match(lines, /useNativeDriver: true/);
+  const karaoke = read('LomaTunes-app-for-Android/src/components/LyricsKaraoke.js');
+  assert.match(karaoke, /> 0\.5\)/);
 });

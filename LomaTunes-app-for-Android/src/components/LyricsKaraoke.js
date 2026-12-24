@@ -93,10 +93,10 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
     const value = fillValues[index];
     if (!segment || !value) return;
     const target = width * segmentProgress(segment, displayMs);
-    // 0.25px paint threshold: the old 1px step made slow final
-    // words of a line advance in visible jumps (stutter at line
-    // ends); only the active segment paints per frame.
-    if (Math.abs((paintedWidthsRef.current.get(index) || 0) - target) > 0.25) {
+    // Main's 0.5px paint threshold (branch 0.25px doubled Animated
+    // width writes/layout per frame and lyrics froze then jumped
+    // ahead, Davi 0.1.16Testing).
+    if (Math.abs((paintedWidthsRef.current.get(index) || 0) - target) > 0.5) {
       paintedWidthsRef.current.set(index, target);
       value.setValue(target);
     }

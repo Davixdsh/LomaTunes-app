@@ -4,7 +4,7 @@
  */
 
 import React, { useRef, useEffect } from 'react';
-import { View, Text, Animated, Easing, Linking, Platform } from 'react-native';
+import { View, Text, Animated, Easing, Linking } from 'react-native';
 
 import Focusable from './Focusable';
 import { SegmentText } from './LyricsKaraoke';
@@ -18,7 +18,7 @@ const LineRow = React.memo(function LineRow({ text, romanized, script, active, f
   const opacity = useRef(new Animated.Value(target)).current;
   useEffect(() => {
     if (reduceMotion || highContrast) { opacity.setValue(target); return undefined; }
-    const animation = Animated.timing(opacity, { toValue: target, duration: 300, easing: Easing.bezier(0.26, 0.86, 0.44, 0.985), useNativeDriver: Platform.OS !== 'windows', isInteraction: false });
+    const animation = Animated.timing(opacity, { toValue: target, duration: 300, easing: Easing.bezier(0.26, 0.86, 0.44, 0.985), useNativeDriver: true, isInteraction: false });
     animation.start();
     return () => animation.stop();
   }, [target, opacity, reduceMotion, highContrast]);
