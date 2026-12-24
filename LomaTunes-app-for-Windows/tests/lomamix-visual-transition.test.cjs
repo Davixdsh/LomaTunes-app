@@ -182,9 +182,11 @@ test('LomaMix readiness: prefetch done/unavailable never proves drawable', () =>
   let w = u.artworkReadinessAfter(u.initialArtworkReadiness('s'), 'prefetch-unavailable');
   assert.equal(w.cover, 'pending'); // Windows: not definitive failure
   assert.equal(u.artworkSettled(w), false);
-  // Cover ready, backdrop pending -> wait; and vice versa.
+  // Cover proof starts the fade (backdrop shares the progress);
+  // requiring the backdrop event held outgoing opaque 1500ms on
+  // RNW and the change read as a dry swap (0.1.4Testing).
   s = u.artworkReadinessAfter(s, 'cover-load');
-  assert.equal(u.artworkSettled(s), false);
+  assert.equal(u.artworkSettled(s), true);
   s = u.artworkReadinessAfter(s, 'backdrop-load');
   assert.equal(u.artworkSettled(s), true);
   let r = u.artworkReadinessAfter(u.initialArtworkReadiness('s'), 'backdrop-load');
@@ -290,8 +292,8 @@ test('LomaMix readiness: late old-image events are discarded', () => {
   assert.equal(u.artworkEventAccepted(null, 'new-url|'), false);
   // Cover failure never settles backdrop and vice versa.
   let s = u.artworkReadinessAfter(state, 'cover-error');
-  assert.equal(s.backdrop, 'pending');
-  assert.equal(u.artworkSettled(s), false);
+  assert.equal(s.backdrop, 'pending'); // layers stay independent
+  assert.equal(u.artworkSettled(s), true); // cover fallback settles
   s = u.artworkReadinessAfter(s, 'backdrop-error');
   assert.equal(u.artworkSettled(s), true);
 });
@@ -322,9 +324,7 @@ test('LomaMix next preload settles readiness before the change', () => {
   let s = u.initialArtworkReadiness('sig');
   assert.equal(u.artworkSettled(s), false);
   s = u.artworkReadinessAfter(s, 'cover-load');
-  assert.equal(u.artworkSettled(s), false);
-  s = u.artworkReadinessAfter(s, 'backdrop-load');
-  assert.equal(u.artworkSettled(s), true);
+  assert.equal(u.artworkSettled(s), true); // cover proof is enough
   const animations = [];
   const c = u.createTransitionController({
     startAnimation: (plan, onFinished) => { animations.push(plan); return {stop() {}}; },
@@ -478,12 +478,12 @@ test('Player entry: no hidden preload layer greys the current cover', () => {
     // on RNW; CI screenshot cover went colourful (0.1.0) -> grey.
     assert.doesNotMatch(view, /lomamix-preload/, rel);
     assert.doesNotMatch(view, /preloadNext/, rel);
-    // Explicit layer order: current 1, outgoing 2, tint 3. Current
-    // cover is an absolute layer like its siblings.
-    assert.match(view, /key="lomamix-current-cover"[^>]*absoluteFillObject, \{zIndex: 1\}/);
-    assert.match(view, /key="lomamix-outgoing-cover"[^>]*zIndex: 2/);
-    assert.match(view, /key="lomamix-current-backdrop"[^>]*zIndex: 1/);
-    assert.match(view, /key="lomamix-outgoing-backdrop"[^>]*zIndex: 2/);
+    // Sibling order paints layers (outgoing after current); zIndex
+    // on RNW composition images could hide the fade (0.1.4Testing).
+    assert.match(view, /key="lomamix-current-cover"/);
+    assert.match(view, /key="lomamix-outgoing-cover"/);
+    assert.match(view, /key="lomamix-current-backdrop"/);
+    assert.match(view, /key="lomamix-outgoing-backdrop"/);
     // Outgoing layers never paint the grey placeholder.
     assert.equal((view.match(/transparentPlaceholder/g) || []).length, 2, rel);
   }
@@ -505,7 +505,7 @@ test('Player entry: hidden preload error never settles readiness', () => {
   const u = loadUtil();
   let s = u.initialArtworkReadiness('sig');
   s = u.artworkReadinessAfter(s, 'cover-load'); // preload proof
-  assert.equal(u.artworkSettled(s), false); // backdrop still pending
+  assert.equal(u.artworkSettled(s), true); // cover proof starts fade
   s = u.artworkReadinessAfter(s, 'timeout');
   assert.equal(u.artworkSettled(s), true);
 });

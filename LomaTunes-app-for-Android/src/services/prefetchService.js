@@ -206,8 +206,14 @@ function stateMatchesTrack(state, track) {
   if (state.sourceArtist == null || state.sourceTitle == null) return false;
   if (isContaminatedArtistName(state.sourceArtist)
       || isContaminatedArtistName(state.queryArtist)) return false;
-  return cleanArtistName(state.sourceArtist) === cleanArtistName(track.artist)
-    && String(state.sourceTitle) === String(track.title || '');
+  // Identity is the task key (profile + media type + videoId).
+  // Title/artist text drifts after prefetch (category-prefix
+  // cleanup, central identification); requiring exact text here
+  // discarded a ready audio URL on advance and re-extracted it,
+  // the small "Preparando URL do audio" gap Davi reported even
+  // with the next tracks loaded. Contaminated-artist states (the
+  // old wrong-clip-search guard) are still rejected above.
+  return true;
 }
 
 function identityPatch(track, resolvedSource = null) {
@@ -600,11 +606,12 @@ function buildWindowTasks(ahead, current, mode = 'audio') {
   for (let index = 0; index < ahead.length; index += 1) {
     const track = ahead[index];
     if (!track) continue;
-    // Audio first, then the clip, per track: the imminent next song is
-    // fully ready (both versions) before work starts on the one after.
-    // Audio mode: video only for Next #1 (720p); audio for all three.
-    const mediaTypes = mode === 'video' || index === 0
-      ? ['audio', 'video'] : ['audio'];
+    // Audio for all three next tracks first, clip last: extracting
+    // Next #1's clip between the audios delayed Next #2/#3 audio
+    // (and a clip antibot refusal could trip the circuit breaker
+    // before those audios were ready), so advancing re-extracted
+    // audio that should have been prefetched.
+    const mediaTypes = ['audio'];
     for (const mediaType of mediaTypes) {
       const key = taskKey(track, mediaType);
       let state = states.get(key);
@@ -625,13 +632,35 @@ function buildWindowTasks(ahead, current, mode = 'audio') {
         track,
         mediaType,
         offset: index + 1,
-        // Prefetch stays 720p even on Windows (the flip itself asks
-        // 1080p): 720p is muxed-preferred, so prefetching never
-        // triggers a local remux for a track that may not play.
-        quality: mediaType === 'video' && (mode !== 'video' || Platform.OS === 'windows')
-          ? '720p' : null,
+        quality: null,
       });
     }
+  }
+  // Clip tasks after every audio task (audio mode: Next #1 only at
+  // 720p; video mode: next three, 720p on Windows so prefetching
+  // never triggers a local remux for a track that may not play).
+  const videoCount = mode === 'video' ? ahead.length : Math.min(1, ahead.length);
+  for (let index = 0; index < videoCount; index += 1) {
+    const track = ahead[index];
+    if (!track) continue;
+    const key = taskKey(track, 'video');
+    let state = states.get(key);
+    if ((state?.status === 'ready' || state?.status === 'unavailable')
+        && !stateMatchesTrack(state, track)) {
+      states.delete(key);
+      state = null;
+    }
+    if (seen.has(key) || state?.status === 'downloading'
+      || state?.status === 'unavailable'
+      || (state?.status === 'error' && state.retryAfterAt > Date.now())
+      || (state?.status === 'ready' && !isStreamExpired(state))) continue;
+    seen.add(key);
+    tasks.push({
+      track,
+      mediaType: 'video',
+      offset: index + 1,
+      quality: mode !== 'video' || Platform.OS === 'windows' ? '720p' : null,
+    });
   }
   return tasks;
 }

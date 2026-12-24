@@ -150,8 +150,12 @@ export function artworkEventAccepted(state, eventSignature) {
 export function artworkSettled(state) {
   if (!state) return false;
   if (state.timedOut) return true;
-  const settled = value => value === 'ready' || value === 'failed';
-  return settled(state.cover) && settled(state.backdrop);
+  // Cover proof starts the fade; the backdrop shares the same
+  // progress and is normally already cached from the queue. Also
+  // requiring the backdrop component event held the outgoing cover
+  // opaque for the full 1500 ms wait whenever that event lagged on
+  // RNW, so the change read as a dry swap (Davi 0.1.4Testing).
+  return state.cover === 'ready' || state.cover === 'failed';
 }
 
 /**

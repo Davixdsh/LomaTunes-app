@@ -359,7 +359,7 @@ test('JS Windows: platform, MP4 guards, flip 1080p, prefetch 720p', () => {
     '../LomaTunes-app-for-Android/src/services/prefetchService.js'),
     'utf8');
   assert.match(prefetch,
-    /mode !== 'video' \|\| Platform\.OS === 'windows'\)\s*\n?\s*\? '720p' : null/);
+    /quality: mode !== 'video' \|\| Platform\.OS === 'windows' \? '720p' : null/);
 });
 
 test('page script: MP4 load, seek, first frame, errors, generation', () => {

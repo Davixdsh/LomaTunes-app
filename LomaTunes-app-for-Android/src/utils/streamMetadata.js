@@ -17,6 +17,20 @@ export function getUrlExpiryMs(url) {
   return Number.isFinite(value) && value > 0 ? (value < 1e12 ? value * 1000 : value) : null;
 }
 
+/** Same YouTube video across URI forms (music/www/youtu.be, extra
+ * params): a prefetched URL must be reused on advance even when the
+ * resolved URI spelling differs from the prefetch-time spelling. */
+export function sameVideoUri(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const id = (uri) => {
+    const match = String(uri).match(/(?:[?&]v=|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+    return match ? match[1] : null;
+  };
+  const left = id(a); const right = id(b);
+  return Boolean(left && right && left === right);
+}
+
 /** Container extension is not the source type: HLS can carry MP4/AAC. */
 export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = null) {
   const uri = stream?.url || '';

@@ -29,7 +29,7 @@ import { trackIdentityKey } from '../../services/recommendationService';
 import { alignedPlaybackPosition } from '../../utils/playbackAlignment';
 import { officialClipCounterpart, officialAudioCounterpart, audioClipSegmentMap, translateSegmentPositionMs } from '../../utils/counterpartSync';
 import { createFinishGuard, isAtTrackEnd, reanchorPosition } from '../../utils/playbackClock';
-import { createPlaybackSource } from '../../utils/streamMetadata';
+import { createPlaybackSource, sameVideoUri } from '../../utils/streamMetadata';
 import { createVideoLoadGate } from '../../utils/videoLoadGate';
 import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../../services/diagnosticsService';
 import {
@@ -400,7 +400,7 @@ export default function usePlayerPlayback({
           throw error;
         }
         const videoUri = videoResolution.uri;
-        videoStream = prefetchedVideo?.url && prefetchedVideo.mediaUrl === videoUri
+        videoStream = prefetchedVideo?.url && sameVideoUri(prefetchedVideo.mediaUrl, videoUri)
           ? {
             success: true,
             url: prefetchedVideo.url,

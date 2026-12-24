@@ -96,7 +96,7 @@ test('0.5.3 CPU: prefetch window, breaker, scaleX, memo, throttles', () => {
   // global 5min breaker on PROVIDER_BLOCKED/AUTH; retryAttempts
   // reset only for a different window key.
   const prefetch = android('src/services/prefetchService.js');
-  assert.match(prefetch, /mode === 'video' \|\| index === 0/);
+  assert.match(prefetch, /Clip tasks after every audio task/);
   assert.match(prefetch, /\? '720p' : null/);
   assert.match(prefetch, /CIRCUIT_BREAKER_MS = 5 \* 60 \* 1000/);
   assert.match(prefetch, /tripCircuitBreaker\(result\?\.code\)/);

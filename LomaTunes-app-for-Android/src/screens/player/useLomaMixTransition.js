@@ -41,7 +41,6 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
   const readinessRef = useRef(new Map());
   const previousRef = useRef(currentTrack || null);
   const [outgoing, setOutgoing] = useState(null);
-  const [, setReadinessTick] = useState(0);
 
   const currentId = trackIdentity(currentTrack);
   const nextId = trackIdentity(nextTrack);
@@ -118,8 +117,11 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
     const state = readinessFor(track);
     const next = artworkReadinessAfter(state, event);
     if (next !== state) {
+      // No setState here: readiness is not rendered, and ticking a
+      // re-render of the whole PlayerAudioView (lyrics included) on
+      // every artwork/prefetch event stuttered the karaoke fill at
+      // the start of a track (Davi Testing vs main 0.7.2).
       readinessRef.current.set(id, next);
-      if (mountedRef.current) setReadinessTick(tick => tick + 1);
     }
     if (artworkSettled(next)) controller.artworkSettled(id);
   }, [controller, readinessFor]);

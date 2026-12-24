@@ -1,4 +1,4 @@
-import { getUrlExpiryMs, normalizePlayerHeaders, createPlaybackSource } from '../utils/streamMetadata';
+import { getUrlExpiryMs, normalizePlayerHeaders, createPlaybackSource, sameVideoUri } from '../utils/streamMetadata';
 import { cleanArtistName } from './artistService';
 /**
  * MediaService - LomaTunes Mobile  
@@ -472,7 +472,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     } catch (_) { offlineStream = null; }
 
     const prefetched = diagnosticOptions.cacheInvalidated || diagnosticOptions.alternateClient ? null : getPrefetchedStream(track, 'audio');
-    if (prefetched?.url && prefetched.mediaUrl === effectiveUri) prefetchedStream = prefetched;
+    if (prefetched?.url && sameVideoUri(prefetched.mediaUrl, effectiveUri)) prefetchedStream = prefetched;
 
     // STREAMING: get the direct URL (yt-dlp, no download) and hand it to the player.
     // Never download the song file before playing.
