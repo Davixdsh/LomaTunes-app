@@ -147,7 +147,9 @@ function Test-FFmpegGate([string]$Exe, $Pin) {
       $kind = $Matches[1]
       $wanted = $Matches[2] -split ','
       $have = @()
-      foreach ($m in [regex]::Matches($config, [regex]::Escape($kind) + '=([A-Za-z0-9_,]+)')) {
+      # Configuration line single-quotes list values:
+      # --enable-demuxer='mov,matroska,...'
+      foreach ($m in [regex]::Matches($config, [regex]::Escape($kind) + "='?([A-Za-z0-9_,]+)'?")) {
         $have += $m.Groups[1].Value -split ','
       }
       $present = @($wanted | Where-Object { $have -notcontains $_ }).Count -eq 0
