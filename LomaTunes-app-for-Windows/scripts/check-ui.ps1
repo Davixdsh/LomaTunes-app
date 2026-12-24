@@ -170,6 +170,7 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
   $script:shotHash = $null
   $script:coverMean = $null
   $script:coverPixels = $null
+  $script:fullPixels = $null
   try {
     Add-Type -AssemblyName System.Drawing
     $proc = Bring-AppForward
@@ -244,6 +245,19 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
       $script:coverMean = @(($sumR / $coverSampled), ($sumG / $coverSampled), ($sumB / $coverSampled))
       $script:coverPixels = $coverPixels.ToArray()
     }
+    # Whole-content pixel grid for the LomaMix fade gate: the fixed
+    # cover region can miss the cover entirely in wide layout
+    # (cover in the left column, region sampling backdrop), making
+    # a real fade measure zero. Cover + backdrop both crossfade,
+    # so the whole frame is the honest signal.
+    $fullPixels = [System.Collections.Generic.List[int]]::new()
+    for ($y = 56; $y -lt $h; $y += 8) {
+      for ($x = 0; $x -lt $w; $x += 8) {
+        $c = $bmp.GetPixel($x, $y)
+        $fullPixels.Add([int]$c.R); $fullPixels.Add([int]$c.G); $fullPixels.Add([int]$c.B)
+      }
+    }
+    $script:fullPixels = $fullPixels.ToArray()
     $script:brightRatio = if ($sampled) { $bright / $sampled } else { 0 }
     $script:nearWhiteRatio = if ($sampled) { $nearWhite / $sampled } else { 0 }
     $script:colorfulRatio = if ($sampled) { $colorful / $sampled } else { 0 }
@@ -474,7 +488,7 @@ if ($proofBtn) {
 }
 Write-Host 'lomamix fade gate: no visible proof button on the cover'
 Save-AppScreenshot 'ui-screenshot-fade-before' -Fast
-$fadeBefore = $script:coverPixels
+$fadeBefore = $script:fullPixels
 try {
   [void](Bring-AppForward)
   Focus-AppWindow
@@ -488,7 +502,7 @@ $fadeFrames = @()
 for ($i = 1; $i -le 14; $i++) {
   Start-Sleep -Milliseconds 100
   Save-AppScreenshot "ui-screenshot-fade-$i" -Fast
-  if ($script:coverPixels) { $fadeFrames += ,@($script:coverPixels) }
+  if ($script:fullPixels) { $fadeFrames += ,@($script:fullPixels) }
 }
 $fadeAfter = $fadeFrames[-1]
 function Pixel-Diff($a, $b) {
