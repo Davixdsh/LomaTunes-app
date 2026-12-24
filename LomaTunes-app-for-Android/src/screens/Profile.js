@@ -16,7 +16,7 @@
  * styles in ./profile/Profile.styles. Diagnostics live in ./Logs.
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -33,6 +33,9 @@ import ProfileActions, { WifiEntry } from './profile/ProfileActions';
 import Focusable from '../components/Focusable';
 import useProfileData from './profile/useProfileData';
 import styles from './profile/Profile.styles';
+import {
+  isHotUpdateAvailable, getInstalledHotUpdateLine,
+} from '../services/hotUpdateService';
 
 export default function ProfileScreen({ navigation }) {
   const {
@@ -53,6 +56,12 @@ export default function ProfileScreen({ navigation }) {
     setLyricsTrack(getCurrentTrack() || getLastPlaybackTrack());
     setLyricsSettingsVisible(true);
   };
+  const [hotUpdateLine, setHotUpdateLine] = useState('');
+  useEffect(() => {
+    if (isHotUpdateAvailable()) {
+      getInstalledHotUpdateLine().then(setHotUpdateLine).catch(() => {});
+    }
+  }, []);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
@@ -99,6 +108,7 @@ export default function ProfileScreen({ navigation }) {
       <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
       <Text style={styles.infoText}>
         Versão {runtimeInfo?.appVersion || '1.0.65'}
+        {!!hotUpdateLine && <>{'\n'}{hotUpdateLine}</>}
         {runtimeInfo?.available ? (
           <>
             {'\n'}

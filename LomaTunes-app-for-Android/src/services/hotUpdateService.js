@@ -8,6 +8,7 @@
 export function isHotUpdateAvailable() { return false; }
 export async function ackHotUpdateBoot() {}
 export async function getHotUpdateStatus() { return null; }
+export async function getInstalledHotUpdateLine() { return ''; }
 export async function checkAndApplyHotUpdate() { return {kind: 'unavailable'}; }
 export async function rollbackHotUpdate() { return {kind: 'unavailable'}; }
 export async function restartForHotUpdate() {}

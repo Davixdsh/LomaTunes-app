@@ -17,7 +17,7 @@ import {
 } from '../../services/playerSettingsService';
 import {
   isHotUpdateAvailable, checkAndApplyHotUpdate,
-  rollbackHotUpdate, restartForHotUpdate,
+  rollbackHotUpdate, restartForHotUpdate, getInstalledHotUpdateLine,
 } from '../../services/hotUpdateService';
 
 /**
@@ -76,6 +76,14 @@ export default function ProfileActions({
   const [hotUpdateStatus, setHotUpdateStatus] = useState('');
   const [hotUpdateBusy, setHotUpdateBusy] = useState(false);
   const [hotUpdateRestart, setHotUpdateRestart] = useState(false);
+  const [hotUpdateInstalled, setHotUpdateInstalled] = useState('');
+  const refreshHotUpdateInstalled = () => {
+    getInstalledHotUpdateLine().then(setHotUpdateInstalled).catch(() => {});
+  };
+  useEffect(() => {
+    if (isHotUpdateAvailable()) refreshHotUpdateInstalled();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const runHotUpdate = async (action) => {
     if (hotUpdateBusy) return;
     setHotUpdateBusy(true);
@@ -88,6 +96,7 @@ export default function ProfileActions({
       setHotUpdateStatus('Falhou: ' + String(e?.message ?? e));
     } finally {
       setHotUpdateBusy(false);
+      refreshHotUpdateInstalled();
     }
   };
   const toggleRecommendationSource = async () => {
@@ -181,6 +190,9 @@ export default function ProfileActions({
       {isHotUpdateAvailable() && (
         <>
           <Text style={styles.infoText}>Atualização de arquivos (Testing)</Text>
+          {!!hotUpdateInstalled && (
+            <Text style={styles.infoText}>{hotUpdateInstalled}</Text>
+          )}
           <Focusable id="profile-hot-update" group="profile" order={3.8} scrollRef={pageScrollRef}
             scrollOffsetRef={pageOffsetRef} onPress={() => runHotUpdate(checkAndApplyHotUpdate)}>
             <TouchableOpacity focusable={false} style={styles.loginButton}
@@ -197,9 +209,19 @@ export default function ProfileActions({
           </Focusable>
           {hotUpdateRestart && (
             <Focusable id="profile-hot-update-restart" group="profile" order={3.95} scrollRef={pageScrollRef}
-              scrollOffsetRef={pageOffsetRef} onPress={restartForHotUpdate}>
+              scrollOffsetRef={pageOffsetRef} onPress={() => {
+                setHotUpdateStatus('Reiniciando o aplicativo…');
+                restartForHotUpdate().catch((e) => setHotUpdateStatus(
+                  'Falhou ao reiniciar: ' + String(e?.message ?? e) +
+                  '. Feche e abra o LomaTunes Testing manualmente.'));
+              }}>
               <TouchableOpacity focusable={false} style={styles.loginButton}
-                onPress={restartForHotUpdate}>
+                onPress={() => {
+                  setHotUpdateStatus('Reiniciando o aplicativo…');
+                  restartForHotUpdate().catch((e) => setHotUpdateStatus(
+                    'Falhou ao reiniciar: ' + String(e?.message ?? e) +
+                    '. Feche e abra o LomaTunes Testing manualmente.'));
+                }}>
                 <Text style={styles.loginButtonText}>Reiniciar agora</Text>
               </TouchableOpacity>
             </Focusable>

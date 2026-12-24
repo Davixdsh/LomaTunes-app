@@ -120,6 +120,7 @@ export function buildPayload(distDir, sourceCommit) {
     format: 1,
     versionDisplay: config.versionDisplay,
     sourceCommit,
+    publishedAt: new Date().toISOString(),
     nativeFingerprint: nativeFingerprint(),
     files,
   };

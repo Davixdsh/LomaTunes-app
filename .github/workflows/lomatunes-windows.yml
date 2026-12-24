@@ -514,6 +514,21 @@ jobs:
           if ($installedVersion.Trim() -ne $packageVersion) { throw "Installed version marker mismatch: $installedVersion vs $packageVersion" }
           Write-Host "Installer cache clear OK; user data preserved; version $packageVersion"
           .\scripts\workflow-timing.ps1 mark install_end
+          if ($testing) {
+            # Prove an APPLIED hot update actually loads (0.1.7Testing
+            # shipped a BundleRootPath one folder too high, so the
+            # update never loaded and silently rolled back). Seed
+            # current/ with a copy of the installed bundle+python and
+            # a pending boot state, exactly like activate() leaves it.
+            $hotCurrent = Join-Path $dataDir 'hotupdate\current'
+            New-Item -ItemType Directory -Force (Join-Path $hotCurrent 'Bundle') | Out-Null
+            Copy-Item (Join-Path $appDir 'Bundle\index.windows.bundle') (Join-Path $hotCurrent 'Bundle\index.windows.bundle')
+            Copy-Item (Join-Path $appDir 'python-app') (Join-Path $hotCurrent 'python-app') -Recurse
+            $seedManifest = @{ format = 1; versionDisplay = $version; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = ('0' * 64); files = @() } | ConvertTo-Json -Compress
+            Set-Content (Join-Path $hotCurrent 'manifest.json') $seedManifest -Encoding utf8
+            Set-Content (Join-Path $dataDir 'hotupdate\state.json') '{"pending":true,"attempts":0}' -Encoding utf8
+            Write-Host 'Seeded applied hot update for boot-path proof'
+          }
           Start-Process (Join-Path $appDir $exeName) -WorkingDirectory $appDir
           $app = $null
           foreach ($i in 1..20) {
@@ -556,10 +571,19 @@ jobs:
             } else {
               Write-Host 'Playback diagnostic: NOT evidenced in CI - no mediaOpened/firstPlaying in startup.log; manual playback test required'
             }
-            if ($testing -and $logText -notmatch 'hotupdate:') {
-              throw 'Hot update boot path not evidenced in startup.log (Testing)'
+            if ($testing -and $logText -notmatch 'hotupdate: loading applied update') {
+              throw 'Applied hot update did not load (see startup.log above)'
             }
-            if ($testing) { Write-Host 'Hot update boot path evidenced in startup.log' }
+            if ($testing -and $logText -notmatch 'JS bundle loaded successfully') {
+              throw 'Hot update bundle did not load successfully (see startup.log above)'
+            }
+            if ($testing) {
+              $hotState = Get-Content (Join-Path $dataDir 'hotupdate\state.json') -Raw
+              if ($hotState -notmatch '"pending":\s*false') {
+                throw "Hot update boot was not acked by JS: $hotState"
+              }
+              Write-Host 'Applied hot update loaded and acked in startup.log/state.json'
+            }
             if ($logText -notmatch 'Update cache clear: version=.*cleared=true') {
               throw 'First launch did not clear AsyncStorage cache for installed version'
             }

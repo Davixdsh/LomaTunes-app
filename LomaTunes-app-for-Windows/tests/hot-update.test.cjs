@@ -158,7 +158,7 @@ test('hot update: payload workflow publishes bundle+python+manifest', () => {
   assert.match(workflow, /npm test/);
   const installer = read('.github/workflows/lomatunes-windows.yml');
   assert.match(installer, /nativeFingerprint/);
-  assert.match(installer, /Hot update boot path not evidenced/);
+  assert.match(installer, /Applied hot update did not load/);
   const config = JSON.parse(read('LomaTunes-app-for-Windows/hotupdate.json'));
   assert.match(config.versionDisplay, /Testing$/);
   assert.equal(config.payloadBranch, 'hotupdate-testing');
@@ -216,4 +216,42 @@ test('0.1.7 video: CRLF payload, joined prefetch, lyrics, fade pacing', async ()
   assert.match(mix, /t \* t \* t \* \(t \* \(t \* 6 - 15\) \+ 10\)/);
   const hook = read('LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition.js');
   assert.match(hook, /mounted\s+\/\/ UNDERNEATH from when the track starts/);
+});
+
+test('0.1.8: applied update bundle root points at Bundle folder', () => {
+  const native = read('LomaTunes-app-for-Windows/native/LomaTunesPlayer/HotUpdate.h');
+  // Regression: returning current\ made RNW seek
+  // current\index.windows.bundle (missing), so the update never
+  // loaded, never acked and silently rolled back.
+  assert.match(native, /return \(root \/ L"current" \/ L"Bundle"\)\.wstring\(\)/);
+  assert.doesNotMatch(native, /return \(root \/ L"current"\)\.wstring\(\)/);
+  assert.match(native, /hotupdate: loading applied update/);
+  const workflow = read('.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /Seeded applied hot update for boot-path proof/);
+  assert.match(workflow, /hotupdate: loading applied update/);
+  assert.match(workflow, /JS bundle loaded successfully/);
+  assert.match(workflow, /Hot update boot was not acked/);
+});
+
+test('0.1.8: Profile line says exactly what is in use', () => {
+  assert.equal(
+    core.describeInstalledHotUpdate(null, '0.1.8Testing'),
+    'Arquivos em uso: instalador 0.1.8Testing (sem atualização quente)');
+  assert.equal(
+    core.describeInstalledHotUpdate(
+      {pending: false, localManifest: {
+        sourceCommit: 'f623797eb4990', publishedAt: '2026-12-24T12:00:00.000Z'}},
+      '0.1.8Testing'),
+    'Arquivos em uso: atualização quente f623797 (publicada em 24/12/2026)');
+  assert.match(
+    core.describeInstalledHotUpdate(
+      {pending: true, localManifest: {sourceCommit: 'f623797eb4990'}},
+      '0.1.8Testing'),
+    /aguardando reinício — ainda não está em uso/);
+  const profile = read('LomaTunes-app-for-Android/src/screens/profile/ProfileActions.js');
+  assert.match(profile, /getInstalledHotUpdateLine/);
+  assert.match(profile, /hotUpdateInstalled/);
+  assert.match(profile, /Reiniciando o aplicativo/);
+  const manifestTool = read('LomaTunes-app-for-Windows/scripts/hotupdate-manifest.mjs');
+  assert.match(manifestTool, /publishedAt: new Date\(\)\.toISOString\(\)/);
 });

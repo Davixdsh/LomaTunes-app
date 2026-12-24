@@ -190,6 +190,32 @@ function sha256Hex(text) {
   return h.map((value) => value.toString(16).padStart(8, '0')).join('');
 }
 
+/**
+ * Human line for Profile so Davi can confirm what is actually in use.
+ * status: native status + localManifest (manifest in current/), or null.
+ * pending means downloaded+swapped but not yet acked by a restart, so
+ * the running bundle is still the previous one — say so honestly.
+ */
+function describeInstalledHotUpdate(status, versionDisplay) {
+  const manifest = status && status.localManifest;
+  const commit = manifest && typeof manifest.sourceCommit === 'string'
+    ? manifest.sourceCommit.slice(0, 7) : null;
+  if (!commit) {
+    return 'Arquivos em uso: instalador' +
+      (versionDisplay ? ' ' + versionDisplay : '') +
+      ' (sem atualização quente)';
+  }
+  let published = '';
+  const match = typeof manifest.publishedAt === 'string' &&
+    manifest.publishedAt.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) published = ` (publicada em ${match[3]}/${match[2]}/${match[1]})`;
+  if (status.pending) {
+    return `Atualização quente ${commit}${published} baixada, ` +
+      'aguardando reinício — ainda não está em uso';
+  }
+  return `Arquivos em uso: atualização quente ${commit}${published}`;
+}
+
 module.exports = {
   HOTUPDATE_BASE,
   HOTUPDATE_MANIFEST_URL,
@@ -199,4 +225,5 @@ module.exports = {
   hotUpdateFileUrl,
   sha256Hex,
   utf8Bytes,
+  describeInstalledHotUpdate,
 };

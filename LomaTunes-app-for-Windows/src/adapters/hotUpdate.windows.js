@@ -18,6 +18,7 @@ import {
   hotUpdateFileUrl,
   sha256Hex,
   utf8Bytes,
+  describeInstalledHotUpdate,
 } from '../services/hotUpdateCore.cjs';
 
 export function isHotUpdateAvailable() {
@@ -54,6 +55,16 @@ export async function getHotUpdateStatus() {
  * Returns {kind, ...} from decideUpdate, with kind 'applied' after a
  * successful swap (restart still required to load the new files).
  */
+export async function getInstalledHotUpdateLine() {
+  if (!isHotUpdateAvailable()) return '';
+  try {
+    return describeInstalledHotUpdate(
+      await getHotUpdateStatus(), appIdentity?.versionDisplay);
+  } catch (e) {
+    return 'Arquivos em uso: não consegui ler o estado da atualização';
+  }
+}
+
 export async function checkAndApplyHotUpdate(onStatus = () => {}) {
   if (!isHotUpdateAvailable()) return {kind: 'unavailable'};
   onStatus('Verificando arquivos no GitHub…');

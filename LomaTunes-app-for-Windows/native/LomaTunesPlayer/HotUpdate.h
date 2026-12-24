@@ -21,6 +21,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <algorithm>
 #include <system_error>
 
 namespace lomatunes_hotupdate {
@@ -118,6 +119,9 @@ inline bool Rollback() {
   return true;
 }
 
+inline bool JsonStringField(std::string const& json, std::string const& key,
+                            std::string& out);
+
 // Bundle root to load at startup. Testing only; main always gets the
 // installed Bundle folder. Runs the boot guard before returning a hot
 // bundle: first launch after apply counts an attempt, a second launch
@@ -144,9 +148,25 @@ inline std::wstring PrepareBundleRoot(std::wstring const& appDirectory,
       WriteState(true, attempts + 1);
     }
   }
-  logLine = L"hotupdate: loading applied update from " +
-            (root / L"current").wstring();
-  return (root / L"current").wstring() + L"\\";
+  // BundleRootPath is the folder CONTAINING index.windows.bundle
+  // (same contract as the bundled appDirectory\\Bundle\\). Returning
+  // current\\ made RNW look for current\\index.windows.bundle, which
+  // never exists: the applied update failed to load, never acked,
+  // and the boot guard silently rolled it back (Davi 0.1.7Testing,
+  // "changed nothing at all").
+  std::string manifest;
+  std::wstring commit;
+  if (ReadTextFile(root / L"current" / L"manifest.json", manifest)) {
+    std::string sourceCommit;
+    if (JsonStringField(manifest, "sourceCommit", sourceCommit)) {
+      commit = L" " + std::wstring(sourceCommit.begin(),
+                                    sourceCommit.begin() +
+                                        std::min<size_t>(7, sourceCommit.size()));
+    }
+  }
+  logLine = L"hotupdate: loading applied update" + commit + L" from " +
+            (root / L"current" / L"Bundle").wstring();
+  return (root / L"current" / L"Bundle").wstring() + L"\\";
 }
 
 // python-app override for the embedded CPython sys.path (Testing only).
