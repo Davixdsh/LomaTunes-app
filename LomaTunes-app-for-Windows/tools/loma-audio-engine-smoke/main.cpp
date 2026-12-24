@@ -38,8 +38,8 @@ std::string MakeWav(double seconds) {
   char temp[MAX_PATH]{};
   GetTempPathA(MAX_PATH, temp);
   std::string path = std::string(temp) + "loma-audio-engine-smoke.wav";
-  FILE* f = std::fopen(path.c_str(), "wb");
-  if (!f) return {};
+  FILE* f = nullptr;
+  if (fopen_s(&f, path.c_str(), "wb") != 0 || !f) return {};
   const int rate = 48000, channels = 2, bits = 16;
   const int frames = static_cast<int>(seconds * rate);
   const int dataBytes = frames * channels * bits / 8;

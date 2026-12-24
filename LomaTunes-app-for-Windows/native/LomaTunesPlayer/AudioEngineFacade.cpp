@@ -159,6 +159,15 @@ struct AudioEngineFacade::Impl {
 
   void OnEvent(loma::api::Event const& ev) {
     using loma::api::EventType;
+    // Device failure: name the real WASAPI HRESULT before the
+    // load waiter wakes, or its status snapshot races the probe
+    // and reports nativeHr=0 (CI run 51661740554). Probe runs on
+    // the event thread (never the audio callback), renders
+    // nothing, shared mode only.
+    WasapiProbeResult probe;
+    const bool probed = ev.type == EventType::Error &&
+                        ev.stage.rfind("device-", 0) == 0;
+    if (probed) probe = AudioEngineFacade::ProbeWasapiShared();
     bool notify = false;
     bool endedNow = false;
     {
@@ -185,6 +194,7 @@ struct AudioEngineFacade::Impl {
           errorCode = "AUDIO_ENGINE_LOAD_FAILED";
           stage = ev.stage;
           nativeCode = ev.nativeCode;
+          if (probed) nativeHr = probe.hr;
           message = ev.message;
           loadOk = false;
           loadDone = true;
@@ -200,16 +210,10 @@ struct AudioEngineFacade::Impl {
       }
     }
     loadCv.notify_all();
-    if (ev.type == loma::api::EventType::Error &&
-        ev.stage.rfind("device-", 0) == 0) {
-      // Device failure: name the real WASAPI HRESULT. Probe runs
-      // on the event thread (never the audio callback), renders
-      // nothing, shared mode only.
-      auto probe = AudioEngineFacade::ProbeWasapiShared();
+    if (probed) {
       uint64_t gen = 0;
       {
         std::lock_guard lock(mutex);
-        nativeHr = probe.hr;
         gen = generation;
       }
       player_log::Write("audio_engine event=wasapi_probe ok=" +
