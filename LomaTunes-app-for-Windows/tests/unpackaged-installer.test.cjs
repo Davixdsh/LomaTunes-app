@@ -209,8 +209,13 @@ test('bundled FFmpeg: minimal static build from pinned source, CI gates', () => 
   for (const flag of [
     '--disable-everything', '--disable-doc', '--disable-ffplay',
     '--disable-ffprobe', '--disable-autodetect',
-    '--disable-x86asm', '--enable-small', '--enable-demuxer=mov',
-    '--enable-muxer=mp4', '--enable-parser=h264,aac',
+    '--disable-x86asm', '--enable-small',
+    // One merged flag per kind: FFmpeg's configuration line
+    // single-quotes list values and the payload gate checks
+    // components (CI runs 51659180505-51661740554).
+    '--enable-demuxer=mov,matroska,ogg,mp3,flac,wav,aac',
+    '--enable-muxer=mp4,pcm_f32le',
+    '--enable-parser=h264,aac,opus,vorbis,mpegaudio,flac',
     '--enable-bsf=aac_adtstoasc,extract_extradata',
     // LomaAudioEngine decode set (Testing opt-in): network via
     // schannel TLS + audio decoders, still LGPL, no GPL/nonfree.
@@ -218,7 +223,7 @@ test('bundled FFmpeg: minimal static build from pinned source, CI gates', () => 
     '--enable-decoder=aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_f32le',
     '--enable-protocol=file,http,https,tcp,tls,crypto',
     '--enable-filter=null,anull,aresample,aformat',
-    '--enable-muxer=f32le',
+    '--enable-encoder=pcm_f32le',
   ]) {
     assert.ok(pin.configureFlags.includes(flag), `pin must carry ${flag}`);
   }
