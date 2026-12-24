@@ -1,19 +1,18 @@
 /**
- * LomaAudioEngine opt-in policy (pure, no React Native imports).
+ * LomaAudioEngine policy (pure, no React Native imports).
  *
- * The engine is Testing-only and off by default. It is used for
- * AUDIO only (videoclip keeps its current surface on both
- * platforms), only at rate 1 (no rate control in this stage), and
- * only when the platform reports it available (Windows Testing
- * identity + bundled FFmpeg; Android Testing build + JNI library
- * + FFmpeg payload). Every engine failure falls back to the
- * default player (MediaPlayer / ExoPlayer) with the same source.
+ * Davi override: in Testing builds (Windows Testing identity /
+ * Android Testing build flag) the engine is the ONLY audio
+ * mechanism. The old players (MediaPlayer / expo-av ExoPlayer)
+ * are disabled and inaccessible for audio, there is no automatic
+ * fallback and no dual playback; failures surface with structured
+ * diagnostics. Videoclip keeps its current surface. In the main
+ * app the engine is never used.
  */
-export function shouldUseAudioEngine({ enabled, available, rate, mediaType } = {}) {
-  if (enabled !== true || available !== true) return false;
+export function shouldUseAudioEngine({ testingBuild, mediaType } = {}) {
+  if (testingBuild !== true) return false;
   if (mediaType && mediaType !== 'audio') return false;
-  const effectiveRate = Number.isFinite(rate) ? rate : 1;
-  return effectiveRate === 1;
+  return true;
 }
 
 export function isAudioEngineErrorCode(code) {

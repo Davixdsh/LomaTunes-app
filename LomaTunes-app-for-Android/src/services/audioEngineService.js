@@ -1,15 +1,11 @@
 /**
- * LomaAudioEngine Android bridge (Testing opt-in).
+ * LomaAudioEngine Android bridge.
  *
- * Windows gets src/adapters/audioEngine.windows.js via Metro
- * (flag-in-load-request path through the expo-av adapter). Here,
- * the native LomaAudioEngine module backs an expo-av-shaped Sound
- * so mediaService can swap it in for Audio.Sound and fall back to
- * ExoPlayer on any AUDIO_ENGINE_* failure.
- *
- * Availability is reported by the native module constants
- * (Testing build + JNI library + FFmpeg payload). Without the
- * payload this is unavailable and nothing changes.
+ * In Testing builds this is the ONLY audio mechanism: expo-av /
+ * ExoPlayer audio is never called, there is no fallback, and
+ * failures surface with structured diagnostics. Windows gets
+ * src/adapters/audioEngine.windows.js via Metro (flag-in-load-
+ * request path through the expo-av adapter, forced in Testing).
  */
 import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
 import { shouldUseAudioEngine, isAudioEngineErrorCode } from '../utils/audioEnginePolicy';
@@ -20,15 +16,17 @@ export function isAudioEngineToggleVisible() {
   return nativeModule?.testingBuild === true;
 }
 
+export function isAudioEngineTestingBuild() {
+  return nativeModule?.testingBuild === true;
+}
+
 export function isAudioEngineAvailable() {
   return nativeModule?.available === true;
 }
 
-export function audioEngineRequested(settings, rate) {
+export function audioEngineRequested() {
   return shouldUseAudioEngine({
-    enabled: settings?.audioEngineEnabled === true,
-    available: isAudioEngineAvailable(),
-    rate,
+    testingBuild: isAudioEngineTestingBuild(),
     mediaType: 'audio',
   });
 }
@@ -48,6 +46,7 @@ function parseStatus(raw) {
     didJustFinish: status.didJustFinish === true,
     error: status.error || null,
     errorCode: status.errorCode || null,
+    diagnostic: status.diagnostic || null,
     audioEngine: true,
   };
 }
@@ -79,6 +78,7 @@ class EngineSound {
       shouldPlay: initialStatus.shouldPlay !== false,
       title: source?.title || 'LomaTunes',
       artist: source?.artist || '',
+      generation: Number(initialStatus.generation) || 0,
     };
     const status = parseStatus(await nativeModule.load(JSON.stringify(request)));
     this.onStatus?.(status);
@@ -87,6 +87,7 @@ class EngineSound {
       this.subscription = null;
       throw Object.assign(new Error(status.error || 'Motor de áudio indisponível.'), {
         code: status.errorCode || 'AUDIO_ENGINE_LOAD_FAILED',
+        diagnostic: status.diagnostic || null,
       });
     }
     return status;

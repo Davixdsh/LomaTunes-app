@@ -12,6 +12,7 @@
  */
 import React, {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
+import appIdentity from '../appIdentity.json';
 import LomaTunesVideoView from '../specs/LomaTunesVideoViewNativeComponent';
 import {buildLoadRequest, normalizeStatus, statusError, loadingStatus, nativeDiagnostics} from './playerLogic.cjs';
 import {createSession, beginLoad, invalidateSession, applyNativeStatus, acceptMediaButton} from '../player/playerSession.cjs';
@@ -182,6 +183,12 @@ class PlaybackHandle {
       // must surface as a load error (surface deactivated, audio
       // restored), not as an unhandled rejection.
       const request = {...buildLoadRequest(source, initialStatus, this.mediaType), generation};
+      // Testing identity: LomaAudioEngine is the ONLY audio
+      // mechanism. Force the flag here so no entry point (retry,
+      // flip-back, miniplayer, remote) can reach MediaPlayer audio.
+      if (appIdentity?.testing === true && this.mediaType === 'audio') {
+        request.audioEngine = true;
+      }
       const loadNative = (req) => Promise.race([
         call('load', JSON.stringify(req)),
         new Promise((_, reject) => {
@@ -192,14 +199,8 @@ class PlaybackHandle {
         }),
       ]);
       status = await loadNative(request);
-      // LomaAudioEngine fallback: any AUDIO_ENGINE_* failure retries
-      // once on MediaPlayer with the identical source/position, so
-      // opting in can never silence a track the default player plays.
-      if (request.audioEngine && status.error &&
-          String(status.errorCode || '').startsWith('AUDIO_ENGINE_') &&
-          generation === session.generation) {
-        status = await loadNative({...request, audioEngine: false});
-      }
+      // No fallback in Testing: AUDIO_ENGINE_* failures surface
+      // as-is with their structured diagnostic (status.diagnostic).
     } catch (error) {
       if (generation === session.generation) {
         dispatch(normalizeStatus({

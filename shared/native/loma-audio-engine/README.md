@@ -1,9 +1,10 @@
 # LomaAudioEngine (shared native core)
 
-One C++20 audio engine for Windows and Android, integrated behind
-an opt-in flag in LomaTunes Testing only. The default players stay
-Windows `MediaPlayer` (audio) + WebView2 (videoclip) and Android
-ExoPlayer via expo-av; any engine failure falls back to them.
+One C++20 audio engine for Windows and Android. In LomaTunes
+Testing it is the ONLY audio mechanism (old audio players
+disabled/inaccessible, no fallback, failures surfaced with
+structured diagnostics); the main app keeps Windows
+`MediaPlayer` + WebView2 (videoclip) and Android ExoPlayer.
 
 - Output: miniaudio (vendored, pinned — see `vendor/miniaudio/`),
   WASAPI shared mode on Windows, AAudio on Android. Exclusive mode

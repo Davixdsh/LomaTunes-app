@@ -139,9 +139,8 @@ function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
     volume: Number.isFinite(initialStatus.volume) ? initialStatus.volume : 1,
     rate: Number.isFinite(initialStatus.rate) ? initialStatus.rate : 1,
     muted: initialStatus.isMuted === true,
-    // LomaAudioEngine (Testing opt-in, audio only): native facade
-    // re-checks identity/payload and reports AUDIO_ENGINE_* so the
-    // adapter can fall back to MediaPlayer with the same request.
+    // LomaAudioEngine (only audio mechanism in Testing): native
+    // facade reports AUDIO_ENGINE_* + diagnostic; no fallback.
     audioEngine: initialStatus.audioEngine === true &&
       (source?.mediaType || mediaType) === 'audio',
     durationMs: Number(source?.durationMillis) ||
@@ -195,6 +194,7 @@ function normalizeStatus(raw) {
     error: status.error || null,
     errorCode: status.errorCode || null,
     audioEngine: status.audioEngine === true,
+    diagnostic: status.diagnostic || null,
     nativeLog: typeof status.nativeLog === 'string' ? status.nativeLog : '',
     ...nativeDiagnostics(status),
   };
@@ -214,6 +214,7 @@ function statusError(status) {
     code: status.errorCode || 'PLAYER_LOAD_ERROR',
     httpStatus: status.httpStatus || 0,
     nativeLog: status.nativeLog || '',
+    diagnostic: status.diagnostic || null,
     ...nativeDiagnostics(status),
     videoWidth: status.videoWidth || 0,
     videoHeight: status.videoHeight || 0,

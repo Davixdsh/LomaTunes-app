@@ -20,13 +20,11 @@ function loadPolicy() {
   return sandbox.api;
 }
 
-test('audio engine policy: opt-in, available, audio-only, rate 1', () => {
+test('audio engine policy: only mechanism in Testing, audio-only', () => {
   const p = loadPolicy();
-  assert.equal(p.shouldUseAudioEngine({ enabled: true, available: true, rate: 1, mediaType: 'audio' }), true);
-  assert.equal(p.shouldUseAudioEngine({ enabled: false, available: true, rate: 1, mediaType: 'audio' }), false);
-  assert.equal(p.shouldUseAudioEngine({ enabled: true, available: false, rate: 1, mediaType: 'audio' }), false);
-  assert.equal(p.shouldUseAudioEngine({ enabled: true, available: true, rate: 1.5, mediaType: 'audio' }), false);
-  assert.equal(p.shouldUseAudioEngine({ enabled: true, available: true, rate: 1, mediaType: 'video' }), false);
+  assert.equal(p.shouldUseAudioEngine({ testingBuild: true, mediaType: 'audio' }), true);
+  assert.equal(p.shouldUseAudioEngine({ testingBuild: false, mediaType: 'audio' }), false);
+  assert.equal(p.shouldUseAudioEngine({ testingBuild: true, mediaType: 'video' }), false);
   assert.equal(p.shouldUseAudioEngine({}), false);
   assert.equal(p.isAudioEngineErrorCode('AUDIO_ENGINE_LOAD_FAILED'), true);
   assert.equal(p.isAudioEngineErrorCode('PLAYER_LOAD_ERROR'), false);
@@ -54,23 +52,25 @@ test('playerLogic: audioEngine flag only for audio, duration plumbed', () => {
   assert.equal(normalizeStatus({}).audioEngine, false);
 });
 
-test('settings default off, toggle Testing-only, fallback wired', () => {
-  const settings = read(A + 'src/services/playerSettingsService.js');
-  assert.match(settings, /audioEngineEnabled: value\?\.audioEngineEnabled === true/);
-  assert.match(settings, /setAudioEngineEnabled/);
-
+test('Testing: no toggle, no fallback, failures surfaced', () => {
   const profile = read(A + 'src/screens/profile/ProfileActions.js');
   assert.match(profile, /isAudioEngineToggleVisible\(\)/);
-  assert.match(profile, /Motor de áudio LomaAudioEngine \(Testing\)/);
+  assert.match(profile, /Motor de áudio: LomaAudioEngine \(Testing\)/);
+  assert.doesNotMatch(profile, /toggleAudioEngine|setAudioEngineEnabled/);
 
   const adapter = read(W + 'src/adapters/expo-av.windows.js');
-  assert.match(adapter, /AUDIO_ENGINE_/);
-  assert.match(adapter, /audioEngine: false/); // MediaPlayer retry
+  assert.match(adapter, /appIdentity\?\.testing === true && this\.mediaType === 'audio'/);
+  assert.match(adapter, /request\.audioEngine = true/);
+  assert.doesNotMatch(adapter, /audioEngine: false/); // no MediaPlayer retry
 
   const media = read(A + 'src/services/mediaService.js');
   assert.match(media, /createEngineSound/);
-  assert.match(media, /fallback ExoPlayer/);
+  assert.doesNotMatch(media, /fallback ExoPlayer/);
   assert.match(media, /audioEngine: useAudioEngine/);
+  // Structured diagnostic into diagnosticsService, deduped.
+  assert.match(media, /LomaAudioEngine falhou ao carregar/);
+  assert.match(media, /lastEngineDiagnosticKey/);
+  assert.match(media, /nativeCode: diag\.nativeCode/);
 
   const metro = read(W + 'metro.config.js');
   assert.match(metro, /audioEngineService/);
@@ -81,6 +81,8 @@ test('native gates: Testing identity, no crossfade, video untouched', () => {
   const player = read(W + 'native/LomaTunesPlayer/PlayerEngine.cpp');
   assert.match(player, /lomatunes_identity::IsTesting\(\)/);
   assert.match(player, /AUDIO_ENGINE_UNAVAILABLE/);
+  assert.match(player, /AUDIO_ENGINE_NOT_LOADED/);
+  assert.match(player, /ONLY audio mechanism in Testing/);
   // Video branch still WebVideoEngine; engine unloaded on flip.
   assert.match(player, /WebVideoEngine::Instance\(\)\.Load/);
   assert.match(player, /Flip to clip: the audio engine must not sound/);
@@ -109,4 +111,53 @@ test('ffmpeg payload: decoders and network added, LGPL kept', () => {
   assert.match(flags, /--enable-muxer=f32le/);
   assert.doesNotMatch(flags, /--disable-network|--enable-gpl|--enable-nonfree/);
   assert.equal(pin.license, 'LGPL-2.1-or-later');
+});
+
+test('failure status: code/stage/message/diagnostic preserved', () => {
+  const { statusError } = require('../src/adapters/playerLogic.cjs');
+  const status = normalizeStatus(JSON.stringify({
+    isLoaded: false,
+    error: 'O motor de audio nao conseguiu reproduzir a faixa.',
+    errorCode: 'AUDIO_ENGINE_LOAD_FAILED',
+    audioEngine: true,
+    generation: 7,
+    diagnostic: {
+      engine: 'loma-audio-engine', stage: 'spawn',
+      code: 'AUDIO_ENGINE_LOAD_FAILED', nativeCode: 2, generation: 7,
+    },
+  }));
+  assert.equal(status.errorCode, 'AUDIO_ENGINE_LOAD_FAILED');
+  assert.equal(status.diagnostic.stage, 'spawn');
+  assert.equal(status.diagnostic.nativeCode, 2);
+  assert.equal(status.diagnostic.generation, 7);
+  const err = statusError(status);
+  assert.equal(err.code, 'AUDIO_ENGINE_LOAD_FAILED');
+  assert.equal(err.diagnostic.stage, 'spawn');
+  assert.match(err.message, /motor de audio/);
+  console.log(
+    'DIAG example js: event=error stage=spawn ' +
+    'code=AUDIO_ENGINE_LOAD_FAILED nativeCode=2 generation=7');
+});
+
+test('audit: old audio player entry points unreachable in Testing', () => {
+  // Every Audio.Sound creation site in shared JS.
+  const media = read(A + 'src/services/mediaService.js');
+  assert.equal((media.match(/Audio\.Sound\.createAsync/g) || []).length, 1);
+  assert.match(media, /useAudioEngine && Platform\.OS !== 'windows'/);
+  // Video surface untouched on both platforms.
+  assert.match(read(A + 'src/screens/player/PlayerVideoView.js'),
+    /import \{ Video \} from 'expo-av'/);
+  assert.match(read(W + 'src/adapters/PlayerVideoView.windows.js'),
+    /import \{ Video \} from 'expo-av'/);
+  // Native Windows: audio branch forced in Testing, commands guarded.
+  const player = read(W + 'native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.match(player, /mediaType == "audio" &&\s*\(lomatunes_identity::IsTesting\(\)/);
+  assert.equal((player.match(/EngineNotLoadedJson\(\)/g) || []).length >= 6, true);
+  // Android module: payload failure surfaced, structured log.
+  const kotlin = read(A + 'android/app/src/main/java/com/lomatunes/app/LomaAudioEngineModule.kt');
+  assert.match(kotlin, /stage=payload code=AUDIO_ENGINE_UNAVAILABLE/);
+  assert.match(kotlin, /Log\.e\(TAG, "audio_engine event=load_failed/);
+  // Core: no logging in realtime callback (Mixer has no log calls).
+  const mixer = read('shared/native/loma-audio-engine/src/Mixer.cpp');
+  assert.doesNotMatch(mixer, /printf|cout|Log|Write\(/);
 });

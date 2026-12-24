@@ -1,4 +1,4 @@
-# LomaAudioEngine on Windows (Testing opt-in)
+# LomaAudioEngine on Windows (only audio mechanism in Testing)
 
 Status: integrated on `feature/lomamix-visual-transition`, **not
 built or device-proven yet**. No installer/Release/hot-update was
@@ -6,18 +6,21 @@ produced for this stage.
 
 ## Routing
 
-- Default audio stays `Windows.Media.Playback.MediaPlayer`;
-  videoclip stays WebView2 (`WebVideoEngine`). Neither path changed
-  behavior.
-- Audio loads route to the shared core
-  (`shared/native/loma-audio-engine`, miniaudio/WASAPI shared mode +
-  bundled FFmpeg decoder process) only when **all** hold:
-  Testing identity (`LomaTunesTesting.exe`), the per-profile
-  Profile toggle "Motor de áudio LomaAudioEngine (Testing)" is on
-  (default off), rate is 1, and `ffmpeg\ffmpeg.exe` exists.
-- Any engine load failure returns `AUDIO_ENGINE_*` and the JS
-  adapter retries once on MediaPlayer with the same source and
-  position. The user never has to rescue a failed engine load.
+- Main app: audio stays `Windows.Media.Playback.MediaPlayer`,
+  videoclip stays WebView2 (`WebVideoEngine`), engine unavailable.
+- Testing identity (`LomaTunesTesting.exe`): LomaAudioEngine is
+  the ONLY audio mechanism (Davi override). MediaPlayer audio is
+  disabled/inaccessible (loads forced to the engine in JS and
+  native, audio commands guarded), there is no toggle, no
+  automatic fallback and no dual playback. Videoclip unchanged.
+- Any engine failure surfaces as-is with a structured diagnostic
+  (`diagnostic: {engine, stage, code, nativeCode, generation}` in
+  the status JSON, `audio_engine event=... stage=... code=...
+  nativeCode=... generation=...` in the bounded native log ring,
+  and a deduped `PLAYER` entry in diagnosticsService). Native
+  codes carry the FFmpeg exit/spawn errno or the miniaudio
+  WASAPI result. No URLs, headers or tokens are logged, and
+  nothing logs from the realtime audio callback.
 - Flip to videoclip unloads the engine first; flip back reloads
   audio (engine or MediaPlayer) at the aligned position. Queue,
   counterpart/`segmentMap` and LomaMix visual transition are
@@ -50,11 +53,11 @@ measurement, not claimed here.
 
 ## Proof still needed (next Testing build, Davi's machine)
 
-1. Toggle on in Testing, play a song: audio via engine, cover/
-   lyrics/HUD normal, position advancing, seek, pause/resume,
-   volume/mute, next/previous, SMTC flyout + media keys.
+1. Testing, play a song: audio via engine, cover/lyrics/HUD
+   normal, position advancing, seek, pause/resume, volume/mute,
+   next/previous, SMTC flyout + media keys.
 2. Flip audio→videoclip→audio at aligned position; no double audio.
-3. Toggle off: MediaPlayer path exactly as before.
-4. Main app: toggle absent, engine never used.
-5. Engine failure (e.g. rename `ffmpeg\ffmpeg.exe`): song still
-   plays via MediaPlayer fallback.
+3. Main app: MediaPlayer path exactly as before, engine never used.
+4. Engine failure (e.g. rename `ffmpeg\ffmpeg.exe`): real error
+   surfaced with stage/code/generation in Diagnóstico e Logs,
+   no silent fallback.

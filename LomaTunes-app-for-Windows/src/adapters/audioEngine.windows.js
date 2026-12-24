@@ -1,12 +1,11 @@
 /**
- * LomaAudioEngine on Windows (Testing opt-in).
+ * LomaAudioEngine on Windows.
  *
- * Unlike Android, there is no separate Sound here: mediaService
- * passes audioEngine:true in the load request and the native
- * PlayerEngine facade routes audio to the shared core, falling
- * back to MediaPlayer in the expo-av adapter on AUDIO_ENGINE_*.
- * The toggle is visible only in the Testing identity; the native
- * side re-checks identity + FFmpeg payload on every load.
+ * In the Testing identity this is the ONLY audio mechanism:
+ * mediaService/adapter force audioEngine:true, the native
+ * PlayerEngine routes audio to the shared core, MediaPlayer
+ * audio is inaccessible and there is no fallback. Failures
+ * surface with structured diagnostics.
  */
 import appIdentity from '../appIdentity.json';
 import { shouldUseAudioEngine, isAudioEngineErrorCode } from '../../../LomaTunes-app-for-Android/src/utils/audioEnginePolicy';
@@ -15,18 +14,17 @@ export function isAudioEngineToggleVisible() {
   return appIdentity?.testing === true;
 }
 
-export function isAudioEngineAvailable() {
-  // Native re-checks Testing identity and ffmpeg\ffmpeg.exe at
-  // load time and reports AUDIO_ENGINE_UNAVAILABLE, which the
-  // adapter turns into the MediaPlayer fallback.
+export function isAudioEngineTestingBuild() {
   return appIdentity?.testing === true;
 }
 
-export function audioEngineRequested(settings, rate) {
+export function isAudioEngineAvailable() {
+  return appIdentity?.testing === true;
+}
+
+export function audioEngineRequested() {
   return shouldUseAudioEngine({
-    enabled: settings?.audioEngineEnabled === true,
-    available: isAudioEngineAvailable(),
-    rate,
+    testingBuild: isAudioEngineTestingBuild(),
     mediaType: 'audio',
   });
 }

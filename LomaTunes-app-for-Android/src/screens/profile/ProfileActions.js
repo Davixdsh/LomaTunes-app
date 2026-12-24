@@ -12,7 +12,7 @@ import {
   getRecommendationSource, setRecommendationSource,
 } from '../../services/recommendationSourceService';
 import {
-  getPlayerSettings, setTransitionLeadMs, setAudioEngineEnabled,
+  getPlayerSettings, setTransitionLeadMs,
   TRANSITION_LEAD_STEP_MS,
 } from '../../services/playerSettingsService';
 import { isAudioEngineToggleVisible } from '../../services/audioEngineService';
@@ -63,21 +63,13 @@ export default function ProfileActions({
     return () => { alive = false; };
   }, []);
   const [transitionLeadMs, setLeadState] = useState(3000);
-  const [audioEngineEnabled, setAudioEngineState] = useState(false);
   useEffect(() => {
     let alive = true;
     getPlayerSettings().then((settings) => {
-      if (alive) {
-        setLeadState(settings.transitionLeadMs);
-        setAudioEngineState(settings.audioEngineEnabled === true);
-      }
+      if (alive) setLeadState(settings.transitionLeadMs);
     }).catch(() => {});
     return () => { alive = false; };
   }, []);
-  const toggleAudioEngine = async () => {
-    const settings = await setAudioEngineEnabled(!audioEngineEnabled);
-    setAudioEngineState(settings.audioEngineEnabled === true);
-  };
   const changeTransitionLead = async (delta) => {
     const settings = await setTransitionLeadMs(transitionLeadMs + delta);
     setLeadState(settings.transitionLeadMs);
@@ -194,19 +186,10 @@ export default function ProfileActions({
         </TouchableOpacity>
       </Focusable>
 
-      {/* LomaAudioEngine (Testing opt-in, default off): visible
-          only in Testing builds; failure falls back to the
-          default player automatically. */}
+      {/* LomaAudioEngine is the only audio mechanism in Testing
+          (no toggle, no fallback); main app never shows this. */}
       {isAudioEngineToggleVisible() && (
-        <Focusable id="profile-audio-engine" group="profile" order={3.75} scrollRef={pageScrollRef}
-          scrollOffsetRef={pageOffsetRef} onPress={toggleAudioEngine}>
-          <TouchableOpacity focusable={false} style={styles.loginButton}
-            onPress={toggleAudioEngine}>
-            <Text style={styles.loginButtonText}>{audioEngineEnabled
-              ? 'Motor de áudio LomaAudioEngine (Testing): ligado'
-              : 'Motor de áudio LomaAudioEngine (Testing): desligado'}</Text>
-          </TouchableOpacity>
-        </Focusable>
+        <Text style={styles.infoText}>Motor de áudio: LomaAudioEngine (Testing)</Text>
       )}
 
       {/* Hot update ("git pull"): LomaTunes Testing on Windows only.

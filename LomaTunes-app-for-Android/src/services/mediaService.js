@@ -73,6 +73,7 @@ let statusCallbacks = [];
 const streamCache = new Map();
 let currentStreamDiagnostics = null;
 let lastStreamRequestType = 'initial';
+let lastEngineDiagnosticKey = '';
 let playGeneration = 0;
 let activeAudioFilePath = null;
 // Streaming URL playing (used to renew after expiration/403).
@@ -579,6 +580,23 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         }
         const statusCode = getStatusCode(status.error);
         if (statusCode) logStreamHttpError(statusCode, lastStreamRequestType, { hasRange: null });
+        if (status.audioEngine && status.error) {
+          const diag = status.diagnostic || {};
+          const diagKey = `${generation}:${status.errorCode}:${diag.stage}:${diag.nativeCode}`;
+          if (diagKey !== lastEngineDiagnosticKey) {
+            lastEngineDiagnosticKey = diagKey;
+            logEvent('PLAYER', 'LomaAudioEngine erro de reprodução', {
+              level: 'error',
+              detail: {
+                engine: 'loma-audio-engine',
+                stage: diag.stage || 'unknown',
+                code: status.errorCode || diag.code || 'AUDIO_ENGINE_LOAD_FAILED',
+                nativeCode: diag.nativeCode ?? 0,
+                generation,
+              },
+            });
+          }
+        }
         playbackStatus = { ...playbackStatus, isLoaded: status.isLoaded, isPlaying: status.isPlaying, position: status.positionMillis || 0, duration: status.durationMillis || 0, didJustFinish: !!status.didJustFinish, error: status.error || null };
         statusCallbacks.forEach(cb => cb(playbackStatus));
         if (onStatusChange) onStatusChange(playbackStatus);
@@ -588,38 +606,52 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         if (playbackStatus.didJustFinish) playbackStatus = { ...playbackStatus, didJustFinish: false };
     };
 
-    // LomaAudioEngine (Testing opt-in, default off): Android swaps
-    // in the engine Sound, Windows passes the flag through the
-    // expo-av adapter to the native facade. Any AUDIO_ENGINE_*
-    // failure falls back to ExoPlayer/MediaPlayer, same source.
+    // LomaAudioEngine: in Testing builds it is the ONLY audio
+    // mechanism (Davi override). expo-av/ExoPlayer audio is never
+    // called there, there is no fallback and no dual playback;
+    // failures surface with structured diagnostics. Windows
+    // passes the flag through the expo-av adapter (forced there
+    // too); Android swaps in the engine Sound.
     let sound = null;
     let useAudioEngine = false;
-    try {
-      const { getPlayerSettings } = await import('./playerSettingsService');
-      const engine = await import('./audioEngineService');
-      const settings = await getPlayerSettings().catch(() => null);
-      useAudioEngine = engine.audioEngineRequested(settings, playbackStatus.rate);
-      if (useAudioEngine && Platform.OS !== 'windows') {
-        try {
-          ({ sound } = await engine.createEngineSound(source, initialStatus, onPlaybackStatus));
-        } catch (engineError) {
-          if (!engine.isAudioEngineErrorCode(engineError?.code)) throw engineError;
-          console.log(`[PLAYER] LomaAudioEngine falhou (${engineError.code}) — fallback ExoPlayer`);
-          sound = null;
-        }
+    const engine = await import('./audioEngineService');
+    useAudioEngine = engine.audioEngineRequested();
+    if (useAudioEngine && Platform.OS !== 'windows') {
+      try {
+        ({ sound } = await engine.createEngineSound(
+          source,
+          { ...initialStatus, generation },
+          onPlaybackStatus,
+        ));
+      } catch (engineError) {
+        const diag = engineError?.diagnostic || {};
+        logEvent('PLAYER', 'LomaAudioEngine falhou ao carregar', {
+          level: 'error',
+          detail: {
+            engine: 'loma-audio-engine',
+            stage: diag.stage || 'load',
+            code: engineError?.code || diag.code || 'AUDIO_ENGINE_LOAD_FAILED',
+            nativeCode: diag.nativeCode ?? 0,
+            generation,
+          },
+        });
+        throw engineError;
       }
-    } catch (_) {
-      sound = null;
-      useAudioEngine = false;
     }
     if (!sound) {
+      if (useAudioEngine && Platform.OS !== 'windows') {
+        // Unreachable by construction; guard so a future edit can
+        // never silently re-enable ExoPlayer audio in Testing.
+        throw Object.assign(new Error('Motor de áudio indisponível.'), {
+          code: 'AUDIO_ENGINE_UNAVAILABLE',
+        });
+      }
       ({ sound } = await Audio.Sound.createAsync(
         source,
         { ...initialStatus, audioEngine: useAudioEngine },
         onPlaybackStatus,
       ));
     }
-
     if (generation !== playGeneration) {
       await sound.unloadAsync().catch(() => {});
       return { success: false, code: 'SUPERSEDED', error: 'Substituída.' };
