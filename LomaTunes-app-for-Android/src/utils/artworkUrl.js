@@ -210,3 +210,61 @@ export function advanceArtworkCandidate(index, candidates, eventUri) {
   if (list[index] !== eventUri) return index;
   return Math.min(index + 1, list.length);
 }
+
+/**
+ * Proven artwork across LomaMix layers. Preload, current and
+ * outgoing are separate TrackArtwork instances: without shared
+ * proof each layer restarted the candidate list at index 0, so a
+ * rectangular clip cover retried a maxresdefault that does not
+ * exist (404 or the 120px placeholder) on every layer -- the
+ * outgoing layer mounted transparent during the 900 ms fade (dry
+ * swap / grey flash) even though the preload layer had already
+ * proven hqdefault. A URI that loaded once starts every later
+ * layer directly; a URI that failed is skipped. Bounded, in-memory
+ * only, keyed by exact URI.
+ */
+const PROVEN_ARTWORK_LIMIT = 256;
+const provenArtwork = new Map(); // uri -> { ok, aspect }
+function rememberArtwork(uri, patch) {
+  if (typeof uri !== 'string' || !uri) return;
+  const previous = provenArtwork.get(uri) || {};
+  provenArtwork.delete(uri);
+  provenArtwork.set(uri, { ...previous, ...patch });
+  while (provenArtwork.size > PROVEN_ARTWORK_LIMIT) {
+    provenArtwork.delete(provenArtwork.keys().next().value);
+  }
+}
+export function rememberArtworkLoaded(uri, aspectRatio) {
+  const aspect = Number(aspectRatio);
+  rememberArtwork(uri, {
+    ok: true,
+    ...(aspect > 0 && Number.isFinite(aspect) ? { aspect } : {}),
+  });
+}
+export function rememberArtworkFailed(uri) {
+  // A later failure never erases an earlier proof of the same URI.
+  if (provenArtwork.get(uri)?.ok) return;
+  rememberArtwork(uri, { ok: false });
+}
+/**
+ * First candidate index a fresh layer should attempt: the proven
+ * URI when one is in the list, else the first candidate not known
+ * to fail. When every candidate is known-failed, restart at 0 --
+ * a transient network failure must not grey the cover forever.
+ */
+export function initialArtworkCandidateIndex(candidates) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const proven = list.findIndex(uri => provenArtwork.get(uri)?.ok);
+  if (proven >= 0) return proven;
+  const unknown = list.findIndex(uri => provenArtwork.get(uri)?.ok !== false);
+  return unknown >= 0 ? unknown : 0;
+}
+/** Aspect ratio proven by any candidate (preload), or null. */
+export function cachedArtworkAspect(candidates) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  for (const uri of list) {
+    const aspect = provenArtwork.get(uri)?.aspect;
+    if (aspect > 0) return aspect;
+  }
+  return null;
+}

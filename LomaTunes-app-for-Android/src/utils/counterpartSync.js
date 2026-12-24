@@ -9,10 +9,14 @@
  * queue entry, never changes queue order and never feeds
  * recommendations. It may be absent (no web session, imported
  * playlist, plain search result, or a slot without a pair); every
- * consumer must keep working without it, falling back to the regular
- * videoclip search. No login and no Premium are required by the app:
- * when the server sends the pair it is used, when it does not the
- * search fallback behaves exactly as before.
+ * consumer must keep working without it. The app requests the pair
+ * logged out too -- the anonymous next request is identical -- but
+ * YouTube only delivers counterpart wrappers to authenticated
+ * answers (verified 2026-12-23: anonymous panel of 50 items,
+ * counterpartCount 0 across request variants), so without a web
+ * session there is normally no pair and, per Davi's no-background-
+ * search rule, no videoclip button. Nothing in the app gates the
+ * request on login; the absence is server-side.
  *
  * Segment shape (milliseconds, primary = the queued track itself):
  *   { primaryStartMs, counterpartStartMs, durationMs }

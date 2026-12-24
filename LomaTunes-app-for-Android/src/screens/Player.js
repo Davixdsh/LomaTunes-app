@@ -248,8 +248,12 @@ export default function PlayerScreen({ route, navigation }) {
   // Media URL used in VIDEO mode (may differ from track.uri); invalidated on 403.
   const videoStreamMediaUrlRef = useRef(null);
   const [currentTrack, setCurrentTrack] = useState(reattaching ? ongoingTrack : initialTrack);
-  // A previous track's rectangular ratio must not size this cover.
-  useEffect(() => { setArtworkRatio(1); }, [currentTrack?.uri, currentTrack?.videoId, currentTrack?.id]);
+  // No reset to square on track change: resetting resized the
+  // cover frame in the middle of the 900 ms LomaMix fade (wide
+  // layout, rectangular art). The incoming cover reports its real
+  // aspect -- from the preload layer's proof before paint when
+  // available, else on load -- and until then the previous frame
+  // holds still under the crossfade.
   const [isPlaying, setIsPlaying] = useState(reattaching ? ongoingStatus.isPlaying === true : false);
   const [position, setPosition] = useState(reattaching ? ongoingStatus.position || 0 : 0);
   const [duration, setDuration] = useState(reattaching ? ongoingStatus.duration || 0 : 0);

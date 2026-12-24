@@ -11,9 +11,17 @@
  * placeholder instead of breaking the layout.
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo } from 'react';
 import { View, Text, Image } from 'react-native';
-import { advanceArtworkCandidate, buildArtworkCandidates, squareArtworkUrl } from '../utils/artworkUrl';
+import {
+  advanceArtworkCandidate,
+  buildArtworkCandidates,
+  cachedArtworkAspect,
+  initialArtworkCandidateIndex,
+  rememberArtworkFailed,
+  rememberArtworkLoaded,
+  squareArtworkUrl,
+} from '../utils/artworkUrl';
 
 // Memoized: queue grids render up to 50 artworks and the Player
 // re-renders on every 500ms position publish; identical props
@@ -47,11 +55,26 @@ function TrackArtwork({
   // placeholder permanently (Davi 0.1.1Testing: cover <1s, then grey
   // cover + backdrop while queue covers loaded fine).
   const signature = candidates.join('|');
-  const [attempt, setAttempt] = useState({ signature, index: 0, loaded: null });
+  // Start at the candidate another LomaMix layer already proved
+  // (preload/current/outgoing are separate instances): restarting
+  // at 0 retried a nonexistent maxresdefault on the outgoing layer,
+  // which mounted transparent during the fade. Known-failed URIs
+  // are skipped the same way.
+  const initialIndex = initialArtworkCandidateIndex(candidates);
+  const [attempt, setAttempt] = useState(
+    { signature, index: initialIndex, loaded: null });
   if (attempt.signature !== signature) {
-    setAttempt({ signature, index: 0, loaded: null });
+    setAttempt({ signature, index: initialIndex, loaded: null });
   }
-  const index = attempt.signature === signature ? attempt.index : 0;
+  const index = attempt.signature === signature ? attempt.index : initialIndex;
+  // Aspect proven by the preload layer applies before paint, so a
+  // rectangular cover keeps its frame size through the whole
+  // transition instead of resetting square until the load lands.
+  useLayoutEffect(() => {
+    const aspect = cachedArtworkAspect(candidates);
+    if (aspect) onAspectRatio?.(aspect);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature]);
   const loaded = attempt.signature === signature ? attempt.loaded : null;
   // A candidate that already loaded stays on screen if later
   // candidates fail; placeholder only when nothing ever loaded.
@@ -85,10 +108,13 @@ function TrackArtwork({
         onLoad={event => {
           const { width, height } = event.nativeEvent?.source || {};
           if (width > 0 && width <= 120 && /\/(?:maxresdefault|sddefault)\.jpg$/.test(current)) {
+            rememberArtworkFailed(current);
             advanceFrom(current);
             return;
           }
-          if (width > 0 && height > 0) onAspectRatio?.(width / height);
+          const aspect = width > 0 && height > 0 ? width / height : null;
+          rememberArtworkLoaded(current, aspect);
+          if (aspect) onAspectRatio?.(aspect);
           setAttempt(previous => (previous.signature === signature && previous.loaded !== current
             ? { ...previous, loaded: current } : previous));
           onArtworkLoad?.(current);
@@ -97,6 +123,7 @@ function TrackArtwork({
           // Stale error from a previous track/URL must not advance
           // (or exhaust) the current candidate list.
           if (candidates[index] !== current) return;
+          rememberArtworkFailed(current);
           if (index + 1 >= candidates.length && !loaded) onArtworkError?.(current);
           advanceFrom(current);
         }}

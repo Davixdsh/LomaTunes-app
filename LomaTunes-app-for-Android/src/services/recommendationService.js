@@ -61,6 +61,26 @@ export function isAccountQueueSource(source) {
   return source === 'web-account' || source === 'web-youtube';
 }
 
+/**
+ * May local recommendations fill a short radio page? Yes whenever
+ * the page is short and is NOT a proven account queue -- including
+ * a stored web session that expired or errored (accountState
+ * expired/error/empty/unproven): the old `radio.accountState`
+ * blocker treated any stored session as a reason to return the
+ * short/empty anonymous page untouched, so an expired session
+ * silently starved the queue even with the local queue re-enabled.
+ * A proven account page keeps the account's exact order and is
+ * never spliced with local tracks; the fill is labelled fallback/
+ * local by gridSourceOf, never as the account.
+ */
+export function shouldFillLocalQueue(radio, maxResults) {
+  if (!radio || radio.tracks.length >= maxResults) return false;
+  if (isAccountQueueSource(radio.source) && radio.tracks.length > 0) {
+    return false;
+  }
+  return true;
+}
+
 // Query variations to find more songs by the same artist (music
 // search on YouTube Music, ATV only -- never an audio-version
 // search like "official audio"/"- topic", Davi's rule 2026-12-20).
@@ -823,8 +843,7 @@ export async function buildAutomaticQueue(seedTrack, options = {}) {
       localQueue: 'disabled',
       gridSource: gridSourceOf(radio)};
   }
-  if (radio.tracks.length >= maxResults || radio.accountState ||
-      (isAccountQueueSource(radio.source) && radio.tracks.length > 0)) {
+  if (!shouldFillLocalQueue(radio, maxResults)) {
     return {tracks: radio.tracks, artistName: null,
       usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
@@ -912,8 +931,7 @@ export async function extendAutomaticQueue(seedTrack, options = {}) {
       radioAccountState: radio.accountState || 'empty',
       gridSource: 'account'};
   }
-  if (radio.tracks.length >= maxResults || radio.accountState ||
-      (isAccountQueueSource(radio.source) && radio.tracks.length > 0)) {
+  if (!shouldFillLocalQueue(radio, maxResults)) {
     return {tracks: radio.tracks, usedVariants: usedVariants || [],
       radioSource: radio.source, radioExhausted: radio.exhausted,
       radioAccountState: radio.accountState || '',
@@ -956,6 +974,7 @@ export function isSameTrack(a, b) {
 
 export default {
   LOCAL_QUEUE_ENABLED,
+  shouldFillLocalQueue,
   trackIdentityKey,
   musicIdentityKey,
   normalizeArtistAlias,

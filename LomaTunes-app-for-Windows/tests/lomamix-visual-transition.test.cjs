@@ -377,3 +377,93 @@ test('artwork layers are role-keyed and candidate reset is synchronous', () => {
   assert.doesNotMatch(art, /useEffect\(\(\) => \{\s*setIndex\(0\)/);
   assert.match(art, /candidates\[index\] \|\| loaded/);
 });
+
+// --- Audited neighbours 2026-12-23: rectangular art, aspect, expired session ---
+function loadArtworkProof() {
+  const src = read(A + 'src/utils/artworkUrl.js').replace(/^export /gm, '');
+  const sandbox = {};
+  vm.runInNewContext(src + `\nthis.api = {buildArtworkCandidates,
+    initialArtworkCandidateIndex, rememberArtworkLoaded,
+    rememberArtworkFailed, cachedArtworkAspect};`, sandbox);
+  return sandbox.api;
+}
+
+test('rectangular art: proven candidate carries across transition layers', () => {
+  const u = loadArtworkProof();
+  // Clip-slot art: maxres does not exist, hqdefault is the proof.
+  const cands = u.buildArtworkCandidates(
+    'https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg', 'aaaaaaaaaaa', null, true);
+  assert.match(cands[0], /maxresdefault/);
+  assert.equal(u.initialArtworkCandidateIndex(cands), 0); // nothing proven yet
+  // Preload layer: maxres 404s / tiny placeholder, hq loads 16:9.
+  u.rememberArtworkFailed(cands[0]);
+  const hq = cands.findIndex(uri => /hqdefault/.test(uri));
+  u.rememberArtworkLoaded(cands[hq], 16 / 9);
+  // Current and outgoing layers start at the proven URI, never
+  // retrying maxres (transparent outgoing = dry swap/grey flash).
+  assert.equal(u.initialArtworkCandidateIndex(cands), hq);
+  // A later transient failure does not erase the proof.
+  u.rememberArtworkFailed(cands[hq]);
+  assert.equal(u.initialArtworkCandidateIndex(cands), hq);
+  // Known-failed candidates are skipped even without a proof.
+  const other = ['https://x/dead', 'https://x/alive'];
+  u.rememberArtworkFailed('https://x/dead');
+  assert.equal(u.initialArtworkCandidateIndex(other), 1);
+  // All known-failed restarts at 0 (transient network, no grey forever).
+  u.rememberArtworkFailed('https://x/alive');
+  assert.equal(u.initialArtworkCandidateIndex(other), 0);
+});
+
+test('rectangular art: aspect proven by preload applies before the fade', () => {
+  const u = loadArtworkProof();
+  const cands = u.buildArtworkCandidates(
+    'https://i.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg', 'bbbbbbbbbbb', null, true);
+  assert.equal(u.cachedArtworkAspect(cands), null);
+  u.rememberArtworkLoaded(cands[cands.length - 1], 16 / 9);
+  assert.equal(u.cachedArtworkAspect(cands), 16 / 9);
+  // Player no longer resets the frame square mid-transition, and
+  // TrackArtwork applies the cached aspect in a layout effect.
+  const player = read(A + 'src/screens/Player.js');
+  assert.doesNotMatch(player, /setArtworkRatio\(1\)/);
+  const art = read(A + 'src/components/TrackArtwork.js');
+  assert.match(art, /useLayoutEffect/);
+  assert.match(art, /cachedArtworkAspect\(candidates\)/);
+  assert.match(art, /initialArtworkCandidateIndex\(candidates\)/);
+});
+
+test('expired web session: local queue fills, account queue never spliced', () => {
+  const src = read(A + 'src/services/recommendationService.js')
+    .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export default \{[\s\S]*?\};\n/m, '')
+    .replace(/^export /gm, '');
+  const sandbox = {console};
+  vm.runInNewContext(src + `\nthis.api = {shouldFillLocalQueue, isAccountQueueSource};`, sandbox);
+  const {shouldFillLocalQueue} = sandbox.api;
+  const page = (source, accountState, n) =>
+    ({source, accountState, tracks: Array.from({length: n}, () => ({}))});
+  // Stored-but-expired session, short anonymous page: fill locally.
+  assert.equal(shouldFillLocalQueue(page('anonymous-radio', 'expired', 2), 50), true);
+  assert.equal(shouldFillLocalQueue(page('none', 'expired', 0), 50), true);
+  assert.equal(shouldFillLocalQueue(page('web-unproven', 'unproven', 3), 50), true);
+  assert.equal(shouldFillLocalQueue(page('anonymous-radio', 'error', 0), 50), true);
+  // No session at all: fill (re-enabled local queue).
+  assert.equal(shouldFillLocalQueue(page('anonymous-radio', '', 2), 50), true);
+  // Proven account queue: exact order, never spliced, even short.
+  assert.equal(shouldFillLocalQueue(page('web-account', 'ok', 25), 50), false);
+  assert.equal(shouldFillLocalQueue(page('web-youtube', 'ok', 25), 50), false);
+  // Full page never fills.
+  assert.equal(shouldFillLocalQueue(page('anonymous-radio', 'expired', 50), 50), false);
+  // Both build and extension use the same decision.
+  const service = read(A + 'src/services/recommendationService.js');
+  assert.equal((service.match(/!shouldFillLocalQueue\(radio, maxResults\)/g) || []).length, 2);
+  assert.doesNotMatch(service, /maxResults \|\| radio\.accountState/);
+});
+
+test('counterpart logged out: requested anonymously, failure retries', () => {
+  const queue = read(A + 'src/screens/player/usePlayerQueue.js');
+  // Counterpart-only fetch runs regardless of login (no session gate)
+  // and a failed fetch is retried on a later queue change.
+  assert.match(queue, /recommendationSource: 'youtube-music'/);
+  assert.match(queue, /counterpartAttemptedRef\.current\.delete\(videoId\)/);
+  const sync = read(A + 'src/utils/counterpartSync.js');
+  assert.match(sync, /only delivers counterpart wrappers to authenticated/);
+});

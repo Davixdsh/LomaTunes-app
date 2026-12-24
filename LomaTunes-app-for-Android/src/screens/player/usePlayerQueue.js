@@ -284,7 +284,19 @@ export default function usePlayerQueue({
           // source choice is; queue itself stays untouched.
           recommendationSource: 'youtube-music',
         }).catch(() => null);
-        if (cancelled || !build) continue;
+        if (!build) {
+          // A failed metadata fetch proves nothing: allow a later
+          // queue change to retry instead of hiding the videoclip
+          // button for the whole Player session. A completed fetch
+          // with no counterpart stays attempted -- anonymous next
+          // answers carry no counterpart wrappers at all (verified
+          // 2026-12-23: 50 panel items, counterpartCount 0, every
+          // request variant), so retrying that would only repeat
+          // the same server answer.
+          counterpartAttemptedRef.current.delete(videoId);
+          continue;
+        }
+        if (cancelled) continue;
         const byVideoId = new Map();
         (build.tracks || []).forEach((item) => {
           const id = item?.videoId || item?.id;

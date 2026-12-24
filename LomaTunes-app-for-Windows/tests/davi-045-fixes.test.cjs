@@ -18,8 +18,10 @@ test('queue accepts all 50 account tracks, grid is account, no local fill', () =
   // Never request 50 and slice to 10 again.
   assert.doesNotMatch(service, /youtubeRadio\(\s*seedVideoId, 50, reset\)/);
   assert.match(service, /Math\.min\(50, wanted/);
-  // Connected account: no local related selection in build/extend.
-  assert.match(service, /radio\.tracks\.length >= maxResults \|\| radio\.accountState/);
+  // Proven account queue: no local fill (exact order). An expired
+  // stored session no longer blocks the local fill either.
+  assert.match(service, /!shouldFillLocalQueue\(radio, maxResults\)/);
+  assert.doesNotMatch(service, /maxResults \|\| radio\.accountState/);
   assert.match(service, /gridSourceOf\(radio\)/);
   assert.match(service, /source: 'local'/);
   assert.match(service, /isAccountQueueSource\(queueSource\)/);
@@ -94,7 +96,9 @@ test('narrow cover square without bands and play centered', () => {
   const player = read(A + 'src/screens/Player.js');
   assert.match(player, /const narrowArtwork = screenWidth < 900;/);
   assert.match(player, /height: narrowArtwork \? artworkDisplayWidth/);
-  assert.match(player, /setArtworkRatio\(1\)/);
+  // Ratio no longer resets square on track change (LomaMix fade
+  // frame must hold still); incoming art reports its real aspect.
+  assert.doesNotMatch(player, /setArtworkRatio\(1\)/);
   for (const view of [A + 'src/screens/player/PlayerAudioView.js',
     W + 'src/adapters/PlayerAudioView.windows.js']) {
     assert.match(read(view), /adaptiveLayout\?\.width < 900 \? 'cover' : 'contain'/);
