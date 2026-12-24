@@ -514,3 +514,33 @@ test('Player entry: hidden preload error never settles readiness', () => {
   s = u.artworkReadinessAfter(s, 'timeout');
   assert.equal(u.artworkSettled(s), true);
 });
+
+// --- Davi manual list, automated where CI can prove it ---
+test('manual list: rapid skips leave no stuck outgoing layer', () => {
+  const h = harness(new Set(['bbbbbbbbbbb', 'ccccccccccc', 'ddddddddddd']));
+  h.controller.trackChanged(null, trackA());
+  h.controller.trackChanged(trackA(), trackB());
+  h.controller.trackChanged(trackB(), trackC());
+  h.controller.trackChanged(trackC(), track('ddddddddddd'));
+  assert.equal(h.controller.generation, 3);
+  h.animations[0].finish(); h.animations[1].finish(); // stale
+  assert.deepEqual(h.outgoingLog,
+    ['aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc']);
+  h.animations[2].finish();
+  assert.equal(h.outgoingLog[3], null); // only current clears
+});
+
+test('manual list: local queue on, About version 0.1.4Testing', () => {
+  const service = read(A + 'src/services/recommendationService.js');
+  assert.match(service, /LOCAL_QUEUE_ENABLED = true/);
+  for (const rel of ['.github/workflows/lomatunes-windows.yml',
+      'LomaTunes-app-for-Windows/installer/LomaTunes.nsi']) {
+    assert.match(read(rel), /0\.1\.4Testing/, rel);
+    assert.doesNotMatch(read(rel), /0\.1\.3Testing/, rel);
+  }
+  // CI enters the Player and screenshots it with colour evidence.
+  const ui = read('LomaTunes-app-for-Windows/scripts/check-ui.ps1');
+  assert.match(ui, /Click-Element \$result 'first search result'/);
+  assert.match(ui, /colorfulRatio/);
+  assert.match(ui, /player cover colour diagnostic/);
+});

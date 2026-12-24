@@ -166,6 +166,7 @@ function Click-Tab([string]$Label) {
 function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = 'PrintWindow') {
   $script:brightRatio = $null
   $script:nearWhiteRatio = $null
+  $script:colorfulRatio = $null
   $script:shotHash = $null
   try {
     Add-Type -AssemblyName System.Drawing
@@ -210,18 +211,22 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
     # ~4.3% bright pixels, which let a player showing ONLY its blurred
     # backdrop pass this gate on a real machine (no cover/title/
     # controls visible, UIA tree complete). Sample app content only.
-    $bright = 0; $nearWhite = 0; $sampled = 0
+    $bright = 0; $nearWhite = 0; $colorful = 0; $sampled = 0
     for ($y = 56; $y -lt $h; $y += 4) {
       for ($x = 0; $x -lt $w; $x += 4) {
         $c = $bmp.GetPixel($x, $y)
         $sampled++
         if ((0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B) -gt 170) { $bright++ }
         if ($c.R -gt 215 -and $c.G -gt 215 -and $c.B -gt 215) { $nearWhite++ }
+        $chanMax = [Math]::Max($c.R, [Math]::Max($c.G, $c.B))
+        $chanMin = [Math]::Min($c.R, [Math]::Min($c.G, $c.B))
+        if (($chanMax - $chanMin) -gt 40) { $colorful++ }
       }
     }
     $script:brightRatio = if ($sampled) { $bright / $sampled } else { 0 }
     $script:nearWhiteRatio = if ($sampled) { $nearWhite / $sampled } else { 0 }
-    Write-Host ("screenshot {0} via {1} pixels: brightRatio={2:P3} nearWhiteRatio={3:P3} sampled={4} hash={5}" -f $Name, $Method, $script:brightRatio, $script:nearWhiteRatio, $sampled, $script:shotHash.Substring(0, 12))
+    $script:colorfulRatio = if ($sampled) { $colorful / $sampled } else { 0 }
+    Write-Host ("screenshot {0} via {1} pixels: brightRatio={2:P3} nearWhiteRatio={3:P3} colorfulRatio={4:P3} sampled={5} hash={6}" -f $Name, $Method, $script:brightRatio, $script:nearWhiteRatio, $script:colorfulRatio, $sampled, $script:shotHash.Substring(0, 12))
     $g.Dispose(); $bmp.Dispose()
     Write-Host "screenshot saved: $out (${w}x${h})"
   } catch {
@@ -413,6 +418,12 @@ if ($null -eq $script:nearWhiteRatio -or $script:nearWhiteRatio -lt 0.001) {
   Dump-Tree; exit 1
 }
 Write-Host 'player visual gate: title/control pixels visible above backdrop'
+# Cover/backdrop colour evidence (diagnostic, not a gate: a genuinely
+# black-and-white cover is legitimate). A grey placeholder cover +
+# grey backdrop (Davi 0.1.3Testing entry) leaves only accent-green
+# pixels colourful, so a near-zero ratio flags that regression in
+# the CI log and the saved screenshot for inspection.
+Write-Host ("player cover colour diagnostic: colorfulRatio={0:P3} (near-zero suggests grey cover/backdrop)" -f $script:colorfulRatio)
 
 if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
   Write-Host 'playback diagnostic: position advanced in CI'
