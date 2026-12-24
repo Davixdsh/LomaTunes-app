@@ -225,7 +225,7 @@ test('0.2.1: engine diagnostic survives to the final failure log', () => {
   // Code preserved (not remapped to PLAYER_LOAD_ERROR) and the
   // load failure stays retryable so the fresh-URL ladder runs.
   assert.match(errors, /supplied\.startsWith\('AUDIO_ENGINE_'\)/);
-  assert.match(errors, /'AUDIO_ENGINE_LOAD_FAILED',\n/);
+  assert.match(errors, /'AUDIO_ENGINE_LOAD_FAILED',\r?\n/);
   assert.match(errors, /engineStage: error\.diagnostic\?\.stage/);
   const media = read(A + 'src/services/mediaService.js');
   assert.match(media, /diagnostic: status\.diagnostic \|\| null/);
