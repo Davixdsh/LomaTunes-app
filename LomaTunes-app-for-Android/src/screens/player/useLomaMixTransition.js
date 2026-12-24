@@ -399,7 +399,8 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
 
   // Testing proof (CI frame-sequence gate): reveal a synthetic
   // contrasting cover through the exact lead layers/opacities over
-  // 2.4 s, so screenshots can prove an intermediate blend paints
+  // 4.8 s (CI screenshots take ~660 ms each), so screenshots can
+  // prove an intermediate blend paints
   // even when CI playback/queue cannot advance a real track.
   const proofTimerRef = useRef(null);
   const startProof = useCallback(() => {
@@ -417,7 +418,7 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
     });
     const startedAt = monotonicNowMs();
     proofTimerRef.current = setInterval(() => {
-      const raw = (monotonicNowMs() - startedAt) / 2400;
+      const raw = (monotonicNowMs() - startedAt) / 4800;
       if (raw >= 1) {
         clearInterval(proofTimerRef.current);
         proofTimerRef.current = null;
