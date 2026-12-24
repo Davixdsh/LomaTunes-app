@@ -411,11 +411,17 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
     // and restores it afterwards instead of refusing to run.
     const previousPreviewId = previewIdRef.current;
     const previousPreview = previewRef.current;
-    previewIdRef.current = '__lomamix_proof__';
-    setPreview({
-      videoId: '__lomamix_proof__',
-      artworkUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
-    });
+    // Prefer revealing the REAL next preview (already mounted and
+    // loaded underneath): swapping in a synthetic cover mounts a
+    // new image that paints over the current layer on RNW, turning
+    // the proof into an instant swap with no blend frame.
+    if (!previousPreview) {
+      previewIdRef.current = '__lomamix_proof__';
+      setPreview({
+        videoId: '__lomamix_proof__',
+        artworkUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+      });
+    }
     const startedAt = monotonicNowMs();
     proofTimerRef.current = setInterval(() => {
       const raw = (monotonicNowMs() - startedAt) / 4800;
