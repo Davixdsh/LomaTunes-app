@@ -467,11 +467,21 @@ if (-not $nextBtn) {
 }
 Save-AppScreenshot 'ui-screenshot-fade-before' -Fast
 $fadeBefore = $script:coverMean
+# TouchableOpacity exposes the label without InvokePattern; click
+# its center with the real mouse, with NO post-click sleep so the
+# frame sequence below catches the fade itself.
 try {
-  $ip = $nextBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-  $ip.Invoke()
+  [void](Bring-AppForward)
+  $rect = $nextBtn.Current.BoundingRectangle
+  $x = [int]($rect.X + $rect.Width / 2)
+  $y = [int]($rect.Y + $rect.Height / 2)
+  [void][LomaTunesCI.U32]::SetCursorPos($x, $y)
+  [LomaTunesCI.U32]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 60
+  [LomaTunesCI.U32]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)
+  Write-Host "lomamix fade: clicked next at ${x},${y}"
 } catch {
-  Write-Host "lomamix fade gate FAILED: next invoke failed: $($_.Exception.Message)"
+  Write-Host "lomamix fade gate FAILED: next click failed: $($_.Exception.Message)"
   exit 1
 }
 $fadeMeans = @()
