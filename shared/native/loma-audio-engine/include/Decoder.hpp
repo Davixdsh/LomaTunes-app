@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -33,6 +34,16 @@ struct DecoderConfig {
 // inputs only; local files get plain input seeking.
 std::vector<std::string> buildFfmpegArgs(const DecoderConfig& config);
 
+// Sanitized FFmpeg stderr for logs: URLs reduced to scheme://host,
+// query strings, cookies and auth headers masked, control chars
+// flattened, bounded. Never log raw stderr.
+std::string sanitizeFfmpegStderr(const std::string& raw);
+// Diagnostic stage from FFmpeg's own words + exit code:
+// protocol-init / tls-handshake / http-open / container-probe /
+// stream-selection / decoder-init / pcm-decode.
+std::string classifyFfmpegStage(const std::string& sanitizedStderr,
+                                int exitCode, bool remoteInput);
+
 class Decoder {
  public:
   explicit Decoder(RingBuffer& ring) : ring_(ring) {}
@@ -46,6 +57,15 @@ class Decoder {
   bool failed() const noexcept { return failed_.load(std::memory_order_acquire); }
   // errno from a failed spawn (0 = spawned fine / unknown).
   int spawnError() const noexcept { return spawnError_.load(std::memory_order_acquire); }
+  // Sanitized stderr tail + classified stage, valid after failure.
+  std::string stderrTail() const {
+    std::lock_guard<std::mutex> lock(stderrMutex_);
+    return stderrTail_;
+  }
+  std::string failureStage() const {
+    std::lock_guard<std::mutex> lock(stderrMutex_);
+    return failureStage_;
+  }
   std::optional<int> exitCode() const noexcept {
     const int code = exitCode_.load(std::memory_order_acquire);
     if (code == kNoExitCode) return std::nullopt;
@@ -64,6 +84,10 @@ class Decoder {
   std::atomic<bool> failed_{false};
   std::atomic<int> exitCode_{kNoExitCode};
   std::atomic<int> spawnError_{0};
+  mutable std::mutex stderrMutex_;
+  std::string stderrTail_;
+  std::string failureStage_ = "pcm-decode";
+  bool remoteInput_ = false;
 };
 
 } // namespace loma

@@ -229,7 +229,7 @@ TEST(api_failure_diagnostic_stage_code_native) {
   }
   CHECK(err.error == ErrorCode::DecodeFailed ||
         err.error == ErrorCode::SpawnFailed);
-  CHECK(err.stage == "decode" || err.stage == "spawn");
+  CHECK(err.stage == "process-spawn");
   CHECK(err.nativeCode != 0); // FFmpeg child exit code (127 on POSIX)
   CHECK(err.message.find("SECRET") == std::string::npos);
   CHECK(err.message.find("example.invalid") == std::string::npos);
@@ -241,4 +241,22 @@ TEST(api_failure_diagnostic_stage_code_native) {
       static_cast<unsigned long long>(err.generation),
       err.message.c_str());
   CHECK(e->shutdown() == Result::Success);
+}
+
+TEST(ffmpeg_stderr_sanitize_and_stage_classify) {
+  const std::string raw =
+      "https://rr1---sn.example.googlevideo.com/videoplayback?sig=SECRET&expire=1: "
+      "Protocol not found\nCookie: session=SECRET";
+  const std::string clean = loma::sanitizeFfmpegStderr(raw);
+  CHECK(clean.find("SECRET") == std::string::npos);
+  CHECK(clean.find("videoplayback") == std::string::npos);
+  CHECK(clean.find("googlevideo.com") != std::string::npos);
+  CHECK(loma::classifyFfmpegStage(clean, -1330794744, true) ==
+        "protocol-init");
+  CHECK(loma::classifyFfmpegStage("TLS handshake failed", 1, true) ==
+        "tls-handshake");
+  CHECK(loma::classifyFfmpegStage("Server returned 403 Forbidden", 1,
+                                   true) == "http-open");
+  CHECK(loma::classifyFfmpegStage("Invalid data found", 1, false) ==
+        "container-probe");
 }

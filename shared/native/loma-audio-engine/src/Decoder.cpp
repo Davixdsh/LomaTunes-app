@@ -94,7 +94,90 @@ std::vector<std::string> buildFfmpegArgs(const DecoderConfig& config) {
   return args;
 }
 
+
+std::string sanitizeFfmpegStderr(const std::string& raw) {
+  std::string out;
+  out.reserve(std::min<std::size_t>(raw.size(), 4096));
+  for (std::size_t i = 0; i < raw.size() && out.size() < 4096;) {
+    // URL: keep scheme://host only, drop path+query (signed params).
+    const std::string head = lower(raw.substr(i, 8));
+    const std::size_t schemeEnd = head.rfind("https://", 0) == 0 ? i + 8
+                                  : head.rfind("http://", 0) == 0 ? i + 7 : 0;
+    if (schemeEnd) {
+      std::size_t hostEnd = schemeEnd;
+      while (hostEnd < raw.size() && raw[hostEnd] != '/' &&
+             raw[hostEnd] != '?' && raw[hostEnd] != ' ' &&
+             raw[hostEnd] != '\'' && raw[hostEnd] != '"' &&
+             raw[hostEnd] != '\n' && raw[hostEnd] != '\r')
+        ++hostEnd;
+      out += raw.substr(i, hostEnd - i);
+      out += "/<redacted>";
+      std::size_t end = hostEnd;
+      while (end < raw.size() && raw[end] != ' ' && raw[end] != '\'' &&
+             raw[end] != '"' && raw[end] != '\n' && raw[end] != '\r')
+        ++end;
+      i = end;
+      continue;
+    }
+    const char c = raw[i++];
+    out += (c == '\n' || c == '\t') ? ' '
+           : (static_cast<unsigned char>(c) >= 0x20 &&
+              static_cast<unsigned char>(c) < 0x7f) ? c : '?';
+  }
+  // Mask credential-ish key=value / key: value fragments.
+  const std::string low = lower(out);
+  for (const char* key : {"cookie", "authorization", "token=", "sig=",
+                          "signature=", "password"}) {
+    std::size_t pos = 0;
+    while ((pos = low.find(key, pos)) != std::string::npos) {
+      std::size_t end = pos + std::string(key).size();
+      while (end < out.size() &&
+             (out[end] == ' ' || out[end] == ':' || out[end] == '='))
+        ++end;
+      while (end < out.size() && out[end] != ' ' && out[end] != ';')
+        out[end++] = '*';
+      pos = end;
+    }
+  }
+  return out;
+}
+
+std::string classifyFfmpegStage(const std::string& text, int exitCode,
+                                bool remoteInput) {
+  const std::string v = lower(text);
+  auto has = [&](const char* needle) {
+    return v.find(needle) != std::string::npos;
+  };
+  // AVERROR_PROTOCOL_NOT_FOUND = -1330794744 (FFERRTAG 'PROTO').
+  if (exitCode == -1330794744 || has("protocol not found") ||
+      has("unknown protocol"))
+    return "protocol-init";
+  if (has("tls") || has("ssl") || has("certificate") ||
+      has("handshake"))
+    return "tls-handshake";
+  if (has("http error") || has("server returned") ||
+      has("connection refused") || has("connection reset") ||
+      has("timed out") || has("name or service not known") ||
+      has("could not resolve"))
+    return "http-open";
+  if (has("invalid data found") || has("moov atom not found") ||
+      has("error opening input") || has("no such file"))
+    return remoteInput ? "http-open" : "container-probe";
+  if (has("matches no streams") || has("stream map") ||
+      has("does not contain any stream"))
+    return "stream-selection";
+  if (has("decoder") && (has("not found") || has("error")))
+    return "decoder-init";
+  return "pcm-decode";
+}
+
 bool Decoder::start(const DecoderConfig& config) {
+  remoteInput_ = isHttp(config.input);
+  {
+    std::lock_guard<std::mutex> lock(stderrMutex_);
+    stderrTail_.clear();
+    failureStage_ = "pcm-decode";
+  }
   stop_ = false;
   eof_ = false;
   failed_ = false;
@@ -196,6 +279,16 @@ void Decoder::threadMain() {
   } else if (!stop_) {
     failed_ = true;
     process_->terminate();
+  }
+  {
+    // stderr reader thread ends when the child exits; give it a
+    // brief moment via stop() join in Deck, but snapshot now so
+    // the failure event carries FFmpeg's own words.
+    const std::string clean = sanitizeFfmpegStderr(process_->stderrTail());
+    std::lock_guard<std::mutex> lock(stderrMutex_);
+    stderrTail_ = clean;
+    failureStage_ =
+        classifyFfmpegStage(clean, exitCode_.load(), remoteInput_);
   }
   eof_ = true;
 }

@@ -24,6 +24,11 @@ class IProcess {
   // Exit code if the process ended within timeout, else nullopt.
   virtual std::optional<int> waitForExit(int timeoutMs) = 0;
   virtual bool running() = 0;
+  // Bounded tail (<=32 KB) of the child's stderr, captured on a
+  // dedicated reader thread so a chatty FFmpeg can never block on
+  // a full pipe or stall PCM. Raw: callers MUST sanitize before
+  // logging (signed URLs / headers may appear). Empty if none.
+  virtual std::string stderrTail() { return {}; }
 };
 
 // Returns nullptr on spawn failure (missing binary, fork/exec error).

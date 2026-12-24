@@ -384,8 +384,18 @@ class Engine final : public IAudioEngine {
         if (nativeCode == 0)
           if (auto code = deck->exitCode()) nativeCode = *code;
       }
-      enqueue([this, track, token, isNext, deck, failure, nativeCode] {
-        applyPrepared(track, token, isNext, deck, failure, nativeCode);
+      const std::string failStage =
+          failure == ErrorCode::SpawnFailed ? "process-spawn"
+          : failure == ErrorCode::PrebufferTimeout ? "prebuffer"
+          : deck->failureStage();
+      const std::string failMessage =
+          deck->stderrTail().empty()
+              ? std::string("track preparation failed")
+              : deck->stderrTail();
+      enqueue([this, track, token, isNext, deck, failure, nativeCode,
+               failStage, failMessage] {
+        applyPrepared(track, token, isNext, deck, failure, nativeCode,
+                      failStage, failMessage);
       });
       prepAlive_.fetch_sub(1);
     }).detach(); // bounded by cancel+timeout; shutdown waits prepAlive_
@@ -411,7 +421,10 @@ class Engine final : public IAudioEngine {
 
   void applyPrepared(const Track& track, std::uint64_t token, bool isNext,
                      std::shared_ptr<Deck> deck, ErrorCode failure,
-                     std::int64_t nativeCode = 0) {
+                     std::int64_t nativeCode = 0,
+                     const std::string& failStage = "pcm-decode",
+                     const std::string& failMessage =
+                         "track preparation failed") {
     const bool stale =
         isNext ? token != nextToken_.load() : token != loadToken_.load();
     if (stale || !accepting_.load()) {
@@ -421,12 +434,8 @@ class Engine final : public IAudioEngine {
     if (isNext) nextPreparing_.store(false);
     if (failure != ErrorCode::None) {
       if (!isNext && !hasCurrent_.load()) state_.store(State::Error);
-      const char* stage = failure == ErrorCode::SpawnFailed ? "spawn"
-                          : failure == ErrorCode::PrebufferTimeout
-                              ? "prebuffer"
-                              : "decode";
-      emit(EventType::Error, track.id, failure,
-           "track preparation failed", stage, nativeCode);
+      emit(EventType::Error, track.id, failure, failMessage,
+           failStage, nativeCode);
       return;
     }
     if (!isNext) {
@@ -641,9 +650,9 @@ class Engine final : public IAudioEngine {
     if (wasSeek) emit(EventType::SeekCompleted, track.id);
     if (playDesired_.load() && !paused_.load()) {
       if (startDevice()) {
+        // Device Start() is not playback: TrackStarted is emitted
+        // by the monitor once frames are actually consumed.
         state_.store(State::Playing);
-        startedEmitted_.store(true);
-        emit(EventType::TrackStarted, track.id);
       } else {
         state_.store(State::Error);
         emitDeviceError(track.id);
@@ -662,9 +671,7 @@ class Engine final : public IAudioEngine {
       return;
     }
     state_.store(State::Playing);
-    if (!startedEmitted_.exchange(true))
-      emit(EventType::TrackStarted, currentTrack_.id);
-    else if (wasPaused)
+    if (wasPaused)
       emit(EventType::PlaybackResumed, currentTrack_.id);
   }
 
@@ -812,14 +819,22 @@ class Engine final : public IAudioEngine {
              static_cast<std::int64_t>(under));
         }
       }
+      if (hasCurrent_.load() && playDesired_.load() && !paused_.load() &&
+          m->currentPositionFrames() > 0 &&
+          !startedEmitted_.exchange(true)) {
+        emit(EventType::TrackStarted, currentTrackId());
+      }
       if (Deck* d = currentDeckPtr_.load();
           d && d->decodeFailed() && d->exhausted() && hasCurrent_.load() &&
           !decodeErrorEmitted_.exchange(true)) {
         std::int64_t nativeCode = 0;
         if (auto code = d->exitCode()) nativeCode = *code;
+        state_.store(State::Error);
+        const std::string tail = d->stderrTail();
         emit(EventType::Error, currentTrackId(),
-             ErrorCode::DecodeFailed, "decode failed during playback",
-             "decode", nativeCode);
+             ErrorCode::DecodeFailed,
+             tail.empty() ? "decode failed during playback" : tail,
+             d->failureStage(), nativeCode);
       }
       if (m->done() && hasCurrent_.load() &&
           !endedEmitted_.exchange(true)) {

@@ -39,6 +39,8 @@ class Deck final : public FrameSource {
   void stop() { decoder_.stop(); }
   bool decodeFailed() const noexcept { return decoder_.failed(); }
   int spawnError() const noexcept { return decoder_.spawnError(); }
+  std::string stderrTail() const { return decoder_.stderrTail(); }
+  std::string failureStage() const { return decoder_.failureStage(); }
   std::optional<int> exitCode() const noexcept { return decoder_.exitCode(); }
 
   std::uint64_t readFrames(float* dst, std::uint64_t frames) noexcept override {

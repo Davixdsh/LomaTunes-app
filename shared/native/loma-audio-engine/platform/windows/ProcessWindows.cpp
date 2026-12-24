@@ -11,6 +11,8 @@
 #include <windows.h>
 
 #include <string>
+#include <mutex>
+#include <thread>
 
 namespace loma {
 namespace {
@@ -29,13 +31,21 @@ std::wstring widen(const std::string& s) {
 
 class WindowsProcess final : public IProcess {
  public:
-  WindowsProcess(HANDLE process, HANDLE readPipe)
-      : process_(process), pipe_(readPipe) {}
+  WindowsProcess(HANDLE process, HANDLE readPipe, HANDLE errPipe)
+      : process_(process), pipe_(readPipe), errPipe_(errPipe) {
+    if (errPipe_) errThread_ = std::thread(&WindowsProcess::errMain, this);
+  }
   ~WindowsProcess() override {
     terminate();
     waitForExit(2000);
     if (pipe_) CloseHandle(pipe_);
+    if (errThread_.joinable()) errThread_.join();
+    if (errPipe_) CloseHandle(errPipe_);
     if (process_) CloseHandle(process_);
+  }
+  std::string stderrTail() override {
+    std::lock_guard<std::mutex> lock(errMutex_);
+    return errTail_;
   }
   long read(std::uint8_t* dst, std::size_t maxBytes) override {
     DWORD got = 0;
@@ -66,8 +76,24 @@ class WindowsProcess final : public IProcess {
   }
 
  private:
+  void errMain() {
+    char buf[4096];
+    for (;;) {
+      DWORD got = 0;
+      if (!ReadFile(errPipe_, buf, sizeof(buf), &got, nullptr) || got == 0)
+        break;
+      std::lock_guard<std::mutex> lock(errMutex_);
+      errTail_.append(buf, got);
+      if (errTail_.size() > 32768)
+        errTail_.erase(0, errTail_.size() - 32768);
+    }
+  }
   HANDLE process_;
   HANDLE pipe_;
+  HANDLE errPipe_;
+  std::thread errThread_;
+  std::mutex errMutex_;
+  std::string errTail_;
 };
 
 } // namespace
@@ -78,9 +104,15 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
   HANDLE readPipe = nullptr, writePipe = nullptr;
   if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return nullptr;
   SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+  HANDLE errRead = nullptr, errWrite = nullptr;
+  if (!CreatePipe(&errRead, &errWrite, &sa, 0)) {
+    CloseHandle(readPipe); CloseHandle(writePipe);
+    return nullptr;
+  }
+  SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
 
   std::wstring cmdline;
-  for (const auto& a : args) if (!a.empty() && widen(a).empty()) { CloseHandle(readPipe); CloseHandle(writePipe); return nullptr; }
+  for (const auto& a : args) if (!a.empty() && widen(a).empty()) { CloseHandle(readPipe); CloseHandle(writePipe); CloseHandle(errRead); CloseHandle(errWrite); return nullptr; }
   for (std::size_t i = 0; i < args.size(); ++i) {
     if (i) cmdline += L' ';
     cmdline += quoteWindowsArg(widen(args[i]));
@@ -88,31 +120,30 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESTDHANDLES;
-  // NUL for stdin/stderr: inherited std handles can be invalid in a
-  // GUI (unpackaged Win32) process, which makes CreateProcessW fail
-  // with STARTF_USESTDHANDLES. FFmpeg stderr is discarded (-v error);
-  // exit code + empty stream carry the failure.
+  // NUL for stdin: inherited std handles can be invalid in a GUI
+  // (unpackaged Win32) process. stderr goes to its own pipe,
+  // drained by a reader thread into a bounded tail: stdout stays
+  // exclusively PCM, diagnostics never block the decoder.
   SECURITY_ATTRIBUTES saNull{sizeof(saNull), nullptr, TRUE};
   HANDLE nulIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ|FILE_SHARE_WRITE,
                              &saNull, OPEN_EXISTING, 0, nullptr);
-  HANDLE nulErr = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE,
-                              &saNull, OPEN_EXISTING, 0, nullptr);
   si.hStdOutput = writePipe;
-  si.hStdError = nulErr;
+  si.hStdError = errWrite;
   si.hStdInput = nulIn;
   PROCESS_INFORMATION pi{};
   const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr,
                                  TRUE, CREATE_NO_WINDOW, nullptr, nullptr,
                                  &si, &pi);
   CloseHandle(writePipe);
+  CloseHandle(errWrite);
   if (nulIn) CloseHandle(nulIn);
-  if (nulErr) CloseHandle(nulErr);
   if (!ok) {
     CloseHandle(readPipe);
+    CloseHandle(errRead);
     return nullptr;
   }
   CloseHandle(pi.hThread);
-  return std::make_unique<WindowsProcess>(pi.hProcess, readPipe);
+  return std::make_unique<WindowsProcess>(pi.hProcess, readPipe, errRead);
 }
 
 } // namespace loma

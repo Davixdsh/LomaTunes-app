@@ -17,6 +17,7 @@
 #include <cstring>
 #include <thread>
 #include <chrono>
+#include <mutex>
 
 #include <fcntl.h>
 #include <sys/types.h>
@@ -83,11 +84,20 @@ namespace {
 
 class PosixProcess final : public IProcess {
  public:
-  PosixProcess(pid_t pid, int readFd) : pid_(pid), fd_(readFd) {}
+  PosixProcess(pid_t pid, int readFd, int errFd)
+      : pid_(pid), fd_(readFd), errFd_(errFd) {
+    if (errFd_ >= 0) errThread_ = std::thread(&PosixProcess::errMain, this);
+  }
   ~PosixProcess() override {
     terminate();
     waitForExit(2000);
     if (fd_ >= 0) ::close(fd_);
+    if (errThread_.joinable()) errThread_.join();
+    if (errFd_ >= 0) ::close(errFd_);
+  }
+  std::string stderrTail() override {
+    std::lock_guard<std::mutex> lock(errMutex_);
+    return errTail_;
   }
   long read(std::uint8_t* dst, std::size_t maxBytes) override {
     for (;;) {
@@ -134,8 +144,24 @@ class PosixProcess final : public IProcess {
   }
 
  private:
+  void errMain() {
+    char buf[4096];
+    for (;;) {
+      const ssize_t n = ::read(errFd_, buf, sizeof(buf));
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      std::lock_guard<std::mutex> lock(errMutex_);
+      errTail_.append(buf, static_cast<std::size_t>(n));
+      if (errTail_.size() > 32768)
+        errTail_.erase(0, errTail_.size() - 32768);
+    }
+  }
   pid_t pid_;
   int fd_;
+  int errFd_;
+  std::thread errThread_;
+  std::mutex errMutex_;
+  std::string errTail_;
   bool reaped_ = false;
   int exitCode_ = -1;
 };
@@ -146,6 +172,11 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
   if (args.empty()) return nullptr;
   int pipeFds[2];
   if (::pipe(pipeFds) != 0) return nullptr;
+  int errPipe[2];
+  if (::pipe(errPipe) != 0) {
+    ::close(pipeFds[0]); ::close(pipeFds[1]);
+    return nullptr;
+  }
   std::vector<char*> argv;
   argv.reserve(args.size() + 1);
   for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
@@ -158,9 +189,11 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
     if (spawn->init(&actions) == 0) {
       spawn->adddup2(&actions, pipeFds[1], STDOUT_FILENO);
       spawn->addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-      spawn->addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+      spawn->adddup2(&actions, errPipe[1], STDERR_FILENO);
       spawn->addclose(&actions, pipeFds[0]);
       spawn->addclose(&actions, pipeFds[1]);
+      spawn->addclose(&actions, errPipe[0]);
+      spawn->addclose(&actions, errPipe[1]);
       pid_t pid = -1;
       const int rc =
           spawn->spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
@@ -172,10 +205,12 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
       posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
       posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null",
                                        O_RDONLY, 0);
-      posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
-                                       O_WRONLY, 0);
+      posix_spawn_file_actions_adddup2(&actions, errPipe[1],
+                                       STDERR_FILENO);
       posix_spawn_file_actions_addclose(&actions, pipeFds[0]);
       posix_spawn_file_actions_addclose(&actions, pipeFds[1]);
+      posix_spawn_file_actions_addclose(&actions, errPipe[0]);
+      posix_spawn_file_actions_addclose(&actions, errPipe[1]);
       pid_t pid = -1;
       const int rc = posix_spawnp(&pid, argv[0], &actions, nullptr,
                                   argv.data(), environ);
@@ -183,11 +218,14 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
 #endif
       if (rc == 0) {
         ::close(pipeFds[1]);
-        return std::make_unique<PosixProcess>(pid, pipeFds[0]);
+        ::close(errPipe[1]);
+        return std::make_unique<PosixProcess>(pid, pipeFds[0], errPipe[0]);
       }
       if (rc != ENOSYS) { // real spawn failure (e.g. ENOENT): report it
         ::close(pipeFds[0]);
         ::close(pipeFds[1]);
+        ::close(errPipe[0]);
+        ::close(errPipe[1]);
         return nullptr;
       }
       // ENOSYS: fall through to fork+execvp below.
@@ -198,20 +236,22 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
   int errFds[2];
   if (::pipe(errFds) != 0) {
     ::close(pipeFds[0]); ::close(pipeFds[1]);
+    ::close(errPipe[0]); ::close(errPipe[1]);
     return nullptr;
   }
   ::fcntl(errFds[1], F_SETFD, FD_CLOEXEC);
   const pid_t pid = ::fork();
   if (pid < 0) {
     ::close(pipeFds[0]); ::close(pipeFds[1]);
+    ::close(errPipe[0]); ::close(errPipe[1]);
     ::close(errFds[0]); ::close(errFds[1]);
     return nullptr;
   }
   if (pid == 0) {
     ::dup2(pipeFds[1], STDOUT_FILENO);
-    const int devNull = ::open("/dev/null", O_WRONLY);
-    if (devNull >= 0) { ::dup2(devNull, STDERR_FILENO); ::close(devNull); }
+    ::dup2(errPipe[1], STDERR_FILENO);
     ::close(pipeFds[0]); ::close(pipeFds[1]);
+    ::close(errPipe[0]); ::close(errPipe[1]);
     ::close(errFds[0]);
     ::execvp(argv[0], argv.data());
     const int e = errno;
@@ -219,17 +259,19 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
     _exit(127);
   }
   ::close(pipeFds[1]);
+  ::close(errPipe[1]);
   ::close(errFds[1]);
   int childErr = 0;
   const ssize_t n = ::read(errFds[0], &childErr, sizeof(childErr));
   ::close(errFds[0]);
   if (n == static_cast<ssize_t>(sizeof(childErr))) {
     ::close(pipeFds[0]);
+    ::close(errPipe[0]);
     int status = 0;
     ::waitpid(pid, &status, 0);
     return nullptr;
   }
-  return std::make_unique<PosixProcess>(pid, pipeFds[0]);
+  return std::make_unique<PosixProcess>(pid, pipeFds[0], errPipe[0]);
 }
 
 } // namespace loma
