@@ -87,6 +87,7 @@ bool AudioEngine::start(const EngineConfig& config) {
   ma_device_config devConfig = ma_device_config_init(ma_device_type_playback);
   devConfig.playback.format = ma_format_f32;
   devConfig.playback.channels = kChannels;
+    devConfig.playback.shareMode = ma_share_mode_shared; // never exclusive
   devConfig.sampleRate = kSampleRate;
   devConfig.dataCallback = &AudioEngine::dataCallback;
   devConfig.pUserData = this;
@@ -125,6 +126,7 @@ bool AudioEngine::replaceTracksLocked(const EngineConfig& config) {
         ma_device_config_init(ma_device_type_playback);
     devConfig.playback.format = ma_format_f32;
     devConfig.playback.channels = kChannels;
+    devConfig.playback.shareMode = ma_share_mode_shared; // never exclusive
     devConfig.sampleRate = kSampleRate;
     devConfig.dataCallback = &AudioEngine::dataCallback;
     devConfig.pUserData = this;

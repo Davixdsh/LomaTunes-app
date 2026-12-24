@@ -443,18 +443,90 @@ class Engine final : public IAudioEngine {
 
   // Stop device (quiesces callback), swap decks/mixer, restart if
   // playing. Same ma_device object is reused across tracks.
+  //
+  // Backend is pinned, never a silent fallback chain: WASAPI on
+  // Windows (shared mode, explicit below; exclusive is never
+  // requested), platform defaults elsewhere (AAudio first on
+  // Android). A miniaudio log callback keeps the last backend
+  // error line so device failures carry the backend's own words
+  // alongside the ma_result; the Windows facade adds the WASAPI
+  // HRESULT probe on top (miniaudio does not expose it).
+  static void deviceLogCallback(void* userData, ma_uint32 level,
+                                const char* message) {
+    if (level > MA_LOG_LEVEL_WARNING || !message) return;
+    auto* self = static_cast<Engine*>(userData);
+    std::string line;
+    for (const char* p = message; *p && line.size() < 160; ++p) {
+      const unsigned char c = static_cast<unsigned char>(*p);
+      if (c == '\n' || c == '\r') break;
+      line += (c >= 0x20 && c < 0x7f) ? static_cast<char>(c) : '?';
+    }
+    if (line.empty()) return;
+    std::lock_guard<std::mutex> lock(self->deviceLogMutex_);
+    self->lastDeviceLog_ = std::move(line);
+  }
+  std::string lastDeviceLog() {
+    std::lock_guard<std::mutex> lock(deviceLogMutex_);
+    return lastDeviceLog_;
+  }
+  bool ensureLog() {
+    if (log_) return true;
+    log_ = std::make_unique<ma_log>();
+    if (ma_log_init(nullptr, log_.get()) != MA_SUCCESS) {
+      log_.reset();
+      return false;
+    }
+    ma_log_register_callback(
+        log_.get(),
+        ma_log_callback_init(&Engine::deviceLogCallback, this));
+    return true;
+  }
   bool ensureDevice() {
     if (device_) return true;
-    device_ = std::make_unique<ma_device>();
+    lastDeviceStage_ = "device-init";
+    if (!ensureLog()) return false;
     ma_device_config dc = ma_device_config_init(ma_device_type_playback);
     dc.playback.format = ma_format_f32;
     dc.playback.channels = kChannels;
+    dc.playback.shareMode = ma_share_mode_shared; // never exclusive
     dc.sampleRate = kSampleRate;
     dc.dataCallback = &Engine::dataCallback;
     dc.pUserData = this;
-    ma_result result = ma_device_init(nullptr, &dc, device_.get());
+    device_ = std::make_unique<ma_device>();
+    ma_result result;
+#if defined(_WIN32)
+    // Pinned WASAPI context: no DirectSound/WinMM/null fallback
+    // silently standing in for WASAPI on Windows.
+    if (!context_) {
+      ma_context_config cc = ma_context_config_init();
+      cc.pLog = log_.get();
+      context_ = std::make_unique<ma_context>();
+      const ma_backend backends[] = {ma_backend_wasapi};
+      result = ma_context_init(backends, 1, &cc, context_.get());
+      lastDeviceResult_.store(static_cast<std::int64_t>(result));
+      if (result != MA_SUCCESS) {
+        context_.reset();
+        device_.reset();
+        return false;
+      }
+    }
+    result = ma_device_init(context_.get(), &dc, device_.get());
+    if (result == MA_SUCCESS && context_->backend != ma_backend_wasapi)
+      result = MA_INVALID_OPERATION; // not WASAPI: refuse, no fallback
+#else
+    // Platform backend order with per-backend retry (AAudio ->
+    // OpenSL on Android, null last in tests), as before; only
+    // the log capture is new.
+    ma_context_config cc = ma_context_config_init();
+    cc.pLog = log_.get();
+    result = ma_device_init_ex(nullptr, 0, &cc, &dc, device_.get());
+#endif
+    if (result == MA_SUCCESS &&
+        device_->playback.shareMode != ma_share_mode_shared)
+      result = MA_INVALID_OPERATION; // backend ignored shared mode
     lastDeviceResult_.store(static_cast<std::int64_t>(result));
     if (result != MA_SUCCESS) {
+      if (device_->pContext) ma_device_uninit(device_.get());
       device_.reset();
       return false;
     }
@@ -467,11 +539,19 @@ class Engine final : public IAudioEngine {
   bool startDevice() {
     if (!ensureDevice()) return false;
     if (deviceStarted_) return true;
+    lastDeviceStage_ = "device-start";
     ma_result result = ma_device_start(device_.get());
     lastDeviceResult_.store(static_cast<std::int64_t>(result));
     if (result != MA_SUCCESS) return false;
     deviceStarted_ = true;
     return true;
+  }
+  void emitDeviceError(const std::string& trackId) {
+    std::string message = "audio device failed";
+    const std::string backend = lastDeviceLog();
+    if (!backend.empty()) message += ": " + backend;
+    emit(EventType::Error, trackId, ErrorCode::DeviceFailed, message,
+         lastDeviceStage_, lastDeviceResult_.load());
   }
 
   CrossfadePlan makePlan(double remainingSeconds) const {
@@ -510,8 +590,16 @@ class Engine final : public IAudioEngine {
     mixerPtr_.store(mixer_.get(), std::memory_order_release);
     applyGain();
     if (wasStarted || playDesired_.load()) {
-      if (startDevice() && !paused_.load())
-        state_.store(State::Playing);
+      if (startDevice()) {
+        if (!paused_.load()) state_.store(State::Playing);
+      } else if (wasStarted && !paused_.load()) {
+        // Device was running and failed to restart: surface it
+        // instead of reporting Playing over silence. swapCurrent
+        // stops the device first (wasStarted=false) and emits its
+        // own device error, so this cannot double-report a load.
+        state_.store(State::Error);
+        emitDeviceError(currentTrack_.id);
+      }
     }
   }
 
@@ -558,9 +646,7 @@ class Engine final : public IAudioEngine {
         emit(EventType::TrackStarted, track.id);
       } else {
         state_.store(State::Error);
-        emit(EventType::Error, track.id, ErrorCode::DeviceFailed,
-             "audio device failed", "device-start",
-             lastDeviceResult_.load());
+        emitDeviceError(track.id);
       }
     } else {
       state_.store(paused_.load() ? State::Paused : State::Ready);
@@ -572,9 +658,7 @@ class Engine final : public IAudioEngine {
     const bool wasPaused = paused_.exchange(false);
     if (!startDevice()) {
       state_.store(State::Error);
-      emit(EventType::Error, currentTrack_.id, ErrorCode::DeviceFailed,
-           "audio device failed", "device-start",
-           lastDeviceResult_.load());
+      emitDeviceError(currentTrack_.id);
       return;
     }
     state_.store(State::Playing);
@@ -661,6 +745,14 @@ class Engine final : public IAudioEngine {
     if (device_) {
       ma_device_uninit(device_.get());
       device_.reset();
+    }
+    if (context_) {
+      ma_context_uninit(context_.get());
+      context_.reset();
+    }
+    if (log_) {
+      ma_log_uninit(log_.get());
+      log_.reset();
     }
     state_.store(State::Stopped);
     emit(EventType::EngineStopped, currentTrack_.id);
@@ -831,6 +923,11 @@ class Engine final : public IAudioEngine {
   std::atomic<Deck*> currentDeckPtr_{nullptr};
   std::atomic<Deck*> nextDeckPtr_{nullptr};
   std::unique_ptr<ma_device> device_;
+  std::unique_ptr<ma_context> context_;
+  std::unique_ptr<ma_log> log_;
+  std::string lastDeviceStage_ = "device-init"; // control thread
+  std::mutex deviceLogMutex_;
+  std::string lastDeviceLog_; // guarded by deviceLogMutex_
   bool deviceStarted_ = false;
 
   std::thread controlThread_, eventThread_, monitorThread_;
