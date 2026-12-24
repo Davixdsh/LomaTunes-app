@@ -70,6 +70,16 @@ struct Event {
   std::uint64_t underrunFrames = 0; // cumulative, for Underrun
   ErrorCode error = ErrorCode::None;
   std::string message; // never contains URLs/tokens
+  // Structured diagnostic (Testing-only engine: failures are
+  // surfaced, never masked by a fallback player). stage names the
+  // failing step (spawn/decode/prebuffer/device-init/device-start/
+  // seek/unload/render-underrun); nativeCode carries the FFmpeg
+  // exit code or the miniaudio result (WASAPI/AAudio) when known.
+  // generation above is the correlation id bridges log alongside
+  // their JS generation. Emitted from control/monitor/prep
+  // threads only -- never the realtime audio callback.
+  std::string stage;
+  std::int64_t nativeCode = 0;
 };
 
 struct Config {

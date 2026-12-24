@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -81,6 +82,7 @@ bool Decoder::start(const DecoderConfig& config) {
   const std::vector<std::string> args = buildFfmpegArgs(config);
   process_ = createProcess(args);
   if (!process_) {
+    spawnError_ = errno;
     failed_ = true;
     eof_ = true;
     return false;

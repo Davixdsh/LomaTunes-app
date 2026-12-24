@@ -44,6 +44,8 @@ class Decoder {
   void stop(); // terminate process (unblocks read), join thread; bounded
   bool eof() const noexcept { return eof_.load(std::memory_order_acquire); }
   bool failed() const noexcept { return failed_.load(std::memory_order_acquire); }
+  // errno from a failed spawn (0 = spawned fine / unknown).
+  int spawnError() const noexcept { return spawnError_.load(std::memory_order_acquire); }
   std::optional<int> exitCode() const noexcept {
     const int code = exitCode_.load(std::memory_order_acquire);
     if (code == kNoExitCode) return std::nullopt;
@@ -61,6 +63,7 @@ class Decoder {
   std::atomic<bool> eof_{false};
   std::atomic<bool> failed_{false};
   std::atomic<int> exitCode_{kNoExitCode};
+  std::atomic<int> spawnError_{0};
 };
 
 } // namespace loma

@@ -308,7 +308,9 @@ class Engine final : public IAudioEngine {
   }
   void emit(EventType type, const std::string& trackId,
             ErrorCode error = ErrorCode::None,
-            const std::string& message = {}) {
+            const std::string& message = {},
+            const std::string& stage = {},
+            std::int64_t nativeCode = 0) {
     Event ev;
     ev.type = type;
     ev.trackId = trackId;
@@ -317,9 +319,22 @@ class Engine final : public IAudioEngine {
     ev.underrunFrames = underrunFrames();
     ev.error = error;
     ev.message = message;
+    ev.stage = stage;
+    ev.nativeCode = nativeCode;
     {
       std::lock_guard<std::mutex> lock(eventMutex_);
       if (eventStop_) return;
+      // Bounded retention: a stalled bridge must not grow memory;
+      // oldest non-error events drop first, errors/stopped stay.
+      while (eventQueue_.size() >= 256) {
+        auto it = std::find_if(eventQueue_.begin(), eventQueue_.end(),
+                               [](const Event& e) {
+                                 return e.type != EventType::Error &&
+                                        e.type != EventType::EngineStopped;
+                               });
+        if (it == eventQueue_.end()) break;
+        eventQueue_.erase(it);
+      }
       eventQueue_.push_back(std::move(ev));
     }
     eventCv_.notify_all();
@@ -362,9 +377,15 @@ class Engine final : public IAudioEngine {
           std::this_thread::sleep_for(5ms);
         }
       }
-      if (failure != ErrorCode::None) deck->stop(); // no abandoned decoder
-      enqueue([this, track, token, isNext, deck, failure] {
-        applyPrepared(track, token, isNext, deck, failure);
+      std::int64_t nativeCode = deck->spawnError();
+      if (failure != ErrorCode::None) {
+        if (auto code = deck->exitCode()) nativeCode = *code;
+        deck->stop(); // no abandoned decoder
+        if (nativeCode == 0)
+          if (auto code = deck->exitCode()) nativeCode = *code;
+      }
+      enqueue([this, track, token, isNext, deck, failure, nativeCode] {
+        applyPrepared(track, token, isNext, deck, failure, nativeCode);
       });
       prepAlive_.fetch_sub(1);
     }).detach(); // bounded by cancel+timeout; shutdown waits prepAlive_
@@ -389,7 +410,8 @@ class Engine final : public IAudioEngine {
   }
 
   void applyPrepared(const Track& track, std::uint64_t token, bool isNext,
-                     std::shared_ptr<Deck> deck, ErrorCode failure) {
+                     std::shared_ptr<Deck> deck, ErrorCode failure,
+                     std::int64_t nativeCode = 0) {
     const bool stale =
         isNext ? token != nextToken_.load() : token != loadToken_.load();
     if (stale || !accepting_.load()) {
@@ -399,7 +421,12 @@ class Engine final : public IAudioEngine {
     if (isNext) nextPreparing_.store(false);
     if (failure != ErrorCode::None) {
       if (!isNext && !hasCurrent_.load()) state_.store(State::Error);
-      emit(EventType::Error, track.id, failure, "track preparation failed");
+      const char* stage = failure == ErrorCode::SpawnFailed ? "spawn"
+                          : failure == ErrorCode::PrebufferTimeout
+                              ? "prebuffer"
+                              : "decode";
+      emit(EventType::Error, track.id, failure,
+           "track preparation failed", stage, nativeCode);
       return;
     }
     if (!isNext) {
@@ -425,7 +452,9 @@ class Engine final : public IAudioEngine {
     dc.sampleRate = kSampleRate;
     dc.dataCallback = &Engine::dataCallback;
     dc.pUserData = this;
-    if (ma_device_init(nullptr, &dc, device_.get()) != MA_SUCCESS) {
+    ma_result result = ma_device_init(nullptr, &dc, device_.get());
+    lastDeviceResult_.store(static_cast<std::int64_t>(result));
+    if (result != MA_SUCCESS) {
       device_.reset();
       return false;
     }
@@ -438,7 +467,9 @@ class Engine final : public IAudioEngine {
   bool startDevice() {
     if (!ensureDevice()) return false;
     if (deviceStarted_) return true;
-    if (ma_device_start(device_.get()) != MA_SUCCESS) return false;
+    ma_result result = ma_device_start(device_.get());
+    lastDeviceResult_.store(static_cast<std::int64_t>(result));
+    if (result != MA_SUCCESS) return false;
     deviceStarted_ = true;
     return true;
   }
@@ -528,7 +559,8 @@ class Engine final : public IAudioEngine {
       } else {
         state_.store(State::Error);
         emit(EventType::Error, track.id, ErrorCode::DeviceFailed,
-             "audio device failed");
+             "audio device failed", "device-start",
+             lastDeviceResult_.load());
       }
     } else {
       state_.store(paused_.load() ? State::Paused : State::Ready);
@@ -541,7 +573,8 @@ class Engine final : public IAudioEngine {
     if (!startDevice()) {
       state_.store(State::Error);
       emit(EventType::Error, currentTrack_.id, ErrorCode::DeviceFailed,
-           "audio device failed");
+           "audio device failed", "device-start",
+           lastDeviceResult_.load());
       return;
     }
     state_.store(State::Playing);
@@ -682,14 +715,19 @@ class Engine final : public IAudioEngine {
         const auto now = std::chrono::steady_clock::now();
         if (now - lastUnderrunEvent >= 1s) {
           lastUnderrunEvent = now;
-          emit(EventType::Underrun, currentTrackId());
+          emit(EventType::Underrun, currentTrackId(), ErrorCode::None,
+             "render underrun", "render-underrun",
+             static_cast<std::int64_t>(under));
         }
       }
       if (Deck* d = currentDeckPtr_.load();
           d && d->decodeFailed() && d->exhausted() && hasCurrent_.load() &&
           !decodeErrorEmitted_.exchange(true)) {
+        std::int64_t nativeCode = 0;
+        if (auto code = d->exitCode()) nativeCode = *code;
         emit(EventType::Error, currentTrackId(),
-             ErrorCode::DecodeFailed, "decode failed during playback");
+             ErrorCode::DecodeFailed, "decode failed during playback",
+             "decode", nativeCode);
       }
       if (m->done() && hasCurrent_.load() &&
           !endedEmitted_.exchange(true)) {
@@ -756,6 +794,7 @@ class Engine final : public IAudioEngine {
   std::atomic<bool> decodeErrorEmitted_{false};
   std::atomic<bool> seekPending_{false};
   std::atomic<double> volume_{1.0};
+  std::atomic<std::int64_t> lastDeviceResult_{0};
   std::atomic<bool> muted_{false};
   std::atomic<bool> monitorStop_{false};
   std::atomic<std::uint64_t> loadToken_{0};

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <string>
 #include <thread>
+#include <mutex>
 #include <vector>
 
 #include "Decoder.hpp"
@@ -179,4 +180,50 @@ TEST(api_seek_volume_unload_buffered_unknown_duration) {
   CHECK(waitFor([&] { return e->state() == State::Playing; }));
   CHECK(e->shutdown() == Result::Success);
   CHECK(e->unload() == Result::Failure);
+}
+
+TEST(api_failure_diagnostic_stage_code_native) {
+  // Missing FFmpeg binary: failure is surfaced with structured
+  // diagnostic (stage + native exit code), never masked, and the
+  // input (signed URL) never appears in the event.
+  Config c = cfg();
+  c.ffmpegPath = "/nonexistent/loma-ffmpeg-missing";
+  auto e = createAudioEngine(c);
+  std::mutex m;
+  std::vector<Event> events;
+  e->setEventCallback([&](const Event& ev) {
+    std::lock_guard<std::mutex> lock(m);
+    events.push_back(ev);
+  });
+  Track t;
+  t.id = "diag";
+  t.input = "https://example.invalid/stream?token=SECRET";
+  t.durationSeconds = 10;
+  CHECK(e->load(t) == Result::InProgress);
+  CHECK(waitFor([&] {
+    std::lock_guard<std::mutex> lock(m);
+    for (auto& ev : events)
+      if (ev.type == EventType::Error) return true;
+    return false;
+  }));
+  Event err{};
+  {
+    std::lock_guard<std::mutex> lock(m);
+    for (auto& ev : events)
+      if (ev.type == EventType::Error) err = ev;
+  }
+  CHECK(err.error == ErrorCode::DecodeFailed ||
+        err.error == ErrorCode::SpawnFailed);
+  CHECK(err.stage == "decode" || err.stage == "spawn");
+  CHECK(err.nativeCode != 0); // FFmpeg child exit code (127 on POSIX)
+  CHECK(err.message.find("SECRET") == std::string::npos);
+  CHECK(err.message.find("example.invalid") == std::string::npos);
+  std::printf(
+      "DIAG example core: event=error code=%d stage=%s nativeCode=%lld "
+      "generation=%llu message=\"%s\"\n",
+      static_cast<int>(err.error), err.stage.c_str(),
+      static_cast<long long>(err.nativeCode),
+      static_cast<unsigned long long>(err.generation),
+      err.message.c_str());
+  CHECK(e->shutdown() == Result::Success);
 }
