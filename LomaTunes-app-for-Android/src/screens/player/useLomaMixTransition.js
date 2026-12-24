@@ -12,6 +12,7 @@ import {
   trackIdentity,
 } from '../../utils/lomaMixTransition';
 import { backdropArtworkUrl, buildArtworkCandidates } from '../../utils/artworkUrl';
+import { trackStartDeferMs } from '../../utils/trackStartWork';
 import { cancelFrame, interpolatedPosition, requestFrame } from '../../utils/playbackClock';
 import { monotonicNowMs } from '../../services/diagnosticsService';
 import {
@@ -194,6 +195,32 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
   // state is recorded separately and never marks a layer ready.
   const nextSignature = signatureOf(nextTrack);
   useEffect(() => {
+    // Quiet window: warming the next cover is not needed for the
+    // first lyrics lines; defer it unless the track is nearly
+    // over. Position-based, so a seek near the end is urgent.
+    const clock = playbackRef.current.clockRef?.current;
+    const durationMs = playbackRef.current.durationMs || 0;
+    const positionMs = interpolatedPosition(
+      clock, monotonicNowMs(), true, durationMs);
+    const waitMs = trackStartDeferMs({
+      startedAtMs: Date.now() - positionMs,
+      nowMs: Date.now(),
+      remainingMs: durationMs ? durationMs - positionMs : null,
+    });
+    if (waitMs > 0) {
+      const timer = setTimeout(() => {
+        // Re-run by nudging readiness: the effect body below is
+        // idempotent (prefetch state guard), so simply call the
+        // same warm-up through a state-free retry marker.
+        warmNextArtworkRef.current?.();
+      }, waitMs);
+      return () => clearTimeout(timer);
+    }
+    return warmNextArtwork();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextId, nextSignature]);
+
+  const warmNextArtwork = useCallback(() => {
     const track = nextTrackRef.current;
     if (!nextId || !track) return undefined;
     const state = readinessFor(track);
@@ -225,7 +252,9 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       markArtwork(track, ok ? 'prefetch-done' : 'prefetch-failed');
     }).catch(() => { if (!cancelled) markArtwork(track, 'prefetch-failed'); });
     return () => { cancelled = true; };
-  }, [nextId, nextSignature, markArtwork, readinessFor]);
+  }, [nextId, markArtwork, readinessFor]);
+  const warmNextArtworkRef = useRef(null);
+  warmNextArtworkRef.current = warmNextArtwork;
 
   // Runs on every track object, but with NO cleanup: same-id
   // metadata/counterpart/cover updates only refresh the reference

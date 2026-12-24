@@ -404,6 +404,8 @@ export default function PlayerScreen({ route, navigation }) {
     isLoading,
     isPlaying,
     recommendationColumns: adaptiveLayout.recommendationColumns,
+    playbackClockRef,
+    durationMs: duration,
     // The queue build learned the current slot's official
     // counterpart from the next response: attach it to the playing
     // track so flip/lyrics use it without a search.
