@@ -15,6 +15,7 @@ import { getUrlExpiryMs } from '../utils/streamMetadata';
 import { getStreamUrl } from './mediaService';
 import { getVideoId, cleanArtistName, isContaminatedArtistName } from './artistService';
 import { prefetchLyricsForTrack } from './lyricsService';
+import { scheduleBackgroundWork, PRIORITY } from './backgroundWorkScheduler';
 import { resolveAudioSource, resolveVideoSource } from './audioSourceService';
 import {
   startOperation,
@@ -561,21 +562,40 @@ function scheduleBreakerRetry(payload) {
   }, remaining);
 }
 
-// Breathing room between prefetch extractions: back-to-back Python
-// extraction at track start competed with the karaoke fill for the
-// first lines (Davi 0.1.6Testing: last words of each line stuttered,
-// normal after ~5 lines, when the window had drained). The next
-// tracks still finish minutes before they are needed.
-const TASK_GAP_MS = 1500;
+// Every heavy unit of this window goes through the gradual
+// priority scheduler (one job at a time across prefetch, next
+// lyrics, counterpart metadata, queue extension and cache
+// maintenance, with a short rest between jobs). The old fixed
+// 1.5s gap only spaced THIS window's extractions while the other
+// subsystems still burst in parallel at track start, and the
+// reverted quiet window released everything at once. Priorities:
+// next audio first, then its lyrics, then further audios/lyrics,
+// clip last. Next lyrics are queued with the window (not after
+// every extraction, Davi 0.1.7Testing) but no longer start in
+// parallel with the extraction.
+function taskPriority(task) {
+  if (task.mediaType === 'video') return PRIORITY.LOW + 6 + task.offset;
+  return PRIORITY.HIGH + (task.offset - 1) * 10;
+}
+
+function lyricsPriority(offset) {
+  return PRIORITY.HIGH + 5 + (offset - 1) * 10;
+}
 
 async function runWindow(session, tasks, payload) {
   if (!tasks.length || !enabled) return;
-  // Next track's lyrics start with the window, not after every
-  // extraction: waiting for the whole window (audios + clip + gaps)
-  // meant the lyrics were still loading ~17s into the track when
-  // the advance outran the window (Davi 0.1.7Testing, Seven).
-  const firstAudio = tasks.find((task) => task.mediaType === 'audio');
-  if (firstAudio) prefetchLyricsForTrack(firstAudio.track).catch(() => {});
+  const windowStale = () => session !== activeSession || !enabled || Boolean(pendingWindow);
+  for (const task of tasks) {
+    if (task.mediaType !== 'audio') continue;
+    scheduleBackgroundWork({
+      label: `next-lyrics-${task.offset}`,
+      priority: lyricsPriority(task.offset),
+      key: `next-lyrics:${taskKey(task.track, 'audio')}`,
+      dedupe: true,
+      isStale: windowStale,
+      run: () => prefetchLyricsForTrack(task.track),
+    }).catch(() => {});
+  }
   let cancelled = false;
   let hadError = false;
   let earliestRetryAt = null;
@@ -593,20 +613,23 @@ async function runWindow(session, tasks, payload) {
       scheduleBreakerRetry(payload);
       return;
     }
-    const outcome = await prepareTask(
-      task.track,
-      task.mediaType,
-      `FILA#${task.offset}`,
-      `Next #${task.offset}`,
-      session,
-      task.quality || null
-    );
+    // eslint-disable-next-line no-await-in-loop
+    const outcome = await scheduleBackgroundWork({
+      label: `prefetch-${task.mediaType}-${task.offset}`,
+      priority: taskPriority(task),
+      isStale: windowStale,
+      staleValue: { status: 'cancelled' },
+      run: () => prepareTask(
+        task.track,
+        task.mediaType,
+        `FILA#${task.offset}`,
+        `Next #${task.offset}`,
+        session,
+        task.quality || null
+      ),
+    });
 
     if (session !== activeSession || !enabled || pendingWindow) return;
-    if (index < tasks.length - 1) {
-      await new Promise((resolve) => setTimeout(resolve, TASK_GAP_MS));
-      if (session !== activeSession || !enabled || pendingWindow) return;
-    }
     if (outcome?.status === 'error' || outcome?.status === 'backoff') {
       hadError = true;
       if (outcome.retryAfterAt) {
@@ -618,9 +641,6 @@ async function runWindow(session, tasks, payload) {
     if (outcome?.status === 'cancelled') {
       cancelled = true;
       break;
-    }
-    if (task.mediaType === 'audio' && outcome?.status === 'ready') {
-      prefetchLyricsForTrack(task.track).catch(() => {});
     }
     // Blocked/auth refusal: cool down before extracting the next
     // track, instead of walking straight into the same antibot

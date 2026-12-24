@@ -185,7 +185,9 @@ test('0.1.6 feedback: lead 0 off live, rectangular cover, URL text, lyrics load'
   const player = read('LomaTunes-app-for-Android/src/screens/Player.js');
   assert.match(player, /const preparingUrl = isLoading && !getPrefetchedStream/);
   const prefetch = read('LomaTunes-app-for-Android/src/services/prefetchService.js');
-  assert.match(prefetch, /TASK_GAP_MS = 1500/);
+  // Gradual priority scheduler replaced the fixed 1.5s task gap.
+  assert.match(prefetch, /scheduleBackgroundWork/);
+  assert.doesNotMatch(prefetch, /TASK_GAP_MS/);
   const karaoke = read('LomaTunes-app-for-Android/src/components/LyricsKaraoke.js');
   assert.match(karaoke, /paintedWidthsRef\.current\.get\(index\) \|\| 0\) - target\) > 0.5/);
 });

@@ -8,7 +8,7 @@
 import React, { useRef, useEffect, useMemo, useCallback, useState } from 'react';
 import { View, Text, Animated } from 'react-native';
 
-import { monotonicNowMs } from '../services/diagnosticsService';
+import { monotonicNowMs, logEvent } from '../services/diagnosticsService';
 import { cancelFrame, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
 import {
   segmentProgress, layoutSegments, groupSegmentsIntoWords,
@@ -182,14 +182,44 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
         : karaokeDisplayPosition(clockRef.current, monotonicNowMs(), false));
       return undefined;
     }
+    // Frame-gap diagnostics (aggregated in refs, one log entry
+    // per line only when a gap was actually visible): matches a
+    // stutter report against the scheduler's job log for the same
+    // seconds. No per-frame logging or state.
+    const gaps = { frames: 0, over34: 0, over50: 0, over100: 0, maxMs: 0 };
+    let lastFrameAt = null;
     let frame;
     const loop = () => {
       const now = monotonicNowMs();
+      if (lastFrameAt !== null) {
+        const gap = now - lastFrameAt;
+        gaps.frames += 1;
+        if (gap > 34) gaps.over34 += 1;
+        if (gap > 50) gaps.over50 += 1;
+        if (gap > 100) gaps.over100 += 1;
+        if (gap > gaps.maxMs) gaps.maxMs = gap;
+      }
+      lastFrameAt = now;
       paintAll(smoothDisplayPosition(displayMsRef.current, clockRef.current, now, true));
       frame = requestFrame(loop);
     };
     frame = requestFrame(loop);
-    return () => cancelFrame(frame);
+    return () => {
+      cancelFrame(frame);
+      if (gaps.over50 > 0) {
+        logEvent('LYRICS', 'Karaokê: intervalos de quadro', {
+          level: 'warn',
+          detail: {
+            positionMs: Math.round(displayMsRef.current || 0),
+            frames: gaps.frames,
+            over34: gaps.over34,
+            over50: gaps.over50,
+            over100: gaps.over100,
+            maxGapMs: Math.round(gaps.maxMs),
+          },
+        });
+      }
+    };
   }, [isPlaying, pausedPositionMs, clockRef, paintAll]);
 
   const rowStyle = useMemo(

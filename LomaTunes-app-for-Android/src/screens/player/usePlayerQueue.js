@@ -25,6 +25,7 @@ import { logEvent } from '../../services/diagnosticsService';
 import { savePlayerQueueSession } from '../../services/playerQueueSession';
 import { getActiveProfileId } from '../../services/profileService';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
+import { scheduleBackgroundWork, PRIORITY } from '../../services/backgroundWorkScheduler';
 import styles from './Player.styles';
 
 // Track duration arrives as "m:ss" text or seconds; show "m:ss".
@@ -270,19 +271,31 @@ export default function usePlayerQueue({
     });
     let cancelled = false;
     (async () => {
-      for (const target of targets) {
+      for (const [targetOffset, target] of targets.entries()) {
         if (cancelled) return;
         const videoId = target.videoId || target.id;
+        // Counterpart metadata is heavy (a full next-panel build)
+        // and used to run in parallel with prefetch extraction and
+        // next-lyrics at track start. Through the gradual
+        // scheduler it interleaves by priority: current slot after
+        // next audio/lyrics, further slots later. Queue order and
+        // identity are untouched, as before.
         // eslint-disable-next-line no-await-in-loop
-        const build = await buildRelatedQueue(target, {
-          userId: userIdRef.current,
-          maxResults: QUEUE_PAGE_SIZE,
-          usedVariants: [],
-          blockedKeys: [],
-          // Counterpart metadata only ever comes from YouTube
-          // Music's next panel, whatever the recommendation
-          // source choice is; queue itself stays untouched.
-          recommendationSource: 'youtube-music',
+        const build = await scheduleBackgroundWork({
+          label: `counterpart-${targetOffset}`,
+          priority: PRIORITY.HIGH + 8 + Math.min(targetOffset, 2) * 10,
+          key: `counterpart:${videoId}`,
+          dedupe: true,
+          run: () => buildRelatedQueue(target, {
+            userId: userIdRef.current,
+            maxResults: QUEUE_PAGE_SIZE,
+            usedVariants: [],
+            blockedKeys: [],
+            // Counterpart metadata only ever comes from YouTube
+            // Music's next panel, whatever the recommendation
+            // source choice is; queue itself stays untouched.
+            recommendationSource: 'youtube-music',
+          }),
         }).catch(() => null);
         if (!build) {
           // A failed metadata fetch proves nothing: allow a later
@@ -349,7 +362,7 @@ export default function usePlayerQueue({
   // Generate new songs in the background when nearing the end of the queue.
   // Returns how many songs were added; with force=true it ignores the
   // region limits so the Player never sits idle at the end of the queue.
-  const maybeExtendQueue = useCallback((options = {}) => {
+  const runMaybeExtendQueue = useCallback((options = {}) => {
     // Playlists are closed queues: when the last track ends, do not mix in
     // automatic recommendations or change the user-defined order.
     if (playlistQueueRef.current) return Promise.resolve(0);
@@ -456,6 +469,22 @@ export default function usePlayerQueue({
     return run;
   }, [computeBlockedKeys]);
 
+  // Non-forced extension (queue still has tracks) is background
+  // work: it goes through the gradual scheduler instead of
+  // bursting at track start. Forced extension (end of queue, the
+  // Player must not sit idle) stays immediate.
+  const maybeExtendQueue = useCallback((options = {}) => {
+    if (options && options.force === true) return runMaybeExtendQueue(options);
+    if (playlistQueueRef.current) return Promise.resolve(0);
+    return scheduleBackgroundWork({
+      label: 'queue-extend',
+      priority: PRIORITY.LOW + 4,
+      key: 'queue-extend',
+      dedupe: true,
+      run: () => runMaybeExtendQueue(options),
+    });
+  }, [runMaybeExtendQueue]);
+
   const scheduleQueuePrefetch = useCallback(() => {
     // The current track plays first; only preload when the native module is
     // free (no download/preparation of the current song in progress).
@@ -474,6 +503,15 @@ export default function usePlayerQueue({
   // window (current track + next 3 + previous ones), files being prepared/
   // downloaded and files in use by the player. Never interrupts playback.
   const runCacheMaintenance = useCallback(() => {
+    // Cache cleanup scans files; it is the lowest-priority work
+    // and must never burst alongside extraction/lyrics at track
+    // start. State is captured when the job actually runs.
+    scheduleBackgroundWork({
+      label: 'cache-maintenance',
+      priority: PRIORITY.BACKGROUND,
+      key: 'cache-maintenance',
+      dedupe: true,
+      run: () => {
     const states = getPrefetchStates() || {};
     const readyKeys = [];
     const downloadingKeys = [];
@@ -487,12 +525,14 @@ export default function usePlayerQueue({
     if (videoFilePathRef.current) inUsePaths.push(videoFilePathRef.current);
     const audioPath = getActiveMediaFilePath();
     if (audioPath) inUsePaths.push(audioPath);
-    cacheMaintenance.runCacheCleanup({
+    return cacheMaintenance.runCacheCleanup({
       windowTracks: queueRef.current,
       windowIndex: queueIndexRef.current,
       readyKeys,
       downloadingKeys,
       inUsePaths,
+    }).catch(() => {});
+      },
     }).catch(() => {});
   }, []);
 

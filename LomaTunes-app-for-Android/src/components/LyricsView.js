@@ -39,7 +39,7 @@ import {
 import Focusable, { useFocusTarget } from './Focusable';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 import { romanizeLyricsData } from '../services/lyricsService';
-import { monotonicNowMs } from '../services/diagnosticsService';
+import { monotonicNowMs, logEvent } from '../services/diagnosticsService';
 import { reanchorPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout, lyricsFontSize } from '../utils/adaptiveLayout';
 import { activeLineIndex, karaokeDisplayPosition } from '../services/lyricsEngine';
@@ -184,6 +184,21 @@ const LyricsView = forwardRef(function LyricsView(
       : positionMs) : -1),
     [synced, lines, tickMs, positionMs, isPlaying, clockRef]
   );
+  // One mount diagnostic per lyrics object: line/segment counts
+  // are the rendering load the first lines start with.
+  useEffect(() => {
+    if (!synced) return;
+    logEvent('LYRICS', 'Letra montada', {
+      detail: {
+        lines: lines.length,
+        segments: lines.reduce((total, line) => total + (line.segments?.length || 0), 0),
+        syncLevel: data?.syncLevel || null,
+        script: display.script,
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
   const karaoke = useMemo(
     () => synced && (data.syncLevel === 'word' || data.syncLevel === 'syllable' || lines.some(l => l.segments?.length)),
     [synced, data, lines]

@@ -6,6 +6,7 @@
 
 import { startOperation } from './diagnosticsService';
 import * as YtDlpBridge from '../native/YtDlpBridge';
+import { scheduleBackgroundWork, PRIORITY } from './backgroundWorkScheduler';
 
 const romanizations = new Map();
 
@@ -18,7 +19,18 @@ export async function romanizeLyricsData(data, language = 'auto') {
   const key = JSON.stringify([language, lines]);
   if (romanizations.has(key)) return romanizations.get(key);
   const operation = startOperation('LYRICS', 'Romanização iniciada', { detail: { language, count: lines.length } });
-  const pending = YtDlpBridge.romanizeLyrics(lines, language).then(result => {
+  // Visible-lyrics work, but still one heavy native call: it goes
+  // through the gradual scheduler (ahead of next-track lyrics and
+  // counterpart, behind next audio) instead of bursting in
+  // parallel with extraction at track start. The single whole-song
+  // call is preserved on purpose: chunking would change the
+  // Python side's whole-song language detection and its zh/ja
+  // unavailable semantics.
+  const pending = scheduleBackgroundWork({
+    label: 'romanization',
+    priority: PRIORITY.HIGH + 2,
+    run: () => YtDlpBridge.romanizeLyrics(lines, language),
+  }).then(result => {
     if (!result?.success || !Array.isArray(result.lines) || result.lines.length !== lines.length || result.lines.some(line => typeof line !== 'string')) {
       operation.warn('Romanização indisponível; preservando original', { code: result?.code || 'INVALID_ROMANIZATION' });
       romanizations.delete(key); return { success: false, error: result?.error || 'Romanização indisponível neste build.' };

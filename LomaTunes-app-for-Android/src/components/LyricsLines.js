@@ -16,7 +16,14 @@ import { lyricsViewStyles as styles } from './LyricsView.styles';
 const LineRow = React.memo(function LineRow({ text, romanized, script, active, fontSize, highContrast, reduceMotion, leftAligned, onLayout, segments, clockRef, isPlaying, pausedPositionMs }) {
   const target = active || highContrast ? 1 : 0.30;
   const opacity = useRef(new Animated.Value(target)).current;
+  const shownTargetRef = useRef(target);
   useEffect(() => {
+    // Mount: the value already starts at target, so starting a
+    // 300ms timing per row (every line of the song, at track
+    // start) was pure mount work competing with the first
+    // karaoke frames. Only animate real target changes.
+    if (shownTargetRef.current === target) return undefined;
+    shownTargetRef.current = target;
     if (reduceMotion || highContrast) { opacity.setValue(target); return undefined; }
     const animation = Animated.timing(opacity, { toValue: target, duration: 300, easing: Easing.bezier(0.26, 0.86, 0.44, 0.985), useNativeDriver: true, isInteraction: false });
     animation.start();
