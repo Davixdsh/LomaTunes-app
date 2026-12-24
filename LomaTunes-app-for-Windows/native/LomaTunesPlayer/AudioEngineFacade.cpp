@@ -4,7 +4,11 @@
 
 #include "LomaAudioEngineApi.hpp"
 
+#include <audioclient.h>
+#include <mmdeviceapi.h>
+
 #include <algorithm>
+#include <cstdio>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -42,7 +46,74 @@ std::string BundledFfmpegPath() {
   return NarrowPath(path);
 }
 
+std::string HrHex(int64_t hr) {
+  char buf[16]{};
+  std::snprintf(buf, sizeof(buf), "0x%08X",
+                static_cast<unsigned>(static_cast<uint32_t>(hr)));
+  return buf;
+}
+
 }  // namespace
+
+WasapiProbeResult AudioEngineFacade::ProbeWasapiShared() {
+  WasapiProbeResult out;
+  out.step = "co-initialize";
+  HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  const bool coOwned = SUCCEEDED(hr); // S_FALSE: already init, still ours to balance
+  if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
+    out.hr = static_cast<uint32_t>(hr);
+    return out;
+  }
+  IMMDeviceEnumerator* enumerator = nullptr;
+  IMMDevice* device = nullptr;
+  IAudioClient* client = nullptr;
+  WAVEFORMATEX* mixFormat = nullptr;
+  out.step = "create-enumerator";
+  hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                        CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
+                        reinterpret_cast<void**>(&enumerator));
+  if (SUCCEEDED(hr)) {
+    out.step = "default-endpoint";
+    hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+  }
+  if (SUCCEEDED(hr)) {
+    out.step = "activate-audio-client";
+    hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                          reinterpret_cast<void**>(&client));
+  }
+  if (SUCCEEDED(hr)) {
+    out.step = "get-mix-format";
+    hr = client->GetMixFormat(&mixFormat);
+  }
+  if (SUCCEEDED(hr)) {
+    out.step = "initialize-shared";
+    // Shared mode only, 1 s buffer, engine mix format: the same
+    // shape miniaudio's WASAPI backend requests. Renders nothing.
+    hr = client->Initialize(
+        AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+        10000000, 0, mixFormat, nullptr);
+  }
+  if (SUCCEEDED(hr)) {
+    out.step = "start";
+    hr = client->Start();
+    if (SUCCEEDED(hr)) client->Stop();
+  }
+  if (SUCCEEDED(hr)) {
+    out.ok = true;
+    out.step = "ok";
+    out.hr = 0;
+  } else {
+    out.hr = static_cast<uint32_t>(hr); // step already names it
+  }
+  if (mixFormat) CoTaskMemFree(mixFormat);
+  if (client) client->Release();
+  if (device) device->Release();
+  if (enumerator) enumerator->Release();
+  if (coOwned) CoUninitialize();
+  return out;
+}
 
 struct AudioEngineFacade::Impl {
   std::unique_ptr<loma::api::IAudioEngine> engine;
@@ -56,6 +127,8 @@ struct AudioEngineFacade::Impl {
   std::string errorCode;
   std::string stage;
   int64_t nativeCode = 0;
+  int64_t nativeHr = 0;
+  std::string message;
   uint64_t generation = 0;
   double durationMs = 0;
   std::function<void(bool)> callback;
@@ -112,6 +185,7 @@ struct AudioEngineFacade::Impl {
           errorCode = "AUDIO_ENGINE_LOAD_FAILED";
           stage = ev.stage;
           nativeCode = ev.nativeCode;
+          message = ev.message;
           loadOk = false;
           loadDone = true;
           notify = true;
@@ -126,20 +200,47 @@ struct AudioEngineFacade::Impl {
       }
     }
     loadCv.notify_all();
+    if (ev.type == loma::api::EventType::Error &&
+        ev.stage.rfind("device-", 0) == 0) {
+      // Device failure: name the real WASAPI HRESULT. Probe runs
+      // on the event thread (never the audio callback), renders
+      // nothing, shared mode only.
+      auto probe = AudioEngineFacade::ProbeWasapiShared();
+      uint64_t gen = 0;
+      {
+        std::lock_guard lock(mutex);
+        nativeHr = probe.hr;
+        gen = generation;
+      }
+      player_log::Write("audio_engine event=wasapi_probe ok=" +
+                        std::string(probe.ok ? "true" : "false") +
+                        " step=" + probe.step +
+                        " hr=" + HrHex(probe.hr) +
+                        " generation=" + std::to_string(gen));
+    }
     if (ev.type == loma::api::EventType::Error ||
         ev.type == loma::api::EventType::Underrun) {
       // Structured diagnostic, bounded ring (80) in player_log.
       // Fields only: no URL, headers or tokens. Event/monitor
       // thread -- never the realtime audio callback.
-      std::lock_guard lock(mutex);
+      std::string code;
+      int64_t hr = 0;
+      uint64_t gen = 0;
+      {
+        std::lock_guard lock(mutex);
+        code = errorCode;
+        hr = nativeHr;
+        gen = generation;
+      }
       player_log::Write(
           "audio_engine event=" +
           std::string(ev.type == loma::api::EventType::Error ? "error"
                                                              : "underrun") +
           " stage=" + (ev.stage.empty() ? "unknown" : ev.stage) +
-          " code=" + (errorCode.empty() ? "none" : errorCode) +
+          " code=" + (code.empty() ? "none" : code) +
           " nativeCode=" + std::to_string(ev.nativeCode) +
-          " generation=" + std::to_string(generation) +
+          " nativeHr=" + HrHex(hr) +
+          " generation=" + std::to_string(gen) +
           " engineGeneration=" + std::to_string(ev.generation) +
           " positionMs=" +
           std::to_string(ev.positionFrames * 1000 / 48000));
@@ -187,6 +288,8 @@ struct AudioEngineFacade::Impl {
     status.errorCode = errorCode;
     status.stage = stage;
     status.nativeCode = nativeCode;
+    status.nativeHr = nativeHr;
+    status.message = message;
     status.generation = generation;
     if (engine && active) {
       auto state = engine->state();
@@ -254,6 +357,8 @@ AudioEngineStatus AudioEngineFacade::Load(
     impl.errorCode.clear();
     impl.stage.clear();
     impl.nativeCode = 0;
+    impl.nativeHr = 0;
+    impl.message.clear();
     impl.generation = request.generation;
     impl.durationMs = request.durationMs;
   }
@@ -315,6 +420,7 @@ AudioEngineStatus AudioEngineFacade::Load(
         (status.stage.empty() ? std::string("unknown") : status.stage) +
         " code=" + status.errorCode +
         " nativeCode=" + std::to_string(status.nativeCode) +
+        " nativeHr=" + HrHex(status.nativeHr) +
         " generation=" + std::to_string(status.generation));
     return status;
   }

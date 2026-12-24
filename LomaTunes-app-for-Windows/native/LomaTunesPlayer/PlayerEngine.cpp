@@ -209,12 +209,15 @@ std::string PlayerEngine::EngineStatusJson(bool didJustFinish) {
       << ",\"stage\":\"" << JsonEscape(engine.stage) << "\""
       << ",\"code\":\"" << JsonEscape(engine.errorCode) << "\""
       << ",\"nativeCode\":" << engine.nativeCode
+      << ",\"nativeHr\":" << engine.nativeHr
+      << ",\"message\":\"" << JsonEscape(engine.message) << "\""
       << ",\"generation\":" << generation << "}";
   if (!engine.error.empty()) {
     out << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines()) << "\""
         << ",\"error\":\"" << JsonEscape(engine.error) << "\""
         << ",\"errorCode\":\"" << JsonEscape(engine.errorCode) << "\""
-        << ",\"nativeError\":-1,\"nativeHr\":0,\"adaptiveStatus\":-1"
+        << ",\"nativeError\":-1,\"nativeHr\":" << engine.nativeHr
+        << ",\"adaptiveStatus\":-1"
         << ",\"lastFailureLog\":\"\"";
   } else {
     out << ",\"error\":null,\"errorCode\":null";
@@ -264,7 +267,8 @@ std::string PlayerEngine::WebStatusJson(bool didJustFinish) {
   if (!web.error.empty()) {
     out << ",\"error\":\"" << JsonEscape(web.error) << "\""
         << ",\"errorCode\":\"" << JsonEscape(web.errorCode) << "\""
-        << ",\"nativeError\":-1,\"nativeHr\":0,\"adaptiveStatus\":-1"
+        << ",\"nativeError\":-1,\"nativeHr\":0
+        << ",\"adaptiveStatus\":-1"
         << ",\"lastFailureLog\":\"\"";
   } else {
     out << ",\"error\":null,\"errorCode\":null";
@@ -302,6 +306,15 @@ void PlayerEngine::EnsurePlayer() {
   m_player.CommandManager().IsEnabled(false);
   auto session = m_player.PlaybackSession();
   m_opened = m_player.MediaOpened(winrt::auto_revoke, [this](MediaPlayer const& sender, auto&&) {
+    if (lomatunes_identity::IsTesting()) {
+      // MediaPlayer is the SMTC controls object only in Testing;
+      // audio is LomaAudioEngine-only and video is WebView2. A
+      // source opening here must never start sounding.
+      try { m_player.Pause(); } catch (...) {}
+      try { m_player.Source(nullptr); } catch (...) {}
+      player_log::Write("mediaOpened ignored testing-identity");
+      return;
+    }
     auto openedSource = sender.Source();
     int64_t elapsedMs = 0;
     uint64_t generation = 0;
@@ -693,6 +706,14 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
   EnsurePlayer();
   if (WebActive()) return WebStatusJson(didJustFinish);
   if (AudioEngineActive()) return EngineStatusJson(didJustFinish);
+  if (lomatunes_identity::IsTesting()) {
+    // No engine track: report the engine state (a retained load
+    // failure keeps its diagnostic), never the MediaPlayer
+    // session, which is disabled for audio in Testing.
+    if (!AudioEngineFacade::Instance().Status().error.empty())
+      return EngineStatusJson(didJustFinish);
+    return EngineNotLoadedJson();
+  }
   auto session = m_player.PlaybackSession();
   auto state = session.PlaybackState();
   bool loaded;
@@ -818,9 +839,12 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
   auto clientGeneration = static_cast<uint64_t>(
       std::max(0.0, GetNumber(request, L"generation", 0)));
 
-  if (mediaType == "audio" &&
+  if (mediaType != "video" &&
       (lomatunes_identity::IsTesting() ||
        GetBool(request, L"audioEngine", false))) {
+    // Anything that is not the WebView2 clip is audio: in Testing
+    // it goes to LomaAudioEngine even if mediaType is missing or
+    // unexpected, so no load shape reaches MediaPlayer audio.
     // LomaAudioEngine is the ONLY audio mechanism in Testing
     // (Davi override): MediaPlayer audio below is inaccessible in
     // the Testing identity, there is no fallback, and failures
