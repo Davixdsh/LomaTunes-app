@@ -143,7 +143,7 @@ build_abi() { # abi triple arch cpu arch-cflags arch-ldflags machine interp
   # build host, so prove the components two ways: configure's own
   # detection result (config_components.h) and the configuration
   # string embedded in the shipped binary.
-  local components="$build/ffbuild/config_components.h"
+  local components="$build/config_components.h"
   for macro in CONFIG_PIPE_PROTOCOL CONFIG_HTTPS_PROTOCOL \
                CONFIG_HTTP_PROTOCOL CONFIG_TCP_PROTOCOL \
                CONFIG_TLS_PROTOCOL CONFIG_FILE_PROTOCOL \
