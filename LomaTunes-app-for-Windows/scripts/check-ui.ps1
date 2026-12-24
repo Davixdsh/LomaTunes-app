@@ -169,6 +169,7 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
   $script:colorfulRatio = $null
   $script:shotHash = $null
   $script:coverMean = $null
+  $script:coverPixels = $null
   try {
     Add-Type -AssemblyName System.Drawing
     $proc = Bring-AppForward
@@ -213,7 +214,7 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
     # backdrop pass this gate on a real machine (no cover/title/
     # controls visible, UIA tree complete). Sample app content only.
     $bright = 0; $nearWhite = 0; $colorful = 0; $sampled = 0
-    for ($y = 56; $y -lt $h; $y += 4) {
+    for ($y = 56; $y -lt $h -and -not $Fast; $y += 4) {
       for ($x = 0; $x -lt $w; $x += 4) {
         $c = $bmp.GetPixel($x, $y)
         $sampled++
@@ -229,16 +230,19 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
     # after a skip -- a real crossfade passes through an
     # intermediate blend, an instant swap does not.
     $sumR = 0.0; $sumG = 0.0; $sumB = 0.0; $coverSampled = 0
+    $coverPixels = [System.Collections.Generic.List[int]]::new()
     $cx0 = [int]($w * 0.04); $cx1 = [int]($w * 0.36)
     $cy0 = [int]($h * 0.18); $cy1 = [int]($h * 0.72)
     for ($y = $cy0; $y -lt $cy1; $y += 4) {
       for ($x = $cx0; $x -lt $cx1; $x += 4) {
         $c = $bmp.GetPixel($x, $y)
         $sumR += $c.R; $sumG += $c.G; $sumB += $c.B; $coverSampled++
+        $coverPixels.Add([int]$c.R); $coverPixels.Add([int]$c.G); $coverPixels.Add([int]$c.B)
       }
     }
     if ($coverSampled) {
       $script:coverMean = @(($sumR / $coverSampled), ($sumG / $coverSampled), ($sumB / $coverSampled))
+      $script:coverPixels = $coverPixels.ToArray()
     }
     $script:brightRatio = if ($sampled) { $bright / $sampled } else { 0 }
     $script:nearWhiteRatio = if ($sampled) { $nearWhite / $sampled } else { 0 }
@@ -466,7 +470,7 @@ if (-not $nextBtn) {
   Dump-Tree; exit 1
 }
 Save-AppScreenshot 'ui-screenshot-fade-before' -Fast
-$fadeBefore = $script:coverMean
+$fadeBefore = $script:coverPixels
 # TouchableOpacity exposes the label without InvokePattern; click
 # its center with the real mouse, with NO post-click sleep so the
 # frame sequence below catches the fade itself.
@@ -484,27 +488,31 @@ try {
   Write-Host "lomamix fade gate FAILED: next click failed: $($_.Exception.Message)"
   exit 1
 }
-$fadeMeans = @()
-for ($i = 1; $i -le 12; $i++) {
-  Start-Sleep -Milliseconds 250
+$fadeFrames = @()
+for ($i = 1; $i -le 20; $i++) {
+  Start-Sleep -Milliseconds 100
   Save-AppScreenshot "ui-screenshot-fade-$i" -Fast
-  if ($script:coverMean) { $fadeMeans += ,@($script:coverMean) }
+  if ($script:coverPixels) { $fadeFrames += ,@($script:coverPixels) }
 }
-$fadeAfter = $fadeMeans[-1]
-function Mean-Distance($a, $b) {
+$fadeAfter = $fadeFrames[-1]
+function Pixel-Diff($a, $b) {
   if (-not $a -or -not $b) { return 0 }
-  return [Math]::Sqrt([Math]::Pow($a[0]-$b[0],2) + [Math]::Pow($a[1]-$b[1],2) + [Math]::Pow($a[2]-$b[2],2))
+  $n = [Math]::Min($a.Count, $b.Count)
+  if ($n -eq 0) { return 0 }
+  $sum = 0.0
+  for ($i = 0; $i -lt $n; $i++) { $sum += [Math]::Abs($a[$i] - $b[$i]) }
+  return $sum / $n
 }
-$fadeTotal = Mean-Distance $fadeBefore $fadeAfter
+$fadeTotal = Pixel-Diff $fadeBefore $fadeAfter
 $fadeBlend = $false
-foreach ($m in $fadeMeans) {
-  $dBefore = Mean-Distance $fadeBefore $m
-  $dAfter = Mean-Distance $m $fadeAfter
-  Write-Host ("lomamix fade frame: mean=({0:N1},{1:N1},{2:N1}) dBefore={3:N1} dAfter={4:N1}" -f $m[0], $m[1], $m[2], $dBefore, $dAfter)
-  if ($dBefore -gt 6 -and $dAfter -gt 6) { $fadeBlend = $true }
+foreach ($m in $fadeFrames) {
+  $dBefore = Pixel-Diff $fadeBefore $m
+  $dAfter = Pixel-Diff $m $fadeAfter
+  Write-Host ("lomamix fade frame: dBefore={0:N2} dAfter={1:N2}" -f $dBefore, $dAfter)
+  if ($dBefore -gt 2 -and $dAfter -gt 2) { $fadeBlend = $true }
 }
-Write-Host "lomamix fade diagnostic: totalDistance=$fadeTotal blendFrame=$fadeBlend frames=$($fadeMeans.Count)"
-if ($fadeTotal -le 12) {
+Write-Host "lomamix fade diagnostic: totalDiff=$fadeTotal blendFrame=$fadeBlend frames=$($fadeFrames.Count)"
+if ($fadeTotal -le 4) {
   Write-Host 'lomamix fade gate FAILED: cover region did not change on skip (next track cover same/absent?)'
   exit 1
 }
