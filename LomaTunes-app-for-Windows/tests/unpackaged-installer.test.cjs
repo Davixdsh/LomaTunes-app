@@ -221,7 +221,7 @@ test('bundled FFmpeg: minimal static build from pinned source, CI gates', () => 
     // schannel TLS + audio decoders, still LGPL, no GPL/nonfree.
     '--enable-network', '--enable-schannel',
     '--enable-decoder=aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_f32le',
-    '--enable-protocol=file,http,https,tcp,tls,crypto',
+    '--enable-protocol=file,http,https,tcp,tls,crypto,pipe',
     '--enable-filter=null,anull,aresample,aformat',
     '--enable-encoder=pcm_f32le',
   ]) {
