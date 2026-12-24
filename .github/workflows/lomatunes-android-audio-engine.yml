@@ -8,6 +8,16 @@ name: LomaTunes Android audio engine (native compile only)
 # the payload can be staged into src/testing/jniLibs.
 on:
   workflow_dispatch:
+  # workflow_dispatch only sees workflows on the default branch,
+  # so branch work triggers on the paths that can break the
+  # native build. The staged payload itself is excluded.
+  push:
+    paths:
+      - '.github/workflows/lomatunes-android-audio-engine.yml'
+      - 'LomaTunes-app-for-Android/tools/**'
+      - 'LomaTunes-app-for-Android/android/app/build.gradle'
+      - 'LomaTunes-app-for-Android/android/app/src/main/cpp/**'
+      - 'shared/native/loma-audio-engine/**'
 
 permissions:
   contents: read
