@@ -49,6 +49,41 @@ jobs:
         if: steps.cache_payload.outputs.cache-hit != 'true'
         run: LomaTunes-app-for-Android/tools/build-ffmpeg-android.sh
 
+      # Runs on cache hits too: the staged binary itself must
+      # carry the pipe (stdout PCM output) and https (input)
+      # protocols and the pcm_f32le muxer, proven from the
+      # configuration string embedded in each ABI binary. The
+      # ARM payload cannot execute on this host, so runtime
+      # stdout-PCM proof is the Windows payload smoke (same
+      # configure component set) plus Davi's device test.
+      - name: Validate payload protocols in staged binaries
+        run: |
+          set -euo pipefail
+          for abi in armeabi-v7a arm64-v8a; do
+            bin="LomaTunes-app-for-Android/android/app/src/testing/jniLibs/$abi/libffmpegreal.so"
+            test -f "$bin"
+            config="$(strings "$bin" | grep -m1 -- '--enable-protocol=' || true)"
+            echo "$abi configuration: $config"
+            protocols=",$(printf '%s' "$config" | sed -n "s/.*--enable-protocol='\\{0,1\\}\\([a-z0-9_,]*\\).*/\\1/p"),"
+            muxers=",$(printf '%s' "$config" | sed -n "s/.*--enable-muxer='\\{0,1\\}\\([a-z0-9_,]*\\).*/\\1/p"),"
+            case "$protocols" in
+              *,pipe,*) ;;
+              *) echo "$abi payload lacks pipe protocol" >&2; exit 1 ;;
+            esac
+            case "$protocols" in
+              *,https,*) ;;
+              *) echo "$abi payload lacks https protocol" >&2; exit 1 ;;
+            esac
+            case "$muxers" in
+              *,pcm_f32le,*) ;;
+              *) echo "$abi payload lacks pcm_f32le muxer" >&2; exit 1 ;;
+            esac
+            if strings "$bin" | grep -qE -- '--enable-(gpl|nonfree)'; then
+              echo "$abi payload is a GPL/nonfree build" >&2; exit 1
+            fi
+            echo "$abi payload protocols OK (pipe, https, pcm_f32le muxer)"
+          done
+
       - name: Compile JNI and engine core per ABI (no APK)
         run: |
           set -euo pipefail

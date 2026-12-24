@@ -10,7 +10,9 @@
 # the LomaAudioEngine decoder (Testing opt-in audio), which needs
 # network (http/https via Windows schannel TLS), the audio
 # demuxers/decoders YouTube serves (AAC in MP4, Opus/Vorbis in
-# WebM/Ogg, MP3/FLAC/WAV for local files) and f32le PCM output.
+# WebM/Ogg, MP3/FLAC/WAV for local files) and f32le PCM output
+# on stdout (the pipe protocol: output '-' is not the file
+# protocol).
 # So instead of a ~70 MB prebuilt bundle this script compiles a
 # minimal static ffmpeg.exe (no DLLs) from source with everything
 # else disabled. No ffprobe/ffplay, no GPL/nonfree components.
@@ -85,6 +87,43 @@ function Invoke-Captured([string]$Exe, [string[]]$Arguments, [hashtable]$Env) {
 
 function Invoke-FFmpeg([string]$Exe, [string[]]$Arguments) {
   Invoke-Captured $Exe $Arguments $null
+}
+
+# Run FFmpeg capturing stdout as raw bytes: the engine consumes
+# f32le PCM from stdout ('-' output, pipe protocol), so the smoke
+# must prove that exact byte stream, not a file the muxer wrote.
+# Invoke-Captured decodes stdout as text and would corrupt PCM.
+function Invoke-FFmpegStdoutBytes([string]$Exe, [string[]]$Arguments) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $Exe
+  $psi.Arguments = ($Arguments | ForEach-Object { Quote-Arg $_ }) -join ' '
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  $ms = New-Object System.IO.MemoryStream
+  $copy = $proc.StandardOutput.BaseStream.CopyToAsync($ms)
+  $stderr = $proc.StandardError.ReadToEndAsync()
+  $proc.WaitForExit()
+  $copy.Wait()
+  @{ ExitCode = $proc.ExitCode; Bytes = $ms.ToArray(); Stderr = $stderr.Result }
+}
+
+function Test-StdoutPcm($Run, [string]$Label) {
+  $bytes = $Run.Bytes
+  if ($Run.ExitCode -ne 0) {
+    throw "FFmpeg $Label stdout PCM smoke failed (exit $($Run.ExitCode)):`n$($Run.Stderr)"
+  }
+  # 1 s fixture at 48 kHz stereo f32le; require at least half of
+  # it, whole stereo frames only (8 bytes), and non-silent audio.
+  if ($bytes.Length -lt 48000 * 2 * 4 * 0.5 -or $bytes.Length % 8 -ne 0) {
+    throw "FFmpeg $Label stdout PCM smoke produced $($bytes.Length) bytes (not whole 48 kHz stereo f32le frames):`n$($Run.Stderr)"
+  }
+  if (-not ($bytes | Where-Object { $_ -ne 0 } | Select-Object -First 1)) {
+    throw "FFmpeg $Label stdout PCM smoke produced only silence."
+  }
+  Write-Host "[ffmpeg] $Label stdout PCM smoke passed: $($bytes.Length) bytes of f32le 48kHz stereo PCM on stdout."
 }
 
 # MSYS2 bash (mingw64 environment). -Stream lets long builds print
@@ -169,10 +208,20 @@ function Test-FFmpegGate([string]$Exe, $Pin) {
   if ($proto.ExitCode -ne 0) {
     throw "ffmpeg.exe -protocols failed (exit $($proto.ExitCode)):`n$($proto.Output)"
   }
-  foreach ($needed in @('https', 'tls', 'http', 'tcp', 'file', 'crypto')) {
+  # pipe is load-bearing: the engine's PCM output is '-' (stdout),
+  # which FFmpeg opens through the pipe protocol; without it every
+  # decode dies at output init with PROTOCOL_NOT_FOUND even though
+  # https input works.
+  foreach ($needed in @('https', 'tls', 'http', 'tcp', 'file', 'crypto', 'pipe')) {
     if ($proto.Output -notmatch "(?m)^\s+$needed\s*$") {
       throw "ffmpeg.exe lacks protocol '$needed' (stale/incomplete build); protocols:`n$($proto.Output)"
     }
+  }
+  # Same for the output format: '-f f32le' needs the pcm_f32le
+  # muxer component in the binary, not just in the pin.
+  $formats = Invoke-FFmpeg $Exe @('-hide_banner', '-formats')
+  if ($formats.ExitCode -ne 0 -or $formats.Output -notmatch '(?m)^\s*[D ]E\s+f32le\s') {
+    throw "ffmpeg.exe lacks the f32le output format (pcm_f32le muxer); formats:`n$($formats.Output)"
   }
   @{
     VersionLine = ($lines | Select-Object -First 1).Trim()
@@ -225,17 +274,14 @@ function Test-FFmpegSmoke([string]$Exe) {
       throw "FFmpeg smoke output is not faststart (moov at $moov, mdat at $mdat)."
     }
     Write-Host "[ffmpeg] Remux smoke passed: video-only MP4 + audio-only M4A -> merged MP4 ($($bytes.Length) bytes, h264+aac, stream copy, moov before mdat)."
-    # LomaAudioEngine decode smoke: AAC fixture -> f32le PCM, the
-    # exact output shape the engine ring consumes.
-    $pcm = Join-Path $smokeDir 'decoded.f32le'
-    $decode = Invoke-FFmpeg $Exe @('-hide_banner', '-nostdin', '-loglevel', 'error', '-y',
-      '-i', $audioOnly, '-vn', '-map', '0:a:0',
-      '-f', 'f32le', '-ac', '2', '-ar', '48000', $pcm)
-    if ($decode.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pcm) -or
-        (Get-Item -LiteralPath $pcm).Length -lt 48000 * 2 * 4 * 0.5) {
-      throw "FFmpeg audio decode smoke failed (exit $($decode.ExitCode)):`n$($decode.Output)"
-    }
-    Write-Host "[ffmpeg] Audio decode smoke passed: M4A -> f32le 48kHz stereo PCM."
+    # LomaAudioEngine decode smoke: AAC fixture -> f32le PCM on
+    # stdout, the exact argv tail the Decoder spawns
+    # (-f f32le -ac 2 -ar 48000 -). Writing to a file instead
+    # would not exercise the pipe protocol the engine depends on.
+    $decode = Invoke-FFmpegStdoutBytes $Exe @('-v', 'error', '-nostdin',
+      '-i', $audioOnly, '-vn', '-sn', '-dn', '-map', '0:a:0',
+      '-f', 'f32le', '-ac', '2', '-ar', '48000', '-')
+    Test-StdoutPcm $decode 'Local decode'
     # HTTPS smoke: same binary, real TLS with certificate
     # verification against a local CA (never -tls_verify 0).
     # Serves the M4A fixture over https://127.0.0.1 and decodes
@@ -273,17 +319,14 @@ srv.handle_request()
     try {
       $port = $server.StandardOutput.ReadLine()
       if (-not $port) { throw 'HTTPS smoke server did not start' }
-      $pcmHttps = Join-Path $smokeDir 'decoded-https.f32le'
-      $https = Invoke-FFmpeg $Exe @('-hide_banner', '-nostdin',
-        '-loglevel', 'error', '-y', '-ca_file', $cert,
+      # Same stdout PCM shape over verified HTTPS: https input
+      # protocol + TLS + demux + decode + pipe output, end to end.
+      $https = Invoke-FFmpegStdoutBytes $Exe @('-v', 'error', '-nostdin',
+        '-ca_file', $cert,
         '-i', "https://127.0.0.1:$port/audio-only.m4a",
-        '-vn', '-map', '0:a:0', '-f', 'f32le', '-ac', '2',
-        '-ar', '48000', $pcmHttps)
-      if ($https.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pcmHttps) -or
-          (Get-Item -LiteralPath $pcmHttps).Length -lt 48000 * 2 * 4 * 0.5) {
-        throw "FFmpeg HTTPS decode smoke failed (exit $($https.ExitCode)):`n$($https.Output)"
-      }
-      Write-Host "[ffmpeg] HTTPS decode smoke passed: https M4A -> f32le PCM (TLS verified)."
+        '-vn', '-sn', '-dn', '-map', '0:a:0',
+        '-f', 'f32le', '-ac', '2', '-ar', '48000', '-')
+      Test-StdoutPcm $https 'HTTPS decode (TLS verified)'
     } finally {
       if (-not $server.HasExited) { $server.Kill() }
     }

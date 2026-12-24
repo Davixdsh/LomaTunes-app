@@ -136,6 +136,39 @@ build_abi() { # abi triple arch cpu arch-cflags arch-ldflags machine interp
   if strings "$DEST/$abi/libffmpegreal.so" | grep -qE -- '--enable-(gpl|nonfree)'; then
     echo "$abi FFmpeg is a GPL/nonfree build and must not ship" >&2; exit 1
   fi
+  # Protocols/muxer the engine actually opens: https input and
+  # pipe output ('-' stdout PCM; without pipe every decode dies
+  # at output init with PROTOCOL_NOT_FOUND), f32le output format
+  # (muxer component pcm_f32le). The ARM binary cannot run on the
+  # build host, so prove the components two ways: configure's own
+  # detection result (config_components.h) and the configuration
+  # string embedded in the shipped binary.
+  local components="$build/ffbuild/config_components.h"
+  for macro in CONFIG_PIPE_PROTOCOL CONFIG_HTTPS_PROTOCOL \
+               CONFIG_HTTP_PROTOCOL CONFIG_TCP_PROTOCOL \
+               CONFIG_TLS_PROTOCOL CONFIG_FILE_PROTOCOL \
+               CONFIG_CRYPTO_PROTOCOL CONFIG_PCM_F32LE_MUXER \
+               CONFIG_PCM_F32LE_ENCODER; do
+    grep -q "^#define $macro 1\$" "$components" \
+      || { echo "$abi FFmpeg built without $macro" >&2; exit 1; }
+  done
+  local embedded protocols muxers
+  embedded="$(strings "$DEST/$abi/libffmpegreal.so" | grep -m1 -- '--enable-protocol=' || true)"
+  protocols=",$(printf '%s' "$embedded" | sed -n "s/.*--enable-protocol='\\{0,1\\}\\([a-z0-9_,]*\\).*/\\1/p"),"
+  muxers=",$(printf '%s' "$embedded" | sed -n "s/.*--enable-muxer='\\{0,1\\}\\([a-z0-9_,]*\\).*/\\1/p"),"
+  case "$protocols" in
+    *,pipe,*) ;;
+    *) echo "$abi FFmpeg embedded configuration lacks pipe protocol: $embedded" >&2; exit 1 ;;
+  esac
+  case "$protocols" in
+    *,https,*) ;;
+    *) echo "$abi FFmpeg embedded configuration lacks https protocol: $embedded" >&2; exit 1 ;;
+  esac
+  case "$muxers" in
+    *,pcm_f32le,*) ;;
+    *) echo "$abi FFmpeg embedded configuration lacks pcm_f32le muxer: $embedded" >&2; exit 1 ;;
+  esac
+  echo "$abi protocols OK: pipe+https present, pcm_f32le muxer present"
 }
 
 build_abi arm64-v8a aarch64-linux-android aarch64 armv8-a "" "" \
