@@ -118,6 +118,7 @@ async function queryLyricsEngine(track, query, options = {}) {
   const lrclibChain = queryLrclib(query).catch(() => ({ notFound: true }));
   const [{ isrc, lrcRed, coverPromise }, others, lrclib] =
     await Promise.all([isrcChain, othersChain, lrclibChain]);
+  const candidates = [];
   if (lrcRed) candidates.push(lrcRed);
   candidates.push(...others[0], ...[others[1], others[2]].filter(Boolean));
   if (lrclib.record && isUsableRecord(lrclib.record)) {

@@ -284,3 +284,8 @@ test('0.1.8: restart spawns replacement before exit, never exits on failure', ()
   assert.match(workflow, /Restart relaunch evidenced/);
   assert.match(workflow, /Restart did not relaunch a new process/);
 });
+
+test('lyrics: candidates array declared after parallel providers', () => {
+  const lyrics = read('LomaTunes-app-for-Android/src/services/lyricsService.js');
+  assert.match(lyrics, /await Promise\.all\(\[isrcChain, othersChain, lrclibChain\]\);\s+const candidates = \[\];/);
+});
