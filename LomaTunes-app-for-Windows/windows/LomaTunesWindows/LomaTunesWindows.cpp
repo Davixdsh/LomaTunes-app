@@ -3,6 +3,7 @@
 
 #include "pch.h"
 #include "../../native/LomaTunesPlayer/AppIdentity.h"
+#include "../../native/LomaTunesPlayer/HotUpdate.h"
 #include "LomaTunesWindows.h"
 
 #include "AutolinkedNativeModules.g.h"
@@ -722,7 +723,17 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
     // When loading the JS bundle from a file (not Metro):
   // Set the path (on disk) where the .bundle file is located
-  settings.BundleRootPath(std::wstring(L"file://").append(appDirectory).append(L"\\Bundle\\").c_str());
+  // Hot update (Testing only): an applied update under
+  // %LOCALAPPDATA%\LomaTunes Testing\hotupdate\current replaces the
+  // installed bundle; the boot guard inside rolls back an update that
+  // never acked a successful start. Main always loads the bundle
+  // shipped in the installer.
+  std::wstring hotUpdateLog;
+  std::wstring bundleRoot =
+      lomatunes_hotupdate::PrepareBundleRoot(appDirectory, hotUpdateLog);
+  if (!hotUpdateLog.empty()) StartupLog(hotUpdateLog);
+  settings.BundleRootPath(
+      std::wstring(L"file://").append(bundleRoot).c_str());
 
   // Set the name of the bundle file (without the .bundle extension)
   settings.JavaScriptBundleFile(L"index.windows");

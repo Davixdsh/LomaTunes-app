@@ -13,6 +13,8 @@ export interface Spec extends TurboModule {
   cancelCurrentRequest(): Promise<string>;
   getStatus(): Promise<string>;
   connectWebSession(profileId: string, consentVersion: number): Promise<string>;
+  // Hot update (LomaTunes Testing only; native refuses on main).
+  hotUpdate(action: string, payloadJson: string): Promise<string>;
 }
 
 export default TurboModuleRegistry.get<Spec>('LomaTunesPython');

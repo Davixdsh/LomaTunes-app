@@ -15,6 +15,10 @@ import {
   getPlayerSettings, setTransitionLeadMs,
   TRANSITION_LEAD_STEP_MS,
 } from '../../services/playerSettingsService';
+import {
+  isHotUpdateAvailable, checkAndApplyHotUpdate,
+  rollbackHotUpdate, restartForHotUpdate,
+} from '../../services/hotUpdateService';
 
 /**
  * Internet / Wi-Fi shortcut (kiosk mode). Also used by the Profile loading
@@ -68,6 +72,23 @@ export default function ProfileActions({
   const changeTransitionLead = async (delta) => {
     const settings = await setTransitionLeadMs(transitionLeadMs + delta);
     setLeadState(settings.transitionLeadMs);
+  };
+  const [hotUpdateStatus, setHotUpdateStatus] = useState('');
+  const [hotUpdateBusy, setHotUpdateBusy] = useState(false);
+  const [hotUpdateRestart, setHotUpdateRestart] = useState(false);
+  const runHotUpdate = async (action) => {
+    if (hotUpdateBusy) return;
+    setHotUpdateBusy(true);
+    try {
+      const result = await action(setHotUpdateStatus);
+      if (result?.kind === 'applied' || result?.kind === 'rolled-back') {
+        setHotUpdateRestart(true);
+      }
+    } catch (e) {
+      setHotUpdateStatus('Falhou: ' + String(e?.message ?? e));
+    } finally {
+      setHotUpdateBusy(false);
+    }
   };
   const toggleRecommendationSource = async () => {
     const next = recommendationSource === 'youtube'
@@ -154,6 +175,40 @@ export default function ProfileActions({
           <Text style={styles.loginButtonText}>Transição: +0,5 s</Text>
         </TouchableOpacity>
       </Focusable>
+
+      {/* Hot update ("git pull"): LomaTunes Testing on Windows only.
+          Hidden in the main app and on Android by isHotUpdateAvailable. */}
+      {isHotUpdateAvailable() && (
+        <>
+          <Text style={styles.infoText}>Atualização de arquivos (Testing)</Text>
+          <Focusable id="profile-hot-update" group="profile" order={3.8} scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef} onPress={() => runHotUpdate(checkAndApplyHotUpdate)}>
+            <TouchableOpacity focusable={false} style={styles.loginButton}
+              onPress={() => runHotUpdate(checkAndApplyHotUpdate)} disabled={hotUpdateBusy}>
+              <Text style={styles.loginButtonText}>Pegar arquivos do GitHub</Text>
+            </TouchableOpacity>
+          </Focusable>
+          <Focusable id="profile-hot-update-rollback" group="profile" order={3.9} scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef} onPress={() => runHotUpdate(rollbackHotUpdate)}>
+            <TouchableOpacity focusable={false} style={styles.loginButton}
+              onPress={() => runHotUpdate(rollbackHotUpdate)} disabled={hotUpdateBusy}>
+              <Text style={styles.loginButtonText}>Reverter atualização</Text>
+            </TouchableOpacity>
+          </Focusable>
+          {hotUpdateRestart && (
+            <Focusable id="profile-hot-update-restart" group="profile" order={3.95} scrollRef={pageScrollRef}
+              scrollOffsetRef={pageOffsetRef} onPress={restartForHotUpdate}>
+              <TouchableOpacity focusable={false} style={styles.loginButton}
+                onPress={restartForHotUpdate}>
+                <Text style={styles.loginButtonText}>Reiniciar agora</Text>
+              </TouchableOpacity>
+            </Focusable>
+          )}
+          {!!hotUpdateStatus && (
+            <Text accessibilityLiveRegion="polite" style={styles.infoText}>{hotUpdateStatus}</Text>
+          )}
+        </>
+      )}
 
       <Focusable id="profile-firebase-check" group="profile" order={4} scrollRef={pageScrollRef}
         scrollOffsetRef={pageOffsetRef} onPress={probeFirebase}>

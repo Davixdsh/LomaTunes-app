@@ -47,6 +47,7 @@ import {logEvent} from '../../LomaTunes-app-for-Android/src/services/diagnostics
 import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Android/src/services/miniPlayerService';
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
 import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
+import {ackHotUpdateBoot} from './adapters/hotUpdate.windows';
 import {version as appVersion} from '../package.json';
 
 // Screens (shared Android implementation, imported directly)
@@ -409,6 +410,9 @@ function AppNavigator() {
 }
 
 export default function App() {
+  // Hot update boot ack (Testing only): JS mounted successfully, so an
+  // applied update is good and must not auto-roll back next launch.
+  useEffect(() => { ackHotUpdateBoot(); }, []);
   // Firebase is initialized synchronously on the first render, before
   // any screen mounts and calls getCurrentUser(). The app is not blocked
   // behind a login screen: Home is the first page shown. Without the

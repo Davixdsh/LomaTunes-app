@@ -1,0 +1,173 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const root = path.resolve(__dirname, '..', '..');
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+const core = require('../src/services/hotUpdateCore.cjs');
+
+const FP = 'a'.repeat(64);
+const identity = {testing: true, versionDisplay: '0.1.7Testing', nativeFingerprint: FP};
+function manifest(files, extra = {}) {
+  return {
+    format: 1,
+    versionDisplay: '0.1.7Testing',
+    sourceCommit: 'abcdef1234567',
+    nativeFingerprint: FP,
+    files: Object.entries(files).map(([p, content]) => ({
+      path: p,
+      sha256: crypto.createHash('sha256').update(content).digest('hex'),
+      size: Buffer.byteLength(content),
+    })),
+    ...extra,
+  };
+}
+const baseFiles = {
+  'Bundle/index.windows.bundle': 'bundle-v1',
+  'python-app/ytdlp/main.py': 'main-v1',
+  'python-app/ytdlp/search.py': 'search-v1',
+};
+
+test('hot update: sha256 matches node crypto (incl. unicode + large)', () => {
+  for (const s of ['', 'abc', 'LomaTunes çãõ 🎵', 'x'.repeat(200000)]) {
+    assert.equal(core.sha256Hex(s),
+      crypto.createHash('sha256').update(s, 'utf8').digest('hex'));
+  }
+});
+
+test('hot update: main app and Android are never eligible', () => {
+  const remote = manifest(baseFiles);
+  assert.equal(core.decideUpdate({
+    identity: {testing: false}, localManifest: null, remoteManifest: remote,
+  }).kind, 'unavailable');
+  assert.equal(core.decideUpdate({
+    identity: null, localManifest: null, remoteManifest: remote,
+  }).kind, 'unavailable');
+  // Android stub + Profile gate.
+  const stub = read('LomaTunes-app-for-Android/src/services/hotUpdateService.js');
+  assert.match(stub, /isHotUpdateAvailable\(\) \{ return false; \}/);
+  const profile = read('LomaTunes-app-for-Android/src/screens/profile/ProfileActions.js');
+  assert.match(profile, /isHotUpdateAvailable\(\) &&/);
+  assert.match(profile, /Pegar arquivos do GitHub/);
+  assert.match(profile, /Reverter atualização/);
+  // Native gate: every action refused outside Testing identity.
+  const native = read('LomaTunes-app-for-Windows/native/LomaTunesPlayer/HotUpdate.h');
+  assert.match(native, /if \(!lomatunes_identity::IsTesting\(\)\) \{\s+return Result\(false/);
+  assert.match(native, /PrepareBundleRoot[\s\S]*?if \(!lomatunes_identity::IsTesting\(\)\) return bundled;/);
+  assert.match(native, /PythonAppOverride\(\) \{\s+if \(!lomatunes_identity::IsTesting\(\)\) return L"";/);
+});
+
+test('hot update: first apply downloads all, later only changed', () => {
+  const v1 = manifest(baseFiles);
+  const first = core.decideUpdate({
+    identity, localManifest: null, remoteManifest: v1});
+  assert.equal(first.kind, 'update');
+  assert.equal(first.changed.length, 3);
+
+  const v2 = manifest({...baseFiles, 'python-app/ytdlp/search.py': 'search-v2'});
+  const second = core.decideUpdate({
+    identity, localManifest: v1, remoteManifest: v2});
+  assert.equal(second.kind, 'update');
+  assert.deepEqual(second.changed.map((f) => f.path),
+    ['python-app/ytdlp/search.py']);
+  assert.deepEqual(second.removed, []);
+
+  const same = core.decideUpdate({
+    identity, localManifest: v2, remoteManifest: v2});
+  assert.equal(same.kind, 'up-to-date');
+
+  const removed = core.decideUpdate({
+    identity, localManifest: v1,
+    remoteManifest: manifest({
+      'Bundle/index.windows.bundle': 'bundle-v1',
+      'python-app/ytdlp/main.py': 'main-v1',
+    })});
+  assert.equal(removed.kind, 'update');
+  assert.deepEqual(removed.removed, ['python-app/ytdlp/search.py']);
+});
+
+test('hot update: native change requires a new build, never applies', () => {
+  const remote = manifest(baseFiles, {nativeFingerprint: 'b'.repeat(64)});
+  const decision = core.decideUpdate({
+    identity, localManifest: null, remoteManifest: remote});
+  assert.equal(decision.kind, 'needs-build');
+  assert.equal(decision.reason, 'native-changed');
+});
+
+test('hot update: manifest whitelist rejects traversal and foreign paths', () => {
+  for (const bad of ['../evil.js', 'Bundle/../../evil', '/etc/passwd',
+                     'python-app/ytdlp/sub/evil.py', 'LomaTunesTesting.exe',
+                     'python-app/ytdlp/main.py.exe', 'https://evil.example/x']) {
+    assert.equal(core.isAllowedHotUpdatePath(bad), false, bad);
+    assert.equal(core.hotUpdateFileUrl(bad), null, bad);
+  }
+  const evil = manifest({...baseFiles, '../evil.js': 'x'});
+  assert.equal(core.validateManifest(evil).ok, false);
+  assert.equal(core.decideUpdate({
+    identity, localManifest: null, remoteManifest: evil}).kind, 'invalid');
+  // Fixed anonymous HTTPS location, no credentials anywhere.
+  assert.equal(core.HOTUPDATE_MANIFEST_URL,
+    'https://raw.githubusercontent.com/Davixdsh/LomaTunes-app/hotupdate-testing/manifest.json');
+  const adapter = read('LomaTunes-app-for-Windows/src/adapters/hotUpdate.windows.js');
+  assert.doesNotMatch(adapter, /Authorization|token|password|secret/i);
+});
+
+test('hot update: apply flow verifies hashes before native writes', async () => {
+  // Simulate the adapter decision path with the real core: a tampered
+  // download must be detected by hash/size comparison.
+  const remote = manifest({...baseFiles, 'Bundle/index.windows.bundle': 'bundle-v2'});
+  const decision = core.decideUpdate({
+    identity, localManifest: manifest(baseFiles), remoteManifest: remote});
+  assert.deepEqual(decision.changed.map((f) => f.path),
+    ['Bundle/index.windows.bundle']);
+  const file = decision.changed[0];
+  assert.equal(core.sha256Hex('bundle-v2'), file.sha256);
+  assert.notEqual(core.sha256Hex('tampered'), file.sha256);
+  const adapter = read('LomaTunes-app-for-Windows/src/adapters/hotUpdate.windows.js');
+  // Verify-all-before-write ordering in the real adapter.
+  assert.ok(adapter.indexOf('Integridade não confere') <
+            adapter.indexOf("native('prepareStaging')"));
+  assert.match(adapter, /cache: 'no-store'/);
+});
+
+test('hot update: boot guard, rollback and override wiring', () => {
+  const native = read('LomaTunes-app-for-Windows/native/LomaTunesPlayer/HotUpdate.h');
+  assert.match(native, /unacked boot, auto-rolled back/);
+  assert.match(native, /"ackBoot"/);
+  assert.match(native, /"rollback"/);
+  assert.match(native, /LomaTunes Testing" \/ L"hotupdate"/);
+  const winMain = read('LomaTunes-app-for-Windows/windows/LomaTunesWindows/LomaTunesWindows.cpp');
+  assert.match(winMain, /PrepareBundleRoot\(appDirectory, hotUpdateLog\)/);
+  const python = read('LomaTunes-app-for-Windows/native/LomaTunesPython/LomaTunesPythonModule.h');
+  assert.match(python, /PythonAppOverride\(\)/);
+  assert.match(python, /REACT_METHOD\(hotUpdate\)/);
+  const app = read('LomaTunes-app-for-Windows/src/App.js');
+  assert.match(app, /ackHotUpdateBoot\(\)/);
+  const metro = read('LomaTunes-app-for-Windows/metro.config.js');
+  assert.match(metro, /hotUpdateService/);
+  assert.match(metro, /hotUpdate\.windows\.js/);
+});
+
+test('hot update: payload workflow publishes bundle+python+manifest', () => {
+  const workflow = read('.github/workflows/lomatunes-testing-hotupdate.yml');
+  assert.match(workflow, /branches: \[feature\/lomamix-visual-transition\]/);
+  assert.match(workflow, /hotupdate-manifest\.mjs build/);
+  assert.match(workflow, /hotupdate-testing/);
+  assert.match(workflow, /npm test/);
+  const installer = read('.github/workflows/lomatunes-windows.yml');
+  assert.match(installer, /nativeFingerprint/);
+  assert.match(installer, /Hot update boot path not evidenced/);
+  const config = JSON.parse(read('LomaTunes-app-for-Windows/hotupdate.json'));
+  assert.match(config.versionDisplay, /Testing$/);
+  assert.equal(config.payloadBranch, 'hotupdate-testing');
+});
+
+test('hot update: fingerprint is stable and native-sensitive', async () => {
+  const {nativeFingerprint} = await import(
+    '../scripts/hotupdate-manifest.mjs');
+  const first = nativeFingerprint();
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.equal(nativeFingerprint(), first);
+});

@@ -122,6 +122,12 @@ const config = {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/homeScroll.windows.js')};
       }
+      // Hot update: Testing-only Windows adapter behind the shared
+      // stub contract (Android/main stay unavailable).
+      if (/(^|\/)services\/hotUpdateService(\.js)?$/.test(moduleName)) {
+        return {type: 'sourceFile',
+          filePath: path.resolve(projectRoot, 'src/adapters/hotUpdate.windows.js')};
+      }
       if (/(^|\/)profile\/useProfileData(\.js)?$/.test(moduleName)) {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/useProfileData.windows.js')};

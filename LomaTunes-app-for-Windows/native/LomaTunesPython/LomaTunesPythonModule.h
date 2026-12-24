@@ -4,6 +4,7 @@
 // Methods return Promises resolved from the Python worker thread, so JS/UI
 // never block on yt-dlp/ytmusicapi work.
 #include "EmbeddedPython.h"
+#include "../LomaTunesPlayer/HotUpdate.h"
 #include "WebSessionWindow.h"
 #include "JSValue.h"
 #include "NativeModules.h"
@@ -50,10 +51,17 @@ struct LomaTunesPythonModule {
         : std::filesystem::current_path();
     lomatunes::EmbeddedPythonConfig config;
     config.pythonHome = (exeDir / L"python").wstring();
-    config.moduleSearchPaths = {
+    config.moduleSearchPaths = {};
+    // Hot update (Testing only): applied Python wins over the shipped
+    // copy. Empty for the main app, which never sees the override.
+    if (auto overrideDir = lomatunes_hotupdate::PythonAppOverride();
+        !overrideDir.empty()) {
+      config.moduleSearchPaths.push_back(overrideDir);
+    }
+    config.moduleSearchPaths.insert(config.moduleSearchPaths.end(), {
         (exeDir / L"python-app").wstring(),
         (exeDir / L"python" / L"Lib" / L"site-packages").wstring(),
-    };
+    });
     std::string error;
     // Result is kept in the singleton (stage + real CPython error) and
     // surfaced through getStatus()/per-call errors; the app window must
@@ -97,6 +105,37 @@ struct LomaTunesPythonModule {
     std::thread([future = std::move(future), promise]() mutable {
       promise.Resolve(future.get());
     }).detach();
+  }
+
+  // Hot update file operations (Testing only; native gate inside
+  // HandleAction). JS downloads + hash-verifies, native only writes
+  // whitelisted paths under the Testing data folder and swaps copies.
+  REACT_METHOD(hotUpdate)
+  void hotUpdate(std::string action, std::string payloadJson,
+                 ReactPromise<std::string> promise) noexcept {
+    if (action == "restart") {
+      if (!lomatunes_identity::IsTesting()) {
+        promise.Resolve("{\"success\":false}");
+        return;
+      }
+      promise.Resolve("{\"success\":true}");
+      std::thread([] {
+        Sleep(400);
+        wchar_t exe[MAX_PATH]{};
+        if (GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
+          STARTUPINFOW si{sizeof(si)};
+          PROCESS_INFORMATION pi{};
+          if (CreateProcessW(exe, nullptr, nullptr, nullptr, FALSE, 0,
+                             nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+          }
+        }
+        ExitProcess(0);
+      }).detach();
+      return;
+    }
+    promise.Resolve(lomatunes_hotupdate::HandleAction(action, payloadJson));
   }
 
   REACT_METHOD(connectWebSession)

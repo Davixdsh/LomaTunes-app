@@ -1,0 +1,90 @@
+name: LomaTunes Testing hot update payload
+
+# Publishes the JS bundle + shared Python payload that the LomaTunes
+# Testing "Pegar arquivos do GitHub" button downloads (anonymous HTTPS
+# reads from the public repo; no credentials in the app). Testing ONLY:
+# the main app has no hot update. Native/dependency/installer changes
+# change the manifest fingerprint and the app asks for a new build.
+on:
+  push:
+    branches: [feature/lomamix-visual-transition]
+    paths:
+      - 'LomaTunes-app-for-Android/src/**'
+      - 'LomaTunes-app-for-Windows/src/**'
+      - 'LomaTunes-app-for-Windows/index.js'
+      - 'LomaTunes-app-for-Windows/hotupdate.json'
+      - 'shared/python/**'
+      - '.github/workflows/lomatunes-testing-hotupdate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lomatunes-testing-hotupdate
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: LomaTunes-app-for-Windows
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: LomaTunes-app-for-Windows/package-lock.json
+
+      - name: Install JS dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Tests
+        run: npm test
+
+      - name: Bundle (Testing identity)
+        env:
+          EXPO_PUBLIC_FIREBASE_API_KEY: ${{ vars.EXPO_PUBLIC_FIREBASE_API_KEY || secrets.EXPO_PUBLIC_FIREBASE_API_KEY }}
+          EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || secrets.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
+          EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_PROJECT_ID || secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
+          EXPO_PUBLIC_FIREBASE_APP_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_APP_ID || secrets.EXPO_PUBLIC_FIREBASE_APP_ID }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const config = JSON.parse(fs.readFileSync('hotupdate.json', 'utf8'));
+            const {execSync} = require('child_process');
+            const fingerprint = execSync('node scripts/hotupdate-manifest.mjs fingerprint').toString().trim();
+            fs.writeFileSync('src/appIdentity.json', JSON.stringify({
+              testing: true,
+              versionDisplay: config.versionDisplay,
+              nativeFingerprint: fingerprint,
+            }));
+            console.log('Testing identity:', config.versionDisplay, fingerprint.slice(0, 12));
+          "
+          npm run bundle:windows
+
+      - name: Assemble payload + manifest
+        run: |
+          rm -rf "$RUNNER_TEMP/hotupdate-dist"
+          node scripts/hotupdate-manifest.mjs build "$RUNNER_TEMP/hotupdate-dist" "$GITHUB_SHA"
+          cat "$RUNNER_TEMP/hotupdate-dist/manifest.json"
+
+      - name: Publish payload branch (single commit, force)
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/hotupdate-dist"
+          git init -q -b hotupdate-testing
+          git config user.name "Davixdsh"
+          git config user.email "232292695+Davixdsh@users.noreply.github.com"
+          git add -A
+          git commit -q -m "hotupdate payload ${GITHUB_SHA::7} [skip ci]"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" hotupdate-testing
+          echo "Published hotupdate-testing payload for ${GITHUB_SHA::7}"

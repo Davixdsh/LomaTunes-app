@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+/**
+ * Hot update payload tooling — LomaTunes Testing only.
+ *
+ *   node scripts/hotupdate-manifest.mjs fingerprint
+ *     Print the native fingerprint: hash of everything a hot update
+ *     cannot replace (native code, dependencies, installer, Metro/
+ *     Babel config, TurboModule specs, patches, bundled assets).
+ *     The installer build embeds it in appIdentity.json; the payload
+ *     manifest carries it; a mismatch means "needs a new build".
+ *
+ *   node scripts/hotupdate-manifest.mjs build <distDir> <sourceCommit>
+ *     Assemble the payload in <distDir>: Bundle/index.windows.bundle
+ *     (from build/), python-app/ytdlp/*.py (from ../shared/python)
+ *     and manifest.json with per-file SHA-256.
+ */
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const windowsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = path.resolve(windowsRoot, '..');
+
+function sha256(data) {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function walk(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, {withFileTypes: true}).sort(
+    (a, b) => a.name.localeCompare(b.name))) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules' || entry.name === '__pycache__') continue;
+      walk(full, out);
+    } else if (entry.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+export function nativeFingerprint() {
+  const hash = createHash('sha256');
+  const add = (label, data) => { hash.update(label); hash.update('\0'); hash.update(data); hash.update('\0'); };
+  const addTree = (relDir, filter = () => true) => {
+    for (const file of walk(path.join(repoRoot, relDir))) {
+      const rel = path.relative(repoRoot, file).replace(/\\/g, '/');
+      if (!filter(rel)) continue;
+      add(rel, fs.readFileSync(file));
+    }
+  };
+  addTree('LomaTunes-app-for-Windows/native');
+  addTree('LomaTunes-app-for-Windows/windows/LomaTunesWindows',
+    (rel) => !rel.includes('/codegen/') && !rel.endsWith('.g.cpp') &&
+             !rel.endsWith('.g.h') && !rel.endsWith('.g.props') &&
+             !rel.endsWith('.g.targets'));
+  addTree('LomaTunes-app-for-Windows/installer',
+    (rel) => !rel.includes('/Output/') && !rel.includes('/prereqs/'));
+  addTree('LomaTunes-app-for-Windows/src/specs');
+  addTree('LomaTunes-app-for-Windows/patches');
+  // Bundled binary assets cannot hot-update either.
+  addTree('LomaTunes-app-for-Android/src',
+    (rel) => /\.(png|jpe?g|gif|webp|ttf|otf|mp3|wav)$/i.test(rel));
+  addTree('LomaTunes-app-for-Windows/src',
+    (rel) => /\.(png|jpe?g|gif|webp|ttf|otf|mp3|wav)$/i.test(rel));
+  for (const rel of [
+    'LomaTunes-app-for-Windows/metro.config.js',
+    'LomaTunes-app-for-Windows/babel.config.js',
+    'LomaTunes-app-for-Windows/react-native.config.js',
+    'LomaTunes-app-for-Windows/NuGet.config',
+  ]) {
+    const file = path.join(repoRoot, rel);
+    if (fs.existsSync(file)) add(rel, fs.readFileSync(file));
+  }
+  // Dependencies only (version bumps of the app itself are not native).
+  const pkg = JSON.parse(fs.readFileSync(
+    path.join(windowsRoot, 'package.json'), 'utf8'));
+  add('package.json:deps', JSON.stringify({
+    dependencies: pkg.dependencies, devDependencies: pkg.devDependencies,
+  }));
+  return hash.digest('hex');
+}
+
+export function buildPayload(distDir, sourceCommit) {
+  const config = JSON.parse(fs.readFileSync(
+    path.join(windowsRoot, 'hotupdate.json'), 'utf8'));
+  const files = [];
+  const addFile = (source, relPath) => {
+    const data = fs.readFileSync(source);
+    const target = path.join(distDir, relPath);
+    fs.mkdirSync(path.dirname(target), {recursive: true});
+    fs.writeFileSync(target, data);
+    files.push({path: relPath, sha256: sha256(data), size: data.length});
+  };
+  addFile(path.join(windowsRoot, 'build', 'index.windows.bundle'),
+          'Bundle/index.windows.bundle');
+  const pythonDir = path.join(repoRoot, 'shared', 'python', 'ytdlp');
+  for (const name of fs.readdirSync(pythonDir).sort()) {
+    if (name.endsWith('.py')) {
+      addFile(path.join(pythonDir, name), `python-app/ytdlp/${name}`);
+    }
+  }
+  const manifest = {
+    format: 1,
+    versionDisplay: config.versionDisplay,
+    sourceCommit,
+    nativeFingerprint: nativeFingerprint(),
+    files,
+  };
+  fs.writeFileSync(path.join(distDir, 'manifest.json'),
+                   JSON.stringify(manifest, null, 2) + '\n');
+  return manifest;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const [command, distDir, sourceCommit] = process.argv.slice(2);
+  if (command === 'fingerprint') {
+    console.log(nativeFingerprint());
+  } else if (command === 'build' && distDir && sourceCommit) {
+    const manifest = buildPayload(path.resolve(distDir), sourceCommit);
+    console.log(`hotupdate payload: ${manifest.files.length} files, ` +
+      `commit ${sourceCommit.slice(0, 7)}, ` +
+      `fingerprint ${manifest.nativeFingerprint.slice(0, 12)}`);
+  } else {
+    console.error('usage: hotupdate-manifest.mjs fingerprint | build <distDir> <sourceCommit>');
+    process.exit(1);
+  }
+}

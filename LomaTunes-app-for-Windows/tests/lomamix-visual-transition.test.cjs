@@ -525,14 +525,14 @@ test('manual list: rapid skips leave no stuck outgoing layer', () => {
   assert.equal(h.outgoingLog[3], null); // only current clears
 });
 
-test('manual list: local queue on, About version 0.1.6Testing', () => {
+test('manual list: local queue on, About version 0.1.7Testing', () => {
   const service = read(A + 'src/services/recommendationService.js');
   assert.match(service, /LOCAL_QUEUE_ENABLED = true/);
-  for (const rel of ['.github/workflows/lomatunes-windows.yml',
-      'LomaTunes-app-for-Windows/installer/LomaTunes.nsi']) {
-    assert.match(read(rel), /0\.1\.6Testing/, rel);
-    assert.doesNotMatch(read(rel), /0\.1\.4Testing/, rel);
-  }
+  // Testing version lives in hotupdate.json (single source); versions
+  // always end in Testing.
+  const hotConfig = JSON.parse(read('LomaTunes-app-for-Windows/hotupdate.json'));
+  assert.equal(hotConfig.versionDisplay, '0.1.7Testing');
+  assert.match(read('.github/workflows/lomatunes-windows.yml'), /hotupdate\.json/);
   // CI enters the Player and screenshots it with colour evidence.
   const ui = read('LomaTunes-app-for-Windows/scripts/check-ui.ps1');
   assert.match(ui, /Click-Element \$result 'first search result'/);
