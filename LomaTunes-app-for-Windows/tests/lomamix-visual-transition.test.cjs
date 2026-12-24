@@ -22,7 +22,8 @@ test('LomaMix stage 1: one progress drives cover and backdrop layers', () => {
   const view = read(A + 'src/screens/player/PlayerAudioView.js');
   assert.match(view, /useLomaMixTransition\(currentTrack, nextTrack,/);
   // Outgoing cover foreground + outgoing backdrop, same opacity.
-  assert.equal((view.match(/opacity: outgoingOpacity/g) || []).length, 2);
+  assert.equal((view.match(/opacity: outgoingOpacity/g) || []).length, 1);
+  assert.equal((view.match(/opacity: outgoingBackdropOpacity/g) || []).length, 1);
   assert.match(view, /blurRadius=\{24\}/);
   const hook = read(A + 'src/screens/player/useLomaMixTransition.js');
   assert.match(hook, /setProgress\(easeInOutProgress\(raw\)\)/);
@@ -40,7 +41,7 @@ function loadUtil() {
   const sandbox = {};
   vm.runInNewContext(src + `
     this.api = {trackIdentity, shouldTransition, createTransitionPlan,
-      layerOpacities, easeInOutProgress, transitionAction, isCurrentGeneration,
+      layerOpacities, animatedLayerOpacities, easeInOutProgress, transitionAction, isCurrentGeneration,
       readinessAfter, initialArtworkReadiness, artworkReadinessAfter, artworkSettled, artworkEventAccepted, artworkEventUriAccepted, useNativeDriverForPlatform,
       createTransitionController, LOMAMIX_VISUAL_DURATION_MS, LOMAMIX_INCOMING_WAIT_MS};`,
     sandbox);
@@ -105,7 +106,7 @@ test('LomaMix Windows adapter: shared hook, layers, same progress', () => {
   assert.match(win, /screens\/player\/useLomaMixTransition/);
   // Outgoing cover over incoming; outgoing backdrop below tint.
   assert.ok(win.indexOf('outgoingBackdropOpacity') < win.indexOf('backdropTint'));
-  assert.match(win, /outgoingBackdropOpacity = outgoingOpacity \* 0\.42/);
+  assert.match(win, /backdropAlpha: 0\.42/);
   assert.match(win, /opacity: outgoingOpacity/);
   // Backdrop still inside ScrollView tree (before audioLayout content).
   assert.ok(win.indexOf('<ScrollView') < win.indexOf('layerStyles.backdrop,'));
@@ -593,4 +594,36 @@ test('preview mounts only in lead window; lyrics match main drivers', () => {
   assert.match(lines, /useNativeDriver: true/);
   const karaoke = read('LomaTunes-app-for-Android/src/components/LyricsKaraoke.js');
   assert.match(karaoke, /> 0\.5\)/);
+});
+
+test('fade pacing: Animated.Values written per frame, no Player re-render', () => {
+  const hook = read(A + 'src/screens/player/useLomaMixTransition.js');
+  // Progress must not be React state: setState per frame re-rendered
+  // the whole Player tree and RNW committed only a few frames.
+  assert.doesNotMatch(hook, /const \[progress, setProgress\] = useState/);
+  assert.doesNotMatch(hook, /const \[leadProgress, setLeadProgress\] = useState/);
+  assert.match(hook, /new Animated\.Value\(0\)/);
+  assert.match(hook, /leadValue\.setValue\(value\)/);
+  assert.match(hook, /progressValue\.setValue\(value\)/);
+  // No step-skipping threshold on the lead write.
+  assert.doesNotMatch(hook, /Math\.abs\(previous - nextProgress\)/);
+  // Opacity scoped to artwork layers only (Davi): animated layers
+  // are the six lomamix cover/backdrop wrappers, nothing else.
+  for (const rel of [A + 'src/screens/player/PlayerAudioView.js',
+    'LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js']) {
+    const view = read(rel);
+    assert.match(view, /animatedLayerOpacities\(progressValue, leadValue/, rel);
+    assert.equal((view.match(/<Animated\.View key=(?:"lomamix-|\{`lomamix-)/g) || []).length, 6, rel);
+  }
+  // Interpolation assignment matches layerOpacities semantics.
+  const u = loadUtil();
+  const fake = () => ({interpolate: (cfg) => cfg});
+  const win = u.animatedLayerOpacities(fake(), fake(), {os: 'windows', backdropAlpha: 0.42});
+  assert.equal(win.current, 1);
+  assert.equal(win.currentBackdrop, 0.42);
+  assert.deepEqual([...win.previewBackdrop.outputRange], [0, 0.42]);
+  assert.deepEqual([...win.outgoing.outputRange], [1, 0]);
+  const and = u.animatedLayerOpacities(fake(), fake(), {os: 'android'});
+  assert.equal(and.preview, 1);
+  assert.deepEqual([...and.current.outputRange], [1, 0]);
 });

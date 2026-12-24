@@ -57,12 +57,12 @@ test('prefetched audio URL reused on advance despite URI spelling/title drift', 
   assert.match(media, /sameVideoUri\(prefetched\.mediaUrl, effectiveUri\)/);
 });
 
-test('fade layers: plain-number opacity, sibling order, no readiness re-render', () => {
+test('fade layers: animated opacity, sibling order, no readiness re-render', () => {
   for (const rel of [
     'LomaTunes-app-for-Android/src/screens/player/PlayerAudioView.js',
     'LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js']) {
     const view = read(rel);
-    assert.match(view, /layerOpacities\(mixProgress/, rel);
+    assert.match(view, /animatedLayerOpacities\(progressValue, leadValue/, rel);
     assert.doesNotMatch(view, /lomamix-(current|outgoing)-(cover|backdrop)"[^>]*zIndex/, rel);
   }
   const hook = read('LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition.js');

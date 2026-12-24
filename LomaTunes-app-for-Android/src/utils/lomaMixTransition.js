@@ -116,6 +116,47 @@ export function layerOpacities(progress, options = {}) {
   };
 }
 
+/**
+ * Animated counterparts of layerOpacities: same assignment, but as
+ * interpolations of the progress/lead Animated.Values so each frame
+ * writes only the artwork layers' native opacity -- no React
+ * re-render of the Player (lyrics/controls/title untouched, Davi:
+ * opacity only on the cover area and the background). Writing state
+ * per frame re-rendered the whole tree and RNW committed only a
+ * few frames, so the fade stepped instead of blending.
+ */
+export function animatedLayerOpacities(progressValue, leadValue, options = {}) {
+  const alpha = Number.isFinite(options.backdropAlpha)
+    ? options.backdropAlpha : 1;
+  const fadeOut = value => value.interpolate({
+    inputRange: [0, 1], outputRange: [1, 0],
+  });
+  const fadeOutBackdrop = value => value.interpolate({
+    inputRange: [0, 1], outputRange: [alpha, 0],
+  });
+  const fadeInBackdrop = value => value.interpolate({
+    inputRange: [0, 1], outputRange: [0, alpha],
+  });
+  if (options.os === 'windows' && !options.hasOutgoing) {
+    return {
+      outgoing: fadeOut(progressValue),
+      outgoingBackdrop: fadeOutBackdrop(progressValue),
+      preview: leadValue,
+      previewBackdrop: fadeInBackdrop(leadValue),
+      current: 1,
+      currentBackdrop: alpha,
+    };
+  }
+  return {
+    outgoing: fadeOut(progressValue),
+    outgoingBackdrop: fadeOutBackdrop(progressValue),
+    preview: 1,
+    previewBackdrop: alpha,
+    current: options.hasOutgoing ? 1 : fadeOut(leadValue),
+    currentBackdrop: options.hasOutgoing ? alpha : fadeOutBackdrop(leadValue),
+  };
+}
+
 /** How long the outgoing layer may cover a still-loading incoming
  * cover before the fade runs anyway with the fallback artwork.
  * Playback is never blocked by artwork. */

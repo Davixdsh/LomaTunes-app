@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Image } from 'react-native';
+import { Animated, Image } from 'react-native';
 import {
   artworkEventAccepted,
   artworkEventUriAccepted,
@@ -43,17 +43,29 @@ const signatureOf = track => [
 ].join('|');
 
 export default function useLomaMixTransition(currentTrack, nextTrack, playback = {}) {
-  // State-driven progress (plain numbers), NOT Animated nodes:
-  // on RNW Fabric the Animated opacity of a layer under a
-  // Composition Image never painted (Davi 0.1.5Testing: preview
-  // swapped in instantly, no fade). Plain style opacity on the
-  // top-painting layer, updated per frame, is what actually
-  // blends; see layerOpacities for the per-platform assignment.
-  // Re-renders are bounded to the fade windows (lead <= 10 s,
-  // skip 900 ms); TrackArtwork is memoized and the lyrics element
-  // identity is preserved by the parent, so karaoke is untouched.
-  const [progress, setProgress] = useState(0);
-  const [leadProgress, setLeadProgress] = useState(0);
+  // Progress lives in Animated.Values written directly per frame,
+  // NOT React state: setState per frame re-rendered the whole
+  // PlayerAudioView tree (lyrics, queue, controls) and RNW Fabric
+  // only committed a few of those frames, so Davi saw the fade
+  // pass through a few frames and land on the next track
+  // (0.1.19Testing). Animated opacity bound only to the artwork
+  // layers (cover + backdrop) updates those native views without
+  // any React render; controls, lyrics and title never carry it.
+  // The animated layer is always the top-painting one (Windows
+  // preview/outgoing fade over the current, Android current fades
+  // out over the preview -- see layerOpacities), the same
+  // mechanism as the proven HUD opacity; the 0.1.5Testing failure
+  // was animating a layer UNDER a Composition Image.
+  const progressValue = useRef(new Animated.Value(0)).current;
+  const leadValue = useRef(new Animated.Value(0)).current;
+  const leadProgressRef = useRef(0);
+  const setProgress = useCallback((value) => {
+    progressValue.setValue(value);
+  }, [progressValue]);
+  const setLeadProgress = useCallback((value) => {
+    leadProgressRef.current = value;
+    leadValue.setValue(value);
+  }, [leadValue]);
   const progressFrameRef = useRef(null);
   const stopProgressFrame = useCallback(() => {
     if (progressFrameRef.current != null) {
@@ -371,10 +383,11 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
         if (mountedRef.current) setPreview(nextTrackRef.current);
       }
       if (mountedRef.current) {
-        const nextProgress = easeInOutProgress(state.progress);
-        setLeadProgress((previous) =>
-          Math.abs(previous - nextProgress) > 0.002 || nextProgress >= 1
-            ? nextProgress : previous);
+        // Every frame, no threshold: writing an Animated.Value is
+        // not a render, so there is nothing to save by skipping
+        // small steps -- skipping them is what made the fade
+        // visibly step instead of blend.
+        setLeadProgress(easeInOutProgress(state.progress));
       }
       frame = requestFrame(tick);
     };
@@ -459,8 +472,8 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
     outgoing,
     preview,
     startProof,
-    progress,
-    leadProgress,
+    progressValue,
+    leadValue,
     onIncomingArtworkLoad,
     onIncomingArtworkError,
     onIncomingBackdropLoad,
