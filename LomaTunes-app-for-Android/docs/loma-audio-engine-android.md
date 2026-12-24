@@ -55,7 +55,8 @@ location for bundled binaries on Android 10+.
   mbedTLS, stays LGPL-2.1-or-later). Separate process, source
   and replacement path in the notice, as on Windows. demuxers mov/matroska/ogg/mp3/
   flac/wav/aac; decoders aac/mp3float/opus/vorbis/flac/alac/
-  pcm_s16le/pcm_f32le; protocols file/http/https/tcp/tls/crypto;
+  pcm_s16le/pcm_f32le; protocols file/http/https/tcp/tls/crypto/udp
+  (udp only because tls_mbedtls links its helpers);
   filters null/anull/aresample/aformat; encoder pcm_f32le,
   muxer f32le. No GPL/nonfree components.
 - mbedTLS **3.6.4** (Apache-2.0) static for https.
