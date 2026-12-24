@@ -123,6 +123,14 @@ function PlayerAudioView({
   // Davi 0.1.3Testing entry grey). Readiness comes from the
   // visible incoming layer; the outgoing layer holds opaque for
   // at most the bounded 1500 ms wait, then fades.
+  const proofButton = appIdentity?.testing ? (
+    <TouchableOpacity
+      accessibilityLabel="Provar transição LomaMix"
+      onPress={startProof}
+      style={{position: 'absolute', right: 4, bottom: 4, padding: 8, backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 6}}>
+      <Text style={{color: '#fff', fontSize: 10}}>LomaMix</Text>
+    </TouchableOpacity>
+  ) : null;
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
       {preview && (
@@ -160,6 +168,7 @@ function PlayerAudioView({
           />
         </View>
       )}
+      {proofButton}
     </View>
   );
   const identityRow = stackedLyrics ? (
@@ -297,14 +306,6 @@ function PlayerAudioView({
         />
       </Animated.View>
     </ScrollView>
-    )}
-    {appIdentity?.testing && (
-      <TouchableOpacity
-        accessibilityLabel="Provar transição LomaMix"
-        onPress={startProof}
-        style={{position: 'absolute', right: 8, bottom: 8, padding: 6, opacity: 0.35}}>
-        <Text style={{color: '#fff', fontSize: 10}}>LomaMix</Text>
-      </TouchableOpacity>
     )}
   </View>
   );

@@ -364,6 +364,7 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
   // even when CI playback/queue cannot advance a real track.
   const proofTimerRef = useRef(null);
   const startProof = useCallback(() => {
+    console.log('[LOMAMIX PROOF] start requested');
     if (proofTimerRef.current || previewIdRef.current) return;
     previewIdRef.current = '__lomamix_proof__';
     setPreview({
