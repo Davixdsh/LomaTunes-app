@@ -1,4 +1,4 @@
-import React, {useRef} from 'react';
+import React, {useEffect, useRef} from 'react';
 import {
   View,
   Text,
@@ -14,8 +14,6 @@ import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/component
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
 import useLomaMixTransition from '../../../LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition';
 import {layerOpacities} from '../../../LomaTunes-app-for-Android/src/utils/lomaMixTransition';
-import appIdentity from '../appIdentity.json';
-import {TouchableOpacity} from 'react-native';
 
 /**
  * Windows adaptation of the shared Android audio player view: identical
@@ -85,10 +83,10 @@ function PlayerAudioView({
   // backdrop but below the dark tint, one shared progress.
   const {outgoing, preview, startProof, progress: mixProgress, leadProgress, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError} =
     useLomaMixTransition(currentTrack, nextTrack, {clockRef: transitionClockRef, durationMs: transitionDurationMs, isPlaying: transitionPlaying});
-  // Plain-number opacities per Windows paint order (see
-  // layerOpacities): the NEW image paints on top on RNW Fabric, so
-  // preview/incoming fade IN over the opaque current/outgoing.
-  // Backdrop alpha is 0.42 of the cover value, same progress.
+  // Plain-number opacities (see layerOpacities): Davi's direction --
+  // current/outgoing fade OUT to zero revealing the next layer at
+  // 100% behind, untouched. Backdrop alpha is 0.42 of the cover
+  // value, same progress.
   const mix = layerOpacities(mixProgress, {
     os: 'windows', leadProgress, hasOutgoing: Boolean(outgoing),
   });
@@ -123,14 +121,17 @@ function PlayerAudioView({
   // Davi 0.1.3Testing entry grey). Readiness comes from the
   // visible incoming layer; the outgoing layer holds opaque for
   // at most the bounded 1500 ms wait, then fades.
-  const proofButton = appIdentity?.testing ? (
-    <TouchableOpacity
-      accessibilityLabel="Provar transição LomaMix"
-      onPress={startProof}
-      style={{position: 'absolute', right: 4, bottom: 4, padding: 8, backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 6}}>
-      <Text style={{color: '#fff', fontSize: 10}}>LomaMix</Text>
-    </TouchableOpacity>
-  ) : null;
+  // CI fade proof trigger: no visible button on the cover (Davi
+  // 2026-12-24 removed the LomaMix tag). The Testing-only F9 key in
+  // App.js calls this; it is never rendered.
+  useEffect(() => {
+    global.__lomamixStartProof = startProof;
+    return () => {
+      if (global.__lomamixStartProof === startProof) {
+        global.__lomamixStartProof = null;
+      }
+    };
+  }, [startProof]);
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
       {preview && (
@@ -141,7 +142,7 @@ function PlayerAudioView({
             placeholderText="" transparentPlaceholder />
         </View>
       )}
-      <View key="lomamix-current-cover" collapsable={false} style={[StyleSheet.absoluteFillObject, {opacity: currentOpacity}]}>
+      <View key={`lomamix-current-cover-${preview?.videoId || preview?.id || 'none'}`} collapsable={false} style={[StyleSheet.absoluteFillObject, {opacity: currentOpacity}]}>
       <TrackArtwork
         uri={currentTrack?.artworkUrl}
         extraUris={currentTrack?.artworkFallbackUrl}
@@ -168,7 +169,6 @@ function PlayerAudioView({
           />
         </View>
       )}
-      {proofButton}
     </View>
   );
   const identityRow = stackedLyrics ? (
@@ -207,7 +207,7 @@ function PlayerAudioView({
                 blurRadius={24} resizeMode="cover" placeholderText="" transparentPlaceholder />
             </View>
           )}
-          <View key="lomamix-current-backdrop" style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage, {opacity: currentBackdropOpacity}]} collapsable={false}>
+          <View key={`lomamix-current-backdrop-${preview?.videoId || preview?.id || 'none'}`} style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage, {opacity: currentBackdropOpacity}]} collapsable={false}>
             <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
               blurRadius={24} resizeMode="cover" placeholderText=""
               onArtworkLoad={onIncomingBackdropLoad} onArtworkError={onIncomingBackdropError} />

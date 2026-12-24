@@ -48,6 +48,7 @@ import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Androi
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
 import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
 import {ackHotUpdateBoot} from './adapters/hotUpdate.windows';
+import appIdentity from './appIdentity.json';
 import {version as appVersion} from '../package.json';
 
 // Screens (shared Android implementation, imported directly)
@@ -259,6 +260,13 @@ function AppNavigator() {
       return false;
     };
     const editingText = global.__lomaTextInputFocused === true;
+    // CI fade proof (Testing only, no visible button): F9 reveals a
+    // synthetic cover through the real LomaMix lead layers so frame
+    // captures can prove the blend. Main builds ignore it entirely.
+    if (key === 'F9' && appIdentity?.testing === true) {
+      global.__lomamixStartProof?.();
+      return;
+    }
     const direction = {
       ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
     }[key];
@@ -348,7 +356,7 @@ function AppNavigator() {
         {code: 'MediaTrackPrevious'}, {code: 'BrowserBack'},
         {code: 'KeyK'}, {code: 'KeyN'}, {code: 'KeyP'}, {code: 'KeyM'},
         {code: 'PageUp'}, {code: 'PageDown'}, {code: 'Home'}, {code: 'End'},
-        {code: 'Equal'}, {code: 'Minus'},
+        {code: 'Equal'}, {code: 'Minus'}, {code: 'F9'},
       ]}
       onPointerDown={handlePointerDown}>
       <NavigationContainer

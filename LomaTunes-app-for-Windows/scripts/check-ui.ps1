@@ -464,28 +464,24 @@ if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
 # real crossfade passes through intermediate cover-region means;
 # an instant swap jumps before->after with no blend frame. Gate
 # on an intermediate frame measurably distant from both ends.
-$nextBtn = Find-ByName 'Provar transição LomaMix'
-if (-not $nextBtn) {
-  Write-Host 'lomamix fade gate FAILED: proof button not found by accessibility label'
+# Davi removed the visible LomaMix tag from the cover (0.1.6Testing
+# feedback): it must NOT exist in the tree. The proof is triggered by
+# the Testing-only F9 key instead, through the same lead layers.
+$proofBtn = Find-ByName 'Provar transição LomaMix'
+if ($proofBtn) {
+  Write-Host 'lomamix fade gate FAILED: visible LomaMix proof button still present'
   Dump-Tree; exit 1
 }
+Write-Host 'lomamix fade gate: no visible proof button on the cover'
 Save-AppScreenshot 'ui-screenshot-fade-before' -Fast
 $fadeBefore = $script:coverPixels
-# TouchableOpacity exposes the label without InvokePattern; click
-# its center with the real mouse, with NO post-click sleep so the
-# frame sequence below catches the fade itself.
 try {
   [void](Bring-AppForward)
-  $rect = $nextBtn.Current.BoundingRectangle
-  $x = [int]($rect.X + $rect.Width / 2)
-  $y = [int]($rect.Y + $rect.Height / 2)
-  [void][LomaTunesCI.U32]::SetCursorPos($x, $y)
-  [LomaTunesCI.U32]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)
-  Start-Sleep -Milliseconds 60
-  [LomaTunesCI.U32]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)
-  Write-Host "lomamix fade: clicked proof at ${x},${y}"
+  Focus-AppWindow
+  [System.Windows.Forms.SendKeys]::SendWait('{F9}')
+  Write-Host 'lomamix fade: sent F9 proof key'
 } catch {
-  Write-Host "lomamix fade gate FAILED: next click failed: $($_.Exception.Message)"
+  Write-Host "lomamix fade gate FAILED: F9 proof key failed: $($_.Exception.Message)"
   exit 1
 }
 $fadeFrames = @()

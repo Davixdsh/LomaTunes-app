@@ -369,7 +369,7 @@ test('artwork layers are role-keyed and candidate reset is synchronous', () => {
     const view = read(rel);
     for (const key of ['lomamix-current-cover', 'lomamix-outgoing-cover',
                        'lomamix-current-backdrop', 'lomamix-outgoing-backdrop']) {
-      assert.match(view, new RegExp('key="' + key + '"'), rel + ' ' + key);
+      assert.match(view, new RegExp('key=\\{?["`]' + key), rel + ' ' + key);
     }
   }
   const art = read(A + 'src/components/TrackArtwork.js');
@@ -480,9 +480,9 @@ test('Player entry: no hidden preload layer greys the current cover', () => {
     assert.doesNotMatch(view, /preloadNext/, rel);
     // Sibling order paints layers (outgoing after current); zIndex
     // on RNW composition images could hide the fade (0.1.4Testing).
-    assert.match(view, /key="lomamix-current-cover"/);
+    assert.match(view, /lomamix-current-cover/);
     assert.match(view, /key="lomamix-outgoing-cover"/);
-    assert.match(view, /key="lomamix-current-backdrop"/);
+    assert.match(view, /lomamix-current-backdrop/);
     assert.match(view, /key="lomamix-outgoing-backdrop"/);
     // Outgoing layers never paint the grey placeholder.
     assert.equal((view.match(/transparentPlaceholder/g) || []).length, 4, rel); // outgoing + preview
@@ -540,26 +540,35 @@ test('manual list: local queue on, About version 0.1.7Testing', () => {
   assert.match(ui, /player cover colour diagnostic/);
 });
 
-test('LomaMix Windows paint order: new layer fades IN, never instant', () => {
+test('LomaMix direction: current fades OUT, next untouched at 100% behind', () => {
   const u = loadUtil();
-  // Lead: preview (paints on top on RNW) goes 0 -> 1 gradually,
-  // current stays opaque underneath: blend, not instant swap.
-  for (const p of [0, 0.25, 0.5, 0.75, 1]) {
-    const o = u.layerOpacities(0, {os: 'windows', leadProgress: p});
-    assert.equal(o.preview, p);
-    assert.equal(o.current, 1);
+  // Davi 2026-12-24: current cover/backdrop opacity lowers to zero
+  // revealing the next already at 100% behind, on BOTH platforms.
+  for (const os of ['windows', 'android']) {
+    for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+      const lead = u.layerOpacities(0, {os, leadProgress: p});
+      assert.equal(lead.preview, 1, os + ' preview untouched');
+      assert.equal(lead.current, 1 - p, os + ' current fades out');
+      const skip = u.layerOpacities(p, {os, hasOutgoing: true});
+      assert.equal(skip.current, 1, os + ' incoming untouched');
+      assert.equal(skip.outgoing, 1 - p, os + ' outgoing fades out');
+    }
   }
-  // Skip: incoming fades in over opaque outgoing.
-  for (const p of [0, 0.5, 1]) {
-    const o = u.layerOpacities(p, {os: 'windows', hasOutgoing: true});
-    assert.equal(o.current, p);
-    assert.equal(o.outgoing, 1);
-  }
-  // Android tree order: top layers fade out instead.
-  const a = u.layerOpacities(0.5, {os: 'android', leadProgress: 0.5, hasOutgoing: true});
-  assert.equal(a.preview, 1);
-  assert.equal(a.current, 0.5);
-  assert.equal(a.outgoing, 0.5);
+  // Windows mechanism: current layer remounts on top when the preview
+  // appears (key includes preview id), so its fade-out paints over
+  // the next layer despite RNW Composition paint order.
+  const view = read('LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js');
+  assert.match(view, /lomamix-current-cover-\$\{preview/);
+  assert.match(view, /lomamix-current-backdrop-\$\{preview/);
+  // No visible LomaMix tag/button on the cover (Davi removed it);
+  // CI proof is the Testing-only F9 key.
+  assert.doesNotMatch(view, /Provar transição LomaMix/);
+  assert.doesNotMatch(view, />LomaMix<\/Text>/);
+  const app = read('LomaTunes-app-for-Windows/src/App.js');
+  assert.match(app, /key === 'F9' && appIdentity\?\.testing === true/);
+  const ui = read('LomaTunes-app-for-Windows/scripts/check-ui.ps1');
+  assert.match(ui, /SendWait\('\{F9\}'\)/);
+  assert.match(ui, /visible LomaMix proof button still present/);
   // Easing is gradual: midpoint half, endpoints exact, monotonic.
   assert.equal(u.easeInOutProgress(0), 0);
   assert.equal(u.easeInOutProgress(1), 1);

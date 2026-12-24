@@ -5,6 +5,8 @@ name: LomaTunes Testing hot update payload
 # reads from the public repo; no credentials in the app). Testing ONLY:
 # the main app has no hot update. Native/dependency/installer changes
 # change the manifest fingerprint and the app asks for a new build.
+# Windows runner: npm ci needs the same download cache as the installer
+# build (a lockfile tarball is no longer in the npm registry).
 on:
   push:
     branches: [feature/lomamix-visual-transition]
@@ -26,21 +28,46 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: LomaTunes-app-for-Windows
+        shell: pwsh
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
+      - name: Pin npm cache path
+        run: |
+          "NPM_CONFIG_CACHE=$env:RUNNER_TEMP\lomatunes-npm-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Compute dependency cache key
+        id: dep_key
+        run: |
+          $lock = Get-Content package-lock.json -Raw
+          $material = [regex]::Replace($lock, '"version": "[^"]*"', '"version": ""', 2)
+          foreach ($f in (Get-ChildItem windows -Recurse -Filter *.vcxproj | Sort-Object FullName)) {
+            $material += Get-Content $f.FullName -Raw
+          }
+          if (Test-Path NuGet.config) { $material += Get-Content NuGet.config -Raw }
+          $bytes = [Text.Encoding]::UTF8.GetBytes($material)
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          "key=$hash" >> $env:GITHUB_OUTPUT
+
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: LomaTunes-app-for-Windows/package-lock.json
+
+      - name: Cache npm downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\lomatunes-npm-cache
+          key: windows-x64-npm-v2-${{ steps.dep_key.outputs.key }}
+          restore-keys: |
+            windows-x64-npm-v2-
+            node-cache-Windows-x64-npm-
 
       - name: Install JS dependencies
         run: npm ci --ignore-scripts
@@ -55,36 +82,32 @@ jobs:
           EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_PROJECT_ID || secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
           EXPO_PUBLIC_FIREBASE_APP_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_APP_ID || secrets.EXPO_PUBLIC_FIREBASE_APP_ID }}
         run: |
-          node -e "
-            const fs = require('fs');
-            const config = JSON.parse(fs.readFileSync('hotupdate.json', 'utf8'));
-            const {execSync} = require('child_process');
-            const fingerprint = execSync('node scripts/hotupdate-manifest.mjs fingerprint').toString().trim();
-            fs.writeFileSync('src/appIdentity.json', JSON.stringify({
-              testing: true,
-              versionDisplay: config.versionDisplay,
-              nativeFingerprint: fingerprint,
-            }));
-            console.log('Testing identity:', config.versionDisplay, fingerprint.slice(0, 12));
-          "
+          $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
+          $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
+          $identity = @{ testing = $true; versionDisplay = $hotConfig.versionDisplay; nativeFingerprint = $fingerprint } | ConvertTo-Json -Compress
+          Set-Content -Path src/appIdentity.json -Value $identity -Encoding utf8
+          Write-Host "Testing identity: $($hotConfig.versionDisplay) fingerprint $($fingerprint.Substring(0,12))"
           npm run bundle:windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Assemble payload + manifest
         run: |
-          rm -rf "$RUNNER_TEMP/hotupdate-dist"
-          node scripts/hotupdate-manifest.mjs build "$RUNNER_TEMP/hotupdate-dist" "$GITHUB_SHA"
-          cat "$RUNNER_TEMP/hotupdate-dist/manifest.json"
+          $dist = Join-Path $env:RUNNER_TEMP 'hotupdate-dist'
+          if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
+          node scripts/hotupdate-manifest.mjs build $dist $env:GITHUB_SHA
+          Get-Content (Join-Path $dist 'manifest.json')
 
       - name: Publish payload branch (single commit, force)
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd "$RUNNER_TEMP/hotupdate-dist"
+          $dist = Join-Path $env:RUNNER_TEMP 'hotupdate-dist'
+          Set-Location $dist
           git init -q -b hotupdate-testing
           git config user.name "Davixdsh"
           git config user.email "232292695+Davixdsh@users.noreply.github.com"
           git add -A
-          git commit -q -m "hotupdate payload ${GITHUB_SHA::7} [skip ci]"
-          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" hotupdate-testing
-          echo "Published hotupdate-testing payload for ${GITHUB_SHA::7}"
+          git commit -q -m "hotupdate payload $($env:GITHUB_SHA.Substring(0,7)) [skip ci]"
+          git push -f "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" hotupdate-testing
+          Write-Host "Published hotupdate-testing payload for $($env:GITHUB_SHA.Substring(0,7))"
