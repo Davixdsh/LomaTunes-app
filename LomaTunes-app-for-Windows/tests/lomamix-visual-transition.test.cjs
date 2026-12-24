@@ -20,7 +20,7 @@ test('LomaMix stage 1: TransitionPlan contract, 900ms visual', () => {
 
 test('LomaMix stage 1: one progress drives cover and backdrop layers', () => {
   const view = read(A + 'src/screens/player/PlayerAudioView.js');
-  assert.match(view, /useLomaMixTransition\(currentTrack, nextTrack\)/);
+  assert.match(view, /useLomaMixTransition\(currentTrack, nextTrack,/);
   // Outgoing cover foreground + outgoing backdrop, same opacity.
   assert.equal((view.match(/opacity: outgoingOpacity/g) || []).length, 2);
   assert.match(view, /blurRadius=\{24\}/);
@@ -101,7 +101,7 @@ test('LomaMix same progress: cover and backdrop opacities move together', () => 
 
 test('LomaMix Windows adapter: shared hook, layers, same progress', () => {
   const win = read('LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js');
-  assert.match(win, /useLomaMixTransition\(currentTrack, nextTrack\)/);
+  assert.match(win, /useLomaMixTransition\(currentTrack, nextTrack,/);
   assert.match(win, /screens\/player\/useLomaMixTransition/);
   // Outgoing cover over incoming; outgoing backdrop below tint.
   assert.ok(win.indexOf('outgoingBackdropOpacity') < win.indexOf('backdropTint'));
@@ -485,7 +485,7 @@ test('Player entry: no hidden preload layer greys the current cover', () => {
     assert.match(view, /key="lomamix-current-backdrop"/);
     assert.match(view, /key="lomamix-outgoing-backdrop"/);
     // Outgoing layers never paint the grey placeholder.
-    assert.equal((view.match(/transparentPlaceholder/g) || []).length, 2, rel);
+    assert.equal((view.match(/transparentPlaceholder/g) || []).length, 4, rel); // outgoing + preview
   }
   const art = read(A + 'src/components/TrackArtwork.js');
   assert.match(art, /transparentPlaceholder && styles\.transparentPlaceholder/);

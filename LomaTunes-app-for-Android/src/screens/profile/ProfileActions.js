@@ -11,6 +11,10 @@ import styles from './Profile.styles';
 import {
   getRecommendationSource, setRecommendationSource,
 } from '../../services/recommendationSourceService';
+import {
+  getPlayerSettings, setTransitionLeadMs,
+  TRANSITION_LEAD_STEP_MS,
+} from '../../services/playerSettingsService';
 
 /**
  * Internet / Wi-Fi shortcut (kiosk mode). Also used by the Profile loading
@@ -53,6 +57,18 @@ export default function ProfileActions({
     }).catch(() => {});
     return () => { alive = false; };
   }, []);
+  const [transitionLeadMs, setLeadState] = useState(3000);
+  useEffect(() => {
+    let alive = true;
+    getPlayerSettings().then((settings) => {
+      if (alive) setLeadState(settings.transitionLeadMs);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const changeTransitionLead = async (delta) => {
+    const settings = await setTransitionLeadMs(transitionLeadMs + delta);
+    setLeadState(settings.transitionLeadMs);
+  };
   const toggleRecommendationSource = async () => {
     const next = recommendationSource === 'youtube'
       ? 'youtube-music' : 'youtube';
@@ -114,6 +130,28 @@ export default function ProfileActions({
         <TouchableOpacity focusable={false} style={styles.loginButton} onPress={toggleRecommendationSource}>
           <Text style={styles.loginButtonText}>{recommendationSource === 'youtube'
             ? 'Recomendações: YouTube' : 'Recomendações: YouTube Music'}</Text>
+        </TouchableOpacity>
+      </Focusable>
+
+      {/* Player settings: LomaMix lead transition (Davi 2026-12-24).
+          Current cover/backdrop fade revealing the next track,
+          starting this long before the track ends. 0 = off. */}
+      <Text style={styles.infoText}>Player</Text>
+      <Text style={styles.infoText}>{transitionLeadMs > 0
+        ? `Transição LomaMix: começa ${(transitionLeadMs / 1000).toFixed(1).replace('.', ',')} s antes do fim`
+        : 'Transição LomaMix: desligada'}</Text>
+      <Focusable id="profile-transition-lead-minus" group="profile" order={3.6} scrollRef={pageScrollRef}
+        scrollOffsetRef={pageOffsetRef} onPress={() => changeTransitionLead(-TRANSITION_LEAD_STEP_MS)}>
+        <TouchableOpacity focusable={false} style={styles.loginButton}
+          onPress={() => changeTransitionLead(-TRANSITION_LEAD_STEP_MS)}>
+          <Text style={styles.loginButtonText}>Transição: −0,5 s</Text>
+        </TouchableOpacity>
+      </Focusable>
+      <Focusable id="profile-transition-lead-plus" group="profile" order={3.7} scrollRef={pageScrollRef}
+        scrollOffsetRef={pageOffsetRef} onPress={() => changeTransitionLead(TRANSITION_LEAD_STEP_MS)}>
+        <TouchableOpacity focusable={false} style={styles.loginButton}
+          onPress={() => changeTransitionLead(TRANSITION_LEAD_STEP_MS)}>
+          <Text style={styles.loginButtonText}>Transição: +0,5 s</Text>
         </TouchableOpacity>
       </Focusable>
 

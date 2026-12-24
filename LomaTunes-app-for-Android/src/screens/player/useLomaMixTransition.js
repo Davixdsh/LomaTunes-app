@@ -7,10 +7,17 @@ import {
   artworkSettled,
   createTransitionController,
   initialArtworkReadiness,
+  leadTransitionState,
   trackIdentity,
   useNativeDriverForPlatform,
 } from '../../utils/lomaMixTransition';
 import { backdropArtworkUrl, buildArtworkCandidates } from '../../utils/artworkUrl';
+import { interpolatedPosition } from '../../utils/playbackClock';
+import { monotonicNowMs } from '../../services/diagnosticsService';
+import {
+  getPlayerSettings, onPlayerSettingsChange,
+  TRANSITION_LEAD_DEFAULT_MS,
+} from '../../services/playerSettingsService';
 
 /**
  * LomaMix stage 1: cover + backdrop crossfade on real track change,
@@ -35,8 +42,25 @@ const signatureOf = track => [
   track?.artworkUrl || '', track?.artworkFallbackUrl || '',
 ].join('|');
 
-export default function useLomaMixTransition(currentTrack, nextTrack) {
+export default function useLomaMixTransition(currentTrack, nextTrack, playback = {}) {
   const progress = useRef(new Animated.Value(0)).current;
+  const leadProgress = useRef(new Animated.Value(0)).current;
+  const [preview, setPreview] = useState(null);
+  const [leadMs, setLeadMs] = useState(TRANSITION_LEAD_DEFAULT_MS);
+  const leadAnimationRef = useRef(null);
+  const previewIdRef = useRef(null);
+  const playbackRef = useRef(playback);
+  playbackRef.current = playback;
+  useEffect(() => {
+    let alive = true;
+    getPlayerSettings().then(settings => {
+      if (alive) setLeadMs(settings.transitionLeadMs);
+    }).catch(() => {});
+    const unsubscribe = onPlayerSettingsChange(settings => {
+      setLeadMs(settings.transitionLeadMs);
+    });
+    return () => { alive = false; unsubscribe(); };
+  }, []);
   const mountedRef = useRef(true);
   const readinessRef = useRef(new Map());
   const previousRef = useRef(currentTrack || null);
@@ -179,7 +203,12 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
       return;
     }
     readinessFor(track);
-    controller.trackChanged(previous, track);
+    if (previewIdRef.current === currentId) {
+      // Natural end: lead fade already revealed this track.
+      controller.adoptTrack(track);
+    } else {
+      controller.trackChanged(previous, track);
+    }
     previousRef.current = track;
   }, [currentTrack, currentId, controller, readinessFor]);
 
@@ -230,9 +259,90 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
     uri => markNext('backdrop', 'backdrop-load', uri), [markNext]);
   const onNextBackdropError = useCallback(() => {}, []);
 
+  // Lead transition: inside the last leadMs of the track, reveal
+  // the next cover/backdrop underneath while the current layers
+  // fade out over the remaining time (TransitionPlan duration =
+  // lead; future audio crossfade shares it). The preview layer
+  // mounts only inside the window -- never a hidden preload layer
+  // (that greyed the current cover on RNW). Pause freezes at the
+  // position, seek back cancels, skip uses the outgoing fade,
+  // natural end lands already revealed, flip/repeat never start
+  // it (same identity / audio only via transitionPlaying).
+  const stopLead = useCallback((reset) => {
+    if (leadAnimationRef.current) {
+      leadAnimationRef.current.stop();
+      leadAnimationRef.current = null;
+    }
+    if (reset) {
+      leadProgress.setValue(0);
+      previewIdRef.current = null;
+      if (mountedRef.current) setPreview(null);
+    }
+  }, [leadProgress]);
+  useEffect(() => {
+    if (!playback.isPlaying || !(leadMs > 0) || !nextId || !currentId
+        || nextId === currentId) {
+      // Paused inside the window: freeze, keep preview mounted.
+      if (!playback.isPlaying && previewIdRef.current) {
+        if (leadAnimationRef.current) {
+          leadAnimationRef.current.stop();
+          leadAnimationRef.current = null;
+        }
+        return undefined;
+      }
+      stopLead(true);
+      return undefined;
+    }
+    const tick = () => {
+      const clock = playbackRef.current.clockRef?.current;
+      const positionMs = interpolatedPosition(
+        clock, monotonicNowMs(), true, playbackRef.current.durationMs);
+      const state = leadTransitionState({
+        positionMs,
+        durationMs: playbackRef.current.durationMs,
+        leadMs,
+        hasNext: Boolean(nextTrackRef.current),
+      });
+      if (state.phase === 'idle') {
+        if (previewIdRef.current) stopLead(true);
+        return;
+      }
+      if (previewIdRef.current !== nextId) {
+        previewIdRef.current = nextId;
+        if (mountedRef.current) setPreview(nextTrackRef.current);
+        leadProgress.setValue(state.progress);
+        if (leadAnimationRef.current) leadAnimationRef.current.stop();
+        const animation = Animated.timing(leadProgress, {
+          toValue: 1,
+          duration: Math.max(1, state.remainingMs || leadMs),
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: useNativeDriverForPlatform(Platform.OS),
+        });
+        leadAnimationRef.current = animation;
+        animation.start();
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 200);
+    return () => clearInterval(timer);
+  }, [playback.isPlaying, playback.durationMs, leadMs, nextId, currentId,
+    leadProgress, stopLead]);
+  // Track actually changed: if it is the revealed preview, land
+  // already revealed (no outgoing fade); otherwise reset lead.
+  const lastCurrentIdRef = useRef(currentId);
+  useEffect(() => {
+    if (lastCurrentIdRef.current === currentId) return;
+    const wasPreview = previewIdRef.current === currentId;
+    lastCurrentIdRef.current = currentId;
+    stopLead(true);
+    if (wasPreview) progress.stopAnimation();
+  }, [currentId, progress, stopLead]);
+
   return {
     outgoing,
+    preview,
     progress,
+    leadProgress,
     onIncomingArtworkLoad,
     onIncomingArtworkError,
     onIncomingBackdropLoad,

@@ -235,6 +235,20 @@ export function createTransitionController(deps) {
       }
       return plan;
     },
+    /** Lead fade already revealed this track: adopt it as current
+     * without an outgoing fade (natural end). */
+    adoptTrack(track) {
+      if (disposed) return;
+      const id = trackIdentity(track);
+      if (!id) return;
+      generation += 1;
+      stopWaiting();
+      if (activeAnimation) { activeAnimation.stop(); activeAnimation = null; }
+      activePlan = null;
+      currentId = id;
+      latestTrack = track;
+      deps.onOutgoingChange(null);
+    },
     /** Same-id metadata/counterpart/cover update: never interrupts. */
     metadataUpdated(track) {
       if (disposed) return;
@@ -260,5 +274,43 @@ export function createTransitionController(deps) {
     get latestTrack() { return latestTrack; },
     get activePlan() { return activePlan; },
     get waitingPlan() { return waitingPlan; },
+  };
+}
+
+/**
+ * Lead transition (Davi 2026-12-24): near the end of the track the
+ * current cover/backdrop gradually lose opacity revealing the next
+ * track underneath, starting `leadMs` before the end (default
+ * 3000, user-editable in Profile > Player). The lead is also the
+ * fade duration; the TransitionPlan carries it so the future
+ * LomaAudioEngine crossfade shares the same plan/progress.
+ * Pure decision: given playback position, where are we?
+ *   idle: before the lead window (or no next / lead off / paused
+ *         before it) -- current fully opaque, no preview layer.
+ *   lead: inside the window -- progress 0..1, remainingMs to end.
+ *   done: at/past the end -- next fully revealed.
+ * Pausing inside the window freezes progress at the position;
+ * seeking back before the window returns to idle.
+ */
+export function leadTransitionState({ positionMs, durationMs, leadMs, hasNext }) {
+  const lead = Number(leadMs);
+  const duration = Number(durationMs);
+  const position = Number(positionMs);
+  if (!hasNext || !(lead > 0) || !(duration > 0)
+      || !Number.isFinite(position)) {
+    return { phase: 'idle', progress: 0, remainingMs: null };
+  }
+  const startAt = Math.max(0, duration - lead);
+  if (position < startAt) {
+    return { phase: 'idle', progress: 0, remainingMs: duration - position };
+  }
+  if (position >= duration) {
+    return { phase: 'done', progress: 1, remainingMs: 0 };
+  }
+  const remainingMs = duration - position;
+  return {
+    phase: 'lead',
+    progress: Math.min(1, Math.max(0, 1 - remainingMs / lead)),
+    remainingMs,
   };
 }

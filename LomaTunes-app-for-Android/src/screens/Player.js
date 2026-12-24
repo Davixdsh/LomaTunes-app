@@ -1295,6 +1295,9 @@ export default function PlayerScreen({ route, navigation }) {
     <PlayerAudioView
       currentTrack={displayTrack}
       nextTrack={upcomingQueue[0] || null}
+      transitionClockRef={playbackClockRef}
+      transitionDurationMs={duration}
+      transitionPlaying={isPlaying && mediaType === 'audio'}
       artworkBounds={effectiveArtworkBounds}
       artworkDisplayWidth={effectiveArtworkWidth}
       adaptiveLayout={adaptiveLayout}

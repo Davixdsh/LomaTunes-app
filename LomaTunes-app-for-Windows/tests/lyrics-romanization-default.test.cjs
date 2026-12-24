@@ -68,3 +68,33 @@ test('fade layers: memoized opacity node, sibling order, no readiness re-render'
   const hook = read('LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition.js');
   assert.doesNotMatch(hook, /setReadinessTick/);
 });
+
+test('LomaMix lead: 3s default, editable range, lead state machine', () => {
+  const util = read('LomaTunes-app-for-Android/src/utils/lomaMixTransition.js')
+    .replace(/^export /gm, '');
+  const sandbox = {};
+  vm.runInNewContext(util + '\nthis.api = {leadTransitionState, createTransitionController};', sandbox);
+  const {leadTransitionState} = sandbox.api;
+  const base = {durationMs: 200000, leadMs: 3000, hasNext: true};
+  assert.equal(leadTransitionState({...base, positionMs: 190000}).phase, 'idle');
+  const mid = leadTransitionState({...base, positionMs: 198500});
+  assert.equal(mid.phase, 'lead');
+  assert.equal(mid.remainingMs, 1500);
+  assert.ok(Math.abs(mid.progress - 0.5) < 1e-9);
+  assert.equal(leadTransitionState({...base, positionMs: 200000}).phase, 'done');
+  assert.equal(leadTransitionState({...base, positionMs: 199000, hasNext: false}).phase, 'idle');
+  assert.equal(leadTransitionState({...base, positionMs: 199000, leadMs: 0}).phase, 'idle');
+  // Seek back out of the window returns to idle; seek into it starts partway.
+  assert.equal(leadTransitionState({...base, positionMs: 100000}).phase, 'idle');
+  assert.ok(leadTransitionState({...base, positionMs: 199250}).progress > 0.7);
+  const svc = read('LomaTunes-app-for-Android/src/services/playerSettingsService.js');
+  assert.match(svc, /TRANSITION_LEAD_DEFAULT_MS = 3000/);
+  assert.match(svc, /TRANSITION_LEAD_MAX_MS = 10000/);
+  assert.match(svc, /profileScopedKey\(KEY\)/);
+  const profile = read('LomaTunes-app-for-Android/src/screens/profile/ProfileActions.js');
+  assert.match(profile, /Player/);
+  assert.match(profile, /Transição LomaMix/);
+  const hook = read('LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition.js');
+  assert.match(hook, /adoptTrack/); // natural end lands revealed
+  assert.match(hook, /leadTransitionState/);
+});
