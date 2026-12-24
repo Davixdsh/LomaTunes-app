@@ -5,6 +5,11 @@
 // reported synchronously by posix_spawn's return value on glibc and
 // bionic (Android API 28+). fork+execvp remains as ENOSYS fallback.
 // Verified on Linux in this environment; Android NOT verified.
+//
+// Android minSdk is 24 but bionic only exposes posix_spawn from
+// API 28, so on Android the spawn family is resolved with dlsym at
+// runtime (absent below API 28 -> fork+execvp fallback) instead of
+// linking symbols the API-24 stub libraries do not provide.
 #include "Process.hpp"
 
 #include <cerrno>
@@ -18,8 +23,60 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <spawn.h>
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#endif
 
 extern char** environ;
+
+#ifdef __ANDROID__
+namespace {
+// Function-pointer shapes for the bionic posix_spawn family. The
+// types come from <spawn.h>; only the functions are API-28-gated.
+using SpawnFileActionsInit = int (*)(posix_spawn_file_actions_t*);
+using SpawnFileActionsDestroy = int (*)(posix_spawn_file_actions_t*);
+using SpawnFileActionsAddDup2 = int (*)(posix_spawn_file_actions_t*, int, int);
+using SpawnFileActionsAddOpen = int (*)(posix_spawn_file_actions_t*, int,
+                                        const char*, int, mode_t);
+using SpawnFileActionsAddClose = int (*)(posix_spawn_file_actions_t*, int);
+using PosixSpawnP = int (*)(pid_t*, const char*,
+                            const posix_spawn_file_actions_t*,
+                            const posix_spawnattr_t*, char* const*,
+                            char* const*);
+
+struct SpawnApi {
+  SpawnFileActionsInit init;
+  SpawnFileActionsDestroy destroy;
+  SpawnFileActionsAddDup2 adddup2;
+  SpawnFileActionsAddOpen addopen;
+  SpawnFileActionsAddClose addclose;
+  PosixSpawnP spawnp;
+};
+
+const SpawnApi* spawnApi() {
+  static const SpawnApi* api = []() -> const SpawnApi* {
+    static SpawnApi resolved{
+        reinterpret_cast<SpawnFileActionsInit>(
+            dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_init")),
+        reinterpret_cast<SpawnFileActionsDestroy>(
+            dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_destroy")),
+        reinterpret_cast<SpawnFileActionsAddDup2>(
+            dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_adddup2")),
+        reinterpret_cast<SpawnFileActionsAddOpen>(
+            dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_addopen")),
+        reinterpret_cast<SpawnFileActionsAddClose>(
+            dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_addclose")),
+        reinterpret_cast<PosixSpawnP>(dlsym(RTLD_DEFAULT, "posix_spawnp")),
+    };
+    if (!resolved.init || !resolved.destroy || !resolved.adddup2 ||
+        !resolved.addopen || !resolved.addclose || !resolved.spawnp)
+      return nullptr; // API < 28: fork+execvp fallback below.
+    return &resolved;
+  }();
+  return api;
+}
+} // namespace
+#endif // __ANDROID__
 
 namespace loma {
 namespace {
@@ -95,6 +152,20 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
   argv.push_back(nullptr);
 
   // Primary path: posix_spawn with stdout -> pipe, stdin/stderr -> NUL.
+#ifdef __ANDROID__
+  if (const SpawnApi* spawn = spawnApi()) {
+    posix_spawn_file_actions_t actions;
+    if (spawn->init(&actions) == 0) {
+      spawn->adddup2(&actions, pipeFds[1], STDOUT_FILENO);
+      spawn->addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+      spawn->addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+      spawn->addclose(&actions, pipeFds[0]);
+      spawn->addclose(&actions, pipeFds[1]);
+      pid_t pid = -1;
+      const int rc =
+          spawn->spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+      spawn->destroy(&actions);
+#else
   {
     posix_spawn_file_actions_t actions;
     if (posix_spawn_file_actions_init(&actions) == 0) {
@@ -109,6 +180,7 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
       const int rc = posix_spawnp(&pid, argv[0], &actions, nullptr,
                                   argv.data(), environ);
       posix_spawn_file_actions_destroy(&actions);
+#endif
       if (rc == 0) {
         ::close(pipeFds[1]);
         return std::make_unique<PosixProcess>(pid, pipeFds[0]);

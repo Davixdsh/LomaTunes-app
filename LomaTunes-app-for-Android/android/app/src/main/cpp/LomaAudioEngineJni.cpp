@@ -6,18 +6,23 @@
 //
 // Decoder payload: the engine spawns FFmpeg from
 // nativeLibraryDir/libffmpeg.so (the only exec-allowed location
-// for bundled binaries). No such payload ships yet: in Testing
-// the engine is the ONLY audio mechanism, so loads surface
-// AUDIO_ENGINE_UNAVAILABLE (stage=payload) instead of falling
-// back to ExoPlayer, until Davi stages an LGPL FFmpeg build per
-// ABI. W^X policy on targetSdk 34 may still block exec;
-// real-device proof required.
+// for bundled binaries; Testing builds therefore extract native
+// libraries). libffmpeg.so is a tiny launcher that inserts
+// -ca_file <device CA bundle> for https inputs and execs the real
+// minimal LGPL FFmpeg in libffmpegreal.so (FFmpeg's mbedTLS
+// backend has no default trust store on Android). Payload staged
+// per ABI under src/testing/jniLibs by
+// tools/build-ffmpeg-android.sh. In Testing the engine is the
+// ONLY audio mechanism: a missing payload surfaces
+// AUDIO_ENGINE_UNAVAILABLE (stage=payload), never an ExoPlayer
+// fallback. Real-device exec/playback proof still required.
 #include <jni.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -123,20 +128,37 @@ std::vector<std::pair<std::string, std::string>> ParseHeaders(
 
 std::string StatusJson(bool didJustFinish) {
   EngineHolder& h = Holder();
-  std::lock_guard lock(h.mutex);
-  bool loaded = false, playing = false, buffering = false, ended = h.ended;
+  // Snapshot holder fields under the mutex, then query the engine
+  // without it: the event callback takes this mutex from engine
+  // threads, so holding it across engine calls inverts lock order.
+  bool active, ended;
+  double durationMs;
+  std::string error, errorCode, stage;
+  int64_t nativeCode, generation;
+  {
+    std::lock_guard lock(h.mutex);
+    active = h.active;
+    ended = h.ended;
+    durationMs = h.durationMs;
+    error = h.error;
+    errorCode = h.errorCode;
+    stage = h.stage;
+    nativeCode = h.nativeCode;
+    generation = h.generation;
+  }
+  bool loaded = false, playing = false, buffering = false;
   double positionMs = 0, playableMs = 0, volume = 1.0;
   bool muted = false;
-  if (h.engine && h.active) {
+  if (h.engine && active) {
     auto state = h.engine->state();
-    loaded = h.error.empty() && state != loma::api::State::Idle &&
+    loaded = error.empty() && state != loma::api::State::Idle &&
              state != loma::api::State::Error;
     playing = state == loma::api::State::Playing;
     buffering = state == loma::api::State::Loading;
     if (state == loma::api::State::Ended) ended = true;
     positionMs = h.engine->positionSeconds() * 1000.0;
     playableMs = positionMs + h.engine->bufferedSeconds() * 1000.0;
-    if (h.durationMs > 0) playableMs = std::min(playableMs, h.durationMs);
+    if (durationMs > 0) playableMs = std::min(playableMs, durationMs);
     volume = h.engine->volume();
     muted = h.engine->muted();
   }
@@ -146,7 +168,7 @@ std::string StatusJson(bool didJustFinish) {
       << ",\"isBuffering\":" << (buffering ? "true" : "false")
       << ",\"isLoading\":" << (buffering && !loaded ? "true" : "false")
       << ",\"positionMillis\":" << static_cast<int64_t>(positionMs)
-      << ",\"durationMillis\":" << static_cast<int64_t>(h.durationMs)
+      << ",\"durationMillis\":" << static_cast<int64_t>(durationMs)
       << ",\"playableDurationMillis\":" << static_cast<int64_t>(playableMs)
       << ",\"rate\":1,\"volume\":" << volume
       << ",\"isMuted\":" << (muted ? "true" : "false")
@@ -154,13 +176,13 @@ std::string StatusJson(bool didJustFinish) {
       << ",\"ended\":" << (ended ? "true" : "false")
       << ",\"mediaType\":\"audio\",\"audioEngine\":true"
       << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
-      << ",\"stage\":\"" << JsonEscape(h.stage) << "\""
-      << ",\"code\":\"" << JsonEscape(h.errorCode) << "\""
-      << ",\"nativeCode\":" << h.nativeCode
-      << ",\"generation\":" << h.generation << "}";
-  if (!h.error.empty()) {
-    out << ",\"error\":\"" << JsonEscape(h.error) << "\""
-        << ",\"errorCode\":\"" << JsonEscape(h.errorCode) << "\"";
+      << ",\"stage\":\"" << JsonEscape(stage) << "\""
+      << ",\"code\":\"" << JsonEscape(errorCode) << "\""
+      << ",\"nativeCode\":" << nativeCode
+      << ",\"generation\":" << generation << "}";
+  if (!error.empty()) {
+    out << ",\"error\":\"" << JsonEscape(error) << "\""
+        << ",\"errorCode\":\"" << JsonEscape(errorCode) << "\"";
   } else {
     out << ",\"error\":null,\"errorCode\":null";
   }
@@ -174,7 +196,11 @@ extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
-    JNIEnv* env, jobject /*thiz*/, jstring ffmpegPath) {
+    JNIEnv* env, jobject /*thiz*/, jstring ffmpegPath, jstring caFilePath) {
+  // The libffmpeg.so launcher reads this to insert -ca_file for
+  // https inputs; set before any decoder process can spawn.
+  std::string caFile = ToString(env, caFilePath);
+  if (!caFile.empty()) setenv("LOMA_FFMPEG_CA_FILE", caFile.c_str(), 1);
   EngineHolder& h = Holder();
   std::lock_guard lock(h.mutex);
   if (h.engine) return JNI_TRUE;

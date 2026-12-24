@@ -25,9 +25,10 @@ import java.util.concurrent.TimeUnit
  * In Testing builds this is the ONLY audio mechanism: expo-av /
  * ExoPlayer audio is disabled and inaccessible, there is no
  * fallback, and failures surface with structured diagnostics.
- * No FFmpeg payload ships yet (nativeLibraryDir/libffmpeg.so), so
- * Testing loads currently surface AUDIO_ENGINE_UNAVAILABLE
- * stage=payload until Davi stages the payload per ABI.
+ * The FFmpeg payload (nativeLibraryDir/libffmpeg.so launcher +
+ * libffmpegreal.so, staged per ABI under src/testing/jniLibs)
+ * must be present or loads surface AUDIO_ENGINE_UNAVAILABLE
+ * stage=payload.
  *
  * Audio focus: requested on play (music content), loss pauses,
  * transient loss pauses and resumes on gain, duck lowers volume.
@@ -88,6 +89,38 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     private fun ffmpegPath(): String =
         File(reactApplicationContext.applicationInfo.nativeLibraryDir, "libffmpeg.so").absolutePath
 
+    private fun ffmpegRealPath(): String =
+        File(reactApplicationContext.applicationInfo.nativeLibraryDir, "libffmpegreal.so").absolutePath
+
+    /**
+     * FFmpeg's mbedTLS backend has no default trust store on
+     * Android, so https decoding needs -ca_file. Concatenate the
+     * device's own CA certificates into one PEM bundle in
+     * filesDir; the libffmpeg.so launcher inserts it. Returns ""
+     * when the system store cannot be read (decode then fails
+     * with a structured error instead of silently skipping
+     * verification).
+     */
+    private fun caBundlePath(): String {
+        val bundle = File(reactApplicationContext.filesDir, "loma-cacerts.pem")
+        return try {
+            val certs = File("/system/etc/security/cacerts")
+                .listFiles { file -> file.name.endsWith(".0") }
+                ?.sortedBy { it.name }
+                .orEmpty()
+            if (certs.isEmpty()) return ""
+            val total = certs.sumOf { it.length() }
+            if (!bundle.exists() || bundle.length() != total) {
+                bundle.outputStream().use { out ->
+                    certs.forEach { cert -> cert.inputStream().use { it.copyTo(out) } }
+                }
+            }
+            bundle.absolutePath
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun nativeLibPresent(): Boolean = try {
         System.loadLibrary("loma_audio_engine_jni")
         true
@@ -101,6 +134,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     private fun isAvailable(): Boolean =
         BuildConfig.LOMA_AUDIO_ENGINE_TESTING &&
             File(ffmpegPath()).exists() &&
+            File(ffmpegRealPath()).exists() &&
             nativeLibPresent()
 
     override fun getConstants(): MutableMap<String, Any> = mutableMapOf(
@@ -213,7 +247,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         Thread {
             try {
                 val request = JSONObject(requestJson)
-                if (!nativeCreate(ffmpegPath())) {
+                if (!nativeCreate(ffmpegPath(), caBundlePath())) {
                     Log.e(TAG, "audio_engine event=error stage=create code=AUDIO_ENGINE_UNAVAILABLE nativeCode=0 generation=$generation")
                     promise.resolve(unavailableJson("create", generation))
                     return@Thread
@@ -329,7 +363,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         super.onCatalystInstanceDestroy()
     }
 
-    private external fun nativeCreate(ffmpegPath: String): Boolean
+    private external fun nativeCreate(ffmpegPath: String, caFilePath: String): Boolean
     private external fun nativeLoad(
         uri: String,
         headersJson: String,

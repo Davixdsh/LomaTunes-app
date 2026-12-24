@@ -13,3 +13,7 @@ add_subdirectory(${LOMA_ENGINE_DIR} loma_audio_engine_build)
 add_library(loma_audio_engine_jni SHARED LomaAudioEngineJni.cpp)
 target_link_libraries(loma_audio_engine_jni
   PRIVATE loma_audio_engine log android)
+# 16 KB page-size devices (Android 15+): align LOAD segments so
+# the library still loads there.
+target_link_options(loma_audio_engine_jni
+  PRIVATE -Wl,-z,max-page-size=16384)

@@ -129,15 +129,54 @@ android {
             externalNativeBuild {
                 cmake {
                     cppFlags "-std=c++20"
+                    // The engine is C++20; without an explicit STL the
+                    // JNI library links against the system STL and
+                    // fails to load. Static avoids a second
+                    // libc++_shared.so beside React Native's.
+                    arguments "-DANDROID_STL=c++_static"
                 }
+            }
+        }
+        sourceSets {
+            main {
+                // Staged FFmpeg payload (libffmpeg.so launcher +
+                // libffmpegreal.so per ABI, tools/build-ffmpeg-
+                // android.sh). Testing only: the normal APK must
+                // not carry or extract it.
+                jniLibs.srcDirs += ['src/testing/jniLibs']
             }
         }
     }
     packagingOptions {
         jniLibs {
-            useLegacyPackaging (findProperty('expo.useLegacyPackaging')?.toBoolean() ?: false)
+            // Testing must extract native libraries to
+            // nativeLibraryDir: the engine execs libffmpeg.so from
+            // there, which is impossible when libraries stay
+            // mapped inside the APK (useLegacyPackaging=false).
+            useLegacyPackaging lomaAudioEngineTesting ||
+                (findProperty('expo.useLegacyPackaging')?.toBoolean() ?: false)
         }
     }
+}
+
+if (lomaAudioEngineTesting) {
+    // Fail the Testing build early, with the reason, instead of
+    // shipping an APK whose only audio mechanism has no decoder.
+    def checkLomaAudioEnginePayload = tasks.register('checkLomaAudioEnginePayload') {
+        doLast {
+            ['armeabi-v7a', 'arm64-v8a'].each { abi ->
+                ['libffmpeg.so', 'libffmpegreal.so'].each { lib ->
+                    def payload = file("src/testing/jniLibs/${abi}/${lib}")
+                    if (!payload.exists() || payload.length() == 0) {
+                        throw new GradleException(
+                            "LomaAudioEngine Testing payload missing: ${payload} " +
+                            "(stage it with tools/build-ffmpeg-android.sh)")
+                    }
+                }
+            }
+        }
+    }
+    tasks.named('preBuild').configure { dependsOn checkLomaAudioEnginePayload }
 }
 
 chaquopy {

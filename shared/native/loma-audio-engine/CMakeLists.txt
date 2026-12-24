@@ -36,7 +36,7 @@ target_link_libraries(loma_audio_engine PUBLIC Threads::Threads)
 if(UNIX AND NOT ANDROID AND NOT APPLE)
   target_link_libraries(loma_audio_engine PUBLIC dl m)
 elseif(ANDROID)
-  target_link_libraries(loma_audio_engine PUBLIC log android m) # AAudio via miniaudio
+  target_link_libraries(loma_audio_engine PUBLIC log android m dl) # AAudio via miniaudio dlopen; dl for runtime posix_spawn lookup
 elseif(WIN32)
   target_link_libraries(loma_audio_engine PUBLIC winmm ole32 user32 advapi32 shell32)
 endif()
