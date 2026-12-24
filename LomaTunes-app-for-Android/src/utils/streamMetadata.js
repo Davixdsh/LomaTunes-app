@@ -62,5 +62,9 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
   if (album) source.album = String(album);
   const artwork = meta?.artworkUrl || meta?.thumbnail;
   if (artwork) source.artworkUrl = String(artwork);
+  // Metadata duration for players that cannot probe it themselves
+  // (LomaAudioEngine status); expo-av/MediaPlayer ignore it.
+  const durationSeconds = Number(stream.duration) || Number(meta?.duration) || 0;
+  if (durationSeconds > 0) source.durationMillis = Math.round(durationSeconds * 1000);
   return source;
 }

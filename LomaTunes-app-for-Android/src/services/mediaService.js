@@ -17,6 +17,7 @@ import { cleanArtistName } from './artistService';
  * - Playback controls
  */
 import { Audio } from 'expo-av';
+import { Platform } from 'react-native';
 import * as YtDlpBridge from '../native/YtDlpBridge';
 import {
   registerDownloadedFile as cacheRegisterFile,
@@ -561,12 +562,10 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 
     let bufferLogged = false;
     const bufferingStart = monotonicNowMs();
-    const { sound } = await Audio.Sound.createAsync(
-      source,
-      // 50ms native position samples keep the karaoke anchor fresh;
-      // React position publishing stays throttled in the status handler.
-      { shouldPlay: true, rate: playbackStatus.rate, shouldCorrectPitch: playbackStatus.shouldCorrectPitch, volume: playbackStatus.volume, progressUpdateIntervalMillis: 50 },
-      (status) => {
+    // 50ms native position samples keep the karaoke anchor fresh;
+    // React position publishing stays throttled in the status handler.
+    const initialStatus = { shouldPlay: true, rate: playbackStatus.rate, shouldCorrectPitch: playbackStatus.shouldCorrectPitch, volume: playbackStatus.volume, progressUpdateIntervalMillis: 50 };
+    const onPlaybackStatus = (status) => {
         if (generation !== playGeneration) return;
         if (!bufferLogged && status.isLoaded && (status.isPlaying || (status.playableDurationMillis || 0) > 0)) {
           bufferLogged = true;
@@ -587,8 +586,39 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         // optimistic pause/resume/seek callbacks cannot re-report the same
         // finish (pause/resume at the end repeated/skipped tracks).
         if (playbackStatus.didJustFinish) playbackStatus = { ...playbackStatus, didJustFinish: false };
+    };
+
+    // LomaAudioEngine (Testing opt-in, default off): Android swaps
+    // in the engine Sound, Windows passes the flag through the
+    // expo-av adapter to the native facade. Any AUDIO_ENGINE_*
+    // failure falls back to ExoPlayer/MediaPlayer, same source.
+    let sound = null;
+    let useAudioEngine = false;
+    try {
+      const { getPlayerSettings } = await import('./playerSettingsService');
+      const engine = await import('./audioEngineService');
+      const settings = await getPlayerSettings().catch(() => null);
+      useAudioEngine = engine.audioEngineRequested(settings, playbackStatus.rate);
+      if (useAudioEngine && Platform.OS !== 'windows') {
+        try {
+          ({ sound } = await engine.createEngineSound(source, initialStatus, onPlaybackStatus));
+        } catch (engineError) {
+          if (!engine.isAudioEngineErrorCode(engineError?.code)) throw engineError;
+          console.log(`[PLAYER] LomaAudioEngine falhou (${engineError.code}) — fallback ExoPlayer`);
+          sound = null;
+        }
       }
-    );
+    } catch (_) {
+      sound = null;
+      useAudioEngine = false;
+    }
+    if (!sound) {
+      ({ sound } = await Audio.Sound.createAsync(
+        source,
+        { ...initialStatus, audioEngine: useAudioEngine },
+        onPlaybackStatus,
+      ));
+    }
 
     if (generation !== playGeneration) {
       await sound.unloadAsync().catch(() => {});

@@ -182,8 +182,8 @@ class PlaybackHandle {
       // must surface as a load error (surface deactivated, audio
       // restored), not as an unhandled rejection.
       const request = {...buildLoadRequest(source, initialStatus, this.mediaType), generation};
-      status = await Promise.race([
-        call('load', JSON.stringify(request)),
+      const loadNative = (req) => Promise.race([
+        call('load', JSON.stringify(req)),
         new Promise((_, reject) => {
           timeoutTimer = setTimeout(() => reject(Object.assign(
             new Error('O player nativo demorou demais para abrir a mídia.'),
@@ -191,6 +191,15 @@ class PlaybackHandle {
           )), LOAD_TIMEOUT_MS);
         }),
       ]);
+      status = await loadNative(request);
+      // LomaAudioEngine fallback: any AUDIO_ENGINE_* failure retries
+      // once on MediaPlayer with the identical source/position, so
+      // opting in can never silence a track the default player plays.
+      if (request.audioEngine && status.error &&
+          String(status.errorCode || '').startsWith('AUDIO_ENGINE_') &&
+          generation === session.generation) {
+        status = await loadNative({...request, audioEngine: false});
+      }
     } catch (error) {
       if (generation === session.generation) {
         dispatch(normalizeStatus({

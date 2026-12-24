@@ -128,6 +128,12 @@ const config = {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/hotUpdate.windows.js')};
       }
+      // LomaAudioEngine: Windows flag-in-load-request adapter
+      // behind the shared Android bridge contract.
+      if (/(^|\/)services\/audioEngineService(\.js)?$/.test(moduleName)) {
+        return {type: 'sourceFile',
+          filePath: path.resolve(projectRoot, 'src/adapters/audioEngine.windows.js')};
+      }
       if (/(^|\/)profile\/useProfileData(\.js)?$/.test(moduleName)) {
         return {type: 'sourceFile',
           filePath: path.resolve(projectRoot, 'src/adapters/useProfileData.windows.js')};

@@ -139,6 +139,13 @@ function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
     volume: Number.isFinite(initialStatus.volume) ? initialStatus.volume : 1,
     rate: Number.isFinite(initialStatus.rate) ? initialStatus.rate : 1,
     muted: initialStatus.isMuted === true,
+    // LomaAudioEngine (Testing opt-in, audio only): native facade
+    // re-checks identity/payload and reports AUDIO_ENGINE_* so the
+    // adapter can fall back to MediaPlayer with the same request.
+    audioEngine: initialStatus.audioEngine === true &&
+      (source?.mediaType || mediaType) === 'audio',
+    durationMs: Number(source?.durationMillis) ||
+      Number(initialStatus.durationMillis) || 0,
     // SMTC flyout (volume menu): song, artist, then the album line as
     // "Album • LomaTunes" (just "LomaTunes" when the album is unknown).
     // Title falls back to the app name so Windows never shows the exe.
@@ -187,6 +194,7 @@ function normalizeStatus(raw) {
     httpStatus: Number(status.httpStatus) || 0,
     error: status.error || null,
     errorCode: status.errorCode || null,
+    audioEngine: status.audioEngine === true,
     nativeLog: typeof status.nativeLog === 'string' ? status.nativeLog : '',
     ...nativeDiagnostics(status),
   };

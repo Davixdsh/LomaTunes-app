@@ -30,7 +30,7 @@ std::string NarrowPath(std::wstring const& value) {
 // mirroring the license notice shipped in that folder.
 std::string BundledFfmpegPath() {
   wchar_t env[MAX_PATH]{};
-  DWORD envLen = GetEnvironmentVariableW(L"LOMATUNES_FFMPEG", env, MAX_PATH);
+  DWORD envLen = GetEnvironmentVariableW(L"LOMATUNES_FFMPEG_PATH", env, MAX_PATH);
   if (envLen > 0 && envLen < MAX_PATH) return NarrowPath(env);
   wchar_t exe[MAX_PATH]{};
   if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return {};

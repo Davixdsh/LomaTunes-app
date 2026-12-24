@@ -30,6 +30,8 @@ export function normalizeTransitionLeadMs(value) {
 export function normalizePlayerSettings(value) {
   return {
     transitionLeadMs: normalizeTransitionLeadMs(value?.transitionLeadMs),
+    // LomaAudioEngine (Testing opt-in): off by default, per profile.
+    audioEngineEnabled: value?.audioEngineEnabled === true,
   };
 }
 
@@ -59,6 +61,16 @@ export async function getPlayerSettings() {
 export async function setTransitionLeadMs(value) {
   const current = await getPlayerSettings();
   cached = { ...current, transitionLeadMs: normalizeTransitionLeadMs(value) };
+  try {
+    await AsyncStorage.setItem(profileScopedKey(KEY), JSON.stringify(cached));
+  } catch (_) {}
+  notify();
+  return cached;
+}
+
+export async function setAudioEngineEnabled(enabled) {
+  const current = await getPlayerSettings();
+  cached = { ...current, audioEngineEnabled: enabled === true };
   try {
     await AsyncStorage.setItem(profileScopedKey(KEY), JSON.stringify(cached));
   } catch (_) {}

@@ -208,11 +208,17 @@ test('bundled FFmpeg: minimal static build from pinned source, CI gates', () => 
   assert.equal(pin.license, 'LGPL-2.1-or-later');
   for (const flag of [
     '--disable-everything', '--disable-doc', '--disable-ffplay',
-    '--disable-ffprobe', '--disable-network', '--disable-autodetect',
+    '--disable-ffprobe', '--disable-autodetect',
     '--disable-x86asm', '--enable-small', '--enable-demuxer=mov',
     '--enable-muxer=mp4', '--enable-parser=h264,aac',
     '--enable-bsf=aac_adtstoasc,extract_extradata',
-    '--enable-protocol=file', '--enable-filter=null,anull',
+    // LomaAudioEngine decode set (Testing opt-in): network via
+    // schannel TLS + audio decoders, still LGPL, no GPL/nonfree.
+    '--enable-network', '--enable-schannel',
+    '--enable-decoder=aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_f32le',
+    '--enable-protocol=file,http,https,tcp,tls,crypto',
+    '--enable-filter=null,anull,aresample,aformat',
+    '--enable-muxer=f32le',
   ]) {
     assert.ok(pin.configureFlags.includes(flag), `pin must carry ${flag}`);
   }
