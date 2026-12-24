@@ -433,7 +433,7 @@ test('rectangular art: aspect proven by preload applies before the fade', () => 
 
 test('expired web session: local queue fills, account queue never spliced', () => {
   const src = read(A + 'src/services/recommendationService.js')
-    .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export default \{[\s\S]*?\};\n/m, '')
+    .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export default \{[\s\S]*?\};\r?\n/m, '')
     .replace(/^export /gm, '');
   const sandbox = {console};
   vm.runInNewContext(src + `\nthis.api = {shouldFillLocalQueue, isAccountQueueSource};`, sandbox);
