@@ -67,6 +67,9 @@ class PlayerEngine {
   void OnWebVideoStatus(bool ended);
   std::string WebStatusJson(bool didJustFinish = false);
   bool WebActive();
+  // LomaAudioEngine (Testing opt-in audio) status/SMTC surface.
+  std::string EngineStatusJson(bool didJustFinish = false);
+  bool AudioEngineActive();
   void Fail(std::string code, std::string message, int httpStatus = 0,
             uint64_t generation = 0);
 
@@ -102,6 +105,7 @@ class PlayerEngine {
   std::string m_lastFailureLog;
   bool m_loaded = false;
   bool m_webVideoActive = false;
+  bool m_audioEngineActive = false;
   bool m_shouldPlay = false;
   double m_pendingPositionMs = -1;
   uint64_t m_generation = 0;

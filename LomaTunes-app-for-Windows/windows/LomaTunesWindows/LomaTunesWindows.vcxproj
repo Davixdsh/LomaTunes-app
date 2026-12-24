@@ -95,6 +95,8 @@
         $(MSBuildThisFileDirectory)..\..\native\LomaTunesPlayer;
         $(MSBuildThisFileDirectory)..\..\native\LomaTunesWebSession;
         $(MSBuildThisFileDirectory)..\..\runtime\python\include;
+        $(MSBuildThisFileDirectory)..\..\..\shared\native\loma-audio-engine\include;
+        $(MSBuildThisFileDirectory)..\..\..\shared\native\loma-audio-engine\vendor\miniaudio;
         %(AdditionalIncludeDirectories)
       </AdditionalIncludeDirectories>
     </ClCompile>
@@ -102,7 +104,7 @@
       <!-- Microsoft.WindowsAppRuntime.Bootstrap.lib is added with its full
            NuGet path by the Windows App SDK Foundation props (AppxPackage
            != true); naming it bare here fails LNK1181. -->
-      <AdditionalDependencies>shell32.lib;user32.lib;comctl32.lib;dwmapi.lib;windowsapp.lib;python312.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>shell32.lib;user32.lib;comctl32.lib;dwmapi.lib;windowsapp.lib;python312.lib;winmm.lib;ole32.lib;advapi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\..\runtime\python\libs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -139,6 +141,8 @@
     <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesPlayerModule.h" />
     <ClInclude Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.h" />
     <ClInclude Include="..\..\native\LomaTunesPlayer\WebVideoEngine.h" />
+    <ClInclude Include="..\..\native\LomaTunesPlayer\AudioEngineFacade.h" />
+    <ClInclude Include="..\..\..\shared\native\loma-audio-engine\include\LomaAudioEngineApi.hpp" />
     <ClInclude Include="..\..\native\LomaTunesWebSession\WebSessionWindow.h" />
     <ClInclude Include="codegen\NativeLomaTunesPythonSpec.g.h" />
     <ClInclude Include="codegen\NativeLomaTunesPlayerSpec.g.h" />
@@ -160,6 +164,28 @@
     <ClCompile Include="..\..\native\LomaTunesPlayer\PlayerEngine.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\WebVideoEngine.cpp" />
+    <!-- LomaAudioEngine shared core (Testing opt-in audio; the
+         default MediaPlayer/WebView2 paths are untouched). No PCH:
+         miniaudio's implementation TU must not see WinRT headers. -->
+    <ClCompile Include="..\..\native\LomaTunesPlayer\AudioEngineFacade.cpp" />
+    <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\Mixer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\Decoder.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\AudioEngine.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\PublicApi.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\MiniaudioImpl.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\..\shared\native\loma-audio-engine\platform\windows\ProcessWindows.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\..\native\LomaTunesWebSession\WebSessionWindow.cpp" />
     <ClCompile Include="..\..\native\LomaTunesMiniPlayer\MiniPlayerWindow.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>

@@ -6,12 +6,14 @@
 # MP4 and an audio-only M4A with the embedded Python provider and
 # remuxes them (stream copy, no re-encode) into one local MP4 for
 # the WebView2 clip surface. See docs/windows-mp4-videoclip.md.
-# That single job needs almost nothing of FFmpeg, so instead of a
-# ~70 MB prebuilt bundle this script compiles a minimal static
-# ffmpeg.exe (~2 MB, no DLLs) from source with everything disabled
-# except the mov demuxer, mp4 muxer, h264/aac parsers, the two
-# bitstream filters the remux needs, the file protocol and the
-# null/anull filters. No network, no encoders, no ffprobe/ffplay.
+# That job needs almost nothing of FFmpeg. The same binary is also
+# the LomaAudioEngine decoder (Testing opt-in audio), which needs
+# network (http/https via Windows schannel TLS), the audio
+# demuxers/decoders YouTube serves (AAC in MP4, Opus/Vorbis in
+# WebM/Ogg, MP3/FLAC/WAV for local files) and f32le PCM output.
+# So instead of a ~70 MB prebuilt bundle this script compiles a
+# minimal static ffmpeg.exe (no DLLs) from source with everything
+# else disabled. No ffprobe/ffplay, no GPL/nonfree components.
 # The result is LGPL-2.1-or-later; see docs/ffmpeg-license.md.
 #
 # The pin (version, tarball URL, size, SHA-256, configure flags)
@@ -132,6 +134,14 @@ function Test-FFmpegGate([string]$Exe, $Pin) {
   }
   $lines = $run.Output -split "`r?`n"
   $config = ($lines | Where-Object { $_ -match '^\s*configuration:' } | Select-Object -First 1)
+  # A staged build from an older pin (e.g. before the audio-engine
+  # decoders/network were added) must not pass the fast path: every
+  # pinned configure flag has to be in the configuration line.
+  foreach ($flag in @($Pin.configureFlags)) {
+    if (-not $config -or $config -notmatch [regex]::Escape($flag)) {
+      throw "ffmpeg.exe was built without pinned flag '$flag' (stale staged build); rebuilding."
+    }
+  }
   @{
     VersionLine = ($lines | Select-Object -First 1).Trim()
     ConfigLine  = if ($config) { $config.Trim() } else { '' }
@@ -181,6 +191,17 @@ function Test-FFmpegSmoke([string]$Exe) {
       throw "FFmpeg smoke output is not faststart (moov at $moov, mdat at $mdat)."
     }
     Write-Host "[ffmpeg] Remux smoke passed: video-only MP4 + audio-only M4A -> merged MP4 ($($bytes.Length) bytes, h264+aac, stream copy, moov before mdat)."
+    # LomaAudioEngine decode smoke: AAC fixture -> f32le PCM, the
+    # exact output shape the engine ring consumes.
+    $pcm = Join-Path $smokeDir 'decoded.f32le'
+    $decode = Invoke-FFmpeg $Exe @('-hide_banner', '-nostdin', '-loglevel', 'error', '-y',
+      '-i', $audioOnly, '-vn', '-map', '0:a:0',
+      '-f', 'f32le', '-ac', '2', '-ar', '48000', $pcm)
+    if ($decode.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pcm) -or
+        (Get-Item -LiteralPath $pcm).Length -lt 48000 * 2 * 4 * 0.5) {
+      throw "FFmpeg audio decode smoke failed (exit $($decode.ExitCode)):`n$($decode.Output)"
+    }
+    Write-Host "[ffmpeg] Audio decode smoke passed: M4A -> f32le 48kHz stereo PCM."
   } finally {
     Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
   }

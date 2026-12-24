@@ -2,6 +2,8 @@
 #include "PlayerEngine.h"
 #include "HttpRangeStream.h"
 #include "WebVideoEngine.h"
+#include "AudioEngineFacade.h"
+#include "AppIdentity.h"
 #include "PlayerLog.h"
 
 #include <winrt/Windows.Data.Json.h>
@@ -136,11 +138,64 @@ void PlayerEngine::SetCallbacks(std::function<void(std::string)> onStatus,
   }
   WebVideoEngine::Instance().SetStatusCallback(
       [this](bool ended) { OnWebVideoStatus(ended); });
+  AudioEngineFacade::Instance().SetStatusCallback([this](bool ended) {
+    if (!AudioEngineActive()) return;
+    if (ended) {
+      std::lock_guard lock(m_mutex);
+      if (m_endedGeneration == m_generation) return;
+      m_endedGeneration = m_generation;
+      m_shouldPlay = false;
+    }
+    UpdateTransportControls();
+    EmitStatus(ended);
+  });
 }
 
 bool PlayerEngine::WebActive() {
   std::lock_guard lock(m_mutex);
   return m_webVideoActive;
+}
+
+bool PlayerEngine::AudioEngineActive() {
+  std::lock_guard lock(m_mutex);
+  return m_audioEngineActive;
+}
+
+std::string PlayerEngine::EngineStatusJson(bool didJustFinish) {
+  auto engine = AudioEngineFacade::Instance().Status();
+  uint64_t generation = 0;
+  {
+    std::lock_guard lock(m_mutex);
+    generation = m_clientGeneration ? m_clientGeneration : m_generation;
+  }
+  std::ostringstream out;
+  out << "{\"isLoaded\":" << (engine.loaded ? "true" : "false")
+      << ",\"firstFrameReady\":false"
+      << ",\"isPlaying\":" << (engine.playing ? "true" : "false")
+      << ",\"isLoading\":" << (engine.buffering && !engine.loaded ? "true" : "false")
+      << ",\"generation\":" << generation
+      << ",\"isBuffering\":" << (engine.buffering ? "true" : "false")
+      << ",\"positionMillis\":" << static_cast<int64_t>(engine.positionMs)
+      << ",\"durationMillis\":" << static_cast<int64_t>(engine.durationMs)
+      << ",\"playableDurationMillis\":" << static_cast<int64_t>(engine.playableMs)
+      << ",\"rate\":1"
+      << ",\"volume\":" << engine.volume
+      << ",\"isMuted\":" << (engine.muted ? "true" : "false")
+      << ",\"didJustFinish\":" << (didJustFinish ? "true" : "false")
+      << ",\"mediaType\":\"audio\""
+      << ",\"videoWidth\":0,\"videoHeight\":0,\"httpStatus\":0"
+      << ",\"audioEngine\":true";
+  if (!engine.error.empty()) {
+    out << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines()) << "\""
+        << ",\"error\":\"" << JsonEscape(engine.error) << "\""
+        << ",\"errorCode\":\"" << JsonEscape(engine.errorCode) << "\""
+        << ",\"nativeError\":-1,\"nativeHr\":0,\"adaptiveStatus\":-1"
+        << ",\"lastFailureLog\":\"\"";
+  } else {
+    out << ",\"error\":null,\"errorCode\":null";
+  }
+  out << "}";
+  return out.str();
 }
 
 void PlayerEngine::OnWebVideoStatus(bool ended) {
@@ -506,6 +561,34 @@ void PlayerEngine::UpdateTransportControls() {
     }
     return;
   }
+  if (AudioEngineActive()) {
+    // SMTC mirrors the LomaAudioEngine clock through the same
+    // MediaPlayer controls object (no source attached): flyout
+    // metadata/timeline/buttons keep working, buttons route back
+    // through Play/Pause/Stop below.
+    auto engine = AudioEngineFacade::Instance().Status();
+    auto controls = m_player.SystemMediaTransportControls();
+    if (engine.durationMs > 0) {
+      SystemMediaTransportControlsTimelineProperties timeline;
+      timeline.StartTime(std::chrono::milliseconds(0));
+      timeline.EndTime(
+          std::chrono::milliseconds(static_cast<int64_t>(engine.durationMs)));
+      timeline.MinSeekTime(std::chrono::milliseconds(0));
+      timeline.MaxSeekTime(
+          std::chrono::milliseconds(static_cast<int64_t>(engine.durationMs)));
+      timeline.Position(
+          std::chrono::milliseconds(static_cast<int64_t>(engine.positionMs)));
+      controls.UpdateTimelineProperties(timeline);
+    }
+    auto const engineStatus = engine.playing ? MediaPlaybackStatus::Playing
+                              : engine.loaded ? MediaPlaybackStatus::Paused
+                                              : MediaPlaybackStatus::Changing;
+    if (static_cast<int>(engineStatus) != m_lastTransportStatus) {
+      m_lastTransportStatus = static_cast<int>(engineStatus);
+      controls.PlaybackStatus(engineStatus);
+    }
+    return;
+  }
   auto session = m_player.PlaybackSession();
   auto state = session.PlaybackState();
   auto controls = m_player.SystemMediaTransportControls();
@@ -584,6 +667,7 @@ void PlayerEngine::EmitStatus(bool didJustFinish) {
 std::string PlayerEngine::StatusJson(bool didJustFinish) {
   EnsurePlayer();
   if (WebActive()) return WebStatusJson(didJustFinish);
+  if (AudioEngineActive()) return EngineStatusJson(didJustFinish);
   auto session = m_player.PlaybackSession();
   auto state = session.PlaybackState();
   bool loaded;
@@ -708,6 +792,92 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
   double positionMs = GetNumber(request, L"positionMs", -1);
   auto clientGeneration = static_cast<uint64_t>(
       std::max(0.0, GetNumber(request, L"generation", 0)));
+
+  if (mediaType == "audio" && GetBool(request, L"audioEngine", false)) {
+    // LomaAudioEngine: Testing identity + explicit JS opt-in only.
+    // Anything else (main app, rate != 1, missing FFmpeg payload)
+    // returns AUDIO_ENGINE_UNAVAILABLE and JS falls back to the
+    // MediaPlayer path below by reloading without the flag.
+    double engineRate = GetNumber(request, L"rate", 1.0);
+    if (!lomatunes_identity::IsTesting() || engineRate != 1.0 ||
+        !AudioEngineFacade::Instance().Available()) {
+      player_log::Write("audio_engine unavailable fallback=mediaplayer");
+      std::ostringstream out;
+      out << "{\"isLoaded\":false,\"isPlaying\":false,\"isLoading\":false"
+          << ",\"generation\":" << clientGeneration
+          << ",\"mediaType\":\"audio\",\"audioEngine\":true"
+          << ",\"error\":\"Motor de audio indisponivel neste build.\""
+          << ",\"errorCode\":\"AUDIO_ENGINE_UNAVAILABLE\"}";
+      co_return winrt::to_hstring(out.str());
+    }
+    if (WebActive()) {
+      WebVideoEngine::Instance().Unload();
+    }
+    try { m_player.Pause(); } catch (...) {}
+    try { m_player.Source(nullptr); } catch (...) {}
+    AudioEngineLoadRequest engineRequest;
+    engineRequest.uri = uriText;
+    engineRequest.positionMs = positionMs >= 0 ? positionMs : 0;
+    engineRequest.durationMs =
+        std::max(0.0, GetNumber(request, L"durationMs", 0));
+    engineRequest.volume = std::clamp(
+        GetNumber(request, L"volume", m_player.Volume()), 0.0, 1.0);
+    engineRequest.muted = GetBool(request, L"muted", m_player.IsMuted());
+    engineRequest.shouldPlay = shouldPlay;
+    if (request.HasKey(L"headers") &&
+        request.GetNamedValue(L"headers").ValueType() ==
+            JsonValueType::Object) {
+      for (auto const& pair : request.GetNamedObject(L"headers")) {
+        if (pair.Value().ValueType() == JsonValueType::String) {
+          engineRequest.headers.emplace_back(
+              Narrow(pair.Key()),
+              Narrow(pair.Value().GetString()));
+        }
+      }
+    }
+    {
+      std::lock_guard lock(m_mutex);
+      ++m_generation;
+      m_clientGeneration = clientGeneration;
+      m_mediaType = mediaType;
+      m_shouldPlay = shouldPlay;
+      m_uri = uriText;
+      m_loaded = false;
+      m_loadedSource = nullptr;
+      m_pendingSource = nullptr;
+      m_endedGeneration = 0;
+      m_webVideoActive = false;
+      m_audioEngineActive = true;
+      m_error.clear();
+      m_errorCode.clear();
+      m_lastEmittedStatus.clear();
+    }
+    m_player.Volume(engineRequest.volume);
+    m_player.IsMuted(engineRequest.muted);
+    ApplyMetadata(Widen(GetString(request, L"title")),
+                  Widen(GetString(request, L"artist")),
+                  Widen(GetString(request, L"album")),
+                  Widen(GetString(request, L"artworkUrl")));
+    // Blocking bounded prebuffer on this load worker thread.
+    auto engineStatus = AudioEngineFacade::Instance().Load(engineRequest);
+    if (!engineStatus.error.empty()) {
+      std::lock_guard lock(m_mutex);
+      m_audioEngineActive = false;
+      m_loaded = false;
+      m_error = engineStatus.error;
+      m_errorCode = engineStatus.errorCode;
+      // Return the engine status (with AUDIO_ENGINE_* code) so JS
+      // retries once on MediaPlayer; StatusJson() would lose it.
+      co_return winrt::to_hstring(EngineStatusJson());
+    }
+    {
+      std::lock_guard lock(m_mutex);
+      m_loaded = true;
+    }
+    UpdateTransportControls();
+    EmitStatus();
+    co_return winrt::to_hstring(EngineStatusJson());
+  }
   if (mediaType == "video") {
     // Clip on WebView2 (see WebVideoEngine): one attempt, bounded
     // wait, error status on failure so JS restores audio. The
@@ -772,6 +942,12 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_errorCode.clear();
       m_lastEmittedStatus.clear();
     }
+    // Flip to clip: the audio engine must not sound under video.
+    if (AudioEngineActive()) {
+      AudioEngineFacade::Instance().Unload();
+      std::lock_guard lock(m_mutex);
+      m_audioEngineActive = false;
+    }
     try { m_player.Pause(); } catch (...) {}
     try { m_player.Source(nullptr); } catch (...) {}
     ApplyMetadata(Widen(GetString(request, L"title")),
@@ -822,6 +998,11 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     WebVideoEngine::Instance().Unload();
     std::lock_guard lock(m_mutex);
     m_webVideoActive = false;
+  }
+  if (AudioEngineActive()) {
+    AudioEngineFacade::Instance().Unload();
+    std::lock_guard lock(m_mutex);
+    m_audioEngineActive = false;
   }
   uint64_t generation;
   bool sameLoadedSource = false;
@@ -1434,6 +1615,22 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
 
 std::string PlayerEngine::Play() {
   EnsurePlayer();
+  if (AudioEngineActive()) {
+    bool ended = false;
+    {
+      std::lock_guard lock(m_mutex);
+      ended = m_endedGeneration == m_generation;
+      m_shouldPlay = !ended;
+    }
+    if (ended) {
+      EmitStatus(true); // re-report the end, never restart
+      return EngineStatusJson(true);
+    }
+    AudioEngineFacade::Instance().Play();
+    UpdateTransportControls();
+    EmitStatus();
+    return EngineStatusJson();
+  }
   if (WebActive()) {
     bool ended = false;
     {
@@ -1472,6 +1669,16 @@ std::string PlayerEngine::Play() {
 }
 std::string PlayerEngine::Pause() {
   EnsurePlayer();
+  if (AudioEngineActive()) {
+    {
+      std::lock_guard lock(m_mutex);
+      m_shouldPlay = false;
+    }
+    AudioEngineFacade::Instance().Pause();
+    UpdateTransportControls();
+    EmitStatus();
+    return EngineStatusJson();
+  }
   if (WebActive()) {
     {
       std::lock_guard lock(m_mutex);
@@ -1493,6 +1700,17 @@ std::string PlayerEngine::Pause() {
 }
 std::string PlayerEngine::Stop() {
   EnsurePlayer();
+  if (AudioEngineActive()) {
+    {
+      std::lock_guard lock(m_mutex);
+      m_shouldPlay = false;
+      if (m_endedGeneration == m_generation) m_endedGeneration = 0;
+    }
+    AudioEngineFacade::Instance().Stop();
+    UpdateTransportControls();
+    EmitStatus();
+    return EngineStatusJson();
+  }
   if (WebActive()) {
     {
       std::lock_guard lock(m_mutex);
@@ -1520,6 +1738,11 @@ std::string PlayerEngine::Stop() {
 }
 std::string PlayerEngine::Unload() {
   EnsurePlayer();
+  if (AudioEngineActive()) {
+    AudioEngineFacade::Instance().Unload();
+    std::lock_guard lock(m_mutex);
+    m_audioEngineActive = false;
+  }
   if (WebActive()) {
     WebVideoEngine::Instance().Unload();
     std::lock_guard lock(m_mutex);
@@ -1591,6 +1814,15 @@ std::string PlayerEngine::Unload() {
 }
 std::string PlayerEngine::SeekTo(double positionMs) {
   EnsurePlayer();
+  if (AudioEngineActive()) {
+    {
+      std::lock_guard lock(m_mutex);
+      if (m_endedGeneration == m_generation) m_endedGeneration = 0;
+    }
+    AudioEngineFacade::Instance().SeekTo(positionMs);
+    EmitStatus();
+    return EngineStatusJson();
+  }
   if (WebActive()) {
     auto web = WebVideoEngine::Instance().State();
     {
@@ -1639,6 +1871,7 @@ std::string PlayerEngine::SeekTo(double positionMs) {
 std::string PlayerEngine::SetVolume(double volume) {
   EnsurePlayer();
   m_player.Volume(std::clamp(volume, 0.0, 1.0));
+  if (AudioEngineActive()) AudioEngineFacade::Instance().SetVolume(volume);
   if (WebActive()) WebVideoEngine::Instance().SetVolume(volume);
   EmitStatus();
   return StatusJson();
@@ -1646,12 +1879,19 @@ std::string PlayerEngine::SetVolume(double volume) {
 std::string PlayerEngine::SetMuted(bool muted) {
   EnsurePlayer();
   m_player.IsMuted(muted);
+  if (AudioEngineActive()) AudioEngineFacade::Instance().SetMuted(muted);
   if (WebActive()) WebVideoEngine::Instance().SetMuted(muted);
   EmitStatus();
   return StatusJson();
 }
 std::string PlayerEngine::SetRate(double rate) {
   EnsurePlayer();
+  // LomaAudioEngine has no rate control in this stage: status
+  // keeps reporting rate 1 honestly instead of pretending.
+  if (AudioEngineActive()) {
+    EmitStatus();
+    return EngineStatusJson();
+  }
   m_player.PlaybackSession().PlaybackRate(std::clamp(rate, 0.25, 4.0));
   if (WebActive()) WebVideoEngine::Instance().SetRate(rate);
   EmitStatus();
