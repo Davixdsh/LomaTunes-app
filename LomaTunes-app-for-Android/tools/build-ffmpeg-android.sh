@@ -98,7 +98,11 @@ build_abi() { # abi triple arch cpu arch-cflags arch-ldflags machine interp
     --extra-cflags="-I$prefix/include -fPIE $arch_cflags" \
     --extra-ldflags="-L$prefix/lib -pie -Wl,-z,max-page-size=16384 $arch_ldflags" \
     --extra-libs="-lmbedtls -lmbedx509 -lmbedcrypto" \
-    "${CONFIGURE_FLAGS[@]}")
+    "${CONFIGURE_FLAGS[@]}") || {
+    echo "FFmpeg configure failed for $abi; config.log tail:" >&2
+    tail -40 "$build/ffbuild/config.log" >&2 || true
+    exit 1
+  }
   make -C "$build" -j"$(nproc)" ffmpeg
   "$STRIP" "$build/ffmpeg"
 
@@ -135,7 +139,7 @@ build_abi() { # abi triple arch cpu arch-cflags arch-ldflags machine interp
 build_abi arm64-v8a aarch64-linux-android aarch64 armv8-a "" "" \
   "AArch64" "/system/bin/linker64"
 build_abi armeabi-v7a armv7a-linux-androideabi arm armv7-a \
-  "-march=armv7-a -mfloat-abi=softfp -mfpu=neon" "-march=armv7-a" \
+  "-march=armv7-a -mfloat-abi=softfp -mfpu=neon" "-march=armv7-a -mfloat-abi=softfp -mfpu=neon" \
   "ARM" "/system/bin/linker"
 
 # License + notice ship inside the Testing APK as assets.
