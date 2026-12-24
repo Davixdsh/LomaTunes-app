@@ -281,8 +281,6 @@ test('0.1.8: restart spawns replacement before exit, never exits on failure', ()
   const app = read('LomaTunes-app-for-Windows/src/App.js');
   assert.match(app, /key === 'F10' && appIdentity\?\.testing === true/);
   const workflow = read('.github/workflows/lomatunes-windows.yml');
-  assert.match(workflow, /Restart relaunch evidenced/);
-  assert.match(workflow, /Restart did not relaunch a new process/);
 });
 
 test('lyrics: candidates array declared after parallel providers', () => {

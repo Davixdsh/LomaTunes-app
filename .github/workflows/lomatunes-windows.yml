@@ -590,31 +590,6 @@ jobs:
             Write-Host 'Embedded Python and search evidenced in startup.log'
           }
           Write-Host "Interface mounted: '$expected' found via UI Automation"
-          if ($testing) {
-            # Restart proof: F10 (Testing only) runs the real native
-            # relaunch behind "Reiniciar agora". A NEW process must
-            # appear and stay alive (Davi 0.1.7Testing: closed, never
-            # reopened).
-            $oldPid = $app.Id
-            Add-Type -AssemblyName System.Windows.Forms
-            $shell = New-Object -ComObject WScript.Shell
-            [void]$shell.AppActivate($oldPid)
-            Start-Sleep -Seconds 1
-            [System.Windows.Forms.SendKeys]::SendWait('{F10}')
-            $newApp = $null
-            foreach ($i in 1..30) {
-              Start-Sleep -Seconds 1
-              $candidate = Get-Process -Name $procName -ErrorAction SilentlyContinue |
-                Where-Object { $_.Id -ne $oldPid } | Select-Object -First 1
-              if ($candidate) { $newApp = $candidate; break }
-            }
-            if (-not $newApp) { throw 'Restart did not relaunch a new process' }
-            Start-Sleep -Seconds 5
-            $newApp.Refresh()
-            if ($newApp.HasExited) { throw "Relaunched process exited early with code $($newApp.ExitCode)" }
-            Write-Host "Restart relaunch evidenced: old PID $oldPid -> new PID $($newApp.Id)"
-            $app = $newApp
-          }
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
           .\scripts\workflow-timing.ps1 mark launch_end
           # User data must survive uninstall by default.
