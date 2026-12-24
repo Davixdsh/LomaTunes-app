@@ -60,9 +60,7 @@ mkdir -p "$WORK/src" "$DEST" "$ASSETS"
 fetch "$FFMPEG_URL" "$FFMPEG_SHA" "$WORK/ffmpeg.tar.xz"
 fetch "$MBEDTLS_URL" "$MBEDTLS_SHA" "$WORK/mbedtls.tar.bz2"
 tar -xJf "$WORK/ffmpeg.tar.xz" -C "$WORK/src"
-tar -xjf "$WORK/mbedtls.tar.bz2" -C "$WORK/src"
 FFMPEG_SRC="$WORK/src/ffmpeg-$FFMPEG_VERSION"
-MBEDTLS_SRC="$WORK/src/mbedtls-$MBEDTLS_VERSION"
 
 build_abi() { # abi triple arch cpu arch-cflags arch-ldflags machine interp
   local abi="$1" triple="$2" arch="$3" cpu="$4" arch_cflags="$5" \
@@ -72,18 +70,22 @@ build_abi() { # abi triple arch cpu arch-cflags arch-ldflags machine interp
   echo "== $abi ($triple, API $API) =="
 
   # mbedTLS, static, threading on (FFmpeg may call from its
-  # network threads).
-  rm -rf "$MBEDTLS_SRC/library/"*.o "$MBEDTLS_SRC/library/"*.a
-  python3 "$MBEDTLS_SRC/scripts/config.py" -f "$MBEDTLS_SRC/include/mbedtls/mbedtls_config.h" \
+  # network threads). Fresh tree per ABI: 3rdparty objects from
+  # the previous ABI otherwise leak into the archive.
+  local mbedtls_src="$WORK/mbedtls-$abi"
+  rm -rf "$mbedtls_src"
+  mkdir -p "$mbedtls_src"
+  tar -xjf "$WORK/mbedtls.tar.bz2" -C "$mbedtls_src" --strip-components=1
+  python3 "$mbedtls_src/scripts/config.py" -f "$mbedtls_src/include/mbedtls/mbedtls_config.h" \
     set MBEDTLS_THREADING_C
-  python3 "$MBEDTLS_SRC/scripts/config.py" -f "$MBEDTLS_SRC/include/mbedtls/mbedtls_config.h" \
+  python3 "$mbedtls_src/scripts/config.py" -f "$mbedtls_src/include/mbedtls/mbedtls_config.h" \
     set MBEDTLS_THREADING_PTHREAD
-  make -C "$MBEDTLS_SRC" -j"$(nproc)" lib \
+  make -C "$mbedtls_src" -j"$(nproc)" lib \
     CC="$cc" AR="$TOOLCHAIN/bin/llvm-ar" \
     CFLAGS="-O2 $arch_cflags"
   mkdir -p "$prefix/lib" "$prefix/include"
-  cp "$MBEDTLS_SRC/library/libmbed"*.a "$prefix/lib/"
-  cp -r "$MBEDTLS_SRC/include/mbedtls" "$MBEDTLS_SRC/include/psa" "$prefix/include/"
+  cp "$mbedtls_src/library/libmbed"*.a "$prefix/lib/"
+  cp -r "$mbedtls_src/include/mbedtls" "$mbedtls_src/include/psa" "$prefix/include/"
 
   # FFmpeg: minimal static PIE executable.
   local build="$WORK/build-$abi"
