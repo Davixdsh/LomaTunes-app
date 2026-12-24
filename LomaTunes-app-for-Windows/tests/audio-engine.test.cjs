@@ -300,4 +300,14 @@ test('pipe protocol: payloads, gates, non-retryable output failure', () => {
   assert.equal(retryable({
     code: 'AUDIO_ENGINE_LOAD_FAILED', engineStage: 'input-protocol-init',
   }), true);
+
+  // Runtime validation log names pipe beside https, and the
+  // UTF-8 path widens through CP_UTF8 (no byte-wise widening,
+  // which corrupts non-ASCII install paths).
+  const facade = read(W + 'native/LomaTunesPlayer/AudioEngineFacade.cpp');
+  assert.match(facade, /event=ffmpeg_validate/);
+  assert.match(facade, /hasProtocol\("https"\)/);
+  assert.match(facade, /" pipe=" \+ \(hasProtocol\("pipe"\)/);
+  assert.match(facade, /MultiByteToWideChar\(CP_UTF8/);
+  assert.doesNotMatch(facade, /std::wstring\(\w+\.begin\(\), \w+\.end\(\)\)/);
 });

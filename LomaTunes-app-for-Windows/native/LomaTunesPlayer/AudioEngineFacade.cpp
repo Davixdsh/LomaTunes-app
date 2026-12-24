@@ -29,6 +29,19 @@ std::string NarrowPath(std::wstring const& value) {
   return out;
 }
 
+// Inverse of NarrowPath: paths travel as UTF-8 std::string and
+// must widen through CP_UTF8. Byte-wise widening corrupts any
+// non-ASCII install path (accented user name) into a path that
+// does not exist, so validation silently probed nothing.
+std::wstring WidenPath(std::string const& value) {
+  if (value.empty()) return {};
+  int size = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
+  if (size <= 1) return {};
+  std::wstring out(static_cast<size_t>(size - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, out.data(), size);
+  return out;
+}
+
 // Bundled FFmpeg: <app>\ffmpeg\ffmpeg.exe (installer payload, same
 // binary the videoclip remux spawns). LOMATUNES_FFMPEG overrides,
 // mirroring the license notice shipped in that folder.
@@ -59,8 +72,7 @@ std::string CaptureFfmpegOutput(std::string const& exe,
   HANDLE readPipe = nullptr, writePipe = nullptr;
   if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return {};
   SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
-  std::wstring cmdline = L"\"" +
-      std::wstring(exe.begin(), exe.end()) + L"\" " + args;
+  std::wstring cmdline = L"\"" + WidenPath(exe) + L"\" " + args;
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESTDHANDLES;
@@ -189,10 +201,11 @@ struct AudioEngineFacade::Impl {
     if (ffmpeg.empty()) return false;
     {
       // Validate the binary actually selected (env override vs
-      // bundled): version + protocols, https presence is the
-      // PROTOCOL_NOT_FOUND root-cause check.
+      // bundled): version + protocols; https (input) and pipe
+      // (stdout PCM output) presence is the PROTOCOL_NOT_FOUND
+      // root-cause check.
       WIN32_FILE_ATTRIBUTE_DATA attrs{};
-      const std::wstring wide(ffmpeg.begin(), ffmpeg.end());
+      const std::wstring wide = WidenPath(ffmpeg);
       uint64_t size = 0;
       if (GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard,
                                &attrs))
@@ -202,14 +215,20 @@ struct AudioEngineFacade::Impl {
           CaptureFfmpegOutput(ffmpeg, L"-hide_banner -version");
       const std::string protocols =
           CaptureFfmpegOutput(ffmpeg, L"-hide_banner -protocols");
-      const bool hasHttps =
-          protocols.find(" https") != std::string::npos ||
-          protocols.find("https ") != std::string::npos;
+      // CaptureFfmpegOutput flattens newlines to spaces, so a
+      // protocol is a space-delimited token. https is the input
+      // side, pipe the stdout-PCM output side; both missing
+      // shapes previously hid behind one PROTOCOL_NOT_FOUND.
+      auto hasProtocol = [&protocols](const char* name) {
+        return protocols.find(" " + std::string(name) + " ") !=
+               std::string::npos;
+      };
       player_log::Write(
           "audio_engine event=ffmpeg_validate origin=" +
           std::string(g_ffmpegFromEnv ? "env" : "bundled") +
           " path=" + ffmpeg + " size=" + std::to_string(size) +
-          " https=" + (hasHttps ? "true" : "false") +
+          " https=" + (hasProtocol("https") ? "true" : "false") +
+          " pipe=" + (hasProtocol("pipe") ? "true" : "false") +
           " version=" + version.substr(0, 160));
     }
     loma::api::Config config;
