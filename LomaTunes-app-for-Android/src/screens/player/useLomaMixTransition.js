@@ -446,6 +446,9 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
         return;
       }
       if (mountedRef.current) setLeadProgress(easeInOutProgress(raw));
+      if (Math.round(raw * 10) !== Math.round((raw - 0.01) * 10)) {
+        console.log('[LOMAMIX PROOF] progress=' + raw.toFixed(2));
+      }
     }, 50);
   }, [stopProgressFrame]);
   useEffect(() => () => {

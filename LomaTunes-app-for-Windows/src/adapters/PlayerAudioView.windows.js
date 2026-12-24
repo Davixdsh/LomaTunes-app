@@ -149,7 +149,7 @@ function PlayerAudioView({
         extraUris={currentTrack?.artworkFallbackUrl}
         videoId={currentTrack?.videoId || currentTrack?.id}
         highResolution
-        style={styles.artwork}
+        style={[styles.artwork, {opacity: currentOpacity}]}
         resizeMode="contain"
         onAspectRatio={setArtworkRatio}
         onArtworkLoad={onIncomingArtworkLoad}
@@ -164,7 +164,7 @@ function PlayerAudioView({
             extraUris={outgoing.artworkFallbackUrl}
             videoId={outgoing.videoId || outgoing.id}
             highResolution
-            style={styles.artwork}
+            style={[styles.artwork, {opacity: outgoingOpacity}]}
             resizeMode="contain"
             placeholderText="" transparentPlaceholder
           />
