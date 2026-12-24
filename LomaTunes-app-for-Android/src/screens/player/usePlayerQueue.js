@@ -26,12 +26,6 @@ import { savePlayerQueueSession } from '../../services/playerQueueSession';
 import { getActiveProfileId } from '../../services/profileService';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import styles from './Player.styles';
-import {
-  trackStartDeferMs,
-  COUNTERPART_GAP_MS,
-} from '../../utils/trackStartWork';
-import { interpolatedPosition } from '../../utils/playbackClock';
-import { monotonicNowMs } from '../../services/diagnosticsService';
 
 // Track duration arrives as "m:ss" text or seconds; show "m:ss".
 function formatTrackDuration(duration) {
@@ -104,8 +98,6 @@ export default function usePlayerQueue({
   isPlaying,
   recommendationColumns = 4,
   onSeedCounterpart,
-  playbackClockRef = null,
-  durationMs = 0,
 }) {
   const [queue, setQueue] = useState(initialQueue.length ? initialQueue : (initialTrack ? [initialTrack] : []));
   const [queueIndex, setQueueIndex] = useState(initialIndex || 0);
@@ -130,52 +122,6 @@ export default function usePlayerQueue({
   const queueExtendAttemptedRef = useRef(-1);
   const queueBrowseThroughRef = useRef(0);
   const counterpartAttemptedRef = useRef(new Set());
-  // Track-start quiet window: when the current track started, so
-  // non-essential background work can wait out the first lyrics
-  // lines (see utils/trackStartWork).
-  const trackStartedAtRef = useRef(Date.now());
-  const trackStartIdRef = useRef(null);
-  const prefetchDeferTimerRef = useRef(null);
-  const counterpartTimerRef = useRef(null);
-  const counterpartScheduledKeyRef = useRef(null);
-  const durationMsRef = useRef(0);
-  durationMsRef.current = durationMs || 0;
-
-  const currentTrackId = (queue[queueIndex]?.videoId || queue[queueIndex]?.id) || null;
-  useEffect(() => {
-    if (!currentTrackId || trackStartIdRef.current === currentTrackId) return;
-    trackStartIdRef.current = currentTrackId;
-    trackStartedAtRef.current = Date.now();
-    if (prefetchDeferTimerRef.current) {
-      clearTimeout(prefetchDeferTimerRef.current);
-      prefetchDeferTimerRef.current = null;
-    }
-  }, [currentTrackId]);
-
-  // Milliseconds left in the current track, or null when unknown.
-  const remainingMs = useCallback(() => {
-    const duration = durationMsRef.current;
-    if (!duration || !playbackClockRef?.current) return null;
-    const position = interpolatedPosition(
-      playbackClockRef.current, monotonicNowMs(),
-      isPlayingRef.current, duration);
-    return Math.max(0, duration - position);
-  }, [playbackClockRef, isPlayingRef]);
-
-  const deferMs = useCallback(() => trackStartDeferMs({
-    startedAtMs: trackStartedAtRef.current,
-    nowMs: Date.now(),
-    remainingMs: remainingMs(),
-  }), [remainingMs]);
-
-  useEffect(() => () => {
-    if (prefetchDeferTimerRef.current) {
-      clearTimeout(prefetchDeferTimerRef.current);
-    }
-    if (counterpartTimerRef.current) {
-      clearTimeout(counterpartTimerRef.current);
-    }
-  }, []);
 
   const scrollProps = useMemo(() => ({
     scrollRef: pageScrollRef,
@@ -221,25 +167,8 @@ export default function usePlayerQueue({
   }, []);
 
   // Recalculate the queue for a selected track (keeps the 0..prefix history).
-  const rebuildQueueAroundRef = useRef(null);
   const rebuildQueueAround = useCallback(async (seedTrack, prefixLength = 1) => {
     if (!seedTrack) return;
-    // Quiet window: renewing recommendations (radio + local fill
-    // searches) during the first lyrics lines competed with the
-    // karaoke. When the queue already has next tracks, the
-    // rebuild waits; with an empty/short queue it is essential
-    // and runs now.
-    const upcomingCount = queueRef.current.length - prefixLength;
-    const waitMs = upcomingCount >= 3 ? deferMs() : 0;
-    if (waitMs > 0) {
-      const seedId = seedTrack.videoId || seedTrack.id;
-      setTimeout(() => {
-        const current = queueRef.current[queueIndexRef.current];
-        if ((current?.videoId || current?.id) !== seedId) return;
-        rebuildQueueAroundRef.current?.(seedTrack, prefixLength);
-      }, waitMs);
-      return;
-    }
     // Playlist queue is closed: clicking a queue track must not append
     // recommendations after the playlist tracks.
     if (playlistQueueRef.current) return;
@@ -315,8 +244,7 @@ export default function usePlayerQueue({
       queueRef.current = nextQueue;
       setQueue(nextQueue);
     }
-  }, [computeBlockedKeys, deferMs]);
-  rebuildQueueAroundRef.current = rebuildQueueAround;
+  }, [computeBlockedKeys]);
 
   // Counterpart-only fetch (Davi's 0.6.5 log): a queue that came
   // from a Home shelf, a playlist or a restored session never ran
@@ -337,39 +265,14 @@ export default function usePlayerQueue({
         && !counterpartAttemptedRef.current.has(id);
     });
     if (!targets.length) return undefined;
-    // Quiet window: counterpart metadata is not needed for the
-    // first lyrics lines, so the fetches wait it out (urgent only
-    // near the track end). Queue identity changes while waiting
-    // must not reset the timer, or frequent start-of-track queue
-    // updates would postpone it forever.
-    const scheduleKey = targets
-      .map((item) => item.videoId || item.id).join('|');
-    if (counterpartScheduledKeyRef.current === scheduleKey) {
-      return undefined;
-    }
-    counterpartScheduledKeyRef.current = scheduleKey;
-    if (counterpartTimerRef.current) {
-      clearTimeout(counterpartTimerRef.current);
-      counterpartTimerRef.current = null;
-    }
-    const run = async () => {
-      counterpartTimerRef.current = null;
-      let first = true;
+    targets.forEach((item) => {
+      counterpartAttemptedRef.current.add(item.videoId || item.id);
+    });
+    let cancelled = false;
+    (async () => {
       for (const target of targets) {
+        if (cancelled) return;
         const videoId = target.videoId || target.id;
-        if (counterpartAttemptedRef.current.has(videoId)) continue;
-        const slot = queueRef.current.find(
-          (item) => (item?.videoId || item?.id) === videoId);
-        if (!slot || slot.counterpart
-            || slot.counterpartAbsentAuthoritative) continue;
-        if (!first) {
-          // eslint-disable-next-line no-await-in-loop
-          await new Promise((resolve) => {
-            setTimeout(resolve, COUNTERPART_GAP_MS);
-          });
-        }
-        first = false;
-        counterpartAttemptedRef.current.add(videoId);
         // eslint-disable-next-line no-await-in-loop
         const build = await buildRelatedQueue(target, {
           userId: userIdRef.current,
@@ -391,9 +294,9 @@ export default function usePlayerQueue({
           // request variant), so retrying that would only repeat
           // the same server answer.
           counterpartAttemptedRef.current.delete(videoId);
-          counterpartScheduledKeyRef.current = null;
           continue;
         }
+        if (cancelled) continue;
         const byVideoId = new Map();
         (build.tracks || []).forEach((item) => {
           const id = item?.videoId || item?.id;
@@ -438,14 +341,8 @@ export default function usePlayerQueue({
           return changed ? next : previous;
         });
       }
-    };
-    const waitMs = deferMs();
-    if (waitMs > 0) {
-      counterpartTimerRef.current = setTimeout(run, waitMs);
-    } else {
-      run();
-    }
-    return undefined;
+    })();
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queue, queueIndex]);
 
@@ -562,35 +459,16 @@ export default function usePlayerQueue({
   const scheduleQueuePrefetch = useCallback(() => {
     // The current track plays first; only preload when the native module is
     // free (no download/preparation of the current song in progress).
+    // Only the current track's own load blocks prefetch (native
+    // module busy). Requiring isPlaying delayed the window until
+    // playback status flipped, shrinking the head start.
     if (isLoadingRef.current) return;
-    // Quiet window: the prefetch window (next audios, clip and
-    // next lyrics) used to start the moment the track changed --
-    // branch removed the isPlaying wait -- and its extractions
-    // competed with the first lyrics lines. It now waits out the
-    // window unless the track is nearly over. Repeated calls
-    // while waiting keep the original timer.
-    const waitMs = deferMs();
-    if (waitMs > 0) {
-      if (!prefetchDeferTimerRef.current) {
-        prefetchDeferTimerRef.current = setTimeout(() => {
-          prefetchDeferTimerRef.current = null;
-          scheduleQueuePrefetchRef.current?.();
-        }, waitMs);
-      }
-      return;
-    }
-    if (prefetchDeferTimerRef.current) {
-      clearTimeout(prefetchDeferTimerRef.current);
-      prefetchDeferTimerRef.current = null;
-    }
     schedulePrefetch({
       queue: queueRef.current,
       currentIndex: queueIndexRef.current,
       mediaType: mediaTypeRef.current || 'audio',
     });
-  }, [deferMs]);
-  const scheduleQueuePrefetchRef = useRef(null);
-  scheduleQueuePrefetchRef.current = scheduleQueuePrefetch;
+  }, []);
 
   // Check/clean the cache in the background, protecting the current queue
   // window (current track + next 3 + previous ones), files being prepared/
@@ -625,25 +503,12 @@ export default function usePlayerQueue({
 
   useEffect(() => {
     scheduleQueuePrefetch();
-    // Cache maintenance scans files; it is never urgent at track
-    // start, so it also waits out the quiet window.
-    let maintenanceTimer = null;
-    if (!isLoading) {
-      const waitMs = deferMs();
-      if (waitMs > 0) {
-        maintenanceTimer = setTimeout(runCacheMaintenance, waitMs);
-      } else {
-        runCacheMaintenance();
-      }
-    }
+    if (!isLoading) runCacheMaintenance();
     // Avoid competing with the initial rebuild (queue is still just the seed).
     const canExtend = queueRef.current.length > 0;
     if (canExtend && queueMetaRef.current.seedKey) maybeExtendQueue().catch(error =>
       logEvent('PREFETCH', 'Extensão da fila falhou', { level: 'error', detail: { error: error.message } }));
-    return () => {
-      if (maintenanceTimer) clearTimeout(maintenanceTimer);
-    };
-  }, [queueIndex, queue, mediaType, isLoading, isPlaying, scheduleQueuePrefetch, maybeExtendQueue, runCacheMaintenance, deferMs]);
+  }, [queueIndex, queue, mediaType, isLoading, isPlaying, scheduleQueuePrefetch, maybeExtendQueue, runCacheMaintenance]);
 
   useEffect(() => {
     if (isLoading || queue.length - queueIndex >= QUEUE_EXTEND_THRESHOLD) return undefined;

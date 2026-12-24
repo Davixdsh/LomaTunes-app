@@ -12,7 +12,6 @@ import {
   trackIdentity,
 } from '../../utils/lomaMixTransition';
 import { backdropArtworkUrl, buildArtworkCandidates } from '../../utils/artworkUrl';
-import { trackStartDeferMs } from '../../utils/trackStartWork';
 import { cancelFrame, interpolatedPosition, requestFrame } from '../../utils/playbackClock';
 import { monotonicNowMs } from '../../services/diagnosticsService';
 import {
@@ -195,32 +194,6 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
   // state is recorded separately and never marks a layer ready.
   const nextSignature = signatureOf(nextTrack);
   useEffect(() => {
-    // Quiet window: warming the next cover is not needed for the
-    // first lyrics lines; defer it unless the track is nearly
-    // over. Position-based, so a seek near the end is urgent.
-    const clock = playbackRef.current.clockRef?.current;
-    const durationMs = playbackRef.current.durationMs || 0;
-    const positionMs = interpolatedPosition(
-      clock, monotonicNowMs(), true, durationMs);
-    const waitMs = trackStartDeferMs({
-      startedAtMs: Date.now() - positionMs,
-      nowMs: Date.now(),
-      remainingMs: durationMs ? durationMs - positionMs : null,
-    });
-    if (waitMs > 0) {
-      const timer = setTimeout(() => {
-        // Re-run by nudging readiness: the effect body below is
-        // idempotent (prefetch state guard), so simply call the
-        // same warm-up through a state-free retry marker.
-        warmNextArtworkRef.current?.();
-      }, waitMs);
-      return () => clearTimeout(timer);
-    }
-    return warmNextArtwork();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nextId, nextSignature]);
-
-  const warmNextArtwork = useCallback(() => {
     const track = nextTrackRef.current;
     if (!nextId || !track) return undefined;
     const state = readinessFor(track);
@@ -252,9 +225,7 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       markArtwork(track, ok ? 'prefetch-done' : 'prefetch-failed');
     }).catch(() => { if (!cancelled) markArtwork(track, 'prefetch-failed'); });
     return () => { cancelled = true; };
-  }, [nextId, markArtwork, readinessFor]);
-  const warmNextArtworkRef = useRef(null);
-  warmNextArtworkRef.current = warmNextArtwork;
+  }, [nextId, nextSignature, markArtwork, readinessFor]);
 
   // Runs on every track object, but with NO cleanup: same-id
   // metadata/counterpart/cover updates only refresh the reference
@@ -394,16 +365,6 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
         leadMs,
         hasNext: Boolean(nextTrackRef.current),
       });
-      if (state.phase === 'preload') {
-        // Mount preview layers at progress 0 so cover/backdrop
-        // images load before the fade; no visible change yet.
-        if (previewIdRef.current !== nextId) {
-          previewIdRef.current = nextId;
-          if (mountedRef.current) { setPreview(nextTrackRef.current); setLeadProgress(0); }
-        }
-        timer = setTimeout(tick, 100);
-        return;
-      }
       if (state.phase === 'idle') {
         // Outside the lead window: no preview, no per-frame work.
         // A slow 250 ms check is enough to enter the window; the

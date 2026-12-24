@@ -563,16 +563,12 @@ test('LomaMix direction: current visible until lead, gradual reveal', () => {
       assert.equal(skip.outgoing, 1 - p, os + ' outgoing fades out');
     }
   }
-  // Windows mechanism: preview fades IN over the opaque current
-  // layer, mounted after it with stable current keys. Keying
-  // current by preview id remounted it at lead start, its image
-  // reloaded and the current backdrop disappeared while the next
-  // rose in under a second (Davi 0.1.20Testing).
+  // Windows mechanism: current layer remounts on top when the preview
+  // appears (key includes preview id), so its fade-out paints over
+  // the next layer despite RNW Composition paint order.
   const view = read('LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js');
-  assert.match(view, /key="lomamix-current-cover"/);
-  assert.match(view, /key="lomamix-current-backdrop"/);
-  assert.ok(view.indexOf('lomamix-current-cover') < view.indexOf('lomamix-preview-cover'));
-  assert.ok(view.indexOf('lomamix-current-backdrop') < view.indexOf('lomamix-preview-backdrop'));
+  assert.match(view, /lomamix-current-cover-\$\{preview/);
+  assert.match(view, /lomamix-current-backdrop-\$\{preview/);
   // No visible LomaMix tag/button on the cover (Davi removed it);
   // fade proof gate removed 2026-12-24, Davi tests manually.
   assert.doesNotMatch(view, /Provar transição LomaMix/);
