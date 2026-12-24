@@ -122,6 +122,65 @@ inline bool Rollback() {
 inline bool JsonStringField(std::string const& json, std::string const& key,
                             std::string& out);
 
+// --- Native fingerprint gate (Davi 0.2.0Testing) -------------------
+// The fingerprint the JS download check compares lives INSIDE the
+// JS bundle (appIdentity.json), so it cannot vouch for the bundle
+// itself: after installing a new native build over an old applied
+// hot update, PrepareBundleRoot loaded the stale bundle over the
+// new binary with no check at all. The installer therefore also
+// ships native-fingerprint.json NEXT TO THE EXE (written by the
+// workflow from scripts/hotupdate-manifest.mjs, outside anything a
+// hot update can replace), and every hot-update entry point below
+// refuses a manifest whose nativeFingerprint differs from the
+// installed one. Missing/unreadable installed fingerprint fails
+// closed: compatibility cannot be proven, bundled files win.
+inline bool IsFingerprint(std::string const& value) {
+  if (value.size() != 64) return false;
+  for (char c : value) {
+    bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    if (!ok) return false;
+  }
+  return true;
+}
+
+inline std::filesystem::path ExeDirectory() {
+  wchar_t path[MAX_PATH]{};
+  if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return {};
+  return std::filesystem::path(path).parent_path();
+}
+
+inline std::string InstalledFingerprint(
+    std::filesystem::path const& appDirectory) {
+  std::string text;
+  if (!ReadTextFile(appDirectory / L"native-fingerprint.json", text)) {
+    return {};
+  }
+  std::string fingerprint;
+  if (!JsonStringField(text, "nativeFingerprint", fingerprint) ||
+      !IsFingerprint(fingerprint)) {
+    return {};
+  }
+  return fingerprint;
+}
+
+inline std::string ManifestFingerprint(
+    std::filesystem::path const& updateDir) {
+  std::string text;
+  if (!ReadTextFile(updateDir / L"manifest.json", text)) return {};
+  std::string fingerprint;
+  if (!JsonStringField(text, "nativeFingerprint", fingerprint) ||
+      !IsFingerprint(fingerprint)) {
+    return {};
+  }
+  return fingerprint;
+}
+
+inline bool MatchesInstalled(std::filesystem::path const& updateDir,
+                             std::string const& installed) {
+  return !installed.empty() &&
+         ManifestFingerprint(updateDir) == installed;
+}
+
 // Bundle root to load at startup. Testing only; main always gets the
 // installed Bundle folder. Runs the boot guard before returning a hot
 // bundle: first launch after apply counts an attempt, a second launch
@@ -137,6 +196,43 @@ inline std::wstring PrepareBundleRoot(std::wstring const& appDirectory,
     logLine = L"hotupdate: none applied, bundled files";
     return bundled;
   }
+  // Fingerprint gate BEFORE the boot guard: a hot update built for
+  // another native binary (e.g. applied under 0.1.x, then the
+  // 0.2.0 installer replaced the exe) must never load. Discard it;
+  // a previous copy that does match the installed native is
+  // promoted, otherwise the bundled files win.
+  std::wstring discardLog;
+  {
+    const std::string installed =
+        InstalledFingerprint(std::filesystem::path(appDirectory));
+    if (!MatchesInstalled(root / L"current", installed)) {
+      const std::string stale = ManifestFingerprint(root / L"current");
+      auto shortFp = [](std::string const& fp) {
+        return fp.empty()
+                   ? std::wstring(L"none")
+                   : std::wstring(fp.begin(),
+                                  fp.begin() + std::min<size_t>(12, fp.size()));
+      };
+      discardLog = L"hotupdate: discarded stale update (manifest " +
+                   shortFp(stale) + L" != installed native " +
+                   shortFp(installed) + L")";
+      std::filesystem::remove_all(root / L"current", ec);
+      if (MatchesInstalled(root / L"previous", installed)) {
+        std::filesystem::rename(root / L"previous", root / L"current", ec);
+        WriteState(false, 0);
+        if (ec || !std::filesystem::exists(bundle, ec)) {
+          logLine = discardLog + L", bundled files";
+          return bundled;
+        }
+        discardLog += L", restored matching previous; ";
+      } else {
+        std::filesystem::remove_all(root / L"previous", ec);
+        WriteState(false, 0);
+        logLine = discardLog + L", bundled files";
+        return bundled;
+      }
+    }
+  }
   bool pending = false;
   int attempts = 0;
   if (ReadState(pending, attempts) && pending) {
@@ -144,6 +240,18 @@ inline std::wstring PrepareBundleRoot(std::wstring const& appDirectory,
       Rollback();
       logLine = L"hotupdate: unacked boot, auto-rolled back";
       if (!std::filesystem::exists(bundle, ec)) return bundled;
+      // The rollback target predates the failed update and may
+      // predate the installed native too: same fingerprint gate.
+      const std::string installed =
+          InstalledFingerprint(std::filesystem::path(appDirectory));
+      if (!MatchesInstalled(root / L"current", installed)) {
+        std::filesystem::remove_all(root / L"current", ec);
+        std::filesystem::remove_all(root / L"previous", ec);
+        WriteState(false, 0);
+        logLine += L"; rollback target stale for installed native, "
+                   L"bundled files";
+        return bundled;
+      }
     } else {
       WriteState(true, attempts + 1);
     }
@@ -164,17 +272,24 @@ inline std::wstring PrepareBundleRoot(std::wstring const& appDirectory,
                                         std::min<size_t>(7, sourceCommit.size()));
     }
   }
-  logLine = L"hotupdate: loading applied update" + commit + L" from " +
-            (root / L"current" / L"Bundle").wstring();
+  logLine = discardLog + L"hotupdate: loading applied update" + commit +
+            L" from " + (root / L"current" / L"Bundle").wstring();
   return (root / L"current" / L"Bundle").wstring() + L"\\";
 }
 
-// python-app override for the embedded CPython sys.path (Testing only).
+// python-app override for the embedded CPython sys.path (Testing
+// only). Same fingerprint gate as the bundle: stale Python from an
+// update built for another native never shadows the shipped copy.
 inline std::wstring PythonAppOverride() {
   if (!lomatunes_identity::IsTesting()) return L"";
   auto dir = Root() / L"current" / L"python-app";
   std::error_code ec;
-  return std::filesystem::exists(dir, ec) ? dir.wstring() : L"";
+  if (!std::filesystem::exists(dir, ec)) return L"";
+  if (!MatchesInstalled(Root() / L"current",
+                        InstalledFingerprint(ExeDirectory()))) {
+    return L"";
+  }
+  return dir.wstring();
 }
 
 // --- Minimal JSON string-field extraction for JS payloads -------------
@@ -291,6 +406,8 @@ inline std::string HandleAction(std::string const& action,
     int attempts = 0;
     ReadState(pending, attempts);
     return Result(true,
+                  ",\"installedFingerprint\":\"" +
+                  InstalledFingerprint(ExeDirectory()) + "\"" +
                   ",\"hasCurrent\":" + std::string(hasCurrent ? "true" : "false") +
                   ",\"hasPrevious\":" +
                   std::string(std::filesystem::exists(root / L"previous", ec)
@@ -333,6 +450,13 @@ inline std::string HandleAction(std::string const& action,
             root / L"staging" / L"Bundle" / L"index.windows.bundle", ec) ||
         !std::filesystem::exists(root / L"staging" / L"manifest.json", ec)) {
       return Result(false, ",\"error\":\"staging incomplete\"");
+    }
+    // Defense in depth behind the JS download check: never activate
+    // an update built for another native binary.
+    if (!MatchesInstalled(root / L"staging",
+                          InstalledFingerprint(ExeDirectory()))) {
+      return Result(false,
+                    ",\"error\":\"native fingerprint mismatch\"");
     }
     std::filesystem::remove_all(root / L"previous", ec);
     if (std::filesystem::exists(root / L"current", ec)) {

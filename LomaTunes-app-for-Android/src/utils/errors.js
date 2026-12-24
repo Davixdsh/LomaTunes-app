@@ -107,6 +107,10 @@ const PERMANENT_PLAYER_CODES = new Set([
 // track on the first client that tripped the check.
 const RETRYABLE_PLAYER_CODES = new Set([
   'PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT', 'PLAYER_PLAY_ERROR',
+  // LomaAudioEngine decode/load failure (Testing): a fresh signed
+  // URL is exactly the recovery, same ladder as PLAYER_LOAD_ERROR.
+  // AUDIO_ENGINE_UNAVAILABLE/NOT_LOADED stay non-retryable.
+  'AUDIO_ENGINE_LOAD_FAILED',
   'PLAYER_RESUME_ERROR', 'STREAM_URL_EXPIRED', 'STREAM_TIMEOUT',
   'STREAM_CONNECTION_ERROR', 'STREAM_DNS_ERROR', 'STREAM_SSL_ERROR',
   'YTDLP_PROVIDER_BLOCKED', 'YTDLP_TIMEOUT', 'YTDLP_AUTH_REQUIRED',
@@ -192,6 +196,10 @@ function inferCode(input, context, stage, source, httpStatus) {
   // (prefetch-skip is not a failure) must survive any HTTP digits
   // that happen to appear in the message text.
   if (supplied && (supplied.startsWith('WINDOWS_') || supplied.startsWith('FFMPEG_') || supplied.startsWith('WEBVIDEO_') || supplied.startsWith('WEBVIEW2_') || supplied.startsWith('LOCAL_'))) return supplied;
+  // LomaAudioEngine codes carry the real stage/code evidence;
+  // dropping them turned every engine failure into a generic
+  // PLAYER_LOAD_ERROR with an empty nativeLog (Davi 0.2.0Testing).
+  if (supplied && supplied.startsWith('AUDIO_ENGINE_')) return supplied;
   if (httpStatus) {
     if (source === 'BACKEND') return `BACKEND_HTTP_${httpStatus}`;
     return HTTP_CODE_BY_STATUS[httpStatus] || `STREAM_HTTP_${httpStatus}`;
@@ -364,6 +372,12 @@ export function createStreamDiagnostic(input = {}, context = {}) {
       context.extractionAttempts || error.extraction_attempts
       || error.extractionAttempts),
     causes: context.causes || error.causes,
+    // Native engine evidence (LomaAudioEngine diagnostic): stage,
+    // exit/HRESULT codes survive into the final failure log.
+    engine: error.diagnostic?.engine || error.engine,
+    engineStage: error.diagnostic?.stage || error.engineStage,
+    nativeCode: error.diagnostic?.nativeCode ?? error.nativeCode,
+    nativeHr: error.diagnostic?.nativeHr ?? error.nativeHr,
   };
 
   Object.entries(optional).forEach(([key, value]) => {

@@ -34,12 +34,23 @@ bool headerSafe(const std::string& name, const std::string& value) {
 
 std::vector<std::string> buildFfmpegArgs(const DecoderConfig& config) {
   // Argument vector, no shell: input is exactly one argv entry even
-  // if it contains spaces or quotes. -re is not used: decode as
-  // fast as the ring drains; the audio callback is the clock.
+  // if it contains spaces or quotes.
   std::vector<std::string> args = {config.ffmpegPath, "-v", "error",
                                    "-nostdin"};
   const bool http = isHttp(config.input);
   if (http) {
+    // Pace HTTP reads at native rate (Davi 0.2.0Testing: audio
+    // started, then died ~5-7 s in and the JS ladder reloaded).
+    // Unpaced, FFmpeg decoded as fast as the ring drained: it
+    // burst-filled the ring, blocked on the stdout pipe and stopped
+    // reading the signed googlevideo socket, which then dropped /
+    // throttled the connection; the ring drained into a decode
+    // error. -readrate 1 (=-re) keeps the socket reading
+    // continuously like a player; the 2 s initial burst preserves
+    // the fast prebuffer/start and gives a jitter cushion. Local
+    // files keep decoding as fast as the ring drains.
+    args.insert(args.end(), {"-readrate", "1",
+                             "-readrate_initial_burst", "2"});
     std::string block;
     for (const auto& [name, value] : config.headers) {
       if (!headerSafe(name, value)) continue;
@@ -56,8 +67,17 @@ std::vector<std::string> buildFfmpegArgs(const DecoderConfig& config) {
     if (!block.empty()) args.insert(args.end(), {"-headers", block});
     // Signed stream URLs drop connections; reconnect resumes the
     // same URL (Range is FFmpeg's own, never the caller's header).
-    args.insert(args.end(), {"-reconnect", "1", "-reconnect_streamed",
-                             "1", "-reconnect_delay_max", "5"});
+    // Network errors and transient HTTP statuses reconnect too --
+    // a long pause fills the ring, blocks the pipe and can idle
+    // the socket past the server's timeout, so resuming must be
+    // able to re-establish it. 403/410 are NOT reconnected: an
+    // expired signature needs a fresh URL from the JS ladder, not
+    // retries against the dead one.
+    args.insert(args.end(),
+                {"-reconnect", "1", "-reconnect_streamed", "1",
+                 "-reconnect_on_network_error", "1",
+                 "-reconnect_on_http_error", "408,429,500,502,503,504",
+                 "-reconnect_delay_max", "5"});
   }
   if (std::isfinite(config.startSeconds) && config.startSeconds > 0.001) {
     char buf[32];

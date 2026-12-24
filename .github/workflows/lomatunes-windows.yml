@@ -446,6 +446,16 @@ jobs:
             Rename-Item (Join-Path $distDir 'LomaTunes.exe') 'LomaTunesTesting.exe'
             # Testing never self-updates into the main app.
             Remove-Item (Join-Path $distDir 'LomaTunes-Update.ps1') -ErrorAction SilentlyContinue
+            # Installed native fingerprint NEXT TO THE EXE, outside
+            # anything a hot update can replace: HotUpdate.h refuses
+            # an applied update whose manifest fingerprint differs
+            # (stale bundle over a new native, Davi 0.2.0Testing).
+            # Same value embedded in the bundle's appIdentity.json.
+            $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
+            if ($fingerprint -notmatch '^[0-9a-f]{64}$') { throw "Bad native fingerprint: $fingerprint" }
+            $fpJson = @{ nativeFingerprint = $fingerprint; versionDisplay = $versionDisplay } | ConvertTo-Json -Compress
+            Set-Content -Path (Join-Path $distDir 'native-fingerprint.json') -Value $fpJson -Encoding utf8
+            Write-Host "Installed native fingerprint file: $($fingerprint.Substring(0,12))"
             $identityDefs = @('/DPRODUCTNAME=LomaTunes Testing','/DEXENAME=LomaTunesTesting.exe','/DDATADIRNAME=LomaTunes Testing','/DINSTALLDIRNAME=LomaTunes Testing',"/DVERSIONDISPLAY=$versionDisplay")
           }
           if ('${{ inputs.installer_variant }}' -eq 'online') {
@@ -502,6 +512,17 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $ffmpegVersion -notmatch 'ffmpeg version') { throw "Installed ffmpeg.exe -version failed: $ffmpegVersion" }
           if ($ffmpegVersion -match '--enable-gpl' -or $ffmpegVersion -match '--enable-nonfree') { throw 'Installed ffmpeg.exe is a GPL/nonfree build' }
           Write-Host "Installed FFmpeg OK: $(($ffmpegVersion -split "`n")[0].Trim()) (static, no DLLs)"
+          if ($testing) {
+            # LomaAudioEngine HTTP pacing/reconnect args must exist in
+            # the bundled minimal FFmpeg, or every stream load fails
+            # at spawn. Prove them on the installed binary.
+            $ffmpegHelp = & (Join-Path $appDir 'ffmpeg\ffmpeg.exe') -hide_banner -h full 2>&1 | Out-String
+            foreach ($opt in @('readrate_initial_burst','reconnect_on_network_error','reconnect_on_http_error')) {
+              if ($ffmpegHelp -notmatch $opt) { throw "Installed ffmpeg.exe lacks -$opt (audio engine pacing/reconnect)" }
+            }
+            Write-Host 'Installed FFmpeg pacing/reconnect options present'
+            if (-not (Test-Path (Join-Path $appDir 'native-fingerprint.json'))) { throw 'Installed app missing native-fingerprint.json' }
+          }
           $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$appName.lnk"
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing' }
           if (-not (Test-Path "$env:USERPROFILE\Desktop\$appName.lnk")) { throw 'Desktop shortcut missing by default' }
@@ -515,16 +536,47 @@ jobs:
           Write-Host "Installer cache clear OK; user data preserved; version $packageVersion"
           .\scripts\workflow-timing.ps1 mark install_end
           if ($testing) {
-            # Prove an APPLIED hot update actually loads (0.1.7Testing
-            # shipped a BundleRootPath one folder too high, so the
-            # update never loaded and silently rolled back). Seed
-            # current/ with a copy of the installed bundle+python and
-            # a pending boot state, exactly like activate() leaves it.
+            $installedFp = (Get-Content (Join-Path $appDir 'native-fingerprint.json') -Raw | ConvertFrom-Json).nativeFingerprint
+            if ($installedFp -notmatch '^[0-9a-f]{64}$') { throw "Installed native-fingerprint.json invalid: $installedFp" }
             $hotCurrent = Join-Path $dataDir 'hotupdate\current'
+            # Phase 1 (Davi 0.2.0Testing): a STALE applied update --
+            # manifest fingerprint from another native build -- must
+            # be discarded at startup and the bundled files loaded,
+            # never the stale bundle over the new binary.
             New-Item -ItemType Directory -Force (Join-Path $hotCurrent 'Bundle') | Out-Null
             Copy-Item (Join-Path $appDir 'Bundle\index.windows.bundle') (Join-Path $hotCurrent 'Bundle\index.windows.bundle')
             Copy-Item (Join-Path $appDir 'python-app') (Join-Path $hotCurrent 'python-app') -Recurse
-            $seedManifest = @{ format = 1; versionDisplay = $version; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = ('0' * 64); files = @() } | ConvertTo-Json -Compress
+            $staleManifest = @{ format = 1; versionDisplay = $version; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = ('0' * 64); files = @() } | ConvertTo-Json -Compress
+            Set-Content (Join-Path $hotCurrent 'manifest.json') $staleManifest -Encoding utf8
+            Set-Content (Join-Path $dataDir 'hotupdate\state.json') '{"pending":false,"attempts":0}' -Encoding utf8
+            Start-Process (Join-Path $appDir $exeName) -WorkingDirectory $appDir
+            $staleApp = $null
+            foreach ($i in 1..20) {
+              Start-Sleep -Seconds 1
+              $staleApp = Get-Process -Name $procName -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($staleApp) { break }
+            }
+            if (-not $staleApp) { throw 'Stale-hotupdate phase: process did not start' }
+            Start-Sleep -Seconds 8
+            $staleLog = "$env:LOCALAPPDATA\$appName\logs\startup.log"
+            $staleLogText = if (Test-Path $staleLog) { Get-Content $staleLog -Raw } else { '' }
+            Stop-Process -Id $staleApp.Id -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            if ($staleLogText -notmatch 'hotupdate: discarded stale update') {
+              throw 'Stale hot update was not discarded (see startup.log)'
+            }
+            if (Test-Path $hotCurrent) { throw 'Stale hot update current/ still present after discard' }
+            Write-Host 'Stale hot update discarded at startup; bundled files loaded'
+            # Phase 2: prove an APPLIED hot update with the MATCHING
+            # fingerprint actually loads (0.1.7Testing shipped a
+            # BundleRootPath one folder too high, so the update never
+            # loaded and silently rolled back). Seed current/ with a
+            # copy of the installed bundle+python and a pending boot
+            # state, exactly like activate() leaves it.
+            New-Item -ItemType Directory -Force (Join-Path $hotCurrent 'Bundle') | Out-Null
+            Copy-Item (Join-Path $appDir 'Bundle\index.windows.bundle') (Join-Path $hotCurrent 'Bundle\index.windows.bundle')
+            Copy-Item (Join-Path $appDir 'python-app') (Join-Path $hotCurrent 'python-app') -Recurse
+            $seedManifest = @{ format = 1; versionDisplay = $version; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = $installedFp; files = @() } | ConvertTo-Json -Compress
             Set-Content (Join-Path $hotCurrent 'manifest.json') $seedManifest -Encoding utf8
             Set-Content (Join-Path $dataDir 'hotupdate\state.json') '{"pending":true,"attempts":0}' -Encoding utf8
             Write-Host 'Seeded applied hot update for boot-path proof'

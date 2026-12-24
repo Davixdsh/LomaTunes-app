@@ -67,6 +67,11 @@ export function nativeFingerprint() {
     }
   };
   addTree('LomaTunes-app-for-Windows/native');
+  // The shared LomaAudioEngine is native too: an engine change
+  // (e.g. FFmpeg pacing) must change the fingerprint, or a stale
+  // hot bundle would pass the gate over a new binary.
+  addTree('shared/native/loma-audio-engine',
+    (rel) => !rel.includes('/tests/'));
   addTree('LomaTunes-app-for-Windows/windows/LomaTunesWindows',
     (rel) => !rel.includes('/codegen/') && !rel.endsWith('.g.cpp') &&
              !rel.endsWith('.g.h') && !rel.endsWith('.g.props') &&

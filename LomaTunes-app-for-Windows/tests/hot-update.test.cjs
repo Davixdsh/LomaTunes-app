@@ -289,3 +289,24 @@ test('lyrics: candidates array declared after parallel providers', () => {
   const lyrics = read('LomaTunes-app-for-Android/src/services/lyricsService.js');
   assert.match(lyrics, /await Promise\.all\(\[isrcChain, othersChain, lrclibChain\]\);\s+const candidates = \[\];/);
 });
+
+test('0.2.1: stale hot update discarded by installed fingerprint gate', () => {
+  const native = read('LomaTunes-app-for-Windows/native/LomaTunesPlayer/HotUpdate.h');
+  // Installed fingerprint ships next to the exe, outside anything a
+  // hot update can replace; bundle, Python override and activate
+  // all gate on it, failing closed when it is missing.
+  assert.match(native, /native-fingerprint\.json/);
+  assert.match(native, /hotupdate: discarded stale update/);
+  assert.match(native, /MatchesInstalled\(root \/ L"current", installed\)/);
+  assert.match(native, /MatchesInstalled\(Root\(\) \/ L"current"/);
+  assert.match(native, /native fingerprint mismatch/);
+  // Workflow writes the file into the Testing dist before NSIS and
+  // CI seeds both a stale (discarded) and a matching (loaded) update.
+  const wf = read('.github/workflows/lomatunes-windows.yml');
+  assert.match(wf, /native-fingerprint\.json/);
+  assert.match(wf, /discarded stale update/);
+  assert.match(wf, /nativeFingerprint = \$installedFp/);
+  // The shared audio engine is native: it feeds the fingerprint.
+  const tool = read('LomaTunes-app-for-Windows/scripts/hotupdate-manifest.mjs');
+  assert.match(tool, /shared\/native\/loma-audio-engine/);
+});

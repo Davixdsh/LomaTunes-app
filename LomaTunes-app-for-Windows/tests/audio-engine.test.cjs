@@ -202,3 +202,35 @@ test('windows device: WASAPI shared pinned, HRESULT diagnostics', () => {
   assert.match(wf, /loma_audio_engine_smoke/);
   assert.doesNotMatch(wf, /makensis|gh release|publish/);
 });
+
+test('0.2.1: HTTP pacing, reconnect and ring cushion', () => {
+  const decoder = read('shared/native/loma-audio-engine/src/Decoder.cpp');
+  // Native-rate HTTP reads + burst prebuffer; local files unpaced
+  // (the args only exist inside the http branch).
+  assert.match(decoder, /"-readrate", "1"/);
+  assert.match(decoder, /"-readrate_initial_burst", "2"/);
+  assert.match(decoder, /"-reconnect_on_network_error", "1"/);
+  assert.match(decoder, /"-reconnect_on_http_error", "408,429,500,502,503,504"/);
+  assert.doesNotMatch(decoder, /reconnect_on_http_error", "[^"]*403/);
+  const deck = read('shared/native/loma-audio-engine/include/Deck.hpp');
+  assert.match(deck, /ringCapacityFrames = 1u << 19/);
+  // CI proves the options exist in the bundled minimal FFmpeg.
+  const wf = read('.github/workflows/lomatunes-windows.yml');
+  assert.match(wf, /readrate_initial_burst/);
+  assert.match(wf, /reconnect_on_network_error/);
+});
+
+test('0.2.1: engine diagnostic survives to the final failure log', () => {
+  const errors = read(A + 'src/utils/errors.js');
+  // Code preserved (not remapped to PLAYER_LOAD_ERROR) and the
+  // load failure stays retryable so the fresh-URL ladder runs.
+  assert.match(errors, /supplied\.startsWith\('AUDIO_ENGINE_'\)/);
+  assert.match(errors, /'AUDIO_ENGINE_LOAD_FAILED',\n/);
+  assert.match(errors, /engineStage: error\.diagnostic\?\.stage/);
+  const media = read(A + 'src/services/mediaService.js');
+  assert.match(media, /diagnostic: status\.diagnostic \|\| null/);
+  assert.match(media, /nativeLog: error\.nativeLog \|\| ''/);
+  const hook = read(A + 'src/screens/player/usePlayerPlayback.js');
+  assert.match(hook, /playbackError\.nativeLog = result\.nativeLog/);
+  assert.match(hook, /engineStage: finalDiagnostic\.engineStage/);
+});

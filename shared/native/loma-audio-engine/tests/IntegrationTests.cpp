@@ -100,6 +100,18 @@ TEST(ffmpeg_args_headers_seek_and_sanitization) {
   CHECK(std::find(args.begin(), args.end(), "-ss") <
         std::find(args.begin(), args.end(), "-i"));
   CHECK(hasArg(args, "-reconnect"));
+  // HTTP pacing (0.2.0Testing died ~5-7 s in): native-rate reads
+  // with a 2 s burst, before -i; reconnect on network/transient
+  // HTTP errors, never on an expired signature (403/410).
+  CHECK(argAfter(args, "-readrate") == "1");
+  CHECK(argAfter(args, "-readrate_initial_burst") == "2");
+  CHECK(std::find(args.begin(), args.end(), "-readrate") <
+        std::find(args.begin(), args.end(), "-i"));
+  CHECK(argAfter(args, "-reconnect_on_network_error") == "1");
+  const std::string httpErrors = argAfter(args, "-reconnect_on_http_error");
+  CHECK(httpErrors.find("503") != std::string::npos);
+  CHECK(httpErrors.find("403") == std::string::npos);
+  CHECK(httpErrors.find("410") == std::string::npos);
   CHECK(argAfter(args, "-map") == "0:a:0");
   CHECK(argAfter(args, "-f") == "f32le");
 
@@ -109,6 +121,9 @@ TEST(ffmpeg_args_headers_seek_and_sanitization) {
   CHECK(!hasArg(local, "-headers"));
   CHECK(!hasArg(local, "-user_agent"));
   CHECK(!hasArg(local, "-reconnect"));
+  // Local files decode fast: no pacing, no reconnect flags.
+  CHECK(!hasArg(local, "-readrate"));
+  CHECK(!hasArg(local, "-reconnect_on_network_error"));
   CHECK(argAfter(local, "-ss") == "12.500");
 
   // No seek at zero.

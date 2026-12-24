@@ -597,7 +597,11 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
             });
           }
         }
-        playbackStatus = { ...playbackStatus, isLoaded: status.isLoaded, isPlaying: status.isPlaying, position: status.positionMillis || 0, duration: status.durationMillis || 0, didJustFinish: !!status.didJustFinish, error: status.error || null };
+        // Forward the native diagnostic/nativeLog too: stripping
+        // them here left usePlayerPlayback with a bare error string,
+        // which became a generic PLAYER_LOAD_ERROR with empty
+        // nativeLog in the final failure log (Davi 0.2.0Testing).
+        playbackStatus = { ...playbackStatus, isLoaded: status.isLoaded, isPlaying: status.isPlaying, position: status.positionMillis || 0, duration: status.durationMillis || 0, didJustFinish: !!status.didJustFinish, error: status.error || null, errorCode: status.errorCode || null, audioEngine: status.audioEngine === true, diagnostic: status.diagnostic || null, nativeLog: status.nativeLog || '' };
         statusCallbacks.forEach(cb => cb(playbackStatus));
         if (onStatusChange) onStatusChange(playbackStatus);
         // didJustFinish is an event, not state: clear it after dispatch so
@@ -665,7 +669,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     return { success: true, sound, source: streamResult.source || 'local-ytdlp' };
   } catch (error) {
     const diagnostic = createStreamDiagnostic(error, { stage: 'PLAYER_LOAD', source: 'EXOPLAYER_OKHTTP', mediaType: 'audio', streamDiagnostics: currentStreamDiagnostics, retryAttempt, retryPerformed: retryAttempt > 1 });
-    return { success: false, code: diagnostic.code || 'PLAYER_ERROR', error: diagnostic.message || error.message, diagnostic };
+    return { success: false, code: diagnostic.code || 'PLAYER_ERROR', error: diagnostic.message || error.message, diagnostic, nativeLog: error.nativeLog || '' };
   }
 }
 

@@ -547,6 +547,7 @@ export default function usePlayerPlayback({
           const playbackError = new Error(result.error || 'Falha ao reproduzir áudio.');
           playbackError.code = result.code;
           playbackError.diagnostic = result.diagnostic;
+          playbackError.nativeLog = result.nativeLog || '';
           throw playbackError;
         }
         if (generation !== loadGenerationRef.current) return supersededResult(chainId);
@@ -854,6 +855,13 @@ export default function usePlayerPlayback({
           retryAttempt,
           httpStatus: getHttpStatus(finalDiagnostic) || null,
           cacheInvalidated: opts.cacheInvalidated === true,
+          // Native engine evidence, never an empty shell: code,
+          // stage and exit/HRESULT from the diagnostic itself.
+          code: finalDiagnostic.code || err.code || 'UNKNOWN',
+          engine: finalDiagnostic.engine || err.diagnostic?.engine || null,
+          engineStage: finalDiagnostic.engineStage || err.diagnostic?.stage || null,
+          nativeCode: finalDiagnostic.nativeCode ?? err.diagnostic?.nativeCode ?? null,
+          nativeHr: finalDiagnostic.nativeHr ?? err.diagnostic?.nativeHr ?? null,
           // Same last-12-lines array as the videoclip failure log, so
           // the native evidence survives the 400-char sanitize.
           nativeLog: String(err.nativeLog || '').split(' | ').filter(Boolean).slice(-12),

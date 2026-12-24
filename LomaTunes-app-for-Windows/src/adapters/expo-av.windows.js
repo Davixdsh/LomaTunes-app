@@ -208,6 +208,9 @@ class PlaybackHandle {
           mediaType: this.mediaType, generation,
           error: error?.message || String(error),
           errorCode: error?.code || 'PLAYER_LOAD_ERROR',
+          audioEngine: !!error?.diagnostic,
+          diagnostic: error?.diagnostic || null,
+          nativeLog: error?.nativeLog || '',
         }), generation, true);
         // A timed-out native load must not open later behind an error UI.
         invalidateSession(session);

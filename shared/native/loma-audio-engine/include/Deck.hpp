@@ -21,7 +21,10 @@ struct FrameSource {
 
 class Deck final : public FrameSource {
  public:
-  explicit Deck(std::uint64_t ringCapacityFrames = 1u << 18)
+  // 1<<19 frames = ~10.9 s at 48 kHz (2 MB/deck): cushion against
+  // CDN jitter/throttling so a slow stretch underruns late, not
+  // at the old ~5.5 s mark where 0.2.0Testing died.
+  explicit Deck(std::uint64_t ringCapacityFrames = 1u << 19)
       : ring_(ringCapacityFrames), decoder_(ring_) {}
   // Empty placeholder deck (no next track): exhausted from birth so
   // the Mixer ends cleanly instead of waiting for data forever.
