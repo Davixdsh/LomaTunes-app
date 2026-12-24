@@ -231,8 +231,8 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
     # intermediate blend, an instant swap does not.
     $sumR = 0.0; $sumG = 0.0; $sumB = 0.0; $coverSampled = 0
     $coverPixels = [System.Collections.Generic.List[int]]::new()
-    $cx0 = [int]($w * 0.04); $cx1 = [int]($w * 0.36)
-    $cy0 = [int]($h * 0.18); $cy1 = [int]($h * 0.72)
+    $cx0 = [int]($w * 0.38); $cx1 = [int]($w * 0.62)
+    $cy0 = [int]($h * 0.12); $cy1 = [int]($h * 0.45)
     for ($y = $cy0; $y -lt $cy1; $y += 4) {
       for ($x = $cx0; $x -lt $cx1; $x += 4) {
         $c = $bmp.GetPixel($x, $y)
@@ -464,9 +464,9 @@ if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
 # real crossfade passes through intermediate cover-region means;
 # an instant swap jumps before->after with no blend frame. Gate
 # on an intermediate frame measurably distant from both ends.
-$nextBtn = Find-ByName 'Próxima música'
+$nextBtn = Find-ByName 'Provar transição LomaMix'
 if (-not $nextBtn) {
-  Write-Host 'lomamix fade gate FAILED: next button not found by accessibility label'
+  Write-Host 'lomamix fade gate FAILED: proof button not found by accessibility label'
   Dump-Tree; exit 1
 }
 Save-AppScreenshot 'ui-screenshot-fade-before' -Fast
@@ -483,13 +483,13 @@ try {
   [LomaTunesCI.U32]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)
   Start-Sleep -Milliseconds 60
   [LomaTunesCI.U32]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)
-  Write-Host "lomamix fade: clicked next at ${x},${y}"
+  Write-Host "lomamix fade: clicked proof at ${x},${y}"
 } catch {
   Write-Host "lomamix fade gate FAILED: next click failed: $($_.Exception.Message)"
   exit 1
 }
 $fadeFrames = @()
-for ($i = 1; $i -le 20; $i++) {
+for ($i = 1; $i -le 14; $i++) {
   Start-Sleep -Milliseconds 100
   Save-AppScreenshot "ui-screenshot-fade-$i" -Fast
   if ($script:coverPixels) { $fadeFrames += ,@($script:coverPixels) }

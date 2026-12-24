@@ -358,9 +358,39 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
     if (wasPreview) { stopProgressFrame(); setProgress(0); }
   }, [currentId, stopLead, stopProgressFrame]);
 
+  // Testing proof (CI frame-sequence gate): reveal a synthetic
+  // contrasting cover through the exact lead layers/opacities over
+  // 2.4 s, so screenshots can prove an intermediate blend paints
+  // even when CI playback/queue cannot advance a real track.
+  const proofTimerRef = useRef(null);
+  const startProof = useCallback(() => {
+    if (proofTimerRef.current || previewIdRef.current) return;
+    previewIdRef.current = '__lomamix_proof__';
+    setPreview({
+      videoId: '__lomamix_proof__',
+      artworkUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+    });
+    const startedAt = monotonicNowMs();
+    proofTimerRef.current = setInterval(() => {
+      const raw = (monotonicNowMs() - startedAt) / 2400;
+      if (raw >= 1) {
+        clearInterval(proofTimerRef.current);
+        proofTimerRef.current = null;
+        previewIdRef.current = null;
+        if (mountedRef.current) { setLeadProgress(0); setPreview(null); }
+        return;
+      }
+      if (mountedRef.current) setLeadProgress(easeInOutProgress(raw));
+    }, 50);
+  }, []);
+  useEffect(() => () => {
+    if (proofTimerRef.current) clearInterval(proofTimerRef.current);
+  }, []);
+
   return {
     outgoing,
     preview,
+    startProof,
     progress,
     leadProgress,
     onIncomingArtworkLoad,

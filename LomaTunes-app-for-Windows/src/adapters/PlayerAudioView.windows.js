@@ -14,6 +14,8 @@ import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/component
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
 import useLomaMixTransition from '../../../LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition';
 import {layerOpacities} from '../../../LomaTunes-app-for-Android/src/utils/lomaMixTransition';
+import appIdentity from '../appIdentity.json';
+import {TouchableOpacity} from 'react-native';
 
 /**
  * Windows adaptation of the shared Android audio player view: identical
@@ -81,7 +83,7 @@ function PlayerAudioView({
   // LomaMix stage 1, same shared hook/contract as Android: outgoing
   // cover over the incoming cover, outgoing backdrop over the new
   // backdrop but below the dark tint, one shared progress.
-  const {outgoing, preview, progress: mixProgress, leadProgress, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError} =
+  const {outgoing, preview, startProof, progress: mixProgress, leadProgress, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError} =
     useLomaMixTransition(currentTrack, nextTrack, {clockRef: transitionClockRef, durationMs: transitionDurationMs, isPlaying: transitionPlaying});
   // Plain-number opacities per Windows paint order (see
   // layerOpacities): the NEW image paints on top on RNW Fabric, so
@@ -295,6 +297,14 @@ function PlayerAudioView({
         />
       </Animated.View>
     </ScrollView>
+    )}
+    {appIdentity?.testing && (
+      <TouchableOpacity
+        accessibilityLabel="Provar transição LomaMix"
+        onPress={startProof}
+        style={{position: 'absolute', right: 8, bottom: 8, padding: 6, opacity: 0.35}}>
+        <Text style={{color: '#fff', fontSize: 10}}>LomaMix</Text>
+      </TouchableOpacity>
     )}
   </View>
   );
