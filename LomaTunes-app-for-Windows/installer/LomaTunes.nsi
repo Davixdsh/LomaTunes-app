@@ -51,7 +51,7 @@ SetCompressor /SOLID lzma
 ; Identity defines: main defaults; Testing build overrides all of
 ; them (/DPRODUCTNAME="LomaTunes Testing" /DEXENAME=LomaTunesTesting.exe
 ; /DDATADIRNAME="LomaTunes Testing" /DINSTALLDIRNAME="LomaTunes Testing"
-; /DVERSIONDISPLAY=0.1.2Testing). Testing versions ALWAYS end in
+; /DVERSIONDISPLAY=0.1.3Testing). Testing versions ALWAYS end in
 ; "Testing"; VERSION stays numeric for Windows metadata.
 !ifndef PRODUCTNAME
   !define PRODUCTNAME "LomaTunes"
