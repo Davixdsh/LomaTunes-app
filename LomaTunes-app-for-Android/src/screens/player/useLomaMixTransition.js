@@ -218,12 +218,15 @@ export default function useLomaMixTransition(currentTrack, nextTrack) {
     uri => markIncoming('backdrop', 'backdrop-error', uri), [markIncoming]);
   const onNextArtworkLoad = useCallback(
     uri => markNext('cover', 'cover-load', uri), [markNext]);
-  const onNextArtworkError = useCallback(
-    uri => markNext('cover', 'cover-error', uri), [markNext]);
+  // A hidden preload layer's error is NOT definitive failure: on
+  // RNW an (almost) invisible image may error without ever being
+  // decoded, and settling readiness on it faded straight to the
+  // grey placeholder. Only the visible incoming layer's error (or
+  // the bounded timeout) settles a layer as failed.
+  const onNextArtworkError = useCallback(() => {}, []);
   const onNextBackdropLoad = useCallback(
     uri => markNext('backdrop', 'backdrop-load', uri), [markNext]);
-  const onNextBackdropError = useCallback(
-    uri => markNext('backdrop', 'backdrop-error', uri), [markNext]);
+  const onNextBackdropError = useCallback(() => {}, []);
 
   return {
     outgoing,

@@ -39,6 +39,8 @@ function TrackArtwork({
   blurRadius,
   onArtworkLoad,
   onArtworkError,
+  transparentPlaceholder = false,
+  recordFailures = true,
   children,
 }) {
   const candidates = useMemo(() => {
@@ -90,7 +92,8 @@ function TrackArtwork({
 
   if (!current) {
     return (
-      <View style={[styles.fill, style, styles.clip, styles.placeholder]} pointerEvents="none">
+      <View style={[styles.fill, style, styles.clip, styles.placeholder,
+        transparentPlaceholder && styles.transparentPlaceholder]} pointerEvents="none">
         {children != null ? children : <Text style={styles.placeholderText}>{placeholderText}</Text>}
       </View>
     );
@@ -108,7 +111,7 @@ function TrackArtwork({
         onLoad={event => {
           const { width, height } = event.nativeEvent?.source || {};
           if (width > 0 && width <= 120 && /\/(?:maxresdefault|sddefault)\.jpg$/.test(current)) {
-            rememberArtworkFailed(current);
+            if (recordFailures) rememberArtworkFailed(current);
             advanceFrom(current);
             return;
           }
@@ -123,7 +126,7 @@ function TrackArtwork({
           // Stale error from a previous track/URL must not advance
           // (or exhaust) the current candidate list.
           if (candidates[index] !== current) return;
-          rememberArtworkFailed(current);
+          if (recordFailures) rememberArtworkFailed(current);
           if (index + 1 >= candidates.length && !loaded) onArtworkError?.(current);
           advanceFrom(current);
         }}
@@ -146,6 +149,13 @@ const styles = {
     backgroundColor: '#3d3d3d',
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  // Hidden LomaMix preload/outgoing layers must never paint the
+  // grey placeholder over the current cover/backdrop (Davi
+  // 0.1.3Testing: entering the Player, cover+backdrop went grey
+  // when the queue arrived and the preload layer mounted).
+  transparentPlaceholder: {
+    backgroundColor: 'transparent',
   },
   placeholderText: {
     fontSize: 24,
