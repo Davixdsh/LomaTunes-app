@@ -64,12 +64,13 @@ jobs:
             lib="build-jni-$abi/libloma_audio_engine_jni.so"
             test -f "$lib"
             # Every Kotlin external must resolve in the library.
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" \
+              -D --defined-only "$lib" > "symbols-$abi.txt"
             for sym in nativeCreate nativeLoad nativePlay nativePause \
                        nativeStop nativeUnload nativeSeekTo \
                        nativeSetVolume nativeSetMuted nativeStatusJson; do
-              "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" \
-                -D --defined-only "$lib" | grep -q \
-                "Java_com_lomatunes_app_LomaAudioEngineModule_$sym" \
+              grep -q "Java_com_lomatunes_app_LomaAudioEngineModule_$sym" \
+                "symbols-$abi.txt" \
                 || { echo "Missing JNI symbol $sym for $abi"; exit 1; }
             done
             echo "$abi JNI OK: $(stat -c%s "$lib") bytes"
