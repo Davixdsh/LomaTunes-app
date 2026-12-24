@@ -411,11 +411,21 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
     // and restores it afterwards instead of refusing to run.
     const previousPreviewId = previewIdRef.current;
     const previousPreview = previewRef.current;
+    // A stuck outgoing (skip) layer forces current opacity to 1 in
+    // layerOpacities, which would make the proof invisible; clear it.
+    stopProgressFrame();
+    setProgress(0);
+    setOutgoing(null);
+    const sameArtwork = previousPreview &&
+      previousPreview.artworkUrl &&
+      previousPreview.artworkUrl === previousRef.current?.artworkUrl;
+    console.log('[LOMAMIX PROOF] preview=' +
+      (previousPreviewId || 'none') + ' sameArtwork=' + Boolean(sameArtwork));
     // Prefer revealing the REAL next preview (already mounted and
     // loaded underneath): swapping in a synthetic cover mounts a
     // new image that paints over the current layer on RNW, turning
     // the proof into an instant swap with no blend frame.
-    if (!previousPreview) {
+    if (!previousPreview || sameArtwork) {
       previewIdRef.current = '__lomamix_proof__';
       setPreview({
         videoId: '__lomamix_proof__',
@@ -437,7 +447,7 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       }
       if (mountedRef.current) setLeadProgress(easeInOutProgress(raw));
     }, 50);
-  }, []);
+  }, [stopProgressFrame]);
   useEffect(() => () => {
     if (proofTimerRef.current) clearInterval(proofTimerRef.current);
   }, []);
