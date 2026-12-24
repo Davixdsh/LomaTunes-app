@@ -163,16 +163,17 @@ function Click-Tab([string]$Label) {
   return (Click-Element $candidates[0] "tab $Label")
 }
 
-function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = 'PrintWindow') {
+function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = 'PrintWindow', [switch]$Fast) {
   $script:brightRatio = $null
   $script:nearWhiteRatio = $null
   $script:colorfulRatio = $null
   $script:shotHash = $null
+  $script:coverMean = $null
   try {
     Add-Type -AssemblyName System.Drawing
     $proc = Bring-AppForward
     if (-not $proc) { Write-Host 'screenshot: no LomaTunes window'; return }
-    Start-Sleep -Milliseconds 1200
+    if (-not $Fast) { Start-Sleep -Milliseconds 1200 }
     $rect = New-Object LomaTunesCI.U32+RECT
     if (-not [LomaTunesCI.U32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
       Write-Host 'screenshot: GetWindowRect failed'; return
@@ -222,6 +223,22 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
         $chanMin = [Math]::Min($c.R, [Math]::Min($c.G, $c.B))
         if (($chanMax - $chanMin) -gt 40) { $colorful++ }
       }
+    }
+    # Mean RGB of the cover region (left column, wide layout):
+    # the LomaMix fade gate compares frame means before/during/
+    # after a skip -- a real crossfade passes through an
+    # intermediate blend, an instant swap does not.
+    $sumR = 0.0; $sumG = 0.0; $sumB = 0.0; $coverSampled = 0
+    $cx0 = [int]($w * 0.04); $cx1 = [int]($w * 0.36)
+    $cy0 = [int]($h * 0.18); $cy1 = [int]($h * 0.72)
+    for ($y = $cy0; $y -lt $cy1; $y += 4) {
+      for ($x = $cx0; $x -lt $cx1; $x += 4) {
+        $c = $bmp.GetPixel($x, $y)
+        $sumR += $c.R; $sumG += $c.G; $sumB += $c.B; $coverSampled++
+      }
+    }
+    if ($coverSampled) {
+      $script:coverMean = @(($sumR / $coverSampled), ($sumG / $coverSampled), ($sumB / $coverSampled))
     }
     $script:brightRatio = if ($sampled) { $bright / $sampled } else { 0 }
     $script:nearWhiteRatio = if ($sampled) { $nearWhite / $sampled } else { 0 }
@@ -437,6 +454,55 @@ if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
 } else {
   Write-Host 'playback diagnostic: NOT evidenced in CI (position did not advance); manual playback test required'
 }
+
+# --- LomaMix fade proof: skip to next, capture frame sequence ---
+# Davi 0.1.5Testing: cover swapped instantly, no transition. A
+# real crossfade passes through intermediate cover-region means;
+# an instant swap jumps before->after with no blend frame. Gate
+# on an intermediate frame measurably distant from both ends.
+$nextBtn = Find-ByName 'Próxima música'
+if (-not $nextBtn) {
+  Write-Host 'lomamix fade gate FAILED: next button not found by accessibility label'
+  Dump-Tree; exit 1
+}
+Save-AppScreenshot 'ui-screenshot-fade-before' -Fast
+$fadeBefore = $script:coverMean
+try {
+  $ip = $nextBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+  $ip.Invoke()
+} catch {
+  Write-Host "lomamix fade gate FAILED: next invoke failed: $($_.Exception.Message)"
+  exit 1
+}
+$fadeMeans = @()
+for ($i = 1; $i -le 12; $i++) {
+  Start-Sleep -Milliseconds 250
+  Save-AppScreenshot "ui-screenshot-fade-$i" -Fast
+  if ($script:coverMean) { $fadeMeans += ,@($script:coverMean) }
+}
+$fadeAfter = $fadeMeans[-1]
+function Mean-Distance($a, $b) {
+  if (-not $a -or -not $b) { return 0 }
+  return [Math]::Sqrt([Math]::Pow($a[0]-$b[0],2) + [Math]::Pow($a[1]-$b[1],2) + [Math]::Pow($a[2]-$b[2],2))
+}
+$fadeTotal = Mean-Distance $fadeBefore $fadeAfter
+$fadeBlend = $false
+foreach ($m in $fadeMeans) {
+  $dBefore = Mean-Distance $fadeBefore $m
+  $dAfter = Mean-Distance $m $fadeAfter
+  Write-Host ("lomamix fade frame: mean=({0:N1},{1:N1},{2:N1}) dBefore={3:N1} dAfter={4:N1}" -f $m[0], $m[1], $m[2], $dBefore, $dAfter)
+  if ($dBefore -gt 6 -and $dAfter -gt 6) { $fadeBlend = $true }
+}
+Write-Host "lomamix fade diagnostic: totalDistance=$fadeTotal blendFrame=$fadeBlend frames=$($fadeMeans.Count)"
+if ($fadeTotal -le 12) {
+  Write-Host 'lomamix fade gate FAILED: cover region did not change on skip (next track cover same/absent?)'
+  exit 1
+}
+if (-not $fadeBlend) {
+  Write-Host 'lomamix fade gate FAILED: no intermediate blend frame (instant swap, no crossfade)'
+  exit 1
+}
+Write-Host 'lomamix fade gate: intermediate blend frame captured, crossfade paints'
 
 # --- Return from Player, then Library / Profile / Auth ---
 # Main is display:none under the Player modal, so Main elements in

@@ -25,8 +25,8 @@ test('LomaMix stage 1: one progress drives cover and backdrop layers', () => {
   assert.equal((view.match(/opacity: outgoingOpacity/g) || []).length, 2);
   assert.match(view, /blurRadius=\{24\}/);
   const hook = read(A + 'src/screens/player/useLomaMixTransition.js');
-  assert.match(hook, /Animated\.timing\(progress/);
-  assert.match(hook, /useNativeDriver: useNativeDriverForPlatform\(Platform\.OS\)/);
+  assert.match(hook, /setProgress\(easeInOutProgress\(raw\)\)/);
+  assert.doesNotMatch(hook, /Animated\.timing/);
   assert.match(hook, /controller\.trackChanged\(previous, track\)/);
   // No zoom/movement exaggeration.
   assert.doesNotMatch(hook, /scale|translate/);
@@ -40,7 +40,7 @@ function loadUtil() {
   const sandbox = {};
   vm.runInNewContext(src + `
     this.api = {trackIdentity, shouldTransition, createTransitionPlan,
-      layerOpacities, transitionAction, isCurrentGeneration,
+      layerOpacities, easeInOutProgress, transitionAction, isCurrentGeneration,
       readinessAfter, initialArtworkReadiness, artworkReadinessAfter, artworkSettled, artworkEventAccepted, artworkEventUriAccepted, useNativeDriverForPlatform,
       createTransitionController, LOMAMIX_VISUAL_DURATION_MS, LOMAMIX_INCOMING_WAIT_MS};`,
     sandbox);
@@ -105,7 +105,7 @@ test('LomaMix Windows adapter: shared hook, layers, same progress', () => {
   assert.match(win, /screens\/player\/useLomaMixTransition/);
   // Outgoing cover over incoming; outgoing backdrop below tint.
   assert.ok(win.indexOf('outgoingBackdropOpacity') < win.indexOf('backdropTint'));
-  assert.match(win, /Animated\.multiply\(outgoingOpacity, 0\.42\)/);
+  assert.match(win, /outgoingBackdropOpacity = outgoingOpacity \* 0\.42/);
   assert.match(win, /opacity: outgoingOpacity/);
   // Backdrop still inside ScrollView tree (before audioLayout content).
   assert.ok(win.indexOf('<ScrollView') < win.indexOf('layerStyles.backdrop,'));
@@ -525,12 +525,12 @@ test('manual list: rapid skips leave no stuck outgoing layer', () => {
   assert.equal(h.outgoingLog[3], null); // only current clears
 });
 
-test('manual list: local queue on, About version 0.1.5Testing', () => {
+test('manual list: local queue on, About version 0.1.6Testing', () => {
   const service = read(A + 'src/services/recommendationService.js');
   assert.match(service, /LOCAL_QUEUE_ENABLED = true/);
   for (const rel of ['.github/workflows/lomatunes-windows.yml',
       'LomaTunes-app-for-Windows/installer/LomaTunes.nsi']) {
-    assert.match(read(rel), /0\.1\.5Testing/, rel);
+    assert.match(read(rel), /0\.1\.6Testing/, rel);
     assert.doesNotMatch(read(rel), /0\.1\.4Testing/, rel);
   }
   // CI enters the Player and screenshots it with colour evidence.
@@ -538,4 +538,31 @@ test('manual list: local queue on, About version 0.1.5Testing', () => {
   assert.match(ui, /Click-Element \$result 'first search result'/);
   assert.match(ui, /colorfulRatio/);
   assert.match(ui, /player cover colour diagnostic/);
+});
+
+test('LomaMix Windows paint order: new layer fades IN, never instant', () => {
+  const u = loadUtil();
+  // Lead: preview (paints on top on RNW) goes 0 -> 1 gradually,
+  // current stays opaque underneath: blend, not instant swap.
+  for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+    const o = u.layerOpacities(0, {os: 'windows', leadProgress: p});
+    assert.equal(o.preview, p);
+    assert.equal(o.current, 1);
+  }
+  // Skip: incoming fades in over opaque outgoing.
+  for (const p of [0, 0.5, 1]) {
+    const o = u.layerOpacities(p, {os: 'windows', hasOutgoing: true});
+    assert.equal(o.current, p);
+    assert.equal(o.outgoing, 1);
+  }
+  // Android tree order: top layers fade out instead.
+  const a = u.layerOpacities(0.5, {os: 'android', leadProgress: 0.5, hasOutgoing: true});
+  assert.equal(a.preview, 1);
+  assert.equal(a.current, 0.5);
+  assert.equal(a.outgoing, 0.5);
+  // Easing is gradual: midpoint half, endpoints exact, monotonic.
+  assert.equal(u.easeInOutProgress(0), 0);
+  assert.equal(u.easeInOutProgress(1), 1);
+  assert.ok(Math.abs(u.easeInOutProgress(0.5) - 0.5) < 1e-9);
+  assert.ok(u.easeInOutProgress(0.25) < 0.25);
 });

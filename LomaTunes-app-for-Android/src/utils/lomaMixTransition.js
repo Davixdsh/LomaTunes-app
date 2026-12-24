@@ -66,10 +66,49 @@ export function createTransitionPlan(previousTrack, nextTrack, generation, durat
   };
 }
 
-/** Opacities for one shared progress value in [0, 1]. */
-export function layerOpacities(progress) {
+/** Ease-in-out for state-driven progress (no Animated node). */
+export function easeInOutProgress(progress) {
   const t = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0));
-  return { outgoing: 1 - t, incoming: 1 };
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+/**
+ * Opacities for the shared progress values, per platform paint order.
+ *
+ * Android paints siblings in tree order: preview (next) under
+ * current, outgoing over incoming -- fading the TOP layer out
+ * reveals the one underneath.
+ *
+ * React Native Windows Fabric paints a TrackArtwork Image (a
+ * Composition visual) ABOVE sibling views regardless of tree order
+ * (proven by the backdrop painting over the whole ScrollView, and
+ * by Davi 0.1.5Testing: the preview cover swapped in instantly at
+ * lead start while the previous track still played -- the preview
+ * image painted over the current cover the moment it mounted, and
+ * fading the current layer underneath it was invisible). On
+ * Windows the layer that paints on top is the NEW image, so the
+ * fade must run on ITS opacity: preview/incoming fade IN from 0
+ * over the still-opaque current/outgoing underneath. Either way
+ * the visible blend is current*(1-p) + next*p with one progress.
+ */
+export function layerOpacities(progress, options = {}) {
+  const t = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0));
+  const leadRaw = Number(options.leadProgress);
+  const lead = Math.min(1, Math.max(0, Number.isFinite(leadRaw) ? leadRaw : 0));
+  if (options.os === 'windows') {
+    return {
+      outgoing: 1,
+      incoming: options.hasOutgoing ? t : 1,
+      preview: lead,
+      current: options.hasOutgoing ? t : 1,
+    };
+  }
+  return {
+    outgoing: 1 - t,
+    incoming: 1,
+    preview: 1,
+    current: 1 - lead,
+  };
 }
 
 /** How long the outgoing layer may cover a still-loading incoming

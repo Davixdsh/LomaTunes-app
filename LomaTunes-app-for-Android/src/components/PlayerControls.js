@@ -72,7 +72,7 @@ export default function PlayerControls({
 
   const controls = [
     { id: 'player-back', order: 0, action: onBack, style: styles.button, compactStyle: styles.buttonCompact, content: <BackIcon /> },
-    { id: 'player-previous', order: 1, action: onPrevious, style: styles.button, compactStyle: styles.buttonCompact, content: <PreviousIcon /> },
+    { id: 'player-previous', order: 1, label: 'Música anterior', action: onPrevious, style: styles.button, compactStyle: styles.buttonCompact, content: <PreviousIcon /> },
     {
       id: 'player-play-pause',
       order: 2,
@@ -92,7 +92,7 @@ export default function PlayerControls({
         </View>
       ),
     },
-    { id: 'player-next', order: 3, action: onNext, style: styles.button, compactStyle: styles.buttonCompact, content: <NextIcon /> },
+    { id: 'player-next', order: 3, label: 'Próxima música', action: onNext, style: styles.button, compactStyle: styles.buttonCompact, content: <NextIcon /> },
   ];
 
   if (onMediaTypeChange && (showMediaToggle || mediaType === 'video')) {
@@ -135,6 +135,7 @@ export default function PlayerControls({
               handlePress(control.action);
             }}
             disabled={disabled}
+            accessibilityLabel={control.label}
             focusable={false}
             activeOpacity={0.7}
           >

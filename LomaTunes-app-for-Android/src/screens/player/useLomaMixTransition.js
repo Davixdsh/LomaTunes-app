@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Animated, Easing, Image, Platform } from 'react-native';
+import { Image } from 'react-native';
 import {
   artworkEventAccepted,
   artworkEventUriAccepted,
   artworkReadinessAfter,
   artworkSettled,
   createTransitionController,
+  easeInOutProgress,
   initialArtworkReadiness,
   leadTransitionState,
   trackIdentity,
-  useNativeDriverForPlatform,
 } from '../../utils/lomaMixTransition';
 import { backdropArtworkUrl, buildArtworkCandidates } from '../../utils/artworkUrl';
-import { interpolatedPosition } from '../../utils/playbackClock';
+import { cancelFrame, interpolatedPosition, requestFrame } from '../../utils/playbackClock';
 import { monotonicNowMs } from '../../services/diagnosticsService';
 import {
   getPlayerSettings, onPlayerSettingsChange,
@@ -43,8 +43,24 @@ const signatureOf = track => [
 ].join('|');
 
 export default function useLomaMixTransition(currentTrack, nextTrack, playback = {}) {
-  const progress = useRef(new Animated.Value(0)).current;
-  const leadProgress = useRef(new Animated.Value(0)).current;
+  // State-driven progress (plain numbers), NOT Animated nodes:
+  // on RNW Fabric the Animated opacity of a layer under a
+  // Composition Image never painted (Davi 0.1.5Testing: preview
+  // swapped in instantly, no fade). Plain style opacity on the
+  // top-painting layer, updated per frame, is what actually
+  // blends; see layerOpacities for the per-platform assignment.
+  // Re-renders are bounded to the fade windows (lead <= 10 s,
+  // skip 900 ms); TrackArtwork is memoized and the lyrics element
+  // identity is preserved by the parent, so karaoke is untouched.
+  const [progress, setProgress] = useState(0);
+  const [leadProgress, setLeadProgress] = useState(0);
+  const progressFrameRef = useRef(null);
+  const stopProgressFrame = useCallback(() => {
+    if (progressFrameRef.current != null) {
+      cancelFrame(progressFrameRef.current);
+      progressFrameRef.current = null;
+    }
+  }, []);
   const [preview, setPreview] = useState(null);
   const [leadMs, setLeadMs] = useState(TRANSITION_LEAD_DEFAULT_MS);
   const leadAnimationRef = useRef(null);
@@ -91,22 +107,30 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
   if (!controllerRef.current) {
     controllerRef.current = createTransitionController({
       startAnimation: (plan, onFinished) => {
-        progress.stopAnimation();
-        progress.setValue(0);
-        const animation = Animated.timing(progress, {
-          toValue: 1,
-          duration: plan.durationMs,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: useNativeDriverForPlatform(Platform.OS),
-        });
-        animation.start(({ finished }) => { if (finished) onFinished(); });
-        return animation;
+        stopProgressFrame();
+        setProgress(0);
+        const startedAt = monotonicNowMs();
+        let stopped = false;
+        const step = () => {
+          if (stopped) return;
+          const raw = (monotonicNowMs() - startedAt) / plan.durationMs;
+          if (raw >= 1) {
+            progressFrameRef.current = null;
+            if (mountedRef.current) setProgress(1);
+            onFinished();
+            return;
+          }
+          if (mountedRef.current) setProgress(easeInOutProgress(raw));
+          progressFrameRef.current = requestFrame(step);
+        };
+        progressFrameRef.current = requestFrame(step);
+        return { stop: () => { stopped = true; stopProgressFrame(); } };
       },
       onOutgoingChange: track => {
         // Reset BEFORE mounting the outgoing layer: with progress at
         // its previous end value (1) the layer mounted transparent
         // and the incoming cover showed dry (Davi Testing video).
-        if (track) progress.setValue(0);
+        if (track) setProgress(0);
         if (mountedRef.current) setOutgoing(track);
       },
       schedule: (fn, ms) => {
@@ -131,9 +155,9 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
     return () => {
       mountedRef.current = false;
       controller.dispose();
-      progress.stopAnimation();
+      stopProgressFrame();
     };
-  }, [controller, progress]);
+  }, [controller, stopProgressFrame]);
 
   const markArtwork = useCallback((track, event) => {
     const id = trackIdentity(track);
@@ -274,11 +298,11 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       leadAnimationRef.current = null;
     }
     if (reset) {
-      leadProgress.setValue(0);
+      if (mountedRef.current) setLeadProgress(0);
       previewIdRef.current = null;
       if (mountedRef.current) setPreview(null);
     }
-  }, [leadProgress]);
+  }, []);
   useEffect(() => {
     if (!playback.isPlaying || !(leadMs > 0) || !nextId || !currentId
         || nextId === currentId) {
@@ -310,23 +334,19 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       if (previewIdRef.current !== nextId) {
         previewIdRef.current = nextId;
         if (mountedRef.current) setPreview(nextTrackRef.current);
-        leadProgress.setValue(state.progress);
-        if (leadAnimationRef.current) leadAnimationRef.current.stop();
-        const animation = Animated.timing(leadProgress, {
-          toValue: 1,
-          duration: Math.max(1, state.remainingMs || leadMs),
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: useNativeDriverForPlatform(Platform.OS),
-        });
-        leadAnimationRef.current = animation;
-        animation.start();
+      }
+      // Progress straight from the playback clock every frame-ish
+      // tick: pause freezes it (position stops), seek moves it,
+      // and it can never jump 0->1 unless the position does.
+      if (mountedRef.current) {
+        setLeadProgress(easeInOutProgress(state.progress));
       }
     };
     tick();
-    const timer = setInterval(tick, 200);
+    const timer = setInterval(tick, 50);
     return () => clearInterval(timer);
   }, [playback.isPlaying, playback.durationMs, leadMs, nextId, currentId,
-    leadProgress, stopLead]);
+    stopLead]);
   // Track actually changed: if it is the revealed preview, land
   // already revealed (no outgoing fade); otherwise reset lead.
   const lastCurrentIdRef = useRef(currentId);
@@ -335,8 +355,8 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
     const wasPreview = previewIdRef.current === currentId;
     lastCurrentIdRef.current = currentId;
     stopLead(true);
-    if (wasPreview) progress.stopAnimation();
-  }, [currentId, progress, stopLead]);
+    if (wasPreview) { stopProgressFrame(); setProgress(0); }
+  }, [currentId, stopLead, stopProgressFrame]);
 
   return {
     outgoing,

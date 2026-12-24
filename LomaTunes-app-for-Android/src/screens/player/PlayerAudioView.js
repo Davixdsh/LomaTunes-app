@@ -1,10 +1,11 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import {
   View,
   Text,
   ScrollView,
   StyleSheet,
   Animated,
+  Platform,
 } from 'react-native';
 
 import TrackArtwork from '../../components/TrackArtwork';
@@ -13,6 +14,7 @@ import PlayerControls from '../../components/PlayerControls';
 import AddToPlaylistModal from '../../components/AddToPlaylistModal';
 import styles from './Player.styles';
 import useLomaMixTransition from './useLomaMixTransition';
+import { layerOpacities } from '../../utils/lomaMixTransition';
 
 /**
  * Player audio branch: artwork, controls, lyrics and queue.
@@ -74,20 +76,26 @@ export default function PlayerAudioView({
   // Davi 0.1.3Testing entry grey). Readiness comes from the
   // visible incoming layer; the outgoing layer holds opaque for
   // at most the bounded 1500 ms wait, then fades.
-  const outgoingOpacity = useMemo(() => mixProgress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }), [mixProgress]);
-  const currentOpacity = useMemo(() => leadProgress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }), [leadProgress]);
+  // Plain-number opacities, assigned per platform paint order
+  // (see layerOpacities): Android fades the top layer out.
+  const mix = layerOpacities(mixProgress, {
+    os: Platform.OS, leadProgress, hasOutgoing: Boolean(outgoing),
+  });
+  const outgoingOpacity = mix.outgoing;
+  const currentOpacity = mix.current;
+  const previewOpacity = mix.preview;
   const stackedLyrics = lyricsVisible && !controlsVisible && adaptiveLayout?.playerStacked;
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
       {preview && (
-        <View key="lomamix-preview-cover" pointerEvents="none" collapsable={false} style={StyleSheet.absoluteFillObject}>
+        <View key="lomamix-preview-cover" pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, { opacity: previewOpacity }]}>
           <TrackArtwork uri={preview.artworkUrl} extraUris={preview.artworkFallbackUrl}
             videoId={preview.videoId || preview.id} highResolution style={styles.artwork}
             resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
             placeholderText="" transparentPlaceholder />
         </View>
       )}
-      <Animated.View key="lomamix-current-cover" collapsable={false} style={[StyleSheet.absoluteFillObject, { opacity: currentOpacity }]}>
+      <View key="lomamix-current-cover" collapsable={false} style={[StyleSheet.absoluteFillObject, { opacity: currentOpacity }]}>
       <TrackArtwork
         uri={currentTrack?.artworkUrl}
         extraUris={currentTrack?.artworkFallbackUrl}
@@ -100,9 +108,9 @@ export default function PlayerAudioView({
         onArtworkError={onIncomingArtworkError}
         placeholderText="♪"
       />
-      </Animated.View>
+      </View>
       {outgoing && (
-        <Animated.View key="lomamix-outgoing-cover" pointerEvents="none" style={[StyleSheet.absoluteFillObject, { opacity: outgoingOpacity }]}>
+        <View key="lomamix-outgoing-cover" pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, { opacity: outgoingOpacity }]}>
           <TrackArtwork
             uri={outgoing.artworkUrl}
             extraUris={outgoing.artworkFallbackUrl}
@@ -112,7 +120,7 @@ export default function PlayerAudioView({
             resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
             placeholderText="" transparentPlaceholder
           />
-        </Animated.View>
+        </View>
       )}
     </View>
   );
@@ -130,21 +138,21 @@ export default function PlayerAudioView({
     {currentTrack && (
       <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
         {preview && (
-          <View key="lomamix-preview-backdrop" style={styles.backdropOverscan}>
+          <View key="lomamix-preview-backdrop" style={[styles.backdropOverscan, { opacity: previewOpacity }]}>
             <TrackArtwork uri={backdropArtworkUrl(preview.artworkUrl)} extraUris={backdropArtworkUrl(preview.artworkFallbackUrl)} videoId={preview.videoId || preview.id}
               blurRadius={24} resizeMode="cover" placeholderText="" transparentPlaceholder />
           </View>
         )}
-        <Animated.View key="lomamix-current-backdrop" style={[styles.backdropOverscan, { opacity: currentOpacity }]}>
+        <View key="lomamix-current-backdrop" style={[styles.backdropOverscan, { opacity: currentOpacity }]}>
           <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
             blurRadius={24} resizeMode="cover" placeholderText=""
               onArtworkLoad={onIncomingBackdropLoad} onArtworkError={onIncomingBackdropError} />
-        </Animated.View>
+        </View>
         {outgoing && (
-          <Animated.View key="lomamix-outgoing-backdrop" style={[styles.backdropOverscan, { opacity: outgoingOpacity }]}>
+          <View key="lomamix-outgoing-backdrop" style={[styles.backdropOverscan, { opacity: outgoingOpacity }]}>
             <TrackArtwork uri={backdropArtworkUrl(outgoing.artworkUrl)} extraUris={backdropArtworkUrl(outgoing.artworkFallbackUrl)} videoId={outgoing.videoId || outgoing.id}
               blurRadius={24} resizeMode="cover" placeholderText="" transparentPlaceholder />
-          </Animated.View>
+          </View>
         )}
         <View style={[styles.backdropOverscan, styles.lyricsBackdropTint, {zIndex: 3}]} />
       </View>
