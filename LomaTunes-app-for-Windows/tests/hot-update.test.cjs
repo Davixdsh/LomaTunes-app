@@ -171,3 +171,21 @@ test('hot update: fingerprint is stable and native-sensitive', async () => {
   assert.match(first, /^[0-9a-f]{64}$/);
   assert.equal(nativeFingerprint(), first);
 });
+
+test('0.1.6 feedback: lead 0 off live, rectangular cover, URL text, lyrics load', () => {
+  const hook = read('LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition.js');
+  assert.match(hook, /leadMs > 0\) return;\s+stopLead\(true\)/);
+  assert.match(hook, /if \(!\(leadMsRef\.current > 0\)\) \{\s+controller\.adoptTrack/);
+  for (const rel of ['LomaTunes-app-for-Android/src/screens/player/PlayerAudioView.js',
+                     'LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js']) {
+    const view = read(rel);
+    assert.doesNotMatch(view, /width < 900 \? 'cover'/, rel);
+    assert.match(view, /preparingUrl \?\? isLoading/, rel);
+  }
+  const player = read('LomaTunes-app-for-Android/src/screens/Player.js');
+  assert.match(player, /const preparingUrl = isLoading && !getPrefetchedStream/);
+  const prefetch = read('LomaTunes-app-for-Android/src/services/prefetchService.js');
+  assert.match(prefetch, /TASK_GAP_MS = 1500/);
+  const karaoke = read('LomaTunes-app-for-Android/src/components/LyricsKaraoke.js');
+  assert.match(karaoke, /paintedWidthsRef\.current\.get\(index\) \|\| 0\) - target\) > 1/);
+});

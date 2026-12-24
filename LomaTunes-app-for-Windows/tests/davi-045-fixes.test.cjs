@@ -92,16 +92,19 @@ test('miniplayer line transition, persistence and profile close', () => {
   assert.match(app, /snapshot\.activeId !== knownActiveId/);
 });
 
-test('narrow cover square without bands and play centered', () => {
+test('rectangular cover whole in Player and play centered', () => {
   const player = read(A + 'src/screens/Player.js');
   assert.match(player, /const narrowArtwork = screenWidth < 900;/);
-  assert.match(player, /height: narrowArtwork \? artworkDisplayWidth/);
+  // Davi 0.1.6Testing: rectangular cover whole in Player, never
+  // center-cropped square -- frame height follows the real ratio.
+  assert.match(player, /height: artworkDisplayWidth \/ Math\.max\(0\.4, artworkRatio\)/);
+  assert.doesNotMatch(player, /height: narrowArtwork \?/);
   // Ratio no longer resets square on track change (LomaMix fade
   // frame must hold still); incoming art reports its real aspect.
   assert.doesNotMatch(player, /setArtworkRatio\(1\)/);
   for (const view of [A + 'src/screens/player/PlayerAudioView.js',
     W + 'src/adapters/PlayerAudioView.windows.js']) {
-    assert.match(read(view), /adaptiveLayout\?\.width < 900 \? 'cover' : 'contain'/);
+    assert.match(read(view), /resizeMode="contain"/);
     assert.match(read(view), /narrow=\{adaptiveLayout\?\.width < 900\}/);
   }
   const controls = read(A + 'src/components/PlayerControls.js');

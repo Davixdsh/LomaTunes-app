@@ -528,6 +528,13 @@ function scheduleBreakerRetry(payload) {
   }, remaining);
 }
 
+// Breathing room between prefetch extractions: back-to-back Python
+// extraction at track start competed with the karaoke fill for the
+// first lines (Davi 0.1.6Testing: last words of each line stuttered,
+// normal after ~5 lines, when the window had drained). The next
+// tracks still finish minutes before they are needed.
+const TASK_GAP_MS = 1500;
+
 async function runWindow(session, tasks, payload) {
   if (!tasks.length || !enabled) return;
   let cancelled = false;
@@ -557,6 +564,10 @@ async function runWindow(session, tasks, payload) {
     );
 
     if (session !== activeSession || !enabled || pendingWindow) return;
+    if (index < tasks.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, TASK_GAP_MS));
+      if (session !== activeSession || !enabled || pendingWindow) return;
+    }
     if (outcome?.status === 'error' || outcome?.status === 'backoff') {
       hadError = true;
       if (outcome.retryAfterAt) {

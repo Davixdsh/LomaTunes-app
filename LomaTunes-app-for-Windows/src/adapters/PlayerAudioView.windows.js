@@ -65,6 +65,7 @@ function PlayerAudioView({
   showMediaToggle,
   mediaType,
   isLoading,
+  preparingUrl,
   touchVisibleControls,
   scrollProps,
   addToPlaylistControl,
@@ -138,7 +139,7 @@ function PlayerAudioView({
         <View key="lomamix-preview-cover" pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, {opacity: previewOpacity}]}>
           <TrackArtwork uri={preview.artworkUrl} extraUris={preview.artworkFallbackUrl}
             videoId={preview.videoId || preview.id} highResolution style={styles.artwork}
-            resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
+            resizeMode="contain"
             placeholderText="" transparentPlaceholder />
         </View>
       )}
@@ -149,7 +150,7 @@ function PlayerAudioView({
         videoId={currentTrack?.videoId || currentTrack?.id}
         highResolution
         style={styles.artwork}
-        resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
+        resizeMode="contain"
         onAspectRatio={setArtworkRatio}
         onArtworkLoad={onIncomingArtworkLoad}
         onArtworkError={onIncomingArtworkError}
@@ -164,7 +165,7 @@ function PlayerAudioView({
             videoId={outgoing.videoId || outgoing.id}
             highResolution
             style={styles.artwork}
-            resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
+            resizeMode="contain"
             placeholderText="" transparentPlaceholder
           />
         </View>
@@ -244,10 +245,10 @@ function PlayerAudioView({
           {identityRow}
           {controlsVisible && (
             <Animated.View style={{ opacity: hudOpacity }}>
-              {isLoading && mediaType === 'video' && (
+              {(preparingUrl ?? isLoading) && mediaType === 'video' && (
                 <Text style={styles.preparingText}>Preparando URL do clipe…</Text>
               )}
-              {isLoading && mediaType === 'audio' && (
+              {(preparingUrl ?? isLoading) && mediaType === 'audio' && (
                 <Text style={styles.preparingText}>Preparando URL do áudio…</Text>
               )}
               {readiness}

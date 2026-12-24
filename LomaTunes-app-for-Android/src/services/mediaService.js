@@ -473,6 +473,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 
     const prefetched = diagnosticOptions.cacheInvalidated || diagnosticOptions.alternateClient ? null : getPrefetchedStream(track, 'audio');
     if (prefetched?.url && sameVideoUri(prefetched.mediaUrl, effectiveUri)) prefetchedStream = prefetched;
+    console.log(`[URL] prefetched audio ${prefetchedStream ? 'HIT (no extraction)' : prefetched?.url ? 'present but uri mismatch' : 'miss'}`);
 
     // STREAMING: get the direct URL (yt-dlp, no download) and hand it to the player.
     // Never download the song file before playing.

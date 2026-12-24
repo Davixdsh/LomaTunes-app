@@ -93,7 +93,9 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
     const value = fillValues[index];
     if (!segment || !value) return;
     const target = width * segmentProgress(segment, displayMs);
-    if (Math.abs((paintedWidthsRef.current.get(index) || 0) - target) > 0.5) {
+    // 1px paint threshold: sub-pixel Animated width writes forced a
+    // layout pass per frame on RNW for no visible gain.
+    if (Math.abs((paintedWidthsRef.current.get(index) || 0) - target) > 1) {
       paintedWidthsRef.current.set(index, target);
       value.setValue(target);
     }

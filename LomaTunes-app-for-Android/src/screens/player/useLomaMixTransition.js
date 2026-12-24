@@ -63,6 +63,8 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
   }, []);
   const [preview, setPreview] = useState(null);
   const [leadMs, setLeadMs] = useState(TRANSITION_LEAD_DEFAULT_MS);
+  const leadMsRef = useRef(TRANSITION_LEAD_DEFAULT_MS);
+  leadMsRef.current = leadMs;
   const leadAnimationRef = useRef(null);
   const previewIdRef = useRef(null);
   const playbackRef = useRef(playback);
@@ -227,7 +229,9 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       return;
     }
     readinessFor(track);
-    if (previewIdRef.current === currentId) {
+    if (!(leadMsRef.current > 0)) {
+      controller.adoptTrack(track);
+    } else if (previewIdRef.current === currentId) {
       // Natural end: lead fade already revealed this track.
       controller.adoptTrack(track);
     } else {
@@ -303,6 +307,15 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       if (mountedRef.current) setPreview(null);
     }
   }, []);
+  // Turning the lead to 0 in Profile applies IMMEDIATELY (Davi
+  // 0.1.6Testing: fade continued): cancel any in-flight lead/skip
+  // fade and clear its layers; 0 means LomaMix off, not just no lead.
+  useEffect(() => {
+    if (leadMs > 0) return;
+    stopLead(true);
+    stopProgressFrame();
+    if (mountedRef.current) { setProgress(0); setOutgoing(null); }
+  }, [leadMs, stopLead, stopProgressFrame]);
   useEffect(() => {
     if (!playback.isPlaying || !(leadMs > 0) || !nextId || !currentId
         || nextId === currentId) {
@@ -339,7 +352,10 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       // tick: pause freezes it (position stops), seek moves it,
       // and it can never jump 0->1 unless the position does.
       if (mountedRef.current) {
-        setLeadProgress(easeInOutProgress(state.progress));
+        const nextProgress = easeInOutProgress(state.progress);
+        setLeadProgress((previous) =>
+          Math.abs(previous - nextProgress) > 0.01 || nextProgress >= 1
+            ? nextProgress : previous);
       }
     };
     tick();

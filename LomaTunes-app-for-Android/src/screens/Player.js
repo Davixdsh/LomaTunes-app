@@ -18,6 +18,7 @@ import PlayerQueueList from './player/PlayerQueueList';
 import PlayerLyricsPanel from './player/PlayerLyricsPanel';
 
 import PlaybackReadiness from '../components/PlaybackReadiness';
+import { getPrefetchedStream } from '../services/prefetchService';
 import MusicPreferencesModal from '../components/MusicPreferencesModal';
 import { getPlayerPreferences, onMusicPreferencesChange } from '../services/musicPreferencesService';
 import Focusable from '../components/Focusable';
@@ -203,18 +204,17 @@ export default function PlayerScreen({ route, navigation }) {
   const videoHudMaxHeight = Math.max(240, screenHeight - 56);
 
   const artworkWidth = artworkSize;
-  // Narrow/small Player (Davi's screenshot): the cover frame is
-  // square and the artwork fills it (cover crop in the views). The
-  // ratio-adapted height left black bands above/below a square
-  // cover inside the rounded container. Wide layout keeps the
-  // approved ratio-adapted frame.
+  // Cover frame follows the artwork's real ratio in every layout
+  // (Davi 0.1.6Testing: rectangular cover was center-cropped into a
+  // square in the Player; Home was normal). Square art keeps a
+  // square frame; rectangular art shows whole, never cropped.
   const narrowArtwork = screenWidth < 900;
   const artworkDisplayWidth = narrowArtwork
     ? artworkWidth
     : Math.min(artworkWidth, screenHeight * 0.62 * Math.max(0.4, artworkRatio));
   const artworkBounds = {
     width: artworkDisplayWidth,
-    height: narrowArtwork ? artworkDisplayWidth : artworkDisplayWidth / Math.max(0.4, artworkRatio),
+    height: artworkDisplayWidth / Math.max(0.4, artworkRatio),
     flexShrink: 0,
   };
 
@@ -904,6 +904,12 @@ export default function PlayerScreen({ route, navigation }) {
     </Focusable>
   );
   const readiness = <PlaybackReadiness track={currentTrack} mediaType={mediaType} loading={isLoading} />;
+  // "Preparando URL" only while the URL is really being extracted.
+  // With a prefetched URL ready, isLoading is just the native player
+  // opening the stream -- showing the preparing text then made Davi
+  // read a ready advance as re-extraction (0.1.6Testing).
+  const preparingUrl = isLoading && !getPrefetchedStream(
+    currentTrack, mediaType === 'video' ? 'video' : 'audio');
   const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
 
 
@@ -1235,7 +1241,7 @@ export default function PlayerScreen({ route, navigation }) {
     : artworkDisplayWidth;
   const effectiveArtworkBounds = {
     width: effectiveArtworkWidth,
-    height: narrowArtwork ? effectiveArtworkWidth : effectiveArtworkWidth / Math.max(0.4, artworkRatio),
+    height: effectiveArtworkWidth / Math.max(0.4, artworkRatio),
     flexShrink: 0,
   };
 
@@ -1277,6 +1283,8 @@ export default function PlayerScreen({ route, navigation }) {
         showMediaToggle={showMediaToggle}
         mediaType={mediaType}
         isLoading={isLoading}
+      preparingUrl={preparingUrl}
+        preparingUrl={preparingUrl}
         touchVisibleControls={touchVisibleControls}
         addToPlaylistControl={addToPlaylistControl}
         musicPreferencesControl={musicPreferencesControl}
@@ -1323,6 +1331,7 @@ export default function PlayerScreen({ route, navigation }) {
       showMediaToggle={showMediaToggle}
       mediaType={mediaType}
       isLoading={isLoading}
+      preparingUrl={preparingUrl}
       touchVisibleControls={touchVisibleControls}
       scrollProps={scrollProps}
       addToPlaylistControl={addToPlaylistControl}
