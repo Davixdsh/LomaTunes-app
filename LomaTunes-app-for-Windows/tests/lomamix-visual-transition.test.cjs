@@ -525,13 +525,13 @@ test('manual list: rapid skips leave no stuck outgoing layer', () => {
   assert.equal(h.outgoingLog[3], null); // only current clears
 });
 
-test('manual list: local queue on, About version 0.1.4Testing', () => {
+test('manual list: local queue on, About version 0.1.5Testing', () => {
   const service = read(A + 'src/services/recommendationService.js');
   assert.match(service, /LOCAL_QUEUE_ENABLED = true/);
   for (const rel of ['.github/workflows/lomatunes-windows.yml',
       'LomaTunes-app-for-Windows/installer/LomaTunes.nsi']) {
-    assert.match(read(rel), /0\.1\.4Testing/, rel);
-    assert.doesNotMatch(read(rel), /0\.1\.3Testing/, rel);
+    assert.match(read(rel), /0\.1\.5Testing/, rel);
+    assert.doesNotMatch(read(rel), /0\.1\.4Testing/, rel);
   }
   // CI enters the Player and screenshots it with colour evidence.
   const ui = read('LomaTunes-app-for-Windows/scripts/check-ui.ps1');
