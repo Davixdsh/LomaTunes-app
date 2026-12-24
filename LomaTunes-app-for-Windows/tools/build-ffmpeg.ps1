@@ -161,9 +161,24 @@ function Test-FFmpegGate([string]$Exe, $Pin) {
       throw "ffmpeg.exe was built without pinned flag '$flag' (stale staged build); rebuilding."
     }
   }
+  # Configuration line is not proof: configure can silently drop
+  # https/tls when the TLS backend is not detected. Ask the actual
+  # binary which protocols it carries (root cause of the Testing
+  # AVERROR_PROTOCOL_NOT_FOUND failures).
+  $proto = Invoke-FFmpeg $Exe @('-hide_banner', '-protocols')
+  if ($proto.ExitCode -ne 0) {
+    throw "ffmpeg.exe -protocols failed (exit $($proto.ExitCode)):`n$($proto.Output)"
+  }
+  foreach ($needed in @('https', 'tls', 'http', 'tcp', 'file', 'crypto')) {
+    if ($proto.Output -notmatch "(?m)^\s+$needed\s*$") {
+      throw "ffmpeg.exe lacks protocol '$needed' (stale/incomplete build); protocols:`n$($proto.Output)"
+    }
+  }
   @{
     VersionLine = ($lines | Select-Object -First 1).Trim()
     ConfigLine  = if ($config) { $config.Trim() } else { '' }
+    Protocols   = (($proto.Output -split "`r?`n") | ForEach-Object { $_.Trim() } |
+      Where-Object { $_ -match '^[a-z0-9_]+$' }) -join ','
   }
 }
 
@@ -221,6 +236,57 @@ function Test-FFmpegSmoke([string]$Exe) {
       throw "FFmpeg audio decode smoke failed (exit $($decode.ExitCode)):`n$($decode.Output)"
     }
     Write-Host "[ffmpeg] Audio decode smoke passed: M4A -> f32le 48kHz stereo PCM."
+    # HTTPS smoke: same binary, real TLS with certificate
+    # verification against a local CA (never -tls_verify 0).
+    # Serves the M4A fixture over https://127.0.0.1 and decodes
+    # to PCM, proving protocol+TLS+demux+decode end to end.
+    $openssl = Join-Path $MsysRoot 'usr\bin\openssl.exe'
+    $python = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if (-not (Test-Path -LiteralPath $openssl) -or -not $python) {
+      throw "HTTPS smoke needs openssl ($openssl) and python on PATH"
+    }
+    $cert = Join-Path $smokeDir 'cert.pem'
+    $key = Join-Path $smokeDir 'key.pem'
+    $mk = Invoke-Captured $openssl @('req', '-x509', '-newkey', 'rsa:2048',
+      '-keyout', $key, '-out', $cert, '-days', '1', '-nodes',
+      '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1') $null
+    if ($mk.ExitCode -ne 0) { throw "openssl cert failed:`n$($mk.Output)" }
+    $serverPy = Join-Path $smokeDir 'serve.py'
+    @"
+import http.server, ssl, sys
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(sys.argv[1], sys.argv[2])
+handler = lambda *a, **k: http.server.SimpleHTTPRequestHandler(*a, directory=sys.argv[3], **k)
+srv = http.server.HTTPServer(('127.0.0.1', 0), handler)
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+print(srv.server_address[1], flush=True)
+srv.handle_request()
+"@ | Set-Content -LiteralPath $serverPy -Encoding ASCII
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $python
+    $psi.Arguments = (@($serverPy, $cert, $key, $FixtureDir) |
+      ForEach-Object { Quote-Arg $_ }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.CreateNoWindow = $true
+    $server = [System.Diagnostics.Process]::Start($psi)
+    try {
+      $port = $server.StandardOutput.ReadLine()
+      if (-not $port) { throw 'HTTPS smoke server did not start' }
+      $pcmHttps = Join-Path $smokeDir 'decoded-https.f32le'
+      $https = Invoke-FFmpeg $Exe @('-hide_banner', '-nostdin',
+        '-loglevel', 'error', '-y', '-ca_file', $cert,
+        '-i', "https://127.0.0.1:$port/audio-only.m4a",
+        '-vn', '-map', '0:a:0', '-f', 'f32le', '-ac', '2',
+        '-ar', '48000', $pcmHttps)
+      if ($https.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pcmHttps) -or
+          (Get-Item -LiteralPath $pcmHttps).Length -lt 48000 * 2 * 4 * 0.5) {
+        throw "FFmpeg HTTPS decode smoke failed (exit $($https.ExitCode)):`n$($https.Output)"
+      }
+      Write-Host "[ffmpeg] HTTPS decode smoke passed: https M4A -> f32le PCM (TLS verified)."
+    } finally {
+      if (-not $server.HasExited) { $server.Kill() }
+    }
   } finally {
     Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
   }

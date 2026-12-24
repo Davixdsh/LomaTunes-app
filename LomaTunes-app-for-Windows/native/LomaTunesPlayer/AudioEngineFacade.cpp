@@ -32,10 +32,15 @@ std::string NarrowPath(std::wstring const& value) {
 // Bundled FFmpeg: <app>\ffmpeg\ffmpeg.exe (installer payload, same
 // binary the videoclip remux spawns). LOMATUNES_FFMPEG overrides,
 // mirroring the license notice shipped in that folder.
+bool g_ffmpegFromEnv = false;
 std::string BundledFfmpegPath() {
   wchar_t env[MAX_PATH]{};
   DWORD envLen = GetEnvironmentVariableW(L"LOMATUNES_FFMPEG_PATH", env, MAX_PATH);
-  if (envLen > 0 && envLen < MAX_PATH) return NarrowPath(env);
+  if (envLen > 0 && envLen < MAX_PATH) {
+    g_ffmpegFromEnv = true;
+    return NarrowPath(env);
+  }
+  g_ffmpegFromEnv = false;
   wchar_t exe[MAX_PATH]{};
   if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return {};
   std::wstring path(exe);
@@ -44,6 +49,43 @@ std::string BundledFfmpegPath() {
   path = path.substr(0, slash) + L"\\ffmpeg\\ffmpeg.exe";
   if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return {};
   return NarrowPath(path);
+}
+
+// Run ffmpeg -version/-protocols capturing output (bounded),
+// for the runtime validation log of the ACTUAL selected binary.
+std::string CaptureFfmpegOutput(std::string const& exe,
+                                std::wstring const& args) {
+  SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+  HANDLE readPipe = nullptr, writePipe = nullptr;
+  if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return {};
+  SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+  std::wstring cmdline = L"\"" +
+      std::wstring(exe.begin(), exe.end()) + L"\" " + args;
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = writePipe;
+  si.hStdError = writePipe;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  PROCESS_INFORMATION pi{};
+  const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr,
+                                 TRUE, CREATE_NO_WINDOW, nullptr, nullptr,
+                                 &si, &pi);
+  CloseHandle(writePipe);
+  if (!ok) { CloseHandle(readPipe); return {}; }
+  std::string out;
+  char buf[4096];
+  DWORD got = 0;
+  while (out.size() < 16384 &&
+         ReadFile(readPipe, buf, sizeof(buf), &got, nullptr) && got > 0)
+    out.append(buf, got);
+  CloseHandle(readPipe);
+  WaitForSingleObject(pi.hProcess, 5000);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  for (char& c : out)
+    if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+  return out;
 }
 
 std::string HrHex(int64_t hr) {
@@ -145,6 +187,31 @@ struct AudioEngineFacade::Impl {
     if (engine) return true;
     std::string ffmpeg = BundledFfmpegPath();
     if (ffmpeg.empty()) return false;
+    {
+      // Validate the binary actually selected (env override vs
+      // bundled): version + protocols, https presence is the
+      // PROTOCOL_NOT_FOUND root-cause check.
+      WIN32_FILE_ATTRIBUTE_DATA attrs{};
+      const std::wstring wide(ffmpeg.begin(), ffmpeg.end());
+      uint64_t size = 0;
+      if (GetFileAttributesExW(wide.c_str(), GetFileExInfoStandard,
+                               &attrs))
+        size = (static_cast<uint64_t>(attrs.nFileSizeHigh) << 32) |
+               attrs.nFileSizeLow;
+      const std::string version =
+          CaptureFfmpegOutput(ffmpeg, L"-hide_banner -version");
+      const std::string protocols =
+          CaptureFfmpegOutput(ffmpeg, L"-hide_banner -protocols");
+      const bool hasHttps =
+          protocols.find(" https") != std::string::npos ||
+          protocols.find("https ") != std::string::npos;
+      player_log::Write(
+          "audio_engine event=ffmpeg_validate origin=" +
+          std::string(g_ffmpegFromEnv ? "env" : "bundled") +
+          " path=" + ffmpeg + " size=" + std::to_string(size) +
+          " https=" + (hasHttps ? "true" : "false") +
+          " version=" + version.substr(0, 160));
+    }
     loma::api::Config config;
     config.ffmpegPath = ffmpeg;
     config.crossfadeEnabled = false; // LomaMix stays visual-only
@@ -247,7 +314,8 @@ struct AudioEngineFacade::Impl {
           " generation=" + std::to_string(gen) +
           " engineGeneration=" + std::to_string(ev.generation) +
           " positionMs=" +
-          std::to_string(ev.positionFrames * 1000 / 48000));
+          std::to_string(ev.positionFrames * 1000 / 48000) +
+          " message=\"" + ev.message.substr(0, 512) + "\"");
     }
     if (notify) Emit(endedNow);
   }
