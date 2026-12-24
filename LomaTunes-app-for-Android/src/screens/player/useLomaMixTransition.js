@@ -67,6 +67,8 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
   leadMsRef.current = leadMs;
   const leadAnimationRef = useRef(null);
   const previewIdRef = useRef(null);
+  const previewRef = useRef(null);
+  useEffect(() => { previewRef.current = preview; }, [preview]);
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
   useEffect(() => {
@@ -328,6 +330,7 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
     // late mount. On Windows the current layer's key includes the
     // preview id, so it remounts over the preview and paints on
     // top; Android tree order already puts current above preview.
+    if (proofTimerRef.current) return undefined;
     if (previewIdRef.current !== nextId) {
       previewIdRef.current = nextId;
       if (mountedRef.current) setPreview(nextTrackRef.current);
@@ -341,6 +344,7 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       return undefined;
     }
     const tick = () => {
+      if (proofTimerRef.current) return;
       const clock = playbackRef.current.clockRef?.current;
       const positionMs = interpolatedPosition(
         clock, monotonicNowMs(), true, playbackRef.current.durationMs);
@@ -400,7 +404,12 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
   const proofTimerRef = useRef(null);
   const startProof = useCallback(() => {
     console.log('[LOMAMIX PROOF] start requested');
-    if (proofTimerRef.current || previewIdRef.current) return;
+    if (proofTimerRef.current) return;
+    // The real next-track preview is mounted underneath from track
+    // start (Davi's design), so the proof temporarily replaces it
+    // and restores it afterwards instead of refusing to run.
+    const previousPreviewId = previewIdRef.current;
+    const previousPreview = previewRef.current;
     previewIdRef.current = '__lomamix_proof__';
     setPreview({
       videoId: '__lomamix_proof__',
@@ -412,8 +421,11 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       if (raw >= 1) {
         clearInterval(proofTimerRef.current);
         proofTimerRef.current = null;
-        previewIdRef.current = null;
-        if (mountedRef.current) { setLeadProgress(0); setPreview(null); }
+        previewIdRef.current = previousPreviewId;
+        if (mountedRef.current) {
+          setLeadProgress(0);
+          setPreview(previousPreview);
+        }
         return;
       }
       if (mountedRef.current) setLeadProgress(easeInOutProgress(raw));
