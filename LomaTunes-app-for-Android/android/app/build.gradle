@@ -144,6 +144,8 @@ android {
                 // android.sh). Testing only: the normal APK must
                 // not carry or extract it.
                 jniLibs.srcDirs += ['src/testing/jniLibs']
+                // FFmpeg license/notice ship inside the Testing APK.
+                assets.srcDirs += ['src/testing/assets']
             }
         }
     }
