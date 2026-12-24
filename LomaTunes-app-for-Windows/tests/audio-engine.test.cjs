@@ -151,7 +151,11 @@ test('audit: old audio player entry points unreachable in Testing', () => {
     /import \{ Video \} from 'expo-av'/);
   // Native Windows: audio branch forced in Testing, commands guarded.
   const player = read(W + 'native/LomaTunesPlayer/PlayerEngine.cpp');
-  assert.match(player, /mediaType == "audio" &&\s*\(lomatunes_identity::IsTesting\(\)/);
+  // Anything that is not the WebView2 clip is audio in Testing:
+  // missing/unexpected mediaType cannot reach MediaPlayer audio.
+  assert.match(player, /mediaType != "video" &&\s*\(lomatunes_identity::IsTesting\(\)/);
+  assert.match(player, /mediaOpened ignored testing-identity/);
+  assert.match(player, /never the MediaPlayer\s*\/\/ session/);
   assert.equal((player.match(/EngineNotLoadedJson\(\)/g) || []).length >= 6, true);
   // Android module: payload failure surfaced, structured log.
   const kotlin = read(A + 'android/app/src/main/java/com/lomatunes/app/LomaAudioEngineModule.kt');
@@ -160,4 +164,33 @@ test('audit: old audio player entry points unreachable in Testing', () => {
   // Core: no logging in realtime callback (Mixer has no log calls).
   const mixer = read('shared/native/loma-audio-engine/src/Mixer.cpp');
   assert.doesNotMatch(mixer, /printf|cout|Log|Write\(/);
+});
+
+test('windows device: WASAPI shared pinned, HRESULT diagnostics', () => {
+  const core = read('shared/native/loma-audio-engine/src/PublicApi.cpp');
+  // Backend pinned on Windows, shared mode explicit, no fallback
+  // chain and no exclusive mode anywhere in the device path.
+  assert.match(core, /ma_backend backends\[\] = \{ma_backend_wasapi\}/);
+  assert.match(core, /dc\.playback\.shareMode = ma_share_mode_shared/);
+  assert.doesNotMatch(core, /ma_share_mode_exclusive/);
+  assert.match(core, /lastDeviceStage_ = "device-init"/);
+  assert.match(core, /lastDeviceStage_ = "device-start"/);
+  assert.match(core, /ma_log_register_callback/);
+
+  const facade = read(W + 'native/LomaTunesPlayer/AudioEngineFacade.cpp');
+  assert.match(facade, /AUDCLNT_SHAREMODE_SHARED/);
+  assert.doesNotMatch(facade, /AUDCLNT_SHAREMODE_EXCLUSIVE/);
+  assert.match(facade, /event=wasapi_probe/);
+  assert.match(facade, /nativeHr=/);
+
+  const player = read(W + 'native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.match(player, /\\"nativeHr\\":" << engine\.nativeHr/);
+  assert.match(player, /\\"message\\":\\"" << JsonEscape\(engine\.message\)/);
+
+  // Isolated CI: manual dispatch, no installer/Release/publish.
+  const wf = read('.github/workflows/loma-audio-engine-windows.yml');
+  assert.match(wf, /workflow_dispatch/);
+  assert.match(wf, /windows-2025-vs2026/);
+  assert.match(wf, /loma_audio_engine_smoke/);
+  assert.doesNotMatch(wf, /makensis|gh release|publish/);
 });

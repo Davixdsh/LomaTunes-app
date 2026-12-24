@@ -38,5 +38,8 @@ cmake --build /tmp/loma-engine-build -j4
 
 Honest proof status: the suite runs on Linux against miniaudio's
 null device with real FFmpeg decoding of generated WAV files.
-MSVC/Windows, Android NDK, AAudio/WASAPI real-device playback and
-the bundled-FFmpeg payloads are **not** proven by this suite.
+MSVC compile + WASAPI shared probe/playback smoke run isolated
+in CI (`.github/workflows/loma-audio-engine-windows.yml`); a
+runner without a render endpoint reports an explicit BLOCKER
+with HRESULT/step. Android NDK/AAudio and real-device playback
+are **not** proven by this suite.

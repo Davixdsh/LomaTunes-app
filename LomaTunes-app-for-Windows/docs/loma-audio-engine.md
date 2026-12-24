@@ -1,8 +1,14 @@
 # LomaAudioEngine on Windows (only audio mechanism in Testing)
 
-Status: integrated on `feature/lomamix-visual-transition`, **not
-built or device-proven yet**. No installer/Release/hot-update was
-produced for this stage.
+Status: integrated on `feature/lomamix-visual-transition`.
+MSVC/WASAPI validation runs isolated in CI
+(`.github/workflows/loma-audio-engine-windows.yml`, manual
+dispatch: core + facade + test target compiled with MSVC, WASAPI
+shared probe, facade load/play/pause/seek/unload of a generated
+WAV through the pinned FFmpeg payload; no installer/Release).
+Real-device playback on Davi's machine is still the proof that
+counts; a runner without a render endpoint reports an explicit
+BLOCKER with the WASAPI HRESULT/step instead of passing.
 
 ## Routing
 
@@ -14,17 +20,27 @@ produced for this stage.
   native, audio commands guarded), there is no toggle, no
   automatic fallback and no dual playback. Videoclip unchanged.
 - Any engine failure surfaces as-is with a structured diagnostic
-  (`diagnostic: {engine, stage, code, nativeCode, generation}` in
-  the status JSON, `audio_engine event=... stage=... code=...
-  nativeCode=... generation=...` in the bounded native log ring,
-  and a deduped `PLAYER` entry in diagnosticsService). Native
-  codes carry the FFmpeg exit/spawn errno or the miniaudio
-  WASAPI result. No URLs, headers or tokens are logged, and
-  nothing logs from the realtime audio callback.
+  (`diagnostic: {engine, stage, code, nativeCode, nativeHr,
+  message, generation}` in the status JSON, `audio_engine
+  event=... stage=... code=... nativeCode=... nativeHr=0x...
+  generation=...` in the bounded native log ring, and a deduped
+  `PLAYER` entry in diagnosticsService). Native codes carry the
+  FFmpeg exit/spawn errno or the miniaudio result; device stages
+  (`device-init`/`device-start`) also carry the backend error
+  line (`message`) and the real WASAPI HRESULT (`nativeHr`, plus
+  an `event=wasapi_probe ok=... step=... hr=0x...` log line):
+  miniaudio maps HRESULTs to `ma_result` without exposing them,
+  so the facade re-runs the WASAPI shared init/start sequence as
+  a probe on device failure. No URLs, headers or tokens are
+  logged, and nothing logs from the realtime audio callback.
 - Flip to videoclip unloads the engine first; flip back reloads
   audio (engine or MediaPlayer) at the aligned position. Queue,
   counterpart/`segmentMap` and LomaMix visual transition are
   untouched. Crossfade is not enabled; `prepareNext` is not called.
+- Device: WASAPI is pinned on Windows (explicit miniaudio
+  context, no DirectSound/WinMM/null fallback) and shared mode
+  is explicit (`ma_share_mode_shared`); exclusive mode is never
+  requested. A backend that ignores shared mode is refused.
 - SMTC: metadata/timeline/status keep flowing through the
   MediaPlayer `SystemMediaTransportControls` object (no source
   attached in engine mode); Play/Pause/Stop/Next/Previous route

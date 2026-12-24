@@ -1,0 +1,106 @@
+name: LomaAudioEngine Windows MSVC/WASAPI smoke
+
+# Isolated native validation for the Testing-only audio engine:
+# MSVC compile of the shared core + Windows facade + core test
+# target, then a WASAPI shared-mode probe and a real facade
+# load/play/pause/seek/unload of a generated WAV through the
+# pinned bundled FFmpeg payload. No npm, no installer, no
+# Release, no merge. Manual dispatch only, like the main
+# Windows workflow, so pushes do not burn attempts.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loma-audio-engine-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Environment versions
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          cmake --version
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -products * -property installationVersion
+          & $vswhere -latest -products * -property displayName
+          Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name
+
+      # Same staged-FFmpeg cache the installer build uses, keyed
+      # by the pin + build script: a hit only re-runs the license
+      # gate and remux smoke inside build-ffmpeg.ps1.
+      - name: Cache staged FFmpeg
+        id: cache_ffmpeg
+        uses: actions/cache/restore@v4
+        with:
+          path: LomaTunes-app-for-Windows/dist/LomaTunes/ffmpeg
+          key: windows-x64-ffmpeg-${{ hashFiles('LomaTunes-app-for-Windows/installer/ffmpeg-payload.json', 'LomaTunes-app-for-Windows/tools/build-ffmpeg.ps1') }}
+
+      - name: Build pinned FFmpeg payload
+        shell: pwsh
+        working-directory: LomaTunes-app-for-Windows
+        run: |
+          Write-Host "Staged FFmpeg cache hit: ${{ steps.cache_ffmpeg.outputs.cache-hit }}"
+          .\tools\build-ffmpeg.ps1 -Destination dist\LomaTunes\ffmpeg -CacheDir "$env:RUNNER_TEMP\lomatunes-ffmpeg-cache"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & dist\LomaTunes\ffmpeg\ffmpeg.exe -version | Select-Object -First 1
+
+      - name: Save staged FFmpeg cache
+        if: steps.cache_ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: LomaTunes-app-for-Windows/dist/LomaTunes/ffmpeg
+          key: windows-x64-ffmpeg-${{ hashFiles('LomaTunes-app-for-Windows/installer/ffmpeg-payload.json', 'LomaTunes-app-for-Windows/tools/build-ffmpeg.ps1') }}
+
+      - name: Configure (MSVC x64)
+        shell: pwsh
+        run: |
+          cmake -S LomaTunes-app-for-Windows/tools/loma-audio-engine-smoke -B build-audio-engine-smoke -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # loma_audio_tests is compile-validated only here: its WAV
+      # fixtures use POSIX /tmp paths (Linux null-device suite).
+      # Runtime proof on Windows is the smoke executable.
+      - name: Build core, facade, tests target and smoke (Release)
+        shell: pwsh
+        run: |
+          cmake --build build-audio-engine-smoke --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem build-audio-engine-smoke -Recurse -Filter *.exe | ForEach-Object FullName
+
+      - name: WASAPI shared probe + facade playback smoke
+        shell: pwsh
+        run: |
+          $ffmpeg = (Resolve-Path LomaTunes-app-for-Windows\dist\LomaTunes\ffmpeg\ffmpeg.exe).Path
+          $smoke = Get-ChildItem build-audio-engine-smoke -Recurse -Filter loma_audio_engine_smoke.exe | Select-Object -First 1
+          if (-not $smoke) { throw 'smoke executable not produced' }
+          $out = & $smoke.FullName $ffmpeg 2>&1 | Out-String
+          Write-Host $out
+          $code = $LASTEXITCODE
+          $out | Set-Content smoke-output.txt -Encoding utf8
+          if ($out -match 'PLAYBACK_OK') {
+            "WASAPI shared playback PROVEN on runner (probe + facade load/play/pause/seek/unload)." >> $env:GITHUB_STEP_SUMMARY
+          } elseif ($out -match 'BLOCKER') {
+            "WASAPI playback NOT proven on runner: no usable render endpoint (see BLOCKER line with HRESULT/step). MSVC compile + FFmpeg decode/prebuffer proven; real-device playback needs Davi's machine." >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($code -ne 0) { throw "smoke failed with exit code $code" }
+
+      - name: Upload smoke output
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: loma-audio-engine-smoke-${{ github.sha }}
+          path: smoke-output.txt
+          if-no-files-found: ignore
+          retention-days: 14
