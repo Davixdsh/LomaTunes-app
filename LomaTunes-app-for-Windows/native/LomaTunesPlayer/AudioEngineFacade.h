@@ -1,10 +1,10 @@
 #pragma once
 // Windows facade over the shared LomaAudioEngine core
-// (shared/native/loma-audio-engine). Testing-only, opt-in: the
-// PlayerEngine routes AUDIO loads here only when JS asks
-// (audioEngine:true) in the Testing identity; video always stays
-// on WebVideoEngine and every failure falls back to MediaPlayer
-// in JS. Crossfade is never enabled from here.
+// (shared/native/loma-audio-engine). In the Testing identity this
+// is the ONLY audio mechanism: MediaPlayer audio is disabled and
+// inaccessible, there is no fallback, and failures are surfaced
+// with structured diagnostics. Video always stays on
+// WebVideoEngine. Crossfade is never enabled from here.
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -26,6 +26,12 @@ struct AudioEngineStatus {
   bool muted = false;
   std::string error;
   std::string errorCode;
+  // Structured diagnostic: failing stage, native code (FFmpeg
+  // exit / spawn errno / miniaudio WASAPI result / HRESULT when
+  // known) and the JS correlation generation. Never URLs/secrets.
+  std::string stage;
+  int64_t nativeCode = 0;
+  uint64_t generation = 0;
 };
 
 struct AudioEngineLoadRequest {
@@ -36,6 +42,7 @@ struct AudioEngineLoadRequest {
   double volume = 1.0;
   bool muted = false;
   bool shouldPlay = true;
+  uint64_t generation = 0; // JS correlation id for diagnostics
 };
 
 class AudioEngineFacade {

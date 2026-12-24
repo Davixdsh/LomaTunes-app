@@ -54,6 +54,9 @@ struct AudioEngineFacade::Impl {
   bool ended = false;
   std::string error;
   std::string errorCode;
+  std::string stage;
+  int64_t nativeCode = 0;
+  uint64_t generation = 0;
   double durationMs = 0;
   std::function<void(bool)> callback;
   std::atomic<bool> tickerStop{false};
@@ -104,10 +107,11 @@ struct AudioEngineFacade::Impl {
           }
           break;
         case EventType::Error:
-          // Load-time failure: JS falls back to MediaPlayer.
-          // Mid-playback decode failure: surface as status error.
+          // Surfaced as-is: Testing has no fallback player.
           error = "O motor de audio nao conseguiu reproduzir a faixa.";
           errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+          stage = ev.stage;
+          nativeCode = ev.nativeCode;
           loadOk = false;
           loadDone = true;
           notify = true;
@@ -122,6 +126,24 @@ struct AudioEngineFacade::Impl {
       }
     }
     loadCv.notify_all();
+    if (ev.type == loma::api::EventType::Error ||
+        ev.type == loma::api::EventType::Underrun) {
+      // Structured diagnostic, bounded ring (80) in player_log.
+      // Fields only: no URL, headers or tokens. Event/monitor
+      // thread -- never the realtime audio callback.
+      std::lock_guard lock(mutex);
+      player_log::Write(
+          "audio_engine event=" +
+          std::string(ev.type == loma::api::EventType::Error ? "error"
+                                                             : "underrun") +
+          " stage=" + (ev.stage.empty() ? "unknown" : ev.stage) +
+          " code=" + (errorCode.empty() ? "none" : errorCode) +
+          " nativeCode=" + std::to_string(ev.nativeCode) +
+          " generation=" + std::to_string(generation) +
+          " engineGeneration=" + std::to_string(ev.generation) +
+          " positionMs=" +
+          std::to_string(ev.positionFrames * 1000 / 48000));
+    }
     if (notify) Emit(endedNow);
   }
 
@@ -163,6 +185,9 @@ struct AudioEngineFacade::Impl {
     status.durationMs = durationMs;
     status.error = error;
     status.errorCode = errorCode;
+    status.stage = stage;
+    status.nativeCode = nativeCode;
+    status.generation = generation;
     if (engine && active) {
       auto state = engine->state();
       status.playing = state == loma::api::State::Playing;
@@ -210,6 +235,12 @@ AudioEngineStatus AudioEngineFacade::Load(
     AudioEngineStatus status;
     status.error = "FFmpeg do motor de audio nao encontrado.";
     status.errorCode = "AUDIO_ENGINE_UNAVAILABLE";
+    status.stage = "payload";
+    status.generation = request.generation;
+    player_log::Write(
+        "audio_engine event=error stage=payload "
+        "code=AUDIO_ENGINE_UNAVAILABLE nativeCode=0 generation=" +
+        std::to_string(request.generation));
     return status;
   }
   impl.StartTicker();
@@ -221,6 +252,9 @@ AudioEngineStatus AudioEngineFacade::Load(
     impl.loadOk = false;
     impl.error.clear();
     impl.errorCode.clear();
+    impl.stage.clear();
+    impl.nativeCode = 0;
+    impl.generation = request.generation;
     impl.durationMs = request.durationMs;
   }
   impl.engine->setVolume(request.volume);
@@ -238,6 +272,7 @@ AudioEngineStatus AudioEngineFacade::Load(
       impl.active = false;
       impl.error = "O motor de audio recusou a faixa.";
       impl.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+      impl.stage = "load";
     }
     return impl.Snapshot();
   }
@@ -268,15 +303,23 @@ AudioEngineStatus AudioEngineFacade::Load(
       if (impl.error.empty()) {
         impl.error = "O motor de audio demorou demais para abrir a faixa.";
         impl.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+        impl.stage = "prebuffer-timeout";
       }
     }
   }
   if (!ok) {
     impl.engine->unload();
-    player_log::Write("audio_engine load_failed fallback=mediaplayer");
-    return impl.Snapshot();
+    status = impl.Snapshot();
+    player_log::Write(
+        "audio_engine event=load_failed stage=" +
+        (status.stage.empty() ? std::string("unknown") : status.stage) +
+        " code=" + status.errorCode +
+        " nativeCode=" + std::to_string(status.nativeCode) +
+        " generation=" + std::to_string(status.generation));
+    return status;
   }
-  player_log::Write("audio_engine load_ok");
+  player_log::Write("audio_engine event=load_ok stage=ready generation=" +
+                    std::to_string(request.generation));
   return status;
 }
 

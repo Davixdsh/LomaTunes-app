@@ -70,6 +70,7 @@ class PlayerEngine {
   // LomaAudioEngine (Testing opt-in audio) status/SMTC surface.
   std::string EngineStatusJson(bool didJustFinish = false);
   bool AudioEngineActive();
+  std::string EngineNotLoadedJson();
   void Fail(std::string code, std::string message, int httpStatus = 0,
             uint64_t generation = 0);
 

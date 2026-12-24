@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.util.Log
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -21,12 +22,12 @@ import java.util.concurrent.TimeUnit
  * LomaAudioEngineModule - Android bridge for the shared native
  * audio engine (Testing opt-in only).
  *
- * Availability is honest and layered: the Testing build flag
- * (BuildConfig.LOMA_AUDIO_ENGINE_TESTING, off by default), the JNI
- * library, and a bundled FFmpeg payload at
- * nativeLibraryDir/libffmpeg.so must ALL be present. No FFmpeg
- * payload ships yet, so available=false and JS keeps ExoPlayer.
- * Any load failure returns AUDIO_ENGINE_* and JS falls back.
+ * In Testing builds this is the ONLY audio mechanism: expo-av /
+ * ExoPlayer audio is disabled and inaccessible, there is no
+ * fallback, and failures surface with structured diagnostics.
+ * No FFmpeg payload ships yet (nativeLibraryDir/libffmpeg.so), so
+ * Testing loads currently surface AUDIO_ENGINE_UNAVAILABLE
+ * stage=payload until Davi stages the payload per ABI.
  *
  * Audio focus: requested on play (music content), loss pauses,
  * transient loss pauses and resumes on gain, duck lowers volume.
@@ -39,6 +40,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     companion object {
         const val MODULE_NAME = "LomaAudioEngine"
         const val EVENT_STATUS = "lomaAudioEngineStatus"
+        const val TAG = "LomaAudioEngine"
     }
 
     private val audioManager =
@@ -93,8 +95,8 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         false
     }
 
-    private fun unavailableJson(): String =
-        """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"error":"Motor de audio indisponivel neste build.","errorCode":"AUDIO_ENGINE_UNAVAILABLE"}"""
+    private fun unavailableJson(stage: String = "payload", generation: Long = 0): String =
+        """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"error":"Motor de audio indisponivel neste build.","errorCode":"AUDIO_ENGINE_UNAVAILABLE","diagnostic":{"engine":"loma-audio-engine","stage":"$stage","code":"AUDIO_ENGINE_UNAVAILABLE","nativeCode":0,"generation":$generation}}"""
 
     private fun isAvailable(): Boolean =
         BuildConfig.LOMA_AUDIO_ENGINE_TESTING &&
@@ -195,19 +197,25 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun load(requestJson: String, promise: Promise) {
+        val generation = try {
+            JSONObject(requestJson).optLong("generation", 0)
+        } catch (_: Exception) { 0L }
+        if (!BuildConfig.LOMA_AUDIO_ENGINE_TESTING) {
+            promise.resolve(unavailableJson("identity", generation))
+            return
+        }
         if (!isAvailable()) {
-            promise.resolve(
-                """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"error":"Motor de audio indisponivel neste build.","errorCode":"AUDIO_ENGINE_UNAVAILABLE"}""",
-            )
+            // Only audio mechanism in Testing: surface, never fall back.
+            Log.e(TAG, "audio_engine event=error stage=payload code=AUDIO_ENGINE_UNAVAILABLE nativeCode=0 generation=$generation")
+            promise.resolve(unavailableJson("payload", generation))
             return
         }
         Thread {
             try {
                 val request = JSONObject(requestJson)
                 if (!nativeCreate(ffmpegPath())) {
-                    promise.resolve(
-                        """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"error":"Motor de audio indisponivel neste build.","errorCode":"AUDIO_ENGINE_UNAVAILABLE"}""",
-                    )
+                    Log.e(TAG, "audio_engine event=error stage=create code=AUDIO_ENGINE_UNAVAILABLE nativeCode=0 generation=$generation")
+                    promise.resolve(unavailableJson("create", generation))
                     return@Thread
                 }
                 userVolume = request.optDouble("volume", 1.0)
@@ -221,10 +229,13 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                     userVolume,
                     request.optBoolean("muted", false),
                     request.optBoolean("shouldPlay", true),
+                    generation,
                 )
                 val parsed = JSONObject(status)
                 if (parsed.optString("error").isNotEmpty()) {
                     active = false
+                    val diag = parsed.optJSONObject("diagnostic")
+                    Log.e(TAG, "audio_engine event=load_failed stage=${diag?.optString("stage")} code=${parsed.optString("errorCode")} nativeCode=${diag?.optLong("nativeCode")} generation=$generation")
                 } else {
                     requestFocus()
                     startService(
@@ -236,8 +247,9 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                 promise.resolve(status)
             } catch (e: Exception) {
                 active = false
+                Log.e(TAG, "audio_engine event=error stage=bridge code=AUDIO_ENGINE_LOAD_FAILED nativeCode=0 generation=$generation")
                 promise.resolve(
-                    """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"error":"Falha no motor de audio.","errorCode":"AUDIO_ENGINE_LOAD_FAILED"}""",
+                    """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"error":"Falha no motor de audio.","errorCode":"AUDIO_ENGINE_LOAD_FAILED","diagnostic":{"engine":"loma-audio-engine","stage":"bridge","code":"AUDIO_ENGINE_LOAD_FAILED","nativeCode":0,"generation":$generation}}""",
                 )
             }
         }.start()
@@ -326,6 +338,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         volume: Double,
         muted: Boolean,
         shouldPlay: Boolean,
+        generation: Long,
     ): String
     private external fun nativePlay(): String
     private external fun nativePause(): String

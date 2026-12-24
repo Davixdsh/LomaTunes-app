@@ -6,10 +6,12 @@
 //
 // Decoder payload: the engine spawns FFmpeg from
 // nativeLibraryDir/libffmpeg.so (the only exec-allowed location
-// for bundled binaries). No such payload ships yet, so
-// nativeAvailable() is false and JS falls back to ExoPlayer
-// until Davi stages an LGPL FFmpeg build per ABI. W^X policy on
-// targetSdk 34 may still block exec; real-device proof required.
+// for bundled binaries). No such payload ships yet: in Testing
+// the engine is the ONLY audio mechanism, so loads surface
+// AUDIO_ENGINE_UNAVAILABLE (stage=payload) instead of falling
+// back to ExoPlayer, until Davi stages an LGPL FFmpeg build per
+// ABI. W^X policy on targetSdk 34 may still block exec;
+// real-device proof required.
 #include <jni.h>
 
 #include <algorithm>
@@ -37,6 +39,9 @@ struct EngineHolder {
   bool ended = false;
   std::string error;
   std::string errorCode;
+  std::string stage;
+  int64_t nativeCode = 0;
+  int64_t generation = 0;
   double durationMs = 0;
 };
 
@@ -147,7 +152,12 @@ std::string StatusJson(bool didJustFinish) {
       << ",\"isMuted\":" << (muted ? "true" : "false")
       << ",\"didJustFinish\":" << (didJustFinish ? "true" : "false")
       << ",\"ended\":" << (ended ? "true" : "false")
-      << ",\"mediaType\":\"audio\",\"audioEngine\":true";
+      << ",\"mediaType\":\"audio\",\"audioEngine\":true"
+      << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
+      << ",\"stage\":\"" << JsonEscape(h.stage) << "\""
+      << ",\"code\":\"" << JsonEscape(h.errorCode) << "\""
+      << ",\"nativeCode\":" << h.nativeCode
+      << ",\"generation\":" << h.generation << "}";
   if (!h.error.empty()) {
     out << ",\"error\":\"" << JsonEscape(h.error) << "\""
         << ",\"errorCode\":\"" << JsonEscape(h.errorCode) << "\"";
@@ -192,6 +202,8 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
       } else if (ev.type == EventType::Error) {
         holder.error = "O motor de audio nao conseguiu reproduzir a faixa.";
         holder.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+        holder.stage = ev.stage;
+        holder.nativeCode = ev.nativeCode;
         holder.loadOk = false;
         holder.loadDone = true;
       }
@@ -205,12 +217,16 @@ JNIEXPORT jstring JNICALL
 Java_com_lomatunes_app_LomaAudioEngineModule_nativeLoad(
     JNIEnv* env, jobject /*thiz*/, jstring uri, jstring headersJson,
     jdouble positionMs, jdouble durationMs, jdouble volume,
-    jboolean muted, jboolean shouldPlay) {
+    jboolean muted, jboolean shouldPlay, jlong generation) {
   EngineHolder& h = Holder();
   if (!h.engine) {
-    std::lock_guard lock(h.mutex);
-    h.error = "Motor de audio indisponivel neste build.";
-    h.errorCode = "AUDIO_ENGINE_UNAVAILABLE";
+    {
+      std::lock_guard lock(h.mutex);
+      h.error = "Motor de audio indisponivel neste build.";
+      h.errorCode = "AUDIO_ENGINE_UNAVAILABLE";
+      h.stage = "payload";
+      h.generation = generation;
+    }
     return env->NewStringUTF(StatusJson(false).c_str());
   }
   {
@@ -221,6 +237,9 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeLoad(
     h.loadOk = false;
     h.error.clear();
     h.errorCode.clear();
+    h.stage.clear();
+    h.nativeCode = 0;
+    h.generation = generation;
     h.durationMs = durationMs;
   }
   h.engine->setVolume(volume);
@@ -233,10 +252,13 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeLoad(
   track.startSeconds = std::max(0.0, positionMs) / 1000.0;
   track.playOnLoad = shouldPlay == JNI_TRUE;
   if (h.engine->load(track) == loma::api::Result::Failure) {
-    std::lock_guard lock(h.mutex);
-    h.active = false;
-    h.error = "O motor de audio recusou a faixa.";
-    h.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+    {
+      std::lock_guard lock(h.mutex);
+      h.active = false;
+      h.error = "O motor de audio recusou a faixa.";
+      h.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+      h.stage = "load";
+    }
     return env->NewStringUTF(StatusJson(false).c_str());
   }
   {
@@ -256,6 +278,7 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeLoad(
       if (h.error.empty()) {
         h.error = "O motor de audio demorou demais para abrir a faixa.";
         h.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+        h.stage = "prebuffer-timeout";
       }
     }
   }
