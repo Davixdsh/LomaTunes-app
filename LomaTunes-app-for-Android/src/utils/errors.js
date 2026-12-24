@@ -99,6 +99,12 @@ export function getHttpStatus(error) {
 const PERMANENT_PLAYER_CODES = new Set([
   'CANCELLED', 'SUPERSEDED', 'YTDLP_VIDEO_UNAVAILABLE',
   'YTDLP_FORMAT_NOT_FOUND', 'STREAM_VIDEO_NOT_FOUND', 'INVALID_URL',
+  // LomaAudioEngine output-side payload failures: the bundled
+  // FFmpeg lacks the pipe protocol (stdout PCM) or the f32le
+  // muxer. No fresh URL or alternate client can fix the binary,
+  // so these must never enter the retry/URL-renewal ladder.
+  'AUDIO_ENGINE_OUTPUT_PROTOCOL_UNAVAILABLE',
+  'AUDIO_ENGINE_OUTPUT_FORMAT_UNAVAILABLE',
 ]);
 // YTDLP_AUTH_REQUIRED is deliberately NOT permanent: without any login
 // it is the bot check answering one extraction client, and the bounded
@@ -129,6 +135,10 @@ export function isRetryablePlayerLoadError(error) {
   if (!error) return false;
   const code = error.code || '';
   if (PERMANENT_PLAYER_CODES.has(code)) return false;
+  // Same guard by engine stage, in case a native build reports
+  // the output-side stage under the generic load-failed code.
+  const engineStage = error.engineStage || error.diagnostic?.stage || '';
+  if (engineStage === 'output-pipe-init' || engineStage === 'output-format-init') return false;
   const httpStatus = getHttpStatus(error);
   // 400 from extraction is the invalid-argument shape rejection: a
   // fresh extraction (alternate client) is a different payload, so it

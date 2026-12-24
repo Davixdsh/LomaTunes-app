@@ -228,7 +228,15 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
         holder.ended = true;
       } else if (ev.type == EventType::Error) {
         holder.error = "O motor de audio nao conseguiu reproduzir a faixa.";
-        holder.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+        // Output-side payload failures (pipe protocol / f32le
+        // muxer missing from the FFmpeg binary) get their own
+        // codes so JS never burns the fresh-URL retry ladder
+        // on a failure no URL can fix.
+        holder.errorCode = ev.stage == "output-pipe-init"
+            ? "AUDIO_ENGINE_OUTPUT_PROTOCOL_UNAVAILABLE"
+            : ev.stage == "output-format-init"
+                ? "AUDIO_ENGINE_OUTPUT_FORMAT_UNAVAILABLE"
+                : "AUDIO_ENGINE_LOAD_FAILED";
         holder.stage = ev.stage;
         holder.nativeCode = ev.nativeCode;
         holder.loadOk = false;

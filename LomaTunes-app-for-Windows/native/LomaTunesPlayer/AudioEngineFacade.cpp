@@ -257,8 +257,16 @@ struct AudioEngineFacade::Impl {
           break;
         case EventType::Error:
           // Surfaced as-is: Testing has no fallback player.
+          // Output-side payload failures (pipe protocol / f32le
+          // muxer missing from the FFmpeg binary) get their own
+          // codes so JS never burns the fresh-URL retry ladder
+          // on a failure no URL can fix.
           error = "O motor de audio nao conseguiu reproduzir a faixa.";
-          errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+          errorCode = ev.stage == "output-pipe-init"
+              ? "AUDIO_ENGINE_OUTPUT_PROTOCOL_UNAVAILABLE"
+              : ev.stage == "output-format-init"
+                  ? "AUDIO_ENGINE_OUTPUT_FORMAT_UNAVAILABLE"
+                  : "AUDIO_ENGINE_LOAD_FAILED";
           stage = ev.stage;
           nativeCode = ev.nativeCode;
           if (probed) nativeHr = probe.hr;

@@ -251,8 +251,41 @@ TEST(ffmpeg_stderr_sanitize_and_stage_classify) {
   CHECK(clean.find("SECRET") == std::string::npos);
   CHECK(clean.find("videoplayback") == std::string::npos);
   CHECK(clean.find("googlevideo.com") != std::string::npos);
+  // Bare protocol failure on a remote input implicates https.
   CHECK(loma::classifyFfmpegStage(clean, -1330794744, true) ==
-        "protocol-init");
+        "input-protocol-init");
+  // FFmpeg's own words name the side (phrasing captured from a
+  // real ffmpeg run): output '-' through the missing pipe
+  // protocol is a broken payload even for a remote input, and
+  // must not be retried with a fresh URL.
+  CHECK(loma::classifyFfmpegStage(
+            "[out#0/f32le @ 0x0] Error opening output -: Protocol "
+            "not found Error opening output file -. Error opening "
+            "output files: Protocol not found",
+            8, true) == "output-pipe-init");
+  CHECK(loma::classifyFfmpegStage(
+            "[pipe @ 0x0] Protocol not found", 8, true) ==
+        "output-pipe-init");
+  CHECK(loma::classifyFfmpegStage(
+            "[in#0 @ 0x0] Error opening input: Protocol not found "
+            "Error opening input file https://host/<redacted>. "
+            "Error opening input files: Protocol not found",
+            8, true) == "input-protocol-init");
+  CHECK(loma::classifyFfmpegStage(
+            "[https @ 0x0] Protocol not found", 8, true) ==
+        "input-protocol-init");
+  // Bare message, local file: only the pipe output can be the
+  // missing protocol.
+  CHECK(loma::classifyFfmpegStage("Protocol not found", 8, false) ==
+        "output-pipe-init");
+  // Missing f32le muxer: output-side payload failure, distinct
+  // stage (the pipe itself may be present).
+  CHECK(loma::classifyFfmpegStage(
+            "[AVFormatContext @ 0x0] Requested output format "
+            "'f32le' is not known. [out#0 @ 0x0] Error "
+            "initializing the muxer for pipe:: Invalid argument "
+            "Error opening output file -.",
+            234, true) == "output-format-init");
   CHECK(loma::classifyFfmpegStage("TLS handshake failed", 1, true) ==
         "tls-handshake");
   CHECK(loma::classifyFfmpegStage("Server returned 403 Forbidden", 1,

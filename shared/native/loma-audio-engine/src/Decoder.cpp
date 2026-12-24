@@ -149,9 +149,32 @@ std::string classifyFfmpegStage(const std::string& text, int exitCode,
     return v.find(needle) != std::string::npos;
   };
   // AVERROR_PROTOCOL_NOT_FOUND = -1330794744 (FFERRTAG 'PROTO').
+  // Which side is missing decides recovery: the PCM output '-'
+  // opens through the pipe protocol, the input through
+  // file/http(s). A missing output pipe is a broken payload --
+  // renewing the signed URL or retrying can never fix it -- while
+  // FFmpeg names the side in its own words ("Error opening
+  // output -: Protocol not found" vs "Error opening input:
+  // Protocol not found"), so classify from that, not from the
+  // input kind alone.
   if (exitCode == -1330794744 || has("protocol not found") ||
-      has("unknown protocol"))
-    return "protocol-init";
+      has("unknown protocol")) {
+    if (has("error opening output") || has("[pipe @"))
+      return "output-pipe-init";
+    if (has("error opening input") || has("[https @") ||
+        has("[http @"))
+      return "input-protocol-init";
+    // Bare message with no side named: a remote input implicates
+    // https, a local file leaves the pipe output as the only
+    // protocol that can be missing.
+    return remoteInput ? "input-protocol-init" : "output-pipe-init";
+  }
+  // Same broken-payload family on the output side: '-f f32le'
+  // with no pcm_f32le muxer in the binary. Also unfixable by a
+  // fresh URL. (Not output-pipe-init: the pipe may be fine.)
+  if (has("requested output format") ||
+      has("error initializing the muxer"))
+    return "output-format-init";
   if (has("tls") || has("ssl") || has("certificate") ||
       has("handshake"))
     return "tls-handshake";

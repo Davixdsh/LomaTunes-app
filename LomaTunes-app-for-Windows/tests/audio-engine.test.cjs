@@ -234,3 +234,70 @@ test('0.2.1: engine diagnostic survives to the final failure log', () => {
   assert.match(hook, /playbackError\.nativeLog = result\.nativeLog/);
   assert.match(hook, /engineStage: finalDiagnostic\.engineStage/);
 });
+
+test('pipe protocol: payloads, gates, non-retryable output failure', () => {
+  // Both payloads enable pipe (stdout PCM output '-'); Android
+  // muxer component is pcm_f32le, not the format name f32le.
+  const winPin = JSON.parse(read(W + 'installer/ffmpeg-payload.json'));
+  const winFlags = winPin.configureFlags.join(' ');
+  assert.match(winFlags, /--enable-protocol=file,http,https,tcp,tls,crypto,pipe/);
+  const andPin = JSON.parse(read(A + 'tools/ffmpeg-android-payload.json'));
+  const andFlags = andPin.configureFlags.join(' ');
+  assert.match(andFlags, /--enable-protocol=file,http,https,tcp,tls,crypto,udp,pipe/);
+  assert.match(andFlags, /--enable-muxer=pcm_f32le/);
+  assert.doesNotMatch(andFlags, /--enable-muxer=f32le/);
+
+  // Gates validate the binary, not just the pin: Windows asks
+  // -protocols/-formats and smokes binary stdout PCM with the
+  // exact Decoder argv tail, local and HTTPS; Android gates
+  // config_components.h + the embedded configuration string.
+  const ps1 = read(W + 'tools/build-ffmpeg.ps1');
+  assert.match(ps1, /'https', 'tls', 'http', 'tcp', 'file', 'crypto', 'pipe'/);
+  assert.match(ps1, /Invoke-FFmpegStdoutBytes/);
+  assert.equal((ps1.match(/'-f', 'f32le', '-ac', '2', '-ar', '48000', '-'/g) || []).length, 2);
+  const sh = read(A + 'tools/build-ffmpeg-android.sh');
+  assert.match(sh, /CONFIG_PIPE_PROTOCOL/);
+  assert.match(sh, /CONFIG_HTTPS_PROTOCOL/);
+  assert.match(sh, /CONFIG_PCM_F32LE_MUXER/);
+  const andWf = read('.github/workflows/lomatunes-android-audio-engine.yml');
+  assert.match(andWf, /Validate payload protocols in staged binaries/);
+
+  // Decoder classification + native code mapping on both
+  // platforms: output-pipe-init is its own non-retryable code.
+  const decoder = read('shared/native/loma-audio-engine/src/Decoder.cpp');
+  assert.match(decoder, /"output-pipe-init"/);
+  assert.match(decoder, /"input-protocol-init"/);
+  assert.doesNotMatch(decoder, /"protocol-init"/);
+  for (const rel of [
+    W + 'native/LomaTunesPlayer/AudioEngineFacade.cpp',
+    A + 'android/app/src/main/cpp/LomaAudioEngineJni.cpp',
+  ]) {
+    const src = read(rel);
+    assert.match(src, /ev\.stage == "output-pipe-init"[\s\S]*?AUDIO_ENGINE_OUTPUT_PROTOCOL_UNAVAILABLE/);
+  }
+  const errors = read(A + 'src/utils/errors.js');
+  assert.match(errors, /PERMANENT_PLAYER_CODES[\s\S]*?'AUDIO_ENGINE_OUTPUT_PROTOCOL_UNAVAILABLE'/);
+  assert.match(errors, /engineStage === 'output-pipe-init'/);
+  // Generic load failure stays retryable (fresh-URL ladder).
+  assert.match(errors, /'AUDIO_ENGINE_LOAD_FAILED',\r?\n/);
+
+  // Functional: the retry ladder itself rejects output-side
+  // payload failures (by code and by stage) and keeps the
+  // generic load failure retryable.
+  const sandbox = {};
+  vm.runInNewContext(
+    errors.replace(/^export default \{[\s\S]*$/m, '').replace(/^export /gm, '') +
+      '\nthis.api = {isRetryablePlayerLoadError};',
+    sandbox,
+  );
+  const retryable = sandbox.api.isRetryablePlayerLoadError;
+  assert.equal(retryable({ code: 'AUDIO_ENGINE_OUTPUT_PROTOCOL_UNAVAILABLE' }), false);
+  assert.equal(retryable({ code: 'AUDIO_ENGINE_OUTPUT_FORMAT_UNAVAILABLE' }), false);
+  assert.equal(retryable({
+    code: 'AUDIO_ENGINE_LOAD_FAILED', engineStage: 'output-pipe-init',
+  }), false);
+  assert.equal(retryable({ code: 'AUDIO_ENGINE_LOAD_FAILED' }), true);
+  assert.equal(retryable({
+    code: 'AUDIO_ENGINE_LOAD_FAILED', engineStage: 'input-protocol-init',
+  }), true);
+});
