@@ -503,13 +503,19 @@ function Pixel-Diff($a, $b) {
   for ($i = 0; $i -lt $n; $i++) { $sum += [Math]::Abs($a[$i] - $b[$i]) }
   return $sum / $n
 }
-$fadeTotal = Pixel-Diff $fadeBefore $fadeAfter
+# Proof reveal returns to the original cover at the end, so the
+# reference 'after' is the most-different frame, and a blend frame
+# is one measurably between before and that peak.
+$fadeTotal = 0
+foreach ($m in $fadeFrames) {
+  $d = Pixel-Diff $fadeBefore $m
+  if ($d -gt $fadeTotal) { $fadeTotal = $d }
+}
 $fadeBlend = $false
 foreach ($m in $fadeFrames) {
   $dBefore = Pixel-Diff $fadeBefore $m
-  $dAfter = Pixel-Diff $m $fadeAfter
-  Write-Host ("lomamix fade frame: dBefore={0:N2} dAfter={1:N2}" -f $dBefore, $dAfter)
-  if ($dBefore -gt 2 -and $dAfter -gt 2) { $fadeBlend = $true }
+  Write-Host ("lomamix fade frame: dBefore={0:N2} peak={1:N2}" -f $dBefore, $fadeTotal)
+  if ($dBefore -gt 2 -and $dBefore -lt ($fadeTotal - 2)) { $fadeBlend = $true }
 }
 Write-Host "lomamix fade diagnostic: totalDiff=$fadeTotal blendFrame=$fadeBlend frames=$($fadeFrames.Count)"
 if ($fadeTotal -le 4) {
