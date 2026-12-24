@@ -108,7 +108,7 @@ test('ffmpeg payload: decoders and network added, LGPL kept', () => {
   assert.match(flags, /--enable-schannel/);
   assert.match(flags, /--enable-decoder=aac,mp3float,opus,vorbis/);
   assert.match(flags, /--enable-protocol=file,http,https/);
-  assert.match(flags, /--enable-muxer=mp4,f32le/);
+  assert.match(flags, /--enable-muxer=mp4,pcm_f32le/); // configure component name; format stays f32le
   assert.doesNotMatch(flags, /--disable-network|--enable-gpl|--enable-nonfree/);
   // FFmpeg's configuration line keeps only the last occurrence of
   // a repeated --enable-<kind>= flag, so the pin must merge each
