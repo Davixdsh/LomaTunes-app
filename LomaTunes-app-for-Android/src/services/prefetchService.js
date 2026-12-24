@@ -92,6 +92,11 @@ function errorPatch(previous, code, category) {
 
 const listeners = new Set();
 const states = new Map();
+// In-flight extractions by task key, so advancing onto a track whose
+// URL is still being prefetched JOINS that extraction instead of
+// cancelling it and re-extracting from zero (the ~5s "Preparando URL
+// do audio" gap on natural advance, Davi 0.1.7Testing).
+const inFlightTasks = new Map();
 let activeSession = 0;
 let windowPromise = null;
 let activeWindowKey = null;
@@ -264,6 +269,28 @@ export function getPrefetchedStream(track, mediaType = 'audio') {
 
 
 
+/**
+ * If this track's URL extraction is already in flight as prefetch,
+ * wait for it (bounded) and return the ready stream; otherwise null.
+ * Playback uses this before starting its own extraction.
+ */
+export async function waitForPrefetchedStream(track, mediaType = 'audio', timeoutMs = 10000) {
+  const ready = getPrefetchedStream(track, mediaType);
+  if (ready) return ready;
+  const pending = inFlightTasks.get(taskKey(track, mediaType));
+  if (!pending) return null;
+  let timer = null;
+  try {
+    await Promise.race([
+      pending.catch(() => null),
+      new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return getPrefetchedStream(track, mediaType);
+}
+
 /** Can a prefetched URL still be reused? (It is not permanent.) */
 function isStreamExpired(state) {
   if (!state || !state.streamUrl) return true;
@@ -409,12 +436,19 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
 
     // STREAMING: prefetch only the direct URL + metadata. No file is
     // downloaded; ExoPlayer fetches the bytes on demand.
-    const result = await getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track, prefetch: true });
-
-    if (session !== activeSession || !enabled) {
-      operation.warn('URL descartada: janela de pré-carga cancelada');
-      return { status: 'cancelled' };
+    const extraction = getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track, prefetch: true });
+    inFlightTasks.set(originalKey, extraction);
+    let result;
+    try {
+      result = await extraction;
+    } finally {
+      if (inFlightTasks.get(originalKey) === extraction) inFlightTasks.delete(originalKey);
     }
+    // A cancelled/rescheduled window must not discard a URL that
+    // finished extracting: advancing onto this track cancels the
+    // window first (loadTrack), and discarding here forced a fresh
+    // ~5s extraction for a URL that was already ready.
+    const windowMovedOn = session !== activeSession || !enabled;
 
     if (!result?.success || !result.url) {
       if (result?.code === 'WINDOWS_MP4_PREFETCH_REMUX_SKIPPED') {
@@ -480,17 +514,16 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
       errorCount: 0,
       retryAfterAt: null,
     });
-    operation.success('URL de streaming pronta', {
+    operation.success(windowMovedOn
+      ? 'URL de streaming pronta (janela cancelada; URL guardada)'
+      : 'URL de streaming pronta', {
       latencyMs,
       fromCache: result.fromCache === true,
       fonte: resolvedSource?.kind || 'original',
     });
     return { status: 'ready' };
   } catch (error) {
-    if (session !== activeSession || !enabled) {
-      operation.warn('Resposta descartada: janela de pré-carga cancelada');
-      return { status: 'cancelled' };
-    }
+    if (inFlightTasks.get(originalKey)) inFlightTasks.delete(originalKey);
     consecutiveErrors += 1;
     tripCircuitBreaker(error?.code);
     const patch = errorPatch(existing, error?.code, error?.category);
@@ -537,6 +570,12 @@ const TASK_GAP_MS = 1500;
 
 async function runWindow(session, tasks, payload) {
   if (!tasks.length || !enabled) return;
+  // Next track's lyrics start with the window, not after every
+  // extraction: waiting for the whole window (audios + clip + gaps)
+  // meant the lyrics were still loading ~17s into the track when
+  // the advance outran the window (Davi 0.1.7Testing, Seven).
+  const firstAudio = tasks.find((task) => task.mediaType === 'audio');
+  if (firstAudio) prefetchLyricsForTrack(firstAudio.track).catch(() => {});
   let cancelled = false;
   let hadError = false;
   let earliestRetryAt = null;
@@ -580,6 +619,9 @@ async function runWindow(session, tasks, payload) {
       cancelled = true;
       break;
     }
+    if (task.mediaType === 'audio' && outcome?.status === 'ready') {
+      prefetchLyricsForTrack(task.track).catch(() => {});
+    }
     // Blocked/auth refusal: cool down before extracting the next
     // track, instead of walking straight into the same antibot
     // answer for every following Next track.
@@ -604,9 +646,6 @@ async function runWindow(session, tasks, payload) {
       MAX_BACKOFF_MS, Math.max(RETRY_DELAY_MS * 3, backoffDelay)));
   }
 
-  for (const { track } of tasks) {
-    if (isPrefetched(track, 'audio')) prefetchLyricsForTrack(track).catch(() => {});
-  }
 }
 
 function buildWindowTasks(ahead, current, mode = 'audio') {
@@ -804,6 +843,7 @@ export default {
   getPrefetchState,
   isPrefetched,
   getPrefetchedStream,
+  waitForPrefetchedStream,
   onPrefetchChange,
   clearPrefetchState,
   clearAllPrefetchStates,

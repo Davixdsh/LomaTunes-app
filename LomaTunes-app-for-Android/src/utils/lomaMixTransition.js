@@ -16,7 +16,7 @@
  * @property {'visual'|'audio'} source  Who drives progress.
  */
 
-export const LOMAMIX_VISUAL_DURATION_MS = 900;
+export const LOMAMIX_VISUAL_DURATION_MS = 1200;
 
 /** RNW Animated native driver does not animate opacity reliably
  * (Davi Testing 0.1.0Testing: dry swap, no visible fade; the Windows
@@ -68,8 +68,10 @@ export function createTransitionPlan(previousTrack, nextTrack, generation, durat
 
 /** Ease-in-out for state-driven progress (no Animated node). */
 export function easeInOutProgress(progress) {
+  // Smootherstep: zero slope at both ends, gentler than the old
+  // quadratic ease (Davi: transitions felt too fast/abrupt).
   const t = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0));
-  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  return t * t * t * (t * (t * 6 - 15) + 10);
 }
 
 /**

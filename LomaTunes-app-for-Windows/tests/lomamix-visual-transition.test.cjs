@@ -7,9 +7,9 @@ const root = path.resolve(__dirname, '..', '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 const A = 'LomaTunes-app-for-Android/';
 
-test('LomaMix stage 1: TransitionPlan contract, 900ms visual', () => {
+test('LomaMix stage 1: TransitionPlan contract, 1200ms visual', () => {
   const util = read(A + 'src/utils/lomaMixTransition.js');
-  assert.match(util, /LOMAMIX_VISUAL_DURATION_MS = 900/);
+  assert.match(util, /LOMAMIX_VISUAL_DURATION_MS = 1200/);
   assert.match(util, /outgoingTrackId/);
   assert.match(util, /incomingTrackId/);
   assert.match(util, /generation/);
@@ -68,9 +68,9 @@ test('LomaMix generation: interrupted plan cannot clear newer outgoing', () => {
   const p2 = u.createTransitionPlan(track('bbbbbbbbbbb'), track('ccccccccccc'), 2);
   assert.equal(u.isCurrentGeneration(p1, 2), false);
   assert.equal(u.isCurrentGeneration(p2, 2), true);
-  assert.equal(p2.durationMs, 900);
-  assert.equal(u.createTransitionPlan(track('a'), track('b'), 3, -5).durationMs, 900);
-  assert.equal(u.createTransitionPlan(track('a'), track('b'), 3, NaN).durationMs, 900);
+  assert.equal(p2.durationMs, 1200);
+  assert.equal(u.createTransitionPlan(track('a'), track('b'), 3, -5).durationMs, 1200);
+  assert.equal(u.createTransitionPlan(track('a'), track('b'), 3, NaN).durationMs, 1200);
 });
 
 test('LomaMix readiness: pending waits, ready/failed fade, timeout falls back', () => {

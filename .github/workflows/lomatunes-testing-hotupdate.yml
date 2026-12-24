@@ -105,6 +105,7 @@ jobs:
           $dist = Join-Path $env:RUNNER_TEMP 'hotupdate-dist'
           Set-Location $dist
           git init -q -b hotupdate-testing
+          git config core.autocrlf false
           git config user.name "Davixdsh"
           git config user.email "232292695+Davixdsh@users.noreply.github.com"
           git add -A

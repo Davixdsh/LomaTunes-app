@@ -439,7 +439,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     await setupAudioMode();
 
     const { resolveAudioSource } = await import('./audioSourceService');
-    const { getPrefetchedStream } = await import('./prefetchService');
+    const { getPrefetchedStream, waitForPrefetchedStream } = await import('./prefetchService');
     const resolvedAudio = await resolveAudioSource(track);
     const effectiveUri = resolvedAudio?.uri;
     if (!effectiveUri) return { success: false, code: 'INVALID_URL', error: 'A faixa selecionada não tem um endereço de áudio.' };
@@ -471,7 +471,13 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       }
     } catch (_) { offlineStream = null; }
 
-    const prefetched = diagnosticOptions.cacheInvalidated || diagnosticOptions.alternateClient ? null : getPrefetchedStream(track, 'audio');
+    let prefetched = diagnosticOptions.cacheInvalidated || diagnosticOptions.alternateClient ? null : getPrefetchedStream(track, 'audio');
+    if (!prefetched?.url && !diagnosticOptions.cacheInvalidated && !diagnosticOptions.alternateClient) {
+      // Advance landed while this URL was still being prefetched:
+      // join that extraction instead of starting a second one.
+      prefetched = await waitForPrefetchedStream(track, 'audio');
+      if (prefetched?.url) console.log('[URL] prefetched audio JOINED in-flight extraction');
+    }
     if (prefetched?.url && sameVideoUri(prefetched.mediaUrl, effectiveUri)) prefetchedStream = prefetched;
     console.log(`[URL] prefetched audio ${prefetchedStream ? 'HIT (no extraction)' : prefetched?.url ? 'present but uri mismatch' : 'miss'}`);
 

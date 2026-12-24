@@ -105,7 +105,11 @@ const LyricsView = forwardRef(function LyricsView(
     setViewportWidth(previous => Math.abs(previous - w) > 1 ? w : previous);
   });
 
-  const synced = !!(data && data.synced === true && Array.isArray(data.lines));
+  // Timed lines are synced even if a provider/cache entry forgot
+  // the flag; plain display is only for truly untimed text.
+  const synced = !!(data && Array.isArray(data.lines)
+    && data.lines.length > 1
+    && data.lines.some((line) => Number.isFinite(line?.time) && line.time > 0));
   const lines = synced ? data.lines : [];
 
   // Karaoke clock anchor: the last REAL position sample. SegmentText (active

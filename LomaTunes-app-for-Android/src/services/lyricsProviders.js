@@ -46,6 +46,18 @@ async function fetchProvider(url, { timeoutMs = PROVIDER_TIMEOUT_MS, headers = {
 
 export function finalizeCandidate(candidate, query) {
   if (!candidate || !candidateMatches(candidate, query)) return null;
+  // Synced is a fact about the lines, not a label a provider may
+  // forget: timed lines always display synced (Davi: synced source
+  // shown as plain lines with no highlight).
+  const timedLines = (candidate.lines || []).filter(
+    (line) => line && Number.isFinite(line.time) && line.time >= 0 && line.text);
+  if (timedLines.length > 1) {
+    candidate.synced = true;
+    if (!candidate.syncLevel || candidate.syncLevel === 'plain') {
+      candidate.syncLevel = timedLines.some((line) => line.segments?.length)
+        ? 'word' : 'line';
+    }
+  }
   const originKey = String(candidate.origin || candidate.upstreamProvider || candidate.provider || '').toLowerCase();
   candidate.originName = ORIGIN_NAMES[originKey] || candidate.origin || candidate.upstreamProvider || ORIGIN_NAMES[candidate.provider] || candidate.provider;
   candidate.attribution = {

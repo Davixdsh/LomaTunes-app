@@ -187,5 +187,33 @@ test('0.1.6 feedback: lead 0 off live, rectangular cover, URL text, lyrics load'
   const prefetch = read('LomaTunes-app-for-Android/src/services/prefetchService.js');
   assert.match(prefetch, /TASK_GAP_MS = 1500/);
   const karaoke = read('LomaTunes-app-for-Android/src/components/LyricsKaraoke.js');
-  assert.match(karaoke, /paintedWidthsRef\.current\.get\(index\) \|\| 0\) - target\) > 1/);
+  assert.match(karaoke, /paintedWidthsRef\.current\.get\(index\) \|\| 0\) - target\) > 0.25/);
+});
+
+test('0.1.7 video: CRLF payload, joined prefetch, lyrics, fade pacing', async () => {
+  const {normalizePayloadBytes} = await import(
+    '../scripts/hotupdate-manifest.mjs');
+  const crlf = Buffer.from('line1\r\nline2\r\n', 'utf8');
+  assert.equal(normalizePayloadBytes(crlf, 'python-app/ytdlp/__init__.py')
+    .toString('utf8'), 'line1\nline2\n');
+  const workflow = read('.github/workflows/lomatunes-testing-hotupdate.yml');
+  assert.match(workflow, /core\.autocrlf false/);
+  const prefetch = read('LomaTunes-app-for-Android/src/services/prefetchService.js');
+  assert.match(prefetch, /waitForPrefetchedStream/);
+  assert.match(prefetch, /URL guardada/);
+  assert.doesNotMatch(prefetch, /URL descartada: janela/);
+  const media = read('LomaTunes-app-for-Android/src/services/mediaService.js');
+  assert.match(media, /JOINED in-flight/);
+  const lyrics = read('LomaTunes-app-for-Android/src/services/lyricsService.js');
+  assert.match(lyrics, /Providers run in PARALLEL/);
+  assert.match(lyrics, /result\.data \|\| result\.notFound/);
+  const providers = read('LomaTunes-app-for-Android/src/services/lyricsProviders.js');
+  assert.match(providers, /candidate\.synced = true/);
+  const view = read('LomaTunes-app-for-Android/src/components/LyricsView.js');
+  assert.match(view, /Timed lines are synced/);
+  const mix = read('LomaTunes-app-for-Android/src/utils/lomaMixTransition.js');
+  assert.match(mix, /LOMAMIX_VISUAL_DURATION_MS = 1200/);
+  assert.match(mix, /t \* t \* t \* \(t \* \(t \* 6 - 15\) \+ 10\)/);
+  const hook = read('LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition.js');
+  assert.match(hook, /mounted\s+\/\/ UNDERNEATH from when the track starts/);
 });

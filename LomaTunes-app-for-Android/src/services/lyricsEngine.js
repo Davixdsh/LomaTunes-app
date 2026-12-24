@@ -16,7 +16,13 @@ export function rankCandidate(candidate) {
   const sync = SYNC_RANK[candidate?.syncLevel] ?? 0;
   const idx = PROVIDER_ORDER.indexOf(candidate?.provider);
   const provider = idx < 0 ? 0 : PROVIDER_ORDER.length - idx;
-  return sync * 100 + provider;
+  // Original non-Latin script beats a romanized version of the same
+  // song (Davi's standing rule), without letting a plain original
+  // beat a syllable-synced one.
+  const text = (candidate?.lines || []).map((line) => line.text).join(' ')
+    || candidate?.plainText || '';
+  const originalScript = detectScript(text) ? 250 : 0;
+  return sync * 100 + originalScript + provider;
 }
 
 export function pickBestCandidate(candidates) {

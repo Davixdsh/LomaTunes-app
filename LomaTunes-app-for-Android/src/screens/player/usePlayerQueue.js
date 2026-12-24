@@ -459,7 +459,10 @@ export default function usePlayerQueue({
   const scheduleQueuePrefetch = useCallback(() => {
     // The current track plays first; only preload when the native module is
     // free (no download/preparation of the current song in progress).
-    if (isLoadingRef.current || !isPlayingRef.current) return;
+    // Only the current track's own load blocks prefetch (native
+    // module busy). Requiring isPlaying delayed the window until
+    // playback status flipped, shrinking the head start.
+    if (isLoadingRef.current) return;
     schedulePrefetch({
       queue: queueRef.current,
       currentIndex: queueIndexRef.current,

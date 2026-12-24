@@ -317,17 +317,27 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
     if (mountedRef.current) { setProgress(0); setOutgoing(null); }
   }, [leadMs, stopLead, stopProgressFrame]);
   useEffect(() => {
-    if (!playback.isPlaying || !(leadMs > 0) || !nextId || !currentId
-        || nextId === currentId) {
-      // Paused inside the window: freeze, keep preview mounted.
-      if (!playback.isPlaying && previewIdRef.current) {
-        if (leadAnimationRef.current) {
-          leadAnimationRef.current.stop();
-          leadAnimationRef.current = null;
-        }
-        return undefined;
-      }
+    if (!(leadMs > 0) || !nextId || !currentId || nextId === currentId) {
       stopLead(true);
+      return undefined;
+    }
+    // Davi's design, exactly: the next cover/backdrop are mounted
+    // UNDERNEATH from when the track starts playing, already at
+    // 100%. The transition is only the current layers' opacity
+    // lowering in the lead window -- no incoming animation, no
+    // late mount. On Windows the current layer's key includes the
+    // preview id, so it remounts over the preview and paints on
+    // top; Android tree order already puts current above preview.
+    if (previewIdRef.current !== nextId) {
+      previewIdRef.current = nextId;
+      if (mountedRef.current) setPreview(nextTrackRef.current);
+    }
+    if (!playback.isPlaying) {
+      // Paused: preview stays mounted, progress frozen at position.
+      if (leadAnimationRef.current) {
+        leadAnimationRef.current.stop();
+        leadAnimationRef.current = null;
+      }
       return undefined;
     }
     const tick = () => {
@@ -340,8 +350,11 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
         leadMs,
         hasNext: Boolean(nextTrackRef.current),
       });
+      // Before the lead window the preview simply waits underneath
+      // at progress 0; seeking back returns progress to 0 without
+      // unmounting it.
       if (state.phase === 'idle') {
-        if (previewIdRef.current) stopLead(true);
+        if (mountedRef.current) setLeadProgress(0);
         return;
       }
       if (previewIdRef.current !== nextId) {
@@ -354,13 +367,19 @@ export default function useLomaMixTransition(currentTrack, nextTrack, playback =
       if (mountedRef.current) {
         const nextProgress = easeInOutProgress(state.progress);
         setLeadProgress((previous) =>
-          Math.abs(previous - nextProgress) > 0.01 || nextProgress >= 1
+          Math.abs(previous - nextProgress) > 0.002 || nextProgress >= 1
             ? nextProgress : previous);
       }
     };
-    tick();
-    const timer = setInterval(tick, 50);
-    return () => clearInterval(timer);
+    let frame = null;
+    let cancelled = false;
+    const loop = () => {
+      if (cancelled) return;
+      tick();
+      frame = requestFrame(loop);
+    };
+    loop();
+    return () => { cancelled = true; if (frame != null) cancelFrame(frame); };
   }, [playback.isPlaying, playback.durationMs, leadMs, nextId, currentId,
     stopLead]);
   // Track actually changed: if it is the revealed preview, land

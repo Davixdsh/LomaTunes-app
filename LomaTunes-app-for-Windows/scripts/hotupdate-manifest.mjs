@@ -26,6 +26,20 @@ function sha256(data) {
   return createHash('sha256').update(data).digest('hex');
 }
 
+// Payload bytes must be byte-identical between the manifest hash,
+// the git blob on the payload branch and the raw download. On the
+// Windows runner the checkout carries CRLF in .py files; git then
+// normalizes them to LF in the blob, so hashing the CRLF bytes made
+// every Python file fail integrity on Davi's PC (0.1.7Testing:
+// "Integridade nao confere: python-app/ytdlp/__init__.py"). Normalize
+// text payload files to LF before hashing AND writing.
+export function normalizePayloadBytes(data, relPath) {
+  if (!/\.(py|bundle)$/.test(relPath)) return data;
+  return Buffer.from(
+    data.toString('utf8').replace(/\r\n/g, '\n').replace(/\r/g, '\n'),
+    'utf8');
+}
+
 function walk(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, {withFileTypes: true}).sort(
@@ -88,7 +102,7 @@ export function buildPayload(distDir, sourceCommit) {
     path.join(windowsRoot, 'hotupdate.json'), 'utf8'));
   const files = [];
   const addFile = (source, relPath) => {
-    const data = fs.readFileSync(source);
+    const data = normalizePayloadBytes(fs.readFileSync(source), relPath);
     const target = path.join(distDir, relPath);
     fs.mkdirSync(path.dirname(target), {recursive: true});
     fs.writeFileSync(target, data);
@@ -109,6 +123,7 @@ export function buildPayload(distDir, sourceCommit) {
     nativeFingerprint: nativeFingerprint(),
     files,
   };
+  fs.writeFileSync(path.join(distDir, '.gitattributes'), '* -text\n');
   fs.writeFileSync(path.join(distDir, 'manifest.json'),
                    JSON.stringify(manifest, null, 2) + '\n');
   return manifest;
