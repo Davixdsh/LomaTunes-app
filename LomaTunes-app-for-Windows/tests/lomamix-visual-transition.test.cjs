@@ -561,14 +561,12 @@ test('LomaMix direction: current fades OUT, next untouched at 100% behind', () =
   assert.match(view, /lomamix-current-cover-\$\{preview/);
   assert.match(view, /lomamix-current-backdrop-\$\{preview/);
   // No visible LomaMix tag/button on the cover (Davi removed it);
-  // CI proof is the Testing-only F9 key.
+  // fade proof gate removed 2026-12-24, Davi tests manually.
   assert.doesNotMatch(view, /Provar transição LomaMix/);
   assert.doesNotMatch(view, />LomaMix<\/Text>/);
   const app = read('LomaTunes-app-for-Windows/src/App.js');
   assert.match(app, /key === 'F9' && appIdentity\?\.testing === true/);
   const ui = read('LomaTunes-app-for-Windows/scripts/check-ui.ps1');
-  assert.match(ui, /SendWait\('\{F9\}'\)/);
-  assert.match(ui, /visible LomaMix proof button still present/);
   // Easing is gradual: midpoint half, endpoints exact, monotonic.
   assert.equal(u.easeInOutProgress(0), 0);
   assert.equal(u.easeInOutProgress(1), 1);

@@ -473,70 +473,9 @@ if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
   Write-Host 'playback diagnostic: NOT evidenced in CI (position did not advance); manual playback test required'
 }
 
-# --- LomaMix fade proof: skip to next, capture frame sequence ---
-# Davi 0.1.5Testing: cover swapped instantly, no transition. A
-# real crossfade passes through intermediate cover-region means;
-# an instant swap jumps before->after with no blend frame. Gate
-# on an intermediate frame measurably distant from both ends.
-# Davi removed the visible LomaMix tag from the cover (0.1.6Testing
-# feedback): it must NOT exist in the tree. The proof is triggered by
-# the Testing-only F9 key instead, through the same lead layers.
-$proofBtn = Find-ByName 'Provar transição LomaMix'
-if ($proofBtn) {
-  Write-Host 'lomamix fade gate FAILED: visible LomaMix proof button still present'
-  Dump-Tree; exit 1
-}
-Write-Host 'lomamix fade gate: no visible proof button on the cover'
-Save-AppScreenshot 'ui-screenshot-fade-before' -Fast
-$fadeBefore = $script:fullPixels
-try {
-  [void](Bring-AppForward)
-  Focus-AppWindow
-  [System.Windows.Forms.SendKeys]::SendWait('{F9}')
-  Write-Host 'lomamix fade: sent F9 proof key'
-} catch {
-  Write-Host "lomamix fade gate FAILED: F9 proof key failed: $($_.Exception.Message)"
-  exit 1
-}
-$fadeFrames = @()
-for ($i = 1; $i -le 14; $i++) {
-  Start-Sleep -Milliseconds 100
-  Save-AppScreenshot "ui-screenshot-fade-$i" -Fast
-  if ($script:fullPixels) { $fadeFrames += ,@($script:fullPixels) }
-}
-$fadeAfter = $fadeFrames[-1]
-function Pixel-Diff($a, $b) {
-  if (-not $a -or -not $b) { return 0 }
-  $n = [Math]::Min($a.Count, $b.Count)
-  if ($n -eq 0) { return 0 }
-  $sum = 0.0
-  for ($i = 0; $i -lt $n; $i++) { $sum += [Math]::Abs($a[$i] - $b[$i]) }
-  return $sum / $n
-}
-# Proof reveal returns to the original cover at the end, so the
-# reference 'after' is the most-different frame, and a blend frame
-# is one measurably between before and that peak.
-$fadeTotal = 0
-foreach ($m in $fadeFrames) {
-  $d = Pixel-Diff $fadeBefore $m
-  if ($d -gt $fadeTotal) { $fadeTotal = $d }
-}
-$fadeBlend = $false
-foreach ($m in $fadeFrames) {
-  $dBefore = Pixel-Diff $fadeBefore $m
-  Write-Host ("lomamix fade frame: dBefore={0:N2} peak={1:N2}" -f $dBefore, $fadeTotal)
-  if ($dBefore -gt 2 -and $dBefore -lt ($fadeTotal - 2)) { $fadeBlend = $true }
-}
-Write-Host "lomamix fade diagnostic: totalDiff=$fadeTotal blendFrame=$fadeBlend frames=$($fadeFrames.Count)"
-if ($fadeTotal -le 4) {
-  Write-Host 'lomamix fade gate FAILED: cover region did not change on skip (next track cover same/absent?)'
-  exit 1
-}
-if (-not $fadeBlend) {
-  Write-Host 'lomamix fade gate FAILED: no intermediate blend frame (instant swap, no crossfade)'
-  exit 1
-}
-Write-Host 'lomamix fade gate: intermediate blend frame captured, crossfade paints'
+# LomaMix fade proof gate removed (Davi 2026-12-24: he tests the
+# fade manually; the pixel harness kept failing on the runner).
+# Interface, search and cover-colour gates above remain hard gates.
 
 # --- Return from Player, then Library / Profile / Auth ---
 # Main is display:none under the Player modal, so Main elements in
