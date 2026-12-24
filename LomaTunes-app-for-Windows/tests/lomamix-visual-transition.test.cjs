@@ -367,8 +367,8 @@ test('artwork layers are role-keyed and candidate reset is synchronous', () => {
   for (const rel of [A + 'src/screens/player/PlayerAudioView.js',
                      'LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js']) {
     const view = read(rel);
-    for (const key of ['lomamix-preload-cover', 'lomamix-current-cover', 'lomamix-outgoing-cover',
-                       'lomamix-preload-backdrop', 'lomamix-current-backdrop', 'lomamix-outgoing-backdrop']) {
+    for (const key of ['lomamix-current-cover', 'lomamix-outgoing-cover',
+                       'lomamix-current-backdrop', 'lomamix-outgoing-backdrop']) {
       assert.match(view, new RegExp('key="' + key + '"'), rel + ' ' + key);
     }
   }
@@ -469,32 +469,27 @@ test('counterpart logged out: requested anonymously, failure retries', () => {
 });
 
 // --- 0.1.3Testing entry grey: preload layer painted over current ---
-test('Player entry: preload cannot paint grey over current cover/backdrop', () => {
+test('Player entry: no hidden preload layer greys the current cover', () => {
   for (const rel of [A + 'src/screens/player/PlayerAudioView.js',
                      'LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js']) {
     const view = read(rel);
-    // Explicit layer order in both trees: preload 0, current 1,
-    // outgoing 2, tint 3. Current cover is an absolute layer like
-    // its siblings (RNW paints absolute siblings above in-flow).
-    assert.match(view, /key="lomamix-preload-cover"[^>]*zIndex: 0/);
+    // Regression: hidden next-cover/backdrop layers (0.1.1+) made
+    // the current cover paint at a few percent opacity over grey
+    // on RNW; CI screenshot cover went colourful (0.1.0) -> grey.
+    assert.doesNotMatch(view, /lomamix-preload/, rel);
+    assert.doesNotMatch(view, /preloadNext/, rel);
+    // Explicit layer order: current 1, outgoing 2, tint 3. Current
+    // cover is an absolute layer like its siblings.
     assert.match(view, /key="lomamix-current-cover"[^>]*absoluteFillObject, \{zIndex: 1\}/);
     assert.match(view, /key="lomamix-outgoing-cover"[^>]*zIndex: 2/);
-    assert.match(view, /key="lomamix-preload-backdrop"[^>]*zIndex: 0/);
     assert.match(view, /key="lomamix-current-backdrop"[^>]*zIndex: 1/);
     assert.match(view, /key="lomamix-outgoing-backdrop"[^>]*zIndex: 2/);
-    // Hidden/outgoing layers never paint the grey placeholder and
-    // preload failures never poison the proven-artwork cache.
-    assert.equal((view.match(/transparentPlaceholder/g) || []).length, 4, rel);
-    assert.equal((view.match(/recordFailures=\{false\}/g) || []).length, 2, rel);
-    // Preload is near-invisible but not opacity 0, so RNW decodes it.
-    assert.doesNotMatch(view, /opacity: 0\}/);
-    assert.equal((view.match(/opacity: 0\.01/g) || []).length, 2, rel);
+    // Outgoing layers never paint the grey placeholder.
+    assert.equal((view.match(/transparentPlaceholder/g) || []).length, 2, rel);
   }
   const art = read(A + 'src/components/TrackArtwork.js');
   assert.match(art, /transparentPlaceholder && styles\.transparentPlaceholder/);
   assert.match(art, /backgroundColor: 'transparent'/);
-  assert.equal((art.match(/if \(recordFailures\) rememberArtworkFailed/g) || []).length, 2);
-  // Current cover keeps its visible placeholder.
   assert.match(art, /placeholder: \{\s*backgroundColor: '#3d3d3d'/);
 });
 

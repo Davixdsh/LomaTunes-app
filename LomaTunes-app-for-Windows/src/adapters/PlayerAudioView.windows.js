@@ -77,7 +77,7 @@ function PlayerAudioView({
   // LomaMix stage 1, same shared hook/contract as Android: outgoing
   // cover over the incoming cover, outgoing backdrop over the new
   // backdrop but below the dark tint, one shared progress.
-  const {outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError, onNextArtworkLoad, onNextArtworkError, onNextBackdropLoad, onNextBackdropError} =
+  const {outgoing, progress: mixProgress, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError} =
     useLomaMixTransition(currentTrack, nextTrack);
   const outgoingOpacity = mixProgress.interpolate({inputRange: [0, 1], outputRange: [1, 0]});
   // Backdrop image alpha is 0.42 (see backdropImage); multiply so the
@@ -101,14 +101,15 @@ function PlayerAudioView({
   const viewportWidth = adaptiveLayout?.width > 0 ? adaptiveLayout.width : null;
   const overscan = 384;
   const fullBleedWidth = viewportWidth ? viewportWidth + overscan * 2 : undefined;
-  const preloadNext = nextTrack && (nextTrack.videoId || nextTrack.id) !== (currentTrack?.videoId || currentTrack?.id) ? nextTrack : null;
+  // No hidden preload layers: mounting an (almost) invisible
+  // next-cover/backdrop layer made the CURRENT cover paint at a
+  // few percent opacity over grey on RNW (CI screenshots: 0.1.0
+  // cover colourful, 0.1.1+ grey after preload layers landed;
+  // Davi 0.1.3Testing entry grey). Readiness comes from the
+  // visible incoming layer; the outgoing layer holds opaque for
+  // at most the bounded 1500 ms wait, then fades.
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
-      {preloadNext && (
-        <View key="lomamix-preload-cover" pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, {opacity: 0.01, zIndex: 0}]}>
-          <TrackArtwork uri={preloadNext.artworkUrl} extraUris={preloadNext.artworkFallbackUrl} videoId={preloadNext.videoId || preloadNext.id} highResolution style={styles.artwork} resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'} onArtworkLoad={onNextArtworkLoad} onArtworkError={onNextArtworkError} placeholderText="" transparentPlaceholder recordFailures={false} />
-        </View>
-      )}
       <View key="lomamix-current-cover" collapsable={false} style={[StyleSheet.absoluteFillObject, {zIndex: 1}]}>
       <TrackArtwork
         uri={currentTrack?.artworkUrl}
@@ -168,11 +169,6 @@ function PlayerAudioView({
           pointerEvents="none"
           collapsable={false}
           style={[layerStyles.backdrop, {width: fullBleedWidth, height: screenHeight + overscan * 2, transform: [{translateY: scrollY}]}]}>
-          {preloadNext && (
-            <View key="lomamix-preload-backdrop" pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage, {opacity: 0.01, zIndex: 0}]}>
-              <TrackArtwork uri={backdropArtworkUrl(preloadNext.artworkUrl)} extraUris={backdropArtworkUrl(preloadNext.artworkFallbackUrl)} videoId={preloadNext.videoId || preloadNext.id} blurRadius={24} resizeMode="cover" placeholderText="" onArtworkLoad={onNextBackdropLoad} onArtworkError={onNextBackdropError} transparentPlaceholder recordFailures={false} />
-            </View>
-          )}
           <View key="lomamix-current-backdrop" style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage, {zIndex: 1}]} collapsable={false}>
             <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
               blurRadius={24} resizeMode="cover" placeholderText=""

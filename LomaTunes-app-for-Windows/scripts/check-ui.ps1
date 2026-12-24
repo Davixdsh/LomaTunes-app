@@ -418,12 +418,17 @@ if ($null -eq $script:nearWhiteRatio -or $script:nearWhiteRatio -lt 0.001) {
   Dump-Tree; exit 1
 }
 Write-Host 'player visual gate: title/control pixels visible above backdrop'
-# Cover/backdrop colour evidence (diagnostic, not a gate: a genuinely
-# black-and-white cover is legitimate). A grey placeholder cover +
-# grey backdrop (Davi 0.1.3Testing entry) leaves only accent-green
-# pixels colourful, so a near-zero ratio flags that regression in
-# the CI log and the saved screenshot for inspection.
-Write-Host ("player cover colour diagnostic: colorfulRatio={0:P3} (near-zero suggests grey cover/backdrop)" -f $script:colorfulRatio)
+# Cover/backdrop colour gate: the fixed 'lofi beats' first result
+# has a colourful cover (0.1.0 CI screenshot: 16% colourful pixels).
+# Grey cover+backdrop (0.1.1-0.1.4, Davi entry report) measured
+# 0.69% -- only accent-green controls. Below 2% the Player cover
+# is not painting; fail instead of shipping grey again.
+Write-Host ("player cover colour diagnostic: colorfulRatio={0:P3}" -f $script:colorfulRatio)
+if ($null -eq $script:colorfulRatio -or $script:colorfulRatio -lt 0.02) {
+  Write-Host "player visual gate FAILED: cover/backdrop not painting in colour (grey cover?) colorfulRatio=$($script:colorfulRatio)"
+  Dump-Tree; exit 1
+}
+Write-Host 'player visual gate: cover/backdrop colour visible'
 
 if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
   Write-Host 'playback diagnostic: position advanced in CI'
