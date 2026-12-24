@@ -201,6 +201,7 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
   // https inputs; set before any decoder process can spawn.
   std::string caFile = ToString(env, caFilePath);
   if (!caFile.empty()) setenv("LOMA_FFMPEG_CA_FILE", caFile.c_str(), 1);
+  else unsetenv("LOMA_FFMPEG_CA_FILE"); // no stale CA from a prior load
   EngineHolder& h = Holder();
   std::lock_guard lock(h.mutex);
   if (h.engine) return JNI_TRUE;

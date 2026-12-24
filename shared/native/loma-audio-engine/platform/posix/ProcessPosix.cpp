@@ -140,7 +140,14 @@ class PosixProcess final : public IProcess {
   bool running() override {
     if (reaped_) return false;
     int status = 0;
-    return ::waitpid(pid_, &status, WNOHANG) == 0;
+    const pid_t r = ::waitpid(pid_, &status, WNOHANG);
+    if (r == pid_) { // record reap: exit code must not be lost
+      reaped_ = true;
+      exitCode_ = WIFEXITED(status) ? WEXITSTATUS(status)
+                                    : 128 + WTERMSIG(status);
+      return false;
+    }
+    return r == 0;
   }
 
  private:
@@ -171,9 +178,14 @@ class PosixProcess final : public IProcess {
 std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
   if (args.empty()) return nullptr;
   int pipeFds[2];
-  if (::pipe(pipeFds) != 0) return nullptr;
   int errPipe[2];
+#if defined(__linux__) || defined(__ANDROID__)
+  if (::pipe2(pipeFds, O_CLOEXEC) != 0) return nullptr;
+  if (::pipe2(errPipe, O_CLOEXEC) != 0) {
+#else
+  if (::pipe(pipeFds) != 0) return nullptr;
   if (::pipe(errPipe) != 0) {
+#endif
     ::close(pipeFds[0]); ::close(pipeFds[1]);
     return nullptr;
   }
@@ -234,12 +246,21 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
 
   // Fallback: fork + execvp with exec-failure pipe.
   int errFds[2];
+#if defined(__linux__) || defined(__ANDROID__)
+  if (::pipe2(errFds, O_CLOEXEC) != 0) {
+#else
   if (::pipe(errFds) != 0) {
+#endif
     ::close(pipeFds[0]); ::close(pipeFds[1]);
     ::close(errPipe[0]); ::close(errPipe[1]);
     return nullptr;
   }
-  ::fcntl(errFds[1], F_SETFD, FD_CLOEXEC);
+  if (::fcntl(errFds[1], F_SETFD, FD_CLOEXEC) != 0) {
+    ::close(pipeFds[0]); ::close(pipeFds[1]);
+    ::close(errPipe[0]); ::close(errPipe[1]);
+    ::close(errFds[0]); ::close(errFds[1]);
+    return nullptr;
+  }
   const pid_t pid = ::fork();
   if (pid < 0) {
     ::close(pipeFds[0]); ::close(pipeFds[1]);
@@ -248,12 +269,17 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
     return nullptr;
   }
   if (pid == 0) {
+    // Async-signal-safe calls only between fork and exec.
+    ::signal(SIGTERM, SIG_DFL);
+    ::signal(SIGPIPE, SIG_DFL);
+    const int devNull = ::open("/dev/null", O_RDONLY);
+    if (devNull >= 0) { ::dup2(devNull, STDIN_FILENO); ::close(devNull); }
     ::dup2(pipeFds[1], STDOUT_FILENO);
     ::dup2(errPipe[1], STDERR_FILENO);
     ::close(pipeFds[0]); ::close(pipeFds[1]);
     ::close(errPipe[0]); ::close(errPipe[1]);
     ::close(errFds[0]);
-    ::execvp(argv[0], argv.data());
+    ::execv(argv[0], argv.data()); // absolute path, no PATH search
     const int e = errno;
     (void)!::write(errFds[1], &e, sizeof(e));
     _exit(127);
@@ -262,7 +288,14 @@ std::unique_ptr<IProcess> createProcess(const std::vector<std::string>& args) {
   ::close(errPipe[1]);
   ::close(errFds[1]);
   int childErr = 0;
-  const ssize_t n = ::read(errFds[0], &childErr, sizeof(childErr));
+  ssize_t n = 0;
+  while (n < static_cast<ssize_t>(sizeof(childErr))) {
+    const ssize_t r = ::read(errFds[0],
+        reinterpret_cast<char*>(&childErr) + n, sizeof(childErr) - n);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) break;
+    n += r;
+  }
   ::close(errFds[0]);
   if (n == static_cast<ssize_t>(sizeof(childErr))) {
     ::close(pipeFds[0]);

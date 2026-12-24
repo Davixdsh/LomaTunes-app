@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 int main(int argc, char** argv) {
@@ -37,14 +38,19 @@ int main(int argc, char** argv) {
   int inputIndex = -1;
   for (int i = 1; i + 1 < argc; i++) {
     if (strcmp(argv[i], "-i") == 0) {
-      inputIndex = i;
-      httpsInput = strncmp(argv[i + 1], "https://", 8) == 0;
-      break;
+      inputIndex = i; // last -i wins: header values may equal "-i"
+      httpsInput = strncasecmp(argv[i + 1], "https://", 8) == 0;
     }
   }
 
-  if (!caFile || !*caFile || !httpsInput || inputIndex < 0 ||
-      access(caFile, R_OK) != 0) {
+  if (httpsInput && (!caFile || !*caFile || access(caFile, R_OK) != 0)) {
+    // Fail closed: never decode https without a trust store, and
+    // never silently. Distinct exit + stderr for diagnostics.
+    fprintf(stderr, "loma-ffmpeg-launcher: https input without readable "
+                    "CA bundle (stage=ca-bundle)\n");
+    return 126;
+  }
+  if (!httpsInput || inputIndex < 0) {
     execv(real, argv);
     return 127;
   }

@@ -51,6 +51,8 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     private var ducked = false
     private var userVolume = 1.0
     private var endedReported = false
+    @Volatile private var intendedPlaying = false
+    private var lastErrorKey = ""
     private var ticker: ScheduledExecutorService? = null
     @Volatile private var active = false
 
@@ -62,7 +64,12 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                 emitStatus(false)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                resumeOnFocusGain = active
+                val status = if (active) {
+                    try { JSONObject(nativeStatusJson(false)) } catch (_: Exception) { null }
+                } else null
+                resumeOnFocusGain = active && intendedPlaying &&
+                    (status?.optBoolean("isPlaying") == true ||
+                        status?.optBoolean("isBuffering") == true)
                 if (active) nativePause()
                 emitStatus(false)
             }
@@ -75,7 +82,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                     ducked = false
                     if (active) nativeSetVolume(userVolume)
                 }
-                if (resumeOnFocusGain && active) {
+                if (resumeOnFocusGain && active && intendedPlaying) {
                     resumeOnFocusGain = false
                     nativePlay()
                     emitStatus(false)
@@ -103,17 +110,34 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
      */
     private fun caBundlePath(): String {
         val bundle = File(reactApplicationContext.filesDir, "loma-cacerts.pem")
+        val sidecar = File(reactApplicationContext.filesDir, "loma-cacerts.sha256")
         return try {
             val certs = File("/system/etc/security/cacerts")
-                .listFiles { file -> file.name.endsWith(".0") }
+                .listFiles { file -> file.name.matches(Regex(".*\\.\\d+")) }
                 ?.sortedBy { it.name }
                 .orEmpty()
             if (certs.isEmpty()) return ""
-            val total = certs.sumOf { it.length() }
-            if (!bundle.exists() || bundle.length() != total) {
-                bundle.outputStream().use { out ->
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            certs.forEach { cert ->
+                digest.update(cert.name.toByteArray())
+                digest.update(cert.readBytes())
+            }
+            val fingerprint = digest.digest().joinToString("") { "%02x".format(it) }
+            val current = if (sidecar.exists()) sidecar.readText().trim() else ""
+            if (!bundle.exists() || bundle.length() == 0L || current != fingerprint) {
+                val tmp = File(reactApplicationContext.filesDir, "loma-cacerts.pem.tmp")
+                tmp.outputStream().use { out ->
                     certs.forEach { cert -> cert.inputStream().use { it.copyTo(out) } }
                 }
+                if (tmp.length() == 0L || !tmp.readText().contains("BEGIN CERTIFICATE")) {
+                    tmp.delete()
+                    return ""
+                }
+                if (!tmp.renameTo(bundle)) {
+                    tmp.copyTo(bundle, overwrite = true)
+                    tmp.delete()
+                }
+                sidecar.writeText(fingerprint)
             }
             bundle.absolutePath
         } catch (_: Exception) {
@@ -144,16 +168,17 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
 
     private fun requestFocus(): Boolean {
         val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build(),
                 )
+                .setAcceptsDelayedFocusGain(true)
                 .setOnAudioFocusChangeListener(focusListener)
                 .build()
-            focusRequest = request
+                .also { focusRequest = it }
             audioManager.requestAudioFocus(request)
         } else {
             @Suppress("DEPRECATION")
@@ -214,11 +239,28 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                 } catch (_: Exception) {
                     return@scheduleWithFixedDelay
                 }
-                if (status.optBoolean("ended") && !endedReported) {
-                    endedReported = true
-                    emitStatus(true)
-                } else if (status.optBoolean("isPlaying")) {
-                    emitStatus(false)
+                val diag = status.optJSONObject("diagnostic")
+                val errorKey = if (status.optString("error").isNotEmpty()) {
+                    "${diag?.optLong("generation")}:${status.optString("errorCode")}:" +
+                        "${diag?.optString("stage")}:${diag?.optLong("nativeCode")}"
+                } else ""
+                when {
+                    errorKey.isNotEmpty() && errorKey != lastErrorKey -> {
+                        // Async failure after start: isPlaying is
+                        // already false, so emission must not depend
+                        // on it. Once per distinct error.
+                        lastErrorKey = errorKey
+                        intendedPlaying = false
+                        Log.e(TAG, "audio_engine event=async_error stage=${diag?.optString("stage")} code=${status.optString("errorCode")} nativeCode=${diag?.optLong("nativeCode")} generation=${diag?.optLong("generation")}")
+                        emitStatus(false)
+                    }
+                    status.optBoolean("ended") && !endedReported -> {
+                        endedReported = true
+                        intendedPlaying = false
+                        emitStatus(true)
+                    }
+                    status.optBoolean("isPlaying") ||
+                        status.optBoolean("isBuffering") -> emitStatus(false)
                 }
             }, 250, 250, TimeUnit.MILLISECONDS)
         }
@@ -247,31 +289,49 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         Thread {
             try {
                 val request = JSONObject(requestJson)
-                if (!nativeCreate(ffmpegPath(), caBundlePath())) {
+                val uri = request.optString("uri")
+                val caPath = caBundlePath()
+                if (uri.startsWith("https://", ignoreCase = true) && caPath.isEmpty()) {
+                    Log.e(TAG, "audio_engine event=error stage=ca-bundle code=AUDIO_ENGINE_CA_BUNDLE_UNAVAILABLE nativeCode=0 generation=$generation")
+                    promise.resolve(
+                        """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"error":"Certificados HTTPS indisponiveis.","errorCode":"AUDIO_ENGINE_CA_BUNDLE_UNAVAILABLE","diagnostic":{"engine":"loma-audio-engine","stage":"ca-bundle","code":"AUDIO_ENGINE_CA_BUNDLE_UNAVAILABLE","nativeCode":0,"generation":$generation}}""",
+                    )
+                    return@Thread
+                }
+                if (!nativeCreate(ffmpegPath(), caPath)) {
                     Log.e(TAG, "audio_engine event=error stage=create code=AUDIO_ENGINE_UNAVAILABLE nativeCode=0 generation=$generation")
                     promise.resolve(unavailableJson("create", generation))
                     return@Thread
                 }
                 userVolume = request.optDouble("volume", 1.0)
                 endedReported = false
+                lastErrorKey = ""
+                resumeOnFocusGain = false
+                ducked = false
                 active = true
+                val wantPlay = request.optBoolean("shouldPlay", true)
+                intendedPlaying = wantPlay
+                // Focus BEFORE the engine can make sound; denied or
+                // delayed focus loads paused and resumes on gain.
+                val focusGranted = if (wantPlay) requestFocus() else false
+                if (wantPlay && !focusGranted) resumeOnFocusGain = true
                 val status = nativeLoad(
-                    request.optString("uri"),
+                    uri,
                     request.optJSONObject("headers")?.toString() ?: "{}",
                     request.optDouble("positionMs", 0.0),
                     request.optDouble("durationMs", 0.0),
                     userVolume,
                     request.optBoolean("muted", false),
-                    request.optBoolean("shouldPlay", true),
+                    wantPlay && focusGranted,
                     generation,
                 )
                 val parsed = JSONObject(status)
                 if (parsed.optString("error").isNotEmpty()) {
                     active = false
+                    intendedPlaying = false
                     val diag = parsed.optJSONObject("diagnostic")
                     Log.e(TAG, "audio_engine event=load_failed stage=${diag?.optString("stage")} code=${parsed.optString("errorCode")} nativeCode=${diag?.optLong("nativeCode")} generation=$generation")
                 } else {
-                    requestFocus()
                     startService(
                         request.optString("title", "LomaTunes"),
                         request.optString("artist", ""),
@@ -292,13 +352,22 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun play(promise: Promise) {
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
-        requestFocus()
+        intendedPlaying = true
+        endedReported = false
+        lastErrorKey = ""
+        if (!requestFocus()) {
+            resumeOnFocusGain = true
+            promise.resolve(nativeStatusJson(false))
+            return
+        }
         promise.resolve(if (active) nativePlay() else nativeStatusJson(false))
     }
 
     @ReactMethod
     fun pause(promise: Promise) {
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
+        intendedPlaying = false
+        resumeOnFocusGain = false
         promise.resolve(if (active) nativePause() else nativeStatusJson(false))
     }
 
@@ -306,6 +375,9 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     fun stop(promise: Promise) {
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
         endedReported = false
+        intendedPlaying = false
+        resumeOnFocusGain = false
+        ducked = false
         promise.resolve(if (active) nativeStop() else nativeStatusJson(false))
     }
 
@@ -314,6 +386,9 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
         val status = if (active) nativeUnload() else nativeStatusJson(false)
         active = false
+        intendedPlaying = false
+        resumeOnFocusGain = false
+        ducked = false
         stopTicker()
         stopService()
         abandonFocus()
