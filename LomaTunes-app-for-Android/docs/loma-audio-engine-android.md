@@ -49,8 +49,11 @@ process, stdout pipe and exit code, so the shared core is
 unchanged. Exec from `nativeLibraryDir` is the sanctioned
 location for bundled binaries on Android 10+.
 
-- FFmpeg **8.1** (same pinned tarball as Windows), LGPL-2.1-or-
-  later, audio decode set only: demuxers mov/matroska/ogg/mp3/
+- FFmpeg **8.1** (same pinned tarball as Windows), audio
+  decode set only. As built it is LGPL-3.0-or-later: mbedTLS 3
+  requires `--enable-version3` (the Windows payload, without
+  mbedTLS, stays LGPL-2.1-or-later). Separate process, source
+  and replacement path in the notice, as on Windows. demuxers mov/matroska/ogg/mp3/
   flac/wav/aac; decoders aac/mp3float/opus/vorbis/flac/alac/
   pcm_s16le/pcm_f32le; protocols file/http/https/tcp/tls/crypto;
   filters null/anull/aresample/aformat; encoder pcm_f32le,

@@ -8,8 +8,9 @@
 # only allows exec of bundled binaries from nativeLibraryDir, so
 # the payload rides as .so files and Testing builds extract
 # native libraries (useLegacyPackaging). The build is the audio
-# decode set only (same decoders/demuxers as the Windows payload),
-# LGPL-2.1-or-later, with mbedTLS (Apache-2.0) for https because
+# decode set only (same decoders/demuxers as the Windows payload).
+# mbedTLS 3 (Apache-2.0) for https makes the combined binary
+# LGPL-3.0-or-later (--enable-version3), because
 # Android has no SChannel and OpenSSL would make the result
 # nonfree. Pins live in ffmpeg-android-payload.json.
 #
@@ -138,9 +139,10 @@ build_abi armeabi-v7a armv7a-linux-androideabi arm armv7-a \
   "ARM" "/system/bin/linker"
 
 # License + notice ship inside the Testing APK as assets.
-cp "$FFMPEG_SRC/COPYING.LGPLv2.1" "$ASSETS/FFMPEG-LICENSE.txt"
+cp "$FFMPEG_SRC/COPYING.LGPLv3" "$ASSETS/FFMPEG-LICENSE.txt"
 cat > "$ASSETS/FFMPEG-NOTICE.txt" <<EOF
-FFmpeg $FFMPEG_VERSION (LGPL-2.1-or-later) and mbedTLS
+FFmpeg $FFMPEG_VERSION (LGPL-3.0-or-later as built: mbedTLS 3
+requires --enable-version3) and mbedTLS
 $MBEDTLS_VERSION (Apache-2.0), built unmodified from the official
 source tarballs:
   $FFMPEG_URL
