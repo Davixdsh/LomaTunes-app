@@ -137,9 +137,26 @@ function Test-FFmpegGate([string]$Exe, $Pin) {
   # A staged build from an older pin (e.g. before the audio-engine
   # decoders/network were added) must not pass the fast path: every
   # pinned configure flag has to be in the configuration line.
+  # FFmpeg rewrites list flags in that line (a pinned
+  # --enable-demuxer=mov,matroska,... does not survive verbatim),
+  # so list flags are checked component by component against the
+  # union of that kind's components in the configuration line.
   foreach ($flag in @($Pin.configureFlags)) {
-    if (-not $config -or $config -notmatch [regex]::Escape($flag)) {
-      throw "ffmpeg.exe was built without pinned flag '$flag' (stale staged build); rebuilding. Configuration line: $config"
+    $present = $false
+    if ($config -and $flag -match '^(--enable-[a-z]+)=(.+)$') {
+      $kind = $Matches[1]
+      $wanted = $Matches[2] -split ','
+      $have = @()
+      foreach ($m in [regex]::Matches($config, [regex]::Escape($kind) + '=([A-Za-z0-9_,]+)')) {
+        $have += $m.Groups[1].Value -split ','
+      }
+      $present = @($wanted | Where-Object { $have -notcontains $_ }).Count -eq 0
+    } elseif ($config) {
+      $present = $config -match [regex]::Escape($flag)
+    }
+    if (-not $present) {
+      Write-Host "[ffmpeg] configuration line: $config"
+      throw "ffmpeg.exe was built without pinned flag '$flag' (stale staged build); rebuilding."
     }
   }
   @{
