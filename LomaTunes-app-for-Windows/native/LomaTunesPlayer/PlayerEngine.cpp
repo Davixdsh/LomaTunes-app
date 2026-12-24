@@ -267,7 +267,7 @@ std::string PlayerEngine::WebStatusJson(bool didJustFinish) {
   if (!web.error.empty()) {
     out << ",\"error\":\"" << JsonEscape(web.error) << "\""
         << ",\"errorCode\":\"" << JsonEscape(web.errorCode) << "\""
-        << ",\"nativeError\":-1,\"nativeHr\":0
+        << ",\"nativeError\":-1,\"nativeHr\":0"
         << ",\"adaptiveStatus\":-1"
         << ",\"lastFailureLog\":\"\"";
   } else {
