@@ -47,7 +47,7 @@ import {logEvent} from '../../LomaTunes-app-for-Android/src/services/diagnostics
 import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Android/src/services/miniPlayerService';
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
 import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
-import {ackHotUpdateBoot} from './adapters/hotUpdate.windows';
+import {ackHotUpdateBoot, restartForHotUpdate} from './adapters/hotUpdate.windows';
 import appIdentity from './appIdentity.json';
 import {version as appVersion} from '../package.json';
 
@@ -267,6 +267,12 @@ function AppNavigator() {
       global.__lomamixStartProof?.();
       return;
     }
+    // CI restart proof (Testing only): F10 exercises the real native
+    // relaunch used by the Profile "Reiniciar agora" button.
+    if (key === 'F10' && appIdentity?.testing === true) {
+      restartForHotUpdate().catch(() => {});
+      return;
+    }
     const direction = {
       ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
     }[key];
@@ -356,7 +362,7 @@ function AppNavigator() {
         {code: 'MediaTrackPrevious'}, {code: 'BrowserBack'},
         {code: 'KeyK'}, {code: 'KeyN'}, {code: 'KeyP'}, {code: 'KeyM'},
         {code: 'PageUp'}, {code: 'PageDown'}, {code: 'Home'}, {code: 'End'},
-        {code: 'Equal'}, {code: 'Minus'}, {code: 'F9'},
+        {code: 'Equal'}, {code: 'Minus'}, {code: 'F9'}, {code: 'F10'},
       ]}
       onPointerDown={handlePointerDown}>
       <NavigationContainer

@@ -240,9 +240,11 @@ test('0.1.8: Profile line says exactly what is in use', () => {
   assert.equal(
     core.describeInstalledHotUpdate(
       {pending: false, localManifest: {
-        sourceCommit: 'f623797eb4990', publishedAt: '2026-12-24T12:00:00.000Z'}},
+        sourceCommit: 'f623797eb4990', versionDisplay: '0.1.9Testing',
+        publishedAt: '2026-12-24T12:00:00.000Z'}},
       '0.1.8Testing'),
-    'Arquivos em uso: atualização quente f623797 (publicada em 24/12/2026)');
+    'Arquivos em uso: atualização quente 0.1.9Testing (f623797) ' +
+    '(publicada em 24/12/2026)');
   assert.match(
     core.describeInstalledHotUpdate(
       {pending: true, localManifest: {sourceCommit: 'f623797eb4990'}},
@@ -254,4 +256,31 @@ test('0.1.8: Profile line says exactly what is in use', () => {
   assert.match(profile, /Reiniciando o aplicativo/);
   const manifestTool = read('LomaTunes-app-for-Windows/scripts/hotupdate-manifest.mjs');
   assert.match(manifestTool, /publishedAt: new Date\(\)\.toISOString\(\)/);
+});
+
+test('hot update: displayed version patch increments per publish', async () => {
+  const {computeHotVersion} = await import(
+    '../scripts/hotupdate-manifest.mjs');
+  const config = {versionDisplay: '0.1.8Testing'};
+  assert.equal(computeHotVersion(config, 0), '0.1.8Testing');
+  assert.equal(computeHotVersion(config, 1), '0.1.9Testing');
+  assert.equal(computeHotVersion(config, 5), '0.1.13Testing');
+  const workflow = read('.github/workflows/lomatunes-testing-hotupdate.yml');
+  assert.match(workflow, /fetch-depth: 0/);
+  assert.match(workflow, /hotupdate-manifest\.mjs version/);
+  assert.match(workflow, /versionDisplay = \$hotVersion/);
+  const hotConfig = JSON.parse(read('LomaTunes-app-for-Windows/hotupdate.json'));
+  assert.match(hotConfig.versionBaseCommit, /^[0-9a-f]{40}$/);
+});
+
+test('0.1.8: restart spawns replacement before exit, never exits on failure', () => {
+  const python = read('LomaTunes-app-for-Windows/native/LomaTunesPython/LomaTunesPythonModule.h');
+  assert.match(python, /CREATE_NEW_PROCESS_GROUP/);
+  assert.match(python, /restart: CreateProcess/);
+  assert.ok(python.indexOf('CreateProcessW') < python.indexOf('ExitProcess(0)'));
+  const app = read('LomaTunes-app-for-Windows/src/App.js');
+  assert.match(app, /key === 'F10' && appIdentity\?\.testing === true/);
+  const workflow = read('.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /Restart relaunch evidenced/);
+  assert.match(workflow, /Restart did not relaunch a new process/);
 });

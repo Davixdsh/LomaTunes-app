@@ -18,6 +18,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
 
 const windowsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(windowsRoot, '..');
@@ -97,6 +98,32 @@ export function nativeFingerprint() {
   return hash.digest('hex');
 }
 
+// Displayed Testing version increments its patch with every hot
+// update publish (Davi 2026-12-24: the number must change to prove
+// the files changed, even without a build). Deterministic: base
+// version from hotupdate.json (the installer version) plus the
+// number of commits since versionBaseCommit. Rollback naturally
+// shows the previous manifest's number again.
+export function computeHotVersion(config, commitCount) {
+  const match = /^(\d+)\.(\d+)\.(\d+)Testing$/.exec(config.versionDisplay);
+  if (!match || !Number.isInteger(commitCount) || commitCount < 0) {
+    return config.versionDisplay;
+  }
+  return `${match[1]}.${match[2]}.${Number(match[3]) + commitCount}Testing`;
+}
+
+export function hotVersion() {
+  const config = JSON.parse(fs.readFileSync(
+    path.join(windowsRoot, 'hotupdate.json'), 'utf8'));
+  let count = 0;
+  try {
+    count = Number(execFileSync('git',
+      ['rev-list', '--count', `${config.versionBaseCommit}..HEAD`],
+      {cwd: repoRoot, encoding: 'utf8'}).trim()) || 0;
+  } catch (e) { count = 0; }
+  return computeHotVersion(config, count);
+}
+
 export function buildPayload(distDir, sourceCommit) {
   const config = JSON.parse(fs.readFileSync(
     path.join(windowsRoot, 'hotupdate.json'), 'utf8'));
@@ -118,7 +145,7 @@ export function buildPayload(distDir, sourceCommit) {
   }
   const manifest = {
     format: 1,
-    versionDisplay: config.versionDisplay,
+    versionDisplay: hotVersion(),
     sourceCommit,
     publishedAt: new Date().toISOString(),
     nativeFingerprint: nativeFingerprint(),
@@ -134,6 +161,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const [command, distDir, sourceCommit] = process.argv.slice(2);
   if (command === 'fingerprint') {
     console.log(nativeFingerprint());
+  } else if (command === 'version') {
+    console.log(hotVersion());
   } else if (command === 'build' && distDir && sourceCommit) {
     const manifest = buildPayload(path.resolve(distDir), sourceCommit);
     console.log(`hotupdate payload: ${manifest.files.length} files, ` +

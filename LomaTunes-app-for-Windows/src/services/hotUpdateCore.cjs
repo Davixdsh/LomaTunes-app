@@ -209,11 +209,13 @@ function describeInstalledHotUpdate(status, versionDisplay) {
   const match = typeof manifest.publishedAt === 'string' &&
     manifest.publishedAt.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (match) published = ` (publicada em ${match[3]}/${match[2]}/${match[1]})`;
+  const version = typeof manifest.versionDisplay === 'string' &&
+    manifest.versionDisplay ? manifest.versionDisplay + ' ' : '';
   if (status.pending) {
-    return `Atualização quente ${commit}${published} baixada, ` +
+    return `Atualização quente ${version}(${commit})${published} baixada, ` +
       'aguardando reinício — ainda não está em uso';
   }
-  return `Arquivos em uso: atualização quente ${commit}${published}`;
+  return `Arquivos em uso: atualização quente ${version}(${commit})${published}`;
 }
 
 module.exports = {

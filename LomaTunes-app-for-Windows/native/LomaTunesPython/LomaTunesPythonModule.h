@@ -118,19 +118,35 @@ struct LomaTunesPythonModule {
         promise.Resolve("{\"success\":false}");
         return;
       }
+      // Spawn the replacement BEFORE exiting, and only exit when the
+      // spawn actually succeeded (Davi 0.1.7Testing: app closed and
+      // never reopened). Quoted command line + exe folder as working
+      // directory, same as launching from the shortcut.
+      wchar_t exe[MAX_PATH]{};
+      if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"restart: exe path unknown\"}");
+        return;
+      }
+      std::wstring exePath(exe);
+      std::wstring commandLine = L"\"" + exePath + L"\"";
+      std::wstring workDir =
+          std::filesystem::path(exePath).parent_path().wstring();
+      STARTUPINFOW si{sizeof(si)};
+      PROCESS_INFORMATION pi{};
+      if (!CreateProcessW(exe, commandLine.data(), nullptr, nullptr,
+                          FALSE, CREATE_NEW_PROCESS_GROUP, nullptr,
+                          workDir.c_str(), &si, &pi)) {
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"restart: CreateProcess "
+            "failed\"}");
+        return;
+      }
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
       promise.Resolve("{\"success\":true}");
       std::thread([] {
         Sleep(400);
-        wchar_t exe[MAX_PATH]{};
-        if (GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
-          STARTUPINFOW si{sizeof(si)};
-          PROCESS_INFORMATION pi{};
-          if (CreateProcessW(exe, nullptr, nullptr, nullptr, FALSE, 0,
-                             nullptr, nullptr, &si, &pi)) {
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-          }
-        }
         ExitProcess(0);
       }).detach();
       return;
