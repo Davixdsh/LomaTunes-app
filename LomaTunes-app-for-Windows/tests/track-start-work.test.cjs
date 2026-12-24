@@ -76,3 +76,28 @@ test('non-essential start work is deferred; playback and lyrics are not', () => 
   assert.match(player, /if \(currentTrack\) requestLyrics\(currentTrack\);/);
   assert.doesNotMatch(player, /trackStartDeferMs/);
 });
+
+test('lead fade: preview preloads before window, full lead duration', () => {
+  const src = read(A + 'src/utils/lomaMixTransition.js')
+    .replace(/^export /gm, '');
+  const sandbox = {};
+  vm.runInNewContext(src + `
+    this.api = {leadTransitionState, LOMAMIX_PRELOAD_MS};`, sandbox);
+  const u = sandbox.api;
+  const base = {durationMs: 180000, leadMs: 3000, hasNext: true};
+  // 10 s left: idle. 4 s left: preload (mount, progress 0).
+  assert.equal(u.leadTransitionState({...base, positionMs: 170000}).phase, 'idle');
+  const pre = u.leadTransitionState({...base, positionMs: 176000});
+  assert.equal(pre.phase, 'preload');
+  assert.equal(pre.progress, 0);
+  // Lead window: progress spans the full 3 s.
+  assert.equal(u.leadTransitionState({...base, positionMs: 177000}).progress, 0);
+  assert.equal(u.leadTransitionState({...base, positionMs: 178500}).progress, 0.5);
+  assert.equal(u.leadTransitionState({...base, positionMs: 179999}).phase, 'lead');
+  // Windows layers: stable current keys, preview after current.
+  const win = read('LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js');
+  assert.match(win, /key="lomamix-current-cover"/);
+  assert.match(win, /key="lomamix-current-backdrop"/);
+  assert.ok(win.indexOf('lomamix-current-backdrop') < win.indexOf('lomamix-preview-backdrop'));
+  assert.ok(win.indexOf('lomamix-current-cover') < win.indexOf('lomamix-preview-cover'));
+});

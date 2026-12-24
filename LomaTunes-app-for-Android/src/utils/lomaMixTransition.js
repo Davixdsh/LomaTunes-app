@@ -377,6 +377,8 @@ export function createTransitionController(deps) {
  * Pausing inside the window freezes progress at the position;
  * seeking back before the window returns to idle.
  */
+export const LOMAMIX_PRELOAD_MS = 2000;
+
 export function leadTransitionState({ positionMs, durationMs, leadMs, hasNext }) {
   const lead = Number(leadMs);
   const duration = Number(durationMs);
@@ -387,7 +389,17 @@ export function leadTransitionState({ positionMs, durationMs, leadMs, hasNext })
   }
   const startAt = Math.max(0, duration - lead);
   if (position < startAt) {
-    return { phase: 'idle', progress: 0, remainingMs: duration - position };
+    const remainingMs = duration - position;
+    // Preload phase: mount the preview layers (progress still 0)
+    // shortly before the lead window so their images are loaded
+    // and decoded when the fade starts. Mounting only at lead
+    // start compressed the visible backdrop fade to under a
+    // second while the blurred image loaded (Davi 0.1.20Testing:
+    // current background disappeared, next rose very fast).
+    if (remainingMs <= lead + LOMAMIX_PRELOAD_MS) {
+      return { phase: 'preload', progress: 0, remainingMs };
+    }
+    return { phase: 'idle', progress: 0, remainingMs };
   }
   if (position >= duration) {
     return { phase: 'done', progress: 1, remainingMs: 0 };
