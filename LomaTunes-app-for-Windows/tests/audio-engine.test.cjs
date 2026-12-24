@@ -108,8 +108,16 @@ test('ffmpeg payload: decoders and network added, LGPL kept', () => {
   assert.match(flags, /--enable-schannel/);
   assert.match(flags, /--enable-decoder=aac,mp3float,opus,vorbis/);
   assert.match(flags, /--enable-protocol=file,http,https/);
-  assert.match(flags, /--enable-muxer=f32le/);
+  assert.match(flags, /--enable-muxer=mp4,f32le/);
   assert.doesNotMatch(flags, /--disable-network|--enable-gpl|--enable-nonfree/);
+  // FFmpeg's configuration line keeps only the last occurrence of
+  // a repeated --enable-<kind>= flag, so the pin must merge each
+  // kind into one flag or the payload gate rejects its own build
+  // (CI run 51659180505: '--enable-parser=h264,aac' missing).
+  for (const kind of ['demuxer', 'muxer', 'parser', 'decoder', 'protocol']) {
+    const hits = pin.configureFlags.filter((f) => f.startsWith(`--enable-${kind}=`));
+    assert.equal(hits.length, 1, `exactly one --enable-${kind}= flag`);
+  }
   assert.equal(pin.license, 'LGPL-2.1-or-later');
 });
 

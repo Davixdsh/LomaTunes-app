@@ -139,7 +139,7 @@ function Test-FFmpegGate([string]$Exe, $Pin) {
   # pinned configure flag has to be in the configuration line.
   foreach ($flag in @($Pin.configureFlags)) {
     if (-not $config -or $config -notmatch [regex]::Escape($flag)) {
-      throw "ffmpeg.exe was built without pinned flag '$flag' (stale staged build); rebuilding."
+      throw "ffmpeg.exe was built without pinned flag '$flag' (stale staged build); rebuilding. Configuration line: $config"
     }
   }
   @{
