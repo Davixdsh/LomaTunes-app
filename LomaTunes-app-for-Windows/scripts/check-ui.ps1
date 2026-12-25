@@ -169,6 +169,7 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
   $script:colorfulRatio = $null
   $script:shotHash = $null
   $script:coverMean = $null
+  $script:coverDetail = $null
   $script:coverPixels = $null
   $script:fullPixels = $null
   try {
@@ -244,6 +245,16 @@ function Save-AppScreenshot([string]$Name = 'ui-screenshot', [string]$Method = '
     if ($coverSampled) {
       $script:coverMean = @(($sumR / $coverSampled), ($sumG / $coverSampled), ($sumB / $coverSampled))
       $script:coverPixels = $coverPixels.ToArray()
+      # Luminance spread of the cover region: real artwork (even
+      # monochrome, e.g. Hall of Fame black/silver) has detail; a
+      # uniform grey placeholder does not.
+      $meanLum = 0.299 * $script:coverMean[0] + 0.587 * $script:coverMean[1] + 0.114 * $script:coverMean[2]
+      $varSum = 0.0
+      for ($i = 0; $i -lt $coverPixels.Count; $i += 3) {
+        $lum = 0.299 * $coverPixels[$i] + 0.587 * $coverPixels[$i + 1] + 0.114 * $coverPixels[$i + 2]
+        $varSum += ($lum - $meanLum) * ($lum - $meanLum)
+      }
+      $script:coverDetail = [Math]::Sqrt($varSum / $coverSampled)
     }
     # Whole-content pixel grid for the LomaMix fade gate: the fixed
     # cover region can miss the cover entirely in wide layout
@@ -458,12 +469,15 @@ Write-Host 'player visual gate: title/control pixels visible above backdrop'
 # Grey cover+backdrop (0.1.1-0.1.4, Davi entry report) measured
 # 0.69% -- only accent-green controls. Below 2% the Player cover
 # is not painting; fail instead of shipping grey again.
-Write-Host ("player cover colour diagnostic: colorfulRatio={0:P3}" -f $script:colorfulRatio)
-if ($null -eq $script:colorfulRatio -or $script:colorfulRatio -lt 0.02) {
-  Write-Host "player visual gate FAILED: cover/backdrop not painting in colour (grey cover?) colorfulRatio=$($script:colorfulRatio)"
+Write-Host ("player cover colour diagnostic: colorfulRatio={0:P3} coverDetail={1}" -f $script:colorfulRatio, $script:coverDetail)
+# Colour OR monochrome detail: the CI track cover may itself be
+# black/silver artwork; only a uniform grey placeholder fails both.
+if (($null -eq $script:colorfulRatio -or $script:colorfulRatio -lt 0.02) -and
+    ($null -eq $script:coverDetail -or $script:coverDetail -lt 25)) {
+  Write-Host "player visual gate FAILED: cover/backdrop not painting (grey cover?) colorfulRatio=$($script:colorfulRatio) coverDetail=$($script:coverDetail)"
   Dump-Tree; exit 1
 }
-Write-Host 'player visual gate: cover/backdrop colour visible'
+Write-Host 'player visual gate: cover/backdrop visible'
 
 if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
   Write-Host 'playback diagnostic: position advanced in CI'
