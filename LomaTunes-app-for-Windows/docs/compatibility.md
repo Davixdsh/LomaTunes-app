@@ -17,7 +17,6 @@ React Native Windows notes.
 | @react-native-async-storage/async-storage | **3.1.1 exact** + patch-package | 2.2.0 required SDK 22621/toolset v143 UWP; 3.1.1 patched for Fabric/v145/SDK 26100 (see `patches/`) |
 | @react-navigation/native + native-stack | ^7 | Peer react >=18.2; Android stays on v6, with no forced upgrade |
 | react-native-screens / safe-area-context | ^4.11 / ^5.4 | Navigation v7 dependencies |
-| firebase (JS SDK) | ^10.12.2 | Same major as Android; real compatibility on Windows to be proven in Stage 4 |
 | CPython | **official 3.12.x x64 embeddable** | Android uses 3.10 only because of Chaquopy's limit on armeabi-v7a; on Windows x64, 3.12 has win_amd64 wheels for yt-dlp/ytmusicapi/pykakasi/pypinyin/hangul-romanize/Unidecode/wrapt |
 
 ## Build requirements (Windows)

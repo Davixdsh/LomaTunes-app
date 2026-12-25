@@ -126,10 +126,6 @@ temp/
 *.webm
 *.ogg
 
-# ==================== Firebase ====================
-google-services.json
-firebase-debug.log
-
 # ==================== EAS Build ====================
 eas.json
 

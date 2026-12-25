@@ -21,7 +21,9 @@ Documentation and code comments are in English.
   track while keeping the playback position
 - Synchronized lyrics (LRCLIB) with romanization for non-Latin scripts
 - Playlists, library, favorites, and listening history
-- Firebase authentication and cloud sync of preferences and playlists
+- Local profiles with playlists, favorites, preferences, and history
+  stored on the device; optional Google/YouTube sign-in for account
+  recommendations and library
 - TV-friendly focus navigation with a remote control on Android
 - Downloads for offline listening on Android
 
@@ -97,9 +99,8 @@ protection is promised.
 - Android: see [`LomaTunes-app-for-Android/README.md`](LomaTunes-app-for-Android/README.md).
 - Windows: see [`LomaTunes-app-for-Windows/README.md`](LomaTunes-app-for-Windows/README.md).
 
-Configuration values (for example Firebase) are supplied through
-environment variables / CI secrets and are never committed to this
-repository.
+Configuration values are supplied through environment variables /
+CI secrets and are never committed to this repository.
 
 ## Trademarks and third-party services
 

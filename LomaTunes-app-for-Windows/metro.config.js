@@ -60,7 +60,6 @@ const config = {
       // Shared TopTabBar/App use safe-area insets; the Windows build of
       // the package is a JS compat provider (zero insets on desktop).
       'react-native-safe-area-context': path.resolve(projectRoot, 'node_modules/react-native-safe-area-context'),
-      firebase: path.resolve(projectRoot, 'node_modules/firebase'),
       // expo-av has no Windows build; shared player code gets the Windows adapter.
       'expo-av': path.resolve(projectRoot, 'src/adapters/expo-av.windows.js'),
     },
