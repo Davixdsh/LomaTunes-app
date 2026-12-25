@@ -49,6 +49,15 @@ struct LomaTunesPlayerModule {
                 if (generationCounter->load() != generation) return;
                 if (onMediaButton) onMediaButton(std::move(button));
               });
+        },
+        [this, jsDispatcher, generationCounter, generation](
+            std::string transition) {
+          jsDispatcher.Post(
+              [this, generationCounter, generation,
+               transition = std::move(transition)]() mutable {
+                if (generationCounter->load() != generation) return;
+                if (onTransition) onTransition(std::move(transition));
+              });
         });
   }
 
@@ -57,6 +66,10 @@ struct LomaTunesPlayerModule {
 
   REACT_EVENT(onMediaButton)
   std::function<void(std::string)> onMediaButton;
+
+  // Transition events (JSON: the status "transition" object).
+  REACT_EVENT(onTransition)
+  std::function<void(std::string)> onTransition;
 
   REACT_METHOD(load)
   void load(std::string requestJson,
@@ -160,6 +173,29 @@ struct LomaTunesPlayerModule {
   REACT_METHOD(getStatus)
   void getStatus(::React::ReactPromise<std::string>&& result) noexcept {
     result.Resolve(lomatunes::PlayerEngine::Instance().StatusJson());
+  }
+  REACT_METHOD(setTransitionMode)
+  void setTransitionMode(std::string mode, double crossfadeMs,
+                         double autoMixMaxMs,
+                         ::React::ReactPromise<std::string>&& result) noexcept {
+    result.Resolve(lomatunes::PlayerEngine::Instance().SetTransitionMode(
+        mode, crossfadeMs, autoMixMaxMs));
+  }
+  REACT_METHOD(prepareNext)
+  void prepareNext(std::string trackJson,
+                   ::React::ReactPromise<std::string>&& result) noexcept {
+    result.Resolve(
+        lomatunes::PlayerEngine::Instance().PrepareNext(trackJson));
+  }
+  REACT_METHOD(skipToNext)
+  void skipToNext(::React::ReactPromise<std::string>&& result) noexcept {
+    result.Resolve(lomatunes::PlayerEngine::Instance().SkipToNext());
+  }
+  REACT_METHOD(cancelPrepareNext)
+  void cancelPrepareNext(
+      ::React::ReactPromise<std::string>&& result) noexcept {
+    result.Resolve(
+        lomatunes::PlayerEngine::Instance().CancelPrepareNext());
   }
 
  private:

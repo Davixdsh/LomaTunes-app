@@ -20,8 +20,23 @@ export interface Spec extends TurboModule {
   setRate(rate: number): Promise<string>;
   setMetadata(metadataJson: string): Promise<string>;
   getStatus(): Promise<string>;
+  // Transition bridge (LomaAudioEngine audio, Testing identity).
+  // mode: 'off' | 'crossfade' | 'automix'. prepareNext trackJson:
+  // {id|trackId, uri, headers{}, durationMs, generation, title,
+  // artist, album, artworkUrl}. All resolve with status JSON
+  // carrying a "transition" object; onTransition streams that
+  // same object per transition event (dedupe by eventSeq).
+  setTransitionMode(
+    mode: string,
+    crossfadeMs: number,
+    autoMixMaxMs: number,
+  ): Promise<string>;
+  prepareNext(trackJson: string): Promise<string>;
+  cancelPrepareNext(): Promise<string>;
+  skipToNext(): Promise<string>;
   readonly onPlaybackStatus: EventEmitter<string>;
   readonly onMediaButton: EventEmitter<string>;
+  readonly onTransition: EventEmitter<string>;
 }
 
 export default TurboModuleRegistry.get<Spec>('LomaTunesPlayer');

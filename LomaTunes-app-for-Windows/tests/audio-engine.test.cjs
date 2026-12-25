@@ -77,7 +77,7 @@ test('Testing: no toggle, no fallback, failures surfaced', () => {
   assert.match(metro, /audioEngine\.windows\.js/);
 });
 
-test('native gates: Testing identity, no crossfade, video untouched', () => {
+test('native gates: Testing identity, transition opt-in, video untouched', () => {
   const player = read(W + 'native/LomaTunesPlayer/PlayerEngine.cpp');
   assert.match(player, /lomatunes_identity::IsTesting\(\)/);
   assert.match(player, /AUDIO_ENGINE_UNAVAILABLE/);
@@ -88,8 +88,8 @@ test('native gates: Testing identity, no crossfade, video untouched', () => {
   assert.match(player, /Flip to clip: the audio engine must not sound/);
 
   const facade = read(W + 'native/LomaTunesPlayer/AudioEngineFacade.cpp');
-  assert.match(facade, /crossfadeEnabled = false/);
-  assert.doesNotMatch(facade, /prepareNext/);
+  assert.match(facade, /default mode is off/);
+  assert.match(facade, /prepareNext/);
 
   const kotlin = read(A + 'android/app/src/main/java/com/lomatunes/app/LomaAudioEngineModule.kt');
   assert.match(kotlin, /LOMA_AUDIO_ENGINE_TESTING/);

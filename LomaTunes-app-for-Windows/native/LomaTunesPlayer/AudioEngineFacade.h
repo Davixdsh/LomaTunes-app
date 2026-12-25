@@ -4,7 +4,9 @@
 // is the ONLY audio mechanism: MediaPlayer audio is disabled and
 // inaccessible, there is no fallback, and failures are surfaced
 // with structured diagnostics. Video always stays on
-// WebVideoEngine. Crossfade is never enabled from here.
+// WebVideoEngine. Transitions (off/crossfade/automix) are
+// opt-in from JS via SetTransitionMode + PrepareNext; the
+// default stays off, so existing playback is unchanged.
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -39,9 +41,38 @@ struct AudioEngineStatus {
   int64_t nativeHr = 0;
   std::string message; // backend error line, no URLs/secrets
   uint64_t generation = 0;
+  // Transition bridge state, mirrored verbatim into the status
+  // JSON "transition" object (transitionJson) and the dedicated
+  // onTransition event. mode: off|crossfade|automix (requested);
+  // coreMode: what the core actually runs (automix falls back to
+  // crossfade on cores without setTransition). state: idle|
+  // preparing|planned|crossfading|completed|fallback|cancelled.
+  // event: last transition event (transitionPlanned|
+  // transitionStarted|transitionCompleted|transitionFallback|
+  // autoMixAnalysisCompleted|nextPreparing|prepareNextCancelled|
+  // transitionModeChanged), eventSeq increments per event so JS
+  // can dedupe status repeats. result: last command result
+  // (success|in-progress|invalid-state|failure|unavailable).
+  std::string transitionMode = "off";
+  std::string transitionCoreMode = "off";
+  double crossfadeMs = 0;
+  double autoMixMaxMs = 0;
+  bool autoMixSupported = false;
+  std::string transitionState = "idle";
+  std::string transitionEvent;
+  uint64_t transitionEventSeq = 0;
+  std::string transitionResult;
+  std::string transitionStage;
+  std::string transitionMessage;
+  std::string currentTrackId;
+  std::string nextTrackId;
+  std::string transitionFromTrackId;
+  std::string transitionToTrackId;
+  std::string transitionJson;
 };
 
 struct AudioEngineLoadRequest {
+  std::string trackId; // JS track id; distinguishes current/next
   std::string uri; // stream URL or local path; never logged
   std::vector<std::pair<std::string, std::string>> headers;
   double positionMs = 0;
@@ -73,6 +104,11 @@ class AudioEngineFacade {
   // PlayerEngine; invoked from facade/engine threads.
   void SetStatusCallback(std::function<void(bool ended)> callback);
 
+  // Transition events as JSON (the status "transition" object).
+  // Set by PlayerEngine; invoked from facade/engine threads.
+  void SetTransitionCallback(
+      std::function<void(std::string transitionJson)> callback);
+
   // True when the bundled ffmpeg.exe exists beside the app
   // (ffmpeg\ffmpeg.exe, same payload the videoclip remux uses).
   bool Available();
@@ -87,6 +123,19 @@ class AudioEngineFacade {
   AudioEngineStatus SeekTo(double positionMs);
   AudioEngineStatus SetVolume(double volume);
   AudioEngineStatus SetMuted(bool muted);
+  // Transition bridge. mode: "off"|"crossfade"|"automix"
+  // (case-insensitive, "auto-mix" accepted). Settings are stored
+  // before the engine exists and applied on creation/load.
+  // PrepareNext reuses the load request shape (trackId/uri/
+  // headers/durationMs/generation); latest wins. Neither touches
+  // MediaPlayer, WebVideoEngine or WASAPI focus handling.
+  AudioEngineStatus SetTransitionMode(std::string const& mode,
+                                      double crossfadeMs,
+                                      double autoMixMaxMs);
+  AudioEngineStatus PrepareNext(AudioEngineLoadRequest const& request);
+  AudioEngineStatus CancelPrepareNext();
+  // Complete a running fade / jump to the prepared next.
+  AudioEngineStatus SkipToNext();
   AudioEngineStatus Status();
   bool Active();
 

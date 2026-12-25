@@ -31,7 +31,8 @@ class PlayerEngine {
   // Callbacks receive status/button JSON. Set by the TurboModule; invoked
   // from MediaPlayer threads, so the module marshals to the JS dispatcher.
   void SetCallbacks(std::function<void(std::string)> onStatus,
-                    std::function<void(std::string)> onMediaButton);
+                    std::function<void(std::string)> onMediaButton,
+                    std::function<void(std::string)> onTransition = nullptr);
 
   // requestJson: {uri, headers{}, mediaType, mimeType, protocol, ext,
   //   shouldPlay, positionMs, volume, rate, muted,
@@ -48,6 +49,17 @@ class PlayerEngine {
   std::string SetMuted(bool muted);
   std::string SetRate(double rate);
   std::string SetMetadata(std::string metadataJson);
+  // Transition bridge (LomaAudioEngine audio only; never
+  // MediaPlayer/WebVideoEngine). All resolve with status JSON
+  // carrying the "transition" object; events also stream via
+  // onTransition. prepareNext trackJson: {id|trackId, uri,
+  // headers{}, durationMs, generation, title, artist, album,
+  // artworkUrl}.
+  std::string SetTransitionMode(std::string mode, double crossfadeMs,
+                                double autoMixMaxMs);
+  std::string PrepareNext(std::string trackJson);
+  std::string CancelPrepareNext();
+  std::string SkipToNext();
   std::string StatusJson(bool didJustFinish = false);
 
   // The one MediaPlayer, for the Fabric video view's MediaPlayerElement
@@ -88,6 +100,14 @@ class PlayerEngine {
   winrt::Windows::Media::Core::MediaSource m_loadedSource{nullptr};
   std::function<void(std::string)> m_onStatus;
   std::function<void(std::string)> m_onMediaButton;
+  std::function<void(std::string)> m_onTransition;
+  // SMTC metadata for the prepared next track, applied when a
+  // transition completes so transport controls name the track
+  // that is actually playing.
+  std::wstring m_nextTitle;
+  std::wstring m_nextArtist;
+  std::wstring m_nextAlbum;
+  std::wstring m_nextArtworkUrl;
   std::string m_uri;
   std::string m_mediaType = "audio";
   std::string m_error;

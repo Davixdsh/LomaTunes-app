@@ -41,6 +41,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     companion object {
         const val MODULE_NAME = "LomaAudioEngine"
         const val EVENT_STATUS = "lomaAudioEngineStatus"
+        const val EVENT_TRANSITION = "lomaAudioEngineTransition"
         const val TAG = "LomaAudioEngine"
     }
 
@@ -55,6 +56,13 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     private var lastErrorKey = ""
     private var ticker: ScheduledExecutorService? = null
     @Volatile private var active = false
+    // Last transition eventSeq emitted to JS; native seq is
+    // monotonic for the process, so dedupe survives loads.
+    @Volatile private var lastTransitionSeq = 0L
+    // Foreground-service metadata for the prepared next track,
+    // applied when a transition completes.
+    @Volatile private var nextTitle = ""
+    @Volatile private var nextArtist = ""
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
@@ -153,7 +161,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     }
 
     private fun unavailableJson(stage: String = "payload", generation: Long = 0): String =
-        """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"error":"Motor de audio indisponivel neste build.","errorCode":"AUDIO_ENGINE_UNAVAILABLE","diagnostic":{"engine":"loma-audio-engine","stage":"$stage","code":"AUDIO_ENGINE_UNAVAILABLE","nativeCode":0,"generation":$generation}}"""
+        """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"transition":{"mode":"off","coreMode":"off","crossfadeMs":0,"autoMixMaxMs":0,"autoMixSupported":false,"state":"idle","event":"","eventSeq":0,"result":"unavailable","stage":"$stage","message":"","currentTrackId":"","nextTrackId":"","fromTrackId":"","toTrackId":"","generation":$generation,"nextGeneration":0},"error":"Motor de audio indisponivel neste build.","errorCode":"AUDIO_ENGINE_UNAVAILABLE","diagnostic":{"engine":"loma-audio-engine","stage":"$stage","code":"AUDIO_ENGINE_UNAVAILABLE","nativeCode":0,"generation":$generation}}"""
 
     private fun isAvailable(): Boolean =
         BuildConfig.LOMA_AUDIO_ENGINE_TESTING &&
@@ -229,6 +237,49 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /**
+     * Emit the dedicated transition event when the status
+     * carries a new eventSeq. Returns true when one fired.
+     * Focus is untouched: a transition never changes who owns
+     * audio focus, and completion only refreshes the service
+     * metadata to the track now playing.
+     */
+    private fun maybeEmitTransition(status: JSONObject): Boolean {
+        val transition = status.optJSONObject("transition") ?: return false
+        val seq = transition.optLong("eventSeq", 0)
+        if (seq <= lastTransitionSeq) return false
+        lastTransitionSeq = seq
+        val event = transition.optString("event")
+        Log.i(
+            TAG,
+            "audio_engine event=transition transitionEvent=$event " +
+                "state=${transition.optString("state")} " +
+                "mode=${transition.optString("mode")} " +
+                "stage=${transition.optString("stage")} eventSeq=$seq",
+        )
+        if (event == "transitionCompleted") {
+            endedReported = false
+            intendedPlaying = true
+            if (nextTitle.isNotEmpty()) startService(nextTitle, nextArtist)
+            nextTitle = ""
+            nextArtist = ""
+        }
+        try {
+            reactApplicationContext
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit(EVENT_TRANSITION, transition.toString())
+        } catch (_: Exception) {
+            // JS context gone; state stays in the status JSON.
+        }
+        return true
+    }
+
+    private fun maybeEmitTransition(statusJson: String): Boolean = try {
+        maybeEmitTransition(JSONObject(statusJson))
+    } catch (_: Exception) {
+        false
+    }
+
     private fun startTicker() {
         if (ticker != null) return
         ticker = Executors.newSingleThreadScheduledExecutor().also { exec ->
@@ -244,6 +295,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                     "${diag?.optLong("generation")}:${status.optString("errorCode")}:" +
                         "${diag?.optString("stage")}:${diag?.optLong("nativeCode")}"
                 } else ""
+                val transitionChanged = maybeEmitTransition(status)
                 when {
                     errorKey.isNotEmpty() && errorKey != lastErrorKey -> {
                         // Async failure after start: isPlaying is
@@ -259,6 +311,10 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                         intendedPlaying = false
                         emitStatus(true)
                     }
+                    // Transition events surface even while paused
+                    // (planned/fallback/cancelled), not only via
+                    // the playing ticker below.
+                    transitionChanged -> emitStatus(false)
                     status.optBoolean("isPlaying") ||
                         status.optBoolean("isBuffering") -> emitStatus(false)
                 }
@@ -315,7 +371,12 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                 // delayed focus loads paused and resumes on gain.
                 val focusGranted = if (wantPlay) requestFocus() else false
                 if (wantPlay && !focusGranted) resumeOnFocusGain = true
+                nextTitle = ""
+                nextArtist = ""
                 val status = nativeLoad(
+                    request.optString("trackId").ifEmpty {
+                        request.optString("id")
+                    },
                     uri,
                     request.optJSONObject("headers")?.toString() ?: "{}",
                     request.optDouble("positionMs", 0.0),
@@ -385,6 +446,8 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     fun unload(promise: Promise) {
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
         val status = if (active) nativeUnload() else nativeStatusJson(false)
+        nextTitle = ""
+        nextArtist = ""
         active = false
         intendedPlaying = false
         resumeOnFocusGain = false
@@ -421,6 +484,71 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         promise.resolve(nativeStatusJson(false))
     }
 
+    /**
+     * Transition bridge (same contract as Windows):
+     * setTransitionMode(mode, crossfadeMs, autoMixMaxMs),
+     * prepareNext(trackJson), cancelPrepareNext(). All resolve
+     * with status JSON carrying the "transition" object;
+     * events also stream via lomaAudioEngineTransition.
+     * Neither requests/abandons audio focus nor touches the
+     * foreground service except metadata on completion.
+     */
+    @ReactMethod
+    fun setTransitionMode(
+        mode: String,
+        crossfadeMs: Double,
+        autoMixMaxMs: Double,
+        promise: Promise,
+    ) {
+        if (!isAvailable()) { promise.resolve(unavailableJson()); return }
+        // Stored even before the first load/engine creation.
+        val status = nativeSetTransitionMode(mode, crossfadeMs, autoMixMaxMs)
+        maybeEmitTransition(status)
+        promise.resolve(status)
+    }
+
+    @ReactMethod
+    fun prepareNext(trackJson: String, promise: Promise) {
+        if (!isAvailable()) { promise.resolve(unavailableJson()); return }
+        val track = try {
+            JSONObject(trackJson)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        nextTitle = track.optString("title")
+        nextArtist = track.optString("artist")
+        val status = nativePrepareNext(
+            track.optString("trackId").ifEmpty { track.optString("id") },
+            track.optString("uri"),
+            track.optJSONObject("headers")?.toString() ?: "{}",
+            track.optDouble(
+                "durationMs",
+                track.optDouble("durationMillis", 0.0),
+            ),
+            track.optLong("generation", 0),
+        )
+        maybeEmitTransition(status)
+        promise.resolve(status)
+    }
+
+    @ReactMethod
+    fun skipToNext(promise: Promise) {
+        if (!isAvailable()) { promise.resolve(unavailableJson()); return }
+        val status = nativeSkipToNext()
+        maybeEmitTransition(status)
+        promise.resolve(status)
+    }
+
+    @ReactMethod
+    fun cancelPrepareNext(promise: Promise) {
+        if (!isAvailable()) { promise.resolve(unavailableJson()); return }
+        nextTitle = ""
+        nextArtist = ""
+        val status = nativeCancelPrepareNext()
+        maybeEmitTransition(status)
+        promise.resolve(status)
+    }
+
     @ReactMethod
     fun addListener(eventName: String) { /* RN event contract */ }
 
@@ -440,6 +568,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
 
     private external fun nativeCreate(ffmpegPath: String, caFilePath: String): Boolean
     private external fun nativeLoad(
+        trackId: String,
         uri: String,
         headersJson: String,
         positionMs: Double,
@@ -456,5 +585,19 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     private external fun nativeSeekTo(positionMs: Double): String
     private external fun nativeSetVolume(volume: Double): String
     private external fun nativeSetMuted(muted: Boolean): String
+    private external fun nativeSetTransitionMode(
+        mode: String,
+        crossfadeMs: Double,
+        autoMixMaxMs: Double,
+    ): String
+    private external fun nativePrepareNext(
+        trackId: String,
+        uri: String,
+        headersJson: String,
+        durationMs: Double,
+        generation: Long,
+    ): String
+    private external fun nativeSkipToNext(): String
+    private external fun nativeCancelPrepareNext(): String
     private external fun nativeStatusJson(didJustFinish: Boolean): String
 }

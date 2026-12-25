@@ -121,6 +121,22 @@ bool GetBool(JsonObject const& object, const wchar_t* key, bool fallback) {
              ? object.GetNamedBoolean(key)
              : fallback;
 }
+// Transition commands outside the Testing identity: the audio
+// engine does not exist there, and MediaPlayer/video must stay
+// untouched. Status-shaped JSON, transition object included.
+std::string TransitionUnavailableJson() {
+  std::ostringstream out;
+  out << "{\"isLoaded\":false,\"isPlaying\":false,\"isLoading\":false"
+      << ",\"mediaType\":\"audio\",\"audioEngine\":true"
+      << ",\"transition\":"
+      << AudioEngineFacade::Instance().Status().transitionJson
+      << ",\"error\":\"Motor de audio indisponivel neste build.\""
+      << ",\"errorCode\":\"AUDIO_ENGINE_UNAVAILABLE\""
+      << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
+      << ",\"stage\":\"identity\",\"code\":\"AUDIO_ENGINE_UNAVAILABLE\""
+      << ",\"nativeCode\":0,\"generation\":0}}";
+  return out.str();
+}
 
 }  // namespace
 
@@ -130,11 +146,13 @@ PlayerEngine& PlayerEngine::Instance() {
 }
 
 void PlayerEngine::SetCallbacks(std::function<void(std::string)> onStatus,
-                                std::function<void(std::string)> onMediaButton) {
+                                std::function<void(std::string)> onMediaButton,
+                                std::function<void(std::string)> onTransition) {
   {
     std::lock_guard lock(m_mutex);
     m_onStatus = std::move(onStatus);
     m_onMediaButton = std::move(onMediaButton);
+    m_onTransition = std::move(onTransition);
   }
   WebVideoEngine::Instance().SetStatusCallback(
       [this](bool ended) { OnWebVideoStatus(ended); });
@@ -149,6 +167,43 @@ void PlayerEngine::SetCallbacks(std::function<void(std::string)> onStatus,
     UpdateTransportControls();
     EmitStatus(ended);
   });
+  AudioEngineFacade::Instance().SetTransitionCallback(
+      [this](std::string transitionJson) {
+        // On completion the prepared track is already sounding:
+        // SMTC must name it, not the outgoing track. Metadata
+        // was captured by PrepareNext; failure here must never
+        // break playback or swallow the JS event.
+        try {
+          auto transition =
+              JsonObject::Parse(winrt::to_hstring(transitionJson));
+          if (GetString(transition, L"event") ==
+              "transitionCompleted") {
+            std::wstring title, artist, album, artwork;
+            {
+              std::lock_guard lock(m_mutex);
+              title = m_nextTitle;
+              artist = m_nextArtist;
+              album = m_nextAlbum;
+              artwork = m_nextArtworkUrl;
+              m_nextTitle.clear();
+              m_nextArtist.clear();
+              m_nextAlbum.clear();
+              m_nextArtworkUrl.clear();
+              m_shouldPlay = true;
+            }
+            if (!title.empty() || !artist.empty())
+              ApplyMetadata(title, artist, album, artwork);
+            UpdateTransportControls();
+          }
+        } catch (...) {
+        }
+        std::function<void(std::string)> cb;
+        {
+          std::lock_guard lock(m_mutex);
+          cb = m_onTransition;
+        }
+        if (cb) cb(std::move(transitionJson));
+      });
 }
 
 bool PlayerEngine::WebActive() {
@@ -173,6 +228,8 @@ std::string PlayerEngine::EngineNotLoadedJson() {
   out << "{\"isLoaded\":false,\"isPlaying\":false,\"isLoading\":false"
       << ",\"generation\":" << generation
       << ",\"mediaType\":\"audio\",\"audioEngine\":true"
+      << ",\"transition\":"
+      << AudioEngineFacade::Instance().Status().transitionJson
       << ",\"error\":\"Nenhuma faixa carregada no motor de audio.\""
       << ",\"errorCode\":\"AUDIO_ENGINE_NOT_LOADED\""
       << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
@@ -205,6 +262,7 @@ std::string PlayerEngine::EngineStatusJson(bool didJustFinish) {
       << ",\"mediaType\":\"audio\""
       << ",\"videoWidth\":0,\"videoHeight\":0,\"httpStatus\":0"
       << ",\"audioEngine\":true"
+      << ",\"transition\":" << engine.transitionJson
       << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
       << ",\"stage\":\"" << JsonEscape(engine.stage) << "\""
       << ",\"code\":\"" << JsonEscape(engine.errorCode) << "\""
@@ -869,6 +927,9 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     try { m_player.Pause(); } catch (...) {}
     try { m_player.Source(nullptr); } catch (...) {}
     AudioEngineLoadRequest engineRequest;
+    engineRequest.trackId = GetString(request, L"trackId");
+    if (engineRequest.trackId.empty())
+      engineRequest.trackId = GetString(request, L"id");
     engineRequest.uri = uriText;
     engineRequest.positionMs = positionMs >= 0 ? positionMs : 0;
     engineRequest.durationMs =
@@ -1995,6 +2056,78 @@ std::string PlayerEngine::SetMetadata(std::string metadataJson) {
     // Metadata must never break playback.
   }
   return StatusJson();
+}
+
+std::string PlayerEngine::SetTransitionMode(std::string mode,
+                                            double crossfadeMs,
+                                            double autoMixMaxMs) {
+  if (!lomatunes_identity::IsTesting())
+    return TransitionUnavailableJson();
+  // Stored even before the first load; applied on engine
+  // creation/load. Never touches MediaPlayer or the clip.
+  AudioEngineFacade::Instance().SetTransitionMode(mode, crossfadeMs,
+                                                  autoMixMaxMs);
+  // No error just for "not loaded yet": settings are stored.
+  return EngineStatusJson();
+}
+std::string PlayerEngine::PrepareNext(std::string trackJson) {
+  if (!lomatunes_identity::IsTesting())
+    return TransitionUnavailableJson();
+  if (WebActive()) return EngineStatusJson();
+  AudioEngineLoadRequest request;
+  try {
+    auto track = JsonObject::Parse(winrt::to_hstring(trackJson));
+    request.trackId = GetString(track, L"trackId");
+    if (request.trackId.empty()) request.trackId = GetString(track, L"id");
+    request.uri = GetString(track, L"uri");
+    request.durationMs =
+        std::max(0.0, GetNumber(track, L"durationMs",
+                                GetNumber(track, L"durationMillis", 0)));
+    request.generation = static_cast<uint64_t>(
+        std::max(0.0, GetNumber(track, L"generation", 0)));
+    if (track.HasKey(L"headers") &&
+        track.GetNamedValue(L"headers").ValueType() ==
+            JsonValueType::Object) {
+      for (auto const& pair : track.GetNamedObject(L"headers")) {
+        if (pair.Value().ValueType() == JsonValueType::String) {
+          request.headers.emplace_back(
+              Narrow(pair.Key()), Narrow(pair.Value().GetString()));
+        }
+      }
+    }
+    std::lock_guard lock(m_mutex);
+    m_nextTitle = Widen(GetString(track, L"title"));
+    m_nextArtist = Widen(GetString(track, L"artist"));
+    m_nextAlbum = Widen(GetString(track, L"album"));
+    m_nextArtworkUrl = Widen(GetString(track, L"artworkUrl"));
+  } catch (...) {
+    // Malformed track JSON: facade reports transitionFallback
+    // for the empty URI instead of breaking current playback.
+    request = AudioEngineLoadRequest{};
+  }
+  AudioEngineFacade::Instance().PrepareNext(request);
+  return EngineStatusJson();
+}
+std::string PlayerEngine::CancelPrepareNext() {
+  if (!lomatunes_identity::IsTesting())
+    return TransitionUnavailableJson();
+  {
+    std::lock_guard lock(m_mutex);
+    m_nextTitle.clear();
+    m_nextArtist.clear();
+    m_nextAlbum.clear();
+    m_nextArtworkUrl.clear();
+  }
+  AudioEngineFacade::Instance().CancelPrepareNext();
+  return EngineStatusJson();
+}
+
+std::string PlayerEngine::SkipToNext() {
+  if (!lomatunes_identity::IsTesting())
+    return TransitionUnavailableJson();
+  if (WebActive()) return EngineStatusJson();
+  AudioEngineFacade::Instance().SkipToNext();
+  return EngineStatusJson();
 }
 
 winrt::Windows::Media::Playback::MediaPlayer PlayerEngine::Player() {
