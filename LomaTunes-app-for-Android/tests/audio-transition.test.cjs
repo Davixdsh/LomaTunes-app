@@ -336,6 +336,71 @@ async function plannedController(calls = [], overrides) {
     assert.equal(controller.isActive(), false);
   });
 
+  await test('cancel next-unavailable/mode-off during crossfading keeps pair, completed promotes', async () => {
+    const calls = [];
+    const { controller, completed } = await plannedController(calls);
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    assert.equal(await controller.cancel('next-unavailable'), false);
+    assert.equal(controller.getState(), 'crossfading');
+    assert.equal(controller.shouldSuppressFinish(), true);
+    assert.equal(await controller.cancel('mode-off'), false);
+    assert.equal(controller.getPrepared().nextIndex, 3, 'pair identity kept');
+    assert.equal(controller.handleNativeEvent(
+      ev('transitionCompleted', 'completed', { positionMillis: 4000 })), true);
+    assert.equal(completed.length, 1, 'promotion not lost');
+    assert.equal(completed[0].nextTrack.id, 'next1234567');
+  });
+
+  await test('prepare during crossfading with re-extracted URL is a no-op', async () => {
+    const calls = [];
+    const { controller, completed, args } = await plannedController(calls);
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    calls.length = 0;
+    assert.equal(await controller.prepare({
+      ...args, stream: { url: 'https://media.test/renewed', headers: null },
+    }), true);
+    assert.equal(controller.getState(), 'crossfading', 'not demoted to preparing');
+    assert.equal(calls.length, 0, 'no second prepareNext mid-fade');
+    assert.equal(controller.handleNativeEvent(
+      ev('transitionCompleted', 'completed', { positionMillis: 4000 })), true);
+    assert.equal(completed.length, 1);
+  });
+
+  await test('superseding cancel refused by engine keeps pair for completion', async () => {
+    const calls = [];
+    const engine = fakeEngine(calls);
+    engine.cancelPrepareNext = async () => ev('transitionStarted', 'crossfading',
+      { result: 'invalid-state' });
+    const { controller, completed, args } = controllerEnv(engine);
+    await controller.prepare(args);
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    assert.equal(await controller.cancel('seek'), false);
+    assert.equal(controller.getState(), 'crossfading');
+    assert.equal(controller.handleNativeEvent(
+      ev('transitionCompleted', 'completed', { positionMillis: 4000 })), true);
+    assert.equal(completed.length, 1);
+  });
+
+  await test('identity sync wiring: generation claim, queue search, stale guards', () => {
+    const playback = read('src/screens/player/usePlayerPlayback.js');
+    // Completion claims chain+generation so a stale load of the
+    // previous track cannot republish title/cover/lyrics.
+    assert.match(playback, /activeChainRef\.current = \+\+chainCounterRef\.current;\s*\n\s*loadGenerationRef\.current \+= 1;/);
+    // Track resolved by identity (queue search + done.nextTrack),
+    // not only by the index captured at prepare time.
+    assert.match(playback, /q\.findIndex\(/);
+    assert.match(playback, /done\.nextTrack/);
+    assert.match(playback, /currentKey === done\.nextKey\) return;/);
+    // Real incoming duration/position, never zeroed.
+    assert.match(playback, /parseTrackDurationMs\(nextTrack\)/);
+    const player = read('src/screens/Player.js');
+    assert.match(player, /const stillDisplayed = \(\) => key === trackKeyOf\(currentTrackRef\.current\);/);
+    assert.match(player, /!stillDisplayed\(\)\) return;/);
+    const mini = read('src/services/miniPlayerService.js');
+    assert.match(mini, /transitionCompleted: status\.transitionCompleted === true/);
+  });
+
   await test('profile UI: section, descriptions and conditional controls', () => {
     const profile = read('src/screens/profile/ProfileActions.js');
     assert.match(profile, /Transição entre músicas/);

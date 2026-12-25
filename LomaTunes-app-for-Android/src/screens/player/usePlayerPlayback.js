@@ -45,7 +45,7 @@ import { reportPlay } from '../../services/musicService';
 import { recordRecommendationSignal, recommendationSongKey } from '../../services/recommendationProfileService';
 import { cancelPrefetch, clearPrefetchState, getPrefetchedStream, onPrefetchChange } from '../../services/prefetchService';
 import { getPlayerSettings, onPlayerSettingsChange } from '../../services/playerSettingsService';
-import { createAudioTransitionController, audioTransitionTrackKey } from '../../utils/audioTransitionController';
+import { createAudioTransitionController, audioTransitionTrackKey, parseTrackDurationMs } from '../../utils/audioTransitionController';
 import { reportYouTubeHistory } from '../../services/youtubeHistoryService';
 
 const SEEK_MIN_STEP_MS = 5000;
@@ -186,6 +186,10 @@ export default function usePlayerPlayback({
   // prefetch window resolved the next track's URL, the engine
   // prepares the overlap; the queue identity advances only when
   // the engine reports the transition completed (see controller).
+  // Declared before the transition controller: its completion
+  // claims a fresh chain+generation (see onCompleted).
+  const activeChainRef = useRef(0);
+  const chainCounterRef = useRef(0);
   const playerSettingsRef = useRef(null);
   const audioTransitionPrepareAtRef = useRef(0);
   const transitionCallbacksRef = useRef({});
@@ -213,28 +217,64 @@ export default function usePlayerPlayback({
       },
       onStuck: () => { advanceAfterFinishRef.current(); },
       onCompleted: (done) => {
-        const idx = queueIndexRef.current;
         const q = queueRef.current || [];
-        const nextTrack = q[done.nextIndex];
-        // Identity advances exactly once, to the prepared track,
-        // and only if the queue still points where it did when
-        // the transition was prepared.
-        if (idx !== done.nextIndex - 1 || !nextTrack
-          || audioTransitionTrackKey(nextTrack) !== done.nextKey
-          || (done.currentKey
-            && audioTransitionTrackKey(currentTrackRef.current) !== done.currentKey
-            && audioTransitionTrackKey(q[idx]) !== done.currentKey)) {
+        const currentKey = audioTransitionTrackKey(currentTrackRef.current)
+          || audioTransitionTrackKey(q[queueIndexRef.current]);
+        // Already promoted (duplicate delivery): never advance twice.
+        if (currentKey && currentKey === done.nextKey) return;
+        // The engine already promoted the incoming deck; JS identity
+        // must follow it. Resolve the track by identity, not by the
+        // index captured at prepare time: a queue rebuild between
+        // prepare and completion used to discard the promotion, so
+        // audio was the next song while title/cover/lyrics reverted
+        // to the previous one once the visual preview expired.
+        let nextIndex = -1;
+        let nextTrack = null;
+        if (q[done.nextIndex]
+          && audioTransitionTrackKey(q[done.nextIndex]) === done.nextKey) {
+          nextIndex = done.nextIndex;
+          nextTrack = q[done.nextIndex];
+        } else {
+          nextIndex = q.findIndex(
+            (item) => audioTransitionTrackKey(item) === done.nextKey,
+          );
+          if (nextIndex >= 0) nextTrack = q[nextIndex];
+          else if (done.nextTrack
+            && audioTransitionTrackKey(done.nextTrack) === done.nextKey) {
+            nextTrack = done.nextTrack;
+            nextIndex = done.nextIndex;
+          }
+        }
+        const currentMatches = !done.currentKey
+          || currentKey === done.currentKey
+          || audioTransitionTrackKey(q[queueIndexRef.current]) === done.currentKey;
+        if (!nextTrack || !currentMatches) {
           logEvent('PLAYER', 'Transição concluída sem fila correspondente', {
             level: 'warn',
-            detail: { nextIndex: done.nextIndex, queueIndex: idx },
+            detail: { nextIndex: done.nextIndex, queueIndex: queueIndexRef.current },
           });
           return;
         }
-        queueIndexRef.current = done.nextIndex;
-        setQueueIndex(done.nextIndex);
+        // Claim a fresh load chain+generation exactly like a normal
+        // load: any still in-flight load/retry of the PREVIOUS track
+        // becomes superseded and can no longer republish its
+        // title/cover/lyrics over the promoted track.
+        activeChainRef.current = ++chainCounterRef.current;
+        loadGenerationRef.current += 1;
+        isLoadingRef.current = false;
+        setIsLoading(false);
+        setError(null);
+        setErrorDiagnostic(null);
+        queueIndexRef.current = nextIndex;
+        setQueueIndex(nextIndex);
         currentTrackRef.current = nextTrack;
         setCurrentTrack(nextTrack);
         adoptTransitionTrack(nextTrack);
+        const incomingDuration = parseTrackDurationMs(nextTrack);
+        if (incomingDuration > 0) {
+          lastKnownDurationMs = incomingDuration;
+          setDuration(incomingDuration);
+        }
         // The incoming track already consumed the overlap: keep
         // its real position, never reset to zero. The next
         // status sample refines it.
@@ -245,10 +285,13 @@ export default function usePlayerPlayback({
         if (playbackClockRef) {
           playbackClockRef.current = reanchorPosition(
             playbackClockRef.current, incomingPosition,
-            monotonicNowMs(), true, lastKnownDurationMs,
+            monotonicNowMs(), true,
+            incomingDuration > 0 ? incomingDuration : lastKnownDurationMs,
           );
         }
         desiredPlayingRef.current = true;
+        isPlayingRef.current = true;
+        setIsPlaying(true);
         const callbacks = transitionCallbacksRef.current;
         callbacks.markTrackPlayed?.(nextTrack);
         callbacks.beginIdentification?.(nextTrack);
@@ -261,7 +304,7 @@ export default function usePlayerPlayback({
           finishedSongKey = null;
         }
         logEvent('PLAYER', 'Transição de áudio concluída', {
-          detail: { mode: done.mode, source: done.source },
+          detail: { mode: done.mode, source: done.source, nextIndex },
         });
         callbacks.scheduleQueuePrefetch?.();
       },
@@ -420,9 +463,6 @@ export default function usePlayerPlayback({
   // playing now. Generation alone could not prove that: a stale
   // recursion resuming after an await bumped the generation and
   // stole "current" from the newer load.
-  const activeChainRef = useRef(0);
-  const chainCounterRef = useRef(0);
-
   /**
    * Load and play a track. For audio, delegate to the global MediaService
    * instance (survives screen unmounting); for video, use the local player
@@ -746,6 +786,9 @@ export default function usePlayerPlayback({
         }
       }
 
+      if (generation !== loadGenerationRef.current || !isCurrentChain()) {
+        return supersededResult(chainId);
+      }
       setCurrentTrack(track);
       rememberPlaybackTrack(track);
       // NOTE: setMediaType is called by handleMediaTypeChange after

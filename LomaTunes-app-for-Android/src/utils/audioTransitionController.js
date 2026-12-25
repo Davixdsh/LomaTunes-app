@@ -230,25 +230,40 @@ export function createAudioTransitionController(
 
   async function cancelPrepared(reason) {
     const had = prepared !== null || preparingKey !== null;
+    const wasCrossfading = state === 'crossfading' && prepared !== null;
+    // A sounding fade cannot be cancelled by the next URL expiring
+    // or the mode being switched off: those apply to the NEXT
+    // transition. Dropping the pair here lost CrossfadeCompleted
+    // (handleNativeEvent drops events with no pair), so audio moved
+    // to the next track while title/cover/lyrics stayed behind.
+    if (wasCrossfading
+      && (reason === 'next-unavailable' || reason === 'mode-off')) {
+      log('transition_cancel_deferred', { reason });
+      return false;
+    }
     epoch += 1;
-    const wasCrossfading = state === 'crossfading';
-    prepared = null;
-    preparingKey = null;
-    setState('cancelled', reason || 'cancel');
+    if (!wasCrossfading) {
+      prepared = null;
+      preparingKey = null;
+      setState('cancelled', reason || 'cancel');
+    }
     if (had) {
       const status = await callEngine(
         ['cancelPrepareNext', 'cancelTransition', 'cancelPreparedNext', 'clearNext'],
         { reason: reason || 'cancel' },
       ).catch(() => null);
-      // A fade already sounding cannot be cancelled: the engine
-      // says so and completion must still advance identity once.
       const ev = normalizeNativeEvent(status);
       if (wasCrossfading && ev
         && (ev.state === 'crossfading' || ev.result === 'invalid-state')) {
-        // Restore suppression until the completed event arrives.
-        // prepared identity was dropped by the caller on purpose
-        // (load/seek superseded it), so only the state returns.
-        setState('crossfading', 'cancel-refused');
+        // Engine refused: pair AND state stay intact so the
+        // completed event still promotes identity exactly once.
+        log('transition_cancel_refused', { reason });
+        return false;
+      }
+      if (wasCrossfading) {
+        prepared = null;
+        preparingKey = null;
+        setState('cancelled', reason || 'cancel');
       }
     }
     return had;
@@ -375,6 +390,18 @@ export function createAudioTransitionController(
           setState('idle', 'next-unavailable');
         }
         return false;
+      }
+      // Never re-prepare or demote a fade that is already sounding:
+      // a re-extracted next URL changes the key below, and the old
+      // code overwrote the pair and fell back to `preparing`, losing
+      // the completed event. Same pair (by identity) is a no-op;
+      // a different pair waits for completion, then re-prepares.
+      if (state === 'crossfading' && prepared) {
+        const samePair = prepared.currentKey === audioTransitionTrackKey(currentTrack)
+          && prepared.nextKey === audioTransitionTrackKey(nextTrack)
+          && prepared.nextIndex === nextIndex;
+        if (!samePair) log('transition_prepare_deferred', { mode });
+        return samePair;
       }
       const key = [
         audioTransitionTrackKey(currentTrack),

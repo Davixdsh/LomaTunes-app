@@ -238,6 +238,13 @@ export function detachPlayerSession() {
         didJustFinish: status.didJustFinish,
         error: status.error,
         diagnostic: status.diagnostic,
+        // Transition identity must reach the detached session too,
+        // or completion outside the Player never advances the track.
+        transition: status.transition || null,
+        transitionState: status.transitionState || null,
+        transitionEvent: status.transitionEvent || null,
+        isTransitioning: status.isTransitioning === true,
+        transitionCompleted: status.transitionCompleted === true,
       });
       playerSession.saveQueue?.();
     });

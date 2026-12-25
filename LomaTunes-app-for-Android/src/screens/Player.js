@@ -448,13 +448,18 @@ export default function PlayerScreen({ route, navigation }) {
     if (!key) return;
     const artist = track?.artist && track.artist !== 'Desconhecido' ? cleanArtistName(track.artist) : '';
     const sig = `${key}::${artist}::${String(track.title || '').trim()}`;
-    if (!options.force && lyricsQuerySigRef.current === sig) return;
+    // Identity is rechecked at resolution time, not captured once:
+    // after a crossfade promotion a late answer for the previous
+    // track must never repaint its lyrics/cover over the new one.
+    const stillDisplayed = () => key === trackKeyOf(currentTrackRef.current);
+    const displayed = stillDisplayed();
+    // Dedupe only a request that was for the displayed track: a
+    // prior non-displayed (prefetch) request for this same track
+    // must not swallow the completion-time request, or the new
+    // track's lyrics would stay masked as loading.
+    if (!options.force && displayed && lyricsQuerySigRef.current === sig) return;
     lyricsQuerySigRef.current = sig;
     const requestId = ++lyricsReqIdRef.current;
-
-    // Only change the shown state when the track is still the Player's current one.
-    const displayedTrack = currentTrackRef.current;
-    const displayed = !!displayedTrack && key === trackKeyOf(displayedTrack);
     if (displayed) {
       setLyrics((previous) => {
         if (previous && previous.key === key &&
@@ -470,7 +475,7 @@ export default function PlayerScreen({ route, navigation }) {
     try {
       const { getOfflineEntry } = await import('../services/offlineService');
       const entry = await getOfflineEntry(track);
-      if (entry?.lyrics && lyricsReqIdRef.current === requestId && displayed) {
+      if (entry?.lyrics && lyricsReqIdRef.current === requestId && stillDisplayed()) {
         offlineLyrics = entry.lyrics;
         setLyrics({ status: 'ready', key, data: entry.lyrics });
       }
@@ -479,13 +484,13 @@ export default function PlayerScreen({ route, navigation }) {
     const result = await fetchLyricsForTrack(track, {
       force: options.force === true,
       onCover: (cover) => {
-        if (lyricsReqIdRef.current === requestId && cover?.url) {
+        if (lyricsReqIdRef.current === requestId && stillDisplayed() && cover?.url) {
           setEarlyCover({ key, url: cover.url });
         }
       },
     });
     // Response from an old request/song change: never apply.
-    if (lyricsReqIdRef.current !== requestId || !displayed) return;
+    if (lyricsReqIdRef.current !== requestId || !stillDisplayed()) return;
     if (result.ok) { setLyrics({ status: 'ready', key, data: result.data }); return; }
     if (offlineLyrics) return; // saved lyrics already on screen
     if (result.status === 'unavailable') setLyrics({ status: 'unavailable', key, data: null });
