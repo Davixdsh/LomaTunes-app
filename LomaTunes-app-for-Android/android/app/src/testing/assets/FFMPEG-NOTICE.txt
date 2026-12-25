@@ -9,7 +9,7 @@ source tarballs:
 with Android NDK 26.1.10909125 for armeabi-v7a and arm64-v8a
 (API 24) by tools/build-ffmpeg-android.sh in the LomaTunes
 repository, using these FFmpeg configure flags:
-  --enable-version3 --disable-everything --disable-doc --disable-ffplay --disable-ffprobe --disable-autodetect --enable-small --disable-shared --enable-static --enable-network --enable-mbedtls --enable-demuxer=mov,matroska,ogg,mp3,flac,wav,aac --enable-decoder=aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_f32le --enable-parser=aac,opus,vorbis,mpegaudio,flac --enable-bsf=extract_extradata --enable-protocol=file,http,https,tcp,tls,crypto,udp --enable-filter=null,anull,aresample,aformat --enable-encoder=pcm_f32le --enable-muxer=f32le
+  --enable-version3 --disable-everything --disable-doc --disable-ffplay --disable-ffprobe --disable-autodetect --enable-small --disable-shared --enable-static --enable-network --enable-mbedtls --enable-demuxer=mov,matroska,ogg,mp3,flac,wav,aac --enable-decoder=aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_f32le --enable-parser=aac,opus,vorbis,mpegaudio,flac --enable-bsf=extract_extradata --enable-protocol=file,http,https,tcp,tls,crypto,udp,pipe --enable-filter=null,anull,aresample,aformat --enable-encoder=pcm_f32le --enable-muxer=pcm_f32le
 The binaries are staged as libffmpeg.so (launcher, LomaTunes) and
 libffmpegreal.so (FFmpeg) in the app native library directory.
 FFmpeg license text: FFMPEG-LICENSE.txt beside this file.
