@@ -61,6 +61,17 @@ let currentTrack = null;
 let lastPlaybackTrack = null;
 export function rememberPlaybackTrack(track) { lastPlaybackTrack = track ? { ...track } : null; }
 export function getLastPlaybackTrack() { return lastPlaybackTrack; }
+// Crossfade/AutoMix completion: the incoming deck is already
+// playing in the same sound; adopt its identity so now-playing,
+// miniplayer and flip stop pointing at the outgoing track.
+export function adoptTransitionTrack(track) {
+  if (!track) return;
+  currentTrack = track;
+  lastPlaybackTrack = { ...track };
+  if (activeAudioStream) {
+    activeAudioStream = { ...activeAudioStream, mediaUrl: track.uri || activeAudioStream.mediaUrl };
+  }
+}
 // Identity for the bottom now-playing bar: the live audio track, or
 // the last track the Player loaded. Video mode unloads the global
 // audio (currentTrack clears) and leaving the Player reloads audio
@@ -601,7 +612,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
         // them here left usePlayerPlayback with a bare error string,
         // which became a generic PLAYER_LOAD_ERROR with empty
         // nativeLog in the final failure log (Davi 0.2.0Testing).
-        playbackStatus = { ...playbackStatus, isLoaded: status.isLoaded, isPlaying: status.isPlaying, position: status.positionMillis || 0, duration: status.durationMillis || 0, didJustFinish: !!status.didJustFinish, error: status.error || null, errorCode: status.errorCode || null, audioEngine: status.audioEngine === true, diagnostic: status.diagnostic || null, nativeLog: status.nativeLog || '' };
+        playbackStatus = { ...playbackStatus, isLoaded: status.isLoaded, isPlaying: status.isPlaying, position: status.positionMillis || 0, duration: status.durationMillis || 0, didJustFinish: !!status.didJustFinish, error: status.error || null, errorCode: status.errorCode || null, audioEngine: status.audioEngine === true, diagnostic: status.diagnostic || null, nativeLog: status.nativeLog || '', transition: status.transition || null, transitionState: status.transitionState || null, transitionEvent: status.transitionEvent || null, isTransitioning: status.isTransitioning === true, transitionCompleted: status.transitionCompleted === true };
         statusCallbacks.forEach(cb => cb(playbackStatus));
         if (onStatusChange) onStatusChange(playbackStatus);
         // didJustFinish is an event, not state: clear it after dispatch so
@@ -740,9 +751,17 @@ export async function seekTo(positionMs) {
   try {
     if (!currentSound) return { success: false, error: 'Nenhum áudio carregado.' };
     lastStreamRequestType = 'seek';
-    await currentSound.setPositionAsync(positionMs);
-    playbackStatus = { ...playbackStatus, didJustFinish: false, position: positionMs }; statusCallbacks.forEach(cb => cb(playbackStatus));
-    return { success: true };
+    const sound = currentSound;
+    const status = await sound.setPositionAsync(positionMs);
+    // A load/unload during the async seek supersedes it: never
+    // broadcast the old seek position over the new track.
+    if (currentSound !== sound) return { success: false, code: 'SUPERSEDED', error: 'Substituída.' };
+    if (status?.error) return { success: false, error: status.error, diagnostic: status.diagnostic || null };
+    const realPosition = Number.isFinite(status?.positionMillis)
+      ? status.positionMillis : positionMs;
+    playbackStatus = { ...playbackStatus, didJustFinish: false, position: realPosition, transition: status?.transition || playbackStatus.transition || null, transitionState: status?.transitionState || null, transitionEvent: status?.transitionEvent || null };
+    statusCallbacks.forEach(cb => cb(playbackStatus));
+    return { success: true, positionMs: realPosition, status };
   } catch (error) { return { success: false, error: error.message }; }
 }
 export async function setVolume(volume) {

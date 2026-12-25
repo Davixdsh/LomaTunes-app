@@ -687,6 +687,11 @@ export default function PlayerScreen({ route, navigation }) {
         didJustFinish: status.didJustFinish,
         error: status.error,
         diagnostic: status.diagnostic,
+        transition: status.transition || null,
+        transitionState: status.transitionState || null,
+        transitionEvent: status.transitionEvent || null,
+        isTransitioning: status.isTransitioning === true,
+        transitionCompleted: status.transitionCompleted === true,
       });
     });
 

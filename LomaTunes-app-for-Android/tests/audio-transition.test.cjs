@@ -41,13 +41,48 @@ function controllerEnv(engine) {
   return { controller, completed, args };
 }
 
-function fakeEngine(calls) {
+const validPlan = {
+  hasPlan: true, kind: 'crossfade', fallbackReason: 'none',
+  fadeSeconds: 4, startInSeconds: 30, exitSeconds: 200,
+};
+let seq = 0;
+const ev = (event, state, extra = {}) => ({
+  transition: {
+    event, state, eventSeq: ++seq, result: 'success',
+    toTrackId: 'next1234567', plan: validPlan, ...extra,
+  },
+});
+function fakeEngine(calls, overrides = {}) {
   return {
-    setTransitionMode: async (payload) => calls.push(['setTransitionMode', payload]),
-    prepareNext: async (payload) => calls.push(['prepareNext', payload]),
+    setTransitionMode: async (payload) => {
+      calls.push(['setTransitionMode', payload]);
+      return ev('transitionModeChanged', 'idle');
+    },
+    prepareNext: async (payload) => {
+      calls.push(['prepareNext', payload]);
+      return overrides.prepareNext
+        ? overrides.prepareNext(payload)
+        : ev('nextPreparing', 'preparing', { result: 'in-progress', plan: null });
+    },
+    skipToNext: async (payload) => {
+      calls.push(['skipToNext', payload]);
+      return overrides.skipToNext
+        ? overrides.skipToNext(payload)
+        : ev('transitionCompleted', 'completed', { positionMillis: 4000 });
+    },
+    cancelPrepareNext: async (payload) => {
+      calls.push(['cancelPrepareNext', payload]);
+      return ev('prepareNextCancelled', 'cancelled');
+    },
     completeTransition: async (payload) => calls.push(['completeTransition', payload]),
     cancelTransition: async (payload) => calls.push(['cancelTransition', payload]),
   };
+}
+async function plannedController(calls = [], overrides) {
+  const env = controllerEnv(fakeEngine(calls, overrides));
+  await env.controller.prepare(env.args);
+  env.controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
+  return env;
 }
 
 (async () => {
@@ -124,7 +159,10 @@ function fakeEngine(calls) {
     assert.equal(calls[0][1].crossfadeDurationMs, 4000);
     assert.equal(calls[1][1].uri, stream.url);
     assert.equal(controller.isPrepared(), true);
-    assert.equal(controller.shouldSuppressFinish(), true);
+    // InProgress is only `preparing`: it must never suppress the
+    // normal end-of-track advance.
+    assert.equal(controller.getState(), 'preparing');
+    assert.equal(controller.shouldSuppressFinish(), false);
   });
 
   await test('off mode and missing engine API never prepare', async () => {
@@ -142,34 +180,146 @@ function fakeEngine(calls) {
     assert.equal(await noStream.controller.prepare({ ...noStream.args, stream: null }), false);
   });
 
-  await test('queue identity advances only on the completed event, once', async () => {
+  await test('state machine: preparing -> planned -> crossfading -> completed', async () => {
     const { controller, completed, args } = controllerEnv(fakeEngine([]));
     await controller.prepare(args);
+    assert.equal(controller.getState(), 'preparing');
+    assert.equal(controller.shouldSuppressFinish(), false,
+      'preparing never suppresses finish');
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
+    assert.equal(controller.getState(), 'planned');
+    assert.equal(controller.shouldSuppressFinish(), false,
+      'planned but not started: normal advance still owns the end');
     assert.equal(controller.handleStatus({ didJustFinish: true }), false);
-    assert.equal(completed.length, 0, 'didJustFinish does not advance identity');
-    assert.equal(controller.handleStatus({ transitionState: 'active' }), false);
+    assert.equal(completed.length, 0);
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    assert.equal(controller.getState(), 'crossfading');
     assert.equal(controller.isActive(), true);
-    assert.equal(controller.handleStatus({ transitionCompleted: true }), true);
+    assert.equal(controller.shouldSuppressFinish(), true,
+      'only confirmed crossfading suppresses');
+    const done = ev('transitionCompleted', 'completed', { positionMillis: 4123 });
+    assert.equal(controller.handleNativeEvent(done), true);
     assert.equal(completed.length, 1);
     assert.equal(completed[0].nextIndex, 3);
-    assert.equal(completed[0].nextKey, args.nextTrack.uri);
-    assert.equal(controller.handleStatus({ transitionCompleted: true }), false);
+    assert.equal(completed[0].positionMs, 4123,
+      'incoming position preserved, not zeroed');
+    assert.equal(controller.handleNativeEvent(done), false, 'seq dedupe');
+    assert.equal(controller.handleNativeEvent(
+      ev('transitionCompleted', 'completed')), false);
     assert.equal(completed.length, 1, 'exactly once');
     assert.equal(controller.shouldSuppressFinish(), false);
   });
 
-  await test('skip during a running transition completes it; before, it does not', async () => {
-    const calls = [];
-    const { controller, completed, args } = controllerEnv(fakeEngine(calls));
+  await test('DurationUnknown plan is fallback, never planned', async () => {
+    const { controller, args } = controllerEnv(fakeEngine([]));
     await controller.prepare(args);
-    assert.equal(await controller.skip(), false, 'not started: normal next runs');
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned', {
+      plan: {
+        hasPlan: true, kind: 'crossfade',
+        fallbackReason: 'duration-unknown',
+        fadeSeconds: 0, startInSeconds: 0, exitSeconds: 0,
+      },
+    }));
+    assert.equal(controller.getState(), 'fallback');
+    assert.equal(controller.isPrepared(), false);
+    assert.equal(controller.shouldSuppressFinish(), false);
+  });
+
+  await test('AutoMix fallback with a valid concrete plan stays planned', async () => {
+    const { controller, args } = controllerEnv(fakeEngine([]));
+    await controller.prepare({
+      ...args, settings: { ...crossfade, audioTransitionMode: 'automix' },
+    });
+    controller.handleNativeEvent(ev('transitionFallback', 'fallback', {
+      stage: 'low-beat-confidence',
+      plan: { ...validPlan, kind: 'automix-fallback', fallbackReason: 'low-beat-confidence' },
+    }));
+    assert.equal(controller.getState(), 'planned');
+  });
+
+  await test('stale event for another next track is dropped', async () => {
+    const { controller, completed, args } = await plannedController();
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading',
+      { toTrackId: 'someoneelse1' }));
+    assert.equal(controller.getState(), 'planned');
+    assert.equal(completed.length, 0);
+    void args;
+  });
+
+  await test('next unavailable / provider blocked clears stale pair', async () => {
+    const calls = [];
+    const { controller, args } = await plannedController(calls);
+    assert.equal(await controller.prepare({ ...args, stream: null }), false);
+    assert.equal(controller.getState(), 'cancelled');
+    assert.equal(controller.shouldSuppressFinish(), false);
+    assert.ok(calls.some(([name]) => name === 'cancelPrepareNext'));
+  });
+
+  await test('cancel during in-flight prepare does not resurrect', async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const calls = [];
+    const engine = fakeEngine(calls, {
+      prepareNext: async () => {
+        await gate;
+        return ev('nextPreparing', 'preparing', { plan: null });
+      },
+    });
+    const { controller, args } = controllerEnv(engine);
+    const preparing = controller.prepare(args);
+    await new Promise((resolve) => setImmediate(resolve));
+    await controller.cancel('load');
+    release();
+    assert.equal(await preparing, false);
+    assert.equal(controller.isPrepared(), false);
+    assert.equal(controller.shouldSuppressFinish(), false);
+  });
+
+  await test('duration parsing: mm:ss strings reach the engine as ms', async () => {
+    const h = harness();
+    const { parseTrackDurationMs, isValidTransitionPlan } =
+      h.load('src/utils/audioTransitionController.js');
+    assert.equal(parseTrackDurationMs({ duration: '3:45' }), 225000);
+    assert.equal(parseTrackDurationMs({ duration: '1:02:03' }), 3723000);
+    assert.equal(parseTrackDurationMs({ duration: 225 }), 225000);
+    assert.equal(parseTrackDurationMs({ durationMs: 1234 }), 1234);
+    assert.equal(parseTrackDurationMs({ duration: '00:00' }), 0);
+    assert.equal(isValidTransitionPlan(validPlan), true);
+    assert.equal(isValidTransitionPlan({ ...validPlan, fadeSeconds: 0 }), false);
+    const meta = h.load('src/utils/streamMetadata.js');
+    const source = meta.createPlaybackSource(
+      { url: 'https://media.test/a.m4a' }, 'audio',
+      { title: 'Song', duration: '3:45', videoId: 'abc12345678' },
+    );
+    assert.equal(source.durationMillis, 225000);
+    assert.equal(source.trackId, 'abc12345678');
+  });
+
+  await test('skip during crossfading completes via engine; before, it does not', async () => {
+    const calls = [];
+    const { controller, completed } = await plannedController(calls);
+    assert.equal(await controller.skip(), false, 'planned: normal next runs');
     assert.equal(completed.length, 0);
     controller.notePosition({ positionMs: 197000, durationMs: 200000 });
-    assert.equal(controller.isActive(), true, 'inside the crossfade window');
+    assert.equal(controller.isActive(), false,
+      'position alone never proves the transition started');
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
     assert.equal(await controller.skip(), true);
-    assert.ok(calls.some(([name]) => name === 'completeTransition'));
+    assert.ok(calls.some(([name]) => name === 'skipToNext'));
     assert.equal(completed.length, 1);
     assert.equal(completed[0].source, 'skip');
+    assert.equal(completed[0].positionMs, 4000);
+  });
+
+  await test('failed skipToNext never promotes in JS', async () => {
+    const { controller, completed } = await plannedController([], {
+      skipToNext: async () => ev('transitionFallback', 'crossfading',
+        { result: 'invalid-state', stage: 'skip-to-next' }),
+    });
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    assert.equal(await controller.skip(), false);
+    assert.equal(completed.length, 0);
+    assert.equal(controller.getState(), 'crossfading');
   });
 
   await test('seek cancels and re-prepares the transition', async () => {
@@ -179,10 +329,11 @@ function fakeEngine(calls) {
     calls.length = 0;
     assert.equal(await controller.cancelAndReprepare(args), true);
     assert.deepEqual(calls.map(([name]) => name),
-      ['cancelTransition', 'setTransitionMode', 'prepareNext']);
+      ['cancelPrepareNext', 'setTransitionMode', 'prepareNext']);
     assert.equal(calls[0][1].reason, 'seek');
-    assert.equal(controller.isPrepared(), true);
-    assert.equal(controller.isActive(), false, 're-prepared, not running');
+    assert.equal(controller.getState(), 'preparing',
+      're-prepared, awaiting native planned confirmation');
+    assert.equal(controller.isActive(), false);
   });
 
   await test('profile UI: section, descriptions and conditional controls', () => {
@@ -212,6 +363,15 @@ function fakeEngine(calls) {
     assert.match(playback, /onPrefetchChange/);
     assert.match(playback, /onPlayerSettingsChange/);
     assert.match(playback, /handleStatus\(status\)/);
+    assert.match(playback, /addTransitionListener/);
+    assert.match(playback, /handleNativeEvent\(event\)/);
+    assert.match(playback, /adoptTransitionTrack\(nextTrack\)/);
+    assert.doesNotMatch(playback, /positionRef\.current = 0;\s*\n\s*setPosition\(0\);\s*\n\s*desiredPlayingRef/);
+    const media = read('src/services/mediaService.js');
+    assert.match(media, /transitionCompleted: status\.transitionCompleted/);
+    assert.match(media, /export function adoptTransitionTrack/);
+    const player = read('src/screens/Player.js');
+    assert.match(player, /transition: status\.transition/);
     assert.match(playback, /shouldSuppressFinish\(\)/);
     assert.match(playback, /isActive\(\)\) \{\s*\n\s*touchVisibleControls\(\);\s*\n\s*await audioTransitionRef\.current\.skip\(\)/);
     assert.match(playback, /cancelAndReprepare/);

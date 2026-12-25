@@ -10,6 +10,7 @@ import {
   getPlaybackStatus,
   getCurrentTrack,
   rememberPlaybackTrack,
+  adoptTransitionTrack,
   getActiveAudioSource,
   getCurrentStreamDiagnostics,
   invalidateStreamCache,
@@ -198,6 +199,19 @@ export default function usePlayerPlayback({
       // controller guards their absence, so builds without them
       // keep the classic end-of-track advance.
       getEngine: async () => import('../../services/audioEngineService'),
+      onDiagnostic: (diag) => {
+        logEvent('PLAYER', 'Transição de áudio', {
+          detail: {
+            event: diag.event, state: diag.state, mode: diag.mode,
+            nextIndex: diag.nextIndex, reason: diag.reason,
+            eventSeq: diag.eventSeq, generation: diag.generation,
+            planKind: diag.plan?.kind || null,
+            fadeSeconds: diag.plan?.fadeSeconds ?? null,
+            fallbackReason: diag.plan?.fallbackReason || null,
+          },
+        });
+      },
+      onStuck: () => { advanceAfterFinishRef.current(); },
       onCompleted: (done) => {
         const idx = queueIndexRef.current;
         const q = queueRef.current || [];
@@ -206,13 +220,34 @@ export default function usePlayerPlayback({
         // and only if the queue still points where it did when
         // the transition was prepared.
         if (idx !== done.nextIndex - 1 || !nextTrack
-          || audioTransitionTrackKey(nextTrack) !== done.nextKey) return;
+          || audioTransitionTrackKey(nextTrack) !== done.nextKey
+          || (done.currentKey
+            && audioTransitionTrackKey(currentTrackRef.current) !== done.currentKey
+            && audioTransitionTrackKey(q[idx]) !== done.currentKey)) {
+          logEvent('PLAYER', 'Transição concluída sem fila correspondente', {
+            level: 'warn',
+            detail: { nextIndex: done.nextIndex, queueIndex: idx },
+          });
+          return;
+        }
         queueIndexRef.current = done.nextIndex;
         setQueueIndex(done.nextIndex);
         currentTrackRef.current = nextTrack;
         setCurrentTrack(nextTrack);
-        positionRef.current = 0;
-        setPosition(0);
+        adoptTransitionTrack(nextTrack);
+        // The incoming track already consumed the overlap: keep
+        // its real position, never reset to zero. The next
+        // status sample refines it.
+        const incomingPosition = Number.isFinite(done.positionMs)
+          ? done.positionMs : 0;
+        positionRef.current = incomingPosition;
+        setPosition(incomingPosition);
+        if (playbackClockRef) {
+          playbackClockRef.current = reanchorPosition(
+            playbackClockRef.current, incomingPosition,
+            monotonicNowMs(), true, lastKnownDurationMs,
+          );
+        }
         desiredPlayingRef.current = true;
         const callbacks = transitionCallbacksRef.current;
         callbacks.markTrackPlayed?.(nextTrack);
@@ -261,9 +296,12 @@ export default function usePlayerPlayback({
   const prepareAudioTransition = useCallback(async (options = {}) => {
     const { settings, args } = await buildAudioTransitionArgs(options.settings);
     if (!args) {
-      if (settings.audioTransitionMode === 'off') {
-        await audioTransitionRef.current.cancel('mode-off');
-      }
+      // Mode off, video, queue end/shrunk, or next URL not
+      // resolved (provider blocked): any stale pair dies here
+      // so it can never suppress the normal advance.
+      await audioTransitionRef.current.cancel(
+        settings.audioTransitionMode === 'off' ? 'mode-off' : 'next-unavailable',
+      );
       return false;
     }
     return audioTransitionRef.current.prepare({ ...args, force: options.force === true });
@@ -292,7 +330,22 @@ export default function usePlayerPlayback({
     // a visual-lead-only change never re-prepares the audio overlap.
     const offSettings = onPlayerSettingsChange(() => refresh(false));
     const offPrefetch = onPrefetchChange(() => { void prepareAudioTransition(); });
-    return () => { alive = false; offSettings(); offPrefetch(); };
+    // Native transition events are the primary state source
+    // (planned/started/completed/fallback); status snapshots are
+    // the complement, deduped by eventSeq in the controller.
+    let offTransition = null;
+    import('../../services/audioEngineService').then((engine) => {
+      if (!alive || typeof engine.addTransitionListener !== 'function') return;
+      offTransition = engine.addTransitionListener((event) => {
+        audioTransitionRef.current.handleNativeEvent(event);
+      });
+    }).catch(() => {});
+    return () => {
+      alive = false;
+      offSettings();
+      offPrefetch();
+      if (offTransition) offTransition();
+    };
   }, [prepareAudioTransition]);
 
   const handleDiagnosticDirection = useCallback((direction) => {
@@ -433,7 +486,7 @@ export default function usePlayerPlayback({
     await audioTransitionRef.current.cancel('load').catch(() => {});
     cancelPrefetch();
     if (wasLoading) {
-      await YtDlpBridge.cancelCurrentRequest();
+      await YtDlpBridge.cancelCurrentRequest().catch(() => {});
       // A newer load may have claimed the chain while cancelling:
       // this attempt must not proceed (or clear its loading state).
       if (!isCurrentChain() || generation !== loadGenerationRef.current) {
@@ -1001,7 +1054,14 @@ export default function usePlayerPlayback({
         setIsLoading(false);
         isLoadingRef.current = false;
       }
-      if (mediaTypeRef.current === 'audio') void prepareAudioTransition();
+      // Only the current generation prepares the next overlap;
+      // a superseded load must not prepare over the new load's
+      // cancel. prepareAudioTransition itself cancels stale
+      // pairs when the next track/URL is unavailable.
+      if (generation === loadGenerationRef.current
+        && mediaTypeRef.current === 'audio') {
+        void prepareAudioTransition();
+      }
     }
   };
 
@@ -1152,10 +1212,11 @@ export default function usePlayerPlayback({
   // Claim the finish exactly once, then advance. Returns false when this
   // load already advanced (duplicate didJustFinish / pause-resume at end).
   advanceAfterFinishRef.current = () => {
-    // A prepared/running audio transition owns the end of the
-    // outgoing track: identity advances only on its completed
-    // event, never on didJustFinish.
+    // Only a natively confirmed crossfading transition owns the
+    // end of the outgoing track. Preparing/planned/fallback
+    // never suppress: the normal advance below runs instead.
     if (audioTransitionRef.current.shouldSuppressFinish()) return false;
+    if (modeSwitchingRef.current) return false;
     if (!finishGuardRef.current.claim(finishKey())) return false;
     finishAdvanceInFlightRef.current = true;
     next({ automatic: true, source: 'auto-finish' })
@@ -1197,10 +1258,13 @@ export default function usePlayerPlayback({
   }, [touchVisibleControls, clearFinishGuard, reprepareAudioTransitionAfterSeek]);
 
   statusHandlerRef.current = (status) => {
-    // Transition completed advances the queue identity (without a
-    // reload: the incoming deck is already playing). This sample
-    // still describes the outgoing track, so it is not published.
-    if (audioTransitionRef.current.handleStatus(status)) return;
+    // Transition events advance identity on completion (no
+    // reload: the incoming deck is already playing). The sample
+    // itself is still published below so position/duration are
+    // the incoming track's real ones, never zeroed.
+    const transitionCompletedNow =
+      audioTransitionRef.current.handleStatus(status);
+    if (transitionCompletedNow && !status.isLoaded) return;
     if (status.isLoaded) {
       audioTransitionRef.current.notePosition({
         positionMs: status.positionMillis || 0,
@@ -1254,12 +1318,15 @@ export default function usePlayerPlayback({
         (status.durationMillis || 0) > 0 &&
         (status.positionMillis || 0) >= (status.durationMillis || 0) - 500 &&
         positionRef.current > 1000;
-      if (status.didJustFinish || missedFinish) {
+      if ((status.didJustFinish || missedFinish) && !transitionCompletedNow) {
         if (audioTransitionRef.current.shouldSuppressFinish()) {
           // Outgoing deck finished inside a prepared/running
           // transition: the completed event advances identity.
           logEvent('PLAYER', 'Fim da faixa absorvido pela transição de áudio', {
-            detail: { mode: playerSettingsRef.current?.audioTransitionMode || null },
+            detail: {
+              mode: playerSettingsRef.current?.audioTransitionMode || null,
+              state: audioTransitionRef.current.getState(),
+            },
           });
           return;
         }
@@ -1556,30 +1623,52 @@ export default function usePlayerPlayback({
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   };
 
+  const seekEpochRef = useRef(0);
   const commitSeek = useCallback(async (targetMs) => {
-    if (isLoadingRef.current) return;
+    if (isLoadingRef.current || modeSwitchingRef.current) return;
     const type = mediaTypeRef.current;
     const clamped = Math.max(0, Math.min(duration || 0, targetMs || 0));
+    const epoch = ++seekEpochRef.current;
+    const trackAtStart = currentTrackRef.current;
+    const previewAtStart = seekPreviewRef.current;
     // Seeking back into the track re-arms the one-shot finish advance.
     if (!isAtTrackEnd(clamped, duration || lastKnownDurationMs, 1000)) clearFinishGuard();
     try {
       if (type === 'video') {
         if (videoRef.current) await videoRef.current.setPositionAsync(clamped);
+        if (epoch !== seekEpochRef.current) return;
+        positionRef.current = clamped;
+        setPosition(clamped);
       } else {
+        // Cancel the prepared overlap BEFORE the seek: it was
+        // timed against the old position, and the core drops it
+        // on seek anyway. Re-prepare only after the engine
+        // confirms SeekCompleted (seekTo resolves then), so the
+        // new preparation is never dropped by the seek swap.
+        await audioTransitionRef.current.cancel('seek').catch(() => {});
+        if (epoch !== seekEpochRef.current) return;
         const result = await seekTo(clamped);
+        if (epoch !== seekEpochRef.current
+          || currentTrackRef.current !== trackAtStart) return;
         if (!result?.success) {
           showPlaybackDiagnostic(result.diagnostic || createStreamDiagnostic(result, {
             stage: 'PLAYER_SEEK',
             source: 'EXOPLAYER_OKHTTP',
             mediaType: 'audio',
           }));
-        } else {
+          // Failed seek: rebuild the transition from the real
+          // (unchanged) position instead of keeping a stale one.
           await reprepareAudioTransitionAfterSeek().catch(() => {});
+          return;
         }
+        const realPosition = Number.isFinite(result.positionMs)
+          ? result.positionMs : clamped;
+        positionRef.current = realPosition;
+        setPosition(realPosition);
+        await reprepareAudioTransitionAfterSeek().catch(() => {});
       }
-      positionRef.current = clamped;
-      setPosition(clamped);
     } catch (error) {
+      if (epoch !== seekEpochRef.current) return;
       showPlaybackDiagnostic(createStreamDiagnostic(error, {
         stage: 'PLAYER_SEEK',
         source: 'EXOPLAYER_OKHTTP',
@@ -1588,8 +1677,12 @@ export default function usePlayerPlayback({
         range: null,
       }));
     } finally {
-      seekPreviewRef.current = null;
-      setSeekPreviewMs(null);
+      // Only clear the preview this seek owned; a newer preview
+      // created during the await must survive.
+      if (seekPreviewRef.current === previewAtStart) {
+        seekPreviewRef.current = null;
+        setSeekPreviewMs(null);
+      }
     }
   }, [duration, showPlaybackDiagnostic, clearFinishGuard, reprepareAudioTransitionAfterSeek]);
 

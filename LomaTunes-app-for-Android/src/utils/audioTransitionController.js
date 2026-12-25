@@ -2,26 +2,28 @@
  * Audio transition (crossfade / AutoMix) state machine.
  *
  * The native engine owns the actual mixing. This controller owns
- * the JS-side contract:
- * - prepare the next track only when the mode is on and its stream
- *   URL was already resolved by the existing prefetch window;
- * - the queue identity advances ONLY on the engine's transition
- *   completed event (never on didJustFinish, which belongs to the
- *   outgoing deck while the incoming one is already playing);
- * - a skip pressed while a transition is running completes that
- *   transition (lands on the incoming track) instead of skipping
- *   past it;
- * - a seek cancels the prepared transition and re-prepares it
- *   against the new position.
+ * the JS-side contract, driven ONLY by native confirmation:
  *
- * The engine service is assumed to expose `prepareNext` and
- * `setTransitionMode`; both are guarded, so a build without them
- * simply never prepares and the player keeps the classic
- * end-of-track advance. `completeTransition` / `cancelTransition`
- * (and aliases) are used when present, also guarded.
+ *   idle -> preparing -> planned -> crossfading -> completed
+ *                    \-> fallback / failed / cancelled
  *
- * This is independent from the LomaMix visual lead
- * (`transitionLeadMs`): neither reads nor changes the other.
+ * - `preparing`: prepareNext() was accepted (InProgress). This is
+ *   NOT a prepared transition and never suppresses the normal
+ *   end-of-track advance.
+ * - `planned`: the engine emitted TransitionPlanned with a valid
+ *   plan (fade > 0, finite start/exit, not DurationUnknown). A
+ *   fallback plan (AutoMix) counts only when its concrete timing
+ *   is valid.
+ * - `crossfading`: the engine emitted CrossfadeStarted for the
+ *   current pair. Only now may didJustFinish be suppressed.
+ * - `completed`: CrossfadeCompleted; queue identity advances once,
+ *   with the incoming track's real consumed position.
+ *
+ * Events arrive via the native transition listener (primary) and
+ * via status snapshots (complement); eventSeq dedupes the two
+ * copies and stale generations/identities are dropped.
+ *
+ * Independent from the LomaMix visual lead (`transitionLeadMs`).
  */
 
 export function audioTransitionTrackKey(track) {
@@ -32,40 +34,122 @@ export function audioTransitionTrackKey(track) {
   );
 }
 
-function transitionStateOf(status) {
-  if (!status || typeof status !== 'object') return null;
-  if (status.transitionCompleted === true) return 'completed';
-  const raw = status.transitionState
-    || status.transition?.state
-    || status.transition?.status
-    || status.transitionEvent
-    || status.event;
-  if (typeof raw === 'string') {
-    const value = raw.toLowerCase();
-    if (value.includes('complet') || value === 'done' || value === 'finished') {
-      return 'completed';
+// Track durations arrive as seconds (number), "3:45" / "1:02:03"
+// strings, or durationMs. Number("3:45") is NaN, which used to
+// reach the engine as duration 0 -> DurationUnknown plan -> the
+// crossfade never started.
+export function parseTrackDurationMs(track) {
+  if (!track || typeof track !== 'object') return 0;
+  const direct = Number(track.durationMs ?? track.durationMillis);
+  if (Number.isFinite(direct) && direct > 0) return Math.round(direct);
+  const raw = track.durationSeconds ?? track.duration;
+  if (typeof raw === 'string' && raw.includes(':')) {
+    const parts = raw.split(':').map((part) => Number(part));
+    if (parts.length >= 2 && parts.length <= 3
+      && parts.every((part) => Number.isFinite(part) && part >= 0)) {
+      const seconds = parts.reduce((acc, part) => acc * 60 + part, 0);
+      return seconds > 0 ? Math.round(seconds * 1000) : 0;
     }
-    if (value.includes('start') || value.includes('active')
-      || value.includes('progress') || value.includes('running')) {
-      return 'active';
-    }
-    if (value.includes('cancel') || value.includes('abort')) return 'cancelled';
+    return 0;
   }
-  if (status.isTransitioning === true || status.transitionActive === true) {
-    return 'active';
-  }
-  const progress = Number(
-    status.transitionProgress ?? status.transition?.progress,
-  );
-  if (Number.isFinite(progress) && progress > 0 && progress < 1) return 'active';
-  if (Number.isFinite(progress) && progress >= 1) return 'completed';
-  return null;
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.round(seconds * 1000) : 0;
 }
 
-export function createAudioTransitionController({ getEngine, onCompleted } = {}) {
-  let prepared = null; // { key, currentKey, nextKey, nextIndex, nextTrack, mode, url }
-  let active = false;
+export function isValidTransitionPlan(plan) {
+  if (!plan || typeof plan !== 'object') return false;
+  if (plan.valid === false || plan.validPlan === false) return false;
+  const kind = String(plan.kind || '').toLowerCase();
+  if (kind === 'off' || kind === '') return false;
+  const fallback = String(plan.fallbackReason || '').toLowerCase();
+  if (fallback === 'duration-unknown' || fallback === 'durationunknown') {
+    return false;
+  }
+  const fade = Number(plan.fadeSeconds);
+  const startIn = Number(plan.startInSeconds);
+  const exit = Number(plan.exitSeconds);
+  if (!Number.isFinite(fade) || fade <= 0) return false;
+  if (!Number.isFinite(startIn) || startIn < 0) return false;
+  if (!Number.isFinite(exit) || exit <= 0) return false;
+  // exit is absolute; startIn is relative to the planning
+  // position, so only sanity-check magnitudes here.
+  if (fade > exit + 1) return false;
+  return true;
+}
+
+function normalizeNativeEvent(input) {
+  if (!input || typeof input !== 'object') return null;
+  const transition = input.transition && typeof input.transition === 'object'
+    ? input.transition : input;
+  const event = String(
+    transition.event || input.transitionEvent || input.event || '',
+  );
+  const state = String(
+    transition.state || input.transitionState || input.state || '',
+  ).toLowerCase();
+  const hasSignal = event !== '' || state !== ''
+    || input.transitionCompleted === true
+    || input.isTransitioning === true;
+  if (!hasSignal) return null;
+  return {
+    event,
+    state,
+    eventSeq: Number(transition.eventSeq ?? input.eventSeq) || 0,
+    result: String(transition.result || input.result || ''),
+    stage: String(transition.stage || input.stage || ''),
+    fromTrackId: String(transition.fromTrackId || input.fromTrackId || ''),
+    toTrackId: String(
+      transition.toTrackId || transition.nextTrackId
+      || input.toTrackId || input.nextTrackId || '',
+    ),
+    generation: Number(transition.generation ?? input.generation) || 0,
+    nextGeneration: Number(
+      transition.nextGeneration ?? input.nextGeneration,
+    ) || 0,
+    plan: transition.plan && typeof transition.plan === 'object'
+      ? transition.plan : null,
+    positionMs: Number(
+      transition.positionMillis ?? input.positionMillis
+      ?? input.positionMs,
+    ),
+    durationMs: Number(
+      transition.durationMillis ?? input.durationMillis
+      ?? input.durationMs,
+    ),
+    error: input.error || null,
+  };
+}
+
+export function createAudioTransitionController(
+  { getEngine, onCompleted, onDiagnostic, onStuck } = {},
+) {
+  let state = 'idle';
+  let prepared = null; // pair identity + mode/url (any non-idle state)
+  let epoch = 0; // invalidates in-flight prepares
   let preparingKey = null;
+  let lastEventSeq = 0;
+  let lastReason = '';
+  let failedKey = null;
+  let failedAtMs = 0;
+  let watchdog = null;
+
+  const log = (event, detail = {}) => {
+    if (typeof onDiagnostic === 'function') {
+      try {
+        onDiagnostic({
+          event,
+          state,
+          mode: prepared?.mode || detail.mode || null,
+          nextIndex: prepared?.nextIndex ?? null,
+          reason: detail.reason || lastReason || null,
+          eventSeq: detail.eventSeq || null,
+          generation: detail.generation || null,
+          plan: detail.plan || null,
+        });
+      } catch (_) { /* diagnostics never break playback */ }
+    }
+  };
 
   const resolveEngine = async () => {
     try {
@@ -78,52 +162,218 @@ export function createAudioTransitionController({ getEngine, onCompleted } = {})
 
   const callEngine = async (names, payload) => {
     const engine = await resolveEngine();
-    if (!engine) return false;
+    if (!engine) return null;
     for (const name of names) {
       if (typeof engine[name] === 'function') {
-        await engine[name](payload);
-        return true;
+        return engine[name](payload);
       }
     }
-    return false;
+    return null;
   };
 
-  function complete(source) {
-    if (!prepared) return false;
-    const done = { ...prepared, source: source || 'event' };
+  function setState(next, reason, detail = {}) {
+    const changed = state !== next;
+    state = next;
+    if (next === 'crossfading' && changed) {
+      // A confirmed fade that never completes must not absorb
+      // finish forever: after fade + slack, fall back to the
+      // normal advance exactly once.
+      const fadeMs = (prepared?.plan?.fadeSeconds > 0
+        ? prepared.plan.fadeSeconds * 1000
+        : prepared?.mode === 'automix'
+          ? prepared?.autoMixMaxDurationMs
+          : prepared?.crossfadeDurationMs) || 4000;
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        watchdog = null;
+        if (state !== 'crossfading') return;
+        clearPair('fallback', 'transition-watchdog');
+        log('transition_fallback', { reason: 'transition-watchdog' });
+        if (typeof onStuck === 'function') onStuck();
+      }, fadeMs + 5000);
+      if (typeof watchdog?.unref === 'function') watchdog.unref();
+    } else if (next !== 'crossfading' && watchdog) {
+      clearTimeout(watchdog);
+      watchdog = null;
+    }
+    if (reason) lastReason = reason;
+    if (changed) log(`transition_${next}`, { reason, ...detail });
+  }
+
+  function clearPair(nextState, reason) {
+    if ((nextState === 'fallback' || nextState === 'failed') && prepared) {
+      failedKey = prepared.key;
+      failedAtMs = Date.now();
+    }
     prepared = null;
-    active = false;
     preparingKey = null;
+    setState(nextState, reason);
+  }
+
+  function complete(source, positionMs) {
+    if (!prepared) return false;
+    if (state === 'completed') return false;
+    const done = {
+      ...prepared,
+      source: source || 'event',
+      positionMs: Number.isFinite(positionMs) && positionMs >= 0
+        ? positionMs : null,
+    };
+    epoch += 1;
+    prepared = null;
+    preparingKey = null;
+    setState('completed', source);
+    log('transition_completed', { reason: source });
     if (typeof onCompleted === 'function') onCompleted(done);
     return true;
   }
 
   async function cancelPrepared(reason) {
-    const had = prepared !== null;
+    const had = prepared !== null || preparingKey !== null;
+    epoch += 1;
+    const wasCrossfading = state === 'crossfading';
     prepared = null;
-    active = false;
     preparingKey = null;
+    setState('cancelled', reason || 'cancel');
     if (had) {
-      await callEngine(
-        ['cancelTransition', 'cancelPreparedNext', 'clearNext'],
+      const status = await callEngine(
+        ['cancelPrepareNext', 'cancelTransition', 'cancelPreparedNext', 'clearNext'],
         { reason: reason || 'cancel' },
-      ).catch(() => false);
+      ).catch(() => null);
+      // A fade already sounding cannot be cancelled: the engine
+      // says so and completion must still advance identity once.
+      const ev = normalizeNativeEvent(status);
+      if (wasCrossfading && ev
+        && (ev.state === 'crossfading' || ev.result === 'invalid-state')) {
+        // Restore suppression until the completed event arrives.
+        // prepared identity was dropped by the caller on purpose
+        // (load/seek superseded it), so only the state returns.
+        setState('crossfading', 'cancel-refused');
+      }
     }
     return had;
   }
 
+  // Identity check for native events: when the bridge reports a
+  // toTrackId it must be the pair we prepared; empty means the
+  // bridge did not know (older payloads) and state/seq decide.
+  function eventMatchesPair(ev) {
+    if (!prepared) return false;
+    if (ev.toTrackId && prepared.nativeNextId
+      && ev.toTrackId !== prepared.nativeNextId) return false;
+    return true;
+  }
+
+  function handleNativeEvent(input) {
+    const ev = normalizeNativeEvent(input);
+    if (!ev) return false;
+    if (ev.eventSeq > 0) {
+      if (ev.eventSeq <= lastEventSeq) return false; // duplicate copy
+      lastEventSeq = ev.eventSeq;
+    }
+    if (!prepared) return false;
+    if (!eventMatchesPair(ev)) {
+      log('transition_event_stale', { eventSeq: ev.eventSeq });
+      return false;
+    }
+    const name = ev.event.toLowerCase();
+    const detail = {
+      eventSeq: ev.eventSeq, generation: ev.generation, plan: ev.plan,
+    };
+
+    if (name.includes('completed') || ev.state === 'completed'
+      || input?.transitionCompleted === true) {
+      // Completion is only believable after a confirmed start,
+      // or as the synthesized completion of an explicit skip.
+      if (state === 'crossfading' || state === 'planned'
+        || state === 'preparing') {
+        return complete('event', ev.positionMs);
+      }
+      return false;
+    }
+    if (name.includes('started') || ev.state === 'crossfading'
+      || input?.isTransitioning === true) {
+      if (state === 'preparing' || state === 'planned'
+        || state === 'crossfading') {
+        setState('crossfading', 'native-started', detail);
+        log('transition_started', detail);
+      }
+      return false;
+    }
+    if (name.includes('planned') || ev.state === 'planned') {
+      if (isValidTransitionPlan(ev.plan)) {
+        prepared.plan = ev.plan;
+        setState('planned', 'native-planned', detail);
+      } else {
+        // Planned event with an unusable plan (e.g.
+        // DurationUnknown): never suppress finish; the normal
+        // advance owns the end of the track.
+        const reason = ev.plan?.fallbackReason || ev.stage
+          || 'invalid-plan';
+        clearPair('fallback', reason);
+        log('transition_fallback', { reason, ...detail });
+      }
+      return false;
+    }
+    if (name.includes('fallback') || ev.state === 'fallback') {
+      // A fallback with a concrete valid plan is still a usable
+      // transition (AutoMix); without one it is not.
+      if (isValidTransitionPlan(ev.plan)) {
+        prepared.plan = ev.plan;
+        setState('planned', ev.stage || 'fallback-plan', detail);
+      } else {
+        clearPair('fallback', ev.stage || 'fallback');
+        log('transition_fallback', detail);
+      }
+      return false;
+    }
+    if (name.includes('cancel') || ev.state === 'cancelled') {
+      if (state !== 'crossfading') clearPair('cancelled', ev.stage);
+      return false;
+    }
+    if (name.includes('preparing') || ev.state === 'preparing') {
+      if (state === 'idle') setState('preparing', 'native-preparing', detail);
+      return false;
+    }
+    if (ev.state === 'failed' || name.includes('failed')
+      || (ev.result === 'failure' && name.includes('transition'))) {
+      clearPair('failed', ev.stage || 'native-failure');
+      return false;
+    }
+    if (name.includes('seekcompleted') || ev.state === 'idle') {
+      if (state === 'preparing' || state === 'planned') {
+        clearPair('cancelled', 'seek');
+      }
+      return false;
+    }
+    return false;
+  }
+
   const controller = {
-    isPrepared: () => prepared !== null,
-    isActive: () => active && prepared !== null,
-    // While a transition is prepared/running the engine owns the
-    // end of the outgoing track: didJustFinish must not advance.
-    shouldSuppressFinish: () => prepared !== null,
-    getPrepared: () => (prepared ? { ...prepared } : null),
+    getState: () => state,
+    getReason: () => lastReason,
+    // A pair exists in the engine (preparing/planned/crossfading).
+    isPrepared: () => prepared !== null
+      && ['preparing', 'planned', 'crossfading'].includes(state),
+    isActive: () => state === 'crossfading' && prepared !== null,
+    // ONLY a natively confirmed, currently sounding transition
+    // may absorb didJustFinish. Preparing/planned never do: if
+    // the track ends first, the normal advance runs.
+    shouldSuppressFinish: () => state === 'crossfading'
+      && prepared !== null,
+    getPrepared: () => (prepared ? { ...prepared, state } : null),
 
     async prepare({ settings, currentTrack, nextTrack, nextIndex, stream, force = false } = {}) {
       const mode = settings?.audioTransitionMode;
       if (!mode || mode === 'off' || !nextTrack || !stream?.url) {
-        if (mode === 'off' && prepared) await cancelPrepared('mode-off');
+        // Any stale pair must die, whatever the reason the new
+        // pair is unavailable (mode off, queue shrank, no URL,
+        // provider blocked): it must never suppress finish.
+        if (prepared || preparingKey) {
+          await cancelPrepared(mode === 'off' ? 'mode-off' : 'next-unavailable');
+        } else if (state !== 'idle') {
+          setState('idle', 'next-unavailable');
+        }
         return false;
       }
       const key = [
@@ -135,109 +385,133 @@ export function createAudioTransitionController({ getEngine, onCompleted } = {})
         settings.autoMixMaxDurationMs,
         stream.url,
       ].join('::');
-      if (!force && (prepared?.key === key || preparingKey === key)) return true;
-      const engine = await resolveEngine();
-      // Guard: a service without the transition API never prepares,
-      // so the classic advance stays in charge.
-      if (!engine
-        || typeof engine.prepareNext !== 'function'
-        || typeof engine.setTransitionMode !== 'function') {
-        return false;
+      if (!force && prepared?.key === key
+        && ['preparing', 'planned', 'crossfading'].includes(state)) {
+        return true;
       }
+      if (!force && preparingKey === key) return true;
+      // A pair that just fell back/failed (provider blocked,
+      // invalid plan) is not retried every status tick; the
+      // normal advance owns the end until the pair changes.
+      if (!force && failedKey === key
+        && Date.now() - failedAtMs < 30000) return false;
+      const myEpoch = ++epoch;
       preparingKey = key;
-      try {
-        await engine.setTransitionMode({
-          mode,
-          crossfadeDurationMs: settings.crossfadeDurationMs,
-          autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
-        });
-        await engine.prepareNext({
-          uri: stream.url,
-          url: stream.url,
-          headers: stream.headers || null,
-          track: nextTrack,
-          title: nextTrack.title || '',
-          artist: nextTrack.artist || '',
-          durationMs: Number(nextTrack.durationMs)
-            || (Number(nextTrack.duration) > 0
-              ? Number(nextTrack.duration) * 1000 : 0),
-          mode,
-          crossfadeDurationMs: settings.crossfadeDurationMs,
-          autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
-        });
-      } catch (_) {
-        preparingKey = null;
-        return false;
-      }
-      preparingKey = null;
+      const nativeNextId = String(
+        nextTrack.videoId || nextTrack.id || '',
+      );
       prepared = {
         key,
         currentKey: audioTransitionTrackKey(currentTrack),
         nextKey: audioTransitionTrackKey(nextTrack),
+        nativeNextId,
         nextIndex,
         nextTrack,
         mode,
         url: stream.url,
         crossfadeDurationMs: settings.crossfadeDurationMs,
         autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
+        plan: null,
       };
-      active = false;
-      return true;
-    },
-
-    // Engine status/event intake. Returns true when the event was
-    // a completion and the queue identity was advanced via
-    // onCompleted.
-    handleStatus(status) {
-      const state = transitionStateOf(status);
-      if (!state || !prepared) return false;
-      if (state === 'active') {
-        active = true;
+      setState('preparing', 'prepare-requested');
+      log('transition_prepare_started', { mode });
+      const engine = await resolveEngine();
+      if (myEpoch !== epoch) return false; // superseded/cancelled
+      if (!engine
+        || typeof engine.prepareNext !== 'function'
+        || typeof engine.setTransitionMode !== 'function') {
+        clearPair('fallback', 'engine-api-unavailable');
         return false;
       }
-      if (state === 'cancelled') {
-        prepared = null;
-        active = false;
+      let status;
+      try {
+        await engine.setTransitionMode({
+          mode,
+          crossfadeDurationMs: settings.crossfadeDurationMs,
+          autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
+        });
+        if (myEpoch !== epoch) return false;
+        status = await engine.prepareNext({
+          trackId: nativeNextId,
+          uri: stream.url,
+          url: stream.url,
+          headers: stream.headers || null,
+          track: nextTrack,
+          title: nextTrack.title || '',
+          artist: nextTrack.artist || '',
+          durationMs: parseTrackDurationMs(nextTrack),
+          mode,
+          crossfadeDurationMs: settings.crossfadeDurationMs,
+          autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
+        });
+      } catch (_) {
+        if (myEpoch === epoch) clearPair('failed', 'prepare-threw');
         return false;
       }
-      return complete('event');
+      if (myEpoch !== epoch) {
+        // Cancelled/superseded while the native call was in
+        // flight: make sure the engine drops this pair too.
+        await callEngine(
+          ['cancelPrepareNext', 'cancelTransition'],
+          { reason: 'superseded' },
+        ).catch(() => null);
+        return false;
+      }
+      preparingKey = null;
+      const ev = normalizeNativeEvent(status);
+      if (ev && (ev.result === 'failure' || ev.result === 'invalid-state')
+        && ev.state !== 'crossfading') {
+        clearPair('fallback', ev.stage || 'prepare-refused');
+        log('transition_fallback', { reason: ev.stage });
+        return false;
+      }
+      // The status snapshot may already carry planned/started;
+      // otherwise we stay in `preparing` until the listener
+      // confirms. InProgress is never "prepared".
+      if (ev) handleNativeEvent(status);
+      return state === 'preparing' || state === 'planned'
+        || state === 'crossfading';
     },
 
-    // Position-based inference for engines that do not emit a
-    // started event: inside the overlap window the transition is
-    // running, so a skip completes it.
-    notePosition({ positionMs, durationMs } = {}) {
-      if (!prepared || active) return active;
-      const duration = Number(durationMs) || 0;
-      const position = Number(positionMs) || 0;
-      if (duration <= 0 || position <= 0) return false;
-      const windowMs = prepared.mode === 'crossfade'
-        ? prepared.crossfadeDurationMs
-        : prepared.autoMixMaxDurationMs;
-      if (windowMs > 0 && duration - position <= windowMs) active = true;
-      return active;
+    // Native listener + status intake (deduped by eventSeq).
+    handleNativeEvent,
+    handleStatus: handleNativeEvent,
+
+    // Position alone never proves a transition started; kept for
+    // call-site compatibility, reports only confirmed state.
+    notePosition() {
+      return state === 'crossfading';
     },
 
-    // Skip during a running transition completes it (identity
-    // advances to the incoming track). Before it starts, returns
-    // false so the caller performs the normal manual next.
+    // Skip during a confirmed running transition completes it in
+    // the engine; identity advances on its completed event (or
+    // here only when the engine confirms success). A failed
+    // skipToNext never promotes the next track in JS.
     async skip() {
-      if (!prepared || !active) return false;
-      await callEngine(
-        ['completeTransition', 'finishTransition', 'skipTransition'],
-        { nextIndex: prepared.nextIndex },
-      ).catch(() => false);
-      // If the engine emitted completion synchronously, prepared is
-      // already null; otherwise advance identity now — the user
-      // asked to land on the incoming track.
-      if (prepared) complete('skip');
+      if (!prepared || state !== 'crossfading') return false;
+      const pair = prepared;
+      const status = await callEngine(
+        ['skipToNext', 'completeTransition', 'finishTransition', 'skipTransition'],
+        { nextIndex: pair.nextIndex },
+      ).catch(() => null);
+      if (prepared !== pair) return true; // completed via event
+      const ev = normalizeNativeEvent(status);
+      if (ev && (ev.result === 'failure' || ev.result === 'invalid-state')) {
+        log('transition_skip_failed', { reason: ev.stage });
+        return false;
+      }
+      if (ev && (ev.state === 'completed'
+        || ev.event.toLowerCase().includes('completed'))) {
+        return complete('skip', ev.positionMs);
+      }
+      if (status == null) return false; // no engine confirmation
+      // Engine accepted (success/in-progress): completion event
+      // follows; do not advance identity twice.
       return true;
     },
 
     cancel: cancelPrepared,
 
-    // Seek: drop the prepared overlap (it was timed against the
-    // old position) and prepare it again from the new one.
     async cancelAndReprepare(args) {
       await cancelPrepared('seek');
       return controller.prepare({ ...args, force: true });

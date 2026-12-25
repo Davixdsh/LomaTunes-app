@@ -18,6 +18,29 @@
  *   here with STREAM_INCOMPATIBLE_FORMAT, before any native load.
  */
 import {cleanArtistName} from '../../../LomaTunes-app-for-Android/src/services/artistService';
+// Same duration parsing as the shared module (duplicated: the
+// Metro redirect would make importing it circular). "3:45"
+// strings must not become NaN -> engine duration 0 ->
+// DurationUnknown plan -> crossfade never starts.
+export function parseDurationMs(value) {
+  if (value && typeof value === 'object') {
+    const direct = Number(value.durationMs ?? value.durationMillis);
+    if (Number.isFinite(direct) && direct > 0) return Math.round(direct);
+    return parseDurationMs(value.durationSeconds ?? value.duration);
+  }
+  if (typeof value === 'string' && value.includes(':')) {
+    const parts = value.split(':').map((part) => Number(part));
+    if (parts.length >= 2 && parts.length <= 3
+      && parts.every((part) => Number.isFinite(part) && part >= 0)) {
+      const seconds = parts.reduce((acc, part) => acc * 60 + part, 0);
+      return seconds > 0 ? Math.round(seconds * 1000) : 0;
+    }
+    return 0;
+  }
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.round(seconds * 1000) : 0;
+}
 
 const DROPPED_HEADERS = new Set([
   'accept-encoding',
@@ -136,7 +159,9 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
   if (artwork) source.artworkUrl = String(artwork);
   // Metadata duration for players that cannot probe it themselves
   // (LomaAudioEngine status); expo-av/MediaPlayer ignore it.
-  const durationSeconds = Number(stream.duration) || Number(meta?.duration) || 0;
-  if (durationSeconds > 0) source.durationMillis = Math.round(durationSeconds * 1000);
+  const durationMs = parseDurationMs(stream) || parseDurationMs(meta);
+  if (durationMs > 0) source.durationMillis = durationMs;
+  const trackId = meta?.videoId || meta?.id;
+  if (trackId) source.trackId = String(trackId);
   return source;
 }

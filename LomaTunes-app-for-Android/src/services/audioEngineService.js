@@ -9,6 +9,7 @@
  */
 import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
 import { shouldUseAudioEngine, isAudioEngineErrorCode } from '../utils/audioEnginePolicy';
+import { parseTrackDurationMs } from '../utils/audioTransitionController';
 
 const nativeModule = Platform.OS === 'android' ? NativeModules.LomaAudioEngine : null;
 
@@ -74,6 +75,8 @@ export function parseTransition(raw) {
     toTrackId: transition.toTrackId || '',
     generation: Number(transition.generation) || 0,
     nextGeneration: Number(transition.nextGeneration) || 0,
+    positionMillis: Number(transition.positionMillis) || 0,
+    durationMillis: Number(transition.durationMillis) || 0,
     plan: transition.plan && typeof transition.plan === 'object'
       ? transition.plan : null,
   };
@@ -149,11 +152,7 @@ export async function prepareNext(track) {
     ),
     uri: track?.uri || track?.url || nested.uri || nested.url || '',
     headers: track?.headers || {},
-    durationMs: Number(
-      track?.durationMs ?? track?.durationMillis
-      ?? nested.durationMs
-      ?? (Number(nested.duration) > 0 ? Number(nested.duration) * 1000 : 0),
-    ) || 0,
+    durationMs: parseTrackDurationMs(track) || parseTrackDurationMs(nested),
     generation: Number(track?.generation) || 0,
     title: track?.title || nested.title || '',
     artist: track?.artist || nested.artist || '',

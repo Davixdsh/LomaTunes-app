@@ -10,6 +10,7 @@
 import appIdentity from '../appIdentity.json';
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import { shouldUseAudioEngine, isAudioEngineErrorCode } from '../../../LomaTunes-app-for-Android/src/utils/audioEnginePolicy';
+import {parseTrackDurationMs} from '../../../LomaTunes-app-for-Android/src/utils/audioTransitionController';
 
 export function isAudioEngineToggleVisible() {
   return appIdentity?.testing === true;
@@ -82,6 +83,8 @@ export function parseTransition(raw) {
     toTrackId: transition.toTrackId || '',
     generation: Number(transition.generation) || 0,
     nextGeneration: Number(transition.nextGeneration) || 0,
+    positionMillis: Number(transition.positionMillis) || 0,
+    durationMillis: Number(transition.durationMillis) || 0,
     plan: transition.plan && typeof transition.plan === 'object'
       ? transition.plan : null,
   };
@@ -147,11 +150,7 @@ export async function prepareNext(track) {
     ),
     uri: track?.uri || track?.url || nested.uri || nested.url || '',
     headers: track?.headers || {},
-    durationMs: Number(
-      track?.durationMs ?? track?.durationMillis
-      ?? nested.durationMs
-      ?? (Number(nested.duration) > 0 ? Number(nested.duration) * 1000 : 0),
-    ) || 0,
+    durationMs: parseTrackDurationMs(track) || parseTrackDurationMs(nested),
     generation: Number(track?.generation) || 0,
     title: track?.title || nested.title || '',
     artist: track?.artist || nested.artist || '',
