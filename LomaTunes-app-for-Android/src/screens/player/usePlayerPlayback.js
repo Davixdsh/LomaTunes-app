@@ -42,7 +42,9 @@ import * as YtDlpBridge from '../../native/YtDlpBridge';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import { reportPlay } from '../../services/musicService';
 import { recordRecommendationSignal, recommendationSongKey } from '../../services/recommendationProfileService';
-import { cancelPrefetch, clearPrefetchState, getPrefetchedStream } from '../../services/prefetchService';
+import { cancelPrefetch, clearPrefetchState, getPrefetchedStream, onPrefetchChange } from '../../services/prefetchService';
+import { getPlayerSettings, onPlayerSettingsChange } from '../../services/playerSettingsService';
+import { createAudioTransitionController, audioTransitionTrackKey } from '../../utils/audioTransitionController';
 import { reportYouTubeHistory } from '../../services/youtubeHistoryService';
 
 const SEEK_MIN_STEP_MS = 5000;
@@ -178,6 +180,121 @@ export default function usePlayerPlayback({
     identifyCancelRef.current = startTrackIdentification(track, applyIdentifiedTrack);
   }, [applyIdentifiedTrack]);
 
+  // Audio transition (crossfade/AutoMix), independent from the
+  // LomaMix visual lead: when the mode is on and the existing
+  // prefetch window resolved the next track's URL, the engine
+  // prepares the overlap; the queue identity advances only when
+  // the engine reports the transition completed (see controller).
+  const playerSettingsRef = useRef(null);
+  const audioTransitionPrepareAtRef = useRef(0);
+  const transitionCallbacksRef = useRef({});
+  transitionCallbacksRef.current = {
+    markTrackPlayed, onTrackSelected, scheduleQueuePrefetch, beginIdentification,
+  };
+  const audioTransitionRef = useRef(null);
+  if (!audioTransitionRef.current) {
+    audioTransitionRef.current = createAudioTransitionController({
+      // Assumed service API (prepareNext/setTransitionMode); the
+      // controller guards their absence, so builds without them
+      // keep the classic end-of-track advance.
+      getEngine: async () => import('../../services/audioEngineService'),
+      onCompleted: (done) => {
+        const idx = queueIndexRef.current;
+        const q = queueRef.current || [];
+        const nextTrack = q[done.nextIndex];
+        // Identity advances exactly once, to the prepared track,
+        // and only if the queue still points where it did when
+        // the transition was prepared.
+        if (idx !== done.nextIndex - 1 || !nextTrack
+          || audioTransitionTrackKey(nextTrack) !== done.nextKey) return;
+        queueIndexRef.current = done.nextIndex;
+        setQueueIndex(done.nextIndex);
+        currentTrackRef.current = nextTrack;
+        setCurrentTrack(nextTrack);
+        positionRef.current = 0;
+        setPosition(0);
+        desiredPlayingRef.current = true;
+        const callbacks = transitionCallbacksRef.current;
+        callbacks.markTrackPlayed?.(nextTrack);
+        callbacks.beginIdentification?.(nextTrack);
+        Promise.resolve(callbacks.onTrackSelected?.(nextTrack)).catch(() => {});
+        if (userIdRef.current) reportPlay(userIdRef.current, nextTrack);
+        const songKey = recommendationSongKey(nextTrack);
+        if (songKey !== lastSignalledSongKey) {
+          recordRecommendationSignal({ type: 'play', track: nextTrack });
+          lastSignalledSongKey = songKey;
+          finishedSongKey = null;
+        }
+        logEvent('PLAYER', 'Transição de áudio concluída', {
+          detail: { mode: done.mode, source: done.source },
+        });
+        callbacks.scheduleQueuePrefetch?.();
+      },
+    });
+  }
+
+  const buildAudioTransitionArgs = useCallback(async (settingsOverride) => {
+    const settings = settingsOverride || await getPlayerSettings();
+    playerSettingsRef.current = settings;
+    if (settings.audioTransitionMode === 'off'
+      || mediaTypeRef.current !== 'audio') return { settings, args: null };
+    const idx = queueIndexRef.current;
+    const q = queueRef.current || [];
+    const nextTrack = q[idx + 1];
+    if (!nextTrack) return { settings, args: null };
+    // Only a URL the existing prefetch already resolved: preparing
+    // never starts a new extraction of its own.
+    const stream = getPrefetchedStream(nextTrack, 'audio');
+    if (!stream?.url) return { settings, args: null };
+    return {
+      settings,
+      args: {
+        settings,
+        currentTrack: currentTrackRef.current || q[idx],
+        nextTrack,
+        nextIndex: idx + 1,
+        stream,
+      },
+    };
+  }, []);
+
+  const prepareAudioTransition = useCallback(async (options = {}) => {
+    const { settings, args } = await buildAudioTransitionArgs(options.settings);
+    if (!args) {
+      if (settings.audioTransitionMode === 'off') {
+        await audioTransitionRef.current.cancel('mode-off');
+      }
+      return false;
+    }
+    return audioTransitionRef.current.prepare({ ...args, force: options.force === true });
+  }, [buildAudioTransitionArgs]);
+
+  // Seek cancels the prepared overlap (timed against the old
+  // position) and re-prepares it from the new one.
+  const reprepareAudioTransitionAfterSeek = useCallback(async () => {
+    const { args } = await buildAudioTransitionArgs();
+    if (!args) {
+      await audioTransitionRef.current.cancel('seek');
+      return false;
+    }
+    return audioTransitionRef.current.cancelAndReprepare(args);
+  }, [buildAudioTransitionArgs]);
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = (force) => {
+      getPlayerSettings().then((settings) => {
+        if (alive) void prepareAudioTransition({ settings, force });
+      }).catch(() => {});
+    };
+    refresh(false);
+    // No force: the prepare key already covers mode/durations, so
+    // a visual-lead-only change never re-prepares the audio overlap.
+    const offSettings = onPlayerSettingsChange(() => refresh(false));
+    const offPrefetch = onPrefetchChange(() => { void prepareAudioTransition(); });
+    return () => { alive = false; offSettings(); offPrefetch(); };
+  }, [prepareAudioTransition]);
+
   const handleDiagnosticDirection = useCallback((direction) => {
     if (direction !== 'UP' && direction !== 'DOWN') return false;
 
@@ -310,6 +427,10 @@ export default function usePlayerPlayback({
     // runs ONE InnerTube request at a time (a new one replaces/cancels the
     // previous one); if prefetch kept firing tasks, the next window
     // task would cancel this load mid-download.
+    // A new load replaces the current identity: any prepared
+    // overlap belongs to the old one. It is re-prepared once this
+    // load settles (finally below) if audio is playing.
+    await audioTransitionRef.current.cancel('load').catch(() => {});
     cancelPrefetch();
     if (wasLoading) {
       await YtDlpBridge.cancelCurrentRequest();
@@ -880,6 +1001,7 @@ export default function usePlayerPlayback({
         setIsLoading(false);
         isLoadingRef.current = false;
       }
+      if (mediaTypeRef.current === 'audio') void prepareAudioTransition();
     }
   };
 
@@ -906,6 +1028,7 @@ export default function usePlayerPlayback({
           await videoRef.current?.setPositionAsync(0).catch(() => {});
         } else {
           await seekTo(0).catch(() => {});
+          await reprepareAudioTransitionAfterSeek().catch(() => {});
         }
         positionRef.current = 0;
         setPosition(0);
@@ -957,7 +1080,7 @@ export default function usePlayerPlayback({
         }
       }
     }
-  }, [touchVisibleControls, showPlaybackDiagnostic, duration, clearFinishGuard]);
+  }, [touchVisibleControls, showPlaybackDiagnostic, duration, clearFinishGuard, reprepareAudioTransitionAfterSeek]);
 
   const next = useCallback(async (options = {}) => {
     const origem = options?.source || 'manual';
@@ -967,6 +1090,15 @@ export default function usePlayerPlayback({
       logEvent('PLAYER', 'Próxima ignorada durante troca de modo', {
         level: 'warn', detail: { origem },
       });
+      return;
+    }
+    // Skip during a running crossfade/AutoMix completes the
+    // transition: the user lands on the incoming track instead of
+    // skipping past it. Before it starts, the normal next below
+    // runs and loadAndPlay cancels the prepared overlap.
+    if (audioTransitionRef.current.isActive()) {
+      touchVisibleControls();
+      await audioTransitionRef.current.skip();
       return;
     }
     logEvent('PLAYER', 'Próxima faixa solicitada', {
@@ -1020,6 +1152,10 @@ export default function usePlayerPlayback({
   // Claim the finish exactly once, then advance. Returns false when this
   // load already advanced (duplicate didJustFinish / pause-resume at end).
   advanceAfterFinishRef.current = () => {
+    // A prepared/running audio transition owns the end of the
+    // outgoing track: identity advances only on its completed
+    // event, never on didJustFinish.
+    if (audioTransitionRef.current.shouldSuppressFinish()) return false;
     if (!finishGuardRef.current.claim(finishKey())) return false;
     finishAdvanceInFlightRef.current = true;
     next({ automatic: true, source: 'auto-finish' })
@@ -1049,6 +1185,7 @@ export default function usePlayerPlayback({
           source: 'EXOPLAYER_OKHTTP',
           mediaType: 'audio',
         }));
+        else await reprepareAudioTransitionAfterSeek().catch(() => {});
       }
     } else if (idx > 0) {
       const previousIndex = idx - 1;
@@ -1057,10 +1194,25 @@ export default function usePlayerPlayback({
       await loadAndPlay(q[previousIndex], 'audio', { autoplay: true });
       scheduleQueuePrefetch();
     }
-  }, [touchVisibleControls, clearFinishGuard]);
+  }, [touchVisibleControls, clearFinishGuard, reprepareAudioTransitionAfterSeek]);
 
   statusHandlerRef.current = (status) => {
+    // Transition completed advances the queue identity (without a
+    // reload: the incoming deck is already playing). This sample
+    // still describes the outgoing track, so it is not published.
+    if (audioTransitionRef.current.handleStatus(status)) return;
     if (status.isLoaded) {
+      audioTransitionRef.current.notePosition({
+        positionMs: status.positionMillis || 0,
+        durationMs: status.durationMillis || 0,
+      });
+      if (!audioTransitionRef.current.isPrepared()
+        && playerSettingsRef.current?.audioTransitionMode
+        && playerSettingsRef.current.audioTransitionMode !== 'off'
+        && monotonicNowMs() - audioTransitionPrepareAtRef.current >= 1000) {
+        audioTransitionPrepareAtRef.current = monotonicNowMs();
+        void prepareAudioTransition();
+      }
       if (videoSource?.refreshOperationId && videoRefreshLoggedRef.current !== videoSource.refreshOperationId) {
         logEvent('REFRESH', 'URL renovada carregada pelo player de vídeo', { level: 'success', detail: { operationId: videoSource.refreshOperationId, type: 'video', stage: 'used' } });
         videoRefreshLoggedRef.current = videoSource.refreshOperationId;
@@ -1103,6 +1255,14 @@ export default function usePlayerPlayback({
         (status.positionMillis || 0) >= (status.durationMillis || 0) - 500 &&
         positionRef.current > 1000;
       if (status.didJustFinish || missedFinish) {
+        if (audioTransitionRef.current.shouldSuppressFinish()) {
+          // Outgoing deck finished inside a prepared/running
+          // transition: the completed event advances identity.
+          logEvent('PLAYER', 'Fim da faixa absorvido pela transição de áudio', {
+            detail: { mode: playerSettingsRef.current?.audioTransitionMode || null },
+          });
+          return;
+        }
         // Spurious finish: HLS/DVR clips can report MediaEnded at open
         // (live edge) or on a seek past a not-yet-known duration, and a
         // finish arriving mid-load/mode-switch belongs to the previous
@@ -1413,6 +1573,8 @@ export default function usePlayerPlayback({
             source: 'EXOPLAYER_OKHTTP',
             mediaType: 'audio',
           }));
+        } else {
+          await reprepareAudioTransitionAfterSeek().catch(() => {});
         }
       }
       positionRef.current = clamped;
@@ -1429,7 +1591,7 @@ export default function usePlayerPlayback({
       seekPreviewRef.current = null;
       setSeekPreviewMs(null);
     }
-  }, [duration, showPlaybackDiagnostic, clearFinishGuard]);
+  }, [duration, showPlaybackDiagnostic, clearFinishGuard, reprepareAudioTransitionAfterSeek]);
 
   const handleSeekDirection = useCallback((direction) => {
     if (direction !== 'LEFT' && direction !== 'RIGHT') return false;

@@ -88,7 +88,7 @@ test('LomaMix lead: 3s default, editable range, lead state machine', () => {
   assert.equal(leadTransitionState({...base, positionMs: 100000}).phase, 'idle');
   assert.ok(leadTransitionState({...base, positionMs: 199250}).progress > 0.7);
   const svc = read('LomaTunes-app-for-Android/src/services/playerSettingsService.js');
-  assert.match(svc, /TRANSITION_LEAD_DEFAULT_MS = 3000/);
+  assert.match(svc, /TRANSITION_LEAD_DEFAULT_MS = 1500/);
   assert.match(svc, /TRANSITION_LEAD_MAX_MS = 10000/);
   assert.match(svc, /profileScopedKey\(KEY\)/);
   const profile = read('LomaTunes-app-for-Android/src/screens/profile/ProfileActions.js');

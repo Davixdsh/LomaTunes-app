@@ -2,29 +2,83 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { profileScopedKey, onProfileChange } from './profileService';
 
 /**
- * Player settings (Davi 2026-12-24), per profile. LomaMix visual
- * transition lead: how long before the track ends the current
- * cover/backdrop start fading to reveal the next track underneath.
- * Default 3 s; 0 turns the lead fade off (skip fade still runs).
- * The same lead is the fade duration, and the TransitionPlan it
- * drives is the contract the future LomaAudioEngine crossfade
- * will share.
+ * Player settings, per profile.
+ *
+ * Two independent transitions live here:
+ * - LomaMix visual lead (`transitionLeadMs`): how long before the
+ *   track ends the current cover/backdrop start fading to reveal
+ *   the next track underneath. Default 1.5 s for new profiles (a stored
+ * choice is always preserved); 0 turns the lead fade
+ *   off (skip fade still runs).
+ * - Audio transition (`audioTransitionMode`): 'off' (default),
+ *   'crossfade' (fixed overlap, `crossfadeDurationMs`) or
+ *   'automix' (engine picks the overlap, capped by
+ *   `autoMixMaxDurationMs`). Changing one never changes the other.
+ *
+ * Migration: older payloads only carry `transitionLeadMs` /
+ * `audioEngineEnabled`; normalizing fills the audio-transition
+ * defaults and every setter persists the full normalized object,
+ * so the old fields are preserved verbatim (same storage key).
  */
 const KEY = '@loma_player_settings_v1';
-export const TRANSITION_LEAD_DEFAULT_MS = 3000;
+export const TRANSITION_LEAD_DEFAULT_MS = 1500;
 export const TRANSITION_LEAD_MAX_MS = 10000;
 export const TRANSITION_LEAD_STEP_MS = 500;
+
+export const AUDIO_TRANSITION_MODES = ['off', 'crossfade', 'automix'];
+export const AUDIO_TRANSITION_MODE_DEFAULT = 'off';
+export const CROSSFADE_DURATION_DEFAULT_MS = 4000;
+export const CROSSFADE_DURATION_MIN_MS = 1000;
+export const CROSSFADE_DURATION_MAX_MS = 12000;
+export const CROSSFADE_DURATION_STEP_MS = 500;
+export const AUTOMIX_MAX_DURATION_DEFAULT_MS = 12000;
+export const AUTOMIX_MAX_DURATION_MIN_MS = 4000;
+export const AUTOMIX_MAX_DURATION_MAX_MS = 20000;
+export const AUTOMIX_MAX_DURATION_STEP_MS = 500;
+
 let cached; // undefined = not loaded yet
 const listeners = new Set();
 
 onProfileChange(() => { cached = undefined; notify(); });
 
-export function normalizeTransitionLeadMs(value) {
+function normalizeSteppedMs(value, { fallback, min, max, step }) {
+  if (value == null || value === '') return fallback;
   const ms = Number(value);
-  if (!Number.isFinite(ms)) return TRANSITION_LEAD_DEFAULT_MS;
-  const stepped = Math.round(ms / TRANSITION_LEAD_STEP_MS)
-    * TRANSITION_LEAD_STEP_MS;
-  return Math.min(TRANSITION_LEAD_MAX_MS, Math.max(0, stepped));
+  if (!Number.isFinite(ms)) return fallback;
+  const stepped = Math.round(ms / step) * step;
+  return Math.min(max, Math.max(min, stepped));
+}
+
+export function normalizeTransitionLeadMs(value) {
+  return normalizeSteppedMs(value, {
+    fallback: TRANSITION_LEAD_DEFAULT_MS,
+    min: 0,
+    max: TRANSITION_LEAD_MAX_MS,
+    step: TRANSITION_LEAD_STEP_MS,
+  });
+}
+
+export function normalizeAudioTransitionMode(value) {
+  return AUDIO_TRANSITION_MODES.includes(value)
+    ? value : AUDIO_TRANSITION_MODE_DEFAULT;
+}
+
+export function normalizeCrossfadeDurationMs(value) {
+  return normalizeSteppedMs(value, {
+    fallback: CROSSFADE_DURATION_DEFAULT_MS,
+    min: CROSSFADE_DURATION_MIN_MS,
+    max: CROSSFADE_DURATION_MAX_MS,
+    step: CROSSFADE_DURATION_STEP_MS,
+  });
+}
+
+export function normalizeAutoMixMaxDurationMs(value) {
+  return normalizeSteppedMs(value, {
+    fallback: AUTOMIX_MAX_DURATION_DEFAULT_MS,
+    min: AUTOMIX_MAX_DURATION_MIN_MS,
+    max: AUTOMIX_MAX_DURATION_MAX_MS,
+    step: AUTOMIX_MAX_DURATION_STEP_MS,
+  });
 }
 
 export function normalizePlayerSettings(value) {
@@ -32,6 +86,9 @@ export function normalizePlayerSettings(value) {
     transitionLeadMs: normalizeTransitionLeadMs(value?.transitionLeadMs),
     // LomaAudioEngine (Testing opt-in): off by default, per profile.
     audioEngineEnabled: value?.audioEngineEnabled === true,
+    audioTransitionMode: normalizeAudioTransitionMode(value?.audioTransitionMode),
+    crossfadeDurationMs: normalizeCrossfadeDurationMs(value?.crossfadeDurationMs),
+    autoMixMaxDurationMs: normalizeAutoMixMaxDurationMs(value?.autoMixMaxDurationMs),
   };
 }
 
@@ -58,9 +115,11 @@ export async function getPlayerSettings() {
   return cached;
 }
 
-export async function setTransitionLeadMs(value) {
+async function updatePlayerSettings(patch) {
   const current = await getPlayerSettings();
-  cached = { ...current, transitionLeadMs: normalizeTransitionLeadMs(value) };
+  // Normalize the merged object so a partial patch can never drop
+  // or corrupt the fields it does not mention (migration safety).
+  cached = normalizePlayerSettings({ ...current, ...patch });
   try {
     await AsyncStorage.setItem(profileScopedKey(KEY), JSON.stringify(cached));
   } catch (_) {}
@@ -68,12 +127,22 @@ export async function setTransitionLeadMs(value) {
   return cached;
 }
 
+export async function setTransitionLeadMs(value) {
+  return updatePlayerSettings({ transitionLeadMs: value });
+}
+
 export async function setAudioEngineEnabled(enabled) {
-  const current = await getPlayerSettings();
-  cached = { ...current, audioEngineEnabled: enabled === true };
-  try {
-    await AsyncStorage.setItem(profileScopedKey(KEY), JSON.stringify(cached));
-  } catch (_) {}
-  notify();
-  return cached;
+  return updatePlayerSettings({ audioEngineEnabled: enabled === true });
+}
+
+export async function setAudioTransitionMode(mode) {
+  return updatePlayerSettings({ audioTransitionMode: mode });
+}
+
+export async function setCrossfadeDurationMs(value) {
+  return updatePlayerSettings({ crossfadeDurationMs: value });
+}
+
+export async function setAutoMixMaxDurationMs(value) {
+  return updatePlayerSettings({ autoMixMaxDurationMs: value });
 }

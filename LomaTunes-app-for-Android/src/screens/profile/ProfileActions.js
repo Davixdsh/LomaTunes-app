@@ -12,8 +12,11 @@ import {
   getRecommendationSource, setRecommendationSource,
 } from '../../services/recommendationSourceService';
 import {
-  getPlayerSettings, setTransitionLeadMs,
-  TRANSITION_LEAD_STEP_MS,
+  getPlayerSettings, setTransitionLeadMs, setAudioTransitionMode,
+  setCrossfadeDurationMs, setAutoMixMaxDurationMs,
+  TRANSITION_LEAD_DEFAULT_MS, TRANSITION_LEAD_STEP_MS,
+  CROSSFADE_DURATION_STEP_MS,
+  AUTOMIX_MAX_DURATION_STEP_MS,
 } from '../../services/playerSettingsService';
 import { isAudioEngineToggleVisible } from '../../services/audioEngineService';
 import {
@@ -57,18 +60,39 @@ export default function ProfileActions({
     }).catch(() => {});
     return () => { alive = false; };
   }, []);
-  const [transitionLeadMs, setLeadState] = useState(3000);
+  const [transitionLeadMs, setLeadState] = useState(TRANSITION_LEAD_DEFAULT_MS);
+  const [audioTransitionMode, setAudioTransitionModeState] = useState('off');
+  const [crossfadeDurationMs, setCrossfadeDurationState] = useState(4000);
+  const [autoMixMaxDurationMs, setAutoMixMaxDurationState] = useState(12000);
+  const applyPlayerSettings = (settings) => {
+    setLeadState(settings.transitionLeadMs);
+    setAudioTransitionModeState(settings.audioTransitionMode);
+    setCrossfadeDurationState(settings.crossfadeDurationMs);
+    setAutoMixMaxDurationState(settings.autoMixMaxDurationMs);
+  };
   useEffect(() => {
     let alive = true;
     getPlayerSettings().then((settings) => {
-      if (alive) setLeadState(settings.transitionLeadMs);
+      if (alive) applyPlayerSettings(settings);
     }).catch(() => {});
     return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const changeTransitionLead = async (delta) => {
-    const settings = await setTransitionLeadMs(transitionLeadMs + delta);
-    setLeadState(settings.transitionLeadMs);
+    applyPlayerSettings(await setTransitionLeadMs(transitionLeadMs + delta));
   };
+  const changeAudioTransitionMode = async (mode) => {
+    applyPlayerSettings(await setAudioTransitionMode(mode));
+  };
+  const changeCrossfadeDuration = async (delta) => {
+    applyPlayerSettings(
+      await setCrossfadeDurationMs(crossfadeDurationMs + delta));
+  };
+  const changeAutoMixMaxDuration = async (delta) => {
+    applyPlayerSettings(
+      await setAutoMixMaxDurationMs(autoMixMaxDurationMs + delta));
+  };
+  const formatSeconds = (ms) => (ms / 1000).toFixed(1).replace('.', ',');
   const [hotUpdateStatus, setHotUpdateStatus] = useState('');
   const [hotUpdateBusy, setHotUpdateBusy] = useState(false);
   const [hotUpdateRestart, setHotUpdateRestart] = useState(false);
@@ -172,6 +196,82 @@ export default function ProfileActions({
           <Text style={styles.loginButtonText}>Transição: +0,5 s</Text>
         </TouchableOpacity>
       </Focusable>
+
+      {/* Audio transition between tracks, independent from the
+          LomaMix visual lead above: changing one never changes
+          the other. Duration controls only appear for the mode
+          they belong to. */}
+      <Text style={styles.infoText}>Transição entre músicas</Text>
+      <Text style={styles.infoText}>{audioTransitionMode === 'crossfade'
+        ? `Crossfade: mistura o fim da atual com o começo da próxima por ${formatSeconds(crossfadeDurationMs)} s`
+        : audioTransitionMode === 'automix'
+          ? `AutoMix: escolhe o melhor ponto de mistura, com duração de até ${formatSeconds(autoMixMaxDurationMs)} s`
+          : 'Desligada: a próxima música só começa quando a atual termina'}</Text>
+      <Focusable id="profile-audio-transition-off" group="profile" order={3.71} scrollRef={pageScrollRef}
+        scrollOffsetRef={pageOffsetRef} onPress={() => changeAudioTransitionMode('off')}>
+        <TouchableOpacity focusable={false} style={styles.loginButton}
+          onPress={() => changeAudioTransitionMode('off')}>
+          <Text style={styles.loginButtonText}>{audioTransitionMode === 'off'
+            ? '✓ Transição de áudio: desligada' : 'Transição de áudio: desligada'}</Text>
+        </TouchableOpacity>
+      </Focusable>
+      <Text style={styles.infoText}>Sem mistura: uma música termina e a próxima começa.</Text>
+      <Focusable id="profile-audio-transition-crossfade" group="profile" order={3.72} scrollRef={pageScrollRef}
+        scrollOffsetRef={pageOffsetRef} onPress={() => changeAudioTransitionMode('crossfade')}>
+        <TouchableOpacity focusable={false} style={styles.loginButton}
+          onPress={() => changeAudioTransitionMode('crossfade')}>
+          <Text style={styles.loginButtonText}>{audioTransitionMode === 'crossfade'
+            ? '✓ Transição de áudio: Crossfade' : 'Transição de áudio: Crossfade'}</Text>
+        </TouchableOpacity>
+      </Focusable>
+      <Text style={styles.infoText}>Mistura o fim da música atual com o começo da próxima, sempre pelo tempo escolhido.</Text>
+      {audioTransitionMode === 'crossfade' && (
+        <>
+          <Text style={styles.infoText}>{`Duração do Crossfade: ${formatSeconds(crossfadeDurationMs)} s`}</Text>
+          <Focusable id="profile-crossfade-duration-minus" group="profile" order={3.73} scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef} onPress={() => changeCrossfadeDuration(-CROSSFADE_DURATION_STEP_MS)}>
+            <TouchableOpacity focusable={false} style={styles.loginButton}
+              onPress={() => changeCrossfadeDuration(-CROSSFADE_DURATION_STEP_MS)}>
+              <Text style={styles.loginButtonText}>Crossfade: −0,5 s</Text>
+            </TouchableOpacity>
+          </Focusable>
+          <Focusable id="profile-crossfade-duration-plus" group="profile" order={3.74} scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef} onPress={() => changeCrossfadeDuration(CROSSFADE_DURATION_STEP_MS)}>
+            <TouchableOpacity focusable={false} style={styles.loginButton}
+              onPress={() => changeCrossfadeDuration(CROSSFADE_DURATION_STEP_MS)}>
+              <Text style={styles.loginButtonText}>Crossfade: +0,5 s</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </>
+      )}
+      <Focusable id="profile-audio-transition-automix" group="profile" order={3.75} scrollRef={pageScrollRef}
+        scrollOffsetRef={pageOffsetRef} onPress={() => changeAudioTransitionMode('automix')}>
+        <TouchableOpacity focusable={false} style={styles.loginButton}
+          onPress={() => changeAudioTransitionMode('automix')}>
+          <Text style={styles.loginButtonText}>{audioTransitionMode === 'automix'
+            ? '✓ Transição de áudio: AutoMix' : 'Transição de áudio: AutoMix'}</Text>
+        </TouchableOpacity>
+      </Focusable>
+      <Text style={styles.infoText}>Analisa as músicas e escolhe onde e por quanto tempo misturar, até o máximo escolhido.</Text>
+      {audioTransitionMode === 'automix' && (
+        <>
+          <Text style={styles.infoText}>{`Duração máxima do AutoMix: ${formatSeconds(autoMixMaxDurationMs)} s`}</Text>
+          <Focusable id="profile-automix-max-duration-minus" group="profile" order={3.76} scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef} onPress={() => changeAutoMixMaxDuration(-AUTOMIX_MAX_DURATION_STEP_MS)}>
+            <TouchableOpacity focusable={false} style={styles.loginButton}
+              onPress={() => changeAutoMixMaxDuration(-AUTOMIX_MAX_DURATION_STEP_MS)}>
+              <Text style={styles.loginButtonText}>AutoMix: −0,5 s</Text>
+            </TouchableOpacity>
+          </Focusable>
+          <Focusable id="profile-automix-max-duration-plus" group="profile" order={3.77} scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef} onPress={() => changeAutoMixMaxDuration(AUTOMIX_MAX_DURATION_STEP_MS)}>
+            <TouchableOpacity focusable={false} style={styles.loginButton}
+              onPress={() => changeAutoMixMaxDuration(AUTOMIX_MAX_DURATION_STEP_MS)}>
+              <Text style={styles.loginButtonText}>AutoMix: +0,5 s</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </>
+      )}
 
       {/* LomaAudioEngine is the only audio mechanism in Testing
           (no toggle, no fallback); main app never shows this. */}

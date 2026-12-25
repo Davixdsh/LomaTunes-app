@@ -366,7 +366,7 @@ export function createTransitionController(deps) {
  * Lead transition (Davi 2026-12-24): near the end of the track the
  * current cover/backdrop gradually lose opacity revealing the next
  * track underneath, starting `leadMs` before the end (default
- * 3000, user-editable in Profile > Player). The lead is also the
+ * 1500 for new profiles, user-editable in Profile > Player). The lead is also the
  * fade duration; the TransitionPlan carries it so the future
  * LomaAudioEngine crossfade shares the same plan/progress.
  * Pure decision: given playback position, where are we?
