@@ -63,59 +63,60 @@ await test('enrichment preserves the original title and channel of an explicit c
  // to by search; it plays as itself through directVideo instead.
  assert.equal((await h.load('src/services/audioSourceService.js').resolveVideoSource(enriched)).fallbackReason,'no-counterpart');
 });
-await test('history, playlists and most-played retain source evidence after saving a cleaned title',async()=>{
- const writes=[];const firestore={doc:(...parts)=>parts.slice(1).join('/'),collection:(...parts)=>parts.slice(1).join('/'),getDoc:async()=>({exists:()=>false}),
-  setDoc:async(path,data)=>writes.push([path,data]),serverTimestamp:()=>0,where:()=>null,orderBy:()=>null,limit:()=>null,query:value=>value,
-  writeBatch:()=>({set:()=>{},delete:()=>{},commit:async()=>{}}),deleteDoc:async()=>{},
-  getDocs:async()=>({docs:[],forEach:fn=>{for(const [path,data] of writes.filter(([path])=>path.includes('Most played songs')))fn({id:'track',data:()=>data});}})};
- const h=harness({'firebase/firestore':firestore,'../config/firebase':{getDb:()=>({}),getFirebaseAuth:()=>({currentUser:null})},
-  './userService':{getUserId:async()=>'user'}});const service=h.load('src/services/musicService.js');
+await test('history, playlists and most-played retain source evidence locally',async()=>{
+ const h=harness({'./userService':{getUserId:async()=>'user'}});
+ const service=h.load('src/services/musicService.js');
  const track={...song('abcdefghijk'),title:'Dynamite',originalTitle:'BTS - Dynamite (Official MV)',videoType:'MUSIC_VIDEO_TYPE_OMV'};
  await service.reportPlay('user',track);
+ await service.reportPlay('user',track);
+ await service.reportPlay('user',track);
  const created=await service.createPlaylist('user','Lista');await service.addToPlaylist('user',created.playlistId,track);
- assert.ok(writes.length>=2);assert.ok(writes.every(([,data])=>data.originalTitle===track.originalTitle));
- // Playlists are offline-first: the track evidence lives in local storage.
  const local=[...h.stored.values()].join(' ');assert.ok(local.includes(track.originalTitle));
  const playlistTracks=await service.getPlaylistTracks('user',created.playlistId);
  assert.equal(playlistTracks.tracks[0].originalTitle,track.originalTitle);
  assert.equal(playlistTracks.tracks[0].videoType,'MUSIC_VIDEO_TYPE_OMV');
  const result=await service.getMostPlayed('user');assert.equal(result.tracks[0].originalTitle,track.originalTitle);assert.equal(result.tracks[0].videoType,'MUSIC_VIDEO_TYPE_OMV');
+ const history=await service.getHistory('user');assert.equal(history.history[0].originalTitle,track.originalTitle);
 });
-await test('guest offline decisions reach the shared catalog on retry and another device can reuse them',async()=>{
- const e=environment();e.auth.currentUser=null;e.offline();const saved=await e.prefs.approveStudioVersion(song(),studio);assert.equal(saved.cloud,'pending');assert.equal(saved.pending,1);
- e.online();await e.prefs.retryMusicPreferenceSync(song());assert.ok(e.database.has('MusicKnowledge/'+e.prefs.recordingPreferenceId(song())));
- const device=environment();device.auth.currentUser={uid:'other-user'};for(const [key,value] of e.database)device.database.set(key,value);
- assert.equal((await device.prefs.getSongPreferences(song())).approved.videoId,studio.videoId);
+await test('local decisions survive restart on the same device',async()=>{
+ const e=environment();const saved=await e.prefs.approveStudioVersion(song(),studio);
+ assert.equal(saved.scope,'guest');
+ const restarted=environment();
+ for(const [key,value] of e.h.stored)restarted.h.stored.set(key,value);
+ assert.equal((await restarted.prefs.getSongPreferences(song())).approved.videoId,studio.videoId);
 });
-await test('the existing Firebase configuration initializes and deduplicates anonymous authentication without showing a logged-in profile',async()=>{
- let calls=0,initializations=0;const auth={currentUser:null,authStateReady:async()=>{await tick();}};
- const h=harness({'firebase/app':{getApps:()=>[],initializeApp:()=>{initializations++;return{};}},'firebase/firestore':{getFirestore:()=>({})},'firebase/auth':{
-  initializeAuth:()=>auth,getAuth:()=>auth,getReactNativePersistence:()=>({}),signInAnonymously:async()=>{calls++;await tick();auth.currentUser={uid:'anonymous-sdk',isAnonymous:true};return {user:auth.currentUser};}
- }});
- Object.assign(h.env,{EXPO_PUBLIC_FIREBASE_API_KEY:'test-key',EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN:'test.firebaseapp.com',EXPO_PUBLIC_FIREBASE_APP_ID:'test-app'});
- const config=h.load('src/config/firebase.js');const result=await Promise.all([config.ensurePreferencesSession(),config.ensurePreferencesSession()]);
- assert.equal(initializations,1);assert.equal(calls,1);assert.equal(result[1].uid,'anonymous-sdk');
- const profile=await h.load('src/services/userService.js').getCurrentUser();assert.equal(profile.isAnonymous,true);assert.equal(profile.uid,'anonymous-sdk');
- auth.authStateReady=undefined;auth.currentUser=null;
- h.mocks['firebase/auth'].onAuthStateChanged=(_auth,callback)=>{setTimeout(()=>{auth.currentUser={uid:'restored-user',isAnonymous:false};callback(auth.currentUser);},0);return()=>{};};
- assert.equal((await config.ensurePreferencesSession()).uid,'restored-user');assert.equal(calls,1,'restored real accounts must never be replaced by an anonymous session');
+await test('local identity is anonymous, stable, and keeps a stored older id',async()=>{
+ const h=harness();const users=h.load('src/services/userService.js');
+ const first=await users.getCurrentUser();
+ assert.equal(first.isAnonymous,true);assert.ok(first.uid.startsWith('usr_'));
+ assert.equal((await users.getCurrentUser()).uid,first.uid);
+ const h2=harness();h2.stored.set('@loma_user_id','former-account');
+ const kept=await h2.load('src/services/userService.js').getCurrentUser();
+ assert.equal(kept.uid,'former-account');assert.equal(kept.isAnonymous,true);
 });
-await test('manager lists shared approvals and clearing them cannot resurrect old per-user copies',async()=>{
- const e=environment();await e.prefs.approveStudioVersion(song(),studio);await e.prefs.approveLyricsVersion(song(),{id:12,title:'Dynamite',artist:'BTS',plainText:'Example'});
- const id=e.prefs.recordingPreferenceId(song());e.database.set('users/user-A/MusicPreferences/'+id,{approved:studio,approvedLyrics:{id:12,plainText:'Legacy'}});
+await test('manager lists local approvals and clearing them cannot resurrect older copies',async()=>{
+ const e=environment();const id=e.prefs.recordingPreferenceId(song());
+ // Older-scope copy present before the first preference operation,
+ // as on a device that already had local data.
+ e.h.stored.set(`@loma/music-preferences/v1/former-account/${id}`,
+  JSON.stringify({data:{approved:studio,approvedLyrics:{id:12,plainText:'Legacy'}}}));
+ await e.prefs.approveStudioVersion(song(),studio);await e.prefs.approveLyricsVersion(song(),{id:12,title:'Dynamite',artist:'BTS',plainText:'Example'});
  let list=await e.prefs.listApprovedChoices();assert.equal(list.records.length,1);
  await e.prefs.clearSavedChoice(id,'lyrics');assert.equal((await e.prefs.getSongPreferences(song())).approvedLyrics,null);
- await e.prefs.clearSavedChoice(id);list=await e.prefs.listApprovedChoices();assert.equal(list.records.length,0);assert.ok(e.database.has('MusicKnowledge/'+id),'clear tombstone remains');
- e.auth.currentUser={uid:'user-B'};assert.equal((await e.prefs.getSongPreferences(song())).approved,null);
+ await e.prefs.clearSavedChoice(id);list=await e.prefs.listApprovedChoices();assert.equal(list.records.length,0);
+ assert.equal((await e.prefs.getSongPreferences(song())).approved,null);
+ assert.ok(![...e.h.stored.keys()].some(key=>key.includes('former-account')));
 });
-await test('shared choices do not turn personal recommendation feedback into global blocks',async()=>{
+await test('approval and recommendation feedback are local profile preferences',async()=>{
  const e=environment();await e.prefs.approveStudioVersion(song(),studio);await e.prefs.setSongFeedback(song(),'blocked');
- e.auth.currentUser={uid:'user-B'};const policy=await e.prefs.getSongPreferences(song());assert.equal(policy.feedback,'neutral');assert.equal(policy.approved.videoId,studio.videoId);
+ const policy=await e.prefs.getSongPreferences(song());assert.equal(policy.feedback,'blocked');assert.equal(policy.approved.videoId,studio.videoId);
 });
-await test('opening the manager migrates queued visitor choices after signing in',async()=>{
- const e=environment();e.auth.currentUser=null;e.offline();await e.prefs.approveStudioVersion(song(),studio);
- e.auth.currentUser={uid:'user-A'};e.online();const result=await e.prefs.listApprovedChoices();assert.equal(result.cloudError,null);assert.equal(result.records[0].approved.videoId,studio.videoId);
- assert.ok(e.database.has('MusicKnowledge/'+e.prefs.recordingPreferenceId(song())));
+await test('opening the manager consolidates older-scope choices',async()=>{
+ const e=environment();const id=e.prefs.recordingPreferenceId(song());
+ e.h.stored.set(`@loma/music-preferences/v1/former-account/${id}`,
+  JSON.stringify({data:{approved:{videoId:studio.videoId,title:studio.title,artist:studio.artist},rejectedAudioIds:[],feedback:'neutral',offsets:{},approvedLyrics:null}}));
+ const result=await e.prefs.listApprovedChoices();
+ assert.equal(result.records.length,1);assert.equal(result.records[0].approved.videoId,studio.videoId);
 });
 await test('twenty lyric alternatives stay within their own scrolling viewport',async()=>{
  const e=environment();e.h.mocks['./Focusable']=props=>React.createElement('FocusButton',props,props.children);

@@ -230,7 +230,7 @@ await test('preferences: clean id, local legacy alias copied, legacy kept', asyn
   const legacyId = e.prefs.legacyRecordingPreferenceIds(track)
     .find(id => decodeURIComponent(id).includes('musica bts'));
   assert.ok(legacyId, 'legacy id generated');
-  const legacyKey = `@loma/music-preferences/v1/user-A/${legacyId}`;
+  const legacyKey = `@loma/music-preferences/v1/guest/${legacyId}`;
   e.h.stored.set(legacyKey, JSON.stringify({
     data: {
       approved: { ...studio, artist: 'Música • BTS' },
@@ -240,56 +240,49 @@ await test('preferences: clean id, local legacy alias copied, legacy kept', asyn
     pending: [],
   }));
   const prefs = await e.prefs.getSongPreferences(
-    { ...track, artist: 'Música • BTS' }, { cloud: false });
+    { ...track, artist: 'Música • BTS' });
   assert.equal(prefs.approved.videoId, studio.videoId);
   assert.equal(prefs.approved.artist, 'BTS');
   assert.equal(prefs.feedback, 'liked');
   assert.ok(prefs.rejectedAudioIds.includes('bcdefghijkl'));
   assert.ok(e.h.stored.has(legacyKey), 'legacy entry not deleted');
-  assert.ok(e.h.stored.has(`@loma/music-preferences/v1/user-A/${cleanId}`),
+  assert.ok(e.h.stored.has(`@loma/music-preferences/v1/guest/${cleanId}`),
     'clean copy persisted');
 });
 
-await test('preferences: Firestore legacy merged, legacy docs kept, tombstone wins', async () => {
+await test('preferences: local legacy merged, legacy kept, cleared clean entry wins', async () => {
   const e = environment();
   const track = song();
   const cleanId = e.prefs.recordingPreferenceId(track);
   const legacyId = e.prefs.legacyRecordingPreferenceIds(track)
     .find(id => decodeURIComponent(id).includes('musica bts'));
-  e.database.set(`MusicKnowledge/${legacyId}`, {
-    approved: { ...studio, artist: 'Música • BTS' },
-    rejectedAudioIds: [], offsets: {}, approvedLyrics: null,
-  });
-  e.database.set(`users/user-A/MusicPreferences/${legacyId}`, { feedback: 'liked' });
+  e.h.stored.set(`@loma/music-preferences/v1/guest/${legacyId}`, JSON.stringify({
+    data: {
+      approved: { ...studio, artist: 'Música • BTS' },
+      rejectedAudioIds: [], feedback: 'liked', offsets: {}, approvedLyrics: null,
+    },
+  }));
   const prefs = await e.prefs.getSongPreferences(track);
   assert.equal(prefs.approved.videoId, studio.videoId);
   assert.equal(prefs.feedback, 'liked');
-  assert.ok(e.database.has(`MusicKnowledge/${cleanId}`), 'clean doc written');
-  assert.ok(e.database.has(`MusicKnowledge/${legacyId}`), 'legacy doc kept');
-  assert.ok(e.database.has(`users/user-A/MusicPreferences/${legacyId}`));
+  assert.ok(e.h.stored.has(`@loma/music-preferences/v1/guest/${cleanId}`),
+    'clean copy persisted');
+  assert.ok(e.h.stored.has(`@loma/music-preferences/v1/guest/${legacyId}`),
+    'legacy entry kept');
 
   const cleared = environment();
-  cleared.database.set(`MusicKnowledge/${cleanId}`, {
-    approved: null, rejectedAudioIds: [], offsets: {}, approvedLyrics: null,
-  });
-  cleared.database.set(`MusicKnowledge/${legacyId}`, {
-    approved: studio, rejectedAudioIds: [], offsets: {}, approvedLyrics: null,
-  });
+  cleared.h.stored.set(`@loma/music-preferences/v1/guest/${cleanId}`, JSON.stringify({
+    data: { approved: null, rejectedAudioIds: [], feedback: 'neutral', offsets: {}, approvedLyrics: null },
+  }));
+  cleared.h.stored.set(`@loma/music-preferences/v1/guest/${legacyId}`, JSON.stringify({
+    data: { approved: studio, rejectedAudioIds: [], feedback: 'neutral', offsets: {}, approvedLyrics: null },
+  }));
   const afterClear = await cleared.prefs.getSongPreferences(track);
   assert.equal(afterClear.approved, null, 'cleared knowledge is not resurrected');
 });
 
 await test('playlist store, offline registry and queue session clean on read', async () => {
   const h = harness({
-    'firebase/firestore': {
-      collection: (...p) => p.join('/'), doc: (...p) => p.join('/'),
-      getDocs: async () => ({ forEach() {} }),
-      writeBatch: () => ({ set() {}, delete() {}, commit: async () => {} }),
-      deleteDoc: async () => {},
-    },
-    '../config/firebase': {
-      getDb: () => ({}), getFirebaseAuth: () => ({ currentUser: null }),
-    },
     './userService': { getUserId: async () => 'guest' },
     './lyricsService': { fetchLyricsForTrack: async () => ({ ok: false }) },
   });

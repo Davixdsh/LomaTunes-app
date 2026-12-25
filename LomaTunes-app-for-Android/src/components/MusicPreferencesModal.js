@@ -7,7 +7,7 @@ import { getCachedAudioSource, getCachedVideoSource } from '../services/audioSou
 import { recordRecommendationSignal } from '../services/recommendationProfileService';
 import { getSongPreferences, approveStudioVersion, rejectStudioVersion,
   allowStudioVersion, clearApprovedStudio, setSongFeedback, setPairOffset, sourcePairKey,
-  retryMusicPreferenceSync, onMusicPreferencesChange } from '../services/musicPreferencesService';
+  onMusicPreferencesChange } from '../services/musicPreferencesService';
 
 export default function MusicPreferencesModal({ visible, track, playingAudioSource, onClose, onChanged }) {
   const [openedTrack, setOpenedTrack] = useState(null);
@@ -52,9 +52,9 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
     if (busy) return;
     setBusy(true); setMessage('Salvando…');
     try {
-      const result = await action();
+      await action();
       if (!alive.current) return;
-      setMessage(result.cloud === 'synced' ? 'Salvo e sincronizado no Firebase.' : 'Salvo no aparelho; sincronização Firebase pendente.');
+      setMessage('Salvo neste aparelho.');
       await refresh();
       await onChanged?.({ type, track: openedTrack });
     } catch (error) { if (alive.current) setMessage(`Não foi possível salvar: ${error.message}`); }
@@ -79,7 +79,7 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
         <Text style={styles.title}>Versões e preferências</Text>
         <Text style={styles.text}>{openedTrack.artist} — {openedTrack.title}</Text>
         <Text style={styles.text}>Áudio selecionado: {audio?.channel || (audio?.kind === 'catalog' ? 'Catálogo YouTube Music' : 'ainda não identificado')} {audio?.videoId ? `(${audio.videoId})` : ''}</Text>
-        <Text style={styles.text}>Aprovações e rejeições são registros compartilhados no Firebase. A faixa escolhida continua sendo a fonte de áudio.</Text>
+        <Text style={styles.text}>Aprovações e rejeições ficam salvas neste aparelho, neste perfil. A faixa escolhida continua sendo a fonte de áudio.</Text>
         {!openedAudio && <Text style={styles.text}>Ouça no modo Áudio antes de aprovar uma gravação.</Text>}
         {button('approve', 'Esta é a versão de estúdio correta', () => perform(() => approveStudioVersion(openedTrack, audio), 'approve'), !sourceValid || !openedAudio)}
         {button('reject', 'Marcar como outra versão', () => perform(() => rejectStudioVersion(openedTrack, audio), 'reject'), !sourceValid)}
@@ -89,13 +89,12 @@ export default function MusicPreferencesModal({ visible, track, playingAudioSour
         {button('like', 'Gostei — priorizar nas recomendações', () => perform(async () => { const r = await setSongFeedback(openedTrack, 'liked'); recordRecommendationSignal({ type: 'favorite', track: openedTrack }); return r; }, 'feedback'))}
         {button('block', 'Não recomendar novamente', () => perform(async () => { const r = await setSongFeedback(openedTrack, 'blocked'); recordRecommendationSignal({ type: 'blocked', track: openedTrack }); return r; }, 'feedback'))}
         {button('neutral', 'Remover preferência da fila', () => perform(() => setSongFeedback(openedTrack, 'neutral'), 'feedback'))}
-        <Text style={styles.section}>Sincronização manual opcional</Text>
+        <Text style={styles.section}>Alinhamento manual opcional</Text>
         <Text style={styles.text}>Clipe começa {(offset / 1000).toFixed(1)} s depois do áudio. Use valores negativos se começar antes. O ajuste vale somente para este par de vídeos.</Text>
         {button('minus', '− 1 segundo no clipe', () => { offsetDirty.current = true; setOffset(value => Math.max(-120000, value - 1000)); }, !pair)}
         {button('plus', '+ 1 segundo no clipe', () => { offsetDirty.current = true; setOffset(value => Math.min(120000, value + 1000)); }, !pair)}
         {button('save-offset', 'Salvar alinhamento deste par', () => { offsetDirty.current = false; return perform(() => setPairOffset(openedTrack, audio, video, offset), 'offset'); }, !pair)}
         {button('reset-offset', 'Zerar alinhamento', () => { offsetDirty.current = false; return perform(() => setPairOffset(openedTrack, audio, video, 0), 'offset'); }, !pair)}
-        {button('sync', 'Tentar sincronizar preferências', () => perform(() => retryMusicPreferenceSync(openedTrack), 'sync'))}
         <Text accessibilityLiveRegion="polite" style={styles.text}>{message}</Text>
         {button('close', 'Fechar', onClose)}
       </ScrollView>

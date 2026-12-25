@@ -1,36 +1,30 @@
 /**
- * AuthScreen - LomaTunes Mobile
- * 
- * Full authentication screen with Login and Register.
- * 
- * Features:
- * - Login form (email + password)
- * - Register form (name + email + password + confirmation)
- * - Field validation
- * - Discreet red error messages
- * - Switching between Login and Register
- * - Anonymous mode (skip login)
+ * AuthScreen - LomaTunes
+ *
+ * Google account screen. There is no LomaTunes account: local data
+ * (playlists, favorites, history, preferences) lives on this device
+ * per local profile, with or without any login. This screen only
+ * connects the optional Google/YouTube account:
+ * - official device-code login (password/2FA stay on Google's page)
+ * - optional web session, off by default, transparency first
+ * - continue as guest (just go back; local data keeps working)
  */
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
-  TextInput,
   TouchableOpacity,
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
-  ActivityIndicator,
   StatusBar,
   Linking,
   Image,
 } from 'react-native';
 
-import { loginUser, registerUser } from '../services/userService';
 import Focusable from '../components/Focusable';
-import { translateFirebaseError } from '../utils/errors';
 import { youtubeAuthStart, youtubeAuthPoll, youtubeAuthLogout, youtubeWebSessionConnect, youtubeWebSessionDisconnect } from '../native/YtDlpBridge';
 import { clearPlayerQueueSession } from '../services/playerQueueSession';
 import { getYouTubeHistoryChoice, setYouTubeHistoryChoice } from '../services/youtubeHistoryService';
@@ -39,18 +33,6 @@ import { WEB_SESSION_TITLE, WEB_SESSION_TRANSPARENCY, WEB_SESSION_CONSENT_VERSIO
 import { updateActiveProfileIdentity, clearActiveProfileOAuthIdentity, updateActiveProfileWebIdentity, clearActiveProfileWebIdentity, getActiveProfileId } from '../services/profileService';
 
 export default function AuthScreen({ navigation }) {
-  // Mode: 'login' or 'register'
-  const [mode, setMode] = useState('login');
-  
-  // Form data
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  
-  // State
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [ytAccount, setYtAccount] = useState(null);
   const [ytOpen, setYtOpen] = useState(false);
   const [ytCode, setYtCode] = useState('');
@@ -211,138 +193,11 @@ export default function AuthScreen({ navigation }) {
       setWebBusy(false);
     }
   };
-  const nameInputRef = useRef(null);
-  const emailInputRef = useRef(null);
-  const passwordInputRef = useRef(null);
-  const confirmPasswordInputRef = useRef(null);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
   
-  // Clear form
-  const clearForm = () => {
-    setName('');
-    setEmail('');
-    setPassword('');
-    setConfirmPassword('');
-    setError('');
-  };
-  
-  // Switch mode
-  const toggleMode = () => {
-    clearForm();
-    setMode(mode === 'login' ? 'register' : 'login');
-  };
-  
-  // Validate email
-  const isValidEmail = (email) => {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    return emailRegex.test(email);
-  };
-  
-  // Validate login form
-  const validateLoginForm = () => {
-    if (!email.trim()) {
-      setError('Digite seu email');
-      return false;
-    }
-    if (!isValidEmail(email)) {
-      setError('Email inválido');
-      return false;
-    }
-    if (!password) {
-      setError('Digite sua senha');
-      return false;
-    }
-    if (password.length < 6) {
-      setError('A senha deve ter pelo menos 6 caracteres');
-      return false;
-    }
-    return true;
-  };
-  
-  // Validate register form
-  const validateRegisterForm = () => {
-    if (!name.trim()) {
-      setError('Digite seu nome');
-      return false;
-    }
-    if (!email.trim()) {
-      setError('Digite seu email');
-      return false;
-    }
-    if (!isValidEmail(email)) {
-      setError('Email inválido');
-      return false;
-    }
-    if (!password) {
-      setError('Digite uma senha');
-      return false;
-    }
-    if (password.length < 6) {
-      setError('A senha deve ter pelo menos 6 caracteres');
-      return false;
-    }
-    if (password !== confirmPassword) {
-      setError('As senhas não coincidem');
-      return false;
-    }
-    return true;
-  };
-  
-  // Log in
-  const handleLogin = async () => {
-    setError('');
-    
-    if (!validateLoginForm()) return;
-    
-    setLoading(true);
-    try {
-      const result = await loginUser(email.trim(), password);
-      
-      if (!result.success) {
-        // Translate common Firebase errors into friendly messages
-        const errorMessage = translateFirebaseError(result.error);
-        setError(errorMessage);
-      } else {
-        // Login done: go back to the previous screen (Profile).
-        navigation.goBack();
-      }
-    } catch (err) {
-      setError('Erro ao fazer login. Tente novamente.');
-    } finally {
-      setLoading(false);
-    }
-  };
-  
-  // Register new user
-  const handleRegister = async () => {
-    setError('');
-    
-    if (!validateRegisterForm()) return;
-    
-    setLoading(true);
-    try {
-      const result = await registerUser(email.trim(), password, name.trim());
-      
-      if (!result.success) {
-        // Translate common Firebase errors
-        const errorMessage = translateFirebaseError(result.error);
-        setError(errorMessage);
-      } else {
-        // Sign-up done: go back to the previous screen (Profile).
-        navigation.goBack();
-      }
-    } catch (err) {
-      setError('Erro ao criar conta. Tente novamente.');
-    } finally {
-      setLoading(false);
-    }
-  };
-  
-  // Skip login (anonymous mode)
+  // Continue without a Google account: local data keeps working.
   const handleSkip = () => {
-    // The app already starts in guest mode; the login screen is just a route.
-    // Continuing as a guest only goes back to the previous screen.
     navigation.goBack();
   };
   
@@ -374,125 +229,8 @@ export default function AuthScreen({ navigation }) {
           <Text style={styles.appName}>LomaTunes</Text>
           <Text style={styles.tagline}>Descubra sua música.</Text>
         </View>
-        
-        {/* Error Message */}
-        {error ? (
-          <View style={styles.errorContainer}>
-            <Text style={styles.errorText}>{error}</Text>
-          </View>
-        ) : null}
-        
-        {/* Form */}
+
         <View style={styles.form}>
-          {/* Name Field (register only) */}
-          {mode === 'register' && (
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Nome</Text>
-              <Focusable id="auth-name" group="auth" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => nameInputRef.current?.focus()}>
-                <TextInput
-                  ref={nameInputRef}
-                  style={styles.input}
-                  placeholder="Seu nome"
-                placeholderTextColor="#727272"
-                value={name}
-                onChangeText={setName}
-                autoCapitalize="words"
-                  autoCorrect={false}
-                />
-              </Focusable>
-            </View>
-          )}
-          
-          {/* Email Field */}
-          <View style={styles.inputGroup}>
-            <Text style={styles.label}>Email</Text>
-            <Focusable id="auth-email" group="auth" order={mode === 'register' ? 1 : 0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => emailInputRef.current?.focus()}>
-              <TextInput
-                ref={emailInputRef}
-                style={styles.input}
-                placeholder="seu@email.com"
-              placeholderTextColor="#727272"
-              value={email}
-              onChangeText={setEmail}
-              keyboardType="email-address"
-              autoCapitalize="none"
-                autoCorrect={false}
-              />
-            </Focusable>
-          </View>
-          
-          {/* Password Field */}
-          <View style={styles.inputGroup}>
-            <Text style={styles.label}>Senha</Text>
-            <Focusable id="auth-password" group="auth" order={mode === 'register' ? 2 : 1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => passwordInputRef.current?.focus()}>
-              <TextInput
-                ref={passwordInputRef}
-                style={styles.input}
-                placeholder="Mínimo 6 caracteres"
-              placeholderTextColor="#727272"
-              value={password}
-              onChangeText={setPassword}
-                secureTextEntry
-              />
-            </Focusable>
-          </View>
-          
-          {/* Confirm Password Field (register only) */}
-          {mode === 'register' && (
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Confirmar Senha</Text>
-              <Focusable id="auth-confirm-password" group="auth" order={3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => confirmPasswordInputRef.current?.focus()}>
-              <TextInput
-                ref={confirmPasswordInputRef}
-                style={styles.input}
-                placeholder="Digite a senha novamente"
-                placeholderTextColor="#727272"
-                value={confirmPassword}
-                onChangeText={setConfirmPassword}
-                  secureTextEntry
-                />
-              </Focusable>
-            </View>
-          )}
-          
-          {/* Main Button */}
-          <Focusable
-            id="auth-submit"
-            group="auth"
-            order={mode === 'register' ? 4 : 2}
-            focusable={!loading}
-            scrollRef={pageScrollRef}
-            scrollOffsetRef={pageOffsetRef}
-            onPress={mode === 'login' ? handleLogin : handleRegister}
-          >
-            <TouchableOpacity
-              focusable={false}
-              style={[styles.primaryButton, loading && styles.primaryButtonDisabled]}
-            onPress={mode === 'login' ? handleLogin : handleRegister}
-            disabled={loading}
-              activeOpacity={0.8}
-            >
-              {loading ? (
-              <ActivityIndicator size="small" color="#fff" />
-            ) : (
-              <Text style={styles.primaryButtonText}>
-                {mode === 'login' ? 'Entrar' : 'Criar Conta'}
-              </Text>
-              )}
-            </TouchableOpacity>
-          </Focusable>
-          
-          {/* Switch-mode link */}
-          <Focusable id="auth-toggle-mode" group="auth" order={mode === 'register' ? 5 : 3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={toggleMode}>
-            <TouchableOpacity focusable={false} onPress={toggleMode} style={styles.toggleLink}>
-            <Text style={styles.toggleText}>
-              {mode === 'login' 
-                ? 'Não tem conta? Criar conta' 
-                : 'Já tem conta? Fazer login'}
-            </Text>
-            </TouchableOpacity>
-          </Focusable>
-          
           {/* Official YouTube account option, inside this login screen */}
           <View style={styles.divider}><View style={styles.dividerLine} /><Text style={styles.dividerText}>conta oficial</Text><View style={styles.dividerLine} /></View>
           <Focusable id="auth-youtube-official" group="auth" order={10} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
@@ -690,40 +428,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#b3b3b3',
   },
-  errorContainer: {
-    backgroundColor: 'rgba(255, 107, 107, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 107, 107, 0.3)',
-    borderRadius: 8,
-    padding: 12,
-    marginBottom: 20,
-  },
-  errorText: {
-    color: '#ff6b6b',
-    fontSize: 14,
-    textAlign: 'center',
-  },
   form: {
     width: '100%',
     maxWidth: 560,
-  },
-  inputGroup: {
-    marginBottom: 16,
-  },
-  label: {
-    color: '#b3b3b3',
-    fontSize: 14,
-    marginBottom: 8,
-    fontWeight: '500',
-  },
-  input: {
-    backgroundColor: '#282828',
-    borderRadius: 10,
-    padding: 16,
-    color: '#fff',
-    fontSize: 16,
-    borderWidth: 1,
-    borderColor: '#3d3d3d',
   },
   primaryButton: {
     backgroundColor: '#1DB954',
@@ -732,22 +439,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 10,
   },
-  primaryButtonDisabled: {
-    backgroundColor: '#1a7a3a',
-  },
   primaryButtonText: {
     color: '#fff',
     fontSize: 18,
     fontWeight: '600',
-  },
-  toggleLink: {
-    alignItems: 'center',
-    marginTop: 20,
-    padding: 10,
-  },
-  toggleText: {
-    color: '#1DB954',
-    fontSize: 14,
   },
   divider: {
     flexDirection: 'row',

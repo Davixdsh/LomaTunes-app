@@ -58,9 +58,9 @@ await test('approving lyrics during an automatic lookup prevents the old result 
  const e=environment();let finish;e.h.remote(url=>String(url).includes('lrclib')?new Promise(resolve=>{finish=resolve;}):Promise.resolve({}));const lyrics=e.h.load('src/services/lyricsService.js');const pending=lyrics.fetchLyricsForTrack(song());
  for(let i=0;i<10&&!finish;i++)await tick();assert.ok(finish);await e.prefs.approveLyricsVersion(song(),{id:9,plainText:'Chosen'});finish(record(1));assert.equal((await pending).data.id,9);
 });
-await test('lyrics display settings are bounded and shared through the existing Firebase preferences',async()=>{
+await test('lyrics display settings are bounded and stored in local preferences',async()=>{
  const e=environment();await e.prefs.setLyricsDisplay({fontScale:9,contrast:'high'});const settings=await e.prefs.getPlayerPreferences();assert.equal(settings.lyricsDisplay.fontScale,1.8);assert.equal(settings.lyricsDisplay.contrast,'high');
- const other=await e.prefs.getSongPreferences(song());assert.equal(other.approvedLyrics,null);assert.ok(e.writes.some(path=>path.endsWith('/player_settings')));
+ const other=await e.prefs.getSongPreferences(song());assert.equal(other.approvedLyrics,null);assert.ok([...e.h.stored.keys()].some(key=>key.endsWith('/player_settings')));
  await assert.rejects(()=>e.prefs.approveLyricsVersion(song(),{id:3,plainText:''}),/vazia/);
 });
 await test('malformed stored lyric rows do not crash playback preference reads',async()=>{
@@ -69,10 +69,10 @@ await test('malformed stored lyric rows do not crash playback preference reads',
  assert.equal(choice.lines.length,1);assert.equal(choice.lines[0].text,'Valid');
  assert.equal(normalize({id:0,plainText:'Text'}),null);
 });
-await test('a delayed preference lookup cannot show approved lyrics from an account that was left',async()=>{
+await test('a delayed preference lookup cannot show approved lyrics from a profile that was left',async()=>{
  const e=environment();let scope='A',finish;
  e.h.mocks['./musicPreferencesService']={getPreferenceScope:()=>scope,getSongPreferences:()=>new Promise(resolve=>{finish=resolve;})};
- e.h.remote(async()=>{throw Error('Must not fetch after account switch');});
+ e.h.remote(async()=>{throw Error('Must not fetch after profile switch');});
  const pending=e.h.load('src/services/lyricsService.js').fetchLyricsForTrack(song());
  scope='B';finish({approvedLyrics:{id:1,plainText:'From A'}});
  assert.equal((await pending).status,'cancelled');

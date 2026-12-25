@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Focusable from './Focusable';
 import useMeasuredDimensions from './useMeasuredDimensions';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
-import { getCurrentUser, onAuthChange } from '../services/userService';
+import { getCurrentUser } from '../services/userService';
 
 import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/youtubeAccountService';
 import { getProfilesSnapshot, onProfileChange } from '../services/profileService';
@@ -101,11 +101,8 @@ export default function TopTabBar({ state, navigation }) {
     };
     refreshYtAccount();
 
-    // The Profile tab avatar/icon must reflect login/logout even without the
-    // bar being remounted (the tab navigator stays mounted).
-    const unsubscribe = onAuthChange(() => refresh());
     const unsubscribeProfile = onProfileChange((snapshot) => {
-      if (mounted) setProfileSnapshot(snapshot);
+      if (mounted) { setProfileSnapshot(snapshot); refresh(); }
     });
     const unsubscribeYt = onYouTubeAccountChange((account) => {
       if (!mounted) return;
@@ -115,16 +112,15 @@ export default function TopTabBar({ state, navigation }) {
 
     return () => {
       mounted = false;
-      unsubscribe();
       unsubscribeProfile();
       unsubscribeYt();
     };
   }, []);
 
   // Connected YouTube account wins outright on the Profile tab too:
-  // with no account photo/name yet, show a neutral initial, never the
-  // LomaTunes (Firebase) login's photo or name initial. These must be
-  // computed before the returns below: renderTabs runs during them.
+  // with no account photo/name yet, show a neutral initial. These
+  // must be computed before the returns below: renderTabs runs
+  // during them.
   const ytConnected = ytAccount?.signedIn === true;
   const profilePhoto = ytConnected ? (ytAccount?.avatarUrl || '') : (user?.photoURL || '');
   const profileInitial = (ytConnected

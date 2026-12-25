@@ -119,7 +119,7 @@ let lastScheduleKey = null;
  * mirrored from its validVideoId), so a prefetched track can be
  * matched against the queue/grid hashes without logging the id or
  * title. Duplicated here instead of imported so prefetch does not
- * pull recommendationService (and its Firebase dependencies) into
+ * pull recommendationService (and its dependencies) into
  * every prefetch consumer; keep the two in sync.
  */
 function trackIdHash(track) {

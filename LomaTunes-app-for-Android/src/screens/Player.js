@@ -523,7 +523,7 @@ export default function PlayerScreen({ route, navigation }) {
 
 
   useEffect(() => onMusicPreferencesChange(event => {
-    if (event.displayChanged) getPlayerPreferences({ cloud: false }).then(settings => setLyricsDisplay(settings.lyricsDisplay)).catch(error => logEvent('LYRICS', 'Aparência indisponível', { level: 'warn', detail: { error: error.message } }));
+    if (event.displayChanged) getPlayerPreferences().then(settings => setLyricsDisplay(settings.lyricsDisplay)).catch(error => logEvent('LYRICS', 'Aparência indisponível', { level: 'warn', detail: { error: error.message } }));
     if (event.lyricsChanged && currentTrackRef.current) requestLyrics(currentTrackRef.current, { force: true });
   }), [requestLyrics]);
 

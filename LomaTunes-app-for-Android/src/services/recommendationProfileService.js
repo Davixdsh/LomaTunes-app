@@ -2,15 +2,14 @@
  * Local, offline-first taste profile shared by Android and Windows.
  *
  * Signals are intentionally stored as decayed aggregates instead of a raw
- * event log: the profile learns continuously, stays small, and does not need
- * Firebase. Playback, completion, repeats, skips, searches, explicit
+ * event log: the profile learns continuously, stays small, and never
+ * leaves the device. Playback, completion, repeats, skips, searches, explicit
  * feedback and playlist membership all update the same artist / genre /
  * recording weights used by recommendationService's ranking.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { cleanTitleText, getChannelName, normalizeName, parseArtistFromTrack, cleanArtistName, cleanNormalizedArtistKey } from './artistService';
 import { getPreferenceScope } from './musicPreferencesService';
-import { isDefaultProfile } from './profileService';
 
 const PREFIX = '@loma/recommendation-profile/v1/';
 const HALF_LIFE_MS = 90 * 24 * 60 * 60 * 1000;
@@ -195,16 +194,67 @@ function storageKey(scope = getPreferenceScope()) {
   return `${PREFIX}${scope}`;
 }
 
+const consolidatedScopes = new Set();
+
+/**
+ * Older builds kept a copy of this profile under a per-account scope
+ * inside the same local profile. Consolidate once per scope: the
+ * most recently updated copy wins whole (summing would double-count
+ * the learning both copies share), it is written to the local scope,
+ * and the emptied scope keys are removed.
+ */
+async function consolidateRecommendationScopes(scope) {
+  if (consolidatedScopes.has(scope)) return null;
+  consolidatedScopes.add(scope);
+  try {
+    if (typeof AsyncStorage.getAllKeys !== 'function') return null;
+    const match = /^profile:([A-Za-z0-9_-]+):/.exec(scope);
+    const belongs = other => match
+      ? other.startsWith(`profile:${match[1]}:`)
+      : !other.startsWith('profile:');
+    const keys = await AsyncStorage.getAllKeys();
+    let winner = null;
+    const staleKeys = [];
+    for (const key of keys) {
+      const text = String(key);
+      if (!text.startsWith(PREFIX)) continue;
+      const other = text.slice(PREFIX.length);
+      if (other === scope || !belongs(other)) continue;
+      let raw = null;
+      try { raw = JSON.parse(await AsyncStorage.getItem(text) || 'null'); }
+      catch (_) { continue; }
+      if (raw && typeof raw === 'object') {
+        if (!winner || (Number(raw.updatedAt) || 0) > (Number(winner.updatedAt) || 0)) {
+          winner = raw;
+        }
+        staleKeys.push(text);
+      }
+    }
+    if (!winner) return null;
+    let current = null;
+    try { current = JSON.parse(await AsyncStorage.getItem(storageKey(scope)) || 'null'); }
+    catch (_) { current = null; }
+    const chosen = current && (Number(current.updatedAt) || 0) >= (Number(winner.updatedAt) || 0)
+      ? current : winner;
+    if (chosen !== current) {
+      await AsyncStorage.setItem(storageKey(scope), JSON.stringify(chosen));
+    }
+    for (const key of staleKeys) await AsyncStorage.removeItem(key);
+    return chosen;
+  } catch (_) {
+    consolidatedScopes.delete(scope);
+    return null;
+  }
+}
+
 export async function getRecommendationProfile(scope = getPreferenceScope()) {
   if (cache.has(scope)) return normalizeRecommendationProfile(cache.get(scope));
   if (!loads.has(scope)) {
     loads.set(scope, (async () => {
-      let raw = null;
-      try { raw = JSON.parse(await AsyncStorage.getItem(storageKey(scope)) || 'null'); } catch (_) { raw = null; }
-      if (!raw && scope !== 'guest' && isDefaultProfile()) {
-        // Guest learning moves into the account scope on first sign-in.
-        try { raw = JSON.parse(await AsyncStorage.getItem(storageKey('guest')) || 'null'); } catch (_) { raw = null; }
-        if (raw) AsyncStorage.setItem(storageKey(scope), JSON.stringify(raw)).catch(() => {});
+      const consolidated = await consolidateRecommendationScopes(scope);
+      let raw = consolidated;
+      if (!raw) {
+        try { raw = JSON.parse(await AsyncStorage.getItem(storageKey(scope)) || 'null'); } catch (_) { raw = null; }
       }
       const profile = normalizeRecommendationProfile(raw);
       cache.set(scope, profile);
@@ -241,7 +291,7 @@ export function recordRecommendationSignals(signals, scope = getPreferenceScope(
   return run;
 }
 
-export function resetRecommendationProfileMemory() { cache.clear(); loads.clear(); }
+export function resetRecommendationProfileMemory() { cache.clear(); loads.clear(); consolidatedScopes.clear(); }
 
 export function topProfileEntries(map, limit = 8) {
   return Object.entries(map || {})

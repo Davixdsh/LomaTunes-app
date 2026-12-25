@@ -1238,7 +1238,7 @@ export default function usePlayerPlayback({
         }
       }
       const generation = loadGenerationRef.current;
-      const preferences = await getSongPreferences(track, { cloud: false });
+      const preferences = await getSongPreferences(track);
       const audioSource = getActiveAudioSource(track) || getSelectedAudioSource(track);
       const offsets = preferences.offsets || {};
       const offsetMs = nextType === 'audio' ? offsets[sourcePairKey(audioSource, getCachedVideoSource(track))] || 0 : 0;

@@ -30,7 +30,7 @@ const USER_DATA = {
   '@loma_user_id': 'account-id',
   '@loma_user_data': 'account-data',
   '@lomatunes_downloads': 'downloads',
-  'firebase:authUser:example:[DEFAULT]': 'session',
+  '@unknown/legacy-session': 'session',
   '@unknown/future-user-data': 'preserve-unknown',
   // Album covers survive version updates; only the explicit
   // "Limpar cache de capas" button removes them.
@@ -93,7 +93,8 @@ test('installer clears physical cache folders and preserves data directory', () 
 test('app clears before screens mount and version is consistent', () => {
   const app = read('src/App.js');
   assert.match(app, /clearCacheAfterInstall\(AsyncStorage, appVersion\)/);
-  assert.match(app, /!firebaseReady \|\| !updateCacheReady/);
+  assert.match(app, /!updateCacheReady/);
+  assert.doesNotMatch(app, /firebaseReady/);
   assert.match(app, /Update cache clear:/);
   const version = JSON.parse(read('package.json')).version;
   assert.match(version, /^\d+\.\d+\.\d+$/);

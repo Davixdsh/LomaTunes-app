@@ -1,7 +1,7 @@
-/* Home must degrade gracefully without Firebase (missing EXPO_PUBLIC_*
- * variables / guest mode): no technical error, local data and the
- * recommendation profile preserved. Run: node tests/home-offline.test.cjs
- * (after npm ci --prefix tests). */
+/* Home is local-only: no account, no remote service, local data and
+ * the recommendation profile preserved. Snapshots an older build
+ * keyed by a per-account id consolidate into the local id.
+ * Run: node tests/home-local.test.cjs (after npm ci --prefix tests). */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -21,74 +21,13 @@ const song = (id, title, artist, extra = {}) => ({
   resultType: 'song', duration: '03:00', ...extra,
 });
 
-// Firebase SDK doubles. `getDocsImpl` is swapped per scenario; by default
-// Firestore reads fail the way an offline client does.
-function firebaseMocks(state) {
-  const firestore = {
-    collection: () => ({}), doc: () => ({}), query: () => ({}),
-    where: () => ({}), orderBy: () => ({}), limit: () => ({}),
-    increment: n => n, serverTimestamp: () => Date.now(),
-    getFirestore: () => ({}), initializeFirestore: () => ({}),
-    getDocFromServer: async () => ({ exists: () => false, data: () => ({}) }),
-    getDoc: async () => ({ exists: () => false, data: () => ({}) }),
-    setDoc: async () => {}, updateDoc: async () => {}, deleteDoc: async () => {},
-    writeBatch: () => ({ set() {}, delete() {}, commit: async () => {} }),
-    getDocs: (...args) => state.getDocsImpl(...args),
-  };
-  return {
-    'firebase/app': { getApp: () => ({}), getApps: () => [], initializeApp: () => ({}) },
-    'firebase/firestore': firestore,
-    'firebase/auth': {
-      getAuth: () => state.auth,
-      initializeAuth: () => state.auth,
-      getReactNativePersistence: () => ({}),
-      signInAnonymously: async () => ({ user: state.auth.currentUser }),
-      onAuthStateChanged: (auth, cb) => { cb(auth.currentUser); return () => {}; },
-      createUserWithEmailAndPassword: async () => ({ user: state.auth.currentUser }),
-      signInWithEmailAndPassword: async () => ({ user: state.auth.currentUser }),
-      signOut: async () => {},
-    },
-  };
-}
-
-function offlineError() {
-  const error = new Error('Failed to get document because the client is offline.');
-  error.code = 'unavailable';
-  return error;
-}
-
-function guestHarness() {
-  const state = { auth: { currentUser: null }, getDocsImpl: async () => { throw offlineError(); } };
-  // No EXPO_PUBLIC_* in the sandbox env: Firebase stays unconfigured.
-  return harness(firebaseMocks(state));
-}
-
-function configuredHarness() {
-  const state = {
-    auth: { currentUser: { uid: 'user-1', email: 'user@test.dev', isAnonymous: false } },
-    getDocsImpl: async () => { throw offlineError(); },
-  };
-  const h = harness(firebaseMocks(state));
-  Object.assign(h.env, {
-    EXPO_PUBLIC_FIREBASE_API_KEY: 'test-key',
-    EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: 'lomatunes-test.firebaseapp.com',
-    EXPO_PUBLIC_FIREBASE_PROJECT_ID: 'lomatunes-test',
-    EXPO_PUBLIC_FIREBASE_APP_ID: '1:123:web:test',
-  });
-  return { h, state };
+function guestHarness(extraMocks = {}) {
+  return harness(extraMocks);
 }
 
 (async () => {
-  await test('missing Firebase variables: guest user, empty Home data, no technical error', async () => {
+  await test('no account: local user, empty Home data, no technical error', async () => {
     const h = guestHarness();
-    const firebase = h.load('src/config/firebase.js');
-    assert.equal(firebase.isFirebaseConfigured(), false);
-    const initialized = firebase.initializeFirebase();
-    assert.equal(initialized.app, null);
-    assert.equal(initialized.db, null);
-    assert.equal(initialized.auth, null);
-    assert.throws(() => firebase.getDb(), error => firebase.isFirebaseUnavailableError(error));
-
     const user = await h.load('src/services/userService.js').getCurrentUser();
     assert.equal(user.isAnonymous, true);
     assert.ok(user.uid.startsWith('usr_'));
@@ -100,7 +39,6 @@ function configuredHarness() {
       await music.getHistory(user.uid),
     ]) {
       assert.equal(result.error, undefined);
-      assert.equal(result.offline, true);
       assert.equal(result.source, 'local');
       assert.equal(result.count, 0);
     }
@@ -114,7 +52,7 @@ function configuredHarness() {
     for (let i = 0; i < 3; i++) {
       const result = await music.reportPlay(user.uid, track);
       assert.equal(result.success, true);
-      assert.equal(result.offline, true);
+      assert.equal(result.source, 'local');
     }
     await music.reportPlay(user.uid, song('bcdefghijkl', 'Butter', 'BTS'));
 
@@ -132,7 +70,7 @@ function configuredHarness() {
     assert.equal(history.history[0].title, 'Butter');
   });
 
-  await test('local playlists and recommendation profile survive without Firebase', async () => {
+  await test('local playlists and recommendation profile work with no account', async () => {
     const h = guestHarness();
     const user = await h.load('src/services/userService.js').getCurrentUser();
     const music = h.load('src/services/musicService.js');
@@ -158,55 +96,34 @@ function configuredHarness() {
     assert.ok(learned.artists.bts.score > 0);
   });
 
-  await test('configured but offline: friendly error only when nothing local exists', async () => {
-    const { h } = configuredHarness();
+  await test('older per-account Home snapshot consolidates into the local id', async () => {
+    const h = guestHarness();
+    const user = await h.load('src/services/userService.js').getCurrentUser();
     const music = h.load('src/services/musicService.js');
-
-    const empty = await music.getMostPlayed('user-1');
-    assert.equal(empty.tracks.length, 0);
-    assert.ok(empty.error);
-    assert.ok(!/Firebase|offline|initializeFirebase/i.test(empty.error), empty.error);
-
-    // Plays recorded during the outage become the local Home data.
-    const track = song('defghijklmn', 'Spring Day', 'BTS');
-    for (let i = 0; i < 3; i++) await music.reportPlay('user-1', track);
-    const degraded = await music.getMostPlayed('user-1');
-    assert.equal(degraded.error, undefined);
-    assert.equal(degraded.offline, true);
-    assert.equal(JSON.stringify(degraded.tracks.map(t => t.title)), JSON.stringify(['Spring Day']));
-    const mix = await music.getMyMix('user-1');
-    assert.equal(mix.error, undefined);
-    assert.equal(mix.artists[0].artist, 'BTS');
-  });
-
-  await test('last cloud snapshot is preserved and served when Firebase goes away', async () => {
-    const { h, state } = configuredHarness();
-    const docs = [{
-      id: 'abcdefghijk',
-      data: () => ({
-        title: 'Dynamite', artist: 'BTS', artworkUrl: 'https://img.test/a.jpg',
-        uri: 'https://www.youtube.com/watch?v=abcdefghijk', count: 7,
-        lastPlayed: { toMillis: () => 1700000000000 },
-      }),
-    }];
-    state.getDocsImpl = async () => ({ docs, size: docs.length, forEach: fn => docs.forEach(fn) });
-    const music = h.load('src/services/musicService.js');
-
-    const cloud = await music.getMostPlayed('user-1');
-    assert.equal(cloud.source, 'cloud');
-    assert.equal(cloud.tracks[0].count, 7);
-    const cloudMix = await music.getMyMix('user-1');
-    assert.equal(cloudMix.source, 'cloud');
-    assert.equal(cloudMix.artists[0].artist, 'BTS');
-
-    state.getDocsImpl = async () => { throw offlineError(); };
-    const degraded = await music.getMostPlayed('user-1');
-    assert.equal(degraded.error, undefined);
-    assert.equal(degraded.offline, true);
-    assert.equal(JSON.stringify(degraded.tracks.map(t => [t.title, t.count])), JSON.stringify([['Dynamite', 7]]));
-    const degradedMix = await music.getMyMix('user-1');
-    assert.equal(degradedMix.error, undefined);
-    assert.equal(degradedMix.artists[0].artist, 'BTS');
+    const track = song('abcdefghijk', 'Dynamite', 'BTS');
+    h.stored.set('@loma/home-cache/v1/most-played/former-account', JSON.stringify([
+      { ...track, count: 7, lastPlayed: 1700000000000 },
+    ]));
+    h.stored.set('@loma/home-cache/v1/history/former-account', JSON.stringify([
+      { ...track, count: 1, playedAt: 1700000000000 },
+    ]));
+    h.stored.set('@loma/home-cache/v1/my-mix/former-account', JSON.stringify([
+      { artist: 'BTS', trackCount: 1, totalPlays: 7, artworkUrl: track.artworkUrl },
+    ]));
+    const mostPlayed = await music.getMostPlayed(user.uid);
+    assert.equal(mostPlayed.source, 'local');
+    assert.equal(JSON.stringify(mostPlayed.tracks.map(t => [t.title, t.count])),
+      JSON.stringify([['Dynamite', 7]]));
+    assert.equal((await music.getHistory(user.uid)).count, 1);
+    assert.equal((await music.getMyMix(user.uid)).artists[0].artist, 'BTS');
+    assert.ok(![...h.stored.keys()].some(key => key.includes('former-account')),
+      'emptied older snapshot keys are removed after consolidation');
+    // A stored id from an older build is kept, not rotated.
+    const h2 = guestHarness();
+    h2.stored.set('@loma_user_id', 'former-account');
+    const kept = await h2.load('src/services/userService.js').getCurrentUser();
+    assert.equal(kept.uid, 'former-account');
+    assert.equal(kept.isAnonymous, true);
   });
 
   await test('mounted Home in guest mode shows local content and no technical error', async () => {
@@ -221,9 +138,7 @@ function configuredHarness() {
       BackHandler: { addEventListener: () => ({ remove() {} }) },
       AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     };
-    const state = { auth: { currentUser: null }, getDocsImpl: async () => { throw offlineError(); } };
     const h = harness({
-      ...firebaseMocks(state),
       'react-native': rn,
       '../components/MusicCard': ({ track }) => React.createElement('MusicCard', { title: track.title }),
       '../components/TrackArtwork': () => React.createElement('Artwork'),
@@ -241,7 +156,7 @@ function configuredHarness() {
     });
     const texts = tree.root.findAllByType('Text')
       .flatMap(node => [node.props.children].flat().filter(c => typeof c === 'string'));
-    assert.ok(!texts.some(t => /Firebase|initializeFirebase/i.test(t)), texts.join(' | '));
+    assert.ok(!texts.some(t => /initializeFirebase/i.test(t)), texts.join(' | '));
     const lists = tree.root.findAllByType('FlatList');
     assert.ok(lists.some(list => (list.props.data || []).some(item => item.title === 'Dynamite')));
     assert.ok(lists.some(list => (list.props.data || []).some(item => item.artist === 'BTS')));
@@ -260,9 +175,7 @@ function configuredHarness() {
       BackHandler: { addEventListener: () => ({ remove() {} }) },
       AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     };
-    const state = { auth: { currentUser: null }, getDocsImpl: async () => { throw offlineError(); } };
     const h = harness({
-      ...firebaseMocks(state),
       'react-native': rn,
       '../components/MusicCard': ({ track }) => React.createElement('MusicCard', { title: track.title }),
       '../components/TrackArtwork': () => React.createElement('Artwork'),
@@ -319,5 +232,5 @@ function configuredHarness() {
     assert.ok(!source.includes('throw new Error(mostPlayedResult.error'));
   });
 
-  console.log(`${count} home-offline groups passed`);
+  console.log(`${count} home-local groups passed`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -490,30 +490,6 @@ export function formatStreamDebug(diagnostic) {
   ].join('\n');
 }
 
-/**
- * Translate Firebase errors into friendly Portuguese messages.
- */
-export function translateFirebaseError(firebaseError) {
-  if (!firebaseError) return 'Erro desconhecido';
-
-  const errorLower = firebaseError.toLowerCase();
-
-  if (errorLower.includes('user-not-found')) return 'Usuário não encontrado. Verifique seu email.';
-  if (errorLower.includes('wrong-password')) return 'Senha incorreta. Tente novamente.';
-  if (errorLower.includes('invalid-email')) return 'Email inválido. Verifique o formato.';
-  if (errorLower.includes('email-already-in-use')) return 'Este email já está em uso. Tente fazer login.';
-  if (errorLower.includes('weak-password')) return 'A senha é muito fraca. Use pelo menos 6 caracteres.';
-  if (errorLower.includes('invalid-credential')) return 'Credenciais inválidas. Verifique email e senha.';
-  if (errorLower.includes('too-many-requests')) return 'Muitas tentativas. Aguarde alguns minutos.';
-  if (errorLower.includes('network-request-failed')) return 'Erro de conexão. Verifique sua internet.';
-  if (errorLower.includes('operation-not-allowed')) return 'Este método de login não está habilitado.';
-  if (errorLower.includes('permission-denied')) return 'Sem permissão para acessar os dados.';
-  if (errorLower.includes('not-found')) return 'Documento não encontrado.';
-  if (errorLower.includes('unavailable')) return 'Serviço indisponível. Tente novamente.';
-  if (errorLower.includes('fetch') || errorLower.includes('network')) return 'Erro de conexão. Verifique sua internet.';
-  return 'Ocorreu um erro. Tente novamente.';
-}
-
 export function translateYtDlpError(error) {
   if (!error) return 'Não foi possível obter a mídia.';
   const code = typeof error === 'object' ? error.code : '';
@@ -553,7 +529,6 @@ export function formatValidationErrors(errors) {
 }
 
 export default {
-  translateFirebaseError,
   translateYtDlpError,
   formatValidationErrors,
   safeUrlParts,

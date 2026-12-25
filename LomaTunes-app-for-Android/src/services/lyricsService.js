@@ -243,7 +243,7 @@ export async function fetchLyricsForTrack(track, options = {}) {
       } });
       if (result.data || result.notFound) break;
     }
-    const latest = await getSongPreferences(track, { cloud: false });
+    const latest = await getSongPreferences(track);
     if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
     if (latest.approvedLyrics) return { ok: true, data: { ...latest.approvedLyrics, userApproved: true } };
 

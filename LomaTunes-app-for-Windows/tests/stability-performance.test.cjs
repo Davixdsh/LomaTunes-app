@@ -1,5 +1,5 @@
 // Performance/stability contracts: Python lanes, player WinRT/HTTP bounds,
-// Firebase env inlining without requiring keys at build time.
+// and no remote-account configuration required at build time.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -63,28 +63,20 @@ test('http probe/read and adaptive creation have timeout + cancellation', () => 
   assert.match(engine, /(?:superseded|timedOut|unloading)Adaptive\.Close\(\)/);
 });
 
-test('firebase env inlines only allowlisted public keys, absence is safe', () => {
-  const plugin = require('../tools/inlinePublicEnvPlugin');
-  assert.deepEqual([...plugin.ALLOWED].sort(), [
-    'EXPO_PUBLIC_FIREBASE_API_KEY',
-    'EXPO_PUBLIC_FIREBASE_APP_ID',
-    'EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN',
-    'EXPO_PUBLIC_FIREBASE_PROJECT_ID',
-  ]);
-  const babel = read('babel.config.js');
-  assert.match(babel, /inlinePublicEnvPlugin/);
-  const wf = fs.readFileSync(
-    path.join(repo, '.github/workflows/lomatunes-windows.yml'), 'utf8');
-  for (const name of plugin.ALLOWED) {
-    assert.ok(wf.includes(`vars.${name} || secrets.${name}`), name);
+test('no remote account SDK, env inlining or build config remains', () => {
+  const pkg = JSON.parse(read('package.json'));
+  assert.equal(pkg.dependencies.firebase, undefined);
+  assert.doesNotMatch(read('babel.config.js'), /inlinePublicEnvPlugin/);
+  assert.equal(fs.existsSync(path.join(root, 'tools/inlinePublicEnvPlugin.js')), false);
+  assert.doesNotMatch(read('metro.config.js'), /node_modules\/firebase/);
+  for (const wf of ['lomatunes-windows.yml', 'lomatunes-testing-hotupdate.yml']) {
+    const text = fs.readFileSync(path.join(repo, '.github/workflows', wf), 'utf8');
+    assert.doesNotMatch(text, /EXPO_PUBLIC_FIREBASE/, wf);
   }
-  assert.match(wf, /absence does not fail the build/);
-  assert.doesNotMatch(wf, /echo.*EXPO_PUBLIC_FIREBASE|Write-Host.*\$env:EXPO_PUBLIC/);
 });
 
-test('profile firebase message is platform-neutral on windows', () => {
+test('profile adapter stays platform-neutral on windows', () => {
   const adapter = read('src/adapters/useProfileData.windows.js');
-  assert.match(adapter, /configuração do aplicativo/);
   assert.doesNotMatch(adapter, /configuração do APK/);
   assert.match(read('metro.config.js'), /useProfileData\.windows\.js/);
 });

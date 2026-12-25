@@ -2,7 +2,7 @@
  * App.js - LomaTunes Windows
  *
  * Same structure as LomaTunes-app-for-Android/App.js (the official
- * interface reference): Firebase init, dark theme, MainTabs with the
+ * interface reference): dark theme, MainTabs with the
  * original TopTabBar over Home/Search/Library/Profile, and Player/Auth
  * presented as modals over Main. Every screen/component/hook/style is
  * imported directly from the Android src through Metro watchFolders —
@@ -37,7 +37,6 @@ import {
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import {initializeFirebase} from '../../LomaTunes-app-for-Android/src/config/firebase';
 import {startupCacheCheck} from '../../LomaTunes-app-for-Android/src/services/cacheMaintenanceService';
 import {refreshImportedPlaylists} from '../../LomaTunes-app-for-Android/src/services/playlistImport';
 import {loadProfiles, onProfileChange} from '../../LomaTunes-app-for-Android/src/services/profileService';
@@ -427,16 +426,8 @@ export default function App() {
   // Hot update boot ack (Testing only): JS mounted successfully, so an
   // applied update is good and must not auto-roll back next launch.
   useEffect(() => { ackHotUpdateBoot(); }, []);
-  // Firebase is initialized synchronously on the first render, before
-  // any screen mounts and calls getCurrentUser(). The app is not blocked
-  // behind a login screen: Home is the first page shown. Without the
-  // EXPO_PUBLIC_* configuration in the Windows bundle, initializeFirebase
-  // degrades to guest mode and the screens show their real
-  // error/empty states — no screen is blocked by an unavailable backend.
-  const [firebaseReady] = useState(() => {
-    initializeFirebase();
-    return true;
-  });
+  // The app is not blocked behind a login screen: Home is the first
+  // page shown, on local data; Google login is optional in Profile.
   const [updateCacheReady, setUpdateCacheReady] = useState(false);
   // Local profiles: with two or more, "Quem está ouvindo?" comes
   // before the main menu; with one, Home opens directly. Switching
@@ -545,7 +536,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [updateCacheReady, profileGate.chosen, profileGate.activeId]);
 
-  if (!firebaseReady || !updateCacheReady || !profileGate.ready) {
+  if (!updateCacheReady || !profileGate.ready) {
     return <View style={styles.root} />;
   }
 

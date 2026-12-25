@@ -1,24 +1,29 @@
 /**
- * PlaylistStore storage layer: account/profile scopes, the serialized
+ * PlaylistStore storage layer: local profile scopes, the serialized
  * local lock, index/record persistence in AsyncStorage and record
  * normalization. Split from playlistStore; keys and formats unchanged.
+ *
+ * Playlists are local-only. Older builds also kept copies under a
+ * per-account scope inside the same local profile; the first read
+ * after updating consolidates those scopes into the profile's local
+ * scope (newer record wins, a newer deletion still deletes) and
+ * removes the emptied scope keys, so nothing local is lost or left
+ * unreachable. Extra profiles only ever consolidate their own scopes.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getFirebaseAuth } from '../config/firebase';
 import { getUserId } from './userService';
-import { profileScopedScope, isDefaultProfile } from './profileService';
+import { profileScopedScope } from './profileService';
 import { cleanTrackArtistFields } from './artistService';
 
 const PREFIX = '@loma/playlists/v1/';
 export const GUEST_SCOPE = 'guest';
-export const SYNC_TRACK_BATCH = 200;
+export const IMPORT_TRACK_BATCH = 200;
 
 
 // Every local read/write goes through one chain. Playlist operations are
 // user-driven and infrequent; a single lock keeps index and records
-// consistent (including the guest -> account move) without deadlocks.
-// Network work (migration fetch, sync push) happens outside the lock.
+// consistent (including scope consolidation) without deadlocks.
 let lockChain = Promise.resolve();
 export function serialized(task) {
   const run = lockChain.catch(() => {}).then(task);
@@ -26,27 +31,16 @@ export function serialized(task) {
   return run;
 }
 
-let firebaseUnavailable = false;
-function currentAuthUid() {
-  if (firebaseUnavailable) return null;
-  try {
-    return getFirebaseAuth().currentUser?.uid || null;
-  } catch (_) {
-    // No Firebase configuration (guest-only build): remember it instead
-    // of retrying (and logging) on every playlist operation.
-    firebaseUnavailable = true;
-    return null;
-  }
-}
-
 function isGuestId(value) {
   return !value || value === GUEST_SCOPE || String(value).startsWith('usr_');
 }
 
 /**
- * Resolve the storage scope for a caller-provided user id. An explicit
- * account uid is respected; a guest/anonymous local id maps to the
- * signed-in uid when a session exists, otherwise to the guest scope.
+ * Resolve the local storage scope for a caller-provided user id. A
+ * stored non-guest id (kept from an older build) names the scope its
+ * playlists already live under; a guest id maps to the guest scope.
+ * Local profiles isolate playlists: extra profiles get their own
+ * scope namespace, the default profile keeps the legacy scopes.
  */
 export async function resolvePlaylistScope(userId) {
   return (await resolveScopeInfo(userId)).scope;
@@ -54,23 +48,14 @@ export async function resolvePlaylistScope(userId) {
 
 export async function resolveScopeInfo(userId) {
   const explicit = userId == null ? '' : String(userId).trim();
-  const authUid = currentAuthUid();
-  // Local profiles isolate playlists: extra profiles get their own
-  // scope namespace and stay local-only (authUid null), so the same
-  // Firebase account can never merge two profiles' playlists through
-  // the cloud. The default profile keeps the legacy scopes.
-  const localOnly = !isDefaultProfile();
-  const scoped = (scope) => profileScopedScope(scope);
   if (explicit && !isGuestId(explicit)) {
-    return { scope: scoped(explicit), authUid: localOnly ? null : authUid };
+    return { scope: profileScopedScope(explicit) };
   }
-  if (authUid && !localOnly) return { scope: authUid, authUid };
-  if (explicit) return { scope: scoped(GUEST_SCOPE), authUid: null };
   try {
     const id = await getUserId();
-    if (id && !isGuestId(id)) return { scope: scoped(String(id)), authUid: null };
+    if (id && !isGuestId(id)) return { scope: profileScopedScope(String(id)) };
   } catch (_) { /* fall through to guest */ }
-  return { scope: scoped(GUEST_SCOPE), authUid: null };
+  return { scope: profileScopedScope(GUEST_SCOPE) };
 }
 
 export function indexKey(scope) {
@@ -85,7 +70,7 @@ function scopePrefix(scope) {
   return `${PREFIX}${encodeURIComponent(scope)}/playlist/`;
 }
 
-/** JSON-safe copy: Firestore timestamps become epoch millis. */
+/** JSON-safe copy: timestamp-like values become epoch millis. */
 export function sanitize(value) {
   if (value == null) return value;
   if (typeof value?.toMillis === 'function') return value.toMillis();
@@ -123,7 +108,6 @@ export function summaryFromRecord(record) {
     snapshot: record.snapshot || null,
     importPending: record.importPending === true,
     deleted: record.deleted === true,
-    pendingSync: record.pendingSync === true,
   };
 }
 
@@ -135,8 +119,10 @@ export function normalizeRecord(raw, playlistId) {
   const tracks = Array.isArray(raw.tracks)
     ? raw.tracks.filter(track => track && typeof track === 'object')
       .map(track => cleanTrackArtistFields(track)) : [];
+  // Legacy remote-sync bookkeeping never survives a rewrite.
+  const { pendingSync, cloudSyncedAt, ...rest } = raw;
   return {
-    ...raw,
+    ...rest,
     id: String(raw.id || playlistId),
     name: raw.name || '',
     description: raw.description || '',
@@ -146,11 +132,9 @@ export function normalizeRecord(raw, playlistId) {
     snapshot: raw.snapshot || null,
     importPending: raw.importPending === true,
     deleted: raw.deleted === true,
-    deletedAt: raw.deletedAt ?? null,
-    pendingSync: raw.pendingSync === true,
+    deletedAt: toMillis(raw.deletedAt),
     createdAt: toMillis(raw.createdAt),
     updatedAt: toMillis(raw.updatedAt),
-    cloudSyncedAt: toMillis(raw.cloudSyncedAt),
     tracks,
     trackCount: tracks.length,
   };
@@ -182,12 +166,11 @@ export async function loadIndex(scope) {
   if (value && Array.isArray(value.playlists)) {
     return {
       version: 1,
-      cloudMigratedAt: value.cloudMigratedAt ?? null,
-      cloudMigratedFor: value.cloudMigratedFor ?? null,
-      playlists: value.playlists.filter(entry => entry && entry.id),
+      playlists: value.playlists.filter(entry => entry && entry.id)
+        .map(({ pendingSync, ...entry }) => entry),
     };
   }
-  const index = { version: 1, cloudMigratedAt: null, cloudMigratedFor: null, playlists: [] };
+  const index = { version: 1, playlists: [] };
   if (typeof AsyncStorage.getAllKeys === 'function') {
     const prefix = scopePrefix(scope);
     const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(prefix));
@@ -218,27 +201,81 @@ export async function saveRecord(scope, index, record) {
 }
 
 /**
- * Move guest playlists into the signed-in account scope. Tombstones are
- * dropped (they only ever referred to the guest copy); on an id conflict
- * the account copy wins. Must be called inside serialized().
+ * Consolidate every other playlist scope belonging to the same local
+ * profile into `scope`, once per scope per session. Must be called
+ * inside serialized(). Records move only after the target copy is
+ * safely written; a corrupt source record is left exactly where it
+ * is (and retried on the next launch) instead of being deleted.
+ * Deletion tombstones left by older builds are purged: a tombstone
+ * newer than the surviving copy still deletes it, an older one does
+ * not resurrect anything.
  */
-export async function mergeGuestIntoScope(scope, authUid) {
-  const guestScope = profileScopedScope(GUEST_SCOPE);
-  if (scope === guestScope || authUid !== scope) return;
-  const guestIndex = await loadIndex(guestScope);
-  if (!guestIndex.playlists.length) return;
-  const index = await loadIndex(scope);
-  for (const entry of guestIndex.playlists) {
-    const guestRecord = await loadRecord(guestScope, entry.id).catch(() => null);
-    if (guestRecord && !guestRecord.deleted) {
-      const existing = await loadRecord(scope, entry.id).catch(() => null);
-      if (!existing) {
-        await saveRecord(scope, index, { ...guestRecord, pendingSync: true, updatedAt: Date.now() });
-      }
-    }
-    await AsyncStorage.removeItem(recordKey(guestScope, entry.id));
+const consolidatedScopes = new Set();
+
+function scopeBelongsToProfile(scope, targetScope) {
+  const match = /^profile:([A-Za-z0-9_-]+):/.exec(targetScope);
+  if (match) return scope.startsWith(`profile:${match[1]}:`);
+  return !scope.startsWith('profile:');
+}
+
+export async function consolidateLocalPlaylistScopes(scope) {
+  if (consolidatedScopes.has(scope)) return;
+  consolidatedScopes.add(scope);
+  try {
+    await consolidateScopesInto(scope);
+  } catch (error) {
+    // Never block playlist use on consolidation; retry next operation.
+    consolidatedScopes.delete(scope);
+    console.warn('[Playlists] Consolidação local pendente:', error?.message);
   }
-  await AsyncStorage.removeItem(indexKey(guestScope));
+}
+
+async function consolidateScopesInto(scope) {
+  if (typeof AsyncStorage.getAllKeys !== 'function') return;
+  const keys = await AsyncStorage.getAllKeys().catch(() => []);
+  const scopes = new Set();
+  for (const key of keys) {
+    if (!String(key).startsWith(PREFIX)) continue;
+    const segment = String(key).slice(PREFIX.length).split('/')[0];
+    try { scopes.add(decodeURIComponent(segment)); } catch (_) { /* skip */ }
+  }
+  const sources = [...scopes].filter(other =>
+    other !== scope && scopeBelongsToProfile(other, scope));
+  const index = await loadIndex(scope);
+  let indexChanged = false;
+  // Purge this scope's own leftover tombstones.
+  for (const entry of [...index.playlists]) {
+    if (!entry.deleted) continue;
+    await AsyncStorage.removeItem(recordKey(scope, entry.id));
+    index.playlists = index.playlists.filter(item => item.id !== entry.id);
+    indexChanged = true;
+  }
+  for (const source of sources) {
+    const sourceIndex = await loadIndex(source);
+    let sourceClean = true;
+    for (const entry of sourceIndex.playlists) {
+      const record = await loadRecord(source, entry.id).catch(() => undefined);
+      if (record === undefined) { sourceClean = false; continue; }
+      if (record) {
+        const existing = await loadRecord(scope, entry.id).catch(() => null);
+        if (record.deleted) {
+          const deletedAt = record.deletedAt || record.updatedAt || 0;
+          if (existing && deletedAt >= (existing.updatedAt || 0)) {
+            await AsyncStorage.removeItem(recordKey(scope, entry.id));
+            index.playlists = index.playlists.filter(item => item.id !== entry.id);
+            indexChanged = true;
+          }
+        } else if (!existing
+            || (record.updatedAt || 0) > (existing.updatedAt || 0)) {
+          await saveRecord(scope, index, record);
+          indexChanged = false; // saveRecord already persisted the index
+        }
+      }
+      await AsyncStorage.removeItem(recordKey(source, entry.id));
+    }
+    if (sourceClean) await AsyncStorage.removeItem(indexKey(source));
+  }
+  if (indexChanged) await saveIndex(scope, index);
 }
 
 export function trackIdentityKeys(track) {

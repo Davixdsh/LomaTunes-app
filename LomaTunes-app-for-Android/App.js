@@ -4,7 +4,6 @@
  * Entry point of the React Native/Expo app.
  *
  * Features:
- * - Firebase initialization
  * - Navigation setup (tabs + stack)
  * - Global dark theme
  * - Global state management
@@ -27,7 +26,6 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { initializeFirebase } from './src/config/firebase';
 import { startupCacheCheck } from './src/services/cacheMaintenanceService';
 import { refreshImportedPlaylists } from './src/services/playlistImport';
 import { loadProfiles, onProfileChange } from './src/services/profileService';
@@ -234,14 +232,8 @@ function AppNavigator() {
 }
 
 export default function App() {
-  // Firebase is initialized synchronously on the first render, before
-  // any screen mounts and calls getCurrentUser(). The app is not blocked
-  // behind a login screen: Home is the first page shown.
-  const [firebaseReady] = useState(() => {
-    initializeFirebase();
-    return true;
-  });
-
+  // The app is not blocked behind a login screen: Home is the first
+  // page shown, on local data; Google login is optional in Profile.
   useEffect(startBoxCompanion, []);
 
   // Local profiles: load before the main menu. With two or more
@@ -311,9 +303,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [profileGate.chosen, profileGate.activeId]);
 
-  // firebaseReady ensures initializeFirebase() ran before the screens
-  // render, without adding an unnecessary loading state.
-  if (!firebaseReady || !profileGate.ready) {
+  if (!profileGate.ready) {
     return null;
   }
 

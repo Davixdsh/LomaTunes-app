@@ -38,17 +38,12 @@ export function WifiEntry({ navigation, pageScrollRef, pageOffsetRef }) {
 }
 
 /**
- * Profile action buttons: login/logout, approved lyrics, configure
- * lyrics, LomaTunesBox, test Firebase and Wi-Fi.
+ * Profile action buttons: Google login, approved lyrics, configure
+ * lyrics, LomaTunesBox and Wi-Fi.
  */
 export default function ProfileActions({
-  user,
   navigation,
-  firebaseStatus,
-  checkingFirebase,
-  probeFirebase,
   openLogin,
-  handleLogout,
   onOpenApprovals,
   onOpenLyricsSettings,
   pageScrollRef,
@@ -109,19 +104,11 @@ export default function ProfileActions({
     <>
       {/* Action Buttons */}
       <View style={styles.actions}>
-        {user?.isAnonymous ? (
-          <Focusable id="profile-login" group="profile" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={openLogin}>
-            <TouchableOpacity focusable={false} style={styles.loginButton} onPress={openLogin}>
-              <Text style={styles.loginButtonText}>Fazer Login</Text>
-            </TouchableOpacity>
-          </Focusable>
-        ) : (
-          <Focusable id="profile-logout" group="profile" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleLogout}>
-            <TouchableOpacity focusable={false} style={styles.logoutButton} onPress={handleLogout}>
-              <Text style={styles.logoutButtonText}>Sair da Conta</Text>
-            </TouchableOpacity>
-          </Focusable>
-        )}
+        <Focusable id="profile-login" group="profile" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={openLogin}>
+          <TouchableOpacity focusable={false} style={styles.loginButton} onPress={openLogin}>
+            <Text style={styles.loginButtonText}>Fazer Login</Text>
+          </TouchableOpacity>
+        </Focusable>
       </View>
 
       {/* Local profiles: add right below login; switching lives on the
@@ -239,13 +226,6 @@ export default function ProfileActions({
         </>
       )}
 
-      <Focusable id="profile-firebase-check" group="profile" order={4} scrollRef={pageScrollRef}
-        scrollOffsetRef={pageOffsetRef} onPress={probeFirebase}>
-        <TouchableOpacity focusable={false} style={styles.loginButton} onPress={probeFirebase} disabled={checkingFirebase}>
-          <Text style={styles.loginButtonText}>Testar Firebase</Text>
-        </TouchableOpacity>
-      </Focusable>
-      {!!firebaseStatus && <Text accessibilityLiveRegion="polite" style={styles.infoText}>{firebaseStatus}</Text>}
       <Focusable id="profile-data-management" group="profile" order={5} scrollRef={pageScrollRef}
         scrollOffsetRef={pageOffsetRef} onPress={() => navigation.navigate('DataManagement')}>
         <TouchableOpacity focusable={false} style={styles.loginButton}

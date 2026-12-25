@@ -5,8 +5,7 @@
  *
  * Features:
  * - Show user information
- * - Login (navigates to the authentication screen)
- * - Logout
+ * - Login (navigates to the Google authentication screen)
  * - Usage statistics
  * - "Diagnóstico e Logs" button below About, opening its own screen
  * - Working vertical scrolling + D-pad support (focus scrolls the page)
@@ -43,11 +42,7 @@ export default function ProfileScreen({ navigation }) {
     stats,
     loading,
     runtimeInfo,
-    firebaseStatus,
-    checkingFirebase,
-    probeFirebase,
     openLogin,
-    handleLogout,
   } = useProfileData(navigation);
   const [approvalsVisible, setApprovalsVisible] = useState(false);
   const [lyricsSettingsVisible, setLyricsSettingsVisible] = useState(false);
@@ -90,13 +85,8 @@ export default function ProfileScreen({ navigation }) {
       <ProfileHeader user={user} stats={stats} />
 
       <ProfileActions
-        user={user}
         navigation={navigation}
-        firebaseStatus={firebaseStatus}
-        checkingFirebase={checkingFirebase}
-        probeFirebase={probeFirebase}
         openLogin={openLogin}
-        handleLogout={handleLogout}
         onOpenApprovals={() => setApprovalsVisible(true)}
         onOpenLyricsSettings={openLyricsSettings}
         pageScrollRef={pageScrollRef}

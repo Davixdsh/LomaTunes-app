@@ -52,10 +52,10 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     const currentSession = session.current;
     setSaving(true);
     try {
-      if (scope.current !== getPreferenceScope()) throw new Error('A conta mudou. Feche e reabra esta janela.');
-      const result = await action();
+      if (scope.current !== getPreferenceScope()) throw new Error('O perfil mudou. Feche e reabra esta janela.');
+      await action();
       if (currentSession !== session.current) return;
-      setMessage(result.cloud === 'synced' ? 'Preferência sincronizada no Firebase.' : 'Salvo no aparelho; Firebase pendente.');
+      setMessage('Salvo neste aparelho.');
       await onChanged?.(openedTrack, { type });
     } catch (error) { if (currentSession === session.current) setMessage(`Não foi possível salvar: ${error.message}`); }
     finally { if (currentSession === session.current) setSaving(false); }

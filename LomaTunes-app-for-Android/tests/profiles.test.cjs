@@ -175,8 +175,7 @@ test('disposable caches are shared between profiles, identity is Google-first', 
 
   // Connected Google identity wins outright in the profile header:
   // with no real account name/photo yet it shows a neutral connected
-  // label, never the LomaTunes (Firebase) login's name/photo -- that
-  // fallback is what displayed another login's name as the Google
+  // label, never a local placeholder presented as the Google
   // account's. Same rule on the Profile tab.
   const header = read('src/screens/profile/ProfileHeader.js');
   assert.match(header, /ytConnected \? \(ytAccount\?\.avatarUrl \|\| ''\) : \(user\?\.photoURL/);
@@ -268,7 +267,7 @@ test('delete profile UI and data wiring', () => {
   // Partial failure keeps the profile and reports honestly.
   assert.match(body, /O perfil continua na lista/);
   assert.match(body, /removeProfile\(profileId\)/);
-  // Extra profiles never synced: no cloud deletion in this path.
+  // No remote account copy exists to delete in this path.
   assert.doesNotMatch(body, /clearCloudUserData/);
 
   // Offline file deletion exists on both bridges and in the shared

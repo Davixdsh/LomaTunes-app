@@ -4,17 +4,15 @@
  * Cache = disposable: lyrics, media files, covers. Clearing it never
  * touches user data. Data = local app data (playlists, favorites,
  * history/recommendation profile, preferences, offline registry,
- * diagnostics) plus every cache, the synced Firestore copies, and
- * the active profile's Google/YouTube session (signed out). Other
- * profiles and their accounts are untouched.
+ * diagnostics) plus every cache and the active profile's
+ * Google/YouTube session (signed out). Other profiles and their
+ * accounts are untouched. There is no remote account copy.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearLyricsCache } from './lyricsService';
 import { clearMediaCache, mediaCacheStats } from './cacheMaintenanceService';
 import { clearCoverCache } from './coverCacheService';
 import { getActiveProfileId, DEFAULT_PROFILE_ID, clearActiveProfileIdentity, loadProfiles, resetProfilesMemory, profileScopedKeyFor, removeProfile } from './profileService';
-import { getUserId, logoutUser } from './userService';
-import { clearCloudUserData } from './musicService';
 import { resetRecommendationProfileMemory } from './recommendationProfileService';
 import { resetMusicPreferencesMemory } from './musicPreferencesService';
 import { resetOfflineMemory, deleteUnreferencedOfflineFiles, getOfflineUsage } from './offlineService';
@@ -80,21 +78,8 @@ const DATA_KEY_PREFIXES = ['@loma', '@lomatunes'];
 
 export async function clearProfileData() {
   let removedKeys = 0;
-  let cloudRemoved = 0;
   try {
     const activeId = getActiveProfileId();
-    // Cloud first, while the account id is still stored: deleting only
-    // local keys let Firestore History/Most-played/Playlists refill the
-    // app on the next read/play. Extra profiles never synced, so their
-    // clear must not touch the shared Firebase account data.
-    if (activeId === DEFAULT_PROFILE_ID) {
-      const userId = await getUserId().catch(() => null);
-      const cloud = await clearCloudUserData(userId);
-      if (cloud.success === false) {
-        return { success: false, error: `Não foi possível apagar os dados da conta: ${cloud.error}` };
-      }
-      cloudRemoved = cloud.removed || 0;
-    }
     // Both YouTube credentials (official code + web session) for the
     // ACTIVE profile only: its sessions
     // file is per-profile, other profiles stay connected.
@@ -151,7 +136,7 @@ export async function clearProfileData() {
   clearSearchCache();
   clearAudioSourceCache();
   const cache = await clearAllCache();
-  return { success: true, removed: removedKeys + cloudRemoved + (cache.removed || 0), removedKeys, cloudRemoved };
+  return { success: true, removed: removedKeys + (cache.removed || 0), removedKeys };
 }
 
 const OFFLINE_REGISTRY_KEY = '@lomatunes_offline_v1';
@@ -174,8 +159,7 @@ function offlinePathsOf(raw) {
  * code + web session, encrypted per profile), consent, playlists,
  * favorites, history/recommendations, preferences, downloads/offline
  * registry and files no other profile references, Home cache and
- * every namespaced key. Extra profiles never synced, so the shared
- * Firebase account copy is never touched here. Shared disposable
+ * every namespaced key. Shared disposable
  * caches (lyrics/covers/media) stay, as decided. The default profile
  * cannot be deleted. Deleting the active profile returns to the
  * default one, with the Python session swapped before the remount.
@@ -274,18 +258,13 @@ export async function deleteProfile(profileId) {
   }
 }
 
-/** App-wide clear: every profile, every Google and web session, the synced
- * account data and the LomaTunes login. Separate from the per-profile
- * clear above, which touches only the active profile. */
+/** App-wide clear: every profile and every Google and web session.
+ * Separate from the per-profile clear above, which touches only the
+ * active profile. */
 export async function clearAppData() {
   try {
     const snapshot = await loadProfiles().catch(() => null);
     const profileIds = snapshot?.profiles?.map(p => p.id) || [DEFAULT_PROFILE_ID];
-    const userId = await getUserId().catch(() => null);
-    const cloud = await clearCloudUserData(userId);
-    if (cloud.success === false) {
-      return { success: false, error: `Não foi possível apagar os dados da conta: ${cloud.error}` };
-    }
     for (const id of profileIds) {
       await youtubeAuthSetProfile(id).catch(() => null);
       await youtubeAuthClearAll().catch(() => null);
@@ -293,7 +272,6 @@ export async function clearAppData() {
     }
     await youtubeAuthSetProfile(DEFAULT_PROFILE_ID).catch(() => null);
     notifyYouTubeAccountChanged({ signedIn: false });
-    await logoutUser().catch(() => null);
     // Every offline file goes with the app data (no profile registry
     // survives to reference one). Sweep before the keys so a failure
     // can be retried with the registries still readable.
@@ -304,8 +282,7 @@ export async function clearAppData() {
     const keys = typeof AsyncStorage.getAllKeys === 'function'
       ? await AsyncStorage.getAllKeys() : [];
     const dataKeys = keys.filter(key =>
-      DATA_KEY_PREFIXES.some(prefix => String(key).startsWith(prefix))
-      || String(key).startsWith('firebase:'));
+      DATA_KEY_PREFIXES.some(prefix => String(key).startsWith(prefix)));
     if (dataKeys.length && typeof AsyncStorage.multiRemove === 'function') {
       await AsyncStorage.multiRemove(dataKeys);
     } else {
@@ -318,8 +295,8 @@ export async function clearAppData() {
     clearSearchCache();
     clearAudioSourceCache();
     const cache = await clearAllCache();
-    return { success: true, removed: dataKeys.length + (cloud.removed || 0) + (cache.removed || 0),
-             removedKeys: dataKeys.length, cloudRemoved: cloud.removed || 0 };
+    return { success: true, removed: dataKeys.length + (cache.removed || 0),
+             removedKeys: dataKeys.length };
   } catch (error) {
     return { success: false, error: error?.message || String(error) };
   }

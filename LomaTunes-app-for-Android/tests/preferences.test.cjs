@@ -7,32 +7,18 @@ const tick=()=>new Promise(r=>setTimeout(r,0));
 let count=0;
 async function test(name,fn){await fn();count++;console.log(`PASS ${name}`);}
 function environment(){
- const database=new Map();let online=true;const auth={currentUser:{uid:'user-A'}};const reads=[],writes=[];
- const pathOf=(...parts)=>parts.slice(1).join('/');
- const snapshot=key=>({exists:()=>database.has(key),data:()=>JSON.parse(JSON.stringify(database.get(key)||{}))});
- const firestore={
-  doc:pathOf,collection:pathOf,
-  getDoc:async key=>{reads.push(key);if(!online)throw Object.assign(Error('offline'),{code:'unavailable'});return snapshot(key);},
-  getDocs:async prefix=>{if(!online)throw Error('offline');return {forEach:fn=>{for(const key of database.keys())if(key.startsWith(prefix+'/'))fn({id:key.slice(prefix.length+1),data:()=>database.get(key)});}};},
-  runTransaction:async(_db,run)=>{if(!online)throw Object.assign(Error('offline'),{code:'unavailable'});const pending=[];
-   const result=await run({get:async key=>snapshot(key),set:(key,value)=>pending.push([key,value])});
-   for(const [key,value] of pending){database.set(key,JSON.parse(JSON.stringify(value)));writes.push(key);}return result;
-  },
- };
- const h=harness({'firebase/firestore':firestore,'../config/firebase':{getDb:()=>({}),getFirebaseAuth:()=>auth,ensurePreferencesSession:async()=>{
-  if(!auth.currentUser){if(!online)throw Error('offline');auth.currentUser={uid:'anonymous-device',isAnonymous:true};}return auth.currentUser;
- }},
+ const h=harness({
   './musicService':{getMostPlayed:async()=>({tracks:[]}),getHistory:async()=>({history:[]})}});
  const prefs=h.load('src/services/musicPreferencesService.js');h.mocks['./musicPreferencesService']=prefs;
- return {h,prefs,auth,database,reads,writes,offline:()=>online=false,online:()=>online=true};
+ return {h,prefs,offline:()=>{},online:()=>{}};
 }
 module.exports={environment,song,studio,clip};
 if(require.main===module)(async()=>{
-await test('shared approval is saved but never replaces a selected track',async()=>{
+await test('local approval is saved but never replaces a selected track',async()=>{
  const e=environment();const result=await e.prefs.approveStudioVersion(song(),{...studio,uri:'https://media.test/file?token=private'});
- assert.equal(result.cloud,'synced');assert.equal(result.approved.uri,'https://www.youtube.com/watch?v=abcdefghijk');
- assert.ok(e.writes[0].startsWith('MusicKnowledge/'));
- assert.ok(!JSON.stringify([...e.database.values()]).includes('private'));
+ assert.equal(result.approved.uri,'https://www.youtube.com/watch?v=abcdefghijk');
+ assert.equal(result.scope,'guest');
+ assert.ok(!JSON.stringify([...e.h.stored.values()]).includes('private'));
  e.h.remote(async()=>{throw Error('No search should be needed');});
  const chosen=await e.h.load('src/services/audioSourceService.js').resolveAudioSource({...song(),resultType:'song'});
  assert.equal(chosen.videoId,'original123');
@@ -53,31 +39,40 @@ await test('marking an approved source as non-studio clears approval without cha
  assert.equal((await e.prefs.getSongPreferences(song())).approved,null);
  assert.equal((await e.h.load('src/services/audioSourceService.js').resolveAudioSource(studio)).videoId,studio.videoId);
 });
-await test('visitor decisions synchronize anonymously and can be read from another account',async()=>{
- const e=environment();e.auth.currentUser=null;
- const guest=await e.prefs.approveStudioVersion(song(),studio);assert.equal(guest.cloud,'synced');assert.equal(e.auth.currentUser.isAnonymous,true);assert.ok(e.writes[0].startsWith('MusicKnowledge/'));
- e.auth.currentUser={uid:'user-B'};assert.equal((await e.prefs.getSongPreferences(song())).approved.videoId,'abcdefghijk');
- e.auth.currentUser=null;assert.equal((await e.prefs.getSongPreferences(song())).approved.videoId,'abcdefghijk');
+await test('decisions need no account and stay in the local profile scope',async()=>{
+ const e=environment();
+ const guest=await e.prefs.approveStudioVersion(song(),studio);
+ assert.equal(guest.scope,'guest');
+ assert.equal((await e.prefs.getSongPreferences(song())).approved.videoId,'abcdefghijk');
+ assert.ok([...e.h.stored.keys()].some(key=>key.startsWith('@loma/music-preferences/v1/guest/song_')));
 });
-await test('offline decisions are applied locally and retried into a Firebase transaction',async()=>{
- const e=environment();e.offline();const local=await e.prefs.rejectStudioVersion(song(),studio);
- assert.equal(local.cloud,'pending');assert.ok(local.rejectedAudioIds.includes('abcdefghijk'));assert.equal(e.writes.length,0);
- e.online();const result=await e.prefs.retryMusicPreferenceSync(song());assert.equal(result.cloud,'synced');assert.equal(result.pending,0);
- assert.ok([...e.database.values()].some(value=>value.rejectedAudioIds?.includes('abcdefghijk')));
+await test('older per-account preference scope consolidates into the local scope',async()=>{
+ const e=environment();const id=e.prefs.recordingPreferenceId(song());
+ e.h.stored.set(`@loma/music-preferences/v1/former-account/${id}`,
+  JSON.stringify({data:{approved:{videoId:studio.videoId,title:studio.title,artist:studio.artist},rejectedAudioIds:[],feedback:'liked',offsets:{},approvedLyrics:null},pending:[{type:'approve'}]}));
+ e.h.stored.set('@loma/music-preferences/v1/former-account/player_settings',
+  JSON.stringify({data:{dataSaver:true,lyricsDisplay:{fontScale:1.4}}}));
+ const result=await e.prefs.getSongPreferences(song());
+ assert.equal(result.approved.videoId,studio.videoId);assert.equal(result.feedback,'liked');
+ const settings=await e.prefs.getPlayerPreferences();
+ assert.equal(settings.dataSaver,true);assert.equal(settings.lyricsDisplay.fontScale,1.4);
+ assert.ok(![...e.h.stored.keys()].some(key=>key.includes('former-account')),
+  'emptied older scope keys are removed after consolidation');
+ const list=await e.prefs.listApprovedChoices();
+ assert.equal(list.records.length,1);assert.equal(list.records[0].approved.videoId,studio.videoId);
 });
 await test('concurrent approve/reject operations keep the final decision and pending state consistent',async()=>{
  const e=environment();await Promise.all([e.prefs.approveStudioVersion(song(),studio),e.prefs.rejectStudioVersion(song(),studio)]);
- for(let i=0;i<10;i++)await tick();const data=await e.prefs.getSongPreferences(song(),{cloud:false});
- assert.equal(data.pending,0);assert.equal(data.approved,null);assert.ok(data.rejectedAudioIds.includes('abcdefghijk'));
+ for(let i=0;i<10;i++)await tick();const data=await e.prefs.getSongPreferences(song());
+ assert.equal(data.approved,null);assert.ok(data.rejectedAudioIds.includes('abcdefghijk'));
 });
 await test('local preferences survive restart and a storage error rolls back the new decision',async()=>{
- const original=environment();original.offline();await original.prefs.approveStudioVersion(song(),studio);
+ const original=environment();await original.prefs.approveStudioVersion(song(),studio);
  const restarted=environment();for(const [key,value] of original.h.stored)restarted.h.stored.set(key,value);
- const restored=await restarted.prefs.getSongPreferences(song(),{cloud:false});assert.equal(restored.approved.videoId,studio.videoId);assert.equal(restored.pending,1);
+ const restored=await restarted.prefs.getSongPreferences(song());assert.equal(restored.approved.videoId,studio.videoId);
  const storage=restarted.h.mocks['@react-native-async-storage/async-storage'];storage.setItem=async()=>{throw Error('Storage full');};
  await assert.rejects(()=>restarted.prefs.rejectStudioVersion(song(),studio),/Storage full/);
- const unchanged=await restarted.prefs.getSongPreferences(song(),{cloud:false});assert.equal(unchanged.approved.videoId,studio.videoId);assert.equal(unchanged.rejectedAudioIds.length,0);
- assert.equal(restarted.writes.length,0);
+ const unchanged=await restarted.prefs.getSongPreferences(song());assert.equal(unchanged.approved.videoId,studio.videoId);assert.equal(unchanged.rejectedAudioIds.length,0);
 });
 await test('liked songs rank first, blocked songs leave recommendations but manual search stays available',async()=>{
  const e=environment(),a=song('abcdefghijk','A'),b=song('bcdefghijkl','B'),c=song('cdefghijklm','C');
