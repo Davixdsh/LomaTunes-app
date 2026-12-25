@@ -156,6 +156,11 @@ async function consolidateHomeCache(userId) {
       if (!tail.endsWith(profileSuffix)) continue;
       const sourceId = tail.slice(0, tail.length - profileSuffix.length);
       if (!sourceId || sourceId === encodeURIComponent(targetId)) continue;
+      // The default profile has no suffix, so without this guard an
+      // extra profile's snapshot (<id>::profile:<profile>) would be
+      // absorbed into the default profile and its key deleted --
+      // profiles must never consolidate into each other.
+      if (sourceId.includes('::profile:')) continue;
       if (!sources.has(kind)) sources.set(kind, []);
       sources.get(kind).push(text);
     }

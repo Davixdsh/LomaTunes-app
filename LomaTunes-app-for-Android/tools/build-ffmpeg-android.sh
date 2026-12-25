@@ -144,11 +144,27 @@ build_abi() { # abi triple arch cpu arch-cflags arch-ldflags machine interp
   # detection result (config_components.h) and the configuration
   # string embedded in the shipped binary.
   local components="$build/config_components.h"
+  # Every pinned component, not just the protocol/muxer pair: a
+  # misspelled component name in the pin (the f32le-muxer class
+  # of bug) must fail here, not on Davi's device.
   for macro in CONFIG_PIPE_PROTOCOL CONFIG_HTTPS_PROTOCOL \
                CONFIG_HTTP_PROTOCOL CONFIG_TCP_PROTOCOL \
                CONFIG_TLS_PROTOCOL CONFIG_FILE_PROTOCOL \
-               CONFIG_CRYPTO_PROTOCOL CONFIG_PCM_F32LE_MUXER \
-               CONFIG_PCM_F32LE_ENCODER; do
+               CONFIG_CRYPTO_PROTOCOL CONFIG_UDP_PROTOCOL \
+               CONFIG_PCM_F32LE_MUXER CONFIG_PCM_F32LE_ENCODER \
+               CONFIG_MOV_DEMUXER CONFIG_MATROSKA_DEMUXER \
+               CONFIG_OGG_DEMUXER CONFIG_MP3_DEMUXER \
+               CONFIG_FLAC_DEMUXER CONFIG_WAV_DEMUXER \
+               CONFIG_AAC_DEMUXER CONFIG_AAC_DECODER \
+               CONFIG_MP3FLOAT_DECODER CONFIG_OPUS_DECODER \
+               CONFIG_VORBIS_DECODER CONFIG_FLAC_DECODER \
+               CONFIG_ALAC_DECODER CONFIG_PCM_S16LE_DECODER \
+               CONFIG_PCM_F32LE_DECODER CONFIG_AAC_PARSER \
+               CONFIG_OPUS_PARSER CONFIG_VORBIS_PARSER \
+               CONFIG_MPEGAUDIO_PARSER CONFIG_FLAC_PARSER \
+               CONFIG_EXTRACT_EXTRADATA_BSF CONFIG_NULL_FILTER \
+               CONFIG_ANULL_FILTER CONFIG_ARESAMPLE_FILTER \
+               CONFIG_AFORMAT_FILTER; do
     grep -q "^#define $macro 1\$" "$components" \
       || { echo "$abi FFmpeg built without $macro" >&2; exit 1; }
   done

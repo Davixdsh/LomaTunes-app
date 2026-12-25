@@ -105,6 +105,9 @@ const PERMANENT_PLAYER_CODES = new Set([
   // so these must never enter the retry/URL-renewal ladder.
   'AUDIO_ENGINE_OUTPUT_PROTOCOL_UNAVAILABLE',
   'AUDIO_ENGINE_OUTPUT_FORMAT_UNAVAILABLE',
+  // No CA trust store for https (Android launcher fail-closed):
+  // a fresh signed URL cannot create it.
+  'AUDIO_ENGINE_CA_UNAVAILABLE',
 ]);
 // YTDLP_AUTH_REQUIRED is deliberately NOT permanent: without any login
 // it is the bot check answering one extraction client, and the bounded
@@ -138,7 +141,8 @@ export function isRetryablePlayerLoadError(error) {
   // Same guard by engine stage, in case a native build reports
   // the output-side stage under the generic load-failed code.
   const engineStage = error.engineStage || error.diagnostic?.stage || '';
-  if (engineStage === 'output-pipe-init' || engineStage === 'output-format-init') return false;
+  if (engineStage === 'output-pipe-init' || engineStage === 'output-format-init'
+      || engineStage === 'output-filter-init' || engineStage === 'ca-bundle') return false;
   const httpStatus = getHttpStatus(error);
   // 400 from extraction is the invalid-argument shape rejection: a
   // fresh extraction (alternate client) is a different payload, so it

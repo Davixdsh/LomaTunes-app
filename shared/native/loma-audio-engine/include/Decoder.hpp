@@ -39,12 +39,13 @@ std::vector<std::string> buildFfmpegArgs(const DecoderConfig& config);
 // flattened, bounded. Never log raw stderr.
 std::string sanitizeFfmpegStderr(const std::string& raw);
 // Diagnostic stage from FFmpeg's own words + exit code:
-// output-pipe-init / output-format-init / input-protocol-init /
-// tls-handshake / http-open / container-probe /
-// stream-selection / decoder-init / pcm-decode. The output-*
-// stages are broken-payload failures (pipe protocol or f32le
-// muxer missing from the binary): callers must not retry them
-// with a fresh URL.
+// output-pipe-init / output-format-init / output-filter-init /
+// ca-bundle / input-protocol-init / tls-handshake / http-open /
+// container-probe / stream-selection / decoder-init /
+// pcm-decode. The output-* and ca-bundle stages are
+// broken-payload failures (pipe protocol, f32le muxer/encoder,
+// resample filter or CA trust store missing): callers must not
+// retry them with a fresh URL.
 std::string classifyFfmpegStage(const std::string& sanitizedStderr,
                                 int exitCode, bool remoteInput);
 

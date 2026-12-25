@@ -215,6 +215,8 @@ struct AudioEngineFacade::Impl {
           CaptureFfmpegOutput(ffmpeg, L"-hide_banner -version");
       const std::string protocols =
           CaptureFfmpegOutput(ffmpeg, L"-hide_banner -protocols");
+      const std::string formats =
+          CaptureFfmpegOutput(ffmpeg, L"-hide_banner -formats");
       // CaptureFfmpegOutput flattens newlines to spaces, so a
       // protocol is a space-delimited token. https is the input
       // side, pipe the stdout-PCM output side; both missing
@@ -229,6 +231,9 @@ struct AudioEngineFacade::Impl {
           " path=" + ffmpeg + " size=" + std::to_string(size) +
           " https=" + (hasProtocol("https") ? "true" : "false") +
           " pipe=" + (hasProtocol("pipe") ? "true" : "false") +
+          " f32le=" +
+          (formats.find(" f32le ") != std::string::npos ? "true"
+                                                         : "false") +
           " version=" + version.substr(0, 160));
     }
     loma::api::Config config;
@@ -276,16 +281,20 @@ struct AudioEngineFacade::Impl {
           break;
         case EventType::Error:
           // Surfaced as-is: Testing has no fallback player.
-          // Output-side payload failures (pipe protocol / f32le
-          // muxer missing from the FFmpeg binary) get their own
+          // Output-side payload failures (pipe protocol, f32le
+          // muxer/encoder or resample filter missing from the
+          // FFmpeg binary, or no CA trust store) get their own
           // codes so JS never burns the fresh-URL retry ladder
           // on a failure no URL can fix.
           error = "O motor de audio nao conseguiu reproduzir a faixa.";
           errorCode = ev.stage == "output-pipe-init"
               ? "AUDIO_ENGINE_OUTPUT_PROTOCOL_UNAVAILABLE"
-              : ev.stage == "output-format-init"
+              : (ev.stage == "output-format-init" ||
+                 ev.stage == "output-filter-init")
                   ? "AUDIO_ENGINE_OUTPUT_FORMAT_UNAVAILABLE"
-                  : "AUDIO_ENGINE_LOAD_FAILED";
+                  : ev.stage == "ca-bundle"
+                      ? "AUDIO_ENGINE_CA_UNAVAILABLE"
+                      : "AUDIO_ENGINE_LOAD_FAILED";
           stage = ev.stage;
           nativeCode = ev.nativeCode;
           if (probed) nativeHr = probe.hr;

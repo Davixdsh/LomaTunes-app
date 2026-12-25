@@ -300,6 +300,25 @@ test('pipe protocol: payloads, gates, non-retryable output failure', () => {
   assert.equal(retryable({
     code: 'AUDIO_ENGINE_LOAD_FAILED', engineStage: 'input-protocol-init',
   }), true);
+  // Sibling permanent payload failures: missing encoder/filter
+  // and the Android CA-bundle fail-closed never enter the ladder.
+  assert.equal(retryable({ code: 'AUDIO_ENGINE_CA_UNAVAILABLE' }), false);
+  assert.equal(retryable({
+    code: 'AUDIO_ENGINE_LOAD_FAILED', engineStage: 'output-filter-init',
+  }), false);
+  assert.equal(retryable({
+    code: 'AUDIO_ENGINE_LOAD_FAILED', engineStage: 'ca-bundle',
+  }), false);
+  for (const rel of [
+    W + 'native/LomaTunesPlayer/AudioEngineFacade.cpp',
+    A + 'android/app/src/main/cpp/LomaAudioEngineJni.cpp',
+  ]) {
+    const src = read(rel);
+    assert.match(src, /ev\.stage == "output-filter-init"/, rel);
+    assert.match(src, /ev\.stage == "ca-bundle"[\s\S]*?AUDIO_ENGINE_CA_UNAVAILABLE/, rel);
+  }
+  assert.match(decoder, /"output-filter-init"/);
+  assert.match(decoder, /"ca-bundle"/);
 
   // Runtime validation log names pipe beside https, and the
   // UTF-8 path widens through CP_UTF8 (no byte-wise widening,

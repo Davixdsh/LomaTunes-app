@@ -118,6 +118,16 @@ function guestHarness(extraMocks = {}) {
     assert.equal((await music.getMyMix(user.uid)).artists[0].artist, 'BTS');
     assert.ok(![...h.stored.keys()].some(key => key.includes('former-account')),
       'emptied older snapshot keys are removed after consolidation');
+    // An extra profile's snapshot must never be absorbed into the
+    // default profile (which has no key suffix) or deleted.
+    const h3 = guestHarness();
+    const user3 = await h3.load('src/services/userService.js').getCurrentUser();
+    const music3 = h3.load('src/services/musicService.js');
+    const otherKey = '@loma/home-cache/v1/most-played/former-account::profile:extra1';
+    h3.stored.set(otherKey, JSON.stringify([{ ...track, count: 99 }]));
+    const isolated = await music3.getMostPlayed(user3.uid);
+    assert.equal(isolated.count, 0, 'extra profile plays stay out of the default profile');
+    assert.ok(h3.stored.has(otherKey), 'extra profile snapshot key untouched');
     // A stored id from an older build is kept, not rotated.
     const h2 = guestHarness();
     h2.stored.set('@loma_user_id', 'former-account');

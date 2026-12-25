@@ -170,11 +170,29 @@ std::string classifyFfmpegStage(const std::string& text, int exitCode,
     return remoteInput ? "input-protocol-init" : "output-pipe-init";
   }
   // Same broken-payload family on the output side: '-f f32le'
-  // with no pcm_f32le muxer in the binary. Also unfixable by a
-  // fresh URL. (Not output-pipe-init: the pipe may be fine.)
+  // with no pcm_f32le muxer in the binary, or no pcm_f32le
+  // encoder to feed it ("Unknown encoder 'pcm_f32le'" / "Error
+  // selecting an encoder" / "Encoder not found"). Also
+  // unfixable by a fresh URL. (Not output-pipe-init: the pipe
+  // may be fine.)
   if (has("requested output format") ||
-      has("error initializing the muxer"))
+      has("error initializing the muxer") ||
+      has("unknown encoder") ||
+      has("error selecting an encoder") ||
+      has("encoder not found"))
     return "output-format-init";
+  // The auto-inserted resample/format filters (aresample,
+  // aformat) are output-side payload too: a binary without them
+  // fails every decode the same way ("No such filter: ..." /
+  // "Filter not found"), whatever URL it is handed.
+  if (has("no such filter") || has("filter not found") ||
+      has("error initializing complex filters"))
+    return "output-filter-init";
+  // Android launcher fail-closed: https without a readable CA
+  // bundle is a local payload problem, not a stream problem;
+  // renewing the signed URL cannot create the trust store.
+  if (has("ca-bundle") || has("ca bundle"))
+    return "ca-bundle";
   if (has("tls") || has("ssl") || has("certificate") ||
       has("handshake"))
     return "tls-handshake";

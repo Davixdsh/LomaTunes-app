@@ -286,6 +286,23 @@ TEST(ffmpeg_stderr_sanitize_and_stage_classify) {
             "initializing the muxer for pipe:: Invalid argument "
             "Error opening output file -.",
             234, true) == "output-format-init");
+  // Missing pcm_f32le encoder / resample filter: same permanent
+  // output-side payload family as the missing muxer (phrasing
+  // captured from a real ffmpeg run).
+  CHECK(loma::classifyFfmpegStage(
+            "[aost#0:0 @ 0x0] Unknown encoder 'pcm_f32le' "
+            "[aost#0:0 @ 0x0] Error selecting an encoder "
+            "Error opening output files: Encoder not found",
+            8, true) == "output-format-init");
+  CHECK(loma::classifyFfmpegStage(
+            "[AVFilterGraph @ 0x0] No such filter: 'aresample' "
+            "Error opening output files: Filter not found",
+            8, true) == "output-filter-init");
+  // Android launcher fail-closed without a CA bundle.
+  CHECK(loma::classifyFfmpegStage(
+            "loma-ffmpeg-launcher: https input without readable "
+            "CA bundle (stage=ca-bundle)",
+            126, true) == "ca-bundle");
   CHECK(loma::classifyFfmpegStage("TLS handshake failed", 1, true) ==
         "tls-handshake");
   CHECK(loma::classifyFfmpegStage("Server returned 403 Forbidden", 1,
