@@ -16,6 +16,7 @@ import PlayerVideoView from './player/PlayerVideoView';
 import PlayerAudioView from './player/PlayerAudioView';
 import PlayerQueueList from './player/PlayerQueueList';
 import PlayerLyricsPanel from './player/PlayerLyricsPanel';
+import PlayerSettingsMenu from './player/PlayerSettingsMenu';
 
 import PlaybackReadiness from '../components/PlaybackReadiness';
 import { getPrefetchedStream } from '../services/prefetchService';
@@ -288,6 +289,7 @@ export default function PlayerScreen({ route, navigation }) {
   const [seekPreviewMs, setSeekPreviewMs] = useState(null);
   // Windows-only floating miniplayer (always-on-top native window).
   const [miniPlayerVisible, setMiniPlayerVisible] = useState(() => isMiniPlayerVisible());
+  const [playerSettingsMenuVisible, setPlayerSettingsMenuVisible] = useState(false);
   const miniPlayerVisibleRef = useRef(isMiniPlayerVisible());
   useEffect(() => onMiniPlayerVisibilityChange((visible) => {
     miniPlayerVisibleRef.current = visible;
@@ -901,6 +903,26 @@ export default function PlayerScreen({ route, navigation }) {
         </TouchableOpacity>
       </Focusable>
     )}
+    {/* Vertical three-dot menu (like YouTube): player settings
+        moved out of Profile -- lyrics, LomaMix lead, audio
+        transition. Android D-pad focusable like its neighbors;
+        Windows mouse/touch (no focus there). */}
+    <Focusable
+      id="player-settings-menu-button"
+      group="player"
+      order={5.5}
+      {...scrollProps}
+      onPress={() => setPlayerSettingsMenuVisible(true)}
+    >
+      <TouchableOpacity
+        focusable={false}
+        onPress={() => setPlayerSettingsMenuVisible(true)}
+        style={styles.muteButton}
+        accessibilityLabel="Configurações do player"
+      >
+        <Text style={styles.muteButtonText}>⋮</Text>
+      </TouchableOpacity>
+    </Focusable>
     </>
   );
 
@@ -920,6 +942,13 @@ export default function PlayerScreen({ route, navigation }) {
   // read a ready advance as re-extraction (0.1.6Testing).
   const preparingUrl = isLoading && !getPrefetchedStream(
     currentTrack, mediaType === 'video' ? 'video' : 'audio');
+  const playerSettingsMenu = (
+    <PlayerSettingsMenu
+      visible={playerSettingsMenuVisible}
+      track={currentTrack}
+      onClose={() => setPlayerSettingsMenuVisible(false)}
+    />
+  );
   const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
 
 
@@ -1299,6 +1328,7 @@ export default function PlayerScreen({ route, navigation }) {
         addToPlaylistControl={addToPlaylistControl}
         musicPreferencesControl={musicPreferencesControl}
         preferencesModal={preferencesModal}
+        playerSettingsMenu={playerSettingsMenu}
         showAddToPlaylist={showAddToPlaylist}
         closeAddToPlaylist={closeAddToPlaylist}
         autoLyrics={autoLyrics}
@@ -1349,6 +1379,7 @@ export default function PlayerScreen({ route, navigation }) {
       queueContent={queueContent}
       playbackErrorPanel={playbackErrorPanel}
       preferencesModal={preferencesModal}
+      playerSettingsMenu={playerSettingsMenu}
       showAddToPlaylist={showAddToPlaylist}
       closeAddToPlaylist={closeAddToPlaylist}
       autoLyrics={autoLyrics}

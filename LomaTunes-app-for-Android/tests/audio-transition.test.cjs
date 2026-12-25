@@ -401,25 +401,55 @@ async function plannedController(calls = [], overrides) {
     assert.match(mini, /transitionCompleted: status\.transitionCompleted === true/);
   });
 
-  await test('profile UI: section, descriptions and conditional controls', () => {
-    const profile = read('src/screens/profile/ProfileActions.js');
-    assert.match(profile, /Transição entre músicas/);
-    assert.match(profile, /Transição de áudio: desligada/);
-    assert.match(profile, /Transição de áudio: Crossfade/);
-    assert.match(profile, /Transição de áudio: AutoMix/);
-    assert.match(profile, /a próxima música só começa quando a atual termina/);
-    assert.match(profile, /Mistura o fim da música atual com o começo da próxima/);
-    assert.match(profile, /Analisa as músicas e escolhe onde e por quanto tempo misturar/);
-    assert.match(profile, /audioTransitionMode === 'crossfade' && \(/);
-    assert.match(profile, /audioTransitionMode === 'automix' && \(/);
-    assert.match(profile, /Duração do Crossfade:/);
-    assert.match(profile, /Duração máxima do AutoMix:/);
-    assert.match(profile, /setAudioTransitionMode/);
-    assert.match(profile, /setCrossfadeDurationMs/);
-    assert.match(profile, /setAutoMixMaxDurationMs/);
+  await test('player settings menu UI: section, descriptions, conditional controls', () => {
+    const menu = read('src/screens/player/PlayerSettingsMenu.js');
+    assert.match(menu, /Transição entre músicas/);
+    assert.match(menu, /Transição de áudio: desligada/);
+    assert.match(menu, /Transição de áudio: Crossfade/);
+    assert.match(menu, /Transição de áudio: AutoMix/);
+    assert.match(menu, /a próxima música só começa quando a atual termina/);
+    assert.match(menu, /Mistura o fim da música atual com o começo da próxima/);
+    assert.match(menu, /Analisa as músicas e escolhe onde e por quanto tempo misturar/);
+    assert.match(menu, /audioTransitionMode === 'crossfade' && \(/);
+    assert.match(menu, /audioTransitionMode === 'automix' && \(/);
+    assert.match(menu, /Duração do Crossfade:/);
+    assert.match(menu, /Duração máxima do AutoMix:/);
+    assert.match(menu, /setAudioTransitionMode/);
+    assert.match(menu, /setCrossfadeDurationMs/);
+    assert.match(menu, /setAutoMixMaxDurationMs/);
+    assert.match(menu, /Configurar letras/);
     // Visual lead controls remain, independent from the audio mode.
-    assert.match(profile, /Transição LomaMix:/);
-    assert.match(profile, /TRANSITION_LEAD_DEFAULT_MS/);
+    assert.match(menu, /Transição LomaMix:/);
+    assert.match(menu, /TRANSITION_LEAD_DEFAULT_MS/);
+    // Moved out of Profile: account/recommendations/hot update stay.
+    const profile = read('src/screens/profile/ProfileActions.js');
+    assert.doesNotMatch(profile, /Transição entre músicas|Configurar letras/);
+    assert.match(profile, /Pegar arquivos do GitHub/);
+    assert.match(profile, /Recomendações: YouTube/);
+    assert.doesNotMatch(read('src/screens/Profile.js'), /LyricsPickerModal/);
+  });
+
+  await test('three-dot menu focus: Android D-pad group, back closes, focus returns', () => {
+    const player = read('src/screens/Player.js');
+    assert.match(player, /id="player-settings-menu-button"\s*\n\s*group="player"/);
+    assert.match(player, /⋮/);
+    const menu = read('src/screens/player/PlayerSettingsMenu.js');
+    // Every item is a Focusable in the menu group (visible ring
+    // on Android; inert wrapper + mouse/touch on Windows).
+    assert.match(menu, /group="player-settings-menu"/);
+    assert.match(menu, /setActiveGroups\(\['player-settings-menu'\]/);
+    assert.match(menu, /pushBackHandler\(close\)/);
+    assert.match(menu, /hardwareBackPress/);
+    assert.match(menu, /FocusManager\.focus\('player-settings-lyrics'\)/);
+    assert.match(menu, /FocusManager\.focus\('player-settings-menu-button'\)/);
+    assert.match(menu, /returnFocusId="player-settings-menu-button"/);
+    for (const id of ['lyrics', 'transition-lead-minus', 'transition-lead-plus',
+      'audio-transition-off', 'audio-transition-crossfade',
+      'crossfade-duration-minus', 'crossfade-duration-plus',
+      'audio-transition-automix', 'automix-max-duration-minus',
+      'automix-max-duration-plus', 'close']) {
+      assert.ok(menu.includes(`'${id}'`), `menu item ${id} focusable`);
+    }
   });
 
   await test('player wiring: prefetch prepare, completed advance, skip, seek', () => {

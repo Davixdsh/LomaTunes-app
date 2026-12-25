@@ -45,6 +45,7 @@ export default function PlayerVideoView({
   addToPlaylistControl,
   musicPreferencesControl,
   preferencesModal,
+  playerSettingsMenu,
   showAddToPlaylist,
   closeAddToPlaylist,
   autoLyrics,
@@ -128,6 +129,7 @@ export default function PlayerVideoView({
           </Animated.View>
       )}
       {preferencesModal}
+      {playerSettingsMenu}
       <AddToPlaylistModal
         visible={showAddToPlaylist}
         track={currentTrack}

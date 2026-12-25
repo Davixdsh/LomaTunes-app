@@ -25,8 +25,6 @@ import {
 } from 'react-native';
 
 import ApprovedChoicesModal from '../components/ApprovedChoicesModal';
-import LyricsPickerModal from '../components/LyricsPickerModal';
-import { getCurrentTrack, getLastPlaybackTrack } from '../services/mediaService';
 import ProfileHeader from './profile/ProfileHeader';
 import ProfileActions, { WifiEntry } from './profile/ProfileActions';
 import Focusable from '../components/Focusable';
@@ -45,12 +43,6 @@ export default function ProfileScreen({ navigation }) {
     openLogin,
   } = useProfileData(navigation);
   const [approvalsVisible, setApprovalsVisible] = useState(false);
-  const [lyricsSettingsVisible, setLyricsSettingsVisible] = useState(false);
-  const [lyricsTrack, setLyricsTrack] = useState(null);
-  const openLyricsSettings = () => {
-    setLyricsTrack(getCurrentTrack() || getLastPlaybackTrack());
-    setLyricsSettingsVisible(true);
-  };
   const [hotUpdateLine, setHotUpdateLine] = useState('');
   useEffect(() => {
     if (isHotUpdateAvailable()) {
@@ -88,7 +80,6 @@ export default function ProfileScreen({ navigation }) {
         navigation={navigation}
         openLogin={openLogin}
         onOpenApprovals={() => setApprovalsVisible(true)}
-        onOpenLyricsSettings={openLyricsSettings}
         pageScrollRef={pageScrollRef}
         pageOffsetRef={pageOffsetRef}
       />
@@ -127,7 +118,6 @@ export default function ProfileScreen({ navigation }) {
       </Focusable>
     </ScrollView>
     <ApprovedChoicesModal visible={approvalsVisible} onClose={() => setApprovalsVisible(false)} />
-    <LyricsPickerModal visible={lyricsSettingsVisible} track={lyricsTrack} returnGroup="profile" returnFocusId="profile-lyrics-settings" onClose={() => setLyricsSettingsVisible(false)} />
     </View>
   );
 }

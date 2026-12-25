@@ -91,9 +91,9 @@ test('LomaMix lead: 3s default, editable range, lead state machine', () => {
   assert.match(svc, /TRANSITION_LEAD_DEFAULT_MS = 1500/);
   assert.match(svc, /TRANSITION_LEAD_MAX_MS = 10000/);
   assert.match(svc, /profileScopedKey\(KEY\)/);
-  const profile = read('LomaTunes-app-for-Android/src/screens/profile/ProfileActions.js');
-  assert.match(profile, /Player/);
-  assert.match(profile, /Transição LomaMix/);
+  const menu = read('LomaTunes-app-for-Android/src/screens/player/PlayerSettingsMenu.js');
+  assert.match(menu, /Player/);
+  assert.match(menu, /Transição LomaMix/);
   const hook = read('LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition.js');
   assert.match(hook, /adoptTrack/); // natural end lands revealed
   assert.match(hook, /leadTransitionState/);

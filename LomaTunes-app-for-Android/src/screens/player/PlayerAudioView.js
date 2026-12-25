@@ -58,6 +58,7 @@ export default function PlayerAudioView({
   queueContent,
   playbackErrorPanel,
   preferencesModal,
+  playerSettingsMenu,
   showAddToPlaylist,
   closeAddToPlaylist,
   autoLyrics,
@@ -234,6 +235,7 @@ export default function PlayerAudioView({
     </ScrollView>
     )}
     {preferencesModal}
+    {playerSettingsMenu}
     <AddToPlaylistModal
       visible={showAddToPlaylist}
       track={currentTrack}
