@@ -80,13 +80,38 @@ export function normalizeFingerprintBytes(data, relPath) {
     'utf8');
 }
 
+// Only git-tracked files are native inputs. Anything the build
+// generates inside a hashed tree (MSBuild outputs, generated
+// sources, staged copies) is untracked, and hashing it made the
+// fingerprint depend on WHEN in the build it was computed:
+// bundle identity and payload manifest agreed, the installed
+// file did not, and the native gate discarded the real hot
+// update as stale. Falls back to a directory walk outside a git
+// checkout.
+function trackedFiles(relDir) {
+  try {
+    const out = execFileSync(
+      'git', ['-C', repoRoot, 'ls-files', '--', relDir],
+      {encoding: 'utf8'});
+    const files = out.split('\n').map(s => s.trim()).filter(Boolean);
+    return files.length ? files : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 export function nativeFingerprint() {
   const hash = createHash('sha256');
   const add = (label, data) => { hash.update(label); hash.update('\0'); hash.update(data); hash.update('\0'); };
   const addTree = (relDir, filter = () => true) => {
-    for (const file of walk(path.join(repoRoot, relDir))) {
-      const rel = path.relative(repoRoot, file).replace(/\\/g, '/');
+    const tracked = trackedFiles(relDir);
+    const rels = tracked ?? walk(path.join(repoRoot, relDir)).map(
+      file => path.relative(repoRoot, file).replace(/\\/g, '/'));
+    for (const rel of rels.sort()) {
+      if (rel.split('/').some(part => OUTPUT_DIRS.has(part))) continue;
       if (!filter(rel)) continue;
+      const file = path.join(repoRoot, rel);
+      if (!fs.existsSync(file)) continue;
       add(rel, normalizeFingerprintBytes(fs.readFileSync(file), rel));
     }
   };

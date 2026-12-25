@@ -187,11 +187,15 @@ test('hot update: fingerprint is stable and native-sensitive', async () => {
   const created = !fs.existsSync(outDir);
   fs.mkdirSync(outDir, {recursive: true});
   const probe = path.join(outDir, 'fingerprint-probe.obj');
+  const untracked = path.join(__dirname,
+    '..', 'windows', 'LomaTunesWindows', 'fingerprint-probe.txt');
   try {
     fs.writeFileSync(probe, 'build output');
+    fs.writeFileSync(untracked, 'generated during build');
     assert.equal(nativeFingerprint(), first);
   } finally {
     fs.rmSync(probe, {force: true});
+    fs.rmSync(untracked, {force: true});
     if (created) fs.rmSync(path.join(__dirname,
       '..', 'windows', 'LomaTunesWindows', 'x64'),
       {recursive: true, force: true});
