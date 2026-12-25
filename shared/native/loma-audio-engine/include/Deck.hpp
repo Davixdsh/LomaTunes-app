@@ -3,9 +3,11 @@
 // the Mixer (and its tests, with fakes) never touches FFmpeg/processes.
 #include <atomic>
 #include <cstdint>
+#include <algorithm>
 #include <memory>
 
 #include "Decoder.hpp"
+#include "PcmAnalyzer.hpp"
 #include "RingBuffer.hpp"
 
 namespace loma {
@@ -35,7 +37,42 @@ class Deck final : public FrameSource {
   }
   ~Deck() override { stop(); }
 
-  bool open(const DecoderConfig& config) { return decoder_.start(config); }
+  bool open(const DecoderConfig& config) {
+    // AutoMix analysis: fed by the decoder thread via the PCM
+    // tap, based at the deck's start offset so feature times are
+    // absolute track seconds. Created before the decoder starts;
+    // declared before decoder_ so it outlives the decoder thread.
+    if (analyzer_) decoder_.stop(); // join tap thread before replacing
+    analyzer_ = std::make_unique<PcmAnalyzer>(config.startSeconds);
+    DecoderConfig cfg = config;
+    PcmAnalyzer* analyzer = analyzer_.get();
+    cfg.pcmTap = [analyzer](const float* pcm, std::uint64_t frames) {
+      analyzer->feed(pcm, frames);
+    };
+    return decoder_.start(cfg);
+  }
+  // Analysis snapshot (any thread except the audio callback).
+  TrackFeatures features() const {
+    return analyzer_ ? analyzer_->snapshot(eof()) : TrackFeatures{};
+  }
+  double analyzedToSeconds() const {
+    return analyzer_ ? analyzer_->analyzedToSeconds() : 0.0;
+  }
+  // Discard buffered frames (manual skip to the AutoMix entry
+  // point). Caller guarantees the audio callback is not consuming
+  // this deck (device stopped / deck not yet current).
+  std::uint64_t discardFrames(std::uint64_t frames) {
+    float scratch[1024 * kChannels];
+    std::uint64_t done = 0;
+    while (done < frames) {
+      const std::uint64_t chunk =
+          std::min<std::uint64_t>(frames - done, 1024);
+      const std::uint64_t got = ring_.read(scratch, chunk);
+      done += got;
+      if (got < chunk) break;
+    }
+    return done;
+  }
   void stop() { decoder_.stop(); }
   bool decodeFailed() const noexcept { return decoder_.failed(); }
   int spawnError() const noexcept { return decoder_.spawnError(); }
@@ -55,6 +92,7 @@ class Deck final : public FrameSource {
  private:
   bool empty_ = false;
   RingBuffer ring_;   // declared before decoder_: outlives it
+  std::unique_ptr<PcmAnalyzer> analyzer_; // likewise outlives decoder_
   Decoder decoder_;
 };
 

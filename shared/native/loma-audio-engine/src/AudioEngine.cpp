@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <thread>
+#include <cmath>
 #include <cstring>
 
 #include "miniaudio.h"
@@ -43,23 +44,34 @@ bool AudioEngine::prefill(int timeoutMs) {
 
 bool AudioEngine::loadTracks(const EngineConfig& config) {
   lastError_.clear();
-  auto plan = planCrossfade(config.currentDurationSeconds,
-                            config.crossfadeSeconds, kSampleRate);
-  if (!plan) {
+  TransitionRequest req;
+  req.mode = config.transitionMode;
+  req.hasNext = !config.nextInput.empty();
+  req.currentDurationSeconds = config.currentDurationSeconds;
+  req.crossfadeSeconds = config.crossfadeSeconds;
+  req.automixSeconds = config.automixSeconds;
+  if (!(config.currentDurationSeconds > 0.0) ||
+      !std::isfinite(config.crossfadeSeconds) ||
+      config.crossfadeSeconds < 0.0) {
     lastError_ = "invalid duration/crossfade";
     return false;
   }
+  lastPlan_ = planTransition(req, TrackFeatures{}, TrackFeatures{});
   try {
     current_ = std::make_unique<Deck>();
     next_ = std::make_unique<Deck>();
-    mixer_ = std::make_unique<Mixer>(*current_, *next_, *plan);
+    mixer_ = std::make_unique<Mixer>(*current_, *next_, lastPlan_);
   } catch (...) {
     lastError_ = "allocation failure";
     stopTracksOnly();
     return false;
   }
-  DecoderConfig cur{config.ffmpegPath, config.currentInput, kSampleRate};
-  DecoderConfig nxt{config.ffmpegPath, config.nextInput, kSampleRate};
+  DecoderConfig cur;
+  cur.ffmpegPath = config.ffmpegPath;
+  cur.input = config.currentInput;
+  DecoderConfig nxt;
+  nxt.ffmpegPath = config.ffmpegPath;
+  nxt.input = config.nextInput;
   if (!current_->open(cur)) {
     lastError_ = "failed to start FFmpeg for current track";
     stopTracksOnly();

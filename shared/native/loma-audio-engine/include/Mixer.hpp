@@ -22,23 +22,79 @@
 //   of dipping through the rest of the curve. Next EOF mid-fade:
 //   current continues solo (back to BEFORE with no further fade).
 // - Both exhausted: done() true, remaining output zero-filled.
+//
+// TransitionPlan execution: per-deck gains (AutoMix loudness
+// compensation) apply in every phase -- current gain solo and in
+// the fade, next gain in the fade and solo after it, so promotion
+// never steps the level. nextEntrySkipFrames are discarded from
+// the next deck (counted in nextPositionFrames) the first time
+// the fade starts or a skip jumps to it. updatePlan() may refine
+// start/fade/gains/skip until the fade starts (see below).
 #include <array>
 #include <atomic>
 #include <cstdint>
 
-#include "AudioTypes.hpp"
 #include "Deck.hpp" // FrameSource
+#include "TransitionEngine.hpp" // TransitionPlan
 
 namespace loma {
 
 class Mixer {
  public:
-  Mixer(FrameSource& current, FrameSource& next, CrossfadePlan plan,
+  Mixer(FrameSource& current, FrameSource& next, TransitionPlan plan,
         std::uint64_t minNextFrames = kSampleRate / 2)
       : current_(current),
         next_(next),
-        plan_(plan),
+        activePlan_(plan),
+        sharedStartFrame_(plan.crossfade.startFrame),
+        sharedFadeFrames_(plan.crossfade.fadeFrames),
+        sharedEntrySkipFrames_(plan.nextEntrySkipFrames),
+        sharedCurrentGain_(plan.currentGainLinear),
+        sharedNextGain_(plan.nextGainLinear),
         minNextFrames_(minNextFrames) {}
+  // Plain-crossfade convenience (unit gain, no entry skip).
+  Mixer(FrameSource& current, FrameSource& next, CrossfadePlan plan,
+        std::uint64_t minNextFrames = kSampleRate / 2)
+      : Mixer(current, next, fromCrossfade(plan), minNextFrames) {}
+
+  // Replace the pending transition plan (AutoMix replanning as
+  // analysis arrives). Single writer (control thread), any time
+  // before the fade starts; returns false once Crossfading/After.
+  // The callback adopts the plan at the next render() via a
+  // seqlock over atomics: no allocation, mutex or blocking in the
+  // callback, and a torn plan is never executed. plan's
+  // crossfade.startFrame must already be in mixer output frames
+  // (planner origin + outputFrames() at planning time).
+  bool updatePlan(const TransitionPlan& plan) noexcept {
+    if (phase_.load(std::memory_order_acquire) != Phase::Before ||
+        crossfadeStarted_.load(std::memory_order_acquire) != 0)
+      return false;
+    planSeq_.fetch_add(1, std::memory_order_acq_rel); // odd: writing
+    sharedStartFrame_.store(plan.crossfade.startFrame,
+                            std::memory_order_relaxed);
+    sharedFadeFrames_.store(plan.crossfade.fadeFrames,
+                            std::memory_order_relaxed);
+    sharedEntrySkipFrames_.store(plan.nextEntrySkipFrames,
+                                 std::memory_order_relaxed);
+    sharedCurrentGain_.store(plan.currentGainLinear,
+                             std::memory_order_relaxed);
+    sharedNextGain_.store(plan.nextGainLinear, std::memory_order_relaxed);
+    planSeq_.fetch_add(1, std::memory_order_release); // even: stable
+    planRevision_.fetch_add(1, std::memory_order_release);
+    return true;
+  }
+  std::uint64_t planRevision() const noexcept {
+    return planRevision_.load(std::memory_order_acquire);
+  }
+  std::uint64_t plannedStartFrame() const noexcept {
+    return sharedStartFrame_.load(std::memory_order_acquire);
+  }
+  std::uint64_t plannedFadeFrames() const noexcept {
+    return sharedFadeFrames_.load(std::memory_order_acquire);
+  }
+  std::uint64_t entrySkipAppliedFrames() const noexcept {
+    return entrySkipAppliedFrames_.load(std::memory_order_relaxed);
+  }
 
   // Fills `frames` interleaved stereo frames. Callback-safe.
   void render(float* out, std::uint64_t frames) noexcept;
@@ -98,16 +154,41 @@ class Mixer {
   static float softLimit(float x) noexcept;
 
  private:
-  bool nextReady() const noexcept {
-    return next_.available() >= minNextFrames_ || next_.exhausted();
+  static TransitionPlan fromCrossfade(CrossfadePlan plan) {
+    TransitionPlan out;
+    out.crossfade = plan;
+    out.kind = plan.fadeFrames > 0 ? TransitionKind::Crossfade
+                                   : TransitionKind::Off;
+    return out;
   }
+  bool nextReady() const noexcept {
+    // The entry skip is discarded before the first heard frame,
+    // so readiness must cover it plus the prebuffer minimum.
+    const std::uint64_t skip =
+        entrySkipApplied_
+            ? 0
+            : sharedEntrySkipFrames_.load(std::memory_order_relaxed);
+    return next_.available() >= minNextFrames_ + skip || next_.exhausted();
+  }
+  void adoptPlanIfNeeded() noexcept; // callback thread
+  void applyEntrySkip() noexcept;    // callback thread, once
   void renderInner(float* out, std::uint64_t frames) noexcept;
   void emitSolo(FrameSource& src, float* out, std::uint64_t frames,
                 float gain, std::atomic<std::uint64_t>& underrun) noexcept;
 
   FrameSource& current_;
   FrameSource& next_;
-  CrossfadePlan plan_;
+  TransitionPlan activePlan_; // callback-owned; startFrame may shift
+  std::atomic<std::uint64_t> planSeq_{0};
+  std::atomic<std::uint64_t> sharedStartFrame_;
+  std::atomic<std::uint64_t> sharedFadeFrames_;
+  std::atomic<std::uint64_t> sharedEntrySkipFrames_;
+  std::atomic<float> sharedCurrentGain_;
+  std::atomic<float> sharedNextGain_;
+  std::atomic<std::uint64_t> planRevision_{0};
+  std::atomic<std::uint64_t> entrySkipAppliedFrames_{0};
+  std::uint64_t adoptedSeq_ = 0; // callback thread only
+  bool entrySkipApplied_ = false; // callback thread only
   const std::uint64_t minNextFrames_;
   std::uint64_t fadePos_ = 0;      // callback-thread only
   bool fadeArmed_ = true;          // false after next-EOF-mid-fade

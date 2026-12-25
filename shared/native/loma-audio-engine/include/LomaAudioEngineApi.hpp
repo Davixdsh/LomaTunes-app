@@ -54,8 +54,69 @@ enum class EventType {
   TrackLoading, TrackStarted, TrackEnded, CrossfadeStarted,
   CrossfadeCompleted, Underrun, Error, PlaybackPaused,
   PlaybackResumed, SeekCompleted, TrackUnloaded,
-  EngineStopped // final event, nothing after it
+  EngineStopped, // final event, nothing after it
+  // Appended after EngineStopped to preserve existing ordinals.
+  // A transition plan was computed/refined for the prepared next
+  // (see Event::transition); not a playback state change.
+  TransitionPlanned
 };
+
+// How the current -> prepared-next transition is planned.
+// Off: switch at real EOF. Crossfade: plain equal-power fade of
+// crossfadeSeconds ending at the track end. AutoMix: analysis-
+// driven plan (bar/phrase-aligned start, bar-quantized fade of
+// about automixSeconds, silence trim, limited loudness
+// compensation) with an explicit fallback reason when analysis
+// cannot support it. AutoMix never time-stretches or pitch
+// shifts: both decks play at native rate, so mismatched tempi
+// drift during the fade and are reported, not hidden.
+enum class TransitionMode { Off, Crossfade, AutoMix };
+enum class TransitionKind { Off, Crossfade, AutoMix, AutoMixFallback };
+enum class TransitionFallback {
+  None = 0, AnalysisUnavailable, LowBeatConfidence, TempoMismatch,
+  InsufficientRemaining, DurationUnknown, TrackTooShort
+};
+
+// Snapshot of the latest transition plan for the prepared next
+// track. Carried on every Event (latest known plan) and readable
+// via transitionDiagnostics(). Times are absolute track seconds
+// except startInSeconds (from the planning position). BPM /
+// loudness are 0 when unknown (has* flags for loudness).
+// Loudness is approximate gated-RMS dBFS, not certified LUFS.
+struct TransitionDiagnostics {
+  bool hasPlan = false;
+  TransitionMode requestedMode = TransitionMode::Off;
+  TransitionKind kind = TransitionKind::Off;
+  TransitionFallback fallbackReason = TransitionFallback::None;
+  std::string currentTrackId;
+  std::string nextTrackId;
+  bool beatAligned = false;
+  bool phraseAligned = false;
+  bool barAligned = false;
+  double fadeSeconds = 0.0;
+  double startInSeconds = 0.0;
+  double exitSeconds = 0.0;  // current track: fade end
+  double entrySeconds = 0.0; // next track: first heard frame
+  double currentBpm = 0.0;
+  double nextBpm = 0.0;
+  double currentBpmConfidence = 0.0; // 0..1
+  double nextBpmConfidence = 0.0;
+  double tempoRatio = 0.0; // next/current, half/double folded
+  bool hasCurrentLoudness = false;
+  bool hasNextLoudness = false;
+  double currentLoudnessDb = 0.0;
+  double nextLoudnessDb = 0.0;
+  double loudnessCompDb = 0.0; // applied, limited to +/-6 dB
+  double currentEnergy = 0.0;  // 0..1 over analysed PCM
+  double nextEnergy = 0.0;
+  double currentAnalyzedToSeconds = 0.0;
+  double nextAnalyzedToSeconds = 0.0;
+  std::uint64_t planRevision = 0; // increments per adopted plan
+};
+
+const char* toString(TransitionMode mode);
+const char* toString(TransitionKind kind);
+const char* toString(TransitionFallback reason);
 
 enum class ErrorCode {
   None = 0, InvalidTrack, SpawnFailed, DecodeFailed,
@@ -80,12 +141,23 @@ struct Event {
   // threads only -- never the realtime audio callback.
   std::string stage;
   std::int64_t nativeCode = 0;
+  // Latest transition plan snapshot (hasPlan=false until a next
+  // track is prepared). On CrossfadeStarted/Completed this is
+  // the plan being executed.
+  TransitionDiagnostics transition;
 };
 
 struct Config {
   std::string ffmpegPath = "ffmpeg"; // absolute bundled path in prod
-  bool crossfadeEnabled = false;     // off by default, user opt-in
-  double crossfadeSeconds = 4.0;
+  bool crossfadeEnabled = false;     // legacy: see transitionMode
+  double crossfadeSeconds = 4.0;     // plain-crossfade duration
+  // Transition planning mode. Precedence: a non-Off
+  // transitionMode wins; otherwise crossfadeEnabled=true means
+  // Crossfade and false means Off (existing bridges keep working
+  // unchanged). automixSeconds is the target AutoMix fade length
+  // before bar quantization (clamped to 0..30 by the planner).
+  TransitionMode transitionMode = TransitionMode::Off;
+  double automixSeconds = 8.0;
   std::uint32_t prebufferMs = 500;   // PCM needed before playback
   std::uint32_t prebufferTimeoutMs = 10000; // then Error + cleanup
   double volume = 1.0; // 0..1, applied as master gain in the mixer
@@ -108,7 +180,31 @@ class IAudioEngine {
   // Immediate transition to prepared next; during crossfade completes
   // it at once. InProgress if next still preparing.
   virtual Result skipToNext() = 0;
+  // Legacy alias: true -> TransitionMode::Crossfade with the
+  // given duration, false -> TransitionMode::Off. Prefer
+  // setTransitionMode() in new bridge code.
   virtual Result setCrossfade(bool enabled, double seconds) = 0;
+  // Set transition mode + durations (seconds, finite, >= 0).
+  // Applies to the pending transition when a next track is
+  // already prepared (plan rebuilt; if the fade already started,
+  // the running fade is untouched and the mode applies to the
+  // following transition). Pause/resume/seek/skip semantics are
+  // unchanged in every mode: pause freezes the musical clock so
+  // the fade shifts with it, seek clears the prepared next (the
+  // bridge re-prepares it and the plan is recomputed from the new
+  // position), skip jumps to the planned entry point.
+  virtual Result setTransitionMode(TransitionMode mode,
+                                   double crossfadeSeconds,
+                                   double automixSeconds) {
+    (void)mode; (void)crossfadeSeconds; (void)automixSeconds;
+    return Result::Failure;
+  }
+  virtual TransitionMode transitionMode() const {
+    return TransitionMode::Off;
+  }
+  virtual TransitionDiagnostics transitionDiagnostics() const {
+    return TransitionDiagnostics{};
+  }
   // Seek by restarting the decoder at the target (input seeking);
   // async like load(): old audio keeps playing until the new
   // position is prebuffered, then SeekCompleted. Play/pause intent

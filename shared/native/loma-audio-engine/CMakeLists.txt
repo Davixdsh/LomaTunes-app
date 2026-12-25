@@ -19,6 +19,8 @@ endif()
 
 add_library(loma_audio_engine STATIC
   src/Mixer.cpp
+  src/PcmAnalyzer.cpp
+  src/TransitionEngine.cpp
   src/Decoder.cpp
   src/AudioEngine.cpp
   src/PublicApi.cpp
@@ -59,7 +61,8 @@ if(LOMA_AUDIO_ENGINE_TESTS)
     tests/CrossfadeTests.cpp
     tests/AuditTests.cpp
     tests/Phase2Tests.cpp
-    tests/IntegrationTests.cpp)
+    tests/IntegrationTests.cpp
+    tests/AutoMixTests.cpp)
   target_link_libraries(loma_audio_tests PRIVATE loma_audio_engine)
   add_test(NAME loma_audio_tests COMMAND loma_audio_tests)
 endif()

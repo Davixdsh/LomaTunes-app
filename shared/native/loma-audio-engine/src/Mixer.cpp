@@ -24,6 +24,42 @@ float Mixer::softLimit(float x) noexcept {
   return y;
 }
 
+void Mixer::adoptPlanIfNeeded() noexcept {
+  const std::uint64_t seq = planSeq_.load(std::memory_order_acquire);
+  if (seq == adoptedSeq_ || (seq & 1u) != 0) return; // unchanged/writing
+  const std::uint64_t start =
+      sharedStartFrame_.load(std::memory_order_relaxed);
+  const std::uint64_t fade =
+      sharedFadeFrames_.load(std::memory_order_relaxed);
+  const std::uint64_t skip =
+      sharedEntrySkipFrames_.load(std::memory_order_relaxed);
+  const float currentGain =
+      sharedCurrentGain_.load(std::memory_order_relaxed);
+  const float nextGain = sharedNextGain_.load(std::memory_order_relaxed);
+  if (planSeq_.load(std::memory_order_acquire) != seq) return; // torn
+  if (phase_.load(std::memory_order_relaxed) != Phase::Before) return;
+  activePlan_.crossfade.startFrame = start;
+  activePlan_.crossfade.fadeFrames = fade;
+  if (!entrySkipApplied_) activePlan_.nextEntrySkipFrames = skip;
+  activePlan_.currentGainLinear = currentGain;
+  activePlan_.nextGainLinear = nextGain;
+  adoptedSeq_ = seq;
+}
+
+void Mixer::applyEntrySkip() noexcept {
+  if (entrySkipApplied_) return;
+  entrySkipApplied_ = true;
+  std::uint64_t remaining = activePlan_.nextEntrySkipFrames;
+  while (remaining > 0 && next_.available() > 0) {
+    const std::uint64_t chunk = std::min<std::uint64_t>(remaining, kScratchFrames);
+    const std::uint64_t got = next_.readFrames(scratchB_.data(), chunk);
+    if (got == 0) break;
+    nextPos_.fetch_add(got, std::memory_order_relaxed);
+    entrySkipAppliedFrames_.fetch_add(got, std::memory_order_relaxed);
+    remaining -= got;
+  }
+}
+
 void Mixer::emitSolo(FrameSource& src, float* out, std::uint64_t frames,
                      float gain,
                      std::atomic<std::uint64_t>& underrun) noexcept {
@@ -36,6 +72,7 @@ void Mixer::emitSolo(FrameSource& src, float* out, std::uint64_t frames,
 }
 
 void Mixer::render(float* out, std::uint64_t frames) noexcept {
+  adoptPlanIfNeeded();
   renderInner(out, frames);
   const float gain = masterGain_.load(std::memory_order_acquire);
   if (gain != 1.0f)
@@ -55,6 +92,7 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
         phase_.load(std::memory_order_acquire) != Phase::After) {
       skipRequested_.store(false, std::memory_order_release);
       if (next_.available() > 0) {
+        applyEntrySkip();
         const bool wasFading =
             phase_.load(std::memory_order_acquire) == Phase::Crossfading;
         phase_.store(Phase::After, std::memory_order_release);
@@ -76,25 +114,25 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
     const std::uint64_t rendered = outputFrames_.load(std::memory_order_relaxed);
 
     if (phase == Phase::Before) {
-      const bool atStart = fadeArmed_ && rendered >= plan_.startFrame;
+      const bool atStart = fadeArmed_ && rendered >= activePlan_.crossfade.startFrame;
       if (atStart && nextReady() && (next_.available() > 0 || next_.exhausted())) {
         if (next_.available() == 0 && next_.exhausted()) {
           // Next track is empty: nothing to fade into.
           fadeArmed_ = false;
         } else {
-          { phase_.store(Phase::Crossfading, std::memory_order_release); crossfadeStarted_.fetch_add(1, std::memory_order_release); }
+          { applyEntrySkip(); phase_.store(Phase::Crossfading, std::memory_order_release); crossfadeStarted_.fetch_add(1, std::memory_order_release); }
           continue;
         }
       }
       std::uint64_t segment = chunk;
-      if (fadeArmed_ && rendered < plan_.startFrame)
-        segment = std::min(segment, plan_.startFrame - rendered);
+      if (fadeArmed_ && rendered < activePlan_.crossfade.startFrame)
+        segment = std::min(segment, activePlan_.crossfade.startFrame - rendered);
       // Peek: if current is exhausted, EOF handling below starts the
       // fade immediately instead of emitting planned silence.
       const std::uint64_t got = current_.readFrames(scratchA_.data(), segment);
       currentPos_.fetch_add(got, std::memory_order_relaxed);
       for (std::uint64_t i = 0; i < segment * kChannels; ++i)
-        dst[i] = softLimit(scratchA_[i]);
+        dst[i] = softLimit(scratchA_[i] * activePlan_.currentGainLinear);
       if (got < segment) {
         if (current_.exhausted()) {
           // Real EOF (possibly early): only `got` frames are music.
@@ -107,11 +145,12 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
           doneFrames += got;
           if (next_.available() > 0) {
             if (fadeArmed_) {
-              plan_.startFrame = rendered + got;
-              { phase_.store(Phase::Crossfading, std::memory_order_release); crossfadeStarted_.fetch_add(1, std::memory_order_release); }
+              activePlan_.crossfade.startFrame = rendered + got;
+              { applyEntrySkip(); phase_.store(Phase::Crossfading, std::memory_order_release); crossfadeStarted_.fetch_add(1, std::memory_order_release); }
             }
             if (got == 0 && !fadeArmed_) {
               // Current done, no fade (next died earlier): finish.
+              applyEntrySkip();
               phase_.store(Phase::After, std::memory_order_release);
             }
             continue;
@@ -128,18 +167,18 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
                       static_cast<std::size_t>(rest) * kChannels * sizeof(float));
           underrunNext_.fetch_add(rest, std::memory_order_relaxed);
           outputFrames_.fetch_add(rest, std::memory_order_relaxed);
-          plan_.startFrame = outputFrames_.load(std::memory_order_relaxed);
+          activePlan_.crossfade.startFrame = outputFrames_.load(std::memory_order_relaxed);
           break;
         }
         // Transient underrun: silence gap, shift planned start so the
         // gap itself does not trigger the fade.
         underrunCurrent_.fetch_add(segment - got, std::memory_order_relaxed);
-        plan_.startFrame += (segment - got);
+        activePlan_.crossfade.startFrame += (segment - got);
       }
       outputFrames_.fetch_add(segment, std::memory_order_relaxed);
       doneFrames += segment;
     } else if (phase == Phase::Crossfading) {
-      if (fadePos_ >= plan_.fadeFrames) {
+      if (fadePos_ >= activePlan_.crossfade.fadeFrames) {
         phase_.store(Phase::After, std::memory_order_release);
         crossfadeCompleted_.fetch_add(1, std::memory_order_release);
         continue;
@@ -155,7 +194,7 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
         continue;
       }
       std::uint64_t segment =
-          std::min(chunk, plan_.fadeFrames - fadePos_);
+          std::min(chunk, activePlan_.crossfade.fadeFrames - fadePos_);
       // Do not advance the fade clock over frames next cannot supply
       // (unless next is exhausted, handled above / by availability).
       if (!next_.exhausted())
@@ -164,13 +203,14 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
         // Next underrun mid-fade: hold position, current solo at its
         // current fade gain.
         float gA, gB;
-        const double t = plan_.fadeFrames <= 1
+        const double t = activePlan_.crossfade.fadeFrames <= 1
                              ? 1.0
                              : static_cast<double>(fadePos_) /
-                                   static_cast<double>(plan_.fadeFrames - 1);
+                                   static_cast<double>(activePlan_.crossfade.fadeFrames - 1);
         gains(t, gA, gB);
         underrunNext_.fetch_add(chunk, std::memory_order_relaxed);
-        emitSolo(current_, dst, chunk, gA, underrunCurrent_);
+        emitSolo(current_, dst, chunk, gA * activePlan_.currentGainLinear,
+                 underrunCurrent_);
         outputFrames_.fetch_add(chunk, std::memory_order_relaxed);
         doneFrames += chunk;
         continue;
@@ -184,24 +224,27 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
       if (gotB < segment && !next_.exhausted())
         underrunNext_.fetch_add(segment - gotB, std::memory_order_relaxed);
       const std::uint64_t denom =
-          plan_.fadeFrames <= 1 ? 1 : plan_.fadeFrames - 1;
+          activePlan_.crossfade.fadeFrames <= 1 ? 1 : activePlan_.crossfade.fadeFrames - 1;
       for (std::uint64_t i = 0; i < segment; ++i) {
-        const double t = plan_.fadeFrames <= 1
+        const double t = activePlan_.crossfade.fadeFrames <= 1
                              ? 1.0
                              : static_cast<double>(fadePos_ + i) /
                                    static_cast<double>(denom);
         float gA, gB;
         gains(t, gA, gB);
         for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
-          const float mixed = scratchA_[i * kChannels + ch] * gA +
-                              scratchB_[i * kChannels + ch] * gB;
+          const float mixed =
+              scratchA_[i * kChannels + ch] * gA *
+                  activePlan_.currentGainLinear +
+              scratchB_[i * kChannels + ch] * gB *
+                  activePlan_.nextGainLinear;
           dst[i * kChannels + ch] = softLimit(mixed);
         }
       }
       fadePos_ += segment;
       outputFrames_.fetch_add(segment, std::memory_order_relaxed);
       doneFrames += segment;
-      if (fadePos_ >= plan_.fadeFrames) {
+      if (fadePos_ >= activePlan_.crossfade.fadeFrames) {
         phase_.store(Phase::After, std::memory_order_release);
         crossfadeCompleted_.fetch_add(1, std::memory_order_release);
       }
@@ -209,7 +252,7 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
       const std::uint64_t got = next_.readFrames(dst, chunk);
       nextPos_.fetch_add(got, std::memory_order_relaxed);
       for (std::uint64_t i = 0; i < chunk * kChannels; ++i)
-        dst[i] = softLimit(dst[i]);
+        dst[i] = softLimit(dst[i] * activePlan_.nextGainLinear);
       if (got < chunk) {
         if (next_.exhausted()) {
           std::memset(dst + got * kChannels, 0,

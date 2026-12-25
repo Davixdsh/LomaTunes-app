@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -23,6 +24,7 @@
 
 #include "Deck.hpp"
 #include "Mixer.hpp"
+#include "TransitionEngine.hpp"
 #include "miniaudio.h"
 
 namespace loma::api {
@@ -30,11 +32,62 @@ namespace {
 
 using namespace std::chrono_literals;
 
+loma::TransitionMode toInternal(TransitionMode mode) {
+  switch (mode) {
+    case TransitionMode::Crossfade: return loma::TransitionMode::Crossfade;
+    case TransitionMode::AutoMix: return loma::TransitionMode::AutoMix;
+    case TransitionMode::Off: return loma::TransitionMode::Off;
+  }
+  return loma::TransitionMode::Off;
+}
+TransitionKind toApi(loma::TransitionKind kind) {
+  switch (kind) {
+    case loma::TransitionKind::Crossfade: return TransitionKind::Crossfade;
+    case loma::TransitionKind::AutoMix: return TransitionKind::AutoMix;
+    case loma::TransitionKind::AutoMixFallback:
+      return TransitionKind::AutoMixFallback;
+    case loma::TransitionKind::Off: return TransitionKind::Off;
+  }
+  return TransitionKind::Off;
+}
+TransitionFallback toApi(loma::FallbackReason reason) {
+  switch (reason) {
+    case loma::FallbackReason::AnalysisUnavailable:
+      return TransitionFallback::AnalysisUnavailable;
+    case loma::FallbackReason::LowBeatConfidence:
+      return TransitionFallback::LowBeatConfidence;
+    case loma::FallbackReason::TempoMismatch:
+      return TransitionFallback::TempoMismatch;
+    case loma::FallbackReason::InsufficientRemaining:
+      return TransitionFallback::InsufficientRemaining;
+    case loma::FallbackReason::DurationUnknown:
+      return TransitionFallback::DurationUnknown;
+    case loma::FallbackReason::TrackTooShort:
+      return TransitionFallback::TrackTooShort;
+    case loma::FallbackReason::None: return TransitionFallback::None;
+  }
+  return TransitionFallback::None;
+}
+
 class Engine final : public IAudioEngine {
  public:
   explicit Engine(Config cfg) : cfg_(std::move(cfg)) {
     volume_.store(clampVolume(cfg_.volume));
     muted_.store(cfg_.muted);
+    // Mode precedence (see Config): explicit non-Off wins, else
+    // the legacy crossfadeEnabled flag decides.
+    mode_.store(cfg_.transitionMode != TransitionMode::Off
+                    ? cfg_.transitionMode
+                    : cfg_.crossfadeEnabled ? TransitionMode::Crossfade
+                                            : TransitionMode::Off);
+    crossfadeSeconds_.store(std::isfinite(cfg_.crossfadeSeconds) &&
+                                    cfg_.crossfadeSeconds >= 0
+                                ? cfg_.crossfadeSeconds
+                                : 4.0);
+    automixSeconds_.store(std::isfinite(cfg_.automixSeconds) &&
+                                  cfg_.automixSeconds >= 0
+                              ? cfg_.automixSeconds
+                              : 8.0);
     controlThread_ = std::thread([this] { controlLoop(); });
     eventThread_ = std::thread([this] { eventLoop(); });
     monitorThread_ = std::thread([this] { monitorLoop(); });
@@ -122,15 +175,27 @@ class Engine final : public IAudioEngine {
   }
 
   Result setCrossfade(bool enabled, double seconds) override {
+    // Legacy alias for setTransitionMode (see API header).
+    return setTransitionMode(
+        enabled ? TransitionMode::Crossfade : TransitionMode::Off, seconds,
+        automixSeconds_.load());
+  }
+
+  Result setTransitionMode(TransitionMode mode, double crossfadeSeconds,
+                           double automixSeconds) override {
     if (!accepting_.load()) return Result::Failure;
-    if (!std::isfinite(seconds) || seconds < 0) return Result::Failure;
-    enqueue([this, enabled, seconds] {
-      cfg_.crossfadeEnabled = enabled;
-      cfg_.crossfadeSeconds = seconds;
-      // Rebuild plan for the pending transition if next is ready.
-      if (hasCurrent_.load() && hasNext_.load()) rebuildMixer();
+    if (!std::isfinite(crossfadeSeconds) || crossfadeSeconds < 0 ||
+        !std::isfinite(automixSeconds) || automixSeconds < 0)
+      return Result::Failure;
+    enqueue([this, mode, crossfadeSeconds, automixSeconds] {
+      applyTransitionMode(mode, crossfadeSeconds, automixSeconds);
     });
     return Result::Success;
+  }
+  TransitionMode transitionMode() const override { return mode_.load(); }
+  TransitionDiagnostics transitionDiagnostics() const override {
+    std::lock_guard<std::mutex> lock(diagMutex_);
+    return diag_;
   }
 
   Result seekTo(double positionSeconds) override {
@@ -322,6 +387,10 @@ class Engine final : public IAudioEngine {
     ev.stage = stage;
     ev.nativeCode = nativeCode;
     {
+      std::lock_guard<std::mutex> lock(diagMutex_);
+      ev.transition = diag_;
+    }
+    {
       std::lock_guard<std::mutex> lock(eventMutex_);
       if (eventStop_) return;
       // Bounded retention: a stalled bridge must not grow memory;
@@ -446,6 +515,7 @@ class Engine final : public IAudioEngine {
       nextDeckPtr_.store(nextDeck_.get());
       hasNext_.store(true);
       rebuildMixer();
+      emit(EventType::TransitionPlanned, track.id);
       if (skipWhenReady_.exchange(false)) applySkip();
     }
   }
@@ -563,19 +633,142 @@ class Engine final : public IAudioEngine {
          lastDeviceStage_, lastDeviceResult_.load());
   }
 
-  CrossfadePlan makePlan(double remainingSeconds) const {
-    if (!cfg_.crossfadeEnabled || remainingSeconds <= 0) {
-      // No crossfade (the integrated default) or unknown duration:
-      // never enter Crossfading on a plan; real EOF switches decks.
-      CrossfadePlan plan;
-      plan.startFrame = UINT64_MAX / 4;
-      plan.fadeFrames = 0;
-      plan.durationFrames = plan.startFrame;
-      return plan;
+  // ---- transition planning (control thread) -----------------------
+  // Plan for current -> prepared next from the decks' analysis
+  // snapshots. positionSeconds is the planning origin (absolute
+  // current-track position); the returned startFrame is relative
+  // to it. Off / no-next / unknown-duration plans never enter
+  // Crossfading on schedule; real EOF switches decks (entry trim
+  // and loudness gain still apply in AutoMix, see planner).
+  TransitionPlan computePlan(double positionSeconds,
+                             TrackFeatures* currentFeatures = nullptr,
+                             TrackFeatures* nextFeatures = nullptr) {
+    TransitionRequest req;
+    req.mode = toInternal(mode_.load());
+    req.hasNext = hasNext_.load() && nextDeck_ != nullptr;
+    req.currentPositionSeconds = positionSeconds;
+    req.currentDurationSeconds = currentTrack_.durationSeconds;
+    req.nextStartSeconds = nextTrack_.startSeconds;
+    req.nextDurationSeconds = nextTrack_.durationSeconds;
+    req.crossfadeSeconds = crossfadeSeconds_.load();
+    req.automixSeconds = automixSeconds_.load();
+    req.currentDeckGainLinear = currentDeckGain_;
+    // Analysis snapshots (BPM estimation included) only run in
+    // AutoMix mode; Off/Crossfade planning must stay O(1).
+    const bool automix = req.mode == loma::TransitionMode::AutoMix;
+    TrackFeatures cur = automix && currentDeck_ ? currentDeck_->features()
+                                                : TrackFeatures{};
+    TrackFeatures nxt = automix && req.hasNext ? nextDeck_->features()
+                                               : TrackFeatures{};
+    if (currentFeatures) *currentFeatures = cur;
+    if (nextFeatures) *nextFeatures = nxt;
+    return planTransition(req, cur, nxt);
+  }
+
+  void storeDiagnostics(const TransitionPlan& plan,
+                        const TrackFeatures& cur, const TrackFeatures& nxt,
+                        double positionSeconds, bool adopted = true) {
+    TransitionDiagnostics diag;
+    diag.hasPlan = hasNext_.load();
+    diag.requestedMode = mode_.load();
+    diag.kind = toApi(plan.kind);
+    diag.fallbackReason = toApi(plan.fallbackReason);
+    diag.currentTrackId = currentTrack_.id;
+    diag.nextTrackId = hasNext_.load() ? nextTrack_.id : std::string{};
+    diag.beatAligned = plan.beatAligned;
+    diag.phraseAligned = plan.phraseAligned;
+    diag.barAligned = plan.barAligned;
+    diag.fadeSeconds = plan.fadeSeconds;
+    diag.startInSeconds = plan.startInSeconds;
+    diag.exitSeconds = plan.exitSeconds;
+    diag.entrySeconds = plan.entrySeconds;
+    diag.currentBpm = plan.currentBpm.value_or(0.0);
+    diag.nextBpm = plan.nextBpm.value_or(0.0);
+    diag.currentBpmConfidence = plan.currentBpmConfidence;
+    diag.nextBpmConfidence = plan.nextBpmConfidence;
+    diag.tempoRatio = plan.tempoRatio;
+    diag.hasCurrentLoudness = plan.currentLoudnessDb.has_value();
+    diag.hasNextLoudness = plan.nextLoudnessDb.has_value();
+    diag.currentLoudnessDb = plan.currentLoudnessDb.value_or(0.0);
+    diag.nextLoudnessDb = plan.nextLoudnessDb.value_or(0.0);
+    diag.loudnessCompDb = plan.loudnessCompDb;
+    diag.currentEnergy = cur.energy;
+    diag.nextEnergy = nxt.energy;
+    diag.currentAnalyzedToSeconds = cur.analyzedToSeconds;
+    diag.nextAnalyzedToSeconds = nxt.analyzedToSeconds;
+    diag.planRevision = adopted ? ++diagRevision_ : diagRevision_;
+    lastPlan_ = plan;
+    lastPlanNextId_ = diag.nextTrackId;
+    lastPlanStartAbsolute_ = positionSeconds + plan.startInSeconds;
+    std::lock_guard<std::mutex> lock(diagMutex_);
+    diag_ = std::move(diag);
+  }
+
+  void clearDiagnostics() {
+    lastPlan_ = TransitionPlan{};
+    lastPlanNextId_.clear();
+    std::lock_guard<std::mutex> lock(diagMutex_);
+    diag_ = TransitionDiagnostics{};
+    diag_.requestedMode = mode_.load();
+  }
+
+  void applyTransitionMode(TransitionMode mode, double crossfadeSeconds,
+                           double automixSeconds) {
+    mode_.store(mode);
+    crossfadeSeconds_.store(crossfadeSeconds);
+    automixSeconds_.store(automixSeconds);
+    cfg_.transitionMode = mode;
+    cfg_.crossfadeEnabled = mode == TransitionMode::Crossfade;
+    cfg_.crossfadeSeconds = crossfadeSeconds;
+    cfg_.automixSeconds = automixSeconds;
+    // Rebuild the pending plan if next is ready. A fade already
+    // running is never restarted by a mode change; the new mode
+    // applies to the following transition.
+    if (hasCurrent_.load() && hasNext_.load() && mixer_ &&
+        mixer_->phase() == Phase::Before) {
+      rebuildMixer();
+      emit(EventType::TransitionPlanned, nextTrack_.id);
     }
-    auto plan = planCrossfade(remainingSeconds, cfg_.crossfadeSeconds,
-                              kSampleRate);
-    return plan.value_or(CrossfadePlan{});
+  }
+
+  // AutoMix replanning: analysis of the current tail / next head
+  // grows while playing (decoder runs ahead into the ring), so a
+  // plan made at prepareNext time may start as a fallback and
+  // become beat-aligned later. Refine it in place via
+  // Mixer::updatePlan -- no device stop, no position reset --
+  // and only when the plan materially changed.
+  void maybeReplan() {
+    if (!hasCurrent_.load() || !hasNext_.load() || !mixer_ ||
+        mode_.load() != TransitionMode::AutoMix ||
+        mixer_->phase() != Phase::Before)
+      return;
+    const double position =
+        static_cast<double>(positionBase_.load() +
+                            mixer_->currentPositionFrames()) /
+        kSampleRate;
+    TrackFeatures cur, nxt;
+    TransitionPlan plan = computePlan(position, &cur, &nxt);
+    const double startAbsolute = position + plan.startInSeconds;
+    const bool material =
+        plan.kind != lastPlan_.kind ||
+        plan.fallbackReason != lastPlan_.fallbackReason ||
+        plan.beatAligned != lastPlan_.beatAligned ||
+        plan.phraseAligned != lastPlan_.phraseAligned ||
+        plan.barAligned != lastPlan_.barAligned ||
+        std::fabs(startAbsolute - lastPlanStartAbsolute_) > 0.05 ||
+        std::fabs(plan.fadeSeconds - lastPlan_.fadeSeconds) > 0.05 ||
+        std::fabs(plan.entrySeconds - lastPlan_.entrySeconds) > 0.05 ||
+        std::fabs(plan.loudnessCompDb - lastPlan_.loudnessCompDb) > 0.1;
+    if (!material) {
+      // Keep diagnostics' analysis fields fresh without an event.
+      storeDiagnostics(plan, cur, nxt, position, /*adopted=*/false);
+      return;
+    }
+    TransitionPlan mixerPlan = plan;
+    mixerPlan.crossfade.startFrame += mixer_->outputFrames();
+    if (!mixer_->updatePlan(mixerPlan)) return; // fade just started
+    storeDiagnostics(plan, cur, nxt, position);
+    emit(EventType::TransitionPlanned, nextTrack_.id);
   }
 
   // Rebuild mixer over current/next decks, preserving position base.
@@ -591,11 +784,13 @@ class Engine final : public IAudioEngine {
     mixer_.reset();
     if (!currentDeck_) return;
     if (!nextDeck_) nextDeck_ = Deck::empty();
-    const double consumed =
+    const double position =
         static_cast<double>(positionBase_.load()) / kSampleRate;
-    mixer_ = std::make_unique<Mixer>(
-        *currentDeck_, *nextDeck_,
-        makePlan(currentTrack_.durationSeconds - consumed));
+    TrackFeatures curFeatures, nextFeatures;
+    TransitionPlan plan = computePlan(position, &curFeatures, &nextFeatures);
+    if (hasNext_.load())
+      storeDiagnostics(plan, curFeatures, nextFeatures, position);
+    mixer_ = std::make_unique<Mixer>(*currentDeck_, *nextDeck_, plan);
     mixerPtr_.store(mixer_.get(), std::memory_order_release);
     applyGain();
     if (wasStarted || playDesired_.load()) {
@@ -612,8 +807,14 @@ class Engine final : public IAudioEngine {
     }
   }
 
+  // adoptNextGain: the incoming deck becomes current at the gain
+  // the transition plan gave it (skip/promote), so loudness
+  // compensation never steps. entrySkipFrames: manual skip jumps
+  // to the planned AutoMix entry point. A plain load resets the
+  // deck gain to unity; a seek keeps it (same track).
   void swapCurrent(const Track& track, std::shared_ptr<Deck> deck,
-                   bool clearNext) {
+                   bool clearNext, bool adoptNextGain = false,
+                   std::uint64_t entrySkipFrames = 0) {
     stopDevice();
     if (mixer_) {
       underrunBase_.fetch_add(mixer_->underrunCurrent() +
@@ -638,8 +839,20 @@ class Engine final : public IAudioEngine {
     currentDeckPtr_.store(currentDeck_.get());
     nextDeckPtr_.store(nextDeck_ ? nextDeck_.get() : nullptr);
     hasCurrent_.store(true);
+    const bool wasSeekPeek = seekPending_.load();
+    if (adoptNextGain && lastPlanNextId_ == track.id)
+      currentDeckGain_ = lastPlan_.nextGainLinear;
+    else if (clearNext && !wasSeekPeek)
+      currentDeckGain_ = 1.0f; // fresh load: unity gain
+    if (clearNext || adoptNextGain) clearDiagnostics();
+    std::uint64_t skipped = 0;
+    if (entrySkipFrames > 0 && currentDeck_)
+      skipped = currentDeck_->discardFrames(entrySkipFrames);
     positionBase_.store(static_cast<std::uint64_t>(
-        track.startSeconds * static_cast<double>(kSampleRate) + 0.5));
+                            track.startSeconds *
+                                static_cast<double>(kSampleRate) +
+                            0.5) +
+                        skipped);
     generation_.fetch_add(1);
     startedEmitted_.store(false);
     endedEmitted_.store(false);
@@ -690,7 +903,10 @@ class Engine final : public IAudioEngine {
     nextTrack_ = Track{};
     emit(EventType::TrackEnded, oldId);
     playDesired_.store(true);
-    swapCurrent(track, std::move(deck), /*clearNext=*/false);
+    const std::uint64_t entrySkip =
+        lastPlanNextId_ == track.id ? lastPlan_.nextEntrySkipFrames : 0;
+    swapCurrent(track, std::move(deck), /*clearNext=*/false,
+                /*adoptNextGain=*/true, entrySkip);
   }
 
   // Crossfade finished: incoming deck becomes current.
@@ -705,7 +921,8 @@ class Engine final : public IAudioEngine {
     const Track track = nextTrack_;
     nextTrack_ = Track{};
     emit(EventType::TrackEnded, oldId);
-    swapCurrent(track, std::move(deck), /*clearNext=*/false);
+    swapCurrent(track, std::move(deck), /*clearNext=*/false,
+                /*adoptNextGain=*/true);
     positionBase_.store(incomingPos); // fade frames already consumed
   }
 
@@ -727,6 +944,8 @@ class Engine final : public IAudioEngine {
     playDesired_.store(false);
     paused_.store(false);
     positionBase_.store(0);
+    currentDeckGain_ = 1.0f;
+    clearDiagnostics();
     currentTrack_ = Track{};
     nextTrack_ = Track{};
     {
@@ -784,6 +1003,8 @@ class Engine final : public IAudioEngine {
   void monitorLoop() {
     std::uint64_t seenGen = 0, seenStarted = 0, seenCompleted = 0;
     std::uint64_t seenUnderrun = 0;
+    double seenCurAnalyzed = -1.0, seenNextAnalyzed = -1.0;
+    auto lastReplanCheck = std::chrono::steady_clock::now();
     auto lastUnderrunEvent = std::chrono::steady_clock::now() - 2s;
     while (!monitorStop_.load()) {
       std::this_thread::sleep_for(10ms);
@@ -840,6 +1061,24 @@ class Engine final : public IAudioEngine {
           !endedEmitted_.exchange(true)) {
         state_.store(State::Ended);
         emit(EventType::TrackEnded, currentTrackId());
+      }
+      // AutoMix: ask the control thread to refine the plan when
+      // analysis has materially advanced (checked ~2x/s; the
+      // planner itself runs on the control thread).
+      if (mode_.load() == TransitionMode::AutoMix && hasNext_.load() &&
+          m->phase() == Phase::Before &&
+          std::chrono::steady_clock::now() - lastReplanCheck >= 500ms) {
+        lastReplanCheck = std::chrono::steady_clock::now();
+        Deck* cur = currentDeckPtr_.load(std::memory_order_acquire);
+        Deck* nxt = nextDeckPtr_.load(std::memory_order_acquire);
+        const double curAnalyzed = cur ? cur->analyzedToSeconds() : 0.0;
+        const double nextAnalyzed = nxt ? nxt->analyzedToSeconds() : 0.0;
+        if (std::fabs(curAnalyzed - seenCurAnalyzed) >= 1.0 ||
+            std::fabs(nextAnalyzed - seenNextAnalyzed) >= 1.0) {
+          seenCurAnalyzed = curAnalyzed;
+          seenNextAnalyzed = nextAnalyzed;
+          enqueue([this] { maybeReplan(); });
+        }
       }
     }
   }
@@ -930,8 +1169,19 @@ class Engine final : public IAudioEngine {
   std::string currentId_;
   Track currentTrackSnapshot_; // guarded by idMutex_
 
+  std::atomic<TransitionMode> mode_{TransitionMode::Off};
+  std::atomic<double> crossfadeSeconds_{4.0};
+  std::atomic<double> automixSeconds_{8.0};
+  mutable std::mutex diagMutex_;
+  TransitionDiagnostics diag_; // guarded by diagMutex_
+
   // Control-thread-owned playback state.
   Track currentTrack_, nextTrack_;
+  float currentDeckGain_ = 1.0f;
+  TransitionPlan lastPlan_;
+  std::string lastPlanNextId_;
+  double lastPlanStartAbsolute_ = 0.0;
+  std::uint64_t diagRevision_ = 0;
   std::shared_ptr<Deck> currentDeck_, nextDeck_;
   std::unique_ptr<Mixer> mixer_;
   std::atomic<Mixer*> mixerPtr_{nullptr};
@@ -952,6 +1202,34 @@ class Engine final : public IAudioEngine {
 
 std::unique_ptr<IAudioEngine> createAudioEngine(const Config& config) {
   return std::make_unique<Engine>(config);
+}
+
+const char* toString(TransitionMode mode) {
+  return loma::toString(toInternal(mode));
+}
+const char* toString(TransitionKind kind) {
+  switch (kind) {
+    case TransitionKind::Off: return "off";
+    case TransitionKind::Crossfade: return "crossfade";
+    case TransitionKind::AutoMix: return "automix";
+    case TransitionKind::AutoMixFallback: return "automix-fallback";
+  }
+  return "unknown";
+}
+const char* toString(TransitionFallback reason) {
+  switch (reason) {
+    case TransitionFallback::None: return "none";
+    case TransitionFallback::AnalysisUnavailable:
+      return "analysis-unavailable";
+    case TransitionFallback::LowBeatConfidence:
+      return "low-beat-confidence";
+    case TransitionFallback::TempoMismatch: return "tempo-mismatch";
+    case TransitionFallback::InsufficientRemaining:
+      return "insufficient-remaining";
+    case TransitionFallback::DurationUnknown: return "duration-unknown";
+    case TransitionFallback::TrackTooShort: return "track-too-short";
+  }
+  return "unknown";
 }
 
 } // namespace loma::api

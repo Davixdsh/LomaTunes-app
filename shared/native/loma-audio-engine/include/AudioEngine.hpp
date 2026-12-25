@@ -23,6 +23,11 @@ struct EngineConfig {
   std::string nextInput;
   double currentDurationSeconds = 0.0; // metadata; EOF may differ
   double crossfadeSeconds = kDefaultCrossfadeSeconds;
+  // Legacy engine plans before decoding, so AutoMix here has no
+  // analysis yet and honestly falls back (see lastTransitionPlan);
+  // the public API engine replans as analysis arrives.
+  TransitionMode transitionMode = TransitionMode::Crossfade;
+  double automixSeconds = 8.0;
 };
 
 class AudioEngine {
@@ -62,6 +67,9 @@ class AudioEngine {
   const std::string& lastError() const noexcept { return lastError_; }
   std::string deviceName() const;
   const Mixer* mixer() const noexcept { return mixer_.get(); }
+  const TransitionPlan& lastTransitionPlan() const noexcept {
+    return lastPlan_;
+  }
 
  private:
   static void dataCallback(ma_device* device, void* output,
@@ -71,7 +79,7 @@ class AudioEngine {
   std::unique_ptr<Deck> current_;
   std::unique_ptr<Deck> next_;
   std::unique_ptr<Mixer> mixer_;
-  SimpleTransitionEngine transitions_;
+  TransitionPlan lastPlan_;
   std::unique_ptr<ma_device> device_;
   bool deviceStarted_ = false;
   std::atomic<bool> paused_{false};

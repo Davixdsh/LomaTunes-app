@@ -2,6 +2,7 @@
 // Decoder: one FFmpeg process + one std::thread feeding a RingBuffer.
 // All blocking I/O lives on this thread, never in the audio callback.
 #include <atomic>
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -23,6 +24,12 @@ struct DecoderConfig {
   // seek offset. Sanitized by buildFfmpegArgs().
   std::vector<std::pair<std::string, std::string>> headers;
   double startSeconds = 0.0;
+  // Optional PCM tap (AutoMix analysis): invoked on the decoder
+  // thread with each contiguous chunk of decoded interleaved
+  // stereo f32, in order, before it is written to the ring.
+  // Never invoked on the audio callback. Must not block for long
+  // (it paces decoding) and must not throw back into the decoder.
+  std::function<void(const float* interleaved, std::uint64_t frames)> pcmTap;
 };
 
 // Pure argv builder (unit-tested, no process spawned): argument
@@ -82,6 +89,7 @@ class Decoder {
   static constexpr int kNoExitCode = -1000000;
 
   RingBuffer& ring_;
+  std::function<void(const float*, std::uint64_t)> pcmTap_; // set in start()
   std::unique_ptr<IProcess> process_;
   std::thread thread_;
   std::atomic<bool> stop_{false};

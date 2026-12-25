@@ -19,14 +19,50 @@ structured diagnostics); the main app keeps Windows
 - Public contract: `include/LomaAudioEngineApi.hpp` only. Bridges
   (Windows facade, Android JNI/Kotlin) must not include Deck /
   Mixer / Decoder headers.
-- Crossfade exists in the mixer but is **off** and not exposed to
-  JS in this stage (LomaMix stays visual-only). No `prepareNext`
-  call is made by the app yet; the queue stays owned by JS.
+- Transitions: `Config::transitionMode` / `setTransitionMode()`
+  select Off (EOF switch), Crossfade (plain equal-power fade) or
+  AutoMix (below). Default is Off unless the legacy
+  `crossfadeEnabled` flag is set. The queue stays owned by JS;
+  the engine owns current + one prepared next (`prepareNext`).
 - Seek restarts the decoder at the target (input seeking);
   volume/mute are a master gain in the mixer; `unload()` releases
   the track and keeps the engine reusable, `shutdown()` is
   terminal. `bufferedSeconds()` reports decoded PCM ahead of the
   position for the playable-duration status field.
+
+## AutoMix
+
+AutoMix is analysis + planning, executed by the same mixer:
+
+- `PcmAnalyzer` is fed decoded PCM on each deck's decoder thread
+  (never the audio callback): spectral-flux onset envelope,
+  autocorrelation tempo (40-200 BPM, confidence, steady beat/bar/
+  phrase grid assuming 4/4), gated-RMS loudness in dBFS
+  (approximate, not certified LUFS), energy, peak and
+  leading/trailing silence. Features cover the PCM decoded so
+  far -- for the next track that is its head (ring capacity), for
+  the current track everything decoded ahead of the position.
+- The planner aligns the fade start to a bar (phrase when the
+  accent evidence is strong), quantizes the fade to whole bars
+  around `automixSeconds`, trims trailing/leading silence
+  (entry skip capped at 4 s), and applies loudness compensation
+  to the incoming deck limited to +/-6 dB, peak-headroom capped,
+  carried across promotion so the level never steps. A manual
+  `load()` resets the deck gain to unity; seek keeps it.
+- **No time-stretching or pitch shifting**: decks play at native
+  rate, so mismatched tempi drift during the fade. Beyond 8%
+  tempo mismatch (half/double folded) the plan reports
+  `TempoMismatch` and does not claim beat alignment; low beat
+  confidence / missing analysis / unknown duration likewise
+  degrade to plain timing with an explicit fallback reason in
+  `TransitionDiagnostics` (also carried on every `Event`, with
+  `TransitionPlanned` emitted when a plan is adopted/refined).
+- Plans are refined as analysis arrives (`Mixer::updatePlan`,
+  seqlock, no device stop) until the fade starts. Pause freezes
+  the musical clock so the fade shifts with it; seek clears the
+  prepared next (bridge re-prepares, plan recomputed); skip jumps
+  to the planned entry point; a mode change mid-fade applies to
+  the next transition, never restarts the running fade.
 
 ## Tests
 
