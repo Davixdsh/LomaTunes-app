@@ -180,6 +180,12 @@
     <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\PublicApi.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\PcmAnalyzer.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\TransitionEngine.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\MiniaudioImpl.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
