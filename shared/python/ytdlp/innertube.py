@@ -3,7 +3,7 @@
 Written from the protocol behaviour of YouTube's internal client API
 (the same surface the official web/music clients talk to); no third-party
 client code is copied here. It sits behind the existing request_json
-contract: same result shapes and the same YTDLP_* error codes the player
+contract: same result shapes and the same INNERTUBE_* error codes the player
 retry ladder already understands, so no screen changes.
 
 Ads: this provider never requests or renders ad placements; playback uses
@@ -142,7 +142,7 @@ _MUSIC_VIDEOS_PARAMS = "EgWKAQIQAWoMEA4QChADEAQQCRAF"
 
 
 class InnerTubeError(Exception):
-    def __init__(self, message: str, code: str = "YTDLP_EXTRACTION_ERROR",
+    def __init__(self, message: str, code: str = "INNERTUBE_EXTRACTION_ERROR",
                  http_status: int = 0):
         super().__init__(message)
         self.code = code
@@ -153,14 +153,14 @@ class InnerTubeError(Exception):
 # from the error code (or the playability reason category), never the
 # raw provider text, a URL, a token or a cookie.
 _ERROR_CATEGORIES = {
-    "YTDLP_PROVIDER_BLOCKED": "bot",
-    "YTDLP_AUTH_REQUIRED": "auth",
-    "YTDLP_VIDEO_UNAVAILABLE": "unavailable",
-    "YTDLP_FORMAT_NOT_FOUND": "format",
-    "YTDLP_TIMEOUT": "timeout",
+    "INNERTUBE_PROVIDER_BLOCKED": "bot",
+    "INNERTUBE_AUTH_REQUIRED": "auth",
+    "INNERTUBE_VIDEO_UNAVAILABLE": "unavailable",
+    "INNERTUBE_FORMAT_NOT_FOUND": "format",
+    "INNERTUBE_TIMEOUT": "timeout",
     "NETWORK_ERROR": "network",
     "PYTHON_ERROR": "python",
-    "YTDLP_EXTRACTION_ERROR": "extraction",
+    "INNERTUBE_EXTRACTION_ERROR": "extraction",
     "WINDOWS_MP4_NOT_FOUND": "format",
     "WINDOWS_VIDEO_STREAM_UNAVAILABLE": "format",
     "WINDOWS_AUDIO_STREAM_UNAVAILABLE": "format",
@@ -499,7 +499,7 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
             pass
         error = InnerTubeError(
             f"InnerTube HTTP {exc.code}" + (f": {detail}" if detail else ""),
-            "YTDLP_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
+            "INNERTUBE_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
             else "NETWORK_ERROR",
             http_status=exc.code)
         error.meta = meta
@@ -893,7 +893,7 @@ def search_music(query: str, max_results: int = 15,
               flush=True)
     tracks = _parse_music_search(data, max_results)
     if not tracks:
-        raise InnerTubeError("InnerTube music search returned no songs", "YTDLP_FORMAT_NOT_FOUND")
+        raise InnerTubeError("InnerTube music search returned no songs", "INNERTUBE_FORMAT_NOT_FOUND")
     return tracks
 
 
@@ -975,7 +975,7 @@ def _search_video_web(query: str, max_results: int = 15) -> List[Dict[str, Any]]
         if len(tracks) >= max_results:
             break
     if not tracks:
-        raise InnerTubeError("InnerTube video search returned no videos", "YTDLP_FORMAT_NOT_FOUND")
+        raise InnerTubeError("InnerTube video search returned no videos", "INNERTUBE_FORMAT_NOT_FOUND")
     return tracks
 
 
@@ -1182,7 +1182,7 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
             pass
         raise InnerTubeError(
             f"InnerTube HTTP {exc.code}" + (f": {detail}" if detail else ""),
-            "YTDLP_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
+            "INNERTUBE_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
             else "NETWORK_ERROR", http_status=exc.code)
     except InnerTubeError:
         raise
@@ -1218,7 +1218,7 @@ def _account_player(video_id: str, client_name: str) -> Dict[str, Any]:
         }, account_required=True, auth_mode="web")
     if client_name != "TVHTML5":
         raise InnerTubeError("Account player is TVHTML5/WEB only",
-                             "YTDLP_AUTH_REQUIRED")
+                             "INNERTUBE_AUTH_REQUIRED")
     return _post("www.youtube.com", "player", client_name, {
         "videoId": video_id, "racyCheckOk": True, "contentCheckOk": True,
     }, account_required=True)
@@ -1257,13 +1257,13 @@ def _playability_error(data: Dict[str, Any]) -> Optional[InnerTubeError]:
     # classifying it as AUTH_REQUIRED sent the retry ladder (and the
     # user) towards login instead of client rotation.
     if "bot" in lowered or "captcha" in lowered:
-        code, category = "YTDLP_PROVIDER_BLOCKED", "bot"
+        code, category = "INNERTUBE_PROVIDER_BLOCKED", "bot"
     elif "sign in" in lowered or "login" in lowered:
-        code, category = "YTDLP_AUTH_REQUIRED", "auth"
+        code, category = "INNERTUBE_AUTH_REQUIRED", "auth"
     elif state in ("UNPLAYABLE", "ERROR", "LOGIN_REQUIRED"):
-        code, category = "YTDLP_VIDEO_UNAVAILABLE", "unavailable"
+        code, category = "INNERTUBE_VIDEO_UNAVAILABLE", "unavailable"
     else:
-        code, category = "YTDLP_EXTRACTION_ERROR", "other"
+        code, category = "INNERTUBE_EXTRACTION_ERROR", "other"
     error = InnerTubeError(f"InnerTube playability {state}: {reason}", code)
     # Safe diagnostics for attempt_log: the status token and the reason
     # category only, never the raw reason text.
@@ -1279,8 +1279,8 @@ def _playability_error(data: Dict[str, Any]) -> Optional[InnerTubeError]:
 # URLs -- refused.
 _PRINCIPAL_CLIENTS = ("VISIONOS", "ANDROID_VR")
 _SECONDARY_CLIENTS = ("IOS", "ANDROID")
-_ERROR_RANK = {"YTDLP_AUTH_REQUIRED": 5, "YTDLP_PROVIDER_BLOCKED": 4,
-               "YTDLP_VIDEO_UNAVAILABLE": 3, "YTDLP_FORMAT_NOT_FOUND": 2}
+_ERROR_RANK = {"INNERTUBE_AUTH_REQUIRED": 5, "INNERTUBE_PROVIDER_BLOCKED": 4,
+               "INNERTUBE_VIDEO_UNAVAILABLE": 3, "INNERTUBE_FORMAT_NOT_FOUND": 2}
 
 
 def _pick_extraction_error(errors):
@@ -1299,16 +1299,16 @@ def _pick_extraction_error(errors):
     if not pool:
         return None
     principal_auth = any(
-        error.code == "YTDLP_AUTH_REQUIRED"
+        error.code == "INNERTUBE_AUTH_REQUIRED"
         and client in _PRINCIPAL_CLIENTS
         for error, client, _account in pool)
     only_secondary_auth = all(
-        error.code == "YTDLP_AUTH_REQUIRED"
+        error.code == "INNERTUBE_AUTH_REQUIRED"
         and client in _SECONDARY_CLIENTS
         for error, client, _account in pool)
     eligible = [
         entry for entry in pool
-        if not (entry[0].code == "YTDLP_AUTH_REQUIRED"
+        if not (entry[0].code == "INNERTUBE_AUTH_REQUIRED"
                 and entry[1] in _SECONDARY_CLIENTS
                 and not principal_auth and not only_secondary_auth)]
     if not eligible:
@@ -1435,7 +1435,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     """Direct stream via InnerTube, same shape the yt-dlp extractor returned."""
     video_id = video_id_from_url(url)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
     max_height = {"360p": 360, "480p": 480, "720p": 720,
                   "1080p": 1080, "1440p": 1440}.get(quality, 1080)
     clients = (["ANDROID_VR", "VISIONOS", "IOS", "ANDROID"] if alternate_first
@@ -1512,7 +1512,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                              format_id=result["format_id"],
                              category="url-refused")
                 refused = InnerTubeError(
-                    "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED")
+                    "InnerTube stream URL refused", "INNERTUBE_PROVIDER_BLOCKED")
                 refused.reason_category = "url-refused"
                 _remember(refused, client_name, use_account)
                 continue
@@ -1549,7 +1549,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                      hls=bool((data.get("streamingData") or {})
                               .get("hlsManifestUrl")))
         _remember(InnerTubeError("Formato de stream não encontrado",
-                                 "YTDLP_FORMAT_NOT_FOUND"),
+                                 "INNERTUBE_FORMAT_NOT_FOUND"),
                   client_name, use_account)
     if deferred_video is not None:
         result, client_name, use_account, data = deferred_video
@@ -1656,7 +1656,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     """
     video_id = video_id_from_url(url)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
     max_height = {"360p": 360, "480p": 480, "720p": 720,
                   "1080p": 1080, "1440p": 1440}.get(str(quality).strip(), 0)
     if not max_height:
@@ -1833,8 +1833,8 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     # behind the refusal, and the retry ladder keys off those codes.
     failure = _pick_extraction_error(errors)
     if failure is not None and failure.code in (
-            "YTDLP_PROVIDER_BLOCKED", "YTDLP_AUTH_REQUIRED",
-            "YTDLP_VIDEO_UNAVAILABLE"):
+            "INNERTUBE_PROVIDER_BLOCKED", "INNERTUBE_AUTH_REQUIRED",
+            "INNERTUBE_VIDEO_UNAVAILABLE"):
         failure.attempts = attempt_log
         raise failure
     if candidates:
@@ -1864,7 +1864,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
 def extract_info(url: str) -> Dict[str, Any]:
     video_id = video_id_from_url(url)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
     last_error = None
     for client_name in ("WEB_REMIX", "VISIONOS", "WEB"):
         host = "music.youtube.com" if client_name == "WEB_REMIX" else "www.youtube.com"
@@ -1903,26 +1903,26 @@ def extract_info(url: str) -> Dict[str, Any]:
             "tags": details.get("keywords") or [],
             "is_live": bool(details.get("isLiveContent")),
         }
-    raise last_error or InnerTubeError("Video unavailable", "YTDLP_VIDEO_UNAVAILABLE")
+    raise last_error or InnerTubeError("Video unavailable", "INNERTUBE_VIDEO_UNAVAILABLE")
 
 
 def list_formats(url: str) -> List[Dict[str, Any]]:
     video_id = video_id_from_url(url)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
     for client_name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID"):
         data = _player(video_id, client_name)
         formats = _formats(data)
         if formats:
             return formats
-    raise InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
+    raise InnerTubeError("Formato de stream não encontrado", "INNERTUBE_FORMAT_NOT_FOUND")
 
 
 def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") -> Dict[str, Any]:
     """Return one exact InnerTube format (itag) in the stream-result shape."""
     video_id = video_id_from_url(url)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
     wanted = str(format_id)
     errors = []  # ranked by _pick_extraction_error, as in get_stream
     attempts = [(name, False)
@@ -1948,10 +1948,10 @@ def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") ->
                 return _result(fmt, data, kind or media_type, client_name, started)
         errors.append((InnerTubeError(
             "Formato de stream não encontrado",
-            "YTDLP_FORMAT_NOT_FOUND"), client_name, bool(use_account)))
+            "INNERTUBE_FORMAT_NOT_FOUND"), client_name, bool(use_account)))
     raise (_pick_extraction_error(errors)
            or InnerTubeError("Formato de stream não encontrado",
-                             "YTDLP_FORMAT_NOT_FOUND"))
+                             "INNERTUBE_FORMAT_NOT_FOUND"))
 
 
 # ---------------------------------------------------------------------------
@@ -2133,7 +2133,7 @@ def get_playlist(provider: str, playlist_id: str) -> Dict[str, Any]:
         seen_tokens.add(token)
         body = {"continuation": token}
     if not tracks:
-        raise InnerTubeError("Playlist unavailable or empty", "YTDLP_VIDEO_UNAVAILABLE")
+        raise InnerTubeError("Playlist unavailable or empty", "INNERTUBE_VIDEO_UNAVAILABLE")
     return {"title": title, "tracks": tracks, "thumbnails": thumbnails}
 
 
@@ -2990,7 +2990,7 @@ def account_playlist(playlist_id):
             last=exc; continue
         if tracks:
             return {'success':True,'title':title,'tracks':tracks,'thumbnails':thumbs}
-    raise last or InnerTubeError('Playlist unavailable or empty','YTDLP_VIDEO_UNAVAILABLE')
+    raise last or InnerTubeError('Playlist unavailable or empty','INNERTUBE_VIDEO_UNAVAILABLE')
 
 
 # Radio queue (next / RDAMVM): official YouTube Music automix. With a

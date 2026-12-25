@@ -265,7 +265,7 @@ test('wiring: availability rule reaches every flip surface', () => {
 test('no background version search anywhere behind the flip', () => {
   const audio = read('src/services/audioSourceService.js');
   assert.doesNotMatch(audio,
-    /searchTracks|searchClips|isLocalYtDlpAvailable|videoCache|videoUnavailable/);
+    /searchTracks|searchClips|isLocalInnerTubeAvailable|videoCache|videoUnavailable/);
   assert.match(audio, /fallbackReason: 'no-counterpart'/);
   assert.match(audio, /counterpart: false/);
   const player = read('src/screens/Player.js');

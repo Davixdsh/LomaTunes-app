@@ -92,7 +92,7 @@ class InnerTubeTest(unittest.TestCase):
                              return_value=""):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
-        self.assertEqual(ctx.exception.code, "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(ctx.exception.code, "INNERTUBE_PROVIDER_BLOCKED")
         attempts = ctx.exception.attempts
         self.assertTrue(attempts)
         for attempt in attempts:
@@ -103,15 +103,15 @@ class InnerTubeTest(unittest.TestCase):
         self.assertNotIn("not a bot", json.dumps(attempts))
         message = "Sign in to confirm you're not a bot"
         self.assertEqual(stream._error(message)["code"],
-                         "YTDLP_PROVIDER_BLOCKED")
+                         "INNERTUBE_PROVIDER_BLOCKED")
         self.assertEqual(main._error_code(message),
-                         "YTDLP_PROVIDER_BLOCKED")
+                         "INNERTUBE_PROVIDER_BLOCKED")
         self.assertEqual(
             stream._error("Sign in to confirm your age")["code"],
-            "YTDLP_AUTH_REQUIRED")
+            "INNERTUBE_AUTH_REQUIRED")
         self.assertEqual(
             main._error_code("Sign in to confirm your age"),
-            "YTDLP_AUTH_REQUIRED")
+            "INNERTUBE_AUTH_REQUIRED")
 
     def test_video_alternate_client_rotates_first(self):
         # Flip recovery: alternate extraction tries ANDROID_VR (muxed
@@ -143,15 +143,15 @@ class InnerTubeTest(unittest.TestCase):
         # its code, safe category and per-client attempts instead of
         # degrading to a bare PYTHON_ERROR with attempts=null.
         failure = innertube.InnerTubeError(
-            "InnerTube HTTP 403", "YTDLP_PROVIDER_BLOCKED", http_status=403)
+            "InnerTube HTTP 403", "INNERTUBE_PROVIDER_BLOCKED", http_status=403)
         failure.attempts = [{"client": "visionos", "account": False,
-                             "outcome": "YTDLP_PROVIDER_BLOCKED",
+                             "outcome": "INNERTUBE_PROVIDER_BLOCKED",
                              "category": "bot", "httpStatus": 403}]
         with patch.object(stream, "get_video_stream_url",
                           side_effect=failure):
             result = main.request("video_stream", json.dumps(
                 {"url": "https://youtu.be/abcdefghijk"}))
-        self.assertEqual(result["code"], "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(result["code"], "INNERTUBE_PROVIDER_BLOCKED")
         self.assertEqual(result["category"], "bot")
         self.assertEqual(result["httpStatus"], 403)
         self.assertEqual(result["extraction_attempts"], failure.attempts)
@@ -621,7 +621,7 @@ class MusicSearchWebSessionTest(unittest.TestCase):
                          "youtube-music")
 
     def test_expired_session_falls_back_labelled(self):
-        expired = innertube.InnerTubeError("HTTP 401", "YTDLP_PROVIDER_BLOCKED",
+        expired = innertube.InnerTubeError("HTTP 401", "INNERTUBE_PROVIDER_BLOCKED",
                                            http_status=401)
         tracks, calls, marks = self._run([
             expired,
@@ -637,19 +637,19 @@ class MusicSearchWebSessionTest(unittest.TestCase):
         self.assertEqual(info["accountState"], "expired")
 
     def test_session_error_falls_back_labelled_and_keeps_credential(self):
-        blocked = innertube.InnerTubeError("HTTP 403", "YTDLP_PROVIDER_BLOCKED",
+        blocked = innertube.InnerTubeError("HTTP 403", "INNERTUBE_PROVIDER_BLOCKED",
                                            http_status=403)
         _tracks, calls, marks = self._run([
             blocked,
             (self._songs(), {"authenticated": False, "authProof": ""})])
         self.assertEqual([c[5] for c in calls], ["web", "none"])
         self.assertEqual(marks["expired"], [])
-        self.assertEqual(marks["error"], ["YTDLP_PROVIDER_BLOCKED"])
+        self.assertEqual(marks["error"], ["INNERTUBE_PROVIDER_BLOCKED"])
         info = innertube.last_search_info()
         self.assertEqual(info["source"],
                          "youtube-music-anonymous-fallback")
         self.assertEqual(info["accountState"], "error")
-        self.assertEqual(info["code"], "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(info["code"], "INNERTUBE_PROVIDER_BLOCKED")
 
     def test_no_sapisid_proof_is_not_the_account(self):
         _tracks, calls, marks = self._run([
@@ -678,7 +678,7 @@ class MusicSearchWebSessionTest(unittest.TestCase):
         self.assertEqual(info["accountState"], "empty")
 
     def test_fallback_failure_is_visible_not_masked(self):
-        expired = innertube.InnerTubeError("HTTP 401", "YTDLP_PROVIDER_BLOCKED",
+        expired = innertube.InnerTubeError("HTTP 401", "INNERTUBE_PROVIDER_BLOCKED",
                                            http_status=401)
         down = innertube.InnerTubeError("network", "NETWORK_ERROR")
         with self.assertRaises(innertube.InnerTubeError):
@@ -764,14 +764,14 @@ class AnonymousExtractionTest(unittest.TestCase):
                 patch.object(innertube, "_account_player",
                              side_effect=innertube.InnerTubeError(
                                  "InnerTube HTTP 400: Request contains an invalid argument.",
-                                 "YTDLP_PROVIDER_BLOCKED")), \
+                                 "INNERTUBE_PROVIDER_BLOCKED")), \
                 patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
         # The anonymous failure is the antibot block; the account
         # 400 must not replace it.
-        self.assertEqual(ctx.exception.code, "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(ctx.exception.code, "INNERTUBE_PROVIDER_BLOCKED")
 
     def test_secondary_auth_never_masks_principal_error(self):
         # IOS/ANDROID demand sign-in routinely; their AUTH_REQUIRED
@@ -790,16 +790,16 @@ class AnonymousExtractionTest(unittest.TestCase):
                 innertube.get_stream("abcdefghijk", "audio")
             with self.assertRaises(innertube.InnerTubeError) as by_format:
                 innertube.get_stream_by_format("abcdefghijk", "140")
-        self.assertEqual(ctx.exception.code, "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(ctx.exception.code, "INNERTUBE_PROVIDER_BLOCKED")
         self.assertEqual(by_format.exception.code,
-                         "YTDLP_PROVIDER_BLOCKED")
+                         "INNERTUBE_PROVIDER_BLOCKED")
         outcomes = [(a["client"], a["outcome"], a["reasonCategory"])
                     for a in ctx.exception.attempts]
         self.assertEqual(outcomes, [
-            ("visionos", "YTDLP_PROVIDER_BLOCKED", "bot"),
-            ("android_vr", "YTDLP_PROVIDER_BLOCKED", "bot"),
-            ("ios", "YTDLP_AUTH_REQUIRED", "auth"),
-            ("android", "YTDLP_AUTH_REQUIRED", "auth")])
+            ("visionos", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("android_vr", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("ios", "INNERTUBE_AUTH_REQUIRED", "auth"),
+            ("android", "INNERTUBE_AUTH_REQUIRED", "auth")])
 
     def test_auth_reported_when_principals_also_demand_it(self):
         sign_in = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
@@ -809,25 +809,25 @@ class AnonymousExtractionTest(unittest.TestCase):
                              return_value=""):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
-        self.assertEqual(ctx.exception.code, "YTDLP_AUTH_REQUIRED")
+        self.assertEqual(ctx.exception.code, "INNERTUBE_AUTH_REQUIRED")
 
     def test_pick_extraction_error_secondary_auth_only(self):
         def error(code):
             return innertube.InnerTubeError(code, code)
         # Only secondary AUTH errors exist: AUTH is reported.
         picked = innertube._pick_extraction_error([
-            (error("YTDLP_AUTH_REQUIRED"), "IOS", False),
-            (error("YTDLP_AUTH_REQUIRED"), "ANDROID", False)])
-        self.assertEqual(picked.code, "YTDLP_AUTH_REQUIRED")
+            (error("INNERTUBE_AUTH_REQUIRED"), "IOS", False),
+            (error("INNERTUBE_AUTH_REQUIRED"), "ANDROID", False)])
+        self.assertEqual(picked.code, "INNERTUBE_AUTH_REQUIRED")
         # Principal format error + secondary AUTH: format stands.
         picked = innertube._pick_extraction_error([
-            (error("YTDLP_FORMAT_NOT_FOUND"), "VISIONOS", False),
-            (error("YTDLP_AUTH_REQUIRED"), "IOS", False)])
-        self.assertEqual(picked.code, "YTDLP_FORMAT_NOT_FOUND")
+            (error("INNERTUBE_FORMAT_NOT_FOUND"), "VISIONOS", False),
+            (error("INNERTUBE_AUTH_REQUIRED"), "IOS", False)])
+        self.assertEqual(picked.code, "INNERTUBE_FORMAT_NOT_FOUND")
         # Account error alone still surfaces.
         picked = innertube._pick_extraction_error([
-            (error("YTDLP_PROVIDER_BLOCKED"), "TVHTML5", True)])
-        self.assertEqual(picked.code, "YTDLP_PROVIDER_BLOCKED")
+            (error("INNERTUBE_PROVIDER_BLOCKED"), "TVHTML5", True)])
+        self.assertEqual(picked.code, "INNERTUBE_PROVIDER_BLOCKED")
 
     def test_music_videos_shelf_carries_omv_pairing(self):
         item = {"musicResponsiveListItemRenderer": {
@@ -890,7 +890,7 @@ class AccountRecommendationsTest(unittest.TestCase):
         def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             calls.append(body.get("browseId"))
             if body.get("browseId") == "never":
-                raise innertube.InnerTubeError("InnerTube HTTP 400", "YTDLP_PROVIDER_BLOCKED")
+                raise innertube.InnerTubeError("InnerTube HTTP 400", "INNERTUBE_PROVIDER_BLOCKED")
             return {"contents": [{"videoRenderer": {
                 "videoId": "abcdefghijk",
                 "title": {"runs": [{"text": "Song"}]},

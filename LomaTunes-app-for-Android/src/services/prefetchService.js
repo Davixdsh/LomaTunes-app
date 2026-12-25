@@ -37,7 +37,7 @@ const RETRY_DELAY_MS = 4000;
 const MAX_RETRY_ATTEMPTS = 3;
 const MAX_CONSECUTIVE_ERRORS = 2;
 // Per-task error backoff. An antibot/auth refusal (Next tracks
-// answering YTDLP_PROVIDER_BLOCKED while the current track's own
+// answering INNERTUBE_PROVIDER_BLOCKED while the current track's own
 // extraction succeeds) must not be re-extracted on every window
 // scheduling and every 12s window retry: that burst is what keeps
 // the block hot. The task waits, doubling per consecutive failure;
@@ -51,7 +51,7 @@ const MAX_BACKOFF_MS = 5 * 60 * 1000;
 // refused track does not instantly drag the following ones into the
 // same antibot answer.
 const BLOCKED_COOLDOWN_MS = 3000;
-const BLOCKED_CODES = new Set(['YTDLP_PROVIDER_BLOCKED', 'YTDLP_AUTH_REQUIRED']);
+const BLOCKED_CODES = new Set(['INNERTUBE_PROVIDER_BLOCKED', 'INNERTUBE_AUTH_REQUIRED']);
 // Global circuit breaker: one PROVIDER_BLOCKED/AUTH refusal stops
 // ALL prefetch extraction for 5 minutes. Per-task backoff alone
 // still walked the window extracting every following track into

@@ -4,7 +4,7 @@ import { cleanArtistName } from './artistService';
  * MediaService - LomaTunes Mobile  
  * 
  * Media and streaming service with support for:
- * 1. Local yt-dlp via the native Android module (preferred)
+ * 1. Local InnerTube via the native Android module (preferred)
  * 2. Remote server as fallback
  * 
  * Features:
@@ -89,7 +89,7 @@ function fileRequestKey(mediaUrl, type) {
   return `${type}:url_${(h >>> 0).toString(36)}`;
 }
 
-const useLocalYtDlp = YtDlpBridge.isAvailable();
+const useLocalInnerTube = YtDlpBridge.isAvailable();
 
 function getHeaderNames(headers) { return Object.keys(headers && typeof headers === 'object' ? headers : {}).map(String).sort((a, b) => a.localeCompare(b)); }
 function maskUrl(url) { if (!url) return ''; const value = String(url); const queryStart = value.search(/[?#]/); return queryStart >= 0 ? `${value.slice(0, queryStart)}?...REDACTED` : value; }
@@ -100,7 +100,7 @@ function logStreamDiagnostics(event, extra = {}) {
   const entry = { ts: new Date().toISOString(), event, ...extra };
   console.log(`[StreamDiagnostics] ${JSON.stringify(entry)}`);
   YtDlpBridge.logStreamEvent({
-    stage: event === 'ytdlp-result' ? 'INNERTUBE_EXTRACTION' : event === 'STREAM_HTTP_ERROR' ? (extra.requestType === 'resume' ? 'PLAYER_RESUME' : extra.requestType === 'seek' ? 'PLAYER_SEEK' : 'PLAYER_LOAD') : event === 'STREAM_PLAYER_REQUEST' ? 'PLAYER_LOAD' : 'STREAM',
+    stage: event === 'innertube-result' ? 'INNERTUBE_EXTRACTION' : event === 'STREAM_HTTP_ERROR' ? (extra.requestType === 'resume' ? 'PLAYER_RESUME' : extra.requestType === 'seek' ? 'PLAYER_SEEK' : 'PLAYER_LOAD') : event === 'STREAM_PLAYER_REQUEST' ? 'PLAYER_LOAD' : 'STREAM',
     status: extra.status || 0, domain: extra.domain || '', format: extra.ext || extra.format || '', protocol: extra.protocol || '', fromCache: extra.fromCache === true, retryAttempt: extra.retryAttempt || (extra.requestType === 'initial-retry' ? 2 : 1), range: extra.hasRange === true ? 'confirmed' : extra.hasRange === false ? 'false' : 'unknown',
   });
 }
@@ -130,7 +130,7 @@ function makeStreamFailure(error, context = {}) {
   };
 }
 
-export function isLocalYtDlpAvailable() { return useLocalYtDlp; }
+export function isLocalInnerTubeAvailable() { return useLocalInnerTube; }
 export async function setupAudioMode() { try { await Audio.setAudioModeAsync({ allowsRecordingIOS: false, staysActiveInBackground: true, playsInSilentModeIOS: true, shouldDuckAndroid: true, playThroughEarpieceAndroid: false }); } catch (e) {} }
 
 
@@ -182,7 +182,7 @@ export function getCachedStreamEntry(mediaUrl, type = 'audio', quality) {
 
 const pendingAudioStreams = new Map();
 const PERMANENT_AUDIO_ERRORS = new Set([
-  'YTDLP_VIDEO_UNAVAILABLE', 'YTDLP_AUTH_REQUIRED', 'YTDLP_FORMAT_NOT_FOUND', 'STREAM_URL_ERROR',
+  'INNERTUBE_VIDEO_UNAVAILABLE', 'INNERTUBE_AUTH_REQUIRED', 'INNERTUBE_FORMAT_NOT_FOUND', 'STREAM_URL_ERROR',
 ]);
 
 export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
@@ -213,7 +213,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
   const trackMeta = options.trackMeta || null;
   const cacheKey = `${type}:${mediaUrl}:${quality}`;
   const refresh = options.bypassCache === true;
-  const refreshOp = refresh ? startOperation('REFRESH', 'Renovação de URL iniciada', { operationId: options.operationId, detail: { type, quality, source: options.preferRemote || !useLocalYtDlp ? 'remote-server' : 'local-ytdlp' } }) : null;
+  const refreshOp = refresh ? startOperation('REFRESH', 'Renovação de URL iniciada', { operationId: options.operationId, detail: { type, quality, source: options.preferRemote || !useLocalInnerTube ? 'remote-server' : 'youtube-innertube' } }) : null;
   const preferRemote = type === 'video' && options.preferRemote === true;
   if (refresh || preferRemote) streamCache.delete(cacheKey);
   const cacheLookup = refresh || preferRemote ? { item: null, cacheHit: false, cacheExpired: false, cacheAge: null } : getCachedStream(cacheKey);
@@ -235,13 +235,13 @@ async function resolveStreamUrl(mediaUrl, type, options) {
 
   let localFailure = null;
   const extractionStartedAt = monotonicNowMs();
-  if (useLocalYtDlp && !preferRemote) {
+  if (useLocalInnerTube && !preferRemote) {
     try {
       let result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true }) : await YtDlpBridge.getVideoStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, allowRemux: options.prefetch !== true });
       // Antibot refusal on the clip (Davi 0.7.1, Drunk-Dazed):
       // one contained retry at 720p before giving up to audio.
       if (type === 'video' && !result?.success
-        && result?.code === 'YTDLP_PROVIDER_BLOCKED' && quality !== '720p') {
+        && result?.code === 'INNERTUBE_PROVIDER_BLOCKED' && quality !== '720p') {
         result = await YtDlpBridge.getVideoStream(mediaUrl, '720p', { alternateClient: true, allowRemux: options.prefetch !== true });
       }
       if (result?.success && result.url) {
@@ -252,7 +252,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
           url: result.url,
           headers: normalizePlayerHeaders(result.http_headers),
           format: result,
-          source: 'local-ytdlp',
+          source: 'youtube-innertube',
           fromCache: false,
           cacheHit: false,
           cacheExpired: cacheLookup.cacheExpired,
@@ -283,7 +283,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
       // must reach prefetch with its own code, without the failure
       // log/retry classification below. The user flip still remuxes.
       if (result?.code === 'WINDOWS_MP4_PREFETCH_REMUX_SKIPPED') return { success: false, code: result.code, error: result.error || 'Videoclipe separado não é pré-carregado.', diagnostic: createStreamDiagnostic(result, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type }) };
-      logEvent('INNERTUBE', `Extração local (${type}) falhou: ${result?.code || 'YTDLP_EXTRACTION_ERROR'}`, {
+      logEvent('INNERTUBE', `Extração local (${type}) falhou: ${result?.code || 'INNERTUBE_EXTRACTION_ERROR'}`, {
         level: 'warn',
         durationMs: elapsedSince(extractionStartedAt),
         detail: {
@@ -295,7 +295,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
             ? result.extraction_attempts : [],
         },
       });
-      localFailure = makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url: mediaUrl });
+      localFailure = makeStreamFailure(result || { code: 'INNERTUBE_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url: mediaUrl });
     } catch (error) {
       if (error?.code === 'CANCELLED') return { success: false, code: 'CANCELLED' };
       logEvent('INNERTUBE', `Extração local (${type}) lançou exceção`, {
@@ -368,7 +368,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
 }
 
 export async function getVideoFile(mediaUrl, quality = '720p') {
-  if (!useLocalYtDlp) return makeStreamFailure({ code: 'NATIVE_MODULE_ERROR', message: 'Indisponível.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'video' });
+  if (!useLocalInnerTube) return makeStreamFailure({ code: 'NATIVE_MODULE_ERROR', message: 'Indisponível.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'video' });
   const dedupKey = fileRequestKey(mediaUrl, `video:${quality}`);
   if (pendingFileRequests.has(dedupKey)) return pendingFileRequests.get(dedupKey);
 
@@ -377,10 +377,10 @@ export async function getVideoFile(mediaUrl, quality = '720p') {
       const result = await YtDlpBridge.getVideoFile(mediaUrl, quality);
       if (result?.success && result.filePath) {
         cacheRegisterFile({ url: mediaUrl, type: 'video', filePath: result.filePath, fileSize: result.fileSize }).catch(() => {});
-        return { ...result, source: 'local-ytdlp-file', fromCache: result.fromCache === true };
+        return { ...result, source: 'youtube-innertube-file', fromCache: result.fromCache === true };
       }
       if (result?.code === 'CANCELLED') return { success: false, code: 'CANCELLED', error: 'Operação cancelada.' };
-      return makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR', error: 'Falha vídeo local.' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'video', url: mediaUrl });
+      return makeStreamFailure(result || { code: 'INNERTUBE_EXTRACTION_ERROR', error: 'Falha vídeo local.' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'video', url: mediaUrl });
     } catch (error) {
       return makeStreamFailure(error, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'video', url: mediaUrl });
     } finally { pendingFileRequests.delete(dedupKey); }
@@ -390,7 +390,7 @@ export async function getVideoFile(mediaUrl, quality = '720p') {
 }
 
 export async function getAudioFile(mediaUrl, quality = 'high') {
-  if (!useLocalYtDlp) return makeStreamFailure({ code: 'NATIVE_MODULE_ERROR', message: 'Indisponível.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'audio' });
+  if (!useLocalInnerTube) return makeStreamFailure({ code: 'NATIVE_MODULE_ERROR', message: 'Indisponível.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'audio' });
   const dedupKey = fileRequestKey(mediaUrl, `audio:${quality}`);
   if (pendingFileRequests.has(dedupKey)) return pendingFileRequests.get(dedupKey);
 
@@ -399,10 +399,10 @@ export async function getAudioFile(mediaUrl, quality = 'high') {
       const result = await YtDlpBridge.getAudioFile(mediaUrl, quality);
       if (result?.success && result.filePath) {
         cacheRegisterFile({ url: mediaUrl, type: 'audio', filePath: result.filePath, fileSize: result.fileSize }).catch(() => {});
-        return { ...result, source: 'local-ytdlp-file', fromCache: result.fromCache === true };
+        return { ...result, source: 'youtube-innertube-file', fromCache: result.fromCache === true };
       }
       if (result?.code === 'CANCELLED') return { success: false, code: 'CANCELLED', error: 'Cancelado.' };
-      return makeStreamFailure(result || { code: 'YTDLP_EXTRACTION_ERROR', error: 'Falha áudio local.' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'audio', url: mediaUrl });
+      return makeStreamFailure(result || { code: 'INNERTUBE_EXTRACTION_ERROR', error: 'Falha áudio local.' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'audio', url: mediaUrl });
     } catch (error) {
       return makeStreamFailure(error, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: 'audio', url: mediaUrl });
     } finally { pendingFileRequests.delete(dedupKey); }
@@ -483,7 +483,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     if (prefetched?.url && sameVideoUri(prefetched.mediaUrl, effectiveUri)) prefetchedStream = prefetched;
     console.log(`[URL] prefetched audio ${prefetchedStream ? 'HIT (no extraction)' : prefetched?.url ? 'present but uri mismatch' : 'miss'}`);
 
-    // STREAMING: get the direct URL (yt-dlp, no download) and hand it to the player.
+    // STREAMING: get the direct URL (InnerTube, no download) and hand it to the player.
     // Never download the song file before playing.
     const quality = diagnosticOptions.quality || 'high';
     const urlStartMono = monotonicNowMs();
@@ -539,7 +539,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 
     if (generation !== playGeneration) return { success: false, code: 'SUPERSEDED', error: 'Substituída por outra faixa.' };
     if (!streamResult?.success || !streamResult.url) {
-      const diagnostic = streamResult?.diagnostic || createStreamDiagnostic(streamResult || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'MEDIA_SERVICE', mediaType: 'audio' });
+      const diagnostic = streamResult?.diagnostic || createStreamDiagnostic(streamResult || { code: 'INNERTUBE_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'MEDIA_SERVICE', mediaType: 'audio' });
       return { success: false, code: diagnostic.code, error: diagnostic.message, diagnostic };
     }
 
@@ -666,7 +666,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     playbackStatus = { ...playbackStatus, isLoaded: true, isPlaying: true, didJustFinish: false, error: null };
     statusCallbacks.forEach(cb => cb(playbackStatus));
 
-    return { success: true, sound, source: streamResult.source || 'local-ytdlp' };
+    return { success: true, sound, source: streamResult.source || 'youtube-innertube' };
   } catch (error) {
     const diagnostic = createStreamDiagnostic(error, { stage: 'PLAYER_LOAD', source: 'EXOPLAYER_OKHTTP', mediaType: 'audio', streamDiagnostics: currentStreamDiagnostics, retryAttempt, retryPerformed: retryAttempt > 1 });
     return { success: false, code: diagnostic.code || 'PLAYER_ERROR', error: diagnostic.message || error.message, diagnostic, nativeLog: error.nativeLog || '' };
@@ -674,7 +674,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 }
 
 export async function startDownload(url, formatId = '', type = 'audio') {
-  if (!useLocalYtDlp) return { success: false, error: 'Indisponível' };
+  if (!useLocalInnerTube) return { success: false, error: 'Indisponível' };
   try {
     const result = await YtDlpBridge.download(url, formatId, type);
     return result.success ? { success: true, downloadId: result.downloadId, outputPath: result.outputPath } : { success: false, error: result.error };
@@ -682,12 +682,12 @@ export async function startDownload(url, formatId = '', type = 'audio') {
 }
 
 export async function cancelDownload(downloadId) {
-  if (!useLocalYtDlp) return { success: false, error: 'Indisponível' };
+  if (!useLocalInnerTube) return { success: false, error: 'Indisponível' };
   try { const result = await YtDlpBridge.cancelDownload(downloadId); return { success: true, cancelled: result.cancelled }; } catch (error) { return { success: false, error: error.message }; }
 }
-export async function getDownloadProgress(downloadId) { return useLocalYtDlp ? YtDlpBridge.getProgress(downloadId) : { success: false, error: 'Indisponível' }; }
-export async function getDownloadPath() { return useLocalYtDlp ? YtDlpBridge.getDownloadPath() : null; }
-export function onDownloadEvent(eventType, callback) { return useLocalYtDlp ? YtDlpBridge.onDownloadEvent(eventType, callback) : () => {}; }
+export async function getDownloadProgress(downloadId) { return useLocalInnerTube ? YtDlpBridge.getProgress(downloadId) : { success: false, error: 'Indisponível' }; }
+export async function getDownloadPath() { return useLocalInnerTube ? YtDlpBridge.getDownloadPath() : null; }
+export function onDownloadEvent(eventType, callback) { return useLocalInnerTube ? YtDlpBridge.onDownloadEvent(eventType, callback) : () => {}; }
 export function onDownloadProgress(callback) { return onDownloadEvent('downloadProgress', callback); }
 export function onDownloadComplete(callback) { return onDownloadEvent('downloadComplete', callback); }
 export function onDownloadError(callback) { return onDownloadEvent('downloadError', callback); }
@@ -783,4 +783,4 @@ export function getCurrentTrack() { return currentTrack; }
 export function getCurrentMediaType() { return currentMediaType; }
 export function getCurrentStreamDiagnostics() { return currentStreamDiagnostics ? { ...currentStreamDiagnostics } : null; }
 
-export default { isLocalYtDlpAvailable, setupAudioMode, getStreamUrl, getCachedStreamEntry, invalidateStreamCache, invalidateActiveStream, clearStreamCache, getVideoFile, getAudioFile, playAudio, startDownload, cancelDownload, getDownloadProgress, getDownloadPath, onDownloadEvent, onDownloadProgress, onDownloadComplete, onDownloadError, pauseAudio, resumeAudio, stopAudio, seekTo, setVolume, toggleMute, setPlaybackRate, onPlaybackStatusChange, getPlaybackStatus, getActiveMediaFilePath, getCurrentSound, getCurrentTrack, getNowPlayingTrack, getCurrentMediaType, getCurrentStreamDiagnostics };
+export default { isLocalInnerTubeAvailable, setupAudioMode, getStreamUrl, getCachedStreamEntry, invalidateStreamCache, invalidateActiveStream, clearStreamCache, getVideoFile, getAudioFile, playAudio, startDownload, cancelDownload, getDownloadProgress, getDownloadPath, onDownloadEvent, onDownloadProgress, onDownloadComplete, onDownloadError, pauseAudio, resumeAudio, stopAudio, seekTo, setVolume, toggleMute, setPlaybackRate, onPlaybackStatusChange, getPlaybackStatus, getActiveMediaFilePath, getCurrentSound, getCurrentTrack, getNowPlayingTrack, getCurrentMediaType, getCurrentStreamDiagnostics };

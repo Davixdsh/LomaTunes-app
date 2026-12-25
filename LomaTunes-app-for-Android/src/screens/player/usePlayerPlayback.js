@@ -73,8 +73,8 @@ function supersededResult(chainId) {
 // failures (unavailable, no format, no clip) skip straight to
 // another clip / audio restoration.
 const ALTERNATE_VIDEO_CODES = new Set([
-  'PYTHON_ERROR', 'YTDLP_PROVIDER_BLOCKED', 'YTDLP_AUTH_REQUIRED',
-  'YTDLP_TIMEOUT', 'YTDLP_EXTRACTION_ERROR', 'STREAM_TIMEOUT',
+  'PYTHON_ERROR', 'INNERTUBE_PROVIDER_BLOCKED', 'INNERTUBE_AUTH_REQUIRED',
+  'INNERTUBE_TIMEOUT', 'INNERTUBE_EXTRACTION_ERROR', 'STREAM_TIMEOUT',
   'PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT',
 ]);
 
@@ -307,7 +307,7 @@ export default function usePlayerPlayback({
 
     // Absolute priority for the current media: interrupt the background
     // preload window BEFORE starting this load. The native module
-    // runs ONE yt-dlp request at a time (a new one replaces/cancels the
+    // runs ONE InnerTube request at a time (a new one replaces/cancels the
     // previous one); if prefetch kept firing tasks, the next window
     // task would cancel this load mid-download.
     cancelPrefetch();
@@ -355,7 +355,7 @@ export default function usePlayerPlayback({
 
       if (requestedMediaType === 'video') {
         // Video requires the screen; keep the audio until loading is confirmed. Local
-        // yt-dlp extracts only the direct progressive MP4 URL (720p–2K) and
+        // InnerTube extracts only the direct progressive MP4 URL (720p–2K) and
         // ExoPlayer plays it by STREAMING — without downloading/merging a file.
         console.log(`[MODE SWITCH] Preparing video...`);
         console.log(`[MODE SWITCH] URL: ${redactUrl(track.uri)}`);

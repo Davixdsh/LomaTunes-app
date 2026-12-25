@@ -40,7 +40,7 @@ export const SEARCH_CACHE_VERSION = 'v4';
 // started before the clear must not write its results afterwards,
 // even if a same-key search since reused its version number.
 let cacheGeneration = 0;
-const useLocalYtDlp = YtDlpBridge.isAvailable();
+const useLocalInnerTube = YtDlpBridge.isAvailable();
 
 function makeError(code, message, cause = null) {
   const error = new Error(message);
@@ -193,8 +193,8 @@ function normalizeTracks(data, maxResults, type) {
   return [...songs.values()];
 }
 
-export function isLocalYtDlpAvailable() {
-  return useLocalYtDlp;
+export function isLocalInnerTubeAvailable() {
+  return useLocalInnerTube;
 }
 
 export async function checkServerHealth() {
@@ -207,11 +207,11 @@ export async function checkServerHealth() {
     return {
       online: true,
       status: data.status,
-      ytdlpServer: data.ytdlp_server || 'NÃO CONFIGURADO',
+      innertubeServer: data.ytdlp_server || 'NÃO CONFIGURADO',
     };
   } catch (error) {
     console.error('[SearchService] Saúde do servidor:', error.code || 'ERROR', error.message);
-    return { online: false, status: 'OFFLINE', ytdlpServer: 'NÃO CONFIGURADO', error: error.message };
+    return { online: false, status: 'OFFLINE', innertubeServer: 'NÃO CONFIGURADO', error: error.message };
   }
 }
 
@@ -233,7 +233,7 @@ async function searchLocal(query, maxResults, type = 'music', personalized = fal
       return {
         success: false,
         code: result?.code || 'LOCAL_SEARCH_ERROR',
-        error: result?.error || 'O yt-dlp local não retornou resultados.',
+        error: result?.error || 'O InnerTube local não retornou resultados.',
       };
     }
 
@@ -251,7 +251,7 @@ async function searchLocal(query, maxResults, type = 'music', personalized = fal
       count: tracks.length,
       query,
       source: type === 'music' ? musicSource
-        : result.accountSearch?.account ? 'youtube-account' : 'local-ytdlp',
+        : result.accountSearch?.account ? 'youtube-account' : 'youtube-innertube',
       accountSearch: result.accountSearch || null,
     };
   } catch (error) {
@@ -298,7 +298,7 @@ export async function searchTracks(query, options = {}) {
   }
 
   const safeMaxResults = Math.max(1, Math.min(Number(maxResults) || 15, 50));
-  const engine = forceLocal || options.engine === 'local' || (type === 'music' && useLocalYtDlp) ? 'local' : 'remote';
+  const engine = forceLocal || options.engine === 'local' || (type === 'music' && useLocalInnerTube) ? 'local' : 'remote';
   // Only the user-facing Músicas search opts in to the web session;
   // it can only authenticate on the local engine (the remote server
   // never sees the session and stays anonymous).
@@ -344,7 +344,7 @@ export async function searchTracks(query, options = {}) {
     const version = (searchVersions.get(cacheKey) || 0) + 1;
     searchVersions.set(cacheKey, version);
     const request = engine === 'local'
-      ? useLocalYtDlp ? searchLocal(trimmedQuery, safeMaxResults, type, personalized) : Promise.resolve({ success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' })
+      ? useLocalInnerTube ? searchLocal(trimmedQuery, safeMaxResults, type, personalized) : Promise.resolve({ success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' })
       : searchRemote(trimmedQuery, type, operation, options.timeoutMs);
     pending = { request, version, generation: cacheGeneration };
     pendingSearches.set(pendingKey, pending);
@@ -387,10 +387,10 @@ export async function searchTracks(query, options = {}) {
 export async function getVideoInfo(url, options = {}) {
   if (!isHttpUrl(url)) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida ou inválida.' };
 
-  if (useLocalYtDlp && !options.remoteOnly) {
+  if (useLocalInnerTube && !options.remoteOnly) {
     try {
       const result = await YtDlpBridge.extractInfo(url);
-      if (result?.success) return { success: true, info: cleanTrackArtistFields(result.info || {}), source: 'local-ytdlp' };
+      if (result?.success) return { success: true, info: cleanTrackArtistFields(result.info || {}), source: 'youtube-innertube' };
       if (result?.code === 'CANCELLED') return result;
     } catch (error) {
       console.warn('[SearchService] Info local falhou:', error.message);
@@ -428,7 +428,7 @@ export function getCacheStats() {
 }
 
 export default {
-  isLocalYtDlpAvailable,
+  isLocalInnerTubeAvailable,
   checkServerHealth,
   searchTracks,
   getVideoInfo,

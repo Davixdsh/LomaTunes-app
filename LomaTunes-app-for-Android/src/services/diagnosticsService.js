@@ -2,7 +2,7 @@
  * DiagnosticsService - LomaTunes Mobile
  *
  * Single log/diagnostics system used by search, version identification,
- * yt-dlp, streaming, player, prefetch and UI.
+ * InnerTube, streaming, player, prefetch and UI.
  *
  * Rules:
  *  - Durations ALWAYS measured with a monotonic source (`performance.now()`),
@@ -304,7 +304,7 @@ export const logError = (category, message, detail, durationMs) =>
  *
  *   const op = startOperation('SEARCH', 'Search "x"');
  *   op.success('results ready', { count: 12 });
- *   op.fail('failed', { code: 'YTDLP_TIMEOUT' });
+ *   op.fail('failed', { code: 'INNERTUBE_TIMEOUT' });
  */
 export function startOperation(category, message, options = {}) {
   const startedAt = monotonicNow();
@@ -362,7 +362,7 @@ export function getPerformanceSummary(source = getLogs()) {
   const stages = [
     ['remoteSearch', 'Busca remota'],
     ['audioIdentification', 'Identificação de estúdio'],
-    ['urlExtraction', 'Extração de URL (yt-dlp)'],
+    ['urlExtraction', 'Extração de URL (InnerTube)'],
     ['audioBuffer', 'Buffer inicial de áudio'],
     ['audioStart', 'Total até iniciar áudio'],
   ];

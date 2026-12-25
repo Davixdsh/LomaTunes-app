@@ -231,7 +231,7 @@ test('already downloaded fills missing lyrics and cover', async () => {
 test('audio failure registers nothing and reports the specific error', async () => {
   const bridge = {
     async downloadOfflineTrack() {
-      return { success: false, code: 'YTDLP_PROVIDER_BLOCKED',
+      return { success: false, code: 'INNERTUBE_PROVIDER_BLOCKED',
         stage: 'OFFLINE_DOWNLOAD',
         error: 'CDN recusou o download do áudio (HTTP 403)',
         artworkPath: '/data/offline/abc123XYZ.jpg' };
@@ -244,7 +244,7 @@ test('audio failure registers nothing and reports the specific error', async () 
   const svc = loadOfflineService({ storage, bridge });
   const result = await svc.downloadTrackOffline(track);
   assert.equal(result.success, false);
-  assert.equal(result.code, 'YTDLP_PROVIDER_BLOCKED');
+  assert.equal(result.code, 'INNERTUBE_PROVIDER_BLOCKED');
   assert.match(result.error, /CDN recusou/);
   assert.equal(await svc.getOfflineEntry(track), null);
 });

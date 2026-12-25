@@ -615,7 +615,7 @@ jobs:
             if (($logText -match 'mediaOpened generation=') -and
                 ($logText -match 'firstPlaying generation=')) {
               Write-Host 'Playback diagnostic: mediaOpened and firstPlaying evidenced in startup.log'
-            } elseif ($logText -match 'YTDLP_AUTH_REQUIRED|Sign in to confirm.*not a bot') {
+            } elseif ($logText -match 'INNERTUBE_AUTH_REQUIRED|Sign in to confirm.*not a bot') {
               Write-Host 'Playback diagnostic: NOT evidenced in CI - YouTube anti-bot blocked extraction on the runner; manual playback test required'
             } else {
               Write-Host 'Playback diagnostic: NOT evidenced in CI - no mediaOpened/firstPlaying in startup.log; manual playback test required'

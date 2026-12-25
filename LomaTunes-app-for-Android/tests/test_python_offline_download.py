@@ -147,7 +147,7 @@ class OfflineDownloadTest(unittest.TestCase):
         urllib.request.urlopen = lambda request, timeout=20: Response()
         try:
             stream_api.get_audio_file = lambda *a, **k: {
-                "success": False, "code": "YTDLP_PROVIDER_BLOCKED",
+                "success": False, "code": "INNERTUBE_PROVIDER_BLOCKED",
                 "error": "extração recusada"}
             result = download_api.download_offline_track(
                 "https://www.youtube.com/watch?v=abc123",
@@ -301,7 +301,7 @@ class AudioFileDownloadTest(unittest.TestCase):
             if calls["n"] == 1:
                 raise stream_api.innertube.InnerTubeError(
                     "CDN recusou o download do áudio (HTTP 403)",
-                    "YTDLP_PROVIDER_BLOCKED")
+                    "INNERTUBE_PROVIDER_BLOCKED")
             with open(path, "wb") as handle:
                 handle.write(valid_m4a())
             return path

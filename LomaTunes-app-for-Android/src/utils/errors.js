@@ -22,13 +22,13 @@ const HTTP_CODE_BY_STATUS = {
   503: 'STREAM_HTTP_503',
 };
 
-const YTDLP_CODES = new Set([
-  'YTDLP_EXTRACTION_ERROR',
-  'YTDLP_FORMAT_NOT_FOUND',
-  'YTDLP_VIDEO_UNAVAILABLE',
-  'YTDLP_AUTH_REQUIRED',
-  'YTDLP_PROVIDER_BLOCKED',
-  'YTDLP_TIMEOUT',
+const INNERTUBE_CODES = new Set([
+  'INNERTUBE_EXTRACTION_ERROR',
+  'INNERTUBE_FORMAT_NOT_FOUND',
+  'INNERTUBE_VIDEO_UNAVAILABLE',
+  'INNERTUBE_AUTH_REQUIRED',
+  'INNERTUBE_PROVIDER_BLOCKED',
+  'INNERTUBE_TIMEOUT',
 ]);
 
 function hasValue(value) {
@@ -97,8 +97,8 @@ export function getHttpStatus(error) {
 }
 
 const PERMANENT_PLAYER_CODES = new Set([
-  'CANCELLED', 'SUPERSEDED', 'YTDLP_VIDEO_UNAVAILABLE',
-  'YTDLP_FORMAT_NOT_FOUND', 'STREAM_VIDEO_NOT_FOUND', 'INVALID_URL',
+  'CANCELLED', 'SUPERSEDED', 'INNERTUBE_VIDEO_UNAVAILABLE',
+  'INNERTUBE_FORMAT_NOT_FOUND', 'STREAM_VIDEO_NOT_FOUND', 'INVALID_URL',
   // LomaAudioEngine output-side payload failures: the bundled
   // FFmpeg lacks the pipe protocol (stdout PCM) or the f32le
   // muxer. No fresh URL or alternate client can fix the binary,
@@ -109,7 +109,7 @@ const PERMANENT_PLAYER_CODES = new Set([
   // a fresh signed URL cannot create it.
   'AUDIO_ENGINE_CA_UNAVAILABLE',
 ]);
-// YTDLP_AUTH_REQUIRED is deliberately NOT permanent: without any login
+// INNERTUBE_AUTH_REQUIRED is deliberately NOT permanent: without any login
 // it is the bot check answering one extraction client, and the bounded
 // ladder (fresh extraction, then alternate client) is exactly how
 // playback recovers anonymously. Treating it as permanent ended the
@@ -122,8 +122,8 @@ const RETRYABLE_PLAYER_CODES = new Set([
   'AUDIO_ENGINE_LOAD_FAILED',
   'PLAYER_RESUME_ERROR', 'STREAM_URL_EXPIRED', 'STREAM_TIMEOUT',
   'STREAM_CONNECTION_ERROR', 'STREAM_DNS_ERROR', 'STREAM_SSL_ERROR',
-  'YTDLP_PROVIDER_BLOCKED', 'YTDLP_TIMEOUT', 'YTDLP_AUTH_REQUIRED',
-  'YTDLP_EXTRACTION_ERROR', 'STREAM_HTTP_400',
+  'INNERTUBE_PROVIDER_BLOCKED', 'INNERTUBE_TIMEOUT', 'INNERTUBE_AUTH_REQUIRED',
+  'INNERTUBE_EXTRACTION_ERROR', 'STREAM_HTTP_400',
 ]);
 
 /**
@@ -176,7 +176,7 @@ export function getHeaderPresence(headers) {
 
 function inferSource(stage, source) {
   if (source) return source;
-  if (stage === 'INNERTUBE_EXTRACTION' || stage === 'YTDLP_EXTRACTION' || stage === 'PYTHON') return 'INNERTUBE';
+  if (stage === 'INNERTUBE_EXTRACTION' || stage === 'INNERTUBE_EXTRACTION' || stage === 'PYTHON') return 'INNERTUBE';
   if (stage === 'CHAQUOPY' || stage === 'NATIVE_MODULE') return 'CHAQUOPY';
   if (stage === 'HTTP_REQUEST' || stage === 'HTTP_RESPONSE') return 'BACKEND';
   if (stage?.startsWith('PLAYER')) return 'EXOPLAYER_OKHTTP';
@@ -186,7 +186,7 @@ function inferSource(stage, source) {
 function inferStage(input, context) {
   if (context.stage) return context.stage;
   if (input.stage) return input.stage;
-  if (input.code === 'YTDLP_TIMEOUT') return 'INNERTUBE_EXTRACTION';
+  if (input.code === 'INNERTUBE_TIMEOUT') return 'INNERTUBE_EXTRACTION';
   if (input.code === 'CHAQUOPY_ERROR' || input.code === 'PYTHON_ERROR') return 'CHAQUOPY';
   return 'PLAYER_LOAD';
 }
@@ -205,7 +205,7 @@ function inferCode(input, context, stage, source, httpStatus) {
   // A supplied extraction code carries the retry semantics; the bare
   // HTTP status must not overwrite it (HTTP 400 used to become
   // STREAM_HTTP_400, which the ladder treated as non-retryable).
-  if (supplied && YTDLP_CODES.has(supplied)) return supplied;
+  if (supplied && INNERTUBE_CODES.has(supplied)) return supplied;
   // Same for the Windows clip codes below: their retry semantics
   // (prefetch-skip is not a failure) must survive any HTTP digits
   // that happen to appear in the message text.
@@ -222,7 +222,7 @@ function inferCode(input, context, stage, source, httpStatus) {
   // dropping them here turned WINDOWS_MP4_PREFETCH_REMUX_SKIPPED
   // (an expected prefetch skip) into a generic extraction error
   // that prefetch then retried as a failure (Davi, 0.6.3).
-  if (supplied && (YTDLP_CODES.has(supplied) || supplied.startsWith('STUDIO_') || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied.startsWith('WINDOWS_') || supplied.startsWith('FFMPEG_') || supplied.startsWith('WEBVIDEO_') || supplied.startsWith('WEBVIEW2_') || supplied.startsWith('LOCAL_') || supplied === 'NATIVE_MODULE_ERROR')) {
+  if (supplied && (INNERTUBE_CODES.has(supplied) || supplied.startsWith('STUDIO_') || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied.startsWith('WINDOWS_') || supplied.startsWith('FFMPEG_') || supplied.startsWith('WEBVIDEO_') || supplied.startsWith('WEBVIEW2_') || supplied.startsWith('LOCAL_') || supplied === 'NATIVE_MODULE_ERROR')) {
     return supplied;
   }
   if (text.includes('timeout') || text.includes('timed out') || text.includes('abort')) return 'STREAM_TIMEOUT';
@@ -231,22 +231,22 @@ function inferCode(input, context, stage, source, httpStatus) {
   if (text.includes('network') || text.includes('connection') || text.includes('socket')) return 'STREAM_CONNECTION_ERROR';
   if (source === 'EXOPLAYER_OKHTTP' && (text.includes('format') || text.includes('codec') || text.includes('decoder'))) return 'PLAYER_FORMAT_ERROR';
   if (stage?.startsWith('PLAYER')) return inferPlayerCode(stage);
-  if (stage === 'INNERTUBE_EXTRACTION') return 'YTDLP_EXTRACTION_ERROR';
+  if (stage === 'INNERTUBE_EXTRACTION') return 'INNERTUBE_EXTRACTION_ERROR';
   if (stage === 'CHAQUOPY') return 'CHAQUOPY_ERROR';
   if (stage === 'PYTHON') return 'PYTHON_ERROR';
   return supplied || 'STREAM_ERROR';
 }
 
 const CATEGORY_BY_CODE = {
-  YTDLP_PROVIDER_BLOCKED: 'bot',
-  YTDLP_AUTH_REQUIRED: 'auth',
-  YTDLP_VIDEO_UNAVAILABLE: 'unavailable',
-  YTDLP_FORMAT_NOT_FOUND: 'format',
-  YTDLP_TIMEOUT: 'timeout',
+  INNERTUBE_PROVIDER_BLOCKED: 'bot',
+  INNERTUBE_AUTH_REQUIRED: 'auth',
+  INNERTUBE_VIDEO_UNAVAILABLE: 'unavailable',
+  INNERTUBE_FORMAT_NOT_FOUND: 'format',
+  INNERTUBE_TIMEOUT: 'timeout',
   STREAM_TIMEOUT: 'timeout',
   NETWORK_ERROR: 'network',
   PYTHON_ERROR: 'python',
-  YTDLP_EXTRACTION_ERROR: 'extraction',
+  INNERTUBE_EXTRACTION_ERROR: 'extraction',
   WINDOWS_MP4_PREFETCH_REMUX_SKIPPED: 'prefetch-skip',
   WINDOWS_MP4_INVALID_OUTPUT: 'format',
   WINDOWS_MP4_NOT_FOUND: 'format',
@@ -296,11 +296,11 @@ export function sanitizeExtractionAttempts(attempts) {
 function diagnosticCause(code, httpStatus, stage) {
   if (httpStatus === 403) return 'O servidor/CDN rejeitou a requisição HTTP.';
   if (httpStatus) return `O servidor respondeu HTTP ${httpStatus} durante ${stage || 'a requisição de mídia'}.`;
-  if (code === 'YTDLP_FORMAT_NOT_FOUND') return 'O InnerTube não encontrou formato compatível para a mídia.';
-  if (code === 'YTDLP_AUTH_REQUIRED') return 'O provedor indicou que o conteúdo exige autenticação.';
-  if (code === 'YTDLP_PROVIDER_BLOCKED') return 'O provedor bloqueou ou solicitou verificação da extração.';
-  if (code === 'YTDLP_VIDEO_UNAVAILABLE') return 'O vídeo está indisponível, privado ou removido.';
-  if (code === 'YTDLP_TIMEOUT' || code === 'STREAM_TIMEOUT') return 'A operação excedeu o tempo limite.';
+  if (code === 'INNERTUBE_FORMAT_NOT_FOUND') return 'O InnerTube não encontrou formato compatível para a mídia.';
+  if (code === 'INNERTUBE_AUTH_REQUIRED') return 'O provedor indicou que o conteúdo exige autenticação.';
+  if (code === 'INNERTUBE_PROVIDER_BLOCKED') return 'O provedor bloqueou ou solicitou verificação da extração.';
+  if (code === 'INNERTUBE_VIDEO_UNAVAILABLE') return 'O vídeo está indisponível, privado ou removido.';
+  if (code === 'INNERTUBE_TIMEOUT' || code === 'STREAM_TIMEOUT') return 'A operação excedeu o tempo limite.';
   if (code === 'STREAM_DNS_ERROR') return 'Não foi possível resolver o domínio do stream.';
   if (code === 'STREAM_CONNECTION_ERROR') return 'A conexão com o servidor de mídia falhou.';
   if (code === 'STREAM_SSL_ERROR') return 'A conexão segura com o servidor de mídia falhou.';
@@ -314,7 +314,7 @@ function diagnosisText(diagnostic) {
     }
     return 'O servidor rejeitou a requisição. A razão interna do CDN não foi informada ao player.';
   }
-  if (diagnostic.code?.startsWith('YTDLP_')) return diagnostic.causeDetected;
+  if (diagnostic.code?.startsWith('INNERTUBE_')) return diagnostic.causeDetected;
   return diagnostic.causeDetected;
 }
 
@@ -331,8 +331,8 @@ function rangeLabel(range) {
 /** Create a safe error object, preserving the exception and available context. */
 export function createStreamDiagnostic(input = {}, context = {}) {
   const error = input instanceof Error ? input : (input || {});
-  const stage = inferStage(error, context).replace('YTDLP_EXTRACTION', 'INNERTUBE_EXTRACTION');
-  const source = inferSource(stage, context.source || error.source).replace(/^YTDLP$/, 'INNERTUBE');
+  const stage = inferStage(error, context).replace('INNERTUBE_EXTRACTION', 'INNERTUBE_EXTRACTION');
+  const source = inferSource(stage, context.source || error.source).replace(/^INNERTUBE$/, 'INNERTUBE');
   const httpStatus = getHttpStatus(error);
   const urlParts = safeUrlParts(context.url || error.url);
   const stream = context.streamDiagnostics || {};
@@ -494,7 +494,7 @@ export function formatStreamDebug(diagnostic) {
   ].join('\n');
 }
 
-export function translateYtDlpError(error) {
+export function translateInnerTubeError(error) {
   if (!error) return 'Não foi possível obter a mídia.';
   const code = typeof error === 'object' ? error.code : '';
   const message = typeof error === 'object' ? error.error : String(error);
@@ -506,18 +506,18 @@ export function translateYtDlpError(error) {
     case 'VIDEO_UNAVAILABLE':
       return 'Este vídeo está indisponível, privado ou foi removido.';
     case 'FORMAT_NOT_FOUND':
-    case 'YTDLP_FORMAT_NOT_FOUND':
+    case 'INNERTUBE_FORMAT_NOT_FOUND':
       return 'Nenhum formato compatível foi encontrado para este dispositivo.';
     case 'NETWORK_ERROR':
       return 'Não foi possível conectar à fonte do vídeo.';
     case 'TIMEOUT':
-    case 'YTDLP_TIMEOUT':
+    case 'INNERTUBE_TIMEOUT':
       return 'A fonte demorou demais para responder. Tente novamente.';
     case 'AUTH_REQUIRED':
-    case 'YTDLP_AUTH_REQUIRED':
+    case 'INNERTUBE_AUTH_REQUIRED':
       return 'Este conteúdo exige autenticação. Entre com sua conta do YouTube na tela de login.';
     case 'PROVIDER_BLOCKED':
-    case 'YTDLP_PROVIDER_BLOCKED':
+    case 'INNERTUBE_PROVIDER_BLOCKED':
       return 'A fonte solicitou verificação. Este conteúdo não pode ser processado sem autenticação.';
     case 'NATIVE_MODULE_UNAVAILABLE':
       return 'O processamento local não está disponível nesta versão do app.';
@@ -533,7 +533,7 @@ export function formatValidationErrors(errors) {
 }
 
 export default {
-  translateYtDlpError,
+  translateInnerTubeError,
   formatValidationErrors,
   safeUrlParts,
   safeErrorText,

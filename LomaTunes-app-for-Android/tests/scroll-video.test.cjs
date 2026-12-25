@@ -68,17 +68,17 @@ await test('nested scroll lists adjust the inner list before its parent', () => 
 });
 await test('a failed local video extraction does not wait on the remote server', async () => {
   const h = harness(); let remoteCalls = 0;
-  h.bridge.getVideoStream = async () => ({ success: false, code: 'YTDLP_FORMAT_NOT_FOUND', error: 'No compatible format', category: 'format', extraction_attempts: [{client:'visionos',account:false,outcome:'YTDLP_FORMAT_NOT_FOUND'}] });
+  h.bridge.getVideoStream = async () => ({ success: false, code: 'INNERTUBE_FORMAT_NOT_FOUND', error: 'No compatible format', category: 'format', extraction_attempts: [{client:'visionos',account:false,outcome:'INNERTUBE_FORMAT_NOT_FOUND'}] });
   h.remote(async url => { remoteCalls++; assert.ok(url.includes('/api/stream?')); return { success: true, url: 'https://media.test/hls', ext: 'mp4', protocol: 'm3u8_native' }; });
   const media = h.load('src/services/mediaService.js'); const result = await media.getStreamUrl(song().uri, 'video');
   // No 30s Lavalink wait after a local failure: the local error (with
   // category/attempts) returns immediately for the flip ladder.
-  assert.equal(result.success, false); assert.equal(result.code, 'YTDLP_FORMAT_NOT_FOUND');
+  assert.equal(result.success, false); assert.equal(result.code, 'INNERTUBE_FORMAT_NOT_FOUND');
   assert.equal(result.category, 'format'); assert.equal(result.extraction_attempts.length, 1);
   assert.equal(result.remoteFallback, 'SKIPPED'); assert.equal(remoteCalls, 0);
   // Explicit opt-in still reaches the remote API and caches it.
   const remote = await media.getStreamUrl(song().uri, 'video', { allowRemoteFallback: true });
-  assert.equal(remote.success, true); assert.equal(remote.source, 'remote-server'); assert.equal(remote.fallbackFrom, 'YTDLP_FORMAT_NOT_FOUND');
+  assert.equal(remote.success, true); assert.equal(remote.source, 'remote-server'); assert.equal(remote.fallbackFrom, 'INNERTUBE_FORMAT_NOT_FOUND');
   assert.equal(remoteCalls, 1);
   assert.equal(h.load('src/utils/streamMetadata.js').createPlaybackSource(remote, 'video').overrideFileExtensionAndroid, 'm3u8');
   assert.equal((await media.getStreamUrl(song().uri, 'video')).fromCache, true); assert.equal(remoteCalls, 1);
@@ -95,7 +95,7 @@ await test('cancellation never launches a remote extraction, and remote retry by
   assert.equal(renewed.success, true); assert.equal(local, 1); assert.equal(remote, 1); assert.equal(renewed.url, 'https://media.test/new');
 });
 await test('invalid remote sources and error envelopes never enter the stream cache', async () => {
-  const h = harness(); h.bridge.getVideoStream = async () => ({ success: false, code: 'YTDLP_FORMAT_NOT_FOUND' });
+  const h = harness(); h.bridge.getVideoStream = async () => ({ success: false, code: 'INNERTUBE_FORMAT_NOT_FOUND' });
   const media = h.load('src/services/mediaService.js'); let calls = 0;
   for (const payload of [{ success: false, error: 'unavailable', url: 'https://media.test/invalid' }, { url: song().uri }, { url: 'https://media.test/silent', acodec: 'none', vcodec: 'avc1' }]) {
     h.remote(async () => { calls++; return payload; });

@@ -22,28 +22,28 @@ def _safe_message(message: str) -> str:
 
 def _error(message: str, exception: Optional[BaseException] = None) -> Dict[str, Any]:
     safe = _safe_message(message)
-    code = getattr(exception, "code", None) or "YTDLP_EXTRACTION_ERROR"
+    code = getattr(exception, "code", None) or "INNERTUBE_EXTRACTION_ERROR"
     lowered = safe.lower()
-    if code == "YTDLP_EXTRACTION_ERROR":
+    if code == "INNERTUBE_EXTRACTION_ERROR":
         # Bot/captcha before sign-in: "Sign in to confirm you're not
         # a bot" is an antibot block, not a missing account (same
         # order as innertube._playability_error and main._error_code).
         if "captcha" in lowered or "bot" in lowered:
-            code = "YTDLP_PROVIDER_BLOCKED"
+            code = "INNERTUBE_PROVIDER_BLOCKED"
         elif "sign in" in lowered or "login" in lowered:
-            code = "YTDLP_AUTH_REQUIRED"
+            code = "INNERTUBE_AUTH_REQUIRED"
         elif "private" in lowered or "unavailable" in lowered or "not available" in lowered:
-            code = "YTDLP_VIDEO_UNAVAILABLE"
+            code = "INNERTUBE_VIDEO_UNAVAILABLE"
         elif "forbidden" in lowered or "http 403" in lowered:
-            code = "YTDLP_PROVIDER_BLOCKED"
+            code = "INNERTUBE_PROVIDER_BLOCKED"
         elif "timed out" in lowered or "timeout" in lowered:
-            code = "YTDLP_TIMEOUT"
+            code = "INNERTUBE_TIMEOUT"
         elif "ffmpeg" in lowered and ("não encontrado" in lowered
                                       or "not found" in lowered
                                       or "unavailable" in lowered):
             code = "FFMPEG_UNAVAILABLE"
         elif "format" in lowered or "formato" in lowered:
-            code = "YTDLP_FORMAT_NOT_FOUND"
+            code = "INNERTUBE_FORMAT_NOT_FOUND"
     return {
         "success": False, "code": code, "stage": "INNERTUBE_EXTRACTION",
         "source": "INNERTUBE", "provider": "YOUTUBE",
@@ -230,7 +230,7 @@ def _download_direct(result: Dict[str, Any], path: str,
     """
     if result.get("protocol") == "m3u8" or str(result.get("url", "")).split("?")[0].endswith(".m3u8"):
         raise innertube.InnerTubeError("Formato de stream não encontrado para download direto",
-                                       "YTDLP_FORMAT_NOT_FOUND")
+                                       "INNERTUBE_FORMAT_NOT_FOUND")
     headers = {str(k): str(v) for k, v in (result.get("http_headers") or {}).items()}
     expected = 0
     for field in ("filesize", "fileSize", "contentLength"):
@@ -289,7 +289,7 @@ def _download_direct(result: Dict[str, Any], path: str,
             except InterruptedError:
                 raise
             except urllib.error.HTTPError as exc:
-                code = ("YTDLP_PROVIDER_BLOCKED"
+                code = ("INNERTUBE_PROVIDER_BLOCKED"
                         if exc.code in (403, 410) else "NETWORK_ERROR")
                 last_error = innertube.InnerTubeError(
                     f"CDN recusou o download do áudio (HTTP {exc.code})", code)
@@ -327,7 +327,7 @@ def _download_direct(result: Dict[str, Any], path: str,
             try:
                 response = urllib.request.urlopen(probe, timeout=20)
             except urllib.error.HTTPError as exc:
-                code = ("YTDLP_PROVIDER_BLOCKED"
+                code = ("INNERTUBE_PROVIDER_BLOCKED"
                         if exc.code in (403, 410) else "NETWORK_ERROR")
                 raise innertube.InnerTubeError(
                     f"CDN recusou o download do áudio (HTTP {exc.code})", code)
@@ -520,7 +520,7 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
         extraction_ms = int((time.monotonic() - extract_started) * 1000)
         if not stream.get("success"):
             last_result = stream
-            if stream.get("code") in ("YTDLP_VIDEO_UNAVAILABLE", "CANCELLED"):
+            if stream.get("code") in ("INNERTUBE_VIDEO_UNAVAILABLE", "CANCELLED"):
                 break
             continue
         path = base + "." + (stream.get("ext") or "m4a")

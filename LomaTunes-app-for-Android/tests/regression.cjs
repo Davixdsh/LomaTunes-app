@@ -111,7 +111,7 @@ await test('video searches keep the remote and on-device caches independent', as
    let local = 0;
    h.bridge.search = async () => { local++; return { success: true, tracks: [{ id: 'abcdefghijk', title: 'local' }] }; };
    const result = await service.searchTracks('same', { type: 'video', forceLocal: true });
-   assert.equal(result.source, 'local-ytdlp');
+   assert.equal(result.source, 'youtube-innertube');
    assert.equal(local, 1);
  });
 await test('selected catalog and saved tracks retain their exact video ID without searching again', async () => {

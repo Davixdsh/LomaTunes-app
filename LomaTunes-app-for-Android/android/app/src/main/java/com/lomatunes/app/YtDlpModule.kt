@@ -476,7 +476,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     private fun logPythonResult(action: String, raw: String) {
         try {
             val result = JSONObject(raw)
-            val stage = result.optString("stage", if (action == "search") "SEARCH" else "YTDLP_EXTRACTION")
+            val stage = result.optString("stage", if (action == "search") "SEARCH" else "INNERTUBE_EXTRACTION")
             val success = result.optBoolean("success", false)
             val code = result.optString("code", "")
             val format = result.optString("ext", result.optString("format", ""))

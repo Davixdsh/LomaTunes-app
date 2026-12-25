@@ -245,7 +245,7 @@ class WindowsSelectionTest(unittest.TestCase):
             "VISIONOS": blocked,
             "ANDROID_VR": player(hls="https://cdn.example/hls.m3u8"),
         })
-        self.assertEqual(result.code, "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(result.code, "INNERTUBE_PROVIDER_BLOCKED")
         self.assertTrue(result.attempts)
 
     def test_account_client_last_and_loses_equal_height_tie(self):
@@ -865,9 +865,9 @@ class WindowsRoutingTest(unittest.TestCase):
     def test_error_classification_unchanged_for_android(self):
         self.assertEqual(
             stream._error("Requested format is missing")["code"],
-            "YTDLP_FORMAT_NOT_FOUND")
+            "INNERTUBE_FORMAT_NOT_FOUND")
         self.assertEqual(stream._error("Private video")["code"],
-                         "YTDLP_VIDEO_UNAVAILABLE")
+                         "INNERTUBE_VIDEO_UNAVAILABLE")
 
 
 if __name__ == "__main__":

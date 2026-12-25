@@ -173,8 +173,8 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  },getSelectedAudioSource:()=>studio,getCachedVideoSource:()=>null};
  e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,rememberPlaybackTrack(){},getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async(_uri,_type,options)=>{
    if (options.preferRemote) {calls.push(['remote-video']);return {success:false,code:'REMOTE_STREAM_ERROR'};}
-   if (options.alternateClient) {calls.push(['alternate-video']);return {success:false,code:'YTDLP_PROVIDER_BLOCKED',category:'bot',extraction_attempts:[{client:'android_vr',account:false,outcome:'YTDLP_PROVIDER_BLOCKED',category:'bot'}]};}
-   return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'local-ytdlp'};
+   if (options.alternateClient) {calls.push(['alternate-video']);return {success:false,code:'INNERTUBE_PROVIDER_BLOCKED',category:'bot',extraction_attempts:[{client:'android_vr',account:false,outcome:'INNERTUBE_PROVIDER_BLOCKED',category:'bot'}]};}
+   return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'youtube-innertube'};
  }};
  // Refactor refactor/split-lomatunes: usePlayerQueue (src/screens/player/)
  // imports the same modules with the '../../...' specifier.
@@ -236,7 +236,7 @@ await test('generic Windows player load failure enters the automatic recovery la
  assert.equal(errors.isRetryablePlayerLoadError({code:'PLAYER_LOAD_ERROR',message:'Falha de rede ao abrir a fonte de mídia.'}),true);
  assert.equal(errors.isRetryablePlayerLoadError({code:'STREAM_HTTP_410',httpStatus:410}),true);
  assert.equal(errors.isRetryablePlayerLoadError({code:'PLAYER_LOAD_TIMEOUT'}),true);
- assert.equal(errors.isRetryablePlayerLoadError({code:'YTDLP_VIDEO_UNAVAILABLE'}),false);
+ assert.equal(errors.isRetryablePlayerLoadError({code:'INNERTUBE_VIDEO_UNAVAILABLE'}),false);
  assert.equal(errors.isRetryablePlayerLoadError({code:'CANCELLED'}),false);
  const fs=require('node:fs'),path=require('node:path');
  const hook=fs.readFileSync(path.join(__dirname,'../src/screens/player/usePlayerPlayback.js'),'utf8');

@@ -2,7 +2,7 @@
  * DownloadService - LomaTunes Mobile
   * 
  * Download service with support for:
- * 1. Local yt-dlp via the native Android module (preferred)
+ * 1. Local InnerTube via the native Android module (preferred)
  * 2. Background downloads
  * 3. Real-time progress
  * 

@@ -51,8 +51,8 @@ function normalizeError(error) {
     category: error.category || 'native',
     extraction_attempts: Array.isArray(error.extraction_attempts)
       ? error.extraction_attempts : [],
-    stage: error.stage || (code.startsWith('YTDLP_') ? 'INNERTUBE_EXTRACTION' : 'NATIVE_MODULE'),
-    source: error.source || (code.startsWith('YTDLP_') ? 'INNERTUBE' : 'NATIVE_MODULE'),
+    stage: error.stage || (code.startsWith('INNERTUBE_') ? 'INNERTUBE_EXTRACTION' : 'NATIVE_MODULE'),
+    source: error.source || (code.startsWith('INNERTUBE_') ? 'INNERTUBE' : 'NATIVE_MODULE'),
     exceptionClass: error.exceptionClass || error.name || 'NativeModuleError',
     exceptionMessage: safeErrorText(error.exceptionMessage || message),
     originalError: safeErrorText(error.originalError || message),
@@ -67,7 +67,7 @@ async function call(method, ...args) {
     return await YtDlpModule[method](...args);
   } catch (error) {
     const normalized = normalizeError(error);
-    console.error(`[YtDlpBridge/${method}]`, normalized.code, normalized.exceptionClass);
+    console.error(`[InnerTubeBridge/${method}]`, normalized.code, normalized.exceptionClass);
     return { success: false, ...normalized };
   }
 }
@@ -130,7 +130,7 @@ export async function search(query, maxResults = 15, type = 'music', personalize
     tracks,
     count: result.count || tracks.length,
     query: result.query || query,
-    source: 'local-ytdlp',
+    source: 'youtube-innertube',
   };
 }
 
@@ -140,7 +140,7 @@ export async function readPublicPlaylist(provider, id) {
   }
   const result = await call('importPlaylist', provider, id);
   if (!result.success) {
-    if (['YTDLP_AUTH_REQUIRED', 'YTDLP_VIDEO_UNAVAILABLE'].includes(result.code)) {
+    if (['INNERTUBE_AUTH_REQUIRED', 'INNERTUBE_VIDEO_UNAVAILABLE'].includes(result.code)) {
       throw new Error('Confira o ID e a visibilidade da playlist. Ela precisa abrir sem entrar na conta de origem.');
     }
     throw new Error(result.error || 'Não foi possível ler a playlist.');

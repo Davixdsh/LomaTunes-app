@@ -19,8 +19,8 @@ await test('blocked prefetch task backs off instead of re-extracting on every wi
     './mediaService': { getStreamUrl: async (uri, type) => {
       calls.push([uri, type]);
       if (uri.includes('abcdefghijk') && type === 'audio') {
-        return { success: false, code: 'YTDLP_PROVIDER_BLOCKED', category: 'bot',
-          extraction_attempts: [{ client: 'visionos', account: false, outcome: 'YTDLP_PROVIDER_BLOCKED', category: 'bot' }] };
+        return { success: false, code: 'INNERTUBE_PROVIDER_BLOCKED', category: 'bot',
+          extraction_attempts: [{ client: 'visionos', account: false, outcome: 'INNERTUBE_PROVIDER_BLOCKED', category: 'bot' }] };
       }
       return { success: true, url: 'https://media.test/ready', obtainedAt: Date.now() };
     } },
@@ -33,7 +33,7 @@ await test('blocked prefetch task backs off instead of re-extracting on every wi
   for (let i = 0; i < 20; i++) await tick();
   const blocked = p.getPrefetchState(q[1], 'audio');
   assert.equal(blocked.status, 'error');
-  assert.equal(blocked.errorCode, 'YTDLP_PROVIDER_BLOCKED');
+  assert.equal(blocked.errorCode, 'INNERTUBE_PROVIDER_BLOCKED');
   assert.equal(blocked.errorCategory, 'bot');
   assert.ok(blocked.retryAfterAt > Date.now() + 30000, 'blocked task waits out its backoff');
   assert.ok(p.getPrefetchedStream(q[2], 'audio'), 'following tracks still prefetch');
@@ -68,9 +68,9 @@ await test('local video PYTHON_ERROR returns category/attempts without remote wa
 await test('diagnostic carries safe category and whitelisted extraction attempts', async () => {
   const errors = harness().load('src/utils/errors.js');
   const diagnostic = errors.createStreamDiagnostic({
-    code: 'YTDLP_PROVIDER_BLOCKED',
+    code: 'INNERTUBE_PROVIDER_BLOCKED',
     extraction_attempts: [
-      { client: 'visionos', account: false, outcome: 'YTDLP_PROVIDER_BLOCKED',
+      { client: 'visionos', account: false, outcome: 'INNERTUBE_PROVIDER_BLOCKED',
         category: 'bot', httpStatus: 403, url: 'https://cdn.test/secret?sig=x',
         cookie: 'secret' },
       { client: 'android_vr', account: false, outcome: 'ok', format_id: '18' },
