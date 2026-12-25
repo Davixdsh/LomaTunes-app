@@ -228,8 +228,11 @@ export default function usePlayerPlayback({
         const q = queueRef.current || [];
         const currentKey = audioTransitionTrackKey(currentTrackRef.current)
           || audioTransitionTrackKey(q[queueIndexRef.current]);
-        // Already promoted (duplicate delivery): never advance twice.
-        if (currentKey && currentKey === done.nextKey) return;
+        // Already promoted (duplicate delivery): never advance
+        // twice. A repeated same song at a later index is NOT a
+        // duplicate: the index must still advance.
+        if (currentKey && currentKey === done.nextKey
+          && queueIndexRef.current === done.nextIndex) return;
         // The engine already promoted the incoming deck; JS identity
         // must follow it. Resolve the track by identity, not by the
         // index captured at prepare time: a queue rebuild between
@@ -253,7 +256,12 @@ export default function usePlayerPlayback({
             nextIndex = done.nextIndex;
           }
         }
-        const currentMatches = !done.currentKey
+        // The engine already promoted the incoming deck: when the
+        // prepared queue slot still holds that track, a changed
+        // current uri/key must not veto following it.
+        const slotMatches = q[done.nextIndex]
+          && audioTransitionTrackKey(q[done.nextIndex]) === done.nextKey;
+        const currentMatches = slotMatches || !done.currentKey
           || currentKey === done.currentKey
           || audioTransitionTrackKey(q[queueIndexRef.current]) === done.currentKey;
         if (!nextTrack || !currentMatches) {
@@ -390,12 +398,14 @@ export default function usePlayerPlayback({
     const detached = detachedTransitionSession;
     if (detached && detached.controller !== audioTransitionRef.current) {
       const snap = detached.controller.snapshot();
-      if (snap) {
-        audioTransitionRef.current.adopt(snap);
+      // Only retire the detached session when its live pair was
+      // actually adopted (or none exists): discarding it after a
+      // failed adopt lost the completion that promotes identity.
+      if (!snap || audioTransitionRef.current.adopt(snap)) {
         audioTransitionRef.current.notePlayback(isPlayingRef.current);
+        detached.off?.();
+        detachedTransitionSession = null;
       }
-      detached.off?.();
-      detachedTransitionSession = null;
     }
     const refresh = (force) => {
       getPlayerSettings().then((settings) => {
@@ -1802,8 +1812,17 @@ export default function usePlayerPlayback({
         // on seek anyway. Re-prepare only after the engine
         // confirms SeekCompleted (seekTo resolves then), so the
         // new preparation is never dropped by the seek swap.
-        await audioTransitionRef.current.cancel('seek').catch(() => {});
+        const cancelled = await audioTransitionRef.current.cancel('seek')
+          .catch(() => false);
         if (epoch !== seekEpochRef.current) return;
+        // Cancel refused: a fade started meanwhile and owns the
+        // decks; seeking now would land on the outgoing deck and
+        // promotion would override it seconds later.
+        if (cancelled === false && audioTransitionRef.current.isActive()) {
+          seekPreviewRef.current = null;
+          setSeekPreviewMs(null);
+          return;
+        }
         const result = await seekTo(clamped);
         if (epoch !== seekEpochRef.current
           || currentTrackRef.current !== trackAtStart) return;

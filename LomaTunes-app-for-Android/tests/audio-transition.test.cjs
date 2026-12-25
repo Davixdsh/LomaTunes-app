@@ -264,6 +264,46 @@ async function plannedController(calls = [], overrides) {
     assert.equal(completed.length, 1);
   });
 
+
+  await test('status copy reconciles a completion whose first copy was dropped', async () => {
+    const { controller, completed, args } = controllerEnv(fakeEngine([]));
+    const done = ev('transitionCompleted', 'completed', { positionMillis: 4000 });
+    assert.equal(controller.handleNativeEvent(done), false, 'no pair yet');
+    await controller.prepare(args);
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
+    // Same seq, now with a matching live pair: status complement.
+    assert.equal(controller.handleStatus(done), true);
+    assert.equal(completed.length, 1);
+    assert.equal(controller.handleStatus(done), false, 'still exactly once');
+  });
+
+  await test('pair cleared mid-prepare never reaches native prepareNext', async () => {
+    const calls = [];
+    let env;
+    const engine = fakeEngine(calls);
+    const baseSetMode = engine.setTransitionMode;
+    engine.setTransitionMode = async (payload) => {
+      const status = await baseSetMode(payload);
+      env.controller.handleNativeEvent(ev('seekCompleted', 'idle'));
+      return status;
+    };
+    env = controllerEnv(engine);
+    assert.equal(await env.controller.prepare(env.args), false);
+    assert.ok(!calls.some(([name]) => name === 'prepareNext'),
+      'untracked native deck never created');
+  });
+
+  await test('canonical key: uri spelling change keeps identity', async () => {
+    const h = harness();
+    const { audioTransitionTrackKey } = h.load('src/utils/audioTransitionController.js');
+    const a = audioTransitionTrackKey({ uri: 'https://music.youtube.com/watch?v=next1234567&list=x' });
+    const b = audioTransitionTrackKey({ uri: 'https://youtu.be/next1234567?t=3' });
+    const c = audioTransitionTrackKey({ videoId: 'next1234567', uri: 'https://www.youtube.com/watch?v=next1234567' });
+    assert.equal(a, 'next1234567');
+    assert.equal(a, b);
+    assert.equal(a, c);
+  });
+
   await test('DurationUnknown plan is fallback, never planned', async () => {
     const { controller, args } = controllerEnv(fakeEngine([]));
     await controller.prepare(args);
@@ -445,7 +485,7 @@ async function plannedController(calls = [], overrides) {
     // not only by the index captured at prepare time.
     assert.match(playback, /q\.findIndex\(/);
     assert.match(playback, /done\.nextTrack/);
-    assert.match(playback, /currentKey === done\.nextKey\) return;/);
+    assert.match(playback, /queueIndexRef\.current === done\.nextIndex\) return;/);
     // Real incoming duration/position, never zeroed.
     assert.match(playback, /parseTrackDurationMs\(nextTrack\)/);
     const player = read('src/screens/Player.js');

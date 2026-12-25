@@ -28,8 +28,17 @@
 
 export function audioTransitionTrackKey(track) {
   if (!track) return '';
+  // Canonical identity: the video id, however the uri is spelled
+  // (music/www/youtu.be, extra params). Raw-uri keys broke the
+  // completion match when identification rewrote the uri between
+  // prepare and completion, vetoing identity promotion.
+  if (track.videoId) return String(track.videoId);
+  const uri = String(track.uri || '');
+  const match = uri.match(/[?&]v=([A-Za-z0-9_-]{6,})/)
+    || uri.match(/youtu\.be\/([A-Za-z0-9_-]{6,})/);
+  if (match) return match[1];
   return String(
-    track.uri || track.videoId || track.id
+    track.id || uri
     || `${track.title || ''}|${track.artist || ''}`,
   );
 }
@@ -209,6 +218,11 @@ export function createAudioTransitionController(
   }
 
   function clearPair(nextState, reason) {
+    // Invalidate any in-flight prepare(): a pair cleared by a
+    // seek/fallback event mid-prepare must not still call native
+    // prepareNext and recreate an untracked deck whose
+    // completion would be dropped.
+    epoch += 1;
     if ((nextState === 'fallback' || nextState === 'failed') && prepared) {
       failedKey = prepared.key;
       failedAtMs = Date.now();
@@ -261,6 +275,7 @@ export function createAudioTransitionController(
       return false;
     }
     epoch += 1;
+    const pairSnapshot = prepared;
     if (!wasCrossfading) {
       prepared = null;
       preparingKey = null;
@@ -272,10 +287,15 @@ export function createAudioTransitionController(
         { reason: reason || 'cancel' },
       ).catch(() => null);
       const ev = normalizeNativeEvent(status);
-      if (wasCrossfading && ev
-        && (ev.state === 'crossfading' || ev.result === 'invalid-state')) {
-        // Engine refused: pair AND state stay intact so the
-        // completed event still promotes identity exactly once.
+      if (ev && (ev.state === 'crossfading'
+        || ev.result === 'invalid-state')) {
+        // Engine refused (fade already sounding, possibly started
+        // during this cancel): pair AND state stay/restore intact
+        // so the completed event still promotes identity once.
+        if (!prepared && pairSnapshot) prepared = pairSnapshot;
+        if (prepared === pairSnapshot && state !== 'crossfading') {
+          setState('crossfading', 'cancel-refused');
+        }
         log('transition_cancel_refused', { reason });
         return false;
       }
@@ -301,10 +321,29 @@ export function createAudioTransitionController(
   function handleNativeEvent(input) {
     const ev = normalizeNativeEvent(input);
     if (!ev) return false;
-    if (ev.eventSeq > 0) {
-      if (ev.eventSeq <= lastEventSeq) return false; // duplicate copy
-      lastEventSeq = ev.eventSeq;
+    if (ev.eventSeq > 0 && ev.eventSeq <= lastEventSeq) {
+      // Duplicate copy -- unless it is the status complement of a
+      // started/completed whose first copy was dropped (no pair
+      // yet, reprepare gap): eventSeq poisoning made that loss
+      // permanent. Exact event + matching pair + live state
+      // reconciles; anything else stays deduped.
+      const exactName = ev.event.toLowerCase();
+      if (prepared && eventMatchesPair(ev)
+        && (exactName === 'transitioncompleted'
+          || input?.transitionCompleted === true)
+        && ['preparing', 'planned', 'crossfading'].includes(state)) {
+        return complete('status-reconciled', ev.positionMs);
+      }
+      if (prepared && eventMatchesPair(ev)
+        && exactName === 'transitionstarted'
+        && (state === 'preparing' || state === 'planned')) {
+        setState('crossfading', 'native-started-reconciled',
+          { eventSeq: ev.eventSeq });
+        return false;
+      }
+      return false;
     }
+    if (ev.eventSeq > 0) lastEventSeq = ev.eventSeq;
     if (!prepared) return false;
     if (!eventMatchesPair(ev)) {
       log('transition_event_stale', { eventSeq: ev.eventSeq });
@@ -527,7 +566,10 @@ export function createAudioTransitionController(
       }
       if (myEpoch !== epoch) {
         // Cancelled/superseded while the native call was in
-        // flight: make sure the engine drops this pair too.
+        // flight: make sure the engine drops this pair too --
+        // unless a newer pair already owns the deck, whose
+        // preparation this cancel would kill instead.
+        if (prepared) return false;
         await callEngine(
           ['cancelPrepareNext', 'cancelTransition'],
           { reason: 'superseded' },
