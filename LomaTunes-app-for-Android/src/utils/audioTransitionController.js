@@ -314,8 +314,34 @@ export function createAudioTransitionController(
     const detail = {
       eventSeq: ev.eventSeq, generation: ev.generation, plan: ev.plan,
     };
+    // Dispatch by event NAME first; the carried state is only a
+    // fallback for nameless payloads. The bridges record
+    // informational events (transitionModeChanged,
+    // autoMixAnalysisCompleted) with the PRESERVED transition
+    // state, and prepare() calls setTransitionMode before
+    // prepareNext: after a load/seek that state is 'idle', which
+    // the old state-based dispatch read as a seek cancellation
+    // and cleared the just-created pair. The engine still faded
+    // to the next track, but CrossfadeCompleted was dropped
+    // with no pair, so title/cover/lyrics stayed on the
+    // previous track while its audio was already gone (Davi's
+    // MEGAVERSE -> Walkin On Water video). Likewise a preserved
+    // 'completed' must not complete the new pair early.
+    if (name.includes('modechanged')
+      || name.includes('analysiscompleted')) {
+      return false;
+    }
+    const stateOnly = (wanted) => name === '' && ev.state === wanted;
+    // 'seekCompleted' contains 'completed': it must cancel a
+    // planned pair, never promote the next track's identity.
+    if (name.includes('seekcompleted')) {
+      if (state === 'preparing' || state === 'planned') {
+        clearPair('cancelled', 'seek');
+      }
+      return false;
+    }
 
-    if (name.includes('completed') || ev.state === 'completed'
+    if (name.includes('completed') || stateOnly('completed')
       || input?.transitionCompleted === true) {
       // Completion is only believable after a confirmed start,
       // or as the synthesized completion of an explicit skip.
@@ -325,7 +351,7 @@ export function createAudioTransitionController(
       }
       return false;
     }
-    if (name.includes('started') || ev.state === 'crossfading'
+    if (name.includes('started') || stateOnly('crossfading')
       || input?.isTransitioning === true) {
       if (state === 'preparing' || state === 'planned'
         || state === 'crossfading') {
@@ -334,7 +360,11 @@ export function createAudioTransitionController(
       }
       return false;
     }
-    if (name.includes('planned') || ev.state === 'planned') {
+    if (name.includes('planned') || stateOnly('planned')) {
+      // A late planned/fallback copy must never demote a fade
+      // that is already sounding (cancel-refused records
+      // transitionFallback with state 'crossfading').
+      if (state === 'crossfading') return false;
       if (isValidTransitionPlan(ev.plan)) {
         prepared.plan = ev.plan;
         setState('planned', 'native-planned', detail);
@@ -349,7 +379,8 @@ export function createAudioTransitionController(
       }
       return false;
     }
-    if (name.includes('fallback') || ev.state === 'fallback') {
+    if (name.includes('fallback') || stateOnly('fallback')) {
+      if (state === 'crossfading') return false;
       // A fallback with a concrete valid plan is still a usable
       // transition (AutoMix); without one it is not.
       if (isValidTransitionPlan(ev.plan)) {
@@ -361,20 +392,20 @@ export function createAudioTransitionController(
       }
       return false;
     }
-    if (name.includes('cancel') || ev.state === 'cancelled') {
+    if (name.includes('cancel') || stateOnly('cancelled')) {
       if (state !== 'crossfading') clearPair('cancelled', ev.stage);
       return false;
     }
-    if (name.includes('preparing') || ev.state === 'preparing') {
+    if (name.includes('preparing') || stateOnly('preparing')) {
       if (state === 'idle') setState('preparing', 'native-preparing', detail);
       return false;
     }
-    if (ev.state === 'failed' || name.includes('failed')
+    if (stateOnly('failed') || name.includes('failed')
       || (ev.result === 'failure' && name.includes('transition'))) {
       clearPair('failed', ev.stage || 'native-failure');
       return false;
     }
-    if (name.includes('seekcompleted') || ev.state === 'idle') {
+    if (stateOnly('idle')) {
       if (state === 'preparing' || state === 'planned') {
         clearPair('cancelled', 'seek');
       }

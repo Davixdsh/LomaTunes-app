@@ -210,6 +210,60 @@ async function plannedController(calls = [], overrides) {
     assert.equal(controller.shouldSuppressFinish(), false);
   });
 
+  await test('modeChanged with preserved idle state never clears the pair (video repro)', async () => {
+    // Davi video: MEGAVERSE -> Walkin On Water. prepare() calls
+    // setTransitionMode first; the bridge emits
+    // transitionModeChanged carrying the preserved state ('idle'
+    // after load/seek). The old state dispatch read idle as a
+    // seek cancellation, dropped the pair, and the real
+    // CrossfadeCompleted was discarded: audio promoted, title/
+    // cover/lyrics stayed on MEGAVERSE, duration/position were
+    // already Walkin On Water's (2:29).
+    const { controller, completed, args } = controllerEnv(fakeEngine([]));
+    await controller.prepare(args);
+    controller.handleNativeEvent(ev('transitionModeChanged', 'idle'));
+    assert.equal(controller.getState(), 'preparing',
+      'modeChanged/idle is informational, not a seek cancel');
+    assert.equal(controller.isPrepared(), true);
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    assert.equal(controller.handleNativeEvent(
+      ev('transitionCompleted', 'completed', { positionMillis: 4000 })), true);
+    assert.equal(completed.length, 1, 'identity promotes exactly once');
+    assert.equal(completed[0].nextTrack.id, 'next1234567');
+  });
+
+  await test('modeChanged with preserved completed/planned state never acts on the new pair', async () => {
+    const { controller, completed, args } = controllerEnv(fakeEngine([]));
+    await controller.prepare(args);
+    controller.handleNativeEvent(ev('transitionModeChanged', 'completed'));
+    assert.equal(completed.length, 0, 'no early promotion');
+    assert.equal(controller.getState(), 'preparing');
+    controller.handleNativeEvent(ev('autoMixAnalysisCompleted', 'planned'));
+    assert.equal(controller.getState(), 'preparing',
+      'analysis event does not invent a plan');
+    // A real seekCompleted still cancels a planned pair.
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
+    assert.equal(controller.getState(), 'planned');
+    controller.handleNativeEvent(ev('seekCompleted', 'idle'));
+    assert.equal(controller.getState(), 'cancelled');
+    assert.equal(controller.isPrepared(), false);
+  });
+
+  await test('fallback/planned copies never demote a sounding fade', async () => {
+    const { controller, completed } = await plannedController();
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    controller.handleNativeEvent(ev('transitionFallback', 'crossfading',
+      { stage: 'cancel-prepare-next' }));
+    assert.equal(controller.getState(), 'crossfading');
+    assert.equal(controller.shouldSuppressFinish(), true);
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
+    assert.equal(controller.getState(), 'crossfading');
+    assert.equal(controller.handleNativeEvent(
+      ev('transitionCompleted', 'completed', { positionMillis: 4000 })), true);
+    assert.equal(completed.length, 1);
+  });
+
   await test('DurationUnknown plan is fallback, never planned', async () => {
     const { controller, args } = controllerEnv(fakeEngine([]));
     await controller.prepare(args);
