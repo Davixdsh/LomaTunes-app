@@ -560,5 +560,34 @@ async function plannedController(calls = [], overrides) {
       'listener survives leaving the Player');
   });
 
+
+  await test('empty diagnostic never renders all-Não-disponível box', () => {
+    const h = harness();
+    const errors = h.load('src/utils/errors.js');
+    assert.equal(errors.hasDiagnosticEvidence({}), false);
+    assert.equal(errors.hasDiagnosticEvidence(null), false);
+    assert.equal(errors.hasDiagnosticEvidence({ code: 'X' }), true);
+    const normalized = errors.withRetryContext({}, { attempts: [{}] });
+    assert.ok(normalized.code && normalized.stage && normalized.source,
+      'empty shell rebuilt with real code/stage/source');
+    assert.doesNotMatch(normalized.message, /Não disponível/);
+    assert.doesNotMatch(errors.formatStreamDebug({}), /Não disponível/);
+    assert.doesNotMatch(errors.formatStreamError({ mediaType: 'audio' }),
+      /Não disponível/);
+    const pause = errors.createStreamDiagnostic(new Error('boom'),
+      { stage: 'PLAYER_PAUSE', mediaType: 'audio' });
+    assert.equal(pause.code, 'PLAYER_PAUSE_ERROR');
+    assert.match(pause.message, /boom/);
+  });
+
+  await test('error box lifecycle: cleared on successful playback', () => {
+    const playback = read('src/screens/player/usePlayerPlayback.js');
+    assert.match(playback, /hasDiagnosticEvidence\(diagnostic\)/);
+    assert.match(playback, /status\.isLoaded && status\.isPlaying && errorDiagnostic/);
+    assert.match(playback, /errorDiagnostic\.mediaType === mediaTypeRef\.current/);
+    const media = read('src/services/mediaService.js');
+    assert.match(media, /isPlaying: true, didJustFinish: false, error: null, errorCode: null, diagnostic: null/);
+  });
+
   console.log(`\n${count} audio-transition tests passed`);
 })().catch((error) => { console.error(error); process.exit(1); });

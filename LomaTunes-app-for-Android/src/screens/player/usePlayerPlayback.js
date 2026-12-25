@@ -38,6 +38,7 @@ import {
   getHttpStatus,
   isRetryablePlayerLoadError,
   withRetryContext,
+  hasDiagnosticEvidence,
 } from '../../utils/errors';
 import * as YtDlpBridge from '../../native/YtDlpBridge';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
@@ -467,8 +468,22 @@ export default function usePlayerPlayback({
   }, [errorDiagnostic, error]);
 
   const showPlaybackDiagnostic = useCallback((diagnostic) => {
-    setErrorDiagnostic(diagnostic || null);
-    setError(diagnostic?.message || 'Não foi possível reproduzir a mídia. Diagnóstico não disponível.');
+    // Empty shell diagnostic (native status {}): never show the
+    // generic all-"Não disponível" box. While playback is
+    // actually sounding it is stale -- clear and move on; on a
+    // real stopped failure synthesize real code/stage/source.
+    if (!hasDiagnosticEvidence(diagnostic)) {
+      if (isPlayingRef.current && desiredPlayingRef.current !== false) {
+        setErrorDiagnostic(null);
+        setError(null);
+        return;
+      }
+      diagnostic = createStreamDiagnostic(diagnostic || {}, {
+        stage: 'PLAYER_LOAD', mediaType: mediaTypeRef.current,
+      });
+    }
+    setErrorDiagnostic(diagnostic);
+    setError(diagnostic.message);
   }, []);
 
   // One-shot end-of-track advance. Pausing/resuming while a track is ending
@@ -1204,7 +1219,12 @@ export default function usePlayerPlayback({
       }
     } else if (isPlayingRef.current) {
       const pauseResult = await pauseAudio();
-      if (!pauseResult?.success) showPlaybackDiagnostic(pauseResult.diagnostic);
+      if (!pauseResult?.success) {
+        showPlaybackDiagnostic(pauseResult.diagnostic
+          || createStreamDiagnostic(pauseResult, {
+            stage: 'PLAYER_PAUSE', mediaType: 'audio',
+          }));
+      }
     } else {
       const result = await resumeAudio();
       if (!result?.success) {
@@ -1368,6 +1388,19 @@ export default function usePlayerPlayback({
     // the incoming track's real one.
     if (transitionCompletedNow) return;
     audioTransitionRef.current.notePlayback(status.isPlaying === true);
+    // Successful playback clears a stale playback error box: a
+    // transient failure that recovered (retry, next track,
+    // crossfade promotion) must not keep showing while the
+    // music plays normally. Notices without a diagnostic
+    // (clip not found, queue end) and other-mode diagnostics
+    // (failed flip over preserved audio) stay.
+    if (status.isLoaded && status.isPlaying && errorDiagnostic
+      && desiredPlayingRef.current !== false
+      && (!errorDiagnostic.mediaType
+        || errorDiagnostic.mediaType === mediaTypeRef.current)) {
+      setErrorDiagnostic(null);
+      setError(null);
+    }
     if (status.isLoaded) {
       audioTransitionRef.current.notePosition({
         positionMs: status.positionMillis || 0,

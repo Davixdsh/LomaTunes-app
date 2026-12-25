@@ -196,6 +196,7 @@ function inferPlayerCode(stage) {
   if (stage === 'PLAYER_PLAY') return 'PLAYER_PLAY_ERROR';
   if (stage === 'PLAYER_RESUME') return 'PLAYER_RESUME_ERROR';
   if (stage === 'PLAYER_SEEK') return 'PLAYER_SEEK_ERROR';
+  if (stage === 'PLAYER_PAUSE') return 'PLAYER_PAUSE_ERROR';
   return 'PLAYER_LOAD_ERROR';
 }
 
@@ -407,8 +408,28 @@ export function createStreamDiagnostic(input = {}, context = {}) {
   return diagnostic;
 }
 
+/** A diagnostic with no code/stage/message/evidence is an empty
+ * shell (native status {}): formatting it produced the generic
+ * box with every field "Não disponível" while music played. */
+export function hasDiagnosticEvidence(diagnostic) {
+  if (!diagnostic || typeof diagnostic !== 'object') return false;
+  return Boolean(
+    diagnostic.code || diagnostic.stage || diagnostic.message
+    || diagnostic.originalError || diagnostic.exceptionMessage
+    || diagnostic.httpStatus || diagnostic.engineStage
+    || diagnostic.nativeCode != null || diagnostic.nativeHr != null
+    || diagnostic.attempts?.length,
+  );
+}
+
 /** Append attempt history without discarding the original diagnostics. */
 export function withRetryContext(diagnostic, context = {}) {
+  if (!hasDiagnosticEvidence(diagnostic)) {
+    diagnostic = createStreamDiagnostic(diagnostic || {}, {
+      stage: context.stage || 'PLAYER_LOAD',
+      mediaType: context.mediaType || diagnostic?.mediaType || 'audio',
+    });
+  }
   const merged = {
     ...diagnostic,
     ...(context.attempts ? { attempts: context.attempts } : {}),
@@ -424,31 +445,31 @@ export function withRetryContext(diagnostic, context = {}) {
 export function formatStreamError(diagnostic) {
   if (!diagnostic) return 'Não foi possível reproduzir a mídia. Diagnóstico não disponível.';
   const mediaLabel = diagnostic.mediaType === 'video' ? 'vídeo' : 'áudio';
-  const status = diagnostic.httpStatus ? `HTTP ${diagnostic.httpStatus}` : displayValue(diagnostic.code);
-  const source = displayValue(diagnostic.source);
-  const attempt = diagnostic.retryAttempt ? `Tentativa ${diagnostic.retryAttempt}` : 'Tentativa não disponível';
-  const retry = diagnostic.retryPerformed ? 'Uma nova tentativa foi realizada.' : 'Nenhuma nova tentativa foi realizada.';
-  const original = diagnostic.originalError ? `Detalhe original: ${diagnostic.originalError}` : 'Detalhe original: não disponível.';
+  const status = diagnostic.httpStatus ? `HTTP ${diagnostic.httpStatus}` : diagnostic.code;
+  const attempt = diagnostic.retryAttempt ? `Tentativa ${diagnostic.retryAttempt}` : null;
+  const retry = diagnostic.retryPerformed ? 'Uma nova tentativa foi realizada.' : null;
+  const original = diagnostic.originalError ? `Detalhe original: ${diagnostic.originalError}` : null;
   const previousCauses = diagnostic.causes?.length
     ? `Causas anteriores: ${diagnostic.causes.map((cause) => cause.code || cause.message || 'erro anterior').join(' → ')}`
     : null;
 
   return [
     `Não foi possível reproduzir o ${mediaLabel}.`,
-    `Etapa: ${displayValue(diagnostic.stage)}`,
-    `Origem: ${source}`,
-    `Resultado: ${status}`,
+    diagnostic.stage ? `Etapa: ${diagnostic.stage}` : null,
+    diagnostic.source ? `Origem: ${diagnostic.source}` : null,
+    status ? `Resultado: ${status}` : null,
     diagnostic.httpStatus ? `Status HTTP: ${diagnostic.httpStatus}` : null,
     diagnostic.domain ? `Domínio: ${diagnostic.domain}` : null,
     diagnostic.path ? `Caminho seguro: ${diagnostic.path}` : null,
     diagnostic.format || diagnostic.container ? `Formato: ${displayValue(diagnostic.format || diagnostic.container)}` : null,
     diagnostic.mimeType ? `MIME: ${diagnostic.mimeType}` : null,
     diagnostic.protocol ? `Protocolo: ${diagnostic.protocol}` : null,
-    `Cache: ${diagnostic.fromCache === true || diagnostic.cacheHit === true ? 'SIM' : diagnostic.fromCache === false || diagnostic.cacheHit === false ? 'NÃO' : 'Não disponível'}`,
-    `Retry: ${attempt}; ${retry}`,
-    diagnostic.range !== undefined ? `Range: ${rangeLabel(diagnostic.range)}` : 'Range: não disponível',
-    `Causa detectada: ${displayValue(diagnostic.causeDetected)}`,
-    `Detalhes: ${displayValue(diagnostic.details)}`,
+    diagnostic.fromCache !== undefined || diagnostic.cacheHit !== undefined
+      ? `Cache: ${diagnostic.fromCache === true || diagnostic.cacheHit === true ? 'SIM' : 'NÃO'}` : null,
+    attempt || retry ? `Retry: ${[attempt, retry].filter(Boolean).join('; ')}` : null,
+    diagnostic.range !== undefined ? `Range: ${rangeLabel(diagnostic.range)}` : null,
+    diagnostic.causeDetected ? `Causa detectada: ${diagnostic.causeDetected}` : null,
+    diagnostic.details ? `Detalhes: ${diagnostic.details}` : null,
     original,
     previousCauses,
   ].filter(Boolean).join('\n');
@@ -463,35 +484,36 @@ export function formatStreamDebug(diagnostic) {
   const attempts = diagnostic.attempts?.length
     ? diagnostic.attempts.map((attempt, index) => `Tentativa ${index + 1}: ${attempt.code || 'sem código'}${attempt.httpStatus ? ` / HTTP ${attempt.httpStatus}` : ''} / ${attempt.stage || 'etapa desconhecida'}`).join('\n')
     : 'Tentativas: Não disponível';
+  const line = (label, value) => (hasValue(value) ? `${label}: ${value}` : null);
   return [
     'ERRO DE REPRODUÇÃO',
-    `Código: ${displayValue(diagnostic.code)}`,
-    `Etapa: ${displayValue(diagnostic.stage)}`,
-    `Origem: ${displayValue(diagnostic.source)}`,
-    `HTTP: ${displayValue(diagnostic.httpStatus)}`,
-    `Domínio: ${displayValue(diagnostic.domain)}`,
-    `Caminho: ${displayValue(diagnostic.path)}`,
-    `Formato: ${displayValue(diagnostic.format)}`,
-    `Container: ${displayValue(diagnostic.container)}`,
-    `MIME: ${displayValue(diagnostic.mimeType)}`,
-    `Protocolo: ${displayValue(diagnostic.protocol)}`,
-    `Cache hit: ${diagnostic.cacheHit === undefined ? 'Não disponível' : diagnostic.cacheHit ? 'SIM' : 'NÃO'}`,
-    `Cache age: ${displayValue(diagnostic.cacheAge, 'Não disponível')}s`,
-    `Cache expirado: ${diagnostic.cacheExpired === undefined ? 'Não disponível' : diagnostic.cacheExpired ? 'SIM' : 'NÃO'}`,
-    `Cache invalidado: ${diagnostic.cacheInvalidated === undefined ? 'Não disponível' : diagnostic.cacheInvalidated ? 'SIM' : 'NÃO'}`,
-    `Retry: ${diagnostic.retryAttempt ? `${diagnostic.retryAttempt}/1` : 'Não disponível'}`,
-    `Range: ${rangeLabel(diagnostic.range)}`,
-    headerLine,
-    `Redirect: ${diagnostic.redirectDetected === undefined ? 'Não disponível' : diagnostic.redirectDetected ? `SIM (${diagnostic.redirectCount || 0})` : 'NÃO'}`,
-    `URL recém-extraída: ${diagnostic.urlFresh === undefined ? 'Não disponível' : diagnostic.urlFresh ? 'SIM' : 'NÃO'}`,
-    `Causa detectada: ${displayValue(diagnostic.causeDetected)}`,
-    `Diagnóstico: ${displayValue(diagnostic.diagnosis)}`,
-    `Exceção: ${displayValue(diagnostic.exceptionClass)}`,
-    `Mensagem original: ${displayValue(diagnostic.exceptionMessage || diagnostic.originalError)}`,
-    `Provider error: ${displayValue(diagnostic.providerError)}`,
-    diagnostic.causes?.length ? `Causas anteriores: ${diagnostic.causes.map((cause) => `${cause.code || 'sem código'} / ${cause.stage || 'etapa desconhecida'}`).join(' → ')}` : 'Causas anteriores: Não disponível',
-    attempts,
-  ].join('\n');
+    line('Código', diagnostic.code),
+    line('Etapa', diagnostic.stage),
+    line('Origem', diagnostic.source),
+    line('HTTP', diagnostic.httpStatus),
+    line('Domínio', diagnostic.domain),
+    line('Caminho', diagnostic.path),
+    line('Formato', diagnostic.format),
+    line('Container', diagnostic.container),
+    line('MIME', diagnostic.mimeType),
+    line('Protocolo', diagnostic.protocol),
+    diagnostic.cacheHit === undefined ? null : `Cache hit: ${diagnostic.cacheHit ? 'SIM' : 'NÃO'}`,
+    diagnostic.cacheAge === undefined ? null : `Cache age: ${diagnostic.cacheAge}s`,
+    diagnostic.cacheExpired === undefined ? null : `Cache expirado: ${diagnostic.cacheExpired ? 'SIM' : 'NÃO'}`,
+    diagnostic.cacheInvalidated === undefined ? null : `Cache invalidado: ${diagnostic.cacheInvalidated ? 'SIM' : 'NÃO'}`,
+    diagnostic.retryAttempt ? `Retry: ${diagnostic.retryAttempt}/1` : null,
+    diagnostic.range === undefined ? null : `Range: ${rangeLabel(diagnostic.range)}`,
+    presence ? headerLine : null,
+    diagnostic.redirectDetected === undefined ? null : `Redirect: ${diagnostic.redirectDetected ? `SIM (${diagnostic.redirectCount || 0})` : 'NÃO'}`,
+    diagnostic.urlFresh === undefined ? null : `URL recém-extraída: ${diagnostic.urlFresh ? 'SIM' : 'NÃO'}`,
+    line('Causa detectada', diagnostic.causeDetected),
+    line('Diagnóstico', diagnostic.diagnosis),
+    line('Exceção', diagnostic.exceptionClass),
+    line('Mensagem original', diagnostic.exceptionMessage || diagnostic.originalError),
+    line('Provider error', diagnostic.providerError),
+    diagnostic.causes?.length ? `Causas anteriores: ${diagnostic.causes.map((cause) => `${cause.code || 'sem código'} / ${cause.stage || 'etapa desconhecida'}`).join(' → ')}` : null,
+    diagnostic.attempts?.length ? attempts : null,
+  ].filter(Boolean).join('\n');
 }
 
 export function translateInnerTubeError(error) {

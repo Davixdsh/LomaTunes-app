@@ -674,7 +674,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
 
     if (streamResult.refreshOperationId) logEvent('REFRESH', 'URL renovada carregada pelo player de áudio', { level: 'success', detail: { operationId: streamResult.refreshOperationId, type: 'audio', stage: 'used' } });
     currentSound = sound; currentTrack = track; currentMediaType = 'audio';
-    playbackStatus = { ...playbackStatus, isLoaded: true, isPlaying: true, didJustFinish: false, error: null };
+    playbackStatus = { ...playbackStatus, isLoaded: true, isPlaying: true, didJustFinish: false, error: null, errorCode: null, diagnostic: null };
     statusCallbacks.forEach(cb => cb(playbackStatus));
 
     return { success: true, sound, source: streamResult.source || 'youtube-innertube' };
@@ -707,7 +707,7 @@ export async function pauseAudio() {
   try {
     if (!currentSound) return { success: true };
     await currentSound.pauseAsync();
-    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: false }; statusCallbacks.forEach(cb => cb(playbackStatus));
+    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: false, error: null, diagnostic: null }; statusCallbacks.forEach(cb => cb(playbackStatus));
     return { success: true };
   } catch (error) { return { success: false, error: error.message }; }
 }
@@ -717,7 +717,7 @@ export async function resumeAudio(diagnosticOptions = {}) {
     if (!currentSound) return { success: false, error: 'Nenhum áudio carregado.' };
     lastStreamRequestType = 'resume';
     await currentSound.playAsync();
-    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: true }; statusCallbacks.forEach(cb => cb(playbackStatus));
+    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: true, error: null, diagnostic: null }; statusCallbacks.forEach(cb => cb(playbackStatus));
     return { success: true };
   } catch (error) { return { success: false, error: error.message }; }
 }
@@ -759,7 +759,7 @@ export async function seekTo(positionMs) {
     if (status?.error) return { success: false, error: status.error, diagnostic: status.diagnostic || null };
     const realPosition = Number.isFinite(status?.positionMillis)
       ? status.positionMillis : positionMs;
-    playbackStatus = { ...playbackStatus, didJustFinish: false, position: realPosition, transition: status?.transition || playbackStatus.transition || null, transitionState: status?.transitionState || null, transitionEvent: status?.transitionEvent || null };
+    playbackStatus = { ...playbackStatus, didJustFinish: false, error: null, diagnostic: null, position: realPosition, transition: status?.transition || playbackStatus.transition || null, transitionState: status?.transitionState || null, transitionEvent: status?.transitionEvent || null };
     statusCallbacks.forEach(cb => cb(playbackStatus));
     return { success: true, positionMs: realPosition, status };
   } catch (error) { return { success: false, error: error.message }; }
