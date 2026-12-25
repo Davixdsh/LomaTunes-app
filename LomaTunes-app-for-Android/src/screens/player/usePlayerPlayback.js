@@ -58,6 +58,10 @@ const MAX_LOAD_ATTEMPTS = 3;
 let lastSignalledSongKey = null;
 let finishedSongKey = null;
 let lastKnownDurationMs = 0;
+// Controller of an unmounted Player: kept listening while detached
+// (miniplayer/outside) so a fade completing there still promotes
+// identity; the next Player adopts its live pair (see effect).
+let detachedTransitionSession = null;
 
 function isForbiddenPlayerError(error) {
   return getHttpStatus(error) === 403 || /403|Forbidden|InvalidResponseCode/i.test(String(error?.message || error || ''));
@@ -215,7 +219,10 @@ export default function usePlayerPlayback({
           },
         });
       },
-      onStuck: () => { advanceAfterFinishRef.current(); },
+      onStuck: () => {
+        // Never advance over a deliberate pause.
+        if (desiredPlayingRef.current) advanceAfterFinishRef.current();
+      },
       onCompleted: (done) => {
         const q = queueRef.current || [];
         const currentKey = audioTransitionTrackKey(currentTrackRef.current)
@@ -279,19 +286,24 @@ export default function usePlayerPlayback({
         // its real position, never reset to zero. The next
         // status sample refines it.
         const incomingPosition = Number.isFinite(done.positionMs)
-          ? done.positionMs : 0;
+          && done.positionMs > 0 ? done.positionMs
+          : (done.plan?.fadeSeconds > 0
+            ? Math.round(done.plan.fadeSeconds * 1000) : 0);
         positionRef.current = incomingPosition;
         setPosition(incomingPosition);
+        // A pause pressed mid-fade survives promotion: completion
+        // racing the pause must not start playing on its own.
+        const shouldPlay = desiredPlayingRef.current !== false;
         if (playbackClockRef) {
           playbackClockRef.current = reanchorPosition(
             playbackClockRef.current, incomingPosition,
-            monotonicNowMs(), true,
+            monotonicNowMs(), shouldPlay,
             incomingDuration > 0 ? incomingDuration : lastKnownDurationMs,
           );
         }
-        desiredPlayingRef.current = true;
-        isPlayingRef.current = true;
-        setIsPlaying(true);
+        desiredPlayingRef.current = shouldPlay;
+        isPlayingRef.current = shouldPlay;
+        setIsPlaying(shouldPlay);
         const callbacks = transitionCallbacksRef.current;
         callbacks.markTrackPlayed?.(nextTrack);
         callbacks.beginIdentification?.(nextTrack);
@@ -337,6 +349,12 @@ export default function usePlayerPlayback({
   }, []);
 
   const prepareAudioTransition = useCallback(async (options = {}) => {
+    // Mid-flip the audio pair belongs to the outgoing mode: the
+    // status tick re-preparing here let a fade start under the
+    // clip, promoting identity over the video of the previous
+    // track. The flip load cancels the planned pair; a sounding
+    // fade blocks the flip instead (handleMediaTypeChange).
+    if (modeSwitchingRef.current) return false;
     const { settings, args } = await buildAudioTransitionArgs(options.settings);
     if (!args) {
       // Mode off, video, queue end/shrunk, or next URL not
@@ -363,6 +381,21 @@ export default function usePlayerPlayback({
 
   useEffect(() => {
     let alive = true;
+    // Returning mid-fade: adopt the detached controller's live
+    // pair (and retire its listener) so completion promotes
+    // identity in THIS Player instead of being lost with the
+    // unmounted one. If it already completed outside, identity
+    // was adopted into mediaService/queue session there.
+    const detached = detachedTransitionSession;
+    if (detached && detached.controller !== audioTransitionRef.current) {
+      const snap = detached.controller.snapshot();
+      if (snap) {
+        audioTransitionRef.current.adopt(snap);
+        audioTransitionRef.current.notePlayback(isPlayingRef.current);
+      }
+      detached.off?.();
+      detachedTransitionSession = null;
+    }
     const refresh = (force) => {
       getPlayerSettings().then((settings) => {
         if (alive) void prepareAudioTransition({ settings, force });
@@ -387,7 +420,14 @@ export default function usePlayerPlayback({
       alive = false;
       offSettings();
       offPrefetch();
-      if (offTransition) offTransition();
+      // Keep the native transition listener while detached:
+      // removing it lost CrossfadeCompleted outside the Player,
+      // leaving identity stuck on the previous track on return.
+      // The next Player adopts/retires this session above.
+      detachedTransitionSession = {
+        controller: audioTransitionRef.current,
+        off: offTransition,
+      };
     };
   }, [prepareAudioTransition]);
 
@@ -523,7 +563,14 @@ export default function usePlayerPlayback({
     // A new load replaces the current identity: any prepared
     // overlap belongs to the old one. It is re-prepared once this
     // load settles (finally below) if audio is playing.
-    await audioTransitionRef.current.cancel('load').catch(() => {});
+    const transitionCancelled = await audioTransitionRef.current
+      .cancel('load').catch(() => false);
+    if (!transitionCancelled && audioTransitionRef.current.isActive()) {
+      // Sounding fade the engine would not cancel, superseded by
+      // this explicit load: drop the pair JS-side so watchdog /
+      // completed cannot advance over the new track later.
+      audioTransitionRef.current.abandon('load-superseded');
+    }
     cancelPrefetch();
     if (wasLoading) {
       await YtDlpBridge.cancelCurrentRequest().catch(() => {});
@@ -1116,7 +1163,8 @@ export default function usePlayerPlayback({
     // toggle play/pause; the button stays FOCUSABLE, but the action is safe.
     if (isLoadingRef.current) return;
     desiredPlayingRef.current = !isPlayingRef.current;
-    if (!isPlayingRef.current) {
+    audioTransitionRef.current.notePlayback(desiredPlayingRef.current);
+    if (!isPlayingRef.current && !audioTransitionRef.current.isActive()) {
       // Resuming at the very end must advance once, never restart the
       // finished track (native play-after-end replays from 0 on both
       // ExoPlayer and MediaPlayer). While that advance is in flight,
@@ -1273,6 +1321,13 @@ export default function usePlayerPlayback({
       logEvent('PLAYER', 'Anterior ignorada durante troca de modo', { level: 'warn' });
       return;
     }
+    // A sounding fade cannot be cancelled in the engine: seeking
+    // to 0 / loading the previous track here was overridden by
+    // promotion seconds later. It lasts only the fade duration.
+    if (audioTransitionRef.current.isActive()) {
+      logEvent('PLAYER', 'Anterior ignorada durante transição de áudio', { level: 'warn' });
+      return;
+    }
     touchVisibleControls();
     const pos = positionRef.current;
     const idx = queueIndexRef.current;
@@ -1307,7 +1362,12 @@ export default function usePlayerPlayback({
     // the incoming track's real ones, never zeroed.
     const transitionCompletedNow =
       audioTransitionRef.current.handleStatus(status);
-    if (transitionCompletedNow && !status.isLoaded) return;
+    // The sample carrying completion still describes the outgoing
+    // track (end position/duration): publishing it flashed the
+    // old end / 0:00 over the promoted track. The next sample is
+    // the incoming track's real one.
+    if (transitionCompletedNow) return;
+    audioTransitionRef.current.notePlayback(status.isPlaying === true);
     if (status.isLoaded) {
       audioTransitionRef.current.notePosition({
         positionMs: status.positionMillis || 0,
@@ -1464,6 +1524,16 @@ export default function usePlayerPlayback({
   const handleMediaTypeChange = async (nextType) => {
     if (nextType === mediaType || !currentTrackRef.current) return;
 
+    // Flip during a sounding fade: the clip would load for the
+    // outgoing track while promotion moves identity/lyrics to
+    // the incoming one (or the flip is superseded and ignored).
+    // Block for the fade duration; press again on the new track.
+    if (audioTransitionRef.current.isActive()) {
+      logEvent('PLAYER', 'Troca de modo ignorada durante transição de áudio', {
+        level: 'warn', detail: { requested: nextType },
+      });
+      return;
+    }
     // Protection against concurrent switches: if a switch is already in
     // progress, ignore the new request.
     if (modeSwitchingRef.current) {
@@ -1669,6 +1739,17 @@ export default function usePlayerPlayback({
   const seekEpochRef = useRef(0);
   const commitSeek = useCallback(async (targetMs) => {
     if (isLoadingRef.current || modeSwitchingRef.current) return;
+    // Seek during a sounding fade: the engine refuses to cancel
+    // it, so the seek landed on the outgoing deck and promotion
+    // advanced anyway seconds later. Block for the fade only;
+    // seek while planned still cancels and re-prepares below.
+    if (mediaTypeRef.current === 'audio'
+      && audioTransitionRef.current.isActive()) {
+      logEvent('PLAYER', 'Seek ignorado durante transição de áudio', { level: 'warn' });
+      seekPreviewRef.current = null;
+      setSeekPreviewMs(null);
+      return;
+    }
     const type = mediaTypeRef.current;
     const clamped = Math.max(0, Math.min(duration || 0, targetMs || 0));
     const epoch = ++seekEpochRef.current;

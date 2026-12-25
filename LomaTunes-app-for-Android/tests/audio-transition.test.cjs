@@ -447,5 +447,88 @@ async function plannedController(calls = [], overrides) {
     assert.doesNotMatch(visual, /audioTransitionMode/);
   });
 
+
+  await test('watchdog suspends while paused mid-fade, re-arms on resume', async () => {
+    const h = harness();
+    const { createAudioTransitionController } =
+      h.load('src/utils/audioTransitionController.js');
+    let stuck = 0;
+    const controller = createAudioTransitionController({
+      getEngine: async () => fakeEngine([]),
+      onCompleted: () => {},
+      onStuck: () => { stuck += 1; },
+      watchdogSlackMs: 30,
+    });
+    const args = {
+      settings: crossfade, currentTrack: track('current1234'),
+      nextTrack: track('next1234567'), nextIndex: 3, stream,
+    };
+    await controller.prepare(args);
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned', {
+      plan: { ...validPlan, fadeSeconds: 0.05 },
+    }));
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    controller.notePlayback(false);
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(stuck, 0, 'long pause never advances/plays on its own');
+    assert.equal(controller.getState(), 'crossfading');
+    controller.notePlayback(true);
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(stuck, 1, 'resumed fade that never completes falls back once');
+    assert.equal(controller.getState(), 'fallback');
+  });
+
+  await test('abandon drops superseded fade: no watchdog, no promotion', async () => {
+    const { controller, completed } = await plannedController([]);
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    assert.equal(controller.abandon('load-superseded'), true);
+    assert.equal(controller.shouldSuppressFinish(), false);
+    assert.equal(controller.handleNativeEvent(
+      ev('transitionCompleted', 'completed', { positionMillis: 4000 })), false);
+    assert.equal(completed.length, 0);
+  });
+
+  await test('completed without position estimates fade, never 0:00', async () => {
+    const { controller, completed } = await plannedController([]);
+    controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    controller.handleNativeEvent(
+      ev('transitionCompleted', 'completed', { positionMillis: 0 }));
+    assert.equal(completed.length, 1);
+    assert.equal(completed[0].positionMs, 4000, 'plan fade estimate');
+  });
+
+  await test('snapshot/adopt hands live pair to the returning Player', async () => {
+    const first = await plannedController([]);
+    first.controller.handleNativeEvent(ev('transitionStarted', 'crossfading'));
+    const snap = first.controller.snapshot();
+    const second = controllerEnv(fakeEngine([]));
+    assert.equal(second.controller.adopt(snap), true);
+    assert.equal(second.controller.getState(), 'crossfading');
+    assert.equal(second.controller.shouldSuppressFinish(), true);
+    assert.equal(second.controller.handleNativeEvent(
+      ev('transitionCompleted', 'completed', { positionMillis: 4100 })), true);
+    assert.equal(second.completed.length, 1, 'promotes once in new Player');
+    assert.equal(first.completed.length, 0);
+  });
+
+  await test('neighbor wiring: seek/previous/flip blocked mid-fade, pause preserved', () => {
+    const playback = read('src/screens/player/usePlayerPlayback.js');
+    assert.match(playback, /Seek ignorado durante transição de áudio/);
+    assert.match(playback, /Anterior ignorada durante transição de áudio/);
+    assert.match(playback, /Troca de modo ignorada durante transição de áudio/);
+    assert.match(playback, /if \(modeSwitchingRef\.current\) return false;/,
+      'no re-prepare under a flip');
+    assert.match(playback, /notePlayback\(desiredPlayingRef\.current\)/);
+    assert.match(playback, /notePlayback\(status\.isPlaying === true\)/);
+    assert.match(playback, /const shouldPlay = desiredPlayingRef\.current !== false;/);
+    assert.match(playback, /if \(transitionCompletedNow\) return;/,
+      'outgoing sample never published over promoted track');
+    assert.match(playback, /abandon\('load-superseded'\)/);
+    assert.match(playback, /detachedTransitionSession = \{/);
+    assert.match(playback, /audioTransitionRef\.current\.adopt\(snap\)/);
+    assert.doesNotMatch(playback, /if \(offTransition\) offTransition\(\);/,
+      'listener survives leaving the Player');
+  });
+
   console.log(`\n${count} audio-transition tests passed`);
 })().catch((error) => { console.error(error); process.exit(1); });

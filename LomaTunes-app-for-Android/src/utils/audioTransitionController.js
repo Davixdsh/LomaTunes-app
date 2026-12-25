@@ -122,7 +122,7 @@ function normalizeNativeEvent(input) {
 }
 
 export function createAudioTransitionController(
-  { getEngine, onCompleted, onDiagnostic, onStuck } = {},
+  { getEngine, onCompleted, onDiagnostic, onStuck, watchdogSlackMs = 5000 } = {},
 ) {
   let state = 'idle';
   let prepared = null; // pair identity + mode/url (any non-idle state)
@@ -133,6 +133,7 @@ export function createAudioTransitionController(
   let failedKey = null;
   let failedAtMs = 0;
   let watchdog = null;
+  let playbackPlaying = true; // watchdog only runs while sounding
 
   const log = (event, detail = {}) => {
     if (typeof onDiagnostic === 'function') {
@@ -171,28 +172,35 @@ export function createAudioTransitionController(
     return null;
   };
 
+  function armWatchdog() {
+    if (watchdog) clearTimeout(watchdog);
+    watchdog = null;
+    // Paused mid-fade the decks freeze: the watchdog must not
+    // fire, advance the queue and start playing over the pause.
+    if (state !== 'crossfading' || !playbackPlaying) return;
+    // A confirmed fade that never completes must not absorb
+    // finish forever: after fade + slack, fall back to the
+    // normal advance exactly once.
+    const fadeMs = (prepared?.plan?.fadeSeconds > 0
+      ? prepared.plan.fadeSeconds * 1000
+      : prepared?.mode === 'automix'
+        ? prepared?.autoMixMaxDurationMs
+        : prepared?.crossfadeDurationMs) || 4000;
+    watchdog = setTimeout(() => {
+      watchdog = null;
+      if (state !== 'crossfading' || !playbackPlaying) return;
+      clearPair('fallback', 'transition-watchdog');
+      log('transition_fallback', { reason: 'transition-watchdog' });
+      if (typeof onStuck === 'function') onStuck();
+    }, fadeMs + watchdogSlackMs);
+    if (typeof watchdog?.unref === 'function') watchdog.unref();
+  }
+
   function setState(next, reason, detail = {}) {
     const changed = state !== next;
     state = next;
-    if (next === 'crossfading' && changed) {
-      // A confirmed fade that never completes must not absorb
-      // finish forever: after fade + slack, fall back to the
-      // normal advance exactly once.
-      const fadeMs = (prepared?.plan?.fadeSeconds > 0
-        ? prepared.plan.fadeSeconds * 1000
-        : prepared?.mode === 'automix'
-          ? prepared?.autoMixMaxDurationMs
-          : prepared?.crossfadeDurationMs) || 4000;
-      if (watchdog) clearTimeout(watchdog);
-      watchdog = setTimeout(() => {
-        watchdog = null;
-        if (state !== 'crossfading') return;
-        clearPair('fallback', 'transition-watchdog');
-        log('transition_fallback', { reason: 'transition-watchdog' });
-        if (typeof onStuck === 'function') onStuck();
-      }, fadeMs + 5000);
-      if (typeof watchdog?.unref === 'function') watchdog.unref();
-    } else if (next !== 'crossfading' && watchdog) {
+    if (next === 'crossfading' && changed) armWatchdog();
+    else if (next !== 'crossfading' && watchdog) {
       clearTimeout(watchdog);
       watchdog = null;
     }
@@ -213,11 +221,22 @@ export function createAudioTransitionController(
   function complete(source, positionMs) {
     if (!prepared) return false;
     if (state === 'completed') return false;
+    // A completed event without a real incoming position arrives
+    // as 0 (bridge default), which flashed 0:00 on promotion --
+    // most visible on long AutoMix fades. The incoming deck
+    // consumed the fade, so estimate from the plan until the
+    // next status sample refines it.
+    const fadeEstimateMs = prepared.plan?.fadeSeconds > 0
+      ? Math.round(prepared.plan.fadeSeconds * 1000)
+      : prepared.mode === 'automix'
+        ? prepared.autoMixMaxDurationMs
+        : prepared.crossfadeDurationMs;
     const done = {
       ...prepared,
       source: source || 'event',
-      positionMs: Number.isFinite(positionMs) && positionMs >= 0
-        ? positionMs : null,
+      positionMs: Number.isFinite(positionMs) && positionMs > 0
+        ? positionMs
+        : (fadeEstimateMs > 0 ? fadeEstimateMs : null),
     };
     epoch += 1;
     prepared = null;
@@ -508,6 +527,54 @@ export function createAudioTransitionController(
     // call-site compatibility, reports only confirmed state.
     notePosition() {
       return state === 'crossfading';
+    },
+
+    // Pause freezes both decks mid-fade: suspend the watchdog so
+    // a long pause never advances/plays on its own. Resume
+    // re-arms it for the remaining fade.
+    notePlayback(isPlaying) {
+      const playing = isPlaying === true;
+      if (playing === playbackPlaying) return;
+      playbackPlaying = playing;
+      if (state === 'crossfading') armWatchdog();
+    },
+
+    // The user explicitly loaded another track while a sounding
+    // fade could not be cancelled in the engine: drop the pair
+    // JS-side so its watchdog/completed event can never advance
+    // or promote over the new load seconds later.
+    abandon(reason) {
+      if (!prepared && !preparingKey) return false;
+      epoch += 1;
+      prepared = null;
+      preparingKey = null;
+      setState('cancelled', reason || 'abandoned');
+      log('transition_abandoned', { reason: reason || 'abandoned' });
+      return true;
+    },
+
+    // Leaving the Player mid-fade: the detached controller keeps
+    // listening; returning hands its live pair to the new
+    // controller so completion still promotes identity once.
+    snapshot() {
+      if (!prepared) return null;
+      return {
+        prepared: { ...prepared },
+        state,
+        lastEventSeq,
+        lastReason,
+        playbackPlaying,
+      };
+    },
+    adopt(snap) {
+      if (!snap?.prepared || prepared) return false;
+      prepared = { ...snap.prepared };
+      lastEventSeq = Math.max(lastEventSeq, snap.lastEventSeq || 0);
+      lastReason = snap.lastReason || '';
+      playbackPlaying = snap.playbackPlaying !== false;
+      setState(snap.state || 'preparing', 'adopted-detached');
+      if (state === 'crossfading') armWatchdog();
+      return true;
     },
 
     // Skip during a confirmed running transition completes it in
