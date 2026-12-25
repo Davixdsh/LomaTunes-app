@@ -537,6 +537,11 @@ async function plannedController(calls = [], overrides) {
     assert.match(menu, /FocusManager\.focus\('player-settings-lyrics'\)/);
     assert.match(menu, /FocusManager\.focus\('player-settings-menu-button'\)/);
     assert.match(menu, /returnFocusId="player-settings-menu-button"/);
+    // Overlay is the root view (fragment root did not paint on
+    // Windows Fabric: three dots showed nothing, 0.3.8Testing).
+    assert.doesNotMatch(menu, /return \(\s*<>\s*\{visible && \(/);
+    assert.match(menu, /if \(lyricsVisible\) \{/);
+    assert.match(menu, /panel: \{[^}]*backgroundColor: '#181818'/);
     for (const id of ['lyrics', 'transition-lead-minus', 'transition-lead-plus',
       'audio-transition-off', 'audio-transition-crossfade',
       'crossfade-duration-minus', 'crossfade-duration-plus',

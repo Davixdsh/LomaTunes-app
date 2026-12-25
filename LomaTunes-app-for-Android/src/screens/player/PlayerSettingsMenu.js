@@ -97,9 +97,23 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
     </Focusable>
   );
 
+  // Render the overlay as the root view, exactly like the working
+  // MusicPreferencesModal: a fragment root with an absolute overlay
+  // inside it did not paint on Windows Fabric (Davi 0.3.8Testing:
+  // clicking the three dots showed nothing).
+  if (lyricsVisible) {
+    return (
+      <LyricsPickerModal
+        visible
+        track={track}
+        returnGroup="player"
+        returnFocusId="player-settings-menu-button"
+        onClose={() => setLyricsVisible(false)}
+      />
+    );
+  }
+  if (!visible) return null;
   return (
-    <>
-      {visible && (
         <View style={styles.overlay}>
           <ScrollView
             ref={scrollRef}
@@ -178,26 +192,17 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
             {item('close', 'Fechar', onClose)}
           </ScrollView>
         </View>
-      )}
-      <LyricsPickerModal
-        visible={lyricsVisible}
-        track={track}
-        returnGroup="player"
-        returnFocusId="player-settings-menu-button"
-        onClose={() => setLyricsVisible(false)}
-      />
-    </>
   );
 }
 
 const styles = StyleSheet.create({
   overlay: {
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-    zIndex: 105, backgroundColor: 'rgba(0,0,0,0.92)',
+    zIndex: 105, elevation: 105, backgroundColor: 'rgba(0,0,0,0.92)',
     alignItems: 'center', justifyContent: 'center', padding: 20,
   },
-  panel: { width: '100%', maxWidth: 560, maxHeight: '100%' },
-  content: { paddingVertical: 12, gap: 10 },
+  panel: { width: '100%', maxWidth: 560, maxHeight: '95%', flexShrink: 1, backgroundColor: '#181818', borderRadius: 16 },
+  content: { padding: 20, gap: 10 },
   title: { color: '#fff', fontSize: 22, fontWeight: 'bold', marginBottom: 6 },
   section: { color: '#fff', fontSize: 17, fontWeight: 'bold', marginTop: 14 },
   info: { color: '#ccc', fontSize: 14 },
