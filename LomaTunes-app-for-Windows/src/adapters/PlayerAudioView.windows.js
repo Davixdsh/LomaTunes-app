@@ -73,6 +73,7 @@ function PlayerAudioView({
   queueContent,
   playbackErrorPanel,
   preferencesModal,
+  playerSettingsMenu,
   showAddToPlaylist,
   closeAddToPlaylist,
   autoLyrics,
@@ -300,6 +301,7 @@ function PlayerAudioView({
         collapsable={false}
         style={[layerStyles.modals, {width: fullBleedWidth, height: screenHeight + overscan * 2, transform: [{translateY: scrollY}]}]}>
         {preferencesModal}
+        {playerSettingsMenu}
         <AddToPlaylistModal
           visible={showAddToPlaylist}
           track={currentTrack}

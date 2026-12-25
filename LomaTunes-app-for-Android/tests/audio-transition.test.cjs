@@ -551,6 +551,24 @@ async function plannedController(calls = [], overrides) {
     }
   });
 
+  await test('three-dot menu renders in Windows adapters, not only Android views', () => {
+    // Regression (Davi 0.3.9Testing): Player.js passed
+    // playerSettingsMenu to both views and the Android views
+    // rendered it, but the .windows.js adapters never did -- the
+    // button set state and nothing mounted on Windows.
+    for (const rel of ['PlayerAudioView.windows.js', 'PlayerVideoView.windows.js']) {
+      const adapter = fs.readFileSync(path.join(
+        __dirname, '..', '..', 'LomaTunes-app-for-Windows', 'src',
+        'adapters', rel), 'utf8');
+      assert.match(adapter, /playerSettingsMenu,\n/, `${rel} destructures the menu`);
+      assert.match(adapter, /\{playerSettingsMenu\}/, `${rel} renders the menu`);
+    }
+    for (const rel of ['src/screens/player/PlayerAudioView.js',
+      'src/screens/player/PlayerVideoView.js']) {
+      assert.match(read(rel), /\{playerSettingsMenu\}/, `${rel} renders the menu`);
+    }
+  });
+
   await test('player wiring: prefetch prepare, completed advance, skip, seek', () => {
     const playback = read('src/screens/player/usePlayerPlayback.js');
     assert.match(playback, /getPrefetchedStream\(nextTrack, 'audio'\)/);

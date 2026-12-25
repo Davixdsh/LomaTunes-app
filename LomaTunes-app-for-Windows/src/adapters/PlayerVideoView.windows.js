@@ -53,6 +53,7 @@ export default function PlayerVideoView({
   addToPlaylistControl,
   musicPreferencesControl,
   preferencesModal,
+  playerSettingsMenu,
   showAddToPlaylist,
   closeAddToPlaylist,
   autoLyrics,
@@ -157,6 +158,7 @@ export default function PlayerVideoView({
           always-mounted full-screen wrapper here painted as a gray
           layer over the video surface on RNW Composition. */}
       {preferencesModal}
+      {playerSettingsMenu}
       <AddToPlaylistModal
         visible={showAddToPlaylist}
         track={currentTrack}
