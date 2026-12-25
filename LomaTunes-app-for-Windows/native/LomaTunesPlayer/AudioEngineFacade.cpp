@@ -288,6 +288,9 @@ std::string TransitionPlanJson(D const& d) {
   out += ",\"nextLoudnessDb\":" + num(d.nextLoudnessDb);
   out += ",\"loudnessCompDb\":" + num(d.loudnessCompDb);
   out += ",\"currentEnergy\":" + num(d.currentEnergy);
+  out += ",\"currentTailVocalActivity\":" +
+         num(d.currentTailVocalActivity);
+  out += ",\"nextHeadVocalActivity\":" + num(d.nextHeadVocalActivity);
   out += ",\"nextEnergy\":" + num(d.nextEnergy);
   out += ",\"planRevision\":" + std::to_string(d.planRevision);
   out += "}";

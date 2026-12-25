@@ -283,6 +283,83 @@ TEST(analyzer_base_offset_absolute_times) {
 }
 
 // ---- planner ----------------------------------------------------------
+
+// Centered, syllable-modulated harmonic stack: vocal-like.
+std::vector<float> vocalLike(double seconds) {
+  const int frames = static_cast<int>(seconds * kSampleRate);
+  std::vector<float> v(static_cast<std::size_t>(frames) * kChannels);
+  for (int i = 0; i < frames; ++i) {
+    const double t = i / static_cast<double>(kSampleRate);
+    const double env = 0.55 + 0.45 * std::sin(2 * kPi * 4.0 * t);
+    const double s = env * 0.32 *
+        (std::sin(2 * kPi * 220 * t) + 0.6 * std::sin(2 * kPi * 440 * t) +
+         0.4 * std::sin(2 * kPi * 660 * t) +
+         0.25 * std::sin(2 * kPi * 880 * t));
+    v[static_cast<std::size_t>(i) * kChannels] = static_cast<float>(s);
+    v[static_cast<std::size_t>(i) * kChannels + 1] = static_cast<float>(s);
+  }
+  return v;
+}
+
+// Wide instrumental: sub bass + decorrelated high content.
+std::vector<float> instrumentalWide(double seconds) {
+  const int frames = static_cast<int>(seconds * kSampleRate);
+  std::vector<float> v(static_cast<std::size_t>(frames) * kChannels);
+  for (int i = 0; i < frames; ++i) {
+    const double t = i / static_cast<double>(kSampleRate);
+    const double bass = 0.45 * std::sin(2 * kPi * 55 * t);
+    v[static_cast<std::size_t>(i) * kChannels] = static_cast<float>(
+        bass + 0.28 * std::sin(2 * kPi * 6200 * t));
+    v[static_cast<std::size_t>(i) * kChannels + 1] = static_cast<float>(
+        bass + 0.28 * std::sin(2 * kPi * 7800 * t + 1.3));
+  }
+  return v;
+}
+
+TEST(analyzer_vocal_activity_proxy_separates_vocal_from_instrumental) {
+  const auto vocal = analyze(vocalLike(12.0));
+  const auto inst = analyze(instrumentalWide(12.0));
+  CHECK(vocal.headVocalActivity > 0.5);
+  CHECK(vocal.tailVocalActivity > 0.5);
+  CHECK(inst.headVocalActivity < 0.35);
+  CHECK(inst.tailVocalActivity < 0.35);
+  CHECK(vocal.headVocalActivity > inst.headVocalActivity + 0.25);
+}
+
+TEST(planner_automix_vocal_overlap_caps_fade) {
+  auto req = request(TransitionMode::AutoMix, 100.0);
+  req.automixSeconds = 12.0; // user maximum, not a target
+
+  auto cur = gridFeatures(120.0, 0.9, -12.0);
+  auto nxt = gridFeatures(120.0, 0.9, -12.0);
+  cur.tailVocalActivity = 0.9;
+  nxt.headVocalActivity = 0.9;
+  const auto bothVocal = planTransition(req, cur, nxt);
+  CHECK(bothVocal.fadeSeconds <= 3.01); // no long vocal-on-vocal
+  CHECK(bothVocal.barAligned);
+  CHECK_NEAR(bothVocal.currentTailVocalActivity, 0.9, 0.001);
+  CHECK_NEAR(bothVocal.nextHeadVocalActivity, 0.9, 0.001);
+
+  cur.tailVocalActivity = 0.1;
+  nxt.headVocalActivity = 0.1;
+  const auto bothLow = planTransition(req, cur, nxt);
+  CHECK_NEAR(bothLow.fadeSeconds, 12.0, 0.01); // long over intro/outro
+
+  cur.tailVocalActivity = 0.9;
+  nxt.headVocalActivity = 0.1;
+  const auto oneSide = planTransition(req, cur, nxt);
+  CHECK(oneSide.fadeSeconds > bothVocal.fadeSeconds);
+  CHECK(oneSide.fadeSeconds <= 12.01);
+
+  // Fallback path (no confident grid) is capped too.
+  auto weak = gridFeatures(120.0, 0.1, -12.0);
+  weak.tailVocalActivity = 0.9;
+  nxt.headVocalActivity = 0.9;
+  const auto fallback = planTransition(req, weak, nxt);
+  CHECK(fallback.kind == TransitionKind::AutoMixFallback);
+  CHECK(fallback.fadeSeconds <= 3.01);
+}
+
 TEST(planner_automix_beat_and_phrase_alignment) {
   const auto cur = gridFeatures(120.0, 0.9, -12.0);
   const auto nxt = gridFeatures(121.0, 0.9, -12.0);
@@ -325,7 +402,7 @@ TEST(planner_automix_fallback_reasons) {
       planTransition(request(TransitionMode::AutoMix), unanalyzed, cur);
   CHECK(noAnalysis.kind == TransitionKind::AutoMixFallback);
   CHECK(noAnalysis.fallbackReason == FallbackReason::AnalysisUnavailable);
-  CHECK_NEAR(noAnalysis.fadeSeconds, 8.0, 0.01); // plain timing remains
+  CHECK_NEAR(noAnalysis.fadeSeconds, 6.0, 0.01); // unknown analysis: conservative cap, not the full maximum
 
   const auto weak = gridFeatures(120.0, 0.1, -12.0);
   const auto lowConf =

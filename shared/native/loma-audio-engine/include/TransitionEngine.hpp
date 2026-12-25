@@ -11,6 +11,8 @@
 //     track and fade length quantized to whole bars,
 //   - trailing silence of the outgoing track and leading silence
 //     of the incoming track trimmed (exit/entry points),
+//   - overlap length capped by vocal-activity risk on both
+//     sides (long only over low-vocal intro/outro regions),
 //   - limited loudness compensation for the incoming deck,
 //   - an explicit fallback reason when any of that is not possible.
 //
@@ -71,6 +73,13 @@ struct TrackFeatures {
   double energy = 0.0;          // 0..1, from loudnessDb
   double headEnergy = 0.0;      // 0..1, first analysed seconds
   double tailEnergy = 0.0;      // 0..1, last analysed seconds
+  // Vocal-activity proxy 0..1 over the head/tail windows:
+  // centered mid-band (250 Hz-4 kHz) energy density. Not a
+  // vocal separation -- a conservative overlap-risk signal so
+  // AutoMix does not lay two sung lines over each other for
+  // the full requested maximum.
+  double headVocalActivity = 0.0;
+  double tailVocalActivity = 0.0;
 
   std::optional<double> firstOnsetSeconds;
   std::optional<double> leadingSilenceEndSeconds; // first active hop
@@ -116,6 +125,8 @@ struct TransitionPlan {
   double tempoRatio = 0.0; // next/current after half/double folding, 0=unknown
   std::optional<double> currentLoudnessDb;
   std::optional<double> nextLoudnessDb;
+  double currentTailVocalActivity = 0.0;
+  double nextHeadVocalActivity = 0.0;
 
   double timeStretchRatio = 1.0; // always 1.0: no stretch, see header
 };

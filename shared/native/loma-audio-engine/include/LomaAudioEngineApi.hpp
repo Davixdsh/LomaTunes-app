@@ -116,6 +116,8 @@ struct TransitionDiagnostics {
   double loudnessCompDb = 0.0; // applied, limited to +/-6 dB
   double currentEnergy = 0.0;  // 0..1 over analysed PCM
   double nextEnergy = 0.0;
+  double currentTailVocalActivity = 0.0; // 0..1 proxy, see planner
+  double nextHeadVocalActivity = 0.0;
   double currentAnalyzedToSeconds = 0.0;
   double nextAnalyzedToSeconds = 0.0;
   std::uint64_t planRevision = 0; // increments per adopted plan

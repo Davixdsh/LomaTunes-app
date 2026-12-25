@@ -741,6 +741,8 @@ class Engine final : public IAudioEngine {
     diag.loudnessCompDb = plan.loudnessCompDb;
     diag.currentEnergy = cur.energy;
     diag.nextEnergy = nxt.energy;
+    diag.currentTailVocalActivity = plan.currentTailVocalActivity;
+    diag.nextHeadVocalActivity = plan.nextHeadVocalActivity;
     diag.currentAnalyzedToSeconds = cur.analyzedToSeconds;
     diag.nextAnalyzedToSeconds = nxt.analyzedToSeconds;
     diag.planRevision = adopted ? ++diagRevision_ : diagRevision_;

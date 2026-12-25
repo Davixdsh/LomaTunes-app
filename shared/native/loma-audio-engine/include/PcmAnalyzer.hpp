@@ -77,6 +77,8 @@ class PcmAnalyzer {
   float hopMono_[kHopFrames] = {};
   std::uint32_t hopFill_ = 0;
   double hopPowerSum_ = 0.0; // sum of (L^2+R^2)/2 over the hop
+  double hopMidPowerSum_ = 0.0;  // ((L+R)/2)^2, vocal centeredness
+  double hopSidePowerSum_ = 0.0; // ((L-R)/2)^2
   float hopPeak_ = 0.0f;
   float prevMag_[kWindowFrames / 2] = {};
   bool havePrevMag_ = false;
@@ -85,6 +87,7 @@ class PcmAnalyzer {
   // Guarded by mutex_ (appended by feed, copied by snapshot).
   std::vector<float> onset_;    // per hop, normalized spectral flux
   std::vector<float> hopRmsDb_; // per hop, stereo-power RMS dBFS
+  std::vector<float> hopVocal_; // per hop, vocal-activity proxy 0..1
   std::uint64_t fedFrames_ = 0;
   double gatedPowerSum_ = 0.0;  // active hops only
   std::uint64_t gatedFrames_ = 0;

@@ -77,11 +77,17 @@ void PcmAnalyzer::feed(const float* interleaved, std::uint64_t frames) {
     hopMono_[hopFill_] = 0.5f * (l + r);
     hopPowerSum_ += 0.5 * (static_cast<double>(l) * l +
                             static_cast<double>(r) * r);
+    const double mid = 0.5 * (static_cast<double>(l) + r);
+    const double side = 0.5 * (static_cast<double>(l) - r);
+    hopMidPowerSum_ += mid * mid;
+    hopSidePowerSum_ += side * side;
     hopPeak_ = std::max(hopPeak_, std::max(std::fabs(l), std::fabs(r)));
     if (++hopFill_ == kHopFrames) {
       processHop();
       hopFill_ = 0;
       hopPowerSum_ = 0.0;
+      hopMidPowerSum_ = 0.0;
+      hopSidePowerSum_ = 0.0;
       hopPeak_ = 0.0f;
     }
   }
@@ -110,9 +116,15 @@ void PcmAnalyzer::processHop() {
   fft1024(re.data(), im.data());
 
   double flux = 0.0, magSum = 0.0;
+  double vocalBandPower = 0.0, totalPower = 0.0;
   for (std::uint32_t bin = 1; bin < kWindowFrames / 2; ++bin) {
     const float mag = std::sqrt(re[bin] * re[bin] + im[bin] * im[bin]);
     magSum += mag;
+    // Vocal proxy spectrum: 250 Hz-4 kHz share of 40 Hz-12 kHz
+    // power (bin = 46.875 Hz at 48 kHz / 1024).
+    const double power = static_cast<double>(mag) * mag;
+    if (bin <= 256) totalPower += power;
+    if (bin >= 6 && bin <= 85) vocalBandPower += power;
     if (havePrevMag_ && mag > prevMag_[bin]) flux += mag - prevMag_[bin];
     prevMag_[bin] = mag;
   }
@@ -120,12 +132,29 @@ void PcmAnalyzer::processHop() {
   const float onset =
       magSum > 1e-9 ? static_cast<float>(std::min(1.0, flux / magSum))
                     : 0.0f;
+  // Per-hop vocal-activity proxy: mid-band dominance x
+  // centeredness (lead vocals sit in the mid channel; wide
+  // pads/hats/bass score low) x level gate x syllabic onset
+  // modulation. Conservative by design: it only shortens
+  // overlaps, never invents a longer one.
+  const double bandRatio =
+      totalPower > 1e-12 ? vocalBandPower / totalPower : 0.0;
+  const double bandScore = clamp01((std::sqrt(bandRatio) - 0.18) / 0.55);
+  const double midSide = hopMidPowerSum_ + hopSidePowerSum_;
+  const double centeredness =
+      midSide > 1e-12 ? hopMidPowerSum_ / midSide : 0.0;
+  const double centerScore = clamp01((centeredness - 0.45) / 0.55);
+  const double levelGate = clamp01((rmsDb + 42.0) / 20.0);
+  const double modulation = 0.8 + 0.2 * std::min(1.0, onset * 3.0);
+  const float vocal = static_cast<float>(clamp01(
+      bandScore * centerScore * levelGate * modulation));
 
   std::lock_guard<std::mutex> lock(mutex_);
   peak_ = std::max(peak_, hopPeak_);
   if (onset_.size() < kMaxHops) {
     onset_.push_back(onset);
     hopRmsDb_.push_back(static_cast<float>(rmsDb));
+    hopVocal_.push_back(vocal);
   }
   if (rmsDb > kSilenceThresholdDb) {
     gatedPowerSum_ += hopPowerSum_;
@@ -144,7 +173,7 @@ double PcmAnalyzer::analyzedToSeconds() const {
 }
 
 TrackFeatures PcmAnalyzer::snapshot(bool complete) const {
-  std::vector<float> onset, hopRmsDb;
+  std::vector<float> onset, hopRmsDb, hopVocal;
   std::uint64_t fed = 0, gatedFrames = 0;
   double gatedPower = 0.0;
   float peak = 0.0f;
@@ -152,6 +181,7 @@ TrackFeatures PcmAnalyzer::snapshot(bool complete) const {
     std::lock_guard<std::mutex> lock(mutex_);
     onset = onset_;
     hopRmsDb = hopRmsDb_;
+    hopVocal = hopVocal_;
     fed = fedFrames_;
     gatedFrames = gatedFrames_;
     gatedPower = gatedPowerSum_;
@@ -207,6 +237,32 @@ TrackFeatures PcmAnalyzer::snapshot(bool complete) const {
           baseOffsetSeconds_ + (lastActive + 1) * kHopSeconds;
   } else if (complete) {
     f.trailingSilenceStartSeconds = baseOffsetSeconds_;
+  }
+  // Head/tail vocal activity over the first/last 12 s of active
+  // audio: mean proxy blended with the density of clearly
+  // vocal hops, so a brief sung phrase in an otherwise
+  // instrumental intro/outro does not read as full vocal.
+  if (anyActive && hopVocal.size() == hops) {
+    const std::size_t vocalHops = static_cast<std::size_t>(12.0 / kHopSeconds);
+    auto vocalWindow = [&](std::size_t begin, std::size_t end) {
+      if (begin >= end) return 0.0;
+      double sum = 0.0;
+      std::size_t dense = 0, active = 0;
+      for (std::size_t i = begin; i < end; ++i) {
+        if (hopRmsDb[i] <= kSilenceThresholdDb) continue;
+        ++active;
+        sum += hopVocal[i];
+        if (hopVocal[i] > 0.35f) ++dense;
+      }
+      if (active == 0) return 0.0;
+      return clamp01(0.6 * (sum / active) +
+                     0.4 * (static_cast<double>(dense) / active));
+    };
+    f.headVocalActivity = vocalWindow(
+        firstActive, std::min(hops, firstActive + vocalHops));
+    const std::size_t tailBegin =
+        lastActive + 1 > vocalHops ? lastActive + 1 - vocalHops : 0;
+    f.tailVocalActivity = vocalWindow(tailBegin, lastActive + 1);
   }
   for (std::size_t i = 0; i < onset.size(); ++i) {
     if (onset[i] > 0.25f) {

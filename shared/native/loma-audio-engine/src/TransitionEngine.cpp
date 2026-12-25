@@ -58,6 +58,8 @@ TransitionPlan basePlan(const TransitionRequest& req,
   plan.nextBpmConfidence = next.bpmConfidence;
   plan.currentLoudnessDb = current.loudnessDb;
   plan.nextLoudnessDb = next.loudnessDb;
+  plan.currentTailVocalActivity = current.tailVocalActivity;
+  plan.nextHeadVocalActivity = next.headVocalActivity;
   if (current.bpm && next.bpm && *current.bpm > 0.0)
     plan.tempoRatio = foldTempoRatio(*next.bpm / *current.bpm);
   plan.timeStretchRatio = 1.0; // never stretched, see header
@@ -120,8 +122,34 @@ TransitionPlan AutoMixTransitionEngine::plan(const TransitionRequest& req,
   TransitionPlan plan = basePlan(req, current, next);
   const double position = finiteOr(req.currentPositionSeconds, 0.0);
   const double duration = finiteOr(req.currentDurationSeconds, 0.0);
-  const double requested = std::clamp(finiteOr(req.automixSeconds, 0.0), 0.0,
-                                      kMaxAutoMixSeconds);
+  const double requestedMax =
+      std::clamp(finiteOr(req.automixSeconds, 0.0), 0.0,
+                 kMaxAutoMixSeconds);
+  // automixSeconds is a MAXIMUM, not a target: the old planner
+  // always spent it all, laying up to 12 s of sung line over
+  // sung line (Davi: worse than plain Crossfade). Cap the
+  // overlap by vocal-activity risk on both sides; long fades
+  // are reserved for low-vocal intro/outro regions. Unknown
+  // analysis is conservative too, never the full maximum.
+  double vocalCap = requestedMax;
+  if (!current.analyzed || !next.analyzed) {
+    vocalCap = std::min(vocalCap, 6.0);
+  } else {
+    const double tail = std::clamp(current.tailVocalActivity, 0.0, 1.0);
+    const double head = std::clamp(next.headVocalActivity, 0.0, 1.0);
+    const double risk = tail * head;
+    if (risk >= 0.20) vocalCap = std::min(vocalCap, 3.0);
+    else if (risk >= 0.06) vocalCap = std::min(vocalCap, 4.0);
+    else if (risk >= 0.12) vocalCap = std::min(vocalCap, 6.0);
+    else if (std::max(tail, head) >= 0.75 &&
+             std::min(tail, head) >= 0.40)
+      vocalCap = std::min(vocalCap, 4.0);
+    // Big energy step across the join: shorter, phrase-aligned
+    // overlap reads as intentional; a long one smears both.
+    if (std::fabs(current.tailEnergy - next.headEnergy) > 0.45)
+      vocalCap = std::min(vocalCap, 6.0);
+  }
+  const double requested = vocalCap;
 
   // ---- entry point: trim leading silence (capped), snap to the
   // first beat only when it is essentially at the silence end, so
@@ -230,8 +258,9 @@ TransitionPlan AutoMixTransitionEngine::plan(const TransitionRequest& req,
   const double beatPeriod = 60.0 / *current.bpm;
   const double barSeconds = 4.0 * beatPeriod;
   const double cap = std::min(available, nextCap);
-  long bars = std::max(1L, std::lround(requested / barSeconds));
-  double fade = bars * barSeconds;
+  long bars = std::max(
+      1L, static_cast<long>(std::floor(requested / barSeconds)));
+  double fade = std::min(bars * barSeconds, requested);
   while (fade > cap && bars > 1) {
     --bars;
     fade = bars * barSeconds;
@@ -277,7 +306,7 @@ TransitionPlan AutoMixTransitionEngine::plan(const TransitionRequest& req,
       setTiming(plan, req, exit - shortFade, shortFade);
       return plan;
     }
-    fade = fitBars * barSeconds;
+    fade = std::min(fitBars * barSeconds, requested);
   }
 
   if (nextConfident && tempoOk) {
