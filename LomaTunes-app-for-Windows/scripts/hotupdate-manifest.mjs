@@ -41,19 +41,43 @@ export function normalizePayloadBytes(data, relPath) {
     'utf8');
 }
 
+// Build outputs are not native inputs. MSBuild writes x64/Release
+// (exe, obj, Bundle copy) INSIDE the hashed windows tree, so a
+// fingerprint computed after the build differed from the one
+// computed before it (bundle identity vs installed file vs payload
+// manifest, 0.2.3Testing audit): the real hot update was then
+// discarded as stale by the native gate. Skip output directories
+// wherever they appear in a hashed tree.
+const OUTPUT_DIRS = new Set([
+  'node_modules', '__pycache__', 'x64', 'ARM64', 'obj', 'bin',
+  'Bundle', 'build', 'dist', 'Output', 'prereqs', '.vs',
+]);
 function walk(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, {withFileTypes: true}).sort(
     (a, b) => a.name.localeCompare(b.name))) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === 'node_modules' || entry.name === '__pycache__') continue;
+      if (OUTPUT_DIRS.has(entry.name)) continue;
       walk(full, out);
     } else if (entry.isFile()) {
       out.push(full);
     }
   }
   return out;
+}
+
+// Fingerprint bytes must not depend on the checkout's line
+// endings: the Windows runner checks out CRLF, other hosts LF,
+// and both must produce the manifest fingerprint the installed
+// app gates on. Text files normalize to LF; binary assets hash
+// as-is.
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|ttf|otf|mp3|wav|ico|exe|dll|lib|obj|pdb)$/i;
+export function normalizeFingerprintBytes(data, relPath) {
+  if (BINARY_EXT.test(relPath)) return data;
+  return Buffer.from(
+    data.toString('utf8').replace(/\r\n/g, '\n').replace(/\r/g, '\n'),
+    'utf8');
 }
 
 export function nativeFingerprint() {
@@ -63,7 +87,7 @@ export function nativeFingerprint() {
     for (const file of walk(path.join(repoRoot, relDir))) {
       const rel = path.relative(repoRoot, file).replace(/\\/g, '/');
       if (!filter(rel)) continue;
-      add(rel, fs.readFileSync(file));
+      add(rel, normalizeFingerprintBytes(fs.readFileSync(file), rel));
     }
   };
   addTree('LomaTunes-app-for-Windows/native');
@@ -92,7 +116,7 @@ export function nativeFingerprint() {
     'LomaTunes-app-for-Windows/NuGet.config',
   ]) {
     const file = path.join(repoRoot, rel);
-    if (fs.existsSync(file)) add(rel, fs.readFileSync(file));
+    if (fs.existsSync(file)) add(rel, normalizeFingerprintBytes(fs.readFileSync(file), rel));
   }
   // Dependencies only (version bumps of the app itself are not native).
   const pkg = JSON.parse(fs.readFileSync(

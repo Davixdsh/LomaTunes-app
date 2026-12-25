@@ -225,6 +225,11 @@ jobs:
             $identity = @{ testing = $true; versionDisplay = $hotConfig.versionDisplay; nativeFingerprint = $fingerprint } | ConvertTo-Json -Compress
             Set-Content -Path src/appIdentity.json -Value $identity -Encoding utf8
             Write-Host "Testing identity: $($hotConfig.versionDisplay) fingerprint $($fingerprint.Substring(0,12))"
+            # One fingerprint for the whole build: the installer
+            # step reuses this value (and asserts its recompute
+            # matches), so bundle identity, installed file and
+            # payload manifest can never drift apart mid-build.
+            "LOMATUNES_NATIVE_FINGERPRINT=$fingerprint" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
           if ('${{ inputs.ui_variant }}' -eq 'minimal') {
             npx react-native bundle --platform windows --dev false --entry-file index.minimal.js --bundle-output build/index.windows.bundle --assets-dest build/assets --reset-cache
@@ -442,6 +447,9 @@ jobs:
             # Same value embedded in the bundle's appIdentity.json.
             $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
             if ($fingerprint -notmatch '^[0-9a-f]{64}$') { throw "Bad native fingerprint: $fingerprint" }
+            if ($env:LOMATUNES_NATIVE_FINGERPRINT -and $env:LOMATUNES_NATIVE_FINGERPRINT -ne $fingerprint) {
+              throw "Native fingerprint drifted during build: bundle $($env:LOMATUNES_NATIVE_FINGERPRINT.Substring(0,12)) vs installer $($fingerprint.Substring(0,12))"
+            }
             $fpJson = @{ nativeFingerprint = $fingerprint; versionDisplay = $versionDisplay } | ConvertTo-Json -Compress
             Set-Content -Path (Join-Path $distDir 'native-fingerprint.json') -Value $fpJson -Encoding utf8
             Write-Host "Installed native fingerprint file: $($fingerprint.Substring(0,12))"

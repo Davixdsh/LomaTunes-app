@@ -165,11 +165,41 @@ test('hot update: payload workflow publishes bundle+python+manifest', () => {
 });
 
 test('hot update: fingerprint is stable and native-sensitive', async () => {
-  const {nativeFingerprint} = await import(
+  const {nativeFingerprint, normalizeFingerprintBytes} = await import(
     '../scripts/hotupdate-manifest.mjs');
   const first = nativeFingerprint();
   assert.match(first, /^[0-9a-f]{64}$/);
   assert.equal(nativeFingerprint(), first);
+  // Line endings never change the fingerprint (CRLF checkout on
+  // the Windows runner vs LF elsewhere); binary assets hash as-is.
+  assert.equal(
+    normalizeFingerprintBytes(Buffer.from('a\r\nb\r\n'), 'x.cpp').toString(),
+    'a\nb\n');
+  const binary = Buffer.from([0x0d, 0x0a, 0x00]);
+  assert.deepEqual(normalizeFingerprintBytes(binary, 'x.ico'), binary);
+  // Build outputs inside a hashed tree (MSBuild x64/Release) are
+  // not native inputs: the fingerprint computed after the build
+  // must equal the one computed before it.
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const outDir = path.join(__dirname,
+    '..', 'windows', 'LomaTunesWindows', 'x64', 'Release');
+  const created = !fs.existsSync(outDir);
+  fs.mkdirSync(outDir, {recursive: true});
+  const probe = path.join(outDir, 'fingerprint-probe.obj');
+  try {
+    fs.writeFileSync(probe, 'build output');
+    assert.equal(nativeFingerprint(), first);
+  } finally {
+    fs.rmSync(probe, {force: true});
+    if (created) fs.rmSync(path.join(__dirname,
+      '..', 'windows', 'LomaTunesWindows', 'x64'),
+      {recursive: true, force: true});
+  }
+  // Workflow computes the fingerprint once and asserts no drift.
+  const wf = read('.github/workflows/lomatunes-windows.yml');
+  assert.match(wf, /LOMATUNES_NATIVE_FINGERPRINT=/);
+  assert.match(wf, /Native fingerprint drifted during build/);
 });
 
 test('0.1.6 feedback: lead 0 off live, rectangular cover, URL text, lyrics load', () => {
