@@ -144,12 +144,23 @@ TransitionPlan AutoMixTransitionEngine::plan(const TransitionRequest& req,
     else if (std::max(tail, head) >= 0.75 &&
              std::min(tail, head) >= 0.40)
       vocalCap = std::min(vocalCap, 4.0);
+    // Tempo mismatch without time-stretch (none is faked):
+    // beats drift during a long overlap, so cap it. A limited
+    // pitch-preserving stretch (WSOLA/Signalsmith-class) is
+    // future work; until then alignment + short overlap is the
+    // honest beatmatch.
+    if (plan.tempoRatio > 0.0) {
+      const double mismatch = std::fabs(plan.tempoRatio - 1.0);
+      if (mismatch > 0.08) vocalCap = std::min(vocalCap, 4.0);
+      else if (mismatch > 0.04) vocalCap = std::min(vocalCap, 6.0);
+    }
     // Big energy step across the join: shorter, phrase-aligned
     // overlap reads as intentional; a long one smears both.
     if (std::fabs(current.tailEnergy - next.headEnergy) > 0.45)
       vocalCap = std::min(vocalCap, 6.0);
   }
   const double requested = vocalCap;
+  if (requested >= 1.5) plan.bassSwapStrength = 0.85;
 
   // ---- entry point: trim leading silence (capped), snap to the
   // first beat only when it is essentially at the silence end, so

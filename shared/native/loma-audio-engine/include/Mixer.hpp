@@ -51,6 +51,7 @@ class Mixer {
         sharedEntrySkipFrames_(plan.nextEntrySkipFrames),
         sharedCurrentGain_(plan.currentGainLinear),
         sharedNextGain_(plan.nextGainLinear),
+        sharedBassSwap_(static_cast<float>(plan.bassSwapStrength)),
         minNextFrames_(minNextFrames) {}
   // Plain-crossfade convenience (unit gain, no entry skip).
   Mixer(FrameSource& current, FrameSource& next, CrossfadePlan plan,
@@ -79,6 +80,8 @@ class Mixer {
     sharedCurrentGain_.store(plan.currentGainLinear,
                              std::memory_order_relaxed);
     sharedNextGain_.store(plan.nextGainLinear, std::memory_order_relaxed);
+    sharedBassSwap_.store(static_cast<float>(plan.bassSwapStrength),
+                          std::memory_order_relaxed);
     planSeq_.fetch_add(1, std::memory_order_release); // even: stable
     planRevision_.fetch_add(1, std::memory_order_release);
     return true;
@@ -185,6 +188,11 @@ class Mixer {
   std::atomic<std::uint64_t> sharedEntrySkipFrames_;
   std::atomic<float> sharedCurrentGain_;
   std::atomic<float> sharedNextGain_;
+  std::atomic<float> sharedBassSwap_;
+  // One-pole low-band state per deck/channel (callback-owned),
+  // kept warm in solo phases so the bass handoff has no step.
+  float lowA_[kChannels] = {};
+  float lowB_[kChannels] = {};
   std::atomic<std::uint64_t> planRevision_{0};
   std::atomic<std::uint64_t> entrySkipAppliedFrames_{0};
   std::uint64_t adoptedSeq_ = 0; // callback thread only

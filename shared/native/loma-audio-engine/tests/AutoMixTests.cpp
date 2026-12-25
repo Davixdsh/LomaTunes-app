@@ -487,6 +487,28 @@ TEST(planner_crossfade_and_off_are_distinct_from_automix) {
   CHECK(off.nextEntrySkipFrames == 0);
 }
 
+
+TEST(mixer_automix_bass_swap_hands_off_low_band) {
+  // DC is pure low band: at the fade midpoint a plain equal-power
+  // sum stacks both basslines; the bass handoff must not.
+  auto renderMid = [](double strength) {
+    test::FakeSource cur(200000, 0.4f), nxt(200000, 0.4f);
+    TransitionPlan plan;
+    plan.kind = TransitionKind::AutoMix;
+    plan.crossfade = CrossfadePlan{0, kSampleRate, 200000};
+    plan.bassSwapStrength = strength;
+    Mixer mixer(cur, nxt, plan, 0);
+    std::vector<float> out(static_cast<std::size_t>(kSampleRate) * kChannels);
+    mixer.render(out.data(), kSampleRate);
+    return out[static_cast<std::size_t>(kSampleRate / 2) * kChannels];
+  };
+  const float plain = renderMid(0.0);
+  const float swapped = renderMid(0.85);
+  CHECK(plain > 0.4f);
+  CHECK(swapped < plain * 0.75f);
+  CHECK(swapped > 0.1f); // handoff, not a bass hole to silence
+}
+
 // ---- mixer execution ----------------------------------------------------
 TEST(mixer_automix_entry_skip_and_deck_gains) {
   test::FakeSource cur(100000, 0.25f);

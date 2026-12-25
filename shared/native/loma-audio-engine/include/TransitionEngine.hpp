@@ -127,6 +127,11 @@ struct TransitionPlan {
   std::optional<double> nextLoudnessDb;
   double currentTailVocalActivity = 0.0;
   double nextHeadVocalActivity = 0.0;
+  // DJ bass handoff strength 0..1 (AutoMix only): during the
+  // fade the Mixer swaps the low band (<~180 Hz) from the
+  // outgoing to the incoming deck around the midpoint instead
+  // of summing two basslines/kicks at full level.
+  double bassSwapStrength = 0.0;
 
   double timeStretchRatio = 1.0; // always 1.0: no stretch, see header
 };

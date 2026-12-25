@@ -7,6 +7,17 @@
 namespace loma {
 namespace {
 constexpr double kHalfPi = 1.5707963267948966;
+// One-pole lowpass coefficient, ~180 Hz at 48 kHz.
+constexpr float kBassAlpha = 0.0233f;
+float smoothstep(double lo, double hi, double t) {
+  const double x = std::clamp((t - lo) / (hi - lo), 0.0, 1.0);
+  return static_cast<float>(x * x * (3.0 - 2.0 * x));
+}
+// Split sample into low/high, scale the low band by bassGain.
+float bassScaled(float sample, float& lowState, float bassGain) noexcept {
+  lowState += kBassAlpha * (sample - lowState);
+  return (sample - lowState) + lowState * bassGain;
+}
 }
 
 void Mixer::gains(double t, float& gainCurrent, float& gainNext) noexcept {
@@ -36,6 +47,7 @@ void Mixer::adoptPlanIfNeeded() noexcept {
   const float currentGain =
       sharedCurrentGain_.load(std::memory_order_relaxed);
   const float nextGain = sharedNextGain_.load(std::memory_order_relaxed);
+  const float bassSwap = sharedBassSwap_.load(std::memory_order_relaxed);
   if (planSeq_.load(std::memory_order_acquire) != seq) return; // torn
   if (phase_.load(std::memory_order_relaxed) != Phase::Before) return;
   activePlan_.crossfade.startFrame = start;
@@ -43,6 +55,7 @@ void Mixer::adoptPlanIfNeeded() noexcept {
   if (!entrySkipApplied_) activePlan_.nextEntrySkipFrames = skip;
   activePlan_.currentGainLinear = currentGain;
   activePlan_.nextGainLinear = nextGain;
+  activePlan_.bassSwapStrength = bassSwap;
   adoptedSeq_ = seq;
 }
 
@@ -131,8 +144,14 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
       // fade immediately instead of emitting planned silence.
       const std::uint64_t got = current_.readFrames(scratchA_.data(), segment);
       currentPos_.fetch_add(got, std::memory_order_relaxed);
-      for (std::uint64_t i = 0; i < segment * kChannels; ++i)
-        dst[i] = softLimit(scratchA_[i] * activePlan_.currentGainLinear);
+      for (std::uint64_t i = 0; i < segment; ++i)
+        for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+          float sample = scratchA_[i * kChannels + ch];
+          if (activePlan_.bassSwapStrength > 0.0)
+            sample = bassScaled(sample, lowA_[ch], 1.0f);
+          dst[i * kChannels + ch] =
+              softLimit(sample * activePlan_.currentGainLinear);
+        }
       if (got < segment) {
         if (current_.exhausted()) {
           // Real EOF (possibly early): only `got` frames are music.
@@ -232,12 +251,22 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
                                    static_cast<double>(denom);
         float gA, gB;
         gains(t, gA, gB);
+        // Bass handoff around the midpoint: outgoing low band
+        // leaves as incoming low band arrives, never both full.
+        const float strength =
+            static_cast<float>(activePlan_.bassSwapStrength);
+        const float swap = smoothstep(0.4, 0.6, t);
+        const float bassA = 1.0f - strength * swap;
+        const float bassB = (1.0f - strength) + strength * swap;
         for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
-          const float mixed =
-              scratchA_[i * kChannels + ch] * gA *
-                  activePlan_.currentGainLinear +
-              scratchB_[i * kChannels + ch] * gB *
-                  activePlan_.nextGainLinear;
+          float a = scratchA_[i * kChannels + ch];
+          float b = scratchB_[i * kChannels + ch];
+          if (strength > 0.0f) {
+            a = bassScaled(a, lowA_[ch], bassA);
+            b = bassScaled(b, lowB_[ch], bassB);
+          }
+          const float mixed = a * gA * activePlan_.currentGainLinear +
+                              b * gB * activePlan_.nextGainLinear;
           dst[i * kChannels + ch] = softLimit(mixed);
         }
       }
@@ -251,8 +280,14 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
     } else { // Phase::After
       const std::uint64_t got = next_.readFrames(dst, chunk);
       nextPos_.fetch_add(got, std::memory_order_relaxed);
-      for (std::uint64_t i = 0; i < chunk * kChannels; ++i)
-        dst[i] = softLimit(dst[i] * activePlan_.nextGainLinear);
+      for (std::uint64_t i = 0; i < chunk; ++i)
+        for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+          float sample = dst[i * kChannels + ch];
+          if (activePlan_.bassSwapStrength > 0.0)
+            sample = bassScaled(sample, lowB_[ch], 1.0f);
+          dst[i * kChannels + ch] =
+              softLimit(sample * activePlan_.nextGainLinear);
+        }
       if (got < chunk) {
         if (next_.exhausted()) {
           std::memset(dst + got * kChannels, 0,
