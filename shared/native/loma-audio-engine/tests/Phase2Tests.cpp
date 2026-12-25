@@ -223,6 +223,84 @@ TEST(api_prepare_next_repeated_latest_wins) {
   CHECK(e->shutdown() == Result::Success);
 }
 
+TEST(api_cancel_prepare_next) {
+  Config cfg = testConfig();
+  cfg.crossfadeEnabled = true;
+  cfg.crossfadeSeconds = 1.0;
+  auto e = createAudioEngine(cfg);
+  Events ev; ev.attach(*e);
+  // Idempotent with nothing prepared.
+  CHECK(e->cancelPrepareNext() == Result::Success);
+  e->load(track("a", makeWav("cx_a", 6.0), 6.0));
+  e->play();
+  CHECK(waitFor([&] { return e->state() == State::Playing; }));
+  e->prepareNext(track("b", makeWav("cx_b", 3.0, 660), 3.0));
+  CHECK(waitFor([&] { return e->transitionDiagnostics().hasPlan; }, 6000));
+  CHECK(e->transitionDiagnostics().validPlan);
+  CHECK(e->cancelPrepareNext() == Result::Success);
+  // Prepared deck + plan are gone; current track untouched.
+  CHECK(waitFor([&] { return !e->transitionDiagnostics().hasPlan; }, 6000));
+  CHECK(!e->transitionDiagnostics().validPlan);
+  CHECK(e->currentTrackId() == "a");
+  CHECK(e->skipToNext() == Result::InvalidState);
+  CHECK(e->cancelPrepareNext() == Result::Success); // idempotent
+  // A fresh prepareNext after cancel works and can be skipped to.
+  e->prepareNext(track("c", makeWav("cx_c", 3.0, 700), 3.0));
+  CHECK(waitFor([&] { return e->transitionDiagnostics().hasPlan; }, 6000));
+  CHECK(e->skipToNext() == Result::Success);
+  CHECK(waitFor([&] { return e->currentTrackId() == "c"; }, 4000));
+  CHECK(e->shutdown() == Result::Success);
+  CHECK(e->cancelPrepareNext() == Result::Failure); // after shutdown
+}
+
+TEST(api_cancel_prepare_next_during_crossfade_invalid) {
+  Config cfg = testConfig();
+  cfg.crossfadeEnabled = true;
+  cfg.crossfadeSeconds = 3.0;
+  auto e = createAudioEngine(cfg);
+  Events ev; ev.attach(*e);
+  e->load(track("a", makeWav("cxf_a", 4.0), 4.0));
+  e->play();
+  CHECK(waitFor([&] { return e->state() == State::Playing; }));
+  e->prepareNext(track("b", makeWav("cxf_b", 3.0, 660), 3.0));
+  CHECK(waitFor([&] { return e->state() == State::Crossfading; }, 6000));
+  // Too late: the sounding fade completes instead.
+  CHECK(e->cancelPrepareNext() == Result::InvalidState);
+  CHECK(waitFor([&] { return e->currentTrackId() == "b"; }, 6000));
+  CHECK(ev.has(EventType::CrossfadeCompleted));
+  CHECK(e->shutdown() == Result::Success);
+}
+
+TEST(api_unknown_duration_plan_invalid_but_emitted) {
+  Config cfg = testConfig();
+  cfg.transitionMode = TransitionMode::Crossfade;
+  cfg.crossfadeSeconds = 1.0;
+  auto e = createAudioEngine(cfg);
+  Events ev; ev.attach(*e);
+  // Current duration unknown (0): EOF switch only, so the plan
+  // is reported with validPlan=false, not as a timed fade.
+  e->load(track("a", makeWav("ud_a", 6.0), 0.0));
+  e->play();
+  CHECK(waitFor([&] { return e->state() == State::Playing; }));
+  e->prepareNext(track("b", makeWav("ud_b", 3.0, 660), 3.0));
+  CHECK(waitFor([&] { return ev.has(EventType::TransitionPlanned); }, 6000));
+  CHECK(waitFor([&] { return e->transitionDiagnostics().hasPlan; }, 6000));
+  const auto diag = e->transitionDiagnostics();
+  CHECK(!diag.validPlan);
+  CHECK(diag.fallbackReason == TransitionFallback::DurationUnknown);
+  // The emitted event carries the same invalid plan.
+  bool eventPlanInvalid = false;
+  {
+    std::lock_guard<std::mutex> lock(ev.m);
+    for (const auto& event : ev.all)
+      if (event.type == EventType::TransitionPlanned &&
+          event.transition.hasPlan && !event.transition.validPlan)
+        eventPlanInvalid = true;
+  }
+  CHECK(eventPlanInvalid);
+  CHECK(e->shutdown() == Result::Success);
+}
+
 TEST(api_callback_register_remove_and_self_shutdown) {
   auto e = createAudioEngine(testConfig());
   std::atomic<int> calls{0};

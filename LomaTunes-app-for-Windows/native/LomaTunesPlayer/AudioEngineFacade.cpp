@@ -445,6 +445,10 @@ struct AudioEngineFacade::Impl {
   std::condition_variable loadCv;
   bool loadDone = false;
   bool loadOk = false;
+  // Seek waiter generation: a newer seek/load/unload bumps it
+  // so a superseded SeekTo stops waiting instead of timing out
+  // on (or claiming) the newer operation's completion.
+  uint64_t seekSeq = 0;
   bool active = false;
   bool ended = false;
   std::string error;
@@ -750,18 +754,21 @@ struct AudioEngineFacade::Impl {
           notify = true;
           break;
         case EventType::SeekCompleted:
-          // Seek clears any prepared next in the core.
+          // Seek clears any prepared next in the core. Record
+          // it as a transition event (state idle) so the JS
+          // transition listener hears the seek and drops any
+          // planned fade it was holding.
           ClearNextLocked();
-          if (transitionState != "idle") {
-            transitionState = "idle";
-            transitionFromTrackId.clear();
-            transitionToTrackId.clear();
-          }
+          transitionFromTrackId.clear();
+          transitionToTrackId.clear();
+          transitionPlanJson = "null";
+          transitionPlanKind.clear();
+          RecordTransitionLocked("seekCompleted", "idle");
           loadOk = true;
           loadDone = true;
           error.clear();
           errorCode.clear();
-          notify = true;
+          notify = transitionNotify = true;
           break;
         case EventType::CrossfadeStarted:
           transitionFromTrackId = currentTrackId;
@@ -1058,6 +1065,7 @@ AudioEngineStatus AudioEngineFacade::Load(
     impl.ended = false;
     impl.loadDone = false;
     impl.loadOk = false;
+    ++impl.seekSeq; // supersede any pending seek waiter
     impl.error.clear();
     impl.errorCode.clear();
     impl.stage.clear();
@@ -1082,6 +1090,7 @@ AudioEngineStatus AudioEngineFacade::Load(
     impl.transitionPlanJson = "null";
     impl.transitionPlanKind.clear();
   }
+  impl.loadCv.notify_all(); // wake a superseded seek waiter
   impl.ApplyTransitionToCore();
   impl.engine->setVolume(request.volume);
   impl.engine->setMuted(request.muted);
@@ -1177,6 +1186,7 @@ AudioEngineStatus AudioEngineFacade::Unload() {
   if (m_impl->engine) m_impl->engine->unload();
   {
     std::lock_guard lock(m_impl->mutex);
+    ++m_impl->seekSeq; // supersede any pending seek waiter
     m_impl->active = false;
     m_impl->ended = false;
     m_impl->error.clear();
@@ -1189,24 +1199,76 @@ AudioEngineStatus AudioEngineFacade::Unload() {
     m_impl->transitionToTrackId.clear();
     m_impl->suppressNextEnded = false;
   }
+  m_impl->loadCv.notify_all(); // wake a superseded seek waiter
   return Status();
 }
 AudioEngineStatus AudioEngineFacade::SeekTo(double positionMs) {
-  if (m_impl->engine) {
-    {
-      std::lock_guard lock(m_impl->mutex);
-      m_impl->ended = false;
-      m_impl->loadDone = false;
-      // Core seek clears any prepared next.
-      m_impl->ClearNextLocked();
-      if (m_impl->transitionState != "completed")
-        m_impl->transitionState = "idle";
-      m_impl->suppressNextEnded = false;
-    }
-    m_impl->engine->seekTo(std::max(0.0, positionMs) / 1000.0);
-    m_impl->ApplyTransitionToCore();
+  Impl& impl = *m_impl;
+  if (!impl.engine) return Status();
+  uint64_t mySeq = 0;
+  {
+    std::lock_guard lock(impl.mutex);
+    impl.ended = false;
+    impl.loadDone = false;
+    impl.loadOk = false;
+    // Core seek clears any prepared next.
+    impl.ClearNextLocked();
+    if (impl.transitionState != "completed")
+      impl.transitionState = "idle";
+    impl.suppressNextEnded = false;
+    mySeq = ++impl.seekSeq;
   }
-  return Status();
+  impl.loadCv.notify_all(); // wake a superseded seek waiter
+  const auto result =
+      impl.engine->seekTo(std::max(0.0, positionMs) / 1000.0);
+  impl.ApplyTransitionToCore();
+  if (result == loma::api::Result::Failure ||
+      result == loma::api::Result::InvalidState) {
+    {
+      std::lock_guard lock(impl.mutex);
+      if (impl.seekSeq == mySeq) {
+        impl.error = "O motor de audio recusou o seek.";
+        impl.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+        impl.stage = "seek";
+        impl.message.clear();
+      }
+    }
+    return Status(); // snapshot carries the real position
+  }
+  // Wait like Load does: SeekCompleted/TrackStarted (loadOk)
+  // or an Error event (loadDone, error fields set) ends the
+  // wait; a newer seek/load/unload supersedes it via seekSeq
+  // so this call never waits on another operation.
+  bool done = false;
+  bool superseded = false;
+  {
+    std::unique_lock lock(impl.mutex);
+    done = impl.loadCv.wait_for(lock, std::chrono::seconds(25), [&] {
+      return impl.loadDone || impl.seekSeq != mySeq;
+    });
+    superseded = impl.seekSeq != mySeq;
+    if (!done && !superseded) {
+      // Timeout: old audio keeps playing in the core (no
+      // unload, unlike Load); surface the failure and let a
+      // late SeekCompleted clear it.
+      impl.error = "O motor de audio demorou demais no seek.";
+      impl.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+      impl.stage = "seek-timeout";
+      impl.message.clear();
+    } else if (done && !superseded && !impl.loadOk &&
+               impl.error.empty()) {
+      impl.error = "O motor de audio nao conseguiu fazer o seek.";
+      impl.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+      impl.stage = "seek";
+    }
+  }
+  if (!done && !superseded) {
+    player_log::Write(
+        "audio_engine event=seek_failed stage=seek-timeout "
+        "code=AUDIO_ENGINE_LOAD_FAILED generation=" +
+        std::to_string(Status().generation));
+  }
+  return Status(); // snapshot carries the real position
 }
 AudioEngineStatus AudioEngineFacade::SetVolume(double volume) {
   if (m_impl->engine) m_impl->engine->setVolume(volume);
@@ -1373,10 +1435,14 @@ AudioEngineStatus AudioEngineFacade::CancelPrepareNext() {
   bool coreCancelled = false;
   if (impl.engine && hadNext)
     coreCancelled = CancelPrepareImpl(*impl.engine, result);
-  if (wasCrossfading && !coreCancelled) {
-    // Too late to cancel a fade already sounding on a core
-    // without cancelPrepareNext; keep state/suppression so the
-    // completion still advances JS exactly once.
+  if ((wasCrossfading ||
+       result == loma::api::Result::InvalidState) &&
+      !coreCancelled) {
+    // Too late to cancel a fade already sounding. The core's
+    // InvalidState covers the race where the fade started
+    // before the bridge recorded "crossfading". Keep
+    // state/suppression so the completion still advances JS
+    // exactly once.
     {
       std::lock_guard lock(impl.mutex);
       impl.transitionResult = "invalid-state";
@@ -1402,6 +1468,8 @@ AudioEngineStatus AudioEngineFacade::CancelPrepareNext() {
     impl.nextDurationMs = 0;
     impl.nextGeneration = 0;
     impl.suppressNextEnded = false;
+    impl.transitionPlanJson = "null";
+    impl.transitionPlanKind.clear();
     impl.transitionResult = ResultName(result);
     impl.transitionStage = "cancel-prepare-next";
     impl.transitionMessage =

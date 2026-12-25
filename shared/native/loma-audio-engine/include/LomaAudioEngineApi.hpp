@@ -85,6 +85,13 @@ enum class TransitionFallback {
 // Loudness is approximate gated-RMS dBFS, not certified LUFS.
 struct TransitionDiagnostics {
   bool hasPlan = false;
+  // The plan can actually execute a scheduled fade: fade > 0,
+  // kind != Off, no DurationUnknown fallback, and a finite
+  // fade window (exit after the absolute fade start). A plan
+  // may exist (hasPlan) yet be invalid -- e.g. unknown current
+  // duration means EOF switch only, no scheduled fade -- in
+  // which case bridges must not present it as a timed fade.
+  bool validPlan = false;
   TransitionMode requestedMode = TransitionMode::Off;
   TransitionKind kind = TransitionKind::Off;
   TransitionFallback fallbackReason = TransitionFallback::None;
@@ -174,6 +181,13 @@ class IAudioEngine {
   // Prepare next while current plays, async. Repeated: latest wins,
   // previous preparation cancelled.
   virtual Result prepareNext(const Track& next) = 0;
+  // Drop the prepared next (and cancel an in-flight preparation)
+  // without touching the current track or the transition mode;
+  // the bridge may prepareNext() again afterwards. Idempotent:
+  // Success when nothing is prepared. InvalidState while a
+  // crossfade is already sounding (too late to cancel; the fade
+  // completes and the next track becomes current).
+  virtual Result cancelPrepareNext() { return Result::Failure; }
   virtual Result play() = 0;   // Ready/Paused; intent if Loading
   virtual Result pause() = 0;  // freezes position
   virtual Result resume() = 0; // Failure after shutdown

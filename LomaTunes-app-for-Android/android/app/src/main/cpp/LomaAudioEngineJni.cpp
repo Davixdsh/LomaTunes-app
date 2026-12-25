@@ -42,6 +42,10 @@ struct EngineHolder {
   std::condition_variable loadCv;
   bool loadDone = false;
   bool loadOk = false;
+  // Seek waiter generation: a newer seek/load/unload bumps it
+  // so a superseded nativeSeekTo stops waiting instead of
+  // timing out on (or claiming) the newer operation.
+  uint64_t seekSeq = 0;
   bool active = false;
   bool ended = false;
   std::string error;
@@ -294,7 +298,15 @@ template <typename D>
 std::string TransitionPlanJson(D const& d) {
   if (!d.hasPlan) return "null";
   auto num = [](double v) { return std::to_string(v); };
-  std::string out = "{\"hasPlan\":true,\"kind\":\"";
+  std::string out = "{\"hasPlan\":true,\"valid\":";
+  // Older cores have no validPlan; report false rather than
+  // presenting an unverified plan as an executable fade.
+  if constexpr (requires { d.validPlan; }) {
+    out += d.validPlan ? "true" : "false";
+  } else {
+    out += "false";
+  }
+  out += ",\"kind\":\"";
   out += TransitionKindName(static_cast<int>(d.kind));
   out += "\",\"fallbackReason\":\"";
   out += TransitionFallbackName(static_cast<int>(d.fallbackReason));
@@ -419,6 +431,9 @@ std::string TransitionJsonLocked(EngineHolder const& h) {
       << "\",\"toTrackId\":\"" << JsonEscape(h.transitionToTrackId)
       << "\",\"generation\":" << h.generation
       << ",\"nextGeneration\":" << h.nextGeneration
+      << ",\"positionMillis\":"
+      << static_cast<int64_t>(
+             h.engine ? h.engine->positionSeconds() * 1000.0 : 0.0)
       << ",\"plan\":" << h.transitionPlanJson << "}";
   return out.str();
 }
@@ -658,12 +673,16 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
           holder.errorCode.clear();
         }
       } else if (ev.type == EventType::SeekCompleted) {
-        ClearNextLocked(holder); // seek clears prepared next
-        if (holder.transitionState != "idle") {
-          holder.transitionState = "idle";
-          holder.transitionFromTrackId.clear();
-          holder.transitionToTrackId.clear();
-        }
+        // Seek clears any prepared next in the core. Record it
+        // as a transition event (state idle) so the JS
+        // transition listener hears the seek and drops any
+        // planned fade it was holding.
+        ClearNextLocked(holder);
+        holder.transitionFromTrackId.clear();
+        holder.transitionToTrackId.clear();
+        holder.transitionPlanJson = "null";
+        holder.transitionPlanKind.clear();
+        RecordTransitionLocked(holder, "seekCompleted", "idle");
         holder.loadOk = true;
         holder.loadDone = true;
         holder.error.clear();
@@ -754,6 +773,7 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeLoad(
     h.ended = false;
     h.loadDone = false;
     h.loadOk = false;
+    ++h.seekSeq; // supersede any pending seek waiter
     h.error.clear();
     h.errorCode.clear();
     h.stage.clear();
@@ -776,6 +796,7 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeLoad(
     h.transitionPlanJson = "null";
     h.transitionPlanKind.clear();
   }
+  h.loadCv.notify_all(); // wake a superseded seek waiter
   ApplyTransitionToCore();
   h.engine->setVolume(volume);
   h.engine->setMuted(muted == JNI_TRUE);
@@ -855,6 +876,7 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeUnload(JNIEnv* env, jobject) 
   if (h.engine) h.engine->unload();
   {
     std::lock_guard lock(h.mutex);
+    ++h.seekSeq; // supersede any pending seek waiter
     h.active = false;
     h.ended = false;
     h.error.clear();
@@ -867,24 +889,66 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeUnload(JNIEnv* env, jobject) 
     h.transitionToTrackId.clear();
     h.suppressNextEnded = false;
   }
+  h.loadCv.notify_all(); // wake a superseded seek waiter
   return env->NewStringUTF(StatusJson(false).c_str());
 }
 JNIEXPORT jstring JNICALL
 Java_com_lomatunes_app_LomaAudioEngineModule_nativeSeekTo(
     JNIEnv* env, jobject, jdouble positionMs) {
   EngineHolder& h = Holder();
-  if (h.engine) {
+  if (!h.engine) return env->NewStringUTF(StatusJson(false).c_str());
+  uint64_t mySeq = 0;
+  {
+    std::lock_guard lock(h.mutex);
+    h.ended = false;
+    h.loadDone = false;
+    h.loadOk = false;
+    ClearNextLocked(h); // core seek clears prepared next
+    if (h.transitionState != "completed")
+      h.transitionState = "idle";
+    h.suppressNextEnded = false;
+    mySeq = ++h.seekSeq;
+  }
+  h.loadCv.notify_all(); // wake a superseded seek waiter
+  const auto result =
+      h.engine->seekTo(std::max(0.0, positionMs) / 1000.0);
+  ApplyTransitionToCore();
+  if (result == loma::api::Result::Failure ||
+      result == loma::api::Result::InvalidState) {
     {
       std::lock_guard lock(h.mutex);
-      h.ended = false;
-      ClearNextLocked(h); // core seek clears prepared next
-      if (h.transitionState != "completed")
-        h.transitionState = "idle";
-      h.suppressNextEnded = false;
+      if (h.seekSeq == mySeq) {
+        h.error = "O motor de audio recusou o seek.";
+        h.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+        h.stage = "seek";
+      }
     }
-    h.engine->seekTo(std::max(0.0, positionMs) / 1000.0);
-    ApplyTransitionToCore();
+    return env->NewStringUTF(StatusJson(false).c_str());
   }
+  // Wait like nativeLoad does: SeekCompleted/TrackStarted
+  // (loadOk) or an Error event (loadDone, error fields set)
+  // ends the wait; a newer seek/load/unload supersedes it via
+  // seekSeq so this call never waits on another operation.
+  // StatusJson carries the real position either way.
+  std::unique_lock lock(h.mutex);
+  const bool done =
+      h.loadCv.wait_for(lock, std::chrono::seconds(25), [&] {
+        return h.loadDone || h.seekSeq != mySeq;
+      });
+  const bool superseded = h.seekSeq != mySeq;
+  if (!done && !superseded) {
+    // Timeout: old audio keeps playing in the core (no unload,
+    // unlike load); surface the failure and let a late
+    // SeekCompleted clear it.
+    h.error = "O motor de audio demorou demais no seek.";
+    h.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+    h.stage = "seek-timeout";
+  } else if (done && !superseded && !h.loadOk && h.error.empty()) {
+    h.error = "O motor de audio nao conseguiu fazer o seek.";
+    h.errorCode = "AUDIO_ENGINE_LOAD_FAILED";
+    h.stage = "seek";
+  }
+  lock.unlock();
   return env->NewStringUTF(StatusJson(false).c_str());
 }
 JNIEXPORT jstring JNICALL
@@ -1086,7 +1150,12 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCancelPrepareNext(
   bool coreCancelled = false;
   if (h.engine && hadNext)
     coreCancelled = CancelPrepareImpl(*h.engine, result);
-  if (wasCrossfading && !coreCancelled) {
+  if ((wasCrossfading ||
+       result == loma::api::Result::InvalidState) &&
+      !coreCancelled) {
+    // Fade already sounding (core InvalidState also covers the
+    // race where it started before the bridge recorded
+    // "crossfading"); keep state so completion advances once.
     {
       std::lock_guard lock(h.mutex);
     h.transitionResult = "invalid-state";
@@ -1109,6 +1178,8 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCancelPrepareNext(
     h.nextDurationMs = 0;
     h.nextGeneration = 0;
     h.suppressNextEnded = false;
+    h.transitionPlanJson = "null";
+    h.transitionPlanKind.clear();
     h.transitionResult = ResultName(result);
     h.transitionStage = "cancel-prepare-next";
     h.transitionMessage =

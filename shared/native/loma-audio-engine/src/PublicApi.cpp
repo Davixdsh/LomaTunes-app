@@ -101,6 +101,7 @@ class Engine final : public IAudioEngine {
     if (!accepting_.load()) return Result::Failure;
     if (!validTrack(track)) return Result::Failure;
     const auto token = ++loadToken_;
+    seekPendingToken_.store(0); // a load supersedes any seek
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     {
       std::lock_guard<std::mutex> lock(prepMutex_);
@@ -128,6 +129,30 @@ class Engine final : public IAudioEngine {
     emit(EventType::TrackLoading, track.id);
     startPrep(track, token, cancel, /*isNext=*/true);
     return Result::InProgress;
+  }
+
+  Result cancelPrepareNext() override {
+    if (!accepting_.load()) return Result::Failure;
+    // A fade already sounding cannot be cancelled; it completes
+    // and the prepared next becomes current.
+    Mixer* m = mixerPtr_.load(std::memory_order_acquire);
+    if (state_.load() == State::Crossfading ||
+        (m && m->phase() == Phase::Crossfading))
+      return Result::InvalidState;
+    // Invalidate + cancel any in-flight preparation first, so a
+    // late applyPrepared is dropped as stale even if the deck
+    // clearing below has not run yet.
+    const auto token = ++nextToken_;
+    {
+      std::lock_guard<std::mutex> lock(prepMutex_);
+      cancelPrep(nextCancel_);
+    }
+    if (nextToken_.load() == token) nextPreparing_.store(false);
+    skipWhenReady_.store(false);
+    if (!hasNext_.load()) return Result::Success; // idempotent
+    if (!enqueue([this] { applyCancelPrepareNext(); }))
+      return Result::Failure;
+    return Result::Success;
   }
 
   Result play() override {
@@ -219,7 +244,10 @@ class Engine final : public IAudioEngine {
       cancelPrep(loadCancel_);
       loadCancel_ = cancel;
     }
-    seekPending_.store(true);
+    // Generation-tagged: only this seek's preparation may clear
+    // it (see swapCurrent), so a superseded seek never clears a
+    // newer seek's pending flag or fakes its SeekCompleted.
+    seekPendingToken_.store(token);
     playDesired_.store(!paused_.load());
     startPrep(track, token, cancel, /*isNext=*/false);
     return Result::InProgress;
@@ -502,13 +530,20 @@ class Engine final : public IAudioEngine {
     }
     if (isNext) nextPreparing_.store(false);
     if (failure != ErrorCode::None) {
-      if (!isNext && !hasCurrent_.load()) state_.store(State::Error);
+      if (!isNext) {
+        // A failed seek must not leave its pending flag behind
+        // for a later load to misread as a completed seek.
+        std::uint64_t expected = token;
+        seekPendingToken_.compare_exchange_strong(expected, 0);
+        if (!hasCurrent_.load()) state_.store(State::Error);
+      }
       emit(EventType::Error, track.id, failure, failMessage,
            failStage, nativeCode);
       return;
     }
     if (!isNext) {
-      swapCurrent(track, std::move(deck), /*clearNext=*/true);
+      swapCurrent(track, std::move(deck), /*clearNext=*/true,
+                  /*adoptNextGain=*/false, /*entrySkipFrames=*/0, token);
     } else {
       nextTrack_ = track;
       nextDeck_ = std::move(deck);
@@ -670,6 +705,18 @@ class Engine final : public IAudioEngine {
                         double positionSeconds, bool adopted = true) {
     TransitionDiagnostics diag;
     diag.hasPlan = hasNext_.load();
+    // Executable scheduled fade? DurationUnknown plans are
+    // still stored/emitted (TransitionPlanned) so bridges can
+    // show the fallback, but they are not valid timed fades.
+    const double startAbsolute = positionSeconds + plan.startInSeconds;
+    diag.validPlan =
+        diag.hasPlan && plan.fadeSeconds > 0.0 &&
+        plan.kind != loma::TransitionKind::Off &&
+        plan.fallbackReason != loma::FallbackReason::DurationUnknown &&
+        std::isfinite(positionSeconds) &&
+        std::isfinite(plan.startInSeconds) &&
+        std::isfinite(plan.exitSeconds) &&
+        plan.exitSeconds > startAbsolute;
     diag.requestedMode = mode_.load();
     diag.kind = toApi(plan.kind);
     diag.fallbackReason = toApi(plan.fallbackReason);
@@ -812,9 +859,13 @@ class Engine final : public IAudioEngine {
   // compensation never steps. entrySkipFrames: manual skip jumps
   // to the planned AutoMix entry point. A plain load resets the
   // deck gain to unity; a seek keeps it (same track).
+  // prepToken identifies the load/seek preparation causing the
+  // swap (0 for skip/promote); a seek only completes here when
+  // its own token is still the pending one.
   void swapCurrent(const Track& track, std::shared_ptr<Deck> deck,
                    bool clearNext, bool adoptNextGain = false,
-                   std::uint64_t entrySkipFrames = 0) {
+                   std::uint64_t entrySkipFrames = 0,
+                   std::uint64_t prepToken = 0) {
     stopDevice();
     if (mixer_) {
       underrunBase_.fetch_add(mixer_->underrunCurrent() +
@@ -839,7 +890,8 @@ class Engine final : public IAudioEngine {
     currentDeckPtr_.store(currentDeck_.get());
     nextDeckPtr_.store(nextDeck_ ? nextDeck_.get() : nullptr);
     hasCurrent_.store(true);
-    const bool wasSeekPeek = seekPending_.load();
+    const bool wasSeekPeek =
+        prepToken != 0 && seekPendingToken_.load() == prepToken;
     if (adoptNextGain && lastPlanNextId_ == track.id)
       currentDeckGain_ = lastPlan_.nextGainLinear;
     else if (clearNext && !wasSeekPeek)
@@ -857,7 +909,13 @@ class Engine final : public IAudioEngine {
     startedEmitted_.store(false);
     endedEmitted_.store(false);
     decodeErrorEmitted_.store(false);
-    const bool wasSeek = seekPending_.exchange(false);
+    // Only the current seek clears its own pending token; a
+    // newer seek stored after this preparation started keeps
+    // its flag (its token differs, so the CAS fails).
+    std::uint64_t expectedSeek = prepToken;
+    const bool wasSeek =
+        prepToken != 0 &&
+        seekPendingToken_.compare_exchange_strong(expectedSeek, 0);
     if (!wasSeek) paused_.store(false);
     rebuildMixer();
     if (wasSeek) emit(EventType::SeekCompleted, track.id);
@@ -886,6 +944,21 @@ class Engine final : public IAudioEngine {
     state_.store(State::Playing);
     if (wasPaused)
       emit(EventType::PlaybackResumed, currentTrack_.id);
+  }
+
+  // Control thread: drop the prepared next deck + plan and
+  // rebuild the mixer over the current deck alone. The fade
+  // may have started after cancelPrepareNext() checked; never
+  // cut a sounding fade here.
+  void applyCancelPrepareNext() {
+    if (mixer_ && mixer_->phase() == Phase::Crossfading) return;
+    if (nextDeck_) nextDeck_->stop();
+    nextDeck_ = Deck::empty();
+    nextDeckPtr_.store(nextDeck_.get());
+    hasNext_.store(false);
+    nextTrack_ = Track{};
+    clearDiagnostics();
+    if (hasCurrent_.load() && currentDeck_) rebuildMixer();
   }
 
   void applySkip() {
@@ -940,7 +1013,7 @@ class Engine final : public IAudioEngine {
     hasNext_.store(false);
     nextPreparing_.store(false);
     skipWhenReady_.store(false);
-    seekPending_.store(false);
+    seekPendingToken_.store(0);
     playDesired_.store(false);
     paused_.store(false);
     positionBase_.store(0);
@@ -1138,7 +1211,8 @@ class Engine final : public IAudioEngine {
   std::atomic<bool> startedEmitted_{false};
   std::atomic<bool> endedEmitted_{false};
   std::atomic<bool> decodeErrorEmitted_{false};
-  std::atomic<bool> seekPending_{false};
+  // Load-token of the in-flight seek preparation, 0 = none.
+  std::atomic<std::uint64_t> seekPendingToken_{0};
   std::atomic<double> volume_{1.0};
   std::atomic<std::int64_t> lastDeviceResult_{0};
   std::atomic<bool> muted_{false};
