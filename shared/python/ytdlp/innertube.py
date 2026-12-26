@@ -2690,7 +2690,8 @@ def home_recommendations_result(limit=30):
         diag = {"source": source, "client": client, "browseId": browse_id,
                 "state": "error", "httpStatus": 0, "received": 0,
                 "kept": 0, "code": "", "authProof": "", "shelf": "",
-                "shelfCount": 0, "pages": 0}
+                "shelfCount": 0, "shelfItemCount": 0,
+                "shelfSongCount": 0, "pages": 0}
         try:
             data, meta = _post_with_metadata(
                 host, "browse", client, {"browseId": browse_id},
@@ -2732,9 +2733,18 @@ def home_recommendations_result(limit=30):
                     shelves.append(shelf)
             shelves = shelves[:24]
             diag["shelfCount"] = len(shelves)
+            diag["shelfItemCount"] = sum(
+                len(shelf["items"]) for shelf in shelves)
+            diag["shelfSongCount"] = sum(
+                1 for shelf in shelves for item in shelf["items"]
+                if item.get("kind") == "song")
             # Flat tracks stay for existing surfaces: the Listen
-            # again songs when that shelf exists, else the previous
-            # document-order collection.
+            # again songs when that shelf exists, else the songs of
+            # every shelf across every page in server order. The
+            # anonymous home's first page can be playlist cards only,
+            # with the songs arriving in continuation shelves; the
+            # old first-page document-order collection returned zero
+            # tracks for it while the shelves themselves were full.
             tracks = []
             for shelf in shelves:
                 if _shelf_label_key(shelf["title"]) in \
@@ -2745,8 +2755,46 @@ def home_recommendations_result(limit=30):
                         diag["shelf"] = "listen-again"
                         break
             if not tracks:
-                tracks, diag["shelf"] = _home_tracks_with_shelf(
-                    pages[0], limit)
+                # A Listen again shelf the shelf parser dropped
+                # (odd contents shape) still wins over the rest.
+                for page in pages:
+                    page_tracks, kind = _home_tracks_with_shelf(
+                        page, limit)
+                    if kind == "listen-again" and page_tracks:
+                        tracks, diag["shelf"] = page_tracks, kind
+                        break
+            if not tracks:
+                seen_ids = set()
+                for shelf in shelves:
+                    for item in shelf["items"]:
+                        video_id = item.get("videoId") or item.get("id")
+                        if item.get("kind") != "song" or not video_id \
+                                or video_id in seen_ids:
+                            continue
+                        seen_ids.add(video_id)
+                        tracks.append(item)
+                        if len(tracks) >= limit:
+                            break
+                    if len(tracks) >= limit:
+                        break
+                if tracks:
+                    diag["shelf"] = "shelves"
+            if not tracks:
+                # No shelf songs at all (e.g. the TV shape): the
+                # previous document-order collection, now over
+                # every page instead of only the first.
+                seen_ids = set()
+                for page in pages:
+                    for track in _collect_home_tracks(page, limit):
+                        if track["videoId"] in seen_ids:
+                            continue
+                        seen_ids.add(track["videoId"])
+                        tracks.append(track)
+                        if len(tracks) >= limit:
+                            break
+                    if len(tracks) >= limit:
+                        break
+                diag["shelf"] = "document-order"
             diag["received"] = len(tracks)
             diag["kept"] = len(tracks)
             diag["state"] = "ok" if tracks or shelves else "empty"
@@ -2776,6 +2824,8 @@ def home_recommendations_result(limit=30):
                     "diagnostics": {"source": "web-music", "state": "ok",
                                     "shelf": attempts[-1]["shelf"],
                                     "shelfCount": attempts[-1]["shelfCount"],
+                                    "shelfItemCount": attempts[-1]["shelfItemCount"],
+                                    "shelfSongCount": attempts[-1]["shelfSongCount"],
                                     "attempts": attempts}}
         last = attempts[-1]
         if last["state"] == "expired" or (
@@ -2794,6 +2844,8 @@ def home_recommendations_result(limit=30):
                     "diagnostics": {"source": "oauth-tv", "state": "ok",
                                     "shelf": attempts[-1]["shelf"],
                                     "shelfCount": attempts[-1]["shelfCount"],
+                                    "shelfItemCount": attempts[-1]["shelfItemCount"],
+                                    "shelfSongCount": attempts[-1]["shelfSongCount"],
                                     "attempts": attempts}}
     # No usable account home: anonymous Music home. This is the
     # no-YouTube path (Spotify/Deezer/Apple Music people, new users):
@@ -2817,6 +2869,9 @@ def home_recommendations_result(limit=30):
                 "accountState": account_state,
                 "shelf": attempts[-1]["shelf"] if attempts else "",
                 "shelfCount": attempts[-1]["shelfCount"] if attempts else 0,
+                "shelfItemCount": attempts[-1]["shelfItemCount"] if attempts else 0,
+                "shelfSongCount": attempts[-1]["shelfSongCount"] if attempts else 0,
+                "code": attempts[-1]["code"] if attempts else "",
                 "attempts": attempts}}
 
 

@@ -1292,6 +1292,101 @@ class HomeShelvesTest(unittest.TestCase):
         self.assertEqual([t["videoId"] for t in result["tracks"]],
                          ["bbbbbbbbbbb"])
 
+    @staticmethod
+    def _playlist_card(playlist_id, title):
+        return {"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": title}]},
+            "subtitle": {"runs": [{"text": "Playlist • YouTube Music"}]},
+            "navigationEndpoint": {"browseEndpoint": {
+                "browseId": playlist_id}},
+            "overlay": {"musicItemThumbnailOverlayRenderer": {
+                "content": {"musicPlayButtonRenderer": {
+                    "playNavigationEndpoint": {"watchEndpoint": {
+                        "videoId": "12345678901",
+                        "playlistId": playlist_id}}}}}},
+            "thumbnailRenderer": {"musicThumbnailRenderer": {
+                "thumbnail": {"thumbnails": []}}},
+        }}
+
+    def _anonymous_home(self, page1, page2):
+        calls = []
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            calls.append((body, kwargs))
+            if body.get("continuation"):
+                return page2, {"httpStatus": 200}
+            return page1, {"httpStatus": 200}
+
+        snap = {"state": "disconnected", "signedIn": False,
+                "accountName": "", "avatarUrl": "",
+                "connectedAt": 0, "lastValidatedAt": 0, "code": ""}
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value=snap), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            result = innertube.home_recommendations_result(30)
+        return result, calls
+
+    def test_anonymous_playlist_only_first_page_songs_in_continuation(self):
+        # The anonymous home can open with playlist cards only; the
+        # songs arrive in continuation shelves. Flat tracks must
+        # come from those shelves (deduped, server order), not stay
+        # at zero from the first page alone.
+        page1 = {"contents": {"sectionListRenderer": {"contents": [
+            self._shelf("Playlists para você", [
+                self._playlist_card("PLaaaaaaaaaaaa", "Mix A"),
+                self._playlist_card("PLbbbbbbbbbbbb", "Mix B")]),
+        ], "continuations": [{"nextContinuationData": {
+            "continuation": "tok2"}}]}}}
+        page2 = {"continuationContents": {
+            "sectionListContinuation": {"contents": [
+                self._shelf("Músicas em alta", [
+                    self._song("ccccccccccc", "New"),
+                    self._song("ddddddddddd", "Hot")]),
+                self._shelf("Descobrir", [
+                    self._song("ccccccccccc", "New again"),
+                    self._song("eeeeeeeeeee", "Fresh")]),
+            ]}}}
+        result, calls = self._anonymous_home(page1, page2)
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["ccccccccccc", "ddddddddddd", "eeeeeeeeeee"])
+        self.assertEqual([s["title"] for s in result["shelves"]],
+                         ["Playlists para você", "Músicas em alta",
+                          "Descobrir"])
+        diag = result["diagnostics"]
+        self.assertEqual(diag["source"], "anonymous-music")
+        self.assertEqual(diag["shelf"], "shelves")
+        self.assertEqual(diag["shelfCount"], 3)
+        self.assertEqual(diag["shelfItemCount"], 6)
+        self.assertEqual(diag["shelfSongCount"], 4)
+        self.assertEqual(diag["attempts"][0]["pages"], 2)
+        # Anonymous stays anonymous on both pages: no account
+        # required, no auth mode, so nothing lands in any history.
+        for _body, kwargs in calls:
+            self.assertFalse(kwargs.get("account_required"))
+            self.assertEqual(kwargs.get("auth_mode"), "none")
+
+    def test_listen_again_in_continuation_still_wins(self):
+        page1 = {"contents": {"sectionListRenderer": {"contents": [
+            self._shelf("Playlists para você", [
+                self._playlist_card("PLaaaaaaaaaaaa", "Mix A")]),
+        ], "continuations": [{"nextContinuationData": {
+            "continuation": "tok2"}}]}}}
+        page2 = {"continuationContents": {
+            "sectionListContinuation": {"contents": [
+                self._shelf("Músicas em alta", [
+                    self._song("ccccccccccc", "New")]),
+                self._shelf("Ouvir de novo", [
+                    self._song("bbbbbbbbbbb", "Again")]),
+            ]}}}
+        result, _calls = self._anonymous_home(page1, page2)
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["bbbbbbbbbbb"])
+        self.assertEqual(result["diagnostics"]["shelf"],
+                         "listen-again")
+
 
 class VisionosPlayerHostTest(unittest.TestCase):
     """The clip depends on VISIONOS HLS: other anonymous clients answer

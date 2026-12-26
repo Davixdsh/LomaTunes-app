@@ -309,6 +309,8 @@ function sanitizeDiagnostics(diagnostics) {
     proofState: String(item?.proofState || ''),
     shelf: String(item?.shelf || ''),
     shelfCount: Number(item?.shelfCount) || 0,
+    shelfItemCount: Number(item?.shelfItemCount) || 0,
+    shelfSongCount: Number(item?.shelfSongCount) || 0,
   });
   return {
     source: String(diagnostics?.source || 'none'),
@@ -317,6 +319,9 @@ function sanitizeDiagnostics(diagnostics) {
     exhausted: diagnostics?.exhausted === true,
     shelf: String(diagnostics?.shelf || ''),
     shelfCount: Number(diagnostics?.shelfCount) || 0,
+    shelfItemCount: Number(diagnostics?.shelfItemCount) || 0,
+    shelfSongCount: Number(diagnostics?.shelfSongCount) || 0,
+    code: String(diagnostics?.code || ''),
     attempts: Array.isArray(diagnostics?.attempts)
       ? diagnostics.attempts.map(attempt) : [],
   };

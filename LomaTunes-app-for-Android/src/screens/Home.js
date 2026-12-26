@@ -215,18 +215,28 @@ export default function HomeScreen({ navigation }) {
       setAccountShelves(normalizedShelves);
       setRecMeta({loading: false, notice: '', ...meta});
       try {
-        logEvent('INNERTUBE', 'Home: recomendações carregadas', {detail: {
-          source: diagnostics?.source || meta.source || 'none',
-          state: diagnostics?.state || 'ok',
-          kept: tracks?.length || 0,
-          shelf: diagnostics?.shelf || '',
-          shelfCount: diagnostics?.shelfCount || normalizedShelves.length,
-          attempts: (diagnostics?.attempts || []).map(a => ({
-            source: a.source, state: a.state, httpStatus: a.httpStatus,
-            received: a.received, kept: a.kept, code: a.code,
-            shelf: a.shelf || '',
-          })),
-        }});
+        const attempts = (diagnostics?.attempts || []).map(a => ({
+          source: a.source, state: a.state, httpStatus: a.httpStatus,
+          received: a.received, kept: a.kept, code: a.code,
+          shelf: a.shelf || '', shelfCount: a.shelfCount || 0,
+          shelfItemCount: a.shelfItemCount || 0,
+          shelfSongCount: a.shelfSongCount || 0, pages: a.pages || 0,
+        }));
+        const empty = !normalized.length && !normalizedShelves.length;
+        logEvent('INNERTUBE',
+          empty ? 'Home: recomendações vazias' : 'Home: recomendações carregadas',
+          {level: empty ? 'warn' : 'info', detail: {
+            source: diagnostics?.source || meta.source || 'none',
+            state: diagnostics?.state || (empty ? 'empty' : 'ok'),
+            code: diagnostics?.code
+              || attempts.find(a => a.code)?.code || '',
+            kept: tracks?.length || 0,
+            shelf: diagnostics?.shelf || '',
+            shelfCount: diagnostics?.shelfCount || normalizedShelves.length,
+            shelfItemCount: diagnostics?.shelfItemCount || 0,
+            shelfSongCount: diagnostics?.shelfSongCount || 0,
+            attempts,
+          }});
       } catch (_) {}
     };
     try {
@@ -242,8 +252,13 @@ export default function HomeScreen({ navigation }) {
       // it were this person's taste (0.4.2 showed generic popular
       // songs under a "your account failed" notice).
       let accountNotice = '';
+      // The first youtubeHome already carries the anonymous fallback
+      // in its result when no account home answered; the starter
+      // shelf below reuses it instead of browsing a second time.
+      let firstHome = null;
       if (webSigned || oauthSigned || status?.web?.state === 'expired') {
         const result = await youtubeHome(30).catch(() => null);
+        firstHome = result;
         if (stale()) return;
         const diagnostics = result?.diagnostics || {};
         const accountSource = diagnostics.source === 'web-music' || diagnostics.source === 'oauth-tv';
@@ -269,7 +284,10 @@ export default function HomeScreen({ navigation }) {
         // honestly labelled. The anonymous tracks in `result` are
         // deliberately not shown as personal recommendations.
       }
-      const seed = await localRecommendationSeed().catch(() => null);
+      const currentUser = await getCurrentUser().catch(() => null);
+      if (stale()) return;
+      const seed = await localRecommendationSeed(currentUser?.uid || null)
+        .catch(() => null);
       if (stale()) return;
       if (seed?.videoId) {
         const radio = await youtubeRadio(seed.videoId, 30, true).catch(() => null);
@@ -287,19 +305,31 @@ export default function HomeScreen({ navigation }) {
           return;
         }
       }
-      const starter = await youtubeHome(30).catch(() => null);
+      const starter = firstHome || await youtubeHome(30).catch(() => null);
       if (stale()) return;
+      // Shelves alone are a working Home (the anonymous first page
+      // can be playlist cards with songs only in continuation
+      // shelves): the failure notice is only for a truly empty
+      // answer, no tracks AND no shelves.
+      const starterEmpty = !(starter?.tracks || []).length
+        && !(starter?.shelves || []).length;
       apply(starter?.tracks || [], {
         title: seed?.videoId ? 'Recomendado para você' : 'Para começar',
         subtitle: seed?.videoId
           ? 'Músicas populares para entrar direto, sem pesquisar.'
           : 'Músicas populares para entrar direto, sem pesquisar e sem conta. Conforme você ouvir, esta tela fica com a sua cara.',
-        notice: accountNotice || ((starter?.tracks || []).length ? '' :
-          'Não consegui carregar músicas agora. Verifique a conexão e puxe para atualizar.'),
+        notice: accountNotice || (starterEmpty ?
+          'Não consegui carregar músicas agora. Verifique a conexão e puxe para atualizar.' : ''),
         source: starter?.diagnostics?.source || 'anonymous',
       }, starter?.diagnostics, starter?.shelves || []);
-    } catch (_) {
+    } catch (err) {
       if (!stale()) {
+        try {
+          logEvent('INNERTUBE', 'Home: recomendações falharam', {
+            level: 'warn',
+            detail: {code: err?.code || 'home-recs-failed', attempts: []},
+          });
+        } catch (_) {}
         setRecMeta(previous => ({...previous, loading: false,
           notice: 'Não consegui carregar recomendações agora. Puxe para atualizar.'}));
       }

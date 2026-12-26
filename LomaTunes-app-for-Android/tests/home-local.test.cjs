@@ -235,6 +235,66 @@ function guestHarness(extraMocks = {}) {
     await act(async () => tree.unmount());
   });
 
+  await test('mounted Home: shelves-only starter reuses first browse, no failure notice, seed uses uid', async () => {
+    const rn = {
+      View: 'View', Text: 'Text', ScrollView: 'ScrollView', FlatList: 'FlatList',
+      TouchableOpacity: 'TouchableOpacity', RefreshControl: 'RefreshControl',
+      ActivityIndicator: 'ActivityIndicator',
+      StyleSheet: { create: x => x },
+      useWindowDimensions: () => ({ width: 1000 }),
+      Platform: { OS: 'android', isTV: false },
+      NativeModules: {},
+      BackHandler: { addEventListener: () => ({ remove() {} }) },
+      AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    };
+    const h = harness({
+      'react-native': rn,
+      '../components/MusicCard': ({ track }) => React.createElement('MusicCard', { title: track.title }),
+      '../components/TrackArtwork': () => React.createElement('Artwork'),
+      '../components/Focusable': ({ children }) => React.createElement('Focusable', null, children),
+    });
+    // Local taste exists for this profile: the seed only finds it
+    // when Home passes the uid (no uid used to mean no seed ever).
+    const user = await h.load('src/services/userService.js').getCurrentUser();
+    const music = h.load('src/services/musicService.js');
+    await music.reportPlay(user.uid, song('abcdefghijk', 'Dynamite', 'BTS'));
+    let homeCalls = 0;
+    const radioSeeds = [];
+    h.bridge.youtubeAuthStatus = async () => ({
+      signedIn: true, oauth: { signedIn: false },
+      web: { signedIn: true, state: 'connected' },
+    });
+    // Account home answered with the anonymous fallback: no flat
+    // tracks, but real shelves (playlist cards first page).
+    h.bridge.youtubeHome = async () => {
+      homeCalls++;
+      return {
+        tracks: [],
+        shelves: [{ title: 'Playlists para você', items: [
+          { kind: 'playlist', id: 'PLaaaaaaaaaaaa', playlistId: 'PLaaaaaaaaaaaa', title: 'Mix A' },
+        ] }],
+        diagnostics: { source: 'anonymous-music', shelf: 'shelves', shelfCount: 1, shelfSongCount: 0 },
+      };
+    };
+    h.bridge.youtubeRadio = async (videoId) => {
+      radioSeeds.push(videoId);
+      return { tracks: [] };
+    };
+    const Home = h.load('src/screens/Home.js').default;
+    let tree;
+    await act(async () => {
+      tree = renderer.create(React.createElement(Home, { navigation: { navigate() {} } }));
+    });
+    assert.deepEqual(radioSeeds, ['abcdefghijk'], 'local seed found via uid');
+    assert.equal(homeCalls, 1, 'starter reuses the first youtubeHome');
+    const texts = tree.root.findAllByType('Text')
+      .flatMap(node => [node.props.children].flat().filter(c => typeof c === 'string'));
+    assert.ok(texts.includes('Playlists para você'), texts.join(' | '));
+    assert.ok(!texts.some(t => t.includes('Não consegui carregar músicas agora')),
+      'shelves present: no failure notice');
+    await act(async () => tree.unmount());
+  });
+
   await test('Home never renders the raw technical error message', () => {
     const source = fs.readFileSync(
       path.join(__dirname, '..', 'src', 'screens', 'Home.js'), 'utf8');
