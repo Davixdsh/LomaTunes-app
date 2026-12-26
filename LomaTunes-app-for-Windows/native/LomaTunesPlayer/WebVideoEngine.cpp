@@ -1030,9 +1030,9 @@ std::string Str(JsonObject const& object, const wchar_t* key) {
              : std::string{};
 }
 
-bool SameControl(
-    winrt::Microsoft::UI::Xaml::Controls::WebView2 const& a,
-    winrt::Microsoft::UI::Xaml::Controls::WebView2 const& b) {
+bool SameController(
+    webview2::CoreWebView2CompositionController const& a,
+    webview2::CoreWebView2CompositionController const& b) {
   if (!a || !b) return false;
   return winrt::get_abi(a.as<winrt::Windows::Foundation::IUnknown>()) ==
          winrt::get_abi(b.as<winrt::Windows::Foundation::IUnknown>());
@@ -1061,27 +1061,37 @@ void WebVideoEngine::Notify(bool ended) {
 }
 
 void WebVideoEngine::Attach(
-    winrt::Microsoft::UI::Xaml::Controls::WebView2 const& control,
+    webview2::CoreWebView2CompositionController const& controller,
     winrt::Microsoft::UI::Dispatching::DispatcherQueue const& dispatcher) {
+  bool visible = false;
   {
     std::lock_guard lock(m_mutex);
-    if (SameControl(m_control, control) && m_coreReady) return;
-    m_control = control;
+    if (SameController(m_controller, controller) && m_coreReady) return;
+    m_controller = controller;
     m_dispatcher = dispatcher;
     m_coreReady = false;
     m_pageReady = false;
     m_coreFailed = false;
+    visible = m_surfaceVisible;
   }
   player_log::Write("webvideo attach");
-  EnsureCore(control);
+  // A load/failure that ran while the controller was being
+  // created already recorded its show/hide; apply it now so a
+  // failed clip never resurrects as a black/grey surface.
+  try {
+    controller.IsVisible(visible);
+  } catch (...) {
+  }
+  StartCore(controller);
 }
 
 void WebVideoEngine::Detach(
-    winrt::Microsoft::UI::Xaml::Controls::WebView2 const& control) {
+    webview2::CoreWebView2CompositionController const& controller) {
   {
     std::lock_guard lock(m_mutex);
-    if (!SameControl(m_control, control)) return;
-    m_control = nullptr;
+    if (!SameController(m_controller, controller)) return;
+    m_controller = nullptr;
+    m_surfaceVisible = false;
     m_coreReady = false;
     m_pageReady = false;
     m_pendingLoadJson.clear();
@@ -1104,6 +1114,19 @@ void WebVideoEngine::Detach(
   player_log::Write("webvideo detach");
 }
 
+void WebVideoEngine::MarkCoreFailed() {
+  {
+    std::lock_guard lock(m_mutex);
+    m_coreFailed = true;
+  }
+  player_log::Write("webvideo core failed hosting");
+  // Fail settles/notifies a waiting Load and hides the surface;
+  // with no Load waiting, m_coreFailed makes the next Load
+  // reject immediately. Either way JS restores audio.
+  Fail("WEBVIEW2_RUNTIME_MISSING",
+       "O componente WebView2 nao abriu o videoclipe.");
+}
+
 void WebVideoEngine::SetResizeMode(std::string mode) {
   {
     std::lock_guard lock(m_mutex);
@@ -1113,15 +1136,14 @@ void WebVideoEngine::SetResizeMode(std::string mode) {
               JsonEscape(mode) + "\"}");
 }
 
-winrt::fire_and_forget WebVideoEngine::EnsureCore(
-    winrt::Microsoft::UI::Xaml::Controls::WebView2 control) {
+void WebVideoEngine::StartCore(
+    webview2::CoreWebView2CompositionController const& controller) {
   try {
-    co_await control.EnsureCoreWebView2Async();
-    auto core = control.CoreWebView2();
+    auto core = controller.CoreWebView2();
     if (!core) throw winrt::hresult_error(E_FAIL, L"no core");
     {
       std::lock_guard lock(m_mutex);
-      if (!SameControl(m_control, control)) co_return;
+      if (!SameController(m_controller, controller)) return;
     }
     ConfigureCore(core);
     {
@@ -1138,7 +1160,7 @@ winrt::fire_and_forget WebVideoEngine::EnsureCore(
       }
       Fail("WEBVIDEO_PAGE_ERROR",
            "A pagina local do videoclipe nao foi preparada.");
-      co_return;
+      return;
     }
     // Deny: only navigation to the page host itself is served;
     // no other origin can read the page folder. The local remux
@@ -1510,6 +1532,11 @@ void WebVideoEngine::Fail(std::string code, std::string message,
     std::lock_guard lock(m_mutex);
     m_localMediaPath.clear();
     m_localMediaSegment.clear();
+    // A queued load must never be released by a page-ready that
+    // arrives after this failure (controller creation is async,
+    // so the page can become ready after the load already
+    // failed or timed out).
+    m_pendingLoadJson.clear();
     m_state.loaded = false;
     m_state.firstFrameReady = false;
     m_state.playing = false;
@@ -1533,25 +1560,26 @@ void WebVideoEngine::Fail(std::string code, std::string message,
 
 void WebVideoEngine::SetSurfaceVisible(bool visible) {
   // Davi 0.5.8: audio came back but the grey surface stayed. Hiding
-  // is owned here, not only by React unmount: failure/unload
-  // collapse the control so cover/lyrics show again with no grey
-  // residue, even if the island outlives the component. While
-  // loading, the shared cover/lyrics/loading overlay covers the
-  // surface until the first frame, so showing it at load start
-  // never paints grey over the cover.
-  winrt::Microsoft::UI::Xaml::Controls::WebView2 control{nullptr};
+  // is owned here, not only by React unmount: failure/unload set
+  // the controller invisible (transparent, not rendered) so
+  // cover/lyrics show again with no grey residue, even if the
+  // island outlives the component. While loading, the shared
+  // cover/lyrics/loading overlay covers the surface until the
+  // first frame, so showing it at load start never paints grey
+  // over the cover. The flag is recorded even with no controller
+  // yet (async creation) and applied at Attach.
+  webview2::CoreWebView2CompositionController controller{nullptr};
   winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
   {
     std::lock_guard lock(m_mutex);
-    control = m_control;
+    m_surfaceVisible = visible;
+    controller = m_controller;
     dispatcher = m_dispatcher;
   }
-  if (!control) return;
-  auto apply = [control, visible] {
+  if (!controller) return;
+  auto apply = [controller, visible] {
     try {
-      control.Visibility(visible
-                             ? winrt::Microsoft::UI::Xaml::Visibility::Visible
-                             : winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
+      controller.IsVisible(visible);
     } catch (...) {
     }
   };
@@ -1565,17 +1593,17 @@ void WebVideoEngine::SetSurfaceVisible(bool visible) {
 }
 
 void WebVideoEngine::PostCommand(std::string json) {
-  winrt::Microsoft::UI::Xaml::Controls::WebView2 control{nullptr};
+  webview2::CoreWebView2CompositionController controller{nullptr};
   winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
   {
     std::lock_guard lock(m_mutex);
-    if (!m_coreReady || !m_pageReady || !m_control) return;
-    control = m_control;
+    if (!m_coreReady || !m_pageReady || !m_controller) return;
+    controller = m_controller;
     dispatcher = m_dispatcher;
   }
-  auto post = [control, json] {
+  auto post = [controller, json] {
     try {
-      auto core = control.CoreWebView2();
+      auto core = controller.CoreWebView2();
       if (core) core.PostWebMessageAsJson(winrt::to_hstring(json));
     } catch (...) {
     }
@@ -1698,6 +1726,7 @@ WebVideoState WebVideoEngine::Load(
       }
     }
     m_loadSettled = true;
+    m_pendingLoadJson.clear();
     player_log::Write("webvideo load timeout generation=" +
                       std::to_string(generation) + " coreReady=" +
                       (m_coreReady ? "1" : "0") + " pageReady=" +

@@ -24,20 +24,42 @@ const webHeader = () => read('native/LomaTunesPlayer/WebVideoEngine.h');
 const engine = () => read('native/LomaTunesPlayer/PlayerEngine.cpp');
 const view = () => read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
 
-test('clip surface is WebView2 in the island, not MediaPlayerElement', () => {
+test('clip surface is WebView2 visual hosting, not XamlIsland/MediaPlayerElement', () => {
   const src = view();
-  assert.match(src, /Controls::WebView2\{\}/);
+  // Microsoft does not support the WinUI WebView2 control inside
+  // a XamlIsland: it painted grey while clip audio played, on
+  // every version. The supported path is a composition
+  // controller rendering into a system ContainerVisual island.
+  assert.doesNotMatch(src, /Microsoft\.UI\.Xaml/);
   assert.doesNotMatch(src, /MediaPlayerElement/);
   assert.doesNotMatch(src, /SetMediaPlayer/);
-  assert.match(src, /WebVideoEngine::Instance\(\)\.Attach\(m_element, m_dispatcher\)/);
-  assert.match(src, /WebVideoEngine::Instance\(\)\.Detach\(m_element\)/);
-  assert.match(src, /m_element\.Close\(\)/);
-  assert.match(src, /IsHitTestVisible\(false\)/);
-  // Isolated profile, never the web-session login folder.
-  assert.match(src, /WEBVIEW2_USER_DATA_FOLDER/);
+  assert.match(src, /CreateCoreWebView2CompositionControllerAsync/);
+  assert.match(src, /ContentIsland::\s*CreateForSystemVisual\(m_dispatcher, m_rootVisual\)/);
+  assert.match(src, /controller\.RootVisualTarget\(self->m_targetVisual\)/);
+  assert.match(src, /ContentIslandComponentView>\(\)\s*\.Connect\(m_island\)/);
+  assert.match(src, /WebVideoEngine::Instance\(\)\.Attach\(controller,/);
+  assert.match(src, /WebVideoEngine::Instance\(\)\.Detach\(m_controller\)/);
+  assert.match(src, /m_controller\.Close\(\)/);
+  assert.match(src, /m_island\.Close\(\)/);
+  // Explicit environment (WebSessionWindow pattern): isolated
+  // profile, never the web-session login folder, autoplay as an
+  // environment option instead of process environment variables.
+  assert.match(src, /CoreWebView2Environment::CreateWithOptionsAsync/);
+  assert.match(src, /CoreWebView2EnvironmentOptions/);
+  assert.match(src, /AdditionalBrowserArguments/);
+  assert.doesNotMatch(src, /WEBVIEW2_USER_DATA_FOLDER|WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS/);
   assert.match(src, /webview2-video/);
-  assert.doesNotMatch(src, /\\\\web-session|WebSessionWindow/);
+  assert.doesNotMatch(src, /\\\\web-session|WebSessionWindow\.h|OpenWebSessionLogin/);
   assert.match(src, /--autoplay-policy=no-user-gesture-required/);
+  // Bounds/rasterization from Fabric layout metrics; the
+  // controller must not fight them with monitor-scale tracking.
+  assert.match(src, /CoreWebView2BoundsMode::UseRasterizationScale/);
+  assert.match(src, /ShouldDetectMonitorScaleChanges\(false\)/);
+  assert.match(src, /m_controller\.RasterizationScale\(m_pointScaleFactor\)/);
+  assert.match(src, /m_controller\.Bounds\(/);
+  // Creation failure is an engine error (JS restores audio),
+  // never a silent grey surface.
+  assert.match(src, /MarkCoreFailed\(\)/);
 });
 
 test('MP4 only: no adaptive player library, manifest or bridge loader', () => {
@@ -320,14 +342,21 @@ test('player contract: MP4 guard before load, commands, SMTC delegate', () => {
 test('failed clip hides the surface: no grey residue over audio', () => {
   const src = web();
   assert.match(src, /SetSurfaceVisible\(false\)/);
-  assert.match(src, /Visibility::Collapsed/);
+  // Controller IsVisible=false is transparent/not rendered; the
+  // flag is recorded before async controller creation finishes
+  // and applied at Attach, so a failure cannot resurrect.
+  assert.match(src, /controller\.IsVisible\(visible\)/);
+  assert.match(src, /m_surfaceVisible = visible;/);
+  assert.match(src, /visible = m_surfaceVisible;/);
   assert.match(src, /SetSurfaceVisible\(true\)/);
   const adapter = read('src/adapters/expo-av.windows.js');
   assert.match(adapter, /active=\{surfaceActive\}/);
   assert.match(adapter, /setSurfaceActive\(false\)/);
   assert.match(adapter, /if \(!surfaceActive\) return null;/);
   const viewSrc = view();
-  assert.match(viewSrc, /m_island\.Content\(nullptr\)/);
+  // Inactive hides the island root; teardown closes island and
+  // controller with the component view.
+  assert.match(viewSrc, /m_rootVisual\.IsVisible\(m_active\)/);
   assert.match(viewSrc, /video-surface active=/);
   // Page error clears the element source.
   assert.match(src, /function fail\(code,http\)\{/);

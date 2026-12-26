@@ -108,17 +108,21 @@ test('native engine covers SMTC, adaptive, range headers, no url logging', () =>
 
 test('fabric video component registered and codegen present', () => {
   const view = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  // Real pixels: WebView2 (Chromium, isolated processes) in a
-  // XamlIsland connected through the ContentIslandComponentView.
-  // Media Foundation rejected the clip stream even as H.264 720p
-  // (0.5.7) after the 0.5.6 shell collapse; audio keeps the
-  // single MediaPlayer behind the same status contract.
+  // Real pixels: WebView2 (Chromium, isolated processes) via a
+  // composition controller into a system ContainerVisual island
+  // connected through the ContentIslandComponentView. The WinUI
+  // WebView2 control in a XamlIsland is unsupported and painted
+  // grey with playing audio; Media Foundation rejected the clip
+  // stream even as H.264 720p (0.5.7) after the 0.5.6 shell
+  // collapse; audio keeps the single MediaPlayer behind the
+  // same status contract.
   assert.ok(view.includes('SetContentIslandComponentViewInitializer'));
-  assert.ok(view.includes('Controls::WebView2'));
+  assert.ok(view.includes('CreateCoreWebView2CompositionControllerAsync'));
   assert.ok(!view.includes('MediaPlayerElement'));
-  assert.ok(view.includes('XamlIsland'));
-  assert.ok(view.includes('WebVideoEngine::Instance().Attach(m_element, m_dispatcher)'));
-  assert.ok(view.includes('IsHitTestVisible(false)'));
+  assert.ok(!view.includes('Microsoft.UI.Xaml'));
+  assert.ok(view.includes('CreateForSystemVisual'));
+  assert.ok(view.includes('RootVisualTarget'));
+  assert.ok(view.includes('WebVideoEngine::Instance().Attach(controller,'));
   assert.ok(view.includes('Destroying'), 'island teardown tied to view lifetime');
   assert.ok(!view.includes('CreateSurfaceBrush'), 'no empty brush surface');
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
@@ -238,7 +242,11 @@ test('flip/history/token audit guards', () => {
   assert.match(engine, /beyondReported/);
   const surface = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
   assert.match(surface, /DefaultBackgroundColor/);
-  assert.match(surface, /HorizontalAlignment::Stretch/);
+  // Surface fills the Fabric frame: target visual relative size
+  // plus controller bounds from layout metrics (was XAML stretch
+  // alignment in the unsupported XamlIsland hosting).
+  assert.match(surface, /RelativeSizeAdjustment\(\{1\.0f, 1\.0f\}\)/);
+  assert.match(surface, /m_controller\.Bounds\(/);
   // Token: web clients only, fresh-token retry, account recs wired.
   const innertube = read('../shared/python/ytdlp/innertube.py');
   assert.match(innertube, /auth_mode == "web"/);

@@ -1,172 +1,85 @@
 #include "pch.h"
 #include "AppIdentity.h"
 #include "LomaTunesVideoView.h"
-#include "PlayerEngine.h"
 #include "WebVideoEngine.h"
 #include "PlayerLog.h"
 
-#include <chrono>
-
+#include <winrt/Microsoft.UI.Content.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
-#include <winrt/Microsoft.UI.Xaml.Hosting.h>
-#include <winrt/Microsoft.UI.Xaml.Markup.h>
-#include <winrt/Microsoft.UI.Xaml.Media.h>
-#include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
-#include <winrt/Windows.UI.Xaml.Interop.h>
+#include <winrt/Microsoft.Web.WebView2.Core.h>
+#include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.h>
+#include <winrt/Windows.UI.Composition.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
 
 namespace winrt::LomaTunesWindows::implementation {
 
 namespace {
-// The app is a ReactNativeWin32App and never creates a
-// Microsoft.UI.Xaml.Application (the same root cause that crashed
-// the web-login window in 0.4.2). Microsoft's XAML-islands hosting
-// recipe for a Win32 host, in order: STA + dispatcher queue (RNW's
-// composition thread provides both), an Application that supplies
-// XAML metadata (IXamlMetadataProvider delegating to
-// XamlControlsXamlMetaDataProvider) with XamlControlsResources
-// merged, then WindowsXamlManager::InitializeForCurrentThread()
-// before any UIElement/island is created.
-//
-// Davi's 0.5.1 log proved the previous order wrong: the manager was
-// initialized FIRST (which materializes a bare Application with no
-// metadata provider -- "xaml application existing"), and merging
-// XamlControlsResources into that bare Application failed with
-// E_FAIL (-2147467259), leaving built-in controls without their
-// theme/template resources. Create our provider Application first,
-// initialize the manager second, merge third, and log each stage
-// (including whether an existing Application carries a provider)
-// so one log line distinguishes the causes.
-struct VideoXamlApplication
-    : winrt::Microsoft::UI::Xaml::ApplicationT<
-          VideoXamlApplication,
-          winrt::Microsoft::UI::Xaml::Markup::IXamlMetadataProvider> {
-  winrt::Microsoft::UI::Xaml::Markup::IXamlType GetXamlType(
-      winrt::Windows::UI::Xaml::Interop::TypeName const& type) {
-    return m_provider.GetXamlType(type);
-  }
-  winrt::Microsoft::UI::Xaml::Markup::IXamlType GetXamlType(
-      winrt::hstring const& fullName) {
-    return m_provider.GetXamlType(fullName);
-  }
-  winrt::com_array<winrt::Microsoft::UI::Xaml::Markup::XmlnsDefinition>
-  GetXmlnsDefinitions() {
-    return m_provider.GetXmlnsDefinitions();
-  }
+namespace webview2 = winrt::Microsoft::Web::WebView2::Core;
 
- private:
-  winrt::Microsoft::UI::Xaml::XamlTypeInfo::
-      XamlControlsXamlMetaDataProvider m_provider;
+// The composition controller needs the HWND of the window its
+// visual tree will live under (input/DPI parenting; the pixels
+// themselves go into RootVisualTarget). Initialize runs on the
+// RNW UI STA that owns the main window, so enumerate that
+// thread's top-level windows first and take the largest visible
+// one; fall back to the known window title (the miniplayer's
+// route back to the main window), then to the foreground window
+// when it belongs to this process. No HWND is a hosting failure
+// the engine reports, never a silent grey surface.
+struct WindowSearch {
+  HWND best = nullptr;
+  int64_t bestArea = 0;
 };
 
-// Merge XamlControlsResources once; stage-tagged so a failure says
-// whether construction or Append threw. Returns true when merged
-// (or already present). Bounded retry: if the first attempt runs
-// before the XAML core/island is up, the element Loaded handler
-// retries exactly once -- never a loop.
-bool g_controlsResourcesMerged = false;
-int g_controlsResourcesAttempts = 0;
-bool MergeControlsResources(
-    winrt::Microsoft::UI::Xaml::Application const& application) {
-  if (g_controlsResourcesMerged || !application) return g_controlsResourcesMerged;
-  if (g_controlsResourcesAttempts >= 2) return false;
-  ++g_controlsResourcesAttempts;
-  const char* stage = "inspect";
-  try {
-    auto dictionaries = application.Resources().MergedDictionaries();
-    for (auto const& dictionary : dictionaries) {
-      if (dictionary.try_as<winrt::Microsoft::UI::Xaml::Controls::
-                                XamlControlsResources>()) {
-        g_controlsResourcesMerged = true;
-        lomatunes::player_log::Write(
-            "video-surface xaml controls resources existing count=" +
-            std::to_string(static_cast<int64_t>(dictionaries.Size())));
-        return true;
+BOOL CALLBACK EnumThreadWindow(HWND hwnd, LPARAM param) {
+  auto* search = reinterpret_cast<WindowSearch*>(param);
+  if (IsWindowVisible(hwnd) && GetAncestor(hwnd, GA_ROOT) == hwnd &&
+      !GetWindow(hwnd, GW_OWNER)) {
+    RECT client{};
+    if (GetClientRect(hwnd, &client)) {
+      int64_t const area =
+          static_cast<int64_t>(client.right - client.left) *
+          static_cast<int64_t>(client.bottom - client.top);
+      if (area > search->bestArea) {
+        search->best = hwnd;
+        search->bestArea = area;
       }
     }
-    stage = "construct";
-    auto resources =
-        winrt::Microsoft::UI::Xaml::Controls::XamlControlsResources{};
-    stage = "append";
-    dictionaries.Append(resources);
-    g_controlsResourcesMerged = true;
-    lomatunes::player_log::Write(
-        "video-surface xaml controls resources merged attempt=" +
-        std::to_string(g_controlsResourcesAttempts) +
-        " count=" + std::to_string(static_cast<int64_t>(dictionaries.Size())));
-    return true;
-  } catch (winrt::hresult_error const& error) {
-    lomatunes::player_log::Write(
-        std::string("video-surface xaml controls resources failed stage=") +
-        stage + " attempt=" +
-        std::to_string(g_controlsResourcesAttempts) + " hr=" +
-        std::to_string(static_cast<int64_t>(error.code())));
-    return false;
-  } catch (...) {
-    lomatunes::player_log::Write(
-        std::string("video-surface xaml controls resources failed stage=") +
-        stage + " attempt=" +
-        std::to_string(g_controlsResourcesAttempts) + " unknown");
-    return false;
   }
+  return TRUE;
 }
 
-winrt::Microsoft::UI::Xaml::Application EnsureXamlApplication() {
-  static winrt::Microsoft::UI::Xaml::Application app = [] {
-    winrt::Microsoft::UI::Xaml::Application application{nullptr};
-    try {
-      application = winrt::Microsoft::UI::Xaml::Application::Current();
-    } catch (...) {}
-    if (application) {
-      bool const hasProvider =
-          application.try_as<winrt::Microsoft::UI::Xaml::Markup::
-                                 IXamlMetadataProvider>() != nullptr;
-      lomatunes::player_log::Write(
-          std::string("video-surface xaml application existing provider=") +
-          (hasProvider ? "1" : "0"));
-    } else {
-      try {
-        application = winrt::make<VideoXamlApplication>();
-        lomatunes::player_log::Write(
-            "video-surface xaml application created provider=1");
-      } catch (winrt::hresult_error const& error) {
-        lomatunes::player_log::Write(
-            "video-surface xaml application create failed hr=" +
-            std::to_string(static_cast<int64_t>(error.code())));
-      } catch (...) {
-        lomatunes::player_log::Write(
-            "video-surface xaml application create failed unknown");
-      }
-    }
-    return application;
-  }();
-  // Manager after the Application, per the hosting recipe; kept
-  // alive for the process. InitializeForCurrentThread returns the
-  // same instance on repeat calls (Windows App SDK 1.5+).
-  static winrt::Microsoft::UI::Xaml::Hosting::WindowsXamlManager manager =
-      [] {
-        try {
-          auto initialized = winrt::Microsoft::UI::Xaml::Hosting::
-              WindowsXamlManager::InitializeForCurrentThread();
-          lomatunes::player_log::Write(
-              "video-surface xaml manager initialized");
-          return initialized;
-        } catch (winrt::hresult_error const& error) {
-          lomatunes::player_log::Write(
-              "video-surface xaml manager failed hr=" +
-              std::to_string(static_cast<int64_t>(error.code())));
-          return winrt::Microsoft::UI::Xaml::Hosting::WindowsXamlManager{
-              nullptr};
-        } catch (...) {
-          lomatunes::player_log::Write(
-              "video-surface xaml manager failed unknown");
-          return winrt::Microsoft::UI::Xaml::Hosting::WindowsXamlManager{
-              nullptr};
-        }
-      }();
-  (void)manager;
-  MergeControlsResources(app);
-  return app;
+HWND FindParentWindow() {
+  WindowSearch search;
+  EnumThreadWindows(GetCurrentThreadId(), EnumThreadWindow,
+                    reinterpret_cast<LPARAM>(&search));
+  if (search.best) return search.best;
+  if (HWND byTitle =
+          FindWindowW(nullptr, lomatunes_identity::DisplayTitle().c_str())) {
+    return byTitle;
+  }
+  HWND foreground = GetForegroundWindow();
+  DWORD processId = 0;
+  if (foreground &&
+      GetWindowThreadProcessId(foreground, &processId) &&
+      processId == GetCurrentProcessId()) {
+    return foreground;
+  }
+  return nullptr;
+}
+
+// Isolated clip profile: dedicated user-data folder, never the
+// web-session login profile. Empty when LOCALAPPDATA is missing.
+std::wstring VideoUserDataFolder() {
+  wchar_t localAppData[MAX_PATH]{};
+  if (!GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
+    return {};
+  }
+  return std::wstring(localAppData) + L"\\" +
+         lomatunes_identity::DataFolderName() + L"\\webview2-video";
 }
 }  // namespace
 
@@ -178,10 +91,11 @@ void RegisterLomaTunesVideoViewNativeComponent(
       packageBuilder,
       [](winrt::Microsoft::ReactNative::Composition::
              IReactCompositionViewComponentBuilder const& builder) {
-        // Host the surface as a ContentIsland so the XamlIsland below can
-        // connect into the Fabric tree at this component's layout frame.
-        // This replaces the codegen ViewComponentView initializer, so it
-        // must create the user data the props handlers expect.
+        // Host the surface as a ContentIsland so the system-visual
+        // island below can connect into the Fabric tree at this
+        // component's layout frame. This replaces the codegen
+        // ViewComponentView initializer, so it must create the
+        // user data the props handlers expect.
         builder.SetContentIslandComponentViewInitializer(
             [](winrt::Microsoft::ReactNative::Composition::
                    ContentIslandComponentView const& view) {
@@ -197,9 +111,10 @@ void RegisterLomaTunesVideoViewNativeComponent(
 void LomaTunesVideoViewComponentView::Initialize(
     winrt::Microsoft::ReactNative::ComponentView const& view) noexcept {
   try {
-    // Initialize runs on the RNW composition/UI STA (the thread that
-    // owns the XamlIsland). Capture its dispatcher so clip commands
-    // from JS/worker threads marshal back to the WebView2 control.
+    // Initialize runs on the RNW composition/UI STA (the thread
+    // that owns the island and the main window). Capture its
+    // dispatcher so clip commands from JS/worker threads marshal
+    // back to the controller.
     m_dispatcher =
         winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
     lomatunes::player_log::Write(
@@ -209,9 +124,9 @@ void LomaTunesVideoViewComponentView::Initialize(
     // Subscribe to LayoutMetricsChanged directly, in addition to
     // the codegen UpdateLayoutMetrics handler: with the custom
     // ContentIsland initializer the handler alone left frame=0x0
-    // in Davi's 0.5.3 log while the island measured 1366x0.
-    // Subscribed before the island connects so the first layout
-    // pass is not missed; revoked in Teardown.
+    // in Davi's 0.5.3 log. Subscribed before the island connects
+    // so the first layout pass is not missed; revoked in
+    // Teardown.
     winrt::weak_ref<LomaTunesVideoViewComponentView> weakLayout{get_weak()};
     m_layoutMetricsChanged = view.LayoutMetricsChanged(
         winrt::auto_revoke,
@@ -222,100 +137,28 @@ void LomaTunesVideoViewComponentView::Initialize(
             self->ApplyLayoutMetrics(args.NewLayoutMetrics(), "event");
           }
         });
-    EnsureXamlApplication();
-    // Isolated clip profile: dedicated user-data folder (never the
-    // web-session login profile) and autoplay without a gesture,
-    // set before the control creates its environment. The runtime
-    // itself is guaranteed by the installer, as for the login.
-    try {
-      wchar_t localAppData[MAX_PATH]{};
-      if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
-        std::wstring folder = std::wstring(localAppData) +
-                              L"\\" + lomatunes_identity::DataFolderName() + L"\\webview2-video";
-        SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER", folder.c_str());
-      }
-      SetEnvironmentVariableW(
-          L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-          L"--autoplay-policy=no-user-gesture-required");
-    } catch (...) {}
-    m_element = winrt::Microsoft::UI::Xaml::Controls::WebView2{};
-    // The HUD and its touch handling are RN siblings above this surface;
-    // the element itself must never swallow pointer input.
-    m_element.IsHitTestVisible(false);
-    try {
-      m_element.DefaultBackgroundColor(winrt::Windows::UI::Colors::Black());
-    } catch (...) {}
-    m_element.HorizontalAlignment(
-        winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
-    m_element.VerticalAlignment(
-        winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
-    m_root = winrt::Microsoft::UI::Xaml::Controls::Grid{};
-    m_root.Background(winrt::Microsoft::UI::Xaml::Media::SolidColorBrush{
-        winrt::Windows::UI::Colors::Black()});
-    m_root.HorizontalAlignment(
-        winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
-    m_root.VerticalAlignment(
-        winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
-    m_root.IsHitTestVisible(false);
-    m_root.Children().Append(m_element);
+    // System-visual island: root container (sized from Fabric
+    // layout) with a target child WebView2 renders into. No
+    // brush anywhere: when the controller is hidden the surface
+    // is transparent and the RN cover/lyrics behind it show,
+    // with no grey residue. The HUD and its touch handling are
+    // RN siblings above this surface; nothing forwards pointer
+    // input to the page, which has no controls of its own.
+    m_compositor = winrt::Windows::UI::Composition::Compositor{};
+    m_rootVisual = m_compositor.CreateContainerVisual();
+    m_targetVisual = m_compositor.CreateContainerVisual();
+    m_targetVisual.RelativeSizeAdjustment({1.0f, 1.0f});
+    m_rootVisual.Children().InsertAtTop(m_targetVisual);
+    m_island = winrt::Microsoft::UI::Content::ContentIsland::
+        CreateForSystemVisual(m_dispatcher, m_rootVisual);
     ApplyFrameSize();
     ApplyProps();
-    // Hand the control to the clip engine; it creates the core,
-    // loads the local page and executes any pending flip load.
-    lomatunes::WebVideoEngine::Instance().Attach(m_element, m_dispatcher);
-    // Log the real element/root/island/frame sizes once loaded:
-    // the evidence that distinguishes layout-never-arrived from
-    // a clip that loaded but did not paint.
-    winrt::weak_ref<LomaTunesVideoViewComponentView> weakLoaded{get_weak()};
-    m_loaded = m_element.Loaded(
-        winrt::auto_revoke,
-        [weakLoaded](winrt::Windows::Foundation::IInspectable const&,
-                     winrt::Microsoft::UI::Xaml::RoutedEventArgs const&) {
-          if (auto self = weakLoaded.get()) {
-            // One bounded retry of the controls-resources merge now
-            // that the island/XAML core is demonstrably up (no-op
-            // once merged; capped at two attempts in total).
-            EnsureXamlApplication();
-            self->ApplyFrameSize();
-            int64_t islandWidth = 0;
-            int64_t islandHeight = 0;
-            try {
-              if (self->m_island) {
-                auto islandSize = self->m_island.ContentIsland().ActualSize();
-                islandWidth = static_cast<int64_t>(islandSize.x);
-                islandHeight = static_cast<int64_t>(islandSize.y);
-              }
-            } catch (...) {}
-            lomatunes::player_log::Write(
-                "video-surface element loaded size=" +
-                std::to_string(
-                    static_cast<int64_t>(self->m_element.ActualWidth())) +
-                "x" +
-                std::to_string(
-                    static_cast<int64_t>(self->m_element.ActualHeight())) +
-                " root=" +
-                std::to_string(static_cast<int64_t>(
-                    self->m_root ? self->m_root.ActualWidth() : 0)) +
-                "x" +
-                std::to_string(static_cast<int64_t>(
-                    self->m_root ? self->m_root.ActualHeight() : 0)) +
-                " island=" + std::to_string(islandWidth) + "x" +
-                std::to_string(islandHeight) +
-                " frame=" +
-                std::to_string(static_cast<int64_t>(self->m_frameWidth)) +
-                "x" +
-                std::to_string(static_cast<int64_t>(self->m_frameHeight)));
-          }
-        });
-
-    m_island = winrt::Microsoft::UI::Xaml::XamlIsland{};
-    m_island.Content(m_root);
     view.as<winrt::Microsoft::ReactNative::Composition::
                 ContentIslandComponentView>()
-        .Connect(m_island.ContentIsland());
-
-    // An orphaned island with a live element breaks input routing for the
-    // whole window, so teardown is tied to the component view's lifetime.
+        .Connect(m_island);
+    // An orphaned island with a live controller breaks input
+    // routing for the whole window, so teardown is tied to the
+    // component view's lifetime.
     winrt::weak_ref<LomaTunesVideoViewComponentView> weak{get_weak()};
     m_destroying = view.Destroying(
         winrt::auto_revoke,
@@ -324,67 +167,178 @@ void LomaTunesVideoViewComponentView::Initialize(
           if (auto self = weak.get()) self->Teardown();
         });
     lomatunes::player_log::Write("video-surface island connected");
+    // Environment + controller are async; the engine queues a
+    // load that starts before the page is ready.
+    CreateControllerAsync();
   } catch (winrt::hresult_error const& error) {
-    // Audio must keep working even if the island cannot be created; the
-    // log line is the evidence instead of a silent grey screen.
+    // Audio must keep working even if the island cannot be
+    // created; the log line plus the engine failure (JS restores
+    // audio) are the evidence instead of a silent grey screen.
     lomatunes::player_log::Write(
         "video-surface island failed hr=" +
         std::to_string(static_cast<int64_t>(error.code())));
+    lomatunes::WebVideoEngine::Instance().MarkCoreFailed();
     Teardown();
   } catch (...) {
     lomatunes::player_log::Write("video-surface island failed unknown");
+    lomatunes::WebVideoEngine::Instance().MarkCoreFailed();
     Teardown();
+  }
+}
+
+winrt::fire_and_forget
+LomaTunesVideoViewComponentView::CreateControllerAsync() {
+  const char* stage = "user-data-folder";
+  // The view can be destroyed while Chromium starts; after every
+  // co_await (including into the catch blocks) `this` is only
+  // touched through a strong ref from this weak ref.
+  winrt::weak_ref<LomaTunesVideoViewComponentView> weak{get_weak()};
+  try {
+    std::wstring const folder = VideoUserDataFolder();
+    if (folder.empty()) {
+      throw winrt::hresult_error(E_FAIL, L"no user data folder");
+    }
+    std::error_code ignored;
+    std::filesystem::create_directories(folder, ignored);
+    // Explicit environment, the WebSessionWindow pattern:
+    // dedicated folder and autoplay without a gesture as an
+    // environment option, not process environment variables
+    // (which also leaked into every other WebView2 in the app).
+    // The runtime itself is guaranteed by the installer, as for
+    // the login.
+    stage = "environment";
+    auto options = webview2::CoreWebView2EnvironmentOptions{};
+    options.AdditionalBrowserArguments(winrt::hstring(
+        L"--autoplay-policy=no-user-gesture-required"));
+    auto environment =
+        co_await webview2::CoreWebView2Environment::CreateWithOptionsAsync(
+            L"", winrt::hstring(folder), options);
+    auto self = weak.get();
+    if (!self || self->m_tornDown) co_return;
+    stage = "parent-window";
+    HWND const parent = FindParentWindow();
+    if (!parent) {
+      throw winrt::hresult_error(E_FAIL, L"no parent window");
+    }
+    stage = "controller";
+    auto windowReference =
+        webview2::CoreWebView2ControllerWindowReference::
+            CreateFromWindowHandle(static_cast<uint64_t>(
+                reinterpret_cast<uintptr_t>(parent)));
+    auto controller =
+        co_await environment.CreateCoreWebView2CompositionControllerAsync(
+            windowReference);
+    self = weak.get();
+    if (!self || self->m_tornDown) {
+      // The surface unmounted while Chromium started: close the
+      // controller instead of attaching it to a dead island.
+      try { controller.Close(); } catch (...) {}
+      co_return;
+    }
+    self->m_environment = environment;
+    self->m_controller = controller;
+    controller.RootVisualTarget(self->m_targetVisual);
+    controller.DefaultBackgroundColor(
+        winrt::Windows::UI::Color{255, 0, 0, 0});
+    // Bounds are DIP and RasterizationScale carries the point
+    // scale factor from Fabric layout; the controller must not
+    // also track the parent window's monitor scale and fight
+    // the layout metrics.
+    controller.BoundsMode(
+        webview2::CoreWebView2BoundsMode::UseRasterizationScale);
+    controller.ShouldDetectMonitorScaleChanges(false);
+    // Start hidden: Attach applies the engine's recorded surface
+    // visibility (a load that already failed stays hidden).
+    controller.IsVisible(false);
+    self->ApplyFrameSize();
+    lomatunes::player_log::Write(
+        "video-surface controller ready bounds=" +
+        std::to_string(static_cast<int64_t>(self->m_frameWidth)) + "x" +
+        std::to_string(static_cast<int64_t>(self->m_frameHeight)) +
+        " scale=" +
+        std::to_string(
+            static_cast<int64_t>(self->m_pointScaleFactor * 100)));
+    // Hand the controller to the clip engine; it configures the
+    // core, loads the local page and executes any pending flip
+    // load.
+    lomatunes::WebVideoEngine::Instance().Attach(controller,
+                                                 self->m_dispatcher);
+  } catch (winrt::hresult_error const& error) {
+    lomatunes::player_log::Write(
+        std::string("video-surface controller failed stage=") + stage +
+        " hr=" + std::to_string(static_cast<int64_t>(error.code())));
+    if (auto self = weak.get(); self && !self->m_tornDown) {
+      if (self->m_rootVisual) self->m_rootVisual.IsVisible(false);
+      lomatunes::WebVideoEngine::Instance().MarkCoreFailed();
+    }
+  } catch (...) {
+    lomatunes::player_log::Write(
+        std::string("video-surface controller failed stage=") + stage +
+        " unknown");
+    if (auto self = weak.get(); self && !self->m_tornDown) {
+      if (self->m_rootVisual) self->m_rootVisual.IsVisible(false);
+      lomatunes::WebVideoEngine::Instance().MarkCoreFailed();
+    }
   }
 }
 
 void LomaTunesVideoViewComponentView::Teardown() noexcept {
+  if (m_tornDown) return;
+  m_tornDown = true;
   try {
     m_destroying.revoke();
     m_layoutMetricsChanged.revoke();
-    m_loaded.revoke();
-    m_elementSizeChanged.revoke();
-    if (m_element) {
-      // Stop the clip and release its Chromium processes with the
-      // surface; audio (MediaPlayer) is untouched.
-      lomatunes::WebVideoEngine::Instance().Detach(m_element);
-      m_element.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
-      try { m_element.Close(); } catch (...) {}
-      m_element = nullptr;
+    if (m_controller) {
+      // Stop the clip and release its Chromium processes with
+      // the surface; audio (MediaPlayer) is untouched. Detach
+      // first so the engine revokes its core handlers before
+      // the controller closes.
+      lomatunes::WebVideoEngine::Instance().Detach(m_controller);
+      try { m_controller.IsVisible(false); } catch (...) {}
+      try { m_controller.Close(); } catch (...) {}
+      m_controller = nullptr;
     }
-    if (m_root) {
-      m_root.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
-      m_root.Children().Clear();
-      m_root = nullptr;
-    }
+    m_environment = nullptr;
+    if (m_rootVisual) m_rootVisual.IsVisible(false);
     if (m_island) {
       lomatunes::player_log::Write("video-surface teardown");
-      m_island.Content(nullptr);
       m_island.Close();
       m_island = nullptr;
     }
+    m_targetVisual = nullptr;
+    m_rootVisual = nullptr;
+    m_compositor = nullptr;
   } catch (...) {
-    m_element = nullptr;
-    m_root = nullptr;
+    m_controller = nullptr;
+    m_environment = nullptr;
     m_island = nullptr;
+    m_targetVisual = nullptr;
+    m_rootVisual = nullptr;
+    m_compositor = nullptr;
   }
 }
 
 void LomaTunesVideoViewComponentView::ApplyFrameSize() {
-  // Width and height independently: a 1366x0 frame (Davi 0.5.3)
-  // must still pin the width, and a later height-only update must
-  // pin the height, instead of the pair being dropped together.
+  // Width and height independently: a 1366x0 frame must still
+  // pin the width, and a later height-only update must pin the
+  // height, instead of the pair being dropped together.
   try {
-    if (m_root) {
-      if (m_frameWidth > 0) m_root.Width(m_frameWidth);
-      if (m_frameHeight > 0) m_root.Height(m_frameHeight);
+    if (m_rootVisual) {
+      auto size = m_rootVisual.Size();
+      if (m_frameWidth > 0) size.x = static_cast<float>(m_frameWidth);
+      if (m_frameHeight > 0) size.y = static_cast<float>(m_frameHeight);
+      m_rootVisual.Size(size);
     }
-    if (m_element) {
-      if (m_frameWidth > 0) m_element.Width(m_frameWidth);
-      if (m_frameHeight > 0) m_element.Height(m_frameHeight);
+    if (m_controller) {
+      if (m_pointScaleFactor > 0) {
+        m_controller.RasterizationScale(m_pointScaleFactor);
+      }
+      m_controller.Bounds(winrt::Windows::Foundation::Rect{
+          0, 0, static_cast<float>(m_frameWidth > 0 ? m_frameWidth : 0),
+          static_cast<float>(m_frameHeight > 0 ? m_frameHeight : 0)});
     }
   } catch (...) {
-    // Stretch alignment remains as fallback; the loaded log shows the
-    // resulting actual size either way.
+    // The frame log shows the resulting island size either way.
   }
 }
 
@@ -394,6 +348,7 @@ void LomaTunesVideoViewComponentView::ApplyLayoutMetrics(
   try {
     double const width = newLayoutMetrics.Frame.Width;
     double const height = newLayoutMetrics.Frame.Height;
+    double const scale = newLayoutMetrics.PointScaleFactor;
     // Raw frame first, before any early return: 0x0 / 1366x0
     // frames are exactly the evidence that distinguishes "layout
     // never arrived" from "layout arrived with height 0".
@@ -402,8 +357,7 @@ void LomaTunesVideoViewComponentView::ApplyLayoutMetrics(
         std::string("video-surface frame raw source=") + source +
         " dip=" + std::to_string(static_cast<int64_t>(width)) + "x" +
         std::to_string(static_cast<int64_t>(height)) + " scale=" +
-        std::to_string(
-            static_cast<int64_t>(newLayoutMetrics.PointScaleFactor * 100));
+        std::to_string(static_cast<int64_t>(scale * 100));
     if (rawLog != m_lastRawFrameLog) {
       m_lastRawFrameLog = rawLog;
       lomatunes::player_log::Write(rawLog);
@@ -418,6 +372,12 @@ void LomaTunesVideoViewComponentView::ApplyLayoutMetrics(
       m_frameHeight = height;
       changed = true;
     }
+    if (scale > 0 && scale <= 8 &&
+        (scale - m_pointScaleFactor > 0.01 ||
+         m_pointScaleFactor - scale > 0.01)) {
+      m_pointScaleFactor = scale;
+      changed = true;
+    }
     if (!changed) return;
     ApplyFrameSize();
     int64_t const logWidth = static_cast<int64_t>(m_frameWidth);
@@ -427,17 +387,21 @@ void LomaTunesVideoViewComponentView::ApplyLayoutMetrics(
       m_hasFrameLog = true;
       m_lastFrameLogWidth = logWidth;
       m_lastFrameLogHeight = logHeight;
+      int64_t islandWidth = 0;
+      int64_t islandHeight = 0;
+      try {
+        if (m_island) {
+          auto islandSize = m_island.ActualSize();
+          islandWidth = static_cast<int64_t>(islandSize.x);
+          islandHeight = static_cast<int64_t>(islandSize.y);
+        }
+      } catch (...) {}
       lomatunes::player_log::Write(
           "video-surface frame dip=" + std::to_string(logWidth) + "x" +
           std::to_string(logHeight) + " scale=" +
-          std::to_string(
-              static_cast<int64_t>(newLayoutMetrics.PointScaleFactor * 100)) +
-          " element=" +
-          std::to_string(static_cast<int64_t>(
-              m_element ? m_element.ActualWidth() : 0)) +
-          "x" +
-          std::to_string(static_cast<int64_t>(
-              m_element ? m_element.ActualHeight() : 0)));
+          std::to_string(static_cast<int64_t>(m_pointScaleFactor * 100)) +
+          " island=" + std::to_string(islandWidth) + "x" +
+          std::to_string(islandHeight));
     }
   } catch (...) {
   }
@@ -451,27 +415,16 @@ void LomaTunesVideoViewComponentView::UpdateLayoutMetrics(
 }
 
 void LomaTunesVideoViewComponentView::ApplyProps() {
-  if (!m_element) return;
   auto props = Props();
-  bool active = !props || props->active;
-  auto visibility = active
-      ? winrt::Microsoft::UI::Xaml::Visibility::Visible
-      : winrt::Microsoft::UI::Xaml::Visibility::Collapsed;
-  m_element.Visibility(visibility);
-  if (m_root) m_root.Visibility(visibility);
-  // Davi 0.5.9: collapsed element+root still left a grey island
-  // painting over the restored audio player. Visibility alone is
-  // not trusted: inactive also detaches the island content (and
-  // active reattaches it), so nothing of this surface can paint.
-  try {
-    if (m_island) {
-      if (active) m_island.Content(m_root);
-      else m_island.Content(nullptr);
-    }
-  } catch (...) {
-  }
+  m_active = !props || props->active;
+  // Inactive hides the whole island root, so nothing of this
+  // surface can paint over the restored audio player (Davi
+  // 0.5.9's grey residue). The controller's own IsVisible is
+  // the engine's: load shows it, failure/unload hides it, and a
+  // props update must never resurrect a failed surface.
+  if (m_rootVisual) m_rootVisual.IsVisible(m_active);
   lomatunes::player_log::Write(
-      std::string("video-surface active=") + (active ? "1" : "0"));
+      std::string("video-surface active=") + (m_active ? "1" : "0"));
   auto mode = props && props->resizeMode ? *props->resizeMode : "contain";
   lomatunes::WebVideoEngine::Instance().SetResizeMode(mode);
 }

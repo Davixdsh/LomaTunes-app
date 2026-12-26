@@ -1,12 +1,17 @@
-// Static contracts for the 0.5.1 video-surface/fullscreen audit.
-// Davi's log proved: XamlControlsResources E_FAIL on a bare
-// Application (manager initialized first), element Loaded at
-// 1366x0, InitialBitrate(1400000) E_INVALIDARG against
+// Static contracts for the video-surface/fullscreen audits.
+// Davi's logs proved, in order: element Loaded at 1366x0,
+// InitialBitrate(1400000) E_INVALIDARG against
 // 191880,643977,798755,2513631,5160587, mediaFailed error=4
-// hr=3222091467, grey bands on both sides in full screen, and a
-// freeze leaving full screen. Only a real Windows build proves
-// pixels/responsiveness; these pin the mechanisms and the exact
-// bitrate arithmetic so they cannot silently regress.
+// hr=3222091467, grey bands on both sides in full screen, a
+// freeze leaving full screen, and finally a grey clip surface
+// with playing audio on every version -- the WinUI WebView2
+// control inside a XamlIsland is unsupported by Microsoft. The
+// surface is now WebView2 visual hosting (composition
+// controller into a system ContainerVisual island), with no
+// XAML Application in the process at all. Only a real Windows
+// build proves pixels/responsiveness; these pin the mechanisms
+// and the exact bitrate arithmetic so they cannot silently
+// regress.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,35 +23,42 @@ const view = () => read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
 const engine = () => read('native/LomaTunesPlayer/PlayerEngine.cpp');
 const win = () => read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
 
-test('xaml application carries metadata provider and is created before the manager', () => {
+test('no XAML hosting: system-visual island, composition controller', () => {
   const src = view();
-  assert.match(src, /ApplicationT<\s*VideoXamlApplication,\s*winrt::Microsoft::UI::Xaml::Markup::IXamlMetadataProvider>/);
-  assert.match(src, /XamlControlsXamlMetaDataProvider m_provider/);
-  assert.match(src, /winrt::make<VideoXamlApplication>\(\)/);
-  // Order in EnsureXamlApplication: Application first, manager second.
-  const appAt = src.indexOf('static winrt::Microsoft::UI::Xaml::Application app');
-  const managerAt = src.indexOf('WindowsXamlManager manager');
-  assert.ok(appAt > -1 && managerAt > appAt, 'application before manager');
-  // Existing-application log distinguishes provider presence; the
-  // resources merge is stage-tagged and bounded to two attempts.
-  assert.match(src, /xaml application existing provider=/);
-  assert.match(src, /controls resources failed stage=/);
-  assert.match(src, /g_controlsResourcesAttempts >= 2/);
+  // The whole XAML-island apparatus (Application, metadata
+  // provider, WindowsXamlManager, controls resources) is gone:
+  // this ReactNativeWin32App never creates a XAML Application.
+  assert.doesNotMatch(src, /Microsoft\.UI\.Xaml/);
+  assert.doesNotMatch(src, /WindowsXamlManager|XamlControlsResources/);
+  assert.match(src, /Windows::UI::Composition::Compositor\{\}/);
+  assert.match(src, /CreateContainerVisual\(\)/);
+  assert.match(src, /CreateForSystemVisual\(m_dispatcher, m_rootVisual\)/);
+  assert.match(src, /CreateCoreWebView2CompositionControllerAsync/);
+  assert.match(src, /RootVisualTarget\(self->m_targetVisual\)/);
+  // Controller creation failure is stage-tagged in the log and
+  // reported to the engine instead of painting grey.
+  assert.match(src, /video-surface controller failed stage=/);
+  assert.match(src, /MarkCoreFailed\(\)/);
 });
 
-test('video element fills a root grid pinned to the Fabric frame size', () => {
+test('root/target visuals and controller bounds pinned to the Fabric frame', () => {
   const src = view();
   const header = read('native/LomaTunesPlayer/LomaTunesVideoView.h');
-  assert.match(header, /Controls::Grid m_root/);
+  assert.match(header, /ContainerVisual m_rootVisual/);
+  assert.match(header, /ContainerVisual m_targetVisual/);
+  assert.match(header, /CoreWebView2CompositionController m_controller/);
   assert.match(header, /UpdateLayoutMetrics\(/);
-  assert.match(src, /m_root\.Children\(\)\.Append\(m_element\)/);
-  assert.match(src, /m_island\.Content\(m_root\)/);
-  assert.doesNotMatch(src, /m_island\.Content\(m_element\)/);
-  // Explicit DIP size from LayoutMetrics on root + element, logged.
+  assert.match(src, /m_rootVisual\.Children\(\)\.InsertAtTop\(m_targetVisual\)/);
+  assert.match(src, /m_targetVisual\.RelativeSizeAdjustment\(\{1\.0f, 1\.0f\}\)/);
+  // Explicit DIP size from LayoutMetrics on the root visual and
+  // the controller bounds, rasterization from the point scale,
+  // logged with the island's actual size.
   assert.match(src, /newLayoutMetrics\.Frame\.Width/);
   assert.match(src, /newLayoutMetrics\.Frame\.Height/);
-  assert.match(src, /m_root\.Width\(m_frameWidth\)/);
-  assert.match(src, /m_element\.Height\(m_frameHeight\)/);
+  assert.match(src, /newLayoutMetrics\.PointScaleFactor/);
+  assert.match(src, /m_rootVisual\.Size\(size\)/);
+  assert.match(src, /m_controller\.Bounds\(/);
+  assert.match(src, /m_controller\.RasterizationScale\(m_pointScaleFactor\)/);
   assert.match(src, /video-surface frame dip=/);
   assert.match(src, /island=/);
   // 0.5.3: element/root/island 1366x0 with frame=0x0 -- the
@@ -71,8 +83,9 @@ test('video element fills a root grid pinned to the Fabric frame size', () => {
   assert.doesNotMatch(apply, /!\(width > 0\) \|\| !\(height > 0\)/);
   const frameSize = src.slice(src.indexOf('::ApplyFrameSize'),
     src.indexOf('::ApplyLayoutMetrics'));
-  assert.match(frameSize, /if \(m_frameWidth > 0\) m_root\.Width/);
-  assert.match(frameSize, /if \(m_frameHeight > 0\) m_element\.Height/);
+  assert.match(frameSize, /if \(m_frameWidth > 0\) size\.x/);
+  assert.match(frameSize, /if \(m_frameHeight > 0\) size\.y/);
+  assert.match(frameSize, /m_controller\.Bounds\(/);
   // JS surface: absolute + 100%x100%, not absoluteFill insets.
   const videoView = read('src/adapters/PlayerVideoView.windows.js');
   assert.match(videoView, /position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%'/);

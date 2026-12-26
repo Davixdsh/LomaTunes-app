@@ -13,9 +13,12 @@
 // Scope is only the clip surface: audio keeps the single
 // MediaPlayer in PlayerEngine (SMTC, queue, position), and this
 // engine sits behind the same TurboModule status contract, so
-// shared JS, controls and the flip logic are unchanged. The page
-// is a local file on a virtual host with no navigation, no login
-// profile (dedicated user-data folder set by the view), no
+// shared JS, controls and the flip logic are unchanged. The
+// view hosts the clip through a CoreWebView2CompositionController
+// (visual hosting into a system ContainerVisual island); this
+// engine only drives its CoreWebView2. The page is a local file
+// on a virtual host with no navigation, no login profile
+// (dedicated user-data folder set by the view), no
 // downloads/permissions, and stream URLs/headers are never logged.
 // Remote MP4 bytes arrive through the chunked Range proxy in the
 // .cpp; a local remuxed MP4 is answered from disk by the same
@@ -23,7 +26,6 @@
 // mapping applied mid-navigation may not reach the current page,
 // which is how the 0.6.3 local clip stalled into code4).
 #include <winrt/Microsoft.UI.Dispatching.h>
-#include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.Web.WebView2.Core.h>
 
 #include <condition_variable>
@@ -64,12 +66,23 @@ class WebVideoEngine {
   void SetStatusCallback(std::function<void(bool ended)> callback);
 
   // Called by the Fabric video view on the UI STA when its
-  // WebView2 control mounts/unmounts. Detach stops playback so a
-  // torn-down island never keeps a clip (or its processes) alive.
-  void Attach(winrt::Microsoft::UI::Xaml::Controls::WebView2 const& control,
+  // composition controller is created / the surface unmounts.
+  // Controller creation is async, so a Load may already be
+  // queued when Attach arrives; Attach applies the recorded
+  // surface visibility and the page-ready handshake releases
+  // the queued load. Detach stops playback so a torn-down
+  // island never keeps a clip (or its processes) alive.
+  void Attach(winrt::Microsoft::Web::WebView2::Core::
+                  CoreWebView2CompositionController const& controller,
               winrt::Microsoft::UI::Dispatching::DispatcherQueue const&
                   dispatcher);
-  void Detach(winrt::Microsoft::UI::Xaml::Controls::WebView2 const& control);
+  void Detach(winrt::Microsoft::Web::WebView2::Core::
+                  CoreWebView2CompositionController const& controller);
+  // Environment/controller creation failed in the view before
+  // any Attach: settle a waiting Load as an error and make the
+  // next Load reject immediately, so JS restores audio instead
+  // of waiting on a surface that will never exist.
+  void MarkCoreFailed();
   void SetResizeMode(std::string mode);
 
   // Blocking load (worker thread, like PlayerEngine::LoadAsync):
@@ -95,8 +108,10 @@ class WebVideoEngine {
 
  private:
   WebVideoEngine() = default;
-  winrt::fire_and_forget EnsureCore(
-      winrt::Microsoft::UI::Xaml::Controls::WebView2 control);
+  // Configure the attached controller's core and navigate to
+  // the local page (UI STA, from Attach).
+  void StartCore(winrt::Microsoft::Web::WebView2::Core::
+                     CoreWebView2CompositionController const& controller);
   void ConfigureCore(
       winrt::Microsoft::Web::WebView2::Core::CoreWebView2 const& core);
   void OnPageMessage(std::string json);
@@ -114,8 +129,13 @@ class WebVideoEngine {
   std::condition_variable m_cv;
   WebVideoState m_state;
   std::function<void(bool)> m_onStatus;
-  winrt::Microsoft::UI::Xaml::Controls::WebView2 m_control{nullptr};
+  winrt::Microsoft::Web::WebView2::Core::
+      CoreWebView2CompositionController m_controller{nullptr};
   winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{nullptr};
+  // Recorded surface visibility, applied to the controller at
+  // Attach: Load/Fail/Unload can run before async controller
+  // creation finishes, and their show/hide must not be lost.
+  bool m_surfaceVisible = false;
   bool m_coreReady = false;
   bool m_pageReady = false;
   bool m_coreFailed = false;
