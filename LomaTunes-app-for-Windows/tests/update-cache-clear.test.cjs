@@ -35,14 +35,17 @@ const USER_DATA = {
   // Album covers survive version updates; only the explicit
   // "Limpar cache de capas" button removes them.
   '@loma_cover_cache_v1': 'covers',
+  // Playback history / most-played / Meu Mix per profile: user data
+  // despite the home-cache name, never cleared on update.
+  '@loma/home-cache/v1/history/usr_abc': 'history',
+  '@loma/home-cache/v1/most-played/usr_abc': 'most-played',
+  '@loma/home-cache/v1/my-mix/usr_abc::profile:extra1': 'my-mix',
 };
 const CACHE_DATA = {
   '@loma_lyrics_cache_v1': 'old-lyrics',
   '@loma_lyrics_cache_v2': 'lyrics',
   '@loma_artist_identification_v2': 'identification',
   '@loma_cache_registry_v1': 'media-registry',
-  '@loma/home-cache/v1/guest/most-played': 'home',
-  '@loma/home-cache/v1/user/queue': 'home-user',
 };
 
 test('new version clears allowlisted cache and preserves all user data', async () => {

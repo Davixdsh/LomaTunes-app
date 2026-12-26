@@ -472,7 +472,7 @@ export default function App() {
   }, []);
 
   // A newly installed version clears disposable cache before any screen
-  // can read it. This is an allowlist (lyrics/Home/identification/media
+  // can read it. This is an allowlist (lyrics/identification/media
   // registry); playlists, favorites, history, account, settings,
   // downloads and user-approved lyrics in AsyncStorage are preserved.
   // If clearing fails, open normally and retry on the next launch.

@@ -26,10 +26,12 @@ const CACHE_KEYS = [
 // (coverCacheService, Davi 2026-12-17).
 const PRESERVED_KEYS = ['@loma_cover_cache_v1'];
 
-const CACHE_KEY_PREFIXES = [
-  // Home sections cached per account/guest.
-  '@loma/home-cache/v1/',
-];
+// No disposable-cache prefixes: '@loma/home-cache/v1/' is NOT cache
+// despite the name -- musicService stores the per-profile playback
+// history, most-played counts and Meu Mix there, so clearing it on
+// every installed version erased the user's history (Davi
+// 2026-12-26). It is user data and is preserved like playlists.
+const CACHE_KEY_PREFIXES = [];
 
 function isCacheKey(key) {
   if (PRESERVED_KEYS.includes(key)) return false;
