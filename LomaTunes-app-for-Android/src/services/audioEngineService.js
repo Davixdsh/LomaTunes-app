@@ -120,13 +120,13 @@ function requireNativeModule() {
   return nativeModule;
 }
 
-export async function setTransitionMode(mode, crossfadeMs = 0) {
+export async function setTransitionMode(mode, crossfadeMs = 0, transitionId = '') {
   // Also accepts the object form:
   // setTransitionMode({mode, crossfadeDurationMs, transitionId}).
   // transitionId is audit correlation only and is forwarded
   // to the native bridge so its set-mode lines carry the
   // same tx as the prepare that follows.
-  let transitionId = '';
+  transitionId = String(transitionId || '').slice(0, 64);
   if (mode && typeof mode === 'object') {
     crossfadeMs = mode.crossfadeMs ?? mode.crossfadeDurationMs ?? 0;
     transitionId = String(mode.transitionId || '').slice(0, 64);
@@ -257,7 +257,7 @@ class EngineSound {
   async setVolumeAsync(volume) { return this.command('setVolume', volume); }
   async setIsMutedAsync(muted) { return this.command('setMuted', muted); }
   async getStatusAsync() { return parseStatus(await nativeModule.getStatus()); }
-  async setTransitionModeAsync(mode, crossfadeMs) {
+  async setTransitionModeAsync(mode, crossfadeMs, transitionId = '') {
     const status = await setTransitionMode(mode, crossfadeMs, transitionId);
     this.onStatus?.(status);
     return status;
