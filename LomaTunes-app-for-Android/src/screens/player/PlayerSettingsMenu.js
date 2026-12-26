@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, StyleSheet, BackHandler,
-  useWindowDimensions,
+  useWindowDimensions, PanResponder,
 } from 'react-native';
 import Focusable from '../../components/Focusable';
 import FocusManager from '../../native/FocusManager';
@@ -9,22 +9,64 @@ import LyricsPickerModal from '../../components/LyricsPickerModal';
 import {
   getPlayerSettings, setTransitionLeadMs, setAudioTransitionMode,
   setCrossfadeDurationMs, setAutoMixMaxDurationMs,
-  TRANSITION_LEAD_DEFAULT_MS, TRANSITION_LEAD_STEP_MS,
-  CROSSFADE_DURATION_STEP_MS, AUTOMIX_MAX_DURATION_STEP_MS,
+  TRANSITION_LEAD_DEFAULT_MS, TRANSITION_LEAD_STEP_MS, TRANSITION_LEAD_MAX_MS,
+  CROSSFADE_DURATION_STEP_MS, CROSSFADE_DURATION_MIN_MS, CROSSFADE_DURATION_MAX_MS,
+  AUTOMIX_MAX_DURATION_STEP_MS, AUTOMIX_MAX_DURATION_MIN_MS,
+  AUTOMIX_MAX_DURATION_MAX_MS,
 } from '../../services/playerSettingsService';
 
 /**
- * Player settings behind the vertical three-dot menu (like
- * YouTube), moved out of Profile (Davi 2026-12-25): lyrics
- * settings, LomaMix visual lead and audio transition
- * (Crossfade/AutoMix). Same persisted settings, same labels.
+ * Player settings behind the vertical three-dot menu, styled
+ * like YouTube's own three-dot dropdown (Davi 2026-12-26, from
+ * his video): a compact dark panel anchored at the bottom-right
+ * near the button, one icon row per function, no report row --
+ * only our functions. Durations are a draggable bar like the
+ * "Valeu" slider in his video. Same persisted settings, same
+ * wiring; visual only.
  *
- * Focus is Android-only, as everywhere in the app: every item is
+ * Focus is Android-only, as everywhere in the app: every row is
  * a Focusable in its own group (visible D-pad ring, Back closes
  * and returns focus to the three-dot button); on Windows the
- * Focusable wrapper is inert and mouse/touch drive the items.
+ * Focusable wrapper is inert and mouse/touch drive the rows and
+ * the slider. The slider keeps -/+ steppers so D-pad users can
+ * adjust without dragging.
  */
-export default function PlayerSettingsMenu({ visible, track, onClose }) {
+function DurationSlider({ valueMs, minMs, maxMs, stepMs, onPreview, onCommit }) {
+  const widthRef = useRef(0);
+  const valueRef = useRef(valueMs);
+  const startRef = useRef(valueMs);
+  valueRef.current = valueMs;
+  const snap = (ms) => Math.min(maxMs, Math.max(minMs,
+    Math.round(ms / stepMs) * stepMs));
+  const fromX = (x) => {
+    if (!widthRef.current) return valueRef.current;
+    return snap(minMs + (x / widthRef.current) * (maxMs - minMs));
+  };
+  const pan = useRef(PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: () => true,
+    onPanResponderGrant: (event) => { startRef.current = valueRef.current; onPreview(fromX(event.nativeEvent.locationX)); },
+    onPanResponderMove: (event) => onPreview(fromX(event.nativeEvent.locationX)),
+    onPanResponderRelease: (event) => onCommit(fromX(event.nativeEvent.locationX)),
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderTerminate: () => onPreview(startRef.current),
+  })).current;
+  const ratio = maxMs > minMs
+    ? Math.min(1, Math.max(0, (valueMs - minMs) / (maxMs - minMs))) : 0;
+  return (
+    <View
+      style={styles.sliderTrack}
+      onLayout={(event) => { widthRef.current = event.nativeEvent.layout.width; }}
+      {...pan.panHandlers}
+    >
+      <View pointerEvents="none" style={styles.sliderRail} />
+      <View pointerEvents="none" style={[styles.sliderFill, { width: `${ratio * 100}%` }]} />
+      <View pointerEvents="none" style={[styles.sliderThumb, { left: `${ratio * 100}%` }]} />
+    </View>
+  );
+}
+
+export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) {
   const [lyricsVisible, setLyricsVisible] = useState(false);
   const [transitionLeadMs, setLeadState] = useState(TRANSITION_LEAD_DEFAULT_MS);
   const [audioTransitionMode, setAudioTransitionModeState] = useState('off');
@@ -35,11 +77,36 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
   // Panel height is bounded by the real window, not by the
   // overlay: on Windows the modal wrapper is taller than the
   // screen (overscan), so a percentage maxHeight let the panel
-  // grow past the viewport and, centered, cut off the top and
-  // bottom options (Davi 2026-12-25). Bounded to the window,
-  // the ScrollView scrolls inside a fully visible panel.
-  const { height: windowHeight } = useWindowDimensions();
-  const panelMaxHeight = Math.max(280, windowHeight - 40);
+  // grow past the viewport (Davi 2026-12-25).
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  // Anchored to the three-dot button, flipping side to stay on
+  // screen (Davi 2026-12-26): panel opens toward the screen
+  // center horizontally and into whichever vertical space is
+  // larger; without a measured anchor it falls back to the
+  // bottom-right corner. Height never exceeds the space on the
+  // side it opens to, so no row clips off-screen.
+  const panelWidth = Math.min(320, Math.max(240, windowWidth - 16));
+  let panelStyle;
+  let panelMaxHeight;
+  if (anchor && anchor.width > 0) {
+    const centerX = anchor.x + anchor.width / 2;
+    const left = Math.min(
+      Math.max(8, centerX > windowWidth / 2
+        ? anchor.x + anchor.width - panelWidth : anchor.x),
+      Math.max(8, windowWidth - panelWidth - 8));
+    const spaceBelow = windowHeight - (anchor.y + anchor.height) - 16;
+    const spaceAbove = anchor.y - 16;
+    if (spaceBelow >= spaceAbove) {
+      panelStyle = { left, top: anchor.y + anchor.height + 8 };
+      panelMaxHeight = Math.max(200, spaceBelow);
+    } else {
+      panelStyle = { left, bottom: windowHeight - anchor.y + 8 };
+      panelMaxHeight = Math.max(200, spaceAbove);
+    }
+  } else {
+    panelStyle = { right: 16, bottom: 96 };
+    panelMaxHeight = Math.max(200, windowHeight - 112);
+  }
 
   const applyPlayerSettings = (settings) => {
     setLeadState(settings.transitionLeadMs);
@@ -73,24 +140,22 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
 
   if (!visible && !lyricsVisible) return null;
 
-  const changeTransitionLead = async (delta) => {
-    applyPlayerSettings(await setTransitionLeadMs(transitionLeadMs + delta));
+  const commitLead = async (ms) => {
+    applyPlayerSettings(await setTransitionLeadMs(ms));
   };
   const changeAudioTransitionMode = async (mode) => {
     applyPlayerSettings(await setAudioTransitionMode(mode));
   };
-  const changeCrossfadeDuration = async (delta) => {
-    applyPlayerSettings(
-      await setCrossfadeDurationMs(crossfadeDurationMs + delta));
+  const commitCrossfade = async (ms) => {
+    applyPlayerSettings(await setCrossfadeDurationMs(ms));
   };
-  const changeAutoMixMaxDuration = async (delta) => {
-    applyPlayerSettings(
-      await setAutoMixMaxDurationMs(autoMixMaxDurationMs + delta));
+  const commitAutoMix = async (ms) => {
+    applyPlayerSettings(await setAutoMixMaxDurationMs(ms));
   };
   const formatSeconds = (ms) => (ms / 1000).toFixed(1).replace('.', ',');
 
   let order = 0;
-  const item = (id, label, action) => (
+  const row = (id, icon, label, action, right) => (
     <Focusable
       key={id}
       id={`player-settings-${id}`}
@@ -100,16 +165,55 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
       scrollOffsetRef={scrollOffsetRef}
       onPress={action}
     >
-      <TouchableOpacity focusable={false} style={styles.item} onPress={action}>
-        <Text style={styles.itemText}>{label}</Text>
+      <TouchableOpacity focusable={false} style={styles.row} onPress={action}>
+        <Text style={styles.rowIcon}>{icon}</Text>
+        <Text style={styles.rowText} numberOfLines={1}>{label}</Text>
+        {!!right && <Text style={styles.rowRight}>{right}</Text>}
       </TouchableOpacity>
     </Focusable>
   );
 
+  const stepper = (id, glyph, action) => (
+    <Focusable
+      key={id}
+      id={`player-settings-${id}`}
+      group="player-settings-menu"
+      order={order++}
+      scrollRef={scrollRef}
+      scrollOffsetRef={scrollOffsetRef}
+      onPress={action}
+    >
+      <TouchableOpacity focusable={false} style={styles.stepper} onPress={action}>
+        <Text style={styles.stepperText}>{glyph}</Text>
+      </TouchableOpacity>
+    </Focusable>
+  );
+
+  const sliderRow = (id, label, valueMs, minMs, maxMs, stepMs,
+    onPreview, onCommit) => (
+    <View key={id} style={styles.sliderBlock}>
+      <View style={styles.sliderHead}>
+        <Text style={styles.sliderLabel}>{label}</Text>
+        <Text style={styles.sliderValue}>{`${formatSeconds(valueMs)} s`}</Text>
+      </View>
+      <View style={styles.sliderLine}>
+        {stepper(`${id}-minus`, '−', () => onCommit(valueMs - stepMs))}
+        <DurationSlider
+          valueMs={valueMs}
+          minMs={minMs}
+          maxMs={maxMs}
+          stepMs={stepMs}
+          onPreview={onPreview}
+          onCommit={onCommit}
+        />
+        {stepper(`${id}-plus`, '+', () => onCommit(valueMs + stepMs))}
+      </View>
+    </View>
+  );
+
   // Render the overlay as the root view, exactly like the working
   // MusicPreferencesModal: a fragment root with an absolute overlay
-  // inside it did not paint on Windows Fabric (Davi 0.3.8Testing:
-  // clicking the three dots showed nothing).
+  // inside it did not paint on Windows Fabric (Davi 0.3.8Testing).
   if (lyricsVisible) {
     return (
       <LyricsPickerModal
@@ -125,9 +229,8 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
   return (
         // Backdrop captures every touch: the Player behind cannot
         // scroll or receive clicks while the menu is open, and a
-        // click outside the panel closes it, like Fechar. The
-        // panel claims its own touches so inside clicks never
-        // reach the backdrop.
+        // click outside the panel closes it. The panel claims its
+        // own touches so inside clicks never reach the backdrop.
         <TouchableOpacity
           activeOpacity={1}
           style={styles.overlay}
@@ -136,7 +239,7 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
           onMoveShouldSetResponder={() => true}
         >
           <View
-            style={styles.panelWrap}
+            style={[styles.panelWrap, panelStyle, { width: panelWidth }]}
             onStartShouldSetResponder={() => true}
             onMoveShouldSetResponder={() => true}
           >
@@ -149,69 +252,40 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
             }}
             scrollEventThrottle={16}
           >
-            <Text style={styles.title}>Configurações do player</Text>
-
-            {item('lyrics', 'Configurar letras', () => {
+            {row('lyrics', '♪', 'Configurar letras', () => {
               setLyricsVisible(true);
               onClose();
             })}
 
-            {/* Audio transition between tracks, independent from
-                the LomaMix visual lead above. Duration controls
-                only appear for the mode they belong to. */}
+            <View style={styles.divider} />
             <Text style={styles.section}>Transição entre músicas</Text>
-            <Text style={styles.info}>{audioTransitionMode === 'crossfade'
-              ? `Crossfade: mistura o fim da atual com o começo da próxima por ${formatSeconds(crossfadeDurationMs)} s`
-              : audioTransitionMode === 'automix'
-                ? `AutoMix: escolhe o melhor ponto de mistura, com duração de até ${formatSeconds(autoMixMaxDurationMs)} s`
-                : 'Desligada: a próxima música só começa quando a atual termina'}</Text>
-            {item('audio-transition-off',
-              audioTransitionMode === 'off'
-                ? '✓ Transição de áudio: desligada'
-                : 'Transição de áudio: desligada',
-              () => changeAudioTransitionMode('off'))}
-            {item('audio-transition-crossfade',
-              audioTransitionMode === 'crossfade'
-                ? '✓ Transição de áudio: Crossfade'
-                : 'Transição de áudio: Crossfade',
-              () => changeAudioTransitionMode('crossfade'))}
-            {audioTransitionMode === 'crossfade' && (
-              <>
-                <Text style={styles.info}>{`Duração do Crossfade: ${formatSeconds(crossfadeDurationMs)} s`}</Text>
-                {item('crossfade-duration-minus', 'Crossfade: −0,5 s',
-                  () => changeCrossfadeDuration(-CROSSFADE_DURATION_STEP_MS))}
-                {item('crossfade-duration-plus', 'Crossfade: +0,5 s',
-                  () => changeCrossfadeDuration(CROSSFADE_DURATION_STEP_MS))}
-              </>
-            )}
-            {item('audio-transition-automix',
-              audioTransitionMode === 'automix'
-                ? '✓ Transição de áudio: AutoMix'
-                : 'Transição de áudio: AutoMix',
-              () => changeAudioTransitionMode('automix'))}
-            {audioTransitionMode === 'automix' && (
-              <>
-                <Text style={styles.info}>{`Duração máxima do AutoMix: ${formatSeconds(autoMixMaxDurationMs)} s`}</Text>
-                {item('automix-max-duration-minus', 'AutoMix: −0,5 s',
-                  () => changeAutoMixMaxDuration(-AUTOMIX_MAX_DURATION_STEP_MS))}
-                {item('automix-max-duration-plus', 'AutoMix: +0,5 s',
-                  () => changeAutoMixMaxDuration(AUTOMIX_MAX_DURATION_STEP_MS))}
-              </>
-            )}
+            {row('audio-transition-off', '○', 'Desligada',
+              () => changeAudioTransitionMode('off'),
+              audioTransitionMode === 'off' ? '✓' : '')}
+            {row('audio-transition-crossfade', '⇄', 'Crossfade',
+              () => changeAudioTransitionMode('crossfade'),
+              audioTransitionMode === 'crossfade' ? '✓' : '')}
+            {audioTransitionMode === 'crossfade' && sliderRow(
+              'crossfade-duration', 'Duração do Crossfade',
+              crossfadeDurationMs, CROSSFADE_DURATION_MIN_MS,
+              CROSSFADE_DURATION_MAX_MS, CROSSFADE_DURATION_STEP_MS,
+              setCrossfadeDurationState, commitCrossfade)}
+            {row('audio-transition-automix', '★', 'AutoMix',
+              () => changeAudioTransitionMode('automix'),
+              audioTransitionMode === 'automix' ? '✓' : '')}
+            {audioTransitionMode === 'automix' && sliderRow(
+              'automix-max-duration', 'Duração máxima do AutoMix',
+              autoMixMaxDurationMs, AUTOMIX_MAX_DURATION_MIN_MS,
+              AUTOMIX_MAX_DURATION_MAX_MS, AUTOMIX_MAX_DURATION_STEP_MS,
+              setAutoMixMaxDurationState, commitAutoMix)}
 
-            {/* LomaMix visual lead: current cover/backdrop fade
-                revealing the next track, starting this long
-                before the track ends. 0 = off. */}
+            <View style={styles.divider} />
             <Text style={styles.section}>Player</Text>
-            <Text style={styles.info}>{transitionLeadMs > 0
-              ? `Transição LomaMix: começa ${(transitionLeadMs / 1000).toFixed(1).replace('.', ',')} s antes do fim`
-              : 'Transição LomaMix: desligada'}</Text>
-            {item('transition-lead-minus', 'Transição: −0,5 s',
-              () => changeTransitionLead(-TRANSITION_LEAD_STEP_MS))}
-            {item('transition-lead-plus', 'Transição: +0,5 s',
-              () => changeTransitionLead(TRANSITION_LEAD_STEP_MS))}
-
-            {item('close', 'Fechar', onClose)}
+            {sliderRow(
+              'transition-lead',
+              transitionLeadMs > 0 ? 'Transição LomaMix' : 'Transição LomaMix: desligada',
+              transitionLeadMs, 0, TRANSITION_LEAD_MAX_MS,
+              TRANSITION_LEAD_STEP_MS, setLeadState, commitLead)}
           </ScrollView>
           </View>
         </TouchableOpacity>
@@ -219,20 +293,59 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
 }
 
 const styles = StyleSheet.create({
+  // YouTube dropdown: transparent backdrop, compact panel anchored
+  // bottom-right above the controls, near the three-dot button.
   overlay: {
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-    zIndex: 105, elevation: 105, backgroundColor: 'rgba(0,0,0,0.92)',
-    alignItems: 'center', justifyContent: 'center', padding: 20,
+    zIndex: 105, elevation: 105, backgroundColor: 'transparent',
+
   },
-  panelWrap: { width: '100%', maxWidth: 560, flexShrink: 1 },
-  panel: { width: '100%', flexShrink: 1, backgroundColor: '#181818', borderRadius: 16 },
-  content: { padding: 18, gap: 8 },
-  title: { color: '#fff', fontSize: 22, fontWeight: 'bold', marginBottom: 6 },
-  section: { color: '#fff', fontSize: 17, fontWeight: 'bold', marginTop: 14 },
-  info: { color: '#ccc', fontSize: 14 },
-  item: {
-    backgroundColor: '#282828', borderRadius: 12,
-    paddingVertical: 11, paddingHorizontal: 16,
+  panelWrap: { position: 'absolute', flexShrink: 1 },
+  panel: {
+    width: '100%', flexShrink: 1, backgroundColor: '#212121',
+    borderRadius: 12, paddingVertical: 8,
+    shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 16,
+    shadowOffset: { width: 0, height: 4 }, elevation: 8,
   },
-  itemText: { color: '#fff', fontSize: 16 },
+  content: { paddingVertical: 4 },
+  section: {
+    color: '#aaa', fontSize: 12, fontWeight: 'bold',
+    paddingHorizontal: 16, paddingTop: 8, paddingBottom: 2,
+  },
+  divider: { height: 1, backgroundColor: '#3a3a3a', marginVertical: 6 },
+  row: {
+    flexDirection: 'row', alignItems: 'center', minHeight: 40,
+    paddingHorizontal: 16, gap: 14,
+  },
+  rowIcon: { color: '#fff', fontSize: 17, width: 22, textAlign: 'center' },
+  rowText: { color: '#fff', fontSize: 14, flex: 1 },
+  rowRight: { color: '#fff', fontSize: 15 },
+  sliderBlock: { paddingHorizontal: 16, paddingVertical: 6 },
+  sliderHead: {
+    flexDirection: 'row', justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  sliderLabel: { color: '#ddd', fontSize: 13 },
+  sliderValue: { color: '#fff', fontSize: 13, fontWeight: 'bold' },
+  stepper: {
+    width: 32, height: 32, borderRadius: 16, backgroundColor: '#333',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  stepperText: { color: '#fff', fontSize: 16 },
+  sliderLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  sliderTrack: {
+    flex: 1, height: 32, justifyContent: 'center', position: 'relative',
+  },
+  sliderRail: {
+    position: 'absolute', left: 0, right: 0, height: 4,
+    borderRadius: 2, backgroundColor: '#4d4d4d',
+  },
+  sliderFill: {
+    position: 'absolute', left: 0, height: 4,
+    borderRadius: 2, backgroundColor: '#fff',
+  },
+  sliderThumb: {
+    position: 'absolute', width: 16, height: 16, borderRadius: 8,
+    backgroundColor: '#fff', marginLeft: -8,
+  },
 });

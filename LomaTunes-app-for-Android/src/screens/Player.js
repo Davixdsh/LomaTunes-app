@@ -295,6 +295,23 @@ export default function PlayerScreen({ route, navigation }) {
   // Windows-only floating miniplayer (always-on-top native window).
   const [miniPlayerVisible, setMiniPlayerVisible] = useState(() => isMiniPlayerVisible());
   const [playerSettingsMenuVisible, setPlayerSettingsMenuVisible] = useState(false);
+  // Window position of the three-dot button, measured on press so
+  // the settings dropdown anchors to it and flips side to stay
+  // on screen (Davi 2026-12-26).
+  const [playerSettingsAnchor, setPlayerSettingsAnchor] = useState(null);
+  const playerSettingsButtonRef = useRef(null);
+  const openPlayerSettingsMenu = () => {
+    const node = playerSettingsButtonRef.current;
+    if (node && node.measureInWindow) {
+      node.measureInWindow((x, y, width, height) => {
+        setPlayerSettingsAnchor({ x, y, width, height });
+        setPlayerSettingsMenuVisible(true);
+      });
+    } else {
+      setPlayerSettingsAnchor(null);
+      setPlayerSettingsMenuVisible(true);
+    }
+  };
   const miniPlayerVisibleRef = useRef(isMiniPlayerVisible());
   useEffect(() => onMiniPlayerVisibilityChange((visible) => {
     miniPlayerVisibleRef.current = visible;
@@ -965,11 +982,12 @@ export default function PlayerScreen({ route, navigation }) {
       group="player"
       order={5.5}
       {...scrollProps}
-      onPress={() => setPlayerSettingsMenuVisible(true)}
+      onPress={openPlayerSettingsMenu}
     >
       <TouchableOpacity
+        ref={playerSettingsButtonRef}
         focusable={false}
-        onPress={() => setPlayerSettingsMenuVisible(true)}
+        onPress={openPlayerSettingsMenu}
         style={styles.muteButton}
         accessibilityLabel="Configurações do player"
       >
@@ -998,6 +1016,7 @@ export default function PlayerScreen({ route, navigation }) {
   const playerSettingsMenu = (
     <PlayerSettingsMenu
       visible={playerSettingsMenuVisible}
+      anchor={playerSettingsAnchor}
       track={currentTrack}
       onClose={() => setPlayerSettingsMenuVisible(false)}
     />
