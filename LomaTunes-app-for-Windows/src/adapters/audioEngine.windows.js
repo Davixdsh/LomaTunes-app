@@ -41,7 +41,7 @@ export { isAudioEngineErrorCode };
 
 /**
  * Transition bridge (same JS-facing contract as Android's
- * audioEngineService): setTransitionMode(mode, crossfadeMs),
+ * audioEngineService): setTransitionMode(mode, crossfadeMs, transitionId),
  * prepareNext(track), cancelPrepareNext().
  * Each resolves with the parsed native status, whose
  * `transition` object carries mode/coreMode/state/event/
@@ -120,9 +120,14 @@ function nativePlayer() {
 
 export async function setTransitionMode(mode, crossfadeMs = 0) {
   // Also accepts the object form:
-  // setTransitionMode({mode, crossfadeDurationMs}).
+  // setTransitionMode({mode, crossfadeDurationMs, transitionId}).
+  // transitionId is audit correlation only and is forwarded
+  // to the native bridge so its set-mode lines carry the
+  // same tx as the prepare that follows.
+  let transitionId = '';
   if (mode && typeof mode === 'object') {
     crossfadeMs = mode.crossfadeMs ?? mode.crossfadeDurationMs ?? 0;
+    transitionId = String(mode.transitionId || '').slice(0, 64);
     mode = mode.mode;
   }
   const normalized = normalizeTransitionMode(mode);
@@ -134,6 +139,7 @@ export async function setTransitionMode(mode, crossfadeMs = 0) {
   return parseNativeStatus(await nativePlayer().setTransitionMode(
     normalized,
     Number.isFinite(crossfadeMs) ? Math.max(0, crossfadeMs) : 0,
+    transitionId,
   ));
 }
 

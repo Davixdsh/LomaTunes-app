@@ -55,7 +55,8 @@ class PlayerEngine {
   // onTransition. prepareNext trackJson: {id|trackId, uri,
   // headers{}, durationMs, generation, title, artist, album,
   // artworkUrl}.
-  std::string SetTransitionMode(std::string mode, double crossfadeMs);
+  std::string SetTransitionMode(std::string mode, double crossfadeMs,
+                                std::string transitionId = {});
   std::string PrepareNext(std::string trackJson);
   std::string CancelPrepareNext();
   std::string SkipToNext();

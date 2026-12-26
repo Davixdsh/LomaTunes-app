@@ -176,9 +176,10 @@ struct LomaTunesPlayerModule {
   }
   REACT_METHOD(setTransitionMode)
   void setTransitionMode(std::string mode, double crossfadeMs,
+                         std::string transitionId,
                          ::React::ReactPromise<std::string>&& result) noexcept {
     result.Resolve(lomatunes::PlayerEngine::Instance().SetTransitionMode(
-        mode, crossfadeMs));
+        mode, crossfadeMs, transitionId));
   }
   REACT_METHOD(prepareNext)
   void prepareNext(std::string trackJson,

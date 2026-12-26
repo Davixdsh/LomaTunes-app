@@ -78,8 +78,13 @@ std::string auditNum(double value) {
   return buf;
 }
 std::string auditMs(double seconds) {
+  // Guard: llround of a non-finite/huge value is undefined.
+  // Audit values are track times/fades (<= 1 day by contract);
+  // clamp the logged value, never the playback value.
+  if (!std::isfinite(seconds)) return "nan";
+  const double clamped = std::min(86400.0, std::max(-86400.0, seconds));
   return std::to_string(
-      static_cast<std::int64_t>(std::llround(seconds * 1000.0)));
+      static_cast<std::int64_t>(std::llround(clamped * 1000.0)));
 }
 const char* auditPhase(Phase phase) {
   switch (phase) {
@@ -130,14 +135,25 @@ class Engine final : public IAudioEngine {
 
   Result load(const Track& track) override {
     if (!accepting_.load() || !validTrack(track)) {
-      audit("ev=load_rejected deck=current to=" + auditToken(track.id) +
+      audit("tx=" +
+            auditToken(track.auditId.empty() ? pairAuditId()
+                                            : track.auditId) +
+            " ev=load_rejected deck=current to=" + auditToken(track.id) +
+            " pairTx=" + auditToken(pairAuditId()) +
             " reason=" +
             (accepting_.load() ? "invalid-track" : "not-accepting"));
       return Result::Failure;
     }
     const auto token = ++loadToken_;
     seekPendingToken_.store(0); // a load supersedes any seek
-    audit("ev=load deck=current to=" + auditToken(track.id) +
+    // tx: the pair this load clears (or the load's own audit id
+    // when a caller supplies one); pairTx always names the
+    // installed pair being invalidated.
+    audit("tx=" +
+          auditToken(track.auditId.empty() ? pairAuditId()
+                                          : track.auditId) +
+          " ev=load deck=current to=" + auditToken(track.id) +
+          " pairTx=" + auditToken(pairAuditId()) +
           " token=" + std::to_string(token) +
           " gen=" + std::to_string(generation_.load()) +
           " durMs=" + auditMs(track.durationSeconds) +
@@ -167,9 +183,15 @@ class Engine final : public IAudioEngine {
       return Result::Failure;
     }
     const auto token = ++nextToken_;
-    setPairAuditId(track.auditId);
+    // Do NOT adopt track.auditId as the pair id yet: the
+    // installed pair (if any) keeps its id until this
+    // preparation actually installs (applyPrepared /
+    // installDeferredNext). A failed/dropped preparation
+    // therefore never misattributes the installed pair's
+    // lines, and no restore is needed on failure.
     audit("tx=" + auditToken(track.auditId) +
-          " ev=prepare_next deck=next from=" +
+          " ev=prepare_next deck=next pairTx=" +
+          auditToken(pairAuditId()) + " from=" +
           auditToken(currentTrackId()) + " to=" + auditToken(track.id) +
           " token=" + std::to_string(token) +
           " gen=" + std::to_string(generation_.load()) +
@@ -211,15 +233,30 @@ class Engine final : public IAudioEngine {
             " token=" + std::to_string(nextToken_.load()));
       return Result::InvalidState;
     }
-    audit("tx=" + auditToken(pairAuditId()) +
-          " ev=cancel_prepare_next deck=next result=accepted"
-          " phase=" + (m ? auditPhase(m->phase()) : "none") +
-          " gen=" + std::to_string(generation_.load()) +
-          " token=" + std::to_string(nextToken_.load()) +
-          " hasNext=" + (hasNext_.load() ? "1" : "0") +
-          " preparing=" + (nextPreparing_.load() ? "1" : "0"));
-    if (!enqueue([this] { applyCancelPrepareNext(); }))
+    const std::string cancelTx = pairAuditId();
+    const std::string cancelPhase = m ? auditPhase(m->phase()) : "none";
+    const auto cancelGen = generation_.load();
+    const auto cancelToken = nextToken_.load();
+    const bool cancelHasNext = hasNext_.load();
+    const bool cancelPreparing = nextPreparing_.load();
+    if (!enqueue([this] { applyCancelPrepareNext(); })) {
+      audit("tx=" + auditToken(cancelTx) +
+            " ev=cancel_prepare_next deck=next result=enqueue-failed"
+            " phase=" + cancelPhase +
+            " gen=" + std::to_string(cancelGen) +
+            " token=" + std::to_string(cancelToken) +
+            " hasNext=" + (cancelHasNext ? "1" : "0") +
+            " preparing=" + (cancelPreparing ? "1" : "0"));
       return Result::Failure;
+    }
+    // "accepted" is only logged once the command is queued.
+    audit("tx=" + auditToken(cancelTx) +
+          " ev=cancel_prepare_next deck=next result=accepted"
+          " phase=" + cancelPhase +
+          " gen=" + std::to_string(cancelGen) +
+          " token=" + std::to_string(cancelToken) +
+          " hasNext=" + (cancelHasNext ? "1" : "0") +
+          " preparing=" + (cancelPreparing ? "1" : "0"));
     return Result::Success;
   }
 
@@ -274,23 +311,30 @@ class Engine final : public IAudioEngine {
   }
 
   Result setTransitionMode(TransitionMode mode,
-                           double crossfadeSeconds) override {
+                           double crossfadeSeconds,
+                           const std::string& auditId = {}) override {
+    // A caller-supplied id (the pair about to be prepared)
+    // labels this call only; it is not adopted as the
+    // installed pair id (see prepareNext).
+    const std::string tx = auditId.empty() ? pairAuditId() : auditId;
     if (!accepting_.load()) return Result::Failure;
     if (!std::isfinite(crossfadeSeconds) || crossfadeSeconds < 0) {
-      audit("tx=" + auditToken(pairAuditId()) +
+      audit("tx=" + auditToken(tx) +
             " ev=set_transition_mode result=failure"
+            " pairTx=" + auditToken(pairAuditId()) +
             " reason=invalid-fade");
       return Result::Failure;
     }
-    audit("tx=" + auditToken(pairAuditId()) +
+    audit("tx=" + auditToken(tx) +
           " ev=set_transition_mode mode=" + toString(mode) +
+          " pairTx=" + auditToken(pairAuditId()) +
           " fadeMs=" + auditMs(crossfadeSeconds) +
           " prevMode=" + toString(mode_.load()) +
           " prevFadeMs=" + auditMs(crossfadeSeconds_.load()) +
           " hasNext=" + (hasNext_.load() ? "1" : "0") +
           " state=" + auditState(state_.load()));
-    enqueue([this, mode, crossfadeSeconds] {
-      applyTransitionMode(mode, crossfadeSeconds);
+    enqueue([this, mode, crossfadeSeconds, tx] {
+      applyTransitionMode(mode, crossfadeSeconds, tx);
     });
     return Result::Success;
   }
@@ -723,6 +767,7 @@ class Engine final : public IAudioEngine {
             " gen=" + std::to_string(generation_.load()) +
             " bufferFrames=" +
             std::to_string(deck ? deck->available() : 0) +
+            " pairTx=" + auditToken(pairAuditId()) +
             " reason=" + (stale ? "stale-token" : "not-accepting"));
       if (deck) deck->stop();
       return; // superseded: silently dropped, no stale event
@@ -754,6 +799,7 @@ class Engine final : public IAudioEngine {
             " gen=" + std::to_string(generation_.load()) +
             " stage=" + auditToken(failStage) +
             " nativeCode=" + std::to_string(nativeCode) +
+            " pairTx=" + auditToken(pairAuditId()) +
             " bufferFrames=" +
             std::to_string(deck ? deck->available() : 0));
       emit(EventType::Error, track.id, failure, failMessage,
@@ -771,6 +817,7 @@ class Engine final : public IAudioEngine {
             " bufferFrames=" + std::to_string(deck->available()) +
             " bufferMs=" +
             std::to_string(deck->available() * 1000 / kSampleRate) +
+            " pairTx=" + auditToken(pairAuditId()) +
             " reason=phase-not-before");
       // Never abort a sounding fade (or the After window before
       // promotion) to swap the next deck: hold the preparation
@@ -788,8 +835,14 @@ class Engine final : public IAudioEngine {
       nextDeck_ = std::move(deck);
       publishNextDeck(nextDeck_);
       hasNext_.store(true);
+      // Adopt only now, on install: from here the pair's
+      // lines (planning/mixer/cancel/skip/promote) carry
+      // this id; prevTx names the pair it replaced.
+      const std::string prevTx = pairAuditId();
+      setPairAuditId(track.auditId);
       audit("tx=" + auditToken(track.auditId) +
-            " ev=next_installed deck=next from=" +
+            " ev=next_installed deck=next prevTx=" +
+            auditToken(prevTx) + " from=" +
             auditToken(currentTrack_.id) + " to=" +
             auditToken(track.id) +
             " token=" + std::to_string(token) +
@@ -805,7 +858,7 @@ class Engine final : public IAudioEngine {
                                      : "below-min-pcm") +
             " minNextFrames=" + std::to_string(minNext) +
             " exhausted=" + (exhausted ? "1" : "0"));
-      rebuildMixer("next-installed");
+      rebuildMixer("next-installed", track.auditId);
       emit(EventType::TransitionPlanned, track.id);
       if (skipWhenReady_.exchange(false)) applySkip();
     }
@@ -978,14 +1031,17 @@ class Engine final : public IAudioEngine {
   }
 
   void applyTransitionMode(TransitionMode mode,
-                           double crossfadeSeconds) {
+                           double crossfadeSeconds,
+                           const std::string& auditId = {}) {
+    const std::string tx = auditId.empty() ? pairAuditId() : auditId;
     const bool changed = mode_.load() != mode ||
                          crossfadeSeconds_.load() != crossfadeSeconds;
     const bool willRebuild = hasCurrent_.load() && hasNext_.load() &&
                              mixer_ &&
                              mixer_->phase() == Phase::Before;
-    audit("tx=" + auditToken(pairAuditId()) +
+    audit("tx=" + auditToken(tx) +
           " ev=apply_transition_mode mode=" + toString(mode) +
+          " pairTx=" + auditToken(pairAuditId()) +
           " fadeMs=" + auditMs(crossfadeSeconds) +
           " changed=" + (changed ? "1" : "0") +
           " hasCurrent=" + (hasCurrent_.load() ? "1" : "0") +
@@ -1007,13 +1063,18 @@ class Engine final : public IAudioEngine {
     // applies to the following transition.
     if (hasCurrent_.load() && hasNext_.load() && mixer_ &&
         mixer_->phase() == Phase::Before) {
-      rebuildMixer("mode-change");
+      rebuildMixer("mode-change", tx);
       emit(EventType::TransitionPlanned, nextTrack_.id);
     }
   }
 
   // Rebuild mixer over current/next decks, preserving position base.
-  void rebuildMixer(const char* reason = "unspecified") {
+  // auditContext: tx for the planning_skipped line when no
+  // next is installed (the pair just cleared/consumed, or
+  // the pair a mode change was requested for). Empty falls
+  // back to the installed pair id.
+  void rebuildMixer(const char* reason = "unspecified",
+                    const std::string& auditContext = {}) {
     const bool wasStarted = deviceStarted_;
     stopDevice();
     if (mixer_) {
@@ -1058,8 +1119,11 @@ class Engine final : public IAudioEngine {
             std::to_string(nextDeck_ ? nextDeck_->available() : 0) +
             " updatePlanCalled=0 why=mixer-rebuild-" + reason);
     } else {
-      audit("tx=" + auditToken(pairAuditId()) +
-            " ev=planning_skipped deck=both from=" +
+      audit("tx=" +
+            auditToken(auditContext.empty() ? pairAuditId()
+                                           : auditContext) +
+            " ev=planning_skipped deck=both pairTx=" +
+            auditToken(pairAuditId()) + " from=" +
             auditToken(currentTrack_.id) +
             " gen=" + std::to_string(generation_.load()) +
             " mode=" + toString(mode_.load()) +
@@ -1088,6 +1152,11 @@ class Engine final : public IAudioEngine {
   // its own token is still the pending one.
   void swapCurrent(const Track& track, std::shared_ptr<Deck> deck,
                    bool clearNext, std::uint64_t prepToken = 0) {
+    // Pair this swap clears (load/seek) or consumes
+    // (skip/promote): labels swap_current + planning_skipped
+    // even though the installed pair id is cleared below.
+    const std::string swapTx =
+        pairAuditId().empty() ? track.auditId : pairAuditId();
     stopDevice();
     if (mixer_) {
       underrunBase_.fetch_add(mixer_->underrunCurrent() +
@@ -1131,8 +1200,10 @@ class Engine final : public IAudioEngine {
         prepToken != 0 &&
         seekPendingToken_.compare_exchange_strong(expectedSeek, 0);
     if (!wasSeek) paused_.store(false);
-    audit("tx=" + auditToken(pairAuditId()) +
-          " ev=swap_current deck=current to=" + auditToken(track.id) +
+    audit("tx=" + auditToken(swapTx) +
+          " ev=swap_current deck=current pairTx=" +
+          auditToken(pairAuditId()) +
+          " to=" + auditToken(track.id) +
           " gen=" + std::to_string(generation_.load()) +
           " clearNext=" + (clearNext ? "1" : "0") +
           " wasSeek=" + (wasSeek ? "1" : "0") +
@@ -1140,8 +1211,12 @@ class Engine final : public IAudioEngine {
           " durMs=" + auditMs(track.durationSeconds) +
           " bufferFrames=" +
           std::to_string(currentDeck_ ? currentDeck_->available() : 0));
-    if (clearNext) setPairAuditId("");
-    rebuildMixer(clearNext ? "swap-current-clear-next" : "swap-current");
+    rebuildMixer(clearNext ? "swap-current-clear-next" : "swap-current",
+                 swapTx);
+    // The pair is gone either way (cleared or consumed by
+    // skip/promote): later lines must not inherit its id.
+    // A deferred next adopts its own id on install.
+    setPairAuditId("");
     if (wasSeek) emit(EventType::SeekCompleted, track.id);
     if (playDesired_.load() && !paused_.load()) {
       if (startDevice()) {
@@ -1175,8 +1250,9 @@ class Engine final : public IAudioEngine {
   // may have started after cancelPrepareNext() checked; never
   // cut a sounding fade here.
   void applyCancelPrepareNext() {
+    const std::string cancelTx = pairAuditId();
     if (mixer_ && mixer_->phase() != Phase::Before) {
-      audit("tx=" + auditToken(pairAuditId()) +
+      audit("tx=" + auditToken(cancelTx) +
             " ev=cancel_applied deck=next result=refused"
             " phase=" + auditPhase(mixer_->phase()) +
             " gen=" + std::to_string(generation_.load()) +
@@ -1184,7 +1260,7 @@ class Engine final : public IAudioEngine {
             " reason=phase-not-before");
       return;
     }
-    audit("tx=" + auditToken(pairAuditId()) +
+    audit("tx=" + auditToken(cancelTx) +
           " ev=cancel_applied deck=next result=success"
           " from=" + auditToken(currentTrack_.id) +
           " to=" + auditToken(nextTrack_.id) +
@@ -1215,7 +1291,7 @@ class Engine final : public IAudioEngine {
     clearDiagnostics();
     setPairAuditId("");
     if (hasCurrent_.load() && currentDeck_)
-      rebuildMixer("cancel-prepare-next");
+      rebuildMixer("cancel-prepare-next", cancelTx);
   }
 
   void applySkip() {
@@ -1302,15 +1378,18 @@ class Engine final : public IAudioEngine {
             " ev=deferred_dropped deck=next to=" +
             auditToken(deferredNextTrack_.id) +
             " gen=" + std::to_string(generation_.load()) +
+            " pairTx=" + auditToken(pairAuditId()) +
             " reason=invalidated");
       // Invalidated by a load/seek still in flight: drop it.
       deferredNextDeck_->stop();
       deferredNextDeck_.reset();
       return;
     }
+    const std::string prevTx = pairAuditId();
     setPairAuditId(deferredNextTrack_.auditId);
     audit("tx=" + auditToken(deferredNextTrack_.auditId) +
-          " ev=deferred_installed deck=next from=" +
+          " ev=deferred_installed deck=next prevTx=" +
+          auditToken(prevTx) + " from=" +
           auditToken(currentTrack_.id) + " to=" +
           auditToken(deferredNextTrack_.id) +
           " gen=" + std::to_string(generation_.load()) +
@@ -1323,7 +1402,7 @@ class Engine final : public IAudioEngine {
     deferredNextReady_.store(false, std::memory_order_release);
     publishNextDeck(nextDeck_);
     hasNext_.store(true);
-    rebuildMixer("deferred-installed");
+    rebuildMixer("deferred-installed", deferredNextTrack_.auditId);
     emit(EventType::TransitionPlanned, nextTrack_.id);
     if (skipWhenReady_.exchange(false)) applySkip();
   }
@@ -1470,23 +1549,58 @@ class Engine final : public IAudioEngine {
     std::uint64_t seenUpdatePlanCalls = 0;
     Phase seenPhase = Phase::Before;
     bool phaseKnown = false;
+    // Weak identity: a rebuilt mixer may reuse the freed
+    // mixer's address, a raw pointer would miss the reset.
+    std::weak_ptr<Mixer> seenMixer;
     auto lastUnderrunEvent = std::chrono::steady_clock::now() - 2s;
     auto lastProgressAudit = std::chrono::steady_clock::now() - 2s;
     auto lastWaitingAudit = std::chrono::steady_clock::now() - 2s;
+    // transition_waiting flood guard: dedupe an unchanged
+    // blocker (reminder at most every 10 s) and cap the
+    // lines per pair/plan, however long the wait lasts.
+    constexpr int kWaitingAuditCap = 10;
+    std::string waitingKey;
+    std::string waitingSignature;
+    int waitingCount = 0;
+    auto resetWaiting = [&] {
+      waitingKey.clear();
+      waitingSignature.clear();
+      waitingCount = 0;
+      lastWaitingAudit = std::chrono::steady_clock::now() - 2s;
+    };
     while (!monitorStop_.load()) {
       std::this_thread::sleep_for(10ms);
       auto m = mixerSnapshot();
-      if (!m || !accepting_.load()) continue;
+      if (!m || !accepting_.load()) {
+        // No mixer (unload/shutdown gap): forget observations
+        // so the next mixer starts from a clean baseline.
+        seenMixer.reset();
+        phaseKnown = false;
+        resetWaiting();
+        continue;
+      }
       const std::uint64_t gen = generation_.load();
-      if (gen != seenGen) { // new track: reset observations
+      if (gen != seenGen || seenMixer.lock() != m) {
+        // New track and/or a rebuilt mixer (install/cancel/
+        // mode-change/deferred): reset every observation,
+        // including the audit timers and waiting cap, so a
+        // previous pair's throttle never suppresses this
+        // pair's first lines. A fresh mixer's counters start
+        // at 0, so baseline them at 0: a fade that started
+        // (or completed) before this first poll is still
+        // reported exactly once below.
+        const bool newMixer = seenMixer.lock() != m;
         seenGen = gen;
-        seenStarted = m->crossfadeStartedCount();
-        seenCompleted = m->crossfadeCompletedCount();
+        seenMixer = m;
+        seenStarted = newMixer ? 0 : m->crossfadeStartedCount();
+        seenCompleted = newMixer ? 0 : m->crossfadeCompletedCount();
         seenUnderrun = underrunFrames();
-        seenUpdatePlanCalls = m->updatePlanCalls();
+        seenUpdatePlanCalls = newMixer ? 0 : m->updatePlanCalls();
         seenPhase = m->phase();
         phaseKnown = true;
-        continue;
+        lastUnderrunEvent = std::chrono::steady_clock::now() - 2s;
+        lastProgressAudit = std::chrono::steady_clock::now() - 2s;
+        resetWaiting();
       }
       if (m->updatePlanCalls() != seenUpdatePlanCalls) {
         seenUpdatePlanCalls = m->updatePlanCalls();
@@ -1523,36 +1637,72 @@ class Engine final : public IAudioEngine {
         audit(mixerAudit("transition_progress", m));
       }
       // Planned start reached but the fade has not started:
-      // name the blocker (nextReady/buffer/armed/plan) 1x/s.
-      if (m->phase() == Phase::Before && hasNext_.load() &&
-          m->crossfadeStartedCount() == 0 && !paused_.load() &&
-          playDesired_.load()) {
+      // name the blocker (nextReady/buffer/armed/plan).
+      // Deduped by blocker signature (10 s reminder) and
+      // capped per pair/plan: a stalled next deck must not
+      // flood diagnostics at 1 line/s for a whole track.
+      if (m->phase() != Phase::Before || !hasNext_.load() ||
+          m->crossfadeStartedCount() != 0) {
+        resetWaiting();
+      } else if (!paused_.load() && playDesired_.load()) {
         const auto diag = transitionDiagnostics();
         const double startAbsolute =
             diag.exitSeconds - diag.fadeSeconds;
         const bool startPassed =
             (diag.validPlan && positionSeconds() >= startAbsolute) ||
             m->outputFrames() >= m->plannedStartFrame();
-        if (startPassed &&
-            std::chrono::steady_clock::now() - lastWaitingAudit >= 1s) {
-          lastWaitingAudit = std::chrono::steady_clock::now();
+        if (!startPassed) {
+          resetWaiting();
+        } else {
           auto nxt = nextDeckSnapshot();
           const std::uint64_t available = nxt ? nxt->available() : 0;
           const bool exhausted = nxt && nxt->exhausted();
           const bool ready =
               available >= m->minNextFrames() || exhausted;
-          audit(mixerAudit("transition_waiting", m) +
-                " nextReadyNow=" + (ready ? "1" : "0") +
-                " nextReadyReason=" +
-                (available >= m->minNextFrames() ? "enough-pcm"
-                 : exhausted                     ? "exhausted"
-                                                 : "below-min-pcm") +
-                " minNextFrames=" +
-                std::to_string(m->minNextFrames()) +
-                " validPlan=" + (diag.validPlan ? "1" : "0") +
-                " fallback=" + toString(diag.fallbackReason) +
-                " startAbsMs=" + auditMs(startAbsolute) +
-                " exitMs=" + auditMs(diag.exitSeconds));
+          const char* readyReason =
+              available >= m->minNextFrames() ? "enough-pcm"
+              : exhausted                     ? "exhausted"
+                                              : "below-min-pcm";
+          const std::string key =
+              pairAuditId() + "|" + std::to_string(gen) + "|" +
+              std::to_string(diag.planRevision) + "|" +
+              diag.nextTrackId;
+          if (key != waitingKey) {
+            waitingKey = key;
+            waitingSignature.clear();
+            waitingCount = 0;
+            lastWaitingAudit =
+                std::chrono::steady_clock::now() - 2s;
+          }
+          const std::string signature =
+              std::string(ready ? "1" : "0") + "|" + readyReason +
+              "|" + (diag.validPlan ? "1" : "0") + "|" +
+              toString(diag.fallbackReason) + "|" +
+              (m->fadeArmed() ? "1" : "0") + "|" +
+              (m->lastNextReady() ? "1" : "0");
+          const auto now = std::chrono::steady_clock::now();
+          const bool due = now - lastWaitingAudit >= 1s &&
+              (signature != waitingSignature ||
+               now - lastWaitingAudit >= 10s);
+          if (due && waitingCount < kWaitingAuditCap) {
+            lastWaitingAudit = now;
+            waitingSignature = signature;
+            ++waitingCount;
+            audit(mixerAudit("transition_waiting", m) +
+                  " nextReadyNow=" + (ready ? "1" : "0") +
+                  " nextReadyReason=" + readyReason +
+                  " minNextFrames=" +
+                  std::to_string(m->minNextFrames()) +
+                  " validPlan=" + (diag.validPlan ? "1" : "0") +
+                  " fallback=" + toString(diag.fallbackReason) +
+                  " startAbsMs=" + auditMs(startAbsolute) +
+                  " exitMs=" + auditMs(diag.exitSeconds) +
+                  " waitingCount=" + std::to_string(waitingCount) +
+                  " waitingCap=" +
+                  std::to_string(kWaitingAuditCap) +
+                  " capped=" +
+                  (waitingCount >= kWaitingAuditCap ? "1" : "0"));
+          }
         }
       }
       if (skipWhenReady_.load() && hasNext_.load() &&

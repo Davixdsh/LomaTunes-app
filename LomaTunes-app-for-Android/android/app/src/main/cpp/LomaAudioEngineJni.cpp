@@ -25,6 +25,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -71,6 +72,14 @@ struct EngineHolder {
   std::string transitionToTrackId;
   double nextDurationMs = 0;
   int64_t nextGeneration = 0;
+  // Crossfade audit correlation for the requested pair.
+  std::string nextTransitionId;
+  std::string nextAuditReason;
+  // Bounded queue of core TransitionDiagnostic audit lines
+  // awaiting Kotlin drain (logcat + JS). Diagnostic only:
+  // never touches transition state/eventSeq.
+  std::deque<std::string> auditQueue;
+  uint64_t auditDropped = 0;
   // While set, the core fade stays disabled so a cancelled
   // track can never sound. Cleared by prepareNext/load/seek/
   // unload (core drops or replaces the prepared next itself).
@@ -161,7 +170,7 @@ std::vector<std::pair<std::string, std::string>> ParseHeaders(
 
 // ---- Transition bridge ----------------------------------------
 // Same JS-facing contract as the Windows facade:
-// setTransitionMode(mode, crossfadeMs), mode off|crossfade.
+// setTransitionMode(mode, crossfadeMs, transitionId), mode off|crossfade.
 std::string NormalizeTransitionMode(std::string mode) {
   std::string out;
   for (char c : mode) {
@@ -181,10 +190,37 @@ std::string ResultName(loma::api::Result result) {
   }
   return "failure";
 }
+// Audit token: ids/reasons only, never URLs/headers/tokens.
+std::string AuditToken(std::string const& value) {
+  std::string out;
+  for (char c : value) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                    c == '-' || c == ':' || c == '+';
+    out += ok ? c : '_';
+    if (out.size() >= 64) break;
+  }
+  return out.empty() ? std::string("none") : out;
+}
 bool ValidTransitionMs(double value) {
   return std::isfinite(value) && value >= 0.0;
 }
 double ClampTransitionMs(double value) { return std::min(value, 60000.0); }
+
+// Caller holds holder.mutex.
+void QueueAuditLocked(EngineHolder& h, std::string line) {
+  if (line.size() > 900) line.resize(900);
+  while (h.auditQueue.size() >= 512) {
+    h.auditQueue.pop_front();
+    ++h.auditDropped;
+  }
+  h.auditQueue.push_back(std::move(line));
+}
+void QueueAudit(std::string line) {
+  EngineHolder& h = Holder();
+  std::lock_guard lock(h.mutex);
+  QueueAuditLocked(h, std::move(line));
+}
 
 // Transition plan diagnostics: plan JSON rides inside the
 // transition object as "plan" (null until a plan exists).
@@ -258,26 +294,31 @@ void ClearNextLocked(EngineHolder& h) {
   h.nextTrackId.clear();
   h.nextDurationMs = 0;
   h.nextGeneration = 0;
+  h.nextTransitionId.clear();
+  h.nextAuditReason.clear();
   h.nextCancelledStale = false;
 }
 // Push stored settings into the core. Caller must NOT hold
 // holder.mutex. No-op success before the engine exists.
-loma::api::Result ApplyTransitionToCore() {
+loma::api::Result ApplyTransitionToCore(
+    std::string const& auditId = {}) {
   EngineHolder& h = Holder();
   if (!h.engine) return loma::api::Result::Success;
   std::string mode;
   double fadeMs = 0;
   bool stale = false;
+  std::string tx = auditId;
   {
     std::lock_guard lock(h.mutex);
     mode = h.transitionMode;
     fadeMs = h.crossfadeMs;
     stale = h.nextCancelledStale;
+    if (tx.empty()) tx = h.nextTransitionId;
   }
   const auto coreMode = (mode == "off" || stale)
                             ? loma::api::TransitionMode::Off
                             : loma::api::TransitionMode::Crossfade;
-  return h.engine->setTransitionMode(coreMode, fadeMs / 1000.0);
+  return h.engine->setTransitionMode(coreMode, fadeMs / 1000.0, tx);
 }
 
 void RefreshPlan() {
@@ -386,6 +427,14 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
   h.engine = loma::api::createAudioEngine(config);
   h.engine->setEventCallback([](loma::api::Event const& ev) {
     EngineHolder& holder = Holder();
+    // Crossfade audit: diagnostic only. Queue for Kotlin
+    // drain (logcat + JS audit event); never touch plan,
+    // transition state/eventSeq or the load waiter.
+    if (ev.type == loma::api::EventType::TransitionDiagnostic) {
+      std::lock_guard lock(holder.mutex);
+      QueueAuditLocked(holder, ev.audit);
+      return;
+    }
     {
       std::lock_guard lock(holder.mutex);
       {
@@ -556,8 +605,10 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeLoad(
     }
     return env->NewStringUTF(StatusJson(false).c_str());
   }
+  std::string loadTx;
   {
     std::lock_guard lock(h.mutex);
+    loadTx = h.nextTransitionId; // pair this load clears
     h.active = true;
     h.ended = false;
     h.loadDone = false;
@@ -586,7 +637,16 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeLoad(
     h.transitionPlanKind.clear();
   }
   h.loadCv.notify_all(); // wake a superseded seek waiter
-  ApplyTransitionToCore();
+  QueueAudit("tx=" + AuditToken(loadTx) +
+             " ev=jni_load deck=current to=" +
+             AuditToken(ToString(env, trackId).empty()
+                            ? std::string("current")
+                            : ToString(env, trackId)) +
+             " generation=" + std::to_string(generation) +
+             " durationMs=" +
+             std::to_string(static_cast<int64_t>(durationMs)) +
+             " reason=load-clears-next");
+  ApplyTransitionToCore(loadTx);
   h.engine->setVolume(volume);
   h.engine->setMuted(muted == JNI_TRUE);
   loma::api::Track track;
@@ -646,6 +706,13 @@ JNIEXPORT jstring JNICALL
 Java_com_lomatunes_app_LomaAudioEngineModule_nativeStop(JNIEnv* env, jobject) {
   EngineHolder& h = Holder();
   if (h.engine) {
+    std::string tx;
+    {
+      std::lock_guard lock(h.mutex);
+      tx = h.nextTransitionId;
+    }
+    QueueAudit("tx=" + AuditToken(tx) +
+               " ev=jni_stop deck=both reason=stop-clears-next");
     h.engine->pause();
     h.engine->seekTo(0); // seek clears prepared next
     {
@@ -655,13 +722,19 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeStop(JNIEnv* env, jobject) {
       h.transitionState = "idle";
       h.suppressNextEnded = false;
     }
-    ApplyTransitionToCore();
+    ApplyTransitionToCore(tx);
   }
   return env->NewStringUTF(StatusJson(false).c_str());
 }
 JNIEXPORT jstring JNICALL
 Java_com_lomatunes_app_LomaAudioEngineModule_nativeUnload(JNIEnv* env, jobject) {
   EngineHolder& h = Holder();
+  std::string tx;
+  {
+    std::lock_guard lock(h.mutex);
+    tx = h.nextTransitionId;
+  }
+  QueueAudit("tx=" + AuditToken(tx) + " ev=jni_unload deck=both");
   if (h.engine) h.engine->unload();
   {
     std::lock_guard lock(h.mutex);
@@ -687,8 +760,10 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSeekTo(
   EngineHolder& h = Holder();
   if (!h.engine) return env->NewStringUTF(StatusJson(false).c_str());
   uint64_t mySeq = 0;
+  std::string seekTx;
   {
     std::lock_guard lock(h.mutex);
+    seekTx = h.nextTransitionId; // pair this seek clears
     h.ended = false;
     h.loadDone = false;
     h.loadOk = false;
@@ -699,9 +774,13 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSeekTo(
     mySeq = ++h.seekSeq;
   }
   h.loadCv.notify_all(); // wake a superseded seek waiter
+  QueueAudit("tx=" + AuditToken(seekTx) +
+             " ev=jni_seek deck=current positionMs=" +
+             std::to_string(static_cast<int64_t>(positionMs)) +
+             " reason=seek-clears-next");
   const auto result =
       h.engine->seekTo(std::max(0.0, positionMs) / 1000.0);
-  ApplyTransitionToCore();
+  ApplyTransitionToCore(seekTx);
   if (result == loma::api::Result::Failure ||
       result == loma::api::Result::InvalidState) {
     {
@@ -754,8 +833,10 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetMuted(
 }
 JNIEXPORT jstring JNICALL
 Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetTransitionMode(
-    JNIEnv* env, jobject, jstring mode, jdouble crossfadeMs) {
+    JNIEnv* env, jobject, jstring mode, jdouble crossfadeMs,
+    jstring transitionId) {
   EngineHolder& h = Holder();
+  const std::string tx = ToString(env, transitionId);
   const std::string normalized =
       NormalizeTransitionMode(ToString(env, mode));
   if (normalized.empty() || !ValidTransitionMs(crossfadeMs)) {
@@ -767,6 +848,9 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetTransitionMode(
       RecordTransitionLocked(h, "transitionFallback",
                              h.transitionState);
     }
+    QueueAudit("tx=" + AuditToken(tx) +
+               " ev=jni_set_transition_mode result=failure"
+               " reason=invalid-mode-or-fade");
     return env->NewStringUTF(StatusJson(false).c_str());
   }
   std::string previousMode;
@@ -779,7 +863,7 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetTransitionMode(
     h.crossfadeMs = ClampTransitionMs(crossfadeMs);
   }
   // No engine yet is success: settings apply on creation/load.
-  const auto result = ApplyTransitionToCore();
+  const auto result = ApplyTransitionToCore(tx);
   const bool failed = result == loma::api::Result::Failure ||
                       result == loma::api::Result::InvalidState;
   {
@@ -800,17 +884,37 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetTransitionMode(
                              h.transitionState);
     }
   }
-  if (failed) ApplyTransitionToCore(); // restore previous
+  if (failed) ApplyTransitionToCore(tx); // restore previous
+  {
+    std::string state, nextId, pairTx;
+    {
+      std::lock_guard lock(h.mutex);
+      state = h.transitionState;
+      nextId = h.nextTrackId;
+      pairTx = tx.empty() ? h.nextTransitionId : tx;
+    }
+    QueueAudit("tx=" + AuditToken(pairTx) +
+               " ev=jni_set_transition_mode mode=" + normalized +
+               " crossfadeMs=" +
+               std::to_string(static_cast<int64_t>(crossfadeMs)) +
+               " result=" + ResultName(result) +
+               " state=" + AuditToken(state) +
+               " nextTrackId=" + AuditToken(nextId) +
+               " updatePlanCalled=0 why=core-apply-transition-mode");
+  }
   RefreshPlan();
   return env->NewStringUTF(StatusJson(false).c_str());
 }
 JNIEXPORT jstring JNICALL
 Java_com_lomatunes_app_LomaAudioEngineModule_nativePrepareNext(
     JNIEnv* env, jobject, jstring trackId, jstring uri,
-    jstring headersJson, jdouble durationMs, jlong generation) {
+    jstring headersJson, jdouble durationMs, jlong generation,
+    jstring transitionId, jstring auditReason) {
   EngineHolder& h = Holder();
   const std::string id = ToString(env, trackId);
   const std::string input = ToString(env, uri);
+  const std::string tx = ToString(env, transitionId);
+  const std::string reason = ToString(env, auditReason);
   bool active = false;
   {
     std::lock_guard lock(h.mutex);
@@ -827,13 +931,28 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativePrepareNext(
     h.transitionToTrackId = id;
       RecordTransitionLocked(h, "transitionFallback", "fallback");
     }
+    QueueAudit("tx=" + AuditToken(tx) +
+               " ev=jni_prepare_next deck=next result=" +
+               std::string(input.empty() ? "failure"
+                                         : "invalid-state") +
+               " reason=" +
+               AuditToken(reason.empty() ? std::string("unspecified")
+                                         : reason));
     return env->NewStringUTF(StatusJson(false).c_str());
   }
+  std::string prevTx, fromId, mode;
+  double fadeMs = 0;
   {
     std::lock_guard lock(h.mutex);
+    prevTx = h.nextTransitionId;
+    fromId = h.currentTrackId;
+    mode = h.transitionMode;
+    fadeMs = h.crossfadeMs;
     h.nextTrackId = id.empty() ? "next" : id;
     h.nextDurationMs = durationMs;
     h.nextGeneration = generation;
+    h.nextTransitionId = tx;
+    h.nextAuditReason = reason;
     h.nextCancelledStale = false; // latest wins replaces deck
     h.transitionFromTrackId = h.currentTrackId;
     h.transitionToTrackId = h.nextTrackId;
@@ -841,7 +960,7 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativePrepareNext(
     h.transitionMessage.clear();
     RecordTransitionLocked(h, "nextPreparing", "preparing");
   }
-  ApplyTransitionToCore();
+  ApplyTransitionToCore(tx);
   loma::api::Track track;
   track.id = id.empty() ? "next" : id;
   track.input = input;
@@ -849,6 +968,8 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativePrepareNext(
   track.durationSeconds = durationMs / 1000.0;
   track.startSeconds = 0;
   track.playOnLoad = true;
+  track.auditId = tx;
+  track.auditReason = reason;
   const auto result = h.engine->prepareNext(track);
   {
     std::lock_guard lock(h.mutex);
@@ -862,6 +983,20 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativePrepareNext(
       RecordTransitionLocked(h, "transitionFallback", "fallback");
     }
   }
+  QueueAudit("tx=" + AuditToken(tx) +
+             " ev=jni_prepare_next deck=next prevTx=" +
+             AuditToken(prevTx) + " from=" + AuditToken(fromId) +
+             " to=" + AuditToken(id.empty() ? std::string("next") : id) +
+             " result=" + ResultName(result) +
+             " mode=" + AuditToken(mode) +
+             " crossfadeMs=" +
+             std::to_string(static_cast<int64_t>(fadeMs)) +
+             " nextDurationMs=" +
+             std::to_string(static_cast<int64_t>(durationMs)) +
+             " generation=" + std::to_string(generation) +
+             " reason=" +
+             AuditToken(reason.empty() ? std::string("unspecified")
+                                       : reason));
   RefreshPlan();
   return env->NewStringUTF(StatusJson(false).c_str());
 }
@@ -870,8 +1005,12 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSkipToNext(
     JNIEnv* env, jobject) {
   EngineHolder& h = Holder();
   bool canSkip = false;
+  std::string skipTx, skipFrom, skipTo;
   {
     std::lock_guard lock(h.mutex);
+    skipTx = h.nextTransitionId;
+    skipFrom = h.currentTrackId;
+    skipTo = h.nextTrackId;
     canSkip = h.active && h.engine != nullptr &&
               !h.nextTrackId.empty();
     if (canSkip) {
@@ -890,9 +1029,17 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSkipToNext(
       RecordTransitionLocked(h, "transitionFallback",
                              h.transitionState);
     }
+    QueueAudit("tx=" + AuditToken(skipTx) +
+               " ev=jni_skip_to_next deck=both"
+               " result=invalid-state refused=1"
+               " reason=no-next-prepared");
     return env->NewStringUTF(StatusJson(false).c_str());
   }
   const auto result = h.engine->skipToNext();
+  QueueAudit("tx=" + AuditToken(skipTx) +
+             " ev=jni_skip_to_next deck=both from=" +
+             AuditToken(skipFrom) + " to=" + AuditToken(skipTo) +
+             " result=" + ResultName(result));
   {
     std::lock_guard lock(h.mutex);
     h.transitionResult = ResultName(result);
@@ -914,8 +1061,10 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCancelPrepareNext(
   EngineHolder& h = Holder();
   bool hadNext = false;
   bool wasCrossfading = false;
+  std::string cancelTx;
   {
     std::lock_guard lock(h.mutex);
+    cancelTx = h.nextTransitionId;
     hadNext = !h.nextTrackId.empty() ||
               h.transitionState == "preparing" ||
               h.transitionState == "planned" ||
@@ -944,6 +1093,14 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCancelPrepareNext(
         "Transicao ja em andamento; cancelamento ignorado.";
       RecordTransitionLocked(h, "transitionFallback", "crossfading");
     }
+    // Refused cancel is audit evidence too: the fade kept
+    // sounding and this pair still owns completion.
+    QueueAudit("tx=" + AuditToken(cancelTx) +
+               " ev=jni_cancel_prepare_next deck=next"
+               " result=invalid-state refused=1"
+               " hadNext=" + (hadNext ? "1" : "0") +
+               " wasCrossfading=" + (wasCrossfading ? "1" : "0") +
+               " coreCancelled=0 reason=fade-already-sounding");
     return env->NewStringUTF(StatusJson(false).c_str());
   }
   {
@@ -957,6 +1114,8 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCancelPrepareNext(
     h.nextTrackId.clear();
     h.nextDurationMs = 0;
     h.nextGeneration = 0;
+    h.nextTransitionId.clear();
+    h.nextAuditReason.clear();
     h.suppressNextEnded = false;
     h.transitionPlanJson = "null";
     h.transitionPlanKind.clear();
@@ -969,8 +1128,41 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCancelPrepareNext(
             : "";
     RecordTransitionLocked(h, "prepareNextCancelled", "cancelled");
   }
-  if (hadNext && !coreCancelled) ApplyTransitionToCore();
+  if (hadNext && !coreCancelled) ApplyTransitionToCore(cancelTx);
+  QueueAudit("tx=" + AuditToken(cancelTx) +
+             " ev=jni_cancel_prepare_next deck=next result=" +
+             ResultName(result) +
+             " hadNext=" + (hadNext ? "1" : "0") +
+             " wasCrossfading=" + (wasCrossfading ? "1" : "0") +
+             " coreCancelled=" + (coreCancelled ? "1" : "0"));
   return env->NewStringUTF(StatusJson(false).c_str());
+}
+JNIEXPORT jstring JNICALL
+Java_com_lomatunes_app_LomaAudioEngineModule_nativeDrainAuditLines(
+    JNIEnv* env, jobject) {
+  EngineHolder& h = Holder();
+  std::deque<std::string> lines;
+  uint64_t dropped = 0;
+  {
+    std::lock_guard lock(h.mutex);
+    lines.swap(h.auditQueue);
+    dropped = h.auditDropped;
+    h.auditDropped = 0;
+  }
+  std::ostringstream out;
+  out << "[";
+  bool first = true;
+  auto append = [&](std::string const& line) {
+    if (!first) out << ",";
+    first = false;
+    out << "\"" << JsonEscape(line) << "\"";
+  };
+  if (dropped > 0)
+    append("tx=none ev=audit_dropped count=" +
+           std::to_string(dropped) + " reason=queue-full");
+  for (auto const& line : lines) append(line);
+  out << "]";
+  return env->NewStringUTF(out.str().c_str());
 }
 JNIEXPORT jstring JNICALL
 Java_com_lomatunes_app_LomaAudioEngineModule_nativeStatusJson(

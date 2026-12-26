@@ -29,6 +29,8 @@ export interface Spec extends TurboModule {
   setTransitionMode(
     mode: string,
     crossfadeMs: number,
+    // Crossfade audit correlation id (diagnostic only).
+    transitionId: string,
   ): Promise<string>;
   prepareNext(trackJson: string): Promise<string>;
   cancelPrepareNext(): Promise<string>;

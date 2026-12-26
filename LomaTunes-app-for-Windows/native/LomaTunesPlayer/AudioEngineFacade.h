@@ -131,8 +131,9 @@ class AudioEngineFacade {
   // PrepareNext reuses the load request shape (trackId/uri/
   // headers/durationMs/generation); latest wins. Neither touches
   // MediaPlayer, WebVideoEngine or WASAPI focus handling.
-  AudioEngineStatus SetTransitionMode(std::string const& mode,
-                                      double crossfadeMs);
+  AudioEngineStatus SetTransitionMode(
+      std::string const& mode, double crossfadeMs,
+      std::string const& transitionId = {});
   AudioEngineStatus PrepareNext(AudioEngineLoadRequest const& request);
   AudioEngineStatus CancelPrepareNext();
   // Complete a running fade / jump to the prepared next.

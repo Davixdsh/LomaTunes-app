@@ -34,7 +34,7 @@ export function audioEngineRequested() {
 
 /**
  * Transition bridge (same JS-facing contract as Windows'
- * audioEngine.windows.js): setTransitionMode(mode, crossfadeMs),
+ * audioEngine.windows.js): setTransitionMode(mode, crossfadeMs, transitionId),
  * prepareNext(track), cancelPrepareNext().
  * Each resolves with the parsed native status, whose
  * `transition` object carries mode/coreMode/state/event/
@@ -122,9 +122,14 @@ function requireNativeModule() {
 
 export async function setTransitionMode(mode, crossfadeMs = 0) {
   // Also accepts the object form:
-  // setTransitionMode({mode, crossfadeDurationMs}).
+  // setTransitionMode({mode, crossfadeDurationMs, transitionId}).
+  // transitionId is audit correlation only and is forwarded
+  // to the native bridge so its set-mode lines carry the
+  // same tx as the prepare that follows.
+  let transitionId = '';
   if (mode && typeof mode === 'object') {
     crossfadeMs = mode.crossfadeMs ?? mode.crossfadeDurationMs ?? 0;
+    transitionId = String(mode.transitionId || '').slice(0, 64);
     mode = mode.mode;
   }
   const normalized = normalizeTransitionMode(mode);
@@ -136,6 +141,7 @@ export async function setTransitionMode(mode, crossfadeMs = 0) {
   return parseStatus(await requireNativeModule().setTransitionMode(
     normalized,
     Number.isFinite(crossfadeMs) ? Math.max(0, crossfadeMs) : 0,
+    transitionId,
   ));
 }
 
@@ -252,7 +258,7 @@ class EngineSound {
   async setIsMutedAsync(muted) { return this.command('setMuted', muted); }
   async getStatusAsync() { return parseStatus(await nativeModule.getStatus()); }
   async setTransitionModeAsync(mode, crossfadeMs) {
-    const status = await setTransitionMode(mode, crossfadeMs);
+    const status = await setTransitionMode(mode, crossfadeMs, transitionId);
     this.onStatus?.(status);
     return status;
   }

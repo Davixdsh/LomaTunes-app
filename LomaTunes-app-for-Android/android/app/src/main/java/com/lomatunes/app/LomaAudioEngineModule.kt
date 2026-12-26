@@ -12,6 +12,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -274,16 +275,54 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         return true
     }
 
-    private fun maybeEmitTransition(statusJson: String): Boolean = try {
-        maybeEmitTransition(JSONObject(statusJson))
-    } catch (_: Exception) {
-        false
+    private fun maybeEmitTransition(statusJson: String): Boolean {
+        val emitted = try {
+            maybeEmitTransition(JSONObject(statusJson))
+        } catch (_: Exception) {
+            false
+        }
+        drainAudit()
+        return emitted
+    }
+
+    /**
+     * Crossfade audit forwarding: native core
+     * TransitionDiagnostic lines queue in JNI (bounded,
+     * diagnostic only, never eventSeq/state). Drain them to
+     * logcat and to JS as audit-only transition events, the
+     * same payload shape the Windows facade emits.
+     */
+    private fun drainAudit() {
+        val lines = try {
+            JSONArray(nativeDrainAuditLines())
+        } catch (_: Throwable) {
+            return
+        }
+        for (i in 0 until lines.length()) {
+            val line = lines.optString(i)
+            if (line.isEmpty()) continue
+            Log.i(TAG, "crossfade_audit $line")
+            try {
+                reactApplicationContext
+                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit(
+                        EVENT_TRANSITION,
+                        JSONObject()
+                            .put("event", "transitionDiagnostic")
+                            .put("audit", line)
+                            .toString(),
+                    )
+            } catch (_: Exception) {
+                // JS context gone; logcat copy already landed.
+            }
+        }
     }
 
     private fun startTicker() {
         if (ticker != null) return
         ticker = Executors.newSingleThreadScheduledExecutor().also { exec ->
             exec.scheduleWithFixedDelay({
+                drainAudit()
                 if (!active) return@scheduleWithFixedDelay
                 val status = try {
                     JSONObject(nativeStatusJson(false))
@@ -386,6 +425,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                     wantPlay && focusGranted,
                     generation,
                 )
+                drainAudit()
                 val parsed = JSONObject(status)
                 if (parsed.optString("error").isNotEmpty()) {
                     active = false
@@ -439,13 +479,16 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         intendedPlaying = false
         resumeOnFocusGain = false
         ducked = false
-        promise.resolve(if (active) nativeStop() else nativeStatusJson(false))
+        val status = if (active) nativeStop() else nativeStatusJson(false)
+        drainAudit()
+        promise.resolve(status)
     }
 
     @ReactMethod
     fun unload(promise: Promise) {
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
         val status = if (active) nativeUnload() else nativeStatusJson(false)
+        drainAudit()
         nextTitle = ""
         nextArtist = ""
         active = false
@@ -462,7 +505,9 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     fun seekTo(positionMs: Double, promise: Promise) {
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
         endedReported = false
-        promise.resolve(if (active) nativeSeekTo(positionMs) else nativeStatusJson(false))
+        val status = if (active) nativeSeekTo(positionMs) else nativeStatusJson(false)
+        drainAudit()
+        promise.resolve(status)
     }
 
     @ReactMethod
@@ -486,7 +531,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
 
     /**
      * Transition bridge (same contract as Windows):
-     * setTransitionMode(mode, crossfadeMs), mode off|crossfade.
+     * setTransitionMode(mode, crossfadeMs, transitionId), mode off|crossfade.
      * prepareNext(trackJson), cancelPrepareNext(). All resolve
      * with status JSON carrying the "transition" object;
      * events also stream via lomaAudioEngineTransition.
@@ -497,11 +542,13 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     fun setTransitionMode(
         mode: String,
         crossfadeMs: Double,
+        transitionId: String,
         promise: Promise,
     ) {
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
         // Stored even before the first load/engine creation.
-        val status = nativeSetTransitionMode(mode, crossfadeMs)
+        // transitionId is audit correlation only.
+        val status = nativeSetTransitionMode(mode, crossfadeMs, transitionId)
         maybeEmitTransition(status)
         promise.resolve(status)
     }
@@ -525,6 +572,8 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                 track.optDouble("durationMillis", 0.0),
             ),
             track.optLong("generation", 0),
+            track.optString("transitionId"),
+            track.optString("auditReason"),
         )
         maybeEmitTransition(status)
         promise.resolve(status)
@@ -587,6 +636,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     private external fun nativeSetTransitionMode(
         mode: String,
         crossfadeMs: Double,
+        transitionId: String,
     ): String
     private external fun nativePrepareNext(
         trackId: String,
@@ -594,7 +644,10 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         headersJson: String,
         durationMs: Double,
         generation: Long,
+        transitionId: String,
+        auditReason: String,
     ): String
+    private external fun nativeDrainAuditLines(): String
     private external fun nativeSkipToNext(): String
     private external fun nativeCancelPrepareNext(): String
     private external fun nativeStatusJson(didJustFinish: Boolean): String

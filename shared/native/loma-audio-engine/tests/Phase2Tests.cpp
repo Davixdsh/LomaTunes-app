@@ -58,6 +58,14 @@ struct Events {
       if (e.type == t && (id.empty() || e.trackId == id)) return true;
     return false;
   }
+  bool auditHas(const std::string& needle) {
+    std::lock_guard<std::mutex> lock(m);
+    for (auto& e : all)
+      if (e.type == EventType::TransitionDiagnostic &&
+          e.audit.find(needle) != std::string::npos)
+        return true;
+    return false;
+  }
   std::size_t count() {
     std::lock_guard<std::mutex> lock(m);
     return all.size();
@@ -350,6 +358,67 @@ TEST(api_track_ended_event) {
   CHECK(waitFor([&] { return ev.has(EventType::TrackEnded, "short"); },
                 8000));
   CHECK(waitFor([&] { return e->state() == State::Ended; }));
+  CHECK(e->shutdown() == Result::Success);
+}
+
+
+TEST(api_audit_tx_adopted_only_on_install) {
+  Config cfg = testConfig();
+  cfg.crossfadeEnabled = true;
+  cfg.crossfadeSeconds = 1.0;
+  auto e = createAudioEngine(cfg);
+  Events ev; ev.attach(*e);
+  e->load(track("a", makeWav("tx_a", 6.0), 6.0));
+  e->play();
+  CHECK(waitFor([&] { return e->state() == State::Playing; }));
+  // Load/swap/planning_skipped carry an explicit tx field.
+  CHECK(waitFor([&] { return ev.auditHas("tx=none ev=load "); }));
+  CHECK(ev.auditHas("tx=none ev=swap_current "));
+  CHECK(ev.auditHas("tx=none ev=planning_skipped "));
+  Track b = track("b", makeWav("tx_b", 3.0, 660), 3.0);
+  b.auditId = "tx-1";
+  b.auditReason = "test";
+  CHECK(e->prepareNext(b) == Result::InProgress);
+  CHECK(waitFor([&] {
+    return ev.auditHas("tx=tx-1 ev=next_installed ");
+  }, 6000));
+  CHECK(waitFor([&] { return ev.auditHas("tx=tx-1 ev=planning "); },
+                6000));
+  // A second preparation that is rejected must not steal
+  // the installed pair's id: set-mode/cancel lines keep
+  // tx-1. (Adoption happens only in the install paths;
+  // a failed/dropped preparation likewise never adopts.)
+  Track c = track("c", makeWav("tx_c", 3.0, 700), -1.0);
+  c.auditId = "tx-2";
+  CHECK(e->prepareNext(c) == Result::Failure);
+  CHECK(e->setTransitionMode(TransitionMode::Crossfade, 1.0) ==
+        Result::Success);
+  CHECK(waitFor([&] {
+    return ev.auditHas("tx=tx-2 ev=prepare_next_rejected ");
+  }, 6000));
+  CHECK(ev.auditHas("tx=tx-1 ev=set_transition_mode "));
+  CHECK(!ev.auditHas("tx=tx-2 ev=set_transition_mode "));
+  CHECK(e->transitionDiagnostics().hasPlan); // b still installed
+  CHECK(e->cancelPrepareNext() == Result::Success);
+  CHECK(waitFor([&] {
+    return ev.auditHas("tx=tx-1 ev=cancel_applied ");
+  }, 6000));
+  CHECK(ev.auditHas("tx=tx-1 ev=planning_skipped "));
+  CHECK(!ev.auditHas("tx=tx-2 ev=cancel_applied "));
+  // Caller-supplied tx labels set-mode lines without being
+  // adopted; auditMs clamps a huge fade instead of UB.
+  CHECK(e->setTransitionMode(TransitionMode::Crossfade, 1e300,
+                             "tx-9") == Result::Success);
+  CHECK(waitFor([&] {
+    return ev.auditHas(
+        "tx=tx-9 ev=set_transition_mode mode=crossfade "
+        "pairTx=none fadeMs=86400000");
+  }, 6000));
+  CHECK(e->setTransitionMode(TransitionMode::Off, 0.0) ==
+        Result::Success);
+  CHECK(waitFor([&] {
+    return ev.auditHas("tx=none ev=set_transition_mode mode=off");
+  }, 6000));
   CHECK(e->shutdown() == Result::Success);
 }
 

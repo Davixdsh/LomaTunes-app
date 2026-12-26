@@ -181,7 +181,6 @@ export function createAudioTransitionController(
   let lastReconciledSeq = 0;
   let lastReconciledKey = '';
   let transitionCounter = 0;
-  let lastTransitionId = null;
   // Audit dedupe: status snapshots repeat the same eventSeq many
   // times per second; a dropped/duplicate copy is logged once.
   const auditSeen = new Set();
@@ -200,10 +199,13 @@ export function createAudioTransitionController(
         onDiagnostic({
           event,
           // Explicit null (native audit with tx=none) must not
-          // be misattributed to the current pair.
+          // be misattributed to the current pair, and a pair
+          // that is gone must not lend its id to later lines:
+          // no stale-tx fallback. Callers that clear the pair
+          // pass its id explicitly for that pair's last line.
           transitionId: 'transitionId' in detail
             ? detail.transitionId
-            : prepared?.transitionId || lastTransitionId,
+            : prepared?.transitionId || null,
           state,
           mode: prepared?.mode || detail.mode || null,
           currentKey: detail.currentKey || prepared?.currentKey || null,
@@ -262,8 +264,11 @@ export function createAudioTransitionController(
     watchdog = setTimeout(() => {
       watchdog = null;
       if (state !== 'crossfading' || !playbackPlaying) return;
+      const watchdogTx = prepared?.transitionId || null;
       clearPair('fallback', 'transition-watchdog');
-      log('transition_fallback', { reason: 'transition-watchdog' });
+      log('transition_fallback', {
+        reason: 'transition-watchdog', transitionId: watchdogTx,
+      });
       if (typeof onStuck === 'function') onStuck();
     }, fadeMs + watchdogSlackMs);
     if (typeof watchdog?.unref === 'function') watchdog.unref();
@@ -299,9 +304,10 @@ export function createAudioTransitionController(
       failedKey = prepared.key;
       failedAtMs = Date.now();
     }
+    const clearedTx = prepared?.transitionId || null;
     prepared = null;
     preparingKey = null;
-    setState(nextState, reason);
+    setState(nextState, reason, { transitionId: clearedTx });
   }
 
   function complete(source, positionMs) {
@@ -327,7 +333,7 @@ export function createAudioTransitionController(
     const doneTransitionId = prepared.transitionId || null;
     prepared = null;
     preparingKey = null;
-    setState('completed', source);
+    setState('completed', source, { transitionId: doneTransitionId });
     log('transition_completed', {
       reason: source, transitionId: doneTransitionId,
       nextKey: done.nextKey, nextIndex: done.nextIndex,
@@ -363,18 +369,20 @@ export function createAudioTransitionController(
     if (!wasCrossfading) {
       prepared = null;
       preparingKey = null;
-      setState('cancelled', reason || 'cancel');
+      setState('cancelled', reason || 'cancel', {
+        transitionId: pairSnapshot?.transitionId || null,
+      });
     }
     if (had) {
       const status = await callEngine(
         ['cancelPrepareNext', 'cancelTransition', 'cancelPreparedNext', 'clearNext'],
         { reason: reason || 'cancel',
-          transitionId: pairSnapshot?.transitionId || lastTransitionId },
+          transitionId: pairSnapshot?.transitionId || null },
       ).catch(() => null);
       const ev = normalizeNativeEvent(status);
       log('transition_cancel_result', {
         reason: reason || 'cancel',
-        transitionId: pairSnapshot?.transitionId || lastTransitionId,
+        transitionId: pairSnapshot?.transitionId || null,
         result: ev?.result || null, stage: ev?.stage || null,
         eventSeq: ev?.eventSeq || null,
         generation: ev?.generation || null,
@@ -391,13 +399,18 @@ export function createAudioTransitionController(
         if (prepared === pairSnapshot && state !== 'crossfading') {
           setState('crossfading', 'cancel-refused');
         }
-        log('transition_cancel_refused', { reason });
+        log('transition_cancel_refused', {
+          reason,
+          transitionId: pairSnapshot?.transitionId || null,
+        });
         return false;
       }
       if (wasCrossfading) {
         prepared = null;
         preparingKey = null;
-        setState('cancelled', reason || 'cancel');
+        setState('cancelled', reason || 'cancel', {
+          transitionId: pairSnapshot?.transitionId || null,
+        });
       }
     }
     return had;
@@ -477,10 +490,11 @@ export function createAudioTransitionController(
           generation: ev.generation, nextKey: ev.toTrackId,
           plan: ev.plan,
         });
-        setState('completed', 'reconciled-no-pair');
+        setState('completed', 'reconciled-no-pair',
+          { transitionId: null });
         onCompleted({ nextKey: ev.toTrackId, nextIndex: -1, nextTrack: null,
           currentKey: '', mode: null, plan: ev.plan,
-          transitionId: lastTransitionId,
+          transitionId: null,
           positionMs: Number.isFinite(ev.positionMs) && ev.positionMs > 0 ? ev.positionMs : null,
           source: 'reconciled-no-pair' });
         return true;
@@ -589,8 +603,10 @@ export function createAudioTransitionController(
         // advance owns the end of the track.
         const reason = ev.plan?.fallbackReason || ev.stage
           || 'invalid-plan';
+        const fallbackTx = prepared?.transitionId || null;
         clearPair('fallback', reason);
-        log('transition_fallback', { reason, ...detail });
+        log('transition_fallback',
+          { reason, ...detail, transitionId: fallbackTx });
       }
       return false;
     }
@@ -602,8 +618,10 @@ export function createAudioTransitionController(
         prepared.plan = ev.plan;
         setState('planned', ev.stage || 'fallback-plan', detail);
       } else {
+        const fallbackTx = prepared?.transitionId || null;
         clearPair('fallback', ev.stage || 'fallback');
-        log('transition_fallback', detail);
+        log('transition_fallback',
+          { ...detail, transitionId: fallbackTx });
       }
       return false;
     }
@@ -714,7 +732,8 @@ export function createAudioTransitionController(
         return true;
       }
       if (!force && preparingKey === key) {
-        if (auditOnce(`prepare-dedupe-inflight:${lastTransitionId}`)) {
+        if (auditOnce(
+          `prepare-dedupe-inflight:${prepared?.transitionId || 'none'}`)) {
           log('transition_prepare_deduped', {
             mode, prepareReason: reason, reason: 'prepare-in-flight',
           });
@@ -745,7 +764,6 @@ export function createAudioTransitionController(
         nextTrack.videoId || nextTrack.id || '',
       );
       const transitionId = `tx-${++transitionCounter}`;
-      lastTransitionId = transitionId;
       prepared = {
         key,
         transitionId,
@@ -891,7 +909,8 @@ export function createAudioTransitionController(
       if (ev && (ev.result === 'failure' || ev.result === 'invalid-state')
         && ev.state !== 'crossfading') {
         clearPair('fallback', ev.stage || 'prepare-refused');
-        log('transition_fallback', { reason: ev.stage });
+        log('transition_fallback',
+          { reason: ev.stage, transitionId });
         return false;
       }
       // The status snapshot may already carry planned/started;
@@ -929,11 +948,12 @@ export function createAudioTransitionController(
     abandon(reason) {
       if (!prepared && !preparingKey) return false;
       if (prepared?.nextKey) lastReconciledKey = prepared.nextKey;
-      const abandonedId = prepared?.transitionId || lastTransitionId;
+      const abandonedId = prepared?.transitionId || null;
       epoch += 1;
       prepared = null;
       preparingKey = null;
-      setState('cancelled', reason || 'abandoned');
+      setState('cancelled', reason || 'abandoned',
+        { transitionId: abandonedId });
       log('transition_abandoned', {
         reason: reason || 'abandoned', transitionId: abandonedId,
       });
@@ -958,7 +978,6 @@ export function createAudioTransitionController(
       if (!snap?.prepared || prepared) return false;
       prepared = { ...snap.prepared };
       if (prepared.transitionId) {
-        lastTransitionId = prepared.transitionId;
         // Never reuse an adopted transitionId for a later pair.
         const adopted = Number(String(prepared.transitionId)
           .replace(/^tx-/, ''));

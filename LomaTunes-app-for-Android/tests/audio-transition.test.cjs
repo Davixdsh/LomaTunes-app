@@ -662,9 +662,10 @@ async function plannedController(calls = [], overrides) {
     assert.equal(engine.normalizeTransitionMode('automix'), 'crossfade');
     const status = await engine.setTransitionMode({
       mode: 'automix', crossfadeDurationMs: 6000, autoMixMaxDurationMs: 18000,
+      transitionId: 'tx-7',
     });
-    assert.deepEqual(nativeCalls[0], ['crossfade', 6000],
-      'native gets Crossfade at crossfadeDurationMs, two args only');
+    assert.deepEqual(nativeCalls[0], ['crossfade', 6000, 'tx-7'],
+      'native gets Crossfade at crossfadeDurationMs + audit tx');
     assert.equal(status.transition.mode, 'crossfade');
     assert.equal(status.transition.coreMode, 'crossfade',
       'a stored coreMode value is reported as Crossfade');
@@ -678,8 +679,8 @@ async function plannedController(calls = [], overrides) {
     assert.match(win, /TRANSITION_MODES = \['off', 'crossfade'\]/);
     assert.match(win, /normalized === 'automix'\) return 'crossfade'/);
     assert.doesNotMatch(win, /autoMixMaxMs|autoMixSupported/);
-    // Native bridges carry no AutoMix shim at all: two-argument
-    // setTransitionMode, off/crossfade only, no AutoMix fields.
+    // Native bridges carry no AutoMix shim at all:
+    // setTransitionMode is off/crossfade only (+ audit tx).
     for (const rel of [
       ['LomaTunes-app-for-Windows', 'native', 'LomaTunesPlayer', 'AudioEngineFacade.cpp'],
       ['LomaTunes-app-for-Windows', 'native', 'LomaTunesPlayer', 'AudioEngineFacade.h'],
@@ -1222,6 +1223,109 @@ async function plannedController(calls = [], overrides) {
       assert.ok(core.includes(`ev=${ev}`) || core.includes(`mixerAudit("${ev}"`), `core audit ${ev}`);
     }
     assert.ok(!core.includes('track.input +'), 'input never in audit line');
+  });
+
+
+  await test('crossfade audit: no stale tx after pair is gone', async () => {
+    const h = harness();
+    const { createAudioTransitionController } =
+      h.load('src/utils/audioTransitionController.js');
+    const diags = [];
+    const calls = [];
+    const controller = createAudioTransitionController({
+      getEngine: async () => fakeEngine(calls),
+      onCompleted: () => {},
+      onDiagnostic: (d) => diags.push(d),
+    });
+    const args = {
+      settings: crossfade, currentTrack: track('current1234'),
+      nextTrack: track('next1234567'), nextIndex: 1,
+      stream, reason: 'status-tick',
+    };
+    await controller.prepare(args);
+    const started = diags.find((d) => d.event === 'transition_prepare_started');
+    // setTransitionMode payload carries the same tx (adapters
+    // forward it to the native bridges; wiring asserted below).
+    const modeCall = calls.find(([name]) => name === 'setTransitionMode');
+    assert.equal(modeCall[1].transitionId, started.transitionId);
+    await controller.cancel('seek');
+    const cancelResult = diags.find(
+      (d) => d.event === 'transition_cancel_result');
+    assert.equal(cancelResult.transitionId, started.transitionId);
+    diags.length = 0;
+    // No pair: a dropped event and a no-op cancel must not
+    // inherit the cancelled pair's transitionId.
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
+    await controller.cancel('next-unavailable');
+    assert.ok(diags.length > 0);
+    for (const d of diags) {
+      assert.equal(d.transitionId, null,
+        `${d.event} must not carry stale ${started.transitionId}`);
+    }
+    const src = read('src/utils/audioTransitionController.js');
+    assert.ok(!src.includes('lastTransitionId'),
+      'stale-tx fallback removed');
+  });
+
+  await test('crossfade audit wiring: tx forwarding + Android drain + refused cancel', async () => {
+    const root = path.join(__dirname, '..', '..');
+    const readRoot = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+    // Both JS adapters forward transitionId to native.
+    for (const rel of [
+      'LomaTunes-app-for-Android/src/services/audioEngineService.js',
+      'LomaTunes-app-for-Windows/src/adapters/audioEngine.windows.js',
+    ]) {
+      const src = readRoot(rel);
+      assert.match(src, /transitionId = String\(mode\.transitionId/);
+      assert.match(src, /setTransitionMode\(\s*normalized,[\s\S]*?transitionId,\s*\)/);
+    }
+    // Windows native chain carries it to the facade/core.
+    assert.match(readRoot(
+      'LomaTunes-app-for-Windows/src/specs/NativeLomaTunesPlayer.ts'),
+      /transitionId: string/);
+    assert.match(readRoot(
+      'LomaTunes-app-for-Windows/native/LomaTunesPlayer/LomaTunesPlayerModule.h'),
+      /std::string transitionId/);
+    const facade = readRoot(
+      'LomaTunes-app-for-Windows/native/LomaTunesPlayer/AudioEngineFacade.cpp');
+    assert.match(facade, /ev=facade_load/);
+    assert.match(facade, /"crossfade_audit tx=" \+ AuditToken\(loadTx\)/);
+    assert.match(facade, /ev=facade_cancel_prepare_next[\s\S]*?refused=1/);
+    assert.ok(!facade.includes('"crossfade_audit ev='),
+      'every facade audit line carries tx=');
+    // Android: Kotlin passes auditId/reason + tx, drains the
+    // JNI audit queue to JS/logcat; JNI queues
+    // TransitionDiagnostic without touching eventSeq and
+    // stamps auditId on the core track.
+    const kotlin = readRoot(
+      'LomaTunes-app-for-Android/android/app/src/main/java/com/lomatunes/app/LomaAudioEngineModule.kt');
+    assert.match(kotlin, /nativeSetTransitionMode\(mode, crossfadeMs, transitionId\)/);
+    assert.match(kotlin, /track\.optString\("transitionId"\)/);
+    assert.match(kotlin, /track\.optString\("auditReason"\)/);
+    assert.match(kotlin, /nativeDrainAuditLines/);
+    assert.match(kotlin, /transitionDiagnostic/);
+    const jni = readRoot(
+      'LomaTunes-app-for-Android/android/app/src/main/cpp/LomaAudioEngineJni.cpp');
+    assert.match(jni, /EventType::TransitionDiagnostic/);
+    assert.match(jni, /QueueAuditLocked\(holder, ev\.audit\)/);
+    assert.match(jni, /track\.auditId = tx/);
+    assert.match(jni, /track\.auditReason = reason/);
+    assert.match(jni, /ev=jni_cancel_prepare_next[\s\S]*?refused=1/);
+    assert.match(jni, /nativeDrainAuditLines/);
+    // Core: pair id adopted only on install, waiting capped.
+    const core = readRoot(
+      'shared/native/loma-audio-engine/src/PublicApi.cpp');
+    const adoptSites = core.match(/setPairAuditId\(track\.auditId\)/g) || [];
+    assert.equal(adoptSites.length, 1,
+      'prepareNext must not adopt before install');
+    assert.match(core, /kWaitingAuditCap = 10/);
+    assert.match(core, /waitingSignature/);
+    assert.match(core, /result=enqueue-failed/);
+    assert.match(core, /ev=planning_skipped deck=both pairTx=/);
+    // Warn level covers native audit names + refused/failure.
+    const playback = read('src/screens/player/usePlayerPlayback.js');
+    assert.match(playback, /refused\|rejected\|invalid\|waiting/);
+    assert.match(playback, /diag\.audit\?\.ev/);
   });
 
   console.log(`\n${count} audio-transition tests passed`);

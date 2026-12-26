@@ -193,9 +193,14 @@ class IAudioEngine {
   // musical clock so the fade shifts with it, seek clears the
   // prepared next (the bridge re-prepares it and the plan is
   // recomputed from the new position).
+  // auditId (diagnostic only): correlation id for this call's
+  // audit lines when it precedes prepareNext for a new pair.
+  // It is never adopted as the installed pair's id; only a
+  // next track that actually installs adopts its auditId.
   virtual Result setTransitionMode(TransitionMode mode,
-                                   double crossfadeSeconds) {
-    (void)mode; (void)crossfadeSeconds;
+                                   double crossfadeSeconds,
+                                   const std::string& auditId = {}) {
+    (void)mode; (void)crossfadeSeconds; (void)auditId;
     return Result::Failure;
   }
   virtual TransitionMode transitionMode() const {

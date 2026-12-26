@@ -110,7 +110,7 @@ std::string HrHex(int64_t hr) {
 }
 
 // ---- Transition bridge ----------------------------------------
-// JS-facing contract: setTransitionMode(mode, crossfadeMs),
+// JS-facing contract: setTransitionMode(mode, crossfadeMs, transitionId),
 // mode off|crossfade; the core runs exactly that.
 std::string NormalizeTransitionMode(std::string mode) {
   std::string out;
@@ -391,22 +391,27 @@ struct AudioEngineFacade::Impl {
   // hold mutex (engine commands serialize on its control
   // thread; the event callback takes mutex). No-op success
   // before the engine exists: settings apply on creation.
-  loma::api::Result ApplyTransitionToCore() {
+  // auditId labels the core set-mode audit lines; empty
+  // falls back to the latest requested pair id.
+  loma::api::Result ApplyTransitionToCore(
+      std::string const& auditId = {}) {
     if (!engine) return loma::api::Result::Success;
     std::string mode;
     double fadeMs = 0;
     bool stale = false;
+    std::string tx = auditId;
     {
       std::lock_guard lock(mutex);
       mode = transitionMode;
       fadeMs = crossfadeMs;
       stale = nextCancelledStale;
+      if (tx.empty()) tx = nextTransitionId;
     }
     // A stale cancelled deck must not fade.
     const auto coreMode = (mode == "off" || stale)
                               ? loma::api::TransitionMode::Off
                               : loma::api::TransitionMode::Crossfade;
-    return engine->setTransitionMode(coreMode, fadeMs / 1000.0);
+    return engine->setTransitionMode(coreMode, fadeMs / 1000.0, tx);
   }
 
   // Pull the latest plan snapshot from the core (commands);
@@ -880,8 +885,10 @@ AudioEngineStatus AudioEngineFacade::Load(
     return status;
   }
   impl.StartTicker();
+  std::string loadTx;
   {
     std::lock_guard lock(impl.mutex);
+    loadTx = impl.nextTransitionId; // pair this load clears
     impl.active = true;
     impl.ended = false;
     impl.loadDone = false;
@@ -913,14 +920,15 @@ AudioEngineStatus AudioEngineFacade::Load(
   }
   impl.loadCv.notify_all(); // wake a superseded seek waiter
   player_log::Write(
-      "crossfade_audit ev=facade_load deck=current to=" +
+      "crossfade_audit tx=" + AuditToken(loadTx) +
+      " ev=facade_load deck=current to=" +
       AuditToken(request.trackId.empty() ? std::string("current")
                                : request.trackId) +
       " generation=" + std::to_string(request.generation) +
       " durationMs=" +
       std::to_string(static_cast<int64_t>(request.durationMs)) +
       " reason=load-clears-next");
-  impl.ApplyTransitionToCore();
+  impl.ApplyTransitionToCore(loadTx);
   impl.engine->setVolume(request.volume);
   impl.engine->setMuted(request.muted);
   loma::api::Track track;
@@ -998,6 +1006,14 @@ AudioEngineStatus AudioEngineFacade::Pause() {
 }
 AudioEngineStatus AudioEngineFacade::Stop() {
   if (m_impl->engine) {
+    std::string tx;
+    {
+      std::lock_guard lock(m_impl->mutex);
+      tx = m_impl->nextTransitionId;
+    }
+    player_log::Write("crossfade_audit tx=" + AuditToken(tx) +
+                      " ev=facade_stop deck=both"
+                      " reason=stop-clears-next");
     m_impl->engine->pause();
     m_impl->engine->seekTo(0); // seek clears prepared next
     {
@@ -1007,12 +1023,18 @@ AudioEngineStatus AudioEngineFacade::Stop() {
       m_impl->transitionState = "idle";
       m_impl->suppressNextEnded = false;
     }
-    m_impl->ApplyTransitionToCore();
+    m_impl->ApplyTransitionToCore(tx);
   }
   return Status();
 }
 AudioEngineStatus AudioEngineFacade::Unload() {
-  player_log::Write("crossfade_audit ev=facade_unload deck=both");
+  std::string tx;
+  {
+    std::lock_guard lock(m_impl->mutex);
+    tx = m_impl->nextTransitionId;
+  }
+  player_log::Write("crossfade_audit tx=" + AuditToken(tx) +
+                    " ev=facade_unload deck=both");
   if (m_impl->engine) m_impl->engine->unload();
   {
     std::lock_guard lock(m_impl->mutex);
@@ -1036,8 +1058,10 @@ AudioEngineStatus AudioEngineFacade::SeekTo(double positionMs) {
   Impl& impl = *m_impl;
   if (!impl.engine) return Status();
   uint64_t mySeq = 0;
+  std::string seekTx;
   {
     std::lock_guard lock(impl.mutex);
+    seekTx = impl.nextTransitionId; // pair this seek clears
     impl.ended = false;
     impl.loadDone = false;
     impl.loadOk = false;
@@ -1050,12 +1074,13 @@ AudioEngineStatus AudioEngineFacade::SeekTo(double positionMs) {
   }
   impl.loadCv.notify_all(); // wake a superseded seek waiter
   player_log::Write(
-      "crossfade_audit ev=facade_seek deck=current positionMs=" +
+      "crossfade_audit tx=" + AuditToken(seekTx) +
+      " ev=facade_seek deck=current positionMs=" +
       std::to_string(static_cast<int64_t>(positionMs)) +
       " reason=seek-clears-next");
   const auto result =
       impl.engine->seekTo(std::max(0.0, positionMs) / 1000.0);
-  impl.ApplyTransitionToCore();
+  impl.ApplyTransitionToCore(seekTx);
   if (result == loma::api::Result::Failure ||
       result == loma::api::Result::InvalidState) {
     {
@@ -1113,7 +1138,8 @@ AudioEngineStatus AudioEngineFacade::SetMuted(bool muted) {
   return Status();
 }
 AudioEngineStatus AudioEngineFacade::SetTransitionMode(
-    std::string const& mode, double crossfadeMs) {
+    std::string const& mode, double crossfadeMs,
+    std::string const& transitionId) {
   Impl& impl = *m_impl;
   const std::string normalized = NormalizeTransitionMode(mode);
   if (normalized.empty() || !ValidTransitionMs(crossfadeMs)) {
@@ -1125,6 +1151,10 @@ AudioEngineStatus AudioEngineFacade::SetTransitionMode(
       impl.RecordTransitionLocked("transitionFallback",
                                   impl.transitionState);
     }
+    player_log::Write(
+        "crossfade_audit tx=" + AuditToken(transitionId) +
+        " ev=facade_set_transition_mode result=failure"
+        " reason=invalid-mode-or-fade");
     impl.EmitTransition();
     return Status();
   }
@@ -1138,7 +1168,7 @@ AudioEngineStatus AudioEngineFacade::SetTransitionMode(
     impl.crossfadeMs = ClampTransitionMs(crossfadeMs);
   }
   // No engine yet is success: settings apply on creation/load.
-  const auto result = impl.ApplyTransitionToCore();
+  const auto result = impl.ApplyTransitionToCore(transitionId);
   {
     std::lock_guard lock(impl.mutex);
     if (result == loma::api::Result::Failure ||
@@ -1161,14 +1191,15 @@ AudioEngineStatus AudioEngineFacade::SetTransitionMode(
   }
   if (result == loma::api::Result::Failure ||
       result == loma::api::Result::InvalidState)
-    impl.ApplyTransitionToCore(); // restore previous in core
+    impl.ApplyTransitionToCore(transitionId); // restore previous
   {
     std::string state, nextId, tx;
     {
       std::lock_guard lock(impl.mutex);
       state = impl.transitionState;
       nextId = impl.nextTrackId;
-      tx = impl.nextTransitionId;
+      tx = transitionId.empty() ? impl.nextTransitionId
+                                : transitionId;
     }
     player_log::Write(
         "crossfade_audit tx=" + AuditToken(tx) +
@@ -1204,11 +1235,22 @@ AudioEngineStatus AudioEngineFacade::PrepareNext(
       impl.transitionToTrackId = request.trackId;
       impl.RecordTransitionLocked("transitionFallback", "fallback");
     }
+    player_log::Write(
+        "crossfade_audit tx=" + AuditToken(request.transitionId) +
+        " ev=facade_prepare_next deck=next result=" +
+        std::string(request.uri.empty() ? "failure"
+                                        : "invalid-state") +
+        " reason=" +
+        AuditToken(request.auditReason.empty()
+                       ? std::string("unspecified")
+                       : request.auditReason));
     impl.EmitTransition();
     return Status();
   }
+  std::string prevTx;
   {
     std::lock_guard lock(impl.mutex);
+    prevTx = impl.nextTransitionId;
     // Latest wins in the core; a fresh prepare also replaces
     // any stale cancelled deck, so the fade can re-enable.
     impl.nextTrackId =
@@ -1224,7 +1266,7 @@ AudioEngineStatus AudioEngineFacade::PrepareNext(
     impl.transitionMessage.clear();
     impl.RecordTransitionLocked("nextPreparing", "preparing");
   }
-  impl.ApplyTransitionToCore();
+  impl.ApplyTransitionToCore(request.transitionId);
   loma::api::Track track;
   track.id = request.trackId.empty() ? "next" : request.trackId;
   track.input = request.uri;
@@ -1259,7 +1301,8 @@ AudioEngineStatus AudioEngineFacade::PrepareNext(
     player_log::Write(
         "crossfade_audit tx=" +
         AuditToken(request.transitionId) +
-        " ev=facade_prepare_next deck=next from=" +
+        " ev=facade_prepare_next deck=next prevTx=" +
+        AuditToken(prevTx) + " from=" +
         AuditToken(fromId) +
         " to=" +
         AuditToken(request.trackId.empty() ? std::string("next")
@@ -1282,8 +1325,10 @@ AudioEngineStatus AudioEngineFacade::CancelPrepareNext() {
   Impl& impl = *m_impl;
   bool hadNext = false;
   bool wasCrossfading = false;
+  std::string cancelTx;
   {
     std::lock_guard lock(impl.mutex);
+    cancelTx = impl.nextTransitionId;
     hadNext = !impl.nextTrackId.empty() ||
               impl.transitionState == "preparing" ||
               impl.transitionState == "planned" ||
@@ -1315,6 +1360,15 @@ AudioEngineStatus AudioEngineFacade::CancelPrepareNext() {
       impl.RecordTransitionLocked("transitionFallback",
                                   "crossfading");
     }
+    // Refused cancel is audit evidence too: the fade kept
+    // sounding and this pair still owns completion.
+    player_log::Write(
+        "crossfade_audit tx=" + AuditToken(cancelTx) +
+        " ev=facade_cancel_prepare_next deck=next"
+        " result=invalid-state refused=1"
+        " hadNext=" + (hadNext ? "1" : "0") +
+        " wasCrossfading=" + (wasCrossfading ? "1" : "0") +
+        " coreCancelled=0 reason=fade-already-sounding");
     impl.EmitTransition();
     return Status();
   }
@@ -1342,7 +1396,8 @@ AudioEngineStatus AudioEngineFacade::CancelPrepareNext() {
             : "";
     impl.RecordTransitionLocked("prepareNextCancelled", "cancelled");
   }
-  if (hadNext && !coreCancelled) impl.ApplyTransitionToCore();
+  if (hadNext && !coreCancelled)
+    impl.ApplyTransitionToCore(cancelTx);
   {
     std::string tx;
     {
@@ -1386,6 +1441,15 @@ AudioEngineStatus AudioEngineFacade::SkipToNext() {
       impl.RecordTransitionLocked("transitionFallback",
                                   impl.transitionState);
     }
+    std::string tx;
+    {
+      std::lock_guard lock(impl.mutex);
+      tx = impl.nextTransitionId;
+    }
+    player_log::Write(
+        "crossfade_audit tx=" + AuditToken(tx) +
+        " ev=facade_skip_to_next deck=both"
+        " result=invalid-state refused=1 reason=no-next-prepared");
     impl.EmitTransition();
     return Status();
   }

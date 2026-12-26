@@ -215,7 +215,13 @@ export default function usePlayerPlayback({
         // controller/native audit event, correlated by
         // transitionId, in Diagnóstico e Logs (Perfil > Copiar).
         logEvent('PLAYER', `Crossfade audit: ${diag.event}`, {
-          level: /failed|fallback|dropped|stale/.test(diag.event)
+          // Native audit lines arrive as event=native_audit
+          // with the real name in reason/audit.ev; a refused
+          // cancel or a failure result is warn, not info.
+          level: /failed|fallback|dropped|stale|refused|rejected|invalid|waiting/.test(
+            `${diag.event} ${diag.reason || ''} ${diag.audit?.ev || ''}`,
+          ) || diag.result === 'failure'
+            || diag.result === 'invalid-state'
             ? 'warn' : 'info',
           detail: {
             auditEvent: diag.event,

@@ -2153,12 +2153,14 @@ std::string PlayerEngine::SetMetadata(std::string metadataJson) {
 }
 
 std::string PlayerEngine::SetTransitionMode(std::string mode,
-                                            double crossfadeMs) {
+                                            double crossfadeMs,
+                                            std::string transitionId) {
   if (!lomatunes_identity::IsTesting())
     return TransitionUnavailableJson();
   // Stored even before the first load; applied on engine
   // creation/load. Never touches MediaPlayer or the clip.
-  AudioEngineFacade::Instance().SetTransitionMode(mode, crossfadeMs);
+  AudioEngineFacade::Instance().SetTransitionMode(mode, crossfadeMs,
+                                                  transitionId);
   // No error just for "not loaded yet": settings are stored.
   return EngineStatusJson();
 }
