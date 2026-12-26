@@ -527,25 +527,25 @@ async function plannedController(calls = [], overrides) {
     assert.match(mini, /transitionCompleted: status\.transitionCompleted === true/);
   });
 
-  await test('player settings menu UI: section, descriptions, conditional controls', () => {
+  await test('player settings menu UI: section, mode rows, conditional controls', () => {
     const menu = read('src/screens/player/PlayerSettingsMenu.js');
     assert.match(menu, /Transição entre músicas/);
-    assert.match(menu, /Transição de áudio: desligada/);
-    assert.match(menu, /Transição de áudio: Crossfade/);
-    assert.match(menu, /Transição de áudio: AutoMix/);
-    assert.match(menu, /a próxima música só começa quando a atual termina/);
-    assert.match(menu, /mistura o fim da atual com o começo da próxima/i);
-    assert.match(menu, /escolhe o melhor ponto de mistura/);
-    assert.match(menu, /audioTransitionMode === 'crossfade' && \(/);
-    assert.match(menu, /audioTransitionMode === 'automix' && \(/);
-    assert.match(menu, /Duração do Crossfade:/);
-    assert.match(menu, /Duração máxima do AutoMix:/);
+    // Redesigned compact dropdown: one row per mode, labelled
+    // Desligada/Crossfade/AutoMix, each row wired to its mode and
+    // showing the check mark only while that mode is selected.
+    assert.doesNotMatch(menu, /Transição de áudio:/);
+    assert.match(menu, /row\('audio-transition-off', '○', 'Desligada',\s*\n\s*\(\) => changeAudioTransitionMode\('off'\),\s*\n\s*audioTransitionMode === 'off' \? '✓' : ''\)/);
+    assert.match(menu, /row\('audio-transition-crossfade', '⇄', 'Crossfade',\s*\n\s*\(\) => changeAudioTransitionMode\('crossfade'\),\s*\n\s*audioTransitionMode === 'crossfade' \? '✓' : ''\)/);
+    assert.match(menu, /row\('audio-transition-automix', '★', 'AutoMix',\s*\n\s*\(\) => changeAudioTransitionMode\('automix'\),\s*\n\s*audioTransitionMode === 'automix' \? '✓' : ''\)/);
+    // Each duration slider renders only under its own mode.
+    assert.match(menu, /audioTransitionMode === 'crossfade' && sliderRow\(\s*\n\s*'crossfade-duration', 'Duração do Crossfade',/);
+    assert.match(menu, /audioTransitionMode === 'automix' && sliderRow\(\s*\n\s*'automix-max-duration', 'Duração máxima do AutoMix',/);
     assert.match(menu, /setAudioTransitionMode/);
     assert.match(menu, /setCrossfadeDurationMs/);
     assert.match(menu, /setAutoMixMaxDurationMs/);
     assert.match(menu, /Configurar letras/);
     // Visual lead controls remain, independent from the audio mode.
-    assert.match(menu, /Transição LomaMix:/);
+    assert.match(menu, /transitionLeadMs > 0 \? 'Transição LomaMix' : 'Transição LomaMix: desligada'/);
     assert.match(menu, /TRANSITION_LEAD_DEFAULT_MS/);
     // Moved out of Profile: account/recommendations/hot update stay.
     const profile = read('src/screens/profile/ProfileActions.js');
@@ -573,13 +573,22 @@ async function plannedController(calls = [], overrides) {
     // Windows Fabric: three dots showed nothing, 0.3.8Testing).
     assert.doesNotMatch(menu, /return \(\s*<>\s*\{visible && \(/);
     assert.match(menu, /if \(lyricsVisible\) \{/);
-    assert.match(menu, /panel: \{[^}]*backgroundColor: '#181818'/);
-    for (const id of ['lyrics', 'transition-lead-minus', 'transition-lead-plus',
-      'audio-transition-off', 'audio-transition-crossfade',
-      'crossfade-duration-minus', 'crossfade-duration-plus',
-      'audio-transition-automix', 'automix-max-duration-minus',
-      'automix-max-duration-plus', 'close']) {
+    assert.match(menu, /panel: \{[^}]*backgroundColor: '#212121'/);
+    for (const id of ['lyrics', 'audio-transition-off',
+      'audio-transition-crossfade', 'audio-transition-automix']) {
       assert.ok(menu.includes(`'${id}'`), `menu item ${id} focusable`);
+    }
+    // No close row in the compact dropdown: Back and a click
+    // outside close it (asserted above and below).
+    assert.doesNotMatch(menu, /row\('close'/);
+    // Duration steppers are generated per slider row
+    // (`<slider>-minus` / `<slider>-plus`, both Focusables), so
+    // every slider keeps its D-pad -/+ pair.
+    assert.match(menu, /stepper\(`\$\{id\}-minus`, '−'/);
+    assert.match(menu, /stepper\(`\$\{id\}-plus`, '\+'/);
+    for (const id of ['transition-lead', 'crossfade-duration',
+      'automix-max-duration']) {
+      assert.ok(menu.includes(`'${id}'`), `slider ${id} steppers focusable`);
     }
   });
 
@@ -787,8 +796,12 @@ async function plannedController(calls = [], overrides) {
     assert.match(menu, /useWindowDimensions/);
     assert.match(menu, /maxHeight: panelMaxHeight/);
     assert.doesNotMatch(menu, /maxHeight: '95%'/);
-    // Backdrop locks the Player behind and click outside closes.
-    assert.match(menu, /onMoveShouldSetResponder=\{\(\) => true\}/);
+    // Backdrop locks the Player behind and click outside closes;
+    // the panel claims touches starting inside it. No ancestor
+    // claims move responder, or it would fight the duration
+    // slider once a drag leaves the track's bounds.
+    assert.match(menu, /onStartShouldSetResponder=\{\(\) => true\}/);
+    assert.doesNotMatch(menu, /onMoveShouldSetResponder=/);
     assert.match(menu, /style=\{styles\.overlay\}\s*\n\s*onPress=\{onClose\}/);
   });
 
