@@ -28,6 +28,25 @@ test('durations use a draggable slider wired to the same setters', () => {
   assert.match(menu, /onPanResponderTerminationRequest: \(\) => false/);
 });
 
+test('slider follows the pointer live while dragging, saves on release', () => {
+  // Move/release position comes from pageX delta, not locationX:
+  // on RNW/Fabric locationX does not track mouse moves, so the
+  // thumb only jumped on mouse-up.
+  assert.match(menu, /event\.nativeEvent\.pageX/);
+  assert.match(menu, /onPanResponderMove: \(event\) => preview\(fromEvent\(event\)\)/);
+  assert.match(menu, /onPanResponderRelease: \(event\) => finish\(fromEvent\(event\)\)/);
+  assert.doesNotMatch(menu, /onPanResponderMove:[^\n]*locationX/);
+  // Thumb/fill render the local drag value on every move.
+  assert.match(menu, /const shownMs = dragMs != null \? dragMs : valueMs/);
+  // No ancestor may claim move responder and fight the slider
+  // once the pointer leaves the track bounds.
+  assert.doesNotMatch(menu, /onMoveShouldSetResponder=/);
+  // Panel scroll is locked for the duration of the drag so the
+  // ScrollView cannot capture the pointer mid-drag.
+  assert.match(menu, /scrollEnabled=\{!sliderDragging\}/);
+  assert.match(menu, /onDraggingChange=\{setSliderDragging\}/);
+});
+
 test('menu anchors to the button and flips side to stay on screen', () => {
   assert.match(player, /measureInWindow/);
   assert.match(player, /anchor=\{playerSettingsAnchor\}/);

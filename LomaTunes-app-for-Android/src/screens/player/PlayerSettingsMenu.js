@@ -31,28 +31,86 @@ import {
  * the slider. The slider keeps -/+ steppers so D-pad users can
  * adjust without dragging.
  */
-function DurationSlider({ valueMs, minMs, maxMs, stepMs, onPreview, onCommit }) {
+function DurationSlider({
+  valueMs, minMs, maxMs, stepMs, onPreview, onCommit, onDraggingChange,
+}) {
   const widthRef = useRef(0);
-  const valueRef = useRef(valueMs);
-  const startRef = useRef(valueMs);
-  valueRef.current = valueMs;
-  const snap = (ms) => Math.min(maxMs, Math.max(minMs,
-    Math.round(ms / stepMs) * stepMs));
-  const fromX = (x) => {
-    if (!widthRef.current) return valueRef.current;
-    return snap(minMs + (x / widthRef.current) * (maxMs - minMs));
+  // Value shown while dragging, kept locally so the thumb and
+  // fill follow the pointer on every move event even before the
+  // parent re-renders with the previewed value.
+  const [dragMs, setDragMs] = useState(null);
+  const dragRef = useRef(null);
+  // The PanResponder is created once; always call the latest
+  // callbacks/props through a ref instead of first-render closures.
+  const latestRef = useRef({});
+  latestRef.current = {
+    valueMs, minMs, maxMs, stepMs, onPreview, onCommit, onDraggingChange,
+  };
+  const snap = (ms) => {
+    const { minMs: min, maxMs: max, stepMs: step } = latestRef.current;
+    return Math.min(max, Math.max(min, Math.round(ms / step) * step));
+  };
+  const fromLocationX = (x) => {
+    const { valueMs: value, minMs: min, maxMs: max } = latestRef.current;
+    if (!widthRef.current || x == null) return value;
+    return snap(min + (x / widthRef.current) * (max - min));
+  };
+  // Drag position from pageX, not locationX: on Windows
+  // (RNW/Fabric) locationX on mouse-move events does not follow
+  // the pointer -- it only lands correctly on release, so the
+  // thumb froze until mouse-up (Davi 2026-12-26). pageX tracks
+  // the pointer on every move, and measuring the delta from the
+  // grant point also keeps working when the pointer leaves the
+  // track's bounds mid-drag. locationX is only the fallback for
+  // events without pageX, and still sets the value on grant so a
+  // click on the track jumps straight to that position.
+  const fromEvent = (event) => {
+    const drag = dragRef.current;
+    const { pageX, locationX } = event.nativeEvent;
+    if (drag && pageX != null && drag.startPageX != null && widthRef.current) {
+      const { minMs: min, maxMs: max } = latestRef.current;
+      return snap(drag.startValueMs
+        + ((pageX - drag.startPageX) / widthRef.current) * (max - min));
+    }
+    return fromLocationX(locationX);
+  };
+  const preview = (ms) => {
+    if (dragRef.current) dragRef.current.lastMs = ms;
+    setDragMs(ms);
+    latestRef.current.onPreview(ms);
+  };
+  const finish = (ms) => {
+    dragRef.current = null;
+    setDragMs(null);
+    latestRef.current.onDraggingChange?.(false);
+    latestRef.current.onCommit(ms);
   };
   const pan = useRef(PanResponder.create({
     onStartShouldSetPanResponder: () => true,
+    onStartShouldSetPanResponderCapture: () => true,
     onMoveShouldSetPanResponder: () => true,
-    onPanResponderGrant: (event) => { startRef.current = valueRef.current; onPreview(fromX(event.nativeEvent.locationX)); },
-    onPanResponderMove: (event) => onPreview(fromX(event.nativeEvent.locationX)),
-    onPanResponderRelease: (event) => onCommit(fromX(event.nativeEvent.locationX)),
+    onMoveShouldSetPanResponderCapture: () => true,
+    onPanResponderGrant: (event) => {
+      const value = fromLocationX(event.nativeEvent.locationX);
+      dragRef.current = {
+        startPageX: event.nativeEvent.pageX ?? null,
+        startValueMs: value,
+        lastMs: value,
+      };
+      latestRef.current.onDraggingChange?.(true);
+      preview(value);
+    },
+    onPanResponderMove: (event) => preview(fromEvent(event)),
+    onPanResponderRelease: (event) => finish(fromEvent(event)),
     onPanResponderTerminationRequest: () => false,
-    onPanResponderTerminate: () => onPreview(startRef.current),
+    // If the system still steals the gesture, keep the value the
+    // user dragged to instead of snapping back to the start.
+    onPanResponderTerminate: () => finish(
+      dragRef.current ? dragRef.current.lastMs : latestRef.current.valueMs),
   })).current;
+  const shownMs = dragMs != null ? dragMs : valueMs;
   const ratio = maxMs > minMs
-    ? Math.min(1, Math.max(0, (valueMs - minMs) / (maxMs - minMs))) : 0;
+    ? Math.min(1, Math.max(0, (shownMs - minMs) / (maxMs - minMs))) : 0;
   return (
     <View
       style={styles.sliderTrack}
@@ -74,6 +132,11 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
   const [autoMixMaxDurationMs, setAutoMixMaxDurationState] = useState(12000);
   const scrollRef = useRef(null);
   const scrollOffsetRef = useRef(0);
+  // While a duration slider is being dragged the panel must not
+  // scroll: on Windows the ScrollView's native manipulation can
+  // otherwise capture the pointer mid-drag and starve the slider
+  // of move events.
+  const [sliderDragging, setSliderDragging] = useState(false);
   // Panel height is bounded by the real window, not by the
   // overlay: on Windows the modal wrapper is taller than the
   // screen (overscan), so a percentage maxHeight let the panel
@@ -117,6 +180,7 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
 
   useEffect(() => {
     if (!visible) return undefined;
+    setSliderDragging(false);
     let alive = true;
     getPlayerSettings().then((settings) => {
       if (alive) applyPlayerSettings(settings);
@@ -205,6 +269,7 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
           stepMs={stepMs}
           onPreview={onPreview}
           onCommit={onCommit}
+          onDraggingChange={setSliderDragging}
         />
         {stepper(`${id}-plus`, '+', () => onCommit(valueMs + stepMs))}
       </View>
@@ -229,22 +294,24 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
   return (
         // Backdrop captures every touch: the Player behind cannot
         // scroll or receive clicks while the menu is open, and a
-        // click outside the panel closes it. The panel claims its
-        // own touches so inside clicks never reach the backdrop.
+        // click outside the panel closes it. The panel claims
+        // touches that start inside it so inside clicks never
+        // reach the backdrop. Neither ancestor claims move
+        // responder: once a slider drag leaves the track's bounds
+        // an ancestor move claim would fight the slider for the
+        // pointer and freeze the thumb until release.
         <TouchableOpacity
           activeOpacity={1}
           style={styles.overlay}
           onPress={onClose}
-          onStartShouldSetResponder={() => true}
-          onMoveShouldSetResponder={() => true}
         >
           <View
             style={[styles.panelWrap, panelStyle, { width: panelWidth }]}
             onStartShouldSetResponder={() => true}
-            onMoveShouldSetResponder={() => true}
           >
           <ScrollView
             ref={scrollRef}
+            scrollEnabled={!sliderDragging}
             style={[styles.panel, { maxHeight: panelMaxHeight }]}
             contentContainerStyle={styles.content}
             onScroll={(event) => {
