@@ -526,13 +526,14 @@ test('manual list: rapid skips leave no stuck outgoing layer', () => {
   assert.equal(h.outgoingLog[3], null); // only current clears
 });
 
-test('manual list: local queue on, About version 0.4.1Testing', () => {
+test('manual list: local queue on, About version 0.4.6Testing', () => {
   const service = read(A + 'src/services/recommendationService.js');
   assert.match(service, /LOCAL_QUEUE_ENABLED = true/);
   // Testing version lives in hotupdate.json (single source); versions
   // always end in Testing.
   const hotConfig = JSON.parse(read('LomaTunes-app-for-Windows/hotupdate.json'));
-  assert.equal(hotConfig.versionDisplay, '0.4.1Testing');
+  assert.equal(hotConfig.versionDisplay, '0.4.6Testing');
+  assert.equal(hotConfig.versionNumeric, '0.4.6');
   assert.match(read('.github/workflows/lomatunes-windows.yml'), /hotupdate\.json/);
   // CI enters the Player and screenshots it with colour evidence.
   const ui = read('LomaTunes-app-for-Windows/scripts/check-ui.ps1');
