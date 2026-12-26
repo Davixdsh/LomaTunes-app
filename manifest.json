@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "versionDisplay": "0.4.10Testing",
+  "baseVersionDisplay": "0.4.9Testing",
+  "baseCommit": "b19a55b74afaed1dd7f3aa201b56377545fd5a96",
+  "sourceCommit": "0286022b4be694cc2d38b83980ddf33ce3514eea",
+  "publishedAt": "2026-12-26T20:38:00.693Z",
+  "nativeFingerprint": "1cd16ef8a884a177a723164cf86a1d841ca6434e4ebb6b3952aa6c9cd0643c59",
+  "files": [
+    {
+      "path": "Bundle/index.windows.bundle",
+      "sha256": "648a785bc3a2ec5369334c4574f256a19d2a5da86b8cb9de0a5a1ec08786651c",
+      "size": 1877079
+    },
+    {
+      "path": "python-app/ytdlp/__init__.py",
+      "sha256": "150878d05a60f8bb948745d721b0736604767bb20a2f9af427abeea00e3c0b2f",
+      "size": 733
+    },
+    {
+      "path": "python-app/ytdlp/auth.py",
+      "sha256": "ef77659b25a896caf1c7cba5d75d49efa82327f7e60cec041e6994fea003ead7",
+      "size": 35747
+    },
+    {
+      "path": "python-app/ytdlp/cache.py",
+      "sha256": "0a937075a6e16266707657bf1482cc3f2709c73717e2d507bde625dbfa522cef",
+      "size": 2392
+    },
+    {
+      "path": "python-app/ytdlp/download.py",
+      "sha256": "183b28ca5ace07cb3b353b3d32ecefdc2d23b8af084c21dae3803aa5cc7f75c7",
+      "size": 18849
+    },
+    {
+      "path": "python-app/ytdlp/innertube.py",
+      "sha256": "9cb62be518a0ffc7045c4e4e47addd75b74179e87a6638f8c8c1248e6ce538cf",
+      "size": 219351
+    },
+    {
+      "path": "python-app/ytdlp/main.py",
+      "sha256": "57cfb5bcd1b96714073063bf845e77aed8c9b5748e7307271dac902c711c1d6c",
+      "size": 17232
+    },
+    {
+      "path": "python-app/ytdlp/playlists.py",
+      "sha256": "7810c46f4683ee989d63fc80a7636bac9fd5a9b84d2b3b51ea791092206c4553",
+      "size": 8267
+    },
+    {
+      "path": "python-app/ytdlp/romanization.py",
+      "sha256": "b6c947f6d700434eb4b185a30dc9659f9e042eac06c7ce4812c8cd0f3ae1f29c",
+      "size": 5284
+    },
+    {
+      "path": "python-app/ytdlp/search.py",
+      "sha256": "ae7f9118ab9cf9d15cb7e422744aa218e4c0fa62282cd8599e36e7533e125ffe",
+      "size": 3854
+    },
+    {
+      "path": "python-app/ytdlp/stream.py",
+      "sha256": "68d03a9316c6c7b737d838be241cadea305e9f96420354fe44c21cc5f8621ae2",
+      "size": 32064
+    },
+    {
+      "path": "python-app/ytdlp/windows_video.py",
+      "sha256": "b9e2f4eded27e0782a045b3f0a52b7185e0dd57b4437029e226856e3a2934118",
+      "size": 41813
+    }
+  ]
+}
