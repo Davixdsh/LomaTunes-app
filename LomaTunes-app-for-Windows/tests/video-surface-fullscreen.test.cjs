@@ -38,7 +38,7 @@ test('no XAML hosting: system-visual island, composition controller', () => {
   // Controller creation failure is stage-tagged in the log and
   // reported to the engine instead of painting grey.
   assert.match(src, /video-surface controller failed stage=/);
-  assert.match(src, /MarkCoreFailed\(\)/);
+  assert.match(src, /MarkCoreFailed\(\s*(?:self->)?m_surfaceGeneration\)/);
 });
 
 test('root/target visuals and controller bounds pinned to the Fabric frame', () => {

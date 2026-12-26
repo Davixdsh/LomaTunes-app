@@ -110,6 +110,10 @@ void RegisterLomaTunesVideoViewNativeComponent(
 #ifdef RNW_NEW_ARCH
 void LomaTunesVideoViewComponentView::Initialize(
     winrt::Microsoft::ReactNative::ComponentView const& view) noexcept {
+  // Claim this surface's generation before anything can fail:
+  // every engine report below carries it.
+  m_surfaceGeneration =
+      lomatunes::WebVideoEngine::Instance().BeginSurfaceCreation();
   try {
     // Initialize runs on the RNW composition/UI STA (the thread
     // that owns the island and the main window). Capture its
@@ -177,11 +181,13 @@ void LomaTunesVideoViewComponentView::Initialize(
     lomatunes::player_log::Write(
         "video-surface island failed hr=" +
         std::to_string(static_cast<int64_t>(error.code())));
-    lomatunes::WebVideoEngine::Instance().MarkCoreFailed();
+    lomatunes::WebVideoEngine::Instance().MarkCoreFailed(
+        m_surfaceGeneration);
     Teardown();
   } catch (...) {
     lomatunes::player_log::Write("video-surface island failed unknown");
-    lomatunes::WebVideoEngine::Instance().MarkCoreFailed();
+    lomatunes::WebVideoEngine::Instance().MarkCoreFailed(
+        m_surfaceGeneration);
     Teardown();
   }
 }
@@ -261,15 +267,16 @@ LomaTunesVideoViewComponentView::CreateControllerAsync() {
     // Hand the controller to the clip engine; it configures the
     // core, loads the local page and executes any pending flip
     // load.
-    lomatunes::WebVideoEngine::Instance().Attach(controller,
-                                                 self->m_dispatcher);
+    lomatunes::WebVideoEngine::Instance().Attach(
+        controller, self->m_dispatcher, self->m_surfaceGeneration);
   } catch (winrt::hresult_error const& error) {
     lomatunes::player_log::Write(
         std::string("video-surface controller failed stage=") + stage +
         " hr=" + std::to_string(static_cast<int64_t>(error.code())));
     if (auto self = weak.get(); self && !self->m_tornDown) {
       if (self->m_rootVisual) self->m_rootVisual.IsVisible(false);
-      lomatunes::WebVideoEngine::Instance().MarkCoreFailed();
+      lomatunes::WebVideoEngine::Instance().MarkCoreFailed(
+          self->m_surfaceGeneration);
     }
   } catch (...) {
     lomatunes::player_log::Write(
@@ -277,7 +284,8 @@ LomaTunesVideoViewComponentView::CreateControllerAsync() {
         " unknown");
     if (auto self = weak.get(); self && !self->m_tornDown) {
       if (self->m_rootVisual) self->m_rootVisual.IsVisible(false);
-      lomatunes::WebVideoEngine::Instance().MarkCoreFailed();
+      lomatunes::WebVideoEngine::Instance().MarkCoreFailed(
+          self->m_surfaceGeneration);
     }
   }
 }
@@ -297,6 +305,15 @@ void LomaTunesVideoViewComponentView::Teardown() noexcept {
       try { m_controller.IsVisible(false); } catch (...) {}
       try { m_controller.Close(); } catch (...) {}
       m_controller = nullptr;
+    } else {
+      // Controller creation is still in flight (or never
+      // started): Detach will never run for this view, so tell
+      // the engine now -- a Load queued for this surface
+      // settles immediately and JS restores audio instead of
+      // waiting out the load timeout. The async completion
+      // still closes its controller without attaching.
+      lomatunes::WebVideoEngine::Instance().SurfaceTornDown(
+          m_surfaceGeneration);
     }
     m_environment = nullptr;
     if (m_rootVisual) m_rootVisual.IsVisible(false);

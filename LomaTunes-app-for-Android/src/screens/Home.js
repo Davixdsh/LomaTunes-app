@@ -305,7 +305,17 @@ export default function HomeScreen({ navigation }) {
           return;
         }
       }
-      const starter = firstHome || await youtubeHome(30).catch(() => null);
+      // Reuse the first browse only when it actually carried
+      // something: an empty first answer (no tracks, no shelves)
+      // is exactly the transient failure the old second browse
+      // recovered from, so retry it once instead of presenting
+      // the empty reuse as the starter shelf.
+      const firstHomeEmpty = !!firstHome
+        && !(firstHome.tracks || []).length
+        && !(firstHome.shelves || []).length;
+      const starter = (firstHome && !firstHomeEmpty)
+        ? firstHome
+        : await youtubeHome(30).catch(() => null);
       if (stale()) return;
       // Shelves alone are a working Home (the anonymous first page
       // can be playlist cards with songs only in continuation

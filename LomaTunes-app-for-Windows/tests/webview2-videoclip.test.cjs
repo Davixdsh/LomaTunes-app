@@ -37,7 +37,7 @@ test('clip surface is WebView2 visual hosting, not XamlIsland/MediaPlayerElement
   assert.match(src, /ContentIsland::\s*CreateForSystemVisual\(m_dispatcher, m_rootVisual\)/);
   assert.match(src, /controller\.RootVisualTarget\(self->m_targetVisual\)/);
   assert.match(src, /ContentIslandComponentView>\(\)\s*\.Connect\(m_island\)/);
-  assert.match(src, /WebVideoEngine::Instance\(\)\.Attach\(controller,/);
+  assert.match(src, /WebVideoEngine::Instance\(\)\.Attach\(\s*controller, self->m_dispatcher, self->m_surfaceGeneration\)/);
   assert.match(src, /WebVideoEngine::Instance\(\)\.Detach\(m_controller\)/);
   assert.match(src, /m_controller\.Close\(\)/);
   assert.match(src, /m_island\.Close\(\)/);
@@ -59,7 +59,7 @@ test('clip surface is WebView2 visual hosting, not XamlIsland/MediaPlayerElement
   assert.match(src, /m_controller\.Bounds\(/);
   // Creation failure is an engine error (JS restores audio),
   // never a silent grey surface.
-  assert.match(src, /MarkCoreFailed\(\)/);
+  assert.match(src, /MarkCoreFailed\(\s*(?:self->)?m_surfaceGeneration\)/);
 });
 
 test('MP4 only: no adaptive player library, manifest or bridge loader', () => {
@@ -151,6 +151,49 @@ test('page handshake: virtual host, ready releases one queued load', () => {
   assert.match(src, /addEventListener\('loadeddata'/);
   assert.match(src, /requestVideoFrameCallback/);
   assert.doesNotMatch(src, /loaded:true/);
+});
+
+test('teardown during async creation settles Load; stale failure keeps attached surface', () => {
+  const src = web();
+  const viewSrc = view();
+  // The view claims a surface generation up front and carries
+  // it through attach/failure/teardown.
+  assert.match(viewSrc, /m_surfaceGeneration =\s*lomatunes::WebVideoEngine::Instance\(\)\.BeginSurfaceCreation\(\);/);
+  const teardown = viewSrc.slice(viewSrc.indexOf('::Teardown()'),
+    viewSrc.indexOf('::ApplyFrameSize'));
+  // Attached controller: Detach. Still creating: SurfaceTornDown
+  // (Detach would never run, leaving Load parked to timeout).
+  assert.match(teardown, /if \(m_controller\) \{[\s\S]*Detach\(m_controller\)[\s\S]*\} else \{[\s\S]*SurfaceTornDown\(\s*m_surfaceGeneration\)/);
+  const tornDown = src.slice(
+    src.indexOf('void WebVideoEngine::SurfaceTornDown'),
+    src.indexOf('void WebVideoEngine::SetResizeMode'));
+  // Waiting Load settles immediately as an error (JS restores
+  // audio), without poisoning the next Load.
+  assert.match(tornDown, /if \(m_loadSettled\) return;/);
+  assert.match(tornDown, /FailLocked\(\s*"WEBVIDEO_SURFACE_TORN_DOWN"/);
+  assert.match(tornDown, /NotifyFailure\(generation\);/);
+  assert.doesNotMatch(tornDown, /m_coreFailed = true;/);
+  // Stale generation or a valid attached controller: ignored,
+  // in both teardown and creation failure, and the guards run
+  // before any poisoning/settling under the same lock.
+  for (const body of [tornDown, src.slice(
+      src.indexOf('void WebVideoEngine::MarkCoreFailed'),
+      src.indexOf('void WebVideoEngine::SurfaceTornDown'))]) {
+    assert.match(body, /m_pendingSurfaceGeneration != 0[\s\S]*stale surface ignored/);
+    assert.match(body, /if \(m_controller &&\s*m_attachedSurfaceGeneration != surfaceGeneration\) \{[\s\S]*attached surface kept/);
+    assert.ok(body.indexOf('attached surface kept') <
+      body.indexOf('FailLocked('), 'attached guard precedes settle');
+  }
+  const markFailed = src.slice(
+    src.indexOf('void WebVideoEngine::MarkCoreFailed'),
+    src.indexOf('void WebVideoEngine::SurfaceTornDown'));
+  assert.ok(markFailed.indexOf('attached surface kept') <
+    markFailed.indexOf('m_coreFailed = true;'),
+    'attached guard precedes coreFailed poisoning');
+  // FailLocked is the single settle mutation; NotifyFailure
+  // wakes the waiter and hides/emits outside the lock.
+  assert.match(src, /uint64_t WebVideoEngine::FailLocked/);
+  assert.match(src, /void WebVideoEngine::NotifyFailure[\s\S]*m_cv\.notify_all\(\);[\s\S]*SetSurfaceVisible\(false\);[\s\S]*Notify\(false\);/);
 });
 
 test('remote MP4 proxy: chunked ranges, exact 200/206, expired status', () => {

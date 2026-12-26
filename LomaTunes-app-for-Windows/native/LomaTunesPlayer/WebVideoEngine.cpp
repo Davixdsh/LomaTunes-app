@@ -1060,9 +1060,21 @@ void WebVideoEngine::Notify(bool ended) {
   if (callback) callback(ended);
 }
 
+uint64_t WebVideoEngine::BeginSurfaceCreation() {
+  std::lock_guard lock(m_mutex);
+  m_pendingSurfaceGeneration = ++m_surfaceGeneration;
+  // A new surface is on its way: a Load that starts now queues
+  // for its Attach/page-ready instead of rejecting on the
+  // previous surface's failure. If this creation fails or
+  // tears down, MarkCoreFailed/SurfaceTornDown settle it.
+  m_coreFailed = false;
+  return m_pendingSurfaceGeneration;
+}
+
 void WebVideoEngine::Attach(
     webview2::CoreWebView2CompositionController const& controller,
-    winrt::Microsoft::UI::Dispatching::DispatcherQueue const& dispatcher) {
+    winrt::Microsoft::UI::Dispatching::DispatcherQueue const& dispatcher,
+    uint64_t surfaceGeneration) {
   bool visible = false;
   {
     std::lock_guard lock(m_mutex);
@@ -1072,6 +1084,10 @@ void WebVideoEngine::Attach(
     m_coreReady = false;
     m_pageReady = false;
     m_coreFailed = false;
+    m_attachedSurfaceGeneration = surfaceGeneration;
+    if (m_pendingSurfaceGeneration == surfaceGeneration) {
+      m_pendingSurfaceGeneration = 0;
+    }
     visible = m_surfaceVisible;
   }
   player_log::Write("webvideo attach");
@@ -1091,6 +1107,7 @@ void WebVideoEngine::Detach(
     std::lock_guard lock(m_mutex);
     if (!SameController(m_controller, controller)) return;
     m_controller = nullptr;
+    m_attachedSurfaceGeneration = 0;
     m_surfaceVisible = false;
     m_coreReady = false;
     m_pageReady = false;
@@ -1114,17 +1131,72 @@ void WebVideoEngine::Detach(
   player_log::Write("webvideo detach");
 }
 
-void WebVideoEngine::MarkCoreFailed() {
+void WebVideoEngine::MarkCoreFailed(uint64_t surfaceGeneration) {
+  uint64_t generation = 0;
   {
     std::lock_guard lock(m_mutex);
+    if (m_pendingSurfaceGeneration == surfaceGeneration) {
+      m_pendingSurfaceGeneration = 0;
+    } else if (m_pendingSurfaceGeneration != 0) {
+      // A newer surface is already creating its controller;
+      // this stale failure must not settle its queued Load.
+      player_log::Write("webvideo core failed stale surface ignored");
+      return;
+    }
+    if (m_controller &&
+        m_attachedSurfaceGeneration != surfaceGeneration) {
+      // A valid controller from another surface is already
+      // attached: this failure belongs to a different attempt
+      // and must not poison the attached one (no coreFailed,
+      // no Fail over its Load).
+      player_log::Write("webvideo core failed attached surface kept");
+      return;
+    }
     m_coreFailed = true;
+    // Settle under the same lock as the guards: FailLocked
+    // settles/notifies a waiting Load and hides the surface;
+    // with no Load waiting, m_coreFailed makes the next Load
+    // reject immediately. Either way JS restores audio.
+    generation = FailLocked(
+        "WEBVIEW2_RUNTIME_MISSING",
+        "O componente WebView2 nao abriu o videoclipe.");
   }
   player_log::Write("webvideo core failed hosting");
-  // Fail settles/notifies a waiting Load and hides the surface;
-  // with no Load waiting, m_coreFailed makes the next Load
-  // reject immediately. Either way JS restores audio.
-  Fail("WEBVIEW2_RUNTIME_MISSING",
-       "O componente WebView2 nao abriu o videoclipe.");
+  NotifyFailure(generation);
+}
+
+void WebVideoEngine::SurfaceTornDown(uint64_t surfaceGeneration) {
+  uint64_t generation = 0;
+  {
+    std::lock_guard lock(m_mutex);
+    if (m_pendingSurfaceGeneration == surfaceGeneration) {
+      m_pendingSurfaceGeneration = 0;
+    } else if (m_pendingSurfaceGeneration != 0) {
+      // A newer surface is already creating its controller;
+      // the queued Load is waiting for that one, not this one.
+      player_log::Write("webvideo teardown stale surface ignored");
+      return;
+    }
+    if (m_controller &&
+        m_attachedSurfaceGeneration != surfaceGeneration) {
+      // Another surface's (valid) controller is attached and
+      // serving; this torn-down attempt never owned it.
+      player_log::Write("webvideo teardown attached surface kept");
+      return;
+    }
+    m_surfaceVisible = false;
+    if (m_loadSettled) return;
+    // A Load is parked waiting for a controller that will
+    // never attach now: settle it immediately as an error so
+    // JS restores audio, instead of the 10s+20s load timeout.
+    // m_coreFailed stays clear: a remounted surface may serve
+    // the next Load through the normal queued-load path.
+    generation = FailLocked(
+        "WEBVIDEO_SURFACE_TORN_DOWN",
+        "A superficie do videoclipe fechou; voltando ao audio.");
+  }
+  player_log::Write("webvideo teardown settles waiting load");
+  NotifyFailure(generation);
 }
 
 void WebVideoEngine::SetResizeMode(std::string mode) {
@@ -1526,36 +1598,44 @@ void WebVideoEngine::OnPageMessage(std::string json) {
   if (notify) Notify(ended);
 }
 
-void WebVideoEngine::Fail(std::string code, std::string message,
-                          int httpStatus) {
-  {
-    std::lock_guard lock(m_mutex);
-    m_localMediaPath.clear();
-    m_localMediaSegment.clear();
-    // A queued load must never be released by a page-ready that
-    // arrives after this failure (controller creation is async,
-    // so the page can become ready after the load already
-    // failed or timed out).
-    m_pendingLoadJson.clear();
-    m_state.loaded = false;
-    m_state.firstFrameReady = false;
-    m_state.playing = false;
-    m_state.buffering = false;
-    m_state.errorCode = std::move(code);
-    m_state.error = std::move(message);
-    m_state.httpStatus = httpStatus;
-    m_loadSettled = true;
-  }
+uint64_t WebVideoEngine::FailLocked(std::string code,
+                                    std::string message,
+                                    int httpStatus) {
+  m_localMediaPath.clear();
+  m_localMediaSegment.clear();
+  // A queued load must never be released by a page-ready that
+  // arrives after this failure (controller creation is async,
+  // so the page can become ready after the load already
+  // failed or timed out).
+  m_pendingLoadJson.clear();
+  m_state.loaded = false;
+  m_state.firstFrameReady = false;
+  m_state.playing = false;
+  m_state.buffering = false;
+  m_state.errorCode = std::move(code);
+  m_state.error = std::move(message);
+  m_state.httpStatus = httpStatus;
+  m_loadSettled = true;
+  return m_loadGeneration;
+}
+
+void WebVideoEngine::NotifyFailure(uint64_t generation) {
   m_cv.notify_all();
-  uint64_t generation = 0;
-  {
-    std::lock_guard lock(m_mutex);
-    generation = m_loadGeneration;
-  }
   PostCommand("{\"type\":\"unload\",\"generation\":" +
               std::to_string(generation) + "}");
   SetSurfaceVisible(false);
   Notify(false);
+}
+
+void WebVideoEngine::Fail(std::string code, std::string message,
+                          int httpStatus) {
+  uint64_t generation = 0;
+  {
+    std::lock_guard lock(m_mutex);
+    generation = FailLocked(std::move(code), std::move(message),
+                            httpStatus);
+  }
+  NotifyFailure(generation);
 }
 
 void WebVideoEngine::SetSurfaceVisible(bool visible) {

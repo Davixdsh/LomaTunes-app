@@ -2516,14 +2516,16 @@ def _shelf_title(shelf):
     return ""
 
 
-def _home_tracks_with_shelf(data, limit):
-    """(tracks, shelf_kind) for the Home recommendation shelf.
+def _listen_again_tracks(data, limit):
+    """Listen again tracks only, [] when absent/empty.
 
-    shelf_kind is "listen-again" when the account home's Listen
-    again shelf supplied the tracks, else "document-order" (the
-    honest fallback: no such shelf, or it parsed empty, so the
-    previous whole-response collection fills the shelf and the
-    diagnostics say so instead of claiming Listen again).
+    No document-order fallback here: home_recommendations_result
+    probes every page for a Listen again shelf the shelf parser
+    dropped, and only pays the whole-response document-order
+    collection when no shelf supplied tracks at all. Probing
+    through the fallback collected every page in document order,
+    discarded it, then collected it again -- duplicate CPU on
+    the largest responses the app parses.
     """
     seen_shelves = set()
     for node in _walk(data):
@@ -2538,7 +2540,22 @@ def _home_tracks_with_shelf(data, limit):
             tracks = _collect_home_tracks(
                 shelf.get("contents") or shelf, limit)
             if tracks:
-                return tracks, "listen-again"
+                return tracks
+    return []
+
+
+def _home_tracks_with_shelf(data, limit):
+    """(tracks, shelf_kind) for the Home recommendation shelf.
+
+    shelf_kind is "listen-again" when the account home's Listen
+    again shelf supplied the tracks, else "document-order" (the
+    honest fallback: no such shelf, or it parsed empty, so the
+    previous whole-response collection fills the shelf and the
+    diagnostics say so instead of claiming Listen again).
+    """
+    tracks = _listen_again_tracks(data, limit)
+    if tracks:
+        return tracks, "listen-again"
     return _collect_home_tracks(data, limit), "document-order"
 
 
@@ -2758,10 +2775,13 @@ def home_recommendations_result(limit=30):
                 # A Listen again shelf the shelf parser dropped
                 # (odd contents shape) still wins over the rest.
                 for page in pages:
-                    page_tracks, kind = _home_tracks_with_shelf(
-                        page, limit)
-                    if kind == "listen-again" and page_tracks:
-                        tracks, diag["shelf"] = page_tracks, kind
+                    # Probe only: no document-order collection is
+                    # paid here (see _listen_again_tracks); the
+                    # fallback below collects once, if reached.
+                    page_tracks = _listen_again_tracks(page, limit)
+                    if page_tracks:
+                        tracks = page_tracks
+                        diag["shelf"] = "listen-again"
                         break
             if not tracks:
                 seen_ids = set()

@@ -295,6 +295,63 @@ function guestHarness(extraMocks = {}) {
     await act(async () => tree.unmount());
   });
 
+  await test('mounted Home: empty first browse retries once for the starter', async () => {
+    // Reusing the first browse must not turn a transient empty
+    // answer into the starter shelf: empty (no tracks, no
+    // shelves) browses once more; still empty stops there.
+    const run = async (answers) => {
+      const rn = {
+        View: 'View', Text: 'Text', ScrollView: 'ScrollView', FlatList: 'FlatList',
+        TouchableOpacity: 'TouchableOpacity', RefreshControl: 'RefreshControl',
+        ActivityIndicator: 'ActivityIndicator',
+        StyleSheet: { create: x => x },
+        useWindowDimensions: () => ({ width: 1000 }),
+        Platform: { OS: 'android', isTV: false },
+        NativeModules: {},
+        BackHandler: { addEventListener: () => ({ remove() {} }) },
+        AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+      };
+      const h = harness({
+        'react-native': rn,
+        '../components/MusicCard': ({ track }) => React.createElement('MusicCard', { title: track.title }),
+        '../components/TrackArtwork': () => React.createElement('Artwork'),
+        '../components/Focusable': ({ children }) => React.createElement('Focusable', null, children),
+      });
+      let homeCalls = 0;
+      h.bridge.youtubeAuthStatus = async () => ({
+        signedIn: true, oauth: { signedIn: false },
+        web: { signedIn: true, state: 'connected' },
+      });
+      h.bridge.youtubeHome = async () => answers[Math.min(homeCalls++, answers.length - 1)];
+      h.bridge.youtubeRadio = async () => ({ tracks: [] });
+      const Home = h.load('src/screens/Home.js').default;
+      let tree;
+      await act(async () => {
+        tree = renderer.create(React.createElement(Home, { navigation: { navigate() {} } }));
+      });
+      const texts = tree.root.findAllByType('Text')
+        .flatMap(node => [node.props.children].flat().filter(c => typeof c === 'string'));
+      await act(async () => tree.unmount());
+      return { homeCalls, texts };
+    };
+    const empty = {
+      tracks: [], shelves: [],
+      diagnostics: { source: 'anonymous-music', shelf: 'document-order', shelfCount: 0, shelfSongCount: 0 },
+    };
+    const recovered = {
+      tracks: [],
+      shelves: [{ title: 'Playlists para você', items: [
+        { kind: 'playlist', id: 'PLaaaaaaaaaaaa', playlistId: 'PLaaaaaaaaaaaa', title: 'Mix A' },
+      ] }],
+      diagnostics: { source: 'anonymous-music', shelf: 'shelves', shelfCount: 1, shelfSongCount: 0 },
+    };
+    const first = await run([empty, recovered]);
+    assert.equal(first.homeCalls, 2, 'empty first browse retries exactly once');
+    assert.ok(first.texts.includes('Playlists para você'), first.texts.join(' | '));
+    const stillEmpty = await run([empty, empty, recovered]);
+    assert.equal(stillEmpty.homeCalls, 2, 'retry is once, never a loop');
+  });
+
   await test('Home never renders the raw technical error message', () => {
     const source = fs.readFileSync(
       path.join(__dirname, '..', 'src', 'screens', 'Home.js'), 'utf8');

@@ -65,6 +65,14 @@ class WebVideoEngine {
   // through the existing onPlaybackStatus bridge + SMTC update.
   void SetStatusCallback(std::function<void(bool ended)> callback);
 
+  // A view is starting async environment/controller creation.
+  // Returns its surface generation: Attach/MarkCoreFailed/
+  // SurfaceTornDown carry it so a stale view (torn down or
+  // failed after a newer surface began, or while a valid
+  // controller is already attached) can never settle a Load
+  // that a newer/valid surface is serving, nor poison it.
+  uint64_t BeginSurfaceCreation();
+
   // Called by the Fabric video view on the UI STA when its
   // composition controller is created / the surface unmounts.
   // Controller creation is async, so a Load may already be
@@ -75,14 +83,26 @@ class WebVideoEngine {
   void Attach(winrt::Microsoft::Web::WebView2::Core::
                   CoreWebView2CompositionController const& controller,
               winrt::Microsoft::UI::Dispatching::DispatcherQueue const&
-                  dispatcher);
+                  dispatcher,
+              uint64_t surfaceGeneration);
   void Detach(winrt::Microsoft::Web::WebView2::Core::
                   CoreWebView2CompositionController const& controller);
   // Environment/controller creation failed in the view before
   // any Attach: settle a waiting Load as an error and make the
   // next Load reject immediately, so JS restores audio instead
-  // of waiting on a surface that will never exist.
-  void MarkCoreFailed();
+  // of waiting on a surface that will never exist. Ignored
+  // when a valid controller is already attached (the failure
+  // belongs to another/stale surface attempt) or when a newer
+  // surface generation is already pending.
+  void MarkCoreFailed(uint64_t surfaceGeneration);
+  // The view tore down before its async controller creation
+  // finished, so Detach will never run for it: settle a
+  // waiting Load immediately as an error (JS restores audio)
+  // instead of leaving it parked until the load timeout.
+  // Same stale/attached guards as MarkCoreFailed, and it does
+  // not poison the next Load: a remounted surface may still
+  // serve it through the normal queued-load path.
+  void SurfaceTornDown(uint64_t surfaceGeneration);
   void SetResizeMode(std::string mode);
 
   // Blocking load (worker thread, like PlayerEngine::LoadAsync):
@@ -116,6 +136,14 @@ class WebVideoEngine {
       winrt::Microsoft::Web::WebView2::Core::CoreWebView2 const& core);
   void OnPageMessage(std::string json);
   void Fail(std::string code, std::string message, int httpStatus = 0);
+  // Fail's state mutation with m_mutex already held (returns
+  // the load generation), plus its notify/hide/emit tail with
+  // no lock held. MarkCoreFailed/SurfaceTornDown run their
+  // guards and the failure under one lock so an Attach or a
+  // fresh Load cannot slip between check and settle.
+  uint64_t FailLocked(std::string code, std::string message,
+                      int httpStatus = 0);
+  void NotifyFailure(uint64_t generation);
   void PostCommand(std::string json);
   void SetSurfaceVisible(bool visible);
   void Notify(bool ended = false);
@@ -139,6 +167,12 @@ class WebVideoEngine {
   bool m_coreReady = false;
   bool m_pageReady = false;
   bool m_coreFailed = false;
+  // Latest surface generation handed out, the one still
+  // creating its controller (0 once attached/failed/torn
+  // down), and the generation of the attached controller.
+  uint64_t m_surfaceGeneration = 0;
+  uint64_t m_pendingSurfaceGeneration = 0;
+  uint64_t m_attachedSurfaceGeneration = 0;
   uint64_t m_loadGeneration = 0;
   bool m_loadSettled = true;
   std::string m_pendingLoadJson;

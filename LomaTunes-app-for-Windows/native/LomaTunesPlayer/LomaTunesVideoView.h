@@ -98,6 +98,10 @@ struct LomaTunesVideoViewComponentView
   double m_pointScaleFactor = 1;
   bool m_active = true;
   bool m_tornDown = false;
+  // Engine surface generation for this view's async controller
+  // creation: Attach/failure/teardown carry it so this view
+  // can never settle or poison a newer/attached surface.
+  uint64_t m_surfaceGeneration = 0;
   bool m_hasFrameLog = false;
   int64_t m_lastFrameLogWidth = -1;
   int64_t m_lastFrameLogHeight = -1;

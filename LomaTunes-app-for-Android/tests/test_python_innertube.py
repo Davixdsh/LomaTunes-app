@@ -1258,6 +1258,64 @@ class HomeShelvesTest(unittest.TestCase):
         self.assertEqual([t["videoId"] for t in tracks],
                          ["aaaaaaaaaaa"])
 
+    def _home_result_counting_collections(self, data):
+        """home_recommendations_result + whole-response collects.
+
+        Shelf cards collect single entries (limit 1); a
+        document-order/listen-again collection over a page or
+        shelf carries the page limit (30). Counting the latter
+        pins the duplicate-collection CPU fix.
+        """
+        real_collect = innertube._collect_home_tracks
+        page_collects = []
+
+        def counting_collect(node, limit):
+            if limit == 30:
+                page_collects.append(node)
+            return real_collect(node, limit)
+
+        snap = {"state": "connected", "signedIn": True,
+                "accountName": "Davi", "avatarUrl": "",
+                "connectedAt": 0, "lastValidatedAt": 0, "code": ""}
+        with patch.object(innertube, "_post_with_metadata",
+                          return_value=(data, {"httpStatus": 200})), \
+                patch.object(innertube, "_collect_home_tracks",
+                             side_effect=counting_collect), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value=snap), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            result = innertube.home_recommendations_result(30)
+        return result, page_collects
+
+    def test_shelf_songs_skip_document_order_collection(self):
+        # No Listen again, but shelves carry songs: probing for
+        # Listen again must not collect the page in document
+        # order only to discard it for the shelf songs.
+        data = {"contents": {"sectionListRenderer": {"contents": [
+            self._shelf("Favoritos antigos",
+                        [self._song("aaaaaaaaaaa", "Old")]),
+        ]}}}
+        result, page_collects = \
+            self._home_result_counting_collections(data)
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["aaaaaaaaaaa"])
+        self.assertEqual(result["diagnostics"]["shelf"], "shelves")
+        self.assertEqual(page_collects, [])
+
+    def test_document_order_fallback_collects_each_page_once(self):
+        # No shelves at all (TV shape): the document-order
+        # fallback runs exactly once per page, not once in the
+        # Listen again probe and again in the fallback.
+        data = {"contents": [self._song("aaaaaaaaaaa", "Old")]}
+        result, page_collects = \
+            self._home_result_counting_collections(data)
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["aaaaaaaaaaa"])
+        self.assertEqual(result["diagnostics"]["shelf"],
+                         "document-order")
+        self.assertEqual(len(page_collects), 1)
+
     def test_home_result_follows_shelf_continuation(self):
         page2 = {"continuationContents": {
             "sectionListContinuation": {"contents": [
