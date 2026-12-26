@@ -80,11 +80,14 @@ void Mixer::adoptPlanIfNeeded() noexcept {
   if (!entrySkipApplied_) {
     // `skip` is the plan total; frames already discarded by a
     // partial application must not be discarded again when a
-    // replan is adopted after falling back to Before.
+    // replan is adopted after falling back to Before. Never
+    // latch entrySkipApplied_ here: an early plan with skip 0
+    // (analysis has not found the entry cue yet) would make a
+    // later replan's nonzero cue be ignored. applyEntrySkip()
+    // latches it once the fade/skip actually consumes it.
     const std::uint64_t applied =
         entrySkipAppliedFrames_.load(std::memory_order_relaxed);
     activePlan_.nextEntrySkipFrames = skip > applied ? skip - applied : 0;
-    if (activePlan_.nextEntrySkipFrames == 0) entrySkipApplied_ = true;
   }
   activePlan_.currentGainLinear = currentGain;
   activePlan_.nextGainLinear = nextGain;
@@ -749,19 +752,28 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
             static_cast<float>(activePlan_.vocalDuckStrength);
         const float bassA = 1.0f - strength * smoothstep(0.35, 0.65, t);
         const float duckAmount = duck * smoothstep(0.2, 0.8, t);
+        const bool djProcessing = strength > 0.0f || duck > 0.0f;
+        // No DJ processing (plain Crossfade, including a deck
+        // gain carried from a previous AutoMix): keep the
+        // pre-DJ float association sample * (gA * gain) so the
+        // hold stays bit-identical. The DJ path matches the
+        // fade's (sample * gA) * gain expression instead.
+        const float holdGain = gA * activePlan_.currentGainLinear;
         for (std::uint64_t i = 0; i < chunk; ++i)
           for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
             float a = scratchA_[i * kChannels + ch];
-            if (strength > 0.0f || duck > 0.0f) {
+            if (djProcessing) {
               const float origA = a;
               a = bassScaled(a, lowA_[ch], bassA);
               if (duck > 0.0f) {
                 midA_[ch] += kMidAlpha * (origA - midA_[ch]);
                 a -= duckAmount * (midA_[ch] - lowA_[ch]);
               }
+              dst[i * kChannels + ch] =
+                  softLimit(a * gA * activePlan_.currentGainLinear);
+            } else {
+              dst[i * kChannels + ch] = softLimit(a * holdGain);
             }
-            dst[i * kChannels + ch] =
-                softLimit(a * gA * activePlan_.currentGainLinear);
           }
         outputFrames_.fetch_add(chunk, std::memory_order_relaxed);
         doneFrames += chunk;

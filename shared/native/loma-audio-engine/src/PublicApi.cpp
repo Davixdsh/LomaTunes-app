@@ -369,7 +369,6 @@ class Engine final : public IAudioEngine {
     }
     nextPreparing_.store(false);
     skipWhenReady_.store(false);
-    skipEntryDeferral_.store(false);
     deferredNextReady_.store(false, std::memory_order_release);
   }
   void applyGain() {
@@ -553,7 +552,6 @@ class Engine final : public IAudioEngine {
       }
       if (isNext) {
         skipWhenReady_.store(false);
-    skipEntryDeferral_.store(false);
         if (deferredNextDeck_) {
           deferredNextDeck_->stop();
           deferredNextDeck_.reset();
@@ -1017,7 +1015,6 @@ class Engine final : public IAudioEngine {
       deferredNextDeck_.reset();
       deferredNextReady_.store(false, std::memory_order_release);
       skipWhenReady_.store(false);
-    skipEntryDeferral_.store(false);
     }
     currentTrack_ = track;
     {
@@ -1042,12 +1039,12 @@ class Engine final : public IAudioEngine {
       const std::uint64_t discarded =
           currentDeck_->discardFrames(entrySkipFrames);
       skipped += discarded;
-      // Partial discard (ring did not yet cover the skip --
-      // e.g. the fade started and held between applySkip's
-      // check and stopDevice): the remainder is owed by the
-      // new current deck and discarded by its mixer as data
-      // arrives, never heard. At EOF the remainder is simply
-      // intro that never arrives; the mixer ends the track.
+      // Partial discard (ring did not yet cover the whole
+      // skip -- the normal manual-skip case, which no longer
+      // defers): the remainder is owed by the new current
+      // deck and discarded by its mixer as data arrives,
+      // never heard. At EOF the remainder is simply intro
+      // that never arrives; the mixer ends the track.
       if (discarded < entrySkipFrames)
         pendingCurrentEntrySkip_ = entrySkipFrames - discarded;
     }
@@ -1112,7 +1109,6 @@ class Engine final : public IAudioEngine {
     }
     if (nextToken_.load() == token) nextPreparing_.store(false);
     skipWhenReady_.store(false);
-    skipEntryDeferral_.store(false);
     if (deferredNextDeck_) deferredNextDeck_->stop();
     deferredNextDeck_.reset();
     deferredNextReady_.store(false, std::memory_order_release);
@@ -1139,16 +1135,11 @@ class Engine final : public IAudioEngine {
     const std::uint64_t entrySkip =
         lastPlanNextId_ == nextTrack_.id ? lastPlan_.nextEntrySkipFrames
                                          : 0;
-    if (entrySkip > 0 && nextDeck_->available() < entrySkip &&
-        !nextDeck_->exhausted()) {
-      // Entry skip cannot be discarded yet; skip when the
-      // prebuffer covers it instead of hearing the remainder.
-      // Monitor retries while skipWhenReady is set.
-      skipWhenReady_.store(true);
-      skipEntryDeferral_.store(true);
-      playDesired_.store(true);
-      return;
-    }
+    // No deferral until the whole entry cue is buffered: the
+    // skip lands now, swapCurrent discards what the ring
+    // already covers, and the remainder mechanism
+    // (pendingCurrentEntrySkip_) discards the rest as data
+    // arrives, holding silence instead of hearing the intro.
     const std::string oldId = currentTrack_.id;
     auto deck = nextDeck_;
     nextDeck_ = Deck::empty();
@@ -1158,7 +1149,6 @@ class Engine final : public IAudioEngine {
     emit(EventType::TrackEnded, oldId);
     playDesired_.store(true);
     skipWhenReady_.store(false);
-    skipEntryDeferral_.store(false);
     const bool carryStretch = false;
     swapCurrent(track, std::move(deck), /*clearNext=*/false,
                 /*adoptNextGain=*/true, entrySkip, /*prepToken=*/0,
@@ -1168,9 +1158,6 @@ class Engine final : public IAudioEngine {
   // Crossfade finished: incoming deck becomes current.
   void applyPromote() {
     if (!hasNext_.load() || !nextDeck_) return;
-    if (skipEntryDeferral_.exchange(false))
-      skipWhenReady_.store(false);
-    skipEntryDeferral_.store(false);
     const std::uint64_t incomingPos =
         mixer_ ? mixer_->nextPositionFrames() : 0;
     const std::string oldId = currentTrack_.id;
@@ -1239,7 +1226,6 @@ class Engine final : public IAudioEngine {
     hasNext_.store(false);
     nextPreparing_.store(false);
     skipWhenReady_.store(false);
-    skipEntryDeferral_.store(false);
     seekPendingToken_.store(0);
     playDesired_.store(false);
     paused_.store(false);
@@ -1455,12 +1441,9 @@ class Engine final : public IAudioEngine {
   std::atomic<bool> hasCurrent_{false};
   std::atomic<bool> hasNext_{false};
   std::atomic<bool> nextPreparing_{false};
+  // Skip requested while the next track was still preparing;
+  // applied as soon as it is installed/ready.
   std::atomic<bool> skipWhenReady_{false};
-  // True when skipWhenReady came from the entry-skip prebuffer
-  // deferral (target: the prepared next). Natural promotion
-  // already lands on that track, so the pending skip must not
-  // then skip the following track.
-  std::atomic<bool> skipEntryDeferral_{false};
   std::atomic<bool> startedEmitted_{false};
   std::atomic<bool> endedEmitted_{false};
   std::atomic<bool> decodeErrorEmitted_{false};

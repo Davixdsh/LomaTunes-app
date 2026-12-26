@@ -799,6 +799,59 @@ TEST(automix_current_entry_skip_remainder_discarded) {
   CHECK(mixer.currentEntrySkipRemaining() == 0);
 }
 
+TEST(automix_replan_entry_cue_zero_to_nonzero) {
+  // First plan has no entry cue yet (analysis pending); a
+  // later replan finds one. Adopting the zero-skip plan must
+  // not latch the skip as applied and lose the cue.
+  test::FakeSource current(48000 * 30, 0.8f);
+  test::FakeSource next(48000 * 30, 0.2f);
+  TransitionPlan plan;
+  plan.kind = TransitionKind::AutoMix;
+  plan.requestedMode = TransitionMode::AutoMix;
+  plan.crossfade = CrossfadePlan{48000, 48000, 48000 * 30};
+  plan.nextEntrySkipFrames = 0;
+  Mixer mixer(current, next, plan, 0);
+  std::vector<float> out(1024 * kChannels);
+  CHECK(mixer.updatePlan(plan)); // zero-skip replan
+  mixer.render(out.data(), 1024); // adopted
+  plan.nextEntrySkipFrames = 5000;
+  CHECK(mixer.updatePlan(plan)); // cue found by later analysis
+  mixer.render(out.data(), 1024); // adopted
+  // Render past the fade start: the cue is discarded first.
+  std::vector<float> block(48000 * kChannels);
+  mixer.render(block.data(), 48000);
+  CHECK(mixer.entrySkipAppliedFrames() == 5000);
+  CHECK(mixer.nextPositionFrames() >= 5000);
+}
+
+TEST(crossfade_hold_no_dj_bit_identical) {
+  // Plain Crossfade hold (next starves mid-fade) with a deck
+  // gain carried from a previous AutoMix: the pre-DJ float
+  // association sample * (gA * gain) is bit-identical, not
+  // (sample * gA) * gain.
+  test::FakeSource current(48000 * 8, 0.4f);
+  test::FakeSource next(1024, 0.0f); // starves after 1024 fade frames
+  TransitionPlan plan;
+  plan.kind = TransitionKind::Crossfade;
+  plan.requestedMode = TransitionMode::Crossfade;
+  plan.crossfade = CrossfadePlan{0, 96000, 384000};
+  plan.currentGainLinear = 1.2345f;
+  Mixer mixer(current, next, plan, 0);
+  std::vector<float> out(1024 * kChannels);
+  mixer.render(out.data(), 1024); // fade segment
+  mixer.render(out.data(), 1024); // hold block
+  float gA, gB;
+  Mixer::gains(1024.0 / 95999.0, gA, gB);
+  const float expected =
+      Mixer::softLimit(0.4f * (gA * plan.currentGainLinear));
+  // The two associations really differ for these values, so
+  // the exact check below discriminates.
+  CHECK(expected !=
+        Mixer::softLimit(0.4f * gA * plan.currentGainLinear));
+  CHECK(out[0] == expected);
+  CHECK(out[512 * kChannels] == expected);
+}
+
 TEST(deck_ring_sized_by_mode) {
   CHECK(deckRingCapacityFrames(TransitionMode::AutoMix) ==
         kDeckRingFramesAutoMix);
