@@ -193,6 +193,7 @@ export default function HomeScreen({ navigation }) {
         artworkUrl: t.artworkUrl || t.thumbnail || null,
         uri: t.uri || `https://www.youtube.com/watch?v=${t.videoId || t.id}`,
       }));
+    let accountAttempted = false;
     const apply = (tracks, meta, diagnostics, shelves = []) => {
       if (stale()) return;
       // Only a non-empty shelf starts the TTL: an empty/failed result
@@ -207,9 +208,19 @@ export default function HomeScreen({ navigation }) {
               : item)).filter(Boolean),
         }))
         .filter((shelf) => shelf.title && shelf.items.length);
+      // Only an account result starts the TTL. A fallback
+      // (local radio / anonymous starter after the account
+      // failed or the session expired) must retry on the next
+      // focus instead of sticking for the whole TTL window
+      // (Davi 2026-12-26: recommendations never came back).
+      const accountResult = meta.source === 'web-music'
+        || meta.source === 'oauth-tv' || !accountAttempted;
       recCacheRef.current = {
-        at: normalized.length || normalizedShelves.length ? Date.now() : 0,
-        hasTracks: normalized.length > 0 || normalizedShelves.length > 0,
+        at: accountResult
+          && (normalized.length || normalizedShelves.length)
+          ? Date.now() : 0,
+        hasTracks: accountResult
+          && (normalized.length > 0 || normalizedShelves.length > 0),
       };
       setAccountRecs(normalized);
       setAccountShelves(normalizedShelves);
@@ -257,6 +268,7 @@ export default function HomeScreen({ navigation }) {
       // shelf below reuses it instead of browsing a second time.
       let firstHome = null;
       if (webSigned || oauthSigned || status?.web?.state === 'expired') {
+        accountAttempted = true;
         const result = await youtubeHome(30).catch(() => null);
         firstHome = result;
         if (stale()) return;

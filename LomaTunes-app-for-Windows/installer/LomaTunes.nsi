@@ -250,8 +250,35 @@ Function .onInit
 FunctionEnd
 
 Section "Install"
-  nsExec::ExecToLog 'taskkill /IM "${EXENAME}" /F'
-  Sleep 500
+  ; Kill any running copy and CONFIRM it is gone before
+  ; overwriting: an ignored taskkill left a partial overwrite
+  ; (new bundle, old exe/fingerprint) and the old JS kept
+  ; running over the new install (Davi 2026-12-26).
+  StrCpy $R3 0
+  killLoop:
+    nsExec::ExecToLog 'taskkill /IM "${EXENAME}" /F'
+    Sleep 250
+    nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ${EXENAME}" /NH | findstr /I /C:"${EXENAME}"'
+    Pop $R4
+    Pop $R5
+    StrCmp $R4 "0" stillRunning notRunning
+    stillRunning:
+      IntOp $R3 $R3 + 1
+      IntCmp $R3 20 killFailed killLoop killLoop
+    killFailed:
+      MessageBox MB_ICONSTOP|MB_OK "$(componentsFailed)" /SD IDOK
+      Abort
+    notRunning:
+  ; Testing hot update: an installer is authoritative. Drop any
+  ; applied hot bundle BEFORE overwriting, so no abort later in
+  ; the install can leave it shadowing a partial overwrite;
+  ; re-pulling from GitHub is cheap and the version counts up
+  ; again from this base. Main has no hotupdate folder.
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\current"
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\previous"
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\staging"
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\trash"
+  Delete "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json"
   SetOutPath "$INSTDIR"
   File /r "${DISTDIR}\*.*"
 

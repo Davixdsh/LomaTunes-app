@@ -68,8 +68,8 @@ window.addEventListener('unhandledrejection',function(e){
     name:(e&&e.reason&&e.reason.name)||'Rejection'});});
 </script>
 <style>
-  html,body{margin:0;padding:0;background:#000;width:100%;height:100%;overflow:hidden}
-  video{width:100%;height:100%;display:block;background:#000}
+  html,body{margin:0;padding:0;background:transparent;width:100%;height:100%;overflow:hidden}
+  video{width:100%;height:100%;display:block;background:transparent}
 </style>
 </head>
 <body>
@@ -131,6 +131,21 @@ window.addEventListener('unhandledrejection',function(e){
   function load(msg){
     generation=msg.generation||0;
     firstFrame=false; failed=false; unloading=false; waitingLogged=0;
+    // The clip page owns a Chromium media session; without
+    // metadata the Windows flyout shows that session with no
+    // artist credit instead of the app's SMTC line (Davi
+    // 2026-12-26: the exact marking is '· on LomaTunes').
+    try{
+      if(navigator.mediaSession&&window.MediaMetadata){
+        var artist=msg.artist||'';
+        if(artist&&artist.indexOf('on LomaTunes')<0)
+          artist=artist+' \u00b7 on LomaTunes';
+        navigator.mediaSession.metadata=new MediaMetadata({
+          title:msg.title||'LomaTunes',artist:artist||'on LomaTunes',
+          album:msg.album||'',
+          artwork:msg.artworkUrl?[{src:msg.artworkUrl}]:[]});
+      }
+    }catch(e){}
     shouldPlay=msg.shouldPlay===true;
     pendingSeek=Math.max(0,(msg.positionMs||0)/1000);
     clearSource();
@@ -203,6 +218,7 @@ window.addEventListener('unhandledrejection',function(e){
     if(msg.type==='unload'){
       unloading=true; shouldPlay=false; pendingSeek=-1;
       if(msg.generation) generation=msg.generation;
+      try{ if(navigator.mediaSession) navigator.mediaSession.metadata=null; }catch(e){}
       clearSource();
       return;
     }
@@ -1729,7 +1745,8 @@ WebVideoState WebVideoEngine::Load(
     std::string uri,
     std::vector<std::pair<std::wstring, std::wstring>> headers,
     double positionMs, bool shouldPlay, double volume, bool muted,
-    double rate) {
+    double rate, std::string title, std::string artist,
+    std::string album, std::string artworkUrl) {
   auto const resolved = ResolveSource(uri);
   uint64_t generation;
   std::string resizeMode;
@@ -1785,7 +1802,12 @@ WebVideoState WebVideoEngine::Load(
                      ",\"volume\":" + std::to_string(volume) +
                      ",\"muted\":" + (muted ? "true" : "false") +
                      ",\"rate\":" + std::to_string(rate) +
-                     ",\"resizeMode\":\"" + JsonEscape(resizeMode) + "\"}";
+                     ",\"resizeMode\":\"" + JsonEscape(resizeMode) +
+                     "\",\"title\":\"" + JsonEscape(title) +
+                     "\",\"artist\":\"" + JsonEscape(artist) +
+                     "\",\"album\":\"" + JsonEscape(album) +
+                     "\",\"artworkUrl\":\"" + JsonEscape(artworkUrl) +
+                     "\"}";
   SetSurfaceVisible(true);
   player_log::Write(
       std::string("webvideo load begin kind=") +

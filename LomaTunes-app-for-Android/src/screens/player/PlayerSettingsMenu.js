@@ -142,7 +142,7 @@ function DurationSlider({
   );
 }
 
-export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) {
+export default function PlayerSettingsMenu({ visible, anchor, track, onClose, onLyricsPickerChange }) {
   const [lyricsVisible, setLyricsVisible] = useState(false);
   const [transitionLeadMs, setLeadState] = useState(TRANSITION_LEAD_DEFAULT_MS);
   // Not loaded yet: show off, never the new-profile Crossfade
@@ -450,7 +450,10 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
         track={track}
         returnGroup="player"
         returnFocusId="player-settings-menu-button"
-        onClose={() => setLyricsVisible(false)}
+        onClose={() => {
+          setLyricsVisible(false);
+          if (onLyricsPickerChange) onLyricsPickerChange(false);
+        }}
       />
     );
   }
@@ -502,6 +505,7 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
           >
             {row('lyrics', '♪', 'Configurar letras', () => {
               setLyricsVisible(true);
+              if (onLyricsPickerChange) onLyricsPickerChange(true);
               onClose();
             })}
 

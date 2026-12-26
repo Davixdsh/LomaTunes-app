@@ -16,10 +16,12 @@ import { profileScopedKey, profileScopedKeyFor, onProfileChange } from './profil
  *   capped by `autoMixMaxDurationMs`) or 'off'. Changing one
  *   never changes the other.
  *
- * Migration: only an unset field gets its default -- a stored
- * explicit choice (including 'off' / lead 0) is always
- * preserved, so existing profiles that turned a transition off
- * stay off. Older payloads only carry `transitionLeadMs` /
+ * Migration: Crossfade + visual lead ship ON (Davi
+ * 2026-12-26). A pre-migration payload (no defaultsVersion)
+ * gets 'off' -> Crossfade and lead 0 -> 1.5 s once; AutoMix
+ * and a positive lead are deliberate and survive. After the
+ * migration every stored choice, including 'off' / lead 0,
+ * is preserved. Older payloads only carry `transitionLeadMs` /
  * `audioEngineEnabled`; normalizing fills the audio-transition
  * defaults and every setter persists the full normalized object,
  * so the old fields are preserved verbatim (same storage key).
@@ -129,12 +131,31 @@ export function normalizeAutoMixMaxDurationMs(value) {
   });
 }
 
+// One-time defaults migration (Davi 2026-12-26): Crossfade and
+// the visual transition ship ON. Profiles created before that
+// default existed may carry an explicit-looking 'off' written
+// by any historical setter (every setter persists the full
+// object), indistinguishable from a deliberate choice. A
+// payload without defaultsVersion gets Crossfade + 1.5 s lead
+// once and the flag is persisted with the next write; choices
+// made after the migration are preserved as before.
+export const PLAYER_SETTINGS_DEFAULTS_VERSION = 2;
+
 export function normalizePlayerSettings(value) {
+  const migrated = !(Number(value?.defaultsVersion)
+    >= PLAYER_SETTINGS_DEFAULTS_VERSION);
   return {
-    transitionLeadMs: normalizeTransitionLeadMs(value?.transitionLeadMs),
+    defaultsVersion: PLAYER_SETTINGS_DEFAULTS_VERSION,
+    transitionLeadMs: migrated && value != null
+        && !(Number(value.transitionLeadMs) > 0)
+      ? TRANSITION_LEAD_DEFAULT_MS
+      : normalizeTransitionLeadMs(value?.transitionLeadMs),
     // LomaAudioEngine (Testing opt-in): off by default, per profile.
     audioEngineEnabled: value?.audioEngineEnabled === true,
-    audioTransitionMode: normalizeAudioTransitionMode(value?.audioTransitionMode),
+    audioTransitionMode: migrated && value != null
+        && value.audioTransitionMode === 'off'
+      ? AUDIO_TRANSITION_MODE_DEFAULT
+      : normalizeAudioTransitionMode(value?.audioTransitionMode),
     crossfadeDurationMs: normalizeCrossfadeDurationMs(value?.crossfadeDurationMs),
     autoMixMaxDurationMs: normalizeAutoMixMaxDurationMs(value?.autoMixMaxDurationMs),
   };

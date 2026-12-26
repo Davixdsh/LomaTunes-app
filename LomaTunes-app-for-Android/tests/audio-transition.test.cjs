@@ -136,6 +136,7 @@ async function plannedController(calls = [], overrides) {
   await test('new profile defaults: Crossfade on, visual lead 1.5s', async () => {
     const { svc } = settingsEnv();
     assert.deepEqual({ ...(await svc.getPlayerSettings()) }, {
+      defaultsVersion: 2,
       transitionLeadMs: 1500,
       audioEngineEnabled: false,
       audioTransitionMode: 'crossfade',
@@ -146,10 +147,27 @@ async function plannedController(calls = [], overrides) {
     assert.equal(svc.AUDIO_TRANSITION_MODE_DEFAULT, 'crossfade');
   });
 
-  await test('explicit stored off / lead 0 are preserved, never defaulted on', async () => {
-    const { h, profile, svc } = settingsEnv();
+  await test('pre-migration stored off / lead 0 turn on once (defaults migration)', async () => {
+    const { h, svc } = settingsEnv();
     h.stored.set('p1:@loma_player_settings_v1',
       JSON.stringify({ transitionLeadMs: 0, audioTransitionMode: 'off' }));
+    const settings = await svc.getPlayerSettings();
+    assert.equal(settings.transitionLeadMs, 1500, 'lead 0 migrated on');
+    assert.equal(settings.audioTransitionMode, 'crossfade',
+      'stored off migrated to Crossfade');
+    // AutoMix / a positive lead are deliberate and survive.
+    const { h: h2, svc: svc2 } = settingsEnv();
+    h2.stored.set('p1:@loma_player_settings_v1',
+      JSON.stringify({ transitionLeadMs: 3000, audioTransitionMode: 'automix' }));
+    const kept = await svc2.getPlayerSettings();
+    assert.equal(kept.transitionLeadMs, 3000);
+    assert.equal(kept.audioTransitionMode, 'automix');
+  });
+
+  await test('explicit stored off / lead 0 are preserved after migration', async () => {
+    const { h, profile, svc } = settingsEnv();
+    h.stored.set('p1:@loma_player_settings_v1',
+      JSON.stringify({ defaultsVersion: 2, transitionLeadMs: 0, audioTransitionMode: 'off' }));
     const settings = await svc.getPlayerSettings();
     assert.equal(settings.transitionLeadMs, 0, 'explicit lead 0 preserved');
     assert.equal(settings.audioTransitionMode, 'off', 'explicit off preserved');
@@ -202,7 +220,7 @@ async function plannedController(calls = [], overrides) {
   await test('notify before load never enables Crossfade', async () => {
     const { h, profile, svc } = settingsEnv();
     h.stored.set('p1:@loma_player_settings_v1',
-      JSON.stringify({ transitionLeadMs: 0, audioTransitionMode: 'off' }));
+      JSON.stringify({ defaultsVersion: 2, transitionLeadMs: 0, audioTransitionMode: 'off' }));
     const seen = [];
     svc.onPlayerSettingsChange((settings) => {
       seen.push(settings.audioTransitionMode);
@@ -297,7 +315,7 @@ async function plannedController(calls = [], overrides) {
     const env = deferredSettingsEnv();
     const { svc, profile, stored, writes } = env;
     stored.set('p1:@loma_player_settings_v1',
-      JSON.stringify({ transitionLeadMs: 0, audioTransitionMode: 'off' }));
+      JSON.stringify({ defaultsVersion: 2, transitionLeadMs: 0, audioTransitionMode: 'off' }));
     await svc.getPlayerSettings();
     const seen = [];
     svc.onPlayerSettingsChange((settings) => {
@@ -338,7 +356,7 @@ async function plannedController(calls = [], overrides) {
     const env = deferredSettingsEnv();
     const { svc, profile, stored, reads } = env;
     stored.set('p1:@loma_player_settings_v1',
-      JSON.stringify({ transitionLeadMs: 0, audioTransitionMode: 'off' }));
+      JSON.stringify({ defaultsVersion: 2, transitionLeadMs: 0, audioTransitionMode: 'off' }));
     stored.set('p2:@loma_player_settings_v1',
       JSON.stringify({ transitionLeadMs: 3000, audioTransitionMode: 'automix' }));
     env.setHoldReads(true);

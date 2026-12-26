@@ -1180,7 +1180,9 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     auto web = WebVideoEngine::Instance().Load(
         uriText, std::move(webHeaders),
         positionMs >= 0 ? positionMs : 0, shouldPlay, webVolume,
-        webMuted, webRate);
+        webMuted, webRate, GetString(request, L"title"),
+        GetString(request, L"artist"), GetString(request, L"album"),
+        GetString(request, L"artworkUrl"));
     {
       std::lock_guard lock(m_mutex);
       m_loaded = web.loaded;

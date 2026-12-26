@@ -14,7 +14,7 @@ const HUD_TIMEOUT_MS = 3500;
  * and controlsVisibleRef). It receives only stable refs and the isPlaying
  * value, so the callbacks keep the same identity/dependencies as the original.
  */
-export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying }) {
+export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying, playerSettingsMenuVisibleRef }) {
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
   const [showMusicPreferences, setShowMusicPreferences] = useState(false);
@@ -36,7 +36,7 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
 
   const hideControls = useCallback(() => {
     if (!controlsVisibleRef.current) return;
-    if (isLoadingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
+    if (isLoadingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current || playerSettingsMenuVisibleRef?.current) return;
     controlsVisibleRef.current = false;
     Animated.timing(hudOpacity, {
       toValue: 0,
@@ -56,7 +56,7 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
   const restartControlsTimer = useCallback(() => {
     clearControlsTimer();
     if (!controlsVisibleRef.current) return; // lyrics mode: promotion never re-arms HUD
-    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
+    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current || playerSettingsMenuVisibleRef?.current) return;
     controlsTimerRef.current = setTimeout(hideControls, HUD_TIMEOUT_MS);
   }, [clearControlsTimer, hideControls]);
 

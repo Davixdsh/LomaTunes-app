@@ -295,6 +295,12 @@ export default function PlayerScreen({ route, navigation }) {
   // Windows-only floating miniplayer (always-on-top native window).
   const [miniPlayerVisible, setMiniPlayerVisible] = useState(() => isMiniPlayerVisible());
   const [playerSettingsMenuVisible, setPlayerSettingsMenuVisible] = useState(false);
+  // Mirrored for usePlayerControls: while the menu is open the HUD
+  // must not auto-hide (that would turn the lyrics on behind the
+  // menu -- Davi 2026-12-26: no lyrics while the menu is open).
+  const playerSettingsMenuVisibleRef = useRef(false);
+  const [playerLyricsPickerOpen, setPlayerLyricsPickerOpen] = useState(false);
+  const playerLyricsPickerOpenRef = useRef(false);
   // Window position of the three-dot button, measured on press so
   // the settings dropdown anchors to it and flips side to stay
   // on screen (Davi 2026-12-26).
@@ -309,6 +315,7 @@ export default function PlayerScreen({ route, navigation }) {
   const playerSettingsAnchorDimsRef = useRef(null);
   const openPlayerSettingsMenu = () => {
     const attempt = ++playerSettingsMenuAttemptRef.current;
+    playerSettingsMenuVisibleRef.current = true;
     const dims = { width: screenWidth, height: screenHeight };
     let opened = false;
     const open = (anchor) => {
@@ -340,6 +347,11 @@ export default function PlayerScreen({ route, navigation }) {
     // Invalidate any measure still in flight so its callback
     // cannot reopen or re-anchor a closed menu.
     playerSettingsMenuAttemptRef.current += 1;
+    // The lyrics picker submodal keeps the hold after the menu
+    // itself closes, so auto-lyrics never turn on behind it.
+    if (!playerLyricsPickerOpenRef.current) {
+      playerSettingsMenuVisibleRef.current = false;
+    }
     setPlayerSettingsMenuVisible(false);
   };
   // Resize/F11/rotation while the menu is open moves the
@@ -454,7 +466,26 @@ export default function PlayerScreen({ route, navigation }) {
     openMusicPreferences,
     closeMusicPreferences,
     requestBack,
-  } = usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying });
+  } = usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying, playerSettingsMenuVisibleRef });
+
+  // Menu open: hold the HUD (and keep lyrics off); menu closed
+  // after being open: re-arm the idle timer so lyrics return
+  // through the normal path. The click-outside that closes the
+  // menu fires touchVisibleControls before onClose, and the
+  // guard (still true then) blocks that re-arm, hence this.
+  const playerSettingsMenuWasOpenRef = useRef(false);
+  useEffect(() => {
+    if (playerSettingsMenuVisible || playerLyricsPickerOpen) {
+      playerSettingsMenuWasOpenRef.current = true;
+      clearControlsTimer();
+      if (!controlsVisibleRef.current) showControls();
+    } else if (playerSettingsMenuWasOpenRef.current) {
+      playerSettingsMenuWasOpenRef.current = false;
+      restartControlsTimer();
+    }
+  }, [playerSettingsMenuVisible, playerLyricsPickerOpen,
+    clearControlsTimer, restartControlsTimer, showControls,
+    controlsVisibleRef]);
 
   // Ref to playQueueTrack (defined below): the queue hook uses it in
   // renderQueueItem without creating a circular dependency with loadAndPlay.
@@ -1086,6 +1117,12 @@ export default function PlayerScreen({ route, navigation }) {
       anchor={playerSettingsAnchor}
       track={currentTrack}
       onClose={closePlayerSettingsMenu}
+      onLyricsPickerChange={(open) => {
+        playerLyricsPickerOpenRef.current = open;
+        playerSettingsMenuVisibleRef.current = open
+          || playerSettingsMenuVisible;
+        setPlayerLyricsPickerOpen(open);
+      }}
     />
   );
   const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;
@@ -1393,7 +1430,7 @@ export default function PlayerScreen({ route, navigation }) {
 
   const showNextLyrics = transitionActive && nextLyrics?.status === 'ready'
     && nextLyrics.key === upcomingKey && nextLyrics.key !== lyricsKeyNow;
-  const autoLyrics = (
+  const autoLyrics = playerSettingsMenuVisible || playerLyricsPickerOpen ? null : (
     <>
     <PlayerLyricsPanel
       key={lyricsKeyNow || 'current'}

@@ -117,7 +117,10 @@ class WebVideoEngine {
   WebVideoState Load(std::string uri,
                      std::vector<std::pair<std::wstring, std::wstring>> headers,
                      double positionMs, bool shouldPlay, double volume,
-                     bool muted, double rate);
+                     bool muted, double rate,
+                     std::string title = "", std::string artist = "",
+                     std::string album = "",
+                     std::string artworkUrl = "");
   void Play();
   void Pause();
   void Stop();

@@ -478,7 +478,9 @@ export default function App() {
   // If clearing fails, open normally and retry on the next launch.
   useEffect(() => {
     let cancelled = false;
-    clearCacheAfterInstall(AsyncStorage, appVersion)
+    clearCacheAfterInstall(AsyncStorage,
+      appIdentity?.testing && appIdentity?.versionDisplay
+        ? appIdentity.versionDisplay : appVersion)
       .then(result => {
         console.log(
           `Update cache clear: version=${result.version} ` +

@@ -181,6 +181,70 @@ inline bool MatchesInstalled(std::filesystem::path const& updateDir,
          ManifestFingerprint(updateDir) == installed;
 }
 
+// Version gate (Davi 2026-12-26, 0.4.6Testing): fingerprint alone
+// cannot retire a hot bundle when an installer ships without a
+// native change, and a partial overwrite could leave the old
+// fingerprint file beside a new exe. The installed
+// native-fingerprint.json and every hot manifest both carry
+// versionDisplay; a hot update whose version is not NEWER than
+// the installed one is stale by definition (hot versions count
+// up from the installer base) and must never load over it.
+inline bool ParseVersionParts(std::string const& text, long long parts[3]) {
+  parts[0] = parts[1] = parts[2] = 0;
+  size_t pos = 0;
+  for (int i = 0; i < 3; ++i) {
+    if (pos >= text.size() || text[pos] < '0' || text[pos] > '9') {
+      return false;
+    }
+    long long value = 0;
+    while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
+      value = value * 10 + (text[pos++] - '0');
+      if (value > 1000000) return false;
+    }
+    parts[i] = value;
+    if (i < 2) {
+      if (pos >= text.size() || text[pos] != '.') return false;
+      ++pos;
+    }
+  }
+  return true;
+}
+
+inline std::string JsonVersionField(std::filesystem::path const& file) {
+  std::string text;
+  if (!ReadTextFile(file, text)) return {};
+  std::string version;
+  return JsonStringField(text, "versionDisplay", version) ? version
+                                                           : std::string{};
+}
+
+// True only when the update is fingerprint-compatible AND its
+// version is strictly newer than the installed version. An
+// unparseable version on either side fails closed: bundled
+// files win and a fresh pull recovers.
+inline bool MatchesInstalledAndNewer(
+    std::filesystem::path const& updateDir,
+    std::filesystem::path const& appDirectory) {
+  if (!MatchesInstalled(updateDir, InstalledFingerprint(appDirectory))) {
+    return false;
+  }
+  long long updateParts[3];
+  long long installedParts[3];
+  if (!ParseVersionParts(
+          JsonVersionField(updateDir / L"manifest.json"), updateParts) ||
+      !ParseVersionParts(
+          JsonVersionField(appDirectory / L"native-fingerprint.json"),
+          installedParts)) {
+    return false;
+  }
+  for (int i = 0; i < 3; ++i) {
+    if (updateParts[i] != installedParts[i]) {
+      return updateParts[i] > installedParts[i];
+    }
+  }
+  return false;  // same version as the installer: bundled files win
+}
+
 // Bundle root to load at startup. Testing only; main always gets the
 // installed Bundle folder. Runs the boot guard before returning a hot
 // bundle: first launch after apply counts an attempt, a second launch
@@ -205,7 +269,8 @@ inline std::wstring PrepareBundleRoot(std::wstring const& appDirectory,
   {
     const std::string installed =
         InstalledFingerprint(std::filesystem::path(appDirectory));
-    if (!MatchesInstalled(root / L"current", installed)) {
+    if (!MatchesInstalledAndNewer(root / L"current",
+                                  std::filesystem::path(appDirectory))) {
       const std::string stale = ManifestFingerprint(root / L"current");
       auto shortFp = [](std::string const& fp) {
         return fp.empty()
@@ -217,7 +282,8 @@ inline std::wstring PrepareBundleRoot(std::wstring const& appDirectory,
                    shortFp(stale) + L" != installed native " +
                    shortFp(installed) + L")";
       std::filesystem::remove_all(root / L"current", ec);
-      if (MatchesInstalled(root / L"previous", installed)) {
+      if (MatchesInstalledAndNewer(root / L"previous",
+                                   std::filesystem::path(appDirectory))) {
         std::filesystem::rename(root / L"previous", root / L"current", ec);
         WriteState(false, 0);
         if (ec || !std::filesystem::exists(bundle, ec)) {
@@ -244,7 +310,8 @@ inline std::wstring PrepareBundleRoot(std::wstring const& appDirectory,
       // predate the installed native too: same fingerprint gate.
       const std::string installed =
           InstalledFingerprint(std::filesystem::path(appDirectory));
-      if (!MatchesInstalled(root / L"current", installed)) {
+      if (!MatchesInstalledAndNewer(root / L"current",
+                                    std::filesystem::path(appDirectory))) {
         std::filesystem::remove_all(root / L"current", ec);
         std::filesystem::remove_all(root / L"previous", ec);
         WriteState(false, 0);
@@ -285,8 +352,7 @@ inline std::wstring PythonAppOverride() {
   auto dir = Root() / L"current" / L"python-app";
   std::error_code ec;
   if (!std::filesystem::exists(dir, ec)) return L"";
-  if (!MatchesInstalled(Root() / L"current",
-                        InstalledFingerprint(ExeDirectory()))) {
+  if (!MatchesInstalledAndNewer(Root() / L"current", ExeDirectory())) {
     return L"";
   }
   return dir.wstring();
@@ -453,8 +519,7 @@ inline std::string HandleAction(std::string const& action,
     }
     // Defense in depth behind the JS download check: never activate
     // an update built for another native binary.
-    if (!MatchesInstalled(root / L"staging",
-                          InstalledFingerprint(ExeDirectory()))) {
+    if (!MatchesInstalledAndNewer(root / L"staging", ExeDirectory())) {
       return Result(false,
                     ",\"error\":\"native fingerprint mismatch\"");
     }

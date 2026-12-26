@@ -13,7 +13,7 @@ const identity = {testing: true, versionDisplay: '0.1.7Testing', nativeFingerpri
 function manifest(files, extra = {}) {
   return {
     format: 1,
-    versionDisplay: '0.1.7Testing',
+    versionDisplay: '0.1.8Testing',
     sourceCommit: 'abcdef1234567',
     nativeFingerprint: FP,
     files: Object.entries(files).map(([p, content]) => ({
@@ -331,8 +331,8 @@ test('0.2.1: stale hot update discarded by installed fingerprint gate', () => {
   // all gate on it, failing closed when it is missing.
   assert.match(native, /native-fingerprint\.json/);
   assert.match(native, /hotupdate: discarded stale update/);
-  assert.match(native, /MatchesInstalled\(root \/ L"current", installed\)/);
-  assert.match(native, /MatchesInstalled\(Root\(\) \/ L"current"/);
+  assert.match(native, /MatchesInstalledAndNewer\(root \/ L"current"/);
+  assert.match(native, /MatchesInstalledAndNewer\(Root\(\) \/ L"current"/);
   assert.match(native, /native fingerprint mismatch/);
   // Workflow writes the file into the Testing dist before NSIS and
   // CI seeds both a stale (discarded) and a matching (loaded) update.

@@ -83,6 +83,22 @@ function decideUpdate({identity, localManifest, remoteManifest}) {
   if (!isSha256(identity.nativeFingerprint)) {
     return {kind: 'needs-build', reason: 'no-local-fingerprint'};
   }
+  const parseVersion = (text) => {
+    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(text || ''));
+    return match ? match.slice(1).map(Number) : null;
+  };
+  const remoteVersion = parseVersion(remote.versionDisplay);
+  const localVersion = parseVersion(identity.versionDisplay);
+  if (!remoteVersion || !localVersion
+      || remoteVersion.some((part, i) => part !== localVersion[i]
+        && remoteVersion.slice(0, i).every((p, j) => p === localVersion[j])
+        && part < localVersion[i])
+      || remoteVersion.every((part, i) => part === localVersion[i])) {
+    // Not newer than the installed build: an installer is
+    // authoritative and a stale payload must never re-activate
+    // old JS over it (native gate enforces the same rule).
+    return {kind: 'up-to-date', remote};
+  }
   if (remote.nativeFingerprint !== identity.nativeFingerprint) {
     // Native code / dependencies / installer changed since this build:
     // hot-swapping JS+Python would mismatch the binary.

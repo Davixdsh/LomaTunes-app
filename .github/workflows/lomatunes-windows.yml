@@ -573,7 +573,9 @@ jobs:
             New-Item -ItemType Directory -Force (Join-Path $hotCurrent 'Bundle') | Out-Null
             Copy-Item (Join-Path $appDir 'Bundle\index.windows.bundle') (Join-Path $hotCurrent 'Bundle\index.windows.bundle')
             Copy-Item (Join-Path $appDir 'python-app') (Join-Path $hotCurrent 'python-app') -Recurse
-            $seedManifest = @{ format = 1; versionDisplay = $version; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = $installedFp; files = @() } | ConvertTo-Json -Compress
+            $seedParts = $version -replace 'Testing$','' -split '\.'
+            $seedVersion = "$($seedParts[0]).$($seedParts[1]).$([int]$seedParts[2] + 1)Testing"
+            $seedManifest = @{ format = 1; versionDisplay = $seedVersion; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = $installedFp; files = @() } | ConvertTo-Json -Compress
             Set-Content (Join-Path $hotCurrent 'manifest.json') $seedManifest -Encoding utf8
             Set-Content (Join-Path $dataDir 'hotupdate\state.json') '{"pending":true,"attempts":0}' -Encoding utf8
             Write-Host 'Seeded applied hot update for boot-path proof'

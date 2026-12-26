@@ -1293,6 +1293,7 @@ class Engine final : public IAudioEngine {
     std::uint64_t seenGen = 0, seenStarted = 0, seenCompleted = 0;
     std::uint64_t seenUnderrun = 0;
     double seenCurAnalyzed = -1.0, seenNextAnalyzed = -1.0;
+    bool seenCurEof = false, seenNextEof = false;
     auto lastReplanCheck = std::chrono::steady_clock::now();
     auto lastUnderrunEvent = std::chrono::steady_clock::now() - 2s;
     while (!monitorStop_.load()) {
@@ -1305,6 +1306,10 @@ class Engine final : public IAudioEngine {
         seenStarted = m->crossfadeStartedCount();
         seenCompleted = m->crossfadeCompletedCount();
         seenUnderrun = underrunFrames();
+        seenCurAnalyzed = -1.0;
+        seenNextAnalyzed = -1.0;
+        seenCurEof = false;
+        seenNextEof = false;
         continue;
       }
       if (m->crossfadeStartedCount() > seenStarted) {
@@ -1380,10 +1385,19 @@ class Engine final : public IAudioEngine {
         auto nxt = nextDeckSnapshot();
         const double curAnalyzed = cur ? cur->analyzedToSeconds() : 0.0;
         const double nextAnalyzed = nxt ? nxt->analyzedToSeconds() : 0.0;
+        // EOF is a replan trigger of its own: analyzedTo stops
+        // advancing there, so a final step under 1 s would
+        // otherwise never replan with the true tail / trailing
+        // silence (Davi 2026-12-26: AutoMix sounded unchanged).
+        const bool curEof = cur && cur->eof();
+        const bool nextEof = nxt && nxt->eof();
         if (std::fabs(curAnalyzed - seenCurAnalyzed) >= 1.0 ||
-            std::fabs(nextAnalyzed - seenNextAnalyzed) >= 1.0) {
+            std::fabs(nextAnalyzed - seenNextAnalyzed) >= 1.0 ||
+            (curEof && !seenCurEof) || (nextEof && !seenNextEof)) {
           seenCurAnalyzed = curAnalyzed;
           seenNextAnalyzed = nextAnalyzed;
+          seenCurEof = curEof;
+          seenNextEof = nextEof;
           enqueue([this] { maybeReplan(); });
         }
       }
