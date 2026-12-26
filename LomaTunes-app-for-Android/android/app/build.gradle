@@ -144,7 +144,8 @@ android {
                 // android.sh). Testing only: the normal APK must
                 // not carry or extract it.
                 jniLibs.srcDirs += ['src/testing/jniLibs']
-                // FFmpeg license/notice ship inside the Testing APK.
+                // FFmpeg license/notice and third-party notices
+                // (Signalsmith MIT) ship inside the Testing APK.
                 assets.srcDirs += ['src/testing/assets']
             }
         }
@@ -166,6 +167,14 @@ if (lomaAudioEngineTesting) {
     // shipping an APK whose only audio mechanism has no decoder.
     def checkLomaAudioEnginePayload = tasks.register('checkLomaAudioEnginePayload') {
         doLast {
+            ['FFMPEG-LICENSE.txt', 'FFMPEG-NOTICE.txt',
+             'THIRD-PARTY-NOTICES.txt'].each { asset ->
+                def notice = file("src/testing/assets/${asset}")
+                if (!notice.exists() || notice.length() == 0) {
+                    throw new GradleException(
+                        "LomaAudioEngine Testing notice missing: ${notice}")
+                }
+            }
             ['armeabi-v7a', 'arm64-v8a'].each { abi ->
                 ['libffmpeg.so', 'libffmpegreal.so'].each { lib ->
                     def payload = file("src/testing/jniLibs/${abi}/${lib}")

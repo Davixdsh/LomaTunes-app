@@ -5,6 +5,7 @@
 #   LomaTunes.exe
 #   LomaTunes.ico     shortcut/uninstall icon (Explorer does not reliably
 #                     extract the exe resource icon for the desktop shortcut)
+#   THIRD-PARTY-NOTICES.txt  MIT notices for compiled-in libraries
 #   Bundle\index.windows.bundle
 #   python\          embedded CPython 3.12 x64 (no include\, no libs\)
 #   python-app\      shared Python code from shared/python (repo root)
@@ -113,6 +114,14 @@ foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
   Write-Host "App-local VC++ runtime: $dll"
 }
 
+# Third-party notices: Signalsmith Stretch/Linear (MIT) are compiled
+# into the executable for AutoMix time-stretch; MIT requires the
+# copyright/permission notice to ship with binary copies.
+$noticesSrc = Join-Path $root '..\shared\native\loma-audio-engine\THIRD-PARTY-NOTICES.txt'
+if (-not (Test-Path $noticesSrc -PathType Leaf) -or (Get-Item $noticesSrc).Length -eq 0) { throw "Third-party notices missing or empty: $noticesSrc" }
+Copy-Item $noticesSrc (Join-Path $DistributionDir 'THIRD-PARTY-NOTICES.txt') -Force
+Write-Host "Third-party notices shipped: THIRD-PARTY-NOTICES.txt"
+
 # Shortcut icon file: the desktop/Start Menu shortcuts and the uninstall
 # entry point at this .ico explicitly (installer\LomaTunes.nsi
 # IconFilename), because relying on Explorer extracting the icon embedded
@@ -143,6 +152,7 @@ $required = @(
   'vcruntime140.dll',
   'vcruntime140_1.dll',
   'LomaTunes-Update.ps1',
+  'THIRD-PARTY-NOTICES.txt',
   'python-app\ytdlp\main.py'
 )
 if (-not $ExcludePython) {

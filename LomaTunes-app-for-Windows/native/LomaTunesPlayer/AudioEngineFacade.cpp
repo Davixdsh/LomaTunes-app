@@ -280,6 +280,9 @@ std::string TransitionPlanJson(D const& d) {
   out += ",\"currentBpmConfidence\":" + num(d.currentBpmConfidence);
   out += ",\"nextBpmConfidence\":" + num(d.nextBpmConfidence);
   out += ",\"tempoRatio\":" + num(d.tempoRatio);
+  out += ",\"timeStretchRatio\":" + num(d.timeStretchRatio);
+  out += ",\"vocalOverlapSeconds\":" + num(d.vocalOverlapSeconds);
+  out += ",\"planScore\":" + num(d.planScore);
   out += ",\"hasCurrentLoudness\":";
   out += d.hasCurrentLoudness ? "true" : "false";
   out += ",\"hasNextLoudness\":";

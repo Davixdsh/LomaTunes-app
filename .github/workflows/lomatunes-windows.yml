@@ -497,7 +497,7 @@ jobs:
           $proc = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
           if ($proc.ExitCode -ne 0) { $plog = Join-Path $env:TEMP 'lomatunes-prerequisites.log'; if (Test-Path $plog) { Get-Content $plog }; throw "Setup failed: $($proc.ExitCode)" }
           $appDir = "$env:LOCALAPPDATA\Programs\$appName"
-          foreach ($must in @($exeName,'Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py','ffmpeg\ffmpeg.exe','ffmpeg\LICENSE.txt','ffmpeg\FFMPEG-NOTICE.txt')) {
+          foreach ($must in @($exeName,'Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py','ffmpeg\ffmpeg.exe','ffmpeg\LICENSE.txt','ffmpeg\FFMPEG-NOTICE.txt','THIRD-PARTY-NOTICES.txt')) {
             if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
           }
           # Bundled FFmpeg must actually run from the installed

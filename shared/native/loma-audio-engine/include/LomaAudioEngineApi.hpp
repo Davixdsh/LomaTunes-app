@@ -67,9 +67,9 @@ enum class EventType {
 // driven plan (bar/phrase-aligned start, bar-quantized fade of
 // about automixSeconds, silence trim, limited loudness
 // compensation) with an explicit fallback reason when analysis
-// cannot support it. AutoMix never time-stretches or pitch
-// shifts: both decks play at native rate, so mismatched tempi
-// drift during the fade and are reported, not hidden.
+// cannot support it. LomaAutoMixEngine may pitch-preservingly
+// time-stretch the incoming deck by at most ~4% during the
+// fade (ramped back after promotion); Crossfade/Off never do.
 enum class TransitionMode { Off, Crossfade, AutoMix };
 enum class TransitionKind { Off, Crossfade, AutoMix, AutoMixFallback };
 enum class TransitionFallback {
@@ -109,6 +109,9 @@ struct TransitionDiagnostics {
   double currentBpmConfidence = 0.0; // 0..1
   double nextBpmConfidence = 0.0;
   double tempoRatio = 0.0; // next/current, half/double folded
+  double timeStretchRatio = 1.0; // incoming rate, AutoMix only
+  double vocalOverlapSeconds = 0.0;
+  double planScore = 0.0;
   bool hasCurrentLoudness = false;
   bool hasNextLoudness = false;
   double currentLoudnessDb = 0.0;
@@ -187,8 +190,9 @@ class IAudioEngine {
   // without touching the current track or the transition mode;
   // the bridge may prepareNext() again afterwards. Idempotent:
   // Success when nothing is prepared. InvalidState while a
-  // crossfade is already sounding (too late to cancel; the fade
-  // completes and the next track becomes current).
+  // crossfade is sounding or has completed but not yet been
+  // promoted (too late to cancel; the fade completes and the
+  // next track becomes current).
   virtual Result cancelPrepareNext() { return Result::Failure; }
   virtual Result play() = 0;   // Ready/Paused; intent if Loading
   virtual Result pause() = 0;  // freezes position

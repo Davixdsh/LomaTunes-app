@@ -264,6 +264,31 @@ TrackFeatures PcmAnalyzer::snapshot(bool complete) const {
         lastActive + 1 > vocalHops ? lastActive + 1 - vocalHops : 0;
     f.tailVocalActivity = vocalWindow(tailBegin, lastActive + 1);
   }
+  // Per-second vocal/energy curves for candidate scoring.
+  f.analyzerVersion = 2;
+  if (hops > 0 && hopVocal.size() == hops) {
+    const std::size_t seconds =
+        static_cast<std::size_t>(analyzedSeconds) + 1;
+    f.vocalCurvePerSecond.assign(seconds, 0.0f);
+    f.energyCurvePerSecond.assign(seconds, 0.0f);
+    std::vector<double> vocalSum(seconds, 0.0), powerSum(seconds, 0.0);
+    std::vector<std::size_t> counts(seconds, 0);
+    for (std::size_t i = 0; i < hops; ++i) {
+      const std::size_t sec = std::min<std::size_t>(
+          seconds - 1, static_cast<std::size_t>(i * kHopSeconds));
+      if (hopRmsDb[i] > kSilenceThresholdDb) vocalSum[sec] += hopVocal[i];
+      powerSum[sec] += std::pow(10.0, hopRmsDb[i] / 10.0);
+      ++counts[sec];
+    }
+    for (std::size_t sec = 0; sec < seconds; ++sec) {
+      if (counts[sec] == 0) continue;
+      f.vocalCurvePerSecond[sec] = static_cast<float>(
+          clamp01(vocalSum[sec] / counts[sec]));
+      const double power = powerSum[sec] / counts[sec];
+      f.energyCurvePerSecond[sec] = static_cast<float>(
+          power > 0.0 ? energyFromDb(10.0 * std::log10(power)) : 0.0);
+    }
+  }
   for (std::size_t i = 0; i < onset.size(); ++i) {
     if (onset[i] > 0.25f) {
       f.firstOnsetSeconds = baseOffsetSeconds_ + i * kHopSeconds;

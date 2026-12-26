@@ -25,6 +25,7 @@
 #include "Deck.hpp"
 #include "Mixer.hpp"
 #include "TransitionEngine.hpp"
+#include "LomaAutoMixEngine.hpp"
 #include "miniaudio.h"
 
 namespace loma::api {
@@ -102,6 +103,7 @@ class Engine final : public IAudioEngine {
     if (!validTrack(track)) return Result::Failure;
     const auto token = ++loadToken_;
     seekPendingToken_.store(0); // a load supersedes any seek
+    invalidateNextPrep();
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     {
       std::lock_guard<std::mutex> lock(prepMutex_);
@@ -134,22 +136,13 @@ class Engine final : public IAudioEngine {
   Result cancelPrepareNext() override {
     if (!accepting_.load()) return Result::Failure;
     // A fade already sounding cannot be cancelled; it completes
-    // and the prepared next becomes current.
-    Mixer* m = mixerPtr_.load(std::memory_order_acquire);
+    // and the prepared next becomes current. The rejection is
+    // total: in-flight/deferred preparations are untouched, so
+    // the same call never half-applies in the After window.
+    auto m = mixerSnapshot();
     if (state_.load() == State::Crossfading ||
-        (m && m->phase() == Phase::Crossfading))
+        (m && m->phase() != Phase::Before))
       return Result::InvalidState;
-    // Invalidate + cancel any in-flight preparation first, so a
-    // late applyPrepared is dropped as stale even if the deck
-    // clearing below has not run yet.
-    const auto token = ++nextToken_;
-    {
-      std::lock_guard<std::mutex> lock(prepMutex_);
-      cancelPrep(nextCancel_);
-    }
-    if (nextToken_.load() == token) nextPreparing_.store(false);
-    skipWhenReady_.store(false);
-    if (!hasNext_.load()) return Result::Success; // idempotent
     if (!enqueue([this] { applyCancelPrepareNext(); }))
       return Result::Failure;
     return Result::Success;
@@ -226,7 +219,8 @@ class Engine final : public IAudioEngine {
   Result seekTo(double positionSeconds) override {
     if (!accepting_.load()) return Result::Failure;
     if (!hasCurrent_.load()) return Result::InvalidState;
-    if (!std::isfinite(positionSeconds) || positionSeconds < 0)
+    if (!std::isfinite(positionSeconds) || positionSeconds < 0 ||
+        positionSeconds > 86400.0)
       return Result::Failure;
     Track track;
     {
@@ -237,6 +231,7 @@ class Engine final : public IAudioEngine {
     if (track.durationSeconds > 0)
       positionSeconds = std::min(positionSeconds, track.durationSeconds);
     track.startSeconds = positionSeconds;
+    invalidateNextPrep();
     const auto token = ++loadToken_;
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     {
@@ -287,7 +282,7 @@ class Engine final : public IAudioEngine {
     return currentId_;
   }
   std::uint64_t positionFrames() const override {
-    Mixer* m = mixerPtr_.load(std::memory_order_acquire);
+    auto m = mixerSnapshot();
     if (!m) return positionBase_.load();
     return positionBase_.load() + m->currentPositionFrames();
   }
@@ -295,14 +290,14 @@ class Engine final : public IAudioEngine {
     return static_cast<double>(positionFrames()) / kSampleRate;
   }
   std::uint64_t underrunFrames() const override {
-    Mixer* m = mixerPtr_.load(std::memory_order_acquire);
+    auto m = mixerSnapshot();
     std::uint64_t total = underrunBase_.load();
     if (m) total += m->underrunCurrent() + m->underrunNext();
     return total;
   }
 
   double bufferedSeconds() const override {
-    Deck* d = currentDeckPtr_.load(std::memory_order_acquire);
+    auto d = currentDeckSnapshot();
     return d ? static_cast<double>(d->available()) / kSampleRate : 0.0;
   }
   double durationSeconds() const override {
@@ -360,12 +355,25 @@ class Engine final : public IAudioEngine {
   }
   static bool validTrack(const Track& t) {
     return !t.input.empty() && std::isfinite(t.durationSeconds) &&
-           t.durationSeconds >= 0 && std::isfinite(t.startSeconds) &&
-           t.startSeconds >= 0;
+           t.durationSeconds >= 0 && t.durationSeconds <= 86400.0 &&
+           std::isfinite(t.startSeconds) && t.startSeconds >= 0 &&
+           t.startSeconds <= 86400.0;
+  }
+  // load/seek clear the prepared next: invalidate any in-flight
+  // preparation at call time so it cannot install afterwards.
+  void invalidateNextPrep() {
+    ++nextToken_;
+    {
+      std::lock_guard<std::mutex> lock(prepMutex_);
+      cancelPrep(nextCancel_);
+    }
+    nextPreparing_.store(false);
+    skipWhenReady_.store(false);
+    skipEntryDeferral_.store(false);
+    deferredNextReady_.store(false, std::memory_order_release);
   }
   void applyGain() {
-    if (Mixer* m = mixerPtr_.load(std::memory_order_acquire))
-      m->setMasterGain(muted_.load() ? 0.0f
+    if (auto m = mixerSnapshot()) m->setMasterGain(muted_.load() ? 0.0f
                                      : static_cast<float>(volume_.load()));
   }
   bool isEngineThread() const {
@@ -531,11 +539,23 @@ class Engine final : public IAudioEngine {
     if (isNext) nextPreparing_.store(false);
     if (failure != ErrorCode::None) {
       if (!isNext) {
+        if (deferredNextDeck_) deferredNextDeck_->stop();
+        deferredNextDeck_.reset();
+        deferredNextReady_.store(false, std::memory_order_release);
         // A failed seek must not leave its pending flag behind
         // for a later load to misread as a completed seek.
         std::uint64_t expected = token;
         seekPendingToken_.compare_exchange_strong(expected, 0);
         if (!hasCurrent_.load()) state_.store(State::Error);
+      }
+      if (isNext) {
+        skipWhenReady_.store(false);
+    skipEntryDeferral_.store(false);
+        if (deferredNextDeck_) {
+          deferredNextDeck_->stop();
+          deferredNextDeck_.reset();
+          deferredNextReady_.store(false, std::memory_order_release);
+        }
       }
       emit(EventType::Error, track.id, failure, failMessage,
            failStage, nativeCode);
@@ -544,10 +564,19 @@ class Engine final : public IAudioEngine {
     if (!isNext) {
       swapCurrent(track, std::move(deck), /*clearNext=*/true,
                   /*adoptNextGain=*/false, /*entrySkipFrames=*/0, token);
+    } else if (mixer_ && mixer_->phase() != Phase::Before) {
+      // Never abort a sounding fade (or the After window before
+      // promotion) to swap the next deck: hold the preparation
+      // and apply it at promotion, or from the monitor if the
+      // fading next deck dies and the phase falls back.
+      if (deferredNextDeck_) deferredNextDeck_->stop();
+      deferredNextTrack_ = track;
+      deferredNextDeck_ = std::move(deck);
+      deferredNextReady_.store(true, std::memory_order_release);
     } else {
       nextTrack_ = track;
       nextDeck_ = std::move(deck);
-      nextDeckPtr_.store(nextDeck_.get());
+      publishNextDeck(nextDeck_);
       hasNext_.store(true);
       rebuildMixer();
       emit(EventType::TransitionPlanned, track.id);
@@ -695,6 +724,10 @@ class Engine final : public IAudioEngine {
                                                 : TrackFeatures{};
     TrackFeatures nxt = automix && req.hasNext ? nextDeck_->features()
                                                : TrackFeatures{};
+    if (automix) {
+      cur = analysisCache_.reconcile(currentTrack_.id, cur);
+      if (req.hasNext) nxt = analysisCache_.reconcile(nextTrack_.id, nxt);
+    }
     if (currentFeatures) *currentFeatures = cur;
     if (nextFeatures) *nextFeatures = nxt;
     return planTransition(req, cur, nxt);
@@ -703,6 +736,21 @@ class Engine final : public IAudioEngine {
   void storeDiagnostics(const TransitionPlan& plan,
                         const TrackFeatures& cur, const TrackFeatures& nxt,
                         double positionSeconds, bool adopted = true) {
+    if (!adopted) {
+      // Unadopted replan candidate: refresh only the analysis
+      // fields. The scheduled-plan fields, lastPlan_ (material-
+      // change baseline, promotion gain, entry skip) and the
+      // revision must keep describing the plan the mixer holds;
+      // overwriting them here let small drifts accumulate below
+      // the material threshold and never reach the mixer.
+      // Only analysis-progress fields: mixing candidate BPM/
+      // vocal values with the adopted plan's fade/stretch would
+      // publish an inconsistent snapshot.
+      std::lock_guard<std::mutex> lock(diagMutex_);
+      diag_.currentAnalyzedToSeconds = cur.analyzedToSeconds;
+      diag_.nextAnalyzedToSeconds = nxt.analyzedToSeconds;
+      return;
+    }
     TransitionDiagnostics diag;
     diag.hasPlan = hasNext_.load();
     // Executable scheduled fade? DurationUnknown plans are
@@ -734,6 +782,9 @@ class Engine final : public IAudioEngine {
     diag.currentBpmConfidence = plan.currentBpmConfidence;
     diag.nextBpmConfidence = plan.nextBpmConfidence;
     diag.tempoRatio = plan.tempoRatio;
+    diag.timeStretchRatio = plan.timeStretchRatio;
+    diag.vocalOverlapSeconds = plan.vocalOverlapSeconds;
+    diag.planScore = plan.planScore;
     diag.hasCurrentLoudness = plan.currentLoudnessDb.has_value();
     diag.hasNextLoudness = plan.nextLoudnessDb.has_value();
     diag.currentLoudnessDb = plan.currentLoudnessDb.value_or(0.0);
@@ -745,7 +796,7 @@ class Engine final : public IAudioEngine {
     diag.nextHeadVocalActivity = plan.nextHeadVocalActivity;
     diag.currentAnalyzedToSeconds = cur.analyzedToSeconds;
     diag.nextAnalyzedToSeconds = nxt.analyzedToSeconds;
-    diag.planRevision = adopted ? ++diagRevision_ : diagRevision_;
+    diag.planRevision = ++diagRevision_;
     lastPlan_ = plan;
     lastPlanNextId_ = diag.nextTrackId;
     lastPlanStartAbsolute_ = positionSeconds + plan.startInSeconds;
@@ -807,7 +858,9 @@ class Engine final : public IAudioEngine {
         std::fabs(startAbsolute - lastPlanStartAbsolute_) > 0.05 ||
         std::fabs(plan.fadeSeconds - lastPlan_.fadeSeconds) > 0.05 ||
         std::fabs(plan.entrySeconds - lastPlan_.entrySeconds) > 0.05 ||
-        std::fabs(plan.loudnessCompDb - lastPlan_.loudnessCompDb) > 0.1;
+        std::fabs(plan.loudnessCompDb - lastPlan_.loudnessCompDb) > 0.1 ||
+        std::fabs(plan.timeStretchRatio - lastPlan_.timeStretchRatio) > 0.001 ||
+        std::fabs(plan.bassSwapStrength - lastPlan_.bassSwapStrength) > 0.01;
     if (!material) {
       // Keep diagnostics' analysis fields fresh without an event.
       storeDiagnostics(plan, cur, nxt, position, /*adopted=*/false);
@@ -816,7 +869,31 @@ class Engine final : public IAudioEngine {
     TransitionPlan mixerPlan = plan;
     mixerPlan.crossfade.startFrame += mixer_->outputFrames();
     if (!mixer_->updatePlan(mixerPlan)) return; // fade just started
+    if (mixer_->phase() != Phase::Before &&
+        mixer_->adoptedRevision() != mixer_->planRevision())
+      return; // fade started with the previous plan
+    const TransitionPlan prevPlan = lastPlan_;
+    const std::string prevNextId = lastPlanNextId_;
+    const double prevStart = lastPlanStartAbsolute_;
+    TransitionDiagnostics prevDiag;
+    {
+      std::lock_guard<std::mutex> lock(diagMutex_);
+      prevDiag = diag_;
+    }
+    const std::uint64_t prevRevision = diagRevision_;
     storeDiagnostics(plan, cur, nxt, position);
+    if (mixer_->phase() != Phase::Before &&
+        mixer_->adoptedRevision() != mixer_->planRevision()) {
+      // Fade started between recheck and store with the old
+      // plan: diagnostics must keep describing that plan.
+      lastPlan_ = prevPlan;
+      lastPlanNextId_ = prevNextId;
+      lastPlanStartAbsolute_ = prevStart;
+      diagRevision_ = prevRevision;
+      std::lock_guard<std::mutex> lock(diagMutex_);
+      diag_ = prevDiag;
+      return;
+    }
     emit(EventType::TransitionPlanned, nextTrack_.id);
   }
 
@@ -828,8 +905,16 @@ class Engine final : public IAudioEngine {
       underrunBase_.fetch_add(mixer_->underrunCurrent() +
                               mixer_->underrunNext());
       positionBase_.fetch_add(mixer_->currentPositionFrames());
+      // Before only: the primed processor belongs to the
+      // current deck's return ramp. In After it belongs to the
+      // sounding next deck, which a rebuild does not promote.
+      if (!pendingStretch_ && mixer_->stretchActive() &&
+          mixer_->phase() == Phase::Before &&
+          mixer_->stretchOwner() != Mixer::StretchOwner::Next &&
+          mixer_->spliceOwner() != Mixer::StretchOwner::Next)
+        pendingStretch_ = mixer_->takeStretchState();
     }
-    mixerPtr_.store(nullptr, std::memory_order_release);
+    publishMixer(nullptr);
     mixer_.reset();
     if (!currentDeck_) return;
     if (!nextDeck_) nextDeck_ = Deck::empty();
@@ -839,8 +924,12 @@ class Engine final : public IAudioEngine {
     TransitionPlan plan = computePlan(position, &curFeatures, &nextFeatures);
     if (hasNext_.load())
       storeDiagnostics(plan, curFeatures, nextFeatures, position);
-    mixer_ = std::make_unique<Mixer>(*currentDeck_, *nextDeck_, plan);
-    mixerPtr_.store(mixer_.get(), std::memory_order_release);
+    mixer_ = std::make_shared<Mixer>(*currentDeck_, *nextDeck_, plan);
+    if (pendingStretch_ &&
+        (pendingStretch_->primed || pendingStretch_->spliceLag < 0))
+      mixer_->adoptStretchState(std::move(*pendingStretch_));
+    pendingStretch_.reset();
+    publishMixer(mixer_);
     applyGain();
     if (wasStarted || playDesired_.load()) {
       if (startDevice()) {
@@ -864,15 +953,37 @@ class Engine final : public IAudioEngine {
   // prepToken identifies the load/seek preparation causing the
   // swap (0 for skip/promote); a seek only completes here when
   // its own token is still the pending one.
+  // carryStretch: only when the stretched deck itself becomes
+  // current (promotion, skip into the sounding next). Load/seek/
+  // skip-away must never leak the old track's processor tail or
+  // rate into the new track.
   void swapCurrent(const Track& track, std::shared_ptr<Deck> deck,
                    bool clearNext, bool adoptNextGain = false,
                    std::uint64_t entrySkipFrames = 0,
-                   std::uint64_t prepToken = 0) {
+                   std::uint64_t prepToken = 0,
+                   bool carryStretch = false) {
     stopDevice();
+    std::uint64_t alreadySkipped = 0;
     if (mixer_) {
+      // The fade may have started between applySkip's phase
+      // check and stopDevice, already discarding part of the
+      // entry skip; never discard it twice, and credit the
+      // already-discarded frames to the position base.
+      if (entrySkipFrames > 0 &&
+          mixer_->phase() != Phase::Before) {
+        alreadySkipped = std::min(
+            entrySkipFrames, mixer_->entrySkipAppliedFrames());
+        entrySkipFrames -= alreadySkipped;
+      }
       underrunBase_.fetch_add(mixer_->underrunCurrent() +
                               mixer_->underrunNext());
-      mixerPtr_.store(nullptr, std::memory_order_release);
+      if (carryStretch && mixer_->stretchActive() &&
+          mixer_->stretchOwner() != Mixer::StretchOwner::Current &&
+          mixer_->spliceOwner() != Mixer::StretchOwner::Current)
+        pendingStretch_ = mixer_->takeStretchState();
+      else
+        pendingStretch_.reset();
+      publishMixer(nullptr);
       mixer_.reset();
     }
     if (currentDeck_) currentDeck_->stop();
@@ -881,6 +992,11 @@ class Engine final : public IAudioEngine {
       nextDeck_ = Deck::empty();
       hasNext_.store(false);
       nextTrack_ = Track{};
+      if (deferredNextDeck_) deferredNextDeck_->stop();
+      deferredNextDeck_.reset();
+      deferredNextReady_.store(false, std::memory_order_release);
+      skipWhenReady_.store(false);
+    skipEntryDeferral_.store(false);
     }
     currentTrack_ = track;
     {
@@ -889,8 +1005,8 @@ class Engine final : public IAudioEngine {
       currentTrackSnapshot_ = track;
     }
     currentDeck_ = std::move(deck);
-    currentDeckPtr_.store(currentDeck_.get());
-    nextDeckPtr_.store(nextDeck_ ? nextDeck_.get() : nullptr);
+    publishCurrentDeck(currentDeck_);
+    publishNextDeck(nextDeck_);
     hasCurrent_.store(true);
     const bool wasSeekPeek =
         prepToken != 0 && seekPendingToken_.load() == prepToken;
@@ -899,9 +1015,9 @@ class Engine final : public IAudioEngine {
     else if (clearNext && !wasSeekPeek)
       currentDeckGain_ = 1.0f; // fresh load: unity gain
     if (clearNext || adoptNextGain) clearDiagnostics();
-    std::uint64_t skipped = 0;
+    std::uint64_t skipped = alreadySkipped;
     if (entrySkipFrames > 0 && currentDeck_)
-      skipped = currentDeck_->discardFrames(entrySkipFrames);
+      skipped += currentDeck_->discardFrames(entrySkipFrames);
     positionBase_.store(static_cast<std::uint64_t>(
                             track.startSeconds *
                                 static_cast<double>(kSampleRate) +
@@ -953,10 +1069,23 @@ class Engine final : public IAudioEngine {
   // may have started after cancelPrepareNext() checked; never
   // cut a sounding fade here.
   void applyCancelPrepareNext() {
-    if (mixer_ && mixer_->phase() == Phase::Crossfading) return;
+    if (mixer_ && mixer_->phase() != Phase::Before) return;
+    // Invalidate + cancel any in-flight preparation so a late
+    // applyPrepared is dropped as stale.
+    const auto token = ++nextToken_;
+    {
+      std::lock_guard<std::mutex> lock(prepMutex_);
+      cancelPrep(nextCancel_);
+    }
+    if (nextToken_.load() == token) nextPreparing_.store(false);
+    skipWhenReady_.store(false);
+    skipEntryDeferral_.store(false);
+    if (deferredNextDeck_) deferredNextDeck_->stop();
+    deferredNextDeck_.reset();
+    deferredNextReady_.store(false, std::memory_order_release);
     if (nextDeck_) nextDeck_->stop();
     nextDeck_ = Deck::empty();
-    nextDeckPtr_.store(nextDeck_.get());
+    publishNextDeck(nextDeck_);
     hasNext_.store(false);
     nextTrack_ = Track{};
     clearDiagnostics();
@@ -965,9 +1094,26 @@ class Engine final : public IAudioEngine {
 
   void applySkip() {
     if (!hasNext_.load() || !nextDeck_) return;
-    Mixer* m = mixerPtr_.load();
+    auto m = mixerSnapshot();
     if (m && m->phase() == Phase::Crossfading) {
       m->requestSkipToNext(); // monitor promotes on completion
+      return;
+    }
+    if (m && m->phase() == Phase::After) {
+      applyPromote(); // already sounding: same as promotion
+      return;
+    }
+    const std::uint64_t entrySkip =
+        lastPlanNextId_ == nextTrack_.id ? lastPlan_.nextEntrySkipFrames
+                                         : 0;
+    if (entrySkip > 0 && nextDeck_->available() < entrySkip &&
+        !nextDeck_->exhausted()) {
+      // Entry skip cannot be discarded yet; skip when the
+      // prebuffer covers it instead of hearing the remainder.
+      // Monitor retries while skipWhenReady is set.
+      skipWhenReady_.store(true);
+      skipEntryDeferral_.store(true);
+      playDesired_.store(true);
       return;
     }
     const std::string oldId = currentTrack_.id;
@@ -978,15 +1124,20 @@ class Engine final : public IAudioEngine {
     nextTrack_ = Track{};
     emit(EventType::TrackEnded, oldId);
     playDesired_.store(true);
-    const std::uint64_t entrySkip =
-        lastPlanNextId_ == track.id ? lastPlan_.nextEntrySkipFrames : 0;
+    skipWhenReady_.store(false);
+    skipEntryDeferral_.store(false);
+    const bool carryStretch = false;
     swapCurrent(track, std::move(deck), /*clearNext=*/false,
-                /*adoptNextGain=*/true, entrySkip);
+                /*adoptNextGain=*/true, entrySkip, /*prepToken=*/0,
+                carryStretch);
   }
 
   // Crossfade finished: incoming deck becomes current.
   void applyPromote() {
     if (!hasNext_.load() || !nextDeck_) return;
+    if (skipEntryDeferral_.exchange(false))
+      skipWhenReady_.store(false);
+    skipEntryDeferral_.store(false);
     const std::uint64_t incomingPos =
         mixer_ ? mixer_->nextPositionFrames() : 0;
     const std::string oldId = currentTrack_.id;
@@ -997,24 +1148,65 @@ class Engine final : public IAudioEngine {
     nextTrack_ = Track{};
     emit(EventType::TrackEnded, oldId);
     swapCurrent(track, std::move(deck), /*clearNext=*/false,
-                /*adoptNextGain=*/true);
-    positionBase_.store(incomingPos); // fade frames already consumed
+                /*adoptNextGain=*/true, /*entrySkipFrames=*/0,
+                /*prepToken=*/0, /*carryStretch=*/true);
+    // Heard position: deck start offset + frames consumed in
+    // the fade (entry skip included in incomingPos).
+    positionBase_.store(
+        incomingPos +
+        static_cast<std::uint64_t>(track.startSeconds *
+                                       static_cast<double>(kSampleRate) +
+                                   0.5));
+    installDeferredNext();
+  }
+
+  void installDeferredNext() {
+    if (!deferredNextDeck_) return;
+    if (!deferredNextReady_.load(std::memory_order_acquire)) {
+      // Invalidated by a load/seek still in flight: drop it.
+      deferredNextDeck_->stop();
+      deferredNextDeck_.reset();
+      return;
+    }
+    if (nextDeck_) nextDeck_->stop();
+    nextTrack_ = deferredNextTrack_;
+    nextDeck_ = std::move(deferredNextDeck_);
+    deferredNextDeck_.reset();
+    deferredNextReady_.store(false, std::memory_order_release);
+    publishNextDeck(nextDeck_);
+    hasNext_.store(true);
+    rebuildMixer();
+    emit(EventType::TransitionPlanned, nextTrack_.id);
+    if (skipWhenReady_.exchange(false)) applySkip();
+  }
+
+  // Monitor-enqueued: fading next died, phase fell back to
+  // Before; install the deferred preparation as the new next.
+  void applyDeferredNext() {
+    if (!deferredNextDeck_) return;
+    if (mixer_ && mixer_->phase() != Phase::Before) return;
+    installDeferredNext();
   }
 
   void applyUnload() {
     stopDevice();
-    mixerPtr_.store(nullptr, std::memory_order_release);
+    publishMixer(nullptr);
     if (currentDeck_) currentDeck_->stop();
     if (nextDeck_) nextDeck_->stop();
+    if (deferredNextDeck_) deferredNextDeck_->stop();
+    deferredNextDeck_.reset();
+    deferredNextReady_.store(false, std::memory_order_release);
+    pendingStretch_.reset();
     mixer_.reset();
-    currentDeckPtr_.store(nullptr);
-    nextDeckPtr_.store(nullptr);
+    publishCurrentDeck(nullptr);
+    publishNextDeck(nullptr);
     currentDeck_.reset();
     nextDeck_ = Deck::empty();
     hasCurrent_.store(false);
     hasNext_.store(false);
     nextPreparing_.store(false);
     skipWhenReady_.store(false);
+    skipEntryDeferral_.store(false);
     seekPendingToken_.store(0);
     playDesired_.store(false);
     paused_.store(false);
@@ -1035,12 +1227,15 @@ class Engine final : public IAudioEngine {
 
   void applyShutdown() {
     stopDevice();
-    mixerPtr_.store(nullptr, std::memory_order_release);
+    publishMixer(nullptr);
     if (currentDeck_) currentDeck_->stop();
     if (nextDeck_) nextDeck_->stop();
+    if (deferredNextDeck_) deferredNextDeck_->stop();
+    deferredNextDeck_.reset();
+    deferredNextReady_.store(false, std::memory_order_release);
     mixer_.reset();
-    currentDeckPtr_.store(nullptr);
-    nextDeckPtr_.store(nullptr);
+    publishCurrentDeck(nullptr);
+    publishNextDeck(nullptr);
     currentDeck_.reset();
     nextDeck_.reset();
     if (device_) {
@@ -1083,7 +1278,7 @@ class Engine final : public IAudioEngine {
     auto lastUnderrunEvent = std::chrono::steady_clock::now() - 2s;
     while (!monitorStop_.load()) {
       std::this_thread::sleep_for(10ms);
-      Mixer* m = mixerPtr_.load(std::memory_order_acquire);
+      auto m = mixerSnapshot();
       if (!m || !accepting_.load()) continue;
       const std::uint64_t gen = generation_.load();
       if (gen != seenGen) { // new track: reset observations
@@ -1097,6 +1292,24 @@ class Engine final : public IAudioEngine {
         seenStarted = m->crossfadeStartedCount();
         if (!paused_.load()) state_.store(State::Crossfading);
         emit(EventType::CrossfadeStarted, currentTrackId());
+      }
+      if (skipWhenReady_.load() && hasNext_.load() &&
+          m->phase() == Phase::Before) {
+        auto nxt = nextDeckSnapshot();
+        if (nxt && (nxt->exhausted() ||
+                    nxt->available() >=
+                        static_cast<std::uint64_t>(kSampleRate / 2)))
+          enqueue([this] {
+            if (skipWhenReady_.exchange(false)) applySkip();
+          });
+      }
+      if (deferredNextReady_.load(std::memory_order_acquire) &&
+          m->phase() == Phase::Before &&
+          !deferredInstallQueued_.exchange(true)) {
+        enqueue([this] {
+          deferredInstallQueued_.store(false);
+          applyDeferredNext();
+        });
       }
       if (m->crossfadeCompletedCount() > seenCompleted) {
         seenCompleted = m->crossfadeCompletedCount();
@@ -1120,7 +1333,7 @@ class Engine final : public IAudioEngine {
           !startedEmitted_.exchange(true)) {
         emit(EventType::TrackStarted, currentTrackId());
       }
-      if (Deck* d = currentDeckPtr_.load();
+      if (auto d = currentDeckSnapshot();
           d && d->decodeFailed() && d->exhausted() && hasCurrent_.load() &&
           !decodeErrorEmitted_.exchange(true)) {
         std::int64_t nativeCode = 0;
@@ -1144,8 +1357,8 @@ class Engine final : public IAudioEngine {
           m->phase() == Phase::Before &&
           std::chrono::steady_clock::now() - lastReplanCheck >= 500ms) {
         lastReplanCheck = std::chrono::steady_clock::now();
-        Deck* cur = currentDeckPtr_.load(std::memory_order_acquire);
-        Deck* nxt = nextDeckPtr_.load(std::memory_order_acquire);
+        auto cur = currentDeckSnapshot();
+        auto nxt = nextDeckSnapshot();
         const double curAnalyzed = cur ? cur->analyzedToSeconds() : 0.0;
         const double nextAnalyzed = nxt ? nxt->analyzedToSeconds() : 0.0;
         if (std::fabs(curAnalyzed - seenCurAnalyzed) >= 1.0 ||
@@ -1210,6 +1423,11 @@ class Engine final : public IAudioEngine {
   std::atomic<bool> hasNext_{false};
   std::atomic<bool> nextPreparing_{false};
   std::atomic<bool> skipWhenReady_{false};
+  // True when skipWhenReady came from the entry-skip prebuffer
+  // deferral (target: the prepared next). Natural promotion
+  // already lands on that track, so the pending skip must not
+  // then skip the following track.
+  std::atomic<bool> skipEntryDeferral_{false};
   std::atomic<bool> startedEmitted_{false};
   std::atomic<bool> endedEmitted_{false};
   std::atomic<bool> decodeErrorEmitted_{false};
@@ -1249,6 +1467,12 @@ class Engine final : public IAudioEngine {
   std::atomic<double> crossfadeSeconds_{4.0};
   std::atomic<double> automixSeconds_{8.0};
   mutable std::mutex diagMutex_;
+  automix::AnalysisCache analysisCache_;
+  std::optional<Mixer::StretchState> pendingStretch_;
+  Track deferredNextTrack_;
+  std::shared_ptr<Deck> deferredNextDeck_;
+  std::atomic<bool> deferredNextReady_{false};
+  std::atomic<bool> deferredInstallQueued_{false};
   TransitionDiagnostics diag_; // guarded by diagMutex_
 
   // Control-thread-owned playback state.
@@ -1259,10 +1483,41 @@ class Engine final : public IAudioEngine {
   double lastPlanStartAbsolute_ = 0.0;
   std::uint64_t diagRevision_ = 0;
   std::shared_ptr<Deck> currentDeck_, nextDeck_;
-  std::unique_ptr<Mixer> mixer_;
+  std::shared_ptr<Mixer> mixer_;
+  // Raw atomic for the audio callback (quiesced by stopDevice
+  // before any mixer replacement); shared snapshots for every
+  // other reader so pointee lifetime is protected.
   std::atomic<Mixer*> mixerPtr_{nullptr};
-  std::atomic<Deck*> currentDeckPtr_{nullptr};
-  std::atomic<Deck*> nextDeckPtr_{nullptr};
+  mutable std::mutex snapshotMutex_;
+  std::shared_ptr<Mixer> mixerSnapshot_;
+  std::shared_ptr<Deck> currentDeckSnapshot_, nextDeckSnapshot_;
+  void publishMixer(std::shared_ptr<Mixer> m) {
+    {
+      std::lock_guard<std::mutex> lock(snapshotMutex_);
+      mixerSnapshot_ = m;
+    }
+    mixerPtr_.store(m.get(), std::memory_order_release);
+  }
+  void publishCurrentDeck(std::shared_ptr<Deck> d) {
+    std::lock_guard<std::mutex> lock(snapshotMutex_);
+    currentDeckSnapshot_ = std::move(d);
+  }
+  void publishNextDeck(std::shared_ptr<Deck> d) {
+    std::lock_guard<std::mutex> lock(snapshotMutex_);
+    nextDeckSnapshot_ = std::move(d);
+  }
+  std::shared_ptr<Mixer> mixerSnapshot() const {
+    std::lock_guard<std::mutex> lock(snapshotMutex_);
+    return mixerSnapshot_;
+  }
+  std::shared_ptr<Deck> currentDeckSnapshot() const {
+    std::lock_guard<std::mutex> lock(snapshotMutex_);
+    return currentDeckSnapshot_;
+  }
+  std::shared_ptr<Deck> nextDeckSnapshot() const {
+    std::lock_guard<std::mutex> lock(snapshotMutex_);
+    return nextDeckSnapshot_;
+  }
   std::unique_ptr<ma_device> device_;
   std::unique_ptr<ma_context> context_;
   std::unique_ptr<ma_log> log_;

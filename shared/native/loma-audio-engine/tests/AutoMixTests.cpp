@@ -373,7 +373,7 @@ TEST(planner_automix_beat_and_phrase_alignment) {
   const double start = 100.0 + plan.startInSeconds;
   CHECK(nearGrid(start, 2.0)); // bar boundary
   CHECK(start + plan.fadeSeconds <= 180.0 + 0.01);
-  CHECK(plan.timeStretchRatio == 1.0); // never faked
+  CHECK_NEAR(plan.timeStretchRatio, 120.0 / 121.0, 0.001); // Signalsmith, pitch preserved
 }
 
 TEST(planner_automix_tempo_mismatch_and_half_double) {

@@ -18,9 +18,9 @@
 // - Next underrun mid-fade: fade position HOLDS (musical clock does
 //   not advance), current continues at its current fade gain, gap
 //   counted as next underrun; fade resumes when data returns.
-// - Current EOF mid-fade: jump to AFTER (next at full gain) instead
-//   of dipping through the rest of the curve. Next EOF mid-fade:
-//   current continues solo (back to BEFORE with no further fade).
+// - Current EOF mid-fade: Crossfade jumps to AFTER (next at full
+//   gain); AutoMix fades next in over the remaining fade. Next
+//   EOF mid-fade: current continues solo (back to BEFORE).
 // - Both exhausted: done() true, remaining output zero-filled.
 //
 // TransitionPlan execution: per-deck gains (AutoMix loudness
@@ -35,6 +35,8 @@
 #include <cstdint>
 
 #include "Deck.hpp" // FrameSource
+#include "LomaAutoMixEngine.hpp" // AutoMixProcessor (AutoMix only)
+#include <memory>
 #include "TransitionEngine.hpp" // TransitionPlan
 
 namespace loma {
@@ -52,7 +54,14 @@ class Mixer {
         sharedCurrentGain_(plan.currentGainLinear),
         sharedNextGain_(plan.nextGainLinear),
         sharedBassSwap_(static_cast<float>(plan.bassSwapStrength)),
-        minNextFrames_(minNextFrames) {}
+        sharedStretch_(static_cast<float>(plan.timeStretchRatio)),
+        minNextFrames_(minNextFrames) {
+    // Constructed here, never in updatePlan: the callback reads
+    // processor_ lock-free, so publication must precede rendering.
+    // AutoMix plans only: Crossfade/Off never allocate it.
+    if (plan.requestedMode == TransitionMode::AutoMix)
+      ensureProcessor();
+  }
   // Plain-crossfade convenience (unit gain, no entry skip).
   Mixer(FrameSource& current, FrameSource& next, CrossfadePlan plan,
         std::uint64_t minNextFrames = kSampleRate / 2)
@@ -82,12 +91,17 @@ class Mixer {
     sharedNextGain_.store(plan.nextGainLinear, std::memory_order_relaxed);
     sharedBassSwap_.store(static_cast<float>(plan.bassSwapStrength),
                           std::memory_order_relaxed);
+    sharedStretch_.store(static_cast<float>(plan.timeStretchRatio),
+                         std::memory_order_relaxed);
     planSeq_.fetch_add(1, std::memory_order_release); // even: stable
     planRevision_.fetch_add(1, std::memory_order_release);
     return true;
   }
   std::uint64_t planRevision() const noexcept {
     return planRevision_.load(std::memory_order_acquire);
+  }
+  std::uint64_t adoptedRevision() const noexcept {
+    return adoptedRevision_.load(std::memory_order_acquire);
   }
   std::uint64_t plannedStartFrame() const noexcept {
     return sharedStartFrame_.load(std::memory_order_acquire);
@@ -124,10 +138,91 @@ class Mixer {
   // Frames actually consumed from each deck (musical position of that
   // track, excluding silence/underrun). During crossfade both advance.
   std::uint64_t currentPositionFrames() const noexcept {
-    return currentPos_.load(std::memory_order_relaxed);
+    return currentPos_.load(std::memory_order_relaxed) +
+           stretchHeardExtra_.load(std::memory_order_relaxed);
+  }
+  bool hasStretchProcessor() const noexcept {
+    return processor_ != nullptr;
   }
   std::uint64_t nextPositionFrames() const noexcept {
-    return nextPos_.load(std::memory_order_relaxed);
+    const std::uint64_t pos = nextPos_.load(std::memory_order_relaxed);
+    const std::uint64_t latency =
+        stretchLatency_.load(std::memory_order_relaxed);
+    return pos > latency ? pos - latency : 0;
+  }
+  double stretchRate() const noexcept {
+    return sharedStretch_.load(std::memory_order_relaxed);
+  }
+  bool stretchActive() const noexcept {
+    return stretchPrimed_ || spliceLag_ < 0;
+  }
+  // Which deck the primed processor belongs to. Before-phase
+  // stretch is the current deck's return ramp; Crossfading/
+  // After stretch is the next deck's. Conflating them fed one
+  // deck through the other's tail.
+  enum class StretchOwner { None, Current, Next };
+  StretchOwner stretchOwner() const noexcept { return stretchOwner_; }
+  StretchOwner spliceOwner() const noexcept { return spliceOwner_; }
+  // Move stretch state to the promoted track's mixer so the
+  // rate ramp-back and processor tail survive promotion.
+  struct StretchState {
+    std::unique_ptr<automix::AutoMixProcessor> processor;
+    bool primed = false;
+    double remainder = 0.0;
+    std::uint64_t afterFrames = 0;
+    std::uint64_t latency = 0;
+    double targetRate = 1.0;
+    double afterStartRate = 1.0;
+    bool draining = false;
+    std::uint64_t drainRemaining = 0;
+    std::uint64_t drainPos = 0;
+    std::array<float, 8192 * kChannels> drainBuf{};
+    std::uint64_t inputFed = 0;
+    std::int64_t spliceLag = 0;
+    StretchOwner spliceOwner = StretchOwner::None;
+    std::array<float, 8192 * kChannels> inputHistory{};
+  };
+  StretchState takeStretchState() {
+    StretchState state;
+    state.processor = std::move(processor_);
+    state.primed = stretchPrimed_;
+    state.remainder = stretchInputRemainder_;
+    state.afterFrames = afterFrames_;
+    state.latency = stretchLatency_.load(std::memory_order_relaxed);
+    state.targetRate = stretchTarget_;
+    state.afterStartRate = stretchAfterStartRate_;
+    state.draining = stretchDraining_;
+    state.drainRemaining = stretchDrainRemaining_;
+    state.drainPos = stretchDrainPos_;
+    state.drainBuf = drainBuf_;
+    state.inputFed = stretchInputFed_;
+    state.spliceLag = spliceLag_;
+    state.spliceOwner = spliceOwner_;
+    state.inputHistory = inputHistory_;
+    return state;
+  }
+  void adoptStretchState(StretchState&& state) {
+    processor_ = std::move(state.processor);
+    stretchPrimed_ = state.primed;
+    // The carried deck becomes (or stays) the current deck.
+    stretchOwner_ =
+        state.primed ? StretchOwner::Current : StretchOwner::None;
+    stretchInputRemainder_ = state.remainder;
+    afterFrames_ = state.afterFrames;
+    stretchLatency_.store(state.latency, std::memory_order_relaxed);
+    stretchTarget_ = state.targetRate;
+    stretchAfterStartRate_ = state.afterStartRate;
+    stretchDraining_ = state.draining;
+    stretchDrainRemaining_ = state.drainRemaining;
+    stretchDrainPos_ = state.drainPos;
+    drainBuf_ = state.drainBuf;
+    stretchInputFed_ = state.inputFed;
+    spliceLag_ = state.spliceLag;
+    // The carried deck becomes (or stays) current.
+    spliceOwner_ = state.spliceOwner == StretchOwner::Next
+                       ? StretchOwner::Current
+                       : state.spliceOwner;
+    inputHistory_ = state.inputHistory;
   }
   // Request an immediate jump to the next deck (skip during fade or
   // before it). Applied by the callback at the next block boundary;
@@ -171,10 +266,38 @@ class Mixer {
         entrySkipApplied_
             ? 0
             : sharedEntrySkipFrames_.load(std::memory_order_relaxed);
-    return next_.available() >= minNextFrames_ + skip || next_.exhausted();
+    const float stretch =
+        sharedStretch_.load(std::memory_order_relaxed);
+    const std::uint64_t prime =
+        stretch != 1.0f && !stretchPrimed_
+            ? static_cast<std::uint64_t>(
+                  processor_ ? processor_->primeFrames(stretch) : 8192)
+            : 0;
+    return next_.available() >= minNextFrames_ + skip + prime ||
+           next_.exhausted();
   }
   void adoptPlanIfNeeded() noexcept; // callback thread
+  void ensureProcessor(); // control thread (ctor/updatePlan)
+  double currentStretchRate() const noexcept; // callback thread
+  // Read `outFrames` of next deck into scratchB_, through the
+  // stretch processor when active. Returns input frames consumed.
+  std::uint64_t readNextStretched(std::uint64_t outFrames) noexcept;
+  std::uint64_t readStretchedFrom(FrameSource& src,
+                                  std::atomic<std::uint64_t>& pos,
+                                  float* scratchOut,
+                                  std::uint64_t outFrames) noexcept;
   void applyEntrySkip() noexcept;    // callback thread, once
+  void enterAfter(bool completedFade) noexcept; // callback thread
+  void beginStretchDrain(bool eof = false) noexcept; // callback
+  void dropStretch() noexcept;                  // callback thread
+  void clearStretch() noexcept;                 // callback thread
+  void noteInputFed(const float* interleaved,
+                    std::uint64_t frames) noexcept;
+  // Direct deck read honouring an owed splice-lag replay.
+  std::uint64_t fillDirect(FrameSource& src,
+                           std::atomic<std::uint64_t>& pos,
+                           float* scratchOut,
+                           std::uint64_t outFrames) noexcept;
   void renderInner(float* out, std::uint64_t frames) noexcept;
   void emitSolo(FrameSource& src, float* out, std::uint64_t frames,
                 float gain, std::atomic<std::uint64_t>& underrun) noexcept;
@@ -189,11 +312,13 @@ class Mixer {
   std::atomic<float> sharedCurrentGain_;
   std::atomic<float> sharedNextGain_;
   std::atomic<float> sharedBassSwap_;
+  std::atomic<float> sharedStretch_{1.0f};
   // One-pole low-band state per deck/channel (callback-owned),
   // kept warm in solo phases so the bass handoff has no step.
   float lowA_[kChannels] = {};
   float lowB_[kChannels] = {};
   std::atomic<std::uint64_t> planRevision_{0};
+  std::atomic<std::uint64_t> adoptedRevision_{0};
   std::atomic<std::uint64_t> entrySkipAppliedFrames_{0};
   std::uint64_t adoptedSeq_ = 0; // callback thread only
   bool entrySkipApplied_ = false; // callback thread only
@@ -213,6 +338,36 @@ class Mixer {
   std::atomic<std::uint64_t> underrunNext_{0};
   std::array<float, kScratchFrames * kChannels> scratchA_{};
   std::array<float, kScratchFrames * kChannels> scratchB_{};
+  // AutoMix stretch state (callback-owned after construction).
+  std::unique_ptr<automix::AutoMixProcessor> processor_;
+  std::array<float, 8192 * kChannels> scratchIn_{};
+  bool stretchPrimed_ = false;
+  StretchOwner stretchOwner_ = StretchOwner::None;
+  double stretchTarget_ = 1.0;
+  double stretchAfterStartRate_ = 1.0;
+  double stretchInputRemainder_ = 0.0;
+  std::uint64_t afterFrames_ = 0;
+  bool stretchDraining_ = false;
+  std::uint64_t stretchDrainRemaining_ = 0;
+  std::uint64_t stretchDrainPos_ = 0;
+  // Single-call flush() output (Signalsmith flush is terminal:
+  // per-block calls emit one block then silence).
+  std::array<float, 8192 * kChannels> drainBuf_{};
+  // Ring of the last input frames fed to the processor, indexed
+  // by stretchInputFed_: the drain tail is crossfaded into the
+  // original audio so the flush window-out does not dip.
+  std::array<float, 8192 * kChannels> inputHistory_{};
+  std::uint64_t stretchInputFed_ = 0;
+  // Splice alignment: after the drain, direct reading resumes
+  // at consumed+lag (lag <= 0: replay -lag history frames).
+  std::int64_t spliceLag_ = 0;
+  StretchOwner spliceOwner_ = StretchOwner::None;
+  bool fadeHeldForStretch_ = false;
+  std::atomic<std::uint64_t> stretchLatency_{0};
+  // Tail frames emitted by draining in the Before phase: heard
+  // music the deck counter did not advance for (input was read
+  // ahead by the prime). Keeps the position clock honest.
+  std::atomic<std::uint64_t> stretchHeardExtra_{0};
 };
 
 } // namespace loma

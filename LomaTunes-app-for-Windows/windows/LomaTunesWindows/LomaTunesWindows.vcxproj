@@ -97,6 +97,7 @@
         $(MSBuildThisFileDirectory)..\..\runtime\python\include;
         $(MSBuildThisFileDirectory)..\..\..\shared\native\loma-audio-engine\include;
         $(MSBuildThisFileDirectory)..\..\..\shared\native\loma-audio-engine\vendor\miniaudio;
+        $(MSBuildThisFileDirectory)..\..\..\shared\native\loma-audio-engine\vendor;
         %(AdditionalIncludeDirectories)
       </AdditionalIncludeDirectories>
     </ClCompile>
@@ -184,6 +185,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\TransitionEngine.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\LomaAutoMixEngine.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\..\..\shared\native\loma-audio-engine\src\MiniaudioImpl.cpp">

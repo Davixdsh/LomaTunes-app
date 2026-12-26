@@ -16,14 +16,9 @@
 //   - limited loudness compensation for the incoming deck,
 //   - an explicit fallback reason when any of that is not possible.
 //
-// NO time-stretching and NO pitch shifting are implemented or
-// faked: both decks always play at their native rate, so beats of
-// two tracks at different tempi drift apart during the fade.
-// timeStretchRatio therefore stays exactly 1.0. When the tempi
-// differ by more than kAutoMixMaxTempoMismatch (after half/double
-// folding) the planner does not claim beat alignment; it still
-// aligns the fade to the outgoing track's bars and reports
-// FallbackReason::TempoMismatch.
+// LomaAutoMixEngine may pitch-preservingly stretch the incoming
+// deck by at most ~4% (Signalsmith, MIT); beyond that the plan
+// reports FallbackReason::TempoMismatch and shortens overlap.
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -87,6 +82,12 @@ struct TrackFeatures {
   // a merely not-yet-decoded tail is never mistaken for silence.
   std::optional<double> trailingSilenceStartSeconds;
   std::optional<double> musicalKey; // not estimated; always empty
+  // Per-second curves over the analysed window (index 0 =
+  // analyzedFromSeconds), for vocal-overlap scoring of the exact
+  // regions a candidate fade would overlap. Empty when unknown.
+  std::vector<float> vocalCurvePerSecond;
+  std::vector<float> energyCurvePerSecond;
+  int analyzerVersion = 0;
 };
 
 struct TransitionPlan {
@@ -133,7 +134,12 @@ struct TransitionPlan {
   // of summing two basslines/kicks at full level.
   double bassSwapStrength = 0.0;
 
-  double timeStretchRatio = 1.0; // always 1.0: no stretch, see header
+  // Incoming-deck playback rate during the fade (AutoMix only,
+  // pitch preserved by Signalsmith Stretch, ramped in/out by
+  // the Mixer). Exactly 1.0 for Crossfade/Off/fallbacks.
+  double timeStretchRatio = 1.0;
+  double vocalOverlapSeconds = 0.0; // planner estimate
+  double planScore = 0.0;           // planner candidate score
 };
 
 struct TransitionRequest {

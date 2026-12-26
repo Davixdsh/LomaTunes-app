@@ -21,12 +21,16 @@ add_library(loma_audio_engine STATIC
   src/Mixer.cpp
   src/PcmAnalyzer.cpp
   src/TransitionEngine.cpp
+  src/LomaAutoMixEngine.cpp
   src/Decoder.cpp
   src/AudioEngine.cpp
   src/PublicApi.cpp
   src/MiniaudioImpl.cpp
   ${PLATFORM_SRC})
 target_include_directories(loma_audio_engine PUBLIC include vendor/miniaudio)
+# Signalsmith headers are an implementation detail of
+# LomaAutoMixEngine.cpp; keep them off the public include path.
+target_include_directories(loma_audio_engine PRIVATE vendor)
 if(MSVC)
   target_compile_options(loma_audio_engine PRIVATE /W4 /utf-8 /permissive-)
   target_compile_definitions(loma_audio_engine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -52,6 +56,12 @@ if(LOMA_SANITIZERS AND NOT MSVC)
   endif()
 endif()
 
+option(LOMA_AUTOMIX_RENDER "Build automix WAV render tool" OFF)
+if(LOMA_AUTOMIX_RENDER)
+  add_executable(automix-render tools/automix-render.cpp)
+  target_link_libraries(automix-render PRIVATE loma_audio_engine)
+endif()
+
 if(LOMA_AUDIO_ENGINE_TESTS)
   enable_testing()
   add_executable(loma_audio_tests
@@ -62,7 +72,8 @@ if(LOMA_AUDIO_ENGINE_TESTS)
     tests/AuditTests.cpp
     tests/Phase2Tests.cpp
     tests/IntegrationTests.cpp
-    tests/AutoMixTests.cpp)
+    tests/AutoMixTests.cpp
+    tests/LomaAutoMixTests.cpp)
   target_link_libraries(loma_audio_tests PRIVATE loma_audio_engine)
   add_test(NAME loma_audio_tests COMMAND loma_audio_tests)
 endif()
