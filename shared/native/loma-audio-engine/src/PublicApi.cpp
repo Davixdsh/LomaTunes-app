@@ -860,7 +860,9 @@ class Engine final : public IAudioEngine {
         std::fabs(plan.entrySeconds - lastPlan_.entrySeconds) > 0.05 ||
         std::fabs(plan.loudnessCompDb - lastPlan_.loudnessCompDb) > 0.1 ||
         std::fabs(plan.timeStretchRatio - lastPlan_.timeStretchRatio) > 0.001 ||
-        std::fabs(plan.bassSwapStrength - lastPlan_.bassSwapStrength) > 0.01;
+        std::fabs(plan.bassSwapStrength - lastPlan_.bassSwapStrength) > 0.01 ||
+        std::fabs(plan.vocalDuckStrength - lastPlan_.vocalDuckStrength) > 0.01 ||
+        std::fabs(plan.fadeShape - lastPlan_.fadeShape) > 0.01;
     if (!material) {
       // Keep diagnostics' analysis fields fresh without an event.
       storeDiagnostics(plan, cur, nxt, position, /*adopted=*/false);

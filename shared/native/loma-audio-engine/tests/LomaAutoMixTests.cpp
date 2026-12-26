@@ -537,3 +537,117 @@ TEST(automix_skip_entry_skip_remainder_discarded) {
   for (float v : out) peak = std::max(peak, std::fabs(v));
   CHECK(peak > 0.1f);
 }
+
+TEST(loma_automix_planner_dj_processing_by_vocal_risk) {
+  auto clash = automix::TransitionPlanner{}.plan(
+      request(), features(120, 0.9, 0.9), features(120, 0.9, 0.9));
+  CHECK(clash.bassSwapStrength == 1.0);
+  CHECK(clash.vocalDuckStrength > 0.5);
+  CHECK(clash.fadeShape < 1.0); // outgoing vocal clears early
+  auto clean = automix::TransitionPlanner{}.plan(
+      request(), features(120, 0.0, 0.0), features(120, 0.0, 0.0));
+  CHECK(clean.bassSwapStrength == 1.0);
+  CHECK(clean.vocalDuckStrength == 0.0);
+  CHECK(clean.fadeShape > 1.0); // full instrumental blend
+  // Plain Crossfade never carries DJ processing.
+  auto req = request();
+  req.mode = TransitionMode::Crossfade;
+  req.crossfadeSeconds = 4.0;
+  auto xf = planTransition(req, features(120, 0.9, 0.9),
+                           features(120, 0.9, 0.9));
+  CHECK(xf.bassSwapStrength == 0.0);
+  CHECK(xf.vocalDuckStrength == 0.0);
+  CHECK(xf.fadeShape == 1.0);
+}
+
+TEST(loma_automix_planner_entry_cue_avoids_vocal) {
+  // Incoming vocal for the first 8 s, then instrumental: the
+  // entry cue must skip to the clean region instead of stacking
+  // both lines for the whole fade.
+  auto cur = features(120, 0.9, 0.0);
+  auto nxt = features(120, 0.0, 0.9);
+  // features() fills the curve with the tail value; set the
+  // head curve explicitly: vocal 0-8 s, instrumental after.
+  for (int i = 0; i < 8; ++i) nxt.vocalCurvePerSecond[i] = 0.9f;
+  auto plan = automix::TransitionPlanner{}.plan(request(), cur, nxt);
+  CHECK(plan.entrySeconds >= 7.5);
+  CHECK(plan.vocalOverlapSeconds < 0.1);
+  CHECK(plan.nextEntrySkipFrames >=
+        static_cast<std::uint64_t>(7.5 * kSampleRate));
+}
+
+TEST(loma_automix_planner_exit_cue_avoids_vocal) {
+  // Outgoing vocal only in the last 4 s: ending the fade two
+  // bars early hands off before the final line instead of
+  // overlapping it.
+  auto cur = features(120, 0.9, 0.0);
+  for (int i = 0; i < 177; ++i) cur.vocalCurvePerSecond[i] = 0.0f;
+  auto nxt = features(120, 0.0, 0.9);
+  for (float& v : nxt.vocalCurvePerSecond) v = 0.9f;
+  auto plan = automix::TransitionPlanner{}.plan(request(), cur, nxt);
+  CHECK(plan.exitSeconds <= 176.01);
+  CHECK(plan.fadeSeconds >= 3.99);
+  CHECK(plan.vocalOverlapSeconds < 0.1);
+}
+
+TEST(loma_automix_planner_phase_aligns_entry) {
+  // Incoming grid offset by a quarter beat: the entry cue is
+  // shifted so incoming beats land on the outgoing grid.
+  auto cur = features(120, 0.0, 0.0);
+  auto nxt = features(120, 0.0, 0.0);
+  for (double& t : nxt.beatTimesSeconds) t += 0.25;
+  for (double& t : nxt.barTimesSeconds) t += 0.25;
+  auto plan = automix::TransitionPlanner{}.plan(request(), cur, nxt);
+  CHECK(plan.kind == TransitionKind::AutoMix);
+  CHECK(plan.beatAligned);
+  CHECK_NEAR(std::fmod(plan.entrySeconds, 0.5), 0.25, 0.01);
+}
+
+TEST(loma_automix_shaped_gains) {
+  float gA = 0, gB = 0;
+  Mixer::gains(0.5, 1.0, gA, gB);
+  CHECK_NEAR(gA, 0.7071, 0.001);
+  CHECK_NEAR(gB, 0.7071, 0.001);
+  Mixer::gains(0.5, 0.72, gA, gB); // vocal handoff shape
+  CHECK(gA < 0.65f);
+  CHECK(gB < 0.7071f);
+  Mixer::gains(0.5, 1.25, gA, gB); // instrumental blend shape
+  CHECK(gA > 0.75f);
+  Mixer::gains(0.0, 0.72, gA, gB);
+  CHECK(gA == 1.0f && gB == 0.0f);
+  Mixer::gains(1.0, 1.25, gA, gB);
+  CHECK(gA == 0.0f && gB == 1.0f);
+}
+
+TEST(loma_automix_mixer_vocal_duck_reduces_mid_band) {
+  auto renderRms = [](double duck) {
+    VectorSource cur(sine(4, 0.5, 1000)); // vocal-band tone
+    test::FakeSource nxt(48000 * 4, 0.0f);
+    TransitionPlan plan;
+    plan.kind = TransitionKind::AutoMix;
+    plan.requestedMode = TransitionMode::AutoMix;
+    plan.crossfade = CrossfadePlan{48000, 96000, 192000};
+    plan.bassSwapStrength = 1.0;
+    plan.vocalDuckStrength = duck;
+    Mixer mixer(cur, nxt, plan, 0);
+    std::vector<float> out(48000 * 3 * kChannels);
+    for (std::uint64_t done = 0; done < 48000 * 3;) {
+      const std::uint64_t chunk =
+          std::min<std::uint64_t>(1024, 48000 * 3 - done);
+      mixer.render(out.data() + done * kChannels, chunk);
+      done += chunk;
+    }
+    double power = 0.0;
+    std::uint64_t count = 0;
+    for (std::uint64_t i = 48000 * 22 / 10; i < 48000 * 28 / 10; ++i) {
+      power += static_cast<double>(out[i * kChannels]) *
+               out[i * kChannels];
+      ++count;
+    }
+    return std::sqrt(power / count);
+  };
+  const double plain = renderRms(0.0);
+  const double ducked = renderRms(0.75);
+  CHECK(plain > 0.05);
+  CHECK(ducked < plain * 0.75);
+}

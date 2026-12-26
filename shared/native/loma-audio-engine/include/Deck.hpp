@@ -23,10 +23,16 @@ struct FrameSource {
 
 class Deck final : public FrameSource {
  public:
-  // 1<<19 frames = ~10.9 s at 48 kHz (2 MB/deck): cushion against
-  // CDN jitter/throttling so a slow stretch underruns late, not
-  // at the old ~5.5 s mark where 0.2.0Testing died.
-  explicit Deck(std::uint64_t ringCapacityFrames = 1u << 19)
+  // 1<<20 frames = ~21.8 s at 48 kHz (8 MB/deck): cushion against
+  // CDN jitter/throttling, and the AutoMix analysis horizon --
+  // the decoder (and its PCM tap) can only run one ring ahead of
+  // playback, so this bounds how much of the current tail / next
+  // head the planner has actually heard when it must commit to a
+  // fade of up to the user's AutoMix maximum (12 s default, 20 s
+  // max). At the old ~10.9 s the tail/head vocal windows and the
+  // per-second curves described the wrong region for long fades
+  // and entry cues beyond ~11 s were blind.
+  explicit Deck(std::uint64_t ringCapacityFrames = 1u << 20)
       : ring_(ringCapacityFrames), decoder_(ring_) {}
   // Empty placeholder deck (no next track): exhausted from birth so
   // the Mixer ends cleanly instead of waiting for data forever.

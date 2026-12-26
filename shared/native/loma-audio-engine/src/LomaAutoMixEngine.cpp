@@ -248,6 +248,34 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
   double cap = std::min({requestedMax, available, nextCap});
   if (!current.analyzed || !next.analyzed) cap = std::min(cap, 6.0);
 
+  // DJ processing for whatever fade is chosen below (also the
+  // short fallback fade): full bass handoff, mid-band vocal duck
+  // scaled by the both-sides vocal risk, and an asymmetric fade
+  // curve -- vocal-on-vocal clears the outgoing line early,
+  // instrumental blends hold both decks up. Without these an
+  // AutoMix fade is sample-for-sample a plain crossfade of the
+  // chosen length, which is exactly what Davi heard.
+  const double vocalRisk =
+      std::clamp(current.tailVocalActivity, 0.0, 1.0) *
+      std::clamp(next.headVocalActivity, 0.0, 1.0);
+  const double vocalDuck =
+      std::clamp((vocalRisk - 0.10) / 0.60, 0.0, 1.0) * 0.75;
+  const double fadeShape = vocalRisk >= 0.50   ? 0.72
+                           : vocalRisk >= 0.25 ? 0.85
+                           : vocalRisk >= 0.10 ? 1.0
+                                               : 1.25;
+  auto applyDjProcessing = [&](double fadeSeconds) {
+    if (fadeSeconds >= 1.5) {
+      plan.bassSwapStrength = 1.0;
+      plan.vocalDuckStrength = vocalDuck;
+      plan.fadeShape = fadeShape;
+    } else {
+      plan.bassSwapStrength = 0.0;
+      plan.vocalDuckStrength = 0.0;
+      plan.fadeShape = 1.0;
+    }
+  };
+
   if (requestedMax <= 0.0) {
     plan.kind = TransitionKind::AutoMix;
     setTiming(exit, 0.0);
@@ -265,6 +293,7 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
     } else {
       setTiming(exit - cap, cap);
     }
+    applyDjProcessing(plan.fadeSeconds);
     return plan;
   }
 
@@ -282,16 +311,8 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
 
   // Candidate durations: whole bars when a grid exists, else a
   // seconds ladder. A vocal clash caps the overlap, but never
-  // below an audible musical fade: the previous scoring let the
-  // overlap penalty dominate the length preference, so ordinary
-  // vocal-on-vocal pairs always picked the shortest candidate
-  // (1-2 s at the very end) and AutoMix sounded like Off to
-  // Davi (0.4.0Testing). Floor the fade at 4 s when the user's
-  // maximum and the remaining track allow it (the Crossfade
-  // length he approved), cap it by vocal risk above that.
-  const double vocalRisk =
-      std::clamp(current.tailVocalActivity, 0.0, 1.0) *
-      std::clamp(next.headVocalActivity, 0.0, 1.0);
+  // below an audible musical fade (floor 4 s when the user's
+  // maximum and the remaining track allow it).
   double vocalCap = cap;
   if (current.analyzed && next.analyzed) {
     if (vocalRisk >= 0.50) vocalCap = std::min(cap, 4.0);
@@ -315,56 +336,103 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
         candidates.push_back(fade);
     if (candidates.empty()) candidates.push_back(vocalCap);
   }
+  // Joint cue-point search, the part that makes this a DJ
+  // transition instead of a timed crossfade: fade duration x
+  // entry cue x exit cue, scored on the actual per-second
+  // vocal/energy curves of the regions that would overlap.
+  // Entry cues step by the beat (1 s without a grid) up to the
+  // cue-skip cap, but only into analysed audio and never past
+  // untrimmed leading silence; exit cues end the fade whole
+  // bars early, only over analysed audio, and pay a truncation
+  // penalty so the track is cut only when the vocal/energy
+  // gain is real. Early plans (tail not decoded yet) therefore
+  // stay conservative and replanning adopts cues as analysis
+  // reaches the tail -- never blind.
+  const double nextStart =
+      std::clamp(finiteOr(req.nextStartSeconds, 0.0), 0.0, 86400.0);
+  const double baseEntry = entry;
+  std::vector<double> entryOptions{entry};
+  const bool silenceRemains = next.leadingSilenceEndSeconds &&
+                              *next.leadingSilenceEndSeconds > entry + 0.05;
+  if (next.analyzed && !silenceRemains) {
+    const double step = nextConfident ? 60.0 / *next.bpm : 1.0;
+    for (double off = step; off <= kAutoMixMaxCueSkipSeconds;
+         off += step) {
+      const double option = entry + off;
+      if (option - nextStart > kAutoMixMaxCueSkipSeconds) break;
+      if (option > next.analyzedToSeconds) break; // blind skip
+      if (req.nextDurationSeconds > 0.0 &&
+          option + minFade > req.nextDurationSeconds)
+        break;
+      entryOptions.push_back(option);
+    }
+  }
+  std::vector<double> exitOptions{exit};
+  if (currentConfident && current.analyzed) {
+    const double barSeconds = 240.0 / *current.bpm;
+    for (long bars = 1; bars <= 2; ++bars) {
+      const double trim = bars * barSeconds;
+      if (trim > kAutoMixMaxExitTrimSeconds) break;
+      const double option = exit - trim;
+      if (option < position + minFade) break;
+      if (option > current.analyzedToSeconds) continue; // blind cut
+      exitOptions.push_back(option);
+    }
+  }
   double bestFade = candidates.front();
   double bestScore = 1e100;
   double bestOverlap = 0.0;
   double bestEntry = entry;
-  const double baseEntry = entry;
-  std::vector<double> entryOptions{entry};
-  if (nextConfident) {
-    const double bar = 240.0 / *next.bpm;
-    if (entry + bar -
-            std::clamp(finiteOr(req.nextStartSeconds, 0.0), 0.0, 86400.0) <=
-        kAutoMixMaxEntrySkipSeconds)
-      entryOptions.push_back(entry + bar);
-  }
+  double bestExit = exit;
+  // The mid-band duck audibly removes part of the outgoing
+  // vocal, so the overlap the listener hears is smaller than
+  // the raw curve integral; score what is heard.
+  const double heardOverlapFactor = 1.0 - 0.45 * vocalDuck;
   for (double fade : candidates) {
     for (double entryOption : entryOptions) {
       if (req.nextDurationSeconds > 0.0 &&
           fade > req.nextDurationSeconds - entryOption)
         continue;
-      const double overlap =
-          vocalOverlap(current, next, exit, fade, entryOption);
-      double score = overlap * 1.0;
-      if (!tempoMatched && plan.tempoRatio > 0.0)
-        score += fade * mismatch * 6.0;
-      const float curEnergy = curveAt(current.energyCurvePerSecond,
-                                      current.analyzedFromSeconds,
-                                      exit - fade / 2,
-                                      static_cast<float>(current.tailEnergy));
-      const float nextEnergy = curveAt(next.energyCurvePerSecond,
-                                       next.analyzedFromSeconds,
-                                       entryOption + fade / 2,
-                                       static_cast<float>(next.headEnergy));
-      score += std::fabs(curEnergy - nextEnergy) * 0.5;
-      if (!current.analyzed || !next.analyzed) score += fade * 0.01;
-      score -= std::min(fade, requestedMax) * 0.20;
-      score += (entryOption - entry) * 0.05; // prefer not skipping intro
-      if (score < bestScore) {
-        bestScore = score;
-        bestFade = fade;
-        bestOverlap = overlap;
-        bestEntry = entryOption;
+      for (double exitOption : exitOptions) {
+        if (exitOption - fade < position) continue;
+        const double overlap =
+            vocalOverlap(current, next, exitOption, fade, entryOption);
+        double score = overlap * heardOverlapFactor;
+        if (!tempoMatched && plan.tempoRatio > 0.0)
+          score += fade * mismatch * 6.0;
+        const float curEnergy = curveAt(
+            current.energyCurvePerSecond, current.analyzedFromSeconds,
+            exitOption - fade / 2,
+            static_cast<float>(current.tailEnergy));
+        const float nextEnergy = curveAt(
+            next.energyCurvePerSecond, next.analyzedFromSeconds,
+            entryOption + fade / 2,
+            static_cast<float>(next.headEnergy));
+        score += std::fabs(curEnergy - nextEnergy) * 0.5;
+        if (!current.analyzed || !next.analyzed) score += fade * 0.01;
+        score -= std::min(fade, requestedMax) * 0.20;
+        // Prefer hearing the intro/outro: cues must earn the skip.
+        score += (entryOption - baseEntry) * 0.05;
+        score += (exit - exitOption) * 0.12;
+        if (score < bestScore) {
+          bestScore = score;
+          bestFade = fade;
+          bestOverlap = overlap;
+          bestEntry = entryOption;
+          bestExit = exitOption;
+        }
       }
     }
   }
   entry = bestEntry;
+  const double exitTrimSeconds = exit - bestExit;
+  exit = bestExit;
   plan.entrySeconds = entry;
-  plan.nextEntrySkipFrames = secondsToFramesClamped(
-      entry - std::clamp(finiteOr(req.nextStartSeconds, 0.0), 0.0, 86400.0));
+  plan.nextEntrySkipFrames =
+      secondsToFramesClamped(entry - nextStart);
   plan.vocalOverlapSeconds = bestOverlap;
   plan.planScore = bestScore;
-  if (bestFade >= 1.5) plan.bassSwapStrength = 0.85;
+  applyDjProcessing(bestFade);
 
   const double scoredFade = bestFade;
   double entryCap = kMaxAutoMixSeconds;
@@ -453,11 +521,59 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
     plan.barAligned = false;
     plan.phraseAligned = false;
   }
+  applyDjProcessing(bestFade);
+  if (currentConfident && nextConfident && tempoMatched) {
+    plan.kind = TransitionKind::AutoMix;
+    plan.timeStretchRatio = stretchRate;
+    // Beatmatch, not just beat reporting: shift the entry cue
+    // by the phase difference (at most one incoming beat) so
+    // the incoming downbeats land on the outgoing grid at the
+    // bar-aligned fade start. The stretch holds the tempo;
+    // this sets the phase. Skipped when it would push the cue
+    // past the skip cap or the analysed/next-track bounds.
+    if (plan.barAligned && !current.beatTimesSeconds.empty()) {
+      const double curPeriod = 60.0 / *current.bpm;
+      const double nextPeriod = 60.0 / *next.bpm;
+      auto phaseOf = [](double origin, double period, double t) {
+        double ph = std::fmod(t - origin, period) / period;
+        return ph < 0.0 ? ph + 1.0 : ph;
+      };
+      const double curPhase =
+          phaseOf(current.beatTimesSeconds.front(), curPeriod, start);
+      const double nextPhase =
+          phaseOf(next.beatTimesSeconds.front(), nextPeriod, entry);
+      double shiftPhase = curPhase - nextPhase;
+      if (shiftPhase < 0.0) shiftPhase += 1.0;
+      const double shifted = entry + shiftPhase * nextPeriod;
+      if (shifted - nextStart <= kAutoMixMaxCueSkipSeconds &&
+          (req.nextDurationSeconds <= 0.0 ||
+           shifted + bestFade <= req.nextDurationSeconds)) {
+        entry = shifted;
+        plan.entrySeconds = entry;
+        plan.nextEntrySkipFrames =
+            secondsToFramesClamped(entry - nextStart);
+      }
+      const double alignedPhase =
+          phaseOf(next.beatTimesSeconds.front(), nextPeriod, entry);
+      double diff = std::fabs(curPhase - alignedPhase);
+      diff = std::min(diff, 1.0 - diff);
+      plan.beatAligned = diff <= 0.15;
+    }
+  } else {
+    plan.kind = TransitionKind::AutoMixFallback;
+    plan.timeStretchRatio = 1.0;
+    plan.fallbackReason =
+        (!current.analyzed || !next.analyzed)
+            ? FallbackReason::AnalysisUnavailable
+            : (!currentConfident || !nextConfident)
+                  ? FallbackReason::LowBeatConfidence
+                  : FallbackReason::TempoMismatch;
+  }
   plan.vocalOverlapSeconds =
       vocalOverlap(current, next, exit, bestFade, entry);
   // Score of the fade actually adopted, not the pre-alignment
   // candidate.
-  plan.planScore = plan.vocalOverlapSeconds * 1.0 -
+  plan.planScore = plan.vocalOverlapSeconds * heardOverlapFactor -
                    std::min(bestFade, requestedMax) * 0.20;
   if (!tempoMatched && plan.tempoRatio > 0.0)
     plan.planScore += bestFade * mismatch * 6.0;
@@ -474,39 +590,7 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
     if (!current.analyzed || !next.analyzed)
       plan.planScore += bestFade * 0.01;
     plan.planScore += (entry - baseEntry) * 0.05;
-  }
-  if (bestFade >= 1.5) plan.bassSwapStrength = 0.85;
-  else plan.bassSwapStrength = 0.0;
-  if (currentConfident && nextConfident && tempoMatched) {
-    plan.kind = TransitionKind::AutoMix;
-    plan.timeStretchRatio = stretchRate;
-    // Beat-aligned only when the fade start sits on the current
-    // grid AND the entry phase matches it: entry-on-its-own-grid
-    // alone says nothing about the two beats lining up.
-    if (plan.barAligned && !current.beatTimesSeconds.empty()) {
-      const double curPeriod = 60.0 / *current.bpm;
-      const double nextPeriod = 60.0 / *next.bpm;
-      auto phaseOf = [](double origin, double period, double t) {
-        double p = std::fmod(t - origin, period) / period;
-        return p < 0.0 ? p + 1.0 : p;
-      };
-      const double curPhase =
-          phaseOf(current.beatTimesSeconds.front(), curPeriod, start);
-      const double nextPhase =
-          phaseOf(next.beatTimesSeconds.front(), nextPeriod, entry);
-      double diff = std::fabs(curPhase - nextPhase);
-      diff = std::min(diff, 1.0 - diff);
-      plan.beatAligned = diff <= 0.15;
-    }
-  } else {
-    plan.kind = TransitionKind::AutoMixFallback;
-    plan.timeStretchRatio = 1.0;
-    plan.fallbackReason =
-        (!current.analyzed || !next.analyzed)
-            ? FallbackReason::AnalysisUnavailable
-            : (!currentConfident || !nextConfident)
-                  ? FallbackReason::LowBeatConfidence
-                  : FallbackReason::TempoMismatch;
+    plan.planScore += exitTrimSeconds * 0.12;
   }
   setTiming(start, bestFade);
   return plan;

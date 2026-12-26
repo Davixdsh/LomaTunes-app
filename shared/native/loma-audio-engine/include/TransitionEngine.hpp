@@ -133,6 +133,20 @@ struct TransitionPlan {
   // outgoing to the incoming deck around the midpoint instead
   // of summing two basslines/kicks at full level.
   double bassSwapStrength = 0.0;
+  // DJ vocal handoff (AutoMix only): strength 0..1 with which the
+  // Mixer ducks the outgoing deck's mid band (~180 Hz-3.5 kHz,
+  // where the lead vocal sits) across the fade, so two sung
+  // lines do not stack at full level even when the blend itself
+  // is long. Exactly 0 for Crossfade/Off.
+  double vocalDuckStrength = 0.0;
+  // Fade-curve shape (AutoMix only): exponent applied to the
+  // fade position for the outgoing gain, 2-shape for the
+  // incoming. <1 clears the outgoing vocal early and lets the
+  // incoming rise late (vocal-on-vocal handoff); >1 holds the
+  // outgoing deck and brings the incoming in early (full
+  // instrumental blend). Exactly 1.0 = the plain equal-power
+  // crossfade curve, bit-exact.
+  double fadeShape = 1.0;
 
   // Incoming-deck playback rate during the fade (AutoMix only,
   // pitch preserved by Signalsmith Stretch, ramped in/out by
@@ -158,6 +172,16 @@ inline constexpr double kAutoMixMaxTempoMismatch = 0.08; // 8%
 inline constexpr double kAutoMixMinBeatConfidence = 0.35;
 inline constexpr double kAutoMixMaxCompensationDb = 6.0;
 inline constexpr double kAutoMixMaxEntrySkipSeconds = 4.0;
+// Cue-point entry search may skip further into a proven
+// (analysed) intro than the silence trim alone: DJ entry cues
+// land the incoming vocal/drop at the end of the fade instead
+// of stacking it over the outgoing line.
+inline constexpr double kAutoMixMaxCueSkipSeconds = 8.0;
+// Exit cue search may end the fade this far before the track's
+// audible end (whole bars only, analysed region only), so a
+// vocal outro can hand off at a phrase boundary instead of
+// being overlapped to the last sample.
+inline constexpr double kAutoMixMaxExitTrimSeconds = 8.0;
 
 class ITransitionEngine {
  public:

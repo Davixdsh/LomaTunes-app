@@ -9,6 +9,9 @@ namespace {
 constexpr double kHalfPi = 1.5707963267948966;
 // One-pole lowpass coefficient, ~180 Hz at 48 kHz.
 constexpr float kBassAlpha = 0.0233f;
+// One-pole lowpass coefficient, ~3.5 kHz at 48 kHz: with the
+// 180 Hz state it brackets the lead-vocal band for the duck.
+constexpr float kMidAlpha = 0.367f;
 float smoothstep(double lo, double hi, double t) {
   const double x = std::clamp((t - lo) / (hi - lo), 0.0, 1.0);
   return static_cast<float>(x * x * (3.0 - 2.0 * x));
@@ -25,6 +28,23 @@ void Mixer::gains(double t, float& gainCurrent, float& gainNext) noexcept {
   if (t >= 1.0) { gainCurrent = 0.0f; gainNext = 1.0f; return; }
   gainCurrent = static_cast<float>(std::cos(t * kHalfPi));
   gainNext = static_cast<float>(std::sin(t * kHalfPi));
+}
+
+void Mixer::gains(double t, double shape, float& gainCurrent,
+                  float& gainNext) noexcept {
+  // Plain crossfade (shape exactly 1) keeps the original curve
+  // bit-exact; only AutoMix plans carry another shape.
+  if (shape == 1.0 || !std::isfinite(shape)) {
+    gains(t, gainCurrent, gainNext);
+    return;
+  }
+  if (t <= 0.0) { gainCurrent = 1.0f; gainNext = 0.0f; return; }
+  if (t >= 1.0) { gainCurrent = 0.0f; gainNext = 1.0f; return; }
+  const double clamped = std::clamp(shape, 0.4, 1.6);
+  gainCurrent =
+      static_cast<float>(std::cos(std::pow(t, clamped) * kHalfPi));
+  gainNext = static_cast<float>(
+      std::sin(std::pow(t, 2.0 - clamped) * kHalfPi));
 }
 
 float Mixer::softLimit(float x) noexcept {
@@ -48,6 +68,10 @@ void Mixer::adoptPlanIfNeeded() noexcept {
       sharedCurrentGain_.load(std::memory_order_relaxed);
   const float nextGain = sharedNextGain_.load(std::memory_order_relaxed);
   const float bassSwap = sharedBassSwap_.load(std::memory_order_relaxed);
+  const float vocalDuck =
+      sharedVocalDuck_.load(std::memory_order_relaxed);
+  const float fadeShape =
+      sharedFadeShape_.load(std::memory_order_relaxed);
   const float stretch = sharedStretch_.load(std::memory_order_relaxed);
   if (planSeq_.load(std::memory_order_acquire) != seq) return; // torn
   if (phase_.load(std::memory_order_relaxed) != Phase::Before) return;
@@ -57,6 +81,8 @@ void Mixer::adoptPlanIfNeeded() noexcept {
   activePlan_.currentGainLinear = currentGain;
   activePlan_.nextGainLinear = nextGain;
   activePlan_.bassSwapStrength = bassSwap;
+  activePlan_.vocalDuckStrength = vocalDuck;
+  activePlan_.fadeShape = fadeShape;
   activePlan_.timeStretchRatio = stretch;
   adoptedSeq_ = seq;
   adoptedRevision_.store(seq / 2, std::memory_order_release);
@@ -100,9 +126,16 @@ double Mixer::currentStretchRate() const noexcept {
   if (target == 1.0 || !stretchPrimed_) return 1.0;
   const Phase phase = phase_.load(std::memory_order_relaxed);
   if (phase == Phase::Crossfading) {
-    // Ramp in over the first 0.5 s of the fade, then hold.
+    // Ramp in over the first third of the fade (0.5-2 s), then
+    // hold: a fixed 0.5 s ramp on a long blend is an audible
+    // tempo step, and beatmatch only needs to be exact once
+    // both decks are up.
+    const double rampSeconds = std::clamp(
+        static_cast<double>(activePlan_.crossfade.fadeFrames) /
+            kSampleRate / 3.0,
+        0.5, 2.0);
     const double ramp = std::min(
-        1.0, static_cast<double>(fadePos_) / (0.5 * kSampleRate));
+        1.0, static_cast<double>(fadePos_) / (rampSeconds * kSampleRate));
     return 1.0 + (target - 1.0) * ramp;
   }
   if (phase == Phase::After || stretchPrimed_) {
@@ -521,6 +554,8 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
           float sample = scratchA_[i * kChannels + ch];
           if (activePlan_.bassSwapStrength > 0.0)
             sample = bassScaled(sample, lowA_[ch], 1.0f);
+          if (activePlan_.vocalDuckStrength > 0.0)
+            midA_[ch] += kMidAlpha * (sample - midA_[ch]);
           dst[i * kChannels + ch] =
               softLimit(sample * activePlan_.currentGainLinear);
         }
@@ -670,20 +705,30 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
                              : static_cast<double>(fadePos_ + i) /
                                    static_cast<double>(denom);
         float gA, gB;
-        gains(t, gA, gB);
+        gains(t, activePlan_.fadeShape, gA, gB);
         // Bass handoff around the midpoint: outgoing low band
         // leaves as incoming low band arrives, never both full.
         const float strength =
             static_cast<float>(activePlan_.bassSwapStrength);
-        const float swap = smoothstep(0.4, 0.6, t);
+        const float duck =
+            static_cast<float>(activePlan_.vocalDuckStrength);
+        const float swap = smoothstep(0.35, 0.65, t);
         const float bassA = 1.0f - strength * swap;
         const float bassB = (1.0f - strength) + strength * swap;
+        // Vocal duck follows the handoff: the outgoing mid band
+        // is pulled down as the incoming line takes over.
+        const float duckAmount = duck * smoothstep(0.2, 0.8, t);
         for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
           float a = scratchA_[i * kChannels + ch];
           float b = scratchB_[i * kChannels + ch];
-          if (strength > 0.0f) {
+          if (strength > 0.0f || duck > 0.0f) {
             a = bassScaled(a, lowA_[ch], bassA);
             b = bassScaled(b, lowB_[ch], bassB);
+          }
+          if (duck > 0.0f) {
+            const float origA = scratchA_[i * kChannels + ch];
+            midA_[ch] += kMidAlpha * (origA - midA_[ch]);
+            a -= duckAmount * (midA_[ch] - lowA_[ch]);
           }
           const float mixed = a * gA * activePlan_.currentGainLinear +
                               b * gB * activePlan_.nextGainLinear;

@@ -54,6 +54,8 @@ class Mixer {
         sharedCurrentGain_(plan.currentGainLinear),
         sharedNextGain_(plan.nextGainLinear),
         sharedBassSwap_(static_cast<float>(plan.bassSwapStrength)),
+        sharedVocalDuck_(static_cast<float>(plan.vocalDuckStrength)),
+        sharedFadeShape_(static_cast<float>(plan.fadeShape)),
         sharedStretch_(static_cast<float>(plan.timeStretchRatio)),
         minNextFrames_(minNextFrames) {
     // Constructed here, never in updatePlan: the callback reads
@@ -91,6 +93,10 @@ class Mixer {
     sharedNextGain_.store(plan.nextGainLinear, std::memory_order_relaxed);
     sharedBassSwap_.store(static_cast<float>(plan.bassSwapStrength),
                           std::memory_order_relaxed);
+    sharedVocalDuck_.store(static_cast<float>(plan.vocalDuckStrength),
+                           std::memory_order_relaxed);
+    sharedFadeShape_.store(static_cast<float>(plan.fadeShape),
+                           std::memory_order_relaxed);
     sharedStretch_.store(static_cast<float>(plan.timeStretchRatio),
                          std::memory_order_relaxed);
     planSeq_.fetch_add(1, std::memory_order_release); // even: stable
@@ -247,6 +253,11 @@ class Mixer {
 
   // Equal-power gains; t in [0,1], exact endpoints (1,0) and (0,1).
   static void gains(double t, float& gainCurrent, float& gainNext) noexcept;
+  // AutoMix shaped gains: shape is the outgoing exponent (the
+  // incoming uses 2-shape). shape == 1 is exactly gains() above,
+  // so plain Crossfade rendering stays bit-exact.
+  static void gains(double t, double shape, float& gainCurrent,
+                    float& gainNext) noexcept;
   // Headroom + soft knee, identical in every phase. Linear below the
   // knee, tanh above, always |out| < 1. Not a transparent limiter.
   static float softLimit(float x) noexcept;
@@ -312,11 +323,16 @@ class Mixer {
   std::atomic<float> sharedCurrentGain_;
   std::atomic<float> sharedNextGain_;
   std::atomic<float> sharedBassSwap_;
+  std::atomic<float> sharedVocalDuck_{0.0f};
+  std::atomic<float> sharedFadeShape_{1.0f};
   std::atomic<float> sharedStretch_{1.0f};
   // One-pole low-band state per deck/channel (callback-owned),
   // kept warm in solo phases so the bass handoff has no step.
   float lowA_[kChannels] = {};
   float lowB_[kChannels] = {};
+  // One-pole ~3.5 kHz lowpass state of the outgoing deck; the
+  // vocal band is this minus lowA_ (AutoMix mid duck).
+  float midA_[kChannels] = {};
   std::atomic<std::uint64_t> planRevision_{0};
   std::atomic<std::uint64_t> adoptedRevision_{0};
   std::atomic<std::uint64_t> entrySkipAppliedFrames_{0};
