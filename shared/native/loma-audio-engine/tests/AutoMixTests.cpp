@@ -335,7 +335,8 @@ TEST(planner_automix_vocal_overlap_caps_fade) {
   cur.tailVocalActivity = 0.9;
   nxt.headVocalActivity = 0.9;
   const auto bothVocal = planTransition(req, cur, nxt);
-  CHECK(bothVocal.fadeSeconds <= 3.01); // no long vocal-on-vocal
+  CHECK(bothVocal.fadeSeconds <= 4.01); // capped, but still audible
+  CHECK(bothVocal.fadeSeconds >= 3.99); // never sounds like Off
   CHECK(bothVocal.barAligned);
   CHECK_NEAR(bothVocal.currentTailVocalActivity, 0.9, 0.001);
   CHECK_NEAR(bothVocal.nextHeadVocalActivity, 0.9, 0.001);
@@ -357,7 +358,8 @@ TEST(planner_automix_vocal_overlap_caps_fade) {
   nxt.headVocalActivity = 0.9;
   const auto fallback = planTransition(req, weak, nxt);
   CHECK(fallback.kind == TransitionKind::AutoMixFallback);
-  CHECK(fallback.fadeSeconds <= 3.01);
+  CHECK(fallback.fadeSeconds <= 4.01);
+  CHECK(fallback.fadeSeconds >= 3.99);
 }
 
 TEST(planner_automix_beat_and_phrase_alignment) {
@@ -413,6 +415,15 @@ TEST(planner_automix_fallback_reasons) {
       request(TransitionMode::AutoMix, /*position=*/179.6), cur, cur);
   CHECK(late.fallbackReason == FallbackReason::InsufficientRemaining);
   CHECK(late.fadeSeconds <= 0.41);
+
+  // Late trailing-silence replan (paced decoding proves the
+  // silence only near the end): never a zero-length hard cut.
+  auto silentTail = gridFeatures(120.0, 0.9, -12.0);
+  silentTail.trailingSilenceStartSeconds = 176.0;
+  const auto lateSilence = planTransition(
+      request(TransitionMode::AutoMix, /*position=*/178.0),
+      silentTail, cur);
+  CHECK(lateSilence.fadeSeconds >= 1.99);
 
   auto unknown = request(TransitionMode::AutoMix);
   unknown.currentDurationSeconds = 0.0;

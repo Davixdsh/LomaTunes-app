@@ -233,6 +233,14 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
   if (current.trailingSilenceStartSeconds &&
       *current.trailingSilenceStartSeconds < exit)
     exit = std::max(position, *current.trailingSilenceStartSeconds);
+  // Trailing silence is only proven ~2 s before the end (paced
+  // decoding), so a late replan could see exit == position and
+  // zero the fade into a hard cut. Keep an audible floor: the
+  // fade may run into the silence tail, bringing the next track
+  // in over it instead of cutting to it.
+  const double audibleFloor = std::min(requestedMax, 4.0);
+  if (audibleFloor > 0.0)
+    exit = std::max(exit, std::min(duration, position + audibleFloor));
   const double available = std::max(0.0, exit - position);
   double nextCap = kMaxAutoMixSeconds;
   if (req.nextDurationSeconds > 0.0)
@@ -250,7 +258,13 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
     plan.fallbackReason = available < 1.0
                               ? FallbackReason::InsufficientRemaining
                               : FallbackReason::TrackTooShort;
-    setTiming(exit - cap, cap);
+    if (available <= 0.0) {
+      // Already at/past the audible exit: fade the next track
+      // in from now instead of a zero-length hard cut.
+      setTiming(position, std::min(requestedMax, 4.0));
+    } else {
+      setTiming(exit - cap, cap);
+    }
     return plan;
   }
 
@@ -267,27 +281,39 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
       stretchRate != 1.0 || mismatch <= kMinStretchDeviation;
 
   // Candidate durations: whole bars when a grid exists, else a
-  // seconds ladder. Score each; vocal clash dominates, then
-  // tempo drift, energy step; longer is preferred only when the
-  // overlap is clean (small negative term).
+  // seconds ladder. A vocal clash caps the overlap, but never
+  // below an audible musical fade: the previous scoring let the
+  // overlap penalty dominate the length preference, so ordinary
+  // vocal-on-vocal pairs always picked the shortest candidate
+  // (1-2 s at the very end) and AutoMix sounded like Off to
+  // Davi (0.4.0Testing). Floor the fade at 4 s when the user's
+  // maximum and the remaining track allow it (the Crossfade
+  // length he approved), cap it by vocal risk above that.
+  const double vocalRisk =
+      std::clamp(current.tailVocalActivity, 0.0, 1.0) *
+      std::clamp(next.headVocalActivity, 0.0, 1.0);
+  double vocalCap = cap;
+  if (current.analyzed && next.analyzed) {
+    if (vocalRisk >= 0.50) vocalCap = std::min(cap, 4.0);
+    else if (vocalRisk >= 0.25) vocalCap = std::min(cap, 6.0);
+    else if (vocalRisk >= 0.10) vocalCap = std::min(cap, 8.0);
+  }
+  const double minFade =
+      std::min(vocalCap, std::max(3.0, std::min(requestedMax, 4.0)));
   std::vector<double> candidates;
   if (currentConfident) {
     const double barSeconds = 240.0 / *current.bpm;
     for (long bars = 1; bars <= 16; ++bars) {
       const double fade = bars * barSeconds;
-      if (fade >= 1.0 && fade <= cap) candidates.push_back(fade);
+      if (fade >= minFade && fade <= vocalCap)
+        candidates.push_back(fade);
     }
-    // Sub-bar options: a vocal clash must be able to shorten
-    // below one bar (at 60 BPM a bar is already 4 s).
-    for (double fade : {barSeconds / 2, barSeconds / 4})
-      if (fade >= 1.0 && fade <= cap) candidates.push_back(fade);
   }
   if (candidates.empty()) {
-    const double ladderCap =
-        (!current.analyzed || !next.analyzed) ? std::min(cap, 6.0) : cap;
-    for (double fade : {2.0, 3.0, 4.0, 6.0, 8.0, 12.0})
-      if (fade <= ladderCap) candidates.push_back(fade);
-    if (candidates.empty()) candidates.push_back(cap);
+    for (double fade : {3.0, 4.0, 6.0, 8.0, 12.0})
+      if (fade >= minFade && fade <= vocalCap)
+        candidates.push_back(fade);
+    if (candidates.empty()) candidates.push_back(vocalCap);
   }
   double bestFade = candidates.front();
   double bestScore = 1e100;
@@ -309,7 +335,7 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
         continue;
       const double overlap =
           vocalOverlap(current, next, exit, fade, entryOption);
-      double score = overlap * 2.0;
+      double score = overlap * 1.0;
       if (!tempoMatched && plan.tempoRatio > 0.0)
         score += fade * mismatch * 6.0;
       const float curEnergy = curveAt(current.energyCurvePerSecond,
@@ -322,7 +348,7 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
                                        static_cast<float>(next.headEnergy));
       score += std::fabs(curEnergy - nextEnergy) * 0.5;
       if (!current.analyzed || !next.analyzed) score += fade * 0.01;
-      score -= std::min(fade, requestedMax) * 0.15;
+      score -= std::min(fade, requestedMax) * 0.20;
       score += (entryOption - entry) * 0.05; // prefer not skipping intro
       if (score < bestScore) {
         bestScore = score;
@@ -345,7 +371,7 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
   if (req.nextDurationSeconds > 0.0)
     entryCap = std::max(0.0, req.nextDurationSeconds - entry);
   const double hardCap =
-      std::min({requestedMax, available, entryCap,
+      std::min({requestedMax, available, entryCap, vocalCap,
                 (!current.analyzed || !next.analyzed) ? 6.0
                                                       : kMaxAutoMixSeconds});
   double start = exit - bestFade;
@@ -381,7 +407,7 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
         }
         bestFade = exit - start;
         plan.phraseAligned = false;
-        if (bestFade < std::min(1.0, scoredFade)) {
+        if (bestFade < std::min(minFade, scoredFade)) {
           // Alignment would crush the fade to a near-cut; keep
           // the scored duration unaligned instead.
           start = exit - scoredFade;
@@ -412,6 +438,15 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
     }
   }
 
+  if (bestFade < minFade && available >= minFade &&
+      entryCap >= minFade) {
+    // Alignment (whole bars that fit) must not crush the fade
+    // back below the audible floor.
+    bestFade = minFade;
+    start = exit - bestFade;
+    plan.barAligned = false;
+    plan.phraseAligned = false;
+  }
   if (bestFade > hardCap) { // alignment never breaks the caps
     bestFade = hardCap;
     start = exit - bestFade;
@@ -422,8 +457,8 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
       vocalOverlap(current, next, exit, bestFade, entry);
   // Score of the fade actually adopted, not the pre-alignment
   // candidate.
-  plan.planScore = plan.vocalOverlapSeconds * 2.0 -
-                   std::min(bestFade, requestedMax) * 0.15;
+  plan.planScore = plan.vocalOverlapSeconds * 1.0 -
+                   std::min(bestFade, requestedMax) * 0.20;
   if (!tempoMatched && plan.tempoRatio > 0.0)
     plan.planScore += bestFade * mismatch * 6.0;
   {

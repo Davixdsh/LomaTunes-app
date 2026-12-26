@@ -890,7 +890,7 @@ struct AudioEngineFacade::Impl {
                         " generation=" + std::to_string(gen));
     }
     if (transitionNotify) {
-      std::string event, state, mode, stageName;
+      std::string event, state, mode, stageName, planKind, planJson;
       uint64_t seq = 0, gen = 0;
       {
         std::lock_guard lock(mutex);
@@ -898,13 +898,20 @@ struct AudioEngineFacade::Impl {
         state = transitionState;
         mode = transitionMode;
         stageName = transitionStage;
+        planKind = transitionPlanKind;
+        planJson = transitionPlanJson;
         seq = transitionEventSeq;
         gen = generation;
       }
+      // Plan kind/fade in the log: an AutoMix that sounded like
+      // Off (Davi, 0.4.0Testing) must be diagnosable from the
+      // log alone, without guessing what the planner chose.
       player_log::Write(
           "audio_engine event=transition transitionEvent=" + event +
           " state=" + state + " mode=" + mode +
           " stage=" + (stageName.empty() ? "none" : stageName) +
+          " planKind=" + (planKind.empty() ? "none" : planKind) +
+          " plan=" + planJson +
           " eventSeq=" + std::to_string(seq) +
           " generation=" + std::to_string(gen));
       EmitTransition();

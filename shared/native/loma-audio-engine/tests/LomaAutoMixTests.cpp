@@ -296,7 +296,8 @@ TEST(loma_automix_planner_caps_and_mismatch_shortens) {
   auto mismatch = automix::TransitionPlanner{}.plan(
       request(), features(120, 0.0, 0.0), features(126, 0.0, 0.0));
   CHECK(mismatch.kind == TransitionKind::AutoMixFallback);
-  CHECK(mismatch.fadeSeconds <= 2.0); // drift shortens the overlap
+  CHECK(mismatch.fadeSeconds <= 4.01); // drift caps, floor keeps it audible
+  CHECK(mismatch.fadeSeconds >= 3.99);
 }
 
 TEST(loma_automix_cache_complete_survives_incomplete) {

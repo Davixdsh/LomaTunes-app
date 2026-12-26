@@ -40,6 +40,14 @@ test('playerLogic: audioEngine flag only for audio, duration plumbed', () => {
   );
   assert.equal(audio.audioEngine, true);
   assert.equal(audio.durationMs, 123000);
+  // Track identity must reach the native engine (analysis cache
+  // key); dropping it made every load "current".
+  const identified = buildLoadRequest(
+    { uri: 'https://example.invalid/a.m4a', trackId: 'vid123' },
+    { audioEngine: true },
+    'audio',
+  );
+  assert.equal(identified.trackId, 'vid123');
   const video = buildLoadRequest(
     { uri: 'https://example.invalid/v.mp4', ext: 'mp4' },
     { audioEngine: true },
