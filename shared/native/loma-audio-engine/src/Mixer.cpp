@@ -41,6 +41,10 @@ void Mixer::adoptPlanIfNeeded() noexcept {
 
 void Mixer::enterAfter(bool completedFade) noexcept {
   phase_.store(Phase::After, std::memory_order_release);
+  // Audit mirrors only; samples already rendered are untouched.
+  fadePosMirror_.store(fadePos_, std::memory_order_relaxed);
+  gainCurrent_.store(0.0f, std::memory_order_relaxed);
+  gainNext_.store(1.0f, std::memory_order_relaxed);
   if (completedFade)
     crossfadeCompleted_.fetch_add(1, std::memory_order_release);
 }
@@ -85,12 +89,12 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
     const std::uint64_t rendered = outputFrames_.load(std::memory_order_relaxed);
 
     if (phase == Phase::Before) {
-      const bool atStart = fadeArmed_ &&
+      const bool atStart = fadeArmed_.load(std::memory_order_relaxed) &&
                            rendered >= activePlan_.crossfade.startFrame;
       if (atStart && nextReady() && (next_.available() > 0 || next_.exhausted())) {
         if (next_.available() == 0 && next_.exhausted()) {
           // Next track is empty: nothing to fade into.
-          fadeArmed_ = false;
+          fadeArmed_.store(false, std::memory_order_relaxed);
         } else {
           phase_.store(Phase::Crossfading, std::memory_order_release);
           crossfadeStarted_.fetch_add(1, std::memory_order_release);
@@ -98,7 +102,7 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
         }
       }
       std::uint64_t segment = chunk;
-      if (fadeArmed_ && rendered < activePlan_.crossfade.startFrame)
+      if (fadeArmed_.load(std::memory_order_relaxed) && rendered < activePlan_.crossfade.startFrame)
         segment = std::min(segment, activePlan_.crossfade.startFrame - rendered);
       // Peek: if current is exhausted, EOF handling below starts the
       // fade immediately instead of emitting planned silence.
@@ -119,12 +123,12 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
           outputFrames_.fetch_add(got, std::memory_order_relaxed);
           doneFrames += got;
           if (next_.available() > 0) {
-            if (fadeArmed_) {
+            if (fadeArmed_.load(std::memory_order_relaxed)) {
               activePlan_.crossfade.startFrame = rendered + got;
               phase_.store(Phase::Crossfading, std::memory_order_release);
               crossfadeStarted_.fetch_add(1, std::memory_order_release);
             }
-            if (got == 0 && !fadeArmed_) {
+            if (got == 0 && !fadeArmed_.load(std::memory_order_relaxed)) {
               // Current done, no fade (next died earlier): finish.
               enterAfter(false);
             }
@@ -162,7 +166,9 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
         continue;
       }
       if (next_.exhausted() && next_.available() == 0) {
-        fadeArmed_ = false; // next died: current continues solo
+        fadeArmed_.store(false, std::memory_order_relaxed); // next died: current continues solo
+        gainCurrent_.store(1.0f, std::memory_order_relaxed);
+        gainNext_.store(0.0f, std::memory_order_relaxed);
         phase_.store(Phase::Before, std::memory_order_release);
         continue;
       }
@@ -182,6 +188,11 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
                              : static_cast<double>(fadePos_) /
                                    static_cast<double>(activePlan_.crossfade.fadeFrames - 1);
         gains(t, gA, gB);
+        gainCurrent_.store(gA, std::memory_order_relaxed);
+        gainNext_.store(gB, std::memory_order_relaxed);
+        fadePosMirror_.store(fadePos_, std::memory_order_relaxed);
+        activeFadeFrames_.store(activePlan_.crossfade.fadeFrames,
+                                std::memory_order_relaxed);
         underrunNext_.fetch_add(chunk, std::memory_order_relaxed);
         const std::uint64_t got =
             current_.readFrames(scratchA_.data(), chunk);
@@ -223,6 +234,20 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
         }
       }
       fadePos_ += segment;
+      {
+        // Audit mirrors: gains at the last frame just rendered.
+        const double tEnd = activePlan_.crossfade.fadeFrames <= 1
+            ? 1.0
+            : static_cast<double>(fadePos_ - 1) /
+                  static_cast<double>(denom);
+        float gA, gB;
+        gains(tEnd, gA, gB);
+        gainCurrent_.store(gA, std::memory_order_relaxed);
+        gainNext_.store(gB, std::memory_order_relaxed);
+        fadePosMirror_.store(fadePos_, std::memory_order_relaxed);
+        activeFadeFrames_.store(activePlan_.crossfade.fadeFrames,
+                                std::memory_order_relaxed);
+      }
       outputFrames_.fetch_add(segment, std::memory_order_relaxed);
       doneFrames += segment;
       if (fadePos_ >= activePlan_.crossfade.fadeFrames) enterAfter(true);

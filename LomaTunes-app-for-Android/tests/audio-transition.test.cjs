@@ -1136,5 +1136,93 @@ async function plannedController(calls = [], overrides) {
     assert.match(menu, /style=\{styles\.overlay\}\s*\n\s*onPress=\{onClose\}/);
   });
 
+  await test('crossfade audit: transitionId correlates prepare/native/cancel, no URL logged', async () => {
+    const h = harness();
+    const { createAudioTransitionController, parseTransitionAuditLine } =
+      h.load('src/utils/audioTransitionController.js');
+    const diags = [];
+    const calls = [];
+    const controller = createAudioTransitionController({
+      getEngine: async () => fakeEngine(calls),
+      onCompleted: () => {},
+      onDiagnostic: (d) => diags.push(d),
+    });
+    const args = {
+      settings: crossfade, currentTrack: track('current1234'),
+      nextTrack: track('next1234567'), nextIndex: 1,
+      stream: { ...stream, ext: 'm4a', protocol: 'https',
+        latencyMs: 1234, fromCache: false },
+      reason: 'prefetch-change',
+    };
+    await controller.prepare(args);
+    const started = diags.find((d) => d.event === 'transition_prepare_started');
+    assert.ok(started, 'prepare_started logged');
+    assert.match(started.transitionId, /^tx-\d+$/);
+    assert.equal(started.prepareReason, 'prefetch-change');
+    assert.equal(started.nextKey, 'next1234567');
+    assert.equal(started.extra.extractionLatencyMs, 1234);
+    // transitionId rides to the native prepareNext payload.
+    const prepareCall = calls.find(([name]) => name === 'prepareNext');
+    assert.equal(prepareCall[1].transitionId, started.transitionId);
+    assert.equal(prepareCall[1].reason, 'prefetch-change');
+    // Native audit line: logged, parsed, state untouched.
+    const stateBefore = controller.getState();
+    const handled = controller.handleNativeEvent({
+      event: 'transitionDiagnostic',
+      audit: `tx=${started.transitionId} ev=planning deck=both `
+        + 'curDurMs=200000 nextDurMs=180000 validPlan=1 fadeMs=4000 '
+        + 'updatePlanCalled=0 why=mixer-rebuild-next-installed',
+    });
+    assert.equal(handled, false);
+    assert.equal(controller.getState(), stateBefore);
+    const native = diags.find((d) => d.event === 'native_audit');
+    assert.equal(native.transitionId, started.transitionId);
+    assert.equal(native.audit.ev, 'planning');
+    assert.equal(native.audit.curDurMs, 200000);
+    assert.equal(native.audit.updatePlanCalled, 0);
+    // Cancel carries reason + same transitionId.
+    await controller.cancel('seek');
+    const cancel = diags.find((d) => d.event === 'transition_cancel_requested');
+    assert.equal(cancel.reason, 'seek');
+    assert.equal(cancel.transitionId, started.transitionId);
+    // No diagnostic ever contains the stream URL or headers.
+    const blob = JSON.stringify(diags);
+    assert.ok(!blob.includes('media.test'), 'stream URL never logged');
+    assert.ok(!blob.includes('bytes=0-'), 'headers never logged');
+    // Parser drops malformed/oversized tokens.
+    assert.deepEqual({ ...parseTransitionAuditLine('tx=tx-1 ev=x bad token=') },
+      { tx: 'tx-1', ev: 'x' });
+    assert.equal(parseTransitionAuditLine(''), null);
+    assert.equal(parseTransitionAuditLine(null), null);
+  });
+
+  await test('crossfade audit wiring: diagnostics sink + extraction + native plumbing', async () => {
+    const playback = read('src/screens/player/usePlayerPlayback.js');
+    assert.match(playback, /Crossfade audit:/);
+    assert.match(playback, /extraction-not-ready/);
+    assert.match(playback, /getPrefetchState/);
+    assert.match(playback, /reason: 'prefetch-change'/);
+    assert.match(playback, /reason: 'status-tick'/);
+    assert.match(playback, /seek_reprepare/);
+    const prefetch = read('src/services/prefetchService.js');
+    assert.match(prefetch, /extraction_success/);
+    assert.match(prefetch, /extraction_failed/);
+    assert.match(prefetch, /auditEvent: 'extraction'/);
+    const facade = fs.readFileSync(path.join(__dirname, '..', '..',
+      'LomaTunes-app-for-Windows/native/LomaTunesPlayer/AudioEngineFacade.cpp'), 'utf8');
+    assert.match(facade, /TransitionDiagnostic/);
+    assert.match(facade, /crossfade_audit /);
+    assert.match(facade, /transitionDiagnostic/);
+    const core = fs.readFileSync(path.join(__dirname, '..', '..',
+      'shared/native/loma-audio-engine/src/PublicApi.cpp'), 'utf8');
+    for (const ev of ['prepare_next', 'decoder_open_start', 'decode_start',
+      'prebuffer_result', 'next_installed', 'planning', 'update_plan',
+      'transition_start', 'transition_progress', 'transition_complete',
+      'transition_waiting', 'cancel_applied']) {
+      assert.ok(core.includes(`ev=${ev}`) || core.includes(`mixerAudit("${ev}"`), `core audit ${ev}`);
+    }
+    assert.ok(!core.includes('track.input +'), 'input never in audit line');
+  });
+
   console.log(`\n${count} audio-transition tests passed`);
 })().catch((error) => { console.error(error); process.exit(1); });

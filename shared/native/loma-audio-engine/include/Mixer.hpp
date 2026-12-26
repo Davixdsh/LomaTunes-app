@@ -60,9 +60,19 @@ class Mixer {
   // already be in mixer output frames (planner origin +
   // outputFrames() at planning time).
   bool updatePlan(const TransitionPlan& plan) noexcept {
+    // Audit counters only: recording the call/result never
+    // changes whether the plan is adopted.
+    updatePlanCalls_.fetch_add(1, std::memory_order_relaxed);
+    lastUpdatePlanStartFrame_.store(plan.crossfade.startFrame,
+                                    std::memory_order_relaxed);
+    lastUpdatePlanFadeFrames_.store(plan.crossfade.fadeFrames,
+                                    std::memory_order_relaxed);
     if (phase_.load(std::memory_order_acquire) != Phase::Before ||
-        crossfadeStarted_.load(std::memory_order_acquire) != 0)
+        crossfadeStarted_.load(std::memory_order_acquire) != 0) {
+      updatePlanRejected_.fetch_add(1, std::memory_order_relaxed);
       return false;
+    }
+    updatePlanAccepted_.fetch_add(1, std::memory_order_relaxed);
     planSeq_.fetch_add(1, std::memory_order_acq_rel); // odd: writing
     sharedStartFrame_.store(plan.crossfade.startFrame,
                             std::memory_order_relaxed);
@@ -83,6 +93,53 @@ class Mixer {
   }
   std::uint64_t plannedFadeFrames() const noexcept {
     return sharedFadeFrames_.load(std::memory_order_acquire);
+  }
+  // Instrumented-audit observability (read by the monitor
+  // thread; written with relaxed atomic stores only, so the
+  // audio callback never blocks and rendered samples are
+  // unchanged -- the golden render test pins that).
+  std::uint64_t updatePlanCalls() const noexcept {
+    return updatePlanCalls_.load(std::memory_order_relaxed);
+  }
+  std::uint64_t updatePlanAccepted() const noexcept {
+    return updatePlanAccepted_.load(std::memory_order_relaxed);
+  }
+  std::uint64_t updatePlanRejected() const noexcept {
+    return updatePlanRejected_.load(std::memory_order_relaxed);
+  }
+  std::uint64_t lastUpdatePlanStartFrame() const noexcept {
+    return lastUpdatePlanStartFrame_.load(std::memory_order_relaxed);
+  }
+  std::uint64_t lastUpdatePlanFadeFrames() const noexcept {
+    return lastUpdatePlanFadeFrames_.load(std::memory_order_relaxed);
+  }
+  std::uint64_t minNextFrames() const noexcept { return minNextFrames_; }
+  std::uint64_t nextReadyEvaluations() const noexcept {
+    return nextReadyEvals_.load(std::memory_order_relaxed);
+  }
+  bool lastNextReady() const noexcept {
+    return lastNextReady_.load(std::memory_order_relaxed);
+  }
+  std::uint64_t lastNextAvailableFrames() const noexcept {
+    return lastNextAvailable_.load(std::memory_order_relaxed);
+  }
+  bool lastNextExhausted() const noexcept {
+    return lastNextExhausted_.load(std::memory_order_relaxed);
+  }
+  std::uint64_t fadePositionFrames() const noexcept {
+    return fadePosMirror_.load(std::memory_order_relaxed);
+  }
+  std::uint64_t activeFadeFrames() const noexcept {
+    return activeFadeFrames_.load(std::memory_order_relaxed);
+  }
+  float gainCurrent() const noexcept {
+    return gainCurrent_.load(std::memory_order_relaxed);
+  }
+  float gainNext() const noexcept {
+    return gainNext_.load(std::memory_order_relaxed);
+  }
+  bool fadeArmed() const noexcept {
+    return fadeArmed_.load(std::memory_order_relaxed);
   }
 
   // Fills `frames` interleaved stereo frames. Callback-safe.
@@ -153,7 +210,15 @@ class Mixer {
     return out;
   }
   bool nextReady() const noexcept {
-    return next_.available() >= minNextFrames_ || next_.exhausted();
+    const std::uint64_t available = next_.available();
+    const bool exhausted = next_.exhausted();
+    const bool ready = available >= minNextFrames_ || exhausted;
+    // Audit recording only (mutable atomics, relaxed stores).
+    nextReadyEvals_.fetch_add(1, std::memory_order_relaxed);
+    lastNextReady_.store(ready, std::memory_order_relaxed);
+    lastNextAvailable_.store(available, std::memory_order_relaxed);
+    lastNextExhausted_.store(exhausted, std::memory_order_relaxed);
+    return ready;
   }
   void adoptPlanIfNeeded() noexcept; // callback thread
   void enterAfter(bool completedFade) noexcept; // callback thread
@@ -170,7 +235,22 @@ class Mixer {
   std::uint64_t adoptedSeq_ = 0; // callback thread only
   const std::uint64_t minNextFrames_;
   std::uint64_t fadePos_ = 0;      // callback-thread only
-  bool fadeArmed_ = true;          // false after next-EOF-mid-fade
+  // false after next-EOF-mid-fade; atomic only so the monitor
+  // thread can audit it (callback still the sole writer).
+  std::atomic<bool> fadeArmed_{true};
+  std::atomic<std::uint64_t> updatePlanCalls_{0};
+  std::atomic<std::uint64_t> updatePlanAccepted_{0};
+  std::atomic<std::uint64_t> updatePlanRejected_{0};
+  std::atomic<std::uint64_t> lastUpdatePlanStartFrame_{0};
+  std::atomic<std::uint64_t> lastUpdatePlanFadeFrames_{0};
+  mutable std::atomic<std::uint64_t> nextReadyEvals_{0};
+  mutable std::atomic<bool> lastNextReady_{false};
+  mutable std::atomic<std::uint64_t> lastNextAvailable_{0};
+  mutable std::atomic<bool> lastNextExhausted_{false};
+  std::atomic<std::uint64_t> fadePosMirror_{0};
+  std::atomic<std::uint64_t> activeFadeFrames_{0};
+  std::atomic<float> gainCurrent_{1.0f};
+  std::atomic<float> gainNext_{0.0f};
   std::atomic<bool> skipRequested_{false};
   std::atomic<float> masterGain_{1.0f};
   std::atomic<std::uint64_t> crossfadeStarted_{0};

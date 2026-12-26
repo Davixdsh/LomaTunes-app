@@ -131,6 +131,14 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
   }
 
   const startedMono = monotonicNowMs();
+  // Crossfade audit correlation for the extraction of a possible
+  // next track: same track id/title the prepare line logs.
+  // Format/code/duration only -- never the stream URL/headers.
+  const auditDetail = {
+    auditEvent: 'extraction', mediaType, role, displayRole,
+    trackId: track?.videoId || track?.id || null,
+    title: track?.title || null, idHash: trackIdHash(track),
+  };
   let effectiveUri = track?.uri || null;
   let resolvedSource = null;
 
@@ -140,7 +148,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
       : await resolveAudioSource(track);
     if (resolvedSource?.uri) effectiveUri = resolvedSource.uri;
   } catch (error) {
-    logEvent('PREFETCH', 'Falha ao identificar fonte', { level: 'error', detail: { error: error.message, code: error?.code || null } });
+    logEvent('PREFETCH', 'Crossfade audit: extraction_failed', { level: 'error', detail: { ...auditDetail, stage: 'identify-source', error: error.message, code: error?.code || null, latencyMs: elapsedSince(startedMono) } });
     tripCircuitBreaker(error?.code);
     setState(originalKey, {
       key: originalKey, type: mediaType, status: 'error',
@@ -161,7 +169,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
       // a clip version (Davi's rule, 2026-12-20). The state is
       // pruned when the track leaves the next-three window.
       setState(originalKey, { key: originalKey, type: mediaType, status: 'unavailable', unavailableReason: 'no-counterpart', title: track?.title || '', error: null, ...identityPatch(track, resolvedSource) });
-      logEvent('PREFETCH', 'Clipe sem counterpart oficial (sem busca, sem nova tentativa na janela)', { level: 'warn' });
+      logEvent('PREFETCH', 'Crossfade audit: extraction_unavailable', { level: 'warn', detail: { ...auditDetail, stage: 'resolve-source', code: 'no-counterpart', latencyMs: elapsedSince(startedMono) } });
       return { status: 'unavailable' };
     }
     setState(originalKey, {
@@ -169,7 +177,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
       error: 'Sem endereço para a faixa selecionada',
       ...errorPatch(existing, 'SOURCE_NOT_CONFIRMED', 'source'),
     });
-    logEvent('PREFETCH', `${mediaType} ignorado: fonte oficial não confirmada`, { level: 'warn' });
+    logEvent('PREFETCH', 'Crossfade audit: extraction_failed', { level: 'warn', detail: { ...auditDetail, stage: 'resolve-source', code: 'SOURCE_NOT_CONFIRMED', latencyMs: elapsedSince(startedMono) } });
     return { status: 'error', code: 'SOURCE_NOT_CONFIRMED' };
   }
 
@@ -178,7 +186,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
   const operation = startOperation(
     'PREFETCH',
     `Preparando ${mediaType} "${track?.title || ''}" (${displayRole})`,
-    { detail: { fonte: resolvedSource?.kind || 'original', idHash: trackIdHash(track) } }
+    { detail: { ...auditDetail, stage: 'extract-url', fonte: resolvedSource?.kind || 'original' } }
   );
 
   try {
@@ -227,13 +235,13 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
         // prefetch: never burn that CPU/disk during playback. The
         // flip itself extracts (and remuxes) on demand.
         setState(originalKey, { status: 'unavailable', unavailableReason: 'prefetch-remux-skipped', error: null, latencyMs: elapsedSince(startedMono) });
-        operation.warn('Pré-carga pulada: clipe separado só é remuxado no flip');
+        operation.warn('Crossfade audit: extraction_unavailable', { ...auditDetail, stage: 'extract-url', code: result.code, latencyMs: elapsedSince(startedMono) });
         return { status: 'unavailable' };
       }
       if (result?.code === 'CANCELLED') {
         const latencyMs = elapsedSince(startedMono);
         setState(originalKey, { status: 'cancelled', error: null, latencyMs });
-        operation.warn('Pré-carga cancelada por outra requisição (será reagendada)');
+        operation.warn('Crossfade audit: extraction_cancelled', { ...auditDetail, stage: 'extract-url', code: 'CANCELLED', latencyMs });
         return { status: 'cancelled' };
       }
       consecutiveErrors += 1;
@@ -247,8 +255,9 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
         latencyMs,
         ...patch,
       });
-      operation.fail(`Falha ao pré-carregar (${result?.code || 'UNKNOWN'})`, {
-        code: result?.code || null,
+      operation.fail(`Crossfade audit: extraction_failed (${result?.code || 'UNKNOWN'})`, {
+        ...auditDetail, stage: 'extract-url',
+        code: result?.code || null, latencyMs,
         // Safe cause + how many clients refused + when this task may
         // be retried: separates antibot from format/network without
         // logging ids, titles or URLs beyond the existing idHash.
@@ -286,11 +295,18 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
       retryAfterAt: null,
     });
     operation.success(windowMovedOn
-      ? 'URL de streaming pronta (janela cancelada; URL guardada)'
-      : 'URL de streaming pronta', {
+      ? 'Crossfade audit: extraction_success (janela cancelada; URL guardada)'
+      : 'Crossfade audit: extraction_success', {
+      ...auditDetail, stage: 'extract-url', code: 'OK',
       latencyMs,
       fromCache: result.fromCache === true,
       fonte: resolvedSource?.kind || 'original',
+      ext: format.ext || result.ext || null,
+      protocol: format.protocol || result.protocol || null,
+      mimeType: format.mime_type || result.mimeType || null,
+      expiresInMs: result.expiresAt
+        ? result.expiresAt - Date.now() : null,
+      windowMovedOn,
     });
     return { status: 'ready' };
   } catch (error) {
@@ -304,7 +320,9 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
       latencyMs: elapsedSince(startedMono),
       ...patch,
     });
-    operation.fail('Exceção ao pré-carregar', {
+    operation.fail('Crossfade audit: extraction_failed', {
+      ...auditDetail, stage: 'extract-url',
+      latencyMs: elapsedSince(startedMono),
       erro: error?.message || 'exceção',
       code: error?.code || null,
       category: error?.category || null,

@@ -23,6 +23,15 @@
  * copies and stale generations/identities are dropped.
  *
  * Independent from the LomaMix visual lead (`transitionLeadMs`).
+ *
+ * Instrumented audit (0.4.10Testing, diagnostic only): every
+ * prepare attempt gets a transitionId (`tx-N`) that rides to the
+ * native engine and back on its audit events, so the JS lines
+ * (selection/extraction/prepare/cancel) and the native lines
+ * (decoder/buffer/planning/gains) correlate in Diagnóstico e
+ * Logs. No audit path changes state, timing or mixing; stream
+ * URLs/headers are never logged (the pair key embeds the URL and
+ * is therefore never logged either).
  */
 
 export function audioTransitionTrackKey(track) {
@@ -86,6 +95,29 @@ export function isValidTransitionPlan(plan) {
   return true;
 }
 
+// Native audit lines are space-separated key=value tokens with
+// sanitized values (no spaces/URLs/tokens; see PublicApi.cpp).
+// Parse them into a detail object for diagnostics; numeric
+// values become numbers. Anything unparsable is dropped, never
+// echoed raw beyond the bounded token set.
+export function parseTransitionAuditLine(line) {
+  if (typeof line !== 'string' || !line) return null;
+  const out = {};
+  for (const token of line.slice(0, 900).split(' ')) {
+    const eq = token.indexOf('=');
+    if (eq <= 0) continue;
+    const key = token.slice(0, eq);
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key)) continue;
+    const raw = token.slice(eq + 1);
+    if (!raw || raw.length > 80) continue;
+    const num = Number(raw);
+    out[key] = Number.isFinite(num) && /^-?\d+(\.\d+)?$/.test(raw)
+      ? num : raw;
+    if (Object.keys(out).length >= 40) break;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 function normalizeNativeEvent(input) {
   if (!input || typeof input !== 'object') return null;
   const transition = input.transition && typeof input.transition === 'object'
@@ -96,7 +128,9 @@ function normalizeNativeEvent(input) {
   const state = String(
     transition.state || input.transitionState || input.state || '',
   ).toLowerCase();
-  const hasSignal = event !== '' || state !== ''
+  const audit = typeof transition.audit === 'string' ? transition.audit
+    : typeof input.audit === 'string' ? input.audit : '';
+  const hasSignal = event !== '' || state !== '' || audit !== ''
     || input.transitionCompleted === true
     || input.isTransitioning === true;
   if (!hasSignal) return null;
@@ -126,6 +160,7 @@ function normalizeNativeEvent(input) {
       ?? input.durationMs,
     ),
     error: input.error || null,
+    audit,
   };
 }
 
@@ -145,19 +180,48 @@ export function createAudioTransitionController(
   let startedAtMs = 0;
   let lastReconciledSeq = 0;
   let lastReconciledKey = '';
+  let transitionCounter = 0;
+  let lastTransitionId = null;
+  // Audit dedupe: status snapshots repeat the same eventSeq many
+  // times per second; a dropped/duplicate copy is logged once.
+  const auditSeen = new Set();
+  const auditOnce = (signature) => {
+    if (auditSeen.has(signature)) return false;
+    auditSeen.add(signature);
+    if (auditSeen.size > 400) auditSeen.clear();
+    return true;
+  };
 
+  // Allowlisted audit fields only: prepared.url / prepared.key
+  // (which embeds the stream URL) must never reach diagnostics.
   const log = (event, detail = {}) => {
     if (typeof onDiagnostic === 'function') {
       try {
         onDiagnostic({
           event,
+          // Explicit null (native audit with tx=none) must not
+          // be misattributed to the current pair.
+          transitionId: 'transitionId' in detail
+            ? detail.transitionId
+            : prepared?.transitionId || lastTransitionId,
           state,
           mode: prepared?.mode || detail.mode || null,
-          nextIndex: prepared?.nextIndex ?? null,
+          currentKey: detail.currentKey || prepared?.currentKey || null,
+          nextKey: detail.nextKey || prepared?.nextKey || null,
+          currentTitle: detail.currentTitle
+            || prepared?.currentTitle || null,
+          nextTitle: detail.nextTitle || prepared?.nextTitle || null,
+          nextIndex: detail.nextIndex ?? prepared?.nextIndex ?? null,
           reason: detail.reason || lastReason || null,
+          prepareReason: detail.prepareReason || null,
           eventSeq: detail.eventSeq || null,
           generation: detail.generation || null,
-          plan: detail.plan || null,
+          nextGeneration: detail.nextGeneration || null,
+          result: detail.result || null,
+          stage: detail.stage || null,
+          plan: detail.plan || prepared?.plan || null,
+          audit: detail.audit || null,
+          extra: detail.extra || null,
         });
       } catch (_) { /* diagnostics never break playback */ }
     }
@@ -260,16 +324,29 @@ export function createAudioTransitionController(
     };
     epoch += 1;
     lastReconciledKey = prepared.nextKey || lastReconciledKey;
+    const doneTransitionId = prepared.transitionId || null;
     prepared = null;
     preparingKey = null;
     setState('completed', source);
-    log('transition_completed', { reason: source });
+    log('transition_completed', {
+      reason: source, transitionId: doneTransitionId,
+      nextKey: done.nextKey, nextIndex: done.nextIndex,
+      extra: { positionMs: done.positionMs },
+    });
     if (typeof onCompleted === 'function') onCompleted(done);
     return true;
   }
 
   async function cancelPrepared(reason) {
     const had = prepared !== null || preparingKey !== null;
+    // No-op cancels repeat on every status tick while the next
+    // track is unavailable; log the first of each signature only.
+    if (had || auditOnce(`cancel-noop:${reason}:${state}`)) {
+      log('transition_cancel_requested', {
+        reason: reason || 'cancel',
+        extra: { hadPair: had, stateBefore: state },
+      });
+    }
     const wasCrossfading = state === 'crossfading' && prepared !== null;
     // A sounding fade cannot be cancelled by the next URL expiring
     // or the mode being switched off: those apply to the NEXT
@@ -291,9 +368,20 @@ export function createAudioTransitionController(
     if (had) {
       const status = await callEngine(
         ['cancelPrepareNext', 'cancelTransition', 'cancelPreparedNext', 'clearNext'],
-        { reason: reason || 'cancel' },
+        { reason: reason || 'cancel',
+          transitionId: pairSnapshot?.transitionId || lastTransitionId },
       ).catch(() => null);
       const ev = normalizeNativeEvent(status);
+      log('transition_cancel_result', {
+        reason: reason || 'cancel',
+        transitionId: pairSnapshot?.transitionId || lastTransitionId,
+        result: ev?.result || null, stage: ev?.stage || null,
+        eventSeq: ev?.eventSeq || null,
+        generation: ev?.generation || null,
+        nextGeneration: ev?.nextGeneration || null,
+        extra: { nativeState: ev?.state || null,
+          nativeEvent: ev?.event || null, wasCrossfading },
+      });
       if (ev && (ev.state === 'crossfading'
         || ev.result === 'invalid-state')) {
         // Engine refused (fade already sounding, possibly started
@@ -328,6 +416,20 @@ export function createAudioTransitionController(
   function handleNativeEvent(input) {
     const ev = normalizeNativeEvent(input);
     if (!ev) return false;
+    // Native audit lines are diagnostic only: they never touch
+    // state, eventSeq dedupe or identity promotion.
+    if (ev.audit) {
+      const audit = parseTransitionAuditLine(ev.audit);
+      if (audit) {
+        log('native_audit', {
+          transitionId: audit.tx && audit.tx !== 'none'
+            ? String(audit.tx) : null,
+          reason: audit.ev ? String(audit.ev) : null,
+          audit,
+        });
+      }
+      return false;
+    }
     if (ev.eventSeq > 0 && ev.eventSeq <= lastEventSeq) {
       // Duplicate copy -- unless it is the status complement of a
       // started/completed whose first copy was dropped (no pair
@@ -348,6 +450,14 @@ export function createAudioTransitionController(
           { eventSeq: ev.eventSeq });
         return false;
       }
+      if (auditOnce(`drop-dup:${ev.eventSeq}:${ev.event}`)) {
+        log('transition_event_dropped', {
+          reason: 'duplicate-event-seq', eventSeq: ev.eventSeq,
+          generation: ev.generation,
+          extra: { nativeEvent: ev.event, nativeState: ev.state,
+            lastEventSeq },
+        });
+      }
       return false;
     }
     if (ev.eventSeq > 0) lastEventSeq = ev.eventSeq;
@@ -362,12 +472,25 @@ export function createAudioTransitionController(
         && ev.eventSeq !== lastReconciledSeq
         && ev.toTrackId !== lastReconciledKey) {
         lastReconciledSeq = ev.eventSeq; lastReconciledKey = ev.toTrackId;
+        log('transition_completed_no_pair', {
+          reason: 'reconciled-no-pair', eventSeq: ev.eventSeq,
+          generation: ev.generation, nextKey: ev.toTrackId,
+          plan: ev.plan,
+        });
         setState('completed', 'reconciled-no-pair');
         onCompleted({ nextKey: ev.toTrackId, nextIndex: -1, nextTrack: null,
           currentKey: '', mode: null, plan: ev.plan,
+          transitionId: lastTransitionId,
           positionMs: Number.isFinite(ev.positionMs) && ev.positionMs > 0 ? ev.positionMs : null,
           source: 'reconciled-no-pair' });
         return true;
+      }
+      if (ev.event && auditOnce(`drop-nopair:${ev.eventSeq}:${ev.event}`)) {
+        log('transition_event_dropped', {
+          reason: 'no-pair', eventSeq: ev.eventSeq,
+          generation: ev.generation, nextKey: ev.toTrackId || null,
+          extra: { nativeEvent: ev.event, nativeState: ev.state },
+        });
       }
       return false;
     }
@@ -375,14 +498,35 @@ export function createAudioTransitionController(
     // (seek batch delivered late) never clear/demote it.
     if (ev.eventSeq > 0 && prepared.seqAtCreate
       && ev.eventSeq <= prepared.seqAtCreate
-      && !ev.event.toLowerCase().includes('completed')) return false;
+      && !ev.event.toLowerCase().includes('completed')) {
+      if (auditOnce(`drop-stale:${ev.eventSeq}:${ev.event}`)) {
+        log('transition_event_dropped', {
+          reason: 'stale-before-pair', eventSeq: ev.eventSeq,
+          generation: ev.generation,
+          extra: { nativeEvent: ev.event, seqAtCreate: prepared.seqAtCreate },
+        });
+      }
+      return false;
+    }
     if (!eventMatchesPair(ev)) {
-      log('transition_event_stale', { eventSeq: ev.eventSeq });
+      log('transition_event_stale', {
+        eventSeq: ev.eventSeq, generation: ev.generation,
+        reason: 'pair-mismatch',
+        extra: { nativeEvent: ev.event, evToTrackId: ev.toTrackId,
+          nativeNextId: prepared.nativeNextId },
+      });
       return false;
     }
     const name = ev.event.toLowerCase();
     const detail = {
-      eventSeq: ev.eventSeq, generation: ev.generation, plan: ev.plan,
+      eventSeq: ev.eventSeq, generation: ev.generation,
+      nextGeneration: ev.nextGeneration, result: ev.result || null,
+      stage: ev.stage || null, plan: ev.plan,
+      extra: { nativeEvent: ev.event, nativeState: ev.state,
+        fromTrackId: ev.fromTrackId || null,
+        toTrackId: ev.toTrackId || null,
+        positionMs: Number.isFinite(ev.positionMs) ? ev.positionMs : null,
+        durationMs: Number.isFinite(ev.durationMs) ? ev.durationMs : null },
     };
     // Dispatch by event NAME first; the carried state is only a
     // fallback for nameless payloads. The bridges record
@@ -502,13 +646,25 @@ export function createAudioTransitionController(
       && prepared !== null,
     getPrepared: () => (prepared ? { ...prepared, state } : null),
 
-    async prepare({ settings, currentTrack, nextTrack, nextIndex, stream, force = false } = {}) {
+    async prepare({ settings, currentTrack, nextTrack, nextIndex, stream, force = false, reason = 'unspecified' } = {}) {
       // A stored 'automix' migrates to Crossfade at the
       // profile's crossfadeDurationMs (settings service does the
       // same; this guards stale callers/snapshots).
       const mode = settings?.audioTransitionMode === 'automix'
         ? 'crossfade' : settings?.audioTransitionMode;
       if (!mode || mode === 'off' || !nextTrack || !stream?.url) {
+        const skipReason = !mode || mode === 'off' ? 'mode-off'
+          : !nextTrack ? 'no-next-track' : 'no-stream-url';
+        if (auditOnce(`prepare-skip:${skipReason}:${nextIndex}:`
+          + `${audioTransitionTrackKey(nextTrack)}`)) {
+          log('transition_prepare_skipped', {
+            mode: mode || null, reason: skipReason,
+            prepareReason: reason, nextIndex: nextIndex ?? null,
+            currentKey: audioTransitionTrackKey(currentTrack) || null,
+            nextKey: audioTransitionTrackKey(nextTrack) || null,
+            nextTitle: nextTrack?.title || null,
+          });
+        }
         // Any stale pair must die, whatever the reason the new
         // pair is unavailable (mode off, queue shrank, no URL,
         // provider blocked): it must never suppress finish.
@@ -528,7 +684,15 @@ export function createAudioTransitionController(
         const samePair = prepared.currentKey === audioTransitionTrackKey(currentTrack)
           && prepared.nextKey === audioTransitionTrackKey(nextTrack)
           && prepared.nextIndex === nextIndex;
-        if (!samePair) log('transition_prepare_deferred', { mode });
+        if (auditOnce(`prepare-deferred:${prepared.transitionId}:`
+          + `${samePair}:${nextIndex}`)) log('transition_prepare_deferred', {
+          mode, prepareReason: reason,
+          reason: samePair ? 'already-crossfading-same-pair'
+            : 'crossfading-different-pair',
+          extra: { requestedNextKey:
+            audioTransitionTrackKey(nextTrack) || null,
+            requestedNextIndex: nextIndex ?? null },
+        });
         return samePair;
       }
       const key = [
@@ -541,23 +705,55 @@ export function createAudioTransitionController(
       ].join('::');
       if (!force && prepared?.key === key
         && ['preparing', 'planned', 'crossfading'].includes(state)) {
+        if (auditOnce(`prepare-dedupe:${prepared.transitionId}:${state}`)) {
+          log('transition_prepare_deduped', {
+            mode, prepareReason: reason,
+            reason: `already-${state}`,
+          });
+        }
         return true;
       }
-      if (!force && preparingKey === key) return true;
+      if (!force && preparingKey === key) {
+        if (auditOnce(`prepare-dedupe-inflight:${lastTransitionId}`)) {
+          log('transition_prepare_deduped', {
+            mode, prepareReason: reason, reason: 'prepare-in-flight',
+          });
+        }
+        return true;
+      }
       // A pair that just fell back/failed (provider blocked,
       // invalid plan) is not retried every status tick; the
       // normal advance owns the end until the pair changes.
       if (!force && failedKey === key
-        && Date.now() - failedAtMs < 30000) return false;
+        && Date.now() - failedAtMs < 30000) {
+        if (auditOnce(`prepare-cooldown:${failedAtMs}`)) {
+          log('transition_prepare_skipped', {
+            mode, prepareReason: reason, reason: 'failed-pair-cooldown',
+            nextIndex: nextIndex ?? null,
+            currentKey: audioTransitionTrackKey(currentTrack) || null,
+            nextKey: audioTransitionTrackKey(nextTrack) || null,
+            nextTitle: nextTrack?.title || null,
+            extra: { cooldownRemainingMs:
+              Math.max(0, 30000 - (Date.now() - failedAtMs)) },
+          });
+        }
+        return false;
+      }
       const myEpoch = ++epoch;
       preparingKey = key;
       const nativeNextId = String(
         nextTrack.videoId || nextTrack.id || '',
       );
+      const transitionId = `tx-${++transitionCounter}`;
+      lastTransitionId = transitionId;
       prepared = {
         key,
+        transitionId,
+        prepareReason: reason,
         currentKey: audioTransitionTrackKey(currentTrack),
         nextKey: audioTransitionTrackKey(nextTrack),
+        currentTitle: currentTrack?.title || '',
+        nextTitle: nextTrack?.title || '',
         nativeNextId,
         nextIndex,
         nextTrack,
@@ -568,12 +764,42 @@ export function createAudioTransitionController(
         seqAtCreate: lastEventSeq,
       };
       setState('preparing', 'prepare-requested');
-      log('transition_prepare_started', { mode });
+      log('transition_prepare_started', {
+        mode, prepareReason: reason, reason: 'prepare-next-selected',
+        extra: {
+          force: force === true,
+          crossfadeDurationMs: settings.crossfadeDurationMs ?? null,
+          currentDurationMs: parseTrackDurationMs(currentTrack),
+          nextDurationMs: parseTrackDurationMs(nextTrack),
+          // Extraction evidence for the selected stream (the
+          // extraction itself is logged by prefetchService with
+          // the same track id/title): format only, never the URL.
+          streamExt: stream.ext || null,
+          streamProtocol: stream.protocol || null,
+          streamMimeType: stream.mimeType || null,
+          streamFromCache: stream.fromCache === true,
+          extractionLatencyMs: Number.isFinite(stream.latencyMs)
+            ? stream.latencyMs : null,
+          streamAgeMs: stream.obtainedAt
+            ? Math.max(0, Date.now() - stream.obtainedAt) : null,
+          streamExpiresInMs: stream.expiresAt
+            ? stream.expiresAt - Date.now() : null,
+          resolvedKind: stream.resolvedKind || null,
+        },
+      });
       const engine = await resolveEngine();
-      if (myEpoch !== epoch) return false; // superseded/cancelled
+      if (myEpoch !== epoch) {
+        log('transition_prepare_superseded', {
+          mode, prepareReason: reason, reason: 'superseded-before-engine',
+        });
+        return false; // superseded/cancelled
+      }
       if (!engine
         || typeof engine.prepareNext !== 'function'
         || typeof engine.setTransitionMode !== 'function') {
+        log('transition_prepare_failed', {
+          mode, prepareReason: reason, reason: 'engine-api-unavailable',
+        });
         clearPair('fallback', 'engine-api-unavailable');
         return false;
       }
@@ -582,11 +808,30 @@ export function createAudioTransitionController(
         const modeStatus = await engine.setTransitionMode({
           mode,
           crossfadeDurationMs: settings.crossfadeDurationMs,
+          transitionId,
+          reason: `prepare:${reason}`,
           });
+        const modeEv = normalizeNativeEvent(modeStatus);
+        log('transition_mode_set', {
+          mode, prepareReason: reason, reason: 'before-prepare-next',
+          result: modeEv?.result || null, stage: modeEv?.stage || null,
+          eventSeq: modeEv?.eventSeq || null,
+          generation: modeEv?.generation || null,
+          extra: { crossfadeDurationMs:
+              settings.crossfadeDurationMs ?? null,
+            nativeEvent: modeEv?.event || null,
+            nativeState: modeEv?.state || null },
+        });
         // Advance eventSeq past stale copies, but never let a
         // preserved completed state complete the new pair.
         if (modeStatus && String(modeStatus.transition?.event || modeStatus.transitionEvent || '').toLowerCase().includes('modechanged')) handleNativeEvent(modeStatus);
-        if (myEpoch !== epoch) return false;
+        if (myEpoch !== epoch) {
+          log('transition_prepare_superseded', {
+            mode, prepareReason: reason,
+            reason: 'superseded-after-mode-set',
+          });
+          return false;
+        }
         status = await engine.prepareNext({
           trackId: nativeNextId,
           uri: stream.url,
@@ -598,8 +843,15 @@ export function createAudioTransitionController(
           durationMs: parseTrackDurationMs(nextTrack),
           mode,
           crossfadeDurationMs: settings.crossfadeDurationMs,
+          transitionId,
+          reason,
           });
-      } catch (_) {
+      } catch (error) {
+        log('transition_prepare_failed', {
+          mode, prepareReason: reason, reason: 'prepare-threw',
+          extra: { errorName: error?.name || 'Error',
+            errorCode: error?.code || null },
+        });
         if (myEpoch === epoch) clearPair('failed', 'prepare-threw');
         return false;
       }
@@ -608,15 +860,34 @@ export function createAudioTransitionController(
         // flight: make sure the engine drops this pair too --
         // unless a newer pair already owns the deck, whose
         // preparation this cancel would kill instead.
+        log('transition_prepare_superseded', {
+          mode, prepareReason: reason,
+          reason: prepared ? 'newer-pair-owns-deck'
+            : 'cancelled-in-flight',
+          transitionId,
+        });
         if (prepared) return false;
         await callEngine(
           ['cancelPrepareNext', 'cancelTransition'],
-          { reason: 'superseded' },
+          { reason: 'superseded', transitionId },
         ).catch(() => null);
         return false;
       }
       preparingKey = null;
       const ev = normalizeNativeEvent(status);
+      log('transition_prepare_result', {
+        mode, prepareReason: reason,
+        reason: ev?.result || 'no-native-status',
+        result: ev?.result || null, stage: ev?.stage || null,
+        eventSeq: ev?.eventSeq || null,
+        generation: ev?.generation || null,
+        nextGeneration: ev?.nextGeneration || null,
+        plan: ev?.plan || null,
+        extra: { nativeEvent: ev?.event || null,
+          nativeState: ev?.state || null,
+          fromTrackId: ev?.fromTrackId || null,
+          toTrackId: ev?.toTrackId || null },
+      });
       if (ev && (ev.result === 'failure' || ev.result === 'invalid-state')
         && ev.state !== 'crossfading') {
         clearPair('fallback', ev.stage || 'prepare-refused');
@@ -658,11 +929,14 @@ export function createAudioTransitionController(
     abandon(reason) {
       if (!prepared && !preparingKey) return false;
       if (prepared?.nextKey) lastReconciledKey = prepared.nextKey;
+      const abandonedId = prepared?.transitionId || lastTransitionId;
       epoch += 1;
       prepared = null;
       preparingKey = null;
       setState('cancelled', reason || 'abandoned');
-      log('transition_abandoned', { reason: reason || 'abandoned' });
+      log('transition_abandoned', {
+        reason: reason || 'abandoned', transitionId: abandonedId,
+      });
       return true;
     },
 
@@ -683,6 +957,15 @@ export function createAudioTransitionController(
     adopt(snap) {
       if (!snap?.prepared || prepared) return false;
       prepared = { ...snap.prepared };
+      if (prepared.transitionId) {
+        lastTransitionId = prepared.transitionId;
+        // Never reuse an adopted transitionId for a later pair.
+        const adopted = Number(String(prepared.transitionId)
+          .replace(/^tx-/, ''));
+        if (Number.isFinite(adopted)) {
+          transitionCounter = Math.max(transitionCounter, adopted);
+        }
+      }
       lastEventSeq = Math.max(lastEventSeq, snap.lastEventSeq || 0);
       lastReason = snap.lastReason || '';
       playbackPlaying = snap.playbackPlaying !== false;
@@ -722,8 +1005,10 @@ export function createAudioTransitionController(
     cancel: cancelPrepared,
 
     async cancelAndReprepare(args) {
-      await cancelPrepared('seek');
-      return controller.prepare({ ...args, force: true });
+      await cancelPrepared(args?.cancelReason || 'seek');
+      return controller.prepare({
+        ...args, force: true, reason: args?.reason || 'seek-reprepare',
+      });
     },
   };
   return controller;

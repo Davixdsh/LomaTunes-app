@@ -79,6 +79,10 @@ struct AudioEngineLoadRequest {
   bool muted = false;
   bool shouldPlay = true;
   uint64_t generation = 0; // JS correlation id for diagnostics
+  // Crossfade audit correlation (diagnostic only): JS
+  // transition id + why prepareNext was requested.
+  std::string transitionId;
+  std::string auditReason;
 };
 
 struct WasapiProbeResult {

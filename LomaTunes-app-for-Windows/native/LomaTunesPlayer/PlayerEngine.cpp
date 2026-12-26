@@ -2177,6 +2177,8 @@ std::string PlayerEngine::PrepareNext(std::string trackJson) {
                                 GetNumber(track, L"durationMillis", 0)));
     request.generation = static_cast<uint64_t>(
         std::max(0.0, GetNumber(track, L"generation", 0)));
+    request.transitionId = GetString(track, L"transitionId");
+    request.auditReason = GetString(track, L"auditReason");
     if (track.HasKey(L"headers") &&
         track.GetNamedValue(L"headers").ValueType() ==
             JsonValueType::Object) {

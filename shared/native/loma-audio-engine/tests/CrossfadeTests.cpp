@@ -133,3 +133,45 @@ TEST(crossfade_golden_render_unchanged) {
     if (out[i * kChannels] != expected) break;
   }
 }
+
+TEST(crossfade_audit_observability) {
+  // Diagnostic mirrors only: updatePlan/nextReady/gains/fade
+  // position are observable without changing rendered samples
+  // (golden test above pins the samples bit-exactly).
+  FakeSource srcA(96000, 0.4f), srcB(96000, -0.3f);
+  TransitionPlan plan;
+  plan.kind = TransitionKind::Crossfade;
+  plan.crossfade = CrossfadePlan{48000, 48000, 96000};
+  Mixer mixer(srcA, srcB, plan, 24000);
+  CHECK(mixer.updatePlanCalls() == 0);
+  TransitionPlan refined = plan;
+  refined.crossfade.startFrame = 0;
+  CHECK(mixer.updatePlan(refined));
+  CHECK(mixer.updatePlanCalls() == 1);
+  CHECK(mixer.updatePlanAccepted() == 1);
+  CHECK(mixer.updatePlanRejected() == 0);
+  CHECK(mixer.lastUpdatePlanStartFrame() == 0);
+  CHECK(mixer.lastUpdatePlanFadeFrames() == 48000);
+  std::vector<float> out(24000 * kChannels);
+  mixer.render(out.data(), 24000); // adopts plan, fades halfway
+  CHECK(mixer.phase() == Phase::Crossfading);
+  CHECK(mixer.nextReadyEvaluations() >= 1);
+  CHECK(mixer.lastNextReady());
+  CHECK(mixer.lastNextAvailableFrames() >= 24000);
+  CHECK(mixer.fadePositionFrames() == 24000);
+  CHECK(mixer.activeFadeFrames() == 48000);
+  float gA, gB;
+  Mixer::gains(23999.0 / 47999.0, gA, gB);
+  CHECK_NEAR(mixer.gainCurrent(), gA, 1e-6);
+  CHECK_NEAR(mixer.gainNext(), gB, 1e-6);
+  CHECK(mixer.fadeArmed());
+  // updatePlan during the fade is rejected and recorded.
+  CHECK(!mixer.updatePlan(plan));
+  CHECK(mixer.updatePlanCalls() == 2);
+  CHECK(mixer.updatePlanRejected() == 1);
+  mixer.render(out.data(), 24000); // completes the fade
+  CHECK(mixer.phase() == Phase::After);
+  CHECK(mixer.gainCurrent() == 0.0f);
+  CHECK(mixer.gainNext() == 1.0f);
+  CHECK(mixer.fadePositionFrames() == 48000);
+}

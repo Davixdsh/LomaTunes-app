@@ -41,6 +41,11 @@ struct Track {
   std::vector<std::pair<std::string, std::string>> headers;
   double startSeconds = 0.0; // initial position (flip/seek restore)
   bool playOnLoad = true;    // false: load paused at startSeconds
+  // Instrumented-audit correlation (diagnostic only, never
+  // affects playback): JS transition id + why prepareNext was
+  // requested. Sanitized before logging; empty = untracked.
+  std::string auditId;
+  std::string auditReason;
 };
 
 enum class State {
@@ -58,7 +63,12 @@ enum class EventType {
   // Appended after EngineStopped to preserve existing ordinals.
   // A transition plan was computed/refined for the prepared next
   // (see Event::transition); not a playback state change.
-  TransitionPlanned
+  TransitionPlanned,
+  // Instrumented-audit diagnostic line (Event::audit): prepare /
+  // decoder / buffer / planning / gains / cancellation evidence.
+  // Diagnostic only: bridges log it and must not treat it as a
+  // playback or transition state change.
+  TransitionDiagnostic
 };
 
 // How the current -> prepared-next transition is planned.
@@ -125,6 +135,10 @@ struct Event {
   // track is prepared). On CrossfadeStarted/Completed this is
   // the plan being executed.
   TransitionDiagnostics transition;
+  // TransitionDiagnostic only: one sanitized key=value audit
+  // line (tx/ev/deck/ids/numbers/enums; never input URLs,
+  // headers, cookies or tokens), bounded length.
+  std::string audit;
 };
 
 struct Config {

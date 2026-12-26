@@ -44,7 +44,7 @@ import * as YtDlpBridge from '../../native/YtDlpBridge';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import { reportPlay } from '../../services/musicService';
 import { recordRecommendationSignal, recommendationSongKey } from '../../services/recommendationProfileService';
-import { cancelPrefetch, clearPrefetchState, getPrefetchedStream, onPrefetchChange } from '../../services/prefetchService';
+import { cancelPrefetch, clearPrefetchState, getPrefetchedStream, getPrefetchState, onPrefetchChange } from '../../services/prefetchService';
 import { getPlayerSettings, onPlayerSettingsChange } from '../../services/playerSettingsService';
 import { createAudioTransitionController, audioTransitionTrackKey, parseTrackDurationMs } from '../../utils/audioTransitionController';
 import { reportYouTubeHistory } from '../../services/youtubeHistoryService';
@@ -211,14 +211,35 @@ export default function usePlayerPlayback({
       getEngine: async () => import('../../services/audioEngineService'),
       onStateChange: (snap) => transitionCallbacksRef.current.onAudioTransitionState?.(snap),
       onDiagnostic: (diag) => {
-        logEvent('PLAYER', 'Transição de áudio', {
+        // Crossfade audit (diagnostic only): one PLAYER line per
+        // controller/native audit event, correlated by
+        // transitionId, in Diagnóstico e Logs (Perfil > Copiar).
+        logEvent('PLAYER', `Crossfade audit: ${diag.event}`, {
+          level: /failed|fallback|dropped|stale/.test(diag.event)
+            ? 'warn' : 'info',
           detail: {
-            event: diag.event, state: diag.state, mode: diag.mode,
+            auditEvent: diag.event,
+            transitionId: diag.transitionId || null,
+            state: diag.state, mode: diag.mode,
+            currentKey: diag.currentKey || null,
+            nextKey: diag.nextKey || null,
+            currentTitle: diag.currentTitle || null,
+            nextTitle: diag.nextTitle || null,
             nextIndex: diag.nextIndex, reason: diag.reason,
+            prepareReason: diag.prepareReason || null,
             eventSeq: diag.eventSeq, generation: diag.generation,
+            nextGeneration: diag.nextGeneration || null,
+            result: diag.result || null, stage: diag.stage || null,
             planKind: diag.plan?.kind || null,
+            planValid: diag.plan?.validPlan ?? diag.plan?.valid ?? null,
             fadeSeconds: diag.plan?.fadeSeconds ?? null,
+            startInSeconds: diag.plan?.startInSeconds ?? null,
+            exitSeconds: diag.plan?.exitSeconds ?? null,
+            entrySeconds: diag.plan?.entrySeconds ?? null,
+            planRevision: diag.plan?.planRevision ?? null,
             fallbackReason: diag.plan?.fallbackReason || null,
+            native: diag.audit || null,
+            extra: diag.extra || null,
           },
         });
       },
@@ -327,8 +348,12 @@ export default function usePlayerPlayback({
           lastSignalledSongKey = songKey;
           finishedSongKey = null;
         }
-        logEvent('PLAYER', 'Transição de áudio concluída', {
-          detail: { mode: done.mode, source: done.source, nextIndex },
+        logEvent('PLAYER', 'Crossfade audit: identity_promoted', {
+          detail: { auditEvent: 'identity_promoted',
+            transitionId: done.transitionId || null,
+            mode: done.mode, source: done.source, nextIndex,
+            nextKey: done.nextKey || null,
+            positionMs: incomingPosition },
         });
         callbacks.scheduleQueuePrefetch?.();
       },
@@ -338,18 +363,52 @@ export default function usePlayerPlayback({
   const buildAudioTransitionArgs = useCallback(async (settingsOverride) => {
     const settings = settingsOverride || await getPlayerSettings();
     playerSettingsRef.current = settings;
-    if (settings.audioTransitionMode === 'off'
-      || mediaTypeRef.current !== 'audio') return { settings, args: null };
     const idx = queueIndexRef.current;
     const q = queueRef.current || [];
     const nextTrack = q[idx + 1];
-    if (!nextTrack) return { settings, args: null };
+    const selection = {
+      queueIndex: idx, nextIndex: idx + 1,
+      currentKey: audioTransitionTrackKey(
+        currentTrackRef.current || q[idx]) || null,
+      currentTitle: (currentTrackRef.current || q[idx])?.title || null,
+      nextKey: audioTransitionTrackKey(nextTrack) || null,
+      nextTitle: nextTrack?.title || null,
+      mode: settings.audioTransitionMode || null,
+      crossfadeDurationMs: settings.crossfadeDurationMs ?? null,
+      mediaType: mediaTypeRef.current,
+    };
+    if (settings.audioTransitionMode === 'off'
+      || mediaTypeRef.current !== 'audio') {
+      return { settings, args: null, selection,
+        skipReason: settings.audioTransitionMode === 'off'
+          ? 'mode-off' : 'video-mode' };
+    }
+    if (!nextTrack) {
+      return { settings, args: null, selection,
+        skipReason: 'queue-end-no-next' };
+    }
     // Only a URL the existing prefetch already resolved: preparing
     // never starts a new extraction of its own.
     const stream = getPrefetchedStream(nextTrack, 'audio');
-    if (!stream?.url) return { settings, args: null };
+    if (!stream?.url) {
+      // Why the extraction is not usable yet: still running,
+      // failed (code/category), unavailable, expired or absent.
+      const prefetch = getPrefetchState(nextTrack, 'audio');
+      return { settings, args: null, selection,
+        skipReason: 'extraction-not-ready',
+        extraction: {
+          status: prefetch?.status || 'absent',
+          errorCode: prefetch?.errorCode || null,
+          errorCategory: prefetch?.errorCategory || null,
+          unavailableReason: prefetch?.unavailableReason || null,
+          latencyMs: prefetch?.latencyMs ?? null,
+          retryAfterMs: prefetch?.retryAfterAt
+            ? Math.max(0, prefetch.retryAfterAt - Date.now()) : null,
+        } };
+    }
     return {
       settings,
+      selection,
       args: {
         settings,
         currentTrack: currentTrackRef.current || q[idx],
@@ -360,15 +419,45 @@ export default function usePlayerPlayback({
     };
   }, []);
 
+  // Audit dedupe for prepare-skipped: the status tick retries
+  // every second while extraction is pending; one line per
+  // distinct selection+reason+extraction state is the evidence.
+  const auditSkipSignatureRef = useRef('');
+
   const prepareAudioTransition = useCallback(async (options = {}) => {
+    const prepareReason = options.reason || 'unspecified';
     // Mid-flip the audio pair belongs to the outgoing mode: the
     // status tick re-preparing here let a fade start under the
     // clip, promoting identity over the video of the previous
     // track. The flip load cancels the planned pair; a sounding
     // fade blocks the flip instead (handleMediaTypeChange).
-    if (modeSwitchingRef.current) return false;
-    const { settings, args } = await buildAudioTransitionArgs(options.settings);
+    if (modeSwitchingRef.current) {
+      const signature = `mode-switching:${prepareReason}`;
+      if (auditSkipSignatureRef.current !== signature) {
+        auditSkipSignatureRef.current = signature;
+        logEvent('PLAYER', 'Crossfade audit: prepare_skipped', {
+          detail: { auditEvent: 'prepare_skipped',
+            reason: 'mode-switching', prepareReason },
+        });
+      }
+      return false;
+    }
+    const { settings, args, selection, skipReason, extraction } =
+      await buildAudioTransitionArgs(options.settings);
     if (!args) {
+      const signature = [skipReason, selection?.currentKey,
+        selection?.nextKey, extraction?.status,
+        extraction?.errorCode].join(':');
+      if (auditSkipSignatureRef.current !== signature) {
+        auditSkipSignatureRef.current = signature;
+        logEvent('PLAYER', 'Crossfade audit: prepare_skipped', {
+          level: skipReason === 'extraction-not-ready'
+            && extraction?.status === 'error' ? 'warn' : 'info',
+          detail: { auditEvent: 'prepare_skipped',
+            reason: skipReason, prepareReason, ...selection,
+            extraction: extraction || null },
+        });
+      }
       // Mode off, video, queue end/shrunk, or next URL not
       // resolved (provider blocked): any stale pair dies here
       // so it can never suppress the normal advance.
@@ -377,18 +466,30 @@ export default function usePlayerPlayback({
       );
       return false;
     }
-    return audioTransitionRef.current.prepare({ ...args, force: options.force === true });
+    auditSkipSignatureRef.current = '';
+    return audioTransitionRef.current.prepare({
+      ...args, force: options.force === true, reason: prepareReason,
+    });
   }, [buildAudioTransitionArgs]);
 
   // Seek cancels the prepared overlap (timed against the old
   // position) and re-prepares it from the new one.
   const reprepareAudioTransitionAfterSeek = useCallback(async () => {
-    const { args } = await buildAudioTransitionArgs();
+    const { args, selection, skipReason, extraction } =
+      await buildAudioTransitionArgs();
+    logEvent('PLAYER', 'Crossfade audit: seek_reprepare', {
+      detail: { auditEvent: 'seek_reprepare',
+        reason: args ? 'seek' : skipReason, ...selection,
+        extraction: extraction || null,
+        positionMs: positionRef.current ?? null },
+    });
     if (!args) {
       await audioTransitionRef.current.cancel('seek');
       return false;
     }
-    return audioTransitionRef.current.cancelAndReprepare(args);
+    return audioTransitionRef.current.cancelAndReprepare({
+      ...args, reason: 'seek-reprepare', cancelReason: 'seek',
+    });
   }, [buildAudioTransitionArgs]);
 
   useEffect(() => {
@@ -410,16 +511,16 @@ export default function usePlayerPlayback({
         detachedTransitionSession = null;
       }
     }
-    const refresh = (force) => {
+    const refresh = (force, reason = 'settings-change') => {
       getPlayerSettings().then((settings) => {
-        if (alive) void prepareAudioTransition({ settings, force });
+        if (alive) void prepareAudioTransition({ settings, force, reason });
       }).catch(() => {});
     };
-    refresh(false);
+    refresh(false, 'player-mount');
     // No force: the prepare key already covers mode/durations, so
     // a visual-lead-only change never re-prepares the audio overlap.
     const offSettings = onPlayerSettingsChange(() => refresh(false));
-    const offPrefetch = onPrefetchChange(() => { void prepareAudioTransition(); });
+    const offPrefetch = onPrefetchChange(() => { void prepareAudioTransition({ reason: 'prefetch-change' }); });
     // Native transition events are the primary state source
     // (planned/started/completed/fallback); status snapshots are
     // the complement, deduped by eventSeq in the controller.
@@ -1185,7 +1286,7 @@ export default function usePlayerPlayback({
       // pairs when the next track/URL is unavailable.
       if (generation === loadGenerationRef.current
         && mediaTypeRef.current === 'audio') {
-        void prepareAudioTransition();
+        void prepareAudioTransition({ reason: 'load-finished' });
       }
     }
   };
@@ -1431,7 +1532,7 @@ export default function usePlayerPlayback({
         && playerSettingsRef.current.audioTransitionMode !== 'off'
         && monotonicNowMs() - audioTransitionPrepareAtRef.current >= 1000) {
         audioTransitionPrepareAtRef.current = monotonicNowMs();
-        void prepareAudioTransition();
+        void prepareAudioTransition({ reason: 'status-tick' });
       }
       if (videoSource?.refreshOperationId && videoRefreshLoggedRef.current !== videoSource.refreshOperationId) {
         logEvent('REFRESH', 'URL renovada carregada pelo player de vídeo', { level: 'success', detail: { operationId: videoSource.refreshOperationId, type: 'video', stage: 'used' } });

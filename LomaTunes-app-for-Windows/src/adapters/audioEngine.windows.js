@@ -86,6 +86,9 @@ export function parseTransition(raw) {
     durationMillis: Number(transition.durationMillis) || 0,
     plan: transition.plan && typeof transition.plan === 'object'
       ? transition.plan : null,
+    // Crossfade audit line from the native core (diagnostic
+    // only; controller logs it, never treats it as state).
+    audit: typeof transition.audit === 'string' ? transition.audit : '',
   };
 }
 
@@ -153,6 +156,9 @@ export async function prepareNext(track) {
     artist: track?.artist || nested.artist || '',
     album: track?.album || nested.album || '',
     artworkUrl: track?.artworkUrl || nested.artworkUrl || '',
+    // Audit correlation id + why prepareNext was requested.
+    transitionId: String(track?.transitionId || '').slice(0, 64),
+    auditReason: String(track?.reason || '').slice(0, 64),
   };
   return parseNativeStatus(
     await nativePlayer().prepareNext(JSON.stringify(request)),
