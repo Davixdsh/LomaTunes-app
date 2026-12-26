@@ -90,7 +90,7 @@ test('0.5.3 CPU: prefetch window, breaker, scaleX, memo, throttles', () => {
   const prefetch = android('src/services/prefetchService.js');
   assert.match(prefetch, /Clip tasks after every audio task/);
   assert.match(prefetch, /\? '720p' : null/);
-  assert.match(prefetch, /CIRCUIT_BREAKER_MS = 5 \* 60 \* 1000/);
+  assert.match(android('src/services/prefetchBackoff.js'), /CIRCUIT_BREAKER_MS = 5 \* 60 \* 1000/);
   assert.match(prefetch, /tripCircuitBreaker\(result\?\.code\)/);
   assert.match(prefetch, /scheduleBreakerRetry\(payload\)/);
   assert.match(prefetch, /if \(key !== lastScheduleKey\) retryAttempts = 0;/);
