@@ -53,7 +53,16 @@ function DurationSlider({
   };
   const fromLocationX = (x) => {
     const { valueMs: value, minMs: min, maxMs: max } = latestRef.current;
-    if (!widthRef.current || x == null) return value;
+    // Sanity: a track-local locationX must be a finite offset
+    // inside the track. Anything else (missing, NaN, negative,
+    // or a window/page-sized coordinate some hosts report) is
+    // not a position on this slider -- keep the current value
+    // instead of clamping it into a jump to min/max on grant.
+    // The pageX delta then drives the drag from there.
+    if (!widthRef.current || !Number.isFinite(x)
+      || x < 0 || x > widthRef.current) {
+      return dragRef.current ? dragRef.current.lastMs : value;
+    }
     return snap(min + (x / widthRef.current) * (max - min));
   };
   // Drag position from pageX, not locationX: on Windows
@@ -109,6 +118,15 @@ function DurationSlider({
     onPanResponderTerminate: () => finish(
       dragRef.current ? dragRef.current.lastMs : latestRef.current.valueMs),
   })).current;
+  // Unmounting mid-drag (menu closed, mode row swapped by a
+  // settings load) never delivers release/terminate, so the
+  // panel's scroll lock would stay on: release it here.
+  useEffect(() => () => {
+    if (dragRef.current) {
+      dragRef.current = null;
+      latestRef.current.onDraggingChange?.(false);
+    }
+  }, []);
   const shownMs = dragMs != null ? dragMs : valueMs;
   const ratio = maxMs > minMs
     ? Math.min(1, Math.max(0, (shownMs - minMs) / (maxMs - minMs))) : 0;
@@ -155,6 +173,25 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
   // otherwise capture the pointer mid-drag and starve the slider
   // of move events.
   const [sliderDragging, setSliderDragging] = useState(false);
+  // The state above starts at the new-profile defaults
+  // (Crossfade checked, its slider shown). Until the persisted
+  // settings for THIS open have loaded, the panel stays
+  // invisible (render below): a profile stored as off/AutoMix
+  // must never flash the Crossfade check/slider first. Reset
+  // synchronously on the visible transition -- an effect would
+  // run after the first visible frame -- and drop the scroll
+  // lock and stale panel height on close for the same reason.
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [wasVisible, setWasVisible] = useState(false);
+  if (visible !== wasVisible) {
+    setWasVisible(visible);
+    if (visible) {
+      setSettingsLoaded(false);
+      setPanelContentHeight(0);
+    } else {
+      setSliderDragging(false);
+    }
+  }
   // Panel height is bounded by the real window, not by the
   // overlay: on Windows the modal wrapper is taller than the
   // screen (overscan), so a percentage maxHeight let the panel
@@ -233,12 +270,23 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
   };
 
   useEffect(() => {
-    if (!visible) return undefined;
+    if (!visible) {
+      // Closed mid-drag: the slider's release may never arrive,
+      // so the scroll lock must not survive into the next open.
+      setSliderDragging(false);
+      return undefined;
+    }
     setSliderDragging(false);
     let alive = true;
     getPlayerSettings().then((settings) => {
-      if (alive) applyPlayerSettings(settings);
-    }).catch(() => {});
+      if (!alive) return;
+      applyPlayerSettings(settings);
+      setSettingsLoaded(true);
+    }).catch(() => {
+      // Never leave the panel invisible on a storage failure:
+      // the defaults already in state are what would show.
+      if (alive) setSettingsLoaded(true);
+    });
     FocusManager.setActiveGroups(['player-settings-menu'], 'player-settings-menu');
     const focusTimer = setTimeout(
       () => FocusManager.focus('player-settings-lyrics'), 0);
@@ -386,13 +434,19 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
           onPress={onClose}
         >
           <View
-            // Invisible (and untouchable) for the one frame until
-            // the overlay rect is measured and the panel position
-            // is converted to overlay-local coordinates.
-            pointerEvents={overlayOrigin ? 'auto' : 'none'}
+            // Invisible (and untouchable) until the overlay rect
+            // is measured (panel position converted to
+            // overlay-local coordinates) AND this open's
+            // persisted settings have loaded, so neither the
+            // unconverted position nor the default Crossfade
+            // check/slider ever flashes for off/AutoMix profiles.
+            pointerEvents={overlayOrigin && settingsLoaded ? 'auto' : 'none'}
             style={[
               styles.panelWrap, panelStyle,
-              { width: panelWidth, opacity: overlayOrigin ? 1 : 0 },
+              {
+                width: panelWidth,
+                opacity: overlayOrigin && settingsLoaded ? 1 : 0,
+              },
             ]}
             onStartShouldSetResponder={() => true}
           >

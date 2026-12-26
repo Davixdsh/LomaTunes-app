@@ -85,9 +85,21 @@ std::wstring TrimWide(std::wstring value) {
               value.end());
   return value;
 }
-bool EndsWithCredit(std::wstring const& value, std::wstring const& credit) {
-  // True when value already ends with "• <credit>" (any case,
-  // flexible spacing around the bullet).
+bool EndsWithCredit(std::wstring const& value, std::wstring const& credit,
+                    std::wstring* baseOut = nullptr,
+                    bool* hadBulletOut = nullptr) {
+  // True when value already ends with the credit, in either
+  // bullet spelling JS has ever produced -- "· <credit>"
+  // (U+00B7, the current artist marking) or "• <credit>"
+  // (U+2022, the older marking / the album line) -- any case,
+  // flexible spacing around the bullet, or when the credit is
+  // the whole line (empty head, e.g. just "on LomaTunes").
+  // Recognizing only U+2022 made the native boundary append a
+  // second "· on LomaTunes" to the line JS had already marked
+  // with U+00B7. On a match, baseOut receives the line with the
+  // credit and its bullet stripped, so callers can re-emit the
+  // one exact spelling instead of passing a legacy variant
+  // through.
   std::wstring lower = value;
   std::transform(lower.begin(), lower.end(), lower.begin(),
                  [](wchar_t c) { return std::towlower(c); });
@@ -97,8 +109,17 @@ bool EndsWithCredit(std::wstring const& value, std::wstring const& credit) {
   if (lower.size() < suffix.size() ||
       lower.compare(lower.size() - suffix.size(), suffix.size(), suffix) != 0)
     return false;
-  std::wstring head = TrimWide(lower.substr(0, lower.size() - suffix.size()));
-  return !head.empty() && head.back() == L'\u2022';
+  std::wstring head =
+      TrimWide(value.substr(0, value.size() - suffix.size()));
+  if (head.empty()) {
+    if (baseOut) *baseOut = L"";
+    if (hadBulletOut) *hadBulletOut = false;
+    return true;
+  }
+  if (head.back() != L'\u00b7' && head.back() != L'\u2022') return false;
+  if (baseOut) *baseOut = TrimWide(head.substr(0, head.size() - 1));
+  if (hadBulletOut) *hadBulletOut = true;
+  return true;
 }
 std::wstring SmtcTitle(std::wstring const& title) {
   std::wstring trimmed = TrimWide(title);
@@ -108,13 +129,27 @@ std::wstring SmtcTitle(std::wstring const& title) {
 std::wstring SmtcArtistLine(std::wstring const& artist) {
   std::wstring trimmed = TrimWide(artist);
   if (trimmed.empty()) return L"on LomaTunes";
-  if (EndsWithCredit(trimmed, L"on LomaTunes")) return trimmed;
+  // Strip every trailing credit (a line doubled by the old
+  // U+2022-only check included), then emit exactly one in the
+  // exact "· on LomaTunes" spelling Davi asked for.
+  bool hadBullet = false;
+  std::wstring base;
+  while (EndsWithCredit(trimmed, L"on LomaTunes", &base, &hadBullet)) {
+    if (base.empty()) return hadBullet ? L"\u00b7 on LomaTunes"
+                                        : L"on LomaTunes";
+    trimmed = base;
+  }
   return trimmed + L" \u00b7 on LomaTunes";
 }
 std::wstring SmtcAlbumLine(std::wstring const& album) {
   std::wstring trimmed = TrimWide(album);
-  if (trimmed.empty() || trimmed == L"LomaTunes") return L"LomaTunes";
-  if (EndsWithCredit(trimmed, L"LomaTunes")) return trimmed;
+  if (trimmed.empty()) return L"LomaTunes";
+  bool hadBullet = false;
+  std::wstring base;
+  while (EndsWithCredit(trimmed, L"LomaTunes", &base, &hadBullet)) {
+    if (base.empty()) return L"LomaTunes";
+    trimmed = base;
+  }
   return trimmed + L" \u2022 LomaTunes";
 }
 int HttpStatusFrom(winrt::hresult_error const& error) {

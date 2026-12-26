@@ -86,7 +86,45 @@ test('panel position is converted from window to overlay-local coordinates', () 
     /bottom: panelStyle\.bottom\s*\+ overlayOrigin\.y \+ overlayOrigin\.height - windowHeight/);
   // No flash at the unconverted position before measuring, and
   // no stale rect reused on the next open.
-  assert.match(menu, /opacity: overlayOrigin \? 1 : 0/);
-  assert.match(menu, /pointerEvents=\{overlayOrigin \? 'auto' : 'none'\}/);
+  assert.match(menu, /opacity: overlayOrigin && settingsLoaded \? 1 : 0/);
+  assert.match(menu, /pointerEvents=\{overlayOrigin && settingsLoaded \? 'auto' : 'none'\}/);
   assert.match(menu, /setOverlayOrigin\(null\)/);
+});
+
+test('slider grant rejects insane locationX instead of jumping to an extreme', () => {
+  // A track-local locationX is a finite offset inside the
+  // track; missing/NaN/negative/window-sized values keep the
+  // current (or last dragged) value and let the pageX delta
+  // drive the drag, instead of clamping into min/max on grant.
+  assert.match(menu, /!Number\.isFinite\(x\)/);
+  assert.match(menu, /x < 0 \|\| x > widthRef\.current/);
+  assert.match(menu, /return dragRef\.current \? dragRef\.current\.lastMs : value/);
+  assert.match(menu, /onPanResponderGrant: \(event\) => \{\s*const value = fromLocationX\(event\.nativeEvent\.locationX\);/);
+});
+
+test('menu shows no Crossfade check/slider before persisted settings load', () => {
+  // Initial state is the new-profile default (Crossfade), so
+  // the panel stays invisible until this open's settings load;
+  // an off/AutoMix profile must not flash Crossfade first.
+  assert.match(menu, /const \[settingsLoaded, setSettingsLoaded\] = useState\(false\)/);
+  // Reset synchronously on the visible transition (an effect
+  // would run after the first visible frame), so reopening --
+  // e.g. after a profile switch -- cannot flash stale state.
+  assert.match(menu, /if \(visible !== wasVisible\) \{/);
+  assert.match(menu, /if \(visible\) \{\s*setSettingsLoaded\(false\);/);
+  assert.match(menu, /applyPlayerSettings\(settings\);\s*setSettingsLoaded\(true\);/);
+  // A storage failure still reveals the panel with defaults.
+  assert.match(menu, /\.catch\(\(\) => \{[^}]*setSettingsLoaded\(true\);/);
+  assert.match(menu, /opacity: overlayOrigin && settingsLoaded \? 1 : 0/);
+});
+
+test('scroll lock resets on slider unmount and on menu close', () => {
+  // Unmounting mid-drag never delivers release/terminate.
+  assert.match(menu, /useEffect\(\(\) => \(\) => \{\s*if \(dragRef\.current\) \{/);
+  assert.match(menu, /latestRef\.current\.onDraggingChange\?\.\(false\)/);
+  // Closing mid-drag drops the lock synchronously on the
+  // visible transition and again in the visibility effect, so
+  // it cannot survive into the next open.
+  assert.match(menu, /\} else \{\s*setSliderDragging\(false\);\s*\}/);
+  assert.match(menu, /if \(!visible\) \{\s*\/\/ Closed mid-drag[^\n]*\n[^\n]*\n\s*setSliderDragging\(false\);/);
 });

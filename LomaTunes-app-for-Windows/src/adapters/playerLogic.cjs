@@ -64,6 +64,37 @@ function extensionOf(source) {
   return match ? match[1].toLowerCase() : '';
 }
 
+// Same credit rule as the native SMTC boundary
+// (EndsWithCredit/SmtcArtistLine/SmtcAlbumLine in
+// PlayerEngine.cpp): a trailing credit counts only behind
+// either bullet (U+00B7 or the older U+2022) or as the whole
+// line (empty head). Every trailing credit is stripped --
+// including a line already doubled -- and exactly one is
+// re-emitted in the exact spelling, so JS output fed through
+// the native rule (and vice versa) never doubles the credit.
+function stripTrailingCredit(name, credit) {
+  let base = name;
+  let hadBullet = false;
+  let stripped = false;
+  for (;;) {
+    const bullet = base.match(
+      new RegExp(`^(.*?)\\s*[\\u00b7\\u2022]\\s*${credit}$`, 'i'));
+    if (bullet) {
+      base = bullet[1].trim();
+      hadBullet = true;
+      stripped = true;
+      continue;
+    }
+    if (new RegExp(`^${credit}$`, 'i').test(base)) {
+      base = '';
+      hadBullet = false;
+      stripped = true;
+    }
+    break;
+  }
+  return {base, hadBullet, stripped};
+}
+
 /**
  * Artist line for the SMTC flyout: Davi asked for "· on LomaTunes"
  * beside the artist name (the flyout does not show the album line in
@@ -72,12 +103,16 @@ function extensionOf(source) {
 function formatArtistLine(artist) {
   const name = typeof artist === 'string' ? artist.trim() : '';
   if (!name) return 'on LomaTunes';
-  return /[\u2022\u00b7]\s*on LomaTunes$/i.test(name) ? name.replace(/\u2022(\s*)On LomaTunes$/i, '\u00b7 on LomaTunes') : `${name} \u00b7 on LomaTunes`;
+  const {base, hadBullet, stripped} = stripTrailingCredit(name, 'on LomaTunes');
+  if (stripped && !base) return hadBullet ? '\u00b7 on LomaTunes' : 'on LomaTunes';
+  return `${base} \u00b7 on LomaTunes`;
 }
 
 function formatAlbumLine(album) {
   const name = typeof album === 'string' ? album.trim() : album?.name?.trim() || '';
-  return name ? `${name} • LomaTunes` : 'LomaTunes';
+  if (!name) return 'LomaTunes';
+  const {base} = stripTrailingCredit(name, 'LomaTunes');
+  return base ? `${base} \u2022 LomaTunes` : 'LomaTunes';
 }
 
 /**

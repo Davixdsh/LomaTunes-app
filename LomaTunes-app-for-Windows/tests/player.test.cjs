@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const {buildLoadRequest, normalizeStatus, statusError, upgradeArtworkUrl, formatAlbumLine} =
+const {buildLoadRequest, normalizeStatus, statusError, upgradeArtworkUrl, formatAlbumLine, formatArtistLine} =
   require('../src/adapters/playerLogic.cjs');
 
 const read = p => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
@@ -122,7 +122,7 @@ test('fabric video component registered and codegen present', () => {
   assert.ok(!view.includes('Microsoft.UI.Xaml'));
   assert.ok(view.includes('CreateForSystemVisual'));
   assert.ok(view.includes('RootVisualTarget'));
-  assert.ok(view.includes('WebVideoEngine::Instance().Attach(controller,'));
+  assert.match(view, /WebVideoEngine::Instance\(\)\.Attach\(\s*controller, self->m_dispatcher, self->m_surfaceGeneration\)/);
   assert.ok(view.includes('Destroying'), 'island teardown tied to view lifetime');
   assert.ok(!view.includes('CreateSurfaceBrush'), 'no empty brush surface');
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
@@ -191,12 +191,74 @@ test('SMTC app credit normalized natively on every metadata path', () => {
   assert.match(engine, /music\.Title\(SmtcTitle\(title\)\)/);
   assert.match(engine, /music\.Artist\(SmtcArtistLine\(artist\)\)/);
   assert.match(engine, /music\.AlbumTitle\(SmtcAlbumLine\(album\)\)/);
-  assert.match(engine, /EndsWithCredit\(trimmed, L"on LomaTunes"\)/);
+  assert.match(engine, /while \(EndsWithCredit\(trimmed, L"on LomaTunes", &base, &hadBullet\)\)/);
   assert.match(engine, /trimmed \+ L" \\u00b7 on LomaTunes"/);
   assert.match(engine, /trimmed \+ L" \\u2022 LomaTunes"/);
   // Raw artist must never reach the DisplayUpdater directly again.
   assert.doesNotMatch(engine, /music\.Artist\(artist\)/);
   assert.doesNotMatch(engine, /music\.AlbumTitle\(album\)/);
+});
+
+test('SMTC credit composition: JS line through the native rule never doubles', () => {
+  // Regression: EndsWithCredit recognized only the old U+2022
+  // bullet, so the native boundary appended a second credit to
+  // the "Artist · on LomaTunes" (U+00B7) line JS already marked.
+  // The native rule transcribed here is tied to the C++ source
+  // by the assertions below: both bullets, empty head (credit
+  // is the whole line), strip-and-re-emit normalization.
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.match(engine, /head\.back\(\) != L'\\u00b7' && head\.back\(\) != L'\\u2022'/);
+  assert.match(engine, /if \(head\.empty\(\)\) \{/);
+  assert.match(engine, /hadBullet \? L"\\u00b7 on LomaTunes"/);
+  const nativeArtistLine = (value) => {
+    let trimmed = value.trim();
+    if (!trimmed) return 'on LomaTunes';
+    for (;;) {
+      const bullet = trimmed.match(/^(.*?)\s*[\u00b7\u2022]\s*on LomaTunes$/i);
+      if (bullet) {
+        const base = bullet[1].trim();
+        if (!base) return '\u00b7 on LomaTunes';
+        trimmed = base;
+        continue;
+      }
+      if (/^on LomaTunes$/i.test(trimmed)) return 'on LomaTunes';
+      break;
+    }
+    return `${trimmed} \u00b7 on LomaTunes`;
+  };
+  const cases = [
+    ['Stray Kids', 'Stray Kids \u00b7 on LomaTunes'],
+    // JS output (U+00B7) crossing the native boundary: the
+    // original double-credit defect.
+    ['Stray Kids \u00b7 on LomaTunes', 'Stray Kids \u00b7 on LomaTunes'],
+    // Legacy U+2022 spelling normalizes to the exact marking.
+    ['Stray Kids \u2022 on LomaTunes', 'Stray Kids \u00b7 on LomaTunes'],
+    ['Stray Kids\u2022ON LOMATUNES', 'Stray Kids \u00b7 on LomaTunes'],
+    // Empty head: the credit alone, with either bullet or none.
+    ['\u00b7 on LomaTunes', '\u00b7 on LomaTunes'],
+    ['\u2022 on LomaTunes', '\u00b7 on LomaTunes'],
+    ['on LomaTunes', 'on LomaTunes'],
+    ['', 'on LomaTunes'],
+    // Already doubled by the old check: collapses to one.
+    ['Stray Kids \u00b7 on LomaTunes \u00b7 on LomaTunes',
+      'Stray Kids \u00b7 on LomaTunes'],
+  ];
+  for (const [input, expected] of cases) {
+    // JS then native, native then JS, and each alone agree.
+    assert.equal(nativeArtistLine(formatArtistLine(input)), expected, input);
+    assert.equal(formatArtistLine(nativeArtistLine(input)), expected, input);
+    assert.equal(formatArtistLine(input), expected, input);
+    assert.equal(nativeArtistLine(input), expected, input);
+    assert.equal((expected.match(/on LomaTunes/g) || []).length, 1, input);
+  }
+  // Album line composes the same way around its U+2022 credit.
+  assert.equal(formatAlbumLine('DO IT \u2022 LomaTunes'), 'DO IT \u2022 LomaTunes');
+  assert.equal(formatAlbumLine('DO IT \u00b7 LomaTunes'), 'DO IT \u2022 LomaTunes');
+  assert.equal(formatAlbumLine('\u2022 LomaTunes'), 'LomaTunes');
+  assert.equal(formatAlbumLine('LomaTunes'), 'LomaTunes');
+  assert.equal(
+    formatAlbumLine('DO IT \u2022 LomaTunes \u2022 LomaTunes'),
+    'DO IT \u2022 LomaTunes');
 });
 
 test('SMTC identity survives the Windows streamMetadata adapter', () => {
