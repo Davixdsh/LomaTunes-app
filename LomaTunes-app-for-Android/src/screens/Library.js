@@ -19,8 +19,12 @@ import FocusManager from '../native/FocusManager';
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
 import { getUserId } from '../services/userService';
-import { youtubePlaylists, youtubeHistory } from '../native/YtDlpBridge';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  youtubePlaylists, youtubeHistory, youtubeArtist,
+} from '../native/YtDlpBridge';
 import { onYouTubeAccountChange } from '../services/youtubeAccountService';
+import { normalizeName } from '../services/artistService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import {
   getPlaylists, createPlaylist, getHistory,
@@ -49,6 +53,12 @@ export default function LibraryScreen({ navigation }) {
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
   const [userId, setUserId] = useState(null);
+  // Official artist photos resolved from YouTube (never song
+  // covers), keyed by lowercase name; refreshed after a day so
+  // the Library never shows stale identity (Davi 2026-12-26).
+  const [artistArtwork, setArtistArtwork] = useState({});
+  const artistArtworkRef = useRef({});
+  const artistLookupRef = useRef(new Set());
   const [importOpen, setImportOpen] = useState(false);
   const playlistInputRef = useRef(null);
   const pageScrollRef = useRef(null);
@@ -133,10 +143,73 @@ export default function LibraryScreen({ navigation }) {
     return cards;
   }, [downloadsCount, playlists, youtubeAccountPlaylists]);
 
-  const artistCards = useMemo(() => artists.map((artist) => ({
-    ...artist,
-    subtitle: `Artista • ${artist.plays} ${artist.plays === 1 ? 'reprodução' : 'reproduções'}`,
-  })), [artists]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const TTL = 24 * 60 * 60 * 1000;
+      let cache = {};
+      try {
+        cache = JSON.parse(
+          await AsyncStorage.getItem('@loma_artist_artwork_v1') || '{}');
+      } catch (_) { cache = {}; }
+      const now = Date.now();
+      const fresh = {};
+      for (const [key, entry] of Object.entries(cache)) {
+        if (entry?.artworkUrl && now - (entry.at || 0) < TTL) {
+          fresh[key] = entry;
+        }
+      }
+      if (!cancelled && Object.keys(fresh).length) {
+        artistArtworkRef.current = { ...artistArtworkRef.current, ...fresh };
+        setArtistArtwork(artistArtworkRef.current);
+      }
+      const missing = artists.slice(0, 24).filter((artist) => {
+        const key = artist.name.toLowerCase();
+        const known = artistArtworkRef.current[key];
+        const knownFresh = known?.artworkUrl
+          && now - (known.at || 0) < TTL && (known.at || 0) <= now;
+        return !knownFresh && !artistLookupRef.current.has(key);
+      });
+      missing.forEach((artist) =>
+        artistLookupRef.current.add(artist.name.toLowerCase()));
+      for (let i = 0; i < missing.length && !cancelled; i += 4) {
+        const batch = missing.slice(i, i + 4);
+        const results = await Promise.all(batch.map(async (artist) => {
+          const result = await youtubeArtist(
+            artist.name, artist.browseId || '', { summary: true })
+            .catch(() => null);
+          const found = result?.artist;
+          const valid = found
+            && normalizeName(found.name) === normalizeName(artist.name);
+          const artworkUrl = valid
+            ? (found.avatar || found.thumbnail || null) : null;
+          return artworkUrl ? [artist.name.toLowerCase(), {
+            artworkUrl, browseId: found.browseId || artist.browseId || '',
+            at: Date.now(),
+          }] : null;
+        }));
+        const foundEntries = results.filter(Boolean);
+        if (!foundEntries.length || cancelled) continue;
+        artistArtworkRef.current = {
+          ...artistArtworkRef.current, ...Object.fromEntries(foundEntries),
+        };
+        setArtistArtwork(artistArtworkRef.current);
+        AsyncStorage.setItem('@loma_artist_artwork_v1',
+          JSON.stringify(artistArtworkRef.current)).catch(() => {});
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [artists]);
+
+  const artistCards = useMemo(() => artists.map((artist) => {
+    const resolved = artistArtwork[artist.name.toLowerCase()];
+    return {
+      ...artist,
+      artworkUrl: resolved?.artworkUrl || null,
+      browseId: resolved?.browseId || artist.browseId || '',
+      subtitle: `Artista • ${artist.plays} ${artist.plays === 1 ? 'reprodução' : 'reproduções'}`,
+    };
+  }), [artists, artistArtwork]);
   const albumCards = useMemo(() => albums.map((album) => ({
     ...album,
     subtitle: `Álbum${album.artist ? ` • ${album.artist}` : ''}`,
@@ -205,7 +278,10 @@ export default function LibraryScreen({ navigation }) {
     if (card.kind === 'playlist') openPlaylist(card.playlist);
     else if (card.kind === 'artist') {
       navigation.navigate('Artist', {
-        artist: { name: card.name, artworkUrl: card.artworkUrl },
+        artist: {
+          name: card.name, browseId: card.browseId || '',
+          artworkUrl: card.artworkUrl, artworkIsArtist: !!card.artworkUrl,
+        },
       });
     } else if (card.kind === 'album') {
       if (card.firstTrack) playTrack(card.firstTrack);

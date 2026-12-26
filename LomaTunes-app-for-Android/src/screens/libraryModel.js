@@ -45,10 +45,19 @@ function deriveArtists(songs) {
     const key = name.toLowerCase();
     const entry = byName.get(key) || {
       kind: 'artist', id: `artist:${key}`, name, title: name,
-      plays: 0, artworkUrl: null, recentIndex: index,
+      plays: 0, artworkUrl: null, browseId: '', recentIndex: index,
     };
     entry.plays += 1;
-    if (!entry.artworkUrl) entry.artworkUrl = artworkOf(track);
+    // Never the song cover (Davi 2026-12-26): the artist photo is
+    // resolved from YouTube by Library; until then placeholder.
+    if (!entry.browseId) {
+      entry.browseId = String(
+        (track?.artists || []).find((a) =>
+          String(a?.name || '').toLowerCase() === key)?.browseId
+        || (String(track?.artist || '').trim().toLowerCase() === key
+          ? track?.artistBrowseId : '')
+        || '');
+    }
     entry.recentIndex = Math.min(entry.recentIndex, index);
     byName.set(key, entry);
   });

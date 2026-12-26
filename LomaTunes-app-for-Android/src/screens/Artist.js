@@ -193,8 +193,10 @@ export default function ArtistScreen({ navigation, route }) {
     });
   }, [navigation]);
 
-  const heroArtwork = page?.thumbnail || artistParam.artworkUrl
-    || tracks[0]?.artworkUrl || tracks[0]?.thumbnail || null;
+  // Artist photo only, never a song cover (Davi 2026-12-26).
+  const heroArtwork = page?.thumbnail || page?.avatar
+    || (artistParam.artworkIsArtist ? artistParam.artworkUrl : null)
+    || null;
   const displayName = page?.name || name || 'Artista';
   const listenersText = page?.monthlyListeners
     || (page?.subscriberText || '').replace(/^Artista\s*•\s*/i, '');

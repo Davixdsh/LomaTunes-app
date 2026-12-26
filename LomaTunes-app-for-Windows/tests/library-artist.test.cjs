@@ -52,3 +52,37 @@ test('artist page registered on Android and Windows, Home opens it', () => {
   assert.ok(py.includes('monthlyListenerCount'));
   assert.ok(artist.includes("navigation.navigate('Player'"));
 });
+
+test('artist cards never use the song cover; official photo resolved', () => {
+  const artists = model.deriveArtists([
+    {id: 'a', title: 'Chk Chk Boom', artist: 'Stray Kids',
+     artworkUrl: 'https://example/song.jpg',
+     artistBrowseId: 'UCIMmuidNJdncfMEelOU08Fg'}]);
+  assert.equal(artists[0].artworkUrl, null);
+  assert.equal(artists[0].browseId, 'UCIMmuidNJdncfMEelOU08Fg');
+  const library = read('LomaTunes-app-for-Android/src/screens/Library.js');
+  assert.ok(library.includes("summary: true"));
+  assert.ok(library.includes('@loma_artist_artwork_v1'));
+  const py = read('shared/python/ytdlp/innertube.py');
+  // Artists-filter search + audience ranking: official channel wins
+  // over a same-name homonym (Stray Kids 84.2M vs 5.68k).
+  assert.ok(py.includes('_MUSIC_ARTISTS_PARAMS'));
+  assert.ok(py.includes('_audience_size'));
+  assert.ok(py.includes('def artist_summary'));
+  assert.ok(py.includes('_artist_refs_from_columns'));
+});
+
+test('search shows artist first and player artist name opens page', () => {
+  const search = read('LomaTunes-app-for-Android/src/screens/Search.js');
+  assert.ok(search.includes('search-artist-result'));
+  assert.ok(search.includes('ListHeaderComponent={renderArtistHeader()}'));
+  for (const rel of [
+    'LomaTunes-app-for-Android/src/screens/player/PlayerAudioView.js',
+    'LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js',
+    'LomaTunes-app-for-Android/src/screens/player/PlayerVideoView.js',
+    'LomaTunes-app-for-Windows/src/adapters/PlayerVideoView.windows.js']) {
+    assert.ok(read(rel).includes('ArtistNameLink'), rel);
+  }
+  const link = read('LomaTunes-app-for-Android/src/components/ArtistNameLink.js');
+  assert.ok(link.includes("push('Artist'"));
+});

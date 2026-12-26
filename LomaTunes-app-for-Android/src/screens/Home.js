@@ -464,7 +464,7 @@ export default function HomeScreen({ navigation }) {
         },
       });
     } else if (item.kind === 'artist') {
-      navigation.navigate('Artist', { artist: { name: item.title, browseId: item.id, artworkUrl: item.artworkUrl || item.thumbnail || null } });
+      navigation.navigate('Artist', { artist: { name: item.title, browseId: item.id, artworkUrl: item.artworkUrl || item.thumbnail || null, artworkIsArtist: true } });
     } else {
       playTrack(item);
     }
@@ -472,7 +472,7 @@ export default function HomeScreen({ navigation }) {
 
   // Navigate to artist search
   const searchArtist = useCallback((artist) => {
-    navigation.navigate('Artist', { artist: { name: artist.artist, artworkUrl: artist.artworkUrl || artist.thumbnail || null } });
+    navigation.navigate('Artist', { artist: { name: artist.artist } });
   }, [navigation]);
 
   // Only a real account source earns the account label/subtitle

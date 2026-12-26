@@ -176,6 +176,10 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             return {"success": True, "playlists": playlists, "count": len(playlists)}
         if action == "youtube_artist":
             from . import innertube
+            if payload.get("summary"):
+                return innertube.artist_summary(
+                    str(payload.get("name", "")),
+                    str(payload.get("browseId", "")))
             return innertube.artist_page(
                 str(payload.get("name", "")), str(payload.get("browseId", "")))
         if action == "youtube_artist_subscribe":

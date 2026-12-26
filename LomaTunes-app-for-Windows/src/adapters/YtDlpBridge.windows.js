@@ -370,7 +370,15 @@ export function sanitizeAccountTracks(tracks) {
       title: String(track?.title || ''),
       artist: cleanArtistName(track?.artist) || artists.join(' feat. ')
         || channel || uploader || author,
-      artists: artists.map((name) => ({name})),
+      artists: artists.map((name) => {
+        const ref = (Array.isArray(track?.artists) ? track.artists : [])
+          .find((entry) => cleanArtistName(entry) === name);
+        return {name, browseId: /^UC[\w-]+$/.test(String(ref?.browseId || '')) ? String(ref.browseId) : ''};
+      }),
+      artistBrowseId: String(track?.artistBrowseId
+        || (Array.isArray(track?.artists)
+          ? track.artists.find((entry) => entry?.browseId)?.browseId
+          : '') || ''),
       channel,
       channelTitle: cleanArtistName(track?.channelTitle) || channel,
       uploader,
@@ -521,9 +529,10 @@ export async function youtubeHistory(limit = 50) {
 export async function youtubePlaylists(limit = 100) {
   return sanitizeTrackList(await request('youtube_playlists', {limit}));
 }
-export async function youtubeArtist(name, browseId = '') {
+export async function youtubeArtist(name, browseId = '', options = {}) {
   const result = await request('youtube_artist',
-    {name: String(name || ''), browseId: String(browseId || '')});
+    {name: String(name || ''), browseId: String(browseId || ''),
+     summary: options?.summary === true});
   return {...result, tracks: sanitizeAccountTracks(result?.tracks)};
 }
 export async function youtubeArtistSubscribe(browseId, subscribe) {

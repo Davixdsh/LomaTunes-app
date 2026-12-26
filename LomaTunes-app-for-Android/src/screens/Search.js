@@ -27,6 +27,8 @@ import styles from './Search.styles';
 import { useFocusEffect } from '@react-navigation/native';
 
 import { searchTracks } from '../services/searchService';
+import { youtubeArtist } from '../native/YtDlpBridge';
+import { normalizeName } from '../services/artistService';
 import { recordRecommendationSignal } from '../services/recommendationProfileService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import {
@@ -42,6 +44,9 @@ const SEARCH_DEBOUNCE_MS = 350;
 export default function SearchScreen({ navigation, route }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
+  // Official artist matching the query, shown as the first option
+  // in Músicas search (Davi 2026-12-26); opens the artist page.
+  const [artistResult, setArtistResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
@@ -81,6 +86,7 @@ export default function SearchScreen({ navigation, route }) {
     if (!trimmedQuery) {
       latestResultRef.current = null;
       setResults([]);
+      setArtistResult(null);
       setError('');
       setSearched(false);
       setLoading(false);
@@ -88,6 +94,7 @@ export default function SearchScreen({ navigation, route }) {
     }
 
     const operation = startOperation(options.refresh ? 'REFRESH' : 'UI', `Busca: "${trimmedQuery}"`);
+    setArtistResult(null);
     setLoading(true);
     setError('');
     // Do not close the keyboard (debounce may fire while typing) and
@@ -99,6 +106,10 @@ export default function SearchScreen({ navigation, route }) {
       // unchanged. Músicas is the one user-facing search that opts
       // in to the web session (personalized): same YouTube Music
       // Songs/ATV catalog, ranked by the account when connected.
+      const artistPromise = mode === 'music'
+        ? youtubeArtist(trimmedQuery, '', { summary: true })
+          .catch(() => null)
+        : Promise.resolve(null);
       const result = await searchTracks(trimmedQuery, {
         maxResults: 20, useCache: !options.refresh, refresh: options.refresh, operationId: operation.id,
         ...(mode === 'video' ? { type: 'video', forceLocal: true } : { personalized: true }),
@@ -141,6 +152,20 @@ export default function SearchScreen({ navigation, route }) {
         };
         setSearchSource(result.source || '');
         setResults(tracks);
+        artistPromise.then((artistData) => {
+          if (!mountedRef.current
+            || requestId !== searchRequestRef.current) return;
+          const found = artistData?.artist;
+          const wanted = normalizeName(trimmedQuery);
+          const foundName = normalizeName(found?.name || '');
+          const matches = foundName === wanted
+            || (wanted.length >= 3
+              && foundName.startsWith(`${wanted} `));
+          setArtistResult(found?.browseId && matches ? found : null);
+          if (latestResultRef.current?.requestId === requestId) {
+            latestResultRef.current.artist = matches ? found : null;
+          }
+        });
         setSearched(true);
         pendingPresentationRef.current = { operation, requestId, count: tracks.length };
         operation.info('Estado da lista atualizado', { count: tracks.length, focused: focusedRef.current, fromCache: result.fromCache });
@@ -197,6 +222,7 @@ export default function SearchScreen({ navigation, route }) {
       if (!latest || latest.query !== queryRef.current || latest.mode !== searchModeRef.current) return cleanup;
       if (latest.requestId !== searchRequestRef.current) return cleanup;
       setResults(latest.tracks);
+      setArtistResult(latest.artist || null);
       setSearchSource(latest.source || '');
       setError(latest.error);
       setSearched(latest.searched);
@@ -238,6 +264,7 @@ export default function SearchScreen({ navigation, route }) {
     latestResultRef.current = null;
     setQuery('');
     setResults([]);
+    setArtistResult(null);
     setSearchSource('');
     setError('');
     setSearched(false);
@@ -253,6 +280,7 @@ export default function SearchScreen({ navigation, route }) {
     // tab: clear them, then re-run the current query in the new mode.
     latestResultRef.current = null;
     setResults([]);
+    setArtistResult(null);
     setSearchSource('');
     setError('');
     setSearched(false);
@@ -279,11 +307,44 @@ export default function SearchScreen({ navigation, route }) {
   /**
    * Render a list item
    */
+  const renderArtistHeader = () => {
+    if (!artistResult || searchMode !== 'music') return null;
+    const open = () => navigation.navigate('Artist', {
+      artist: {
+        name: artistResult.name, browseId: artistResult.browseId,
+        artworkUrl: artistResult.avatar || artistResult.thumbnail || null,
+        artworkIsArtist: true,
+      },
+    });
+    return (
+      <Focusable id="search-artist-result" group="search" order={0.5}
+        scrollRef={listRef} scrollOffsetRef={listOffsetRef} onPress={open}>
+        <TouchableOpacity style={styles.trackItem} onPress={open}
+          focusable={false} activeOpacity={0.7}>
+          <View style={styles.artistImageWrap}>
+            <TrackArtwork
+              uri={artistResult.avatar || artistResult.thumbnail}
+              style={styles.artistImage} placeholderText="♪" />
+          </View>
+          <View style={styles.trackInfo}>
+            <Text style={styles.trackTitle} numberOfLines={1}>
+              {artistResult.name}
+            </Text>
+            <Text style={styles.trackArtist} numberOfLines={1}>
+              {artistResult.subtitle || 'Artista'}
+            </Text>
+          </View>
+          <Text style={styles.artistChevron}>›</Text>
+        </TouchableOpacity>
+      </Focusable>
+    );
+  };
+
   const renderTrackItem = ({ item, index }) => (
     <Focusable
       id={`search-result-${index}`}
       group="search"
-      order={index}
+      order={index + 1}
       scrollRef={listRef}
       scrollOffsetRef={listOffsetRef}
       onPress={() => handlePlayTrack(item)}
@@ -503,6 +564,7 @@ export default function SearchScreen({ navigation, route }) {
         initialNumToRender={30}
         maxToRenderPerBatch={30}
         windowSize={21}
+        ListHeaderComponent={renderArtistHeader()}
         ListEmptyComponent={renderEmptyState}
         contentContainerStyle={
           results.length === 0 ? styles.emptyList : styles.listContent

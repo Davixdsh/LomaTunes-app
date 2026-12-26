@@ -12,6 +12,7 @@ import {backdropArtworkUrl} from '../../../LomaTunes-app-for-Android/src/utils/a
 import PlayerControls from '../../../LomaTunes-app-for-Android/src/components/PlayerControls';
 import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/components/AddToPlaylistModal';
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
+import ArtistNameLink from '../../../LomaTunes-app-for-Android/src/components/ArtistNameLink';
 import useLomaMixTransition from '../../../LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition';
 import {animatedLayerOpacities} from '../../../LomaTunes-app-for-Android/src/utils/lomaMixTransition';
 
@@ -178,7 +179,7 @@ function PlayerAudioView({
       {artwork}
       <View style={[styles.trackInfo, styles.identityText]}>
         <Text style={[styles.title, styles.identityTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-        <Text style={[styles.artist, styles.identityArtist]} numberOfLines={2}>{currentTrack?.artist || 'Selecione uma música'}</Text>
+        <ArtistNameLink track={currentTrack} navigation={navigation} style={[styles.artist, styles.identityArtist]} numberOfLines={2} focusId="player-artist-name-identity" scrollProps={scrollProps} onFocus={touchVisibleControls} />
       </View>
     </View>
   ) : null;
@@ -230,7 +231,7 @@ function PlayerAudioView({
         {audioLyricsMode && isTVLayout && (
           <View style={[styles.trackInfo, styles.trackInfoTV, { width: artworkDisplayWidth }]}>
             <Text style={[styles.title, styles.lyricsTrackTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-            <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
+            <ArtistNameLink track={currentTrack} navigation={navigation} style={styles.artist} scrollProps={scrollProps} onFocus={touchVisibleControls} />
           </View>
         )}
         </View>
@@ -239,7 +240,7 @@ function PlayerAudioView({
         <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV, audioLyricsMode && isTVLayout && styles.lyricsPanelTV, stackedLyrics && styles.lyricsPanelStacked]}>
           {!(audioLyricsMode && isTVLayout) && !stackedLyrics && <View style={[styles.trackInfo, isTVLayout && styles.trackInfoTV]}>
             <Text style={styles.title} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-            <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
+            <ArtistNameLink track={currentTrack} navigation={navigation} style={styles.artist} scrollProps={scrollProps} onFocus={touchVisibleControls} />
           </View>}
 
           {lyricsVisible && !controlsVisible && autoLyrics}

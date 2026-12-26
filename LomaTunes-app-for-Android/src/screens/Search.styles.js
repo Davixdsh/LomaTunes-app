@@ -88,6 +88,12 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#282828',
   },
+  artistImageWrap: {
+    width: 56, height: 56, borderRadius: 999, overflow: 'hidden',
+    marginRight: 14, backgroundColor: '#282828',
+  },
+  artistImage: { width: '100%', height: '100%' },
+  artistChevron: { color: '#b3b3b3', fontSize: 28, paddingHorizontal: 8 },
   trackImage: {
     width: 56,
     height: 56,

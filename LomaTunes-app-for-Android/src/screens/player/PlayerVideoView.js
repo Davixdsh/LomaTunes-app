@@ -5,6 +5,7 @@ import {
   StyleSheet,
   Animated,
 } from 'react-native';
+import ArtistNameLink from '../../components/ArtistNameLink';
 import { Video } from 'expo-av';
 
 import PlayerControls from '../../components/PlayerControls';
@@ -119,7 +120,7 @@ export default function PlayerVideoView({
             {screenHeight >= 470 && (
               <View style={styles.videoTrackInfo}>
                 <Text style={styles.videoTitle} numberOfLines={1}>{currentTrack?.title || '—'}</Text>
-                <Text style={styles.videoArtist} numberOfLines={1}>{currentTrack?.artist || 'Desconhecido'}</Text>
+                <ArtistNameLink track={currentTrack} navigation={navigation} style={styles.videoArtist} fallback="Desconhecido" focusId="player-video-artist-name" onFocus={touchVisibleControls} />
               </View>
             )}
             {readiness}

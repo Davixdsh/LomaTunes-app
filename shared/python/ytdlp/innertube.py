@@ -139,6 +139,11 @@ _MUSIC_SONGS_PARAMS = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
 # carry the official musicVideoType (OMV = official music video), which
 # is the pairing evidence clip identification needs without any login.
 _MUSIC_VIDEOS_PARAMS = "EgWKAQIQAWoMEA4QChADEAQQCRAF"
+# Search filter token for the "artists" shelf: the unfiltered search
+# omits the official artist channel for big names (Stray Kids came
+# back as a 5.68k homonym, Davi 2026-12-26); the artists filter
+# returns the official channel first with monthly listeners.
+_MUSIC_ARTISTS_PARAMS = "EgWKAQIgAWoMEA4QChADEAQQCRAF"
 
 
 class InnerTubeError(Exception):
@@ -849,6 +854,7 @@ def _parse_music_search(data, max_results: int) -> List[Dict[str, Any]]:
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
         artist, rest = _artist_from_parts(parts)
+        artist_refs = _artist_refs_from_columns(columns)
         album = rest[0] if rest and not _is_subtitle_metadata(rest[0]) else None
         thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
                   .get("thumbnail") or {}).get("thumbnails") or []
@@ -858,7 +864,9 @@ def _parse_music_search(data, max_results: int) -> List[Dict[str, Any]]:
             "videoId": video_id,
             "title": texts[0],
             "artist": artist,
-            "artists": [{"name": artist}] if artist else [],
+            "artists": _merged_artists(artist_refs, artist),
+            "artistBrowseId": _primary_artist_browse_id(
+                artist_refs, artist),
             "album": {"name": album} if album else None,
             "duration": duration,
             "thumbnails": thumbs,
@@ -1083,6 +1091,7 @@ def search_music_videos(query: str, max_results: int = 15) -> List[Dict[str, Any
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
         artist, _rest = _artist_from_parts(parts)
+        artist_refs = _artist_refs_from_columns(columns)
         thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
                   .get("thumbnail") or {}).get("thumbnails") or []
         seen.add(video_id)
@@ -1091,7 +1100,9 @@ def search_music_videos(query: str, max_results: int = 15) -> List[Dict[str, Any
             "videoId": video_id,
             "title": texts[0],
             "artist": artist,
-            "artists": [{"name": artist}] if artist else [],
+            "artists": _merged_artists(artist_refs, artist),
+            "artistBrowseId": _primary_artist_browse_id(
+                artist_refs, artist),
             "album": None,
             "channel": artist,
             "uploader": artist,
@@ -2278,6 +2289,7 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
         artist, _rest = _artist_from_parts(parts)
+        artist_refs = _artist_refs_from_columns(columns)
         if not duration:
             for column in item.get("fixedColumns") or []:
                 renderer = (column or {}).get("musicResponsiveListItemFixedColumnRenderer") or {}
@@ -2294,6 +2306,7 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
         title = _runs_text(item.get("title"))
         artist = (_clean_artist_name(_runs_text(item.get("shortBylineText")))
                   or _clean_artist_name(_runs_text(item.get("longBylineText"))))
+        artist_refs = []
         duration = int(item.get("lengthSeconds") or 0) or _duration_seconds(_runs_text(item.get("lengthText")))
         thumbs = (item.get("thumbnail") or {}).get("thumbnails") or []
     if not _VIDEO_ID_RE.match(video_id or "") or not title:
@@ -2305,7 +2318,9 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
         "videoId": video_id,
         "title": title,
         "artist": artist,
-        "artists": [{"name": artist}] if artist else [],
+        "artists": _merged_artists(artist_refs, artist),
+        "artistBrowseId": _primary_artist_browse_id(
+            artist_refs, artist),
         "duration": duration,
         "thumbnails": thumbs,
         "thumbnail": _best_thumbnail(thumbs),
@@ -4751,49 +4766,154 @@ def report_history(video_id, position, duration=0, state="playing"):
     return {"success": True, "recorded": True, "position": position}
 
 
-def _artist_search_candidate(name: str):
-    """Resolve an artist name to its YouTube Music channel (UC...)
-    through the anonymous WEB_REMIX search; exact folded name wins."""
-    data = _post("music.youtube.com", "search", "WEB_REMIX",
-                 {"query": name}, timeout=10, auth_mode="none")
-    wanted = _fold_label(name)
-    fallback = None
-    for node in _walk(data):
-        item = node.get("musicResponsiveListItemRenderer")
-        if not isinstance(item, dict):
-            continue
-        browse = ((item.get("navigationEndpoint") or {})
-                  .get("browseEndpoint") or {})
-        browse_id = str(browse.get("browseId") or "")
-        if not browse_id.startswith("UC"):
-            continue
-        texts = []
-        for column in item.get("flexColumns") or []:
-            renderer = (column or {}).get(
-                "musicResponsiveListItemFlexColumnRenderer") or {}
-            texts.append(_runs_text(renderer.get("text")))
-        if not texts or not texts[0]:
-            continue
-        thumbs = (((item.get("thumbnail") or {})
-                   .get("musicThumbnailRenderer") or {})
-                  .get("thumbnail") or {}).get("thumbnails") or []
-        candidate = {
-            "browseId": browse_id, "name": texts[0],
-            "subtitle": texts[1] if len(texts) > 1 else "",
-            "thumbnail": _best_thumbnail(thumbs),
-        }
-        if _fold_label(texts[0]) == wanted:
-            return candidate
-        # Fallback only for a real artist row whose name overlaps
-        # the query; never the first unrelated channel.
-        subtitle = texts[1] if len(texts) > 1 else ""
-        if fallback is None and _fold_label(subtitle).startswith(
-                ("artista", "artist")) and (
-                wanted in _fold_label(texts[0])
-                or _fold_label(texts[0]) in wanted):
-            fallback = candidate
-    return fallback
 
+def _audience_size(text: str) -> float:
+    """Magnitude of a PT/EN audience label ("84,2 mi", "5,68 mil",
+    "26M", "1.2B") for ranking same-name artist candidates."""
+    match = re.search(r"([\d][\d.,]*)\s*(bi|mi|mil|b|m|k)?\b",
+                      str(text or "").lower())
+    if not match:
+        return 0.0
+    raw = match.group(1)
+    if not match.group(2) and re.fullmatch(r"\d{1,3}([.,]\d{3})+", raw):
+        raw = re.sub(r"[.,]", "", raw)
+    elif "," in raw and "." in raw:
+        raw = raw.replace(".", "").replace(",", ".")
+    elif "," in raw:
+        raw = raw.replace(",", ".")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.0
+    factor = {"bi": 1e9, "b": 1e9, "mi": 1e6, "m": 1e6,
+              "mil": 1e3, "k": 1e3}.get(match.group(2) or "", 1.0)
+    return value * factor
+
+
+def _artist_refs_from_columns(columns):
+    """Structured artist refs ({name, browseId}) from subtitle runs:
+    the run carrying a UC browse endpoint IS the artist channel, so
+    identity never depends on resolving the name again later."""
+    refs = []
+    seen = set()
+    for column in columns or []:
+        renderer = (column or {}).get(
+            "musicResponsiveListItemFlexColumnRenderer") or {}
+        runs = ((renderer.get("text") or {}).get("runs")) or []
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            browse = ((run.get("navigationEndpoint") or {})
+                      .get("browseEndpoint") or {})
+            browse_id = str(browse.get("browseId") or "")
+            name = str(run.get("text") or "").strip()
+            if browse_id.startswith("UC") and name and browse_id not in seen:
+                seen.add(browse_id)
+                refs.append({"name": name, "browseId": browse_id})
+    return refs
+
+
+
+def _merged_artists(refs, artist):
+    """Refs plus any plain-text co-artist the runs did not link."""
+    merged = list(refs or [])
+    names = {_fold_label(entry.get("name")) for entry in merged}
+    if artist and _fold_label(artist) not in names:
+        merged.insert(0, {"name": artist})
+    return merged
+
+
+def _primary_artist_browse_id(refs, artist):
+    for entry in refs or []:
+        if _fold_label(entry.get("name")) == _fold_label(artist):
+            return entry.get("browseId") or ""
+    return (refs[0].get("browseId") or "") if refs else ""
+
+def _artist_search_candidate(name: str):
+    """Resolve an artist name to its official YouTube Music channel.
+
+    Uses the Artists search filter (the unfiltered search omits the
+    official channel for big names) and ranks same-name candidates
+    by audience size, so a homonym never wins over the real artist.
+    Anonymous always: resolving an artist must not write into the
+    account search history."""
+    wanted = _fold_label(name)
+    for params in (_MUSIC_ARTISTS_PARAMS, None):
+        body = {"query": name}
+        if params:
+            body["params"] = params
+        try:
+            data = _post("music.youtube.com", "search", "WEB_REMIX",
+                         body, timeout=10, auth_mode="none")
+        except InnerTubeError:
+            continue
+        exact, fallback = [], []
+        for node in _walk(data):
+            item = node.get("musicResponsiveListItemRenderer")
+            if not isinstance(item, dict):
+                continue
+            browse = ((item.get("navigationEndpoint") or {})
+                      .get("browseEndpoint") or {})
+            browse_id = str(browse.get("browseId") or "")
+            if not browse_id.startswith("UC"):
+                continue
+            texts = []
+            for column in item.get("flexColumns") or []:
+                renderer = (column or {}).get(
+                    "musicResponsiveListItemFlexColumnRenderer") or {}
+                texts.append(_runs_text(renderer.get("text")))
+            if not texts or not texts[0]:
+                continue
+            subtitle = texts[1] if len(texts) > 1 else ""
+            if not _fold_label(subtitle).startswith(("artista", "artist")):
+                continue
+            thumbs = (((item.get("thumbnail") or {})
+                       .get("musicThumbnailRenderer") or {})
+                      .get("thumbnail") or {}).get("thumbnails") or []
+            candidate = {
+                "browseId": browse_id, "name": texts[0],
+                "subtitle": subtitle,
+                "thumbnail": _best_thumbnail(thumbs),
+                "audience": _audience_size(subtitle),
+            }
+            if _fold_label(texts[0]) == wanted:
+                exact.append(candidate)
+            elif wanted in _fold_label(texts[0]) or \
+                    _fold_label(texts[0]) in wanted:
+                fallback.append(candidate)
+        pool = exact or fallback
+        if pool:
+            return max(pool, key=lambda c: c["audience"])
+    return None
+
+
+def artist_summary(name: str = "", browse_id: str = "") -> Dict[str, Any]:
+    """Lightweight artist identity (official photo, browseId,
+    audience subtitle) for Library/Search cards: one anonymous
+    Artists-filter search, no full page browse."""
+    name = str(name or "").strip()
+    browse_id = str(browse_id or "").strip()
+    candidate = _artist_search_candidate(name) if name else None
+    if candidate:
+        return {"success": True, "artist": {
+            "browseId": candidate["browseId"], "name": candidate["name"],
+            "subtitle": candidate["subtitle"],
+            "thumbnail": candidate["thumbnail"],
+            "avatar": candidate["thumbnail"],
+        }}
+    if browse_id.startswith("UC"):
+        page = artist_page(name, browse_id)
+        if page.get("success"):
+            artist = page["artist"]
+            return {"success": True, "artist": {
+                "browseId": artist["browseId"], "name": artist["name"],
+                "subtitle": artist.get("monthlyListeners")
+                or artist.get("subscriberText") or "",
+                "thumbnail": artist.get("thumbnail") or "",
+                "avatar": artist.get("avatar")
+                or artist.get("thumbnail") or "",
+            }}
+    return {"success": False, "code": "ARTIST_NOT_FOUND"}
 
 def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
     """YouTube Music artist page: hero photo, monthly listeners,
@@ -4849,7 +4969,13 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
             continue
         if not track.get("artist"):
             track["artist"] = title
-            track["artists"] = [{"name": title}]
+            track["artists"] = [{"name": title, "browseId": browse_id}]
+        if not track.get("artistBrowseId"):
+            track["artistBrowseId"] = browse_id
+        for entry in track.get("artists") or []:
+            if isinstance(entry, dict) and not entry.get("browseId") \
+                    and _fold_label(entry.get("name")) == _fold_label(title):
+                entry["browseId"] = browse_id
         # Top-tracks columns: title, artist, plays, album.
         texts = []
         for column in item.get("flexColumns") or []:
@@ -4937,6 +5063,7 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
                 key=lambda t: int(t.get("width") or 0),
                 default={}).get("url")
                 or (candidate or {}).get("thumbnail") or ""),
+            "avatar": (candidate or {}).get("thumbnail") or "",
             "subscribed": subscribed,
         },
         "tracks": tracks, "count": len(tracks),

@@ -524,7 +524,15 @@ export function sanitizeAccountTracks(tracks) {
       title: String(track?.title || ''),
       artist: cleanArtistName(track?.artist) || artists.join(' feat. ')
         || channel || uploader || author,
-      artists: artists.map((name) => ({name})),
+      artists: artists.map((name) => {
+        const ref = (Array.isArray(track?.artists) ? track.artists : [])
+          .find((entry) => cleanArtistName(entry) === name);
+        return {name, browseId: /^UC[\w-]+$/.test(String(ref?.browseId || '')) ? String(ref.browseId) : ''};
+      }),
+      artistBrowseId: String(track?.artistBrowseId
+        || (Array.isArray(track?.artists)
+          ? track.artists.find((entry) => entry?.browseId)?.browseId
+          : '') || ''),
       channel,
       channelTitle: cleanArtistName(track?.channelTitle) || channel,
       uploader,
@@ -703,7 +711,7 @@ export async function youtubePlaylists(limit = 100) {
   if (typeof YtDlpModule?.youtubePlaylists !== 'function') return {success: false, playlists: []};
   return sanitizeTrackList(await call('youtubePlaylists', limit));
 }
-export async function youtubeArtist(name, browseId = '') {
+export async function youtubeArtist(name, browseId = '', options = {}) {
   if (typeof YtDlpModule?.youtubeArtist !== 'function') {
     return {success: false, artist: null, tracks: []};
   }
