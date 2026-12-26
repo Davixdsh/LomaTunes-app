@@ -58,8 +58,10 @@ bool AudioEngine::loadTracks(const EngineConfig& config) {
   }
   lastPlan_ = planTransition(req, TrackFeatures{}, TrackFeatures{});
   try {
-    current_ = std::make_unique<Deck>();
-    next_ = std::make_unique<Deck>();
+    const std::uint64_t ringFrames =
+        deckRingCapacityFrames(config.transitionMode);
+    current_ = std::make_unique<Deck>(ringFrames);
+    next_ = std::make_unique<Deck>(ringFrames);
     mixer_ = std::make_unique<Mixer>(*current_, *next_, lastPlan_);
   } catch (...) {
     lastError_ = "allocation failure";

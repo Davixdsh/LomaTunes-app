@@ -41,9 +41,23 @@ export const AUTOMIX_MAX_DURATION_MAX_MS = 20000;
 export const AUTOMIX_MAX_DURATION_STEP_MS = 500;
 
 let cached; // undefined = not loaded yet
+let loading = null; // in-flight load for the current profile
+let cacheGeneration = 0; // bumped on profile change
 const listeners = new Set();
 
-onProfileChange(() => { cached = undefined; notify(); });
+onProfileChange(() => {
+  cacheGeneration += 1;
+  cached = undefined;
+  loading = null;
+  // Notify the safe not-loaded state immediately (never the
+  // new-profile Crossfade default: the incoming profile may
+  // have stored 'off'), then load and notify the real values.
+  notify();
+  const generation = cacheGeneration;
+  getPlayerSettings().then(() => {
+    if (generation === cacheGeneration && cached !== undefined) notify();
+  });
+});
 
 function normalizeSteppedMs(value, { fallback, min, max, step }) {
   if (value == null || value === '') return fallback;
@@ -101,8 +115,22 @@ export function normalizePlayerSettings(value) {
   };
 }
 
+// Safe state before the stored settings are known (or when
+// they are corrupt/unreadable): no transition is enabled.
+// Crossfade by default is only for a genuinely new profile
+// (no stored payload) or an older payload whose mode field
+// is unset -- never inferred from corrupt data or from a
+// notify that races the load.
+function notLoadedSettings() {
+  return {
+    ...normalizePlayerSettings(null),
+    transitionLeadMs: 0,
+    audioTransitionMode: 'off',
+  };
+}
+
 function notify() {
-  const settings = cached || normalizePlayerSettings(null);
+  const settings = cached || notLoadedSettings();
   listeners.forEach((listener) => {
     try { listener(settings); } catch (_) {}
   });
@@ -115,13 +143,41 @@ export function onPlayerSettingsChange(callback) {
 
 export async function getPlayerSettings() {
   if (cached !== undefined) return cached;
+  if (loading) return loading;
+  const generation = cacheGeneration;
+  const key = profileScopedKey(KEY);
+  loading = (async () => {
+    let settings;
+    try {
+      const raw = await AsyncStorage.getItem(key);
+      if (raw == null) {
+        // No stored payload: genuinely new profile, defaults
+        // (Crossfade on) apply.
+        settings = normalizePlayerSettings(null);
+      } else {
+        const parsed = JSON.parse(raw);
+        // A stored payload that is not a settings object is
+        // corrupt, not new: never enable Crossfade from it.
+        settings = parsed && typeof parsed === 'object'
+          && !Array.isArray(parsed)
+          ? normalizePlayerSettings(parsed)
+          : notLoadedSettings();
+      }
+    } catch (_) {
+      // Corrupt JSON or unreadable storage: safe off state,
+      // not the new-profile default.
+      settings = notLoadedSettings();
+    }
+    // A profile switch during the load must not cache the
+    // previous profile's settings under the new one.
+    if (generation === cacheGeneration) cached = settings;
+    return settings;
+  })();
   try {
-    const raw = await AsyncStorage.getItem(profileScopedKey(KEY));
-    cached = normalizePlayerSettings(raw ? JSON.parse(raw) : null);
-  } catch (_) {
-    cached = normalizePlayerSettings(null);
+    return await loading;
+  } finally {
+    if (loading && generation === cacheGeneration) loading = null;
   }
-  return cached;
 }
 
 async function updatePlayerSettings(patch) {

@@ -77,7 +77,15 @@ void Mixer::adoptPlanIfNeeded() noexcept {
   if (phase_.load(std::memory_order_relaxed) != Phase::Before) return;
   activePlan_.crossfade.startFrame = start;
   activePlan_.crossfade.fadeFrames = fade;
-  if (!entrySkipApplied_) activePlan_.nextEntrySkipFrames = skip;
+  if (!entrySkipApplied_) {
+    // `skip` is the plan total; frames already discarded by a
+    // partial application must not be discarded again when a
+    // replan is adopted after falling back to Before.
+    const std::uint64_t applied =
+        entrySkipAppliedFrames_.load(std::memory_order_relaxed);
+    activePlan_.nextEntrySkipFrames = skip > applied ? skip - applied : 0;
+    if (activePlan_.nextEntrySkipFrames == 0) entrySkipApplied_ = true;
+  }
   activePlan_.currentGainLinear = currentGain;
   activePlan_.nextGainLinear = nextGain;
   activePlan_.bassSwapStrength = bassSwap;
@@ -100,20 +108,14 @@ void Mixer::applyEntrySkip() noexcept {
     remaining -= got;
   }
   activePlan_.nextEntrySkipFrames = remaining;
-  // Applied only when fully discarded (or next exhausted):
-  // a partial skip must not be forgotten when data arrives.
-  entrySkipApplied_ = remaining == 0 || next_.exhausted();
-}
-
-void Mixer::emitSolo(FrameSource& src, float* out, std::uint64_t frames,
-                     float gain,
-                     std::atomic<std::uint64_t>& underrun) noexcept {
-  const std::uint64_t got = src.readFrames(out, frames);
-  currentPos_.fetch_add(got, std::memory_order_relaxed);
-  if (got < frames && !src.exhausted())
-    underrun.fetch_add(frames - got, std::memory_order_relaxed);
-  for (std::uint64_t i = 0; i < frames * kChannels; ++i)
-    out[i] = softLimit(out[i] * gain);
+  // Applied only when fully discarded. Marking it applied on
+  // exhaustion forgot the remainder: buffered drain/splice
+  // audio (or frames arriving after a transient EOF flag)
+  // could then sound the skipped intro, and an exhausted
+  // fade advanced over silence instead of holding/falling
+  // back. Callers handle the exhausted-with-remainder case
+  // explicitly (done / back to Before).
+  entrySkipApplied_ = remaining == 0;
 }
 
 void Mixer::ensureProcessor() {
@@ -356,6 +358,18 @@ std::uint64_t Mixer::readNextStretched(std::uint64_t outFrames) noexcept {
 std::uint64_t Mixer::readStretchedFrom(
     FrameSource& src, std::atomic<std::uint64_t>& pos, float* scratchOut,
     std::uint64_t outFrames) noexcept {
+  // Entry-skip remainder on the next deck: nothing from it may
+  // sound -- not direct frames, not the stretch prime/drain
+  // tail, not a splice replay -- until the remainder has been
+  // discarded. Callers normally hold before reaching here;
+  // this is the belt to that brace.
+  if (&src == &next_ && !entrySkipApplied_ &&
+      activePlan_.nextEntrySkipFrames > 0) {
+    std::memset(scratchOut, 0,
+                static_cast<std::size_t>(outFrames) * kChannels *
+                    sizeof(float));
+    return 0;
+  }
   if (!processor_ ||
       (activePlan_.timeStretchRatio == 1.0 && stretchTarget_ == 1.0) ||
       !stretchPrimed_) {
@@ -485,6 +499,40 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
     const std::uint64_t rendered = outputFrames_.load(std::memory_order_relaxed);
 
     if (phase == Phase::Before) {
+      if (currentEntrySkipRemaining_ > 0) {
+        // Promoted deck still owes part of its entry skip:
+        // discard as data arrives, hold silence meanwhile, and
+        // never let a carried stretch drain/splice replay (read
+        // before the skip) sound the intro.
+        if (stretchOwner_ == StretchOwner::Current ||
+            spliceOwner_ == StretchOwner::Current)
+          dropStretch();
+        while (currentEntrySkipRemaining_ > 0 &&
+               current_.available() > 0) {
+          const std::uint64_t want = std::min<std::uint64_t>(
+              currentEntrySkipRemaining_, kScratchFrames);
+          const std::uint64_t got =
+              current_.readFrames(scratchA_.data(), want);
+          if (got == 0) break;
+          currentPos_.fetch_add(got, std::memory_order_relaxed);
+          currentEntrySkipRemaining_ -= got;
+        }
+        if (currentEntrySkipRemaining_ > 0) {
+          if (current_.exhausted()) {
+            // Whole remainder was intro and the track ended:
+            // nothing to sound.
+            done_.store(true, std::memory_order_release);
+            continue;
+          }
+          std::memset(dst, 0,
+                      static_cast<std::size_t>(chunk) * kChannels *
+                          sizeof(float));
+          underrunCurrent_.fetch_add(chunk, std::memory_order_relaxed);
+          outputFrames_.fetch_add(chunk, std::memory_order_relaxed);
+          doneFrames += chunk;
+          continue;
+        }
+      }
       // A fade starting during the current deck's stretch
       // return ramp would feed the next deck through the
       // current deck's processor and skip its tail. Hold the
@@ -625,8 +673,23 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
         continue;
       }
       if (!entrySkipApplied_) applyEntrySkip();
+      if (!entrySkipApplied_ && next_.exhausted() &&
+          next_.available() == 0) {
+        // Next ended inside its entry skip: it never sounds,
+        // current continues solo (same as next dying mid-fade)
+        // instead of fading over silence to a dead deck.
+        fadeArmed_ = false;
+        if (stretchOwner_ == StretchOwner::Next) dropStretch();
+        phase_.store(Phase::Before, std::memory_order_release);
+        continue;
+      }
       std::uint64_t segment =
           std::min(chunk, activePlan_.crossfade.fadeFrames - fadePos_);
+      // Entry-skip remainder still owed: the fade clock must
+      // not advance (segment 0 hold below) until it is fully
+      // discarded, even though an exhausted next would
+      // otherwise leave the segment uncapped.
+      if (!entrySkipApplied_) segment = 0;
       // Do not advance the fade clock over frames next cannot supply
       // (unless next is exhausted, handled above / by availability).
       if (!next_.exhausted()) {
@@ -648,21 +711,23 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
         segment = std::min(segment, supply);
       }
       if (segment == 0) {
-        // Next underrun mid-fade: hold position, current solo at its
-        // current fade gain.
+        // Next underrun mid-fade: hold position, current solo
+        // at exactly the gain/processing it had in the fade at
+        // this t -- shaped gain, bass handoff and vocal duck
+        // included, with low/mid state kept warm -- so the
+        // hold neither steps the level nor jumps when the fade
+        // resumes. Plain Crossfade (shape 1, no DJ processing)
+        // renders bit-identically to before.
         float gA, gB;
         const double t = activePlan_.crossfade.fadeFrames <= 1
                              ? 1.0
                              : static_cast<double>(fadePos_) /
                                    static_cast<double>(activePlan_.crossfade.fadeFrames - 1);
-        gains(t, gA, gB);
+        gains(t, activePlan_.fadeShape, gA, gB);
         underrunNext_.fetch_add(chunk, std::memory_order_relaxed);
         if (stretchPrimed_ && stretchOwner_ == StretchOwner::Current) {
           readStretchedFrom(current_, currentPos_, scratchA_.data(),
                             chunk);
-          for (std::uint64_t i = 0; i < chunk * kChannels; ++i)
-            dst[i] = softLimit(scratchA_[i] * gA *
-                               activePlan_.currentGainLinear);
         } else if (spliceLag_ < 0 &&
                    spliceOwner_ == StretchOwner::Current) {
           const std::uint64_t got =
@@ -670,13 +735,34 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
           if (got < chunk && !current_.exhausted())
             underrunCurrent_.fetch_add(chunk - got,
                                        std::memory_order_relaxed);
-          for (std::uint64_t i = 0; i < chunk * kChannels; ++i)
-            dst[i] = softLimit(scratchA_[i] * gA *
-                               activePlan_.currentGainLinear);
         } else {
-          emitSolo(current_, dst, chunk,
-                   gA * activePlan_.currentGainLinear, underrunCurrent_);
+          const std::uint64_t got =
+              current_.readFrames(scratchA_.data(), chunk);
+          currentPos_.fetch_add(got, std::memory_order_relaxed);
+          if (got < chunk && !current_.exhausted())
+            underrunCurrent_.fetch_add(chunk - got,
+                                       std::memory_order_relaxed);
         }
+        const float strength =
+            static_cast<float>(activePlan_.bassSwapStrength);
+        const float duck =
+            static_cast<float>(activePlan_.vocalDuckStrength);
+        const float bassA = 1.0f - strength * smoothstep(0.35, 0.65, t);
+        const float duckAmount = duck * smoothstep(0.2, 0.8, t);
+        for (std::uint64_t i = 0; i < chunk; ++i)
+          for (std::uint32_t ch = 0; ch < kChannels; ++ch) {
+            float a = scratchA_[i * kChannels + ch];
+            if (strength > 0.0f || duck > 0.0f) {
+              const float origA = a;
+              a = bassScaled(a, lowA_[ch], bassA);
+              if (duck > 0.0f) {
+                midA_[ch] += kMidAlpha * (origA - midA_[ch]);
+                a -= duckAmount * (midA_[ch] - lowA_[ch]);
+              }
+            }
+            dst[i * kChannels + ch] =
+                softLimit(a * gA * activePlan_.currentGainLinear);
+          }
         outputFrames_.fetch_add(chunk, std::memory_order_relaxed);
         doneFrames += chunk;
         continue;
@@ -742,6 +828,17 @@ void Mixer::renderInner(float* out, std::uint64_t frames) noexcept {
     } else { // Phase::After
       if (!entrySkipApplied_) {
         applyEntrySkip();
+        if (!entrySkipApplied_ && next_.exhausted() &&
+            next_.available() == 0) {
+          // Track ended inside its entry skip: nothing may
+          // sound, including a stretch drain/splice tail read
+          // before the skip completed. End cleanly.
+          if (stretchOwner_ == StretchOwner::Next ||
+              spliceOwner_ == StretchOwner::Next)
+            dropStretch();
+          done_.store(true, std::memory_order_release);
+          continue; // loop top zero-fills the rest
+        }
         if (!entrySkipApplied_) {
           // Entry skip not fully discarded yet: hold silence
           // until enough of the next deck has arrived.

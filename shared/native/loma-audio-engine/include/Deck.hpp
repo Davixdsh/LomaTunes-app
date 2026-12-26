@@ -9,8 +9,28 @@
 #include "Decoder.hpp"
 #include "PcmAnalyzer.hpp"
 #include "RingBuffer.hpp"
+#include "TransitionEngine.hpp" // TransitionMode
 
 namespace loma {
+
+// Ring sizing by mode: the enlarged ring exists only for the
+// AutoMix analysis horizon, so Crossfade/Off decks keep the
+// original ~10.9 s (4 MB) cushion and only AutoMix decks pay
+// ~21.8 s (8 MB). Sized at deck creation from the mode then
+// in effect (a live SPSC ring cannot resize); switching to
+// AutoMix mid-track gives the enlarged ring to decks prepared
+// after the switch, and the planner's analysed-window bounds
+// keep cues conservative on the one transition in between.
+// Deck count is bounded (current + next + deferred + one
+// preparation in flight), so worst-case ring memory is
+// capped at 4 decks x 8 MB in AutoMix, 4 x 4 MB otherwise;
+// the empty placeholder is ~zero.
+inline constexpr std::uint64_t kDeckRingFramesStandard = 1u << 19;
+inline constexpr std::uint64_t kDeckRingFramesAutoMix = 1u << 20;
+inline std::uint64_t deckRingCapacityFrames(TransitionMode mode) noexcept {
+  return mode == TransitionMode::AutoMix ? kDeckRingFramesAutoMix
+                                         : kDeckRingFramesStandard;
+}
 
 // What the Mixer consumes. readFrames/available/exhausted must be
 // non-blocking, allocation-free and mutex-free (audio callback).
@@ -23,23 +43,26 @@ struct FrameSource {
 
 class Deck final : public FrameSource {
  public:
-  // 1<<20 frames = ~21.8 s at 48 kHz (8 MB/deck): cushion against
-  // CDN jitter/throttling, and the AutoMix analysis horizon --
-  // the decoder (and its PCM tap) can only run one ring ahead of
-  // playback, so this bounds how much of the current tail / next
-  // head the planner has actually heard when it must commit to a
-  // fade of up to the user's AutoMix maximum (12 s default, 20 s
-  // max). At the old ~10.9 s the tail/head vocal windows and the
-  // per-second curves described the wrong region for long fades
-  // and entry cues beyond ~11 s were blind.
-  explicit Deck(std::uint64_t ringCapacityFrames = 1u << 20)
+  // Default is the standard ring; AutoMix decks pass
+  // kDeckRingFramesAutoMix (see deckRingCapacityFrames): the
+  // decoder (and its PCM tap) can only run one ring ahead of
+  // playback, so the enlarged ring bounds how much of the
+  // current tail / next head the planner has actually heard
+  // when it must commit to a fade of up to the user's AutoMix
+  // maximum (12 s default, 20 s max).
+  explicit Deck(std::uint64_t ringCapacityFrames =
+                    kDeckRingFramesStandard)
       : ring_(ringCapacityFrames), decoder_(ring_) {}
   // Empty placeholder deck (no next track): exhausted from birth so
   // the Mixer ends cleanly instead of waiting for data forever.
+  // Minimal ring: it never decodes, so it must not cost 4-8 MB.
   static std::unique_ptr<Deck> empty() {
-    auto d = std::make_unique<Deck>();
+    auto d = std::make_unique<Deck>(2);
     d->empty_ = true;
     return d;
+  }
+  std::uint64_t ringCapacityFrames() const noexcept {
+    return ring_.capacity();
   }
   ~Deck() override { stop(); }
 

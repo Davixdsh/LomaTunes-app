@@ -10,7 +10,6 @@ import {
   getPlayerSettings, setTransitionLeadMs, setAudioTransitionMode,
   setCrossfadeDurationMs, setAutoMixMaxDurationMs,
   TRANSITION_LEAD_DEFAULT_MS, TRANSITION_LEAD_STEP_MS, TRANSITION_LEAD_MAX_MS,
-  AUDIO_TRANSITION_MODE_DEFAULT,
   CROSSFADE_DURATION_STEP_MS, CROSSFADE_DURATION_MIN_MS, CROSSFADE_DURATION_MAX_MS,
   AUTOMIX_MAX_DURATION_STEP_MS, AUTOMIX_MAX_DURATION_MIN_MS,
   AUTOMIX_MAX_DURATION_MAX_MS,
@@ -146,7 +145,9 @@ function DurationSlider({
 export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) {
   const [lyricsVisible, setLyricsVisible] = useState(false);
   const [transitionLeadMs, setLeadState] = useState(TRANSITION_LEAD_DEFAULT_MS);
-  const [audioTransitionMode, setAudioTransitionModeState] = useState(AUDIO_TRANSITION_MODE_DEFAULT);
+  // Not loaded yet: show off, never the new-profile Crossfade
+  // default, until getPlayerSettings resolves below.
+  const [audioTransitionMode, setAudioTransitionModeState] = useState('off');
   const [crossfadeDurationMs, setCrossfadeDurationState] = useState(4000);
   const [autoMixMaxDurationMs, setAutoMixMaxDurationState] = useState(12000);
   const scrollRef = useRef(null);

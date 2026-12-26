@@ -140,6 +140,37 @@ async function plannedController(calls = [], overrides) {
       'explicit off is what gets persisted');
   });
 
+  await test('corrupt stored settings never enable Crossfade', async () => {
+    for (const raw of ['{not json', '"crossfade"', '[]', '42', 'null']) {
+      const { h, svc } = settingsEnv();
+      h.stored.set('p1:@loma_player_settings_v1', raw);
+      const settings = await svc.getPlayerSettings();
+      assert.equal(settings.audioTransitionMode, 'off',
+        `corrupt payload ${JSON.stringify(raw)} stays off`);
+      assert.equal(settings.transitionLeadMs, 0,
+        'corrupt payload does not enable the visual lead either');
+    }
+  });
+
+  await test('notify before load never enables Crossfade', async () => {
+    const { h, profile, svc } = settingsEnv();
+    h.stored.set('p1:@loma_player_settings_v1',
+      JSON.stringify({ transitionLeadMs: 0, audioTransitionMode: 'off' }));
+    const seen = [];
+    svc.onPlayerSettingsChange((settings) => {
+      seen.push(settings.audioTransitionMode);
+    });
+    // Profile switch notifies before the new profile's stored
+    // settings are loaded: that first notify must be the safe
+    // off state, not the new-profile Crossfade default.
+    profile.listener();
+    assert.equal(seen[0], 'off', 'pre-load notify is off');
+    const settings = await svc.getPlayerSettings();
+    assert.equal(settings.audioTransitionMode, 'off', 'stored off loaded');
+    assert.ok(!seen.includes('crossfade'),
+      'no notify ever enabled Crossfade for a stored-off profile');
+  });
+
   await test('mode and durations normalize to their ranges and steps', async () => {
     const { svc } = settingsEnv();
     assert.equal(svc.normalizeAudioTransitionMode('automix'), 'automix');

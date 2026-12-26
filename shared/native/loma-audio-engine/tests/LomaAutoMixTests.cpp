@@ -651,3 +651,165 @@ TEST(loma_automix_mixer_vocal_duck_reduces_mid_band) {
   CHECK(plain > 0.05);
   CHECK(ducked < plain * 0.75);
 }
+
+TEST(loma_automix_entry_cue_fade_region_analysed) {
+  // Entry cue at 8 s would clear the vocal, but its fade
+  // region runs past analysedTo=10: the cue must stay inside
+  // the analysed window (entry + fade <= 10), not just start
+  // inside it.
+  auto cur = features(120, 0.9, 0.0);
+  auto nxt = features(120, 0.0, 0.9);
+  for (int i = 0; i < 8; ++i) nxt.vocalCurvePerSecond[i] = 0.9f;
+  nxt.analyzedToSeconds = 10.0;
+  auto plan = automix::TransitionPlanner{}.plan(request(), cur, nxt);
+  CHECK(plan.entrySeconds + plan.fadeSeconds <= 10.01);
+}
+
+TEST(loma_automix_exit_cue_analysed_from_bound) {
+  // Seek-window analysis starts at 175 s; trimming the exit
+  // to 178/176 would start the fade at 174/172, before
+  // analysedFrom. The trim is blind and must not be adopted.
+  auto cur = features(120, 0.9, 0.0);
+  cur.analyzedFromSeconds = 175.0;
+  cur.analyzedToSeconds = 180.0;
+  for (float& v : cur.vocalCurvePerSecond) v = 0.0f;
+  for (int i = 1; i < 8; ++i) cur.vocalCurvePerSecond[i] = 0.9f;
+  auto nxt = features(120, 0.0, 0.9);
+  for (float& v : nxt.vocalCurvePerSecond) v = 0.9f;
+  auto plan = automix::TransitionPlanner{}.plan(request(), cur, nxt);
+  CHECK_NEAR(plan.exitSeconds, 180.0, 0.01);
+}
+
+TEST(loma_automix_phase_shift_analysed_bound) {
+  // Phase shift would move the entry to 0.25 s, but then the
+  // 12 s fade region leaves the analysed window (to=12):
+  // the shift must be skipped, entry stays at the base cue.
+  auto cur = features(120, 0.0, 0.0);
+  auto nxt = features(120, 0.0, 0.0);
+  for (double& t : nxt.beatTimesSeconds) t += 0.25;
+  for (double& t : nxt.barTimesSeconds) t += 0.25;
+  nxt.analyzedToSeconds = 12.0;
+  auto plan = automix::TransitionPlanner{}.plan(request(), cur, nxt);
+  CHECK(plan.fadeSeconds > 11.0);
+  CHECK_NEAR(plan.entrySeconds, 0.0, 0.001);
+}
+
+TEST(loma_automix_underrun_hold_shaped_duck_bass) {
+  // Next starves mid-fade: the hold must keep the shaped
+  // gain + bass handoff + duck of the fade at that t, not
+  // step back to the plain equal-power solo level.
+  test::FakeSource cur(48000 * 8, 0.4f); // DC: pure low band
+  test::FakeSource nxt(48000, 0.0f);     // starves at fade mid
+  TransitionPlan plan;
+  plan.kind = TransitionKind::AutoMix;
+  plan.requestedMode = TransitionMode::AutoMix;
+  plan.crossfade = CrossfadePlan{0, 96000, 384000};
+  plan.bassSwapStrength = 1.0;
+  plan.vocalDuckStrength = 0.75;
+  plan.fadeShape = 0.72;
+  Mixer mixer(cur, nxt, plan, 0);
+  std::vector<float> out(1024 * kChannels);
+  float lastFade = 0.0f;
+  for (std::uint64_t done = 0; done < 48000; done += 1024) {
+    mixer.render(out.data(), 1024);
+    lastFade = out[(1024 - 1) * kChannels];
+  }
+  mixer.render(out.data(), 1024); // hold block
+  const float hold = out[512 * kChannels];
+  CHECK(hold > 0.03f);
+  CHECK(hold < 0.16f); // plain-gain solo would be ~0.25
+  CHECK(std::fabs(hold - lastFade) < 0.05f); // no level step
+}
+
+TEST(automix_entry_skip_eof_remainder_never_sounds) {
+  // Skip into a next deck that ends inside its entry skip:
+  // done + silence, and frames arriving after the EOF flag
+  // must not sound the undiscarded intro remainder.
+  test::FakeSource current(48000 * 30, 0.8f);
+  test::FakeSource next(2000, 0.2f);
+  TransitionPlan plan;
+  plan.kind = TransitionKind::AutoMix;
+  plan.requestedMode = TransitionMode::AutoMix;
+  plan.crossfade = {0, 48000};
+  plan.nextEntrySkipFrames = 5000;
+  Mixer mixer(current, next, plan);
+  mixer.requestSkipToNext();
+  std::vector<float> out(4096 * kChannels);
+  mixer.render(out.data(), 4096);
+  next.setEof(true);
+  mixer.render(out.data(), 4096);
+  CHECK(mixer.done());
+  float peak = 0.0f;
+  for (float v : out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak < 0.01f);
+  next.setEof(false);
+  next.addFrames(48000);
+  mixer.render(out.data(), 4096);
+  peak = 0.0f;
+  for (float v : out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak < 0.01f); // remainder never leaks
+}
+
+TEST(automix_entry_skip_eof_mid_fade_current_solo) {
+  // Next ends inside its entry skip: at current EOF the
+  // fade must not run over silence to the dead deck; the
+  // intro remainder is discarded, current sounds at full
+  // gain to its end, then done.
+  test::FakeSource current(4000, 0.8f);
+  current.setEof(true);
+  test::FakeSource next(2000, 0.2f);
+  next.setEof(true);
+  TransitionPlan plan;
+  plan.kind = TransitionKind::AutoMix;
+  plan.requestedMode = TransitionMode::AutoMix;
+  plan.crossfade = {0, 48000};
+  plan.nextEntrySkipFrames = 5000;
+  Mixer mixer(current, next, plan, 0);
+  std::vector<float> out(8192 * kChannels);
+  mixer.render(out.data(), 8192);
+  CHECK(mixer.entrySkipAppliedFrames() == 2000);
+  CHECK(mixer.done());
+  CHECK_NEAR(out[3999 * kChannels], Mixer::softLimit(0.8f), 0.01);
+  CHECK_NEAR(out[4096 * kChannels], 0.0, 0.001);
+}
+
+TEST(automix_current_entry_skip_remainder_discarded) {
+  // Promoted deck owes part of its entry skip: silence while
+  // discarding as data arrives, then the track sounds and
+  // the position clock includes the whole skip.
+  test::FakeSource current(2000, 0.8f);
+  test::FakeSource next(48000 * 30, 0.2f);
+  TransitionPlan plan;
+  plan.kind = TransitionKind::AutoMix;
+  plan.requestedMode = TransitionMode::AutoMix;
+  plan.crossfade = {48000 * 20, 48000};
+  Mixer mixer(current, next, plan, 0);
+  mixer.setCurrentEntrySkipFrames(5000);
+  std::vector<float> out(4096 * kChannels);
+  mixer.render(out.data(), 4096);
+  float peak = 0.0f;
+  for (float v : out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak < 0.01f);
+  current.addFrames(48000);
+  mixer.render(out.data(), 4096);
+  peak = 0.0f;
+  for (float v : out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.1f);
+  CHECK(mixer.currentPositionFrames() >= 5000);
+  CHECK(mixer.currentEntrySkipRemaining() == 0);
+}
+
+TEST(deck_ring_sized_by_mode) {
+  CHECK(deckRingCapacityFrames(TransitionMode::AutoMix) ==
+        kDeckRingFramesAutoMix);
+  CHECK(deckRingCapacityFrames(TransitionMode::Crossfade) ==
+        kDeckRingFramesStandard);
+  CHECK(deckRingCapacityFrames(TransitionMode::Off) ==
+        kDeckRingFramesStandard);
+  CHECK(kDeckRingFramesStandard < kDeckRingFramesAutoMix);
+  Deck standard;
+  CHECK(standard.ringCapacityFrames() == kDeckRingFramesStandard);
+  auto empty = Deck::empty();
+  CHECK(empty->ringCapacityFrames() <= 2); // placeholder ~zero
+  CHECK(empty->exhausted());
+}

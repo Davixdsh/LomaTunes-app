@@ -30,6 +30,7 @@
 // the next deck (counted in nextPositionFrames) the first time
 // the fade starts or a skip jumps to it. updatePlan() may refine
 // start/fade/gains/skip until the fade starts (see below).
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -117,6 +118,19 @@ class Mixer {
   }
   std::uint64_t entrySkipAppliedFrames() const noexcept {
     return entrySkipAppliedFrames_.load(std::memory_order_relaxed);
+  }
+  // Entry-skip remainder owed by the CURRENT deck (manual skip
+  // promoted the next deck before its ring covered the whole
+  // skip, and only part could be discarded synchronously).
+  // Set only while the callback is quiesced (device stopped /
+  // before first render); render() discards the remainder as
+  // data arrives, holding silence, instead of leaking the
+  // skipped intro. Counted in currentPositionFrames().
+  void setCurrentEntrySkipFrames(std::uint64_t frames) noexcept {
+    currentEntrySkipRemaining_ = frames;
+  }
+  std::uint64_t currentEntrySkipRemaining() const noexcept {
+    return currentEntrySkipRemaining_;
   }
 
   // Fills `frames` interleaved stereo frames. Callback-safe.
@@ -272,11 +286,18 @@ class Mixer {
   }
   bool nextReady() const noexcept {
     // The entry skip is discarded before the first heard frame,
-    // so readiness must cover it plus the prebuffer minimum.
-    const std::uint64_t skip =
-        entrySkipApplied_
-            ? 0
-            : sharedEntrySkipFrames_.load(std::memory_order_relaxed);
+    // so readiness must cover the REMAINING skip (plan total
+    // minus already-discarded partial) plus the prebuffer.
+    std::uint64_t skip = 0;
+    if (!entrySkipApplied_) {
+      const std::uint64_t applied =
+          entrySkipAppliedFrames_.load(std::memory_order_relaxed);
+      const std::uint64_t shared =
+          sharedEntrySkipFrames_.load(std::memory_order_relaxed);
+      const std::uint64_t sharedRemaining =
+          shared > applied ? shared - applied : 0;
+      skip = std::max(activePlan_.nextEntrySkipFrames, sharedRemaining);
+    }
     const float stretch =
         sharedStretch_.load(std::memory_order_relaxed);
     const std::uint64_t prime =
@@ -310,8 +331,6 @@ class Mixer {
                            float* scratchOut,
                            std::uint64_t outFrames) noexcept;
   void renderInner(float* out, std::uint64_t frames) noexcept;
-  void emitSolo(FrameSource& src, float* out, std::uint64_t frames,
-                float gain, std::atomic<std::uint64_t>& underrun) noexcept;
 
   FrameSource& current_;
   FrameSource& next_;
@@ -338,6 +357,7 @@ class Mixer {
   std::atomic<std::uint64_t> entrySkipAppliedFrames_{0};
   std::uint64_t adoptedSeq_ = 0; // callback thread only
   bool entrySkipApplied_ = false; // callback thread only
+  std::uint64_t currentEntrySkipRemaining_ = 0; // callback thread
   const std::uint64_t minNextFrames_;
   std::uint64_t fadePos_ = 0;      // callback-thread only
   bool fadeArmed_ = true;          // false after next-EOF-mid-fade

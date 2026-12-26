@@ -450,7 +450,10 @@ class Engine final : public IAudioEngine {
                  std::shared_ptr<std::atomic<bool>> cancel, bool isNext) {
     prepAlive_.fetch_add(1);
     std::thread([this, track, token, cancel, isNext] {
-      auto deck = std::make_shared<Deck>();
+      // Ring sized by the mode in effect at preparation:
+      // enlarged analysis horizon only for AutoMix decks.
+      auto deck = std::make_shared<Deck>(
+          deckRingCapacityFrames(toInternal(mode_.load())));
       DecoderConfig dc;
       dc.ffmpegPath = cfg_.ffmpegPath;
       dc.input = track.input;
@@ -907,6 +910,10 @@ class Engine final : public IAudioEngine {
       underrunBase_.fetch_add(mixer_->underrunCurrent() +
                               mixer_->underrunNext());
       positionBase_.fetch_add(mixer_->currentPositionFrames());
+      // An entry-skip remainder owed by the current deck
+      // survives a mixer rebuild over the same deck.
+      if (pendingCurrentEntrySkip_ == 0)
+        pendingCurrentEntrySkip_ = mixer_->currentEntrySkipRemaining();
       // Before only: the primed processor belongs to the
       // current deck's return ramp. In After it belongs to the
       // sounding next deck, which a rebuild does not promote.
@@ -918,7 +925,10 @@ class Engine final : public IAudioEngine {
     }
     publishMixer(nullptr);
     mixer_.reset();
-    if (!currentDeck_) return;
+    if (!currentDeck_) {
+      pendingCurrentEntrySkip_ = 0;
+      return;
+    }
     if (!nextDeck_) nextDeck_ = Deck::empty();
     const double position =
         static_cast<double>(positionBase_.load()) / kSampleRate;
@@ -927,8 +937,16 @@ class Engine final : public IAudioEngine {
     if (hasNext_.load())
       storeDiagnostics(plan, curFeatures, nextFeatures, position);
     mixer_ = std::make_shared<Mixer>(*currentDeck_, *nextDeck_, plan);
-    if (pendingStretch_ &&
-        (pendingStretch_->primed || pendingStretch_->spliceLag < 0))
+    if (pendingCurrentEntrySkip_ > 0) {
+      // Remainder of the promoted deck's entry skip: the new
+      // mixer discards it as data arrives (silence held). A
+      // carried stretch tail was read before the skip and
+      // must never sound it, so it is dropped here.
+      mixer_->setCurrentEntrySkipFrames(pendingCurrentEntrySkip_);
+      pendingCurrentEntrySkip_ = 0;
+      pendingStretch_.reset();
+    } else if (pendingStretch_ &&
+               (pendingStretch_->primed || pendingStretch_->spliceLag < 0))
       mixer_->adoptStretchState(std::move(*pendingStretch_));
     pendingStretch_.reset();
     publishMixer(mixer_);
@@ -979,7 +997,8 @@ class Engine final : public IAudioEngine {
       }
       underrunBase_.fetch_add(mixer_->underrunCurrent() +
                               mixer_->underrunNext());
-      if (carryStretch && mixer_->stretchActive() &&
+      if (carryStretch && entrySkipFrames == 0 &&
+          mixer_->stretchActive() &&
           mixer_->stretchOwner() != Mixer::StretchOwner::Current &&
           mixer_->spliceOwner() != Mixer::StretchOwner::Current)
         pendingStretch_ = mixer_->takeStretchState();
@@ -1018,8 +1037,20 @@ class Engine final : public IAudioEngine {
       currentDeckGain_ = 1.0f; // fresh load: unity gain
     if (clearNext || adoptNextGain) clearDiagnostics();
     std::uint64_t skipped = alreadySkipped;
-    if (entrySkipFrames > 0 && currentDeck_)
-      skipped += currentDeck_->discardFrames(entrySkipFrames);
+    pendingCurrentEntrySkip_ = 0;
+    if (entrySkipFrames > 0 && currentDeck_) {
+      const std::uint64_t discarded =
+          currentDeck_->discardFrames(entrySkipFrames);
+      skipped += discarded;
+      // Partial discard (ring did not yet cover the skip --
+      // e.g. the fade started and held between applySkip's
+      // check and stopDevice): the remainder is owed by the
+      // new current deck and discarded by its mixer as data
+      // arrives, never heard. At EOF the remainder is simply
+      // intro that never arrives; the mixer ends the track.
+      if (discarded < entrySkipFrames)
+        pendingCurrentEntrySkip_ = entrySkipFrames - discarded;
+    }
     positionBase_.store(static_cast<std::uint64_t>(
                             track.startSeconds *
                                 static_cast<double>(kSampleRate) +
@@ -1471,6 +1502,10 @@ class Engine final : public IAudioEngine {
   mutable std::mutex diagMutex_;
   automix::AnalysisCache analysisCache_;
   std::optional<Mixer::StretchState> pendingStretch_;
+  // Entry-skip remainder the promoted current deck still owes
+  // (partial synchronous discard in swapCurrent); consumed by
+  // rebuildMixer before the device restarts.
+  std::uint64_t pendingCurrentEntrySkip_ = 0;
   Track deferredNextTrack_;
   std::shared_ptr<Deck> deferredNextDeck_;
   std::atomic<bool> deferredNextReady_{false};

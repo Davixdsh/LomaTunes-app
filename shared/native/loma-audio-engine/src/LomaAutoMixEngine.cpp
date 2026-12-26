@@ -360,7 +360,11 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
          off += step) {
       const double option = entry + off;
       if (option - nextStart > kAutoMixMaxCueSkipSeconds) break;
-      if (option > next.analyzedToSeconds) break; // blind skip
+      // The whole fade region must be analysed, not just the
+      // cue point: a cue whose overlap runs past analysedTo
+      // was scored on the clamped curve tail (blind).
+      if (option < next.analyzedFromSeconds) continue;
+      if (option + minFade > next.analyzedToSeconds) break;
       if (req.nextDurationSeconds > 0.0 &&
           option + minFade > req.nextDurationSeconds)
         break;
@@ -376,6 +380,10 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
       const double option = exit - trim;
       if (option < position + minFade) break;
       if (option > current.analyzedToSeconds) continue; // blind cut
+      // Fade region [option-fade, option] must start inside
+      // the analysed window too (seek-window analysis may
+      // start after the fade would).
+      if (option - minFade < current.analyzedFromSeconds) break;
       exitOptions.push_back(option);
     }
   }
@@ -395,6 +403,20 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
         continue;
       for (double exitOption : exitOptions) {
         if (exitOption - fade < position) continue;
+        // Exact fade-region bounds for cues (the option lists
+        // only pruned with minFade): an entry cue is blind if
+        // its overlap leaves the analysed window on either
+        // side, an exit trim is blind if its overlap starts
+        // before analysedFrom. Base entry / untrimmed exit are
+        // the unavoidable fallback and stay allowed.
+        if (entryOption > baseEntry && next.analyzed &&
+            (entryOption < next.analyzedFromSeconds ||
+             entryOption + fade > next.analyzedToSeconds))
+          continue;
+        if (exitOption < exit && current.analyzed &&
+            (exitOption > current.analyzedToSeconds ||
+             exitOption - fade < current.analyzedFromSeconds))
+          continue;
         const double overlap =
             vocalOverlap(current, next, exitOption, fade, entryOption);
         double score = overlap * heardOverlapFactor;
@@ -425,7 +447,8 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
     }
   }
   entry = bestEntry;
-  const double exitTrimSeconds = exit - bestExit;
+  double exitTrimSeconds = exit - bestExit;
+  const double untrimmedExit = exit;
   exit = bestExit;
   plan.entrySeconds = entry;
   plan.nextEntrySkipFrames =
@@ -521,6 +544,27 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
     plan.barAligned = false;
     plan.phraseAligned = false;
   }
+  // Alignment may have lengthened the fade past the scored
+  // candidate: re-check the cue fade regions against the
+  // analysed windows and drop a cue that became blind rather
+  // than executing it on clamped curves.
+  if (entry > baseEntry && next.analyzed &&
+      (entry < next.analyzedFromSeconds ||
+       entry + bestFade > next.analyzedToSeconds)) {
+    entry = baseEntry;
+    plan.entrySeconds = entry;
+    plan.nextEntrySkipFrames =
+        secondsToFramesClamped(entry - nextStart);
+  }
+  if (exitTrimSeconds > 0.0 && current.analyzed &&
+      (exit > current.analyzedToSeconds ||
+       exit - bestFade < current.analyzedFromSeconds)) {
+    start += untrimmedExit - exit;
+    exit = untrimmedExit;
+    exitTrimSeconds = 0.0;
+    plan.barAligned = false;
+    plan.phraseAligned = false;
+  }
   applyDjProcessing(bestFade);
   if (currentConfident && nextConfident && tempoMatched) {
     plan.kind = TransitionKind::AutoMix;
@@ -545,7 +589,15 @@ TransitionPlan TransitionPlanner::plan(const TransitionRequest& req,
       double shiftPhase = curPhase - nextPhase;
       if (shiftPhase < 0.0) shiftPhase += 1.0;
       const double shifted = entry + shiftPhase * nextPeriod;
-      if (shifted - nextStart <= kAutoMixMaxCueSkipSeconds &&
+      // The phase shift is a cue move like any other: its
+      // whole fade region must stay inside the analysed
+      // window, not just under the skip/duration caps.
+      const bool analysedOk =
+          !next.analyzed ||
+          (shifted >= next.analyzedFromSeconds &&
+           shifted + bestFade <= next.analyzedToSeconds);
+      if (analysedOk &&
+          shifted - nextStart <= kAutoMixMaxCueSkipSeconds &&
           (req.nextDurationSeconds <= 0.0 ||
            shifted + bestFade <= req.nextDurationSeconds)) {
         entry = shifted;
