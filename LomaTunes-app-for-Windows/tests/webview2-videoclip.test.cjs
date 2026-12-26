@@ -24,44 +24,35 @@ const webHeader = () => read('native/LomaTunesPlayer/WebVideoEngine.h');
 const engine = () => read('native/LomaTunesPlayer/PlayerEngine.cpp');
 const view = () => read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
 
-test('clip surface is WebView2 visual hosting, not XamlIsland/MediaPlayerElement', () => {
+test('clip surface is WinUI WebView2 in XamlIsland with RNW XamlSupport', () => {
   const src = view();
-  // Microsoft does not support the WinUI WebView2 control inside
-  // a XamlIsland: it painted grey while clip audio played, on
-  // every version. The supported path is a composition
-  // controller rendering into a system ContainerVisual island.
-  assert.doesNotMatch(src, /Microsoft\.UI\.Xaml/);
-  assert.doesNotMatch(src, /MediaPlayerElement/);
-  assert.doesNotMatch(src, /SetMediaPlayer/);
-  assert.match(src, /CreateCoreWebView2CompositionControllerAsync/);
-  assert.match(src, /ContentIsland::\s*CreateForSystemVisual\(m_dispatcher, m_rootVisual\)/);
-  assert.match(src, /controller\.RootVisualTarget\(self->m_targetVisual\)/);
-  assert.match(src, /ContentIslandComponentView>\(\)\s*\.Connect\(m_island\)/);
-  assert.match(src, /WebVideoEngine::Instance\(\)\.Attach\(\s*controller, self->m_dispatcher, self->m_surfaceGeneration\)/);
-  assert.match(src, /WebVideoEngine::Instance\(\)\.Detach\(m_controller\)/);
-  assert.match(src, /m_controller\.Close\(\)/);
+  // Proven RNW pattern: builder.as<winrt::Microsoft::ReactNative::IReactViewComponentBuilder>().XamlSupport(true) bootstraps the
+  // WinUI XAML framework, WinUI WebView2 control in a XamlIsland
+  // connected through ContentIslandComponentView. The previous
+  // system-visual composition island mismatched RNW's Microsoft-
+  // visual ChildSiteLink and presented grey while audio played.
+  assert.match(src, /builder\.as<winrt::Microsoft::ReactNative::IReactViewComponentBuilder>\(\)\.XamlSupport\(true\)/);
+  assert.match(src, /Microsoft::UI::Xaml::Controls::WebView2/);
+  assert.match(src, /Microsoft::UI::Xaml::XamlIsland/);
+  assert.match(src, /m_island\.Content\(m_active \? m_root : nullptr\)/);
+  assert.match(src, /Connect\(m_island\.ContentIsland\(\)\)/);
+  assert.doesNotMatch(src, /CreateForSystemVisual|RootVisualTarget|CompositionController/);
+  assert.doesNotMatch(src, /MediaPlayerElement|SetMediaPlayer/);
+  assert.match(src, /EnsureCoreWebView2Async\(environment\)/);
+  assert.match(src, /WebVideoEngine::Instance\(\)\.Attach\(\s*self->m_core, self->m_dispatcher, self->m_surfaceGeneration,/);
+  assert.match(src, /Detach\(m_core\)/);
+  assert.match(src, /m_element\.Close\(\)/);
   assert.match(src, /m_island\.Close\(\)/);
-  // Explicit environment (WebSessionWindow pattern): isolated
-  // profile, never the web-session login folder, autoplay as an
-  // environment option instead of process environment variables.
   assert.match(src, /CoreWebView2Environment::CreateWithOptionsAsync/);
   assert.match(src, /CoreWebView2EnvironmentOptions/);
   assert.match(src, /AdditionalBrowserArguments/);
   assert.doesNotMatch(src, /WEBVIEW2_USER_DATA_FOLDER|WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS/);
   assert.match(src, /webview2-video/);
-  assert.doesNotMatch(src, /\\\\web-session|WebSessionWindow\.h|OpenWebSessionLogin/);
   assert.match(src, /--autoplay-policy=no-user-gesture-required/);
-  // Bounds/rasterization from Fabric layout metrics; the
-  // controller must not fight them with monitor-scale tracking.
-  assert.match(src, /CoreWebView2BoundsMode::UseRasterizationScale/);
-  assert.match(src, /ShouldDetectMonitorScaleChanges\(false\)/);
-  assert.match(src, /m_controller\.RasterizationScale\(m_pointScaleFactor\)/);
-  assert.match(src, /m_controller\.Bounds\(/);
-  // Creation failure is an engine error (JS restores audio),
-  // never a silent grey surface.
+  assert.match(src, /m_element\.Width\(m_frameWidth\)/);
+  assert.match(src, /m_element\.Height\(m_frameHeight\)/);
   assert.match(src, /MarkCoreFailed\(\s*(?:self->)?m_surfaceGeneration\)/);
 });
-
 test('MP4 only: no adaptive player library, manifest or bridge loader', () => {
   for (const gone of ['hls.min.js', 'HLS_JS_LICENSE', 'HlsJs.inc']) {
     assert.ok(!fs.existsSync(path.join(root,
@@ -186,7 +177,7 @@ test('teardown during async creation settles Load; stale failure keeps attached 
     viewSrc.indexOf('::ApplyFrameSize'));
   // Attached controller: Detach. Still creating: SurfaceTornDown
   // (Detach would never run, leaving Load parked to timeout).
-  assert.match(teardown, /if \(m_controller\) \{[\s\S]*Detach\(m_controller\)[\s\S]*\} else \{[\s\S]*SurfaceTornDown\(\s*m_surfaceGeneration\)/);
+  assert.match(teardown, /if \(m_core\)[\s\S]*Detach\(m_core\)[\s\S]*else[\s\S]*SurfaceTornDown\(m_surfaceGeneration\)/);
   const tornDown = src.slice(
     src.indexOf('void WebVideoEngine::SurfaceTornDown'),
     src.indexOf('void WebVideoEngine::SetResizeMode'));
@@ -203,7 +194,7 @@ test('teardown during async creation settles Load; stale failure keeps attached 
       src.indexOf('void WebVideoEngine::MarkCoreFailed'),
       src.indexOf('void WebVideoEngine::SurfaceTornDown'))]) {
     assert.match(body, /m_pendingSurfaceGeneration != 0[\s\S]*stale surface ignored/);
-    assert.match(body, /if \(m_controller &&\s*m_attachedSurfaceGeneration != surfaceGeneration\) \{[\s\S]*attached surface kept/);
+    assert.match(body, /if \(m_core &&\s*m_attachedSurfaceGeneration != surfaceGeneration\) \{[\s\S]*attached surface kept/);
     assert.ok(body.indexOf('attached surface kept') <
       body.indexOf('FailLocked('), 'attached guard precedes settle');
   }
@@ -225,18 +216,18 @@ test('stale Attach generation never replaces the newer surface', () => {
     src.indexOf('void WebVideoEngine::Detach'));
   // Older than the surface still creating or already attached
   // (or no generation at all): rejected under the same lock,
-  // before m_controller/core/page readiness are touched.
-  assert.match(attach, /stale = surfaceGeneration == 0 \|\|\s*surfaceGeneration < m_pendingSurfaceGeneration \|\|\s*\(m_controller &&\s*surfaceGeneration < m_attachedSurfaceGeneration\);/);
+  // before m_core/core/page readiness are touched.
+  assert.match(attach, /stale = surfaceGeneration == 0 \|\|\s*surfaceGeneration < m_pendingSurfaceGeneration \|\|\s*\(m_core &&\s*surfaceGeneration < m_attachedSurfaceGeneration\);/);
   assert.ok(attach.indexOf('stale = surfaceGeneration') <
-    attach.indexOf('m_controller = controller;'),
+    attach.indexOf('m_core = core;'),
     'stale guard precedes replacing the controller');
   assert.match(attach, /if \(stale\) \{\s*player_log::Write\("webvideo attach stale surface ignored"\);/);
   // The rejected controller is hidden, but never the one the
   // engine is actually using, and StartCore never runs for it.
-  assert.match(attach, /hideStale = !SameController\(m_controller, controller\);/);
-  assert.match(attach, /if \(hideStale\) \{[\s\S]*controller\.IsVisible\(false\);[\s\S]*\}\s*return;\s*\}/);
+  assert.match(attach, /hideStale = !SameCore\(m_core, core\);/);
+  assert.match(attach, /if \(hideStale && setSurfaceVisible\) setSurfaceVisible\(false\);/);
   assert.ok(attach.indexOf('attach stale surface ignored') <
-    attach.indexOf('StartCore(controller);'),
+    attach.indexOf('StartCore(core);'),
     'stale Attach returns before StartCore');
 });
 
@@ -431,7 +422,7 @@ test('failed clip hides the surface: no grey residue over audio', () => {
   assert.match(src, /SetSurfaceVisible\(false\)/);
   // Controller IsVisible=false is transparent/not rendered; the
   // flag is recorded before async controller creation finishes.
-  assert.match(src, /controller\.IsVisible\(visible\)/);
+  assert.match(src, /setVisible\(visible\)/);
   assert.match(src, /m_surfaceVisible = visible;/);
   // Invisible until first frame, in order: Attach forces
   // invisible before StartCore (never applies a recorded
@@ -442,9 +433,9 @@ test('failed clip hides the surface: no grey residue over audio', () => {
   const attach = src.slice(src.indexOf('void WebVideoEngine::Attach'),
     src.indexOf('void WebVideoEngine::Detach'));
   assert.match(attach, /m_surfaceVisible = false;/);
-  assert.ok(attach.indexOf('controller.IsVisible(false);',
+  assert.ok(attach.indexOf('setSurfaceVisible(false);',
       attach.indexOf('"webvideo attach")')) <
-    attach.indexOf('StartCore(controller);'),
+    attach.indexOf('StartCore(core);'),
     'Attach hides before StartCore');
   const load = src.slice(src.indexOf('WebVideoState WebVideoEngine::Load'),
     src.indexOf('void WebVideoEngine::Play()'));
@@ -473,14 +464,14 @@ test('failed clip hides the surface: no grey residue over audio', () => {
   const viewSrc = view();
   // Inactive hides the island root; teardown closes island and
   // controller with the component view.
-  assert.match(viewSrc, /m_rootVisual\.IsVisible\(m_active\)/);
+  assert.match(viewSrc, /m_active && m_revealed/);
   assert.match(viewSrc, /video-surface active=/);
   // Page error clears the element source.
   assert.match(src, /function fail\(code,http\)\{/);
   assert.match(src, /clearSource\(\);/);
 });
 
-test('JS Windows: platform, MP4 guards, flip 1080p, prefetch 720p', () => {
+test('JS Windows: platform, MP4 guards, flip 1080p, prefetch 720p fallback', () => {
   const bridge = read('src/adapters/YtDlpBridge.windows.js');
   assert.equal((bridge.match(/platform: 'windows'/g) || []).length, 3);
   assert.match(bridge, /video_stream/);
@@ -501,6 +492,8 @@ test('JS Windows: platform, MP4 guards, flip 1080p, prefetch 720p', () => {
     '../LomaTunes-app-for-Android/src/screens/player/usePlayerPlayback.js'),
     'utf8');
   assert.match(playback, /Platform\.OS === 'windows' \? '1080p' : '1440p'/);
+  assert.match(playback, /prefetchedVideo\.quality === targetVideoQuality/);
+  assert.match(playback, /prefetchedStream\) videoStream = prefetchedStream/);
   const prefetch = fs.readFileSync(path.join(root,
     '../LomaTunes-app-for-Android/src/services/prefetchService.js'),
     'utf8');

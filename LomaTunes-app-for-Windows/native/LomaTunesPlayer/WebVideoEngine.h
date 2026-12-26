@@ -14,7 +14,7 @@
 // MediaPlayer in PlayerEngine (SMTC, queue, position), and this
 // engine sits behind the same TurboModule status contract, so
 // shared JS, controls and the flip logic are unchanged. The
-// view hosts the clip through a CoreWebView2CompositionController
+// view hosts the clip through a CoreWebView2
 // (visual hosting into a system ContainerVisual island); this
 // engine only drives its CoreWebView2. The page is a local file
 // on a virtual host with no navigation, no login profile
@@ -65,17 +65,17 @@ class WebVideoEngine {
   // through the existing onPlaybackStatus bridge + SMTC update.
   void SetStatusCallback(std::function<void(bool ended)> callback);
 
-  // A view is starting async environment/controller creation.
+  // A view is starting async environment/core creation.
   // Returns its surface generation: Attach/MarkCoreFailed/
   // SurfaceTornDown carry it so a stale view (torn down or
   // failed after a newer surface began, or while a valid
-  // controller is already attached) can never settle a Load
+  // core is already attached) can never settle a Load
   // that a newer/valid surface is serving, nor poison it.
   uint64_t BeginSurfaceCreation();
 
   // Called by the Fabric video view on the UI STA when its
-  // composition controller is created / the surface unmounts.
-  // Controller creation is async, so a Load may already be
+  // composition core is created / the surface unmounts.
+  // Core creation is async, so a Load may already be
   // queued when Attach arrives; Attach starts the surface
   // invisible (it has no frame yet) and the page-ready
   // handshake releases the queued load. The surface is only
@@ -86,21 +86,22 @@ class WebVideoEngine {
   // Detach stops playback so a torn-down island never keeps a
   // clip (or its processes) alive.
   void Attach(winrt::Microsoft::Web::WebView2::Core::
-                  CoreWebView2CompositionController const& controller,
+                  CoreWebView2 const& core,
               winrt::Microsoft::UI::Dispatching::DispatcherQueue const&
                   dispatcher,
-              uint64_t surfaceGeneration);
+              uint64_t surfaceGeneration,
+              std::function<void(bool)> setSurfaceVisible);
   void Detach(winrt::Microsoft::Web::WebView2::Core::
-                  CoreWebView2CompositionController const& controller);
-  // Environment/controller creation failed in the view before
+                  CoreWebView2 const& core);
+  // Environment/core creation failed in the view before
   // any Attach: settle a waiting Load as an error and make the
   // next Load reject immediately, so JS restores audio instead
   // of waiting on a surface that will never exist. Ignored
-  // when a valid controller is already attached (the failure
+  // when a valid core is already attached (the failure
   // belongs to another/stale surface attempt) or when a newer
   // surface generation is already pending.
   void MarkCoreFailed(uint64_t surfaceGeneration);
-  // The view tore down before its async controller creation
+  // The view tore down before its async core creation
   // finished, so Detach will never run for it: settle a
   // waiting Load immediately as an error (JS restores audio)
   // instead of leaving it parked until the load timeout.
@@ -136,10 +137,10 @@ class WebVideoEngine {
 
  private:
   WebVideoEngine() = default;
-  // Configure the attached controller's core and navigate to
+  // Configure the attached core's core and navigate to
   // the local page (UI STA, from Attach).
   void StartCore(winrt::Microsoft::Web::WebView2::Core::
-                     CoreWebView2CompositionController const& controller);
+                     CoreWebView2 const& core);
   void ConfigureCore(
       winrt::Microsoft::Web::WebView2::Core::CoreWebView2 const& core);
   void OnPageMessage(std::string json);
@@ -166,20 +167,21 @@ class WebVideoEngine {
   WebVideoState m_state;
   std::function<void(bool)> m_onStatus;
   winrt::Microsoft::Web::WebView2::Core::
-      CoreWebView2CompositionController m_controller{nullptr};
+      CoreWebView2 m_core{nullptr};
   winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{nullptr};
+  std::function<void(bool)> m_setSurfaceVisible;
   // Recorded surface visibility. False from Attach and every
   // Load start; true only after the first-frame status reveals
   // the surface. Load/Fail/Unload can run before async
-  // controller creation finishes, so the flag is recorded
+  // core creation finishes, so the flag is recorded
   // under the lock and Attach forces invisible regardless.
   bool m_surfaceVisible = false;
   bool m_coreReady = false;
   bool m_pageReady = false;
   bool m_coreFailed = false;
   // Latest surface generation handed out, the one still
-  // creating its controller (0 once attached/failed/torn
-  // down), and the generation of the attached controller.
+  // creating its core (0 once attached/failed/torn
+  // down), and the generation of the attached core.
   uint64_t m_surfaceGeneration = 0;
   uint64_t m_pendingSurfaceGeneration = 0;
   uint64_t m_attachedSurfaceGeneration = 0;

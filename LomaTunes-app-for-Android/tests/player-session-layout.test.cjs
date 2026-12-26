@@ -44,24 +44,15 @@ test('account status cache is profile-keyed and late answers are discarded', () 
   assert.match(profileService, /profileId && registry\.activeId !== profileId/);
 });
 
-test('video surface is WebView2 visual hosting, no XAML island', () => {
+test('video surface is WinUI WebView2 XamlIsland with XamlSupport', () => {
   const cpp = readWindows('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  // The WinUI WebView2 control inside a XamlIsland is
-  // unsupported by Microsoft and painted grey with playing
-  // audio on every version; no XAML Application/manager at all
-  // in this ReactNativeWin32App. A composition controller
-  // renders into a system ContainerVisual island connected
-  // through the RNW ContentIslandComponentView.
-  assert.doesNotMatch(cpp, /Microsoft\.UI\.Xaml|MediaPlayerElement/);
-  assert.match(cpp, /CreateForSystemVisual\(m_dispatcher, m_rootVisual\)/);
-  assert.ok(cpp.indexOf('CreateForSystemVisual') <
-    cpp.indexOf('CreateCoreWebView2CompositionControllerAsync'));
-  assert.match(cpp, /RootVisualTarget\(self->m_targetVisual\)/);
+  assert.match(cpp, /builder\.as<winrt::Microsoft::ReactNative::IReactViewComponentBuilder>\(\)\.XamlSupport\(true\)/);
+  assert.match(cpp, /Microsoft::UI::Xaml::Controls::WebView2/);
+  assert.doesNotMatch(cpp, /CreateForSystemVisual|RootVisualTarget|CompositionController|MediaPlayerElement/);
   assert.match(cpp, /video-surface island connected/);
-  assert.match(cpp, /video-surface controller ready bounds=/);
+  assert.match(cpp, /video-surface core ready element=/);
   assert.match(cpp, /" island="/);
 });
-
 test('fullscreen backdrop overscans and lyrics get more centered height', () => {
   const styles = read('src/screens/player/Player.styles.js');
   assert.match(styles, /backdropOverscan: \{ position: 'absolute', left: -192, right: -192, top: -192, bottom: -192 \}/);

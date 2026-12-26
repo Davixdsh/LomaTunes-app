@@ -189,7 +189,7 @@ export async function getAudioStream(url, quality = 'high', options = {}) {
   return call('getAudioStream', url, quality);
 }
 
-export async function getVideoStream(url, quality = '720p', options = {}) {
+export async function getVideoStream(url, quality = '1080p', options = {}) {
   // alternateClient rotates the extraction client/format on a flip
   // retry, exactly like audio, and purpose='prefetch' keeps the
   // extraction anonymous-only; native builds without the method
@@ -210,7 +210,7 @@ export async function romanizeLyrics(lines, language = 'auto') {
   return call('romanizeLyrics', JSON.stringify({ lines, language }));
 }
 
-export async function getVideoFile(url, quality = '720p') {
+export async function getVideoFile(url, quality = '1080p') {
   return call('getVideoFile', url, quality);
 }
 

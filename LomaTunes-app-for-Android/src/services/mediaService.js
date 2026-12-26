@@ -239,12 +239,14 @@ async function resolveStreamUrl(mediaUrl, type, options) {
   const extractionStartedAt = monotonicNowMs();
   if (useLocalInnerTube && !preferRemote) {
     try {
+      let actualQuality = quality;
       let result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, purpose }) : await YtDlpBridge.getVideoStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, allowRemux: purpose !== 'prefetch', purpose });
       // Antibot refusal on the clip (Davi 0.7.1, Drunk-Dazed):
       // one contained retry at 720p before giving up to audio.
       if (type === 'video' && !result?.success
         && result?.code === 'INNERTUBE_PROVIDER_BLOCKED' && quality !== '720p') {
-        result = await YtDlpBridge.getVideoStream(mediaUrl, '720p', { alternateClient: true, allowRemux: purpose !== 'prefetch', purpose });
+        actualQuality = '720p';
+        result = await YtDlpBridge.getVideoStream(mediaUrl, actualQuality, { alternateClient: true, allowRemux: purpose !== 'prefetch', purpose });
       }
       if (result?.success && result.url) {
         createPlaybackSource({ ...result, format: result }, type);
@@ -264,7 +266,9 @@ async function resolveStreamUrl(mediaUrl, type, options) {
           expiresAt: getUrlExpiryMs(result.url),
           mediaUrl,
           mediaType: type,
-          quality,
+          quality: actualQuality,
+          width: Number(result.width || 0) || 0,
+          height: Number(result.height || 0) || 0,
           title: result.title || trackMeta?.title || '',
           artist: cleanArtistName(trackMeta?.artist),
           duration: result.duration || 0,
@@ -275,7 +279,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
           durationMs: elapsedSince(extractionStartedAt),
           detail: { operationId: options.operationId, quality, formato: result.ext || null, formatId: result.format_id || null, protocol: result.protocol || null, vcodec: result.vcodec || null, client: result.player_client, attempts: Array.isArray(result.extraction_attempts) ? result.extraction_attempts : [], performanceStage: 'urlExtraction' },
         });
-        const stored = cacheStream(cacheKey, streamData);
+        const stored = cacheStream(`${type}:${mediaUrl}:${actualQuality}:${purpose}`, streamData);
         refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });
         return stored;
       }
@@ -353,6 +357,8 @@ async function resolveStreamUrl(mediaUrl, type, options) {
       mediaUrl,
       mediaType: type,
       quality,
+      width: Number(data.width || data.format?.width || 0) || 0,
+      height: Number(data.height || data.format?.height || 0) || 0,
       title: data.title || trackMeta?.title || '',
       artist: cleanArtistName(trackMeta?.artist),
       duration: data.duration || 0,
@@ -369,7 +375,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
   }
 }
 
-export async function getVideoFile(mediaUrl, quality = '720p') {
+export async function getVideoFile(mediaUrl, quality = '1080p') {
   if (!useLocalInnerTube) return makeStreamFailure({ code: 'NATIVE_MODULE_ERROR', message: 'Indisponível.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: 'video' });
   const dedupKey = fileRequestKey(mediaUrl, `video:${quality}`);
   if (pendingFileRequests.has(dedupKey)) return pendingFileRequests.get(dedupKey);

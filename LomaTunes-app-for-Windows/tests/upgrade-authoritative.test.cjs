@@ -264,7 +264,7 @@ test('lyrics hide by opacity behind menu, HUD never forced', () => {
 test('clip letterbox is black and SMTC session cleans up exactly', () => {
   const view = read(
     'LomaTunes-app-for-Windows/native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  assert.match(view, /Color\{255, 0, 0, 0\}/);
+  assert.match(view, /SolidColorBrush\{\s*winrt::Windows::UI::Colors::Black\(\)\}/);
   assert.doesNotMatch(view, /Color\{0, 0, 0, 0\}/);
   const engine = read(
     'LomaTunes-app-for-Windows/native/LomaTunesPlayer/WebVideoEngine.cpp');

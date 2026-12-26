@@ -1115,9 +1115,9 @@ std::string Str(JsonObject const& object, const wchar_t* key) {
              : std::string{};
 }
 
-bool SameController(
-    webview2::CoreWebView2CompositionController const& a,
-    webview2::CoreWebView2CompositionController const& b) {
+bool SameCore(
+    webview2::CoreWebView2 const& a,
+    webview2::CoreWebView2 const& b) {
   if (!a || !b) return false;
   return winrt::get_abi(a.as<winrt::Windows::Foundation::IUnknown>()) ==
          winrt::get_abi(b.as<winrt::Windows::Foundation::IUnknown>());
@@ -1157,33 +1157,35 @@ uint64_t WebVideoEngine::BeginSurfaceCreation() {
 }
 
 void WebVideoEngine::Attach(
-    webview2::CoreWebView2CompositionController const& controller,
+    webview2::CoreWebView2 const& core,
     winrt::Microsoft::UI::Dispatching::DispatcherQueue const& dispatcher,
-    uint64_t surfaceGeneration) {
+    uint64_t surfaceGeneration,
+    std::function<void(bool)> setSurfaceVisible) {
   bool stale = false;
   bool hideStale = false;
   {
     std::lock_guard lock(m_mutex);
-    if (SameController(m_controller, controller) && m_coreReady) return;
+    if (SameCore(m_core, core) && m_coreReady) return;
     // A surface whose async creation finished after a newer
     // surface began (still pending) or already attached must
     // not replace it: the queued Load is waiting for the newer
-    // surface, and overwriting a valid attached controller
+    // surface, and overwriting a valid attached core
     // would reset core/page readiness under its clip. The one
     // older generation still accepted is when the newer
     // attempt already failed/tore down (nothing pending or
     // attached from it): this live surface can then serve.
     stale = surfaceGeneration == 0 ||
             surfaceGeneration < m_pendingSurfaceGeneration ||
-            (m_controller &&
+            (m_core &&
              surfaceGeneration < m_attachedSurfaceGeneration);
     if (stale) {
-      // Never hide the controller the engine is actually
-      // using (a re-Attach of the attached controller itself).
-      hideStale = !SameController(m_controller, controller);
+      // Never hide the core the engine is actually
+      // using (a re-Attach of the attached core itself).
+      hideStale = !SameCore(m_core, core);
     } else {
-      m_controller = controller;
+      m_core = core;
       m_dispatcher = dispatcher;
+      m_setSurfaceVisible = setSurfaceVisible;
       m_coreReady = false;
       m_pageReady = false;
       m_coreFailed = false;
@@ -1200,31 +1202,24 @@ void WebVideoEngine::Attach(
   }
   if (stale) {
     player_log::Write("webvideo attach stale surface ignored");
-    if (hideStale) {
-      try {
-        controller.IsVisible(false);
-      } catch (...) {
-      }
-    }
+    if (hideStale && setSurfaceVisible) setSurfaceVisible(false);
     return;
   }
   player_log::Write("webvideo attach");
   // Invisible before the core/page starts, unconditionally:
   // cover/lyrics/loading is what Davi sees until the page
   // reports its first frame at the flip position.
-  try {
-    controller.IsVisible(false);
-  } catch (...) {
-  }
-  StartCore(controller);
+  if (setSurfaceVisible) setSurfaceVisible(false);
+  StartCore(core);
 }
 
 void WebVideoEngine::Detach(
-    webview2::CoreWebView2CompositionController const& controller) {
+    webview2::CoreWebView2 const& core) {
   {
     std::lock_guard lock(m_mutex);
-    if (!SameController(m_controller, controller)) return;
-    m_controller = nullptr;
+    if (!SameCore(m_core, core)) return;
+    m_core = nullptr;
+    m_setSurfaceVisible = nullptr;
     m_attachedSurfaceGeneration = 0;
     m_surfaceVisible = false;
     m_coreReady = false;
@@ -1256,14 +1251,14 @@ void WebVideoEngine::MarkCoreFailed(uint64_t surfaceGeneration) {
     if (m_pendingSurfaceGeneration == surfaceGeneration) {
       m_pendingSurfaceGeneration = 0;
     } else if (m_pendingSurfaceGeneration != 0) {
-      // A newer surface is already creating its controller;
+      // A newer surface is already creating its core;
       // this stale failure must not settle its queued Load.
       player_log::Write("webvideo core failed stale surface ignored");
       return;
     }
-    if (m_controller &&
+    if (m_core &&
         m_attachedSurfaceGeneration != surfaceGeneration) {
-      // A valid controller from another surface is already
+      // A valid core from another surface is already
       // attached: this failure belongs to a different attempt
       // and must not poison the attached one (no coreFailed,
       // no Fail over its Load).
@@ -1290,21 +1285,21 @@ void WebVideoEngine::SurfaceTornDown(uint64_t surfaceGeneration) {
     if (m_pendingSurfaceGeneration == surfaceGeneration) {
       m_pendingSurfaceGeneration = 0;
     } else if (m_pendingSurfaceGeneration != 0) {
-      // A newer surface is already creating its controller;
+      // A newer surface is already creating its core;
       // the queued Load is waiting for that one, not this one.
       player_log::Write("webvideo teardown stale surface ignored");
       return;
     }
-    if (m_controller &&
+    if (m_core &&
         m_attachedSurfaceGeneration != surfaceGeneration) {
-      // Another surface's (valid) controller is attached and
+      // Another surface's (valid) core is attached and
       // serving; this torn-down attempt never owned it.
       player_log::Write("webvideo teardown attached surface kept");
       return;
     }
     m_surfaceVisible = false;
     if (m_loadSettled) return;
-    // A Load is parked waiting for a controller that will
+    // A Load is parked waiting for a core that will
     // never attach now: settle it immediately as an error so
     // JS restores audio, instead of the 10s+20s load timeout.
     // m_coreFailed stays clear: a remounted surface may serve
@@ -1327,13 +1322,12 @@ void WebVideoEngine::SetResizeMode(std::string mode) {
 }
 
 void WebVideoEngine::StartCore(
-    webview2::CoreWebView2CompositionController const& controller) {
+    webview2::CoreWebView2 const& core) {
   try {
-    auto core = controller.CoreWebView2();
     if (!core) throw winrt::hresult_error(E_FAIL, L"no core");
     {
       std::lock_guard lock(m_mutex);
-      if (!SameController(m_controller, controller)) return;
+      if (!SameCore(m_core, core)) return;
     }
     ConfigureCore(core);
     {
@@ -1734,7 +1728,7 @@ uint64_t WebVideoEngine::FailLocked(std::string code,
   m_localMediaPath.clear();
   m_localMediaSegment.clear();
   // A queued load must never be released by a page-ready that
-  // arrives after this failure (controller creation is async,
+  // arrives after this failure (core creation is async,
   // so the page can become ready after the load already
   // failed or timed out).
   m_pendingLoadJson.clear();
@@ -1771,30 +1765,25 @@ void WebVideoEngine::Fail(std::string code, std::string message,
 void WebVideoEngine::SetSurfaceVisible(bool visible) {
   // Davi 0.5.8: audio came back but the grey surface stayed. Hiding
   // is owned here, not only by React unmount: failure/unload set
-  // the controller invisible (transparent, not rendered) so
+  // the core invisible (transparent, not rendered) so
   // cover/lyrics show again with no grey residue, even if the
   // island outlives the component. The surface is invisible from
   // Attach and from every Load start; the only show is the
   // first-frame status in OnPageMessage, so the empty WebView2
   // can never paint grey while the clip seeks/buffers, whatever
   // the RN overlay layering does. The flag is recorded even with
-  // no controller yet (async creation); Attach forces invisible
+  // no core yet (async creation); Attach forces invisible
   // regardless and the next first-frame status reveals.
-  webview2::CoreWebView2CompositionController controller{nullptr};
+  std::function<void(bool)> setVisible;
   winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
   {
     std::lock_guard lock(m_mutex);
     m_surfaceVisible = visible;
-    controller = m_controller;
+    setVisible = m_setSurfaceVisible;
     dispatcher = m_dispatcher;
   }
-  if (!controller) return;
-  auto apply = [controller, visible] {
-    try {
-      controller.IsVisible(visible);
-    } catch (...) {
-    }
-  };
+  if (!setVisible) return;
+  auto apply = [setVisible, visible] { setVisible(visible); };
   if (dispatcher && !dispatcher.HasThreadAccess()) {
     dispatcher.TryEnqueue(apply);
   } else {
@@ -1805,17 +1794,16 @@ void WebVideoEngine::SetSurfaceVisible(bool visible) {
 }
 
 void WebVideoEngine::PostCommand(std::string json) {
-  webview2::CoreWebView2CompositionController controller{nullptr};
+  webview2::CoreWebView2 core{nullptr};
   winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
   {
     std::lock_guard lock(m_mutex);
-    if (!m_coreReady || !m_pageReady || !m_controller) return;
-    controller = m_controller;
+    if (!m_coreReady || !m_pageReady || !m_core) return;
+    core = m_core;
     dispatcher = m_dispatcher;
   }
-  auto post = [controller, json] {
+  auto post = [core, json] {
     try {
-      auto core = controller.CoreWebView2();
       if (core) core.PostWebMessageAsJson(winrt::to_hstring(json));
     } catch (...) {
     }

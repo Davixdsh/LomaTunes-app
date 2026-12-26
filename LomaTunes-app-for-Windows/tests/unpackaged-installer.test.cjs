@@ -306,7 +306,7 @@ test('bundled FFmpeg: minimal static build from pinned source, CI gates', () => 
   const clip = read('docs/windows-mp4-videoclip.md');
   assert.match(clip, /ffmpeg\\ffmpeg\.exe/);
   assert.match(clip, /1080p for\s+the flip/);
-  assert.match(clip, /720p for prefetch/);
+  assert.match(clip, /720p for Windows prefetch/);
   assert.match(clip, /muxed MP4 preferred/);
   assert.match(clip, /Range proxy/);
   assert.match(read('README.md'), /ffmpeg-license\.md/);

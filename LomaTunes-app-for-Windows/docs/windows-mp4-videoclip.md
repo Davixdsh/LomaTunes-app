@@ -24,7 +24,8 @@ duration behind the existing player contract.
    search rule, songs come from YouTube Music (studio audio) and
    videoclips from normal YouTube. For a clip the provider picks
    the **highest MP4 at or below the quality cap** — **1080p for
-   the flip itself, 720p for prefetch** of the next track — with a
+   the flip itself; 720p for Windows prefetch** of the next track
+   as a ready fallback only (playback extracts 1080p first) — with a
    **muxed MP4 preferred over a separate pair at equal height**.
    No VP9/AV1/WebM: those depend on system codec extensions the
    app cannot assume.

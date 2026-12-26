@@ -117,12 +117,12 @@ test('fabric video component registered and codegen present', () => {
   // collapse; audio keeps the single MediaPlayer behind the
   // same status contract.
   assert.ok(view.includes('SetContentIslandComponentViewInitializer'));
-  assert.ok(view.includes('CreateCoreWebView2CompositionControllerAsync'));
+  assert.ok(view.includes('IReactViewComponentBuilder>().XamlSupport(true)'));
   assert.ok(!view.includes('MediaPlayerElement'));
-  assert.ok(!view.includes('Microsoft.UI.Xaml'));
-  assert.ok(view.includes('CreateForSystemVisual'));
-  assert.ok(view.includes('RootVisualTarget'));
-  assert.match(view, /WebVideoEngine::Instance\(\)\.Attach\(\s*controller, self->m_dispatcher, self->m_surfaceGeneration\)/);
+  assert.ok(view.includes('Microsoft::UI::Xaml::Controls::WebView2'));
+  assert.ok(!view.includes('CreateForSystemVisual'));
+  assert.ok(view.includes('EnsureCoreWebView2Async(environment)'));
+  assert.match(view, /WebVideoEngine::Instance\(\)\.Attach\(\s*self->m_core, self->m_dispatcher, self->m_surfaceGeneration,/);
   assert.ok(view.includes('Destroying'), 'island teardown tied to view lifetime');
   assert.ok(!view.includes('CreateSurfaceBrush'), 'no empty brush surface');
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
@@ -307,8 +307,8 @@ test('flip/history/token audit guards', () => {
   // Surface fills the Fabric frame: target visual relative size
   // plus controller bounds from layout metrics (was XAML stretch
   // alignment in the unsupported XamlIsland hosting).
-  assert.match(surface, /RelativeSizeAdjustment\(\{1\.0f, 1\.0f\}\)/);
-  assert.match(surface, /m_controller\.Bounds\(/);
+  assert.match(surface, /HorizontalAlignment::Stretch/);
+  assert.match(surface, /m_element\.Width\(m_frameWidth\)/);
   // Token: web clients only, fresh-token retry, account recs wired.
   const innertube = read('../shared/python/ytdlp/innertube.py');
   assert.match(innertube, /auth_mode == "web"/);

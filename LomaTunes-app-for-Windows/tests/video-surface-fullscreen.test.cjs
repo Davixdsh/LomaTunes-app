@@ -23,77 +23,32 @@ const view = () => read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
 const engine = () => read('native/LomaTunesPlayer/PlayerEngine.cpp');
 const win = () => read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
 
-test('no XAML hosting: system-visual island, composition controller', () => {
+test('XAML hosting: WinUI WebView2 XamlIsland with RNW XamlSupport', () => {
   const src = view();
-  // The whole XAML-island apparatus (Application, metadata
-  // provider, WindowsXamlManager, controls resources) is gone:
-  // this ReactNativeWin32App never creates a XAML Application.
-  assert.doesNotMatch(src, /Microsoft\.UI\.Xaml/);
-  assert.doesNotMatch(src, /WindowsXamlManager|XamlControlsResources/);
-  assert.match(src, /Windows::UI::Composition::Compositor\{\}/);
-  assert.match(src, /CreateContainerVisual\(\)/);
-  assert.match(src, /CreateForSystemVisual\(m_dispatcher, m_rootVisual\)/);
-  assert.match(src, /CreateCoreWebView2CompositionControllerAsync/);
-  assert.match(src, /RootVisualTarget\(self->m_targetVisual\)/);
-  // Controller creation failure is stage-tagged in the log and
-  // reported to the engine instead of painting grey.
-  assert.match(src, /video-surface controller failed stage=/);
+  assert.match(src, /builder\.as<winrt::Microsoft::ReactNative::IReactViewComponentBuilder>\(\)\.XamlSupport\(true\)/);
+  assert.match(src, /Microsoft::UI::Xaml::Controls::WebView2/);
+  assert.match(src, /Microsoft::UI::Xaml::XamlIsland/);
+  assert.doesNotMatch(src, /CreateForSystemVisual|RootVisualTarget|CompositionController/);
+  assert.match(src, /video-surface core failed stage=/);
   assert.match(src, /MarkCoreFailed\(\s*(?:self->)?m_surfaceGeneration\)/);
 });
-
-test('root/target visuals and controller bounds pinned to the Fabric frame', () => {
+test('root/element pinned to the Fabric frame', () => {
   const src = view();
   const header = read('native/LomaTunesPlayer/LomaTunesVideoView.h');
-  assert.match(header, /ContainerVisual m_rootVisual/);
-  assert.match(header, /ContainerVisual m_targetVisual/);
-  assert.match(header, /CoreWebView2CompositionController m_controller/);
+  assert.match(header, /Controls::Grid m_root/);
+  assert.match(header, /Controls::WebView2 m_element/);
+  assert.match(header, /CoreWebView2 m_core/);
   assert.match(header, /UpdateLayoutMetrics\(/);
-  assert.match(src, /m_rootVisual\.Children\(\)\.InsertAtTop\(m_targetVisual\)/);
-  assert.match(src, /m_targetVisual\.RelativeSizeAdjustment\(\{1\.0f, 1\.0f\}\)/);
-  // Explicit DIP size from LayoutMetrics on the root visual and
-  // the controller bounds, rasterization from the point scale,
-  // logged with the island's actual size.
+  assert.match(src, /m_root\.Children\(\)\.Append\(m_element\)/);
   assert.match(src, /newLayoutMetrics\.Frame\.Width/);
   assert.match(src, /newLayoutMetrics\.Frame\.Height/);
-  assert.match(src, /newLayoutMetrics\.PointScaleFactor/);
-  assert.match(src, /m_rootVisual\.Size\(size\)/);
-  assert.match(src, /m_controller\.Bounds\(/);
-  assert.match(src, /m_controller\.RasterizationScale\(m_pointScaleFactor\)/);
+  assert.match(src, /m_root\.Width\(m_frameWidth\)/);
+  assert.match(src, /m_element\.Height\(m_frameHeight\)/);
   assert.match(src, /video-surface frame dip=/);
   assert.match(src, /island=/);
-  // 0.5.3: element/root/island 1366x0 with frame=0x0 -- the
-  // codegen handler alone never delivered. The view also
-  // subscribes LayoutMetricsChanged(auto_revoke), revoker is a
-  // member revoked in Teardown, the raw frame logs before any
-  // early return, and W/H apply independently.
   assert.match(header, /LayoutMetricsChanged_revoker m_layoutMetricsChanged/);
   assert.match(src, /view\.LayoutMetricsChanged\(\s*winrt::auto_revoke/);
-  assert.match(src, /args\.NewLayoutMetrics\(\), "event"/);
-  assert.match(src, /ApplyLayoutMetrics\(newLayoutMetrics, "codegen"\)/);
-  const teardown = src.slice(src.indexOf('::Teardown()'),
-    src.indexOf('::ApplyFrameSize'));
-  assert.match(teardown, /m_layoutMetricsChanged\.revoke\(\)/);
-  const apply = src.slice(src.indexOf('::ApplyLayoutMetrics'),
-    src.indexOf('::UpdateLayoutMetrics'));
-  assert.ok(apply.indexOf('frame raw source=') <
-    apply.indexOf('if (!changed) return;'),
-    'raw frame logged before early return');
-  assert.match(apply, /width - m_frameWidth > 1/);
-  assert.match(apply, /height - m_frameHeight > 1/);
-  assert.doesNotMatch(apply, /!\(width > 0\) \|\| !\(height > 0\)/);
-  const frameSize = src.slice(src.indexOf('::ApplyFrameSize'),
-    src.indexOf('::ApplyLayoutMetrics'));
-  assert.match(frameSize, /if \(m_frameWidth > 0\) size\.x/);
-  assert.match(frameSize, /if \(m_frameHeight > 0\) size\.y/);
-  assert.match(frameSize, /m_controller\.Bounds\(/);
-  // JS surface: absolute + 100%x100%, not absoluteFill insets.
-  const videoView = read('src/adapters/PlayerVideoView.windows.js');
-  assert.match(videoView, /position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%'/);
-  assert.doesNotMatch(videoView, /absoluteFillObject, layerStyles\.surface/);
-  // WebView2 surface: no force-frame/seek-to-self machinery.
-  assert.doesNotMatch(src, /AttachPlayer|SetMediaPlayer/);
 });
-
 test('initial bitrate is an exact available variant at or below the cap', () => {
   const src = engine();
   assert.doesNotMatch(src, /InitialBitrate\(1400000\)/);

@@ -170,6 +170,9 @@ export function getPrefetchedStream(track, mediaType = 'audio') {
     protocol: state.protocol || '',
     playback_ext: state.playback_ext || '',
     mimeType: state.mimeType || '',
+    quality: state.quality || null,
+    width: Number(state.width || 0) || 0,
+    height: Number(state.height || 0) || 0,
     resolvedKind: state.resolvedSource?.kind || null,
     // Extraction evidence for the Crossfade audit prepare line.
     latencyMs: state.latencyMs ?? null,

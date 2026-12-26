@@ -803,7 +803,8 @@ export default function usePlayerPlayback({
           throw error;
         }
         const videoUri = videoResolution.uri;
-        videoStream = prefetchedVideo?.url && sameVideoUri(prefetchedVideo.mediaUrl, videoUri)
+        const targetVideoQuality = Platform.OS === 'windows' ? '1080p' : '1440p';
+        const prefetchedStream = prefetchedVideo?.url && sameVideoUri(prefetchedVideo.mediaUrl, videoUri)
           ? {
             success: true,
             url: prefetchedVideo.url,
@@ -815,7 +816,9 @@ export default function usePlayerPlayback({
             obtainedAt: prefetchedVideo.obtainedAt,
             expiresAt: prefetchedVideo.expiresAt,
             prefetched: true,
-          }
+          } : null;
+        videoStream = prefetchedStream && prefetchedVideo.quality === targetVideoQuality
+          ? prefetchedStream
           : await getStreamUrl(videoUri, 'video', {
             // Alternate recovery asks for a different local
             // client/format (ANDROID_VR muxed MP4 at 720p), never
@@ -839,6 +842,7 @@ export default function usePlayerPlayback({
             fallback: videoResolution?.fallback === true,
           },
         });
+        if ((!videoStream?.success || !videoStream.url) && prefetchedStream) videoStream = prefetchedStream;
         if (!videoStream?.success || !videoStream.url) {
           console.log(`[MODE SWITCH] Video preparation failed: ${videoStream?.code || 'UNKNOWN'}`);
           console.log(`[MODE SWITCH] Error: ${videoStream?.error}`);

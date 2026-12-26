@@ -287,6 +287,9 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
       protocol: format.protocol || result.protocol || '',
       playback_ext: format.playback_ext || result.playback_ext || '',
       mimeType: format.mime_type || result.mimeType || '',
+      quality: result.quality || quality,
+      width: Number(format.width || result.width || 0) || 0,
+      height: Number(format.height || result.height || 0) || 0,
       fromCache: result.fromCache === true,
       latencyMs,
       errorCode: null,
@@ -494,9 +497,10 @@ function buildWindowTasks(ahead, current, mode = 'audio') {
       });
     }
   }
-  // Clip tasks after every audio task (audio mode: Next #1 only at
-  // 720p; video mode: next three, 720p on Windows so prefetching
-  // never triggers a local remux for a track that may not play).
+  // Clip tasks after every audio task. Windows prefetch stays
+  // 720p muxed-ready as a fallback only: playback extracts 1080p
+  // first (Davi: clip quality is 1080p) and reuses prefetch
+  // directly only when it was extracted at the target quality.
   const videoCount = mode === 'video' ? ahead.length : Math.min(1, ahead.length);
   for (let index = 0; index < videoCount; index += 1) {
     const track = ahead[index];
