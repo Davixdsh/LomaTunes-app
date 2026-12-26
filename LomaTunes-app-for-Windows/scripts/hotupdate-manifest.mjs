@@ -200,6 +200,12 @@ export function buildPayload(distDir, sourceCommit) {
   const manifest = {
     format: 1,
     versionDisplay: hotVersion(),
+    // Ancestry/base gate: this payload belongs to exactly this
+    // installer base. An installer with a different base must
+    // refuse it even when versionDisplay is higher (old-base JS
+    // over a newer installer), and vice versa.
+    baseVersionDisplay: config.versionDisplay,
+    baseCommit: config.versionBaseCommit,
     sourceCommit,
     publishedAt: new Date().toISOString(),
     nativeFingerprint: nativeFingerprint(),

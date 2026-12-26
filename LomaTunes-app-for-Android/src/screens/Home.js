@@ -38,13 +38,18 @@ import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/you
 import { localRecommendationSeed, filterRadioTracks } from '../services/recommendationService';
 import { logEvent } from '../services/diagnosticsService';
 import useHomeScroll from '../utils/homeScroll';
+import {
+  emptyHomeRecsCache,
+  homeRecsCacheAfter,
+  homeRecsFresh,
+} from '../services/homeRecsPolicy.js';
 
-// Recommendations shelf freshness: returning to Home (focus) reuses a
-// non-empty shelf younger than this instead of refetching the account
-// home / radio on every focus toggle (Player open/close, tab switches).
-// Pull-to-refresh and account changes always force a reload, and an
-// empty/failed shelf is never cached, so the next focus retries it.
-const HOME_RECS_TTL_MS = 5 * 60 * 1000;
+// Recommendations shelf freshness lives in homeRecsPolicy.js:
+// an account shelf is reused for the TTL on focus returns; a
+// fallback after an account failure retries with exponential
+// backoff instead of sticking for the TTL or refetching on
+// every focus toggle. Pull-to-refresh and account changes
+// always force a reload.
 
 // Time-based greeting
 function getGreeting() {
@@ -72,7 +77,7 @@ export default function HomeScreen({ navigation }) {
   // Last non-empty shelf applied + when; in-flight load and a forced
   // reload queued behind it (account change during a focus load must
   // not be dropped, nor run as a second parallel fetch).
-  const recCacheRef = useRef({ at: 0, hasTracks: false });
+  const recCacheRef = useRef(emptyHomeRecsCache());
   const recInFlightRef = useRef(false);
   const recPendingForceRef = useRef(false);
   const [myMix, setMyMix] = useState([]);
@@ -178,8 +183,7 @@ export default function HomeScreen({ navigation }) {
       if (options.force) recPendingForceRef.current = true;
       return;
     }
-    if (!options.force && recCacheRef.current.hasTracks
-        && Date.now() - recCacheRef.current.at < HOME_RECS_TTL_MS) {
+    if (!options.force && homeRecsFresh(recCacheRef.current, Date.now())) {
       return;
     }
     recInFlightRef.current = true;
@@ -208,20 +212,19 @@ export default function HomeScreen({ navigation }) {
               : item)).filter(Boolean),
         }))
         .filter((shelf) => shelf.title && shelf.items.length);
-      // Only an account result starts the TTL. A fallback
+      // Only an account result earns the full TTL. A fallback
       // (local radio / anonymous starter after the account
-      // failed or the session expired) must retry on the next
-      // focus instead of sticking for the whole TTL window
-      // (Davi 2026-12-26: recommendations never came back).
+      // failed or the session expired) retries after a backoff
+      // instead of sticking for the whole TTL window (Davi
+      // 2026-12-26: recommendations never came back) or
+      // refetching on every focus toggle.
       const accountResult = meta.source === 'web-music'
         || meta.source === 'oauth-tv' || !accountAttempted;
-      recCacheRef.current = {
-        at: accountResult
-          && (normalized.length || normalizedShelves.length)
-          ? Date.now() : 0,
-        hasTracks: accountResult
-          && (normalized.length > 0 || normalizedShelves.length > 0),
-      };
+      recCacheRef.current = homeRecsCacheAfter(recCacheRef.current, {
+        accountResult,
+        hasTracks: normalized.length > 0 || normalizedShelves.length > 0,
+        now: Date.now(),
+      });
       setAccountRecs(normalized);
       setAccountShelves(normalizedShelves);
       setRecMeta({loading: false, notice: '', ...meta});
@@ -346,6 +349,14 @@ export default function HomeScreen({ navigation }) {
       }, starter?.diagnostics, starter?.shelves || []);
     } catch (err) {
       if (!stale()) {
+        // A thrown load backs off like a fallback result: the
+        // next focus does not immediately hammer a dead
+        // connection, and whatever is on screen stays.
+        recCacheRef.current = homeRecsCacheAfter(recCacheRef.current, {
+          accountResult: false,
+          hasTracks: recCacheRef.current.hasTracks,
+          now: Date.now(),
+        });
         try {
           logEvent('INNERTUBE', 'Home: recomendações falharam', {
             level: 'warn',
@@ -371,14 +382,14 @@ export default function HomeScreen({ navigation }) {
       // Never keep the previous account's shelves on screen.
       setAccountShelves([]);
       setAccountRecs([]);
-      recCacheRef.current = { at: 0, hasTracks: false };
+      recCacheRef.current = emptyHomeRecsCache();
       loadAccountRecs({ force: true });
     });
     // Home stays mounted under the login/player screens: returning to
     // it re-reads the recommendations instead of keeping whatever
-    // (possibly empty) result mount produced — but a non-empty shelf
-    // younger than HOME_RECS_TTL_MS is reused, so focus toggles
-    // (Player open/close, tab switches) do not refetch every time.
+    // (possibly empty) result mount produced — subject to the
+    // freshness/backoff policy, so focus toggles (Player
+    // open/close, tab switches) do not refetch every time.
     const unsubscribeFocus = navigation?.addListener?.('focus', () => loadAccountRecs());
     return () => { unsubscribeAccount(); unsubscribeFocus?.(); };
   }, [loadAccountRecs, navigation]);

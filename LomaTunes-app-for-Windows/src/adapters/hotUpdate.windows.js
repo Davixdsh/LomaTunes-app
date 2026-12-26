@@ -78,12 +78,18 @@ export async function checkAndApplyHotUpdate(onStatus = () => {}) {
     remoteManifest,
   });
   if (decision.kind === 'needs-build') {
-    onStatus('Mudou código nativo ou dependência: precisa de uma nova ' +
-      'versão de teste (build), atualização quente não basta.');
+    onStatus(decision.reason === 'newer-base'
+      ? 'O pacote publicado é para um instalador mais novo: ' +
+        'instale a nova versão de teste (build) primeiro.'
+      : 'Mudou código nativo ou dependência: precisa de uma nova ' +
+        'versão de teste (build), atualização quente não basta.');
     return decision;
   }
   if (decision.kind === 'up-to-date') {
-    onStatus(`Já está atualizado (${decision.remote.sourceCommit.slice(0, 7)}).`);
+    onStatus(decision.reason === 'stale-base'
+      ? 'O pacote publicado é de uma base anterior ao instalador ' +
+        'atual; nada foi aplicado.'
+      : `Já está atualizado (${decision.remote.sourceCommit.slice(0, 7)}).`);
     return decision;
   }
   if (decision.kind !== 'update') {

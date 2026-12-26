@@ -222,7 +222,7 @@ jobs:
             # ALWAYS end in "Testing" (permanent rule).
             $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
             $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
-            $identity = @{ testing = $true; versionDisplay = $hotConfig.versionDisplay; nativeFingerprint = $fingerprint } | ConvertTo-Json -Compress
+            $identity = @{ testing = $true; versionDisplay = $hotConfig.versionDisplay; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit; nativeFingerprint = $fingerprint } | ConvertTo-Json -Compress
             Set-Content -Path src/appIdentity.json -Value $identity -Encoding utf8
             Write-Host "Testing identity: $($hotConfig.versionDisplay) fingerprint $($fingerprint.Substring(0,12))"
             # One fingerprint for the whole build: the installer
@@ -450,10 +450,10 @@ jobs:
             if ($env:LOMATUNES_NATIVE_FINGERPRINT -and $env:LOMATUNES_NATIVE_FINGERPRINT -ne $fingerprint) {
               throw "Native fingerprint drifted during build: bundle $($env:LOMATUNES_NATIVE_FINGERPRINT.Substring(0,12)) vs installer $($fingerprint.Substring(0,12))"
             }
-            $fpJson = @{ nativeFingerprint = $fingerprint; versionDisplay = $versionDisplay } | ConvertTo-Json -Compress
+            $fpJson = @{ nativeFingerprint = $fingerprint; versionDisplay = $versionDisplay; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit } | ConvertTo-Json -Compress
             Set-Content -Path (Join-Path $distDir 'native-fingerprint.json') -Value $fpJson -Encoding utf8
             Write-Host "Installed native fingerprint file: $($fingerprint.Substring(0,12))"
-            $identityDefs = @('/DPRODUCTNAME=LomaTunes Testing','/DEXENAME=LomaTunesTesting.exe','/DDATADIRNAME=LomaTunes Testing','/DINSTALLDIRNAME=LomaTunes Testing',"/DVERSIONDISPLAY=$versionDisplay")
+            $identityDefs = @('/DPRODUCTNAME=LomaTunes Testing','/DEXENAME=LomaTunesTesting.exe','/DDATADIRNAME=LomaTunes Testing','/DINSTALLDIRNAME=LomaTunes Testing',"/DVERSIONDISPLAY=$versionDisplay",'/DTESTING=1')
           }
           if ('${{ inputs.installer_variant }}' -eq 'online') {
             $payload = Get-Content installer\python-payload.json -Raw | ConvertFrom-Json
@@ -533,7 +533,9 @@ jobs:
           Write-Host "Installer cache clear OK; user data preserved; version $packageVersion"
           .\scripts\workflow-timing.ps1 mark install_end
           if ($testing) {
-            $installedFp = (Get-Content (Join-Path $appDir 'native-fingerprint.json') -Raw | ConvertFrom-Json).nativeFingerprint
+            $installedIdentity = Get-Content (Join-Path $appDir 'native-fingerprint.json') -Raw | ConvertFrom-Json
+            $installedFp = $installedIdentity.nativeFingerprint
+            if ($installedIdentity.baseVersionDisplay -ne $version -or $installedIdentity.baseCommit -notmatch '^[0-9a-f]{40}$') { throw "Installed native-fingerprint.json base mismatch: $($installedIdentity.baseVersionDisplay) $($installedIdentity.baseCommit)" }
             if ($installedFp -notmatch '^[0-9a-f]{64}$') { throw "Installed native-fingerprint.json invalid: $installedFp" }
             $hotCurrent = Join-Path $dataDir 'hotupdate\current'
             # Phase 1 (Davi 0.2.0Testing): a STALE applied update --
@@ -575,7 +577,7 @@ jobs:
             Copy-Item (Join-Path $appDir 'python-app') (Join-Path $hotCurrent 'python-app') -Recurse
             $seedParts = $version -replace 'Testing$','' -split '\.'
             $seedVersion = "$($seedParts[0]).$($seedParts[1]).$([int]$seedParts[2] + 1)Testing"
-            $seedManifest = @{ format = 1; versionDisplay = $seedVersion; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = $installedFp; files = @() } | ConvertTo-Json -Compress
+            $seedManifest = @{ format = 1; versionDisplay = $seedVersion; baseVersionDisplay = $installedIdentity.baseVersionDisplay; baseCommit = $installedIdentity.baseCommit; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = $installedFp; files = @() } | ConvertTo-Json -Compress
             Set-Content (Join-Path $hotCurrent 'manifest.json') $seedManifest -Encoding utf8
             Set-Content (Join-Path $dataDir 'hotupdate\state.json') '{"pending":true,"attempts":0}' -Encoding utf8
             Write-Host 'Seeded applied hot update for boot-path proof'

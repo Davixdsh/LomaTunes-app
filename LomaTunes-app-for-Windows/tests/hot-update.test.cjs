@@ -9,11 +9,18 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 const core = require('../src/services/hotUpdateCore.cjs');
 
 const FP = 'a'.repeat(64);
-const identity = {testing: true, versionDisplay: '0.1.7Testing', nativeFingerprint: FP};
+const BASE_COMMIT = 'c'.repeat(40);
+const identity = {
+  testing: true, versionDisplay: '0.1.7Testing',
+  baseVersionDisplay: '0.1.7Testing', baseCommit: BASE_COMMIT,
+  nativeFingerprint: FP,
+};
 function manifest(files, extra = {}) {
   return {
     format: 1,
     versionDisplay: '0.1.8Testing',
+    baseVersionDisplay: '0.1.7Testing',
+    baseCommit: BASE_COMMIT,
     sourceCommit: 'abcdef1234567',
     nativeFingerprint: FP,
     files: Object.entries(files).map(([p, content]) => ({

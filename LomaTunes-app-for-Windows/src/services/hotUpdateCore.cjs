@@ -45,6 +45,15 @@ function validateManifest(raw) {
   if (typeof raw.sourceCommit !== 'string' || !/^[0-9a-f]{7,40}$/.test(raw.sourceCommit)) {
     return {ok: false, error: 'manifest-commit'};
   }
+  if (raw.baseCommit !== undefined
+      && (typeof raw.baseCommit !== 'string'
+        || !/^[0-9a-f]{40}$/.test(raw.baseCommit))) {
+    return {ok: false, error: 'manifest-base-commit'};
+  }
+  if (raw.baseVersionDisplay !== undefined
+      && !/^\d+\.\d+\.\d+Testing$/.test(String(raw.baseVersionDisplay))) {
+    return {ok: false, error: 'manifest-base-version'};
+  }
   if (!Array.isArray(raw.files) || raw.files.length === 0 || raw.files.length > 64) {
     return {ok: false, error: 'manifest-files'};
   }
@@ -69,10 +78,26 @@ function validateManifest(raw) {
 /**
  * Decide what an update check means.
  * identity: appIdentity.json content ({testing, versionDisplay,
- * nativeFingerprint}). Main builds are never eligible.
+ * baseVersionDisplay, baseCommit, nativeFingerprint}).
+ * versionDisplay is the running bundle's number (the installer
+ * base, or higher once a hot update is applied);
+ * baseVersionDisplay/baseCommit pin the installer this bundle
+ * belongs to. Main builds are never eligible.
  * localManifest: manifest of the currently applied hot update, or null
  * when running the files shipped in the installer.
  */
+function parseVersionParts(text) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(Testing)?$/.exec(String(text || ''));
+  return match ? match.slice(1, 4).map(Number) : null;
+}
+
+function compareVersionParts(a, b) {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
 function decideUpdate({identity, localManifest, remoteManifest}) {
   if (!identity || identity.testing !== true) {
     return {kind: 'unavailable', reason: 'not-testing'};
@@ -83,26 +108,54 @@ function decideUpdate({identity, localManifest, remoteManifest}) {
   if (!isSha256(identity.nativeFingerprint)) {
     return {kind: 'needs-build', reason: 'no-local-fingerprint'};
   }
-  const parseVersion = (text) => {
-    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(text || ''));
-    return match ? match.slice(1).map(Number) : null;
-  };
-  const remoteVersion = parseVersion(remote.versionDisplay);
-  const localVersion = parseVersion(identity.versionDisplay);
-  if (!remoteVersion || !localVersion
-      || remoteVersion.some((part, i) => part !== localVersion[i]
-        && remoteVersion.slice(0, i).every((p, j) => p === localVersion[j])
-        && part < localVersion[i])
-      || remoteVersion.every((part, i) => part === localVersion[i])) {
-    // Not newer than the installed build: an installer is
-    // authoritative and a stale payload must never re-activate
-    // old JS over it (native gate enforces the same rule).
-    return {kind: 'up-to-date', remote};
+  // Ancestry/base gate: a payload is only ever for the installer
+  // base it was published from (baseVersionDisplay + baseCommit,
+  // stamped from hotupdate.json at publish time). A payload from
+  // an older base must never load over a newer installer, even
+  // with a higher version number -- its JS predates the
+  // installer's fixes. A payload for a NEWER base than the
+  // installed one needs that newer installer first. Legacy
+  // payloads without base fields fail closed the same way.
+  const baseVersion = parseVersionParts(identity.baseVersionDisplay);
+  const remoteBaseVersion = parseVersionParts(remote.baseVersionDisplay);
+  const baseCommitOk = typeof identity.baseCommit === 'string'
+    && /^[0-9a-f]{40}$/.test(identity.baseCommit)
+    && remote.baseCommit === identity.baseCommit;
+  if (!baseVersion || !remoteBaseVersion || !baseCommitOk) {
+    if (remoteBaseVersion && baseVersion
+        && compareVersionParts(remoteBaseVersion, baseVersion) > 0) {
+      return {kind: 'needs-build', reason: 'newer-base', remote};
+    }
+    if (remote.nativeFingerprint !== identity.nativeFingerprint
+        && remoteBaseVersion && baseVersion
+        && compareVersionParts(remoteBaseVersion, baseVersion) === 0) {
+      return {kind: 'needs-build', reason: 'native-changed', remote};
+    }
+    return {kind: 'up-to-date', reason: 'stale-base', remote};
   }
+  if (compareVersionParts(remoteBaseVersion, baseVersion) !== 0) {
+    return compareVersionParts(remoteBaseVersion, baseVersion) > 0
+      ? {kind: 'needs-build', reason: 'newer-base', remote}
+      : {kind: 'up-to-date', reason: 'stale-base', remote};
+  }
+  // Same base: a fingerprint mismatch means native code changed
+  // since this installer and only a new build can take the
+  // payload. This is checked before the version comparison so
+  // an equal/older-numbered payload can never mask it as
+  // "up-to-date".
   if (remote.nativeFingerprint !== identity.nativeFingerprint) {
-    // Native code / dependencies / installer changed since this build:
-    // hot-swapping JS+Python would mismatch the binary.
     return {kind: 'needs-build', reason: 'native-changed', remote};
+  }
+  const remoteVersion = parseVersionParts(remote.versionDisplay);
+  const localVersion = parseVersionParts(
+    (localManifest && localManifest.versionDisplay)
+      || identity.versionDisplay);
+  if (!remoteVersion || !localVersion
+      || compareVersionParts(remoteVersion, baseVersion) <= 0
+      || compareVersionParts(remoteVersion, localVersion) < 0) {
+    // Not newer than the installer base, or older than the hot
+    // update already applied: never downgrade.
+    return {kind: 'up-to-date', reason: 'not-newer', remote};
   }
   const localByPath = new Map(
     (localManifest && Array.isArray(localManifest.files) ? localManifest.files : [])
@@ -240,6 +293,8 @@ module.exports = {
   isAllowedHotUpdatePath,
   validateManifest,
   decideUpdate,
+  parseVersionParts,
+  compareVersionParts,
   hotUpdateFileUrl,
   sha256Hex,
   utf8Bytes,

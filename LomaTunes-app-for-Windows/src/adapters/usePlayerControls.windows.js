@@ -68,6 +68,14 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
       duration: 180,
       useNativeDriver: false,
     }).start(({ finished }) => {
+      if (playerSettingsMenuVisibleRef?.current) {
+        // The menu opened during the fade: the HUD stays, and
+        // lyrics must not turn on behind the menu.
+        controlsVisibleRef.current = true;
+        hudOpacity.setValue(1);
+        setControlsVisible(true);
+        return;
+      }
       if (finished && !controlsVisibleRef.current) {
         setControlsVisible(false);
         const showLyrics = mediaTypeRef.current !== 'video';

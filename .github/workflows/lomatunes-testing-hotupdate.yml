@@ -82,7 +82,8 @@ jobs:
         run: |
           $hotVersion = (node scripts/hotupdate-manifest.mjs version).Trim()
           $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
-          $identity = @{ testing = $true; versionDisplay = $hotVersion; nativeFingerprint = $fingerprint } | ConvertTo-Json -Compress
+          $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
+          $identity = @{ testing = $true; versionDisplay = $hotVersion; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit; nativeFingerprint = $fingerprint } | ConvertTo-Json -Compress
           Set-Content -Path src/appIdentity.json -Value $identity -Encoding utf8
           Write-Host "Testing identity: $hotVersion fingerprint $($fingerprint.Substring(0,12))"
           npm run bundle:windows

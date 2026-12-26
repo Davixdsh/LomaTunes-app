@@ -1294,6 +1294,13 @@ class Engine final : public IAudioEngine {
     std::uint64_t seenUnderrun = 0;
     double seenCurAnalyzed = -1.0, seenNextAnalyzed = -1.0;
     bool seenCurEof = false, seenNextEof = false;
+    // Deck identity behind the latches above (shared_ptr, so a
+    // freed deck's address can never alias its replacement):
+    // replacing the next deck -- or promoting it to current --
+    // resets that side's analyzed/EOF latches, otherwise a
+    // replacement that reaches EOF would never trigger the
+    // EOF replan the previous deck already consumed.
+    std::shared_ptr<Deck> seenCurDeck, seenNextDeck;
     auto lastReplanCheck = std::chrono::steady_clock::now();
     auto lastUnderrunEvent = std::chrono::steady_clock::now() - 2s;
     while (!monitorStop_.load()) {
@@ -1310,6 +1317,8 @@ class Engine final : public IAudioEngine {
         seenNextAnalyzed = -1.0;
         seenCurEof = false;
         seenNextEof = false;
+        seenCurDeck.reset();
+        seenNextDeck.reset();
         continue;
       }
       if (m->crossfadeStartedCount() > seenStarted) {
@@ -1374,6 +1383,19 @@ class Engine final : public IAudioEngine {
         state_.store(State::Ended);
         emit(EventType::TrackEnded, currentTrackId());
       }
+      // Do not pin decks (and their buffers) in the latches
+      // while AutoMix is off or no next is prepared.
+      if (mode_.load() != TransitionMode::AutoMix &&
+          (seenCurDeck || seenNextDeck)) {
+        seenCurDeck.reset();
+        seenNextDeck.reset();
+        seenCurAnalyzed = seenNextAnalyzed = -1.0;
+        seenCurEof = seenNextEof = false;
+      } else if (!hasNext_.load() && seenNextDeck) {
+        seenNextDeck.reset();
+        seenNextAnalyzed = -1.0;
+        seenNextEof = false;
+      }
       // AutoMix: ask the control thread to refine the plan when
       // analysis has materially advanced (checked ~2x/s; the
       // planner itself runs on the control thread).
@@ -1383,6 +1405,16 @@ class Engine final : public IAudioEngine {
         lastReplanCheck = std::chrono::steady_clock::now();
         auto cur = currentDeckSnapshot();
         auto nxt = nextDeckSnapshot();
+        if (cur != seenCurDeck) {
+          seenCurDeck = cur;
+          seenCurAnalyzed = -1.0;
+          seenCurEof = false;
+        }
+        if (nxt != seenNextDeck) {
+          seenNextDeck = nxt;
+          seenNextAnalyzed = -1.0;
+          seenNextEof = false;
+        }
         const double curAnalyzed = cur ? cur->analyzedToSeconds() : 0.0;
         const double nextAnalyzed = nxt ? nxt->analyzedToSeconds() : 0.0;
         // EOF is a replan trigger of its own: analyzedTo stops

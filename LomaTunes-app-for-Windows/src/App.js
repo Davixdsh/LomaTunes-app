@@ -45,7 +45,7 @@ import {getNowPlayingTrack, onPlaybackStatusChange, stopAudio} from '../../LomaT
 import {logEvent} from '../../LomaTunes-app-for-Android/src/services/diagnosticsService';
 import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Android/src/services/miniPlayerService';
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
-import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
+import {clearCacheAfterInstall, installerBaseVersion} from './services/updateCacheClear.cjs';
 import {ackHotUpdateBoot, restartForHotUpdate} from './adapters/hotUpdate.windows';
 import appIdentity from './appIdentity.json';
 import {version as appVersion} from '../package.json';
@@ -479,8 +479,7 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     clearCacheAfterInstall(AsyncStorage,
-      appIdentity?.testing && appIdentity?.versionDisplay
-        ? appIdentity.versionDisplay : appVersion)
+      installerBaseVersion(appIdentity, appVersion))
       .then(result => {
         console.log(
           `Update cache clear: version=${result.version} ` +

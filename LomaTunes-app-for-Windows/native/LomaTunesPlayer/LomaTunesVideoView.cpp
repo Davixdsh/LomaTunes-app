@@ -244,11 +244,14 @@ LomaTunesVideoViewComponentView::CreateControllerAsync() {
     self->m_environment = environment;
     self->m_controller = controller;
     controller.RootVisualTarget(self->m_targetVisual);
-    // Transparent, not opaque black: before the first frame
-    // the empty surface must not paint a grey/black sheet over
-    // the cover/loading overlay (Davi 2026-12-26).
+    // Opaque black: the letterbox bars of a contain-fit clip
+    // are black, never the blurred backdrop showing through a
+    // transparent surface. Before the first frame the RN
+    // cover/lyrics/loading overlay covers this surface, and on
+    // failure/unload the surface is hidden outright, so black
+    // here never paints over the cover.
     controller.DefaultBackgroundColor(
-        winrt::Windows::UI::Color{0, 0, 0, 0});
+        winrt::Windows::UI::Color{255, 0, 0, 0});
     // Bounds are DIP and RasterizationScale carries the point
     // scale factor from Fabric layout; the controller must not
     // also track the parent window's monitor scale and fight

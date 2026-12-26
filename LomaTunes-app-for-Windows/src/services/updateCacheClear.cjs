@@ -37,6 +37,32 @@ function isCacheKey(key) {
     CACHE_KEY_PREFIXES.some(prefix => String(key).startsWith(prefix));
 }
 
+/**
+ * The cache-clear key is the INSTALLER base version, never the
+ * running hot-update number: a hot payload's identity carries
+ * versionDisplay above the base (it counts up per publish), and
+ * keying on it cleared disposable cache on every hot update
+ * instead of once per installed build. baseVersionDisplay is
+ * stamped from hotupdate.json in both the installer bundle and
+ * every hot payload bundle, so it is stable across hot updates
+ * of one installer and changes exactly when a new installer
+ * lands. Legacy identities without it fall back to
+ * versionDisplay (one clear, then the new identity takes over).
+ */
+function installerBaseVersion(identity, fallbackVersion) {
+  if (identity && identity.testing === true) {
+    if (typeof identity.baseVersionDisplay === 'string'
+        && identity.baseVersionDisplay) {
+      return identity.baseVersionDisplay;
+    }
+    if (typeof identity.versionDisplay === 'string'
+        && identity.versionDisplay) {
+      return identity.versionDisplay;
+    }
+  }
+  return fallbackVersion;
+}
+
 async function clearCacheAfterInstall(storage, currentVersion) {
   const version = String(currentVersion || '').trim();
   if (!storage || !version) {
@@ -79,5 +105,6 @@ module.exports = {
   CACHE_KEY_PREFIXES,
   VERSION_MARKER_KEY,
   clearCacheAfterInstall,
+  installerBaseVersion,
   isCacheKey,
 };

@@ -68,8 +68,8 @@ window.addEventListener('unhandledrejection',function(e){
     name:(e&&e.reason&&e.reason.name)||'Rejection'});});
 </script>
 <style>
-  html,body{margin:0;padding:0;background:transparent;width:100%;height:100%;overflow:hidden}
-  video{width:100%;height:100%;display:block;background:transparent}
+  html,body{margin:0;padding:0;background:#000;width:100%;height:100%;overflow:hidden}
+  video{width:100%;height:100%;display:block;background:#000}
 </style>
 </head>
 <body>
@@ -102,6 +102,7 @@ window.addEventListener('unhandledrejection',function(e){
   function fail(code,http){
     if(failed||unloading) return;
     failed=true; shouldPlay=false; pendingSeek=-1;
+    clearMediaSession();
     clearSource();
     post({type:'error',code:code,httpStatus:http||0});
   }
@@ -128,24 +129,39 @@ window.addEventListener('unhandledrejection',function(e){
     v.style.objectFit=mode==='cover'?'cover':
       mode==='stretch'?'fill':'contain';
   }
+  // The clip page owns a Chromium media session; without
+  // metadata the Windows flyout shows that session with no
+  // artist credit instead of the app's SMTC line. The lines
+  // arrive already normalized by the native SMTC boundary
+  // (exact '\u00b7 on LomaTunes' artist marking, album credit,
+  // title fallback), so the page sets them verbatim -- no
+  // second, divergent formatting rule in JS. Every terminal
+  // path (fail/ended/stop/unload) clears the session so a
+  // stale clip line never outlives the clip in the flyout.
+  function setMediaSession(msg){
+    try{
+      if(navigator.mediaSession&&window.MediaMetadata){
+        navigator.mediaSession.metadata=new MediaMetadata({
+          title:msg.title||'LomaTunes',
+          artist:msg.artist||'on LomaTunes',
+          album:msg.album||'LomaTunes',
+          artwork:msg.artworkUrl?[{src:msg.artworkUrl}]:[]});
+        navigator.mediaSession.playbackState='paused';
+      }
+    }catch(e){}
+  }
+  function clearMediaSession(){
+    try{
+      if(navigator.mediaSession){
+        navigator.mediaSession.metadata=null;
+        navigator.mediaSession.playbackState='none';
+      }
+    }catch(e){}
+  }
   function load(msg){
     generation=msg.generation||0;
     firstFrame=false; failed=false; unloading=false; waitingLogged=0;
-    // The clip page owns a Chromium media session; without
-    // metadata the Windows flyout shows that session with no
-    // artist credit instead of the app's SMTC line (Davi
-    // 2026-12-26: the exact marking is '· on LomaTunes').
-    try{
-      if(navigator.mediaSession&&window.MediaMetadata){
-        var artist=msg.artist||'';
-        if(artist&&artist.indexOf('on LomaTunes')<0)
-          artist=artist+' \u00b7 on LomaTunes';
-        navigator.mediaSession.metadata=new MediaMetadata({
-          title:msg.title||'LomaTunes',artist:artist||'on LomaTunes',
-          album:msg.album||'',
-          artwork:msg.artworkUrl?[{src:msg.artworkUrl}]:[]});
-      }
-    }catch(e){}
+    setMediaSession(msg);
     shouldPlay=msg.shouldPlay===true;
     pendingSeek=Math.max(0,(msg.positionMs||0)/1000);
     clearSource();
@@ -182,7 +198,10 @@ window.addEventListener('unhandledrejection',function(e){
     state();
   });
   v.addEventListener('loadeddata',function(){ markFirstFrame(); });
-  v.addEventListener('playing',function(){ markFirstFrame(); state(); });
+  v.addEventListener('playing',function(){
+    try{ if(navigator.mediaSession)
+      navigator.mediaSession.playbackState='playing'; }catch(e){}
+    markFirstFrame(); state(); });
   v.addEventListener('waiting',function(){
     if(waitingLogged<3){ waitingLogged++;
       stage('waiting',{readyState:v.readyState}); }
@@ -190,11 +209,14 @@ window.addEventListener('unhandledrejection',function(e){
   });
   v.addEventListener('stalled',function(){
     stage('stalled',{readyState:v.readyState,networkState:v.networkState}); });
-  v.addEventListener('pause',function(){ state(); });
+  v.addEventListener('pause',function(){
+    try{ if(navigator.mediaSession&&navigator.mediaSession.metadata)
+      navigator.mediaSession.playbackState='paused'; }catch(e){}
+    state(); });
   v.addEventListener('durationchange',function(){ state(); });
   v.addEventListener('volumechange',function(){ state(); });
   v.addEventListener('ratechange',function(){ state(); });
-  v.addEventListener('ended',function(){ state({ended:true}); });
+  v.addEventListener('ended',function(){ clearMediaSession(); state({ended:true}); });
   v.addEventListener('timeupdate',function(){
     var now=Date.now();
     if(now-lastPost>=250){ lastPost=now; state(); }
@@ -218,7 +240,7 @@ window.addEventListener('unhandledrejection',function(e){
     if(msg.type==='unload'){
       unloading=true; shouldPlay=false; pendingSeek=-1;
       if(msg.generation) generation=msg.generation;
-      try{ if(navigator.mediaSession) navigator.mediaSession.metadata=null; }catch(e){}
+      clearMediaSession();
       clearSource();
       return;
     }
@@ -228,6 +250,7 @@ window.addEventListener('unhandledrejection',function(e){
       case 'play': shouldPlay=true; tryPlay(); break;
       case 'pause': shouldPlay=false; v.pause(); break;
       case 'stop': shouldPlay=false; v.pause();
+        clearMediaSession();
         try{v.currentTime=0;}catch(e){} state(); break;
       case 'seek': try{v.currentTime=Math.max(0,msg.positionMs/1000);}catch(e){}
         state(); break;

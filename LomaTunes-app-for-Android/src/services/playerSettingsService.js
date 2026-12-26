@@ -16,12 +16,14 @@ import { profileScopedKey, profileScopedKeyFor, onProfileChange } from './profil
  *   capped by `autoMixMaxDurationMs`) or 'off'. Changing one
  *   never changes the other.
  *
- * Migration: Crossfade + visual lead ship ON (Davi
- * 2026-12-26). A pre-migration payload (no defaultsVersion)
- * gets 'off' -> Crossfade and lead 0 -> 1.5 s once; AutoMix
- * and a positive lead are deliberate and survive. After the
- * migration every stored choice, including 'off' / lead 0,
- * is preserved. Older payloads only carry `transitionLeadMs` /
+ * Defaults: Crossfade + visual lead ship ON for a truly new
+ * profile (no stored payload) and for fields an older payload
+ * never carried. An existing payload's explicit choice --
+ * including 'off' / lead 0, with or without defaultsVersion --
+ * is always preserved: defaultsVersion only records which
+ * defaults a payload was written under, it never licenses
+ * overriding a stored choice. Older payloads only carry
+ * `transitionLeadMs` /
  * `audioEngineEnabled`; normalizing fills the audio-transition
  * defaults and every setter persists the full normalized object,
  * so the old fields are preserved verbatim (same storage key).
@@ -131,31 +133,24 @@ export function normalizeAutoMixMaxDurationMs(value) {
   });
 }
 
-// One-time defaults migration (Davi 2026-12-26): Crossfade and
-// the visual transition ship ON. Profiles created before that
-// default existed may carry an explicit-looking 'off' written
-// by any historical setter (every setter persists the full
-// object), indistinguishable from a deliberate choice. A
-// payload without defaultsVersion gets Crossfade + 1.5 s lead
-// once and the flag is persisted with the next write; choices
-// made after the migration are preserved as before.
+// Defaults version stamped on every persisted payload. It is
+// bookkeeping only: normalizePlayerSettings applies the
+// Crossfade / 1.5 s lead defaults solely when the field is
+// unset (truly new profile, or an older payload that predates
+// the field). A stored explicit 'off' / lead 0 is a choice and
+// survives normalization whatever defaultsVersion it carries --
+// flipping it on would override the person who turned the
+// transition off.
 export const PLAYER_SETTINGS_DEFAULTS_VERSION = 2;
 
 export function normalizePlayerSettings(value) {
-  const migrated = !(Number(value?.defaultsVersion)
-    >= PLAYER_SETTINGS_DEFAULTS_VERSION);
   return {
     defaultsVersion: PLAYER_SETTINGS_DEFAULTS_VERSION,
-    transitionLeadMs: migrated && value != null
-        && !(Number(value.transitionLeadMs) > 0)
-      ? TRANSITION_LEAD_DEFAULT_MS
-      : normalizeTransitionLeadMs(value?.transitionLeadMs),
+    transitionLeadMs: normalizeTransitionLeadMs(value?.transitionLeadMs),
     // LomaAudioEngine (Testing opt-in): off by default, per profile.
     audioEngineEnabled: value?.audioEngineEnabled === true,
-    audioTransitionMode: migrated && value != null
-        && value.audioTransitionMode === 'off'
-      ? AUDIO_TRANSITION_MODE_DEFAULT
-      : normalizeAudioTransitionMode(value?.audioTransitionMode),
+    audioTransitionMode:
+      normalizeAudioTransitionMode(value?.audioTransitionMode),
     crossfadeDurationMs: normalizeCrossfadeDurationMs(value?.crossfadeDurationMs),
     autoMixMaxDurationMs: normalizeAutoMixMaxDurationMs(value?.autoMixMaxDurationMs),
   };

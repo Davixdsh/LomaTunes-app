@@ -170,6 +170,34 @@ LangString removeUserData ${LANG_JAPANESE} "ユーザーデータ（設定、キ
 LangString removeUserData ${LANG_KOREAN} "사용자 데이터(설정, 캐시 및 다운로드)도 제거하시겠습니까?"
 LangString removeUserData ${LANG_SIMPCHINESE} "是否同时删除用户数据（设置、缓存和下载）？"
 
+LangString closeAppFailed ${LANG_ENGLISH} "Could not close the running app. Close it manually and run the installer again."
+LangString closeAppFailed ${LANG_PORTUGUESEBR} "Não foi possível fechar o aplicativo em execução. Feche-o manualmente e execute o instalador novamente."
+LangString closeAppFailed ${LANG_SPANISH} "No se pudo cerrar la aplicación en ejecución. Ciérrala manualmente y ejecuta el instalador de nuevo."
+LangString closeAppFailed ${LANG_FRENCH} "Impossible de fermer l'application en cours d'exécution. Fermez-la manuellement et relancez l'installateur."
+LangString closeAppFailed ${LANG_GERMAN} "Die laufende App konnte nicht geschlossen werden. Schließen Sie sie manuell und starten Sie die Installation erneut."
+LangString closeAppFailed ${LANG_ITALIAN} "Impossibile chiudere l'app in esecuzione. Chiudila manualmente ed esegui di nuovo il programma di installazione."
+LangString closeAppFailed ${LANG_JAPANESE} "実行中のアプリを閉じられませんでした。手動で閉じて、インストーラーをもう一度実行してください。"
+LangString closeAppFailed ${LANG_KOREAN} "실행 중인 앱을 닫을 수 없습니다. 수동으로 닫은 뒤 설치 프로그램을 다시 실행하세요."
+LangString closeAppFailed ${LANG_SIMPCHINESE} "无法关闭正在运行的应用。请手动关闭后重新运行安装程序。"
+LangString installFailed ${LANG_ENGLISH} "The installation could not be completed. Close the app and run the installer again."
+LangString installFailed ${LANG_PORTUGUESEBR} "Não foi possível concluir a instalação. Feche o aplicativo e execute o instalador novamente."
+LangString installFailed ${LANG_SPANISH} "No se pudo completar la instalación. Cierra la aplicación y ejecuta el instalador de nuevo."
+LangString installFailed ${LANG_FRENCH} "L'installation n'a pas pu se terminer. Fermez l'application et relancez l'installateur."
+LangString installFailed ${LANG_GERMAN} "Die Installation konnte nicht abgeschlossen werden. Schließen Sie die App und starten Sie die Installation erneut."
+LangString installFailed ${LANG_ITALIAN} "Impossibile completare l'installazione. Chiudi l'app ed esegui di nuovo il programma di installazione."
+LangString installFailed ${LANG_JAPANESE} "インストールを完了できませんでした。アプリを閉じて、インストーラーをもう一度実行してください。"
+LangString installFailed ${LANG_KOREAN} "설치를 완료할 수 없습니다. 앱을 닫은 뒤 설치 프로그램을 다시 실행하세요."
+LangString installFailed ${LANG_SIMPCHINESE} "无法完成安装。请关闭应用后重新运行安装程序。"
+LangString uninstallFailed ${LANG_ENGLISH} "The uninstallation could not be completed. Close the app and try again."
+LangString uninstallFailed ${LANG_PORTUGUESEBR} "Não foi possível concluir a desinstalação. Feche o aplicativo e tente novamente."
+LangString uninstallFailed ${LANG_SPANISH} "No se pudo completar la desinstalación. Cierra la aplicación e inténtalo de nuevo."
+LangString uninstallFailed ${LANG_FRENCH} "La désinstallation n'a pas pu se terminer. Fermez l'application et réessayez."
+LangString uninstallFailed ${LANG_GERMAN} "Die Deinstallation konnte nicht abgeschlossen werden. Schließen Sie die App und versuchen Sie es erneut."
+LangString uninstallFailed ${LANG_ITALIAN} "Impossibile completare la disinstallazione. Chiudi l'app e riprova."
+LangString uninstallFailed ${LANG_JAPANESE} "アンインストールを完了できませんでした。アプリを閉じて、もう一度お試しください。"
+LangString uninstallFailed ${LANG_KOREAN} "제거를 완료할 수 없습니다. 앱을 닫은 뒤 다시 시도하세요."
+LangString uninstallFailed ${LANG_SIMPCHINESE} "无法完成卸载。请关闭应用后重试。"
+
 Var DesktopIcon
 
 Function CreateDesktopShortcut
@@ -253,7 +281,11 @@ Section "Install"
   ; Kill any running copy and CONFIRM it is gone before
   ; overwriting: an ignored taskkill left a partial overwrite
   ; (new bundle, old exe/fingerprint) and the old JS kept
-  ; running over the new install (Davi 2026-12-26).
+  ; running over the new install (Davi 2026-12-26). The check
+  ; fails CLOSED: findstr exit 1 (no match) is the only proof
+  ; the process is gone; exit 0 means still running, and any
+  ; other result (tasklist/findstr/cmd failure) is unknown --
+  ; retry, then abort, never treat unknown as gone.
   StrCpy $R3 0
   killLoop:
     nsExec::ExecToLog 'taskkill /IM "${EXENAME}" /F'
@@ -261,43 +293,98 @@ Section "Install"
     nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ${EXENAME}" /NH | findstr /I /C:"${EXENAME}"'
     Pop $R4
     Pop $R5
-    StrCmp $R4 "0" stillRunning notRunning
-    stillRunning:
-      IntOp $R3 $R3 + 1
-      IntCmp $R3 20 killFailed killLoop killLoop
+    StrCmp $R4 "1" notRunning
+    IntOp $R3 $R3 + 1
+    IntCmp $R3 20 killFailed killLoop killLoop
     killFailed:
-      MessageBox MB_ICONSTOP|MB_OK "$(componentsFailed)" /SD IDOK
-      Abort
+      Abort "$(closeAppFailed)"
     notRunning:
   ; Testing hot update: an installer is authoritative. Drop any
   ; applied hot bundle BEFORE overwriting, so no abort later in
   ; the install can leave it shadowing a partial overwrite;
   ; re-pulling from GitHub is cheap and the version counts up
-  ; again from this base. Main has no hotupdate folder.
+  ; again from this base. Main has no hotupdate folder. Every
+  ; removal is verified: a hot bundle that could not be
+  ; deleted aborts the install before anything is overwritten.
+  ClearErrors
   RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\current"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\current\*.*" 0 +2
+    Abort "$(installFailed)"
   RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\previous"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\previous\*.*" 0 +2
+    Abort "$(installFailed)"
   RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\staging"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\staging\*.*" 0 +2
+    Abort "$(installFailed)"
   RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\trash"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\trash\*.*" 0 +2
+    Abort "$(installFailed)"
   Delete "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json" 0 +2
+    Abort "$(installFailed)"
+  ClearErrors
   SetOutPath "$INSTDIR"
   File /r "${DISTDIR}\*.*"
+  IfErrors fileFailed fileOk
+  fileFailed:
+    Abort "$(installFailed)"
+  fileOk:
+  ; Post-overwrite verification: the exe and bundle that just
+  ; landed are this installer's, and (Testing) the installed
+  ; identity file carries exactly this version and its base
+  ; commit. A locked/partial overwrite that File somehow did
+  ; not flag must not be registered as a successful install.
+  IfFileExists "$INSTDIR\${EXENAME}" +2
+    Abort "$(installFailed)"
+  IfFileExists "$INSTDIR\Bundle\index.windows.bundle" +2
+    Abort "$(installFailed)"
+!ifdef TESTING
+  IfFileExists "$INSTDIR\native-fingerprint.json" +2
+    Abort "$(installFailed)"
+  nsExec::ExecToStack 'cmd /c findstr /C:"versionDisplay" "$INSTDIR\native-fingerprint.json" | findstr /C:"${VERSIONDISPLAY}"'
+  Pop $R4
+  Pop $R5
+  StrCmp $R4 "0" versionOk
+    Abort "$(installFailed)"
+  versionOk:
+  nsExec::ExecToStack 'cmd /c findstr /C:"baseVersionDisplay" "$INSTDIR\native-fingerprint.json" | findstr /C:"${VERSIONDISPLAY}"'
+  Pop $R4
+  Pop $R5
+  StrCmp $R4 "0" baseVersionOk
+    Abort "$(installFailed)"
+  baseVersionOk:
+  nsExec::ExecToStack 'cmd /c findstr /C:"baseCommit" "$INSTDIR\native-fingerprint.json"'
+  Pop $R4
+  Pop $R5
+  StrCmp $R4 "0" baseCommitOk
+    Abort "$(installFailed)"
+  baseCommitOk:
+!endif
 
   ; Prerequisites + Python payload (online download or offline).
+  ClearErrors
   SetOutPath "$TEMP"
   File "install-prerequisites.ps1"
 !ifdef ONLINE
+  IfErrors prereqFileFailed prereqFileOk
+  prereqFileFailed:
+    Abort "$(installFailed)"
+  prereqFileOk:
   nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$TEMP\install-prerequisites.ps1" -Mode online -Destination "$INSTDIR" -PythonUrl "${PYTHON_URL}" -PythonSha256 "${PYTHON_SHA256}"'
 !else
   File /oname=windowsappruntimeinstall-x64.exe "prereqs\windowsappruntimeinstall-x64.exe"
   File /oname=MicrosoftEdgeWebview2Setup.exe "prereqs\MicrosoftEdgeWebview2Setup.exe"
+  IfErrors prereqFileFailed prereqFileOk
+  prereqFileFailed:
+    Abort "$(installFailed)"
+  prereqFileOk:
   nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$TEMP\install-prerequisites.ps1" -Mode offline -Destination "$INSTDIR" -OfflineRuntimeInstaller "$TEMP\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$TEMP\MicrosoftEdgeWebview2Setup.exe"'
 !endif
   Pop $0
   Pop $2
   DetailPrint "$2"
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP|MB_OK "$(componentsFailed)" /SD IDOK
-    Abort
+    Abort "$(componentsFailed)"
   ${EndIf}
   IfFileExists "$INSTDIR\python\python312.dll" +2
     Abort "$(pythonIncomplete)"
@@ -310,14 +397,33 @@ Section "Install"
     Abort "$(ffmpegIncomplete)"
 
   CreateDirectory "$SMPROGRAMS"
+  ClearErrors
   CreateShortCut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\LomaTunes.ico"
+  IfErrors shortcutFailed shortcutOk
+  shortcutFailed:
+    Abort "$(installFailed)"
+  shortcutOk:
   ${If} $DesktopIcon == "1"
+    ClearErrors
     Call CreateDesktopShortcut
+    IfErrors desktopShortcutFailed desktopShortcutOk
+    desktopShortcutFailed:
+      Abort "$(installFailed)"
+    desktopShortcutOk:
   ${Else}
+    ; Deleting an absent shortcut sets the error flag; that
+    ; is the desired end state, not a failure.
     Delete "$DESKTOP\${PRODUCTNAME}.lnk"
+    ClearErrors
   ${EndIf}
 
+  ClearErrors
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  IfErrors uninstallerFailed uninstallerOk
+  uninstallerFailed:
+    Abort "$(installFailed)"
+  uninstallerOk:
+  ClearErrors
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSIONDISPLAY}"
   WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "${PUBLISHER}"
@@ -328,18 +434,52 @@ Section "Install"
   WriteRegStr HKCU "${UNINSTKEY}" "Installer Language" "$LANGUAGE"
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
+  IfErrors registryFailed registryOk
+  registryFailed:
+    Abort "$(installFailed)"
+  registryOk:
+  ; The registered version must read back as this installer's.
+  ReadRegStr $R6 HKCU "${UNINSTKEY}" "DisplayVersion"
+  StrCmp $R6 "${VERSIONDISPLAY}" registryVersionOk
+    Abort "$(installFailed)"
+  registryVersionOk:
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" $0
 
-  ; Disposable caches only; user data preserved.
+  ; Disposable caches only; user data preserved. A cache folder
+  ; that cannot be removed is reported in the log (the app's
+  ; own post-install cache clear retries), never silent.
   RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\audio_cache"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\audio_cache\*.*" 0 +2
+    DetailPrint "audio_cache could not be cleared; the app will retry"
   RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\video_cache"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\video_cache\*.*" 0 +2
+    DetailPrint "video_cache could not be cleared; the app will retry"
   RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\cache"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\cache\*.*" 0 +2
+    DetailPrint "cache could not be cleared; the app will retry"
   RMDir /r "$INSTDIR\python-app\ytdlp\__pycache__"
   CreateDirectory "$LOCALAPPDATA\${DATADIRNAME}"
+  ClearErrors
   FileOpen $0 "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" w
+  IfErrors versionMarkerFailed versionMarkerOk
+  versionMarkerFailed:
+    Abort "$(installFailed)"
+  versionMarkerOk:
   FileWrite $0 "${VERSIONDISPLAY}"
   FileClose $0
+  ; The version marker must read back as this installer's.
+  ClearErrors
+  FileOpen $0 "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" r
+  IfErrors versionReadFailed versionReadOk
+  versionReadFailed:
+    Abort "$(installFailed)"
+  versionReadOk:
+  FileRead $0 $R6
+  FileClose $0
+  StrCmp $R6 "${VERSIONDISPLAY}" versionMarkerReadOk
+    Abort "$(installFailed)"
+  versionMarkerReadOk:
 SectionEnd
 
 Function un.onInit
@@ -347,16 +487,35 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-  nsExec::ExecToLog 'taskkill /IM "${EXENAME}" /F'
-  Sleep 500
+  ; Same fail-closed kill confirmation as the installer: only
+  ; findstr exit 1 proves the app is gone.
+  StrCpy $R3 0
+  unKillLoop:
+    nsExec::ExecToLog 'taskkill /IM "${EXENAME}" /F'
+    Sleep 250
+    nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ${EXENAME}" /NH | findstr /I /C:"${EXENAME}"'
+    Pop $R4
+    Pop $R5
+    StrCmp $R4 "1" unNotRunning
+    IntOp $R3 $R3 + 1
+    IntCmp $R3 20 unKillFailed unKillLoop unKillLoop
+    unKillFailed:
+      Abort "$(closeAppFailed)"
+    unNotRunning:
   Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
   Delete "$DESKTOP\${PRODUCTNAME}.lnk"
   RMDir /r "$INSTDIR"
+  ; Verify before unregistering: a partial uninstall must not
+  ; be reported as success with files left behind.
+  IfFileExists "$INSTDIR\*.*" 0 +2
+    Abort "$(uninstallFailed)"
   DeleteRegKey HKCU "${UNINSTKEY}"
   ; User data kept by default; ask only when interactive.
   ${IfNot} ${Silent}
     MessageBox MB_YESNO|MB_DEFBUTTON2 "$(removeUserData)" /SD IDNO IDNO keepData
     RMDir /r "$LOCALAPPDATA\${DATADIRNAME}"
+    IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\*.*" 0 +2
+      Abort "$(uninstallFailed)"
     keepData:
   ${EndIf}
 SectionEnd

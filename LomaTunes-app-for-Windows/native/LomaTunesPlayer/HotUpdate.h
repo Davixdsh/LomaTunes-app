@@ -210,30 +210,71 @@ inline bool ParseVersionParts(std::string const& text, long long parts[3]) {
   return true;
 }
 
-inline std::string JsonVersionField(std::filesystem::path const& file) {
+inline std::string JsonFileStringField(std::filesystem::path const& file,
+                                       std::string const& key) {
   std::string text;
   if (!ReadTextFile(file, text)) return {};
-  std::string version;
-  return JsonStringField(text, "versionDisplay", version) ? version
-                                                           : std::string{};
+  std::string value;
+  return JsonStringField(text, key, value) ? value : std::string{};
 }
 
-// True only when the update is fingerprint-compatible AND its
-// version is strictly newer than the installed version. An
-// unparseable version on either side fails closed: bundled
-// files win and a fresh pull recovers.
+inline bool IsCommitHash(std::string const& value) {
+  if (value.size() != 40) return false;
+  for (char c : value) {
+    bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    if (!ok) return false;
+  }
+  return true;
+}
+
+// True only when the update is fingerprint-compatible, belongs
+// to THIS installer base, and its version is strictly newer
+// than the installed version. The base gate is the ancestry
+// check: every payload manifest is stamped at publish time
+// with baseVersionDisplay + baseCommit (the hotupdate.json
+// installer base it was built from), and the installed
+// native-fingerprint.json carries the same pair. A payload
+// from an older base can carry a HIGHER version number than a
+// newer installer (hot numbers count up per publish) yet its
+// JS predates that installer's fixes, so version alone must
+// never let it load. Missing/unparseable fields on either
+// side fail closed: bundled files win and a fresh pull of a
+// payload published for this base recovers.
 inline bool MatchesInstalledAndNewer(
     std::filesystem::path const& updateDir,
     std::filesystem::path const& appDirectory) {
   if (!MatchesInstalled(updateDir, InstalledFingerprint(appDirectory))) {
     return false;
   }
+  const auto manifest = updateDir / L"manifest.json";
+  const auto installedFile = appDirectory / L"native-fingerprint.json";
+  const std::string updateBaseCommit =
+      JsonFileStringField(manifest, "baseCommit");
+  const std::string installedBaseCommit =
+      JsonFileStringField(installedFile, "baseCommit");
+  if (!IsCommitHash(updateBaseCommit) ||
+      updateBaseCommit != installedBaseCommit) {
+    return false;
+  }
+  long long updateBaseParts[3];
+  long long installedBaseParts[3];
+  if (!ParseVersionParts(
+          JsonFileStringField(manifest, "baseVersionDisplay"),
+          updateBaseParts) ||
+      !ParseVersionParts(
+          JsonFileStringField(installedFile, "baseVersionDisplay"),
+          installedBaseParts)) {
+    return false;
+  }
+  for (int i = 0; i < 3; ++i) {
+    if (updateBaseParts[i] != installedBaseParts[i]) return false;
+  }
   long long updateParts[3];
   long long installedParts[3];
   if (!ParseVersionParts(
-          JsonVersionField(updateDir / L"manifest.json"), updateParts) ||
+          JsonFileStringField(manifest, "versionDisplay"), updateParts) ||
       !ParseVersionParts(
-          JsonVersionField(appDirectory / L"native-fingerprint.json"),
+          JsonFileStringField(installedFile, "versionDisplay"),
           installedParts)) {
     return false;
   }

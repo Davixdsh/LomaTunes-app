@@ -1180,8 +1180,17 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     auto web = WebVideoEngine::Instance().Load(
         uriText, std::move(webHeaders),
         positionMs >= 0 ? positionMs : 0, shouldPlay, webVolume,
-        webMuted, webRate, GetString(request, L"title"),
-        GetString(request, L"artist"), GetString(request, L"album"),
+        webMuted, webRate,
+        // The clip page's Chromium media session gets the same
+        // normalized lines as the app SMTC (exact
+        // "\u00b7 on LomaTunes" artist marking), never the raw
+        // request strings.
+        Narrow(winrt::hstring(SmtcTitle(
+            Widen(GetString(request, L"title"))))),
+        Narrow(winrt::hstring(SmtcArtistLine(
+            Widen(GetString(request, L"artist"))))),
+        Narrow(winrt::hstring(SmtcAlbumLine(
+            Widen(GetString(request, L"album"))))),
         GetString(request, L"artworkUrl"));
     {
       std::lock_guard lock(m_mutex);

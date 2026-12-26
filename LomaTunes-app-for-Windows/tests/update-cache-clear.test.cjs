@@ -92,7 +92,7 @@ test('installer clears physical cache folders and preserves data directory', () 
 
 test('app clears before screens mount and version is consistent', () => {
   const app = read('src/App.js');
-  assert.match(app, /clearCacheAfterInstall\(AsyncStorage,/); assert.match(app, /appIdentity\?\.versionDisplay/);
+  assert.match(app, /clearCacheAfterInstall\(AsyncStorage,/); assert.match(app, /installerBaseVersion\(appIdentity, appVersion\)/);
   assert.match(app, /!updateCacheReady/);
   assert.doesNotMatch(app, /firebaseReady/);
   assert.match(app, /Update cache clear:/);

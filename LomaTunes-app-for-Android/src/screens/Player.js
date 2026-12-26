@@ -468,24 +468,26 @@ export default function PlayerScreen({ route, navigation }) {
     requestBack,
   } = usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying, playerSettingsMenuVisibleRef });
 
-  // Menu open: hold the HUD (and keep lyrics off); menu closed
-  // after being open: re-arm the idle timer so lyrics return
-  // through the normal path. The click-outside that closes the
-  // menu fires touchVisibleControls before onClose, and the
-  // guard (still true then) blocks that re-arm, hence this.
+  // Menu/picker open: only hold the HUD idle timer. Never force
+  // the HUD on -- if lyrics mode was active it stays active
+  // underneath (the panel is opacity-hidden below, layout
+  // intact), and closing the menu reveals the lyrics again
+  // immediately instead of after a fresh 3.5 s idle wait. When
+  // the HUD was visible, closing re-arms its idle timer (the
+  // click-outside that closes the menu fires
+  // touchVisibleControls before onClose, and the guard, still
+  // true then, blocks that re-arm, hence this).
   const playerSettingsMenuWasOpenRef = useRef(false);
   useEffect(() => {
     if (playerSettingsMenuVisible || playerLyricsPickerOpen) {
       playerSettingsMenuWasOpenRef.current = true;
       clearControlsTimer();
-      if (!controlsVisibleRef.current) showControls();
     } else if (playerSettingsMenuWasOpenRef.current) {
       playerSettingsMenuWasOpenRef.current = false;
-      restartControlsTimer();
+      if (controlsVisibleRef.current) restartControlsTimer();
     }
   }, [playerSettingsMenuVisible, playerLyricsPickerOpen,
-    clearControlsTimer, restartControlsTimer, showControls,
-    controlsVisibleRef]);
+    clearControlsTimer, restartControlsTimer, controlsVisibleRef]);
 
   // Ref to playQueueTrack (defined below): the queue hook uses it in
   // renderQueueItem without creating a circular dependency with loadAndPlay.
@@ -1430,8 +1432,17 @@ export default function PlayerScreen({ route, navigation }) {
 
   const showNextLyrics = transitionActive && nextLyrics?.status === 'ready'
     && nextLyrics.key === upcomingKey && nextLyrics.key !== lyricsKeyNow;
-  const autoLyrics = playerSettingsMenuVisible || playerLyricsPickerOpen ? null : (
-    <>
+  // Lyrics hide behind the menu/picker by opacity only: the
+  // panel stays mounted at its exact layout size, so opening
+  // the menu never shifts the cover/panel (no layout flash,
+  // karaoke scroll state kept) and closing it brings the
+  // lyrics back in the same frame.
+  const lyricsHiddenByMenu = playerSettingsMenuVisible
+    || playerLyricsPickerOpen;
+  const autoLyrics = (
+    <View
+      pointerEvents={lyricsHiddenByMenu ? 'none' : 'auto'}
+      style={{opacity: lyricsHiddenByMenu ? 0 : 1}}>
     <PlayerLyricsPanel
       key={lyricsKeyNow || 'current'}
       height={showNextLyrics ? adaptiveLayout.lyricsHeight * 0.6 : adaptiveLayout.lyricsHeight}
@@ -1463,7 +1474,7 @@ export default function PlayerScreen({ route, navigation }) {
         onFocus={null}
       />
     )}
-    </>
+    </View>
   );
 
 
