@@ -533,7 +533,7 @@ test('manual list: local queue on, About version 0.4.12Testing', () => {
   // always end in Testing.
   const hotConfig = JSON.parse(read('LomaTunes-app-for-Windows/hotupdate.json'));
   assert.equal(hotConfig.versionDisplay, '0.4.12Testing');
-  assert.equal(hotConfig.versionNumeric, '0.4.11');
+  assert.equal(hotConfig.versionNumeric, '0.4.12');
   assert.match(read('.github/workflows/lomatunes-windows.yml'), /hotupdate\.json/);
   // CI enters the Player and screenshots it with colour evidence.
   const ui = read('LomaTunes-app-for-Windows/scripts/check-ui.ps1');
