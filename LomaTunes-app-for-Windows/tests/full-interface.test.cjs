@@ -60,7 +60,7 @@ test('navigation is JS-only with react-navigation contracts preserved', () => {
   // Shared screens keep using navigate/goBack/params/useFocusEffect.
   const home = readAndroid('src/screens/Home.js');
   assert.match(home, /navigation\.navigate\('Player'/);
-  assert.match(home, /navigation\.navigate\('Search', \{ query: artist\.artist \}\)/);
+  assert.match(home, /navigation\.navigate\('Artist', \{ artist: \{ name: artist\.artist/);
   const search = readAndroid('src/screens/Search.js');
   assert.match(search, /useFocusEffect/);
   assert.match(search, /navigation\.navigate\('Player', \{ track \}\)/);

@@ -57,6 +57,8 @@ import SearchScreen from '../../LomaTunes-app-for-Android/src/screens/Search';
 import PlayerScreen from '../../LomaTunes-app-for-Android/src/screens/Player';
 import LibraryScreen from '../../LomaTunes-app-for-Android/src/screens/Library';
 import PlaylistDetailScreen from '../../LomaTunes-app-for-Android/src/screens/PlaylistDetail';
+import ArtistScreen from '../../LomaTunes-app-for-Android/src/screens/Artist';
+import ArtistSectionScreen from '../../LomaTunes-app-for-Android/src/screens/ArtistSection';
 import ProfileScreen from '../../LomaTunes-app-for-Android/src/screens/Profile';
 import DataManagementScreen from '../../LomaTunes-app-for-Android/src/screens/DataManagement';
 import LogsScreen from '../../LomaTunes-app-for-Android/src/screens/Logs';
@@ -386,6 +388,12 @@ function AppNavigator() {
             </Stack.Screen>
             <Stack.Screen name="PlaylistDetail">
               {props => <BarredScene component={PlaylistDetailScreen} {...props} />}
+            </Stack.Screen>
+            <Stack.Screen name="Artist">
+              {props => <BarredScene component={ArtistScreen} {...props} />}
+            </Stack.Screen>
+            <Stack.Screen name="ArtistSection">
+              {props => <BarredScene component={ArtistSectionScreen} {...props} />}
             </Stack.Screen>
             <Stack.Screen
               name="Player"

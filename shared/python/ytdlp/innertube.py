@@ -3336,11 +3336,15 @@ def account_playlist(playlist_id):
     """Tracks of an account playlist (may be private), authenticated."""
     pid = str(playlist_id or '').removeprefix('youtube:').removeprefix('VL')
     attempts = []
-    if _auth.access_token(): attempts.append(('www.youtube.com','TVHTML5',True))
-    attempts.append(('music.youtube.com','WEB_REMIX',False))
+    if pid.startswith('MPREb_'):
+        # Album browse id: browsed directly, never VL-prefixed.
+        attempts.append(('music.youtube.com','WEB_REMIX',False))
+    else:
+        if _auth.access_token(): attempts.append(('www.youtube.com','TVHTML5',True))
+        attempts.append(('music.youtube.com','WEB_REMIX',False))
     last = None
     for host, client, account in attempts:
-        body={'browseId':'VL'+pid}; tracks=[]; title=''; thumbs=[]; seen=set()
+        body={'browseId': pid if pid.startswith('MPREb_') else 'VL'+pid}; tracks=[]; title=''; thumbs=[]; seen=set()
         try:
             for _page in range(25):
                 data=_post(host,'browse',client,body,timeout=20,account_required=account,auth_mode='oauth' if account else 'none')
@@ -4745,3 +4749,210 @@ def report_history(video_id, position, duration=0, state="playing"):
     if state == "ended":
         _TRACKING.pop(video_id, None)
     return {"success": True, "recorded": True, "position": position}
+
+
+def _artist_search_candidate(name: str):
+    """Resolve an artist name to its YouTube Music channel (UC...)
+    through the anonymous WEB_REMIX search; exact folded name wins."""
+    data = _post("music.youtube.com", "search", "WEB_REMIX",
+                 {"query": name}, timeout=10, auth_mode="none")
+    wanted = _fold_label(name)
+    fallback = None
+    for node in _walk(data):
+        item = node.get("musicResponsiveListItemRenderer")
+        if not isinstance(item, dict):
+            continue
+        browse = ((item.get("navigationEndpoint") or {})
+                  .get("browseEndpoint") or {})
+        browse_id = str(browse.get("browseId") or "")
+        if not browse_id.startswith("UC"):
+            continue
+        texts = []
+        for column in item.get("flexColumns") or []:
+            renderer = (column or {}).get(
+                "musicResponsiveListItemFlexColumnRenderer") or {}
+            texts.append(_runs_text(renderer.get("text")))
+        if not texts or not texts[0]:
+            continue
+        thumbs = (((item.get("thumbnail") or {})
+                   .get("musicThumbnailRenderer") or {})
+                  .get("thumbnail") or {}).get("thumbnails") or []
+        candidate = {
+            "browseId": browse_id, "name": texts[0],
+            "subtitle": texts[1] if len(texts) > 1 else "",
+            "thumbnail": _best_thumbnail(thumbs),
+        }
+        if _fold_label(texts[0]) == wanted:
+            return candidate
+        # Fallback only for a real artist row whose name overlaps
+        # the query; never the first unrelated channel.
+        subtitle = texts[1] if len(texts) > 1 else ""
+        if fallback is None and _fold_label(subtitle).startswith(
+                ("artista", "artist")) and (
+                wanted in _fold_label(texts[0])
+                or _fold_label(texts[0]) in wanted):
+            fallback = candidate
+    return fallback
+
+
+def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
+    """YouTube Music artist page: hero photo, monthly listeners,
+    description, subscription state and top tracks, anonymous.
+    Missing fields stay empty; nothing is invented."""
+    name = str(name or "").strip()
+    browse_id = str(browse_id or "").strip()
+    candidate = None
+    if not browse_id.startswith("UC"):
+        if not name:
+            return {"success": False, "code": "INVALID_ARTIST"}
+        candidate = _artist_search_candidate(name)
+        if not candidate:
+            return {"success": False, "code": "ARTIST_NOT_FOUND"}
+        browse_id = candidate["browseId"]
+    data = _post("music.youtube.com", "browse", "WEB_REMIX",
+                 {"browseId": browse_id}, timeout=15, auth_mode="none")
+    header = {}
+    for node in _walk(data):
+        for key in ("musicImmersiveHeaderRenderer",
+                    "musicVisualHeaderRenderer",
+                    "musicDetailHeaderRenderer"):
+            value = node.get(key)
+            if isinstance(value, dict) and _runs_text(value.get("title")):
+                header = value
+                break
+        if header:
+            break
+    title = _runs_text(header.get("title")) or (
+        candidate or {}).get("name") or name
+    monthly = _runs_text(header.get("monthlyListenerCount"))
+    description = _runs_text(header.get("description"))
+    thumbs = (((header.get("thumbnail") or {})
+               .get("musicThumbnailRenderer") or {})
+              .get("thumbnail") or {}).get("thumbnails") or []
+    if not thumbs:
+        thumbs = (((header.get("foregroundThumbnail") or {})
+                   .get("musicThumbnailRenderer") or {})
+                  .get("thumbnail") or {}).get("thumbnails") or []
+    subscribed = None
+    for node in _walk(header):
+        button = node.get("subscribeButtonRenderer")
+        if isinstance(button, dict) and "subscribed" in button:
+            subscribed = button.get("subscribed") is True
+            break
+    tracks, seen = [], set()
+    for node in _walk(data):
+        item = node.get("musicResponsiveListItemRenderer")
+        if not isinstance(item, dict):
+            continue
+        track = _playlist_track(item, music=True)
+        if not track or track["videoId"] in seen:
+            continue
+        if not track.get("artist"):
+            track["artist"] = title
+            track["artists"] = [{"name": title}]
+        # Top-tracks columns: title, artist, plays, album.
+        texts = []
+        for column in item.get("flexColumns") or []:
+            renderer = (column or {}).get(
+                "musicResponsiveListItemFlexColumnRenderer") or {}
+            texts.append(_runs_text(renderer.get("text")))
+        if len(texts) > 2 and texts[2]:
+            track["plays"] = texts[2]
+        if len(texts) > 3 and texts[3]:
+            track["album"] = {"name": texts[3]}
+        seen.add(track["videoId"])
+        tracks.append(track)
+        if len(tracks) >= 30:
+            break
+    if not description:
+        for node in _walk(data):
+            shelf = node.get("musicDescriptionShelfRenderer")
+            if isinstance(shelf, dict):
+                description = _runs_text(shelf.get("description"))
+                if description:
+                    break
+    albums, videos, live = [], [], []
+    for node in _walk(data):
+        shelf = node.get("musicCarouselShelfRenderer")
+        if not isinstance(shelf, dict):
+            continue
+        shelf_title = _runs_text(
+            ((shelf.get("header") or {})
+             .get("musicCarouselShelfBasicHeaderRenderer") or {})
+            .get("title"))
+        folded = _fold_label(shelf_title)
+        if folded not in ("albuns", "albums", "singles e eps", "singles",
+                          "videos", "apresentacoes ao vivo",
+                          "live performances"):
+            continue
+        for content in shelf.get("contents") or []:
+            item = (content or {}).get("musicTwoRowItemRenderer") or {}
+            endpoint = item.get("navigationEndpoint") or {}
+            browse = endpoint.get("browseEndpoint") or {}
+            album_id = str(browse.get("browseId") or "")
+            album_title = _runs_text(item.get("title"))
+            if not album_title:
+                continue
+            if folded in ("videos", "apresentacoes ao vivo",
+                          "live performances"):
+                watch = endpoint.get("watchEndpoint") or {}
+                video_id = str(watch.get("videoId") or "")
+                if not _VIDEO_ID_RE.match(video_id):
+                    continue
+                thumbs = (((item.get("thumbnailRenderer") or {})
+                           .get("musicThumbnailRenderer") or {})
+                          .get("thumbnail") or {}).get("thumbnails") or []
+                entry = {
+                    "id": video_id, "videoId": video_id,
+                    "title": album_title,
+                    "subtitle": _runs_text(item.get("subtitle")),
+                    "thumbnail": _best_thumbnail(thumbs),
+                    "uri": f"https://www.youtube.com/watch?v={video_id}",
+                    "videoType": _endpoint_music_video_type(watch),
+                    "musicVideoType": _endpoint_music_video_type(watch),
+                }
+                (live if folded != "videos" else videos).append(entry)
+                continue
+            if not album_id:
+                continue
+            thumbs = (((item.get("thumbnailRenderer") or {})
+                       .get("musicThumbnailRenderer") or {})
+                      .get("thumbnail") or {}).get("thumbnails") or []
+            albums.append({
+                "id": album_id, "title": album_title,
+                "subtitle": _runs_text(item.get("subtitle")),
+                "thumbnail": _best_thumbnail(thumbs),
+                "shelf": shelf_title,
+            })
+    return {
+        "success": True,
+        "artist": {
+            "browseId": browse_id, "name": title,
+            "monthlyListeners": monthly,
+            "subscriberText": (candidate or {}).get("subtitle") or "",
+            "description": description,
+            # Hero photo: widest thumbnail the header offers.
+            "thumbnail": (max(
+                (t for t in thumbs if isinstance(t, dict) and t.get("url")),
+                key=lambda t: int(t.get("width") or 0),
+                default={}).get("url")
+                or (candidate or {}).get("thumbnail") or ""),
+            "subscribed": subscribed,
+        },
+        "tracks": tracks, "count": len(tracks),
+        "albums": albums, "videos": videos, "live": live,
+    }
+
+
+def artist_subscribe(browse_id: str, subscribe: bool = True) -> Dict[str, Any]:
+    """Subscribe/unsubscribe through the profile web session.
+    Without a session this fails honestly; the UI never fakes it."""
+    browse_id = str(browse_id or "").strip()
+    if not browse_id.startswith("UC"):
+        return {"success": False, "code": "INVALID_ARTIST"}
+    endpoint = ("subscription/subscribe" if subscribe
+                else "subscription/unsubscribe")
+    _post("music.youtube.com", endpoint, "WEB_REMIX",
+          {"channelIds": [browse_id]}, timeout=15,
+          account_required=True, auth_mode="web")
+    return {"success": True, "subscribed": bool(subscribe)}

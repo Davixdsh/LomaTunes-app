@@ -174,6 +174,15 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             from . import innertube
             playlists = innertube.account_playlists(max(1, min(int(payload.get("limit", 100)), 200)))
             return {"success": True, "playlists": playlists, "count": len(playlists)}
+        if action == "youtube_artist":
+            from . import innertube
+            return innertube.artist_page(
+                str(payload.get("name", "")), str(payload.get("browseId", "")))
+        if action == "youtube_artist_subscribe":
+            from . import innertube
+            return innertube.artist_subscribe(
+                str(payload.get("browseId", "")),
+                payload.get("subscribe") is not False)
         if action == "youtube_playlist":
             from . import innertube
             return innertube.account_playlist(str(payload.get("id", "")))

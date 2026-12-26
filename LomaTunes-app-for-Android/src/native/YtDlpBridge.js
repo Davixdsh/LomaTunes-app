@@ -540,6 +540,8 @@ export function sanitizeAccountTracks(tracks) {
       isLive: track?.isLive === true || track?.is_live === true,
       sourceName: String(track?.sourceName || 'youtube_music'),
       resultType: String(track?.resultType || 'song'),
+      album: track?.album?.name || track?.album || null,
+      plays: String(track?.plays || ''),
       queueContext: sanitizeQueueContext(track?.queueContext),
       // Official audio<->clip pair of this queue slot (metadata
       // only, never a queue entry); absent without a pair.
@@ -700,6 +702,21 @@ export async function youtubeHistory(limit = 50) {
 export async function youtubePlaylists(limit = 100) {
   if (typeof YtDlpModule?.youtubePlaylists !== 'function') return {success: false, playlists: []};
   return sanitizeTrackList(await call('youtubePlaylists', limit));
+}
+export async function youtubeArtist(name, browseId = '') {
+  if (typeof YtDlpModule?.youtubeArtist !== 'function') {
+    return {success: false, artist: null, tracks: []};
+  }
+  const result = await call('youtubeArtist', String(name || ''),
+    String(browseId || ''));
+  return {...result, tracks: sanitizeAccountTracks(result?.tracks)};
+}
+export async function youtubeArtistSubscribe(browseId, subscribe) {
+  if (typeof YtDlpModule?.youtubeArtistSubscribe !== 'function') {
+    return {success: false, code: 'UNAVAILABLE'};
+  }
+  return call('youtubeArtistSubscribe', String(browseId || ''),
+    subscribe !== false);
 }
 export async function youtubePlaylist(id) {
   if (typeof YtDlpModule?.youtubePlaylist !== 'function') return {success: false, tracks: []};

@@ -386,6 +386,8 @@ export function sanitizeAccountTracks(tracks) {
       isLive: track?.isLive === true || track?.is_live === true,
       sourceName: String(track?.sourceName || 'youtube_music'),
       resultType: String(track?.resultType || 'song'),
+      album: track?.album?.name || track?.album || null,
+      plays: String(track?.plays || ''),
       queueContext: sanitizeQueueContext(track?.queueContext),
       counterpart: sanitizeCounterpart(
         track?.counterpart, String(track?.videoId || track?.id || '')),
@@ -518,6 +520,15 @@ export async function youtubeHistory(limit = 50) {
 }
 export async function youtubePlaylists(limit = 100) {
   return sanitizeTrackList(await request('youtube_playlists', {limit}));
+}
+export async function youtubeArtist(name, browseId = '') {
+  const result = await request('youtube_artist',
+    {name: String(name || ''), browseId: String(browseId || '')});
+  return {...result, tracks: sanitizeAccountTracks(result?.tracks)};
+}
+export async function youtubeArtistSubscribe(browseId, subscribe) {
+  return request('youtube_artist_subscribe',
+    {browseId: String(browseId || ''), subscribe: subscribe !== false});
 }
 export async function youtubePlaylist(id) {
   return sanitizeTrackList(await request('youtube_playlist', {id: String(id || '')}));

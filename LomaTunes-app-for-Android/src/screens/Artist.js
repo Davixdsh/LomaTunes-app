@@ -1,0 +1,614 @@
+/**
+ * Artist page - LomaTunes
+ *
+ * YouTube Music-style artist page (Davi 2026-12-26): hero photo
+ * with gradient into the background, name, monthly listeners (or
+ * subscribers when that is what the server sends), description
+ * with MAIS, Aleatório / Mix / Inscrito actions, Principais faixas
+ * (plays, album, Mostrar tudo), Álbuns and Singles e EPs rows with
+ * Mais arrows. Data comes from youtubeArtist (InnerTube artist
+ * browse); the search fallback keeps the page working on builds
+ * without the native method. Nothing is invented: fields the
+ * server does not send stay hidden.
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  View, Text, StyleSheet, ScrollView, TouchableOpacity,
+  ActivityIndicator, Image, Alert,
+} from 'react-native';
+import Focusable from '../components/Focusable';
+import TrackArtwork from '../components/TrackArtwork';
+import { search, youtubeArtist, youtubeArtistSubscribe, youtubeRadio } from '../native/YtDlpBridge';
+import { normalizeName } from '../services/artistService';
+import { prefetchLyricsForTrack } from '../services/lyricsService';
+import { getHistory } from '../services/musicService';
+import { getUserId } from '../services/userService';
+
+const TOP_TRACKS_PREVIEW = 5;
+
+function formatDuration(seconds) {
+  const total = Number(seconds) || 0;
+  if (!total) return '';
+  const minutes = Math.floor(total / 60);
+  return `${minutes}:${String(total % 60).padStart(2, '0')}`;
+}
+
+export default function ArtistScreen({ navigation, route }) {
+  const artistParam = route?.params?.artist || {};
+  const name = String(artistParam.name || artistParam.title || '').trim();
+  const [page, setPage] = useState(null);
+  const [tracks, setTracks] = useState([]);
+  const [albums, setAlbums] = useState([]);
+  const [videos, setVideos] = useState([]);
+  const [live, setLive] = useState([]);
+  const [libraryTracks, setLibraryTracks] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [showAllTracks, setShowAllTracks] = useState(false);
+  const [showFullDescription, setShowFullDescription] = useState(false);
+  const [subscribed, setSubscribed] = useState(null);
+  const scrollRef = useRef(null);
+  const offsetRef = useRef(0);
+  const albumsScrollRef = useRef(null);
+  const singlesScrollRef = useRef(null);
+  const videosScrollRef = useRef(null);
+  const liveScrollRef = useRef(null);
+  const libraryScrollRef = useRef(null);
+  const rowOffsetsRef = useRef({});
+  const rowOffsetObjectsRef = useRef({});
+  const rowOffsetRefFor = (title) => {
+    if (!rowOffsetObjectsRef.current[title]) {
+      rowOffsetObjectsRef.current[title] = { current: 0 };
+    }
+    return rowOffsetObjectsRef.current[title];
+  };
+  const scrollRowBy = (title, rowRef, delta) => {
+    const next = Math.max(0, (rowOffsetsRef.current[title] || 0) + delta);
+    rowOffsetsRef.current[title] = next;
+    rowRef.current?.scrollTo({ x: next, animated: true });
+  };
+  const openSection = (title, items, kind) => {
+    navigation.navigate('ArtistSection', {
+      title, items, kind, artistName: displayName,
+    });
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!name && !artistParam.browseId) { setLoading(false); return; }
+      try {
+        const result = await youtubeArtist(name, artistParam.browseId || '')
+          .catch(() => null);
+        if (cancelled) return;
+        if (result?.success && result.artist) {
+          setPage(result.artist);
+          setSubscribed(result.artist.subscribed);
+          setAlbums(result.albums || []);
+          setVideos(result.videos || []);
+          setLive(result.live || []);
+          if ((result.tracks || []).length) {
+            setTracks(result.tracks);
+            return;
+          }
+        }
+        // Fallback: regular YouTube Music search for the artist.
+        const found = await search(name, 30, 'music');
+        if (cancelled) return;
+        const all = found?.tracks || [];
+        const wanted = normalizeName(name);
+        const credited = all.filter((track) =>
+          normalizeName(track.artist).includes(wanted)
+          || (track.artists || []).some((entry) =>
+            normalizeName(entry?.name || entry).includes(wanted)));
+        setTracks(credited.length >= 3 ? credited : all);
+      } catch (_) {
+        if (!cancelled) setFailed(true);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [name, artistParam.browseId]);
+
+  // "Da sua biblioteca": what this profile already played of the
+  // artist, from the permanent local history.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const uid = await getUserId();
+        const result = await getHistory(uid);
+        if (cancelled) return;
+        const wanted = normalizeName(name);
+        const seen = new Set();
+        setLibraryTracks((result.history || []).filter((track) => {
+          const id = track.videoId || track.id;
+          if (!id || seen.has(id)) return false;
+          if (!normalizeName(track.artist).includes(wanted)) return false;
+          seen.add(id);
+          return true;
+        }));
+      } catch (_) { /* row simply stays hidden */ }
+    })();
+    return () => { cancelled = true; };
+  }, [name]);
+
+  const playFrom = useCallback((list, index, mediaType = 'audio') => {
+    const track = list[index];
+    if (!track) return;
+    prefetchLyricsForTrack(track).catch(() => {});
+    navigation.navigate('Player', {
+      track, queue: list, initialIndex: index,
+      playlistName: page?.name || name, queueSource: 'artist',
+      ...(mediaType === 'video' ? { initialMediaType: 'video' } : {}),
+    });
+  }, [navigation, page, name]);
+
+  const playShuffled = useCallback(() => {
+    if (!tracks.length) return;
+    const shuffled = [...tracks];
+    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    playFrom(shuffled, 0);
+  }, [tracks, playFrom]);
+
+  // Mix: radio seeded by the artist's top track.
+  const playMix = useCallback(async () => {
+    const seed = tracks[0];
+    if (!seed) return;
+    const seedId = seed.videoId || seed.id;
+    try {
+      const radio = await youtubeRadio(seedId, 30);
+      const queue = [seed, ...(radio?.tracks || [])
+        .filter((track) => (track.videoId || track.id) !== seedId)];
+      playFrom(queue, 0);
+    } catch (_) {
+      playFrom(tracks, 0);
+    }
+  }, [tracks, playFrom]);
+
+  const toggleSubscribe = useCallback(async () => {
+    const browseId = page?.browseId || artistParam.browseId;
+    if (!browseId) return;
+    const next = !subscribed;
+    const result = await youtubeArtistSubscribe(browseId, next)
+      .catch(() => null);
+    if (result?.success) setSubscribed(next);
+    else {
+      Alert.alert('Inscrição',
+        'Entre com sua conta do YouTube para se inscrever no artista.');
+    }
+  }, [page, artistParam.browseId, subscribed]);
+
+  const openAlbum = useCallback((album) => {
+    navigation.navigate('PlaylistDetail', {
+      playlist: {
+        id: album.id, youtubePlaylistId: album.id,
+        name: album.title,
+        artworkUrl: album.thumbnail || null,
+      },
+    });
+  }, [navigation]);
+
+  const heroArtwork = page?.thumbnail || artistParam.artworkUrl
+    || tracks[0]?.artworkUrl || tracks[0]?.thumbnail || null;
+  const displayName = page?.name || name || 'Artista';
+  const listenersText = page?.monthlyListeners
+    || (page?.subscriberText || '').replace(/^Artista\s*•\s*/i, '');
+  const description = page?.description || '';
+  const visibleTracks = showAllTracks
+    ? tracks : tracks.slice(0, TOP_TRACKS_PREVIEW);
+  const albumRow = useMemo(
+    () => albums.filter((album) => album.shelf !== 'Singles e EPs'),
+    [albums]);
+  const singlesRow = useMemo(
+    () => albums.filter((album) => album.shelf === 'Singles e EPs'),
+    [albums]);
+
+  const renderAlbumRow = (title, row, rowRef, orderBase) => {
+    if (!row.length) return null;
+    return (
+      <View style={styles.section}>
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>{title}</Text>
+          <View style={styles.moreArrows}>
+            <Focusable id={`artist-${title}-more`} group="artist"
+              order={orderBase}
+              scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+              onPress={() => openSection(title, row, 'album')}>
+              <TouchableOpacity focusable={false} style={styles.moreButton}
+                onPress={() => openSection(title, row, 'album')}>
+                <Text style={styles.moreButtonText}>Mais</Text>
+              </TouchableOpacity>
+            </Focusable>
+            <Focusable id={`artist-${title}-prev`} group="artist"
+              order={orderBase + 1}
+              scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+              onPress={() => scrollRowBy(title, rowRef, -560)}>
+              <TouchableOpacity focusable={false} style={styles.arrowButton}
+                onPress={() => scrollRowBy(title, rowRef, -560)}>
+                <Text style={styles.arrowText}>‹</Text>
+              </TouchableOpacity>
+            </Focusable>
+            <Focusable id={`artist-${title}-next`} group="artist"
+              order={orderBase + 2}
+              scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+              onPress={() => scrollRowBy(title, rowRef, 560)}>
+              <TouchableOpacity focusable={false} style={styles.arrowButton}
+                onPress={() => scrollRowBy(title, rowRef, 560)}>
+                <Text style={styles.arrowText}>›</Text>
+              </TouchableOpacity>
+            </Focusable>
+          </View>
+        </View>
+        <ScrollView ref={rowRef} horizontal
+          showsHorizontalScrollIndicator={false}
+          onScroll={(e) => {
+            rowOffsetsRef.current[title] = e.nativeEvent.contentOffset.x;
+            rowOffsetRefFor(title).current = e.nativeEvent.contentOffset.x;
+          }}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.albumRowContent}>
+          {row.map((album, index) => (
+            <Focusable key={album.id} id={`artist-album-${title}-${index}`}
+              group="artist" order={orderBase + 3 + index}
+              scrollRef={rowRef}
+              scrollOffsetRef={rowOffsetRefFor(title)}
+              scrollDirection="horizontal"
+              scrollRefs={[{ ref: scrollRef, offsetRef, direction: 'vertical' }]}
+              onPress={() => openAlbum(album)}>
+              <TouchableOpacity focusable={false} style={styles.albumCard}
+                onPress={() => openAlbum(album)} activeOpacity={0.7}>
+                <View style={styles.albumArtwork}>
+                  <TrackArtwork uri={album.thumbnail}
+                    style={styles.fillImage} placeholderText="♫" />
+                </View>
+                <Text style={styles.albumTitle} numberOfLines={2}>
+                  {album.title}
+                </Text>
+                {!!album.subtitle && (
+                  <Text style={styles.albumSubtitle} numberOfLines={1}>
+                    {album.subtitle}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </Focusable>
+          ))}
+        </ScrollView>
+      </View>
+    );
+  };
+
+  const renderVideoRow = (title, row, rowRef, orderBase, onOpen) => {
+    if (!row.length) return null;
+    return (
+      <View style={styles.section}>
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>{title}</Text>
+          <View style={styles.moreArrows}>
+            <Focusable id={`artist-${title}-more`} group="artist"
+              order={orderBase}
+              scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+              onPress={() => openSection(title, row, title === 'Da sua biblioteca' ? 'audio' : 'video')}>
+              <TouchableOpacity focusable={false} style={styles.moreButton}
+                onPress={() => openSection(title, row, title === 'Da sua biblioteca' ? 'audio' : 'video')}>
+                <Text style={styles.moreButtonText}>Mais</Text>
+              </TouchableOpacity>
+            </Focusable>
+            <Focusable id={`artist-${title}-prev`} group="artist"
+              order={orderBase + 1}
+              scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+              onPress={() => scrollRowBy(title, rowRef, -560)}>
+              <TouchableOpacity focusable={false} style={styles.arrowButton}
+                onPress={() => scrollRowBy(title, rowRef, -560)}>
+                <Text style={styles.arrowText}>‹</Text>
+              </TouchableOpacity>
+            </Focusable>
+            <Focusable id={`artist-${title}-next`} group="artist"
+              order={orderBase + 2}
+              scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+              onPress={() => scrollRowBy(title, rowRef, 560)}>
+              <TouchableOpacity focusable={false} style={styles.arrowButton}
+                onPress={() => scrollRowBy(title, rowRef, 560)}>
+                <Text style={styles.arrowText}>›</Text>
+              </TouchableOpacity>
+            </Focusable>
+          </View>
+        </View>
+        <ScrollView ref={rowRef} horizontal
+          showsHorizontalScrollIndicator={false}
+          onScroll={(e) => {
+            rowOffsetsRef.current[title] = e.nativeEvent.contentOffset.x;
+            rowOffsetRefFor(title).current = e.nativeEvent.contentOffset.x;
+          }}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.albumRowContent}>
+          {row.map((item, index) => (
+            <Focusable key={item.videoId || item.id || `${title}-${index}`}
+              id={`artist-video-${title}-${index}`}
+              group="artist" order={orderBase + 3 + index}
+              scrollRef={rowRef}
+              scrollOffsetRef={rowOffsetRefFor(title)}
+              scrollDirection="horizontal"
+              scrollRefs={[{ ref: scrollRef, offsetRef, direction: 'vertical' }]}
+              onPress={() => onOpen(item, index)}>
+              <TouchableOpacity focusable={false} style={styles.videoCard}
+                onPress={() => onOpen(item, index)} activeOpacity={0.7}>
+                <View style={styles.videoArtwork}>
+                  <TrackArtwork uri={item.thumbnail || item.artworkUrl}
+                    style={styles.fillImage} placeholderText="▶" />
+                </View>
+                <Text style={styles.albumTitle} numberOfLines={2}>
+                  {item.title}
+                </Text>
+                {!!(item.subtitle || item.artist) && (
+                  <Text style={styles.albumSubtitle} numberOfLines={1}>
+                    {item.subtitle || item.artist}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </Focusable>
+          ))}
+        </ScrollView>
+      </View>
+    );
+  };
+
+  const playVideoItem = (list, mediaType = 'video') => (item, index) => {
+    playFrom(list.map((entry) => ({
+      ...entry,
+      id: entry.videoId || entry.id,
+      artist: entry.artist || displayName,
+      artworkUrl: entry.artworkUrl || entry.thumbnail || null,
+      uri: entry.uri
+        || `https://www.youtube.com/watch?v=${entry.videoId || entry.id}`,
+    })), index, mediaType);
+  };
+
+  return (
+    <ScrollView ref={scrollRef} style={styles.container}
+      contentContainerStyle={styles.content}
+      onScroll={(e) => { offsetRef.current = e.nativeEvent.contentOffset.y; }}
+      scrollEventThrottle={16} showsVerticalScrollIndicator>
+      {/* Hero photo with gradient into the page background. */}
+      <View style={styles.hero}>
+        {!!heroArtwork && (
+          <Image source={{ uri: heroArtwork }} style={styles.heroImage}
+            resizeMode="cover" />
+        )}
+        <View style={[styles.heroGradient, styles.heroGradientTop]} />
+        <View style={[styles.heroGradient, styles.heroGradientMid]} />
+        <View style={[styles.heroGradient, styles.heroGradientBottom]} />
+        <Focusable id="artist-back" group="artist" order={0}
+          scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+          onPress={() => navigation.goBack()}>
+          <TouchableOpacity focusable={false} style={styles.back}
+            onPress={() => navigation.goBack()}>
+            <Text style={styles.backText}>‹ Voltar</Text>
+          </TouchableOpacity>
+        </Focusable>
+        <View style={styles.heroText}>
+          <Text style={styles.name}>{displayName}</Text>
+          {!!listenersText && (
+            <Text style={styles.listeners}>{listenersText}</Text>
+          )}
+        </View>
+      </View>
+
+      {!!description && (
+        <View style={styles.descriptionBox}>
+          <Text style={styles.description}
+            numberOfLines={showFullDescription ? undefined : 2}>
+            {description}
+          </Text>
+          <Focusable id="artist-description-more" group="artist" order={1}
+            scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+            onPress={() => setShowFullDescription(!showFullDescription)}>
+            <TouchableOpacity focusable={false}
+              onPress={() => setShowFullDescription(!showFullDescription)}>
+              <Text style={styles.moreText}>
+                {showFullDescription ? 'MENOS' : 'MAIS'}
+              </Text>
+            </TouchableOpacity>
+          </Focusable>
+        </View>
+      )}
+
+      <View style={styles.actionsRow}>
+        <Focusable id="artist-shuffle" group="artist" order={2}
+          scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+          onPress={playShuffled}>
+          <TouchableOpacity focusable={false}
+            style={[styles.actionButton, styles.actionPrimary]}
+            onPress={playShuffled}>
+            <Text style={styles.actionPrimaryText}>⇄ Aleatório</Text>
+          </TouchableOpacity>
+        </Focusable>
+        <Focusable id="artist-mix" group="artist" order={3}
+          scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+          onPress={playMix}>
+          <TouchableOpacity focusable={false} style={styles.actionButton}
+            onPress={playMix}>
+            <Text style={styles.actionText}>▶ Mix</Text>
+          </TouchableOpacity>
+        </Focusable>
+        {subscribed !== null && subscribed !== undefined && (
+          <Focusable id="artist-subscribe" group="artist" order={4}
+            scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+            onPress={toggleSubscribe}>
+            <TouchableOpacity focusable={false} style={styles.actionButton}
+              onPress={toggleSubscribe}>
+              <Text style={styles.actionText}>
+                {subscribed ? '✓ Inscrito' : 'Inscrever-se'}
+              </Text>
+            </TouchableOpacity>
+          </Focusable>
+        )}
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Principais faixas</Text>
+        {loading ? (
+          <ActivityIndicator size="large" color="#1DB954" />
+        ) : failed || tracks.length === 0 ? (
+          <Text style={styles.emptyText}>
+            Não foi possível carregar as músicas deste artista agora.
+          </Text>
+        ) : (
+          <>
+            {visibleTracks.map((track, index) => (
+              <Focusable key={track.videoId || track.id || `artist-track-${index}`}
+                id={`artist-track-${index}`} group="artist" order={10 + index}
+                scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+                onPress={() => playFrom(tracks, index)}>
+                <TouchableOpacity focusable={false} style={styles.row}
+                  onPress={() => playFrom(tracks, index)}>
+                  <View style={styles.rowArtwork}>
+                    <TrackArtwork uri={track.artworkUrl || track.thumbnail}
+                      style={styles.fillImage} placeholderText="♫" />
+                  </View>
+                  <View style={styles.rowInfo}>
+                    <Text style={styles.rowTitle} numberOfLines={1}>
+                      {track.title}
+                    </Text>
+                    <Text style={styles.rowMeta} numberOfLines={1}>
+                      {[track.plays || track.playCount || '',
+                        track.album?.name || track.album || '']
+                        .filter(Boolean).join(' • ')}
+                    </Text>
+                  </View>
+                  {!!formatDuration(track.duration) && (
+                    <Text style={styles.rowDuration}>
+                      {formatDuration(track.duration)}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              </Focusable>
+            ))}
+            {tracks.length > TOP_TRACKS_PREVIEW && (
+              <Focusable id="artist-show-all" group="artist" order={60}
+                scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+                onPress={() => setShowAllTracks(!showAllTracks)}>
+                <TouchableOpacity focusable={false} style={styles.showAll}
+                  onPress={() => setShowAllTracks(!showAllTracks)}>
+                  <Text style={styles.showAllText}>
+                    {showAllTracks ? 'Mostrar menos' : 'Mostrar tudo'}
+                  </Text>
+                </TouchableOpacity>
+              </Focusable>
+            )}
+          </>
+        )}
+      </View>
+
+      {renderAlbumRow('Álbuns', albumRow, albumsScrollRef, 70)}
+      {renderAlbumRow('Singles e EPs', singlesRow, singlesScrollRef, 110)}
+      {renderVideoRow('Vídeos', videos, videosScrollRef, 150,
+        playVideoItem(videos))}
+      {renderVideoRow('Apresentações ao vivo', live, liveScrollRef, 190,
+        playVideoItem(live))}
+      {renderVideoRow('Da sua biblioteca', libraryTracks,
+        libraryScrollRef, 230, playVideoItem(libraryTracks, 'audio'))}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#121212' },
+  content: { paddingBottom: 46, width: '100%', maxWidth: 1500, alignSelf: 'center' },
+  hero: {
+    height: 340, justifyContent: 'flex-end', overflow: 'hidden',
+    backgroundColor: '#282828',
+  },
+  heroImage: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
+  heroGradient: { position: 'absolute', left: 0, right: 0 },
+  heroGradientTop: {
+    top: 0, height: 90, backgroundColor: 'rgba(18,18,18,0.35)',
+  },
+  heroGradientMid: {
+    bottom: 90, height: 110, backgroundColor: 'rgba(18,18,18,0.45)',
+  },
+  heroGradientBottom: {
+    bottom: 0, height: 110, backgroundColor: 'rgba(18,18,18,0.88)',
+  },
+  back: {
+    position: 'absolute', top: 14, left: 16, paddingVertical: 6,
+    paddingRight: 16,
+  },
+  backText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  heroText: { paddingHorizontal: 24, paddingBottom: 18 },
+  name: { color: '#fff', fontSize: 40, fontWeight: 'bold' },
+  listeners: { color: '#e0e0e0', fontSize: 15, marginTop: 6 },
+  descriptionBox: { paddingHorizontal: 24, paddingTop: 14 },
+  description: { color: '#b3b3b3', fontSize: 14, lineHeight: 20 },
+  moreText: {
+    color: '#fff', fontSize: 13, fontWeight: '700', marginTop: 6,
+    letterSpacing: 0.5,
+  },
+  actionsRow: {
+    flexDirection: 'row', flexWrap: 'wrap', gap: 12,
+    paddingHorizontal: 24, paddingTop: 18,
+  },
+  actionButton: {
+    backgroundColor: '#2a2a2a', borderRadius: 999,
+    paddingHorizontal: 22, paddingVertical: 11,
+  },
+  actionPrimary: { backgroundColor: '#fff' },
+  actionText: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  actionPrimaryText: { color: '#000', fontSize: 15, fontWeight: '700' },
+  section: { paddingHorizontal: 24, paddingTop: 28 },
+  sectionHeader: {
+    flexDirection: 'row', justifyContent: 'space-between',
+    alignItems: 'center', marginBottom: 14,
+  },
+  sectionTitle: {
+    color: '#fff', fontSize: 22, fontWeight: 'bold', marginBottom: 14,
+  },
+  moreArrows: { flexDirection: 'row', gap: 8, marginBottom: 14 },
+  arrowButton: {
+    width: 38, height: 38, borderRadius: 19, backgroundColor: '#2a2a2a',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  arrowText: { color: '#fff', fontSize: 22, lineHeight: 24 },
+  moreButton: {
+    borderWidth: 1, borderColor: '#535353', borderRadius: 999,
+    paddingHorizontal: 16, paddingVertical: 8, justifyContent: 'center',
+  },
+  moreButtonText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  emptyText: { color: '#727272', fontSize: 14, fontStyle: 'italic' },
+  row: {
+    flexDirection: 'row', alignItems: 'center', paddingVertical: 8,
+    borderBottomWidth: 1, borderBottomColor: '#282828',
+  },
+  rowArtwork: {
+    width: 52, height: 52, borderRadius: 6, overflow: 'hidden',
+    marginRight: 12, backgroundColor: '#282828',
+  },
+  fillImage: { width: '100%', height: '100%' },
+  rowInfo: { flex: 1 },
+  rowTitle: { color: '#fff', fontSize: 16, marginBottom: 2 },
+  rowMeta: { color: '#727272', fontSize: 14 },
+  rowDuration: { color: '#727272', fontSize: 14, marginLeft: 12 },
+  showAll: {
+    alignSelf: 'flex-start', borderWidth: 1, borderColor: '#535353',
+    borderRadius: 999, paddingHorizontal: 18, paddingVertical: 8,
+    marginTop: 14,
+  },
+  showAllText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  albumRowContent: { flexDirection: 'row', gap: 16, paddingRight: 8 },
+  albumCard: { width: 168 },
+  albumArtwork: {
+    width: 168, height: 168, borderRadius: 8, overflow: 'hidden',
+    backgroundColor: '#282828', marginBottom: 10,
+  },
+  albumTitle: { color: '#fff', fontSize: 15, fontWeight: '600', marginBottom: 2 },
+  albumSubtitle: { color: '#b3b3b3', fontSize: 13 },
+  videoCard: { width: 264 },
+  videoArtwork: {
+    width: 264, height: 148, borderRadius: 8, overflow: 'hidden',
+    backgroundColor: '#282828', marginBottom: 10,
+  },
+});

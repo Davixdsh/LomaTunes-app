@@ -196,6 +196,14 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         request("youtube_playlists", mapOf("limit" to limit), promise)
 
     @ReactMethod
+    fun youtubeArtist(name: String, browseId: String, promise: Promise) =
+        request("youtube_artist", mapOf("name" to name, "browseId" to browseId), promise)
+
+    @ReactMethod
+    fun youtubeArtistSubscribe(browseId: String, subscribe: Boolean, promise: Promise) =
+        request("youtube_artist_subscribe", mapOf("browseId" to browseId, "subscribe" to subscribe), promise)
+
+    @ReactMethod
     fun youtubePlaylist(id: String, promise: Promise) =
         request("youtube_playlist", mapOf("id" to id), promise)
 

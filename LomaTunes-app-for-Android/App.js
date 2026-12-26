@@ -42,6 +42,8 @@ import SearchScreen from './src/screens/Search';
 import PlayerScreen from './src/screens/Player';
 import LibraryScreen from './src/screens/Library';
 import PlaylistDetailScreen from './src/screens/PlaylistDetail';
+import ArtistScreen from './src/screens/Artist';
+import ArtistSectionScreen from './src/screens/ArtistSection';
 import ProfileScreen from './src/screens/Profile';
 import DataManagementScreen from './src/screens/DataManagement';
 import LogsScreen from './src/screens/Logs';
@@ -193,6 +195,20 @@ function AppNavigator() {
           {(props) => (
             <SafeAreaView style={stackFrame} edges={['top', 'left', 'right']}>
               <PlaylistDetailScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
+        <Stack.Screen name="Artist">
+          {(props) => (
+            <SafeAreaView style={stackFrame} edges={['top', 'left', 'right']}>
+              <ArtistScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
+        <Stack.Screen name="ArtistSection">
+          {(props) => (
+            <SafeAreaView style={stackFrame} edges={['top', 'left', 'right']}>
+              <ArtistSectionScreen {...props} />
             </SafeAreaView>
           )}
         </Stack.Screen>

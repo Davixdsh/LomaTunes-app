@@ -1,45 +1,39 @@
 /**
- * Library Screen - LomaTunes Mobile
- * 
- * User library screen.
- * 
- * Features:
- * - Playlist list
- * - Playback history
- * - Create a new playlist
- * - Favorites
- * - Focus navigation support (Bluetooth remote control)
+ * Library Screen - LomaTunes
+ *
+ * YouTube Music-style library (Davi 2026-12-26): BIBLIOTECA /
+ * DOWNLOADS tabs and filter chips Playlists, Músicas, Álbuns,
+ * Artistas, Perfis, Podcasts. With no chip selected the grid mixes
+ * playlists with the most listened artists and the rest; tapping a
+ * chip filters, tapping it again clears. Artist cards open the
+ * Artist page. Focus navigation support (D-pad) throughout.
  */
-
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  ActivityIndicator,
-  TextInput,
-  Alert,
+  View, Text, StyleSheet, ScrollView, TouchableOpacity,
+  ActivityIndicator, TextInput, Alert, useWindowDimensions,
 } from 'react-native';
-
 import { useFocusEffect } from '@react-navigation/native';
 import PlaylistImporter from '../components/PlaylistImporter';
 import FocusManager from '../native/FocusManager';
-import PlaylistItem from '../components/PlaylistItem';
 import Focusable from '../components/Focusable';
+import TrackArtwork from '../components/TrackArtwork';
 import { getUserId } from '../services/userService';
 import { youtubePlaylists, youtubeHistory } from '../native/YtDlpBridge';
 import { onYouTubeAccountChange } from '../services/youtubeAccountService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import {
-  getPlaylists,
-  createPlaylist,
-  getHistory
+  getPlaylists, createPlaylist, getHistory,
 } from '../services/musicService';
 import {
   getDownloadsPlaylistTracks, DOWNLOADS_PLAYLIST_ID,
 } from '../services/offlineService';
+import {
+  loadProfiles, setActiveProfile,
+} from '../services/profileService';
+import {
+  LIBRARY_FILTERS, dedupeSongs, deriveArtists, deriveAlbums, sortCards,
+} from './libraryModel';
 
 export default function LibraryScreen({ navigation }) {
   const [playlists, setPlaylists] = useState([]);
@@ -47,6 +41,10 @@ export default function LibraryScreen({ navigation }) {
   const [youtubeAccountPlaylists, setYoutubeAccountPlaylists] = useState([]);
   const [youtubeHistoryTracks, setYoutubeHistoryTracks] = useState([]);
   const [history, setHistory] = useState([]);
+  const [profiles, setProfiles] = useState([]);
+  const [activeProfileId, setActiveProfileId] = useState(null);
+  const [filter, setFilter] = useState(null);
+  const [sortMode, setSortMode] = useState('recent');
   const [loading, setLoading] = useState(true);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
@@ -55,26 +53,25 @@ export default function LibraryScreen({ navigation }) {
   const playlistInputRef = useRef(null);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
+  const chipsScrollRef = useRef(null);
+  const chipsOffsetRef = useRef(0);
+  const { width } = useWindowDimensions();
+  const cardWidth = width >= 1100 ? '15%' : width >= 700 ? '22.5%' : '30.5%';
 
-  // Load data
   const loadData = useCallback(async (showLoading = true) => {
     try {
       if (showLoading) setLoading(true);
       const uid = await getUserId();
       setUserId(uid);
-
-      const [playlistsResult, historyResult, downloadsTracks, accountResult, ytHistoryResult] = await Promise.all([
+      const [playlistsResult, historyResult, downloadsTracks,
+        accountResult, ytHistoryResult, profileSnapshot] = await Promise.all([
         getPlaylists(uid),
         getHistory(uid),
-        // Auto-generated Downloads playlist: downloaded songs that
-        // belong to no playlist of this profile.
         getDownloadsPlaylistTracks(uid).catch(() => []),
         youtubePlaylists(100).catch(() => null),
-        // Account watch history, music only (filtered in Python:
-        // no normal videos, no Shorts).
         youtubeHistory(50).catch(() => null),
+        loadProfiles().catch(() => null),
       ]);
-
       setPlaylists(playlistsResult.playlists);
       setDownloadsCount((downloadsTracks || []).length);
       setYoutubeAccountPlaylists(accountResult?.playlists || []);
@@ -84,6 +81,10 @@ export default function LibraryScreen({ navigation }) {
         uri: t.uri || `https://www.youtube.com/watch?v=${t.videoId || t.id}`,
       })));
       setHistory(historyResult.history);
+      if (profileSnapshot) {
+        setProfiles(profileSnapshot.profiles || []);
+        setActiveProfileId(profileSnapshot.activeId);
+      }
     } catch (err) {
       console.error('Erro ao carregar biblioteca:', err);
     } finally {
@@ -91,33 +92,86 @@ export default function LibraryScreen({ navigation }) {
     }
   }, []);
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  // Connecting/disconnecting Google refreshes the account playlists.
+  useEffect(() => { loadData(); }, [loadData]);
   useEffect(() => onYouTubeAccountChange(() => { loadData(false); }), [loadData]);
+  useFocusEffect(useCallback(() => { loadData(false); }, [loadData]));
 
-  // Returning to the library reflects news merged into imported
-  // playlists by the background check that runs on app open.
-  useFocusEffect(useCallback(() => {
-    loadData(false);
-  }, [loadData]));
+  const songs = useMemo(
+    () => dedupeSongs(history, youtubeHistoryTracks),
+    [history, youtubeHistoryTracks]);
+  const artists = useMemo(() => deriveArtists(songs), [songs]);
+  const albums = useMemo(() => deriveAlbums(songs), [songs]);
 
-  // Create playlist
+  const playlistCards = useMemo(() => {
+    const cards = [];
+    if (downloadsCount > 0) {
+      cards.push({
+        kind: 'playlist', id: DOWNLOADS_PLAYLIST_ID, title: 'Downloads',
+        subtitle: `Playlist • ${downloadsCount} ${downloadsCount === 1 ? 'item' : 'itens'}`,
+        artworkUrl: null,
+        playlist: { id: DOWNLOADS_PLAYLIST_ID, name: 'Downloads' },
+      });
+    }
+    for (const playlist of playlists) {
+      cards.push({
+        kind: 'playlist', id: `local:${playlist.id}`,
+        title: playlist.name || 'Sem nome',
+        subtitle: `Playlist • ${playlist.trackCount || 0} ${(playlist.trackCount || 0) === 1 ? 'item' : 'itens'}`,
+        artworkUrl: playlist.artworkUrl || null, playlist,
+      });
+    }
+    for (const playlist of youtubeAccountPlaylists) {
+      cards.push({
+        kind: 'playlist', id: `youtube:${playlist.id}`,
+        title: playlist.name || playlist.title || 'Sem nome',
+        subtitle: playlist.subtitle
+          || `Playlist • YouTube${playlist.trackCount ? ` • ${playlist.trackCount} itens` : ''}`,
+        artworkUrl: playlist.artworkUrl || playlist.thumbnail || null,
+        playlist,
+      });
+    }
+    return cards;
+  }, [downloadsCount, playlists, youtubeAccountPlaylists]);
+
+  const artistCards = useMemo(() => artists.map((artist) => ({
+    ...artist,
+    subtitle: `Artista • ${artist.plays} ${artist.plays === 1 ? 'reprodução' : 'reproduções'}`,
+  })), [artists]);
+  const albumCards = useMemo(() => albums.map((album) => ({
+    ...album,
+    subtitle: `Álbum${album.artist ? ` • ${album.artist}` : ''}`,
+  })), [albums]);
+  const profileCards = useMemo(() => profiles.map((profile) => ({
+    kind: 'profile', id: `profile:${profile.id}`,
+    title: profile.name || 'Perfil',
+    subtitle: profile.id === activeProfileId ? 'Perfil • atual' : 'Perfil',
+    artworkUrl: profile.avatarUrl || null, profile,
+  })), [profiles, activeProfileId]);
+
+  // No chip selected: playlists first, then most listened artists,
+  // albums and profiles mixed in the same grid, like the reference.
+  const gridCards = useMemo(() => {
+    const byFilter = {
+      playlists: playlistCards, albums: albumCards,
+      artists: artistCards, profiles: profileCards, podcasts: [],
+    };
+    const cards = filter
+      ? (byFilter[filter] || [])
+      : [...playlistCards, ...artistCards, ...albumCards, ...profileCards];
+    return sortCards(cards, sortMode);
+  }, [filter, playlistCards, artistCards, albumCards, profileCards, sortMode]);
+
   const handleCreatePlaylist = async () => {
     if (!newPlaylistName.trim()) {
       Alert.alert('Erro', 'Digite um nome para a playlist');
       return;
     }
-
     try {
       const result = await createPlaylist(userId, newPlaylistName.trim());
-      
       if (result.success) {
         setNewPlaylistName('');
         setShowCreateInput(false);
-        loadData(); // Reload list
+        loadData();
         Alert.alert('Sucesso', 'Playlist criada!');
       }
     } catch (err) {
@@ -138,17 +192,30 @@ export default function LibraryScreen({ navigation }) {
     Alert.alert(title, `${result.name} · ${result.count} ${result.count === 1 ? 'faixa' : 'faixas'}.${skipped}`);
   }
 
-  // A playlist opens on its own page (PlaylistDetail), not expanded
-  // inline in the library list.
   function openPlaylist(playlist) {
     navigation.navigate('PlaylistDetail', { playlist, userId });
   }
 
-  // Navigate to player with a history song
   const playTrack = (track) => {
     prefetchLyricsForTrack(track).catch(() => {});
     navigation.navigate('Player', { track });
   };
+
+  async function openCard(card) {
+    if (card.kind === 'playlist') openPlaylist(card.playlist);
+    else if (card.kind === 'artist') {
+      navigation.navigate('Artist', {
+        artist: { name: card.name, artworkUrl: card.artworkUrl },
+      });
+    } else if (card.kind === 'album') {
+      if (card.firstTrack) playTrack(card.firstTrack);
+    } else if (card.kind === 'profile') {
+      if (card.profile.id !== activeProfileId) {
+        await setActiveProfile(card.profile.id);
+        loadData(false);
+      }
+    }
+  }
 
   if (loading) {
     return (
@@ -157,6 +224,14 @@ export default function LibraryScreen({ navigation }) {
       </View>
     );
   }
+
+  const emptyByFilter = {
+    playlists: 'Nenhuma playlist ainda. Crie uma para organizar suas músicas!',
+    albums: 'Nenhum álbum no seu histórico ainda.',
+    artists: 'Os artistas que você ouvir aparecerão aqui.',
+    profiles: 'Nenhum perfil encontrado.',
+    podcasts: 'Nenhum podcast salvo ainda.',
+  };
 
   return (
     <ScrollView
@@ -171,243 +246,243 @@ export default function LibraryScreen({ navigation }) {
       persistentScrollbar
       keyboardShouldPersistTaps="handled"
     >
-      {/* Playlists Section */}
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Playlists</Text>
-          <Focusable id="library-new-playlist" group="library" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => { setImportOpen(false); setShowCreateInput(!showCreateInput); }}>
-            <TouchableOpacity
-              focusable={false}
-              onPress={() => { setImportOpen(false); setShowCreateInput(!showCreateInput); }}
-            >
-              <Text style={styles.addButton}>+ Nova</Text>
+      <View style={styles.topTabs}>
+        <View style={[styles.topTab, styles.topTabActive]}>
+          <Text style={[styles.topTabText, styles.topTabTextActive]}>BIBLIOTECA</Text>
+        </View>
+        <Focusable id="library-tab-downloads" group="library" order={0}
+          scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+          onPress={() => openPlaylist({ id: DOWNLOADS_PLAYLIST_ID, name: 'Downloads' })}>
+          <TouchableOpacity focusable={false} style={styles.topTab}
+            onPress={() => openPlaylist({ id: DOWNLOADS_PLAYLIST_ID, name: 'Downloads' })}>
+            <Text style={styles.topTabText}>DOWNLOADS</Text>
+          </TouchableOpacity>
+        </Focusable>
+      </View>
+
+      <View style={styles.chipsRow}>
+        <ScrollView ref={chipsScrollRef} horizontal
+          showsHorizontalScrollIndicator={false}
+          onScroll={(e) => {
+            chipsOffsetRef.current = e.nativeEvent.contentOffset.x;
+          }}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.chipsContent}>
+          {LIBRARY_FILTERS.map((item, index) => {
+            const selected = filter === item.id;
+            const toggle = () => setFilter(selected ? null : item.id);
+            return (
+              <Focusable key={item.id} id={`library-chip-${item.id}`}
+                group="library" order={1 + index}
+                scrollRef={chipsScrollRef} scrollOffsetRef={chipsOffsetRef}
+                scrollDirection="horizontal"
+                scrollRefs={[{ ref: pageScrollRef, offsetRef: pageOffsetRef, direction: 'vertical' }]}
+                onPress={toggle}>
+                <TouchableOpacity focusable={false} onPress={toggle}
+                  style={[styles.chip, selected && styles.chipSelected]}>
+                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                    {item.label}
+                  </Text>
+                </TouchableOpacity>
+              </Focusable>
+            );
+          })}
+        </ScrollView>
+        <Focusable id="library-sort" group="library" order={8}
+          scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+          onPress={() => setSortMode(sortMode === 'recent' ? 'name' : 'recent')}>
+          <TouchableOpacity focusable={false} style={styles.sortButton}
+            onPress={() => setSortMode(sortMode === 'recent' ? 'name' : 'recent')}>
+            <Text style={styles.sortText}>
+              {sortMode === 'recent' ? 'Atividade recente' : 'Nome (A–Z)'} ▾
+            </Text>
+          </TouchableOpacity>
+        </Focusable>
+      </View>
+
+      {(filter === null || filter === 'playlists') && (
+        <View style={styles.actionsRow}>
+          <Focusable id="library-new-playlist" group="library" order={10}
+            scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+            onPress={() => { setImportOpen(false); setShowCreateInput(!showCreateInput); }}>
+            <TouchableOpacity focusable={false}
+              onPress={() => { setImportOpen(false); setShowCreateInput(!showCreateInput); }}>
+              <Text style={styles.addButton}>+ Nova playlist</Text>
             </TouchableOpacity>
           </Focusable>
-          <Focusable id="library-import-playlist" group="library" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+          <Focusable id="library-import-playlist" group="library" order={11}
+            scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
             onPress={() => { setShowCreateInput(false); setImportOpen(true); }}>
-            <TouchableOpacity accessibilityRole="button" focusable={false} onPress={() => { setShowCreateInput(false); setImportOpen(true); }}>
+            <TouchableOpacity accessibilityRole="button" focusable={false}
+              onPress={() => { setShowCreateInput(false); setImportOpen(true); }}>
               <Text style={styles.addButton}>Importar playlist</Text>
             </TouchableOpacity>
           </Focusable>
         </View>
+      )}
 
-        {importOpen && (
-          <PlaylistImporter onDone={imported} onClose={closeImport}
-            scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} />
-        )}
+      {importOpen && (
+        <PlaylistImporter onDone={imported} onClose={closeImport}
+          scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} />
+      )}
 
-        {/* Creation input */}
-        {showCreateInput && (
-          <View style={styles.createInputContainer}>
-            <Focusable id="library-playlist-input" group="library" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => playlistInputRef.current?.focus()}>
-              <TextInput
-                ref={playlistInputRef}
-                style={styles.createInput}
-                placeholder="Nome da playlist"
+      {showCreateInput && (
+        <View style={styles.createInputContainer}>
+          <Focusable id="library-playlist-input" group="library" order={12}
+            scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+            onPress={() => playlistInputRef.current?.focus()}>
+            <TextInput
+              ref={playlistInputRef}
+              style={styles.createInput}
+              placeholder="Nome da playlist"
               placeholderTextColor="#727272"
               value={newPlaylistName}
               onChangeText={setNewPlaylistName}
-                onSubmitEditing={handleCreatePlaylist}
-              />
-            </Focusable>
-            <Focusable id="library-create-btn" group="library" order={3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={handleCreatePlaylist}>
-              <TouchableOpacity
-                style={styles.createButton}
-                onPress={handleCreatePlaylist}
-                focusable={false}
-              >
-                <Text style={styles.createButtonText}>Criar</Text>
-              </TouchableOpacity>
-            </Focusable>
-          </View>
-        )}
-
-        {downloadsCount > 0 && (
-          <Focusable id="library-downloads-playlist" group="library" order={5}
-            scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
-            onPress={() => openPlaylist({ id: DOWNLOADS_PLAYLIST_ID, name: 'Downloads' })}>
-            <PlaylistItem
-              playlist={{ id: DOWNLOADS_PLAYLIST_ID, name: 'Downloads', trackCount: downloadsCount }}
-              onPress={() => openPlaylist({ id: DOWNLOADS_PLAYLIST_ID, name: 'Downloads' })} />
+              onSubmitEditing={handleCreatePlaylist}
+            />
           </Focusable>
-        )}
-
-        {/* Playlist list */}
-        {playlists.length > 0 ? (
-          playlists.map((playlist, index) => (
-            <View key={playlist.id}>
-              <Focusable id={`library-playlist-${index}`} group="library" order={10 + index}
-                scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={() => openPlaylist(playlist)}>
-                <PlaylistItem playlist={playlist} onPress={() => openPlaylist(playlist)} />
-              </Focusable>
-            </View>
-          ))
-        ) : downloadsCount > 0 ? null : (
-          <Text style={styles.emptyText}>
-            Nenhuma playlist ainda. Crie uma para organizar suas músicas!
-          </Text>
-        )}
-      </View>
-
-      {youtubeAccountPlaylists.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Playlists do YouTube</Text>
-          {youtubeAccountPlaylists.map((playlist, index) => (
-            <View key={playlist.id}>
-              <Focusable id={`library-youtube-playlist-${index}`} group="library"
-                order={40 + index} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
-                onPress={() => openPlaylist(playlist)}>
-                <PlaylistItem playlist={playlist} onPress={() => openPlaylist(playlist)} />
-              </Focusable>
-            </View>
-          ))}
+          <Focusable id="library-create-btn" group="library" order={13}
+            scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+            onPress={handleCreatePlaylist}>
+            <TouchableOpacity style={styles.createButton}
+              onPress={handleCreatePlaylist} focusable={false}>
+              <Text style={styles.createButtonText}>Criar</Text>
+            </TouchableOpacity>
+          </Focusable>
         </View>
       )}
 
-      {youtubeHistoryTracks.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Histórico do YouTube</Text>
-          {youtubeHistoryTracks.map((item, index) => (
-            <Focusable key={item.id || `yt-history-${index}`}
-              id={`yt-history-${index}`} group="library" order={45 + index}
-              scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+      {filter === 'songs' ? (
+        songs.length > 0 ? (sortMode === 'name'
+          ? [...songs].sort((a, b) => String(a.title || '')
+            .localeCompare(String(b.title || ''), 'pt-BR'))
+          : songs).slice(0, 100).map((item, index) => (
+          <Focusable key={item.videoId || item.id || `library-song-${index}`}
+            id={`library-song-${index}`} group="library" order={20 + index}
+            scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+            onPress={() => playTrack(item)}>
+            <TouchableOpacity focusable={false} style={styles.songRow}
               onPress={() => playTrack(item)}>
-              <TouchableOpacity focusable={false} style={styles.historyItem}
-                onPress={() => playTrack(item)}>
-                <View style={styles.historyInfo}>
-                  <Text style={styles.historyTitle} numberOfLines={1}>{item.title}</Text>
-                  <Text style={styles.historyArtist} numberOfLines={1}>{item.artist}</Text>
-                </View>
-              </TouchableOpacity>
-            </Focusable>
-          ))}
+              <View style={styles.songArtwork}>
+                <TrackArtwork uri={item.artworkUrl || item.thumbnail}
+                  style={styles.cardImage} placeholderText="♫" />
+              </View>
+              <View style={styles.songInfo}>
+                <Text style={styles.songTitle} numberOfLines={1}>{item.title}</Text>
+                <Text style={styles.songArtist} numberOfLines={1}>{item.artist}</Text>
+              </View>
+            </TouchableOpacity>
+          </Focusable>
+        )) : (
+          <Text style={styles.emptyText}>Suas músicas tocadas aparecerão aqui.</Text>
+        )
+      ) : gridCards.length > 0 ? (
+        <View style={styles.grid}>
+          {gridCards.map((card, index) => {
+            const round = card.kind === 'artist' || card.kind === 'profile';
+            return (
+              <View key={card.id} style={[styles.cardSlot, { width: cardWidth }]}>
+                <Focusable id={`library-card-${index}`} group="library"
+                  order={20 + index}
+                  scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+                  onPress={() => openCard(card)}>
+                  <TouchableOpacity focusable={false} style={styles.card}
+                    onPress={() => openCard(card)} activeOpacity={0.7}>
+                    <View style={[styles.cardArtwork, round && styles.cardArtworkRound]}>
+                      <TrackArtwork uri={card.artworkUrl}
+                        style={styles.cardImage}
+                        placeholderText={card.kind === 'artist' ? '♪' : '♫'} />
+                    </View>
+                    <Text style={styles.cardTitle} numberOfLines={2}>{card.title}</Text>
+                    <Text style={styles.cardSubtitle} numberOfLines={2}>{card.subtitle}</Text>
+                  </TouchableOpacity>
+                </Focusable>
+              </View>
+            );
+          })}
         </View>
+      ) : (
+        <Text style={styles.emptyText}>
+          {emptyByFilter[filter] || 'Nada por aqui ainda.'}
+        </Text>
       )}
-
-      {/* History Section */}
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Histórico</Text>
-        {history.length > 0 ? (
-          history.slice(0, 50).map((item, index) => (
-            <Focusable
-              key={item.id || `history-${index}`}
-              id={`history-${index}`}
-              group="library"
-              order={Math.max(50, 10 + playlists.length) + index}
-              scrollRef={pageScrollRef}
-              scrollOffsetRef={pageOffsetRef}
-              onPress={() => playTrack(item)}
-            >
-              <TouchableOpacity
-                focusable={false}
-                style={styles.historyItem}
-                onPress={() => playTrack(item)}
-              >
-                <View style={styles.historyInfo}>
-                  <Text style={styles.historyTitle} numberOfLines={1}>
-                    {item.title}
-                  </Text>
-                  <Text style={styles.historyArtist} numberOfLines={1}>
-                    {item.artist}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            </Focusable>
-          ))
-        ) : (
-          <Text style={styles.emptyText}>
-            Suas músicas tocadas aparecerão aqui.
-          </Text>
-        )}
-      </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#121212',
-  },
+  container: { flex: 1, backgroundColor: '#121212' },
   content: {
-    padding: 20,
-    paddingBottom: 46,
-    width: '100%',
-    maxWidth: 1500,
-    alignSelf: 'center',
+    padding: 20, paddingBottom: 46, width: '100%',
+    maxWidth: 1500, alignSelf: 'center',
   },
   loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
+    flex: 1, justifyContent: 'center', alignItems: 'center',
     backgroundColor: '#121212',
   },
-  section: {
-    marginBottom: 30,
+  topTabs: {
+    flexDirection: 'row', gap: 28, marginBottom: 18,
+    borderBottomWidth: 1, borderBottomColor: '#282828',
   },
-  sectionHeader: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 15,
+  topTab: { paddingBottom: 10 },
+  topTabActive: { borderBottomWidth: 2, borderBottomColor: '#fff' },
+  topTabText: {
+    color: '#b3b3b3', fontSize: 15, fontWeight: '700', letterSpacing: 0.5,
   },
-  sectionTitle: {
-    fontSize: 22,
-    fontWeight: 'bold',
-    color: '#fff',
+  topTabTextActive: { color: '#fff' },
+  chipsRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 18,
   },
-  addButton: {
-    color: '#1DB954',
-    fontSize: 16,
-    fontWeight: '600',
+  chipsContent: { flexDirection: 'row', gap: 8, paddingRight: 8 },
+  chip: {
+    backgroundColor: '#2a2a2a', borderRadius: 8,
+    paddingHorizontal: 16, paddingVertical: 9,
   },
+  chipSelected: { backgroundColor: '#fff' },
+  chipText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  chipTextSelected: { color: '#000' },
+  sortButton: {
+    backgroundColor: '#2a2a2a', borderRadius: 999,
+    paddingHorizontal: 16, paddingVertical: 9,
+  },
+  sortText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  actionsRow: {
+    flexDirection: 'row', flexWrap: 'wrap', gap: 18, marginBottom: 16,
+  },
+  addButton: { color: '#1DB954', fontSize: 16, fontWeight: '600' },
   createInputContainer: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    marginBottom: 15,
-    gap: 10,
+    flexDirection: 'row', alignItems: 'stretch', marginBottom: 15, gap: 10,
   },
   createInput: {
-    flex: 1,
-    backgroundColor: '#282828',
-    borderRadius: 8,
-    padding: 12,
-    color: '#fff',
-    fontSize: 16,
+    flex: 1, backgroundColor: '#282828', borderRadius: 8,
+    padding: 12, color: '#fff', fontSize: 16,
   },
   createButton: {
-    backgroundColor: '#1DB954',
-    borderRadius: 8,
-    paddingHorizontal: 20,
-    justifyContent: 'center',
+    backgroundColor: '#1DB954', borderRadius: 8,
+    paddingHorizontal: 20, justifyContent: 'center',
   },
-  createButtonText: {
-    color: '#fff',
-    fontWeight: '600',
-    fontSize: 16,
+  createButtonText: { color: '#fff', fontWeight: '600', fontSize: 16 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
+  cardSlot: { marginBottom: 8 },
+  card: { width: '100%' },
+  cardArtwork: {
+    width: '100%', aspectRatio: 1, borderRadius: 8, overflow: 'hidden',
+    backgroundColor: '#282828', marginBottom: 10,
   },
-  emptyText: {
-    color: '#727272',
-    fontSize: 14,
-    fontStyle: 'italic',
+  cardArtworkRound: { borderRadius: 999 },
+  cardImage: { width: '100%', height: '100%' },
+  cardTitle: { color: '#fff', fontSize: 15, fontWeight: '600', marginBottom: 2 },
+  cardSubtitle: { color: '#b3b3b3', fontSize: 13 },
+  songRow: {
+    flexDirection: 'row', alignItems: 'center', paddingVertical: 8,
+    borderBottomWidth: 1, borderBottomColor: '#282828',
   },
-  historyItem: {
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#282828',
+  songArtwork: {
+    width: 52, height: 52, borderRadius: 6, overflow: 'hidden',
+    marginRight: 12, backgroundColor: '#282828',
   },
-  historyInfo: {
-    flex: 1,
-  },
-  historyTitle: {
-    color: '#fff',
-    fontSize: 16,
-    marginBottom: 2,
-  },
-  historyArtist: {
-    color: '#727272',
-    fontSize: 14,
-  },
+  songInfo: { flex: 1 },
+  songTitle: { color: '#fff', fontSize: 16, marginBottom: 2 },
+  songArtist: { color: '#727272', fontSize: 14 },
+  emptyText: { color: '#727272', fontSize: 14, fontStyle: 'italic' },
 });
