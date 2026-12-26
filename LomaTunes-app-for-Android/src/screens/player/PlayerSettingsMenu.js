@@ -133,6 +133,23 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
   const [autoMixMaxDurationMs, setAutoMixMaxDurationState] = useState(12000);
   const scrollRef = useRef(null);
   const scrollOffsetRef = useRef(0);
+  const overlayRef = useRef(null);
+  // Window rect of this menu's own overlay, measured on open.
+  // The anchor arrives in window coordinates (measureInWindow in
+  // Player.js) but the panel's left/top/bottom are relative to
+  // the overlay, and the overlay is NOT at the window origin
+  // everywhere: the Windows audio view hosts modals in a layer
+  // offset by -384/-384 with 384 of overscan on every side
+  // (PlayerAudioView.windows.js layerStyles.modals), so applying
+  // window coordinates directly put the panel 384 DIP left and
+  // 384 DIP above the three-dot button (Davi 2026-12-26).
+  // Converting through the measured overlay rect keeps the panel
+  // adjacent to the button on every host (Android, Windows
+  // audio overscan, Windows video) without hard-coding offsets.
+  const [overlayOrigin, setOverlayOrigin] = useState(null);
+  // Natural (unclamped) panel content height, for deciding
+  // whether the panel fits below the button before flipping up.
+  const [panelContentHeight, setPanelContentHeight] = useState(0);
   // While a duration slider is being dragged the panel must not
   // scroll: on Windows the ScrollView's native manipulation can
   // otherwise capture the pointer mid-drag and starve the slider
@@ -143,24 +160,39 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
   // screen (overscan), so a percentage maxHeight let the panel
   // grow past the viewport (Davi 2026-12-25).
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  // Anchored to the three-dot button, flipping side to stay on
-  // screen (Davi 2026-12-26): panel opens toward the screen
-  // center horizontally and into whichever vertical space is
-  // larger; without a measured anchor it falls back to the
-  // bottom-right corner. Height never exceeds the space on the
-  // side it opens to, so no row clips off-screen.
+  // Anchored adjacent to the three-dot button like YouTube's
+  // dropdown (Davi 2026-12-26): right edge aligned with the
+  // button's right edge, opening below it with an 8 DIP gap,
+  // flipping side only when the panel does not fit there --
+  // left-aligned with the button when right-aligning would run
+  // off the left edge, above the button when there is not room
+  // below (the usual case: the button sits in the bottom
+  // controls). When neither side fits the whole panel it opens
+  // into the larger space and scrolls; height never exceeds
+  // the space on the side it opens to, so no row clips
+  // off-screen. Without a measured anchor it falls back to the
+  // bottom-right corner. All of this is in window coordinates;
+  // it is converted to overlay-local coordinates below.
   const panelWidth = Math.min(320, Math.max(160, windowWidth - 16));
+  // +16 for the panel's vertical padding around the content.
+  // Before the first content measurement, estimate from the
+  // rows that will render (a duration slider adds ~64 DIP).
+  const panelNeededHeight = panelContentHeight > 0
+    ? panelContentHeight + 16
+    : (audioTransitionMode === 'off' ? 336 : 400);
   let panelStyle;
   let panelMaxHeight;
   if (anchor && anchor.width > 0) {
-    const centerX = anchor.x + anchor.width / 2;
+    const rightAlignedLeft = anchor.x + anchor.width - panelWidth;
+    const preferredLeft = rightAlignedLeft >= 8 ? rightAlignedLeft : anchor.x;
     const left = Math.min(
-      Math.max(8, centerX > windowWidth / 2
-        ? anchor.x + anchor.width - panelWidth : anchor.x),
+      Math.max(8, preferredLeft),
       Math.max(8, windowWidth - panelWidth - 8));
     const spaceBelow = windowHeight - (anchor.y + anchor.height) - 16;
     const spaceAbove = anchor.y - 16;
-    if (spaceBelow >= spaceAbove) {
+    const openBelow = spaceBelow >= panelNeededHeight
+      || (spaceAbove < panelNeededHeight && spaceBelow >= spaceAbove);
+    if (openBelow) {
       panelStyle = { left, top: anchor.y + anchor.height + 8 };
       panelMaxHeight = Math.max(120, spaceBelow);
     } else {
@@ -168,8 +200,29 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
       panelMaxHeight = Math.max(120, spaceAbove);
     }
   } else {
-    panelStyle = { right: 16, bottom: 96 };
+    panelStyle = { left: windowWidth - panelWidth - 16, bottom: 96 };
     panelMaxHeight = Math.max(120, windowHeight - 112);
+  }
+  // Window coordinates -> overlay-local coordinates (see
+  // overlayOrigin above): left/top shift by the overlay's
+  // window position; bottom is a distance from the overlay's
+  // bottom edge, which sits overlayOrigin.y + height down the
+  // window, so it shifts by how far that edge is past the
+  // window's bottom. Until the overlay is measured the panel
+  // stays invisible (render below) rather than flashing at the
+  // unconverted position.
+  if (overlayOrigin) {
+    panelStyle = {
+      ...panelStyle,
+      left: panelStyle.left - overlayOrigin.x,
+      ...(panelStyle.top != null
+        ? { top: panelStyle.top - overlayOrigin.y } : null),
+      ...(panelStyle.bottom != null
+        ? {
+          bottom: panelStyle.bottom
+            + overlayOrigin.y + overlayOrigin.height - windowHeight,
+        } : null),
+    };
   }
 
   const applyPlayerSettings = (settings) => {
@@ -202,6 +255,31 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
+
+  // Measure the overlay's window rect on open (and again if the
+  // window resizes while open, e.g. F11) so the panel position
+  // can be converted from window to overlay-local coordinates.
+  // Cleared on close so the next open never reuses a stale rect
+  // from before a resize/scroll change.
+  useEffect(() => {
+    if (!visible) {
+      setOverlayOrigin(null);
+      return undefined;
+    }
+    let alive = true;
+    const node = overlayRef.current;
+    if (node && node.measureInWindow) {
+      node.measureInWindow((x, y, width, height) => {
+        if (alive) setOverlayOrigin({ x, y, width, height });
+      });
+    } else {
+      // No way to measure: assume the overlay fills the window
+      // (the Android/video-host geometry) instead of leaving
+      // the panel invisible forever.
+      setOverlayOrigin({ x: 0, y: 0, width: windowWidth, height: windowHeight });
+    }
+    return () => { alive = false; };
+  }, [visible, windowWidth, windowHeight]);
 
   if (!visible && !lyricsVisible) return null;
 
@@ -302,12 +380,20 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
         // an ancestor move claim would fight the slider for the
         // pointer and freeze the thumb until release.
         <TouchableOpacity
+          ref={overlayRef}
           activeOpacity={1}
           style={styles.overlay}
           onPress={onClose}
         >
           <View
-            style={[styles.panelWrap, panelStyle, { width: panelWidth }]}
+            // Invisible (and untouchable) for the one frame until
+            // the overlay rect is measured and the panel position
+            // is converted to overlay-local coordinates.
+            pointerEvents={overlayOrigin ? 'auto' : 'none'}
+            style={[
+              styles.panelWrap, panelStyle,
+              { width: panelWidth, opacity: overlayOrigin ? 1 : 0 },
+            ]}
             onStartShouldSetResponder={() => true}
           >
           <ScrollView
@@ -315,6 +401,9 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
             scrollEnabled={!sliderDragging}
             style={[styles.panel, { maxHeight: panelMaxHeight }]}
             contentContainerStyle={styles.content}
+            onContentSizeChange={(contentWidth, contentHeight) => {
+              setPanelContentHeight(contentHeight);
+            }}
             onScroll={(event) => {
               scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
             }}
