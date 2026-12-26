@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { profileScopedKey, onProfileChange } from './profileService';
+import { profileScopedKey, profileScopedKeyFor, onProfileChange } from './profileService';
 
 /**
  * Player settings, per profile.
@@ -54,7 +54,21 @@ let updateQueue = Promise.resolve();
 // so a patch queued before a profile switch -- and a switch
 // back before its write landed -- is never lost or reverted.
 const lastUpdateByKey = new Map();
+// Data clears (profile/app/delete) drop setters queued or in
+// flight for the cleared key: a patch made before the clear
+// must never write the cleared settings back. Each setter
+// takes a serial; a reset records the highest serial it drops
+// (per key, or all keys for an app-wide clear). Setters made
+// after the reset get a higher serial and run normally.
+let updateSerial = 0;
+let droppedThroughAll = 0;
+const droppedThroughByKey = new Map();
 const listeners = new Set();
+
+function isDroppedByReset(key, serial) {
+  return serial <= droppedThroughAll
+    || serial <= (droppedThroughByKey.get(key) || 0);
+}
 
 onProfileChange(() => {
   cacheGeneration += 1;
@@ -152,6 +166,38 @@ export function onPlayerSettingsChange(callback) {
   return () => listeners.delete(callback);
 }
 
+/**
+ * Forget in-memory player settings after a data clear removed
+ * them from storage, so the next setter cannot merge onto (and
+ * write back) the cleared values. With a profileId only that
+ * profile's last update is dropped -- other profiles keep
+ * theirs; without one (app-wide clear) every profile's goes.
+ * When the active profile is affected the cache is dropped,
+ * listeners get the safe not-loaded state, and the real
+ * (post-clear) settings reload and notify, like a profile
+ * switch. Setters queued or in flight for a cleared key are
+ * dropped instead of resurrecting the cleared settings.
+ */
+export function resetPlayerSettingsMemory(profileId) {
+  if (profileId == null) {
+    droppedThroughAll = updateSerial;
+    lastUpdateByKey.clear();
+  } else {
+    const key = profileScopedKeyFor(profileId, KEY);
+    droppedThroughByKey.set(key, updateSerial);
+    lastUpdateByKey.delete(key);
+    if (key !== profileScopedKey(KEY)) return;
+  }
+  cacheGeneration += 1;
+  cached = undefined;
+  loading = null;
+  notify();
+  const generation = cacheGeneration;
+  getPlayerSettings().then(() => {
+    if (generation === cacheGeneration && cached !== undefined) notify();
+  });
+}
+
 async function loadStoredSettings(key) {
   try {
     const raw = await AsyncStorage.getItem(key);
@@ -212,7 +258,13 @@ function updatePlayerSettings(patch) {
   // write still lands under the profile it was made for.
   const generation = cacheGeneration;
   const key = profileScopedKey(KEY);
+  const serial = ++updateSerial;
   const run = updateQueue.then(async () => {
+    // Queued before a data clear of this profile: the clear
+    // wins, the patch is dropped rather than written back.
+    if (isDroppedByReset(key, serial)) {
+      return normalizePlayerSettings(null);
+    }
     // Base for the merge, newest first: this profile's last
     // queued/applied update, then the loaded cache (only when
     // still on that profile), then its stored payload. Reading
@@ -225,6 +277,11 @@ function updatePlayerSettings(patch) {
       current = cached;
     }
     if (!current) current = await loadStoredSettings(key);
+    // Cleared while this setter was loading: same drop, the
+    // pre-clear read must not be merged and written back.
+    if (isDroppedByReset(key, serial)) {
+      return normalizePlayerSettings(null);
+    }
     // Normalize the merged object so a partial patch can never drop
     // or corrupt the fields it does not mention (migration safety).
     const next = normalizePlayerSettings({ ...current, ...patch });
@@ -233,6 +290,20 @@ function updatePlayerSettings(patch) {
     try {
       await AsyncStorage.setItem(key, JSON.stringify(next));
     } catch (_) {}
+    if (isDroppedByReset(key, serial)) {
+      // Cleared while the write was in flight and it landed
+      // after the clear removed the key: remove it again so
+      // the cleared settings do not come back, and forget the
+      // in-memory copies if they still hold this patch. The
+      // reset already notified the safe state and its reload
+      // (queued behind this write) notifies the real values.
+      try { await AsyncStorage.removeItem(key); } catch (_) {}
+      if (lastUpdateByKey.get(key) === next) lastUpdateByKey.delete(key);
+      if (generation === cacheGeneration && cached === next) {
+        cached = undefined;
+      }
+      return normalizePlayerSettings(null);
+    }
     // Notify only while still on the profile the patch belongs
     // to: listeners must never receive the outgoing profile's
     // settings as the incoming profile's.

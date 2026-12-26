@@ -22,6 +22,7 @@ import { youtubeAuthClearAll, youtubeAuthSetProfile, deleteOfflineFiles } from '
 import { clearWebSessionConsent } from './youtubeWebSessionService';
 import { notifyYouTubeAccountChanged } from './youtubeAccountService';
 import { clearPlayerQueueSession } from './playerQueueSession';
+import { resetPlayerSettingsMemory } from './playerSettingsService';
 
 const CACHE_KEY_HINTS = ['cache', 'lyrics', 'cover', 'home', 'search'];
 
@@ -133,6 +134,7 @@ export async function clearProfileData() {
   resetRecommendationProfileMemory();
   resetMusicPreferencesMemory();
   resetOfflineMemory();
+  resetPlayerSettingsMemory(getActiveProfileId());
   clearSearchCache();
   clearAudioSourceCache();
   const cache = await clearAllCache();
@@ -230,6 +232,12 @@ export async function deleteProfile(profileId) {
     } else {
       for (const key of dataKeys) await AsyncStorage.removeItem(key);
     }
+    // The target's player settings are gone from storage; forget
+    // the in-memory copy too (and drop any setter still queued
+    // for it) so nothing writes them back. Done even if the
+    // deletion then fails and is retried: the keys are already
+    // removed either way. Other profiles keep their settings.
+    resetPlayerSettingsMemory(profileId);
     if (failures.length) {
       // Keep the profile listed so deletion can be retried; restore
       // the Python session to the still-active profile.
@@ -292,6 +300,7 @@ export async function clearAppData() {
     resetRecommendationProfileMemory();
     resetMusicPreferencesMemory();
     resetOfflineMemory();
+    resetPlayerSettingsMemory();
     clearSearchCache();
     clearAudioSourceCache();
     const cache = await clearAllCache();

@@ -12,6 +12,7 @@ function settingsEnv() {
   const h = harness({
     './profileService': {
       profileScopedKey: (key) => `${profile.id}:${key}`,
+      profileScopedKeyFor: (id, key) => `${id}:${key}`,
       onProfileChange: (fn) => { profile.listener = fn; },
     },
   });
@@ -42,10 +43,12 @@ function deferredSettingsEnv() {
         });
       })
       : (stored.set(key, value), Promise.resolve())),
+    removeItem: (key) => (stored.delete(key), Promise.resolve()),
   };
   const h = harness({
     './profileService': {
       profileScopedKey: (key) => `${profile.id}:${key}`,
+      profileScopedKeyFor: (id, key) => `${id}:${key}`,
       onProfileChange: (fn) => { profile.listener = fn; },
     },
     '@react-native-async-storage/async-storage': storage,
@@ -365,6 +368,53 @@ async function plannedController(calls = [], overrides) {
     const current = await svc.getPlayerSettings();
     assert.equal(current.transitionLeadMs, 500);
     assert.equal(current.audioTransitionMode, 'automix');
+  });
+
+  await test('data clear reset: cleared settings never merge back', async () => {
+    const env = deferredSettingsEnv();
+    const { svc, profile, stored, writes } = env;
+    await svc.setAudioTransitionMode('automix');
+    await svc.setTransitionLeadMs(500);
+    // clearProfileData removed the stored key, then resets memory:
+    // cache and last update must go, or the next setter would
+    // merge onto automix/500 and write the cleared values back.
+    stored.delete('p1:@loma_player_settings_v1');
+    svc.resetPlayerSettingsMemory('p1');
+    const fresh = await svc.getPlayerSettings();
+    assert.equal(fresh.audioTransitionMode, 'crossfade',
+      'cleared profile reloads the new-profile default');
+    assert.equal(fresh.transitionLeadMs, 1500);
+    const patched = await svc.setTransitionLeadMs(1000);
+    assert.equal(patched.audioTransitionMode, 'crossfade',
+      'setter after the clear merges onto defaults, not cleared values');
+    // A setter in flight when the clear lands is dropped: its
+    // write must not resurrect the removed key.
+    env.setHoldWrites(true);
+    const pending = svc.setAudioTransitionMode('automix');
+    await tick();
+    assert.equal(writes.length, 1);
+    stored.delete('p1:@loma_player_settings_v1');
+    svc.resetPlayerSettingsMemory('p1');
+    writes[0].release();
+    assert.equal((await pending).audioTransitionMode, 'crossfade',
+      'in-flight setter dropped by the clear');
+    assert.equal(stored.has('p1:@loma_player_settings_v1'), false,
+      'dropped write removed again, cleared key stays gone');
+    env.setHoldWrites(false);
+    assert.equal((await svc.getPlayerSettings()).audioTransitionMode,
+      'crossfade');
+    // Resetting another (deleted) profile leaves the active
+    // profile's cache and stored settings untouched.
+    await svc.setAudioTransitionMode('automix');
+    svc.resetPlayerSettingsMemory('p2');
+    assert.equal((await svc.getPlayerSettings()).audioTransitionMode,
+      'automix', 'active profile untouched by another profile reset');
+    // App-wide clear resets every profile.
+    stored.delete('p1:@loma_player_settings_v1');
+    svc.resetPlayerSettingsMemory();
+    assert.equal((await svc.getPlayerSettings()).audioTransitionMode,
+      'crossfade', 'app-wide reset reloads defaults');
+    assert.equal(profile.id, 'p1');
   });
 
   await test('prepare calls setTransitionMode + prepareNext once per identity', async () => {
