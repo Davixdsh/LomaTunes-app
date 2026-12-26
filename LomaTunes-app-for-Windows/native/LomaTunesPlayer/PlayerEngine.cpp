@@ -74,7 +74,7 @@ bool Contains(std::string value, const char* needle) {
 // prepared-next promotion on transition completion). The JS load
 // request already formats these lines, but prepareNext captures
 // the RAW artist/album, so after a Crossfade/AutoMix promotion
-// the flyout lost Davi's "• On LomaTunes" marking beside the
+// the flyout lost Davi's "· on LomaTunes" marking beside the
 // artist (and the album credit). Idempotent: lines JS already
 // formatted pass through unchanged.
 std::wstring TrimWide(std::wstring value) {
@@ -107,9 +107,9 @@ std::wstring SmtcTitle(std::wstring const& title) {
 }
 std::wstring SmtcArtistLine(std::wstring const& artist) {
   std::wstring trimmed = TrimWide(artist);
-  if (trimmed.empty()) return L"On LomaTunes";
-  if (EndsWithCredit(trimmed, L"On LomaTunes")) return trimmed;
-  return trimmed + L" \u2022 On LomaTunes";
+  if (trimmed.empty()) return L"on LomaTunes";
+  if (EndsWithCredit(trimmed, L"on LomaTunes")) return trimmed;
+  return trimmed + L" \u00b7 on LomaTunes";
 }
 std::wstring SmtcAlbumLine(std::wstring const& album) {
   std::wstring trimmed = TrimWide(album);

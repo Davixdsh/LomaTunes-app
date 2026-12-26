@@ -65,14 +65,14 @@ function extensionOf(source) {
 }
 
 /**
- * Artist line for the SMTC flyout: Davi asked for "• On LomaTunes"
+ * Artist line for the SMTC flyout: Davi asked for "· on LomaTunes"
  * beside the artist name (the flyout does not show the album line in
  * his Windows layout, so the app credit rides on the artist line).
  */
 function formatArtistLine(artist) {
   const name = typeof artist === 'string' ? artist.trim() : '';
-  if (!name) return 'On LomaTunes';
-  return /\u2022\s*On LomaTunes$/i.test(name) ? name : `${name} \u2022 On LomaTunes`;
+  if (!name) return 'on LomaTunes';
+  return /[\u2022\u00b7]\s*on LomaTunes$/i.test(name) ? name.replace(/\u2022(\s*)On LomaTunes$/i, '\u00b7 on LomaTunes') : `${name} \u00b7 on LomaTunes`;
 }
 
 function formatAlbumLine(album) {
