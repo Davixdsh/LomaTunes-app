@@ -234,7 +234,8 @@ export default function usePlayerPlayback({
         // twice. A repeated same song at a later index is NOT a
         // duplicate: the index must still advance.
         if (currentKey && currentKey === done.nextKey
-          && queueIndexRef.current === done.nextIndex) return;
+          && (queueIndexRef.current === done.nextIndex
+            || done.nextIndex < 0)) return;
         // The engine already promoted the incoming deck; JS identity
         // must follow it. Resolve the track by identity, not by the
         // index captured at prepare time: a queue rebuild between

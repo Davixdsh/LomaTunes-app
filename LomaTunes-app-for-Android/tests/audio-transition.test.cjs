@@ -481,7 +481,8 @@ async function plannedController(calls = [], overrides) {
     // not only by the index captured at prepare time.
     assert.match(playback, /q\.findIndex\(/);
     assert.match(playback, /done\.nextTrack/);
-    assert.match(playback, /queueIndexRef\.current === done\.nextIndex\) return;/);
+    assert.match(playback, /queueIndexRef\.current === done\.nextIndex/);
+    assert.match(playback, /done\.nextIndex < 0\)\) return;/);
     // Real incoming duration/position, never zeroed.
     assert.match(playback, /parseTrackDurationMs\(nextTrack\)/);
     const player = read('src/screens/Player.js');
@@ -498,8 +499,8 @@ async function plannedController(calls = [], overrides) {
     assert.match(menu, /Transição de áudio: Crossfade/);
     assert.match(menu, /Transição de áudio: AutoMix/);
     assert.match(menu, /a próxima música só começa quando a atual termina/);
-    assert.match(menu, /Mistura o fim da música atual com o começo da próxima/);
-    assert.match(menu, /Analisa as músicas e escolhe onde e por quanto tempo misturar/);
+    assert.match(menu, /mistura o fim da atual com o começo da próxima/i);
+    assert.match(menu, /escolhe o melhor ponto de mistura/);
     assert.match(menu, /audioTransitionMode === 'crossfade' && \(/);
     assert.match(menu, /audioTransitionMode === 'automix' && \(/);
     assert.match(menu, /Duração do Crossfade:/);
@@ -722,6 +723,30 @@ async function plannedController(calls = [], overrides) {
     assert.match(playback, /preserveLyrics/);
     assert.match(playback, /Fresh clock for the promoted track/);
     assert.doesNotMatch(player, /preparingUrl=\{preparingUrl\}\s+preparingUrl=/);
+  });
+
+  await test('preserved idle/completed status snapshots never kill or re-promote', async () => {
+    const { controller, completed, args } = controllerEnv(fakeEngine([]));
+    await controller.prepare(args);
+    controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
+    assert.equal(controller.getState(), 'planned');
+    // Load/unload snapshot: event name cleared, state idle,
+    // seq from before this controller existed.
+    controller.handleStatus({ transition: { event: '', state: 'idle', eventSeq: seq + 100, toTrackId: '' } });
+    assert.equal(controller.getState(), 'planned', 'idle snapshot keeps pair');
+    assert.equal(controller.isPrepared(), true);
+    // TrackUnloaded snapshot: old completed event, state idle.
+    const { controller: c2, completed: done2 } = controllerEnv(fakeEngine([]));
+    assert.equal(c2.handleStatus({ transition: {
+      event: 'transitionCompleted', state: 'idle', eventSeq: seq + 200,
+      toTrackId: 'next1234567' } }), false);
+    assert.equal(done2.length, 0, 'idle completed snapshot does not promote');
+    assert.equal(completed.length, 0);
+    // Menu: Crossfade option above the visual lead, no scroll needed.
+    const menu = read('src/screens/player/PlayerSettingsMenu.js');
+    assert.ok(menu.indexOf('Transição entre músicas')
+      < menu.indexOf('Transição LomaMix'), 'crossfade section first');
+    assert.match(menu, /audio-transition-crossfade/);
   });
 
   console.log(`\n${count} audio-transition tests passed`);

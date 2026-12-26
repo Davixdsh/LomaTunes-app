@@ -362,6 +362,7 @@ export function createAudioTransitionController(
       // batch) still promotes the incoming track once.
       const name0 = ev.event.toLowerCase();
       if ((name0.includes('completed') || input?.transitionCompleted === true)
+        && ev.state === 'completed'
         && ev.toTrackId && typeof onCompleted === 'function'
         && ev.eventSeq !== lastReconciledSeq
         && ev.toTrackId !== lastReconciledKey) {
@@ -481,9 +482,12 @@ export function createAudioTransitionController(
       return false;
     }
     if (stateOnly('idle')) {
-      if (state === 'preparing' || state === 'planned') {
-        clearPair('cancelled', 'seek');
-      }
+      // A nameless idle is a preserved status snapshot (load /
+      // unload clears the event name), not a fresh event: since
+      // status snapshots started carrying transition fields it
+      // could clear a just-prepared pair and the crossfade
+      // never appeared. Real seek cancellation arrives named
+      // seekCompleted above; load/unload cancel JS-side.
       return false;
     }
     return false;

@@ -131,18 +131,6 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
               onClose();
             })}
 
-            {/* LomaMix visual lead: current cover/backdrop fade
-                revealing the next track, starting this long
-                before the track ends. 0 = off. */}
-            <Text style={styles.section}>Player</Text>
-            <Text style={styles.info}>{transitionLeadMs > 0
-              ? `Transição LomaMix: começa ${(transitionLeadMs / 1000).toFixed(1).replace('.', ',')} s antes do fim`
-              : 'Transição LomaMix: desligada'}</Text>
-            {item('transition-lead-minus', 'Transição: −0,5 s',
-              () => changeTransitionLead(-TRANSITION_LEAD_STEP_MS))}
-            {item('transition-lead-plus', 'Transição: +0,5 s',
-              () => changeTransitionLead(TRANSITION_LEAD_STEP_MS))}
-
             {/* Audio transition between tracks, independent from
                 the LomaMix visual lead above. Duration controls
                 only appear for the mode they belong to. */}
@@ -157,13 +145,11 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
                 ? '✓ Transição de áudio: desligada'
                 : 'Transição de áudio: desligada',
               () => changeAudioTransitionMode('off'))}
-            <Text style={styles.info}>Sem mistura: uma música termina e a próxima começa.</Text>
             {item('audio-transition-crossfade',
               audioTransitionMode === 'crossfade'
                 ? '✓ Transição de áudio: Crossfade'
                 : 'Transição de áudio: Crossfade',
               () => changeAudioTransitionMode('crossfade'))}
-            <Text style={styles.info}>Mistura o fim da música atual com o começo da próxima, sempre pelo tempo escolhido.</Text>
             {audioTransitionMode === 'crossfade' && (
               <>
                 <Text style={styles.info}>{`Duração do Crossfade: ${formatSeconds(crossfadeDurationMs)} s`}</Text>
@@ -178,7 +164,6 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
                 ? '✓ Transição de áudio: AutoMix'
                 : 'Transição de áudio: AutoMix',
               () => changeAudioTransitionMode('automix'))}
-            <Text style={styles.info}>Analisa as músicas e escolhe onde e por quanto tempo misturar, até o máximo escolhido.</Text>
             {audioTransitionMode === 'automix' && (
               <>
                 <Text style={styles.info}>{`Duração máxima do AutoMix: ${formatSeconds(autoMixMaxDurationMs)} s`}</Text>
@@ -188,6 +173,18 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
                   () => changeAutoMixMaxDuration(AUTOMIX_MAX_DURATION_STEP_MS))}
               </>
             )}
+
+            {/* LomaMix visual lead: current cover/backdrop fade
+                revealing the next track, starting this long
+                before the track ends. 0 = off. */}
+            <Text style={styles.section}>Player</Text>
+            <Text style={styles.info}>{transitionLeadMs > 0
+              ? `Transição LomaMix: começa ${(transitionLeadMs / 1000).toFixed(1).replace('.', ',')} s antes do fim`
+              : 'Transição LomaMix: desligada'}</Text>
+            {item('transition-lead-minus', 'Transição: −0,5 s',
+              () => changeTransitionLead(-TRANSITION_LEAD_STEP_MS))}
+            {item('transition-lead-plus', 'Transição: +0,5 s',
+              () => changeTransitionLead(TRANSITION_LEAD_STEP_MS))}
 
             {item('close', 'Fechar', onClose)}
           </ScrollView>
@@ -202,13 +199,13 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center', padding: 20,
   },
   panel: { width: '100%', maxWidth: 560, maxHeight: '95%', flexShrink: 1, backgroundColor: '#181818', borderRadius: 16 },
-  content: { padding: 20, gap: 10 },
+  content: { padding: 18, gap: 8 },
   title: { color: '#fff', fontSize: 22, fontWeight: 'bold', marginBottom: 6 },
   section: { color: '#fff', fontSize: 17, fontWeight: 'bold', marginTop: 14 },
   info: { color: '#ccc', fontSize: 14 },
   item: {
     backgroundColor: '#282828', borderRadius: 12,
-    paddingVertical: 14, paddingHorizontal: 16,
+    paddingVertical: 11, paddingHorizontal: 16,
   },
   itemText: { color: '#fff', fontSize: 16 },
 });
