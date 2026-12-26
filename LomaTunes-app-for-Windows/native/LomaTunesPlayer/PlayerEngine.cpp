@@ -69,6 +69,54 @@ bool Contains(std::string value, const char* needle) {
                  [](unsigned char c) { return std::tolower(c); });
   return value.find(needle) != std::string::npos;
 }
+// SMTC app credit, normalized at the one native boundary every
+// metadata path crosses (load, clip flip, setMetadata and the
+// prepared-next promotion on transition completion). The JS load
+// request already formats these lines, but prepareNext captures
+// the RAW artist/album, so after a Crossfade/AutoMix promotion
+// the flyout lost Davi's "• On LomaTunes" marking beside the
+// artist (and the album credit). Idempotent: lines JS already
+// formatted pass through unchanged.
+std::wstring TrimWide(std::wstring value) {
+  auto const isSpace = [](wchar_t c) { return std::iswspace(c) != 0; };
+  value.erase(value.begin(),
+              std::find_if_not(value.begin(), value.end(), isSpace));
+  value.erase(std::find_if_not(value.rbegin(), value.rend(), isSpace).base(),
+              value.end());
+  return value;
+}
+bool EndsWithCredit(std::wstring const& value, std::wstring const& credit) {
+  // True when value already ends with "• <credit>" (any case,
+  // flexible spacing around the bullet).
+  std::wstring lower = value;
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](wchar_t c) { return std::towlower(c); });
+  std::wstring suffix = credit;
+  std::transform(suffix.begin(), suffix.end(), suffix.begin(),
+                 [](wchar_t c) { return std::towlower(c); });
+  if (lower.size() < suffix.size() ||
+      lower.compare(lower.size() - suffix.size(), suffix.size(), suffix) != 0)
+    return false;
+  std::wstring head = TrimWide(lower.substr(0, lower.size() - suffix.size()));
+  return !head.empty() && head.back() == L'\u2022';
+}
+std::wstring SmtcTitle(std::wstring const& title) {
+  std::wstring trimmed = TrimWide(title);
+  // Never let Windows fall back to the exe name in the flyout.
+  return trimmed.empty() ? L"LomaTunes" : trimmed;
+}
+std::wstring SmtcArtistLine(std::wstring const& artist) {
+  std::wstring trimmed = TrimWide(artist);
+  if (trimmed.empty()) return L"On LomaTunes";
+  if (EndsWithCredit(trimmed, L"On LomaTunes")) return trimmed;
+  return trimmed + L" \u2022 On LomaTunes";
+}
+std::wstring SmtcAlbumLine(std::wstring const& album) {
+  std::wstring trimmed = TrimWide(album);
+  if (trimmed.empty() || trimmed == L"LomaTunes") return L"LomaTunes";
+  if (EndsWithCredit(trimmed, L"LomaTunes")) return trimmed;
+  return trimmed + L" \u2022 LomaTunes";
+}
 int HttpStatusFrom(winrt::hresult_error const& error) {
   auto code = static_cast<uint32_t>(error.code());
   return (code & 0xFFFF0000u) == 0x80070000u
@@ -612,9 +660,9 @@ void PlayerEngine::ApplyMetadata(std::wstring const& title,
   auto updater = m_player.SystemMediaTransportControls().DisplayUpdater();
   updater.Type(MediaPlaybackType::Music);
   auto music = updater.MusicProperties();
-  music.Title(title);
-  music.Artist(artist);
-  music.AlbumTitle(album);
+  music.Title(SmtcTitle(title));
+  music.Artist(SmtcArtistLine(artist));
+  music.AlbumTitle(SmtcAlbumLine(album));
   if (artworkUrl.rfind(L"http", 0) == 0) {
     try {
       updater.Thumbnail(RandomAccessStreamReference::CreateFromUri(

@@ -177,6 +177,24 @@ test('SMTC identity: explicit AUMID in process and process', () => {
   assert.match(engine, /updater\.ClearAll\(\)/);
 });
 
+test('SMTC app credit normalized natively on every metadata path', () => {
+  // Regression: the "• On LomaTunes" artist marking only existed in
+  // the JS load request (buildLoadRequest). prepareNext captures the
+  // raw artist/album, so the transition-completion promotion (and
+  // setMetadata) overwrote the flyout without the marking. The one
+  // native boundary, ApplyMetadata, must restore it idempotently.
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  assert.match(engine, /music\.Title\(SmtcTitle\(title\)\)/);
+  assert.match(engine, /music\.Artist\(SmtcArtistLine\(artist\)\)/);
+  assert.match(engine, /music\.AlbumTitle\(SmtcAlbumLine\(album\)\)/);
+  assert.match(engine, /EndsWithCredit\(trimmed, L"On LomaTunes"\)/);
+  assert.match(engine, /trimmed \+ L" \\u2022 On LomaTunes"/);
+  assert.match(engine, /trimmed \+ L" \\u2022 LomaTunes"/);
+  // Raw artist must never reach the DisplayUpdater directly again.
+  assert.doesNotMatch(engine, /music\.Artist\(artist\)/);
+  assert.doesNotMatch(engine, /music\.AlbumTitle\(album\)/);
+});
+
 test('SMTC identity survives the Windows streamMetadata adapter', () => {
   // Regression (0.3.0 test #4): shared callers pass trackMeta as the third
   // argument, but the Windows adapter dropped it, so the flyout only ever
