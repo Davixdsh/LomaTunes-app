@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -62,9 +62,19 @@ export default function PlayerVideoView({
   // Cover/lyrics/loading until the first frame is ready for
   // display; the empty WebView2 surface (the grey screen Davi
   // saw while the clip could not play) loads underneath and is
-  // only revealed by the native first-frame signal.
+  // only revealed by the native first-frame signal. Buffering
+  // after that brings the same overlay back instead of a
+  // frozen/grey surface. Reset is synchronous during render:
+  // a useEffect reset painted one commit of the new clip with
+  // the previous clip's firstFrameReady=true (no overlay).
   const [firstFrameReady, setFirstFrameReady] = useState(false);
-  useEffect(() => { setFirstFrameReady(false); }, [videoSource.loadGeneration]);
+  const [buffering, setBuffering] = useState(false);
+  const [seenGeneration, setSeenGeneration] = useState(videoSource.loadGeneration);
+  if (seenGeneration !== videoSource.loadGeneration) {
+    setSeenGeneration(videoSource.loadGeneration);
+    setFirstFrameReady(false);
+    setBuffering(false);
+  }
   return (
     <View style={styles.videoContainer} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
       <Video
@@ -98,14 +108,12 @@ export default function PlayerVideoView({
           }
         }}
         onPlaybackStatusUpdate={status => {
-          // Reveal on first frame, or on loaded+playing: the clip
-          // can be audibly playing while the first-frame signal is
-          // lost, leaving the grey loading overlay over the image
-          // (Davi 0.7.0, clip sound effects audible, no picture).
-          if (status?.firstFrameReady
-            || (status?.isLoaded && status?.isPlaying)) {
-            setFirstFrameReady(true);
-          }
+          // Reveal only on the first-frame signal (or
+          // onReadyForDisplay above): loaded+playing can be
+          // audible over a frameless grey surface, which is
+          // exactly what must stay covered.
+          if (status?.firstFrameReady) setFirstFrameReady(true);
+          setBuffering(status?.isBuffering === true);
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) {
             if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: status.errorCode || 'PLAYER_LOAD_ERROR', httpStatus: status.httpStatus || 0, nativeLog: status.nativeLog || '', ...nativeDiagnostics(status) }));
@@ -115,7 +123,7 @@ export default function PlayerVideoView({
           if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
         }}
       />
-      {!firstFrameReady && (
+      {(!firstFrameReady || buffering) && (
         <PlayerVideoLoadingOverlay currentTrack={currentTrack} autoLyrics={autoLyrics} />
       )}
       {controlsVisible && (

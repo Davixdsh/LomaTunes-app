@@ -145,12 +145,35 @@ test('page handshake: virtual host, ready releases one queued load', () => {
   // Generation guard on every page message kind.
   assert.match(src, /generation != 0 && generation != m_loadGeneration/);
   assert.match(src, /generation != m_loadGeneration \|\| !m_state\.active/);
-  // Loaded is canplay only; first frame is loadeddata/playing/rVFC.
+  // Loaded is canplay only; first frame is rVFC armed after
+  // the initial seek settles, loadeddata only as fallback.
+  // Playing/loadeddata at the pre-seek position never reveal.
   assert.match(src, /loaded:v\.readyState>=3/);
   assert.match(src, /addEventListener\('canplay'/);
   assert.match(src, /addEventListener\('loadeddata'/);
   assert.match(src, /requestVideoFrameCallback/);
   assert.doesNotMatch(src, /loaded:true/);
+  // Order: seeked settles the seek, settling arms rVFC, and
+  // markFirstFrame itself refuses to run before that.
+  const seeked = src.slice(src.indexOf("addEventListener('seeked'"),
+    src.indexOf("addEventListener('canplay'"));
+  assert.match(seeked, /if\(pendingSeek>=0\) settleSeek\(\);/);
+  const settle = src.slice(src.indexOf('function settleSeek()'),
+    src.indexOf('function tryPlay()'));
+  assert.ok(settle.indexOf('seekSettled=true;') <
+    settle.indexOf('watchFrame(generation);'),
+    'seek settles before rVFC is armed');
+  assert.match(src, /if\(firstFrame\|\|failed\|\|unloading\|\|!seekSettled\) return;/);
+  const playing = src.slice(src.indexOf("addEventListener('playing'"),
+    src.indexOf("addEventListener('waiting'"));
+  assert.doesNotMatch(playing, /markFirstFrame/);
+  const loadeddata = src.slice(src.indexOf("addEventListener('loadeddata'"),
+    src.indexOf("addEventListener('playing'"));
+  assert.ok(loadeddata.indexOf('if(!seekSettled) return;') <
+    loadeddata.indexOf("markFirstFrame('loadeddata')"),
+    'loadeddata fallback only after the seek settles');
+  assert.match(loadeddata,
+    /if\(!v\.requestVideoFrameCallback\) markFirstFrame\('loadeddata'\);/);
 });
 
 test('teardown during async creation settles Load; stale failure keeps attached surface', () => {
@@ -407,12 +430,42 @@ test('failed clip hides the surface: no grey residue over audio', () => {
   const src = web();
   assert.match(src, /SetSurfaceVisible\(false\)/);
   // Controller IsVisible=false is transparent/not rendered; the
-  // flag is recorded before async controller creation finishes
-  // and applied at Attach, so a failure cannot resurrect.
+  // flag is recorded before async controller creation finishes.
   assert.match(src, /controller\.IsVisible\(visible\)/);
   assert.match(src, /m_surfaceVisible = visible;/);
-  assert.match(src, /visible = m_surfaceVisible;/);
-  assert.match(src, /SetSurfaceVisible\(true\)/);
+  // Invisible until first frame, in order: Attach forces
+  // invisible before StartCore (never applies a recorded
+  // visible=true to the frameless page), Load hides before
+  // the load command is queued/posted, and the single show
+  // is the first-frame status, before JS is notified.
+  assert.doesNotMatch(src, /visible = m_surfaceVisible;/);
+  const attach = src.slice(src.indexOf('void WebVideoEngine::Attach'),
+    src.indexOf('void WebVideoEngine::Detach'));
+  assert.match(attach, /m_surfaceVisible = false;/);
+  assert.ok(attach.indexOf('controller.IsVisible(false);',
+      attach.indexOf('"webvideo attach")')) <
+    attach.indexOf('StartCore(controller);'),
+    'Attach hides before StartCore');
+  const load = src.slice(src.indexOf('WebVideoState WebVideoEngine::Load'),
+    src.indexOf('void WebVideoEngine::Play()'));
+  assert.doesNotMatch(load, /SetSurfaceVisible\(true\)/);
+  assert.ok(load.indexOf('m_surfaceVisible = false;') <
+    load.indexOf('SetSurfaceVisible(false);'),
+    'Load records invisible under the lock before applying');
+  assert.ok(load.indexOf('SetSurfaceVisible(false);',
+      load.indexOf('std::string json')) <
+    load.indexOf('if (!pageReady) m_pendingLoadJson = json;'),
+    'Load hides before queueing/posting the load command');
+  assert.equal((src.match(/SetSurfaceVisible\(true\)/g) || []).length, 1,
+    'exactly one surface reveal');
+  const onMessage = src.slice(
+    src.indexOf('void WebVideoEngine::OnPageMessage'),
+    src.indexOf('uint64_t WebVideoEngine::FailLocked'));
+  assert.match(onMessage,
+    /reveal = m_state\.firstFrameReady && !m_surfaceVisible;/);
+  assert.ok(onMessage.indexOf('if (reveal) SetSurfaceVisible(true);') <
+    onMessage.indexOf('if (notify) Notify(ended);'),
+    'reveal precedes the JS status notify');
   const adapter = read('src/adapters/expo-av.windows.js');
   assert.match(adapter, /active=\{surfaceActive\}/);
   assert.match(adapter, /setSurfaceActive\(false\)/);
@@ -511,15 +564,25 @@ test('page script: MP4 load, seek, first frame, errors, generation', () => {
   let status = posted.filter((m) => m.type === 'status').at(-1);
   assert.equal(status.loaded, false);
   assert.equal(status.firstFrameReady, false);
-  video.dispatch('seeked');
-  assert.equal(video.playCalls, 1);
-
-  // First frame only from loadeddata; loaded only at canplay.
+  // loadeddata at the pre-seek position is not the flip frame.
   video.readyState = 2;
   video.dispatch('loadeddata');
   status = posted.filter((m) => m.type === 'status').at(-1);
+  assert.equal(status.firstFrameReady, false);
+  video.dispatch('seeked');
+  assert.equal(video.playCalls, 1);
+  // After seeked, loadeddata alone still does not reveal while
+  // rVFC exists; the presented frame does. Loaded is canplay.
+  video.dispatch('loadeddata');
+  status = posted.filter((m) => m.type === 'status').at(-1);
+  assert.equal(status.firstFrameReady, false);
+  assert.equal(typeof video.frameCallback, 'function');
+  video.frameCallback();
+  status = posted.filter((m) => m.type === 'status').at(-1);
   assert.equal(status.firstFrameReady, true);
   assert.equal(status.loaded, false);
+  assert.equal(posted.filter((m) => m.type === 'stage' &&
+    m.name === 'first-frame').at(-1).detail, 'rvfc');
   video.readyState = 3;
   video.dispatch('canplay');
   status = posted.filter((m) => m.type === 'status').at(-1);
@@ -580,6 +643,25 @@ test('page script: MP4 load, seek, first frame, errors, generation', () => {
   video.dispatch('error');
   assert.equal(posted.filter((m) => m.type === 'error').length,
     errorsBefore);
+
+  // Loadeddata fallback: without rVFC, data at the flip
+  // position after the seek settles is the first-frame signal.
+  delete video.requestVideoFrameCallback;
+  video.error = null;
+  messageHandler({data: {type: 'load', generation: 11,
+    uri: 'https://rr1.googlevideo.com/videoplayback',
+    positionMs: 0, shouldPlay: false,
+    volume: 1, muted: false, rate: 1, resizeMode: 'contain'}});
+  video.readyState = 1;
+  video.dispatch('loadedmetadata');
+  status = posted.filter((m) => m.type === 'status').at(-1);
+  assert.equal(status.firstFrameReady, false);
+  video.readyState = 2;
+  video.dispatch('loadeddata');
+  status = posted.filter((m) => m.type === 'status').at(-1);
+  assert.equal(status.firstFrameReady, true);
+  assert.equal(posted.filter((m) => m.type === 'stage' &&
+    m.name === 'first-frame').at(-1).detail, 'loadeddata');
 });
 
 test('loading clip shows cover/lyrics/loading, never grey surface', () => {
@@ -594,24 +676,39 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
 
   const winView = read('src/adapters/PlayerVideoView.windows.js');
   assert.match(winView, /PlayerVideoLoadingOverlay/);
-  assert.match(winView, /!firstFrameReady/);
   assert.match(winView, /onReadyForDisplay/);
   assert.match(winView, /status\?\.firstFrameReady/);
-  assert.match(winView, /setFirstFrameReady\(false\)[\s\S]*videoSource\.loadGeneration/);
   assert.match(winView, /hud: \{zIndex: 2\}/);
+  // Reveal only on firstFrame/onReadyForDisplay, never on
+  // loaded+playing; buffering brings the overlay back; the
+  // per-generation reset is synchronous during render (no
+  // useEffect commit with the previous clip's reveal state).
+  assert.doesNotMatch(winView, /isLoaded && status\?\.isPlaying/);
+  assert.match(winView, /setBuffering\(status\?\.isBuffering === true\);/);
+  assert.match(winView, /\(!firstFrameReady \|\| buffering\)/);
+  assert.match(winView,
+    /if \(seenGeneration !== videoSource\.loadGeneration\) \{\s*setSeenGeneration\(videoSource\.loadGeneration\);\s*setFirstFrameReady\(false\);\s*setBuffering\(false\);/);
+  assert.doesNotMatch(winView, /useEffect\(\(\) => \{ setFirstFrameReady\(false\); \}/);
 
   const androidView = fs.readFileSync(path.join(root,
     '../LomaTunes-app-for-Android/src/screens/player/PlayerVideoView.js'), 'utf8');
   assert.match(androidView, /PlayerVideoLoadingOverlay/);
   assert.match(androidView, /onReadyForDisplay/);
-  assert.match(androidView, /!firstFrameReady/);
+  assert.match(androidView, /status\?\.firstFrameReady/);
+  assert.doesNotMatch(androidView, /if \(status\?\.isLoaded\) setFirstFrameReady/);
+  assert.match(androidView, /setBuffering\(status\?\.isBuffering === true\);/);
+  assert.match(androidView, /\(!firstFrameReady \|\| buffering\)/);
+  assert.match(androidView,
+    /if \(seenGeneration !== videoSource\.loadGeneration\) \{\s*setSeenGeneration\(videoSource\.loadGeneration\);\s*setFirstFrameReady\(false\);\s*setBuffering\(false\);/);
+  assert.doesNotMatch(androidView, /useEffect\(\(\) => \{ setFirstFrameReady\(false\); \}/);
 
   const player = fs.readFileSync(path.join(root,
     '../LomaTunes-app-for-Android/src/screens/Player.js'), 'utf8');
   assert.match(player, /autoLyrics=\{autoLyrics\}/);
 
-  // First-frame signal end to end: page loadeddata/playing/rVFC ->
-  // native state -> status JSON -> normalize -> adapter callback.
+  // First-frame signal end to end: page rVFC after seeked
+  // (loadeddata fallback) -> native state -> status JSON ->
+  // normalize -> adapter callback.
   const src = web();
   assert.match(src, /firstFrameReady:firstFrame/);
   assert.match(src, /stage\('first-frame'/);
@@ -623,4 +720,10 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
   assert.match(adapter, /onReadyForDisplay/);
   assert.match(adapter, /firstFrameNotifiedRef/);
   assert.match(adapter, /if \(!surfaceActive\) return null;/);
+  // Synchronous per-source reset in the adapter too: no
+  // commit with the previous clip's surfaceActive/notified.
+  assert.match(adapter,
+    /if \(seenSourceKey !== sourceKey\) \{\s*setSeenSourceKey\(sourceKey\);\s*setSurfaceActive\(true\);\s*firstFrameNotifiedRef\.current = false;/);
+  assert.doesNotMatch(adapter,
+    /useEffect\(\(\) => \{\s*setSurfaceActive\(true\);/);
 });

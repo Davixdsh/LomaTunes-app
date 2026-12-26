@@ -113,3 +113,23 @@ TEST(shutdown_during_playback) { // case 14: real FFmpeg + engine stop
       std::chrono::steady_clock::now() - t0);
   CHECK(elapsed.count() < 5000);
 }
+
+TEST(crossfade_golden_render_unchanged) {
+  // Bit-exact pin: a plain crossfade plan renders exactly the
+  // equal-power sum
+  // of the two decks through softLimit, frame for frame.
+  FakeSource srcA(96000, 0.4f), srcB(96000, -0.3f);
+  TransitionPlan plan;
+  plan.kind = TransitionKind::Crossfade;
+  plan.crossfade = CrossfadePlan{0, 48000, 96000};
+  Mixer mixer(srcA, srcB, plan, 0);
+  std::vector<float> out(48000 * kChannels);
+  mixer.render(out.data(), 48000);
+  for (std::uint64_t i = 0; i < 48000; ++i) {
+    float gA, gB;
+    Mixer::gains(static_cast<double>(i) / 47999.0, gA, gB);
+    const float expected = Mixer::softLimit(0.4f * gA + -0.3f * gB);
+    CHECK(out[i * kChannels] == expected);
+    if (out[i * kChannels] != expected) break;
+  }
+}

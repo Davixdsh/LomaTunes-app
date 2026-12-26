@@ -210,8 +210,19 @@ function guestHarness(extraMocks = {}) {
     await act(async () => { tree = renderer.create(React.createElement(Home, { navigation })); });
     assert.equal(homeCalls, 1);
     shelf = [song('abcdefghijk', 'Dynamite', 'BTS')];
+    // Empty result backs off (homeRecsPolicy): an immediate focus
+    // toggle does not hammer a dead connection...
     await act(async () => { focusListener(); });
-    assert.equal(homeCalls, 2, 'empty shelf retries on focus');
+    assert.equal(homeCalls, 1, 'empty shelf respects the retry backoff');
+    // ...but after the backoff window focus retries and recovers.
+    const realNow0 = Date.now;
+    Date.now = () => realNow0() + 31 * 1000;
+    try {
+      await act(async () => { focusListener(); });
+    } finally {
+      Date.now = realNow0;
+    }
+    assert.equal(homeCalls, 2, 'empty shelf retries on focus after backoff');
     // Fresh non-empty shelf: focus toggles do not refetch.
     await act(async () => { focusListener(); focusListener(); focusListener(); });
     assert.equal(homeCalls, 2, 'fresh shelf reused across focus toggles');
@@ -235,7 +246,7 @@ function guestHarness(extraMocks = {}) {
     await act(async () => tree.unmount());
   });
 
-  await test('mounted Home: shelves-only starter reuses first browse, no failure notice, seed uses uid', async () => {
+  await test('mounted Home: account fails, anonymous shelves render as honest starter (old profile)', async () => {
     const rn = {
       View: 'View', Text: 'Text', ScrollView: 'ScrollView', FlatList: 'FlatList',
       TouchableOpacity: 'TouchableOpacity', RefreshControl: 'RefreshControl',
@@ -253,8 +264,9 @@ function guestHarness(extraMocks = {}) {
       '../components/TrackArtwork': () => React.createElement('Artwork'),
       '../components/Focusable': ({ children }) => React.createElement('Focusable', null, children),
     });
-    // Local taste exists for this profile: the seed only finds it
-    // when Home passes the uid (no uid used to mean no seed ever).
+    // Old profile: local taste exists and its radio could answer,
+    // but the anonymous YouTube Music shelves from the failed
+    // account browse are preferred over the local radio.
     const user = await h.load('src/services/userService.js').getCurrentUser();
     const music = h.load('src/services/musicService.js');
     await music.reportPlay(user.uid, song('abcdefghijk', 'Dynamite', 'BTS'));
@@ -273,26 +285,121 @@ function guestHarness(extraMocks = {}) {
         shelves: [{ title: 'Playlists para você', items: [
           { kind: 'playlist', id: 'PLaaaaaaaaaaaa', playlistId: 'PLaaaaaaaaaaaa', title: 'Mix A' },
         ] }],
-        diagnostics: { source: 'anonymous-music', shelf: 'shelves', shelfCount: 1, shelfSongCount: 0 },
+        diagnostics: {
+          source: 'anonymous-music', shelf: 'shelves', shelfCount: 1, shelfSongCount: 0,
+          attempts: [
+            { source: 'web-music', state: 'failed', code: 'home-failed' },
+            { source: 'anonymous-music', state: 'ok', shelfCount: 1 },
+          ],
+        },
       };
     };
     h.bridge.youtubeRadio = async (videoId) => {
       radioSeeds.push(videoId);
-      return { tracks: [] };
+      return { tracks: [song('bcdefghijkl', 'Butter', 'BTS')] };
     };
     const Home = h.load('src/screens/Home.js').default;
     let tree;
     await act(async () => {
       tree = renderer.create(React.createElement(Home, { navigation: { navigate() {} } }));
     });
-    assert.deepEqual(radioSeeds, ['abcdefghijk'], 'local seed found via uid');
+    assert.deepEqual(radioSeeds, [], 'YTM shelves preferred over local radio');
     assert.equal(homeCalls, 1, 'starter reuses the first youtubeHome');
     const texts = tree.root.findAllByType('Text')
       .flatMap(node => [node.props.children].flat().filter(c => typeof c === 'string'));
     assert.ok(texts.includes('Playlists para você'), texts.join(' | '));
+    assert.ok(texts.includes('Para começar'),
+      `honest starter label above the shelves: ${texts.join(' | ')}`);
+    assert.ok(!texts.includes('Recomendado para você'),
+      'anonymous shelves never labelled personal/account');
+    assert.ok(texts.some(t => t.includes('Músicas populares do YouTube Music')),
+      'starter subtitle present');
+    assert.ok(texts.includes('Não consegui carregar as recomendações da sua conta agora.'),
+      'account failure notice present');
     assert.ok(!texts.some(t => t.includes('Não consegui carregar músicas agora')),
-      'shelves present: no failure notice');
+      'shelves present: no empty failure notice');
+    const logs = h.load('src/services/diagnosticsService.js')
+      .getLogs({ category: 'INNERTUBE' });
+    const homeLog = logs.find(e => e.message.includes('recomendações carregadas'));
+    assert.ok(homeLog, 'home load logged');
+    assert.equal(homeLog.detail.source, 'anonymous-music');
+    assert.equal(JSON.stringify(homeLog.detail.attempts.map(a => a.source)),
+      JSON.stringify(['web-music', 'anonymous-music']),
+      'account attempts logged');
     await act(async () => tree.unmount());
+  });
+
+  await test('mounted Home: OAuth-only does not preempt starter; account shelves keep account label', async () => {
+    const run = async (authStatus, homeResult) => {
+      const rn = {
+        View: 'View', Text: 'Text', ScrollView: 'ScrollView', FlatList: 'FlatList',
+        TouchableOpacity: 'TouchableOpacity', RefreshControl: 'RefreshControl',
+        ActivityIndicator: 'ActivityIndicator',
+        StyleSheet: { create: x => x },
+        useWindowDimensions: () => ({ width: 1000 }),
+        Platform: { OS: 'android', isTV: false },
+        NativeModules: {},
+        BackHandler: { addEventListener: () => ({ remove() {} }) },
+        AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+      };
+      const h = harness({
+        'react-native': rn,
+        '../components/MusicCard': ({ track }) => React.createElement('MusicCard', { title: track.title }),
+        '../components/TrackArtwork': () => React.createElement('Artwork'),
+        '../components/Focusable': ({ children }) => React.createElement('Focusable', null, children),
+      });
+      const user = await h.load('src/services/userService.js').getCurrentUser();
+      await h.load('src/services/musicService.js')
+        .reportPlay(user.uid, song('abcdefghijk', 'Dynamite', 'BTS'));
+      let radioCalls = 0;
+      h.bridge.youtubeAuthStatus = async () => authStatus;
+      h.bridge.youtubeHome = async () => homeResult;
+      h.bridge.youtubeRadio = async () => {
+        radioCalls++;
+        return { tracks: [song('bcdefghijkl', 'Butter', 'BTS')] };
+      };
+      const Home = h.load('src/screens/Home.js').default;
+      let tree;
+      await act(async () => {
+        tree = renderer.create(React.createElement(Home, { navigation: { navigate() {} } }));
+      });
+      const texts = tree.root.findAllByType('Text')
+        .flatMap(node => [node.props.children].flat().filter(c => typeof c === 'string'));
+      await act(async () => tree.unmount());
+      return { texts, radioCalls };
+    };
+    const shelves = [{ title: 'Em alta', items: [
+      { kind: 'playlist', id: 'PLaaaaaaaaaaaa', playlistId: 'PLaaaaaaaaaaaa', title: 'Mix A' },
+    ] }];
+    // OAuth-only: no web session was promised, so anonymous
+    // shelves show as starter with NO account-failure notice and
+    // the local radio does not preempt them.
+    const oauth = await run(
+      { signedIn: true, oauth: { signedIn: true }, web: { signedIn: false } },
+      { tracks: [], shelves, diagnostics: { source: 'anonymous-music', attempts: [
+        { source: 'oauth-tv', state: 'empty' },
+        { source: 'anonymous-music', state: 'ok', shelfCount: 1 },
+      ] } });
+    assert.equal(oauth.radioCalls, 0);
+    assert.ok(oauth.texts.includes('Para começar'), oauth.texts.join(' | '));
+    assert.ok(oauth.texts.includes('Em alta'));
+    assert.ok(!oauth.texts.some(t => t.includes('Não consegui carregar as recomendações da sua conta')),
+      'OAuth-only: no account-failure notice');
+    assert.ok(!oauth.texts.some(t => t.includes('Da sua conta')),
+      'anonymous shelves never labelled as the account');
+    // Real account shelves: account subtitle, no starter header.
+    const account = await run(
+      { signedIn: true, oauth: { signedIn: false }, web: { signedIn: true, state: 'connected' } },
+      { tracks: [], shelves: [{ title: 'Ouvir de novo', items: [
+        song('abcdefghijk', 'Dynamite', 'BTS'),
+      ] }], diagnostics: { source: 'web-music', attempts: [
+        { source: 'web-music', state: 'ok', shelfCount: 1 },
+      ] } });
+    assert.ok(account.texts.includes('Ouvir de novo'), account.texts.join(' | '));
+    assert.ok(account.texts.some(t => t.includes('Da sua conta do YouTube Music')),
+      'account label kept for account shelves');
+    assert.ok(!account.texts.includes('Para começar'),
+      'no starter header over account shelves');
   });
 
   await test('mounted Home: empty first browse retries once for the starter', async () => {

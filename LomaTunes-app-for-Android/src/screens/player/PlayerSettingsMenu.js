@@ -8,11 +8,9 @@ import FocusManager from '../../native/FocusManager';
 import LyricsPickerModal from '../../components/LyricsPickerModal';
 import {
   getPlayerSettings, setTransitionLeadMs, setAudioTransitionMode,
-  setCrossfadeDurationMs, setAutoMixMaxDurationMs,
+  setCrossfadeDurationMs,
   TRANSITION_LEAD_DEFAULT_MS, TRANSITION_LEAD_STEP_MS, TRANSITION_LEAD_MAX_MS,
   CROSSFADE_DURATION_STEP_MS, CROSSFADE_DURATION_MIN_MS, CROSSFADE_DURATION_MAX_MS,
-  AUTOMIX_MAX_DURATION_STEP_MS, AUTOMIX_MAX_DURATION_MIN_MS,
-  AUTOMIX_MAX_DURATION_MAX_MS,
 } from '../../services/playerSettingsService';
 
 /**
@@ -149,7 +147,6 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
   // default, until getPlayerSettings resolves below.
   const [audioTransitionMode, setAudioTransitionModeState] = useState('off');
   const [crossfadeDurationMs, setCrossfadeDurationState] = useState(4000);
-  const [autoMixMaxDurationMs, setAutoMixMaxDurationState] = useState(12000);
   const scrollRef = useRef(null);
   const scrollOffsetRef = useRef(0);
   const overlayRef = useRef(null);
@@ -182,7 +179,7 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
   // The state above starts at the new-profile defaults
   // (Crossfade checked, its slider shown). Until the persisted
   // settings for THIS open have loaded, the panel stays
-  // invisible (render below): a profile stored as off/AutoMix
+  // invisible (render below): a profile stored as off
   // must never flash the Crossfade check/slider first. Reset
   // synchronously on the visible transition -- an effect would
   // run after the first visible frame -- and drop the scroll
@@ -272,7 +269,6 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
     setLeadState(settings.transitionLeadMs);
     setAudioTransitionModeState(settings.audioTransitionMode);
     setCrossfadeDurationState(settings.crossfadeDurationMs);
-    setAutoMixMaxDurationState(settings.autoMixMaxDurationMs);
   };
 
   useEffect(() => {
@@ -377,9 +373,6 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
   const commitCrossfade = async (ms) => {
     applyPlayerSettings(await setCrossfadeDurationMs(ms));
   };
-  const commitAutoMix = async (ms) => {
-    applyPlayerSettings(await setAutoMixMaxDurationMs(ms));
-  };
   const formatSeconds = (ms) => (ms / 1000).toFixed(1).replace('.', ',');
 
   let order = 0;
@@ -479,7 +472,7 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
             // overlay-local coordinates) AND this open's
             // persisted settings have loaded, so neither the
             // unconverted position nor the default Crossfade
-            // check/slider ever flashes for off/AutoMix profiles.
+            // check/slider ever flashes for off profiles.
             pointerEvents={overlayOrigin && settingsLoaded ? 'auto' : 'none'}
             style={[
               styles.panelWrap, panelStyle,
@@ -522,14 +515,6 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
               crossfadeDurationMs, CROSSFADE_DURATION_MIN_MS,
               CROSSFADE_DURATION_MAX_MS, CROSSFADE_DURATION_STEP_MS,
               setCrossfadeDurationState, commitCrossfade)}
-            {row('audio-transition-automix', '★', 'AutoMix',
-              () => changeAudioTransitionMode('automix'),
-              audioTransitionMode === 'automix' ? '✓' : '')}
-            {audioTransitionMode === 'automix' && sliderRow(
-              'automix-max-duration', 'Duração máxima do AutoMix',
-              autoMixMaxDurationMs, AUTOMIX_MAX_DURATION_MIN_MS,
-              AUTOMIX_MAX_DURATION_MAX_MS, AUTOMIX_MAX_DURATION_STEP_MS,
-              setAutoMixMaxDurationState, commitAutoMix)}
 
             <View style={styles.divider} />
             <Text style={styles.section}>Player</Text>

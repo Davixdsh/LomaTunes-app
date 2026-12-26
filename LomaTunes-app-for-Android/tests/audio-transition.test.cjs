@@ -70,7 +70,7 @@ const track = (id) => ({
 });
 const stream = { url: 'https://media.test/next', headers: { Range: 'bytes=0-' } };
 const crossfade = {
-  audioTransitionMode: 'crossfade', crossfadeDurationMs: 4000, autoMixMaxDurationMs: 12000,
+  audioTransitionMode: 'crossfade', crossfadeDurationMs: 4000,
 };
 
 function controllerEnv(engine) {
@@ -141,27 +141,41 @@ async function plannedController(calls = [], overrides) {
       audioEngineEnabled: false,
       audioTransitionMode: 'crossfade',
       crossfadeDurationMs: 4000,
-      autoMixMaxDurationMs: 12000,
     });
     assert.equal(svc.TRANSITION_LEAD_DEFAULT_MS, 1500);
     assert.equal(svc.AUDIO_TRANSITION_MODE_DEFAULT, 'crossfade');
+    assert.deepEqual([...svc.AUDIO_TRANSITION_MODES], ['off', 'crossfade']);
+    assert.equal(svc.setAutoMixMaxDurationMs, undefined);
+    assert.equal(svc.normalizeAutoMixMaxDurationMs, undefined);
   });
 
-  await test('pre-migration stored off / lead 0 turn on once (defaults migration)', async () => {
+  await test('stored off / lead 0 preserved; stored AutoMix migrates to Crossfade', async () => {
     const { h, svc } = settingsEnv();
     h.stored.set('p1:@loma_player_settings_v1',
       JSON.stringify({ transitionLeadMs: 0, audioTransitionMode: 'off' }));
     const settings = await svc.getPlayerSettings();
-    assert.equal(settings.transitionLeadMs, 1500, 'lead 0 migrated on');
-    assert.equal(settings.audioTransitionMode, 'crossfade',
-      'stored off migrated to Crossfade');
-    // AutoMix / a positive lead are deliberate and survive.
+    assert.equal(settings.transitionLeadMs, 0, 'explicit lead 0 preserved');
+    assert.equal(settings.audioTransitionMode, 'off',
+      'explicit off preserved, never turned on by defaults');
+    // Stored AutoMix (removed) migrates to Crossfade at the
+    // stored crossfadeDurationMs; the AutoMix cap is dropped.
     const { h: h2, svc: svc2 } = settingsEnv();
     h2.stored.set('p1:@loma_player_settings_v1',
-      JSON.stringify({ transitionLeadMs: 3000, audioTransitionMode: 'automix' }));
+      JSON.stringify({
+        transitionLeadMs: 3000, audioTransitionMode: 'automix',
+        crossfadeDurationMs: 6000, autoMixMaxDurationMs: 18000,
+      }));
     const kept = await svc2.getPlayerSettings();
     assert.equal(kept.transitionLeadMs, 3000);
-    assert.equal(kept.audioTransitionMode, 'automix');
+    assert.equal(kept.audioTransitionMode, 'crossfade');
+    assert.equal(kept.crossfadeDurationMs, 6000,
+      'migration uses crossfadeDurationMs, not the AutoMix cap');
+    assert.ok(!('autoMixMaxDurationMs' in kept));
+    await svc2.setTransitionLeadMs(3000);
+    const persisted = JSON.parse(h2.stored.get('p1:@loma_player_settings_v1'));
+    assert.equal(persisted.audioTransitionMode, 'crossfade');
+    assert.ok(!('autoMixMaxDurationMs' in persisted),
+      'next write drops the legacy AutoMix cap');
   });
 
   await test('explicit stored off / lead 0 are preserved after migration', async () => {
@@ -238,7 +252,8 @@ async function plannedController(calls = [], overrides) {
 
   await test('mode and durations normalize to their ranges and steps', async () => {
     const { svc } = settingsEnv();
-    assert.equal(svc.normalizeAudioTransitionMode('automix'), 'automix');
+    assert.equal(svc.normalizeAudioTransitionMode('automix'), 'crossfade',
+      'legacy AutoMix migrates to Crossfade');
     assert.equal(svc.normalizeAudioTransitionMode('off'), 'off');
     assert.equal(svc.normalizeAudioTransitionMode(undefined), 'crossfade',
       'only unset gets the default');
@@ -252,20 +267,17 @@ async function plannedController(calls = [], overrides) {
     assert.equal(svc.normalizeCrossfadeDurationMs(99999), 12000);
     assert.equal(svc.normalizeCrossfadeDurationMs(4321), 4500);
     assert.equal(svc.normalizeCrossfadeDurationMs(undefined), 4000);
-    assert.equal(svc.normalizeAutoMixMaxDurationMs(0), 4000);
-    assert.equal(svc.normalizeAutoMixMaxDurationMs(99999), 20000);
-    assert.equal(svc.normalizeAutoMixMaxDurationMs(12321), 12500);
-    assert.equal(svc.normalizeAutoMixMaxDurationMs(undefined), 12000);
     assert.equal((await svc.setCrossfadeDurationMs(6000)).crossfadeDurationMs, 6000);
-    assert.equal((await svc.setAutoMixMaxDurationMs(8000)).autoMixMaxDurationMs, 8000);
+    assert.equal((await svc.setAudioTransitionMode('automix')).audioTransitionMode,
+      'crossfade', 'setting legacy AutoMix stores Crossfade');
     assert.equal((await svc.setAudioTransitionMode('nope')).audioTransitionMode, 'off');
   });
 
   await test('settings are per profile and visual lead stays independent', async () => {
     const { profile, svc } = settingsEnv();
-    await svc.setAudioTransitionMode('automix');
+    await svc.setAudioTransitionMode('off');
     await svc.setTransitionLeadMs(500);
-    assert.equal((await svc.getPlayerSettings()).audioTransitionMode, 'automix',
+    assert.equal((await svc.getPlayerSettings()).audioTransitionMode, 'off',
       'changing the visual lead does not change the audio mode');
     profile.id = 'p2';
     profile.listener();
@@ -276,7 +288,7 @@ async function plannedController(calls = [], overrides) {
     profile.id = 'p1';
     profile.listener();
     const back = await svc.getPlayerSettings();
-    assert.equal(back.audioTransitionMode, 'automix');
+    assert.equal(back.audioTransitionMode, 'off');
     assert.equal(back.transitionLeadMs, 500, 'stored choice preserved per profile');
   });
 
@@ -287,7 +299,7 @@ async function plannedController(calls = [], overrides) {
     // Three setters racing on the same profile: each patch
     // must survive, and storage writes must not overtake
     // each other (last writer used to drop the other patches).
-    const mode = svc.setAudioTransitionMode('automix');
+    const mode = svc.setAudioTransitionMode('off');
     const duration = svc.setCrossfadeDurationMs(6000);
     const lead = svc.setTransitionLeadMs(500);
     await tick();
@@ -301,12 +313,12 @@ async function plannedController(calls = [], overrides) {
     writes[2].release();
     const [, durationResult, leadResult] = await Promise.all(
       [mode, duration, lead]);
-    assert.equal(durationResult.audioTransitionMode, 'automix',
+    assert.equal(durationResult.audioTransitionMode, 'off',
       'second setter merged onto the first');
-    assert.equal(leadResult.audioTransitionMode, 'automix');
+    assert.equal(leadResult.audioTransitionMode, 'off');
     assert.equal(leadResult.crossfadeDurationMs, 6000);
     const persisted = JSON.parse(stored.get('p1:@loma_player_settings_v1'));
-    assert.equal(persisted.audioTransitionMode, 'automix');
+    assert.equal(persisted.audioTransitionMode, 'off');
     assert.equal(persisted.crossfadeDurationMs, 6000);
     assert.equal(persisted.transitionLeadMs, 500);
   });
@@ -315,39 +327,39 @@ async function plannedController(calls = [], overrides) {
     const env = deferredSettingsEnv();
     const { svc, profile, stored, writes } = env;
     stored.set('p1:@loma_player_settings_v1',
-      JSON.stringify({ defaultsVersion: 2, transitionLeadMs: 0, audioTransitionMode: 'off' }));
+      JSON.stringify({ defaultsVersion: 2, transitionLeadMs: 0, audioTransitionMode: 'crossfade' }));
     await svc.getPlayerSettings();
     const seen = [];
     svc.onPlayerSettingsChange((settings) => {
       seen.push(settings.audioTransitionMode);
     });
     env.setHoldWrites(true);
-    const pending = svc.setAudioTransitionMode('automix');
+    const pending = svc.setAudioTransitionMode('off');
     await tick();
     assert.equal(writes.length, 1);
     assert.equal(writes[0].key, 'p1:@loma_player_settings_v1');
     // Switch while the write is in flight: it must land on p1,
     // never in p2 storage/cache, and listeners must not be
-    // told p2 is on AutoMix.
+    // told p2 is off.
     profile.id = 'p2';
     profile.listener();
     const seenAtSwitch = seen.length;
     await tick();
     assert.equal(stored.has('p2:@loma_player_settings_v1'), false);
     writes[0].release();
-    assert.equal((await pending).audioTransitionMode, 'automix');
+    assert.equal((await pending).audioTransitionMode, 'off');
     const fresh = await svc.getPlayerSettings();
     assert.equal(fresh.audioTransitionMode, 'crossfade',
       'incoming profile keeps its own default, not the outgoing patch');
     assert.equal(fresh.transitionLeadMs, 1500);
     assert.equal(stored.has('p2:@loma_player_settings_v1'), false,
       'outgoing patch never written under the incoming profile');
-    assert.ok(!seen.slice(seenAtSwitch).includes('automix'),
+    assert.ok(!seen.slice(seenAtSwitch).includes('off'),
       'no notify presented the outgoing settings as the new profile');
     profile.id = 'p1';
     profile.listener();
     const back = await svc.getPlayerSettings();
-    assert.equal(back.audioTransitionMode, 'automix',
+    assert.equal(back.audioTransitionMode, 'off',
       'patch landed on the profile it was made for');
     assert.equal(back.transitionLeadMs, 0, 'other p1 fields preserved');
   });
@@ -374,28 +386,29 @@ async function plannedController(calls = [], overrides) {
     reads[0]();
     assert.equal((await pendingP1).audioTransitionMode, 'off',
       'p1 patch merged onto p1 settings, not p2');
-    assert.equal((await pendingP2).audioTransitionMode, 'automix',
-      'p2 patch merged onto p2 settings, not p1');
+    assert.equal((await pendingP2).audioTransitionMode, 'crossfade',
+      'p2 patch merged onto p2 settings (stored AutoMix migrated), not p1');
     const persistedP1 = JSON.parse(stored.get('p1:@loma_player_settings_v1'));
     assert.equal(persistedP1.crossfadeDurationMs, 6000);
     assert.equal(persistedP1.audioTransitionMode, 'off');
     assert.equal(persistedP1.transitionLeadMs, 0);
     const persistedP2 = JSON.parse(stored.get('p2:@loma_player_settings_v1'));
     assert.equal(persistedP2.transitionLeadMs, 500);
-    assert.equal(persistedP2.audioTransitionMode, 'automix');
+    assert.equal(persistedP2.audioTransitionMode, 'crossfade',
+      'migration persisted on the next write');
     const current = await svc.getPlayerSettings();
     assert.equal(current.transitionLeadMs, 500);
-    assert.equal(current.audioTransitionMode, 'automix');
+    assert.equal(current.audioTransitionMode, 'crossfade');
   });
 
   await test('data clear reset: cleared settings never merge back', async () => {
     const env = deferredSettingsEnv();
     const { svc, profile, stored, writes } = env;
-    await svc.setAudioTransitionMode('automix');
+    await svc.setAudioTransitionMode('off');
     await svc.setTransitionLeadMs(500);
     // clearProfileData removed the stored key, then resets memory:
     // cache and last update must go, or the next setter would
-    // merge onto automix/500 and write the cleared values back.
+    // merge onto off/500 and write the cleared values back.
     stored.delete('p1:@loma_player_settings_v1');
     svc.resetPlayerSettingsMemory('p1');
     const fresh = await svc.getPlayerSettings();
@@ -408,7 +421,7 @@ async function plannedController(calls = [], overrides) {
     // A setter in flight when the clear lands is dropped: its
     // write must not resurrect the removed key.
     env.setHoldWrites(true);
-    const pending = svc.setAudioTransitionMode('automix');
+    const pending = svc.setAudioTransitionMode('off');
     await tick();
     assert.equal(writes.length, 1);
     stored.delete('p1:@loma_player_settings_v1');
@@ -423,10 +436,10 @@ async function plannedController(calls = [], overrides) {
       'crossfade');
     // Resetting another (deleted) profile leaves the active
     // profile's cache and stored settings untouched.
-    await svc.setAudioTransitionMode('automix');
+    await svc.setAudioTransitionMode('off');
     svc.resetPlayerSettingsMemory('p2');
     assert.equal((await svc.getPlayerSettings()).audioTransitionMode,
-      'automix', 'active profile untouched by another profile reset');
+      'off', 'active profile untouched by another profile reset');
     // App-wide clear resets every profile.
     stored.delete('p1:@loma_player_settings_v1');
     svc.resetPlayerSettingsMemory();
@@ -525,9 +538,9 @@ async function plannedController(calls = [], overrides) {
     controller.handleNativeEvent(ev('transitionModeChanged', 'completed'));
     assert.equal(completed.length, 0, 'no early promotion');
     assert.equal(controller.getState(), 'preparing');
-    controller.handleNativeEvent(ev('autoMixAnalysisCompleted', 'planned'));
+    controller.handleNativeEvent(ev('unknownAnalysisCompleted', 'planned'));
     assert.equal(controller.getState(), 'preparing',
-      'analysis event does not invent a plan');
+      'unknown event does not invent a plan');
     // A real seekCompleted still cancels a planned pair.
     controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
     assert.equal(controller.getState(), 'planned');
@@ -601,16 +614,86 @@ async function plannedController(calls = [], overrides) {
     assert.equal(controller.shouldSuppressFinish(), false);
   });
 
-  await test('AutoMix fallback with a valid concrete plan stays planned', async () => {
-    const { controller, args } = controllerEnv(fakeEngine([]));
+  await test('legacy AutoMix settings prepare as Crossfade; valid fallback plan stays planned', async () => {
+    const calls = [];
+    const { controller, args } = controllerEnv(fakeEngine(calls));
     await controller.prepare({
-      ...args, settings: { ...crossfade, audioTransitionMode: 'automix' },
+      ...args,
+      settings: {
+        audioTransitionMode: 'automix', crossfadeDurationMs: 6000,
+        autoMixMaxDurationMs: 18000,
+      },
     });
+    assert.equal(calls[0][1].mode, 'crossfade',
+      'legacy mode migrates before reaching the engine');
+    assert.equal(calls[0][1].crossfadeDurationMs, 6000);
+    assert.ok(!('autoMixMaxDurationMs' in calls[0][1]));
+    assert.ok(!('autoMixMaxDurationMs' in calls[1][1]));
+    assert.equal(controller.getPrepared().mode, 'crossfade');
     controller.handleNativeEvent(ev('transitionFallback', 'fallback', {
-      stage: 'low-beat-confidence',
-      plan: { ...validPlan, kind: 'automix-fallback', fallbackReason: 'low-beat-confidence' },
+      stage: 'fallback-plan',
+      plan: { ...validPlan, kind: 'crossfade', fallbackReason: 'fallback-plan' },
     }));
     assert.equal(controller.getState(), 'planned');
+  });
+
+  await test('audio engine bridges: modes off/crossfade, stored automix migrates', async () => {
+    const nativeCalls = [];
+    const h = harness({
+      'react-native': {
+        Platform: { OS: 'android' },
+        NativeModules: {
+          LomaAudioEngine: {
+            testingBuild: true, available: true,
+            setTransitionMode: async (...args) => {
+              nativeCalls.push(args);
+              return JSON.stringify({
+                isLoaded: true,
+                transition: { mode: args[0], coreMode: 'automix', state: 'idle' },
+              });
+            },
+          },
+        },
+        NativeEventEmitter: class { addListener() { return { remove() {} }; } },
+      },
+    });
+    const engine = h.load('src/services/audioEngineService.js');
+    assert.deepEqual([...engine.TRANSITION_MODES], ['off', 'crossfade']);
+    assert.equal(engine.normalizeTransitionMode('automix'), 'crossfade');
+    const status = await engine.setTransitionMode({
+      mode: 'automix', crossfadeDurationMs: 6000, autoMixMaxDurationMs: 18000,
+    });
+    assert.deepEqual(nativeCalls[0], ['crossfade', 6000],
+      'native gets Crossfade at crossfadeDurationMs, two args only');
+    assert.equal(status.transition.mode, 'crossfade');
+    assert.equal(status.transition.coreMode, 'crossfade',
+      'a stored coreMode value is reported as Crossfade');
+    assert.ok(!('autoMixMaxMs' in status.transition));
+    assert.ok(!('autoMixSupported' in status.transition));
+    // Windows bridge mirrors the same JS contract (source-level:
+    // it imports the RNW spec, not loadable here).
+    const win = fs.readFileSync(path.join(
+      __dirname, '..', '..', 'LomaTunes-app-for-Windows', 'src',
+      'adapters', 'audioEngine.windows.js'), 'utf8');
+    assert.match(win, /TRANSITION_MODES = \['off', 'crossfade'\]/);
+    assert.match(win, /normalized === 'automix'\) return 'crossfade'/);
+    assert.doesNotMatch(win, /autoMixMaxMs|autoMixSupported/);
+    // Native bridges carry no AutoMix shim at all: two-argument
+    // setTransitionMode, off/crossfade only, no AutoMix fields.
+    for (const rel of [
+      ['LomaTunes-app-for-Windows', 'native', 'LomaTunesPlayer', 'AudioEngineFacade.cpp'],
+      ['LomaTunes-app-for-Windows', 'native', 'LomaTunesPlayer', 'AudioEngineFacade.h'],
+      ['LomaTunes-app-for-Windows', 'native', 'LomaTunesPlayer', 'PlayerEngine.cpp'],
+      ['LomaTunes-app-for-Windows', 'native', 'LomaTunesPlayer', 'PlayerEngine.h'],
+      ['LomaTunes-app-for-Windows', 'native', 'LomaTunesPlayer', 'LomaTunesPlayerModule.h'],
+      ['LomaTunes-app-for-Windows', 'src', 'specs', 'NativeLomaTunesPlayer.ts'],
+      ['LomaTunes-app-for-Android', 'android', 'app', 'src', 'main', 'cpp', 'LomaAudioEngineJni.cpp'],
+      ['LomaTunes-app-for-Android', 'android', 'app', 'src', 'main', 'java',
+        'com', 'lomatunes', 'app', 'LomaAudioEngineModule.kt'],
+    ]) {
+      const src = fs.readFileSync(path.join(__dirname, '..', '..', ...rel), 'utf8');
+      assert.doesNotMatch(src, /automix/i, rel.join('/'));
+    }
   });
 
   await test('stale event for another next track is dropped', async () => {
@@ -782,18 +865,16 @@ async function plannedController(calls = [], overrides) {
     const menu = read('src/screens/player/PlayerSettingsMenu.js');
     assert.match(menu, /Transição entre músicas/);
     // Redesigned compact dropdown: one row per mode, labelled
-    // Desligada/Crossfade/AutoMix, each row wired to its mode and
-    // showing the check mark only while that mode is selected.
+    // Desligada/Crossfade (AutoMix removed), each row wired to
+    // its mode and showing the check only while selected.
     assert.doesNotMatch(menu, /Transição de áudio:/);
     assert.match(menu, /row\('audio-transition-off', '○', 'Desligada',\s*\n\s*\(\) => changeAudioTransitionMode\('off'\),\s*\n\s*audioTransitionMode === 'off' \? '✓' : ''\)/);
     assert.match(menu, /row\('audio-transition-crossfade', '⇄', 'Crossfade',\s*\n\s*\(\) => changeAudioTransitionMode\('crossfade'\),\s*\n\s*audioTransitionMode === 'crossfade' \? '✓' : ''\)/);
-    assert.match(menu, /row\('audio-transition-automix', '★', 'AutoMix',\s*\n\s*\(\) => changeAudioTransitionMode\('automix'\),\s*\n\s*audioTransitionMode === 'automix' \? '✓' : ''\)/);
-    // Each duration slider renders only under its own mode.
+    assert.doesNotMatch(menu, /AutoMix|automix|setAutoMix/);
+    // The Crossfade duration slider renders only under Crossfade.
     assert.match(menu, /audioTransitionMode === 'crossfade' && sliderRow\(\s*\n\s*'crossfade-duration', 'Duração do Crossfade',/);
-    assert.match(menu, /audioTransitionMode === 'automix' && sliderRow\(\s*\n\s*'automix-max-duration', 'Duração máxima do AutoMix',/);
     assert.match(menu, /setAudioTransitionMode/);
     assert.match(menu, /setCrossfadeDurationMs/);
-    assert.match(menu, /setAutoMixMaxDurationMs/);
     assert.match(menu, /Configurar letras/);
     // Visual lead controls remain, independent from the audio mode.
     assert.match(menu, /transitionLeadMs > 0 \? 'Transição LomaMix' : 'Transição LomaMix: desligada'/);
@@ -826,7 +907,7 @@ async function plannedController(calls = [], overrides) {
     assert.match(menu, /if \(lyricsVisible\) \{/);
     assert.match(menu, /panel: \{[^}]*backgroundColor: '#212121'/);
     for (const id of ['lyrics', 'audio-transition-off',
-      'audio-transition-crossfade', 'audio-transition-automix']) {
+      'audio-transition-crossfade']) {
       assert.ok(menu.includes(`'${id}'`), `menu item ${id} focusable`);
     }
     // No close row in the compact dropdown: Back and a click
@@ -837,8 +918,7 @@ async function plannedController(calls = [], overrides) {
     // every slider keeps its D-pad -/+ pair.
     assert.match(menu, /stepper\(`\$\{id\}-minus`, '−'/);
     assert.match(menu, /stepper\(`\$\{id\}-plus`, '\+'/);
-    for (const id of ['transition-lead', 'crossfade-duration',
-      'automix-max-duration']) {
+    for (const id of ['transition-lead', 'crossfade-duration']) {
       assert.ok(menu.includes(`'${id}'`), `slider ${id} steppers focusable`);
     }
   });

@@ -221,12 +221,11 @@ test('0.2.1: HTTP pacing, reconnect and ring cushion', () => {
   assert.match(decoder, /"-reconnect_on_http_error", "408,429,500,502,503,504"/);
   assert.doesNotMatch(decoder, /reconnect_on_http_error", "[^"]*403/);
   const deck = read('shared/native/loma-audio-engine/include/Deck.hpp');
-  // Ring cushion is by mode now: standard (Off/Crossfade) keeps
-  // the 1<<19 cushion, AutoMix gets 1<<20 for its longer overlap.
+  // One ring cushion for Off/Crossfade: 1<<19 frames per deck,
+  // used as the Deck default; the empty placeholder stays tiny.
   assert.match(deck, /kDeckRingFramesStandard = 1u << 19/);
-  assert.match(deck, /kDeckRingFramesAutoMix = 1u << 20/);
-  assert.match(deck, /deckRingCapacityFrames\(TransitionMode mode\)/);
-  assert.match(deck, /mode == TransitionMode::AutoMix \? kDeckRingFramesAutoMix/);
+  assert.match(deck, /ringCapacityFrames =\s*kDeckRingFramesStandard/);
+  assert.doesNotMatch(deck, /AutoMix|deckRingCapacityFrames/);
   // CI proves the options exist in the bundled minimal FFmpeg.
   const wf = read('.github/workflows/lomatunes-windows.yml');
   assert.match(wf, /readrate_initial_burst/);

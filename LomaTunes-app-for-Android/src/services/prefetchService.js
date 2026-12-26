@@ -203,7 +203,11 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
 
     // STREAMING: prefetch only the direct URL + metadata. No file is
     // downloaded; ExoPlayer fetches the bytes on demand.
-    const extraction = getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track, prefetch: true });
+    // Prefetch is anonymous-only end to end: purpose tells Python
+    // to skip the account reserve (and the second anonymous pass),
+    // so background preparation never spends the connected
+    // account on a track that may not play.
+    const extraction = getStreamUrl(effectiveUri, mediaType, { quality, trackMeta: track, prefetch: true, purpose: 'prefetch' });
     inFlightTasks.set(originalKey, extraction);
     let result;
     try {

@@ -191,10 +191,10 @@ test('defaults: explicit off survives, defaults only for unset fields', () => {
   const older = normalize({audioEngineEnabled: true});
   assert.equal(older.audioTransitionMode, 'crossfade');
   assert.equal(older.transitionLeadMs, 1500);
-  // Deliberate AutoMix / positive lead survive.
+  // Stored legacy mode migrates to Crossfade; positive lead survives.
   const deliberate = normalize(
     {audioTransitionMode: 'automix', transitionLeadMs: 3000});
-  assert.equal(deliberate.audioTransitionMode, 'automix');
+  assert.equal(deliberate.audioTransitionMode, 'crossfade');
   assert.equal(deliberate.transitionLeadMs, 3000);
 });
 
@@ -281,14 +281,9 @@ test('clip letterbox is black and SMTC session cleans up exactly', () => {
   assert.doesNotMatch(engine, /indexOf\('on LomaTunes'\)/);
 });
 
-test('automix EOF latch resets when a deck is replaced', () => {
+test('crossfade observation resets per deck generation', () => {
   const api = read('shared/native/loma-audio-engine/src/PublicApi.cpp');
-  assert.match(api, /curEof && !seenCurEof/);
-  assert.match(api, /nextEof && !seenNextEof/);
-  assert.match(api,
-    /if \(nxt != seenNextDeck\) \{\s+seenNextDeck = nxt;\s+seenNextAnalyzed = -1\.0;\s+seenNextEof = false;/);
-  assert.match(api,
-    /if \(cur != seenCurDeck\) \{\s+seenCurDeck = cur;\s+seenCurAnalyzed = -1\.0;\s+seenCurEof = false;/);
+  assert.doesNotMatch(api, /seenCurEof|seenNextEof/);
 });
 
 test('cache clear keys on installer base, not the hot version', async () => {

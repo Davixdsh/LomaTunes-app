@@ -16,7 +16,9 @@ from typing import Any, Callable, Dict, Optional
 from . import innertube
 
 def _safe_message(message: str) -> str:
-    text = str(message or "")
+    # Never surface the raw provider login-required token as the
+    # final error text (see innertube.scrub_provider_text).
+    text = innertube.scrub_provider_text(str(message or ""))
     text = re.sub(r"https?://[^\s\"'<>]+", lambda m: re.sub(r"\?.*$", "", m.group(0)), text)
     return text[:4000]
 
@@ -73,21 +75,26 @@ def _acodec_for_ext(ext: str) -> str:
     ext = (ext or "").lower().lstrip(".")
     return "aac" if ext in ("m4a", "mp4", "aac") else "opus" if ext in ("opus", "webm") else ext or "unknown"
 
-def get_audio_stream_url(url: str, quality: str = "high", alternate_client: bool = False) -> Dict[str, Any]:
+def get_audio_stream_url(url: str, quality: str = "high", alternate_client: bool = False,
+                         purpose: str = "playback") -> Dict[str, Any]:
     try:
-        return innertube.get_stream(url, "audio", quality, alternate_first=alternate_client)
+        return innertube.get_stream(url, "audio", quality, alternate_first=alternate_client,
+                                    purpose=purpose)
     except Exception as exc:
         return _error(str(exc), exc)
 
-def get_video_stream_url(url: str, quality: str = "1080p", alternate_client: bool = False) -> Dict[str, Any]:
+def get_video_stream_url(url: str, quality: str = "1080p", alternate_client: bool = False,
+                         purpose: str = "playback") -> Dict[str, Any]:
     try:
-        return innertube.get_stream(url, "video", quality, alternate_first=alternate_client)
+        return innertube.get_stream(url, "video", quality, alternate_first=alternate_client,
+                                    purpose=purpose)
     except Exception as exc:
         return _error(str(exc), exc)
 
 def get_windows_video_stream_url(url: str, quality: str = "1080p",
                                  alternate_client: bool = False,
                                  allow_remux: bool = True,
+                                 purpose: str = "playback",
                                  progress=None, cancelled=None,
                                  cache_dir: Optional[str] = None,
                                  ffmpeg_path: Optional[str] = None) -> Dict[str, Any]:
@@ -96,7 +103,7 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
     get_video_stream_url."""
     try:
         plan = innertube.get_windows_video_stream(
-            url, quality, alternate_first=alternate_client)
+            url, quality, alternate_first=alternate_client, purpose=purpose)
     except Exception as exc:
         return _error(str(exc), exc)
     if plan.get("preparation") == "progressive-mp4":
@@ -139,16 +146,18 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
 def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = "audio",
                    platform: Optional[str] = None,
                    quality: str = "1080p",
-                   alternate_client: bool = False) -> Dict[str, Any]:
+                   alternate_client: bool = False,
+                   purpose: str = "playback") -> Dict[str, Any]:
     try:
         if platform == "windows" and media_type == "video":
             if not format_id:
                 return get_windows_video_stream_url(
-                    url, quality, alternate_client=alternate_client)
+                    url, quality, alternate_client=alternate_client,
+                    purpose=purpose)
             # An exact-format request on Windows must still never
             # hand the Windows clip a manifest or an incompatible
             # codec/container: only a muxed AVC+AAC MP4 passes.
-            result = innertube.get_stream_by_format(url, format_id, media_type)
+            result = innertube.get_stream_by_format(url, format_id, media_type, purpose=purpose)
             if (result.get("protocol") == "m3u8"
                     or str(result.get("url", "")).split("?")[0]
                     .lower().endswith(".m3u8")
@@ -165,8 +174,11 @@ def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = 
                            "container": "mp4", "mime_type": "video/mp4"})
             return result
         if format_id:
-            return innertube.get_stream_by_format(url, format_id, media_type)
-        return get_audio_stream_url(url) if media_type == "audio" else get_video_stream_url(url)
+            return innertube.get_stream_by_format(url, format_id, media_type,
+                                                  purpose=purpose)
+        return (get_audio_stream_url(url, purpose=purpose)
+                if media_type == "audio"
+                else get_video_stream_url(url, purpose=purpose))
     except Exception as exc:
         return _error(str(exc), exc)
 

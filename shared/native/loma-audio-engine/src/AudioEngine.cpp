@@ -49,19 +49,16 @@ bool AudioEngine::loadTracks(const EngineConfig& config) {
   req.hasNext = !config.nextInput.empty();
   req.currentDurationSeconds = config.currentDurationSeconds;
   req.crossfadeSeconds = config.crossfadeSeconds;
-  req.automixSeconds = config.automixSeconds;
   if (!(config.currentDurationSeconds > 0.0) ||
       !std::isfinite(config.crossfadeSeconds) ||
       config.crossfadeSeconds < 0.0) {
     lastError_ = "invalid duration/crossfade";
     return false;
   }
-  lastPlan_ = planTransition(req, TrackFeatures{}, TrackFeatures{});
+  lastPlan_ = planTransition(req);
   try {
-    const std::uint64_t ringFrames =
-        deckRingCapacityFrames(config.transitionMode);
-    current_ = std::make_unique<Deck>(ringFrames);
-    next_ = std::make_unique<Deck>(ringFrames);
+    current_ = std::make_unique<Deck>();
+    next_ = std::make_unique<Deck>();
     mixer_ = std::make_unique<Mixer>(*current_, *next_, lastPlan_);
   } catch (...) {
     lastError_ = "allocation failure";

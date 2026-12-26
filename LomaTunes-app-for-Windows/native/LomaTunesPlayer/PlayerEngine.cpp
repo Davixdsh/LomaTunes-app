@@ -73,7 +73,7 @@ bool Contains(std::string value, const char* needle) {
 // metadata path crosses (load, clip flip, setMetadata and the
 // prepared-next promotion on transition completion). The JS load
 // request already formats these lines, but prepareNext captures
-// the RAW artist/album, so after a Crossfade/AutoMix promotion
+// the RAW artist/album, so after a Crossfade promotion
 // the flyout lost Davi's "· on LomaTunes" marking beside the
 // artist (and the album credit). Idempotent: lines JS already
 // formatted pass through unchanged.
@@ -2153,14 +2153,12 @@ std::string PlayerEngine::SetMetadata(std::string metadataJson) {
 }
 
 std::string PlayerEngine::SetTransitionMode(std::string mode,
-                                            double crossfadeMs,
-                                            double autoMixMaxMs) {
+                                            double crossfadeMs) {
   if (!lomatunes_identity::IsTesting())
     return TransitionUnavailableJson();
   // Stored even before the first load; applied on engine
   // creation/load. Never touches MediaPlayer or the clip.
-  AudioEngineFacade::Instance().SetTransitionMode(mode, crossfadeMs,
-                                                  autoMixMaxMs);
+  AudioEngineFacade::Instance().SetTransitionMode(mode, crossfadeMs);
   // No error just for "not loaded yet": settings are stored.
   return EngineStatusJson();
 }

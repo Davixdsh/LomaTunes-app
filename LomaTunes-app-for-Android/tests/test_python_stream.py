@@ -100,11 +100,12 @@ EMPTY = player()
 
 
 def run_windows(clients, quality="1080p", url_ok=None, token="",
-                account=None, alternate=False):
+                account=None, alternate=False, purpose="playback",
+                web_state="disconnected"):
     """clients: {client_name: player dict}; missing clients are empty."""
     calls = []
 
-    def fake_player(_video_id, client_name):
+    def fake_player(_video_id, client_name, **_kwargs):
         calls.append(client_name)
         return copy.deepcopy(clients.get(client_name, EMPTY))
 
@@ -119,10 +120,13 @@ def run_windows(clients, quality="1080p", url_ok=None, token="",
                          side_effect=url_ok or (lambda *_a: True)), \
             patch.object(innertube._auth, "access_token",
                          return_value=token), \
+            patch.object(innertube._auth, "web_session_snapshot",
+                         return_value={"state": web_state}), \
             contextlib.redirect_stdout(io.StringIO()):
         try:
             return innertube.get_windows_video_stream(
-                VIDEO_URL, quality, alternate_first=alternate), calls
+                VIDEO_URL, quality, alternate_first=alternate,
+                purpose=purpose), calls
         except innertube.InnerTubeError as exc:
             return exc, calls
 
@@ -248,12 +252,74 @@ class WindowsSelectionTest(unittest.TestCase):
         self.assertEqual(result.code, "INNERTUBE_PROVIDER_BLOCKED")
         self.assertTrue(result.attempts)
 
-    def test_account_client_last_and_loses_equal_height_tie(self):
+    def test_account_not_called_with_anonymous_candidate(self):
+        # Account is reserve only: a viable anonymous candidate
+        # means the account client never runs (it used to be
+        # collected every time and merely lose the tie).
         result, calls = run_windows(
             {"ANDROID_VR": player([muxed(22, 720)])},
             token="token", account=player([muxed(22, 720)]))
-        self.assertEqual(calls[-1], "TVHTML5")
+        self.assertEqual(calls, ["VISIONOS", "ANDROID_VR", "IOS",
+                                 "ANDROID"])
         self.assertEqual(result["player_client"], "android_vr")
+
+
+    def test_second_pass_then_account_reserve_when_no_candidate(self):
+        blocked = {"playabilityStatus": {
+            "status": "LOGIN_REQUIRED",
+            "reason": "Sign in to confirm you're not a bot"},
+            "streamingData": {}}
+        clients = {name: blocked for name in
+                   ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")}
+        result, calls = run_windows(
+            clients, token="token", account=player([muxed(22, 720)]))
+        # Anonymous pass, second anonymous pass, account last.
+        self.assertEqual(calls, ["VISIONOS", "ANDROID_VR", "IOS",
+                                 "ANDROID", "ANDROID_VR", "VISIONOS",
+                                 "ANDROID", "IOS", "TVHTML5"])
+        self.assertEqual(result["player_client"], "tvhtml5")
+        self.assertEqual(result["height"], 720)
+
+    def test_prefetch_windows_anonymous_only_single_pass(self):
+        blocked = {"playabilityStatus": {
+            "status": "LOGIN_REQUIRED",
+            "reason": "Sign in to confirm you're not a bot"},
+            "streamingData": {}}
+        clients = {name: blocked for name in
+                   ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")}
+        result, calls = run_windows(
+            clients, token="token", account=player([muxed(22, 720)]),
+            purpose="prefetch", web_state="connected")
+        self.assertIsInstance(result, innertube.InnerTubeError)
+        self.assertEqual(result.code, "INNERTUBE_PROVIDER_BLOCKED")
+        self.assertEqual(calls, ["VISIONOS", "ANDROID_VR", "IOS",
+                                 "ANDROID"])
+        self.assertNotIn("LOGIN_REQUIRED", str(result))
+
+    def test_expired_web_session_never_sent_for_windows_clip(self):
+        blocked = {"playabilityStatus": {
+            "status": "LOGIN_REQUIRED",
+            "reason": "Sign in to confirm your age"},
+            "streamingData": {}}
+        clients = {name: blocked for name in
+                   ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")}
+        result, calls = run_windows(
+            clients, account=player([muxed(22, 720)]),
+            web_state="expired")
+        self.assertIsInstance(result, innertube.InnerTubeError)
+        self.assertNotIn("WEB", calls)
+        self.assertNotIn("TVHTML5", calls)
+
+    def test_refused_anonymous_url_second_pass_then_account(self):
+        refused = "https://cdn.example/refused"
+        result, calls = run_windows(
+            {"ANDROID_VR": player([muxed(22, 720, url=refused)])},
+            url_ok=lambda url, _ua: url != refused,
+            token="token", account=player([muxed(22, 720)]))
+        self.assertEqual(result["player_client"], "tvhtml5")
+        # The second anonymous pass ran before the account.
+        self.assertEqual(calls[-1], "TVHTML5")
+        self.assertEqual(calls.count("ANDROID_VR"), 2)
 
 
 class FakeResponse:
@@ -821,7 +887,7 @@ class WindowsRoutingTest(unittest.TestCase):
                  "platform": "windows", "alternateClient": True}))
             windows.assert_called_once_with(
                 VIDEO_URL, "720p", alternate_client=True,
-                allow_remux=True)
+                allow_remux=True, purpose="playback")
             android.assert_not_called()
             main.request("video_stream", json.dumps({"url": VIDEO_URL}))
             android.assert_called_once()

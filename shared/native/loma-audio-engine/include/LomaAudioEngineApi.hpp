@@ -63,26 +63,16 @@ enum class EventType {
 
 // How the current -> prepared-next transition is planned.
 // Off: switch at real EOF. Crossfade: plain equal-power fade of
-// crossfadeSeconds ending at the track end. AutoMix: analysis-
-// driven plan (bar/phrase-aligned start, bar-quantized fade of
-// about automixSeconds, silence trim, limited loudness
-// compensation) with an explicit fallback reason when analysis
-// cannot support it. LomaAutoMixEngine may pitch-preservingly
-// time-stretch the incoming deck by at most ~4% during the
-// fade (ramped back after promotion); Crossfade/Off never do.
-enum class TransitionMode { Off, Crossfade, AutoMix };
-enum class TransitionKind { Off, Crossfade, AutoMix, AutoMixFallback };
-enum class TransitionFallback {
-  None = 0, AnalysisUnavailable, LowBeatConfidence, TempoMismatch,
-  InsufficientRemaining, DurationUnknown, TrackTooShort
-};
+// crossfadeSeconds ending at the track end (EOF switch when the
+// current duration is unknown; see TransitionFallback).
+enum class TransitionMode { Off, Crossfade };
+enum class TransitionKind { Off, Crossfade };
+enum class TransitionFallback { None = 0, DurationUnknown };
 
 // Snapshot of the latest transition plan for the prepared next
 // track. Carried on every Event (latest known plan) and readable
 // via transitionDiagnostics(). Times are absolute track seconds
-// except startInSeconds (from the planning position). BPM /
-// loudness are 0 when unknown (has* flags for loudness).
-// Loudness is approximate gated-RMS dBFS, not certified LUFS.
+// except startInSeconds (from the planning position).
 struct TransitionDiagnostics {
   bool hasPlan = false;
   // The plan can actually execute a scheduled fade: fade > 0,
@@ -97,32 +87,10 @@ struct TransitionDiagnostics {
   TransitionFallback fallbackReason = TransitionFallback::None;
   std::string currentTrackId;
   std::string nextTrackId;
-  bool beatAligned = false;
-  bool phraseAligned = false;
-  bool barAligned = false;
   double fadeSeconds = 0.0;
   double startInSeconds = 0.0;
   double exitSeconds = 0.0;  // current track: fade end
   double entrySeconds = 0.0; // next track: first heard frame
-  double currentBpm = 0.0;
-  double nextBpm = 0.0;
-  double currentBpmConfidence = 0.0; // 0..1
-  double nextBpmConfidence = 0.0;
-  double tempoRatio = 0.0; // next/current, half/double folded
-  double timeStretchRatio = 1.0; // incoming rate, AutoMix only
-  double vocalOverlapSeconds = 0.0;
-  double planScore = 0.0;
-  bool hasCurrentLoudness = false;
-  bool hasNextLoudness = false;
-  double currentLoudnessDb = 0.0;
-  double nextLoudnessDb = 0.0;
-  double loudnessCompDb = 0.0; // applied, limited to +/-6 dB
-  double currentEnergy = 0.0;  // 0..1 over analysed PCM
-  double nextEnergy = 0.0;
-  double currentTailVocalActivity = 0.0; // 0..1 proxy, see planner
-  double nextHeadVocalActivity = 0.0;
-  double currentAnalyzedToSeconds = 0.0;
-  double nextAnalyzedToSeconds = 0.0;
   std::uint64_t planRevision = 0; // increments per adopted plan
 };
 
@@ -166,10 +134,8 @@ struct Config {
   // Transition planning mode. Precedence: a non-Off
   // transitionMode wins; otherwise crossfadeEnabled=true means
   // Crossfade and false means Off (existing bridges keep working
-  // unchanged). automixSeconds is the target AutoMix fade length
-  // before bar quantization (clamped to 0..30 by the planner).
+  // unchanged).
   TransitionMode transitionMode = TransitionMode::Off;
-  double automixSeconds = 8.0;
   std::uint32_t prebufferMs = 500;   // PCM needed before playback
   std::uint32_t prebufferTimeoutMs = 10000; // then Error + cleanup
   double volume = 1.0; // 0..1, applied as master gain in the mixer
@@ -204,19 +170,18 @@ class IAudioEngine {
   // given duration, false -> TransitionMode::Off. Prefer
   // setTransitionMode() in new bridge code.
   virtual Result setCrossfade(bool enabled, double seconds) = 0;
-  // Set transition mode + durations (seconds, finite, >= 0).
-  // Applies to the pending transition when a next track is
-  // already prepared (plan rebuilt; if the fade already started,
-  // the running fade is untouched and the mode applies to the
-  // following transition). Pause/resume/seek/skip semantics are
-  // unchanged in every mode: pause freezes the musical clock so
-  // the fade shifts with it, seek clears the prepared next (the
-  // bridge re-prepares it and the plan is recomputed from the new
-  // position), skip jumps to the planned entry point.
+  // Set transition mode + crossfade duration (seconds, finite,
+  // >= 0). Applies to the pending transition when a next track
+  // is already prepared (plan rebuilt; if the fade already
+  // started, the running fade is untouched and the mode applies
+  // to the following transition). Pause/resume/seek/skip
+  // semantics are unchanged in every mode: pause freezes the
+  // musical clock so the fade shifts with it, seek clears the
+  // prepared next (the bridge re-prepares it and the plan is
+  // recomputed from the new position).
   virtual Result setTransitionMode(TransitionMode mode,
-                                   double crossfadeSeconds,
-                                   double automixSeconds) {
-    (void)mode; (void)crossfadeSeconds; (void)automixSeconds;
+                                   double crossfadeSeconds) {
+    (void)mode; (void)crossfadeSeconds;
     return Result::Failure;
   }
   virtual TransitionMode transitionMode() const {

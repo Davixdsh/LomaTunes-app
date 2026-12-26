@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -54,8 +54,18 @@ export default function PlayerVideoView({
   // Cover/lyrics/loading until the first frame is ready for
   // display; the empty native surface is never what Davi sees
   // while the clip loads (or fails and returns to audio).
+  // Buffering after that brings the same overlay back instead
+  // of a frozen/grey surface. Reset is synchronous during
+  // render: a useEffect reset painted one commit of the new
+  // clip with the previous clip's firstFrameReady=true.
   const [firstFrameReady, setFirstFrameReady] = useState(false);
-  useEffect(() => { setFirstFrameReady(false); }, [videoSource.loadGeneration]);
+  const [buffering, setBuffering] = useState(false);
+  const [seenGeneration, setSeenGeneration] = useState(videoSource.loadGeneration);
+  if (seenGeneration !== videoSource.loadGeneration) {
+    setSeenGeneration(videoSource.loadGeneration);
+    setFirstFrameReady(false);
+    setBuffering(false);
+  }
   return (
     <View style={styles.videoContainer} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
       <Video
@@ -70,6 +80,7 @@ export default function PlayerVideoView({
         resizeMode="contain"
         onReadyForDisplay={() => setFirstFrameReady(true)}
         onLoad={status => {
+          if (status?.firstFrameReady) setFirstFrameReady(true);
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) pending.resolve(status);
         }}
@@ -79,7 +90,11 @@ export default function PlayerVideoView({
           else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current({ isLoaded: false, error: String(message) });
         }}
         onPlaybackStatusUpdate={status => {
-          if (status?.isLoaded) setFirstFrameReady(true);
+          // Reveal only on first frame / onReadyForDisplay:
+          // isLoaded (or playing) can precede any presented
+          // frame and would expose the empty grey surface.
+          if (status?.firstFrameReady) setFirstFrameReady(true);
+          setBuffering(status?.isBuffering === true);
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === videoSource.loadGeneration) {
             if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: 'PLAYER_LOAD_ERROR' }));
@@ -89,7 +104,7 @@ export default function PlayerVideoView({
           if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
         }}
       />
-      {!firstFrameReady && (
+      {(!firstFrameReady || buffering) && (
         <PlayerVideoLoadingOverlay currentTrack={currentTrack} autoLyrics={autoLyrics} />
       )}
       {controlsVisible && (

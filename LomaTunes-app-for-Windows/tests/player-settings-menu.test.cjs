@@ -12,7 +12,7 @@ test('three-dot menu is a YouTube-like compact dropdown with only our rows', () 
   assert.match(menu, /Configurar letras/);
   assert.match(menu, /'Desligada'/);
   assert.match(menu, /'Crossfade'/);
-  assert.match(menu, /'AutoMix'/);
+  assert.doesNotMatch(menu, /AutoMix|automix|setAutoMix/);
   assert.doesNotMatch(menu, /Denunciar/);
   assert.match(menu, /backgroundColor: '#212121'/);
 });
@@ -20,9 +20,8 @@ test('three-dot menu is a YouTube-like compact dropdown with only our rows', () 
 test('durations use a draggable slider wired to the same setters', () => {
   assert.match(menu, /PanResponder\.create/);
   assert.match(menu, /Duração do Crossfade/);
-  assert.match(menu, /Duração máxima do AutoMix/);
   assert.match(menu, /setCrossfadeDurationMs/);
-  assert.match(menu, /setAutoMixMaxDurationMs/);
+  assert.doesNotMatch(menu, /AutoMix|setAutoMix/);
   // Slider children must not steal locationX from the track.
   assert.equal((menu.match(/pointerEvents="none"/g) || []).length, 3);
   assert.match(menu, /onPanResponderTerminationRequest: \(\) => false/);
@@ -105,7 +104,7 @@ test('slider grant rejects insane locationX instead of jumping to an extreme', (
 test('menu shows no Crossfade check/slider before persisted settings load', () => {
   // Initial state is the new-profile default (Crossfade), so
   // the panel stays invisible until this open's settings load;
-  // an off/AutoMix profile must not flash Crossfade first.
+  // an off profile must not flash Crossfade first.
   assert.match(menu, /const \[settingsLoaded, setSettingsLoaded\] = useState\(false\)/);
   // Reset synchronously on the visible transition (an effect
   // would run after the first visible frame), so reopening --

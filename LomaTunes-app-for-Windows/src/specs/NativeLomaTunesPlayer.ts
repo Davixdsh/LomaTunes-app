@@ -21,7 +21,7 @@ export interface Spec extends TurboModule {
   setMetadata(metadataJson: string): Promise<string>;
   getStatus(): Promise<string>;
   // Transition bridge (LomaAudioEngine audio, Testing identity).
-  // mode: 'off' | 'crossfade' | 'automix'. prepareNext trackJson:
+  // mode: 'off' | 'crossfade'. prepareNext trackJson:
   // {id|trackId, uri, headers{}, durationMs, generation, title,
   // artist, album, artworkUrl}. All resolve with status JSON
   // carrying a "transition" object; onTransition streams that
@@ -29,7 +29,6 @@ export interface Spec extends TurboModule {
   setTransitionMode(
     mode: string,
     crossfadeMs: number,
-    autoMixMaxMs: number,
   ): Promise<string>;
   prepareNext(trackJson: string): Promise<string>;
   cancelPrepareNext(): Promise<string>;

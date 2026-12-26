@@ -4,8 +4,8 @@
 // is the ONLY audio mechanism: MediaPlayer audio is disabled and
 // inaccessible, there is no fallback, and failures are surfaced
 // with structured diagnostics. Video always stays on
-// WebVideoEngine. Transitions (off/crossfade/automix) are
-// opt-in from JS via SetTransitionMode + PrepareNext; the
+// WebVideoEngine. Transitions (off/crossfade) are opt-in
+// from JS via SetTransitionMode + PrepareNext; the
 // default stays off, so existing playback is unchanged.
 #include <cstdint>
 #include <functional>
@@ -43,21 +43,19 @@ struct AudioEngineStatus {
   uint64_t generation = 0;
   // Transition bridge state, mirrored verbatim into the status
   // JSON "transition" object (transitionJson) and the dedicated
-  // onTransition event. mode: off|crossfade|automix (requested);
-  // coreMode: what the core actually runs (automix falls back to
-  // crossfade on cores without setTransition). state: idle|
-  // preparing|planned|crossfading|completed|fallback|cancelled.
-  // event: last transition event (transitionPlanned|
-  // transitionStarted|transitionCompleted|transitionFallback|
-  // autoMixAnalysisCompleted|nextPreparing|prepareNextCancelled|
+  // onTransition event. mode: off|crossfade, coreMode: what
+  // the core actually runs (off|crossfade; off while a stale
+  // cancelled deck is held).
+  // state: idle|preparing|planned|crossfading|completed|
+  // fallback|cancelled. event: last transition event
+  // (transitionPlanned|transitionStarted|transitionCompleted|
+  // transitionFallback|nextPreparing|prepareNextCancelled|
   // transitionModeChanged), eventSeq increments per event so JS
   // can dedupe status repeats. result: last command result
   // (success|in-progress|invalid-state|failure|unavailable).
   std::string transitionMode = "off";
   std::string transitionCoreMode = "off";
   double crossfadeMs = 0;
-  double autoMixMaxMs = 0;
-  bool autoMixSupported = false;
   std::string transitionState = "idle";
   std::string transitionEvent;
   uint64_t transitionEventSeq = 0;
@@ -123,15 +121,14 @@ class AudioEngineFacade {
   AudioEngineStatus SeekTo(double positionMs);
   AudioEngineStatus SetVolume(double volume);
   AudioEngineStatus SetMuted(bool muted);
-  // Transition bridge. mode: "off"|"crossfade"|"automix"
-  // (case-insensitive, "auto-mix" accepted). Settings are stored
+  // Transition bridge. mode: "off"|"crossfade"
+  // (case-insensitive). Settings stored
   // before the engine exists and applied on creation/load.
   // PrepareNext reuses the load request shape (trackId/uri/
   // headers/durationMs/generation); latest wins. Neither touches
   // MediaPlayer, WebVideoEngine or WASAPI focus handling.
   AudioEngineStatus SetTransitionMode(std::string const& mode,
-                                      double crossfadeMs,
-                                      double autoMixMaxMs);
+                                      double crossfadeMs);
   AudioEngineStatus PrepareNext(AudioEngineLoadRequest const& request);
   AudioEngineStatus CancelPrepareNext();
   // Complete a running fade / jump to the prepared next.

@@ -162,9 +162,7 @@ function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
   return {
     uri,
     // Stable track identity for the native engine: without it
-    // every JS-loaded track became "current" in the facade and
-    // the AutoMix analysis cache served the previous track's
-    // BPM/vocal/silence analysis to the next one (0.4.0Testing).
+    // every JS-loaded track became "current" in the facade.
     trackId: String(source?.trackId || source?.id || source?.videoId
       || initialStatus.trackId || ''),
     // Headers go to the native player only; they are never logged here.

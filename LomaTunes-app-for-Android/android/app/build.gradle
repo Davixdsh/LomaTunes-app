@@ -145,7 +145,7 @@ android {
                 // not carry or extract it.
                 jniLibs.srcDirs += ['src/testing/jniLibs']
                 // FFmpeg license/notice and third-party notices
-                // (Signalsmith MIT) ship inside the Testing APK.
+                // ship inside the Testing APK.
                 assets.srcDirs += ['src/testing/assets']
             }
         }

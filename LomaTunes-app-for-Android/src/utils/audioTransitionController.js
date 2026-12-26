@@ -1,5 +1,5 @@
 /**
- * Audio transition (crossfade / AutoMix) state machine.
+ * Audio transition (Crossfade) state machine.
  *
  * The native engine owns the actual mixing. This controller owns
  * the JS-side contract, driven ONLY by native confirmation:
@@ -12,8 +12,7 @@
  *   end-of-track advance.
  * - `planned`: the engine emitted TransitionPlanned with a valid
  *   plan (fade > 0, finite start/exit, not DurationUnknown). A
- *   fallback plan (AutoMix) counts only when its concrete timing
- *   is valid.
+ *   fallback plan counts only when its concrete timing is valid.
  * - `crossfading`: the engine emitted CrossfadeStarted for the
  *   current pair. Only now may didJustFinish be suppressed.
  * - `completed`: CrossfadeCompleted; queue identity advances once,
@@ -195,9 +194,7 @@ export function createAudioTransitionController(
     // normal advance exactly once.
     const fadeMs = (prepared?.plan?.fadeSeconds > 0
       ? prepared.plan.fadeSeconds * 1000
-      : prepared?.mode === 'automix'
-        ? prepared?.autoMixMaxDurationMs
-        : prepared?.crossfadeDurationMs) || 4000;
+      : prepared?.crossfadeDurationMs) || 4000;
     watchdog = setTimeout(() => {
       watchdog = null;
       if (state !== 'crossfading' || !playbackPlaying) return;
@@ -248,14 +245,12 @@ export function createAudioTransitionController(
     if (state === 'completed') return false;
     // A completed event without a real incoming position arrives
     // as 0 (bridge default), which flashed 0:00 on promotion --
-    // most visible on long AutoMix fades. The incoming deck
+    // most visible on long fades. The incoming deck
     // consumed the fade, so estimate from the plan until the
     // next status sample refines it.
     const fadeEstimateMs = prepared.plan?.fadeSeconds > 0
       ? Math.round(((prepared.plan.entrySeconds || 0) + prepared.plan.fadeSeconds) * 1000)
-      : prepared.mode === 'automix'
-        ? prepared.autoMixMaxDurationMs
-        : prepared.crossfadeDurationMs;
+      : prepared.crossfadeDurationMs;
     const done = {
       ...prepared,
       source: source || 'event',
@@ -391,8 +386,8 @@ export function createAudioTransitionController(
     };
     // Dispatch by event NAME first; the carried state is only a
     // fallback for nameless payloads. The bridges record
-    // informational events (transitionModeChanged,
-    // autoMixAnalysisCompleted) with the PRESERVED transition
+    // informational events (transitionModeChanged and legacy
+    // analysis-completed) with the PRESERVED transition
     // state, and prepare() calls setTransitionMode before
     // prepareNext: after a load/seek that state is 'idle', which
     // the old state-based dispatch read as a seek cancellation
@@ -458,7 +453,7 @@ export function createAudioTransitionController(
     if (name.includes('fallback') || stateOnly('fallback')) {
       if (state === 'crossfading') return false;
       // A fallback with a concrete valid plan is still a usable
-      // transition (AutoMix); without one it is not.
+      // transition; without one it is not.
       if (isValidTransitionPlan(ev.plan)) {
         prepared.plan = ev.plan;
         setState('planned', ev.stage || 'fallback-plan', detail);
@@ -508,7 +503,11 @@ export function createAudioTransitionController(
     getPrepared: () => (prepared ? { ...prepared, state } : null),
 
     async prepare({ settings, currentTrack, nextTrack, nextIndex, stream, force = false } = {}) {
-      const mode = settings?.audioTransitionMode;
+      // A stored 'automix' migrates to Crossfade at the
+      // profile's crossfadeDurationMs (settings service does the
+      // same; this guards stale callers/snapshots).
+      const mode = settings?.audioTransitionMode === 'automix'
+        ? 'crossfade' : settings?.audioTransitionMode;
       if (!mode || mode === 'off' || !nextTrack || !stream?.url) {
         // Any stale pair must die, whatever the reason the new
         // pair is unavailable (mode off, queue shrank, no URL,
@@ -538,7 +537,6 @@ export function createAudioTransitionController(
         nextIndex,
         mode,
         settings.crossfadeDurationMs,
-        settings.autoMixMaxDurationMs,
         stream.url,
       ].join('::');
       if (!force && prepared?.key === key
@@ -566,7 +564,6 @@ export function createAudioTransitionController(
         mode,
         url: stream.url,
         crossfadeDurationMs: settings.crossfadeDurationMs,
-        autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
         plan: null,
         seqAtCreate: lastEventSeq,
       };
@@ -585,8 +582,7 @@ export function createAudioTransitionController(
         const modeStatus = await engine.setTransitionMode({
           mode,
           crossfadeDurationMs: settings.crossfadeDurationMs,
-          autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
-        });
+          });
         // Advance eventSeq past stale copies, but never let a
         // preserved completed state complete the new pair.
         if (modeStatus && String(modeStatus.transition?.event || modeStatus.transitionEvent || '').toLowerCase().includes('modechanged')) handleNativeEvent(modeStatus);
@@ -602,8 +598,7 @@ export function createAudioTransitionController(
           durationMs: parseTrackDurationMs(nextTrack),
           mode,
           crossfadeDurationMs: settings.crossfadeDurationMs,
-          autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
-        });
+          });
       } catch (_) {
         if (myEpoch === epoch) clearPair('failed', 'prepare-threw');
         return false;

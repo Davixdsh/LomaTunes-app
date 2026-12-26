@@ -234,6 +234,36 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         "video_stream", mapOf("url" to url, "quality" to quality), promise
     )
 
+    // purpose="prefetch" is anonymous-only in Python (no account
+    // reserve, no second anonymous pass); anything else is playback.
+    @ReactMethod
+    fun getAudioStreamWithPurpose(
+        url: String, quality: String, alternateClient: Boolean,
+        purpose: String, promise: Promise
+    ) = request(
+        "audio_stream",
+        mapOf(
+            "url" to url, "quality" to quality,
+            "alternateClient" to alternateClient,
+            "purpose" to if (purpose == "prefetch") "prefetch" else "playback"
+        ),
+        promise
+    )
+
+    @ReactMethod
+    fun getVideoStreamWithPurpose(
+        url: String, quality: String, alternateClient: Boolean,
+        purpose: String, promise: Promise
+    ) = request(
+        "video_stream",
+        mapOf(
+            "url" to url, "quality" to quality,
+            "alternateClient" to alternateClient,
+            "purpose" to if (purpose == "prefetch") "prefetch" else "playback"
+        ),
+        promise
+    )
+
     // Text work never cancels or occupies the yt-dlp extraction queue.
     @ReactMethod
     fun romanizeLyrics(payloadJson: String, promise: Promise) {

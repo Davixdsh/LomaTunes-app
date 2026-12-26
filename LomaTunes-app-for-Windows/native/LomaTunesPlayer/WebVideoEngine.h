@@ -76,11 +76,13 @@ class WebVideoEngine {
   // Called by the Fabric video view on the UI STA when its
   // composition controller is created / the surface unmounts.
   // Controller creation is async, so a Load may already be
-  // queued when Attach arrives; Attach applies the recorded
-  // surface visibility and the page-ready handshake releases
-  // the queued load. An Attach from an older generation than
-  // the surface still creating or already attached is ignored
-  // (and hidden): it must not replace the newer surface.
+  // queued when Attach arrives; Attach starts the surface
+  // invisible (it has no frame yet) and the page-ready
+  // handshake releases the queued load. The surface is only
+  // revealed by the first-frame status. An Attach from an
+  // older generation than the surface still creating or
+  // already attached is ignored (and hidden): it must not
+  // replace the newer surface.
   // Detach stops playback so a torn-down island never keeps a
   // clip (or its processes) alive.
   void Attach(winrt::Microsoft::Web::WebView2::Core::
@@ -166,9 +168,11 @@ class WebVideoEngine {
   winrt::Microsoft::Web::WebView2::Core::
       CoreWebView2CompositionController m_controller{nullptr};
   winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{nullptr};
-  // Recorded surface visibility, applied to the controller at
-  // Attach: Load/Fail/Unload can run before async controller
-  // creation finishes, and their show/hide must not be lost.
+  // Recorded surface visibility. False from Attach and every
+  // Load start; true only after the first-frame status reveals
+  // the surface. Load/Fail/Unload can run before async
+  // controller creation finishes, so the flag is recorded
+  // under the lock and Attach forces invisible regardless.
   bool m_surfaceVisible = false;
   bool m_coreReady = false;
   bool m_pageReady = false;

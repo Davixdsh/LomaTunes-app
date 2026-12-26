@@ -67,7 +67,7 @@ let currentTrack = null;
 let lastPlaybackTrack = null;
 export function rememberPlaybackTrack(track) { lastPlaybackTrack = track ? { ...track } : null; }
 export function getLastPlaybackTrack() { return lastPlaybackTrack; }
-// Crossfade/AutoMix completion: the incoming deck is already
+// Crossfade completion: the incoming deck is already
 // playing in the same sound; adopt its identity so now-playing,
 // miniplayer and flip stop pointing at the outgoing track.
 export function adoptTransitionTrack(track) {
@@ -153,7 +153,7 @@ function cacheStream(key, data) {
 /** Cache entry (URL + metadata) for inspection/diagnostics, without extracting. */
 export function getCachedStreamEntry(mediaUrl, type = 'audio', quality) {
   const resolvedQuality = quality || (type === 'audio' ? 'high' : '1080p');
-  const lookup = getCachedStream(`${type}:${mediaUrl}:${resolvedQuality}`);
+  const lookup = getCachedStream(`${type}:${mediaUrl}:${resolvedQuality}:playback`);
   if (!lookup.item) return null;
   return {
     ...lookup.item.data,
@@ -166,16 +166,29 @@ export function getCachedStreamEntry(mediaUrl, type = 'audio', quality) {
 }
 
 const pendingAudioStreams = new Map();
+// INNERTUBE_AUTH_REQUIRED is deliberately NOT permanent: logged
+// out it is usually the antibot refusing one anonymous client,
+// and the single renewal below (fresh anonymous pass, then the
+// account reserve in Python) is how playback recovers. Treating
+// it as permanent ended the track on that first refusal.
 const PERMANENT_AUDIO_ERRORS = new Set([
-  'INNERTUBE_VIDEO_UNAVAILABLE', 'INNERTUBE_AUTH_REQUIRED', 'INNERTUBE_FORMAT_NOT_FOUND', 'STREAM_URL_ERROR',
+  'INNERTUBE_VIDEO_UNAVAILABLE', 'INNERTUBE_FORMAT_NOT_FOUND', 'STREAM_URL_ERROR',
 ]);
+
+// Extraction purpose for Python: prefetch is anonymous-only (no
+// account reserve, no second anonymous pass); playback may use
+// the full ladder. Derived from either spelling callers use.
+function extractionPurpose(options = {}) {
+  return options.purpose === 'prefetch' || options.prefetch === true
+    ? 'prefetch' : 'playback';
+}
 
 export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
   if (type !== 'audio') return resolveStreamUrl(mediaUrl, type, options);
   // Alternate-client extractions are a different request: joining a
   // normal in-flight extraction would silently drop the rotation the
   // recovery ladder asked for (and vice versa).
-  const key = `${options.quality || 'high'}:${options.alternateClient === true ? 'alt:' : ''}${mediaUrl}`;
+  const key = `${options.quality || 'high'}:${options.alternateClient === true ? 'alt:' : ''}${extractionPurpose(options)}:${mediaUrl}`;
   if (options.bypassCache) {
     pendingAudioStreams.delete(key);
     return resolveStreamUrl(mediaUrl, type, options);
@@ -196,7 +209,11 @@ async function resolveStreamUrl(mediaUrl, type, options) {
   
   const quality = options.quality || (type === 'audio' ? 'high' : '1080p');
   const trackMeta = options.trackMeta || null;
-  const cacheKey = `${type}:${mediaUrl}:${quality}`;
+  // Purpose is part of the cache identity: a prefetch must not be
+  // served a URL minted with the account reserve, and playback
+  // must not inherit a prefetch-only (anonymous) failure path.
+  const purpose = extractionPurpose(options);
+  const cacheKey = `${type}:${mediaUrl}:${quality}:${purpose}`;
   const refresh = options.bypassCache === true;
   const refreshOp = refresh ? startOperation('REFRESH', 'Renovação de URL iniciada', { operationId: options.operationId, detail: { type, quality, source: options.preferRemote || !useLocalInnerTube ? 'remote-server' : 'youtube-innertube' } }) : null;
   const preferRemote = type === 'video' && options.preferRemote === true;
@@ -222,12 +239,12 @@ async function resolveStreamUrl(mediaUrl, type, options) {
   const extractionStartedAt = monotonicNowMs();
   if (useLocalInnerTube && !preferRemote) {
     try {
-      let result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true }) : await YtDlpBridge.getVideoStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, allowRemux: options.prefetch !== true });
+      let result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, purpose }) : await YtDlpBridge.getVideoStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, allowRemux: purpose !== 'prefetch', purpose });
       // Antibot refusal on the clip (Davi 0.7.1, Drunk-Dazed):
       // one contained retry at 720p before giving up to audio.
       if (type === 'video' && !result?.success
         && result?.code === 'INNERTUBE_PROVIDER_BLOCKED' && quality !== '720p') {
-        result = await YtDlpBridge.getVideoStream(mediaUrl, '720p', { alternateClient: true, allowRemux: options.prefetch !== true });
+        result = await YtDlpBridge.getVideoStream(mediaUrl, '720p', { alternateClient: true, allowRemux: purpose !== 'prefetch', purpose });
       }
       if (result?.success && result.url) {
         createPlaybackSource({ ...result, format: result }, type);

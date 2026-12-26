@@ -23,11 +23,7 @@ struct EngineConfig {
   std::string nextInput;
   double currentDurationSeconds = 0.0; // metadata; EOF may differ
   double crossfadeSeconds = kDefaultCrossfadeSeconds;
-  // Legacy engine plans before decoding, so AutoMix here has no
-  // analysis yet and honestly falls back (see lastTransitionPlan);
-  // the public API engine replans as analysis arrives.
   TransitionMode transitionMode = TransitionMode::Crossfade;
-  double automixSeconds = 8.0;
 };
 
 class AudioEngine {

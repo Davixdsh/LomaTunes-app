@@ -341,10 +341,17 @@ export const Video = forwardRef(function Video(props, ref) {
   // island (which can outlive the component on RNW Composition).
   const [surfaceActive, setSurfaceActive] = useState(true);
   const firstFrameNotifiedRef = useRef(false);
-  useEffect(() => {
+  // Synchronous reset during render, not useEffect: the new
+  // source must not paint one commit with the previous clip's
+  // surfaceActive=false (missing surface) or a stale
+  // firstFrameNotified that swallows this clip's
+  // onReadyForDisplay (overlay never lifts / grey stays).
+  const [seenSourceKey, setSeenSourceKey] = useState(sourceKey);
+  if (seenSourceKey !== sourceKey) {
+    setSeenSourceKey(sourceKey);
     setSurfaceActive(true);
     firstFrameNotifiedRef.current = false;
-  }, [sourceKey]);
+  }
 
   useImperativeHandle(ref, () => handle, [handle]);
 

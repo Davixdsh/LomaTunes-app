@@ -172,12 +172,16 @@ export default function HomeScreen({ navigation }) {
   }, [loadData]);
 
   // Recommendations for entering music straight from Home, always
-  // present and personal: web-session account home first, then the
-  // official-code account, then this device's local taste (anonymous
-  // radio seeded by what the person hears here — no YouTube account
-  // needed), and for a brand-new person an anonymous starter shelf
-  // that becomes personal as they listen. Never one identical list
-  // presented as personal, and never a silently vanished section.
+  // present: web-session account home first, then the official-code
+  // account. When the account home does not answer but the same
+  // browse carried anonymous YouTube Music shelves, those shelves
+  // are shown as an honest starter ("Para começar") with the
+  // account notice -- never labelled as the account's, and never
+  // discarded for a local radio on an old profile. Without
+  // shelves, this device's local taste (anonymous radio seeded by
+  // what the person hears here) and then an anonymous starter
+  // shelf follow. Never one identical list presented as personal,
+  // and never a silently vanished section.
   const loadAccountRecs = useCallback(async (options = {}) => {
     if (recInFlightRef.current) {
       if (options.force) recPendingForceRef.current = true;
@@ -198,6 +202,7 @@ export default function HomeScreen({ navigation }) {
         uri: t.uri || `https://www.youtube.com/watch?v=${t.videoId || t.id}`,
       }));
     let accountAttempted = false;
+    let accountDiagnostics = null;
     const apply = (tracks, meta, diagnostics, shelves = []) => {
       if (stale()) return;
       // Only a non-empty shelf starts the TTL: an empty/failed result
@@ -229,18 +234,28 @@ export default function HomeScreen({ navigation }) {
       setAccountShelves(normalizedShelves);
       setRecMeta({loading: false, notice: '', ...meta});
       try {
-        const attempts = (diagnostics?.attempts || []).map(a => ({
+        const mapAttempts = (list) => (list || []).map(a => ({
           source: a.source, state: a.state, httpStatus: a.httpStatus,
           received: a.received, kept: a.kept, code: a.code,
           shelf: a.shelf || '', shelfCount: a.shelfCount || 0,
           shelfItemCount: a.shelfItemCount || 0,
           shelfSongCount: a.shelfSongCount || 0, pages: a.pages || 0,
         }));
+        // The account attempts stay in the log even when the
+        // content shown is a fallback (local radio / starter from
+        // a second browse): otherwise the failure that caused the
+        // fallback is invisible in diagnostics.
+        const attempts = [
+          ...(accountDiagnostics && diagnostics !== accountDiagnostics
+            ? mapAttempts(accountDiagnostics.attempts) : []),
+          ...mapAttempts(diagnostics?.attempts),
+        ];
         const empty = !normalized.length && !normalizedShelves.length;
         logEvent('INNERTUBE',
           empty ? 'Home: recomendações vazias' : 'Home: recomendações carregadas',
           {level: empty ? 'warn' : 'info', detail: {
             source: diagnostics?.source || meta.source || 'none',
+            accountSource: accountDiagnostics?.source || '',
             state: diagnostics?.state || (empty ? 'empty' : 'ok'),
             code: diagnostics?.code
               || attempts.find(a => a.code)?.code || '',
@@ -271,11 +286,16 @@ export default function HomeScreen({ navigation }) {
       // shelf below reuses it instead of browsing a second time.
       let firstHome = null;
       if (webSigned || oauthSigned || status?.web?.state === 'expired') {
-        accountAttempted = true;
+        // OAuth-only does not count as an account attempt (see
+        // above): its empty answer must not preempt the
+        // anonymous shelves / local taste, nor turn their result
+        // into a backoff fallback.
+        accountAttempted = webSigned || status?.web?.state === 'expired';
         const result = await youtubeHome(30).catch(() => null);
         firstHome = result;
         if (stale()) return;
         const diagnostics = result?.diagnostics || {};
+        accountDiagnostics = diagnostics;
         const accountSource = diagnostics.source === 'web-music' || diagnostics.source === 'oauth-tv';
         const expired = diagnostics.accountState === 'expired' ||
           status?.web?.state === 'expired';
@@ -291,13 +311,30 @@ export default function HomeScreen({ navigation }) {
           return;
         }
         if (expired) {
+          accountAttempted = true;
           accountNotice = 'Sua sessão web expirou. Entre de novo na tela de login para voltar às recomendações da sua conta.';
         } else if (webSigned) {
-          accountNotice = 'Não consegui carregar as recomendações da sua conta agora; mostrando o que você ouve neste aparelho.';
+          // Generic on purpose: what follows may be anonymous
+          // shelves, local radio or starter tracks, and each is
+          // labelled by its own title/subtitle below.
+          accountNotice = 'Não consegui carregar as recomendações da sua conta agora.';
         }
-        // No personal account shelf: local taste / starter below,
-        // honestly labelled. The anonymous tracks in `result` are
-        // deliberately not shown as personal recommendations.
+        // No personal account shelf. Anonymous YouTube Music
+        // shelves from this same browse are preferred below and
+        // shown as an honest starter; anonymous flat tracks are
+        // never shown as personal recommendations.
+      }
+      const anonymousShelves = firstHome?.diagnostics?.source === 'anonymous-music'
+        && (firstHome.shelves || []).some(
+          (shelf) => shelf?.title && (shelf.items || []).length);
+      if (anonymousShelves) {
+        apply(firstHome.tracks || [], {
+          title: 'Para começar',
+          subtitle: 'Músicas populares do YouTube Music para entrar direto, sem pesquisar.',
+          notice: accountNotice,
+          source: 'anonymous-music',
+        }, firstHome.diagnostics, firstHome.shelves || []);
+        return;
       }
       const currentUser = await getCurrentUser().catch(() => null);
       if (stale()) return;
@@ -339,8 +376,10 @@ export default function HomeScreen({ navigation }) {
       const starterEmpty = !(starter?.tracks || []).length
         && !(starter?.shelves || []).length;
       apply(starter?.tracks || [], {
-        title: seed?.videoId ? 'Recomendado para você' : 'Para começar',
-        subtitle: seed?.videoId
+        // Starter content is never "recommended for you", even
+        // on an old profile whose local radio came back empty.
+        title: 'Para começar',
+        subtitle: (seed?.videoId || accountNotice)
           ? 'Músicas populares para entrar direto, sem pesquisar.'
           : 'Músicas populares para entrar direto, sem pesquisar e sem conta. Conforme você ouvir, esta tela fica com a sua cara.',
         notice: accountNotice || (starterEmpty ?
@@ -436,6 +475,11 @@ export default function HomeScreen({ navigation }) {
     navigation.navigate('Search', { query: artist.artist });
   }, [navigation]);
 
+  // Only a real account source earns the account label/subtitle
+  // placement; starter shelves get their own honest header.
+  const accountShelvesLabel = recMeta.source === 'web-music'
+    || recMeta.source === 'oauth-tv';
+
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
@@ -487,11 +531,21 @@ export default function HomeScreen({ navigation }) {
           single local/starter shelf when there are no shelves */}
       {accountShelves.length > 0 ? (
         <>
-          {!!recMeta.notice && (
+          {!accountShelvesLabel ? (
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>{recMeta.title}</Text>
+              {!!recMeta.subtitle && (
+                <Text style={styles.emptyText}>{recMeta.subtitle}</Text>
+              )}
+              {!!recMeta.notice && (
+                <Text style={styles.emptyText}>{recMeta.notice}</Text>
+              )}
+            </View>
+          ) : (!!recMeta.notice && (
             <View style={styles.section}>
               <Text style={styles.emptyText}>{recMeta.notice}</Text>
             </View>
-          )}
+          ))}
           {accountShelves.map((shelf, shelfIndex) => {
             // One artwork proportion per shelf, as delivered: a shelf
             // of video thumbnails (Favoritos antigos) is 16:9, album /
@@ -505,7 +559,7 @@ export default function HomeScreen({ navigation }) {
             return (
             <View key={`${shelfIndex}-${shelf.title}`} style={styles.section} {...shelfScroll.sectionProps}>
               <Text style={styles.sectionTitle}>{shelf.title}</Text>
-              {shelfIndex === 0 && !!recMeta.subtitle && (
+              {shelfIndex === 0 && accountShelvesLabel && !!recMeta.subtitle && (
                 <Text style={styles.emptyText}>{recMeta.subtitle}</Text>
               )}
               <FlatList

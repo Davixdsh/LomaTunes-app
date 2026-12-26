@@ -172,8 +172,16 @@ export async function getStreamUrl(url, formatId = '', type = 'audio') {
 }
 
 export async function getAudioStream(url, quality = 'high', options = {}) {
-  // alternateClient rotates the extraction client on retry, exactly
-  // like Windows; older native builds without the method fall back.
+  // purpose='prefetch' is anonymous-only in Python (no account
+  // reserve); alternateClient rotates the extraction client on
+  // retry, exactly like Windows. Newer native builds take both;
+  // older ones fall back (purpose then only takes effect after
+  // the next APK Davi builds).
+  const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
+  if (typeof YtDlpModule?.getAudioStreamWithPurpose === 'function') {
+    return call('getAudioStreamWithPurpose', url, quality,
+      options?.alternateClient === true, purpose);
+  }
   if (options?.alternateClient === true
       && typeof YtDlpModule?.getAudioStreamWithOptions === 'function') {
     return call('getAudioStreamWithOptions', url, quality, true);
@@ -183,8 +191,14 @@ export async function getAudioStream(url, quality = 'high', options = {}) {
 
 export async function getVideoStream(url, quality = '720p', options = {}) {
   // alternateClient rotates the extraction client/format on a flip
-  // retry, exactly like audio; native builds without the method fall
-  // back to a fresh normal extraction.
+  // retry, exactly like audio, and purpose='prefetch' keeps the
+  // extraction anonymous-only; native builds without the method
+  // fall back to a fresh normal extraction.
+  const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
+  if (typeof YtDlpModule?.getVideoStreamWithPurpose === 'function') {
+    return call('getVideoStreamWithPurpose', url, quality,
+      options?.alternateClient === true, purpose);
+  }
   if (options?.alternateClient === true
       && typeof YtDlpModule?.getVideoStreamWithOptions === 'function') {
     return call('getVideoStreamWithOptions', url, quality, true);

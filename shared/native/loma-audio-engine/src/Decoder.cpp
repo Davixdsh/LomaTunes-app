@@ -214,7 +214,6 @@ std::string classifyFfmpegStage(const std::string& text, int exitCode,
 
 bool Decoder::start(const DecoderConfig& config) {
   remoteInput_ = isHttp(config.input);
-  pcmTap_ = config.pcmTap;
   {
     std::lock_guard<std::mutex> lock(stderrMutex_);
     stderrTail_.clear();
@@ -282,9 +281,6 @@ void Decoder::threadMain() {
         float frame[kChannels];
         std::memcpy(frame, carry.data(), kFrameBytes);
         carryLen = 0;
-        if (pcmTap_ && !stop_) {
-          try { pcmTap_(frame, 1); } catch (...) {}
-        }
         while (ring_.freeFrames() < 1 && !stop_)
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!stop_) ring_.write(frame, 1);
@@ -296,9 +292,6 @@ void Decoder::threadMain() {
       if (frameCount * kChannels > frames.size())
         frames.resize(frameCount * kChannels);
       std::memcpy(frames.data(), bytes.data() + offset, wholeBytes);
-      if (pcmTap_ && !stop_) {
-        try { pcmTap_(frames.data(), frameCount); } catch (...) {}
-      }
       std::uint64_t written = 0;
       while (written < frameCount && !stop_) {
         const std::uint64_t space = ring_.freeFrames();

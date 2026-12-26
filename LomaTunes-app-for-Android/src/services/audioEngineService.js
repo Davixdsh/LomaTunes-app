@@ -34,14 +34,14 @@ export function audioEngineRequested() {
 
 /**
  * Transition bridge (same JS-facing contract as Windows'
- * audioEngine.windows.js): setTransitionMode(mode, crossfadeMs,
- * autoMixMaxMs), prepareNext(track), cancelPrepareNext().
+ * audioEngine.windows.js): setTransitionMode(mode, crossfadeMs),
+ * prepareNext(track), cancelPrepareNext().
  * Each resolves with the parsed native status, whose
  * `transition` object carries mode/coreMode/state/event/
  * eventSeq/result/stage/fromTrackId/toTrackId. Events also
  * stream via addTransitionListener (dedupe by eventSeq).
  */
-export const TRANSITION_MODES = ['off', 'crossfade', 'automix'];
+export const TRANSITION_MODES = ['off', 'crossfade'];
 
 export function normalizeTransitionMode(mode) {
   const normalized = String(mode || '')
@@ -49,7 +49,8 @@ export function normalizeTransitionMode(mode) {
     .replace(/[-_\s]/g, '');
   if (normalized === 'off' || normalized === 'none' || normalized === 'disabled') return 'off';
   if (normalized === 'crossfade') return 'crossfade';
-  if (normalized === 'automix') return 'automix';
+  // A stored 'automix' migrates to Crossfade.
+  if (normalized === 'automix') return 'crossfade';
   return null;
 }
 
@@ -61,8 +62,6 @@ export function parseTransition(raw) {
     mode: normalizeTransitionMode(transition.mode) || 'off',
     coreMode: normalizeTransitionMode(transition.coreMode) || 'off',
     crossfadeMs: Number(transition.crossfadeMs) || 0,
-    autoMixMaxMs: Number(transition.autoMixMaxMs) || 0,
-    autoMixSupported: transition.autoMixSupported === true,
     state: transition.state || 'idle',
     event: transition.event || '',
     eventSeq: Number(transition.eventSeq) || 0,
@@ -118,12 +117,11 @@ function requireNativeModule() {
   return nativeModule;
 }
 
-export async function setTransitionMode(mode, crossfadeMs = 0, autoMixMaxMs = 0) {
+export async function setTransitionMode(mode, crossfadeMs = 0) {
   // Also accepts the object form:
-  // setTransitionMode({mode, crossfadeDurationMs, autoMixMaxDurationMs})
+  // setTransitionMode({mode, crossfadeDurationMs}).
   if (mode && typeof mode === 'object') {
     crossfadeMs = mode.crossfadeMs ?? mode.crossfadeDurationMs ?? 0;
-    autoMixMaxMs = mode.autoMixMaxMs ?? mode.autoMixMaxDurationMs ?? 0;
     mode = mode.mode;
   }
   const normalized = normalizeTransitionMode(mode);
@@ -135,7 +133,6 @@ export async function setTransitionMode(mode, crossfadeMs = 0, autoMixMaxMs = 0)
   return parseStatus(await requireNativeModule().setTransitionMode(
     normalized,
     Number.isFinite(crossfadeMs) ? Math.max(0, crossfadeMs) : 0,
-    Number.isFinite(autoMixMaxMs) ? Math.max(0, autoMixMaxMs) : 0,
   ));
 }
 
@@ -248,8 +245,8 @@ class EngineSound {
   async setVolumeAsync(volume) { return this.command('setVolume', volume); }
   async setIsMutedAsync(muted) { return this.command('setMuted', muted); }
   async getStatusAsync() { return parseStatus(await nativeModule.getStatus()); }
-  async setTransitionModeAsync(mode, crossfadeMs, autoMixMaxMs) {
-    const status = await setTransitionMode(mode, crossfadeMs, autoMixMaxMs);
+  async setTransitionModeAsync(mode, crossfadeMs) {
+    const status = await setTransitionMode(mode, crossfadeMs);
     this.onStatus?.(status);
     return status;
   }

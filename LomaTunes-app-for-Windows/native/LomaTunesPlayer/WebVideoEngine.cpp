@@ -51,8 +51,14 @@ struct ResumeOnDispatcher {
 // - every message carries the load generation; commands for a
 //   stale generation are dropped here and again natively;
 // - loaded means canplay (readyState >= 3), never page-ready or
-//   loadedmetadata; firstFrameReady means loadeddata / playing /
-//   requestVideoFrameCallback, never metadata alone;
+//   loadedmetadata; firstFrameReady means a frame presented at
+//   the flip position: requestVideoFrameCallback armed only
+//   after the initial seek settles (seeked, or the no-seek
+//   decision at loadedmetadata), with loadeddata as the
+//   fallback when rVFC is unavailable or never fires because
+//   the surface is still invisible. Never metadata, loadeddata
+//   at the pre-seek position, or playing alone: audio can play
+//   over a grey, frameless surface;
 // - error codes distinguish decode (element codes 3/4) from
 //   network (code 2 / aborted source); an expired signed URL is
 //   refined natively from the proxy's recorded HTTP status.
@@ -79,6 +85,7 @@ window.addEventListener('unhandledrejection',function(e){
   var v=document.getElementById('v');
   var generation=0,lastPost=0,waitingLogged=0,firstFrame=false;
   var failed=false,unloading=false,shouldPlay=false,pendingSeek=-1;
+  var seekSettled=false;
   function post(obj){ obj.generation=generation;
     try{ chrome.webview.postMessage(JSON.stringify(obj)); }catch(e){} }
   function clampVolume(x){ x=Number(x); if(!isFinite(x)) return 1;
@@ -106,17 +113,43 @@ window.addEventListener('unhandledrejection',function(e){
     clearSource();
     post({type:'error',code:code,httpStatus:http||0});
   }
-  function markFirstFrame(){
-    if(firstFrame||failed||unloading) return;
+  function markFirstFrame(source){
+    // Only a frame at the flip position counts: before the
+    // initial seek settles, loadeddata/rVFC describe the
+    // pre-seek position and revealing then paints the wrong
+    // (or an empty grey) frame.
+    if(firstFrame||failed||unloading||!seekSettled) return;
     firstFrame=true;
-    stage('first-frame',{readyState:v.readyState});
+    stage('first-frame',{detail:source||'rvfc',readyState:v.readyState});
     state();
   }
   function watchFrame(gen){
-    if(!v.requestVideoFrameCallback) return;
-    v.requestVideoFrameCallback(function(){
-      if(gen===generation) markFirstFrame();
-    });
+    if(firstFrame||failed||unloading||gen!==generation) return;
+    if(v.requestVideoFrameCallback){
+      v.requestVideoFrameCallback(function(){
+        if(gen===generation) markFirstFrame('rvfc');
+      });
+    }else if(v.readyState>=2){
+      // No rVFC: loadeddata-level data at the seek position is
+      // the fallback signal.
+      markFirstFrame('loadeddata');
+      return;
+    }
+    // The native surface stays invisible until firstFrameReady,
+    // and a hidden WebView2 may never present a frame to rVFC.
+    // Bounded loadeddata fallback: data for the seek position
+    // (readyState>=2) after a grace period for rVFC still
+    // reveals a real frame, never the empty surface.
+    setTimeout(function(){
+      if(gen===generation&&seekSettled&&v.readyState>=2)
+        markFirstFrame('loadeddata');
+    },750);
+  }
+  function settleSeek(){
+    pendingSeek=-1;
+    seekSettled=true;
+    watchFrame(generation);
+    tryPlay();
   }
   function tryPlay(){
     if(!shouldPlay||v.ended||failed||unloading) return;
@@ -161,6 +194,7 @@ window.addEventListener('unhandledrejection',function(e){
   function load(msg){
     generation=msg.generation||0;
     firstFrame=false; failed=false; unloading=false; waitingLogged=0;
+    seekSettled=false;
     setMediaSession(msg);
     shouldPlay=msg.shouldPlay===true;
     pendingSeek=Math.max(0,(msg.positionMs||0)/1000);
@@ -169,7 +203,6 @@ window.addEventListener('unhandledrejection',function(e){
     v.muted=!!msg.muted;
     v.playbackRate=clampRate(msg.rate);
     applyResizeMode(msg.resizeMode);
-    watchFrame(generation);
     stage('load',{positionMs:Math.round(pendingSeek*1000)});
     v.src=msg.uri;
   }
@@ -177,31 +210,44 @@ window.addEventListener('unhandledrejection',function(e){
     stage('loadedmetadata',{positionMs:Math.round((v.currentTime||0)*1000),
       durationMs:isFinite(v.duration)?Math.round(v.duration*1000):0,
       width:v.videoWidth||0,height:v.videoHeight||0});
-    watchFrame(generation);
     if(pendingSeek>0.35&&isFinite(v.duration)&&
        pendingSeek<v.duration-0.35&&
        Math.abs(v.currentTime-pendingSeek)>0.35){
-      try{ v.currentTime=pendingSeek; }catch(e){ pendingSeek=-1; tryPlay(); }
+      // Seek first; first-frame watching arms on seeked, so a
+      // frame at position 0 can never reveal the surface.
+      try{ v.currentTime=pendingSeek; }catch(e){ settleSeek(); }
     }else{
-      pendingSeek=-1;
-      tryPlay();
+      settleSeek();
     }
     state();
   });
   v.addEventListener('seeked',function(){
-    if(pendingSeek>=0){ pendingSeek=-1; tryPlay(); }
+    if(pendingSeek>=0) settleSeek();
     state();
   });
   v.addEventListener('canplay',function(){
     stage('canplay',{readyState:v.readyState});
     if(pendingSeek<0) tryPlay();
+    // Data arrived after the seek settled (rVFC/fallback may
+    // have been armed with readyState<2): re-arm watching.
+    if(seekSettled) watchFrame(generation);
     state();
   });
-  v.addEventListener('loadeddata',function(){ markFirstFrame(); });
+  v.addEventListener('loadeddata',function(){
+    // Fallback only, and only at the flip position: with rVFC
+    // present the presented frame decides; without it,
+    // loadeddata after the seek settles is the signal.
+    // Pre-seek loadeddata (position 0) never reveals.
+    if(!seekSettled) return;
+    if(!v.requestVideoFrameCallback) markFirstFrame('loadeddata');
+    else watchFrame(generation);
+  });
   v.addEventListener('playing',function(){
     try{ if(navigator.mediaSession)
       navigator.mediaSession.playbackState='playing'; }catch(e){}
-    markFirstFrame(); state(); });
+    // Playing alone is not a frame: clip audio over a grey
+    // surface is exactly the failure being fixed.
+    state(); });
   v.addEventListener('waiting',function(){
     if(waitingLogged<3){ waitingLogged++;
       stage('waiting',{readyState:v.readyState}); }
@@ -1114,7 +1160,6 @@ void WebVideoEngine::Attach(
     webview2::CoreWebView2CompositionController const& controller,
     winrt::Microsoft::UI::Dispatching::DispatcherQueue const& dispatcher,
     uint64_t surfaceGeneration) {
-  bool visible = false;
   bool stale = false;
   bool hideStale = false;
   {
@@ -1146,7 +1191,11 @@ void WebVideoEngine::Attach(
       if (m_pendingSurfaceGeneration == surfaceGeneration) {
         m_pendingSurfaceGeneration = 0;
       }
-      visible = m_surfaceVisible;
+      // Attach always starts invisible: the page has no frame
+      // yet, and applying a recorded visible=true here is what
+      // painted the empty grey surface. The first-frame status
+      // reveals it (OnPageMessage).
+      m_surfaceVisible = false;
     }
   }
   if (stale) {
@@ -1160,11 +1209,11 @@ void WebVideoEngine::Attach(
     return;
   }
   player_log::Write("webvideo attach");
-  // A load/failure that ran while the controller was being
-  // created already recorded its show/hide; apply it now so a
-  // failed clip never resurrects as a black/grey surface.
+  // Invisible before the core/page starts, unconditionally:
+  // cover/lyrics/loading is what Davi sees until the page
+  // reports its first frame at the flip position.
   try {
-    controller.IsVisible(visible);
+    controller.IsVisible(false);
   } catch (...) {
   }
   StartCore(controller);
@@ -1515,6 +1564,7 @@ void WebVideoEngine::OnPageMessage(std::string json) {
   bool settled = false;
   bool notify = false;
   bool collapse = false;
+  bool reveal = false;
   std::string pendingLoad;
   {
     std::lock_guard lock(m_mutex);
@@ -1617,10 +1667,17 @@ void WebVideoEngine::OnPageMessage(std::string json) {
       } else if (type == "status") {
         bool const wasLoaded = m_state.loaded;
         // loaded is canplay/readyState>=3 in the page, nothing
-        // weaker; firstFrameReady is loadeddata/playing/rVFC.
+        // weaker; firstFrameReady is rVFC after the initial
+        // seek settles (loadeddata fallback), never playing.
         m_state.loaded = Bool(message, L"loaded", false);
         m_state.firstFrameReady =
             Bool(message, L"firstFrameReady", false);
+        // The one reveal: surface stays invisible from Attach
+        // and Load until the page proves a frame at the flip
+        // position. Checked against the recorded flag so a
+        // re-attached surface mid-clip reveals on its next
+        // status instead of staying hidden.
+        reveal = m_state.firstFrameReady && !m_surfaceVisible;
         m_state.playing = Bool(message, L"playing", false);
         m_state.buffering = Bool(message, L"buffering", false);
         m_state.ended = Bool(message, L"ended", false);
@@ -1664,6 +1721,10 @@ void WebVideoEngine::OnPageMessage(std::string json) {
                 std::to_string(generation) + "}");
     SetSurfaceVisible(false);
   }
+  // Reveal before notifying JS: the frame is already there
+  // when the loading overlay comes off, never a grey flash
+  // between overlay removal and surface show.
+  if (reveal) SetSurfaceVisible(true);
   if (notify) Notify(ended);
 }
 
@@ -1712,11 +1773,13 @@ void WebVideoEngine::SetSurfaceVisible(bool visible) {
   // is owned here, not only by React unmount: failure/unload set
   // the controller invisible (transparent, not rendered) so
   // cover/lyrics show again with no grey residue, even if the
-  // island outlives the component. While loading, the shared
-  // cover/lyrics/loading overlay covers the surface until the
-  // first frame, so showing it at load start never paints grey
-  // over the cover. The flag is recorded even with no controller
-  // yet (async creation) and applied at Attach.
+  // island outlives the component. The surface is invisible from
+  // Attach and from every Load start; the only show is the
+  // first-frame status in OnPageMessage, so the empty WebView2
+  // can never paint grey while the clip seeks/buffers, whatever
+  // the RN overlay layering does. The flag is recorded even with
+  // no controller yet (async creation); Attach forces invisible
+  // regardless and the next first-frame status reveals.
   webview2::CoreWebView2CompositionController controller{nullptr};
   winrt::Microsoft::UI::Dispatching::DispatcherQueue dispatcher{nullptr};
   {
@@ -1787,6 +1850,10 @@ WebVideoState WebVideoEngine::Load(
     m_lastProxyGeneration = 0;
     resizeMode = m_resizeMode;
     pageReady = m_pageReady;
+    // Every load starts invisible, recorded under the lock so
+    // an Attach racing this load cannot apply the previous
+    // clip's visible=true to the empty new surface.
+    m_surfaceVisible = false;
     m_state = WebVideoState{};
     m_state.active = true;
     m_state.buffering = true;
@@ -1831,7 +1898,11 @@ WebVideoState WebVideoEngine::Load(
                      "\",\"album\":\"" + JsonEscape(album) +
                      "\",\"artworkUrl\":\"" + JsonEscape(artworkUrl) +
                      "\"}";
-  SetSurfaceVisible(true);
+  // Hide before the load command is queued/posted, and stay
+  // hidden until the first-frame status reveals the surface:
+  // showing at load start painted the grey empty WebView2
+  // over/under the loading overlay while the clip buffered.
+  SetSurfaceVisible(false);
   player_log::Write(
       std::string("webvideo load begin kind=") +
       (resolved.mediaPath.empty() ? "remote-mp4" : "local-mp4") +

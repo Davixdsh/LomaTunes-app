@@ -16,8 +16,8 @@ await test('blocked prefetch task backs off instead of re-extracting on every wi
       resolveAudioSource: async t => ({ uri: t.uri, kind: 'topic', fallback: false }),
       resolveVideoSource: async t => ({ uri: t.uri, kind: 'official', fallback: false }),
     },
-    './mediaService': { getStreamUrl: async (uri, type) => {
-      calls.push([uri, type]);
+    './mediaService': { getStreamUrl: async (uri, type, options) => {
+      calls.push([uri, type, options]);
       if (uri.includes('abcdefghijk') && type === 'audio') {
         return { success: false, code: 'INNERTUBE_PROVIDER_BLOCKED', category: 'bot',
           extraction_attempts: [{ client: 'visionos', account: false, outcome: 'INNERTUBE_PROVIDER_BLOCKED', category: 'bot' }] };
@@ -44,6 +44,11 @@ await test('blocked prefetch task backs off instead of re-extracting on every wi
   p.schedulePrefetch({ queue: q });
   for (let i = 0; i < 20; i++) await tick();
   assert.equal(calls.length, callsAfterWindow);
+  // Prefetch extraction is anonymous-only: purpose must reach
+  // mediaService (and from there Python) on every task.
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(([, , options]) => options?.purpose === 'prefetch'
+    && options?.prefetch === true), 'prefetch purpose propagated');
   p.cancelPrefetch();
 });
 await test('local video PYTHON_ERROR returns category/attempts without remote wait', async () => {
@@ -63,7 +68,7 @@ await test('local video PYTHON_ERROR returns category/attempts without remote wa
   assert.equal(JSON.stringify(result.extraction_attempts), '[]');
   assert.equal(result.remoteFallback, 'SKIPPED');
   assert.equal(remoteCalls, 0, 'no 30s remote timeout after a local failure');
-  assert.equal(JSON.stringify(bridgeCalls), JSON.stringify([['720p', { alternateClient: true }]]));
+  assert.equal(JSON.stringify(bridgeCalls), JSON.stringify([['720p', { alternateClient: true, allowRemux: true, purpose: 'playback' }]]));
 });
 await test('diagnostic carries safe category and whitelisted extraction attempts', async () => {
   const errors = harness().load('src/utils/errors.js');
@@ -102,6 +107,44 @@ await test('flip ladder is local-alternate, excluded clip, then preserved/restor
   const media = fs.readFileSync(path.join(__dirname, '../src/services/mediaService.js'), 'utf8');
   assert.match(media, /options\.allowRemoteFallback !== true/);
   assert.doesNotMatch(media, /localFailure && type !== 'video'/);
+});
+await test('prefetch purpose reaches the bridge; AUTH is not permanent', async () => {
+  const h = harness(); const bridgeCalls = [];
+  h.bridge.getVideoStream = async (url, quality, options) => {
+    bridgeCalls.push([quality, options]);
+    return { success: false, code: 'INNERTUBE_AUTH_REQUIRED',
+      category: 'auth', extraction_attempts: [], error: 'auth' };
+  };
+  h.bridge.getAudioStream = async (url, quality, options) => {
+    bridgeCalls.push(['audio', options]);
+    return { success: false, code: 'INNERTUBE_AUTH_REQUIRED',
+      category: 'auth', extraction_attempts: [], error: 'auth' };
+  };
+  const media = h.load('src/services/mediaService.js');
+  await media.getStreamUrl(song('abcdefghijk').uri, 'video',
+    { quality: '720p', bypassCache: true, prefetch: true });
+  await media.getStreamUrl(song('bcdefghijkl').uri, 'audio',
+    { quality: 'high', bypassCache: true, purpose: 'prefetch' });
+  assert.equal(JSON.stringify(bridgeCalls), JSON.stringify([
+    ['720p', { alternateClient: false, allowRemux: false, purpose: 'prefetch' }],
+    ['audio', { alternateClient: false, purpose: 'prefetch' }],
+  ]));
+  // AUTH_REQUIRED must enter the single-renewal ladder in
+  // playAudio, not end the track as a permanent error.
+  const source = fs.readFileSync(
+    path.join(__dirname, '../src/services/mediaService.js'), 'utf8');
+  const permanent = source.slice(
+    source.indexOf('const PERMANENT_AUDIO_ERRORS'),
+    source.indexOf(']);', source.indexOf('const PERMANENT_AUDIO_ERRORS')));
+  assert.ok(!permanent.includes('INNERTUBE_AUTH_REQUIRED'));
+  // Both bridges forward the purpose param to Python.
+  const windowsBridge = fs.readFileSync(path.join(__dirname,
+    '../../LomaTunes-app-for-Windows/src/adapters/YtDlpBridge.windows.js'), 'utf8');
+  assert.match(windowsBridge, /purpose: options\?\.purpose === 'prefetch'/);
+  const androidBridge = fs.readFileSync(
+    path.join(__dirname, '../src/native/YtDlpBridge.js'), 'utf8');
+  assert.match(androidBridge, /getAudioStreamWithPurpose/);
+  assert.match(androidBridge, /getVideoStreamWithPurpose/);
 });
 console.log(`${count} flip/prefetch recovery groups passed`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

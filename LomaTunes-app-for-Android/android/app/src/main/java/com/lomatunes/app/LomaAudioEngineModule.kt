@@ -161,7 +161,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     }
 
     private fun unavailableJson(stage: String = "payload", generation: Long = 0): String =
-        """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"transition":{"mode":"off","coreMode":"off","crossfadeMs":0,"autoMixMaxMs":0,"autoMixSupported":false,"state":"idle","event":"","eventSeq":0,"result":"unavailable","stage":"$stage","message":"","currentTrackId":"","nextTrackId":"","fromTrackId":"","toTrackId":"","generation":$generation,"nextGeneration":0},"error":"Motor de audio indisponivel neste build.","errorCode":"AUDIO_ENGINE_UNAVAILABLE","diagnostic":{"engine":"loma-audio-engine","stage":"$stage","code":"AUDIO_ENGINE_UNAVAILABLE","nativeCode":0,"generation":$generation}}"""
+        """{"isLoaded":false,"isPlaying":false,"mediaType":"audio","audioEngine":true,"transition":{"mode":"off","coreMode":"off","crossfadeMs":0,"state":"idle","event":"","eventSeq":0,"result":"unavailable","stage":"$stage","message":"","currentTrackId":"","nextTrackId":"","fromTrackId":"","toTrackId":"","generation":$generation,"nextGeneration":0},"error":"Motor de audio indisponivel neste build.","errorCode":"AUDIO_ENGINE_UNAVAILABLE","diagnostic":{"engine":"loma-audio-engine","stage":"$stage","code":"AUDIO_ENGINE_UNAVAILABLE","nativeCode":0,"generation":$generation}}"""
 
     private fun isAvailable(): Boolean =
         BuildConfig.LOMA_AUDIO_ENGINE_TESTING &&
@@ -486,7 +486,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
 
     /**
      * Transition bridge (same contract as Windows):
-     * setTransitionMode(mode, crossfadeMs, autoMixMaxMs),
+     * setTransitionMode(mode, crossfadeMs), mode off|crossfade.
      * prepareNext(trackJson), cancelPrepareNext(). All resolve
      * with status JSON carrying the "transition" object;
      * events also stream via lomaAudioEngineTransition.
@@ -497,12 +497,11 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     fun setTransitionMode(
         mode: String,
         crossfadeMs: Double,
-        autoMixMaxMs: Double,
         promise: Promise,
     ) {
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
         // Stored even before the first load/engine creation.
-        val status = nativeSetTransitionMode(mode, crossfadeMs, autoMixMaxMs)
+        val status = nativeSetTransitionMode(mode, crossfadeMs)
         maybeEmitTransition(status)
         promise.resolve(status)
     }
@@ -588,7 +587,6 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     private external fun nativeSetTransitionMode(
         mode: String,
         crossfadeMs: Double,
-        autoMixMaxMs: Double,
     ): String
     private external fun nativePrepareNext(
         trackId: String,

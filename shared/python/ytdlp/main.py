@@ -206,6 +206,11 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             return download_api.list_offline_files(payload.get("downloadDir"))
 
         url = str(payload.get("url", "")).strip()
+        # Extraction purpose: "prefetch" is anonymous-only in
+        # Python (no account reserve, no second pass); anything
+        # else is a track actually playing/downloading.
+        purpose = ("prefetch" if payload.get("purpose") == "prefetch"
+                   else "playback")
         if not url:
             return {"success": False, "code": "INVALID_URL", "error": "URL do vídeo não informada."}
 
@@ -225,9 +230,10 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 url, payload.get("formatId"), payload.get("type", "audio"),
                 platform=str(payload.get("platform", "") or "") or None,
                 quality=str(payload.get("quality", "1080p")),
-                alternate_client=payload.get("alternateClient") is True)
+                alternate_client=payload.get("alternateClient") is True,
+                purpose=purpose)
         if action == "audio_stream":
-            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True)
+            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True, purpose=purpose)
         if action == "video_stream":
             # alternateClient rotates the extraction client/format on a
             # flip retry (ANDROID_VR muxed MP4 before VISIONOS HLS),
@@ -240,10 +246,12 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 return stream_api.get_windows_video_stream_url(
                     url, str(payload.get("quality", "1080p")),
                     alternate_client=payload.get("alternateClient") is True,
-                    allow_remux=payload.get("allowRemux") is not False)
+                    allow_remux=payload.get("allowRemux") is not False,
+                    purpose=purpose)
             return stream_api.get_video_stream_url(
                 url, str(payload.get("quality", "1080p")),
-                alternate_client=payload.get("alternateClient") is True)
+                alternate_client=payload.get("alternateClient") is True,
+                purpose=purpose)
         if action == "video_file":
             return stream_api.get_video_file(
                 url,

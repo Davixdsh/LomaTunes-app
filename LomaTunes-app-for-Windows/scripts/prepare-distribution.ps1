@@ -114,9 +114,8 @@ foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
   Write-Host "App-local VC++ runtime: $dll"
 }
 
-# Third-party notices: Signalsmith Stretch/Linear (MIT) are compiled
-# into the executable for AutoMix time-stretch; MIT requires the
-# copyright/permission notice to ship with binary copies.
+# Third-party notices for the compiled-in audio engine
+# (miniaudio) and the bundled FFmpeg payload.
 $noticesSrc = Join-Path $root '..\shared\native\loma-audio-engine\THIRD-PARTY-NOTICES.txt'
 if (-not (Test-Path $noticesSrc -PathType Leaf) -or (Get-Item $noticesSrc).Length -eq 0) { throw "Third-party notices missing or empty: $noticesSrc" }
 Copy-Item $noticesSrc (Join-Path $DistributionDir 'THIRD-PARTY-NOTICES.txt') -Force

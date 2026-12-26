@@ -12,9 +12,10 @@ import { profileScopedKey, profileScopedKeyFor, onProfileChange } from './profil
  *   off (skip fade still runs).
  * - Audio transition (`audioTransitionMode`): 'crossfade'
  *   (default for new profiles, fixed overlap,
- *   `crossfadeDurationMs`), 'automix' (engine picks the overlap,
- *   capped by `autoMixMaxDurationMs`) or 'off'. Changing one
- *   never changes the other.
+ *   `crossfadeDurationMs`) or 'off'. A stored 'automix' from
+ *   older builds migrates to 'crossfade' at the stored
+ *   `crossfadeDurationMs`.
+ *   Changing one transition never changes the other.
  *
  * Defaults: Crossfade + visual lead ship ON for a truly new
  * profile (no stored payload) and for fields an older payload
@@ -33,16 +34,12 @@ export const TRANSITION_LEAD_DEFAULT_MS = 1500;
 export const TRANSITION_LEAD_MAX_MS = 10000;
 export const TRANSITION_LEAD_STEP_MS = 500;
 
-export const AUDIO_TRANSITION_MODES = ['off', 'crossfade', 'automix'];
+export const AUDIO_TRANSITION_MODES = ['off', 'crossfade'];
 export const AUDIO_TRANSITION_MODE_DEFAULT = 'crossfade';
 export const CROSSFADE_DURATION_DEFAULT_MS = 4000;
 export const CROSSFADE_DURATION_MIN_MS = 1000;
 export const CROSSFADE_DURATION_MAX_MS = 12000;
 export const CROSSFADE_DURATION_STEP_MS = 500;
-export const AUTOMIX_MAX_DURATION_DEFAULT_MS = 12000;
-export const AUTOMIX_MAX_DURATION_MIN_MS = 4000;
-export const AUTOMIX_MAX_DURATION_MAX_MS = 20000;
-export const AUTOMIX_MAX_DURATION_STEP_MS = 500;
 
 let cached; // undefined = not loaded yet
 let loading = null; // in-flight load for the current profile
@@ -106,6 +103,9 @@ export function normalizeTransitionLeadMs(value) {
 }
 
 export function normalizeAudioTransitionMode(value) {
+  // A stored 'automix' migrates to Crossfade, which then uses
+  // the profile's crossfadeDurationMs as-is.
+  if (value === 'automix') return 'crossfade';
   if (AUDIO_TRANSITION_MODES.includes(value)) return value;
   // Only an unset mode (new profile / older payload) gets the
   // Crossfade default; a stored value we do not recognize is not
@@ -121,15 +121,6 @@ export function normalizeCrossfadeDurationMs(value) {
     min: CROSSFADE_DURATION_MIN_MS,
     max: CROSSFADE_DURATION_MAX_MS,
     step: CROSSFADE_DURATION_STEP_MS,
-  });
-}
-
-export function normalizeAutoMixMaxDurationMs(value) {
-  return normalizeSteppedMs(value, {
-    fallback: AUTOMIX_MAX_DURATION_DEFAULT_MS,
-    min: AUTOMIX_MAX_DURATION_MIN_MS,
-    max: AUTOMIX_MAX_DURATION_MAX_MS,
-    step: AUTOMIX_MAX_DURATION_STEP_MS,
   });
 }
 
@@ -152,7 +143,6 @@ export function normalizePlayerSettings(value) {
     audioTransitionMode:
       normalizeAudioTransitionMode(value?.audioTransitionMode),
     crossfadeDurationMs: normalizeCrossfadeDurationMs(value?.crossfadeDurationMs),
-    autoMixMaxDurationMs: normalizeAutoMixMaxDurationMs(value?.autoMixMaxDurationMs),
   };
 }
 
@@ -345,8 +335,4 @@ export async function setAudioTransitionMode(mode) {
 
 export async function setCrossfadeDurationMs(value) {
   return updatePlayerSettings({ crossfadeDurationMs: value });
-}
-
-export async function setAutoMixMaxDurationMs(value) {
-  return updatePlayerSettings({ autoMixMaxDurationMs: value });
 }

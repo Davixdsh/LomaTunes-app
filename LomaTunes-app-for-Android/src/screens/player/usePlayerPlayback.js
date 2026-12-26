@@ -187,7 +187,7 @@ export default function usePlayerPlayback({
     identifyCancelRef.current = startTrackIdentification(track, applyIdentifiedTrack);
   }, [applyIdentifiedTrack]);
 
-  // Audio transition (crossfade/AutoMix), independent from the
+  // Audio transition (Crossfade), independent from the
   // LomaMix visual lead: when the mode is on and the existing
   // prefetch window resolved the next track's URL, the engine
   // prepares the overlap; the queue identity advances only when
@@ -1283,7 +1283,7 @@ export default function usePlayerPlayback({
       });
       return;
     }
-    // Skip during a running crossfade/AutoMix completes the
+    // Skip during a running crossfade completes the
     // transition: the user lands on the incoming track instead of
     // skipping past it. Before it starts, the normal next below
     // runs and loadAndPlay cancels the prepared overlap.

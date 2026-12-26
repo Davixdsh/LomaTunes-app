@@ -59,7 +59,6 @@ struct EngineHolder {
   // Settings survive load/unload; per-track fields reset on load.
   std::string transitionMode = "off";
   double crossfadeMs = 0;
-  double autoMixMaxMs = 0;
   std::string transitionState = "idle";
   std::string transitionEvent;
   uint64_t transitionEventSeq = 0;
@@ -72,8 +71,7 @@ struct EngineHolder {
   std::string transitionToTrackId;
   double nextDurationMs = 0;
   int64_t nextGeneration = 0;
-  // Cores without cancelPrepareNext keep the prepared deck;
-  // while set, the core fade stays disabled so the cancelled
+  // While set, the core fade stays disabled so a cancelled
   // track can never sound. Cleared by prepareNext/load/seek/
   // unload (core drops or replaces the prepared next itself).
   bool nextCancelledStale = false;
@@ -161,76 +159,9 @@ std::vector<std::pair<std::string, std::string>> ParseHeaders(
   return out;
 }
 
-// ---- Transition bridge core-API adaptation --------------------
-// Same compile-time detection as the Windows facade: the core
-// may or may not expose TransitionMode/setTransition/
-// cancelPrepareNext and TransitionPlanned/TransitionFallback/
-// AutoMixAnalysisCompleted yet. Without them, crossfade maps
-// to setCrossfade(bool, seconds), automix to a fixed crossfade
-// with a diagnostic stage, cancel is emulated, and
-// CrossfadeStarted/Completed + stage strings drive events.
-struct TransitionModeArg {
-  int value; // Off=0, Crossfade=1, AutoMix=2 (declared order)
-  template <typename U>
-  operator U() const {
-    return static_cast<U>(value);
-  }
-};
-template <typename E>
-concept HasSetTransition = requires(E& e) {
-  e.setTransitionMode(TransitionModeArg{0}, 0.0, 0.0);
-} || requires(E& e) {
-  e.setTransition(TransitionModeArg{0}, 0.0, 0.0);
-};
-template <typename E>
-concept HasSetTransitionMode = requires(E& e) {
-  e.setTransitionMode(TransitionModeArg{0}, 0.0, 0.0);
-};
-template <typename E>
-concept HasTransitionDiagnostics = requires(E const& e) {
-  e.transitionDiagnostics();
-};
-template <typename E>
-concept HasCancelPrepareNext = requires(E& e) { e.cancelPrepareNext(); };
-template <typename T>
-concept HasTransitionPlanned = requires { T::TransitionPlanned; };
-template <typename T>
-concept HasTransitionFallback = requires { T::TransitionFallback; };
-template <typename T>
-concept HasAutoMixAnalysisCompleted =
-    requires { T::AutoMixAnalysisCompleted; };
-
-constexpr bool kHasSetTransition =
-    HasSetTransition<loma::api::IAudioEngine>;
-constexpr bool kHasCancelPrepareNext =
-    HasCancelPrepareNext<loma::api::IAudioEngine>;
-
-template <typename T>
-bool IsTransitionPlanned(T type) {
-  if constexpr (HasTransitionPlanned<T>) {
-    return type == T::TransitionPlanned;
-  } else {
-    return false;
-  }
-}
-
-template <typename T>
-bool IsTransitionFallback(T type) {
-  if constexpr (HasTransitionFallback<T>) {
-    return type == T::TransitionFallback;
-  } else {
-    return false;
-  }
-}
-template <typename T>
-bool IsAutoMixAnalysisCompleted(T type) {
-  if constexpr (HasAutoMixAnalysisCompleted<T>) {
-    return type == T::AutoMixAnalysisCompleted;
-  } else {
-    return false;
-  }
-}
-
+// ---- Transition bridge ----------------------------------------
+// Same JS-facing contract as the Windows facade:
+// setTransitionMode(mode, crossfadeMs), mode off|crossfade.
 std::string NormalizeTransitionMode(std::string mode) {
   std::string out;
   for (char c : mode) {
@@ -239,13 +170,7 @@ std::string NormalizeTransitionMode(std::string mode) {
   }
   if (out == "off" || out == "none" || out == "disabled") return "off";
   if (out == "crossfade") return "crossfade";
-  if (out == "automix") return "automix";
   return {};
-}
-int TransitionModeValue(std::string const& mode) {
-  if (mode == "crossfade") return 1;
-  if (mode == "automix") return 2;
-  return 0;
 }
 std::string ResultName(loma::api::Result result) {
   switch (result) {
@@ -260,159 +185,42 @@ bool ValidTransitionMs(double value) {
   return std::isfinite(value) && value >= 0.0;
 }
 double ClampTransitionMs(double value) { return std::min(value, 60000.0); }
-double EffectiveCrossfadeSeconds(std::string const& mode,
-                                 double crossfadeMs,
-                                 double autoMixMaxMs) {
-  double ms = crossfadeMs;
-  if (mode == "automix") {
-    ms = crossfadeMs > 0 ? crossfadeMs : autoMixMaxMs;
-    if (crossfadeMs > 0 && autoMixMaxMs > 0)
-      ms = std::min(crossfadeMs, autoMixMaxMs);
-  }
-  return ms / 1000.0;
-}
 
-// Transition plan diagnostics (newer cores): kind/fallback
-// names by declared ordinal; plan JSON rides inside the
+// Transition plan diagnostics: plan JSON rides inside the
 // transition object as "plan" (null until a plan exists).
-inline const char* TransitionKindName(int value) {
-  switch (value) {
-    case 1: return "crossfade";
-    case 2: return "automix";
-    case 3: return "automix-fallback";
-    default: return "off";
-  }
-}
-inline const char* TransitionFallbackName(int value) {
-  switch (value) {
-    case 1: return "analysis-unavailable";
-    case 2: return "low-beat-confidence";
-    case 3: return "tempo-mismatch";
-    case 4: return "insufficient-remaining";
-    case 5: return "duration-unknown";
-    case 6: return "track-too-short";
-    default: return "none";
-  }
-}
-template <typename D>
-std::string TransitionPlanJson(D const& d) {
+std::string TransitionPlanJson(
+    loma::api::TransitionDiagnostics const& d) {
   if (!d.hasPlan) return "null";
   auto num = [](double v) { return std::to_string(v); };
   std::string out = "{\"hasPlan\":true,\"valid\":";
-  // Older cores have no validPlan; report false rather than
-  // presenting an unverified plan as an executable fade.
-  if constexpr (requires { d.validPlan; }) {
-    out += d.validPlan ? "true" : "false";
-  } else {
-    out += "false";
-  }
+  out += d.validPlan ? "true" : "false";
+  out += ",\"validPlan\":";
+  out += d.validPlan ? "true" : "false";
   out += ",\"kind\":\"";
-  out += TransitionKindName(static_cast<int>(d.kind));
+  out += loma::api::toString(d.kind);
   out += "\",\"fallbackReason\":\"";
-  out += TransitionFallbackName(static_cast<int>(d.fallbackReason));
-  out += "\",\"beatAligned\":";
-  out += d.beatAligned ? "true" : "false";
-  out += ",\"phraseAligned\":";
-  out += d.phraseAligned ? "true" : "false";
-  out += ",\"barAligned\":";
-  out += d.barAligned ? "true" : "false";
-  out += ",\"fadeSeconds\":" + num(d.fadeSeconds);
+  out += loma::api::toString(d.fallbackReason);
+  out += "\",\"fadeSeconds\":" + num(d.fadeSeconds);
   out += ",\"startInSeconds\":" + num(d.startInSeconds);
   out += ",\"exitSeconds\":" + num(d.exitSeconds);
   out += ",\"entrySeconds\":" + num(d.entrySeconds);
-  out += ",\"currentBpm\":" + num(d.currentBpm);
-  out += ",\"nextBpm\":" + num(d.nextBpm);
-  out += ",\"currentBpmConfidence\":" + num(d.currentBpmConfidence);
-  out += ",\"nextBpmConfidence\":" + num(d.nextBpmConfidence);
-  out += ",\"tempoRatio\":" + num(d.tempoRatio);
-  out += ",\"timeStretchRatio\":" + num(d.timeStretchRatio);
-  out += ",\"vocalOverlapSeconds\":" + num(d.vocalOverlapSeconds);
-  out += ",\"planScore\":" + num(d.planScore);
-  out += ",\"hasCurrentLoudness\":";
-  out += d.hasCurrentLoudness ? "true" : "false";
-  out += ",\"hasNextLoudness\":";
-  out += d.hasNextLoudness ? "true" : "false";
-  out += ",\"currentLoudnessDb\":" + num(d.currentLoudnessDb);
-  out += ",\"nextLoudnessDb\":" + num(d.nextLoudnessDb);
-  out += ",\"loudnessCompDb\":" + num(d.loudnessCompDb);
-  out += ",\"currentEnergy\":" + num(d.currentEnergy);
-  out += ",\"currentTailVocalActivity\":" +
-         num(d.currentTailVocalActivity);
-  out += ",\"nextHeadVocalActivity\":" + num(d.nextHeadVocalActivity);
-  out += ",\"nextEnergy\":" + num(d.nextEnergy);
   out += ",\"planRevision\":" + std::to_string(d.planRevision);
   out += "}";
   return out;
 }
-template <typename Ev>
-bool PlanFromEvent(Ev const& ev, std::string& planJson,
+bool PlanFromEvent(loma::api::Event const& ev, std::string& planJson,
                    std::string& planKind, std::string& fallback) {
-  if constexpr (requires { ev.transition.hasPlan; }) {
-    if (!ev.transition.hasPlan) return false;
-    planJson = TransitionPlanJson(ev.transition);
-    planKind =
-        TransitionKindName(static_cast<int>(ev.transition.kind));
-    fallback = TransitionFallbackName(
-        static_cast<int>(ev.transition.fallbackReason));
-    return true;
-  } else {
-    (void)ev; (void)planJson; (void)planKind; (void)fallback;
-    return false;
-  }
-}
-
-// Templated so if-constexpr discards branches naming core
-// methods that a given header may not declare.
-template <typename E>
-loma::api::Result ApplyTransitionImpl(E& engine,
-                                      std::string const& mode,
-                                      double fadeMs, double maxMs,
-                                      bool stale) {
-  if constexpr (HasSetTransitionMode<E>) {
-    const int value = stale ? 0 : TransitionModeValue(mode);
-    return engine.setTransitionMode(TransitionModeArg{value},
-                                    fadeMs / 1000.0, maxMs / 1000.0);
-  } else if constexpr (HasSetTransition<E>) {
-    const int value = stale ? 0 : TransitionModeValue(mode);
-    return engine.setTransition(TransitionModeArg{value},
-                                fadeMs / 1000.0, maxMs / 1000.0);
-  } else {
-    return engine.setCrossfade(
-        mode != "off" && !stale,
-        EffectiveCrossfadeSeconds(mode, fadeMs, maxMs));
-  }
-}
-template <typename E>
-bool CancelPrepareImpl(E& engine, loma::api::Result& result) {
-  if constexpr (HasCancelPrepareNext<E>) {
-    result = engine.cancelPrepareNext();
-    return result == loma::api::Result::Success ||
-           result == loma::api::Result::InProgress;
-  } else {
-    (void)engine; (void)result;
-    return false;
-  }
-}
-template <typename E, typename Store>
-void RefreshPlanImpl(E& engine, Store&& store) {
-  if constexpr (HasTransitionDiagnostics<E>) {
-    auto diag = engine.transitionDiagnostics();
-    if (!diag.hasPlan) return;
-    store(TransitionPlanJson(diag),
-          std::string(
-              TransitionKindName(static_cast<int>(diag.kind))));
-  } else {
-    (void)engine; (void)store;
-  }
+  if (!ev.transition.hasPlan) return false;
+  planJson = TransitionPlanJson(ev.transition);
+  planKind = loma::api::toString(ev.transition.kind);
+  fallback = loma::api::toString(ev.transition.fallbackReason);
+  return true;
 }
 
 // Caller holds holder.mutex.
 std::string CoreModeLocked(EngineHolder const& h) {
   if (h.transitionMode == "off" || h.nextCancelledStale) return "off";
-  if (h.transitionMode == "automix" &&
-      (!kHasSetTransition || h.transitionPlanKind == "automix-fallback"))
-    return "crossfade";
-  return h.transitionMode;
+  return "crossfade";
 }
 std::string TransitionJsonLocked(EngineHolder const& h) {
   std::ostringstream out;
@@ -420,10 +228,6 @@ std::string TransitionJsonLocked(EngineHolder const& h) {
       << "\",\"coreMode\":\"" << JsonEscape(CoreModeLocked(h))
       << "\",\"crossfadeMs\":"
       << static_cast<int64_t>(h.crossfadeMs)
-      << ",\"autoMixMaxMs\":"
-      << static_cast<int64_t>(h.autoMixMaxMs)
-      << ",\"autoMixSupported\":"
-      << (kHasSetTransition ? "true" : "false")
       << ",\"state\":\"" << JsonEscape(h.transitionState)
       << "\",\"event\":\"" << JsonEscape(h.transitionEvent)
       << "\",\"eventSeq\":" << h.transitionEventSeq
@@ -462,27 +266,28 @@ loma::api::Result ApplyTransitionToCore() {
   EngineHolder& h = Holder();
   if (!h.engine) return loma::api::Result::Success;
   std::string mode;
-  double fadeMs = 0, maxMs = 0;
+  double fadeMs = 0;
   bool stale = false;
   {
     std::lock_guard lock(h.mutex);
     mode = h.transitionMode;
     fadeMs = h.crossfadeMs;
-    maxMs = h.autoMixMaxMs;
     stale = h.nextCancelledStale;
   }
-  return ApplyTransitionImpl(*h.engine, mode, fadeMs, maxMs, stale);
+  const auto coreMode = (mode == "off" || stale)
+                            ? loma::api::TransitionMode::Off
+                            : loma::api::TransitionMode::Crossfade;
+  return h.engine->setTransitionMode(coreMode, fadeMs / 1000.0);
 }
 
 void RefreshPlan() {
   EngineHolder& h = Holder();
   if (!h.engine) return;
-  RefreshPlanImpl(*h.engine, [&h](std::string planJson,
-                                  std::string planKind) {
-    std::lock_guard lock(h.mutex);
-    h.transitionPlanJson = std::move(planJson);
-    h.transitionPlanKind = std::move(planKind);
-  });
+  const auto diag = h.engine->transitionDiagnostics();
+  if (!diag.hasPlan) return;
+  std::lock_guard lock(h.mutex);
+  h.transitionPlanJson = TransitionPlanJson(diag);
+  h.transitionPlanKind = loma::api::toString(diag.kind);
 }
 
 std::string StatusJson(bool didJustFinish) {
@@ -575,8 +380,7 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
   // from creation; default mode is off (unchanged playback).
   config.crossfadeEnabled =
       h.transitionMode != "off" && !h.nextCancelledStale;
-  config.crossfadeSeconds = EffectiveCrossfadeSeconds(
-      h.transitionMode, h.crossfadeMs, h.autoMixMaxMs);
+  config.crossfadeSeconds = h.crossfadeMs / 1000.0;
   config.prebufferMs = 500;
   config.prebufferTimeoutMs = 20000;
   h.engine = loma::api::createAudioEngine(config);
@@ -594,11 +398,8 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
         }
       }
       using loma::api::EventType;
-      // Transition events from newer cores; on older cores
-      // these are always false and CrossfadeStarted/Completed
-      // plus diagnostic stage strings carry the same states.
       // Kotlin's ticker surfaces eventSeq changes to JS.
-      if (IsTransitionPlanned(ev.type)) {
+      if (ev.type == EventType::TransitionPlanned) {
         if (!ev.trackId.empty() && ev.trackId != holder.currentTrackId)
           holder.transitionToTrackId = ev.trackId;
         holder.transitionStage = ev.stage;
@@ -610,21 +411,6 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
         }
         holder.transitionMessage = ev.message;
         RecordTransitionLocked(holder, "transitionPlanned", "planned");
-      } else if (IsTransitionFallback(ev.type)) {
-        if (!ev.trackId.empty() && ev.trackId != holder.currentTrackId)
-          holder.transitionToTrackId = ev.trackId;
-        holder.transitionStage = ev.stage;
-        holder.transitionMessage = ev.message;
-        holder.transitionResult = "failure";
-        RecordTransitionLocked(holder, "transitionFallback",
-                               "fallback");
-      } else if (IsAutoMixAnalysisCompleted(ev.type)) {
-        holder.transitionStage = ev.stage;
-        holder.transitionMessage = ev.message;
-        RecordTransitionLocked(
-            holder, "autoMixAnalysisCompleted",
-            holder.transitionState == "idle" ? "preparing"
-                                             : holder.transitionState);
       } else if (ev.type == EventType::CrossfadeStarted) {
         holder.transitionFromTrackId = holder.currentTrackId;
         holder.transitionToTrackId = holder.nextTrackId;
@@ -713,7 +499,6 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
               ev.trackId == holder.nextTrackId &&
               ev.trackId != holder.currentTrackId) ||
              ev.stage.find("transition") != std::string::npos ||
-             ev.stage.find("automix") != std::string::npos ||
              ev.stage.find("crossfade") != std::string::npos ||
              ev.stage.find("prepare-next") != std::string::npos);
         if (nextRelated) {
@@ -750,8 +535,6 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCreate(
     holder.loadCv.notify_all();
   });
   lock.unlock();
-  // Newer cores take the full mode (incl. automix) here;
-  // older cores already got the mapped crossfade via Config.
   ApplyTransitionToCore();
   return JNI_TRUE;
 }
@@ -971,13 +754,11 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetMuted(
 }
 JNIEXPORT jstring JNICALL
 Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetTransitionMode(
-    JNIEnv* env, jobject, jstring mode, jdouble crossfadeMs,
-    jdouble autoMixMaxMs) {
+    JNIEnv* env, jobject, jstring mode, jdouble crossfadeMs) {
   EngineHolder& h = Holder();
   const std::string normalized =
       NormalizeTransitionMode(ToString(env, mode));
-  if (normalized.empty() || !ValidTransitionMs(crossfadeMs) ||
-      !ValidTransitionMs(autoMixMaxMs)) {
+  if (normalized.empty() || !ValidTransitionMs(crossfadeMs)) {
     {
       std::lock_guard lock(h.mutex);
     h.transitionResult = "failure";
@@ -989,15 +770,13 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetTransitionMode(
     return env->NewStringUTF(StatusJson(false).c_str());
   }
   std::string previousMode;
-  double previousFadeMs = 0, previousMaxMs = 0;
+  double previousFadeMs = 0;
   {
     std::lock_guard lock(h.mutex);
     previousMode = h.transitionMode;
     previousFadeMs = h.crossfadeMs;
-    previousMaxMs = h.autoMixMaxMs;
     h.transitionMode = normalized;
     h.crossfadeMs = ClampTransitionMs(crossfadeMs);
-    h.autoMixMaxMs = ClampTransitionMs(autoMixMaxMs);
   }
   // No engine yet is success: settings apply on creation/load.
   const auto result = ApplyTransitionToCore();
@@ -1008,7 +787,6 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetTransitionMode(
     if (failed) {
       h.transitionMode = previousMode;
       h.crossfadeMs = previousFadeMs;
-      h.autoMixMaxMs = previousMaxMs;
       h.transitionResult = ResultName(result);
       h.transitionStage = "transition-mode";
       h.transitionMessage = "O motor recusou o modo de transicao.";
@@ -1016,15 +794,8 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeSetTransitionMode(
                              h.transitionState);
     } else {
       h.transitionResult = ResultName(result);
-      h.transitionStage =
-          normalized == "automix" && !kHasSetTransition
-              ? "automix-fallback-crossfade"
-              : "transition-mode";
-      h.transitionMessage =
-          normalized == "automix" && !kHasSetTransition
-              ? "AutoMix sem suporte no nucleo atual; usando "
-                "crossfade fixo."
-              : "";
+      h.transitionStage = "transition-mode";
+      h.transitionMessage = "";
       RecordTransitionLocked(h, "transitionModeChanged",
                              h.transitionState);
     }
@@ -1154,8 +925,11 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCancelPrepareNext(
   }
   auto result = loma::api::Result::Success;
   bool coreCancelled = false;
-  if (h.engine && hadNext)
-    coreCancelled = CancelPrepareImpl(*h.engine, result);
+  if (h.engine && hadNext) {
+    result = h.engine->cancelPrepareNext();
+    coreCancelled = result == loma::api::Result::Success ||
+                    result == loma::api::Result::InProgress;
+  }
   if ((wasCrossfading ||
        result == loma::api::Result::InvalidState) &&
       !coreCancelled) {
@@ -1175,8 +949,8 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCancelPrepareNext(
   {
     std::lock_guard lock(h.mutex);
     if (hadNext && !coreCancelled) {
-      // Older core keeps the deck: disable the fade until
-      // prepareNext/load/seek replaces or drops it.
+      // No engine to cancel on: disable the fade until
+      // prepareNext/load/seek replaces or drops the deck.
       h.nextCancelledStale = true;
       result = loma::api::Result::Success;
     }
@@ -1189,7 +963,7 @@ Java_com_lomatunes_app_LomaAudioEngineModule_nativeCancelPrepareNext(
     h.transitionResult = ResultName(result);
     h.transitionStage = "cancel-prepare-next";
     h.transitionMessage =
-        hadNext && !coreCancelled && !kHasCancelPrepareNext
+        hadNext && !coreCancelled
             ? "Cancelamento emulado: fade desativado ate a "
               "proxima preparacao."
             : "";
