@@ -76,7 +76,7 @@ test('panel position is converted from window to overlay-local coordinates', () 
   // The menu measures its own overlay rect on open...
   assert.match(menu, /ref=\{overlayRef\}/);
   assert.match(menu, /node\.measureInWindow\(\(x, y, width, height\) => \{/);
-  assert.match(menu, /setOverlayOrigin\(\{ x, y, width, height \}\)/);
+  assert.match(menu, /applyOverlayOrigin\(\{ x, y, width, height \}\)/);
   // ...and converts left/top/bottom through it instead of using
   // window coordinates raw.
   assert.match(menu, /left: panelStyle\.left - overlayOrigin\.x/);
@@ -88,7 +88,7 @@ test('panel position is converted from window to overlay-local coordinates', () 
   // no stale rect reused on the next open.
   assert.match(menu, /opacity: overlayOrigin && settingsLoaded \? 1 : 0/);
   assert.match(menu, /pointerEvents=\{overlayOrigin && settingsLoaded \? 'auto' : 'none'\}/);
-  assert.match(menu, /setOverlayOrigin\(null\)/);
+  assert.match(menu, /applyOverlayOrigin\(null\)/);
 });
 
 test('slider grant rejects insane locationX instead of jumping to an extreme', () => {
@@ -127,4 +127,39 @@ test('scroll lock resets on slider unmount and on menu close', () => {
   // it cannot survive into the next open.
   assert.match(menu, /\} else \{\s*setSliderDragging\(false\);\s*\}/);
   assert.match(menu, /if \(!visible\) \{\s*\/\/ Closed mid-drag[^\n]*\n[^\n]*\n\s*setSliderDragging\(false\);/);
+});
+
+test('measureInWindow that never answers falls back instead of hanging', () => {
+  // Button measure (Player): timeout opens unanchored (the
+  // menu's bottom-right fallback); a late callback still
+  // anchors, but only for the attempt that is still current --
+  // closing invalidates it so it cannot reopen the menu.
+  assert.match(player, /const timer = setTimeout\(\(\) => open\(null\), 400\);/);
+  assert.match(player, /if \(attempt !== playerSettingsMenuAttemptRef\.current\) return;/);
+  assert.match(player, /const closePlayerSettingsMenu = \(\) => \{\s*\/\/ Invalidate any measure still in flight[^\n]*\n[^\n]*\n\s*playerSettingsMenuAttemptRef\.current \+= 1;/);
+  assert.match(player, /onClose=\{closePlayerSettingsMenu\}/);
+  // Invalid rects are treated as unanchored, never as NaN
+  // panel coordinates.
+  assert.match(player, /\[x, y, width, height\]\.every\(Number\.isFinite\) && width > 0/);
+  // Overlay measure (menu): timeout applies the window-fill
+  // origin so the panel becomes visible/touchable; a late
+  // callback corrects it, and a resize remeasure that times
+  // out keeps the previous origin instead of the guess.
+  assert.match(menu, /timer = setTimeout\(fallback, 400\);/);
+  assert.match(menu, /const fallback = \(\) => \{\s*if \(!alive \|\| answered\) return;/);
+  assert.match(menu, /if \(!overlayOriginRef\.current\) \{\s*applyOverlayOrigin\(\{\s*x: 0, y: 0, width: windowWidth, height: windowHeight,\s*\}\);/);
+  assert.match(menu, /answered = true;\s*clearTimeout\(timer\);/);
+});
+
+test('anchor is remeasured when the container resizes while open', () => {
+  // The anchor rect is measured at open; resize/F11/rotation
+  // moves the button, so the effect keyed on the measured
+  // container size remeasures it (skipping when the size the
+  // anchor was taken at is still current).
+  assert.match(player, /playerSettingsAnchorDimsRef\.current = dims;/);
+  assert.match(player, /if \(dims && dims\.width === screenWidth\s*&& dims\.height === screenHeight\) \{\s*return undefined;\s*\}/);
+  assert.match(player, /\}, \[playerSettingsMenuVisible, screenWidth, screenHeight\]\);/);
+  // A remeasure that never answers drops the stale rect to
+  // the unanchored fallback instead of positioning from it.
+  assert.match(player, /setTimeout\(\(\) => \{\s*if \(attempt !== playerSettingsMenuAttemptRef\.current\) return;[\s\S]*?setPlayerSettingsAnchor\(null\);\s*\}, 400\);/);
 });

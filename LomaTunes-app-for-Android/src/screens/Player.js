@@ -300,18 +300,85 @@ export default function PlayerScreen({ route, navigation }) {
   // on screen (Davi 2026-12-26).
   const [playerSettingsAnchor, setPlayerSettingsAnchor] = useState(null);
   const playerSettingsButtonRef = useRef(null);
+  // One token per open/remeasure attempt: a measureInWindow
+  // callback that arrives after its attempt was superseded
+  // (closed, reopened, resized again) must not move or reopen
+  // the menu. The container size the anchor was measured at
+  // is kept so a resize while open triggers a remeasure.
+  const playerSettingsMenuAttemptRef = useRef(0);
+  const playerSettingsAnchorDimsRef = useRef(null);
   const openPlayerSettingsMenu = () => {
+    const attempt = ++playerSettingsMenuAttemptRef.current;
+    const dims = { width: screenWidth, height: screenHeight };
+    let opened = false;
+    const open = (anchor) => {
+      if (attempt !== playerSettingsMenuAttemptRef.current) return;
+      playerSettingsAnchorDimsRef.current = dims;
+      setPlayerSettingsAnchor(anchor);
+      if (!opened) {
+        opened = true;
+        setPlayerSettingsMenuVisible(true);
+      }
+    };
+    const node = playerSettingsButtonRef.current;
+    if (node && node.measureInWindow) {
+      // measureInWindow can simply never call back (unmounted
+      // or unmeasured host): open unanchored (the menu's
+      // bottom-right fallback) instead of never opening. A
+      // late callback still anchors the open menu correctly.
+      const timer = setTimeout(() => open(null), 400);
+      node.measureInWindow((x, y, width, height) => {
+        clearTimeout(timer);
+        open([x, y, width, height].every(Number.isFinite) && width > 0
+          ? { x, y, width, height } : null);
+      });
+    } else {
+      open(null);
+    }
+  };
+  const closePlayerSettingsMenu = () => {
+    // Invalidate any measure still in flight so its callback
+    // cannot reopen or re-anchor a closed menu.
+    playerSettingsMenuAttemptRef.current += 1;
+    setPlayerSettingsMenuVisible(false);
+  };
+  // Resize/F11/rotation while the menu is open moves the
+  // three-dot button, but the anchor is a rect measured at
+  // open: remeasure it against the new container size (the
+  // menu already remeasures its own overlay). If that measure
+  // never answers, drop to the unanchored fallback rather
+  // than positioning from the stale rect; a late callback
+  // re-anchors.
+  useEffect(() => {
+    if (!playerSettingsMenuVisible) return undefined;
+    const dims = playerSettingsAnchorDimsRef.current;
+    if (dims && dims.width === screenWidth
+      && dims.height === screenHeight) {
+      return undefined;
+    }
+    const attempt = ++playerSettingsMenuAttemptRef.current;
+    const timer = setTimeout(() => {
+      if (attempt !== playerSettingsMenuAttemptRef.current) return;
+      playerSettingsAnchorDimsRef.current = {
+        width: screenWidth, height: screenHeight,
+      };
+      setPlayerSettingsAnchor(null);
+    }, 400);
     const node = playerSettingsButtonRef.current;
     if (node && node.measureInWindow) {
       node.measureInWindow((x, y, width, height) => {
-        setPlayerSettingsAnchor({ x, y, width, height });
-        setPlayerSettingsMenuVisible(true);
+        clearTimeout(timer);
+        if (attempt !== playerSettingsMenuAttemptRef.current) return;
+        playerSettingsAnchorDimsRef.current = {
+          width: screenWidth, height: screenHeight,
+        };
+        setPlayerSettingsAnchor(
+          [x, y, width, height].every(Number.isFinite) && width > 0
+            ? { x, y, width, height } : null);
       });
-    } else {
-      setPlayerSettingsAnchor(null);
-      setPlayerSettingsMenuVisible(true);
     }
-  };
+    return () => clearTimeout(timer);
+  }, [playerSettingsMenuVisible, screenWidth, screenHeight]);
   const miniPlayerVisibleRef = useRef(isMiniPlayerVisible());
   useEffect(() => onMiniPlayerVisibilityChange((visible) => {
     miniPlayerVisibleRef.current = visible;
@@ -1018,7 +1085,7 @@ export default function PlayerScreen({ route, navigation }) {
       visible={playerSettingsMenuVisible}
       anchor={playerSettingsAnchor}
       track={currentTrack}
-      onClose={() => setPlayerSettingsMenuVisible(false)}
+      onClose={closePlayerSettingsMenu}
     />
   );
   const preferencesModal = <MusicPreferencesModal visible={showMusicPreferences} track={currentTrack} playingAudioSource={getActiveAudioSource(currentTrack)} onClose={closeMusicPreferences} onChanged={preferencesChanged} />;

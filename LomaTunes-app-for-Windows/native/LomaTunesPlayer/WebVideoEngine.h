@@ -78,8 +78,11 @@ class WebVideoEngine {
   // Controller creation is async, so a Load may already be
   // queued when Attach arrives; Attach applies the recorded
   // surface visibility and the page-ready handshake releases
-  // the queued load. Detach stops playback so a torn-down
-  // island never keeps a clip (or its processes) alive.
+  // the queued load. An Attach from an older generation than
+  // the surface still creating or already attached is ignored
+  // (and hidden): it must not replace the newer surface.
+  // Detach stops playback so a torn-down island never keeps a
+  // clip (or its processes) alive.
   void Attach(winrt::Microsoft::Web::WebView2::Core::
                   CoreWebView2CompositionController const& controller,
               winrt::Microsoft::UI::Dispatching::DispatcherQueue const&

@@ -43,6 +43,17 @@ export const AUTOMIX_MAX_DURATION_STEP_MS = 500;
 let cached; // undefined = not loaded yet
 let loading = null; // in-flight load for the current profile
 let cacheGeneration = 0; // bumped on profile change
+// Setters are serialized on this chain: concurrent setters
+// must merge onto each other's result and write in call order,
+// never race two read-modify-write cycles where the last
+// storage write silently drops the other patch.
+let updateQueue = Promise.resolve();
+// Newest settings each profile key has been set to in this
+// session, including a write still queued/in flight. A setter
+// merges onto this (not a possibly stale cache/storage read)
+// so a patch queued before a profile switch -- and a switch
+// back before its write landed -- is never lost or reverted.
+const lastUpdateByKey = new Map();
 const listeners = new Set();
 
 onProfileChange(() => {
@@ -141,36 +152,50 @@ export function onPlayerSettingsChange(callback) {
   return () => listeners.delete(callback);
 }
 
+async function loadStoredSettings(key) {
+  try {
+    const raw = await AsyncStorage.getItem(key);
+    if (raw == null) {
+      // No stored payload: genuinely new profile, defaults
+      // (Crossfade on) apply.
+      return normalizePlayerSettings(null);
+    }
+    const parsed = JSON.parse(raw);
+    // A stored payload that is not a settings object is
+    // corrupt, not new: never enable Crossfade from it.
+    return parsed && typeof parsed === 'object'
+      && !Array.isArray(parsed)
+      ? normalizePlayerSettings(parsed)
+      : notLoadedSettings();
+  } catch (_) {
+    // Corrupt JSON or unreadable storage: safe off state,
+    // not the new-profile default.
+    return notLoadedSettings();
+  }
+}
+
 export async function getPlayerSettings() {
   if (cached !== undefined) return cached;
   if (loading) return loading;
   const generation = cacheGeneration;
   const key = profileScopedKey(KEY);
+  // A setter queued before a switch away and back may not have
+  // written this profile yet; reading storage before it lands
+  // would cache (and notify) the pre-patch settings. Wait for
+  // the writes queued so far -- setters never call this, so
+  // the chain cannot deadlock on itself.
+  const pendingWrites = updateQueue;
   loading = (async () => {
-    let settings;
-    try {
-      const raw = await AsyncStorage.getItem(key);
-      if (raw == null) {
-        // No stored payload: genuinely new profile, defaults
-        // (Crossfade on) apply.
-        settings = normalizePlayerSettings(null);
-      } else {
-        const parsed = JSON.parse(raw);
-        // A stored payload that is not a settings object is
-        // corrupt, not new: never enable Crossfade from it.
-        settings = parsed && typeof parsed === 'object'
-          && !Array.isArray(parsed)
-          ? normalizePlayerSettings(parsed)
-          : notLoadedSettings();
-      }
-    } catch (_) {
-      // Corrupt JSON or unreadable storage: safe off state,
-      // not the new-profile default.
-      settings = notLoadedSettings();
-    }
+    await pendingWrites;
+    const settings = await loadStoredSettings(key);
     // A profile switch during the load must not cache the
-    // previous profile's settings under the new one.
-    if (generation === cacheGeneration) cached = settings;
+    // previous profile's settings under the new one, and a
+    // setter that landed during the load must not be reverted
+    // by the older read: the cache already holds newer values.
+    if (generation === cacheGeneration) {
+      if (cached === undefined) cached = settings;
+      return cached;
+    }
     return settings;
   })();
   try {
@@ -180,16 +205,43 @@ export async function getPlayerSettings() {
   }
 }
 
-async function updatePlayerSettings(patch) {
-  const current = await getPlayerSettings();
-  // Normalize the merged object so a partial patch can never drop
-  // or corrupt the fields it does not mention (migration safety).
-  cached = normalizePlayerSettings({ ...current, ...patch });
-  try {
-    await AsyncStorage.setItem(profileScopedKey(KEY), JSON.stringify(cached));
-  } catch (_) {}
-  notify();
-  return cached;
+function updatePlayerSettings(patch) {
+  // Capture the profile at call time: a switch while this
+  // update is queued/loading/writing must not redirect the
+  // patch into the incoming profile's storage or cache. The
+  // write still lands under the profile it was made for.
+  const generation = cacheGeneration;
+  const key = profileScopedKey(KEY);
+  const run = updateQueue.then(async () => {
+    // Base for the merge, newest first: this profile's last
+    // queued/applied update, then the loaded cache (only when
+    // still on that profile), then its stored payload. Reading
+    // storage directly -- not getPlayerSettings -- keeps a
+    // setter for the outgoing profile from loading (or joining
+    // a load of) the incoming profile's settings.
+    let current = lastUpdateByKey.get(key);
+    if (!current && generation === cacheGeneration
+      && cached !== undefined) {
+      current = cached;
+    }
+    if (!current) current = await loadStoredSettings(key);
+    // Normalize the merged object so a partial patch can never drop
+    // or corrupt the fields it does not mention (migration safety).
+    const next = normalizePlayerSettings({ ...current, ...patch });
+    lastUpdateByKey.set(key, next);
+    if (generation === cacheGeneration) cached = next;
+    try {
+      await AsyncStorage.setItem(key, JSON.stringify(next));
+    } catch (_) {}
+    // Notify only while still on the profile the patch belongs
+    // to: listeners must never receive the outgoing profile's
+    // settings as the incoming profile's.
+    if (generation === cacheGeneration) notify();
+    return next;
+  });
+  // Keep the chain alive for the next setter whatever happens.
+  updateQueue = run.then(() => undefined, () => undefined);
+  return run;
 }
 
 export async function setTransitionLeadMs(value) {

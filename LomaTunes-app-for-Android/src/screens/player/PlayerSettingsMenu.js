@@ -166,6 +166,11 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
   // adjacent to the button on every host (Android, Windows
   // audio overscan, Windows video) without hard-coding offsets.
   const [overlayOrigin, setOverlayOrigin] = useState(null);
+  const overlayOriginRef = useRef(null);
+  const applyOverlayOrigin = (origin) => {
+    overlayOriginRef.current = origin;
+    setOverlayOrigin(origin);
+  };
   // Natural (unclamped) panel content height, for deciding
   // whether the panel fits below the button before flipping up.
   const [panelContentHeight, setPanelContentHeight] = useState(0);
@@ -312,22 +317,53 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
   // from before a resize/scroll change.
   useEffect(() => {
     if (!visible) {
-      setOverlayOrigin(null);
+      applyOverlayOrigin(null);
       return undefined;
     }
     let alive = true;
+    let answered = false;
+    // measureInWindow can simply never call back: without a
+    // timeout the panel would stay invisible and untouchable
+    // for the whole open. Fall back to assuming the overlay
+    // fills the window (the Android/video-host geometry); a
+    // late callback still corrects the origin. On a resize
+    // remeasure, keeping the previous origin beats the
+    // window-fill guess (wrong on the overscan host), so the
+    // fallback only applies when nothing was measured yet.
+    const fallback = () => {
+      if (!alive || answered) return;
+      answered = true;
+      if (!overlayOriginRef.current) {
+        applyOverlayOrigin({
+          x: 0, y: 0, width: windowWidth, height: windowHeight,
+        });
+      }
+    };
     const node = overlayRef.current;
+    let timer = null;
     if (node && node.measureInWindow) {
+      timer = setTimeout(fallback, 400);
       node.measureInWindow((x, y, width, height) => {
-        if (alive) setOverlayOrigin({ x, y, width, height });
+        if (!alive) return;
+        answered = true;
+        clearTimeout(timer);
+        if ([x, y, width, height].every(Number.isFinite)
+          && width > 0 && height > 0) {
+          applyOverlayOrigin({ x, y, width, height });
+        } else if (!overlayOriginRef.current) {
+          applyOverlayOrigin({
+            x: 0, y: 0, width: windowWidth, height: windowHeight,
+          });
+        }
       });
     } else {
-      // No way to measure: assume the overlay fills the window
-      // (the Android/video-host geometry) instead of leaving
-      // the panel invisible forever.
-      setOverlayOrigin({ x: 0, y: 0, width: windowWidth, height: windowHeight });
+      fallback();
     }
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, windowWidth, windowHeight]);
 
   if (!visible && !lyricsVisible) return null;

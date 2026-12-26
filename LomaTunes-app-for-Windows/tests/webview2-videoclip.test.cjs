@@ -196,6 +196,27 @@ test('teardown during async creation settles Load; stale failure keeps attached 
   assert.match(src, /void WebVideoEngine::NotifyFailure[\s\S]*m_cv\.notify_all\(\);[\s\S]*SetSurfaceVisible\(false\);[\s\S]*Notify\(false\);/);
 });
 
+test('stale Attach generation never replaces the newer surface', () => {
+  const src = web();
+  const attach = src.slice(src.indexOf('void WebVideoEngine::Attach'),
+    src.indexOf('void WebVideoEngine::Detach'));
+  // Older than the surface still creating or already attached
+  // (or no generation at all): rejected under the same lock,
+  // before m_controller/core/page readiness are touched.
+  assert.match(attach, /stale = surfaceGeneration == 0 \|\|\s*surfaceGeneration < m_pendingSurfaceGeneration \|\|\s*\(m_controller &&\s*surfaceGeneration < m_attachedSurfaceGeneration\);/);
+  assert.ok(attach.indexOf('stale = surfaceGeneration') <
+    attach.indexOf('m_controller = controller;'),
+    'stale guard precedes replacing the controller');
+  assert.match(attach, /if \(stale\) \{\s*player_log::Write\("webvideo attach stale surface ignored"\);/);
+  // The rejected controller is hidden, but never the one the
+  // engine is actually using, and StartCore never runs for it.
+  assert.match(attach, /hideStale = !SameController\(m_controller, controller\);/);
+  assert.match(attach, /if \(hideStale\) \{[\s\S]*controller\.IsVisible\(false\);[\s\S]*\}\s*return;\s*\}/);
+  assert.ok(attach.indexOf('attach stale surface ignored') <
+    attach.indexOf('StartCore(controller);'),
+    'stale Attach returns before StartCore');
+});
+
 test('remote MP4 proxy: chunked ranges, exact 200/206, expired status', () => {
   const src = web();
   assert.match(src, /AddWebResourceRequestedFilter\(\s*L"https:\/\/\*\.googlevideo\.com\/\*"/);

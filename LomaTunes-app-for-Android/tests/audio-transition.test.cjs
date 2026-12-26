@@ -18,6 +18,50 @@ function settingsEnv() {
   return { h, profile, svc: h.load('src/services/playerSettingsService.js') };
 }
 
+// Settings env with holdable storage reads/writes, to drive
+// the setter races deterministically.
+function deferredSettingsEnv() {
+  const profile = { id: 'p1', listener: null };
+  const stored = new Map();
+  const writes = [];
+  const reads = [];
+  let holdWrites = false;
+  let holdReads = false;
+  const storage = {
+    getItem: (key) => (holdReads
+      ? new Promise((resolve) => {
+        reads.push(() => resolve(stored.get(key) || null));
+      })
+      : Promise.resolve(stored.get(key) || null)),
+    setItem: (key, value) => (holdWrites
+      ? new Promise((resolve) => {
+        writes.push({
+          key,
+          value,
+          release: () => { stored.set(key, value); resolve(); },
+        });
+      })
+      : (stored.set(key, value), Promise.resolve())),
+  };
+  const h = harness({
+    './profileService': {
+      profileScopedKey: (key) => `${profile.id}:${key}`,
+      onProfileChange: (fn) => { profile.listener = fn; },
+    },
+    '@react-native-async-storage/async-storage': storage,
+  });
+  return {
+    profile,
+    stored,
+    writes,
+    reads,
+    svc: h.load('src/services/playerSettingsService.js'),
+    setHoldWrites: (value) => { holdWrites = value; },
+    setHoldReads: (value) => { holdReads = value; },
+  };
+}
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
 const track = (id) => ({
   id, uri: `https://youtube.com/watch?v=${id}`, title: `Song ${id}`, artist: 'Artist',
 });
@@ -213,6 +257,114 @@ async function plannedController(calls = [], overrides) {
     const back = await svc.getPlayerSettings();
     assert.equal(back.audioTransitionMode, 'automix');
     assert.equal(back.transitionLeadMs, 500, 'stored choice preserved per profile');
+  });
+
+  await test('concurrent setters merge and write in call order', async () => {
+    const env = deferredSettingsEnv();
+    const { svc, stored, writes } = env;
+    env.setHoldWrites(true);
+    // Three setters racing on the same profile: each patch
+    // must survive, and storage writes must not overtake
+    // each other (last writer used to drop the other patches).
+    const mode = svc.setAudioTransitionMode('automix');
+    const duration = svc.setCrossfadeDurationMs(6000);
+    const lead = svc.setTransitionLeadMs(500);
+    await tick();
+    assert.equal(writes.length, 1, 'writes are serialized');
+    writes[0].release();
+    await tick();
+    assert.equal(writes.length, 2, 'second write starts after the first');
+    writes[1].release();
+    await tick();
+    assert.equal(writes.length, 3);
+    writes[2].release();
+    const [, durationResult, leadResult] = await Promise.all(
+      [mode, duration, lead]);
+    assert.equal(durationResult.audioTransitionMode, 'automix',
+      'second setter merged onto the first');
+    assert.equal(leadResult.audioTransitionMode, 'automix');
+    assert.equal(leadResult.crossfadeDurationMs, 6000);
+    const persisted = JSON.parse(stored.get('p1:@loma_player_settings_v1'));
+    assert.equal(persisted.audioTransitionMode, 'automix');
+    assert.equal(persisted.crossfadeDurationMs, 6000);
+    assert.equal(persisted.transitionLeadMs, 500);
+  });
+
+  await test('profile switch during a write keeps the patch on its profile', async () => {
+    const env = deferredSettingsEnv();
+    const { svc, profile, stored, writes } = env;
+    stored.set('p1:@loma_player_settings_v1',
+      JSON.stringify({ transitionLeadMs: 0, audioTransitionMode: 'off' }));
+    await svc.getPlayerSettings();
+    const seen = [];
+    svc.onPlayerSettingsChange((settings) => {
+      seen.push(settings.audioTransitionMode);
+    });
+    env.setHoldWrites(true);
+    const pending = svc.setAudioTransitionMode('automix');
+    await tick();
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].key, 'p1:@loma_player_settings_v1');
+    // Switch while the write is in flight: it must land on p1,
+    // never in p2 storage/cache, and listeners must not be
+    // told p2 is on AutoMix.
+    profile.id = 'p2';
+    profile.listener();
+    const seenAtSwitch = seen.length;
+    await tick();
+    assert.equal(stored.has('p2:@loma_player_settings_v1'), false);
+    writes[0].release();
+    assert.equal((await pending).audioTransitionMode, 'automix');
+    const fresh = await svc.getPlayerSettings();
+    assert.equal(fresh.audioTransitionMode, 'crossfade',
+      'incoming profile keeps its own default, not the outgoing patch');
+    assert.equal(fresh.transitionLeadMs, 1500);
+    assert.equal(stored.has('p2:@loma_player_settings_v1'), false,
+      'outgoing patch never written under the incoming profile');
+    assert.ok(!seen.slice(seenAtSwitch).includes('automix'),
+      'no notify presented the outgoing settings as the new profile');
+    profile.id = 'p1';
+    profile.listener();
+    const back = await svc.getPlayerSettings();
+    assert.equal(back.audioTransitionMode, 'automix',
+      'patch landed on the profile it was made for');
+    assert.equal(back.transitionLeadMs, 0, 'other p1 fields preserved');
+  });
+
+  await test('switch during setter load; queued setter for new profile stays separate', async () => {
+    const env = deferredSettingsEnv();
+    const { svc, profile, stored, reads } = env;
+    stored.set('p1:@loma_player_settings_v1',
+      JSON.stringify({ transitionLeadMs: 0, audioTransitionMode: 'off' }));
+    stored.set('p2:@loma_player_settings_v1',
+      JSON.stringify({ transitionLeadMs: 3000, audioTransitionMode: 'automix' }));
+    env.setHoldReads(true);
+    // Setter for p1 is still reading p1 when the switch happens.
+    const pendingP1 = svc.setCrossfadeDurationMs(6000);
+    await tick();
+    assert.equal(reads.length, 1);
+    profile.id = 'p2';
+    profile.listener();
+    const pendingP2 = svc.setTransitionLeadMs(500);
+    await tick();
+    assert.equal(reads.length, 1,
+      'p2 setter queued behind the p1 update, not racing it');
+    env.setHoldReads(false);
+    reads[0]();
+    assert.equal((await pendingP1).audioTransitionMode, 'off',
+      'p1 patch merged onto p1 settings, not p2');
+    assert.equal((await pendingP2).audioTransitionMode, 'automix',
+      'p2 patch merged onto p2 settings, not p1');
+    const persistedP1 = JSON.parse(stored.get('p1:@loma_player_settings_v1'));
+    assert.equal(persistedP1.crossfadeDurationMs, 6000);
+    assert.equal(persistedP1.audioTransitionMode, 'off');
+    assert.equal(persistedP1.transitionLeadMs, 0);
+    const persistedP2 = JSON.parse(stored.get('p2:@loma_player_settings_v1'));
+    assert.equal(persistedP2.transitionLeadMs, 500);
+    assert.equal(persistedP2.audioTransitionMode, 'automix');
+    const current = await svc.getPlayerSettings();
+    assert.equal(current.transitionLeadMs, 500);
+    assert.equal(current.audioTransitionMode, 'automix');
   });
 
   await test('prepare calls setTransitionMode + prepareNext once per identity', async () => {

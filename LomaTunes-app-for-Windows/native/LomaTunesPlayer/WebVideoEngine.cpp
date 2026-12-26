@@ -1076,19 +1076,49 @@ void WebVideoEngine::Attach(
     winrt::Microsoft::UI::Dispatching::DispatcherQueue const& dispatcher,
     uint64_t surfaceGeneration) {
   bool visible = false;
+  bool stale = false;
+  bool hideStale = false;
   {
     std::lock_guard lock(m_mutex);
     if (SameController(m_controller, controller) && m_coreReady) return;
-    m_controller = controller;
-    m_dispatcher = dispatcher;
-    m_coreReady = false;
-    m_pageReady = false;
-    m_coreFailed = false;
-    m_attachedSurfaceGeneration = surfaceGeneration;
-    if (m_pendingSurfaceGeneration == surfaceGeneration) {
-      m_pendingSurfaceGeneration = 0;
+    // A surface whose async creation finished after a newer
+    // surface began (still pending) or already attached must
+    // not replace it: the queued Load is waiting for the newer
+    // surface, and overwriting a valid attached controller
+    // would reset core/page readiness under its clip. The one
+    // older generation still accepted is when the newer
+    // attempt already failed/tore down (nothing pending or
+    // attached from it): this live surface can then serve.
+    stale = surfaceGeneration == 0 ||
+            surfaceGeneration < m_pendingSurfaceGeneration ||
+            (m_controller &&
+             surfaceGeneration < m_attachedSurfaceGeneration);
+    if (stale) {
+      // Never hide the controller the engine is actually
+      // using (a re-Attach of the attached controller itself).
+      hideStale = !SameController(m_controller, controller);
+    } else {
+      m_controller = controller;
+      m_dispatcher = dispatcher;
+      m_coreReady = false;
+      m_pageReady = false;
+      m_coreFailed = false;
+      m_attachedSurfaceGeneration = surfaceGeneration;
+      if (m_pendingSurfaceGeneration == surfaceGeneration) {
+        m_pendingSurfaceGeneration = 0;
+      }
+      visible = m_surfaceVisible;
     }
-    visible = m_surfaceVisible;
+  }
+  if (stale) {
+    player_log::Write("webvideo attach stale surface ignored");
+    if (hideStale) {
+      try {
+        controller.IsVisible(false);
+      } catch (...) {
+      }
+    }
+    return;
   }
   player_log::Write("webvideo attach");
   // A load/failure that ran while the controller was being
