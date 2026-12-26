@@ -10,12 +10,16 @@ import { profileScopedKey, onProfileChange } from './profileService';
  *   the next track underneath. Default 1.5 s for new profiles (a stored
  * choice is always preserved); 0 turns the lead fade
  *   off (skip fade still runs).
- * - Audio transition (`audioTransitionMode`): 'off' (default),
- *   'crossfade' (fixed overlap, `crossfadeDurationMs`) or
- *   'automix' (engine picks the overlap, capped by
- *   `autoMixMaxDurationMs`). Changing one never changes the other.
+ * - Audio transition (`audioTransitionMode`): 'crossfade'
+ *   (default for new profiles, fixed overlap,
+ *   `crossfadeDurationMs`), 'automix' (engine picks the overlap,
+ *   capped by `autoMixMaxDurationMs`) or 'off'. Changing one
+ *   never changes the other.
  *
- * Migration: older payloads only carry `transitionLeadMs` /
+ * Migration: only an unset field gets its default -- a stored
+ * explicit choice (including 'off' / lead 0) is always
+ * preserved, so existing profiles that turned a transition off
+ * stay off. Older payloads only carry `transitionLeadMs` /
  * `audioEngineEnabled`; normalizing fills the audio-transition
  * defaults and every setter persists the full normalized object,
  * so the old fields are preserved verbatim (same storage key).
@@ -26,7 +30,7 @@ export const TRANSITION_LEAD_MAX_MS = 10000;
 export const TRANSITION_LEAD_STEP_MS = 500;
 
 export const AUDIO_TRANSITION_MODES = ['off', 'crossfade', 'automix'];
-export const AUDIO_TRANSITION_MODE_DEFAULT = 'off';
+export const AUDIO_TRANSITION_MODE_DEFAULT = 'crossfade';
 export const CROSSFADE_DURATION_DEFAULT_MS = 4000;
 export const CROSSFADE_DURATION_MIN_MS = 1000;
 export const CROSSFADE_DURATION_MAX_MS = 12000;
@@ -59,8 +63,13 @@ export function normalizeTransitionLeadMs(value) {
 }
 
 export function normalizeAudioTransitionMode(value) {
-  return AUDIO_TRANSITION_MODES.includes(value)
-    ? value : AUDIO_TRANSITION_MODE_DEFAULT;
+  if (AUDIO_TRANSITION_MODES.includes(value)) return value;
+  // Only an unset mode (new profile / older payload) gets the
+  // Crossfade default; a stored value we do not recognize is not
+  // an explicit choice, so it falls back to off rather than
+  // turning a transition on from corrupt data.
+  return value == null || value === ''
+    ? AUDIO_TRANSITION_MODE_DEFAULT : 'off';
 }
 
 export function normalizeCrossfadeDurationMs(value) {

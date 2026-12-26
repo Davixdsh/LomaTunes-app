@@ -86,16 +86,40 @@ async function plannedController(calls = [], overrides) {
 }
 
 (async () => {
-  await test('new profile defaults: audio transition off, visual lead 1.5s', async () => {
+  await test('new profile defaults: Crossfade on, visual lead 1.5s', async () => {
     const { svc } = settingsEnv();
     assert.deepEqual({ ...(await svc.getPlayerSettings()) }, {
       transitionLeadMs: 1500,
       audioEngineEnabled: false,
-      audioTransitionMode: 'off',
+      audioTransitionMode: 'crossfade',
       crossfadeDurationMs: 4000,
       autoMixMaxDurationMs: 12000,
     });
     assert.equal(svc.TRANSITION_LEAD_DEFAULT_MS, 1500);
+    assert.equal(svc.AUDIO_TRANSITION_MODE_DEFAULT, 'crossfade');
+  });
+
+  await test('explicit stored off / lead 0 are preserved, never defaulted on', async () => {
+    const { h, profile, svc } = settingsEnv();
+    h.stored.set('p1:@loma_player_settings_v1',
+      JSON.stringify({ transitionLeadMs: 0, audioTransitionMode: 'off' }));
+    const settings = await svc.getPlayerSettings();
+    assert.equal(settings.transitionLeadMs, 0, 'explicit lead 0 preserved');
+    assert.equal(settings.audioTransitionMode, 'off', 'explicit off preserved');
+    // Round-trip through the setters and a profile switch (cache
+    // dropped, reloaded from storage): still off / 0.
+    await svc.setTransitionLeadMs(0);
+    await svc.setAudioTransitionMode('off');
+    profile.id = 'p2';
+    profile.listener();
+    const fresh = await svc.getPlayerSettings();
+    assert.equal(fresh.audioTransitionMode, 'crossfade', 'new profile gets Crossfade');
+    assert.equal(fresh.transitionLeadMs, 1500, 'new profile gets the 1.5s lead');
+    profile.id = 'p1';
+    profile.listener();
+    const back = await svc.getPlayerSettings();
+    assert.equal(back.audioTransitionMode, 'off', 'stored off survives reload');
+    assert.equal(back.transitionLeadMs, 0, 'stored lead 0 survives reload');
   });
 
   await test('migration preserves stored visual lead and audio engine flag', async () => {
@@ -105,19 +129,29 @@ async function plannedController(calls = [], overrides) {
     const settings = await svc.getPlayerSettings();
     assert.equal(settings.transitionLeadMs, 3000, 'explicit stored lead preserved');
     assert.equal(settings.audioEngineEnabled, true);
-    assert.equal(settings.audioTransitionMode, 'off');
-    const updated = await svc.setAudioTransitionMode('crossfade');
+    assert.equal(settings.audioTransitionMode, 'crossfade',
+      'unset mode in an older payload gets the Crossfade default');
+    const updated = await svc.setAudioTransitionMode('off');
     assert.equal(updated.transitionLeadMs, 3000);
     assert.equal(updated.audioEngineEnabled, true);
     const persisted = JSON.parse(h.stored.get('p1:@loma_player_settings_v1'));
     assert.equal(persisted.transitionLeadMs, 3000);
-    assert.equal(persisted.audioTransitionMode, 'crossfade');
+    assert.equal(persisted.audioTransitionMode, 'off',
+      'explicit off is what gets persisted');
   });
 
   await test('mode and durations normalize to their ranges and steps', async () => {
     const { svc } = settingsEnv();
     assert.equal(svc.normalizeAudioTransitionMode('automix'), 'automix');
-    assert.equal(svc.normalizeAudioTransitionMode('bogus'), 'off');
+    assert.equal(svc.normalizeAudioTransitionMode('off'), 'off');
+    assert.equal(svc.normalizeAudioTransitionMode(undefined), 'crossfade',
+      'only unset gets the default');
+    assert.equal(svc.normalizeAudioTransitionMode(null), 'crossfade');
+    assert.equal(svc.normalizeAudioTransitionMode(''), 'crossfade');
+    assert.equal(svc.normalizeAudioTransitionMode('bogus'), 'off',
+      'unrecognized stored value never turns a transition on');
+    assert.equal(svc.normalizeTransitionLeadMs(0), 0, 'explicit lead 0 preserved');
+    assert.equal(svc.normalizeTransitionLeadMs(undefined), 1500);
     assert.equal(svc.normalizeCrossfadeDurationMs(0), 1000);
     assert.equal(svc.normalizeCrossfadeDurationMs(99999), 12000);
     assert.equal(svc.normalizeCrossfadeDurationMs(4321), 4500);
@@ -140,7 +174,8 @@ async function plannedController(calls = [], overrides) {
     profile.id = 'p2';
     profile.listener();
     const fresh = await svc.getPlayerSettings();
-    assert.equal(fresh.audioTransitionMode, 'off');
+    assert.equal(fresh.audioTransitionMode, 'crossfade',
+      'new profile gets Crossfade by default');
     assert.equal(fresh.transitionLeadMs, 1500, 'new profile gets the 1.5s default');
     profile.id = 'p1';
     profile.listener();
