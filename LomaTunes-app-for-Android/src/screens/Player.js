@@ -725,6 +725,8 @@ export default function PlayerScreen({ route, navigation }) {
     handleBarTouchSeek,
     beginIdentification,
     handleDiagnosticDirection,
+    reprepareAudioTransitionAfterSeek,
+    isTransitionActive,
   } = usePlayerPlayback({
     videoSource,
     setVideoSource,
@@ -1322,6 +1324,30 @@ export default function PlayerScreen({ route, navigation }) {
         else if (action === 'seek') controls.commitSeek?.(positionMs);
       },
       onStatus: (status) => statusHandlerRef.current(status),
+      insertQueueTrack: (track, position) => {
+        const status = getPlaybackStatus();
+        if (!track || !queueRef.current.length) return null;
+        if (status.isLoaded !== true) return { error: 'not-loaded' };
+        const queue = [...queueRef.current];
+        // A sounding Crossfade already owns the next slot: never
+        // cut it. The inserted track goes right after that pair.
+        const deferred = position === 'next' && isTransitionActive();
+        const at = position === 'next'
+          ? Math.min(queueIndexRef.current + (deferred ? 2 : 1), queue.length)
+          : queue.length;
+        queue.splice(at, 0, track);
+        queueRef.current = queue;
+        setQueue(queue);
+        scheduleQueuePrefetch();
+        // Invalidate any pair prepared for the old next track and
+        // prepare the inserted one; if its stream is not extracted
+        // yet this cancels the stale pair and prefetch-change
+        // re-prepares when ready. Crossfade curve untouched.
+        if (at === queueIndexRef.current + 1) {
+          void reprepareAudioTransitionAfterSeek().catch(() => {});
+        }
+        return { insertedAt: at, deferred };
+      },
       saveQueue: () => {
         if (queueRef.current.length) {
           savePlayerQueueSession({

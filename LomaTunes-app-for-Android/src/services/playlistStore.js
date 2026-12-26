@@ -131,6 +131,27 @@ export async function getLocalPlaylistTrackCount(userId, playlistId) {
   });
 }
 
+export async function removeTrackFromLocalPlaylist(userId, playlistId, trackData) {
+  const { scope } = await resolveScopeInfo(userId);
+  const keys = new Set(trackIdentityKeys(cleanTrackArtistFields(sanitize({ ...trackData }))));
+  if (!keys.size) return { success: false, error: 'Música inválida.' };
+  return serialized(async () => {
+    await consolidateLocalPlaylistScopes(scope);
+    const index = await loadIndex(scope);
+    const record = await loadRecord(scope, playlistId);
+    if (!record || record.deleted) return { success: false, error: 'Playlist não encontrada.' };
+    const at = record.tracks.findIndex(track =>
+      trackIdentityKeys(track).some(key => keys.has(key)));
+    if (at < 0) {
+      return { success: false, error: 'Música não encontrada nesta playlist.' };
+    }
+    record.tracks.splice(at, 1);
+    record.updatedAt = Date.now();
+    await saveRecord(scope, index, record);
+    return { success: true, playlistId, trackCount: record.tracks.length };
+  });
+}
+
 export async function deleteLocalPlaylist(userId, playlistId) {
   const { scope } = await resolveScopeInfo(userId);
   await serialized(async () => {
@@ -152,6 +173,7 @@ export default {
   hasTrackInLocalPlaylist,
   getLocalPlaylistTrackCount,
   deleteLocalPlaylist,
+  removeTrackFromLocalPlaylist,
   saveImportedPlaylist,
   refreshImportedPlaylist,
 };

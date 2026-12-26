@@ -21,9 +21,14 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
+  BackHandler,
 } from 'react-native';
 
 import TrackArtwork from '../components/TrackArtwork';
+import AddToPlaylistModal from '../components/AddToPlaylistModal';
+import FocusManager from '../native/FocusManager';
+import { insertIntoPlayerQueue } from '../services/miniPlayerService';
+import { removeTrackFromPlaylist } from '../services/playlistService';
 import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
 import { getPlaylistTracks } from '../services/musicService';
@@ -82,6 +87,10 @@ export default function PlaylistDetailScreen({ navigation, route }) {
   const [offline, setOffline] = useState({});
   const [downloading, setDownloading] = useState(null);
   const [sortMode, setSortMode] = useState('playlist');
+  // Track three-dot menu (Davi 2026-12-26): the track it is open
+  // for, and the track whose save-to-playlist window is open.
+  const [menuTrack, setMenuTrack] = useState(null);
+  const [saveTrack, setSaveTrack] = useState(null);
   // Measured so the blurred-cover backdrop can fade out right above the
   // sort row (Playlist/Título/Artista), whatever the header height is.
   const [backdropHeight, setBackdropHeight] = useState(340);
@@ -231,6 +240,76 @@ export default function PlaylistDetailScreen({ navigation, route }) {
     );
   };
 
+  const isDownloadsPlaylist = playlist.id === DOWNLOADS_PLAYLIST_ID;
+  const canRemoveFromPlaylist = !isDownloadsPlaylist && !playlist.youtubePlaylistId && !playlist.importSource;
+
+  const queueTrack = (track, position) => {
+    setMenuTrack(null);
+    const inserted = insertIntoPlayerQueue(track, position);
+    if (inserted?.error === 'not-loaded') {
+      Alert.alert('Fila', 'A música atual ainda está carregando. Tente de novo em instantes.');
+      return;
+    }
+    if (!inserted) {
+      // Nothing playing yet: there is no queue to insert into, so
+      // the chosen track starts playing as its own queue.
+      playFrom([track], 0);
+      return;
+    }
+    Alert.alert(
+      position === 'next' ? 'Tocar a seguir' : 'Adicionar à fila',
+      position === 'next'
+        ? (inserted.deferred
+          ? `"${track.title || 'Música'}" tocará logo depois da transição em andamento.`
+          : `"${track.title || 'Música'}" será a próxima a tocar.`)
+        : `"${track.title || 'Música'}" tocará depois que a fila atual acabar.`,
+    );
+  };
+
+  const confirmRemoveFromPlaylist = (track) => {
+    setMenuTrack(null);
+    if (isDownloadsPlaylist) { confirmRemoveDownload(track); return; }
+    Alert.alert(
+      'Remover da playlist',
+      `Remover "${track.title || 'esta música'}" desta playlist?`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Remover',
+          style: 'destructive',
+          onPress: async () => {
+            const userId = route.params?.userId || await getUserId();
+            const result = await removeTrackFromPlaylist(userId, playlist.id, track)
+              .catch(error => ({ success: false, error: error?.message }));
+            if (result.success) {
+              setTracks(previous => previous.filter(item => item !== track));
+            } else {
+              Alert.alert('Remover da playlist', result.error || 'Não foi possível remover.');
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  // Android D-pad: menu rows live in their own focus group while
+  // open, like the Player menu; Windows focus is inert (mouse).
+  useEffect(() => {
+    if (!menuTrack) return undefined;
+    FocusManager.setActiveGroups(['playlist-track-menu'], 'playlist-track-menu');
+    const close = () => { setMenuTrack(null); return true; };
+    const removeBack = FocusManager.pushBackHandler?.(close);
+    const hardwareBack = BackHandler.addEventListener('hardwareBackPress', close);
+    return () => {
+      removeBack?.();
+      hardwareBack.remove();
+      FocusManager.setActiveGroups(['playlistdetail', 'default'], 'playlistdetail');
+      const at = visibleTracks.indexOf(menuTrack);
+      if (at >= 0) setTimeout(() => FocusManager.focus(`playlist-track-menu-btn-${at}`), 0);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [menuTrack]);
+
   // The playlist's own cover, as YouTube provides it -- never a
   // mosaic rebuilt from the first tracks (Davi, 2026-12-21). Only a
   // playlist with no cover of its own falls back to the first track.
@@ -248,6 +327,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
   ].filter(Boolean).join(' • ');
 
   return (
+    <>
     <ScrollView
       ref={pageScrollRef}
       onLayout={onPlaylistLayout}
@@ -283,7 +363,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
           ))}
         </View>
       </View>
-      <Focusable id="playlist-back" group="playlist" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+      <Focusable id="playlist-back" group="playlistdetail" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
         onPress={() => navigation.goBack()}>
         <TouchableOpacity focusable={false} style={styles.backButton} onPress={() => navigation.goBack()}>
           <Text style={styles.backText}>‹ Voltar</Text>
@@ -302,19 +382,19 @@ export default function PlaylistDetailScreen({ navigation, route }) {
             <Text style={[styles.description, isWide && styles.metaWide]} numberOfLines={3}>{playlist.description}</Text>
           ) : null}
           <View style={[styles.actions, isWide && styles.actionsWide]}>
-            <Focusable id="playlist-download" group="playlist" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={downloadAll}>
+            <Focusable id="playlist-download" group="playlistdetail" order={1} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={downloadAll}>
               <TouchableOpacity focusable={false} style={styles.circleButton} onPress={downloadAll}
                 accessibilityLabel="Baixar playlist para ouvir offline">
                 <Text style={styles.circleButtonText}>↓</Text>
               </TouchableOpacity>
             </Focusable>
-            <Focusable id="playlist-shuffle" group="playlist" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={playShuffled}>
+            <Focusable id="playlist-shuffle" group="playlistdetail" order={2} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef} onPress={playShuffled}>
               <TouchableOpacity focusable={false} style={styles.circleButton} onPress={playShuffled}
                 accessibilityLabel="Reproduzir em ordem aleatória">
                 <Text style={styles.circleButtonText}>⇄</Text>
               </TouchableOpacity>
             </Focusable>
-            <Focusable id="playlist-play" group="playlist" order={3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+            <Focusable id="playlist-play" group="playlistdetail" order={3} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
               onPress={() => playFrom(visibleTracks, 0)}>
               <TouchableOpacity focusable={false} style={styles.playButton} onPress={() => playFrom(visibleTracks, 0)}
                 accessibilityLabel="Reproduzir playlist">
@@ -369,7 +449,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
         const album = typeof track.album === 'string' ? track.album : track.album?.name;
         return (
           <Focusable key={`${offlineTrackKey(track) || index}-${index}`} id={`playlist-track-${index}`}
-            group="playlist" order={10 + index} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+            group="playlistdetail" order={10 + index} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
             onPress={() => playFrom(visibleTracks, index)}>
             <TouchableOpacity focusable={false} style={styles.trackRow} onPress={() => playFrom(visibleTracks, index)}>
               <View style={[styles.trackArtwork, { width: adaptiveLayout.playlistTrackArtworkSize, height: adaptiveLayout.playlistTrackArtworkSize }]}>
@@ -387,24 +467,57 @@ export default function PlaylistDetailScreen({ navigation, route }) {
                 </Text>
               </View>
               <Text style={styles.trackDuration}>{formatClock(durationToSeconds(track.duration))}</Text>
-              {isDownloaded && (
+              {isDownloaded && <Text style={styles.offlineBadge}>↓</Text>}
+              <Focusable id={`playlist-track-menu-btn-${index}`} group="playlistdetail"
+                order={10000 + index} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+                onPress={() => setMenuTrack(track)}>
                 <TouchableOpacity focusable={false} style={styles.trackDownload}
-                  onPress={() => confirmRemoveDownload(track)}
-                  accessibilityLabel={`Remover download de ${track.title}`}>
-                  <Text style={styles.offlineBadge}>↓</Text>
+                  onPress={() => setMenuTrack(track)}
+                  accessibilityLabel={`Opções de ${track.title}`}>
+                  <Text style={styles.trackDownloadText}>⋮</Text>
                 </TouchableOpacity>
-              )}
-              {!isDownloaded && (
-                <TouchableOpacity focusable={false} style={styles.trackDownload} onPress={() => downloadOne(track)}
-                  accessibilityLabel={`Baixar ${track.title} para offline`}>
-                  <Text style={styles.trackDownloadText}>↓</Text>
-                </TouchableOpacity>
-              )}
+              </Focusable>
             </TouchableOpacity>
           </Focusable>
         );
       })}
+
     </ScrollView>
+      {menuTrack && (
+        <View style={styles.menuOverlay}>
+          <TouchableOpacity focusable={false} style={styles.menuBackdrop}
+            onPress={() => setMenuTrack(null)} accessibilityLabel="Fechar menu" />
+          <View style={styles.menuPanel}>
+            {[
+              ['☰▸', 'Tocar a seguir', () => queueTrack(menuTrack, 'next')],
+              ['☰', 'Adicionar à fila', () => queueTrack(menuTrack, 'end')],
+              offline[offlineTrackKey(menuTrack)]?.filePath
+                ? ['↓', 'Remover download', () => { setMenuTrack(null); confirmRemoveDownload(menuTrack); }]
+                : ['↓', 'Baixar', () => { setMenuTrack(null); downloadOne(menuTrack); }],
+              ['☰＋', 'Salvar na playlist', () => { setSaveTrack(menuTrack); setMenuTrack(null); }],
+              ...(canRemoveFromPlaylist
+                ? [['🗑', 'Remover da playlist', () => confirmRemoveFromPlaylist(menuTrack)]]
+                : []),
+            ].map(([icon, label, onPress], menuIndex) => (
+              <Focusable key={label} id={`playlist-track-menu-${menuIndex}`}
+                group="playlist-track-menu" order={menuIndex} onPress={onPress}>
+                <TouchableOpacity focusable={false} style={styles.menuRow} onPress={onPress}>
+                  <Text style={styles.menuIcon}>{icon}</Text>
+                  <Text style={styles.menuLabel}>{label}</Text>
+                </TouchableOpacity>
+              </Focusable>
+            ))}
+          </View>
+        </View>
+      )}
+      <AddToPlaylistModal
+        visible={!!saveTrack}
+        track={saveTrack}
+        onClose={() => setSaveTrack(null)}
+        returnFocusGroup="playlistdetail"
+        returnFocusId={saveTrack ? `playlist-track-menu-btn-${visibleTracks.indexOf(saveTrack)}` : null}
+      />
+    </>
   );
 }
 
@@ -483,5 +596,17 @@ const styles = StyleSheet.create({
     width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.10)',
     alignItems: 'center', justifyContent: 'center',
   },
-  trackDownloadText: { color: '#fff', fontSize: 17, fontWeight: '700' },
+  trackDownloadText: { color: '#fff', fontSize: 20, fontWeight: '700' },
+  menuOverlay: {
+    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1000,
+    alignItems: 'flex-end', justifyContent: 'center', padding: 20,
+  },
+  menuBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.55)' },
+  menuPanel: {
+    width: 300, maxWidth: '92%', backgroundColor: '#212121', borderRadius: 12,
+    paddingVertical: 8, elevation: 8,
+  },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 13, paddingHorizontal: 18 },
+  menuIcon: { color: '#fff', fontSize: 18, width: 30, textAlign: 'center' },
+  menuLabel: { color: '#fff', fontSize: 16 },
 });

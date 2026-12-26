@@ -262,3 +262,10 @@ export function clearPlayerSession() {
   }
   setMiniVisible(false);
 }
+
+/** Playlist menu insertion into the live/detached Player queue. */
+export function insertIntoPlayerQueue(track, position) {
+  if (!playerSession?.insertQueueTrack) return null;
+  return playerSession.insertQueueTrack(track, position);
+}
+export function hasPlayerSession() { return !!playerSession; }

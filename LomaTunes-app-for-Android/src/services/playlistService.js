@@ -23,6 +23,7 @@ import { recordRecommendationSignal } from './recommendationProfileService';
 import {
   getLocalPlaylistTrackCount,
   hasTrackInLocalPlaylist,
+  removeTrackFromLocalPlaylist,
 } from './playlistStore';
 
 /** Same document key used by MusicService for tracks. */
@@ -117,6 +118,11 @@ export async function createPlaylistAndAddTrack(userId, name, trackData) {
   };
 }
 
+export async function removeTrackFromPlaylist(userId, playlistId, trackData) {
+  if (!playlistId || !trackData) return { success: false, error: 'Playlist ou música inválida.' };
+  return removeTrackFromLocalPlaylist(userId, playlistId, trackData);
+}
+
 /** Return a playlist's total tracks (local index summary). */
 export async function getPlaylistTrackCount(userId, playlistId) {
   try {
@@ -134,4 +140,5 @@ export default {
   addTrackToPlaylist,
   createPlaylistAndAddTrack,
   getPlaylistTrackCount,
+  removeTrackFromPlaylist,
 };

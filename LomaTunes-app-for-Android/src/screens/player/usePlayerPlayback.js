@@ -2024,5 +2024,7 @@ export default function usePlayerPlayback({
     applyIdentifiedTrack,
     beginIdentification,
     handleDiagnosticDirection,
+    reprepareAudioTransitionAfterSeek,
+    isTransitionActive: () => audioTransitionRef.current.isActive(),
   };
 }
