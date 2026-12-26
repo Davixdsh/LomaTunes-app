@@ -158,7 +158,7 @@ test('defaults: explicit off survives, defaults only for unset fields', () => {
   const svc = read(
     'LomaTunes-app-for-Android/src/services/playerSettingsService.js');
   // Evaluate the real normalize functions (imports/exports stripped).
-  const code = svc
+  const code = svc.replace(/\r\n/g, '\n')
     .replace(/^import[\s\S]*?;\n/gm, '')
     .replace(/^export /gm, '')
     .replace(/onProfileChange\(\(\) => \{[\s\S]*?\n\}\);\n/, '');
