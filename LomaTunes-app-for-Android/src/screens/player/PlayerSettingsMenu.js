@@ -85,7 +85,7 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
   // larger; without a measured anchor it falls back to the
   // bottom-right corner. Height never exceeds the space on the
   // side it opens to, so no row clips off-screen.
-  const panelWidth = Math.min(320, Math.max(240, windowWidth - 16));
+  const panelWidth = Math.min(320, Math.max(160, windowWidth - 16));
   let panelStyle;
   let panelMaxHeight;
   if (anchor && anchor.width > 0) {
@@ -98,14 +98,14 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose }) 
     const spaceAbove = anchor.y - 16;
     if (spaceBelow >= spaceAbove) {
       panelStyle = { left, top: anchor.y + anchor.height + 8 };
-      panelMaxHeight = Math.max(200, spaceBelow);
+      panelMaxHeight = Math.max(120, spaceBelow);
     } else {
       panelStyle = { left, bottom: windowHeight - anchor.y + 8 };
-      panelMaxHeight = Math.max(200, spaceAbove);
+      panelMaxHeight = Math.max(120, spaceAbove);
     }
   } else {
     panelStyle = { right: 16, bottom: 96 };
-    panelMaxHeight = Math.max(200, windowHeight - 112);
+    panelMaxHeight = Math.max(120, windowHeight - 112);
   }
 
   const applyPlayerSettings = (settings) => {
