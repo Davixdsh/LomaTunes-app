@@ -35,6 +35,7 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
   }, []);
 
   const hideControls = useCallback(() => {
+    if (!controlsVisibleRef.current) return;
     if (isLoadingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
     controlsVisibleRef.current = false;
     Animated.timing(hudOpacity, {
@@ -54,6 +55,7 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
 
   const restartControlsTimer = useCallback(() => {
     clearControlsTimer();
+    if (!controlsVisibleRef.current) return; // lyrics mode: promotion never re-arms HUD
     if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
     controlsTimerRef.current = setTimeout(hideControls, HUD_TIMEOUT_MS);
   }, [clearControlsTimer, hideControls]);

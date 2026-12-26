@@ -23,7 +23,18 @@ export default function PlayerLyricsPanel({
   lyricsViewRef,
   onRetry,
   onFocus,
+  interactive = true,
 }) {
+  if (!interactive) {
+    return (
+      <View style={[styles.autoLyrics, { height }]} pointerEvents="none">
+        <LyricsView key={lyricsKey || 'next'} data={lyricsData} status={lyricsStatus}
+          positionMs={positionMs} playbackClockRef={playbackClockRef}
+          isPlaying={isPlaying} style={styles.lyricsViewFill}
+          displayPreferences={lyricsDisplay} />
+      </View>
+    );
+  }
   return (
     <View style={[styles.autoLyrics, { height }]}>
       <Focusable

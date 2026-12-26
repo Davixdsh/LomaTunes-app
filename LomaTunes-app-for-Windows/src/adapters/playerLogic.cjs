@@ -196,6 +196,12 @@ function normalizeStatus(raw) {
     audioEngine: status.audioEngine === true,
     diagnostic: status.diagnostic || null,
     nativeLog: typeof status.nativeLog === 'string' ? status.nativeLog : '',
+    transition: status.transition && typeof status.transition === 'object' ? status.transition : null,
+    transitionState: status.transition?.state || status.transitionState || null,
+    transitionEvent: status.transition?.event || status.transitionEvent || null,
+    isTransitioning: status.transition?.state === 'crossfading' || status.isTransitioning === true,
+    transitionCompleted: (status.transition?.state === 'completed'
+      && status.transition?.event === 'transitionCompleted') || status.transitionCompleted === true,
     ...nativeDiagnostics(status),
   };
 }

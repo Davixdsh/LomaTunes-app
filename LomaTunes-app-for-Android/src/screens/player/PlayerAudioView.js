@@ -166,7 +166,8 @@ export default function PlayerAudioView({
     <ScrollView
       ref={pageScrollRef}
       contentContainerStyle={[styles.content, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
-      onScroll={event => { touchVisibleControls('scroll'); onQueueScroll(event, pageScrollRef, pageOffsetRef); }}
+      onScroll={event => { onQueueScroll(event, pageScrollRef, pageOffsetRef); }}
+      onScrollBeginDrag={() => touchVisibleControls('scroll')}
       scrollEventThrottle={16}
       nestedScrollEnabled
       keyboardShouldPersistTaps="handled"

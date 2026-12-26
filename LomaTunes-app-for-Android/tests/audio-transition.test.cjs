@@ -268,11 +268,7 @@ async function plannedController(calls = [], overrides) {
   await test('status copy reconciles a completion whose first copy was dropped', async () => {
     const { controller, completed, args } = controllerEnv(fakeEngine([]));
     const done = ev('transitionCompleted', 'completed', { positionMillis: 4000 });
-    assert.equal(controller.handleNativeEvent(done), false, 'no pair yet');
-    await controller.prepare(args);
-    controller.handleNativeEvent(ev('transitionPlanned', 'planned'));
-    // Same seq, now with a matching live pair: status complement.
-    assert.equal(controller.handleStatus(done), true);
+    assert.equal(controller.handleNativeEvent(done), true, 'no pair: reconciles identity');
     assert.equal(completed.length, 1);
     assert.equal(controller.handleStatus(done), false, 'still exactly once');
   });
@@ -585,7 +581,7 @@ async function plannedController(calls = [], overrides) {
     const player = read('src/screens/Player.js');
     assert.match(player, /transition: status\.transition/);
     assert.match(playback, /shouldSuppressFinish\(\)/);
-    assert.match(playback, /isActive\(\)\) \{\s*\n\s*touchVisibleControls\(\);\s*\n\s*await audioTransitionRef\.current\.skip\(\)/);
+    assert.match(playback, /isActive\(\)[\s\S]{0,200}audioTransitionRef\.current\.skip\(\)/);
     assert.match(playback, /cancelAndReprepare/);
     assert.match(playback, /reprepareAudioTransitionAfterSeek/);
     // The visual lead hook is untouched by the audio mode.
@@ -704,6 +700,28 @@ async function plannedController(calls = [], overrides) {
     assert.match(playback, /errorDiagnostic\.mediaType === mediaTypeRef\.current/);
     const media = read('src/services/mediaService.js');
     assert.match(media, /isPlaying: true, didJustFinish: false, error: null, errorCode: null, diagnostic: null/);
+  });
+
+  await test('completed with lost pair reconciles identity once', () => {
+    const { controller, completed } = controllerEnv(fakeEngine([]));
+    const done = ev('transitionCompleted', 'completed', { positionMillis: 4200 });
+    assert.equal(controller.handleNativeEvent(done), true);
+    assert.equal(completed.length, 1);
+    assert.equal(completed[0].nextKey, 'next1234567');
+    assert.equal(completed[0].positionMs, 4200);
+    controller.handleNativeEvent(done);
+    assert.equal(completed.length, 1, 'duplicate status copy deduped');
+  });
+
+  await test('next lyrics below during fade, controls preserved, clock resets', () => {
+    const player = read('src/screens/Player.js');
+    assert.match(player, /showNextLyrics/);
+    assert.match(player, /nextLyricsClockRef/);
+    assert.match(player, /interactive=\{false\}/);
+    const playback = read('src/screens/player/usePlayerPlayback.js');
+    assert.match(playback, /preserveLyrics/);
+    assert.match(playback, /Fresh clock for the promoted track/);
+    assert.doesNotMatch(player, /preparingUrl=\{preparingUrl\}\s+preparingUrl=/);
   });
 
   console.log(`\n${count} audio-transition tests passed`);

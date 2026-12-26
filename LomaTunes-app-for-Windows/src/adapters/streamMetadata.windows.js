@@ -62,6 +62,17 @@ export function normalizePlayerHeaders(headers) {
   return Object.keys(normalized).length ? normalized : undefined;
 }
 
+export function sameVideoUri(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const id = (uri) => {
+    const match = String(uri).match(/(?:[?&]v=|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+    return match ? match[1] : null;
+  };
+  const left = id(a); const right = id(b);
+  return Boolean(left && right && left === right);
+}
+
 export function getUrlExpiryMs(url) {
   const match = String(url || '').match(/[?&](?:expire|exp|expires|deadline)=(\d+)/i);
   if (!match) return null;

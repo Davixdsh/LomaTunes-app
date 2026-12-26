@@ -264,6 +264,11 @@ export default function PlayerScreen({ route, navigation }) {
   const [mediaType, setMediaType] = useState(initialMediaType);
   // Synchronized lyrics (LRCLIB): { status, key, data }.
   const [lyrics, setLyrics] = useState(null);
+  const [nextLyrics, setNextLyrics] = useState(null);
+  const nextLyricsRef = useRef(null);
+  const [audioTransition, setAudioTransition] = useState(null);
+  const nextLyricsClockRef = useRef({ pos: 0, at: monotonicNowMs() });
+  const [nextLyricsPositionMs, setNextLyricsPositionMs] = useState(0);
   // Hi-res LRC.RED cover delivered early, before the lyrics resolve.
   const [earlyCover, setEarlyCover] = useState(null);
   // Local cover of an offline download: shown in the Player and the
@@ -507,6 +512,47 @@ export default function PlayerScreen({ route, navigation }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTrack, requestLyrics]);
 
+  // Next track lyrics ready before the fade: fetch upcoming[0]
+  // (cache/prefetch join) into separate state, never current.
+  const upcomingTrack = queue?.[queueIndex + 1] || null;
+  const upcomingKey = trackKeyOf(upcomingTrack);
+  useEffect(() => {
+    if (!upcomingTrack || !upcomingKey) return undefined;
+    let alive = true;
+    fetchLyricsForTrack(upcomingTrack).then((result) => {
+      if (!alive) return;
+      const value = result?.ok
+        ? { status: 'ready', key: upcomingKey, data: result.data }
+        : { status: 'unavailable', key: upcomingKey, data: null };
+      nextLyricsRef.current = value; setNextLyrics(value);
+    }).catch(() => {});
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [upcomingKey]);
+
+  // Next lyrics clock during crossfade: entry + elapsed playing,
+  // re-anchored so karaoke interpolation never caps/freezes.
+  const transitionActive = audioTransition?.state === 'crossfading';
+  useEffect(() => {
+    if (!transitionActive) return undefined;
+    const entryMs = Math.round((audioTransition.plan?.entrySeconds || 0) * 1000);
+    const startedAt = audioTransition.startedAtMs || Date.now();
+    let accumulated = Math.max(0, Date.now() - startedAt);
+    let lastTick = Date.now();
+    const publish = () => {
+      const pos = entryMs + accumulated;
+      nextLyricsClockRef.current = { pos, at: monotonicNowMs() };
+      setNextLyricsPositionMs(pos);
+    };
+    publish();
+    const timer = setInterval(() => {
+      const now = Date.now();
+      if (isPlayingRef.current) accumulated += now - lastTick;
+      lastTick = now; publish();
+    }, 250);
+    return () => clearInterval(timer);
+  }, [transitionActive, audioTransition?.startedAtMs, audioTransition?.plan?.entrySeconds]);
+
 
   // ---------------------------------------------------------------------------
   // Automatic artist identification (without blocking playback)
@@ -624,7 +670,14 @@ export default function PlayerScreen({ route, navigation }) {
     hudOpacity,
     setControlsVisible,
     setLyricsVisible,
-    onTrackSelected: requestLyrics,
+    onTrackSelected: (track) => {
+      const key = trackKeyOf(track);
+      if (nextLyricsRef.current?.key === key && nextLyricsRef.current.status === 'ready') {
+        setLyrics(nextLyricsRef.current);
+      }
+      return requestLyrics(track);
+    },
+    onAudioTransitionState: setAudioTransition,
   });
   playQueueTrackRef.current = playQueueTrack;
   mediaTypeChangeRef.current = handleMediaTypeChange;
@@ -1252,9 +1305,13 @@ export default function PlayerScreen({ route, navigation }) {
     : currentTrack;
   const showMediaToggle = clipToggleVisible(toggleTrack, mediaType);
 
+  const showNextLyrics = transitionActive && nextLyrics?.status === 'ready'
+    && nextLyrics.key === upcomingKey && nextLyrics.key !== lyricsKeyNow;
   const autoLyrics = (
+    <>
     <PlayerLyricsPanel
-      height={adaptiveLayout.lyricsHeight}
+      key={lyricsKeyNow || 'current'}
+      height={showNextLyrics ? adaptiveLayout.lyricsHeight * 0.6 : adaptiveLayout.lyricsHeight}
       lyricsKey={lyricsKeyNow}
       lyricsData={lyricsDataNow}
       lyricsStatus={lyricsStatusNow}
@@ -1266,6 +1323,24 @@ export default function PlayerScreen({ route, navigation }) {
       onRetry={() => requestLyrics(currentTrack, { force: true })}
       onFocus={touchVisibleControls}
     />
+    {showNextLyrics && (
+      <PlayerLyricsPanel
+        key={nextLyrics.key}
+        interactive={false}
+        height={adaptiveLayout.lyricsHeight * 0.36}
+        lyricsKey={nextLyrics.key}
+        lyricsData={nextLyrics.data}
+        lyricsStatus="ready"
+        positionMs={nextLyricsPositionMs}
+        playbackClockRef={nextLyricsClockRef}
+        isPlaying={isPlaying}
+        lyricsDisplay={lyricsDisplay}
+        lyricsViewRef={null}
+        onRetry={null}
+        onFocus={null}
+      />
+    )}
+    </>
   );
 
 
@@ -1322,8 +1397,6 @@ export default function PlayerScreen({ route, navigation }) {
         showMediaToggle={showMediaToggle}
         mediaType={mediaType}
         isLoading={isLoading}
-      preparingUrl={preparingUrl}
-        preparingUrl={preparingUrl}
         touchVisibleControls={touchVisibleControls}
         addToPlaylistControl={addToPlaylistControl}
         musicPreferencesControl={musicPreferencesControl}

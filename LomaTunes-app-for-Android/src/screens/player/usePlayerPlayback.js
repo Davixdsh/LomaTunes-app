@@ -160,6 +160,7 @@ export default function usePlayerPlayback({
   setControlsVisible,
   setLyricsVisible,
   onTrackSelected,
+  onAudioTransitionState,
 }) {
   const applyIdentifiedTrack = useCallback((identifiedTrack) => {
     if (!identifiedTrack || !identifiedTrack.uri) return;
@@ -199,7 +200,7 @@ export default function usePlayerPlayback({
   const audioTransitionPrepareAtRef = useRef(0);
   const transitionCallbacksRef = useRef({});
   transitionCallbacksRef.current = {
-    markTrackPlayed, onTrackSelected, scheduleQueuePrefetch, beginIdentification,
+    markTrackPlayed, onTrackSelected, scheduleQueuePrefetch, beginIdentification, onAudioTransitionState,
   };
   const audioTransitionRef = useRef(null);
   if (!audioTransitionRef.current) {
@@ -208,6 +209,7 @@ export default function usePlayerPlayback({
       // controller guards their absence, so builds without them
       // keep the classic end-of-track advance.
       getEngine: async () => import('../../services/audioEngineService'),
+      onStateChange: (snap) => transitionCallbacksRef.current.onAudioTransitionState?.(snap),
       onDiagnostic: (diag) => {
         logEvent('PLAYER', 'Transição de áudio', {
           detail: {
@@ -304,12 +306,12 @@ export default function usePlayerPlayback({
         // racing the pause must not start playing on its own.
         const shouldPlay = desiredPlayingRef.current !== false;
         if (playbackClockRef) {
-          playbackClockRef.current = reanchorPosition(
-            playbackClockRef.current, incomingPosition,
-            monotonicNowMs(), shouldPlay,
-            incomingDuration > 0 ? incomingDuration : lastKnownDurationMs,
-          );
+          // Fresh clock for the promoted track: never carry the
+          // outgoing track's end anchor into lyrics sync.
+          playbackClockRef.current = { pos: incomingPosition, at: monotonicNowMs(),
+            playing: shouldPlay, durationMs: incomingDuration > 0 ? incomingDuration : lastKnownDurationMs };
         }
+        lastPublishedPositionRef.current = { at: monotonicNowMs(), ms: incomingPosition };
         desiredPlayingRef.current = shouldPlay;
         isPlayingRef.current = shouldPlay;
         setIsPlaying(shouldPlay);
@@ -494,7 +496,8 @@ export default function usePlayerPlayback({
     }
     setErrorDiagnostic(diagnostic);
     setError(diagnostic.message);
-  }, []);
+    showControls();
+  }, [showControls]);
 
   // One-shot end-of-track advance. Pausing/resuming while a track is ending
   // can re-emit didJustFinish (or restart the track on play-after-end), so
@@ -618,10 +621,16 @@ export default function usePlayerPlayback({
       setError(null);
       setErrorDiagnostic(null);
       currentTrackRef.current = track;
-      controlsVisibleRef.current = true;
-      setControlsVisible(true);
-      hudOpacity.stopAnimation();
-      hudOpacity.setValue(1);
+      const preserveLyrics = requestedMediaType === 'audio'
+        && lyricsVisibleRef.current && !controlsVisibleRef.current;
+      if (!preserveLyrics) {
+        controlsVisibleRef.current = true;
+        setControlsVisible(true);
+        hudOpacity.stopAnimation();
+        hudOpacity.setValue(1);
+      } else {
+        hudOpacity.stopAnimation(); hudOpacity.setValue(0);
+      }
       console.log(`[PLAYER] carregar modo=${requestedMediaType} id=${track?.id || track?.videoId || ''} retry=${retryAttempt}`);
 
       // Clear any previous video (video is tied to the screen). The file
@@ -1278,7 +1287,7 @@ export default function usePlayerPlayback({
     // skipping past it. Before it starts, the normal next below
     // runs and loadAndPlay cancels the prepared overlap.
     if (audioTransitionRef.current.isActive()) {
-      touchVisibleControls();
+      if (!(lyricsVisibleRef.current && !controlsVisibleRef.current)) touchVisibleControls();
       await audioTransitionRef.current.skip();
       return;
     }
@@ -1288,7 +1297,7 @@ export default function usePlayerPlayback({
     // A manual next during the automatic end-of-track advance would skip
     // two tracks; the advance itself passes { automatic: true }.
     if (finishAdvanceInFlightRef.current && options?.automatic !== true) return;
-    touchVisibleControls();
+    if (!(lyricsVisibleRef.current && !controlsVisibleRef.current)) touchVisibleControls();
     const current = currentTrackRef.current;
     const position = positionRef.current || 0;
     if (current && recommendationSongKey(current) !== finishedSongKey &&

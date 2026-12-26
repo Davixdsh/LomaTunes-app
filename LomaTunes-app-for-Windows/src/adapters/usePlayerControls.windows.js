@@ -40,6 +40,7 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
   }, []);
 
   const hideControls = useCallback((expected) => {
+    if (!controlsVisibleRef.current) return;
     const session = getPlayerSession();
     const reallyPlaying = session.state === 'playing' && !session.error;
     const advanced = !expected ||
@@ -84,6 +85,7 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
 
   const restartControlsTimer = useCallback(() => {
     clearControlsTimer();
+    if (!controlsVisibleRef.current) return; // lyrics mode: promotion never re-arms HUD
     if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
     const session = getPlayerSession();
     const expected = {generation: session.generation, positionMs: session.positionMs};

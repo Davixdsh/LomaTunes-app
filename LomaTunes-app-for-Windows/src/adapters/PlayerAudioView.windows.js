@@ -189,8 +189,8 @@ function PlayerAudioView({
       style={layerStyles.scroll}
       ref={pageScrollRef}
       contentContainerStyle={[styles.content, adaptiveLayout?.playerStacked && layerStyles.stackedContent, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, viewportWidth ? {width: viewportWidth, minWidth: viewportWidth, alignSelf: 'stretch', marginHorizontal: 0} : null, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
+      onScrollBeginDrag={() => touchVisibleControls('scroll')}
       onScroll={event => {
-        touchVisibleControls('scroll');
         scrollY.setValue(event.nativeEvent.contentOffset.y);
         onQueueScroll(event, pageScrollRef, pageOffsetRef);
       }}

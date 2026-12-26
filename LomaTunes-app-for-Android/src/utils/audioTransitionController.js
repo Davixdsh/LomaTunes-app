@@ -131,7 +131,7 @@ function normalizeNativeEvent(input) {
 }
 
 export function createAudioTransitionController(
-  { getEngine, onCompleted, onDiagnostic, onStuck, watchdogSlackMs = 5000 } = {},
+  { getEngine, onCompleted, onDiagnostic, onStuck, onStateChange, watchdogSlackMs = 5000 } = {},
 ) {
   let state = 'idle';
   let prepared = null; // pair identity + mode/url (any non-idle state)
@@ -143,6 +143,9 @@ export function createAudioTransitionController(
   let failedAtMs = 0;
   let watchdog = null;
   let playbackPlaying = true; // watchdog only runs while sounding
+  let startedAtMs = 0;
+  let lastReconciledSeq = 0;
+  let lastReconciledKey = '';
 
   const log = (event, detail = {}) => {
     if (typeof onDiagnostic === 'function') {
@@ -215,6 +218,14 @@ export function createAudioTransitionController(
     }
     if (reason) lastReason = reason;
     if (changed) log(`transition_${next}`, { reason, ...detail });
+    if (changed && typeof onStateChange === 'function') {
+      if (next === 'crossfading' && !startedAtMs) startedAtMs = Date.now();
+      if (next !== 'crossfading' && next !== 'completed') startedAtMs = 0;
+      try { onStateChange({ state: next, mode: prepared?.mode || null,
+        nextTrack: prepared?.nextTrack || null, nextKey: prepared?.nextKey || null,
+        nextIndex: prepared?.nextIndex ?? null, plan: prepared?.plan || detail.plan || null,
+        startedAtMs }); } catch (_) {}
+    }
   }
 
   function clearPair(nextState, reason) {
@@ -241,7 +252,7 @@ export function createAudioTransitionController(
     // consumed the fade, so estimate from the plan until the
     // next status sample refines it.
     const fadeEstimateMs = prepared.plan?.fadeSeconds > 0
-      ? Math.round(prepared.plan.fadeSeconds * 1000)
+      ? Math.round(((prepared.plan.entrySeconds || 0) + prepared.plan.fadeSeconds) * 1000)
       : prepared.mode === 'automix'
         ? prepared.autoMixMaxDurationMs
         : prepared.crossfadeDurationMs;
@@ -253,6 +264,7 @@ export function createAudioTransitionController(
         : (fadeEstimateMs > 0 ? fadeEstimateMs : null),
     };
     epoch += 1;
+    lastReconciledKey = prepared.nextKey || lastReconciledKey;
     prepared = null;
     preparingKey = null;
     setState('completed', source);
@@ -344,7 +356,30 @@ export function createAudioTransitionController(
       return false;
     }
     if (ev.eventSeq > 0) lastEventSeq = ev.eventSeq;
-    if (!prepared) return false;
+    if (!prepared) {
+      // Identity reconciliation independent of the pair: a
+      // completed event whose pair was lost (stale clear, seek
+      // batch) still promotes the incoming track once.
+      const name0 = ev.event.toLowerCase();
+      if ((name0.includes('completed') || input?.transitionCompleted === true)
+        && ev.toTrackId && typeof onCompleted === 'function'
+        && ev.eventSeq !== lastReconciledSeq
+        && ev.toTrackId !== lastReconciledKey) {
+        lastReconciledSeq = ev.eventSeq; lastReconciledKey = ev.toTrackId;
+        setState('completed', 'reconciled-no-pair');
+        onCompleted({ nextKey: ev.toTrackId, nextIndex: -1, nextTrack: null,
+          currentKey: '', mode: null, plan: ev.plan,
+          positionMs: Number.isFinite(ev.positionMs) && ev.positionMs > 0 ? ev.positionMs : null,
+          source: 'reconciled-no-pair' });
+        return true;
+      }
+      return false;
+    }
+    // Anti-stale: events recorded before this pair was created
+    // (seek batch delivered late) never clear/demote it.
+    if (ev.eventSeq > 0 && prepared.seqAtCreate
+      && ev.eventSeq <= prepared.seqAtCreate
+      && !ev.event.toLowerCase().includes('completed')) return false;
     if (!eventMatchesPair(ev)) {
       log('transition_event_stale', { eventSeq: ev.eventSeq });
       return false;
@@ -390,6 +425,7 @@ export function createAudioTransitionController(
       }
       return false;
     }
+    if ((name.includes('started') || stateOnly('crossfading')) && ev.plan && prepared && (!prepared.plan || ev.plan.entrySeconds)) prepared.plan = ev.plan;
     if (name.includes('started') || stateOnly('crossfading')
       || input?.isTransitioning === true) {
       if (state === 'preparing' || state === 'planned'
@@ -528,6 +564,7 @@ export function createAudioTransitionController(
         crossfadeDurationMs: settings.crossfadeDurationMs,
         autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
         plan: null,
+        seqAtCreate: lastEventSeq,
       };
       setState('preparing', 'prepare-requested');
       log('transition_prepare_started', { mode });
@@ -541,11 +578,14 @@ export function createAudioTransitionController(
       }
       let status;
       try {
-        await engine.setTransitionMode({
+        const modeStatus = await engine.setTransitionMode({
           mode,
           crossfadeDurationMs: settings.crossfadeDurationMs,
           autoMixMaxDurationMs: settings.autoMixMaxDurationMs,
         });
+        // Advance eventSeq past stale copies, but never let a
+        // preserved completed state complete the new pair.
+        if (modeStatus && String(modeStatus.transition?.event || modeStatus.transitionEvent || '').toLowerCase().includes('modechanged')) handleNativeEvent(modeStatus);
         if (myEpoch !== epoch) return false;
         status = await engine.prepareNext({
           trackId: nativeNextId,
@@ -618,6 +658,7 @@ export function createAudioTransitionController(
     // or promote over the new load seconds later.
     abandon(reason) {
       if (!prepared && !preparingKey) return false;
+      if (prepared?.nextKey) lastReconciledKey = prepared.nextKey;
       epoch += 1;
       prepared = null;
       preparingKey = null;
@@ -637,6 +678,7 @@ export function createAudioTransitionController(
         lastEventSeq,
         lastReason,
         playbackPlaying,
+        startedAtMs,
       };
     },
     adopt(snap) {
@@ -645,6 +687,7 @@ export function createAudioTransitionController(
       lastEventSeq = Math.max(lastEventSeq, snap.lastEventSeq || 0);
       lastReason = snap.lastReason || '';
       playbackPlaying = snap.playbackPlaying !== false;
+      startedAtMs = snap.startedAtMs || 0;
       setState(snap.state || 'preparing', 'adopted-detached');
       if (state === 'crossfading') armWatchdog();
       return true;

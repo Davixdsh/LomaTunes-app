@@ -62,7 +62,8 @@ function dispatch(status, generation = status?.generation || session.generation,
   const signature = [
     generation, status.isLoaded, status.firstFrameReady, status.isPlaying, status.isBuffering,
     status.positionMillis, status.durationMillis, status.didJustFinish,
-    status.errorCode || '',
+    status.errorCode || '', status.transition?.eventSeq || 0,
+    status.transition?.state || '', status.transition?.event || '',
   ].join('|');
   if (!force && signature === lastDispatchedSignature) return true;
   lastDispatchedSignature = signature;
