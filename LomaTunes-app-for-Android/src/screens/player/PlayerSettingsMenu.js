@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, StyleSheet, BackHandler,
+  useWindowDimensions,
 } from 'react-native';
 import Focusable from '../../components/Focusable';
 import FocusManager from '../../native/FocusManager';
@@ -31,6 +32,14 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
   const [autoMixMaxDurationMs, setAutoMixMaxDurationState] = useState(12000);
   const scrollRef = useRef(null);
   const scrollOffsetRef = useRef(0);
+  // Panel height is bounded by the real window, not by the
+  // overlay: on Windows the modal wrapper is taller than the
+  // screen (overscan), so a percentage maxHeight let the panel
+  // grow past the viewport and, centered, cut off the top and
+  // bottom options (Davi 2026-12-25). Bounded to the window,
+  // the ScrollView scrolls inside a fully visible panel.
+  const { height: windowHeight } = useWindowDimensions();
+  const panelMaxHeight = Math.max(280, windowHeight - 40);
 
   const applyPlayerSettings = (settings) => {
     setLeadState(settings.transitionLeadMs);
@@ -114,10 +123,26 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
   }
   if (!visible) return null;
   return (
-        <View style={styles.overlay}>
+        // Backdrop captures every touch: the Player behind cannot
+        // scroll or receive clicks while the menu is open, and a
+        // click outside the panel closes it, like Fechar. The
+        // panel claims its own touches so inside clicks never
+        // reach the backdrop.
+        <TouchableOpacity
+          activeOpacity={1}
+          style={styles.overlay}
+          onPress={onClose}
+          onStartShouldSetResponder={() => true}
+          onMoveShouldSetResponder={() => true}
+        >
+          <View
+            style={styles.panelWrap}
+            onStartShouldSetResponder={() => true}
+            onMoveShouldSetResponder={() => true}
+          >
           <ScrollView
             ref={scrollRef}
-            style={styles.panel}
+            style={[styles.panel, { maxHeight: panelMaxHeight }]}
             contentContainerStyle={styles.content}
             onScroll={(event) => {
               scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
@@ -188,7 +213,8 @@ export default function PlayerSettingsMenu({ visible, track, onClose }) {
 
             {item('close', 'Fechar', onClose)}
           </ScrollView>
-        </View>
+          </View>
+        </TouchableOpacity>
   );
 }
 
@@ -198,7 +224,8 @@ const styles = StyleSheet.create({
     zIndex: 105, elevation: 105, backgroundColor: 'rgba(0,0,0,0.92)',
     alignItems: 'center', justifyContent: 'center', padding: 20,
   },
-  panel: { width: '100%', maxWidth: 560, maxHeight: '95%', flexShrink: 1, backgroundColor: '#181818', borderRadius: 16 },
+  panelWrap: { width: '100%', maxWidth: 560, flexShrink: 1 },
+  panel: { width: '100%', flexShrink: 1, backgroundColor: '#181818', borderRadius: 16 },
   content: { padding: 18, gap: 8 },
   title: { color: '#fff', fontSize: 22, fontWeight: 'bold', marginBottom: 6 },
   section: { color: '#fff', fontSize: 17, fontWeight: 'bold', marginTop: 14 },

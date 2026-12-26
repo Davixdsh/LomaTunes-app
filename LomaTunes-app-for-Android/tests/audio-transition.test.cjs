@@ -747,6 +747,14 @@ async function plannedController(calls = [], overrides) {
     assert.ok(menu.indexOf('Transição entre músicas')
       < menu.indexOf('Transição LomaMix'), 'crossfade section first');
     assert.match(menu, /audio-transition-crossfade/);
+    // Panel bounded by the real window height, never a percentage
+    // of the overscan modal wrapper (options cut off top/bottom).
+    assert.match(menu, /useWindowDimensions/);
+    assert.match(menu, /maxHeight: panelMaxHeight/);
+    assert.doesNotMatch(menu, /maxHeight: '95%'/);
+    // Backdrop locks the Player behind and click outside closes.
+    assert.match(menu, /onMoveShouldSetResponder=\{\(\) => true\}/);
+    assert.match(menu, /style=\{styles\.overlay\}\s*\n\s*onPress=\{onClose\}/);
   });
 
   console.log(`\n${count} audio-transition tests passed`);
