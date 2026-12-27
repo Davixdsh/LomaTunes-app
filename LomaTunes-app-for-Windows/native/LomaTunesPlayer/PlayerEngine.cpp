@@ -2195,16 +2195,23 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
   }
   bool wasAudioEngine = false;
   bool wasWeb = false;
+  bool superseded = false;
   {
     std::lock_guard lock(m_mutex);
-    if (claimedGeneration != m_generation) {
-      player_log::Write("unload_superseded reason=newer-operation");
-      return StatusJson();
+    superseded = claimedGeneration != m_generation;
+    if (!superseded) {
+      wasAudioEngine = m_audioEngineActive;
+      wasWeb = m_webVideoActive;
+      m_audioEngineActive = false;
+      m_webVideoActive = false;
     }
-    wasAudioEngine = m_audioEngineActive;
-    wasWeb = m_webVideoActive;
-    m_audioEngineActive = false;
-    m_webVideoActive = false;
+  }
+  if (superseded) {
+    // Outside m_mutex: StatusJson() re-takes it (WebActive /
+    // AudioEngineActive) and m_mutex is non-recursive, so
+    // returning it from inside the lock above deadlocked.
+    player_log::Write("unload_superseded reason=newer-operation");
+    return StatusJson();
   }
   // Teardown owned: complete BOTH engine unloads
   // unconditionally. Re-checking superseded between them

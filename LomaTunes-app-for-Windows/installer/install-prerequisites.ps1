@@ -135,18 +135,16 @@ if ($Mode -eq 'online') {
   # antivirus quarantine) read as current and was never
   # repaired. Require the stdlib entry points the app imports
   # at startup too.
-  # The four root DLLs beside the exe are part of "current"
-  # too: marker + python tree with a root DLL deleted read as
-  # current, and only Copy-PythonDlls below (which now throws
-  # when it cannot restore one) stood between that and a
-  # broken install claiming to be up to date.
+  # The four root DLLs beside the exe are deliberately NOT
+  # part of "current": with an intact python\ tree a deleted
+  # root DLL is repaired locally by Copy-PythonDlls below
+  # (which copies from python\ and throws if it cannot), so
+  # requiring them here forced a payload re-download -- and
+  # failed the whole install offline -- for damage that
+  # needed no network at all.
   $current = (Test-Path $marker) -and
     ((Get-Content $marker -Raw).Trim().ToLowerInvariant() -eq $PythonSha256.ToLowerInvariant()) -and
     (Test-Path (Join-Path $Destination 'python\python312.dll')) -and
-    (Test-Path (Join-Path $Destination 'python312.dll')) -and
-    (Test-Path (Join-Path $Destination 'vcruntime140.dll')) -and
-    (Test-Path (Join-Path $Destination 'vcruntime140_1.dll')) -and
-    (Test-Path (Join-Path $Destination 'msvcp140.dll')) -and
     (Test-Path (Join-Path $Destination 'python\Lib\encodings\__init__.py')) -and
     (Test-Path (Join-Path $Destination 'python\Lib\site-packages'))
   if (-not $current) {

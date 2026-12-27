@@ -445,14 +445,21 @@ test('re-review: root DLL verification and FFmpeg temp cleanup on error', () => 
   assert.match(copy, /if \(-not \(Test-Path \(Join-Path \$Destination \$dll\)\)\) \{\s+throw "Python runtime DLL is missing: \$dll"/);
   assert.ok(prereq.indexOf('Copy-PythonDlls\nif ($pendingMarker)') >= 0,
     'DLL verification runs before the marker write');
-  // $current requires the four root DLLs beside the exe too.
+  // $current must NOT require the four root DLLs beside the
+  // exe: an intact python\ tree lets Copy-PythonDlls repair a
+  // deleted root DLL locally, so requiring them here forced
+  // a payload re-download (failing offline) for damage that
+  // needed no network. Copy-PythonDlls verify+throw above is
+  // the guard when a DLL is missing everywhere.
   const current = prereq.slice(prereq.indexOf('$current ='),
     prereq.indexOf('if (-not $current)'));
   for (const dll of ['python312.dll', 'vcruntime140.dll',
       'vcruntime140_1.dll', 'msvcp140.dll']) {
-    assert.ok(current.includes(`Join-Path $Destination '${dll}'`),
-      `$current must require root ${dll}`);
+    assert.ok(!current.includes(`Join-Path $Destination '${dll}'`),
+      `$current must not require root ${dll} (local repair)`);
   }
+  assert.ok(current.includes("Join-Path $Destination 'python\\python312.dll'"),
+    '$current still requires the python\\ tree DLL');
   // VerifyFFmpegPayload removes its temp extraction on every
   // error path before aborting, and never RMDirs an unset $R6.
   const nsi = read('installer/LomaTunes.nsi');

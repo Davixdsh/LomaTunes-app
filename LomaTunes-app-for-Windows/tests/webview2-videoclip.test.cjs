@@ -868,6 +868,18 @@ test('re-review: double-unload teardown transfer, busy-held final, clip tail cla
   assert.match(unload, /if \(wasAudioEngine\) AudioEngineFacade::Instance\(\)\.Unload\(\);/);
   assert.match(unload, /if \(wasWeb\) WebVideoEngine::Instance\(\)\.Unload\(\);/);
   assert.doesNotMatch(unload, /wasAudioEngine && !supersededUnload/);
+  // Superseded return must not call StatusJson() under
+  // m_mutex: StatusJson re-takes the non-recursive mutex
+  // (WebActive/AudioEngineActive), so that deadlocked. The
+  // bool is computed in the lock, the return is after it.
+  assert.match(unload, /superseded = claimedGeneration != m_generation;/);
+  assert.ok(unload.indexOf('superseded = claimedGeneration') <
+            unload.indexOf('if (superseded) {') &&
+            unload.indexOf('if (superseded) {') <
+            unload.indexOf('unload_superseded reason=newer-operation'),
+    'superseded bool computed in lock, logged/returned after scope');
+  assert.doesNotMatch(unload,
+    /lock_guard lock\(m_mutex\);\s+if \(claimedGeneration != m_generation\) \{[^}]*return StatusJson\(\)/);
   // Final player teardown holds the load-busy guard (newer
   // load only queues) and re-checks ownership after taking
   // it on the in-flight-load path: no check-then-act window.
