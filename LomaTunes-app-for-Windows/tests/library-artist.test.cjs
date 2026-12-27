@@ -89,7 +89,12 @@ test('search shows artist first and player artist name opens page', () => {
 
 test('backdrop gradient is smooth, no band lines; save icon is + only', () => {
   const fade = read('LomaTunes-app-for-Android/src/components/BackdropFade.js');
-  assert.ok(fade.includes('BAND_COUNT = 96'));
+  assert.ok(fade.includes('GRADIENT_PNG'));
+  assert.ok(!fade.includes('BAND_COUNT'));
+  assert.ok(fade.includes('data:image/png;base64,'));
+  assert.ok(fade.includes('pointerEvents="none"'));
+  assert.ok(fade.includes('resizeMode="stretch"'));
+  assert.ok(fade.includes('scaleY'));
   assert.ok(fade.includes('smoothstep') || fade.includes('Smoothstep'));
   for (const rel of [
     'LomaTunes-app-for-Android/src/screens/PlaylistDetail.js',
