@@ -83,6 +83,68 @@ test('picker keeps non-Latin titles (Unicode letters/numbers)', () => {
   ]).videoId, 'LLLLLLLLLLL');
 });
 
+test('picker matches unspaced CJK by containment, keeps short CJK', () => {
+  const { pickInstrumentalCandidate } = loadPicker();
+  // Unspaced: the title token is glued to artist/suffix/marker
+  // in the upload title; no word boundary exists to match.
+  const chinese = { ...original, title: '晴天', artist: '周杰伦' };
+  assert.equal(pickInstrumentalCandidate(chinese, [
+    candidate('MMMMMMMMMMM', '周杰伦晴天钢琴版 instrumental'),
+  ]).videoId, 'MMMMMMMMMMM');
+  assert.equal(pickInstrumentalCandidate(chinese, [
+    candidate('NNNNNNNNNNN', '周杰伦-晴天instrumental'),
+  ]).videoId, 'NNNNNNNNNNN');
+  assert.equal(pickInstrumentalCandidate(chinese, [
+    candidate('OOOOOOOOOOO', '雨天钢琴版 instrumental'),
+  ]), null, 'a different unspaced CJK song is still rejected');
+  const japanese = { ...original, title: '夜に駆ける', artist: 'YOASOBI' };
+  assert.equal(pickInstrumentalCandidate(japanese, [
+    candidate('PPPPPPPPPPP', '夜に駆けるピアノ instrumental'),
+  ]).videoId, 'PPPPPPPPPPP');
+  const korean = { ...original, title: '봄날', artist: '방탄소년단' };
+  assert.equal(pickInstrumentalCandidate(korean, [
+    candidate('QQQQQQQQQQQ', '봄날피아노 instrumental'),
+  ]).videoId, 'QQQQQQQQQQQ');
+  // Short CJK tokens are not dropped for length: a one-char
+  // title still matches glued, and in a mixed title the CJK
+  // token is required, not silently discarded.
+  const single = { ...original, title: '愛', artist: '歌手' };
+  assert.equal(pickInstrumentalCandidate(single, [
+    candidate('RRRRRRRRRRR', '愛钢琴 instrumental'),
+  ]).videoId, 'RRRRRRRRRRR');
+  const mixedShort = { ...original, title: '愛 Love', artist: '歌手' };
+  assert.equal(pickInstrumentalCandidate(mixedShort, [
+    candidate('SSSSSSSSSSS', 'Love instrumental'),
+  ]), null, 'Latin half alone is not the mixed-title song');
+  assert.equal(pickInstrumentalCandidate(mixedShort, [
+    candidate('TTTTTTTTTTT', '愛Love instrumental'),
+  ]).videoId, 'TTTTTTTTTTT');
+});
+
+test('picker mixed CJK/Latin title needs the CJK part, Latin stays exact', () => {
+  const { pickInstrumentalCandidate } = loadPicker();
+  const mixed = { ...original, title: '晴天 Sunny Day', artist: '周杰伦' };
+  // 2 of 3 tokens hit, but both are the Latin half: another
+  // song called Sunny Day must not pass as this one.
+  assert.equal(pickInstrumentalCandidate(mixed, [
+    candidate('UUUUUUUUUUU', 'Sunny Day instrumental'),
+  ]), null);
+  assert.equal(pickInstrumentalCandidate(mixed, [
+    candidate('VVVVVVVVVVV', '晴天Sunny Day instrumental'),
+  ]).videoId, 'VVVVVVVVVVV');
+  // Containment is CJK-only: Latin tokens still need a word
+  // boundary, so a longer Latin word containing the title
+  // token is a different song.
+  const love = { ...original, title: 'Love', artist: 'Artista Um' };
+  assert.equal(pickInstrumentalCandidate(love, [
+    candidate('WWWWWWWWWWW', 'Glove instrumental'),
+  ]), null);
+  const day = { ...original, title: 'Day', artist: 'Artista Um' };
+  assert.equal(pickInstrumentalCandidate(day, [
+    candidate('XXXXXXXXXXX', 'Daydream instrumental'),
+  ]), null);
+});
+
 test('foreground caller retries fresh after a stale background abort', () => {
   // Background preparation aborts stale once a load starts
   // (isStale sees isLoading); a click/advance that joined it
@@ -117,13 +179,32 @@ test('failure recovery only when instrumental attempted, own position', () => {
   assert.match(playback, /if \(requestedMediaType === 'audio' && instrumentalAttempted/);
   assert.doesNotMatch(playback,
     /requestedMediaType === 'audio' && isInstrumentalMode\(\)\s*\n\s*&& opts\.instrumentalBypass/);
-  // Advance recovers at 0 (opts start), never the previous
-  // track's positionRef; only a load that sounded uses its
-  // own current position.
+  // Advance recovers at 0 (attempt position), never the
+  // previous track's positionRef; only a load that sounded
+  // uses its own current position.
   assert.match(playback, /const recoveryPositionMs = audioLoadSounded/);
-  assert.match(playback, /: opts\.startPositionMs \?\? 0;/);
+  assert.match(playback,
+    /: audioAttemptPositionMs \?\? opts\.startPositionMs \?\? 0;/);
   assert.doesNotMatch(playback,
     /startPositionMs: opts\.startPositionMs \?\? positionRef\.current/);
+});
+
+test('attempt position captured at swap drives retry and recovery', () => {
+  // Captured once, where the swap position is decided: the
+  // still-sounding original re-read at swap time (not the
+  // click position), unless a previous attempt captured it.
+  assert.match(playback, /let audioAttemptPositionMs = null;/);
+  assert.match(playback,
+    /const attemptPositionMs = Number\.isFinite\(opts\.startPositionMs\)\s*\n\s*\? \(opts\.instrumentalSwitch === true\s*\n\s*&& opts\.attemptPositionCaptured !== true\s*\n\s*&& getPlaybackStatus\(\)\.isLoaded\s*\n\s*\? getPlaybackStatus\(\)\.position \|\| opts\.startPositionMs\s*\n\s*: opts\.startPositionMs\)\s*\n\s*: null;\s*\n\s*audioAttemptPositionMs = attemptPositionMs;/);
+  assert.match(playback,
+    /\.\.\.\(attemptPositionMs != null\s*\n\s*\? \{ initialPositionMillis: attemptPositionMs \} : null\)/);
+  // Retry ladder, never sounded: the captured position, marked
+  // captured so the retry cannot re-read the refused source's
+  // reset status or rewind to the click.
+  assert.match(playback,
+    /startPositionMs: !audioLoadSounded && audioAttemptPositionMs != null\s*\n\s*\? audioAttemptPositionMs : opts\.startPositionMs,\s*\n\s*attemptPositionCaptured: !audioLoadSounded\s*\n\s*&& audioAttemptPositionMs != null,/);
+  assert.doesNotMatch(playback,
+    /alternateClient: retryAttempt \+ 1 >= MAX_LOAD_ATTEMPTS,\s*\n\s*startPositionMs: opts\.startPositionMs,/);
 });
 
 test('search is anonymous regular YouTube, extraction prefetch-purpose', () => {
@@ -142,7 +223,7 @@ test('menu row sits under Configurar letras with a check when on', () => {
 
 test('swap loads at the same position, prepared stream, no seek burst', () => {
   assert.match(playback, /startPositionMs: positionMs/);
-  assert.match(playback, /initialPositionMillis: opts\.instrumentalSwitch/);
+  assert.match(playback, /initialPositionMillis: attemptPositionMs/);
   assert.match(media, /positionMillis: Math\.round\(diagnosticOptions\.initialPositionMillis\)/);
   assert.match(media, /diagnosticOptions\.preparedStream/);
 });

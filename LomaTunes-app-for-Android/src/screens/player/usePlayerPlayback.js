@@ -936,6 +936,15 @@ export default function usePlayerPlayback({
     // PREVIOUS track's position on an advance).
     let instrumentalAttempted = false;
     let audioLoadSounded = false;
+    // The position this load's audio attempt actually started
+    // at, captured at swap time below. On an instrumental
+    // switch that is re-read from the still-sounding original
+    // (seconds after the click, once the search returned), so
+    // a retry/recovery that never sounded must reuse THIS
+    // position -- falling back to opts.startPositionMs rewound
+    // to the click, and re-reading the status after a failed
+    // attempt can read the refused source's reset position.
+    let audioAttemptPositionMs = null;
 
     try {
       setIsLoading(true);
@@ -1208,6 +1217,22 @@ export default function usePlayerPlayback({
             setTimeout(() => setError((prev) => (prev && prev.includes('instrumental') || prev && prev.includes('Instrumental') ? null : prev)), 6000);
           }
         }
+        // Same-position swap: position and play state go into
+        // the load itself, no stop/transition/seek burst. The
+        // position is re-read at swap time, so a search that
+        // took seconds does not rewind to the click -- unless
+        // a previous attempt already captured it (the retry
+        // ladder below), in which case the captured position
+        // stands: the status may by then be the refused
+        // source's reset position, not the original's.
+        const attemptPositionMs = Number.isFinite(opts.startPositionMs)
+          ? (opts.instrumentalSwitch === true
+            && opts.attemptPositionCaptured !== true
+            && getPlaybackStatus().isLoaded
+            ? getPlaybackStatus().position || opts.startPositionMs
+            : opts.startPositionMs)
+          : null;
+        audioAttemptPositionMs = attemptPositionMs;
         const result = await playAudio(audioTrack, null, isRetry ? 'initial-retry' : 'initial', {
           retryAttempt,
           attempts: opts.attempts,
@@ -1215,15 +1240,8 @@ export default function usePlayerPlayback({
           alternateClient: opts.alternateClient === true,
           preparedStream,
           identityTrack: track,
-          // Same-position swap: position and play state go into
-          // the load itself, no stop/transition/seek burst. The
-          // position is re-read at swap time, so a search that
-          // took seconds does not rewind to the click.
-          ...(Number.isFinite(opts.startPositionMs)
-            ? { initialPositionMillis: opts.instrumentalSwitch === true
-              && getPlaybackStatus().isLoaded
-              ? getPlaybackStatus().position || opts.startPositionMs
-              : opts.startPositionMs } : null),
+          ...(attemptPositionMs != null
+            ? { initialPositionMillis: attemptPositionMs } : null),
           ...(opts.shouldPlay != null ? { shouldPlay: opts.shouldPlay } : null),
         });
         console.log(`[MODE SWITCH] Audio result: success=${result?.success}, source=${result?.source}`);
@@ -1473,7 +1491,14 @@ export default function usePlayerPlayback({
           attempts,
           cacheInvalidated: true,
           alternateClient: retryAttempt + 1 >= MAX_LOAD_ATTEMPTS,
-          startPositionMs: opts.startPositionMs,
+          // Never sounded: retry at the position captured at
+          // swap time, not the click position in
+          // opts.startPositionMs, and mark it captured so the
+          // retry does not re-read a possibly reset status.
+          startPositionMs: !audioLoadSounded && audioAttemptPositionMs != null
+            ? audioAttemptPositionMs : opts.startPositionMs,
+          attemptPositionCaptured: !audioLoadSounded
+            && audioAttemptPositionMs != null,
           shouldPlay: opts.shouldPlay,
           instrumentalSwitch: opts.instrumentalSwitch,
           _chainId: chainId,
@@ -1486,18 +1511,22 @@ export default function usePlayerPlayback({
       // attempted the instrumental source: not-found already
       // played the original through its own ladder above, and
       // recovering here ran that ladder a second time. The
-      // position is this load's start (the click position on a
-      // switch, 0 on an advance) -- positionRef still holds
-      // the PREVIOUS track's position on an advance, which
-      // used to drop the original mid-song. Only a load that
-      // itself sounded recovers at its own current position.
+      // position is the attempt position captured at swap
+      // time (the sounding original's position when the
+      // instrumental load began, 0 on an advance) -- never
+      // the click position the search had already played
+      // past, and never positionRef, which still holds the
+      // PREVIOUS track's position on an advance and used to
+      // drop the original mid-song. Only a load that itself
+      // sounded recovers at its own current position.
       if (requestedMediaType === 'audio' && instrumentalAttempted
           && opts.instrumentalBypass !== true && isCurrentChain()) {
         const recoveryPositionMs = audioLoadSounded
           ? (getPlaybackStatus().isLoaded
             ? getPlaybackStatus().position || 0
-            : positionRef.current ?? opts.startPositionMs ?? 0)
-          : opts.startPositionMs ?? 0;
+            : positionRef.current ?? audioAttemptPositionMs
+              ?? opts.startPositionMs ?? 0)
+          : audioAttemptPositionMs ?? opts.startPositionMs ?? 0;
         const recovered = await loadAndPlay(track, 'audio', {
           retry: true, instrumentalBypass: true, _chainId: chainId,
           startPositionMs: recoveryPositionMs,

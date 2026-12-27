@@ -112,14 +112,39 @@ export function durationSecondsOf(track) {
 const INSTRUMENTAL_MARKER = /\b(instrumental|off vocal|no vocals?|without vocals?|backing track|karaoke version|instrumental version)\b/;
 const REJECT_MARKER = /\b(remix|live|ao vivo|sped up|slowed|nightcore|8d audio|reverb|reaction|tutorial|how to play|guitar lesson|piano tutorial)\b/;
 
+// CJK scripts do not delimit words with spaces: a title
+// token is routinely glued to its neighbours in an upload
+// title (晴天钢琴版, 봄날피아노, 夜に駆けるinstrumental), and
+// a whole title can be one or two characters (晴天, 愛).
+// Such tokens therefore match by containment in the
+// space-removed candidate title and are never dropped for
+// being short; Latin tokens keep exact word matching, so
+// "love" still does not match "glove".
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+function isCjkToken(token) {
+  return CJK_CHAR.test(token);
+}
+
+function keepMatchToken(token) {
+  return token.length > 2 || isCjkToken(token);
+}
+
+function tokenMatches(token, paddedText, compactText) {
+  return isCjkToken(token)
+    ? compactText.includes(token)
+    : paddedText.includes(` ${token} `);
+}
+
 export function pickInstrumentalCandidate(track, results) {
   if (!track || !Array.isArray(results)) return null;
   const ownId = track.videoId || track.id;
   const allTitleTokens = normalizeText(track.title).split(' ').filter(Boolean);
-  const titleTokens = allTitleTokens.filter((token) => token.length > 2);
+  const titleTokens = allTitleTokens.filter(keepMatchToken);
   const effectiveTitleTokens = titleTokens.length ? titleTokens : allTitleTokens;
+  const cjkTitleTokens = effectiveTitleTokens.filter(isCjkToken);
   const artistTokens = normalizeText(cleanArtistName(track.artist))
-    .split(' ').filter((token) => token.length > 2);
+    .split(' ').filter(keepMatchToken);
   const ownDuration = durationSecondsOf(track);
   let best = null;
   for (const candidate of results) {
@@ -130,8 +155,16 @@ export function pickInstrumentalCandidate(track, results) {
     const title = normalizeText(candidate.title);
     if (!INSTRUMENTAL_MARKER.test(title) || REJECT_MARKER.test(title)) continue;
     const paddedTitle = ` ${title} `;
-    const titleHits = effectiveTitleTokens.filter((token) => paddedTitle.includes(` ${token} `)).length;
+    const compactTitle = title.replace(/ /g, '');
+    const titleHits = effectiveTitleTokens
+      .filter((token) => tokenMatches(token, paddedTitle, compactTitle)).length;
     if (effectiveTitleTokens.length && titleHits < Math.ceil(effectiveTitleTokens.length / 2)) continue;
+    // Mixed CJK/Latin title: the Latin half alone is not the
+    // song (晴天 Sunny Day is not "Sunny Day instrumental"),
+    // however many Latin tokens hit. At least one CJK title
+    // token must be present, glued or spaced.
+    if (cjkTitleTokens.length && !cjkTitleTokens
+      .some((token) => tokenMatches(token, paddedTitle, compactTitle))) continue;
     const duration = durationSecondsOf(candidate);
     // A fan version may carry a short intro/outro, but a
     // 10-minute loop or a 40-second snippet is another thing.
@@ -142,8 +175,9 @@ export function pickInstrumentalCandidate(track, results) {
     if (ownDuration > 90 && duration > 0 && duration < 60) continue;
     let score = titleHits * 10;
     if (/\binstrumental\b/.test(title)) score += 20;
-    if (artistTokens.some((token) => paddedTitle.includes(` ${token} `)
-      || normalizeText(candidate.channel || candidate.artist).includes(token))) {
+    const channel = normalizeText(candidate.channel || candidate.artist);
+    if (artistTokens.some((token) => tokenMatches(token, paddedTitle, compactTitle)
+      || channel.includes(token))) {
       score += 15;
     }
     if (ownDuration > 0 && duration > 0) {
