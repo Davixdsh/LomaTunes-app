@@ -38,12 +38,16 @@ class PlayerEngine {
   //   shouldPlay, positionMs, volume, rate, muted,
   //   title, artist, album, artworkUrl}
   // Resolves with status JSON once opened, or status JSON with error set.
+  // opSequence: module-assigned at JS call time (load/unload
+  // share one sequence) so detached worker threads cannot
+  // reorder a load after the unload that followed it. 0 = no
+  // sequence (internal callers).
   winrt::Windows::Foundation::IAsyncOperation<winrt::hstring> LoadAsync(
-      std::string requestJson);
+      std::string requestJson, uint64_t opSequence = 0);
   std::string Play();
   std::string Pause();
   std::string Stop();
-  std::string Unload();
+  std::string Unload(uint64_t opSequence = 0);
   std::string SeekTo(double positionMs);
   std::string SetVolume(double volume);
   std::string SetMuted(bool muted);
@@ -133,6 +137,7 @@ class PlayerEngine {
   uint64_t m_pendingGeneration = 0;
   uint64_t m_loadedGeneration = 0;
   uint64_t m_clientGeneration = 0;
+  uint64_t m_latestOpSequence = 0;
   std::string m_lastEmittedStatus;
   int64_t m_lastEmitMs = 0;
   int64_t m_lastTransportMs = 0;

@@ -124,6 +124,17 @@ class WebVideoEngine {
                      std::string title = "", std::string artist = "",
                      std::string album = "",
                      std::string artworkUrl = "");
+  // A superseding load/unload cancels a Load still parked in
+  // its wait immediately (generation bump + settle + headers/
+  // local cleared + page unload), instead of the new load
+  // queueing behind it to PLAYER_BUSY while the ghost clip
+  // keeps the surface. No-op when nothing is in flight.
+  void CancelPendingLoad();
+  // F11/Esc pressed while the WebView2 child (another process,
+  // unsubclassable) holds keyboard focus: the window registers
+  // its toggle here and returns true when it consumed the key
+  // (F11 always, Esc only in full screen).
+  void SetFullscreenKeyCallback(std::function<bool(bool escape)> callback);
   void Play();
   void Pause();
   void Stop();
@@ -188,6 +199,16 @@ class WebVideoEngine {
   uint64_t m_loadGeneration = 0;
   bool m_loadSettled = true;
   std::string m_pendingLoadJson;
+  // The current load command, kept so an Attach of a fresh
+  // surface mid-load can requeue it for the new page instead
+  // of the load parking until timeout on a dead core.
+  std::string m_currentLoadJson;
+  // The one remote URI the proxy may fetch for the current
+  // load (exact match): a stale clip's request must never be
+  // served with the new load's headers, nor vice versa.
+  std::string m_proxyUri;
+  std::function<bool(bool)> m_onFullscreenKey;
+  bool m_processRecoveryAttempted = false;
   std::string m_resizeMode = "contain";
   std::vector<std::pair<std::wstring, std::wstring>> m_headers;
   int m_lastProxyHttpStatus = 0;
@@ -216,6 +237,8 @@ class WebVideoEngine {
       PermissionRequested_revoker m_permission;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
       WebResourceRequested_revoker m_resourceRequested;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
+      AcceleratorKeyPressed_revoker m_acceleratorKey;
 };
 
 }  // namespace lomatunes

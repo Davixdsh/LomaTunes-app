@@ -34,7 +34,7 @@ test('clip surface is WinUI WebView2 in XamlIsland with RNW XamlSupport', () => 
   assert.match(src, /builder\.as<winrt::Microsoft::ReactNative::IReactViewComponentBuilder>\(\)\.XamlSupport\(true\)/);
   assert.match(src, /Microsoft::UI::Xaml::Controls::WebView2/);
   assert.match(src, /Microsoft::UI::Xaml::XamlIsland/);
-  assert.match(src, /m_island\.Content\(m_active \? m_root : nullptr\)/);
+  assert.match(src, /m_island\.Content\(m_root\)/);  // parented once, never reparented on active
   assert.match(src, /Connect\(m_island\.ContentIsland\(\)\)/);
   assert.doesNotMatch(src, /CreateForSystemVisual|RootVisualTarget|CompositionController/);
   assert.doesNotMatch(src, /MediaPlayerElement|SetMediaPlayer/);
@@ -49,8 +49,15 @@ test('clip surface is WinUI WebView2 in XamlIsland with RNW XamlSupport', () => 
   assert.doesNotMatch(src, /WEBVIEW2_USER_DATA_FOLDER|WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS/);
   assert.match(src, /webview2-video/);
   assert.match(src, /--autoplay-policy=no-user-gesture-required/);
-  assert.match(src, /m_element\.Width\(m_frameWidth\)/);
-  assert.match(src, /m_element\.Height\(m_frameHeight\)/);
+  assert.match(src, /m_element\.Width\(width\)/);
+  assert.match(src, /m_element\.Height\(height\)/);
+  // Reveal is Visible+Opacity, never Collapsed (deadlock), and a
+  // 0 frame clears the pinned size instead of leaving it stale.
+  assert.match(src, /Opacity\(opacity\)/);
+  assert.doesNotMatch(src, /Visibility::Collapsed/);
+  assert.match(src, /quiet_NaN/);
+  assert.doesNotMatch(src, /width - m_frameWidth > 1/);  // no deadband
+  assert.match(src, /video-surface core timeout/);
   assert.match(src, /MarkCoreFailed\(\s*(?:self->)?m_surfaceGeneration\)/);
 });
 test('MP4 only: no adaptive player library, manifest or bridge loader', () => {
@@ -344,6 +351,52 @@ int main() {
   assert(ResolveLocalRange(ParseRangeHeader(L"bytes=10000-"), 10000, 4194304).status == 416);
   assert(ResolveLocalRange(ParseRangeHeader(L"bytes=200-100"), 10000, 4194304).status == 416);
   assert(ResolveLocalRange(ParseRangeHeader(L""), 0, 4194304).status == 416);
+  // Source classification: https googlevideo only, empty distinct.
+  assert(ClassifyRemoteSource("") == RemoteSourceKind::kEmpty);
+  assert(ClassifyRemoteSource(
+      "https://rr1---sn-x.googlevideo.com/videoplayback?expire=1") ==
+      RemoteSourceKind::kGoogleVideoHttps);
+  assert(ClassifyRemoteSource("http://rr1.googlevideo.com/v") ==
+         RemoteSourceKind::kRejected);
+  assert(ClassifyRemoteSource("https://evilgooglevideo.com/v") ==
+         RemoteSourceKind::kRejected);
+  assert(ClassifyRemoteSource("https://googlevideo.com.evil.com/v") ==
+         RemoteSourceKind::kRejected);
+  assert(ClassifyRemoteSource("https://user@rr1.googlevideo.com/v") ==
+         RemoteSourceKind::kRejected);
+  assert(ClassifyRemoteSource("https://rr1.googlevideo.com:443/v") ==
+         RemoteSourceKind::kRejected);
+  // Header sanitize: allowlist, dedupe last-wins, CRLF stripped.
+  auto headers = SanitizeWebHeaders({
+      {L"user-agent", L"UA1"}, {L"User-Agent", L"UA2\\r\\nX-Evil: 1"},
+      {L"Cookie", L"secret"}, {L"referer", L" https://example.com/ "},
+      {L"Origin", L""}});
+  assert(headers.size() == 2);
+  assert(headers[0].first == L"User-Agent" &&
+         headers[0].second == L"UA2X-Evil: 1");
+  assert(headers[1].first == L"Referer" &&
+         headers[1].second == L"https://example.com/");
+  // HEAD honest length.
+  assert(HeadContentLength(200, 1000, false) == 1000);
+  assert(HeadContentLength(206, 500, true) == 500);
+  assert(HeadContentLength(206, 500, false) == 0);
+  assert(HeadContentLength(403, 1000, false) == 0);
+  assert(HeadContentLength(416, 1000, true) == 0);
+  // 206 validate/truncate.
+  assert(Validate206Slice(0, 99, 1000, false, false, 0, true, 99,
+                          4194304, 100) == 100);
+  assert(Validate206Slice(0, 9999999, 20000000, false, false, 0, true,
+                          4194303, 4194304, std::nullopt) == 4194304);
+  assert(Validate206Slice(100, 199, 1000, false, false, 0, true, 99,
+                          4194304, 100) == 0);  // wrong start
+  assert(Validate206Slice(900, 999, 1000, false, true, 0, false, 0,
+                          4194304, 100) == 100);  // suffix tail
+  assert(Validate206Slice(900, 998, 1000, false, true, 0, false, 0,
+                          4194304, 99) == 0);  // suffix not at EOF
+  assert(Validate206Slice(0, 99, 1000, false, false, 0, true, 99,
+                          4194304, 0) == 0);  // CL 0 invalid
+  assert(Validate206Slice(0, 99, 1000, false, false, 0, true, 99,
+                          4194304, 40) == 40);  // CL truncates
   std::cout << "mp4-range-ok\\n";
 }`);
   const exe = path.join(dir, 'range_test');
@@ -377,7 +430,7 @@ test('local remux MP4: native Range serving, no folder mapping', () => {
             load.indexOf('PostCommand(json);'));
   assert.match(src, /LOCAL_MP4_MISSING/);
   assert.match(src, /LOCAL_MP4_INVALID/);
-  assert.match(src, /GetFileAttributesW/);
+  assert.match(src, /GetFileAttributesExW/);
   assert.match(src, /PercentEncodeSegment\(fileName\)/);
   // Stale requests after unload/failure reach nothing.
   assert.match(src, /m_localMediaPath\.clear\(\);/);
@@ -512,6 +565,7 @@ test('page script: MP4 load, seek, first frame, errors, generation', () => {
     currentTime: 0, duration: NaN, volume: 1, muted: false,
     playbackRate: 1, videoWidth: 0, videoHeight: 0, error: null,
     src: '', playCalls: 0, loadCalls: 0,
+    get currentSrc() { return this.src; },
     addEventListener(name, fn) {
       (listeners[name] = listeners[name] || []).push(fn);
     },
@@ -719,4 +773,41 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
     /if \(seenSourceKey !== sourceKey\) \{\s*setSeenSourceKey\(sourceKey\);\s*setSurfaceActive\(true\);\s*firstFrameNotifiedRef\.current = false;/);
   assert.doesNotMatch(adapter,
     /useEffect\(\(\) => \{\s*setSurfaceActive\(true\);/);
+});
+
+test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
+  const src = web();
+  const eng = engine();
+  const win = read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
+  const mod = read('native/LomaTunesPlayer/LomaTunesPlayerModule.h');
+  // Proxy bound to the load's exact URI/generation, bounded I/O.
+  assert.match(src, /m_proxyUri/);
+  assert.match(src, /webvideo proxy unbound request rejected/);
+  assert.match(src, /AwaitBound\(/);
+  assert.match(src, /Validate206Slice\(/);
+  assert.match(src, /HeadContentLength\(/);
+  assert.match(src, /ClassifyRemoteSource\(/);
+  assert.match(src, /SanitizeWebHeaders\(headers\)/);
+  // Terminal paths clear headers/local/proxy binding.
+  assert.ok((src.match(/m_headers\.clear\(\)/g) || []).length >= 6);
+  // Attach requeues, Detach notifies, stale core identity,
+  // ProcessFailed recovery, clearSource error guard.
+  assert.match(src, /m_pendingLoadJson = m_currentLoadJson/);
+  assert.match(src, /if \(wasActive\) Notify\(false\)/);
+  assert.match(src, /isCurrentCore/);
+  assert.match(src, /webvideo process recovery navigate/);
+  assert.match(src, /clearing=true/);
+  assert.match(src, /AcceleratorKeyPressed/);
+  // Superseding load cancels the parked clip; generation and
+  // op sequence claimed at entry, shared load/unload.
+  assert.match(src, /CancelPendingLoad\(\)/);
+  assert.match(eng, /entryGeneration = \+\+m_generation/);
+  assert.match(eng, /stale-op-sequence/);
+  assert.match(mod, /m_opSequence/);
+  // F11: counted toggles, separate restore queues, focus, DPI.
+  assert.match(win, /DrainPendingToggles/);
+  assert.match(win, /g_bounceRestoreQueued/);
+  assert.match(win, /WM_DPICHANGED/);
+  assert.match(win, /SetForegroundWindow/);
+  assert.match(win, /SetFullscreenKeyCallback/);
 });

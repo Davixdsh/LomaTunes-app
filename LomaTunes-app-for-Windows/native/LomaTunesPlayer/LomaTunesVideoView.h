@@ -95,6 +95,14 @@ struct LomaTunesVideoViewComponentView
       LayoutMetricsChanged_revoker m_layoutMetricsChanged;
   winrt::Microsoft::UI::Xaml::FrameworkElement::Loaded_revoker m_loaded;
   winrt::Microsoft::UI::Xaml::FrameworkElement::SizeChanged_revoker m_elementSizeChanged;
+  // Core-creation watchdog: environment/EnsureCore can hang
+  // forever (broken runtime), parking every Load until its own
+  // timeout. The timer settles the surface as failed instead;
+  // a core that still arrives late attaches normally.
+  winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer m_coreTimer{nullptr};
+  winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer::Tick_revoker m_coreTimerTick;
+  void StopCoreTimer() noexcept;
+  double m_frameScale = 0;
 };
 #endif
 

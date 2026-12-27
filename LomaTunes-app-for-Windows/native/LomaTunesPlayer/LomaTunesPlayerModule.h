@@ -75,18 +75,24 @@ struct LomaTunesPlayerModule {
   void load(std::string requestJson,
             ::React::ReactPromise<std::string>&& result) noexcept {
     auto promise = result;
+    // Sequence claimed synchronously on the JS thread, shared
+    // with unload: detached workers cannot reorder operations.
+    uint64_t const opSequence = ++m_opSequence;
     // LoadAsync blocks this worker on MediaOpened; it must not block JS.
     // The worker owns its own MTA apartment (std::thread does not inherit
     // COM/WinRT initialization) and releases every WinRT object before
     // uninitializing. Exceptions resolve as player error JSON instead of
     // terminating the process from a detached thread.
-    std::thread([requestJson = std::move(requestJson), promise]() mutable {
+    std::thread([requestJson = std::move(requestJson), promise,
+                 opSequence]() mutable {
       std::string statusJson;
       try {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         try {
           auto status =
-              lomatunes::PlayerEngine::Instance().LoadAsync(requestJson).get();
+              lomatunes::PlayerEngine::Instance()
+                  .LoadAsync(requestJson, opSequence)
+                  .get();
           statusJson = winrt::to_string(status);
         } catch (...) {
           statusJson =
@@ -119,15 +125,17 @@ struct LomaTunesPlayerModule {
   REACT_METHOD(unload)
   void unload(::React::ReactPromise<std::string>&& result) noexcept {
     auto promise = result;
+    uint64_t const opSequence = ++m_opSequence;
     // Same worker pattern as load: Unload pauses/closes the source
     // and can block on MediaPlayer teardown; it must not run inline
     // on the JS thread. Own MTA apartment, released before uninit.
-    std::thread([promise]() mutable {
+    std::thread([promise, opSequence]() mutable {
       std::string statusJson;
       try {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         try {
-          statusJson = lomatunes::PlayerEngine::Instance().Unload();
+          statusJson =
+              lomatunes::PlayerEngine::Instance().Unload(opSequence);
         } catch (...) {
           statusJson =
               "{\"isLoaded\":false,\"isPlaying\":false,\"isLoading\":false,"
@@ -202,6 +210,7 @@ struct LomaTunesPlayerModule {
   winrt::Microsoft::ReactNative::ReactContext m_reactContext{nullptr};
   std::shared_ptr<std::atomic<uint64_t>> m_callbackGeneration =
       std::make_shared<std::atomic<uint64_t>>(0);
+  std::atomic<uint64_t> m_opSequence{0};
 };
 
 }  // namespace winrt::LomaTunesWindows

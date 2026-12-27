@@ -936,7 +936,8 @@ std::string PlayerEngine::StatusJson(bool didJustFinish) {
   return out.str();
 }
 
-IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson) {
+IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
+    std::string requestJson, uint64_t opSequence) {
   // One load at a time on the single MediaPlayer. A superseded
   // load is cancelled by generation and returns from its wait;
   // this bounded wait prevents detached retry threads from
@@ -950,20 +951,62 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     ~LoadBusyGuard() { if (armed) busy = false; }
   };
   LoadBusyGuard loadGuard{m_loadBusy};
-  // Cancel incumbent before waiting, else it runs to timeout.
-  { std::lock_guard<std::mutex> lock(m_mutex); ++m_generation; }
+  // Generation claimed at entry, before any wait: this load's
+  // identity for its whole life. Branches below assign it
+  // instead of bumping again -- a queued load that bumped
+  // after acquiring busy resurrected itself over an unload /
+  // newer load that had already superseded it (ghost clip).
+  // A stale opSequence (worker thread started after a later
+  // load/unload already claimed) never touches state at all.
+  uint64_t entryGeneration = 0;
+  uint64_t previousGeneration = 0;
+  bool staleOp = false;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    staleOp = opSequence != 0 && opSequence < m_latestOpSequence;
+    if (!staleOp) {
+      if (opSequence != 0) m_latestOpSequence = opSequence;
+      previousGeneration = m_generation;
+      entryGeneration = ++m_generation;
+    }
+  }
+  if (staleOp) {
+    player_log::Write("load_rejected reason=stale-op-sequence");
+    co_return winrt::hstring(StatusJson());
+  }
+  // Cancel incumbent before waiting, else it runs to timeout:
+  // generation bump wakes MediaPlayer waits, CancelPendingLoad
+  // wakes a parked WebView2 clip load (it has its own wait).
   m_loadCv.notify_all();
+  WebVideoEngine::Instance().CancelPendingLoad();
+  bool acquired = false;
   for (int i = 0; i < 300; ++i) {
     expectedBusy = false;
-    if (m_loadBusy.compare_exchange_strong(expectedBusy, true)) break;
+    if (m_loadBusy.compare_exchange_strong(expectedBusy, true)) {
+      acquired = true;
+      break;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
-  if (!m_loadBusy || expectedBusy) {
+  if (!acquired) {
     player_log::Write("load_rejected reason=busy");
     co_return winrt::hstring(
         L"{\"error\":\"PLAYER_BUSY\",\"errorMessage\":\"Player ocupado.\"}");
   }
   loadGuard.armed = true;
+  {
+    // Superseded/unloaded while queued: return the current
+    // (newer) status without touching player or state.
+    bool supersededQueued = false;
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      supersededQueued = entryGeneration != m_generation;
+    }
+    if (supersededQueued) {
+      player_log::Write("load_cancelled reason=superseded-while-queued");
+      co_return winrt::hstring(StatusJson());
+    }
+  }
   EnsurePlayer();
   JsonObject request;
   try {
@@ -1035,7 +1078,6 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     }
     {
       std::lock_guard lock(m_mutex);
-      ++m_generation;
       m_clientGeneration = clientGeneration;
       m_mediaType = mediaType;
       m_shouldPlay = shouldPlay;
@@ -1058,6 +1100,14 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
                   Widen(GetString(request, L"artworkUrl")));
     // Blocking bounded prebuffer on this load worker thread.
     auto engineStatus = AudioEngineFacade::Instance().Load(engineRequest);
+    {
+      bool supersededEngine = false;
+      {
+        std::lock_guard lock(m_mutex);
+        supersededEngine = entryGeneration != m_generation;
+      }
+      if (supersededEngine) co_return winrt::to_hstring(StatusJson());
+    }
     if (!engineStatus.error.empty()) {
       {
         std::lock_guard lock(m_mutex);
@@ -1107,6 +1157,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     auto webExt = GetString(request, L"ext");
     std::transform(webExt.begin(), webExt.end(), webExt.begin(),
                    [](unsigned char c) { return std::tolower(c); });
+    if (!webExt.empty() && webExt.front() == '.') webExt.erase(0, 1);
     // MP4 only for the Windows clip: an adaptive manifest, a
     // WebM/other container, a known non-MP4 extension, or known
     // non-AVC/non-AAC codecs are rejected here, before the
@@ -1117,20 +1168,26 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     // googlevideo MP4 URLs carry no extension, and the page's
     // decode error stays specific if the bytes are not playable.
     std::string webPath = uriText.substr(0, uriText.find_first_of("?#"));
+    std::transform(webPath.begin(), webPath.end(), webPath.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    auto const pathEnds = [&webPath](const char* suffix) {
+      std::string tail(suffix);
+      return webPath.size() >= tail.size() &&
+             webPath.compare(webPath.size() - tail.size(), tail.size(),
+                             tail) == 0;
+    };
     bool const incompatibleVideo =
         Contains(webProtocol, "m3u8") || Contains(webProtocol, "hls") ||
         Contains(webProtocol, "dash") || Contains(webMime, "mpegurl") ||
         Contains(webMime, "dash+xml") || Contains(webMime, "webm") ||
-        Contains(webPath, ".m3u8") || Contains(webPath, ".mpd") ||
-        Contains(webPath, ".webm") || Contains(webPath, ".mkv") ||
-        Contains(webPath, ".mov") || Contains(webPath, ".avi") ||
+        pathEnds(".m3u8") || pathEnds(".mpd") || pathEnds(".webm") ||
+        pathEnds(".mkv") || pathEnds(".mov") || pathEnds(".avi") ||
         (!webExt.empty() && webExt != "mp4") ||
         (Contains(webMime, "codecs") && !Contains(webMime, "avc1") &&
          !Contains(webMime, "avc3")) ||
         Contains(webMime, "opus") || Contains(webMime, "vorbis");
     {
       std::lock_guard lock(m_mutex);
-      ++m_generation;
       m_clientGeneration = clientGeneration;
       m_mediaType = mediaType;
       m_shouldPlay = shouldPlay;
@@ -1140,6 +1197,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
       m_pendingSource = nullptr;
       m_endedGeneration = 0;
       m_webVideoActive = true;
+      m_audioEngineActive = false;
       m_error.clear();
       m_errorCode.clear();
       m_lastEmittedStatus.clear();
@@ -1193,8 +1251,18 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
             Widen(GetString(request, L"album"))))),
         GetString(request, L"artworkUrl"));
     {
+      bool supersededWeb = false;
+      {
+        std::lock_guard lock(m_mutex);
+        supersededWeb = entryGeneration != m_generation;
+        if (!supersededWeb) m_loaded = web.loaded;
+      }
+      if (supersededWeb) {
+        // Superseded/unloaded during the clip load: the newer
+        // operation owns state and status; emit nothing ghost.
+        co_return winrt::to_hstring(StatusJson());
+      }
       std::lock_guard lock(m_mutex);
-      m_loaded = web.loaded;
       if (!web.error.empty()) {
         m_error = web.error;
         m_errorCode = web.errorCode;
@@ -1226,15 +1294,19 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(std::string requestJson)
     // same stream): seek in place, no reload, no position jump. Do the
     // MediaPlayer calls after releasing m_mutex: Play/Position can raise
     // events synchronously, and StatusJson also takes m_mutex.
-    sameLoadedSource = m_loaded && m_loadedGeneration == m_generation &&
+    sameLoadedSource = m_loaded &&
+                       m_loadedGeneration == previousGeneration &&
                        m_loadedSource && m_uri == uriText && !uriText.empty();
     if (sameLoadedSource) {
       m_mediaType = mediaType;
       m_shouldPlay = shouldPlay;
       m_clientGeneration = clientGeneration;
-      generation = m_generation;
+      generation = entryGeneration;
+      m_loadedGeneration = entryGeneration;
+      if (m_endedGeneration == previousGeneration)
+        m_endedGeneration = entryGeneration;
     } else {
-      generation = ++m_generation;
+      generation = entryGeneration;
       m_pendingGeneration = generation;
       m_clientGeneration = clientGeneration;
       m_loadStartedMs = player_log::NowMs();
@@ -1859,6 +1931,7 @@ std::string PlayerEngine::Play() {
       return WebStatusJson(true);
     }
     WebVideoEngine::Instance().Play();
+    UpdateTransportControls();
     EmitStatus();
     return WebStatusJson();
   }
@@ -1904,6 +1977,7 @@ std::string PlayerEngine::Pause() {
       m_shouldPlay = false;
     }
     WebVideoEngine::Instance().Pause();
+    UpdateTransportControls();
     EmitStatus();
     return WebStatusJson();
   }
@@ -1958,18 +2032,34 @@ std::string PlayerEngine::Stop() {
   EmitStatus();
   return StatusJson();
 }
-std::string PlayerEngine::Unload() {
+std::string PlayerEngine::Unload(uint64_t opSequence) {
   EnsurePlayer();
-  if (AudioEngineActive()) {
-    AudioEngineFacade::Instance().Unload();
+  // Generation + op sequence claimed first, before any engine
+  // teardown: a load queued behind this unload (or a worker
+  // thread that started late) must see itself superseded, and
+  // a parked clip load wakes now instead of after teardown.
+  bool staleOp = false;
+  bool wasAudioEngine = false;
+  bool wasWeb = false;
+  {
     std::lock_guard lock(m_mutex);
-    m_audioEngineActive = false;
+    staleOp = opSequence != 0 && opSequence < m_latestOpSequence;
+    if (!staleOp) {
+      if (opSequence != 0) m_latestOpSequence = opSequence;
+      ++m_generation;
+      wasAudioEngine = m_audioEngineActive;
+      wasWeb = m_webVideoActive;
+      m_audioEngineActive = false;
+      m_webVideoActive = false;
+    }
   }
-  if (WebActive()) {
-    WebVideoEngine::Instance().Unload();
-    std::lock_guard lock(m_mutex);
-    m_webVideoActive = false;
+  if (staleOp) {
+    player_log::Write("unload_rejected reason=stale-op-sequence");
+    return StatusJson();
   }
+  WebVideoEngine::Instance().CancelPendingLoad();
+  if (wasAudioEngine) AudioEngineFacade::Instance().Unload();
+  if (wasWeb) WebVideoEngine::Instance().Unload();
   AdaptiveMediaSource unloadingAdaptive{nullptr};
   std::string unloadLog;
   {

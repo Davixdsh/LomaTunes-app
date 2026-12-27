@@ -5,6 +5,9 @@
 #include "WebVideoEngine.h"
 #include "PlayerLog.h"
 
+#include <chrono>
+#include <cmath>
+#include <limits>
 #include <filesystem>
 
 #include <winrt/Microsoft.UI.Dispatching.h>
@@ -146,7 +149,7 @@ void LomaTunesVideoViewComponentView::Initialize(
         });
 
     m_island = winrt::Microsoft::UI::Xaml::XamlIsland{};
-    m_island.Content(m_active ? m_root : nullptr);
+    m_island.Content(m_root);  // parented once; active only gates opacity
     view.as<winrt::Microsoft::ReactNative::Composition::
                 ContentIslandComponentView>()
         .Connect(m_island.ContentIsland());
@@ -179,22 +182,64 @@ void LomaTunesVideoViewComponentView::Initialize(
 
 
 void LomaTunesVideoViewComponentView::ApplyVisibility() {
+  // Visible + Opacity 0 until revealed, never Collapsed: a
+  // collapsed WebView2 does not load/present, so the first frame
+  // the reveal waits for could never arrive (reveal deadlock --
+  // clip audio over the cover, surface never shown). Opacity 0
+  // keeps layout, loading and presentation alive while painting
+  // nothing over cover/lyrics. Inactive is the same state: the
+  // root is parented into the island exactly once (Initialize)
+  // and never reparented on active toggles, which recreated the
+  // WebView2 surface and dropped its core/page.
   try {
-  if (!m_element) return;
-  m_element.Visibility(m_active && m_revealed
-      ? winrt::Microsoft::UI::Xaml::Visibility::Visible
-      : winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
-  if (m_root) {
-    m_root.Visibility(m_active && m_revealed
-        ? winrt::Microsoft::UI::Xaml::Visibility::Visible
-        : winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
-  }
+    double const opacity = (m_active && m_revealed && !m_tornDown) ? 1.0 : 0.0;
+    if (m_element) {
+      m_element.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Visible);
+      m_element.Opacity(opacity);
+    }
+    if (m_root) {
+      m_root.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Visible);
+      m_root.Opacity(opacity);
+    }
   } catch (...) {}
+}
+
+void LomaTunesVideoViewComponentView::StopCoreTimer() noexcept {
+  try {
+    if (m_coreTimer) m_coreTimer.Stop();
+  } catch (...) {}
+  m_coreTimerTick.revoke();
+  m_coreTimer = nullptr;
 }
 
 winrt::fire_and_forget LomaTunesVideoViewComponentView::CreateCoreAsync() {
   winrt::weak_ref<LomaTunesVideoViewComponentView> weak{get_weak()};
   const char* stage = "user-data-folder";
+  // Bounded core creation: if the environment/EnsureCore await
+  // never completes, settle the surface as failed at 15s so a
+  // waiting Load restores audio instead of parking to its own
+  // timeout. A late core still attaches (Attach clears the
+  // failure); the timer is stopped on success/failure/teardown.
+  try {
+    if (m_dispatcher) {
+      m_coreTimer = m_dispatcher.CreateTimer();
+      m_coreTimer.Interval(std::chrono::seconds(15));
+      m_coreTimer.IsRepeating(false);
+      winrt::weak_ref<LomaTunesVideoViewComponentView> weakTimer{get_weak()};
+      m_coreTimerTick = m_coreTimer.Tick(
+          winrt::auto_revoke,
+          [weakTimer](winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer const&,
+                      winrt::Windows::Foundation::IInspectable const&) {
+            if (auto self = weakTimer.get();
+                self && !self->m_tornDown && !self->m_core) {
+              lomatunes::player_log::Write("video-surface core timeout");
+              lomatunes::WebVideoEngine::Instance().MarkCoreFailed(
+                  self->m_surfaceGeneration);
+            }
+          });
+      m_coreTimer.Start();
+    }
+  } catch (...) {}
   try {
     std::wstring const folder = VideoUserDataFolder();
     if (folder.empty()) throw winrt::hresult_error(E_FAIL, L"no folder");
@@ -216,6 +261,7 @@ winrt::fire_and_forget LomaTunesVideoViewComponentView::CreateCoreAsync() {
     if (!self || self->m_tornDown || !self->m_element) co_return;
     self->m_core = self->m_element.CoreWebView2();
     if (!self->m_core) throw winrt::hresult_error(E_FAIL, L"no core");
+    self->StopCoreTimer();
     lomatunes::player_log::Write("video-surface core ready element=" +
         std::to_string(static_cast<int64_t>(self->m_element.ActualWidth())) + "x" +
         std::to_string(static_cast<int64_t>(self->m_element.ActualHeight())));
@@ -232,11 +278,13 @@ winrt::fire_and_forget LomaTunesVideoViewComponentView::CreateCoreAsync() {
     lomatunes::player_log::Write(std::string("video-surface core failed stage=") +
         stage + " hr=" + std::to_string(static_cast<int64_t>(error.code())));
     if (auto self = weak.get(); self && !self->m_tornDown) {
+      self->StopCoreTimer();
       lomatunes::WebVideoEngine::Instance().MarkCoreFailed(self->m_surfaceGeneration);
     }
   } catch (...) {
     lomatunes::player_log::Write(std::string("video-surface core failed stage=") + stage + " unknown");
     if (auto self = weak.get(); self && !self->m_tornDown) {
+      self->StopCoreTimer();
       lomatunes::WebVideoEngine::Instance().MarkCoreFailed(self->m_surfaceGeneration);
     }
   }
@@ -245,38 +293,40 @@ winrt::fire_and_forget LomaTunesVideoViewComponentView::CreateCoreAsync() {
 void LomaTunesVideoViewComponentView::Teardown() noexcept {
   if (m_tornDown) return;
   m_tornDown = true;
+  // Order matters and every step is isolated (one throwing step
+  // must not skip the rest): stop the watchdog and event
+  // subscriptions, hide, detach the engine (settles/notifies a
+  // waiting Load, stops the clip), disconnect+close the island,
+  // then close the element and drop references. Closing the
+  // element while the island still hosted it, or bailing on the
+  // first exception, left an orphaned island with a live
+  // WebView2 breaking input routing for the whole window.
+  StopCoreTimer();
+  try { m_destroying.revoke(); } catch (...) {}
+  try { m_layoutMetricsChanged.revoke(); } catch (...) {}
+  try { m_loaded.revoke(); } catch (...) {}
+  try { m_elementSizeChanged.revoke(); } catch (...) {}
+  ApplyVisibility();  // opacity 0 (m_tornDown)
   try {
-    m_destroying.revoke();
-    m_layoutMetricsChanged.revoke();
-    m_loaded.revoke();
-    m_elementSizeChanged.revoke();
-    if (m_element) {
-      // Stop the clip and release its Chromium processes with the
-      // surface; audio (MediaPlayer) is untouched.
-      if (m_core) lomatunes::WebVideoEngine::Instance().Detach(m_core);
-      else lomatunes::WebVideoEngine::Instance().SurfaceTornDown(m_surfaceGeneration);
-      m_element.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
-      try { m_element.Close(); } catch (...) {}
-      m_element = nullptr;
-      m_core = nullptr;
-      m_environment = nullptr;
-    }
-    if (m_root) {
-      m_root.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Collapsed);
-      m_root.Children().Clear();
-      m_root = nullptr;
-    }
-    if (m_island) {
-      lomatunes::player_log::Write("video-surface teardown");
-      m_island.Content(nullptr);
-      m_island.Close();
-      m_island = nullptr;
-    }
-  } catch (...) {
-    m_element = nullptr;
-    m_root = nullptr;
+    if (m_core) lomatunes::WebVideoEngine::Instance().Detach(m_core);
+    else lomatunes::WebVideoEngine::Instance().SurfaceTornDown(m_surfaceGeneration);
+  } catch (...) {}
+  if (m_island) {
+    lomatunes::player_log::Write("video-surface teardown");
+    try { m_island.Content(nullptr); } catch (...) {}
+    try { m_island.Close(); } catch (...) {}
     m_island = nullptr;
   }
+  if (m_element) {
+    try { m_element.Close(); } catch (...) {}
+    m_element = nullptr;
+  }
+  if (m_root) {
+    try { m_root.Children().Clear(); } catch (...) {}
+    m_root = nullptr;
+  }
+  m_core = nullptr;
+  m_environment = nullptr;
 }
 
 void LomaTunesVideoViewComponentView::ApplyFrameSize() {
@@ -284,13 +334,20 @@ void LomaTunesVideoViewComponentView::ApplyFrameSize() {
   // must still pin the width, and a later height-only update must
   // pin the height, instead of the pair being dropped together.
   try {
+    // A 0 frame clears the pin (NaN = auto/stretch): keeping the
+    // last pinned size after the frame went away left the surface
+    // at a stale size across F11/DPI changes.
+    double const width = m_frameWidth > 0 ? m_frameWidth
+                                          : std::numeric_limits<double>::quiet_NaN();
+    double const height = m_frameHeight > 0 ? m_frameHeight
+                                            : std::numeric_limits<double>::quiet_NaN();
     if (m_root) {
-      if (m_frameWidth > 0) m_root.Width(m_frameWidth);
-      if (m_frameHeight > 0) m_root.Height(m_frameHeight);
+      m_root.Width(width);
+      m_root.Height(height);
     }
     if (m_element) {
-      if (m_frameWidth > 0) m_element.Width(m_frameWidth);
-      if (m_frameHeight > 0) m_element.Height(m_frameHeight);
+      m_element.Width(width);
+      m_element.Height(height);
     }
   } catch (...) {
     // Stretch alignment remains as fallback; the loaded log shows the
@@ -319,15 +376,15 @@ void LomaTunesVideoViewComponentView::ApplyLayoutMetrics(
       lomatunes::player_log::Write(rawLog);
     }
     if (!(width >= 0 && width <= 8192 && height >= 0 && height <= 8192)) return;
-    bool changed = false;
-    if (width > 0 && (m_frameWidth <= 0 || width - m_frameWidth > 1 || m_frameWidth - width > 1)) {
-      m_frameWidth = width;
-      changed = true;
-    }
-    if (height > 0 && (m_frameHeight <= 0 || height - m_frameHeight > 1 || m_frameHeight - height > 1)) {
-      m_frameHeight = height;
-      changed = true;
-    }
+    // Exact frame, no 1px deadband (it left the surface 1 DIP
+    // short after F11/DPI resettles), and 0 is a real value that
+    // clears the pin. A scale-only change (same DIP, new DPI)
+    // reapplies too so the island re-rasterizes at the new scale.
+    bool const changed = width != m_frameWidth || height != m_frameHeight ||
+                         newLayoutMetrics.PointScaleFactor != m_frameScale;
+    m_frameWidth = width;
+    m_frameHeight = height;
+    m_frameScale = newLayoutMetrics.PointScaleFactor;
     if (!changed) return;
     ApplyFrameSize();
     int64_t const logWidth = static_cast<int64_t>(m_frameWidth);
@@ -363,11 +420,7 @@ void LomaTunesVideoViewComponentView::UpdateLayoutMetrics(
 void LomaTunesVideoViewComponentView::ApplyProps() {
   auto props = Props();
   m_active = !props || props->active;
-  ApplyVisibility();
-  try {
-    if (m_island) m_island.Content(m_active ? m_root : nullptr);
-  } catch (...) {
-  }
+  ApplyVisibility();  // no reparenting on active toggles (see above)
   lomatunes::player_log::Write(
       std::string("video-surface active=") + (m_active ? "1" : "0"));
   auto mode = props && props->resizeMode ? *props->resizeMode : "contain";

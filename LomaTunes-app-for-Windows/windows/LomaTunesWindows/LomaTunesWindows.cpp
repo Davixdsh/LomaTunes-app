@@ -37,6 +37,7 @@
 #include "../../native/LomaTunesPython/LomaTunesPythonModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesPlayerModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesVideoView.h"
+#include "../../native/LomaTunesPlayer/WebVideoEngine.h"
 #include "../../native/LomaTunesMiniPlayer/LomaTunesMiniPlayerModule.h"
 #include "../../native/LomaTunesHomeScroll/LomaTunesHomeScrollModule.h"
 
@@ -138,6 +139,12 @@ std::atomic<bool> g_toggleQueued{false};
 std::atomic<bool> g_geometryQueued{false};
 std::atomic<bool> g_chromeQueued{false};
 std::atomic<bool> g_restoreQueued{false};
+// Separate from g_restoreQueued: coalescing the bounce-restore
+// with the leave-fullscreen maximize dropped the maximize when
+// the user left fullscreen while a bounce restore was pending.
+std::atomic<bool> g_bounceRestoreQueued{false};
+std::atomic<bool> g_dpiQueued{false};
+std::atomic<int> g_pendingToggles{0};
 
 void CaptureUiQueue() {
   if (g_uiQueue) return;
@@ -262,6 +269,7 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
 // F11 toggles true full screen (borderless presenter) and back to the
 // overlapped window, keeping minimize/maximize/close in windowed mode.
 winrt::Microsoft::UI::Windowing::AppWindow g_appWindow{nullptr};
+HWND g_mainHwnd = nullptr;  // defined here; subclass section below uses it
 
 // Fullscreen must cover the whole monitor, at any aspect ratio and
 // DPI (Davi 0.4.5/0.5.0/0.5.1/0.5.3: grey bands on both sides).
@@ -394,7 +402,7 @@ void FullscreenLateResize(int seq) {
         bounce.Height -= 1;
         g_appWindow.MoveAndResize(bounce);
         StartupLog(L"fullscreen surface bounce height-1");
-        PostToUi(g_restoreQueued, [seq, monitorRect] {
+        PostToUi(g_bounceRestoreQueued, [seq, monitorRect] {
           try {
             using namespace winrt::Microsoft::UI::Windowing;
             if (seq == g_fullscreenSeq && g_appWindow &&
@@ -506,11 +514,24 @@ void ToggleFullscreen() {
             ApplyWindowChrome(g_appWindow);
             LogWindowGeometry(g_appWindow, L"window geometry");
           }
+          // Presenter switches drop keyboard focus to nowhere;
+          // without this F11/Esc stop reaching the window.
+          if (HWND hwnd = g_mainHwnd ? g_mainHwnd
+                                     : winrt::Microsoft::UI::
+                                           GetWindowFromWindowId(
+                                               g_appWindow.Id())) {
+            SetForegroundWindow(hwnd);
+            SetFocus(hwnd);
+          }
         } catch (...) {
         }
       });
     } else {
       g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
+      if (g_mainHwnd) {
+        SetForegroundWindow(g_mainHwnd);
+        SetFocus(g_mainHwnd);
+      }
       ScheduleFullscreenSettle();
       PostToUi(g_chromeQueued, [] {
         if (g_appWindow) ApplyWindowChrome(g_appWindow);
@@ -532,6 +553,13 @@ void ToggleFullscreen() {
 }
 
 
+void DrainPendingToggles() {
+  int pending = 0;
+  while ((pending = g_pendingToggles.exchange(0)) > 0) {
+    for (int i = 0; i < pending; ++i) ToggleFullscreen();
+  }
+}
+
 // Own-window subclass only. A WH_KEYBOARD_LL global hook runs on
 // this UI thread for every key system-wide; if video/layout work
 // saturates it, keyboard input and the shell appear frozen.
@@ -548,7 +576,6 @@ void ToggleFullscreen() {
 // Windows owned by other processes (WebView2) simply refuse the
 // subclass and are skipped. The same tree coverage is what lets
 // the Home wheel routing see ticks over the island.
-HWND g_mainHwnd = nullptr;
 std::atomic<bool> g_subclassQueued{false};
 LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
                                     LPARAM lParam, UINT_PTR subclassId,
@@ -596,6 +623,36 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
   if (message == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE) {
     QueueSubclassWindowTree();
   }
+  if (message == WM_DPICHANGED && hwnd == g_mainHwnd) {
+    // DPI change (monitor move / scale change): in fullscreen
+    // re-run the settle observer so the surface resettles to the
+    // new monitor rect; windowed, apply the suggested rect.
+    // Deferred + coalesced like all geometry work here.
+    RECT suggested{};
+    if (lParam) suggested = *reinterpret_cast<RECT const*>(lParam);
+    PostToUi(g_dpiQueued, [suggested] {
+      try {
+        using namespace winrt::Microsoft::UI::Windowing;
+        if (!g_appWindow) return;
+        if (g_appWindow.Presenter().Kind() ==
+            AppWindowPresenterKind::FullScreen) {
+          ++g_fullscreenSeq;
+          g_lastGeometryLog.clear();
+          ScheduleFullscreenSettle();
+        } else if (suggested.right > suggested.left &&
+                   suggested.bottom > suggested.top) {
+          g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
+              static_cast<int32_t>(suggested.left),
+              static_cast<int32_t>(suggested.top),
+              static_cast<int32_t>(suggested.right - suggested.left),
+              static_cast<int32_t>(suggested.bottom - suggested.top)});
+        }
+        ApplyWindowChrome(g_appWindow);
+        QueueSubclassWindowTree();
+      } catch (...) {
+      }
+    });
+  }
   if (message == WM_KEYDOWN && g_appWindow && oursForeground &&
       !(lParam & (1LL << 30))) {  // ignore key auto-repeat
     using namespace winrt::Microsoft::UI::Windowing;
@@ -604,7 +661,12 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
     // F11 toggles; Esc only leaves full screen (in windowed mode it
     // keeps its JS meaning: close modal / go back).
     if (wParam == VK_F11 || (wParam == VK_ESCAPE && isFullscreen)) {
-      if (PostToUi(g_toggleQueued, [] { ToggleFullscreen(); })) return 0;
+      // Count presses instead of coalescing: two rapid F11s are
+      // enter+leave, not one toggle.
+      g_pendingToggles.fetch_add(1);
+      if (PostToUi(g_toggleQueued, [] { DrainPendingToggles(); }))
+        return 0;
+      g_pendingToggles.fetch_sub(1);
     }
   }
   // Home wheel routing: RNW ships as precompiled NuGet packages,
@@ -798,6 +860,22 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   appWindow.Title(lomatunes_identity::DisplayTitle());
   g_appWindow = appWindow;
   CaptureUiQueue();
+  // F11/Esc from inside the WebView2 clip surface (focus in
+  // another process, unreachable by the window subclass).
+  lomatunes::WebVideoEngine::Instance().SetFullscreenKeyCallback(
+      [](bool escape) {
+        if (!g_appWindow) return false;
+        using namespace winrt::Microsoft::UI::Windowing;
+        bool const isFullscreen =
+            g_appWindow.Presenter().Kind() ==
+            AppWindowPresenterKind::FullScreen;
+        if (escape && !isFullscreen) return false;
+        g_pendingToggles.fetch_add(1);
+        if (PostToUi(g_toggleQueued, [] { DrainPendingToggles(); }))
+          return true;
+        g_pendingToggles.fetch_sub(1);
+        return false;
+      });
   // Re-apply the chrome after Start() actually shows the window and on
   // every presenter change (F11 full screen <-> maximized), so neither
   // the initial show nor a presenter switch can bring back the white
