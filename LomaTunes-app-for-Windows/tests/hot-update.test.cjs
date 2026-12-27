@@ -367,6 +367,38 @@ test('hot update: fingerprint covers FFmpeg/distribution build scripts', () => {
   ]) {
     assert.ok(tool.includes(rel), `fingerprint must cover ${rel}`);
   }
-  // Workflows shape the native build/installer too.
-  assert.match(tool, /addTree\('\.github\/workflows'\)/);
+  // Only the Windows installer workflow shapes the native
+  // build; hashing every workflow let an Android/hotupdate/
+  // smoke-only change invalidate a hot bundle.
+  assert.match(tool, /'\.github\/workflows\/lomatunes-windows\.yml'/);
+  assert.doesNotMatch(tool, /addTree\('\.github\/workflows'\)/);
+  assert.doesNotMatch(tool, /loma-audio-engine-windows\.yml'/);
+  assert.doesNotMatch(tool, /lomatunes-apk\.yml/);
+});
+
+test('re-review: lockfile fingerprint strips root name/version only', async () => {
+  const {lockfileFingerprintBytes} = await import(
+    '../scripts/hotupdate-manifest.mjs');
+  const lock = (name, version, depVersion) => Buffer.from(JSON.stringify({
+    name, version, lockfileVersion: 3, requires: true,
+    packages: {
+      '': {name, version, dependencies: {react: '19.2.3'}},
+      'node_modules/react': {
+        version: depVersion, resolved: 'https://example/react.tgz',
+        integrity: 'sha512-x',
+      },
+    },
+  }));
+  // App version bump with identical resolved tree: same bytes.
+  assert.deepEqual(
+    lockfileFingerprintBytes(lock('lomatunes-windows', '0.7.2', '19.2.3')),
+    lockfileFingerprintBytes(lock('lomatunes-windows', '0.7.3', '19.2.3')));
+  // A resolved dependency change still changes the bytes.
+  assert.notDeepEqual(
+    lockfileFingerprintBytes(lock('lomatunes-windows', '0.7.2', '19.2.3')),
+    lockfileFingerprintBytes(lock('lomatunes-windows', '0.7.2', '19.2.4')));
+  // Corrupt lockfile falls back to raw bytes (change detected).
+  assert.equal(
+    lockfileFingerprintBytes(Buffer.from('not json\r\n')).toString(),
+    'not json\n');
 });

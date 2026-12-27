@@ -361,6 +361,7 @@ Function VerifyFFmpegPayload
   ; as the folder): the old fixed path collided with a second
   ; concurrent installer and with a stale locked folder from a
   ; crashed run, failing verification for an unrelated reason.
+  StrCpy $R6 ""
   System::Call 'kernel32::GetTempFileName(t "$TEMP", t "ltv", i 0, t .R6) i .R7'
   StrCmp $R7 "0" ffmpegPayloadBad
   Delete "$R6"
@@ -378,6 +379,13 @@ Function VerifyFFmpegPayload
   RMDir /r "$R6"
   StrCmp $R4 "0" ffmpegPayloadOk
   ffmpegPayloadBad:
+    ; Every error path removes the temp extraction (a partial
+    ; ffmpeg.exe left in TEMP on extraction failure was the
+    ; leak); $R6 is "" only when GetTempFileName itself
+    ; failed and there is nothing to remove.
+    StrCmp $R6 "" ffmpegPayloadAbort
+    RMDir /r "$R6"
+  ffmpegPayloadAbort:
     Abort "$(ffmpegIncomplete)"
   ffmpegPayloadOk:
 FunctionEnd

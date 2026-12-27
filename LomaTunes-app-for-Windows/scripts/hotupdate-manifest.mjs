@@ -100,6 +100,28 @@ function trackedFiles(relDir) {
   }
 }
 
+// The lockfile's root name/version (and the same pair on the
+// root packages[""] entry) are the app's own identity, not a
+// resolved dependency: hashing them raw changed the native
+// fingerprint on every app version bump, so a hot bundle was
+// discarded as stale over an identical dependency tree. Hash
+// the resolved tree only; a corrupt lockfile falls back to its
+// raw bytes so the change is still detected.
+export function lockfileFingerprintBytes(data) {
+  try {
+    const lock = JSON.parse(data.toString('utf8'));
+    delete lock.name;
+    delete lock.version;
+    if (lock.packages && lock.packages['']) {
+      delete lock.packages[''].name;
+      delete lock.packages[''].version;
+    }
+    return Buffer.from(JSON.stringify(lock), 'utf8');
+  } catch (_) {
+    return normalizeFingerprintBytes(data, 'package-lock.json');
+  }
+}
+
 export function nativeFingerprint() {
   const hash = createHash('sha256');
   const add = (label, data) => { hash.update(label); hash.update('\0'); hash.update(data); hash.update('\0'); };
@@ -127,10 +149,15 @@ export function nativeFingerprint() {
              !rel.endsWith('.g.targets'));
   addTree('LomaTunes-app-for-Windows/installer',
     (rel) => !rel.includes('/Output/') && !rel.includes('/prereqs/'));
-  // Workflows decide how the native binary/installer are built
-  // (flags, staging, identity defines): a workflow-only change
-  // produced a different installer under the same fingerprint.
-  addTree('.github/workflows');
+  // Only the Windows workflow decides how the native
+  // binary/installer are built (flags, staging, identity
+  // defines): a change there produced a different installer
+  // under the same fingerprint. The other workflows (Android
+  // APK/audio-engine, the hotupdate publisher itself, and the
+  // Windows audio-engine SMOKE, which produces no installer
+  // artifact the Windows build consumes) must not invalidate
+  // a hot bundle, so they are not hashed; the single file is
+  // added with the list below.
   addTree('LomaTunes-app-for-Windows/src/specs');
   addTree('LomaTunes-app-for-Windows/patches');
   // Bundled binary assets cannot hot-update either.
@@ -158,15 +185,24 @@ export function nativeFingerprint() {
     // offline setup embeds) are native payload too.
     'LomaTunes-app-for-Windows/scripts/download-prereqs.ps1',
     'LomaTunes-app-for-Windows/scripts/hotupdate-manifest.mjs',
-    // Resolved dependency tree + app identity config: package
-    // .json deps alone missed a lockfile-only resolution change
-    // (different native module bytes), and app.json carries
-    // identity a hot bundle cannot replace.
-    'LomaTunes-app-for-Windows/package-lock.json',
+    // App identity config: app.json carries identity a hot
+    // bundle cannot replace.
     'LomaTunes-app-for-Windows/app.json',
+    // The one workflow that builds the Windows installer (see
+    // the scoping note above).
+    '.github/workflows/lomatunes-windows.yml',
   ]) {
     const file = path.join(repoRoot, rel);
     if (fs.existsSync(file)) add(rel, normalizeFingerprintBytes(fs.readFileSync(file), rel));
+  }
+  // Resolved dependency tree: package.json deps alone missed a
+  // lockfile-only resolution change (different native module
+  // bytes), but the lockfile root name/version are the app's
+  // own identity and are stripped before hashing.
+  const lockRel = 'LomaTunes-app-for-Windows/package-lock.json';
+  const lockFile = path.join(repoRoot, lockRel);
+  if (fs.existsSync(lockFile)) {
+    add(lockRel, lockfileFingerprintBytes(fs.readFileSync(lockFile)));
   }
   // Dependencies only (version bumps of the app itself are not native).
   const pkg = JSON.parse(fs.readFileSync(

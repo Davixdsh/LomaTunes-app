@@ -45,6 +45,16 @@ function Copy-PythonDlls {
     if (Test-Path $source) {
       Copy-Item $source (Join-Path $Destination $dll) -Force
     }
+    # Verify at the destination, not just the copy: a payload
+    # missing one of these beside python312.dll (and no copy
+    # already placed by the installer) silently left the exe
+    # unable to load, yet the payload marker below was still
+    # written and the next install skipped the repair. Throw
+    # here, before the marker, so the install fails honestly
+    # and a retry re-downloads/repairs.
+    if (-not (Test-Path (Join-Path $Destination $dll))) {
+      throw "Python runtime DLL is missing: $dll"
+    }
   }
 }
 
@@ -125,9 +135,18 @@ if ($Mode -eq 'online') {
   # antivirus quarantine) read as current and was never
   # repaired. Require the stdlib entry points the app imports
   # at startup too.
+  # The four root DLLs beside the exe are part of "current"
+  # too: marker + python tree with a root DLL deleted read as
+  # current, and only Copy-PythonDlls below (which now throws
+  # when it cannot restore one) stood between that and a
+  # broken install claiming to be up to date.
   $current = (Test-Path $marker) -and
     ((Get-Content $marker -Raw).Trim().ToLowerInvariant() -eq $PythonSha256.ToLowerInvariant()) -and
     (Test-Path (Join-Path $Destination 'python\python312.dll')) -and
+    (Test-Path (Join-Path $Destination 'python312.dll')) -and
+    (Test-Path (Join-Path $Destination 'vcruntime140.dll')) -and
+    (Test-Path (Join-Path $Destination 'vcruntime140_1.dll')) -and
+    (Test-Path (Join-Path $Destination 'msvcp140.dll')) -and
     (Test-Path (Join-Path $Destination 'python\Lib\encodings\__init__.py')) -and
     (Test-Path (Join-Path $Destination 'python\Lib\site-packages'))
   if (-not $current) {

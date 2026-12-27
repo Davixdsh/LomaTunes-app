@@ -431,3 +431,37 @@ test('FFmpeg payload verified before overwrite; orphan ffmpeg killed; notice acc
   assert.match(prereq, /Cleanup after success must not abort/);
   assert.match(prereq, /Lib\\encodings\\__init__\.py/);
 });
+
+test('re-review: root DLL verification and FFmpeg temp cleanup on error', () => {
+  const prereq = read('installer/install-prerequisites.ps1');
+  // Copy-PythonDlls verifies all four DLLs at the destination
+  // and throws before the payload marker is written.
+  const copy = prereq.slice(prereq.indexOf('function Copy-PythonDlls'),
+    prereq.indexOf('# Windows App SDK Runtime'));
+  for (const dll of ['python312.dll', 'vcruntime140.dll',
+      'vcruntime140_1.dll', 'msvcp140.dll']) {
+    assert.ok(copy.includes(dll), `Copy-PythonDlls must cover ${dll}`);
+  }
+  assert.match(copy, /if \(-not \(Test-Path \(Join-Path \$Destination \$dll\)\)\) \{\s+throw "Python runtime DLL is missing: \$dll"/);
+  assert.ok(prereq.indexOf('Copy-PythonDlls\nif ($pendingMarker)') >= 0,
+    'DLL verification runs before the marker write');
+  // $current requires the four root DLLs beside the exe too.
+  const current = prereq.slice(prereq.indexOf('$current ='),
+    prereq.indexOf('if (-not $current)'));
+  for (const dll of ['python312.dll', 'vcruntime140.dll',
+      'vcruntime140_1.dll', 'msvcp140.dll']) {
+    assert.ok(current.includes(`Join-Path $Destination '${dll}'`),
+      `$current must require root ${dll}`);
+  }
+  // VerifyFFmpegPayload removes its temp extraction on every
+  // error path before aborting, and never RMDirs an unset $R6.
+  const nsi = read('installer/LomaTunes.nsi');
+  const verify = nsi.slice(nsi.indexOf('Function VerifyFFmpegPayload'),
+    nsi.indexOf('Section "Install"'));
+  assert.match(verify, /StrCpy \$R6 ""/);
+  const bad = verify.slice(verify.indexOf('ffmpegPayloadBad:'));
+  assert.ok(bad.indexOf('RMDir /r "$R6"') >= 0 &&
+            bad.indexOf('RMDir /r "$R6"') < bad.indexOf('Abort "'),
+    'temp dir removed before abort on the error path');
+  assert.match(bad, /StrCmp \$R6 "" ffmpegPayloadAbort/);
+});

@@ -264,9 +264,10 @@ try {
         if (Test-Path $legacy) { Remove-Item $legacy -Recurse -Force }
       }
       foreach ($dll in $rootDlls) {
-        # Guarded like the installer's Copy-PythonDlls: a payload
-        # without one of these beside python312.dll must not fail
-        # the whole delta (and roll back) on the copy.
+        # Guarded copy: a payload without one of these beside
+        # python312.dll must not fail on the copy itself; the
+        # manifest verification below is what fails (and rolls
+        # back) if a root DLL is actually missing/wrong.
         $dllSource = Join-Path $pythonDir $dll
         if (Test-Path $dllSource) {
           Copy-Item $dllSource (Join-Path $AppDir $dll) -Force

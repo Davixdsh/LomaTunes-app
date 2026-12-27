@@ -1310,9 +1310,21 @@ void WebVideoEngine::Attach(
           try {
             auto loadJson =
                 JsonObject::Parse(winrt::to_hstring(m_currentLoadJson));
+            // A settled clip inside its last 350ms is in the
+            // ended zone: rebuilding at that position made the
+            // fresh page seek to/past the end, reset to 0 and
+            // restart the whole clip. Clamp the rebuilt
+            // position to duration-400 so it replays at most
+            // the tail (then ends naturally) or, when already
+            // ended/paused, shows the near-end frame instead.
+            double rebuiltPositionMs = m_state.positionMs;
+            if (m_state.durationMs > 400) {
+              rebuiltPositionMs = std::min(
+                  rebuiltPositionMs, m_state.durationMs - 400);
+            }
             loadJson.SetNamedValue(
                 L"positionMs",
-                JsonValue::CreateNumberValue(m_state.positionMs));
+                JsonValue::CreateNumberValue(rebuiltPositionMs));
             loadJson.SetNamedValue(
                 L"shouldPlay",
                 JsonValue::CreateBooleanValue(m_state.playing));

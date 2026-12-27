@@ -1232,13 +1232,27 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
         (Contains(webMime, "codecs") && !Contains(webMime, "avc1") &&
          !Contains(webMime, "avc3")) ||
         Contains(webMime, "opus") || Contains(webMime, "vorbis");
+    // Flip to clip: the audio engine must not sound under
+    // video. Unload it BEFORE the state block below clears
+    // m_audioEngineActive: checking AudioEngineActive() after
+    // that clear was dead code, so the facade kept playing
+    // under the clip as a ghost. A newer load queues behind
+    // this load's busy guard, so this cannot unload its track.
+    if (supersededEntry()) {
+      player_log::Write("load_cancelled reason=superseded-video-state");
+      co_return winrt::to_hstring(StatusJson());
+    }
+    if (AudioEngineActive()) {
+      AudioEngineFacade::Instance().Unload();
+      std::lock_guard lock(m_mutex);
+      if (entryGeneration == m_generation) m_audioEngineActive = false;
+    }
     {
       bool supersededState = false;
       {
         std::lock_guard lock(m_mutex);
         // Superseded while validating the clip request: the
-        // newer operation owns state; mutate nothing (and do
-        // not unload its engines below).
+        // newer operation owns state; mutate nothing.
         supersededState = entryGeneration != m_generation;
         if (!supersededState) {
           m_clientGeneration = clientGeneration;
@@ -1260,12 +1274,6 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
         player_log::Write("load_cancelled reason=superseded-video-state");
         co_return winrt::to_hstring(StatusJson());
       }
-    }
-    // Flip to clip: the audio engine must not sound under video.
-    if (AudioEngineActive()) {
-      AudioEngineFacade::Instance().Unload();
-      std::lock_guard lock(m_mutex);
-      if (entryGeneration == m_generation) m_audioEngineActive = false;
     }
     try { m_player.Pause(); } catch (...) {}
     try { m_player.Source(nullptr); } catch (...) {}
@@ -2131,18 +2139,19 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
   EnsurePlayer();
   // Generation + op sequence claimed first, before any engine
   // teardown: a load queued behind this unload (or a worker
-  // thread that started late) must see itself superseded, and
-  // a parked clip load wakes now instead of after teardown.
-  // The claimed generation is this unload's identity for its
-  // whole life: every teardown step below is conditioned on
-  // still owning it. A newer load claims a fresh generation
-  // and may already be playing by the time this unload reaches
-  // its later steps (Unload never waits for the load busy
-  // guard), so an unconditional second bump / teardown here
-  // killed that newer load. No second bump: one claim only.
+  // thread that started late) must see itself superseded.
+  // The engine flags are NOT cleared at claim: clearing them
+  // here made a second unload capture wasAudioEngine/wasWeb
+  // as false, so when this unload then saw itself superseded
+  // and returned, nobody ever unloaded the facade/web engine
+  // and it kept playing as an unrecoverable ghost (flags
+  // false, so Play/Pause reported not-loaded). Teardown
+  // ownership is taken atomically below instead: whichever
+  // unload still owns the generation captures + clears the
+  // flags and must complete the teardown; a superseded one
+  // leaves the flags intact so the superseding unload (or
+  // load branch) captures them true and tears down/replaces.
   bool staleOp = false;
-  bool wasAudioEngine = false;
-  bool wasWeb = false;
   uint64_t claimedGeneration = 0;
   {
     std::lock_guard lock(m_mutex);
@@ -2150,10 +2159,6 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
     if (!staleOp) {
       if (opSequence != 0) m_latestOpSequence = opSequence;
       claimedGeneration = ++m_generation;
-      wasAudioEngine = m_audioEngineActive;
-      wasWeb = m_webVideoActive;
-      m_audioEngineActive = false;
-      m_webVideoActive = false;
     }
   }
   if (staleOp) {
@@ -2164,21 +2169,61 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
     std::lock_guard lock(m_mutex);
     return claimedGeneration != m_generation;
   };
-  if (supersededUnload()) {
-    player_log::Write("unload_superseded reason=newer-operation");
-    return StatusJson();
+  // Hold the load-busy guard through teardown when it is free:
+  // a newer load then only queues (it claims a generation but
+  // cannot touch the player/facades until the guard releases),
+  // so the destructive steps below have no check-then-act
+  // window against it. When a load is in flight it holds the
+  // guard; wake it now (the parked clip load holds the guard,
+  // and a newer load queues behind it, so this cancel cannot
+  // hit the newer load) and take the guard for the final
+  // player teardown once it exits.
+  struct BusyGuard {
+    std::atomic<bool>& busy;
+    bool armed = false;
+    ~BusyGuard() { if (armed) busy = false; }
+  };
+  BusyGuard busyGuard{m_loadBusy};
+  {
+    bool expectedBusy = false;
+    busyGuard.armed =
+        m_loadBusy.compare_exchange_strong(expectedBusy, true);
   }
+  if (!busyGuard.armed && !supersededUnload()) {
+    WebVideoEngine::Instance().CancelPendingLoad();
+    m_loadCv.notify_all();
+  }
+  bool wasAudioEngine = false;
+  bool wasWeb = false;
+  {
+    std::lock_guard lock(m_mutex);
+    if (claimedGeneration != m_generation) {
+      player_log::Write("unload_superseded reason=newer-operation");
+      return StatusJson();
+    }
+    wasAudioEngine = m_audioEngineActive;
+    wasWeb = m_webVideoActive;
+    m_audioEngineActive = false;
+    m_webVideoActive = false;
+  }
+  // Teardown owned: complete BOTH engine unloads
+  // unconditionally. Re-checking superseded between them
+  // would strand the second engine, because the superseding
+  // unload already captured its flag as false.
   WebVideoEngine::Instance().CancelPendingLoad();
-  if (wasAudioEngine && !supersededUnload())
-    AudioEngineFacade::Instance().Unload();
-  if (wasWeb && !supersededUnload()) WebVideoEngine::Instance().Unload();
+  if (wasAudioEngine) AudioEngineFacade::Instance().Unload();
+  if (wasWeb) WebVideoEngine::Instance().Unload();
   AdaptiveMediaSource unloadingAdaptive{nullptr};
   std::string unloadLog;
   bool stillClaimed = false;
   {
     std::lock_guard lock(m_mutex);
     stillClaimed = claimedGeneration == m_generation;
-    if (stillClaimed) {
+    // Under the busy guard a newer load is only queued and
+    // has set no state yet, so clearing the old state cannot
+    // clobber it; without the guard, clear only while still
+    // owning the generation.
+    if (stillClaimed || busyGuard.armed) {
       m_pendingGeneration = 0;
       m_loadedGeneration = 0;
       m_pendingSource = nullptr;
@@ -2206,33 +2251,47 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
       m_adaptiveSource = nullptr;
     }
   }
-  if (!stillClaimed) {
+  if (!stillClaimed && !busyGuard.armed) {
     player_log::Write("unload_superseded reason=newer-operation-state");
     return StatusJson();
   }
   if (!unloadLog.empty()) player_log::Write(unloadLog);
-  m_downloadFailed.revoke();
+  // Revoke only while no newer load can have re-subscribed:
+  // under the busy guard it is still queued; otherwise
+  // re-check immediately before revoking.
+  if (busyGuard.armed || !supersededUnload())
+    m_downloadFailed.revoke();
   player_log::Write("load_cancelled reason=unload");
   m_loadCv.notify_all();
-  // Wait (bounded) for an in-flight load thread to observe the
-  // generation cancellation before touching the player here.
-  for (int i = 0; i < 60 && m_loadBusy; ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  if (!busyGuard.armed) {
+    // Wait (bounded) for the in-flight load thread to observe
+    // the generation cancellation, then take the busy guard
+    // for the final teardown and re-check ownership under it:
+    // a newer load that already finished and is playing must
+    // not be paused/closed/cleared here, and one still queued
+    // behind the guard cannot be touched by it either way.
+    for (int i = 0; i < 60 && m_loadBusy; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    bool expectedBusy = false;
+    busyGuard.armed =
+        m_loadBusy.compare_exchange_strong(expectedBusy, true);
+    if (!busyGuard.armed) {
+      player_log::Write("unload_deferred reason=load-busy");
+      // Owner load thread closes its adaptive source; closing
+      // here races it. Generation already bumped above and
+      // the facades already unloaded.
+      (void)unloadingAdaptive;
+      return StatusJson();
+    }
+    if (supersededUnload()) {
+      player_log::Write("unload_superseded reason=newer-operation-player");
+      return StatusJson();
+    }
   }
-  if (supersededUnload()) {
-    // A newer load claimed (and may have finished and be
-    // playing) while this unload waited: pausing/closing the
-    // player or clearing SMTC here would kill it.
-    player_log::Write("unload_superseded reason=newer-operation-player");
-    return StatusJson();
-  }
-  if (m_loadBusy) {
-    player_log::Write("unload_deferred reason=load-busy");
-    // Owner load thread closes its adaptive source; closing here
-    // races it. Generation already bumped above.
-    (void)unloadingAdaptive;
-    return StatusJson();
-  }
+  // Holding the busy guard: a newer load queues behind it and
+  // cannot touch the player/SMTC/source until it releases, so
+  // these destructive steps cannot kill that load.
   try { m_player.Pause(); } catch (...) {}
   try { m_player.Source(nullptr); } catch (...) {}
   if (unloadingAdaptive) unloadingAdaptive.Close();
@@ -2245,8 +2304,10 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
     m_source.Close();
     m_source = nullptr;
   }
-  UpdateTransportControls();
-  EmitStatus();
+  if (!supersededUnload()) {
+    UpdateTransportControls();
+    EmitStatus();
+  }
   return StatusJson();
 }
 std::string PlayerEngine::SeekTo(double positionMs) {

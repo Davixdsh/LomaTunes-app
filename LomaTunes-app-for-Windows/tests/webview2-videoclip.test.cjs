@@ -809,7 +809,7 @@ test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
   // playing), never replays the original flip JSON.
   assert.match(src, /if \(!m_loadSettled\)/);
   assert.match(src, /CreateBooleanValue\(m_state\.playing\)/);
-  assert.match(src, /CreateNumberValue\(m_state\.positionMs\)/);
+  assert.match(src, /CreateNumberValue\(rebuiltPositionMs\)/);
   assert.match(src, /if \(wasActive\) Notify\(false\)/);
   assert.match(src, /isCurrentCore/);
   assert.match(src, /webvideo process recovery navigate/);
@@ -850,4 +850,42 @@ test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
   assert.match(win, /WM_DPICHANGED/);
   assert.match(win, /SetForegroundWindow/);
   assert.match(win, /SetFullscreenKeyCallback/);
+});
+
+test('re-review: double-unload teardown transfer, busy-held final, clip tail clamp', () => {
+  const eng = engine();
+  const unload = eng.slice(eng.indexOf('PlayerEngine::Unload'),
+    eng.indexOf('PlayerEngine::SeekTo'));
+  // Flags are not cleared at claim (that stranded the facade
+  // as a ghost when a second unload superseded the first):
+  // capture+clear happens atomically under the generation
+  // check, and both engine unloads then run unconditionally.
+  const claim = unload.slice(0, unload.indexOf('BusyGuard busyGuard'));
+  assert.doesNotMatch(claim, /m_audioEngineActive = false/);
+  assert.doesNotMatch(claim, /m_webVideoActive = false/);
+  assert.match(unload,
+    /wasAudioEngine = m_audioEngineActive;\s+wasWeb = m_webVideoActive;\s+m_audioEngineActive = false;\s+m_webVideoActive = false;/);
+  assert.match(unload, /if \(wasAudioEngine\) AudioEngineFacade::Instance\(\)\.Unload\(\);/);
+  assert.match(unload, /if \(wasWeb\) WebVideoEngine::Instance\(\)\.Unload\(\);/);
+  assert.doesNotMatch(unload, /wasAudioEngine && !supersededUnload/);
+  // Final player teardown holds the load-busy guard (newer
+  // load only queues) and re-checks ownership after taking
+  // it on the in-flight-load path: no check-then-act window.
+  assert.match(unload, /compare_exchange_strong\(expectedBusy, true\)/);
+  assert.ok(unload.indexOf('unload_superseded reason=newer-operation-player') <
+            unload.indexOf('m_player.Pause()'),
+    'ownership re-check under busy guard precedes destructive steps');
+  assert.match(unload, /Holding the busy guard/);
+  // Flip to clip unloads the audio facade BEFORE the state
+  // block clears its flag (the old order was dead code).
+  const video = eng.slice(eng.indexOf('if (mediaType == "video")'),
+    eng.indexOf('WebVideoEngine::Instance().Load('));
+  assert.ok(video.indexOf('AudioEngineFacade::Instance().Unload()') <
+            video.indexOf('m_webVideoActive = true'),
+    'audio facade unloaded before flag clear on clip flip');
+  // Settled clip re-Attach clamps the rebuilt position out of
+  // the ended zone so the fresh page cannot restart from 0.
+  const src = web();
+  assert.match(src, /rebuiltPositionMs = std::min\(\s+rebuiltPositionMs, m_state\.durationMs - 400\)/);
+  assert.match(src, /m_state\.durationMs > 400/);
 });
