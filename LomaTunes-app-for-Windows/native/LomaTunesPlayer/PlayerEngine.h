@@ -38,10 +38,16 @@ class PlayerEngine {
   //   shouldPlay, positionMs, volume, rate, muted,
   //   title, artist, album, artworkUrl}
   // Resolves with status JSON once opened, or status JSON with error set.
-  // opSequence: module-assigned at JS call time (load/unload
-  // share one sequence) so detached worker threads cannot
-  // reorder a load after the unload that followed it. 0 = no
-  // sequence (internal callers).
+  // Next load/unload op sequence. The counter lives on this
+  // singleton, next to m_latestOpSequence: a per-module counter
+  // restarted at 0 on every TurboModule re-Initialize (JS
+  // reload) while m_latestOpSequence persisted, so every fresh
+  // load/unload after a reload read as stale and was rejected.
+  uint64_t NextOpSequence() { return ++m_opSequence; }
+  // opSequence: claimed via NextOpSequence at JS call time
+  // (load/unload share one sequence) so detached worker
+  // threads cannot reorder a load after the unload that
+  // followed it. 0 = no sequence (internal callers).
   winrt::Windows::Foundation::IAsyncOperation<winrt::hstring> LoadAsync(
       std::string requestJson, uint64_t opSequence = 0);
   std::string Play();
@@ -138,6 +144,8 @@ class PlayerEngine {
   uint64_t m_loadedGeneration = 0;
   uint64_t m_clientGeneration = 0;
   uint64_t m_latestOpSequence = 0;
+  // Monotonic for the process lifetime (see NextOpSequence).
+  std::atomic<uint64_t> m_opSequence{0};
   std::string m_lastEmittedStatus;
   int64_t m_lastEmitMs = 0;
   int64_t m_lastTransportMs = 0;

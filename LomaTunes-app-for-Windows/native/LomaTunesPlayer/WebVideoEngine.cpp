@@ -1288,21 +1288,60 @@ void WebVideoEngine::Attach(
       if (m_pendingSurfaceGeneration == surfaceGeneration) {
         m_pendingSurfaceGeneration = 0;
       }
-      // Requeue the in-flight load for this fresh page: it was
-      // posted to (or queued for) the previous core, whose page
-      // is gone, so without this the Load parks to timeout.
-      // State goes back to buffering/not-loaded honestly; the
-      // new page's status settles it again.
+      // Requeue the load for this fresh page: it was posted to
+      // (or queued for) the previous core, whose page is gone,
+      // so without this the Load parks to timeout (in flight)
+      // or the settled clip silently vanishes from the new
+      // surface. An in-flight load requeues as-is. A SETTLED
+      // clip must not replay the original JSON: that carried
+      // the flip position and shouldPlay=true, so a clip paused
+      // mid-way restarted from the flip point and started
+      // playing on re-Attach. Rebuild it from current state
+      // (position, playing, volume, muted, rate) instead; if
+      // the rebuild fails, do not requeue a settled clip at
+      // all rather than restart it. State goes back to
+      // buffering/not-loaded honestly; the new page's status
+      // settles it again.
       if (m_state.active && !m_currentLoadJson.empty()) {
-        m_pendingLoadJson = m_currentLoadJson;
-        m_loadSettled = false;
-        m_state.loaded = false;
-        m_state.firstFrameReady = false;
-        m_state.playing = false;
-        m_state.buffering = true;
-        m_state.error.clear();
-        m_state.errorCode.clear();
-        m_state.httpStatus = 0;
+        std::string requeueJson;
+        if (!m_loadSettled) {
+          requeueJson = m_currentLoadJson;
+        } else {
+          try {
+            auto loadJson =
+                JsonObject::Parse(winrt::to_hstring(m_currentLoadJson));
+            loadJson.SetNamedValue(
+                L"positionMs",
+                JsonValue::CreateNumberValue(m_state.positionMs));
+            loadJson.SetNamedValue(
+                L"shouldPlay",
+                JsonValue::CreateBooleanValue(m_state.playing));
+            loadJson.SetNamedValue(
+                L"volume", JsonValue::CreateNumberValue(m_state.volume));
+            loadJson.SetNamedValue(
+                L"muted", JsonValue::CreateBooleanValue(m_state.muted));
+            loadJson.SetNamedValue(
+                L"rate", JsonValue::CreateNumberValue(m_state.rate));
+            requeueJson = winrt::to_string(loadJson.Stringify());
+            // The rebuilt command is the current load now: a
+            // further re-Attach rebuilds from state again, and
+            // nothing may fall back to the original flip JSON.
+            m_currentLoadJson = requeueJson;
+          } catch (...) {
+            requeueJson.clear();
+          }
+        }
+        if (!requeueJson.empty()) {
+          m_pendingLoadJson = requeueJson;
+          m_loadSettled = false;
+          m_state.loaded = false;
+          m_state.firstFrameReady = false;
+          m_state.playing = false;
+          m_state.buffering = true;
+          m_state.error.clear();
+          m_state.errorCode.clear();
+          m_state.httpStatus = 0;
+        }
       }
       // Attach always starts invisible: the page has no frame
       // yet, and applying a recorded visible=true here is what
@@ -1545,7 +1584,12 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
         try {
           if (!isCurrentCore() ||
               args.KeyEventKind() !=
-                  webview2::CoreWebView2KeyEventKind::KeyDown)
+                  webview2::CoreWebView2KeyEventKind::KeyDown ||
+              // Auto-repeat: holding F11/Esc re-fires KeyDown
+              // with WasKeyDown set; each repeat toggled full
+              // screen again (the window subclass filters the
+              // same repeat via WM_KEYDOWN lParam bit 30).
+              args.PhysicalKeyStatus().WasKeyDown())
             return;
           uint32_t const key = args.VirtualKey();
           if (key != VK_F11 && key != VK_ESCAPE) return;

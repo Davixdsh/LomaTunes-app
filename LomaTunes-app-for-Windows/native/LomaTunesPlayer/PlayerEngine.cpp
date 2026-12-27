@@ -1007,12 +1007,24 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
       co_return winrt::hstring(StatusJson());
     }
   }
+  // Revalidation for every branch below: the queue check above
+  // is not enough, because a newer load/unload claims a fresh
+  // generation while this branch parses/builds its request --
+  // and Unload does not wait for the busy guard. Each branch
+  // re-checks entryGeneration before mutating shared state or
+  // starting its native load, so a superseded branch never
+  // clobbers the newer operation's state or sounds as a ghost.
+  auto const supersededEntry = [this, entryGeneration] {
+    std::lock_guard lock(m_mutex);
+    return entryGeneration != m_generation;
+  };
   EnsurePlayer();
   JsonObject request;
   try {
     request = JsonObject::Parse(winrt::to_hstring(requestJson));
   } catch (...) {
-    Fail("PLAYER_INVALID_REQUEST", "Requisicao de reproducao invalida.");
+    Fail("PLAYER_INVALID_REQUEST", "Requisicao de reproducao invalida.", 0,
+         entryGeneration);
     co_return winrt::to_hstring(StatusJson());
   }
   auto uriText = GetString(request, L"uri");
@@ -1047,6 +1059,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
           << "}}";
       co_return winrt::to_hstring(out.str());
     }
+    if (supersededEntry()) {
+      player_log::Write("load_cancelled reason=superseded-engine-branch");
+      co_return winrt::to_hstring(StatusJson());
+    }
     if (WebActive()) {
       WebVideoEngine::Instance().Unload();
     }
@@ -1077,20 +1093,32 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
       }
     }
     {
-      std::lock_guard lock(m_mutex);
-      m_clientGeneration = clientGeneration;
-      m_mediaType = mediaType;
-      m_shouldPlay = shouldPlay;
-      m_uri = uriText;
-      m_loaded = false;
-      m_loadedSource = nullptr;
-      m_pendingSource = nullptr;
-      m_endedGeneration = 0;
-      m_webVideoActive = false;
-      m_audioEngineActive = true;
-      m_error.clear();
-      m_errorCode.clear();
-      m_lastEmittedStatus.clear();
+      bool supersededState = false;
+      {
+        std::lock_guard lock(m_mutex);
+        // Superseded while building the engine request: the
+        // newer operation owns state; mutate nothing.
+        supersededState = entryGeneration != m_generation;
+        if (!supersededState) {
+          m_clientGeneration = clientGeneration;
+          m_mediaType = mediaType;
+          m_shouldPlay = shouldPlay;
+          m_uri = uriText;
+          m_loaded = false;
+          m_loadedSource = nullptr;
+          m_pendingSource = nullptr;
+          m_endedGeneration = 0;
+          m_webVideoActive = false;
+          m_audioEngineActive = true;
+          m_error.clear();
+          m_errorCode.clear();
+          m_lastEmittedStatus.clear();
+        }
+      }
+      if (supersededState) {
+        player_log::Write("load_cancelled reason=superseded-engine-state");
+        co_return winrt::to_hstring(StatusJson());
+      }
     }
     m_player.Volume(engineRequest.volume);
     m_player.IsMuted(engineRequest.muted);
@@ -1098,6 +1126,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
                   Widen(GetString(request, L"artist")),
                   Widen(GetString(request, L"album")),
                   Widen(GetString(request, L"artworkUrl")));
+    if (supersededEntry()) {
+      player_log::Write("load_cancelled reason=superseded-before-engine-load");
+      co_return winrt::to_hstring(StatusJson());
+    }
     // Blocking bounded prebuffer on this load worker thread.
     auto engineStatus = AudioEngineFacade::Instance().Load(engineRequest);
     {
@@ -1119,10 +1151,12 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
     if (!engineStatus.error.empty()) {
       {
         std::lock_guard lock(m_mutex);
-        m_audioEngineActive = false;
-        m_loaded = false;
-        m_error = engineStatus.error;
-        m_errorCode = engineStatus.errorCode;
+        if (entryGeneration == m_generation) {
+          m_audioEngineActive = false;
+          m_loaded = false;
+          m_error = engineStatus.error;
+          m_errorCode = engineStatus.errorCode;
+        }
       }
       // Return the engine status (with AUDIO_ENGINE_* code and
       // diagnostic) so JS surfaces the real failure; there is no
@@ -1132,7 +1166,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
     }
     {
       std::lock_guard lock(m_mutex);
-      m_loaded = true;
+      if (entryGeneration == m_generation) m_loaded = true;
     }
     UpdateTransportControls();
     EmitStatus();
@@ -1143,6 +1177,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
     // wait, error status on failure so JS restores audio. The
     // audio MediaPlayer is paused and detached first so the two
     // clocks never sound together during the flip.
+    if (supersededEntry()) {
+      player_log::Write("load_cancelled reason=superseded-video-branch");
+      co_return winrt::to_hstring(StatusJson());
+    }
     std::vector<std::pair<std::wstring, std::wstring>> webHeaders;
     if (request.HasKey(L"headers") &&
         request.GetNamedValue(L"headers").ValueType() ==
@@ -1195,26 +1233,39 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
          !Contains(webMime, "avc3")) ||
         Contains(webMime, "opus") || Contains(webMime, "vorbis");
     {
-      std::lock_guard lock(m_mutex);
-      m_clientGeneration = clientGeneration;
-      m_mediaType = mediaType;
-      m_shouldPlay = shouldPlay;
-      m_uri = uriText;
-      m_loaded = false;
-      m_loadedSource = nullptr;
-      m_pendingSource = nullptr;
-      m_endedGeneration = 0;
-      m_webVideoActive = true;
-      m_audioEngineActive = false;
-      m_error.clear();
-      m_errorCode.clear();
-      m_lastEmittedStatus.clear();
+      bool supersededState = false;
+      {
+        std::lock_guard lock(m_mutex);
+        // Superseded while validating the clip request: the
+        // newer operation owns state; mutate nothing (and do
+        // not unload its engines below).
+        supersededState = entryGeneration != m_generation;
+        if (!supersededState) {
+          m_clientGeneration = clientGeneration;
+          m_mediaType = mediaType;
+          m_shouldPlay = shouldPlay;
+          m_uri = uriText;
+          m_loaded = false;
+          m_loadedSource = nullptr;
+          m_pendingSource = nullptr;
+          m_endedGeneration = 0;
+          m_webVideoActive = true;
+          m_audioEngineActive = false;
+          m_error.clear();
+          m_errorCode.clear();
+          m_lastEmittedStatus.clear();
+        }
+      }
+      if (supersededState) {
+        player_log::Write("load_cancelled reason=superseded-video-state");
+        co_return winrt::to_hstring(StatusJson());
+      }
     }
     // Flip to clip: the audio engine must not sound under video.
     if (AudioEngineActive()) {
       AudioEngineFacade::Instance().Unload();
       std::lock_guard lock(m_mutex);
-      m_audioEngineActive = false;
+      if (entryGeneration == m_generation) m_audioEngineActive = false;
     }
     try { m_player.Pause(); } catch (...) {}
     try { m_player.Source(nullptr); } catch (...) {}
@@ -1229,6 +1280,12 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
         std::clamp(GetNumber(request, L"rate", 1.0), 0.25, 4.0);
     m_player.Volume(webVolume);
     m_player.IsMuted(webMuted);
+    if (supersededEntry()) {
+      // No ReportError/native Load from a superseded branch:
+      // either would clobber the newer operation's clip state.
+      player_log::Write("load_cancelled reason=superseded-before-web-load");
+      co_return winrt::to_hstring(StatusJson());
+    }
     if (uriText.empty()) {
       WebVideoEngine::Instance().ReportError(
           "STREAM_INVALID_MEDIA_URL",
@@ -1275,7 +1332,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
         co_return winrt::to_hstring(StatusJson());
       }
       std::lock_guard lock(m_mutex);
-      if (!web.error.empty()) {
+      if (!web.error.empty() && entryGeneration == m_generation) {
         m_error = web.error;
         m_errorCode = web.errorCode;
         m_httpStatus = web.httpStatus;
@@ -1287,29 +1344,40 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
   }
   // Audio load: any clip still on the WebView2 surface stops, so
   // flip-back never leaves two clocks running.
+  if (supersededEntry()) {
+    player_log::Write("load_cancelled reason=superseded-audio-branch");
+    co_return winrt::to_hstring(StatusJson());
+  }
   if (WebActive()) {
     WebVideoEngine::Instance().Unload();
     std::lock_guard lock(m_mutex);
-    m_webVideoActive = false;
+    if (entryGeneration == m_generation) m_webVideoActive = false;
   }
   if (AudioEngineActive()) {
     AudioEngineFacade::Instance().Unload();
     std::lock_guard lock(m_mutex);
-    m_audioEngineActive = false;
+    if (entryGeneration == m_generation) m_audioEngineActive = false;
   }
-  uint64_t generation;
+  uint64_t generation = entryGeneration;
   bool sameLoadedSource = false;
+  bool supersededState = false;
   AdaptiveMediaSource supersededAdaptive{nullptr};
   {
     std::lock_guard lock(m_mutex);
+    // Superseded while stopping the other engines: the newer
+    // operation owns state; mutate nothing below.
+    supersededState = entryGeneration != m_generation;
     // Same source already loaded (e.g. audio->video toggle landing on the
     // same stream): seek in place, no reload, no position jump. Do the
     // MediaPlayer calls after releasing m_mutex: Play/Position can raise
     // events synchronously, and StatusJson also takes m_mutex.
-    sameLoadedSource = m_loaded &&
+    sameLoadedSource = !supersededState && m_loaded &&
                        m_loadedGeneration == previousGeneration &&
                        m_loadedSource && m_uri == uriText && !uriText.empty();
-    if (sameLoadedSource) {
+    if (supersededState) {
+      // No mutation: generation stays entryGeneration only so
+      // the log line below names this cancelled load.
+    } else if (sameLoadedSource) {
       m_mediaType = mediaType;
       m_shouldPlay = shouldPlay;
       m_clientGeneration = clientGeneration;
@@ -1347,6 +1415,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
       m_downloadFailureCount = 0;
     }
   }
+  if (supersededState) {
+    player_log::Write("load_cancelled reason=superseded-audio-state");
+    co_return winrt::to_hstring(StatusJson());
+  }
   if (supersededAdaptive) {
     m_downloadFailed.revoke();
     supersededAdaptive.Close();
@@ -1356,6 +1428,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
                     " mediaType=" + mediaType +
                     " sameSource=" + (sameLoadedSource ? "true" : "false"));
   if (sameLoadedSource) {
+    if (supersededEntry()) {
+      player_log::Write("load_cancelled reason=superseded-same-source");
+      co_return winrt::to_hstring(StatusJson());
+    }
     // Same stream, new presentation (audio<->video toggle, retry): the
     // SMTC flyout must still get this load's title/artist/album/cover.
     ApplyMetadata(Widen(GetString(request, L"title")),
@@ -1466,6 +1542,13 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
   for (size_t attempt = 0; attempt < modes.size(); ++attempt) {
     const std::string mode = modes[attempt];
     const bool lastAttempt = attempt + 1 == modes.size();
+    // Revalidate before each attempt creates/sets a native
+    // source: a fallback attempt must not resurrect a load a
+    // newer operation already superseded.
+    if (supersededEntry()) {
+      player_log::Write("load_cancelled reason=superseded-before-attempt");
+      co_return winrt::to_hstring(StatusJson());
+    }
     {
       std::lock_guard lock(m_mutex);
       if (generation == m_generation) m_fallbackPending = !lastAttempt;
@@ -2050,15 +2133,23 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
   // teardown: a load queued behind this unload (or a worker
   // thread that started late) must see itself superseded, and
   // a parked clip load wakes now instead of after teardown.
+  // The claimed generation is this unload's identity for its
+  // whole life: every teardown step below is conditioned on
+  // still owning it. A newer load claims a fresh generation
+  // and may already be playing by the time this unload reaches
+  // its later steps (Unload never waits for the load busy
+  // guard), so an unconditional second bump / teardown here
+  // killed that newer load. No second bump: one claim only.
   bool staleOp = false;
   bool wasAudioEngine = false;
   bool wasWeb = false;
+  uint64_t claimedGeneration = 0;
   {
     std::lock_guard lock(m_mutex);
     staleOp = opSequence != 0 && opSequence < m_latestOpSequence;
     if (!staleOp) {
       if (opSequence != 0) m_latestOpSequence = opSequence;
-      ++m_generation;
+      claimedGeneration = ++m_generation;
       wasAudioEngine = m_audioEngineActive;
       wasWeb = m_webVideoActive;
       m_audioEngineActive = false;
@@ -2069,40 +2160,55 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
     player_log::Write("unload_rejected reason=stale-op-sequence");
     return StatusJson();
   }
+  auto const supersededUnload = [this, claimedGeneration] {
+    std::lock_guard lock(m_mutex);
+    return claimedGeneration != m_generation;
+  };
+  if (supersededUnload()) {
+    player_log::Write("unload_superseded reason=newer-operation");
+    return StatusJson();
+  }
   WebVideoEngine::Instance().CancelPendingLoad();
-  if (wasAudioEngine) AudioEngineFacade::Instance().Unload();
-  if (wasWeb) WebVideoEngine::Instance().Unload();
+  if (wasAudioEngine && !supersededUnload())
+    AudioEngineFacade::Instance().Unload();
+  if (wasWeb && !supersededUnload()) WebVideoEngine::Instance().Unload();
   AdaptiveMediaSource unloadingAdaptive{nullptr};
   std::string unloadLog;
+  bool stillClaimed = false;
   {
     std::lock_guard lock(m_mutex);
-    ++m_generation;
-    m_pendingGeneration = 0;
-    m_loadedGeneration = 0;
-    m_pendingSource = nullptr;
-    m_loadedSource = nullptr;
-    m_lastEmittedStatus.clear();
-    m_loaded = false;
-    m_fallbackPending = false;
-    m_endedGeneration = 0;
-    m_shouldPlay = false;
-    m_uri.clear();
-    m_pendingPositionMs = -1;
-    if (m_rangeState) {
-      m_rangeState->Cancel();
-      // Build the line under the lock, write it after: file I/O
-      // under m_mutex stalls every status/event path behind disk.
-      unloadLog =
-          "unload readRequests=" + std::to_string(m_rangeState->readRequests) +
-          " networkRequests=" + std::to_string(m_rangeState->networkRequests) +
-          " networkBytes=" + std::to_string(m_rangeState->networkBytes) +
-          " cacheHits=" + std::to_string(m_rangeState->cacheHits) +
-          " statusEmits=" + std::to_string(m_statusEmitCount) +
-          " positionEvents=" + std::to_string(m_positionEventCount);
-      m_rangeState.reset();
+    stillClaimed = claimedGeneration == m_generation;
+    if (stillClaimed) {
+      m_pendingGeneration = 0;
+      m_loadedGeneration = 0;
+      m_pendingSource = nullptr;
+      m_loadedSource = nullptr;
+      m_lastEmittedStatus.clear();
+      m_loaded = false;
+      m_fallbackPending = false;
+      m_endedGeneration = 0;
+      m_shouldPlay = false;
+      m_uri.clear();
+      m_pendingPositionMs = -1;
+      if (m_rangeState) {
+        m_rangeState->Cancel();
+        // Build the line under the lock, write it after: file I/O
+        // under m_mutex stalls every status/event path behind disk.
+        unloadLog =
+            "unload readRequests=" + std::to_string(m_rangeState->readRequests) +
+            " networkRequests=" + std::to_string(m_rangeState->networkRequests) +
+            " networkBytes=" + std::to_string(m_rangeState->networkBytes) +
+            " cacheHits=" + std::to_string(m_statusEmitCount) +
+            " positionEvents=" + std::to_string(m_positionEventCount);
+        m_rangeState.reset();
+      }
+      unloadingAdaptive = m_adaptiveSource;
+      m_adaptiveSource = nullptr;
     }
-    unloadingAdaptive = m_adaptiveSource;
-    m_adaptiveSource = nullptr;
+  }
+  if (!stillClaimed) {
+    player_log::Write("unload_superseded reason=newer-operation-state");
+    return StatusJson();
   }
   if (!unloadLog.empty()) player_log::Write(unloadLog);
   m_downloadFailed.revoke();
@@ -2112,6 +2218,13 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
   // generation cancellation before touching the player here.
   for (int i = 0; i < 60 && m_loadBusy; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  if (supersededUnload()) {
+    // A newer load claimed (and may have finished and be
+    // playing) while this unload waited: pausing/closing the
+    // player or clearing SMTC here would kill it.
+    player_log::Write("unload_superseded reason=newer-operation-player");
+    return StatusJson();
   }
   if (m_loadBusy) {
     player_log::Write("unload_deferred reason=load-busy");

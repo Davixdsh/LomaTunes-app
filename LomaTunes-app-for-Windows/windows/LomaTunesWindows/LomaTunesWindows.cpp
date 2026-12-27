@@ -23,6 +23,7 @@
 #include <shlobj.h>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <cstdio>
 #include <mutex>
 #include <utility>
@@ -144,7 +145,16 @@ std::atomic<bool> g_restoreQueued{false};
 // the user left fullscreen while a bounce restore was pending.
 std::atomic<bool> g_bounceRestoreQueued{false};
 std::atomic<bool> g_dpiQueued{false};
-std::atomic<int> g_pendingToggles{0};
+// Typed pending fullscreen keys, in press order: F11 toggles,
+// Esc is exit-only. An untyped count turned a queued Esc into
+// a toggle at drain time -- Esc pressed in full screen, then
+// F11 (or anything) leaving first, made the drained Esc
+// re-enter full screen. Esc is revalidated against the
+// presenter when drained, never at press time alone.
+std::mutex g_pendingTogglesMutex;
+std::deque<bool> g_pendingToggles;  // true = Esc, false = F11
+void QueueFullscreenKey(bool escape);
+void DropLastFullscreenKey();
 // Latest WM_DPICHANGED suggested rect: PostToUi coalesces, so a
 // second DPI change while one is queued must replace the rect
 // the queued work applies, never leave the stale first rect.
@@ -558,10 +568,41 @@ void ToggleFullscreen() {
 }
 
 
+void QueueFullscreenKey(bool escape) {
+  std::lock_guard lock(g_pendingTogglesMutex);
+  g_pendingToggles.push_back(escape);
+}
+
+bool DequeueFullscreenKey(bool &escape) {
+  std::lock_guard lock(g_pendingTogglesMutex);
+  if (g_pendingToggles.empty()) return false;
+  escape = g_pendingToggles.front();
+  g_pendingToggles.pop_front();
+  return true;
+}
+
+// Posting the drain failed: drop the press just queued (the
+// back), never an older press still waiting its turn.
+void DropLastFullscreenKey() {
+  std::lock_guard lock(g_pendingTogglesMutex);
+  if (!g_pendingToggles.empty()) g_pendingToggles.pop_back();
+}
+
 void DrainPendingToggles() {
-  int pending = 0;
-  while ((pending = g_pendingToggles.exchange(0)) > 0) {
-    for (int i = 0; i < pending; ++i) ToggleFullscreen();
+  bool escape = false;
+  while (DequeueFullscreenKey(escape)) {
+    if (escape) {
+      // Exit-only, revalidated now: if full screen was already
+      // left (queued F11 ahead of this Esc, presenter switch),
+      // the Esc is spent -- it must never toggle back in.
+      using namespace winrt::Microsoft::UI::Windowing;
+      if (!g_appWindow ||
+          g_appWindow.Presenter().Kind() !=
+              AppWindowPresenterKind::FullScreen) {
+        continue;
+      }
+    }
+    ToggleFullscreen();
   }
 }
 
@@ -675,12 +716,13 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
     // F11 toggles; Esc only leaves full screen (in windowed mode it
     // keeps its JS meaning: close modal / go back).
     if (wParam == VK_F11 || (wParam == VK_ESCAPE && isFullscreen)) {
-      // Count presses instead of coalescing: two rapid F11s are
-      // enter+leave, not one toggle.
-      g_pendingToggles.fetch_add(1);
+      // Queue presses typed instead of coalescing: two rapid
+      // F11s are enter+leave, not one toggle, and a queued Esc
+      // stays exit-only when drained.
+      QueueFullscreenKey(wParam == VK_ESCAPE);
       if (PostToUi(g_toggleQueued, [] { DrainPendingToggles(); }))
         return 0;
-      g_pendingToggles.fetch_sub(1);
+      DropLastFullscreenKey();
     }
   }
   // Home wheel routing: RNW ships as precompiled NuGet packages,
@@ -884,10 +926,10 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
             g_appWindow.Presenter().Kind() ==
             AppWindowPresenterKind::FullScreen;
         if (escape && !isFullscreen) return false;
-        g_pendingToggles.fetch_add(1);
+        QueueFullscreenKey(escape);
         if (PostToUi(g_toggleQueued, [] { DrainPendingToggles(); }))
           return true;
-        g_pendingToggles.fetch_sub(1);
+        DropLastFullscreenKey();
         return false;
       });
   // Re-apply the chrome after Start() actually shows the window and on

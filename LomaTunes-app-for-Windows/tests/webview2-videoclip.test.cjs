@@ -804,7 +804,12 @@ test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
   assert.ok((src.match(/m_headers\.clear\(\)/g) || []).length >= 6);
   // Attach requeues, Detach notifies, stale core identity,
   // ProcessFailed recovery, clearSource error guard.
-  assert.match(src, /m_pendingLoadJson = m_currentLoadJson/);
+  assert.match(src, /m_pendingLoadJson = requeueJson/);
+  // Settled clip re-Attach rebuilds from state (position/
+  // playing), never replays the original flip JSON.
+  assert.match(src, /if \(!m_loadSettled\)/);
+  assert.match(src, /CreateBooleanValue\(m_state\.playing\)/);
+  assert.match(src, /CreateNumberValue\(m_state\.positionMs\)/);
   assert.match(src, /if \(wasActive\) Notify\(false\)/);
   assert.match(src, /isCurrentCore/);
   assert.match(src, /webvideo process recovery navigate/);
@@ -815,7 +820,30 @@ test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
   assert.match(src, /CancelPendingLoad\(\)/);
   assert.match(eng, /entryGeneration = \+\+m_generation/);
   assert.match(eng, /stale-op-sequence/);
-  assert.match(mod, /m_opSequence/);
+  // Op counter lives on the PlayerEngine singleton (monotonic
+  // across module re-Initialize), not per-module.
+  assert.match(mod, /PlayerEngine::Instance\(\)\.NextOpSequence\(\)/);
+  assert.doesNotMatch(mod, /m_opSequence/);
+  assert.match(read('native/LomaTunesPlayer/PlayerEngine.h'),
+    /std::atomic<uint64_t> m_opSequence/);
+  // Unload: one claimed generation, teardown conditioned on
+  // it, no unconditional second bump killing a newer load.
+  assert.match(eng, /claimedGeneration = \+\+m_generation/);
+  assert.match(eng, /unload_superseded/);
+  assert.equal((eng.match(/\+\+m_generation/g) || []).length, 2,
+    'only LoadAsync entry and Unload claim bump the generation');
+  // LoadAsync branches revalidate entryGeneration before
+  // mutation/native load, not only after the busy queue.
+  assert.match(eng, /superseded-before-engine-load/);
+  assert.match(eng, /superseded-before-web-load/);
+  assert.match(eng, /superseded-before-attempt/);
+  assert.match(eng, /superseded-audio-state/);
+  // AcceleratorKeyPressed auto-repeat filtered; Esc typed
+  // exit-only and revalidated at drain, F11 toggles.
+  assert.match(src, /PhysicalKeyStatus\(\)\.WasKeyDown\(\)/);
+  assert.match(win, /std::deque<bool> g_pendingToggles/);
+  assert.match(win, /QueueFullscreenKey\(wParam == VK_ESCAPE\)/);
+  assert.match(win, /Exit-only, revalidated now/);
   // F11: counted toggles, separate restore queues, focus, DPI.
   assert.match(win, /DrainPendingToggles/);
   assert.match(win, /g_bounceRestoreQueued/);

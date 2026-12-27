@@ -75,9 +75,12 @@ struct LomaTunesPlayerModule {
   void load(std::string requestJson,
             ::React::ReactPromise<std::string>&& result) noexcept {
     auto promise = result;
-    // Sequence claimed synchronously on the JS thread, shared
-    // with unload: detached workers cannot reorder operations.
-    uint64_t const opSequence = ++m_opSequence;
+    // Sequence claimed synchronously on the JS thread from the
+    // PlayerEngine singleton (shared with unload, monotonic
+    // across module re-Initialize): detached workers cannot
+    // reorder operations.
+    uint64_t const opSequence =
+        lomatunes::PlayerEngine::Instance().NextOpSequence();
     // LoadAsync blocks this worker on MediaOpened; it must not block JS.
     // The worker owns its own MTA apartment (std::thread does not inherit
     // COM/WinRT initialization) and releases every WinRT object before
@@ -125,7 +128,8 @@ struct LomaTunesPlayerModule {
   REACT_METHOD(unload)
   void unload(::React::ReactPromise<std::string>&& result) noexcept {
     auto promise = result;
-    uint64_t const opSequence = ++m_opSequence;
+    uint64_t const opSequence =
+        lomatunes::PlayerEngine::Instance().NextOpSequence();
     // Same worker pattern as load: Unload pauses/closes the source
     // and can block on MediaPlayer teardown; it must not run inline
     // on the JS thread. Own MTA apartment, released before uninit.
@@ -210,7 +214,6 @@ struct LomaTunesPlayerModule {
   winrt::Microsoft::ReactNative::ReactContext m_reactContext{nullptr};
   std::shared_ptr<std::atomic<uint64_t>> m_callbackGeneration =
       std::make_shared<std::atomic<uint64_t>>(0);
-  std::atomic<uint64_t> m_opSequence{0};
 };
 
 }  // namespace winrt::LomaTunesWindows
