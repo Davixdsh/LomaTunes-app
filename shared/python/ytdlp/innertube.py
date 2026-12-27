@@ -5056,13 +5056,17 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
         candidate or {}).get("name") or name
     monthly = _runs_text(header.get("monthlyListenerCount"))
     description = _runs_text(header.get("description"))
-    thumbs = (((header.get("thumbnail") or {})
-               .get("musicThumbnailRenderer") or {})
-              .get("thumbnail") or {}).get("thumbnails") or []
-    if not thumbs:
-        thumbs = (((header.get("foregroundThumbnail") or {})
-                   .get("musicThumbnailRenderer") or {})
-                  .get("thumbnail") or {}).get("thumbnails") or []
+    # Hero/banner thumbnails must survive the shelf parsing below:
+    # that loop reuses a local `thumbs` name for album/video covers,
+    # which used to overwrite the header list and make the artist
+    # banner vanish (or show the last shelf cover) (Davi 2026-12-26).
+    hero_thumbs = (((header.get("thumbnail") or {})
+                    .get("musicThumbnailRenderer") or {})
+                   .get("thumbnail") or {}).get("thumbnails") or []
+    if not hero_thumbs:
+        hero_thumbs = (((header.get("foregroundThumbnail") or {})
+                        .get("musicThumbnailRenderer") or {})
+                       .get("thumbnail") or {}).get("thumbnails") or []
     subscribed = None
     for node in _walk(header):
         button = node.get("subscribeButtonRenderer")
@@ -5169,7 +5173,8 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
             "description": description,
             # Hero photo: widest thumbnail the header offers.
             "thumbnail": (max(
-                (t for t in thumbs if isinstance(t, dict) and t.get("url")),
+                (t for t in hero_thumbs
+                 if isinstance(t, dict) and t.get("url")),
                 key=lambda t: int(t.get("width") or 0),
                 default={}).get("url")
                 or (candidate or {}).get("thumbnail") or ""),

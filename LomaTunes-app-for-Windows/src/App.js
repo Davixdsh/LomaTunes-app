@@ -19,7 +19,7 @@
  * Profile buttons for them stay hidden (ProfileActions checks
  * NativeModules). Their absence never blocks the other screens.
  */
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {createContext, useCallback, useContext, useEffect, useRef, useState} from 'react';
 import {
   Dimensions,
   PixelRatio,
@@ -27,11 +27,13 @@ import {
   StatusBar,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import {
   DarkTheme,
   NavigationContainer,
+  useFocusEffect,
   useNavigationContainerRef,
 } from '@react-navigation/native';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
@@ -71,6 +73,8 @@ import NowPlayingBar, {
   NOW_PLAYING_BAR_HEIGHT,
 } from '../../LomaTunes-app-for-Android/src/components/NowPlayingBar';
 import FocusManager from '../../LomaTunes-app-for-Android/src/native/FocusManager';
+import {getAdaptiveLayout} from '../../LomaTunes-app-for-Android/src/utils/adaptiveLayout';
+import useMeasuredDimensions from '../../LomaTunes-app-for-Android/src/components/useMeasuredDimensions';
 
 import {
   createWindowsStackNavigator,
@@ -86,6 +90,7 @@ import {
   togglePlayerMute,
 } from './adapters/expo-av.windows';
 
+const RootLayoutContext = createContext(null);
 const Tab = createWindowsTabNavigator();
 const Stack = createWindowsStackNavigator();
 
@@ -133,21 +138,40 @@ function PlayerRoute({navigation, route}) {
 
 // Main Tab Navigator with a top bar (same structure as Android)
 function MainTabs() {
+  const windowDimensions = useWindowDimensions();
+  const measured = useMeasuredDimensions();
+  const width = measured.width > 0 ? measured.width : windowDimensions.width;
+  const height = measured.height > 0 ? measured.height : windowDimensions.height;
+  const rootLayout = useContext(RootLayoutContext);
+  const layout = rootLayout || getAdaptiveLayout(width, height, {platformOS: 'windows'});
+  const bottomNav = layout.navPosition === 'bottom';
+  const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
+  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())), []);
+  useFocusEffect(useCallback(() => {
+    setHasTrack(!!getNowPlayingTrack());
+  }, []));
   return (
+    <View style={styles.root} onLayout={measured.onLayout}>
     <Tab.Navigator
-      tabBar={props => <TopTabBar {...props} />}
+      tabBar={props => <TopTabBar {...props} bottomNavOverride={bottomNav} bottomOffset={bottomNav && hasTrack ? NOW_PLAYING_BAR_HEIGHT + layout.navHeight : 0} />}
       screenOptions={{
         headerShown: false,
         // The default bottom-tabs slot becomes a transparent full-screen
         // layer; TopTabBar draws the menu at the top.
         tabBarStyle: styles.tabBarSlot,
       }}
-      sceneContainerStyle={styles.mainScene}>
+      sceneContainerStyle={[
+        styles.mainScene,
+        bottomNav
+          ? {paddingTop: 0, paddingBottom: hasTrack ? 0 : layout.navHeight}
+          : null,
+      ]}>
       <Tab.Screen name="Home" component={HomeScreen} />
       <Tab.Screen name="Search" component={SearchScreen} />
       <Tab.Screen name="Library" component={LibraryScreen} />
       <Tab.Screen name="Profile" component={ProfileScreen} />
     </Tab.Navigator>
+    </View>
   );
 }
 
@@ -173,6 +197,7 @@ function AppNavigator() {
   const onRootLayout = useCallback(event => {
     const {width, height} = event?.nativeEvent?.layout || {};
     if (!width || !height) return;
+    setRootSize(previous => (previous.width === width && previous.height === height ? previous : {width, height}));
     const line =
       `root layout dip=${Math.round(width)}x${Math.round(height)} ` +
       `scale=${PixelRatio.get()}`;
@@ -200,6 +225,7 @@ function AppNavigator() {
     }
   }, []);
   const [currentRoute, setCurrentRoute] = useState(null);
+  const [rootSize, setRootSize] = useState({width: 0, height: 0});
   const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
   const routeRef = useRef(null);
 
@@ -348,6 +374,12 @@ function AppNavigator() {
     }
   }, []);
 
+  const rootLayout = getAdaptiveLayout(rootSize.width, rootSize.height, {platformOS: 'windows'});
+  const phoneLike = rootLayout.navPosition === 'bottom';
+  const showBar = shouldShowNowPlayingBar(currentRoute, hasTrack);
+  const isMainRoute = ['Main', 'Home', 'Search', 'Library', 'Profile']
+    .includes(currentRoute);
+
   return (
     <View
       ref={rootRef}
@@ -366,6 +398,7 @@ function AppNavigator() {
         {code: 'Equal'}, {code: 'Minus'}, {code: 'F9'}, {code: 'F10'},
       ]}
       onPointerDown={handlePointerDown}>
+      <RootLayoutContext.Provider value={rootSize.width ? rootLayout : null}>
       <NavigationContainer
         ref={navigationRef}
         theme={darkTheme}
@@ -420,12 +453,14 @@ function AppNavigator() {
             tabs, whose opaque scene/TopTabBar layers covered it in
             Fabric/RNW despite zIndex. In flow it cannot be covered
             and its slot is the exact space reservation. */}
-        {shouldShowNowPlayingBar(currentRoute, hasTrack) ? (
-          <View style={styles.nowPlayingBarSlot}>
-            <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
+        {showBar ? (
+          <View style={[styles.nowPlayingBarSlot,
+            phoneLike && isMainRoute ? styles.nowPlayingBarPhoneSlot : null]}>
+            <NowPlayingBar navigation={navigationRef} routeName={currentRoute} bottomOffset={phoneLike && isMainRoute ? rootLayout.navHeight : 0} />
           </View>
         ) : null}
       </NavigationContainer>
+      </RootLayoutContext.Provider>
     </View>
   );
 }
@@ -588,6 +623,14 @@ const styles = StyleSheet.create({
   nowPlayingBarSlot: {
     height: NOW_PLAYING_BAR_HEIGHT,
     backgroundColor: '#1f1f1f',
+  },
+  // Phone-like Windows (Davi 2026-12-26): Android order -- content,
+  // now-playing bar, bottom tabs. The bar stays IN FLOW (the old
+  // absolute overlay was covered on the main tabs in RNW/Fabric);
+  // the slot also reserves the tab height below it and TopTabBar
+  // offsets its bottom shell into that reserved space.
+  nowPlayingBarPhoneSlot: {
+    height: NOW_PLAYING_BAR_HEIGHT + 64,
   },
   tabBarSlot: {
     position: 'absolute',

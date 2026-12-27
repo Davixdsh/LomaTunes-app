@@ -40,7 +40,7 @@ const icons = {
  * pointerEvents="box-none" keeps the content below normally interactive.
  */
 
-export default function TopTabBar({ state, navigation }) {
+export default function TopTabBar({ state, navigation, bottomOffset = 0, bottomNavOverride }) {
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
   // Measured root, not useWindowDimensions alone: on RNW the latter
@@ -54,8 +54,8 @@ export default function TopTabBar({ state, navigation }) {
     isTV: Platform.isTV === true,
     platformOS: Platform.OS,
   });
-  const isTVLayout = Platform.isTV === true || width >= 800;
-  const bottomNav = layout.navPosition === 'bottom';
+  const bottomNav = bottomNavOverride ?? layout.navPosition === 'bottom';
+  const isTVLayout = !bottomNav && (Platform.isTV === true || width >= 800);
   // Narrow top bar (Windows window shrunk, small TV surface): the
   // brand block and four flex:1 tabs used to squeeze each label into
   // "Ho.../Pes.../Bib.../Pe...". Below 900 the tabs size to their
@@ -147,7 +147,7 @@ export default function TopTabBar({ state, navigation }) {
     if (keyboardOpen) return null;
     return (
       <View pointerEvents="box-none" style={StyleSheet.absoluteFill} onLayout={measured.onLayout}>
-        <View style={[styles.bottomShell, { paddingBottom: insets.bottom }]}>
+        <View style={[styles.bottomShell, { paddingBottom: insets.bottom, bottom: -bottomOffset }]}>
           <View style={styles.bottomTabs}>{renderTabs(true)}</View>
         </View>
       </View>

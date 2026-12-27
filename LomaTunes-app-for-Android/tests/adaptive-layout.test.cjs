@@ -83,7 +83,7 @@ test('both player views render lyrics before bottom identity when stacked', () =
   const player = read('src/screens/Player.js');
   assert.match(player, /getAdaptiveLayout\(screenWidth, screenHeight, \{platformOS: Platform\.OS\}\)/);
   assert.match(player, /adaptiveLayout=\{adaptiveLayout\}/);
-  assert.match(player, /height=\{adaptiveLayout\.lyricsHeight\}/);
+  assert.match(player, /height=\{showNextLyrics \? adaptiveLayout\.lyricsHeight \* 0\.6 : adaptiveLayout\.lyricsHeight\}/);
   const lyrics = read('src/components/LyricsView.js');
   assert.match(lyrics, /lyricsFontSize\(viewportWidth \|\| width/);
   assert.doesNotMatch(lyrics, /width >= 800 && width > height/);
@@ -150,7 +150,7 @@ test('player recommendations: 2 bigger cards per row on narrow, 4 wide', () => {
   assert.match(player, /recommendationColumns: adaptiveLayout\.recommendationColumns/);
 });
 
-test('Android phone gets bottom navigation, TV/wide/Windows keep top (PR #5)', () => {
+test('Android phone and small/portrait Windows get bottom navigation (Davi 2026-12-26)', () => {
   const phone = layout.getAdaptiveLayout(390, 844, { platformOS: 'android', isTV: false });
   assert.equal(phone.isMobilePhone, true);
   assert.equal(phone.navPosition, 'bottom');
@@ -159,8 +159,17 @@ test('Android phone gets bottom navigation, TV/wide/Windows keep top (PR #5)', (
   assert.equal(layout.getAdaptiveLayout(1920, 1080, { platformOS: 'android', isTV: true }).navPosition, 'top');
   assert.equal(layout.getAdaptiveLayout(800, 1280, { platformOS: 'android', isTV: false }).navPosition, 'top');
   assert.equal(layout.getAdaptiveLayout(844, 390, { platformOS: 'android', isTV: false }).navPosition, 'top');
-  // Windows never moves its approved bar, even narrow.
-  assert.equal(layout.getAdaptiveLayout(530, 900, { platformOS: 'windows', isTV: false }).navPosition, 'top');
+  // Small or portrait Windows uses the Android phone interface.
+  const winPhone = layout.getAdaptiveLayout(530, 900, { platformOS: 'windows', isTV: false });
+  assert.equal(winPhone.navPosition, 'bottom');
+  assert.equal(winPhone.isWindowsPhoneLike, true);
+  assert.equal(winPhone.navHeight, 64);
+  assert.equal(layout.getAdaptiveLayout(390, 500, { platformOS: 'windows' }).navPosition, 'bottom');
+  assert.equal(layout.getAdaptiveLayout(800, 1200, { platformOS: 'windows' }).navPosition, 'bottom');
+  // Wide/landscape Windows keeps the approved top bar.
+  assert.equal(layout.getAdaptiveLayout(1366, 768, { platformOS: 'windows' }).navPosition, 'top');
+  assert.equal(layout.getAdaptiveLayout(800, 600, { platformOS: 'windows' }).navPosition, 'top');
+  assert.equal(layout.getAdaptiveLayout(1000, 1200, { platformOS: 'windows' }).navPosition, 'top');
   // No options (existing callers) keeps the top bar.
   assert.equal(layout.getAdaptiveLayout(390, 844).navPosition, 'top');
 });

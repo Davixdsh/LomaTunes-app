@@ -50,6 +50,7 @@ export default function ArtistScreen({ navigation, route }) {
   const [showAllTracks, setShowAllTracks] = useState(false);
   const [showFullDescription, setShowFullDescription] = useState(false);
   const [subscribed, setSubscribed] = useState(null);
+  const [failedHero, setFailedHero] = useState(() => new Set());
   const scrollRef = useRef(null);
   const offsetRef = useRef(0);
   const albumsScrollRef = useRef(null);
@@ -207,9 +208,11 @@ export default function ArtistScreen({ navigation, route }) {
   }, [navigation]);
 
   // Artist photo only, never a song cover (Davi 2026-12-26).
-  const heroArtwork = page?.thumbnail || page?.avatar
-    || (artistParam.artworkIsArtist ? artistParam.artworkUrl : null)
-    || null;
+  const heroCandidates = [...new Set([
+    page?.thumbnail, page?.avatar,
+    artistParam.artworkIsArtist ? artistParam.artworkUrl : null,
+  ].filter(Boolean))];
+  const heroArtwork = heroCandidates.find((uri) => !failedHero.has(uri)) || null;
   const displayName = page?.name || name || 'Artista';
   const listenersText = page?.monthlyListeners
     || (page?.subscriberText || '').replace(/^Artista\s*•\s*/i, '');
@@ -391,8 +394,9 @@ export default function ArtistScreen({ navigation, route }) {
       {/* Hero photo with gradient into the page background. */}
       <View style={styles.hero}>
         {!!heroArtwork && (
-          <Image source={{ uri: heroArtwork }} style={styles.heroImage}
-            resizeMode="cover" />
+          <Image key={heroArtwork} source={{ uri: heroArtwork }}
+            style={styles.heroImage} resizeMode="cover"
+            onError={() => setFailedHero((previous) => new Set(previous).add(heroArtwork))} />
         )}
         <BackdropFade reverse maxAlpha={0.45} style={styles.heroTopFade} />
         {/* Smooth gradient from the hero photo into the black page

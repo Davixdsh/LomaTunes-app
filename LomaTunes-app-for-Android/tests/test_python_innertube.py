@@ -1777,6 +1777,39 @@ class YouTubeRecommendationSourceTests(unittest.TestCase):
         self.assertEqual([t["videoId"] for t in result["tracks"]],
                          ["AAAAAAAAAAA", "BBBBBBBBBBB"])
 
+    def test_artist_hero_thumbnail_survives_shelf_parsing(self):
+        # Regression (Davi 2026-12-26): shelf parsing reused the
+        # header `thumbs` name, so the banner vanished / showed the
+        # last album cover instead of the artist hero photo.
+        def thumb(url, width):
+            return {"musicThumbnailRenderer": {"thumbnail": {
+                "thumbnails": [{"url": url, "width": width}]}}}
+        payload = {"contents": [
+            {"musicImmersiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Stray Kids"}]},
+                "thumbnail": thumb("https://img/hero.jpg", 1920),
+            }},
+            {"musicCarouselShelfRenderer": {
+                "header": {"musicCarouselShelfBasicHeaderRenderer": {
+                    "title": {"runs": [{"text": "Álbuns"}]}}},
+                "contents": [{"musicTwoRowItemRenderer": {
+                    "title": {"runs": [{"text": "ATE"}]},
+                    "navigationEndpoint": {"browseEndpoint": {
+                        "browseId": "MPREb_album"}},
+                    "thumbnailRenderer": thumb(
+                        "https://img/album.jpg", 544),
+                }}],
+            }},
+        ]}
+        with patch.object(innertube, "_post", return_value=payload):
+            result = innertube.artist_page(
+                "Stray Kids", "UCxxxxxxxxxxxxxxxxxxxxxx")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["artist"]["thumbnail"],
+                         "https://img/hero.jpg")
+        self.assertEqual(result["albums"][0]["thumbnail"],
+                         "https://img/album.jpg")
+
 
 if __name__ == "__main__":
     unittest.main()

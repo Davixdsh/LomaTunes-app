@@ -69,6 +69,9 @@ export function getAdaptiveLayout(width, height, options = {}) {
   // bottom padding, mirrored in PlayerAudioView.windows), with a
   // smaller artwork floor so short windows keep lyrics room.
   // Android and side-by-side keep the exact previous numbers.
+  const windowsPhoneLikeEarly = platformOS === 'windows' && !isTV
+    && (safeWidth < BREAKPOINTS.compact
+      || (isPortrait && safeWidth < BREAKPOINTS.medium));
   const windowsStacked = platformOS === 'windows' && playerStacked;
   // In stacked lyrics mode the cover becomes a bottom identity thumbnail:
   // large enough to recognize, small enough that lyrics keep the top.
@@ -99,17 +102,24 @@ export function getAdaptiveLayout(width, height, options = {}) {
       ? 170
       : clamp(safeWidth / 7, 180, 250);
 
-  // Navigation shell (PR #5, adapted): a phone gets the tab bar at the
-  // bottom like a mobile app; TV, tablet/wide and Windows keep the top
-  // bar Davi approved. Windows is gated out by platform so narrowing
-  // its window never moves the approved bar.
+  // Navigation shell: a phone gets the tab bar at the bottom like a
+  // mobile app; TV/tablet/wide keep the top bar Davi approved.
+  // Davi 2026-12-26: a small or portrait Windows window uses the
+  // same Android phone interface (bottom tabs, stacked player),
+  // keeping only the Windows-only buttons. Portrait means taller
+  // than wide below the medium breakpoint, so a maximized or
+  // landscape desktop window never moves its approved top bar.
   const isMobilePhone = platformOS === 'android' && !isTV && safeWidth < BREAKPOINTS.compact;
-  const navPosition = isMobilePhone ? 'bottom' : 'top';
-  const navHeight = isMobilePhone ? 64 : isTV || safeWidth >= 800 ? 92 : 82;
+  const isWindowsPhoneLike = windowsPhoneLikeEarly;
+  const isPhoneLike = isMobilePhone || isWindowsPhoneLike;
+  const navPosition = isPhoneLike ? 'bottom' : 'top';
+  const navHeight = isPhoneLike ? 64 : isTV || safeWidth >= 800 ? 92 : 82;
 
   return {
     isTV,
     isMobilePhone,
+    isWindowsPhoneLike,
+    isPhoneLike,
     navPosition,
     navHeight,
     width: safeWidth,

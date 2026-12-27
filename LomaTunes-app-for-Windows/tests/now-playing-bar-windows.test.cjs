@@ -49,7 +49,7 @@ test('Player transitions, pause, video identity and profile stop', () => {
   assert.match(media, /currentSound = null;\n    currentTrack = null;/);
 });
 
-test('Windows bar is in flow below navigation, never a global overlay', () => {
+test('Windows bar in flow wide, Android order phone-like (Davi 2026-12-26)', () => {
   const app = read('src/App.js');
   const navigationAt = app.indexOf('<View style={styles.navigationArea}>');
   const stackAt = app.indexOf('<Stack.Navigator', navigationAt);
@@ -59,11 +59,12 @@ test('Windows bar is in flow below navigation, never a global overlay', () => {
   assert.ok(slotAt > stackAt && barAt > slotAt, 'bar slot follows navigation in flow');
   assert.match(app, /shouldShowNowPlayingBar\(currentRoute, hasTrack\)/);
   assert.match(app, /nowPlayingBarSlot: \{\n    height: NOW_PLAYING_BAR_HEIGHT,/);
-  // No scene reserves overlay padding anymore: the slot itself is
-  // the reservation, so lists cannot be covered on any screen.
-  assert.doesNotMatch(app, /paddingBottom: NOW_PLAYING_BAR_HEIGHT/);
-  assert.doesNotMatch(app, /function MainTabs\(\) \{\n  const \[hasTrack/);
-  assert.match(app, /sceneContainerStyle=\{styles\.mainScene\}/);
+  // Wide: slot is the reservation. Phone-like: Android order with
+  // bottom tabs and the bar overlaying above them, scene reserving
+  // nav + bar so lists cannot be covered.
+  assert.match(app, /nowPlayingBarPhoneSlot/);
+  assert.match(app, /bottomOffset=\{bottomNav && hasTrack \? NOW_PLAYING_BAR_HEIGHT \+ layout\.navHeight : 0\}/);
+  assert.match(app, /styles\.mainScene,/);
   for (const screen of ['DataManagementScreen', 'LogsScreen', 'PlaylistDetailScreen']) {
     assert.match(app, new RegExp(`BarredScene component=\\{${screen}\\}`));
   }

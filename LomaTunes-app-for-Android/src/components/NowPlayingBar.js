@@ -53,7 +53,7 @@ function sameTrack(a, b) {
  * queue that is playing is the queue that advances; nothing here owns
  * a second queue or a second player.
  */
-export default function NowPlayingBar({ navigation, routeName }) {
+export default function NowPlayingBar({ navigation, routeName, bottomOffset = 0 }) {
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
   const measured = useMeasuredDimensions();
@@ -136,7 +136,11 @@ export default function NowPlayingBar({ navigation, routeName }) {
   const duration = Math.max(0, status.duration || track.durationMs || 0);
   const position = Math.min(duration || status.position || 0, Math.max(0, status.position || 0));
   const progress = duration > 0 ? position / duration : 0;
-  const bottom = bottomNav ? layout.navHeight + insets.bottom : insets.bottom;
+  // Android overlays the bar above the phone tab bar. Windows
+  // positions the bar itself (in-flow slot wide, overlay above
+  // the bottom tabs phone-like), so no internal offset there.
+  const bottom = bottomNav && Platform.OS === 'android'
+    ? layout.navHeight + insets.bottom : insets.bottom + bottomOffset;
 
   const openPlayer = () => {
     navigation?.navigate?.('Player', { reattachTrackUri: track?.uri || null });
