@@ -150,7 +150,7 @@ export default function LibraryScreen({ navigation }) {
       let cache = {};
       try {
         cache = JSON.parse(
-          await AsyncStorage.getItem('@loma_artist_artwork_v1') || '{}');
+          await AsyncStorage.getItem('@loma_artist_artwork_v2') || '{}');
       } catch (_) { cache = {}; }
       const now = Date.now();
       const fresh = {};
@@ -194,7 +194,7 @@ export default function LibraryScreen({ navigation }) {
           ...artistArtworkRef.current, ...Object.fromEntries(foundEntries),
         };
         setArtistArtwork(artistArtworkRef.current);
-        AsyncStorage.setItem('@loma_artist_artwork_v1',
+        AsyncStorage.setItem('@loma_artist_artwork_v2',
           JSON.stringify(artistArtworkRef.current)).catch(() => {});
       }
     })();

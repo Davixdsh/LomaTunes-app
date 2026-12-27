@@ -464,7 +464,7 @@ export default function HomeScreen({ navigation }) {
         },
       });
     } else if (item.kind === 'artist') {
-      navigation.navigate('Artist', { artist: { name: item.title, browseId: item.id, artworkUrl: item.artworkUrl || item.thumbnail || null, artworkIsArtist: true } });
+      navigation.navigate('Artist', { artist: { name: item.title, browseId: /^UC[\w-]+$/.test(String(item.id || '')) ? item.id : '', artworkUrl: item.artworkUrl || item.thumbnail || null, artworkIsArtist: true } });
     } else {
       playTrack(item);
     }

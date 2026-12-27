@@ -62,7 +62,7 @@ test('artist cards never use the song cover; official photo resolved', () => {
   assert.equal(artists[0].browseId, 'UCIMmuidNJdncfMEelOU08Fg');
   const library = read('LomaTunes-app-for-Android/src/screens/Library.js');
   assert.ok(library.includes("summary: true"));
-  assert.ok(library.includes('@loma_artist_artwork_v1'));
+  assert.ok(library.includes('@loma_artist_artwork_v2'));
   const py = read('shared/python/ytdlp/innertube.py');
   // Artists-filter search + audience ranking: official channel wins
   // over a same-name homonym (Stray Kids 84.2M vs 5.68k).
@@ -85,4 +85,35 @@ test('search shows artist first and player artist name opens page', () => {
   }
   const link = read('LomaTunes-app-for-Android/src/components/ArtistNameLink.js');
   assert.ok(link.includes("push('Artist'"));
+});
+
+test('backdrop gradient is smooth, no band lines; save icon is + only', () => {
+  const fade = read('LomaTunes-app-for-Android/src/components/BackdropFade.js');
+  assert.ok(fade.includes('BAND_COUNT = 96'));
+  assert.ok(fade.includes('smoothstep') || fade.includes('Smoothstep'));
+  for (const rel of [
+    'LomaTunes-app-for-Android/src/screens/PlaylistDetail.js',
+    'LomaTunes-app-for-Android/src/screens/Artist.js']) {
+    const src = read(rel);
+    assert.ok(src.includes('BackdropFade'), rel);
+    assert.ok(!src.includes('BACKDROP_FADE_BANDS'), rel);
+    assert.ok(!src.includes('heroGradientMid'), rel);
+  }
+  const playlist = read('LomaTunes-app-for-Android/src/screens/PlaylistDetail.js');
+  // Salvar na playlist: only the centered +, no three lines above it.
+  assert.ok(playlist.includes("['＋', 'Salvar na playlist'"));
+  assert.ok(!playlist.includes('☰＋'));
+  assert.ok(playlist.includes("textAlign: 'center'"));
+});
+
+test('artist channel is always the official one, never a guess', () => {
+  const py = read('shared/python/ytdlp/innertube.py');
+  // No substring fallback and no refs[0] blind trust.
+  assert.ok(!py.includes('pool = exact or fallback'));
+  assert.ok(py.includes('OFFICIAL_ARTIST_BADGE'));
+  assert.ok(py.includes('candidate["browseId"] != browse_id'));
+  const link = read('LomaTunes-app-for-Android/src/components/ArtistNameLink.js');
+  assert.ok(link.includes('matchedRef'));
+  const home = read('LomaTunes-app-for-Android/src/screens/Home.js');
+  assert.ok(home.includes("/^UC[\\w-]+$/"));
 });

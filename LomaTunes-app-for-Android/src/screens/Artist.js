@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
+import BackdropFade from '../components/BackdropFade';
 import { search, youtubeArtist, youtubeArtistSubscribe, youtubeRadio } from '../native/YtDlpBridge';
 import { normalizeName } from '../services/artistService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
@@ -381,9 +382,10 @@ export default function ArtistScreen({ navigation, route }) {
           <Image source={{ uri: heroArtwork }} style={styles.heroImage}
             resizeMode="cover" />
         )}
-        <View style={[styles.heroGradient, styles.heroGradientTop]} />
-        <View style={[styles.heroGradient, styles.heroGradientMid]} />
-        <View style={[styles.heroGradient, styles.heroGradientBottom]} />
+        <BackdropFade reverse maxAlpha={0.45} style={styles.heroTopFade} />
+        {/* Smooth gradient from the hero photo into the black page
+            background (BackdropFade: no visible band lines). */}
+        <BackdropFade style={styles.heroFade} />
         <Focusable id="artist-back" group="artist" order={0}
           scrollRef={scrollRef} scrollOffsetRef={offsetRef}
           onPress={() => navigation.goBack()}>
@@ -526,16 +528,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#282828',
   },
   heroImage: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
-  heroGradient: { position: 'absolute', left: 0, right: 0 },
-  heroGradientTop: {
-    top: 0, height: 90, backgroundColor: 'rgba(18,18,18,0.35)',
-  },
-  heroGradientMid: {
-    bottom: 90, height: 110, backgroundColor: 'rgba(18,18,18,0.45)',
-  },
-  heroGradientBottom: {
-    bottom: 0, height: 110, backgroundColor: 'rgba(18,18,18,0.88)',
-  },
+  heroTopFade: { top: 0, bottom: undefined, height: 110 },
+  heroFade: { height: '72%' },
   back: {
     position: 'absolute', top: 14, left: 16, paddingVertical: 6,
     paddingRight: 16,

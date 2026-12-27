@@ -1,6 +1,7 @@
 import React from 'react';
 import { Text, TouchableOpacity } from 'react-native';
 import Focusable from './Focusable';
+import { normalizeName } from '../services/artistService';
 
 /**
  * Artist name in the Player: tapping/clicking (or D-pad OK on
@@ -14,13 +15,18 @@ export default function ArtistNameLink({
   scrollProps, onFocus,
 }) {
   const name = String(track?.artist || '').trim();
-  const browseId = String(track?.artistBrowseId
-    || (track?.artists || []).find((entry) => entry?.browseId)?.browseId
-    || '');
+  // Only a ref whose name IS this artist: the first linked entry
+  // can be a featured artist, and opening that channel showed the
+  // wrong/incomplete page. No match -> resolve official by name.
+  const matchedRef = (track?.artists || []).find((entry) =>
+    entry?.browseId
+    && normalizeName(entry.name) === normalizeName(name));
+  const browseId = String(matchedRef?.browseId
+    || track?.artistBrowseId || '');
   const openable = !!name && !/^(desconhecido|unknown)$/i.test(name);
   const open = () => {
     if (!openable) return;
-    const navName = String(track?.artists?.[0]?.name || name);
+    const navName = name;
     const params = { artist: { name: navName, browseId } };
     if (typeof navigation?.push === 'function') {
       navigation.push('Artist', params);

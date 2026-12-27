@@ -25,6 +25,7 @@ import {
 } from 'react-native';
 
 import TrackArtwork from '../components/TrackArtwork';
+import BackdropFade from '../components/BackdropFade';
 import AddToPlaylistModal from '../components/AddToPlaylistModal';
 import FocusManager from '../native/FocusManager';
 import { insertIntoPlayerQueue } from '../services/miniPlayerService';
@@ -45,9 +46,6 @@ import {
 } from '../services/offlineService';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
-
-// Alpha steps for the backdrop fade into the #121212 page background.
-const BACKDROP_FADE_BANDS = [0.08, 0.16, 0.25, 0.35, 0.46, 0.58, 0.7, 0.81, 0.9, 0.96, 1];
 
 function durationToSeconds(duration) {
   if (typeof duration === 'number' && Number.isFinite(duration)) {
@@ -341,9 +339,9 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       persistentScrollbar
       keyboardShouldPersistTaps="handled"
     >
-      {/* Blurred playlist cover behind the header, fading into the page
-          background just above the sort row. No gradient library in the
-          bundle: the fade is a stack of thin bands with growing alpha. */}
+      {/* Blurred playlist cover behind the header, with a smooth
+          gradient into the black page background just above the sort
+          row (BackdropFade: no visible band lines). */}
       <View
         style={[styles.headerBackdrop, {
           height: backdropHeight,
@@ -357,11 +355,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
             resizeMode="cover" blurRadius={32} placeholderText="" />
         ) : null}
         <View style={styles.headerBackdropTint} />
-        <View style={styles.headerBackdropFade}>
-          {BACKDROP_FADE_BANDS.map(alpha => (
-            <View key={alpha} style={[styles.headerBackdropBand, { backgroundColor: `rgba(18,18,18,${alpha})` }]} />
-          ))}
-        </View>
+        <BackdropFade style={styles.headerBackdropFade} />
       </View>
       <Focusable id="playlist-back" group="playlistdetail" order={0} scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
         onPress={() => navigation.goBack()}>
@@ -494,7 +488,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
               offline[offlineTrackKey(menuTrack)]?.filePath
                 ? ['↓', 'Remover download', () => { setMenuTrack(null); confirmRemoveDownload(menuTrack); }]
                 : ['↓', 'Baixar', () => { setMenuTrack(null); downloadOne(menuTrack); }],
-              ['☰＋', 'Salvar na playlist', () => { setSaveTrack(menuTrack); setMenuTrack(null); }],
+              ['＋', 'Salvar na playlist', () => { setSaveTrack(menuTrack); setMenuTrack(null); }],
               ...(canRemoveFromPlaylist
                 ? [['🗑', 'Remover da playlist', () => confirmRemoveFromPlaylist(menuTrack)]]
                 : []),
@@ -535,10 +529,7 @@ const styles = StyleSheet.create({
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
     backgroundColor: 'rgba(18,18,18,0.42)',
   },
-  headerBackdropFade: {
-    position: 'absolute', left: 0, right: 0, bottom: 0, height: '52%',
-  },
-  headerBackdropBand: { flex: 1 },
+  headerBackdropFade: { height: '58%' },
   backButton: { alignSelf: 'flex-start', paddingVertical: 6, paddingRight: 14, marginBottom: 10 },
   backText: { color: '#fff', fontSize: 17, fontWeight: '600' },
   header: { alignItems: 'center', marginBottom: 22 },

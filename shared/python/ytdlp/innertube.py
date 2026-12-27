@@ -4824,10 +4824,40 @@ def _merged_artists(refs, artist):
 
 
 def _primary_artist_browse_id(refs, artist):
+    """Browse id of the ref that IS this artist, or "".
+
+    Never refs[0] blindly: the first linked run can be a featured
+    artist or another channel, and opening that channel showed
+    incomplete/wrong artist data (Davi 2026-12-26). With no name
+    match the caller resolves the official channel by name."""
+    wanted = _fold_label(artist)
+    if not wanted:
+        return ""
     for entry in refs or []:
-        if _fold_label(entry.get("name")) == _fold_label(artist):
+        if _fold_label(entry.get("name")) == wanted:
             return entry.get("browseId") or ""
-    return (refs[0].get("browseId") or "") if refs else ""
+    return ""
+
+def _has_official_badge(item) -> bool:
+    """Official/verified badge icon under a badge key only -- an
+    iconType elsewhere in the row (menu, overlay) proves nothing."""
+    stack = [item]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if "badge" in str(key).lower():
+                    for sub in _walk(value):
+                        if str(sub.get("iconType") or "") in (
+                                "OFFICIAL_ARTIST_BADGE",
+                                "CHECK_CIRCLE_THICK"):
+                            return True
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+        elif isinstance(node, list):
+            stack.extend(node)
+    return False
+
 
 def _artist_search_candidate(name: str):
     """Resolve an artist name to its official YouTube Music channel.
@@ -4847,7 +4877,7 @@ def _artist_search_candidate(name: str):
                          body, timeout=10, auth_mode="none")
         except InnerTubeError:
             continue
-        exact, fallback = [], []
+        exact = []
         for node in _walk(data):
             item = node.get("musicResponsiveListItemRenderer")
             if not isinstance(item, dict):
@@ -4870,20 +4900,35 @@ def _artist_search_candidate(name: str):
             thumbs = (((item.get("thumbnail") or {})
                        .get("musicThumbnailRenderer") or {})
                       .get("thumbnail") or {}).get("thumbnails") or []
+            # Official-artist / verified badge, when the server
+            # sends one, outranks any same-name homonym.
+            verified = _has_official_badge(item)
             candidate = {
                 "browseId": browse_id, "name": texts[0],
                 "subtitle": subtitle,
                 "thumbnail": _best_thumbnail(thumbs),
                 "audience": _audience_size(subtitle),
+                "verified": verified,
             }
+            # Exact name only: a substring match ("Stray Kids Fan",
+            # a label channel, a topic clone) is the wrong channel
+            # and produced incomplete data. No exact candidate
+            # means not found, never a guess.
             if _fold_label(texts[0]) == wanted:
                 exact.append(candidate)
-            elif wanted in _fold_label(texts[0]) or \
-                    _fold_label(texts[0]) in wanted:
-                fallback.append(candidate)
-        pool = exact or fallback
-        if pool:
-            return max(pool, key=lambda c: c["audience"])
+        if exact:
+            by_id = {}
+            for candidate in exact:
+                known = by_id.get(candidate["browseId"])
+                if known is None:
+                    by_id[candidate["browseId"]] = candidate
+                else:
+                    known["verified"] = known["verified"] or candidate["verified"]
+                    if candidate["audience"] > known["audience"]:
+                        candidate["verified"] = known["verified"]
+                        by_id[candidate["browseId"]] = candidate
+            return max(by_id.values(),
+                       key=lambda c: (c["verified"], c["audience"]))
     return None
 
 
@@ -4922,26 +4967,58 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
     name = str(name or "").strip()
     browse_id = str(browse_id or "").strip()
     candidate = None
-    if not browse_id.startswith("UC"):
+
+    def fetch(target_id):
+        payload = _post("music.youtube.com", "browse", "WEB_REMIX",
+                        {"browseId": target_id}, timeout=15,
+                        auth_mode="none")
+        found_header = {}
+        for node in _walk(payload):
+            for key in ("musicImmersiveHeaderRenderer",
+                        "musicVisualHeaderRenderer",
+                        "musicDetailHeaderRenderer"):
+                value = node.get(key)
+                if isinstance(value, dict) and _runs_text(value.get("title")):
+                    found_header = value
+                    break
+            if found_header:
+                break
+        return payload, found_header
+
+    if browse_id.startswith("UC"):
+        # Hint first (structured refs are strong evidence and this
+        # keeps one request), but validate: the header title must
+        # BE the named artist. A featured/label/homonym channel
+        # from an old cache fails validation and only then do we
+        # resolve the official channel by name and re-browse.
+        data, header = fetch(browse_id)
+        header_title = _runs_text(header.get("title"))
+        folded_title = _fold_label(header_title)
+        folded_name = _fold_label(name)
+        # Collaboration credits ("A feat. B") legitimately browse
+        # to A's official channel: accept when one contains the
+        # other as whole words. Anything else is the wrong channel.
+        related = folded_title and folded_name and (
+            folded_title == folded_name
+            or folded_name.startswith(folded_title + " ")
+            or folded_title.startswith(folded_name + " "))
+        if name and header_title and not related:
+            candidate = _artist_search_candidate(name)
+            if candidate and candidate["browseId"] != browse_id:
+                browse_id = candidate["browseId"]
+                data, header = fetch(browse_id)
+            else:
+                # Known-wrong channel: never present it as the
+                # artist (incomplete data Davi reported).
+                return {"success": False, "code": "ARTIST_NOT_FOUND"}
+    else:
         if not name:
             return {"success": False, "code": "INVALID_ARTIST"}
         candidate = _artist_search_candidate(name)
         if not candidate:
             return {"success": False, "code": "ARTIST_NOT_FOUND"}
         browse_id = candidate["browseId"]
-    data = _post("music.youtube.com", "browse", "WEB_REMIX",
-                 {"browseId": browse_id}, timeout=15, auth_mode="none")
-    header = {}
-    for node in _walk(data):
-        for key in ("musicImmersiveHeaderRenderer",
-                    "musicVisualHeaderRenderer",
-                    "musicDetailHeaderRenderer"):
-            value = node.get(key)
-            if isinstance(value, dict) and _runs_text(value.get("title")):
-                header = value
-                break
-        if header:
-            break
+        data, header = fetch(browse_id)
     title = _runs_text(header.get("title")) or (
         candidate or {}).get("name") or name
     monthly = _runs_text(header.get("monthlyListenerCount"))

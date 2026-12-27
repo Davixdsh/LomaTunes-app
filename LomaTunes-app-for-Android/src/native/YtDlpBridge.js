@@ -518,6 +518,7 @@ export function sanitizeAccountTracks(tracks) {
       || cleanArtistName(track?.channelTitle);
     const uploader = cleanArtistName(track?.uploader);
     const author = cleanArtistName(track?.author);
+    const artist = cleanArtistName(track?.artist) || artists[0] || '';
     return {
       id: String(track?.id || track?.videoId || ''),
       videoId: String(track?.videoId || track?.id || ''),
@@ -531,7 +532,8 @@ export function sanitizeAccountTracks(tracks) {
       }),
       artistBrowseId: String(track?.artistBrowseId
         || (Array.isArray(track?.artists)
-          ? track.artists.find((entry) => entry?.browseId)?.browseId
+          ? track.artists.find((entry) => entry?.browseId
+            && cleanArtistName(entry) === artist)?.browseId
           : '') || ''),
       channel,
       channelTitle: cleanArtistName(track?.channelTitle) || channel,
